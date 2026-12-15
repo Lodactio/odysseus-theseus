@@ -16,3 +16,7 @@ See [EXECUTION_PLAN.md](EXECUTION_PLAN.md) for the milestone roadmap. Current ph
 - Actual fork base is `0c0309a147b96bdae32bd158464147be22be5c75`, 499 commits ahead of the previously audited upstream main. Phase 0 baseline qualification is open; source access through the GitHub API works but the local Git network query failed DNS resolution.
 - Phase 1 initial scope: centralize native round and output budgets. Source inspection confirms duplicated policy values remain on the fork. The prior patch was prepared against the old baseline; adapt its bounded changes to the actual fork and keep them separate until validated.
 - Later phases remain pending. No runtime tests or parity checks on the current fork are claimed in this entry.
+
+### B1 candidate
+
+[Draft PR #1](https://github.com/Lodactio/odysseus-theseus/pull/1), commit `820cafd2af9e5ed59382f5fa3a3464c0baa84b61`, contains the native round and output budget consolidation adapted to the actual fork. The compare endpoint confirms the eight intended files, with no frontend changes. Characterization tests are included but not executed. The candidate is not merged; current-fork baseline qualification and regression execution remain the next gate. After validation, resume B1 with provider fallback and transport timeout policy.
