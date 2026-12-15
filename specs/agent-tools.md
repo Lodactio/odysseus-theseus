@@ -50,6 +50,10 @@ Plan mode is a read-only investigation path inside the same loop. It adds a deny
 
 Workspace mode is request-scoped. Admin chat can send a workspace directory selected through `static/js/workspace.js`; `agent_loop` injects that fact early in the prompt and `tool_execution` confines bash, python, read/write/edit-file, and code-navigation tools to that root. `routes.workspace_routes` owns admin-only browse/vet APIs, skips hidden/symlink directory traversal, caps listings, and rejects sensitive/root paths before a workspace reaches chat.
 
+### Agent round and native output budgets
+
+`src.agent_runtime.budgets` owns the default agent round cap (20), configurable round range (1–200), separate interactive TUI ceiling (20), and native output-token range (256–32,768). The settings API clamps round settings; native request parsing discards out-of-range round declarations. Effective unattended native terminal turns remain finite, while eligible workspace coding turns use progress-based stopping. Native output overrides are bounded for qualifying unattended terminal requests; interactive requests retain the existing preset/session budget. The historical `src.agent_tools.MAX_AGENT_ROUNDS` export is retained.
+
 ## Tool Registry
 
 Tool registration is split:
