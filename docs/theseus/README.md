@@ -10,5 +10,6 @@ This directory contains fork-specific engineering knowledge. Inherited Odysseus 
 | [decisions/](decisions/) | Architectural decisions and their rationale |
 | [research/](research/) | Integration and technical research |
 | [validation/](validation/) | Baselines, regression evidence and validation reports |
+| [kase/](kase/) | Original KASE v1.0 companion documents; runtime skills in [../../.agents/skills/](../../.agents/skills/) |
 
 KASE provides the task-specific engineering procedures. This directory retains project knowledge, not generic engineering instructions.

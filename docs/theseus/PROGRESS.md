@@ -8,3 +8,11 @@
 - Phase 0 evidence and any existing implementation work have not yet been reconciled into this repository record.
 
 See [EXECUTION_PLAN.md](EXECUTION_PLAN.md) for the milestone roadmap. Current phase completion is not asserted here until reconciled against repository and validation evidence.
+
+## 2026-12-15 — KASE and baseline reconciliation
+
+- Installed all eight original KASE v1.0 skills under `.agents/skills/`; verified remote Git blob hashes against the original ZIP. Companion documents retained in [kase/](kase/). Runtime discovery in Codex is not yet exercised.
+- Retained the original reconnaissance and resolved environment as [historical validation evidence](validation/upstream-main-9d0d372/RECONNAISSANCE.md).
+- Actual fork base is `0c0309a147b96bdae32bd158464147be22be5c75`, 499 commits ahead of the previously audited upstream main. Phase 0 baseline qualification is open; source access through the GitHub API works but the local Git network query failed DNS resolution.
+- Phase 1 initial scope: centralize native round and output budgets. Source inspection confirms duplicated policy values remain on the fork. The prior patch was prepared against the old baseline; adapt its bounded changes to the actual fork and keep them separate until validated.
+- Later phases remain pending. No runtime tests or parity checks on the current fork are claimed in this entry.
