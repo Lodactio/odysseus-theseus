@@ -21,6 +21,18 @@ from src.constants import GENERATED_IMAGES_DIR
 server = Server("image_gen")
 
 
+# Used when no size is given or the given size is not valid for the model
+_DEFAULT_IMAGE_SIZE = "1024x1024"
+_DEFAULT_IMAGE_QUALITY = "medium"
+# Tried in order when no image model is configured
+_IMAGE_MODEL_CANDIDATES = ("gpt-image-1.5", "gpt-image-1", "dall-e-3")
+# Connect/write/pool timeout for the image API; generation itself gets the longer read timeout
+_IMAGE_CONNECT_TIMEOUT_SECONDS = 30.0
+_IMAGE_READ_TIMEOUT_SECONDS = 300.0
+_ERROR_TEXT_MAX_CHARS = 500
+_PROMPT_ECHO_MAX_CHARS = 100
+
+
 @server.list_tools()
 async def list_tools() -> list[Tool]:
     return [
@@ -48,8 +60,8 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
 
     prompt = arguments.get("prompt", "")
     model_spec = arguments.get("model", "")
-    size = arguments.get("size", "1024x1024")
-    quality = arguments.get("quality", "medium")
+    size = arguments.get("size", _DEFAULT_IMAGE_SIZE)
+    quality = arguments.get("quality", _DEFAULT_IMAGE_QUALITY)
 
     if not prompt:
         return [TextContent(type="text", text="Error: Image prompt is required")]
@@ -77,7 +89,7 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
 
         # Auto-detect best available image model
         if not model_spec:
-            for candidate in ("gpt-image-1.5", "gpt-image-1", "dall-e-3"):
+            for candidate in _IMAGE_MODEL_CANDIDATES:
                 try:
                     await asyncio.to_thread(_resolve_model, candidate, owner=owner)
                     model_spec = candidate
@@ -102,21 +114,21 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
         valid_gpt_sizes = {"1024x1024", "1024x1536", "1536x1024", "auto"}
         valid_dalle3_sizes = {"1024x1024", "1024x1792", "1792x1024"}
         if is_gpt_image and size not in valid_gpt_sizes:
-            size = "1024x1024"
+            size = _DEFAULT_IMAGE_SIZE
         elif not is_gpt_image and size not in valid_dalle3_sizes:
-            size = "1024x1024"
+            size = _DEFAULT_IMAGE_SIZE
 
         payload = {"model": model_id, "prompt": prompt, "n": 1, "size": size}
         if is_gpt_image:
-            payload["quality"] = quality if quality in ("low", "medium", "high", "auto") else "medium"
+            payload["quality"] = quality if quality in ("low", "medium", "high", "auto") else _DEFAULT_IMAGE_QUALITY
 
         async with image_http_client(
-            timeout=httpx.Timeout(connect=30.0, read=300.0, write=30.0, pool=30.0), model_endpoint=True
+            timeout=httpx.Timeout(connect=_IMAGE_CONNECT_TIMEOUT_SECONDS, read=_IMAGE_READ_TIMEOUT_SECONDS, write=_IMAGE_CONNECT_TIMEOUT_SECONDS, pool=_IMAGE_CONNECT_TIMEOUT_SECONDS), model_endpoint=True
         ) as client:
             resp = await client.post(images_url, json=payload, headers=headers)
 
             if resp.status_code != 200:
-                error_text = resp.text[:500]
+                error_text = resp.text[:_ERROR_TEXT_MAX_CHARS]
                 try:
                     err_json = resp.json()
                     error_text = err_json.get("error", {}).get("message", error_text) if isinstance(err_json.get("error"), dict) else str(err_json.get("error", error_text))
@@ -154,7 +166,7 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
                         prompt=prompt,
                         model=model_id,
                         size=size,
-                        quality=payload.get("quality", "medium"),
+                        quality=payload.get("quality", _DEFAULT_IMAGE_QUALITY),
                         owner=owner,
                     ))
                     db.commit()
@@ -176,7 +188,7 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
             # "Direct link:" rather than an "image_url:" label — small models copied the
             # label token ("image_url") into the link href, producing a broken link.
             result = (
-                f"Generated image for: {prompt[:100]}\n"
+                f"Generated image for: {prompt[:_PROMPT_ECHO_MAX_CHARS]}\n"
                 f"Direct link: {image_url}\n"
                 f"model: {model_id}\nsize: {size}"
             )

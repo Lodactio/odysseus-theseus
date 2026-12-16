@@ -37,6 +37,12 @@ _UNREADABLE_STORE_ERROR = (
 )
 
 
+# Search action: relevance gate and result cap (the cap also applies to the substring fallback)
+_MEMORY_SEARCH_THRESHOLD = 0.05
+_MEMORY_SEARCH_MAX_RESULTS = 20
+_LIST_TEXT_PREVIEW_CHARS = 150
+
+
 def _configured_owner() -> str | None:
     for key in _OWNER_ENV_KEYS:
         owner = os.environ.get(key, "").strip()
@@ -169,8 +175,8 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
             cat = m.get("category", "fact")
             mid = m.get("id", "?")[:8]
             text = m.get("text", "")
-            if len(text) > 150:
-                text = text[:150] + "..."
+            if len(text) > _LIST_TEXT_PREVIEW_CHARS:
+                text = text[:_LIST_TEXT_PREVIEW_CHARS] + "..."
             lines.append(f"- [{cat}] `{mid}` — {text}")
         return _text_result("\n".join(lines))
 
@@ -258,10 +264,10 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
         if scope_error:
             return _text_result(scope_error)
         if hasattr(_memory_manager, 'get_relevant_memories'):
-            results = _memory_manager.get_relevant_memories(query, memories, threshold=0.05, max_items=20)
+            results = _memory_manager.get_relevant_memories(query, memories, threshold=_MEMORY_SEARCH_THRESHOLD, max_items=_MEMORY_SEARCH_MAX_RESULTS)
         else:
             query_lower = query.lower()
-            results = [m for m in memories if query_lower in m.get("text", "").lower()][:20]
+            results = [m for m in memories if query_lower in m.get("text", "").lower()][:_MEMORY_SEARCH_MAX_RESULTS]
         if not results:
             return _text_result(f"No memories found matching '{query}'.")
         lines = [f"Found {len(results)} matching memories:\n"]
