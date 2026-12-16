@@ -501,6 +501,30 @@ def cascade() -> list:
     return listing
 
 
+def detected_context(endpoint_id: str, model: str) -> Optional[dict]:
+    """The context window ``model`` gets on ``endpoint_id`` when num_ctx is blank.
+
+    ``{"context_length": int, "context_source": str}`` (source as in
+    ``src.model_context.auto_context_info``), or None when the endpoint is not
+    registered or the lookup fails.
+    """
+    from core.database import ModelEndpoint
+    from src.model_context import auto_context_info
+
+    if not isinstance(model, str) or not model.strip():
+        return None
+    try:
+        with _session_factory()() as db:
+            ep = db.query(ModelEndpoint).filter(ModelEndpoint.id == endpoint_id).first()
+            base_url = ep.base_url if ep else None
+        if not base_url:
+            return None
+        ctx, source = auto_context_info(_endpoint_chat_url(base_url), model)
+        return {"context_length": int(ctx), "context_source": source}
+    except Exception:
+        return None
+
+
 def save_for_endpoint(endpoint_id: str, model: str, settings: dict) -> dict:
     """Validate and upsert one entry. Raises ValueError with a field-specific message.
 

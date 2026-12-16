@@ -364,6 +364,19 @@ def get_context_info(endpoint_url: str, model: str) -> Tuple[int, str]:
     return ctx, _context_source.get((endpoint_url, model), SOURCE_SERVER)
 
 
+def auto_context_info(endpoint_url: str, model: str) -> Tuple[int, str]:
+    """The window the model gets when no per-model value is pinned ("Auto").
+
+    Like ``get_context_info`` but ignores the per-model override, so a settings
+    panel can show what Auto would use next to the pinned value. The source is
+    ``server``, ``catalog``, ``table`` or ``unknown``.
+    """
+    ctx, known = _get_context_length_cached(endpoint_url, model)
+    if not known:
+        return ctx, SOURCE_UNKNOWN
+    return ctx, _context_source.get((endpoint_url, model), SOURCE_SERVER)
+
+
 def budget_context_for_model(endpoint_url: str, model: str, *, fallback: int = 0) -> int:
     """Context window to scale the agent input budget against.
 

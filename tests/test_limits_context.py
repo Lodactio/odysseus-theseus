@@ -299,3 +299,41 @@ def test_deep_research_content_budget_scales(monkeypatch):
     monkeypatch.setattr(context_share, "model_context_tokens", lambda u, m: 0)
     assert deep_research.DeepResearcher("http://x/v1", "m").max_content_chars == 15000
     assert deep_research.DeepResearcher("http://x/v1", "m", max_content_chars=500).max_content_chars == 500
+
+
+# ── Context window "Auto" in the settings UI ────────────────────────────────
+
+
+def test_auto_context_info_ignores_pinned_value(monkeypatch):
+    _serve_models(monkeypatch, [{"id": "gpt-4o", "context_length": 8192}])
+    monkeypatch.setattr(model_context, "_configured_context_window", lambda u, m: 16384)
+    url = "https://pinned.example.invalid/v1/chat/completions"
+    assert model_context.get_context_info(url, "gpt-4o") == (16384, "override")
+    assert model_context.auto_context_info(url, "gpt-4o") == (8192, "server")
+
+
+def test_auto_context_info_falls_back_to_unknown_setting(monkeypatch):
+    _serve_models(monkeypatch, [])
+    _set(monkeypatch, {"unknown_context_window": 32768})
+    url = "https://silent.example.invalid/v1/chat/completions"
+    assert model_context.auto_context_info(url, "nobody-knows") == (32768, "unknown")
+
+
+def test_detected_context_never_raises_for_unknown_endpoint(monkeypatch):
+    from src import model_customization
+
+    def boom():
+        raise RuntimeError("no database")
+
+    monkeypatch.setattr(model_customization, "_session_factory", boom)
+    assert model_customization.detected_context("ep", "m") is None
+    assert model_customization.detected_context("ep", "") is None
+
+
+def test_unknown_context_window_row_is_a_slider():
+    from pathlib import Path
+
+    html = (Path(__file__).resolve().parent.parent / "static" / "index.html").read_text(encoding="utf-8")
+    assert 'id="set-unknownContextWindowRange" class="preset-range"' in html
+    assert ">Context window when unknown<" in html
+    assert 'id="adm-mc-num_ctx" type="text" inputmode="numeric" placeholder="Auto"' in html
