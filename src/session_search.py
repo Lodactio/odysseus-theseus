@@ -19,6 +19,11 @@ logger = logging.getLogger(__name__)
 SEARCH_ROLES = ("user", "assistant")
 
 
+# Session title and message search: default and maximum results.
+DEFAULT_SEARCH_LIMIT = 20
+MAX_SEARCH_LIMIT = 100
+
+
 @dataclass(frozen=True)
 class SessionSearchResult:
     message_id: str
@@ -245,7 +250,7 @@ def _search_like(
 
 def search_session_titles(
     query: str,
-    limit: int = 20,
+    limit: int = DEFAULT_SEARCH_LIMIT,
     owner: str | None = None,
     include_archived: bool = False,
     context_messages: int = 1,
@@ -263,7 +268,7 @@ def search_session_titles(
     if not query:
         return []
 
-    limit = max(1, min(int(limit or 20), 100))
+    limit = max(1, min(int(limit or DEFAULT_SEARCH_LIMIT), MAX_SEARCH_LIMIT))
     context_messages = max(0, min(int(context_messages or 0), 3))
     owns_db = db is None
     if owns_db:
@@ -381,7 +386,7 @@ def _search_fts(
 
 def search_session_messages(
     query: str,
-    limit: int = 20,
+    limit: int = DEFAULT_SEARCH_LIMIT,
     owner: str | None = None,
     include_archived: bool = False,
     context_messages: int = 1,
@@ -398,7 +403,7 @@ def search_session_messages(
     if not query:
         return []
 
-    limit = max(1, min(int(limit or 20), 100))
+    limit = max(1, min(int(limit or DEFAULT_SEARCH_LIMIT), MAX_SEARCH_LIMIT))
     context_messages = max(0, min(int(context_messages or 0), 3))
 
     owns_db = db is None

@@ -26,6 +26,11 @@ from routes.prefs_routes import _load_for_user, _update_off_loop
 logger = logging.getLogger(__name__)
 
 
+# Task notification log listing: default and maximum entries.
+_NOTIFICATION_LOGS_DEFAULT_LIMIT = 200
+_NOTIFICATION_LOGS_MAX_LIMIT = 1000
+
+
 def _seal_request_task_authority(request, prompt, task_type, action, owner):
     from src.agent_runtime.authority import MISSING_AUTHORITY, is_internal_tool_request, seal_task_authority
     # A tool HTTP call starts another ASGI context. Its model-produced body is
@@ -603,12 +608,12 @@ def setup_task_routes(task_scheduler) -> APIRouter:
         return {"notifications": notes}
 
     @router.get("/notification-logs")
-    async def get_notification_logs(request: Request, limit: int = 200):
+    async def get_notification_logs(request: Request, limit: int = _NOTIFICATION_LOGS_DEFAULT_LIMIT):
         """Return persisted task notifications without consuming them."""
         user = _notification_owner(request)
         if not user:
             return {"notifications": []}
-        limit = max(1, min(int(limit or 200), 1000))
+        limit = max(1, min(int(limit or _NOTIFICATION_LOGS_DEFAULT_LIMIT), _NOTIFICATION_LOGS_MAX_LIMIT))
         db = SessionLocal()
         try:
             rows = (db.query(NotificationLog)

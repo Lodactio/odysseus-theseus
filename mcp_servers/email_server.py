@@ -45,6 +45,21 @@ except Exception:
 DATA_DIR = Path(_DATA_DIR)
 
 
+# Default number of emails returned by the list and search tools (also their schema default).
+_DEFAULT_MAX_RESULTS = 20
+# Upper bound on search results per call.
+_SEARCH_MAX_RESULTS_CAP = 100
+# Unsubscribe-candidate scan: default and maximum candidates returned.
+_UNSUBSCRIBE_DEFAULT_LIMIT = 25
+_UNSUBSCRIBE_MAX_LIMIT = 500
+# Newest messages inspected by the unsubscribe scan; keeps a synchronous
+# IMAP scan within the tool request budget.
+_UNSUBSCRIBE_MAX_SCAN = 500
+# Spam-candidate scan: default candidates returned and newest messages inspected.
+_SPAM_DEFAULT_LIMIT = 10
+_SPAM_DEFAULT_MAX_SCAN = 100
+
+
 def _b(value) -> bytes:
     return str(value).encode()
 
@@ -747,12 +762,12 @@ def _dedupe_unsubscribe_candidates(candidates: list[dict]) -> list[dict]:
     return list(deduped.values())
 
 
-def _scan_unsubscribe_candidates(folder="INBOX", account=None, limit=25, max_scan=500) -> dict:
-    limit = max(1, min(int(limit or 25), 500))
+def _scan_unsubscribe_candidates(folder="INBOX", account=None, limit=_UNSUBSCRIBE_DEFAULT_LIMIT, max_scan=_UNSUBSCRIBE_MAX_SCAN) -> dict:
+    limit = max(1, min(int(limit or _UNSUBSCRIBE_DEFAULT_LIMIT), _UNSUBSCRIBE_MAX_LIMIT))
     requested_max_scan = int(max_scan or 0)
     # Keep a normal agent call responsive. A synchronous IMAP scan of an
     # unbounded mailbox can exceed the tool request budget on Gmail.
-    max_scan = max(limit, min(requested_max_scan or 500, 500))
+    max_scan = max(limit, min(requested_max_scan or _UNSUBSCRIBE_MAX_SCAN, _UNSUBSCRIBE_MAX_SCAN))
     folder = folder or "INBOX"
     candidates: list[dict] = []
     if _fixture_email_enabled():
@@ -1454,7 +1469,7 @@ def _spam_candidate_from_fixture(row: dict) -> dict | None:
     }
 
 
-def _scan_spam(folder="INBOX", account=None, limit=10, max_scan=100) -> dict:
+def _scan_spam(folder="INBOX", account=None, limit=_SPAM_DEFAULT_LIMIT, max_scan=_SPAM_DEFAULT_MAX_SCAN) -> dict:
     if _fixture_email_enabled():
         rows = _fixture_list_emails(folder=folder, max_results=max_scan, account=account) or []
         candidates = []
@@ -1463,7 +1478,7 @@ def _scan_spam(folder="INBOX", account=None, limit=10, max_scan=100) -> dict:
             if candidate:
                 candidates.append(candidate)
         candidates.sort(key=lambda item: (int(item.get("spam_score") or 0), item.get("date") or ""), reverse=True)
-        return {"success": True, "scanned": len(rows), "candidates": candidates[: int(limit or 10)]}
+        return {"success": True, "scanned": len(rows), "candidates": candidates[: int(limit or _SPAM_DEFAULT_LIMIT)]}
 
     # Generic fallback for real mail: use unsubscribe/header heuristics plus
     # keyword search. This is review-only; actions require explicit follow-up.
@@ -1485,7 +1500,7 @@ def _scan_spam(folder="INBOX", account=None, limit=10, max_scan=100) -> dict:
             "reasons": reasons[:5],
             "attachments": [],
         })
-    return {"success": True, "scanned": result.get("scanned", 0), "candidates": candidates[: int(limit or 10)]}
+    return {"success": True, "scanned": result.get("scanned", 0), "candidates": candidates[: int(limit or _SPAM_DEFAULT_LIMIT)]}
 
 
 def _fixture_date_in_range(row: dict, date_from=None, date_to=None) -> bool:
@@ -1506,7 +1521,7 @@ def _fixture_date_in_range(row: dict, date_from=None, date_to=None) -> bool:
     return True
 
 
-def _fixture_list_emails(folder="INBOX", max_results=20, unresponded_only=False,
+def _fixture_list_emails(folder="INBOX", max_results=_DEFAULT_MAX_RESULTS, unresponded_only=False,
                          unread_only=False, account=None, date_from=None,
                          date_to=None) -> list[dict] | None:
     if not _fixture_email_enabled():
@@ -1523,10 +1538,10 @@ def _fixture_list_emails(folder="INBOX", max_results=20, unresponded_only=False,
     ]
     if unread_only:
         rows = [row for row in rows if not row.get("is_read")]
-    return rows[: int(max_results or 20)]
+    return rows[: int(max_results or _DEFAULT_MAX_RESULTS)]
 
 
-def _fixture_search_emails(query, folders=None, max_results=20, account=None,
+def _fixture_search_emails(query, folders=None, max_results=_DEFAULT_MAX_RESULTS, account=None,
                            date_from=None, date_to=None) -> list[dict] | None:
     if not _fixture_email_enabled():
         return None
@@ -1550,7 +1565,7 @@ def _fixture_search_emails(query, folders=None, max_results=20, account=None,
         for row in rows
         if _fixture_email_matches(row, str(query or ""))
     ]
-    return out[: int(max_results or 20)]
+    return out[: int(max_results or _DEFAULT_MAX_RESULTS)]
 
 
 def _fixture_read_email(uid=None, message_id=None, folder="INBOX", account=None) -> dict | None:
@@ -1668,7 +1683,7 @@ def _indexed_list_rows_by_uids(account, folder: str, uids: list[str]) -> dict[st
 
 def _indexed_latest_emails(
     folder="INBOX",
-    max_results=20,
+    max_results=_DEFAULT_MAX_RESULTS,
     unresponded_only=False,
     unread_only=False,
     account=None,
@@ -1737,7 +1752,7 @@ def _indexed_latest_emails(
                 ORDER BY date_epoch DESC
                 LIMIT ?
                 """,
-                [*params, max(1, int(max_results or 20))],
+                [*params, max(1, int(max_results or _DEFAULT_MAX_RESULTS))],
             ).fetchall()
         finally:
             conn.close()
@@ -1810,7 +1825,7 @@ def _header_date_in_bounds(value, start, end):
         return False
 
 
-def _list_emails(folder="INBOX", max_results=20, unresponded_only=False,
+def _list_emails(folder="INBOX", max_results=_DEFAULT_MAX_RESULTS, unresponded_only=False,
                  unread_only=False, account=None, date_from=None, date_to=None):
     """List emails newest-first. By default returns the latest messages,
     including read mail, so it matches normal inbox UI expectations.
@@ -1818,7 +1833,7 @@ def _list_emails(folder="INBOX", max_results=20, unresponded_only=False,
     account selects mailbox (None = default).
     """
     start, end = _search_date_bounds(date_from, date_to)
-    max_results = max(1, int(max_results or 20))
+    max_results = max(1, int(max_results or _DEFAULT_MAX_RESULTS))
     fixture = _fixture_list_emails(
         folder,
         max_results,
@@ -1945,7 +1960,7 @@ def _result_sort_time(result: dict) -> datetime:
     return datetime.min
 
 
-def _list_emails_across_accounts(folder="INBOX", max_results=20,
+def _list_emails_across_accounts(folder="INBOX", max_results=_DEFAULT_MAX_RESULTS,
                                  unresponded_only=False, unread_only=False,
                                  date_from=None, date_to=None):
     fixture = _fixture_list_emails(
@@ -1970,7 +1985,7 @@ def _list_emails_across_accounts(folder="INBOX", max_results=20,
     cache_key = (
         owner,
         str(folder or "INBOX"),
-        int(max_results or 20),
+        int(max_results or _DEFAULT_MAX_RESULTS),
         bool(unresponded_only),
         bool(unread_only),
         str(date_from or ""),
@@ -2147,7 +2162,7 @@ def _imap_sent_date_criteria(start, end):
     return criteria
 
 
-def _indexed_search_emails(query, folders=None, max_results=20, account=None,
+def _indexed_search_emails(query, folders=None, max_results=_DEFAULT_MAX_RESULTS, account=None,
                            date_from=None, date_to=None) -> list[dict] | None:
     """Search the UI-maintained email header index before falling back to IMAP."""
     terms = _email_search_terms(str(query or ""))
@@ -2158,7 +2173,7 @@ def _indexed_search_emails(query, folders=None, max_results=20, account=None,
         return None
 
     owner = _current_owner()
-    max_results = max(1, min(int(max_results or 20), 100))
+    max_results = max(1, min(int(max_results or _DEFAULT_MAX_RESULTS), _SEARCH_MAX_RESULTS_CAP))
     visible_rows = _list_accounts_raw()
     account_labels = {
         str(row.get("id") or ""): (
@@ -2281,7 +2296,7 @@ def _indexed_search_emails(query, folders=None, max_results=20, account=None,
     return out
 
 
-def _search_emails(query, folders=None, max_results=20, account=None,
+def _search_emails(query, folders=None, max_results=_DEFAULT_MAX_RESULTS, account=None,
                    date_from=None, date_to=None):
     """IMAP-search emails by free-text query. Matches FROM, SUBJECT, and
     body TEXT. Walks multiple folders so older threads outside INBOX
@@ -2290,7 +2305,7 @@ def _search_emails(query, folders=None, max_results=20, account=None,
     if not query or not str(query).strip():
         return []
     start, end = _search_date_bounds(date_from, date_to)
-    max_results = max(1, min(int(max_results or 20), 100))
+    max_results = max(1, min(int(max_results or _DEFAULT_MAX_RESULTS), _SEARCH_MAX_RESULTS_CAP))
     fixture = _fixture_search_emails(
         query,
         folders=folders,
@@ -3665,7 +3680,7 @@ async def list_tools() -> list[Tool]:
                     "max_results": {
                         "type": "integer",
                         "description": "Maximum number of emails to return (default: 20)",
-                        "default": 20,
+                        "default": _DEFAULT_MAX_RESULTS,
                     },
                     "unresponded_only": {
                         "type": "boolean",
@@ -3703,8 +3718,8 @@ async def list_tools() -> list[Tool]:
                 "type": "object",
                 "properties": {
                     "folder": {"type": "string", "description": "IMAP folder to scan", "default": "INBOX"},
-                    "limit": {"type": "integer", "description": "Maximum candidates to return", "default": 25},
-                    "max_scan": {"type": "integer", "description": "How many newest messages to inspect, capped at 500 (default 500)", "default": 500},
+                    "limit": {"type": "integer", "description": "Maximum candidates to return", "default": _UNSUBSCRIBE_DEFAULT_LIMIT},
+                    "max_scan": {"type": "integer", "description": "How many newest messages to inspect, capped at 500 (default 500)", "default": _UNSUBSCRIBE_MAX_SCAN},
                     **ACCOUNT_PROP,
                 },
                 "required": [],
@@ -3722,8 +3737,8 @@ async def list_tools() -> list[Tool]:
                 "type": "object",
                 "properties": {
                     "folder": {"type": "string", "description": "IMAP folder to scan", "default": "INBOX"},
-                    "limit": {"type": "integer", "description": "Maximum candidates to return", "default": 10},
-                    "max_scan": {"type": "integer", "description": "How many newest messages to inspect", "default": 100},
+                    "limit": {"type": "integer", "description": "Maximum candidates to return", "default": _SPAM_DEFAULT_LIMIT},
+                    "max_scan": {"type": "integer", "description": "How many newest messages to inspect", "default": _SPAM_DEFAULT_MAX_SCAN},
                     **ACCOUNT_PROP,
                 },
                 "required": [],
@@ -4030,7 +4045,7 @@ async def list_tools() -> list[Tool]:
                     "max_results": {
                         "type": "integer",
                         "description": "Max results per folder (default: 20)",
-                        "default": 20,
+                        "default": _DEFAULT_MAX_RESULTS,
                     },
                     "date_from": {
                         "type": "string",
@@ -4122,7 +4137,7 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
             # Reject invalid ranges once, before fixture/cache/account dispatch;
             # they are argument errors, not an empty inbox or per-account outage.
             _search_date_bounds(arguments.get("date_from"), arguments.get("date_to"))
-            max_results = arguments.get("max_results", arguments.get("limit", 20))
+            max_results = arguments.get("max_results", arguments.get("limit", _DEFAULT_MAX_RESULTS))
             unresponded_only = arguments.get("unresponded_only", False)
             unread_only = arguments.get("unread_only", False)
             # Build a header note so the LLM always knows which account was hit
@@ -4235,8 +4250,8 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
                 result = _scan_unsubscribe_candidates(
                     folder=arguments.get("folder", "INBOX"),
                     account=acct,
-                    limit=arguments.get("limit", 25),
-                    max_scan=arguments.get("max_scan", 500),
+                    limit=arguments.get("limit", _UNSUBSCRIBE_DEFAULT_LIMIT),
+                    max_scan=arguments.get("max_scan", _UNSUBSCRIBE_MAX_SCAN),
                 )
             except Exception as e:
                 return [TextContent(type="text", text=f"Unsubscribe scan failed: {e}")]
@@ -4299,8 +4314,8 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
             result = _scan_spam(
                 folder=arguments.get("folder", "INBOX"),
                 account=acct,
-                limit=arguments.get("limit", 10),
-                max_scan=arguments.get("max_scan", 100),
+                limit=arguments.get("limit", _SPAM_DEFAULT_LIMIT),
+                max_scan=arguments.get("max_scan", _SPAM_DEFAULT_MAX_SCAN),
             )
             if not result.get("success"):
                 return [TextContent(type="text", text=f"Spam scan failed: {result.get('error', 'unknown error')}")]
@@ -4363,7 +4378,7 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
             # The compact native schema exposes one folder; MCP also supports a list.
             if folders is None and arguments.get("folder"):
                 folders = [arguments["folder"]]
-            max_results = arguments.get("max_results", 20)
+            max_results = arguments.get("max_results", _DEFAULT_MAX_RESULTS)
             try:
                 hits = _search_emails(
                     q,

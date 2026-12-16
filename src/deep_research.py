@@ -24,6 +24,25 @@ from src.prompt_security import untrusted_context_message
 logger = logging.getLogger(__name__)
 
 
+# DeepResearcher defaults. Timeouts are in seconds.
+DEFAULT_MAX_ROUNDS = 8
+DEFAULT_MAX_TIME_SECONDS = 300
+DEFAULT_MAX_URLS_PER_ROUND = 3
+DEFAULT_MAX_CONTENT_CHARS = 15000
+DEFAULT_MAX_REPORT_TOKENS = 8192
+DEFAULT_EXTRACTION_TIMEOUT_SECONDS = 90
+DEFAULT_PLANNING_TIMEOUT_SECONDS = 90
+DEFAULT_QUERY_TIMEOUT_SECONDS = 120
+DEFAULT_EXTRACTION_CONCURRENCY = 3
+DEFAULT_MIN_ROUNDS = 2
+DEFAULT_MAX_EMPTY_ROUNDS = 2
+DEFAULT_SYNTHESIS_WINDOW = 10
+# Bounds applied to the extraction, planning and query timeouts.
+MIN_STAGE_TIMEOUT_SECONDS = 15
+MAX_STAGE_TIMEOUT_SECONDS = 3600
+MAX_EXTRACTION_CONCURRENCY = 12
+
+
 def current_date_context() -> str:
     """Preamble that grounds query-generation/planning LLMs in the real current
     date. Without it the model falls back to its training-cutoff year and emits
@@ -347,18 +366,18 @@ class DeepResearcher:
         llm_endpoint: str,
         llm_model: str,
         llm_headers: Optional[Dict] = None,
-        max_rounds: int = 8,
-        max_time: int = 300,
-        max_urls_per_round: int = 3,
-        max_content_chars: int = 15000,
-        max_report_tokens: int = 8192,
-        extraction_timeout: int = 90,
-        planning_timeout: int = 90,
-        query_timeout: int = 120,
-        extraction_concurrency: int = 3,
-        min_rounds: int = 2,
-        max_empty_rounds: int = 2,
-        synthesis_window: int = 10,
+        max_rounds: int = DEFAULT_MAX_ROUNDS,
+        max_time: int = DEFAULT_MAX_TIME_SECONDS,
+        max_urls_per_round: int = DEFAULT_MAX_URLS_PER_ROUND,
+        max_content_chars: int = DEFAULT_MAX_CONTENT_CHARS,
+        max_report_tokens: int = DEFAULT_MAX_REPORT_TOKENS,
+        extraction_timeout: int = DEFAULT_EXTRACTION_TIMEOUT_SECONDS,
+        planning_timeout: int = DEFAULT_PLANNING_TIMEOUT_SECONDS,
+        query_timeout: int = DEFAULT_QUERY_TIMEOUT_SECONDS,
+        extraction_concurrency: int = DEFAULT_EXTRACTION_CONCURRENCY,
+        min_rounds: int = DEFAULT_MIN_ROUNDS,
+        max_empty_rounds: int = DEFAULT_MAX_EMPTY_ROUNDS,
+        synthesis_window: int = DEFAULT_SYNTHESIS_WINDOW,
         progress_callback: Optional[Callable] = None,
         search_provider: Optional[str] = None,
         category: Optional[str] = None,
@@ -376,10 +395,10 @@ class DeepResearcher:
         self.max_urls_per_round = max_urls_per_round
         self.max_content_chars = max_content_chars
         self.max_report_tokens = max_report_tokens
-        self.extraction_timeout = min(3600, max(15, int(extraction_timeout or 90)))
-        self.planning_timeout = min(3600, max(15, int(planning_timeout or 90)))
-        self.query_timeout = min(3600, max(15, int(query_timeout or 120)))
-        self.extraction_concurrency = min(12, max(1, int(extraction_concurrency or 3)))
+        self.extraction_timeout = min(MAX_STAGE_TIMEOUT_SECONDS, max(MIN_STAGE_TIMEOUT_SECONDS, int(extraction_timeout or DEFAULT_EXTRACTION_TIMEOUT_SECONDS)))
+        self.planning_timeout = min(MAX_STAGE_TIMEOUT_SECONDS, max(MIN_STAGE_TIMEOUT_SECONDS, int(planning_timeout or DEFAULT_PLANNING_TIMEOUT_SECONDS)))
+        self.query_timeout = min(MAX_STAGE_TIMEOUT_SECONDS, max(MIN_STAGE_TIMEOUT_SECONDS, int(query_timeout or DEFAULT_QUERY_TIMEOUT_SECONDS)))
+        self.extraction_concurrency = min(MAX_EXTRACTION_CONCURRENCY, max(1, int(extraction_concurrency or DEFAULT_EXTRACTION_CONCURRENCY)))
         self.min_rounds = min_rounds
         self.max_empty_rounds = max_empty_rounds
         self.synthesis_window = synthesis_window

@@ -44,6 +44,15 @@ CHAT_READ_SCOPES = {"chat"}
 WRITE_ACTIONS = {"add", "create", "new", "save", "remind", "update", "delete", "toggle_item", "remove", "remove_item"}
 
 
+# Email listing page size: default and maximum.
+_EMAIL_LIST_DEFAULT_LIMIT = 10
+_EMAIL_LIST_MAX_LIMIT = 50
+# Cookbook task output tail (lines): default, minimum and maximum.
+_COOKBOOK_OUTPUT_DEFAULT_TAIL = 400
+_COOKBOOK_OUTPUT_MIN_TAIL = 20
+_COOKBOOK_OUTPUT_MAX_TAIL = 4000
+
+
 def _ssh_target_for_task(task: dict) -> tuple[str, str | None]:
     """Resolve a cookbook task's stored SSH target into ``(host, ssh_port)``."""
     raw_host = task.get("remoteHost")
@@ -328,7 +337,7 @@ def setup_codex_routes(
     async def list_emails(
         request: Request,
         folder: str = "INBOX",
-        limit: int = 10,
+        limit: int = _EMAIL_LIST_DEFAULT_LIMIT,
         offset: int = 0,
         filter: str = "all",
         from_addr: str | None = None,
@@ -338,7 +347,7 @@ def setup_codex_routes(
         owner = _scope_owner(request, EMAIL_READ_SCOPES)
         if email_list_endpoint is None:
             raise HTTPException(503, "Email integration is not available")
-        limit = max(1, min(int(limit or 10), 50))
+        limit = max(1, min(int(limit or _EMAIL_LIST_DEFAULT_LIMIT), _EMAIL_LIST_MAX_LIMIT))
         offset = max(0, int(offset or 0))
         if account_id:
             from routes.email_helpers import _assert_owns_account
@@ -671,7 +680,7 @@ def setup_codex_routes(
         return {"servers": cleaned}
 
     @router.get("/cookbook/output/{session_id}")
-    async def codex_cookbook_output(request: Request, session_id: str, tail: int = 400):
+    async def codex_cookbook_output(request: Request, session_id: str, tail: int = _COOKBOOK_OUTPUT_DEFAULT_TAIL):
         _require_cookbook_scope(request, COOKBOOK_READ_SCOPES)
         # Defensive: session_id must be the tmux-style id we issue
         # (`serve-XXXX` / `cookbook-XXXX` / `queue-XXXX`); anything else
@@ -679,7 +688,7 @@ def setup_codex_routes(
         import re as _re
         if not _re.fullmatch(r"[a-zA-Z0-9_-]+", session_id):
             raise HTTPException(400, "Invalid session id")
-        tail = max(20, min(int(tail or 400), 4000))
+        tail = max(_COOKBOOK_OUTPUT_MIN_TAIL, min(int(tail or _COOKBOOK_OUTPUT_DEFAULT_TAIL), _COOKBOOK_OUTPUT_MAX_TAIL))
         # Resolve the task's host (if any) from cookbook state so we can
         # ssh to the right box, exactly as the UI does in _reconnectTask.
         state = _read_cookbook_state()

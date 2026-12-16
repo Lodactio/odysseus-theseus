@@ -75,6 +75,11 @@ _ENDPOINT_FALLBACK_FIELDS = {
 # stored as-is even when an endpoint is removed, but no longer affects routing.
 
 
+# Page size for the Google models listing (also its maximum).
+_GOOGLE_MODELS_PAGE_SIZE = 1000
+_GOOGLE_MODELS_PROBE_TIMEOUT_SECONDS = 5
+
+
 def _speech_settings_using_endpoint(settings: dict, ep_id: str) -> list:
     """Return speech settings that reference a model endpoint."""
     endpoint_ref = f"endpoint:{ep_id}"
@@ -1022,7 +1027,7 @@ def _google_model_supports_chat(item: Any) -> bool:
     return any(method in chat_methods for method in methods)
 
 
-def _probe_google_models(base_url: str, api_key: str = None, timeout: int = 5, page_size: int = 1000) -> List[str]:
+def _probe_google_models(base_url: str, api_key: str = None, timeout: int = _GOOGLE_MODELS_PROBE_TIMEOUT_SECONDS, page_size: int = _GOOGLE_MODELS_PAGE_SIZE) -> List[str]:
     """Read Google's native paginated Models API.
 
     This intentionally returns only provider-reported model IDs. Capability
@@ -1031,7 +1036,7 @@ def _probe_google_models(base_url: str, api_key: str = None, timeout: int = 5, p
     """
     url = _google_native_models_url(base_url)
     try:
-        page_size = min(max(int(page_size or 1000), 1), 1000)
+        page_size = min(max(int(page_size or _GOOGLE_MODELS_PAGE_SIZE), 1), _GOOGLE_MODELS_PAGE_SIZE)
     except Exception:
         page_size = 1000
     headers = {"Accept": "application/json"}

@@ -28,6 +28,11 @@ PDF_EXTRACT_MAX_BYTES = 80_000_000
 _ACTIVE_BROWSER_SESSIONS: set[str] = set()
 
 
+# yt-dlp flat-playlist listing: default and maximum entries fetched.
+_YTDLP_DEFAULT_PLAYLIST_END = 5
+_YTDLP_MAX_PLAYLIST_END = 50
+
+
 def _service_home() -> Path:
     """Return the account home even when a task overrides ``HOME``."""
 
@@ -2276,7 +2281,7 @@ class YouTubeTool:
         value = re.sub(r"[^a-z0-9]+", "", value)
         return value
 
-    async def _ytdlp_json(self, url: str, *, timeout: int, flat_playlist: bool = False, playlist_end: int = 5) -> dict:
+    async def _ytdlp_json(self, url: str, *, timeout: int, flat_playlist: bool = False, playlist_end: int = _YTDLP_DEFAULT_PLAYLIST_END) -> dict:
         binary = shutil.which("yt-dlp")
         if not binary:
             venv_binary = os.path.join(os.path.dirname(sys.executable), "yt-dlp")
@@ -2285,7 +2290,7 @@ class YouTubeTool:
             return {"success": False, "error": "yt-dlp not installed"}
         cmd = [binary, "--skip-download", "--no-warnings", "--js-runtimes", "node"]
         if flat_playlist:
-            playlist_end = max(1, min(50, int(playlist_end or 5)))
+            playlist_end = max(1, min(_YTDLP_MAX_PLAYLIST_END, int(playlist_end or _YTDLP_DEFAULT_PLAYLIST_END)))
             cmd.extend(["--flat-playlist", "--playlist-end", str(playlist_end), "--dump-single-json"])
         else:
             cmd.append("--dump-json")

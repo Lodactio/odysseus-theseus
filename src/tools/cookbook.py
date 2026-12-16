@@ -26,6 +26,10 @@ from src.tools._common import _parse_tool_args
 logger = logging.getLogger(__name__)
 
 
+# Default port for a cookbook-served model when none is given.
+_DEFAULT_SERVE_PORT = 8000
+
+
 def _string_arg(value: Any) -> str:
     return "" if value is None else str(value).strip()
 
@@ -578,7 +582,7 @@ def _cookbook_engine_from_model_info(repo_id: str, info: Optional[Dict[str, Any]
     return "vllm"
 
 
-def _cookbook_default_launch_cmd(repo_id: str, engine: str, *, port: int = 8000, info: Optional[Dict[str, Any]] = None, revision: Optional[str] = None) -> str:
+def _cookbook_default_launch_cmd(repo_id: str, engine: str, *, port: int = _DEFAULT_SERVE_PORT, info: Optional[Dict[str, Any]] = None, revision: Optional[str] = None) -> str:
     """Build a simple first-attempt command for a selected engine."""
     from src.model_trust import normalize_model_ref
 
@@ -586,7 +590,7 @@ def _cookbook_default_launch_cmd(repo_id: str, engine: str, *, port: int = 8000,
     safe_repo = ref.canonical
     rev_flag = f" --revision {ref.revision}" if ref.revision else ""
     engine = (engine or "vllm").lower()
-    port = int(port or 8000)
+    port = int(port or _DEFAULT_SERVE_PORT)
     if engine in {"mlx", "mlx-lm", "mlx_lm"}:
         return f"python3 -m mlx_lm.server --model {safe_repo} --host 0.0.0.0 --port {port}"
     if engine in {"mlx_image", "mlx-image", "mflux"}:
@@ -1632,7 +1636,7 @@ async def do_adopt_served_model(content: str, owner: Optional[str] = None) -> Di
     host = _string_arg(args.get("host") or args.get("remote_host"))
     sess = (args.get("tmux_session") or args.get("session_id") or "").strip()
     model = (args.get("model") or args.get("repo_id") or "").strip()
-    port = args.get("port") or 8000
+    port = args.get("port") or _DEFAULT_SERVE_PORT
     display_name = (args.get("name") or "").strip() or (model.split("/")[-1] if "/" in model else model)
     add_endpoint = args.get("add_endpoint", True)
     dry_run = bool(args.get("dry_run", False))

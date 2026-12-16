@@ -17,6 +17,8 @@ from typing import Optional, Dict, List, Tuple
 from src.model_context import get_context_length, DEFAULT_CONTEXT, is_local_endpoint
 from src.model_profiles import is_odysseus_merged_tools_model
 from src import model_customization
+from src.constants import DEFAULT_MAX_TOKENS as _DEFAULT_MAX_TOKENS
+from src.constants import DEFAULT_TEMPERATURE as _DEFAULT_TEMPERATURE
 from urllib.parse import urlparse
 
 logger = logging.getLogger(__name__)
@@ -181,8 +183,8 @@ async def _local_model_slot(target_url: str, model: str, workload: Optional[str]
 class LLMConfig:
     """Configuration constants for LLM operations."""
     DEFAULT_TIMEOUT = 30
-    DEFAULT_TEMPERATURE = 1.0
-    DEFAULT_MAX_TOKENS = 32768
+    DEFAULT_TEMPERATURE = _DEFAULT_TEMPERATURE  # single owner: src.constants
+    DEFAULT_MAX_TOKENS = _DEFAULT_MAX_TOKENS  # single owner: src.constants
     MAX_RETRIES = 3
     RETRY_DELAY = 0.5
     STREAM_TIMEOUT = 300

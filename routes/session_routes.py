@@ -24,6 +24,11 @@ from src.session_image_cleanup import _generated_image_path_for_cleanup, session
 from src.session_actions import is_session_recently_active
 from src.upload_handler import reserve_message_upload_references
 from src.tool_approval_scopes import sanitize_client_message_metadata
+from src.constants import REQUEST_TIMEOUT as _DEFAULT_REQUEST_TIMEOUT
+
+
+# Upper bound on the model-validation request made when a session changes model.
+_SESSION_MODEL_VALIDATION_MAX_TIMEOUT_SECONDS = 3.0
 
 
 def _sanitize_export_filename(name: str) -> str:
@@ -382,8 +387,8 @@ def setup_session_routes(
 ):
     """Setup session routes with the provided manager and config"""
 
-    REQUEST_TIMEOUT = config.get("REQUEST_TIMEOUT", 20)
-    SESSION_MODEL_VALIDATION_TIMEOUT = min(float(REQUEST_TIMEOUT or 20), 3.0)
+    REQUEST_TIMEOUT = config.get("REQUEST_TIMEOUT", _DEFAULT_REQUEST_TIMEOUT)
+    SESSION_MODEL_VALIDATION_TIMEOUT = min(float(REQUEST_TIMEOUT or _DEFAULT_REQUEST_TIMEOUT), _SESSION_MODEL_VALIDATION_MAX_TIMEOUT_SECONDS)
     OPENAI_API_KEY = config.get("OPENAI_API_KEY")
     SESSIONS_FILE = config.get("SESSIONS_FILE")
     

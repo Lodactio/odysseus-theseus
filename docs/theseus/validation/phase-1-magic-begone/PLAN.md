@@ -55,3 +55,10 @@ After the last batch: the focused harness-boundary tests named in the reconnaiss
 ## Progress
 
 Recorded per batch below as work lands: commit, files, before and after scanner counts, verification results, and anything not run.
+
+### MB1: duplicated defaults and fallbacks (F2, F4, F5)
+
+- Files: `mcp_servers/email_server.py`, `routes/codex_routes.py`, `routes/model_routes.py`, `routes/session_routes.py`, `routes/task/task_routes.py`, `src/agent_tools/web_tools.py`, `src/deep_research.py`, `src/llm_core.py`, `src/session_search.py`, `src/tools/cookbook.py`.
+- `LLMConfig.DEFAULT_TEMPERATURE` and `DEFAULT_MAX_TOKENS` now read from `src.constants` (single owner). `routes/session_routes.py` falls back to `src.constants.REQUEST_TIMEOUT`. In `mcp_servers/email_server.py` the tool-schema defaults and `arguments.get` fallbacks now share the function defaults' constants.
+- Scanner, changed files only: non-FINE numeric candidates 564 → 485; default/fallback duplicates 22 → 0. The remaining one is in `src/agent_tools/web_tools_prewave3.py` (F8, handed off).
+- Verification: AST equivalence SAME for all 10 files; `py_compile` passes; pyflakes messages unchanged; each module imports in a venv built from `requirements.txt`. Tests not run (deferred).
