@@ -173,3 +173,12 @@ Replacing the runtime `os.name` check with `core.platform_compat.IS_WINDOWS` is 
 - Seven tests pinned literal source text that is now a named constant (for example `"usable_vram = vram_gb * 0.90" in source`). Each now asserts the new expression and the constant's value, so the pinned number is still checked.
 - `scripts/generate_env_reference.py` now renders `str(NAMED_NUMBER)` env defaults as the string they evaluate to, so `website/configuration-reference.md` is unchanged.
 - Findings from two read-only audits (squashed limits, split values) are in [FINDINGS.md](FINDINGS.md), grouped into the five categories the owner asked for.
+
+### MB14: implicit contracts (statuses, urgency tiers, tool names)
+
+- Status vocabularies shared across files now have one owner per store, as plain `str` constants plus a frozenset of the store's states (plain strings, not `Enum`, so set membership and hashing are unchanged): shell jobs in `src/bg_jobs.py`; research jobs in `src/research_handler.py`; cookbook tasks in new `src/cookbook_states.py`; skill lifecycle in `services/memory/skill_lifecycle.py`; scheduled tasks and runs in new `src/task_states.py` (import-free, used by `core/database.py` column defaults). Importers spell sets out from the imported constants.
+- Email urgency tiers 0–3 are named in `src/builtin_actions.py`.
+- Tool names: instead of replacing several hundred readable literals with constants, `tests/test_tool_name_vocabulary.py` checks that every string compared against a tool-name expression is a registered tool or a listed alias with its reason. It found no misspellings.
+- One cookbook site kept its literal because a test pins the source text.
+- Verification: checker SAME for every file; pyflakes unchanged apart from line numbers; every module imports; full suite identical to the baseline (same failing test ids, all environmental).
+- Inconsistencies found are recorded under I2 in [FINDINGS.md](FINDINGS.md).
