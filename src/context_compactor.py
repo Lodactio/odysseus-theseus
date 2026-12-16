@@ -10,13 +10,13 @@ import logging
 import re
 from typing import Any, Dict, List, Optional
 
-from src.llm_timeouts import quick_llm_timeout
+from src.llm_timeouts import background_llm_timeout
 from src.model_context import estimate_text_tokens, get_context_length, estimate_tokens
 from src.llm_core import llm_call_async
 from src.endpoint_resolver import resolve_endpoint
 from src.utility_effort import effort_for_call
 from src.settings import get_setting
-from core.models import ChatMessage
+from core.models import COMPACTION_RECORD_KEY, ChatMessage
 
 logger = logging.getLogger(__name__)
 
@@ -25,7 +25,8 @@ _DEFAULT_MAX_IMAGES = 8
 _DEFAULT_KEEP_IMAGE_TURNS = 2
 _MIN_TRUNCATION_TOKEN_BUDGET = 32
 _MAX_TRUNCATED_SYSTEM_CHARS = 2000
-# Conversation compaction (summary) call.
+# Conversation compaction (summary) call. Its timeout is a background-class
+# LLM call (background_llm_timeout_seconds); 30 s is only the floor.
 _MIN_MESSAGES_TO_COMPACT = 4
 _COMPACT_TEMPERATURE = 0.2
 _COMPACT_TIMEOUT_SECONDS = 30
@@ -719,12 +720,18 @@ async def maybe_compact(
             )
         return compacted, context_length, changed
 
-    # Split into system preface and conversation
+    # Split into system preface and conversation. Earlier compaction summaries
+    # are folded into the new summary instead of being kept beside it, so the
+    # model sees one summary however often a chat is compacted.
     system_msgs = []
+    prior_summaries = []
     convo_msgs = []
     for msg in messages:
         if msg.get("role") == "system":
-            system_msgs.append(msg)
+            if _is_prior_summary(msg):
+                prior_summaries.append(msg)
+            else:
+                system_msgs.append(msg)
         else:
             convo_msgs.append(msg)
 
@@ -736,17 +743,21 @@ async def maybe_compact(
     older = convo_msgs[:split_point]
     recent = convo_msgs[split_point:]
 
-    # Build the text to summarize
+    # Build the text to summarize: the previous summary (whole; it is already
+    # bounded by SUMMARY_MAX_TOKENS) followed by the older half.
     convo_text = "\n".join(
-        f"{msg.get('role', 'user').upper()}: {_content_as_text(msg.get('content'))[:2000]}"
-        for msg in older
+        [
+            f"PREVIOUS SUMMARY: {_content_as_text(msg.get('content'))}"
+            for msg in prior_summaries
+        ]
+        + [
+            f"{msg.get('role', 'user').upper()}: {_content_as_text(msg.get('content'))[:2000]}"
+            for msg in older
+        ]
     )
 
-    # Count prior compactions from existing summary messages
-    compaction_count = sum(
-        1 for m in system_msgs
-        if "[Conversation summary" in m.get("content", "")
-    )
+    compaction_count = _prior_compaction_count(prior_summaries)
+    covers_through_id = _last_stored_message_id(older)
 
     # Use utility model if configured, otherwise fall back to session model
     util_url, util_model, util_headers = resolve_endpoint(
@@ -761,7 +772,7 @@ async def maybe_compact(
     compact_headers = util_headers if util_url else headers
 
     prompt = SELF_SUMMARY_SYSTEM_PROMPT.replace(
-        "{count}", str(len(older))
+        "{count}", str(len(older) + len(prior_summaries))
     ).replace(
         "{n}", str(compaction_count + 1)
     )
@@ -778,7 +789,7 @@ async def maybe_compact(
             temperature=_COMPACT_TEMPERATURE,
             max_tokens=SUMMARY_MAX_TOKENS,
             headers=compact_headers,
-            timeout=quick_llm_timeout(_COMPACT_TIMEOUT_SECONDS, compact_url),
+            timeout=background_llm_timeout(_COMPACT_TIMEOUT_SECONDS, compact_url),
             reasoning_effort=effort_for_call(compact_url, compact_model, owner, session),
         )
     except Exception as e:
@@ -806,10 +817,19 @@ async def maybe_compact(
             "split_point": split_point,
             "summary": summary,
             "system_msg_count": len(system_msgs),
+            "covers_through_id": covers_through_id,
+            "compaction_number": compaction_count + 1,
             "applied": False,
         })
     if persist:
-        _update_session_history(session, split_point, summary, system_msg_count=len(system_msgs))
+        _update_session_history(
+            session,
+            split_point,
+            summary,
+            system_msg_count=len(system_msgs),
+            covers_through_id=covers_through_id,
+            compaction_number=compaction_count + 1,
+        )
         if compaction_state is not None:
             compaction_state["applied"] = True
 
@@ -839,11 +859,15 @@ def apply_compaction_state(session, compaction_state: Optional[Dict[str, Any]]) 
     system_msg_count = state.get("system_msg_count", 0)
     if not isinstance(summary, str) or not isinstance(split_point, int):
         return False
+    covers_through_id = state.get("covers_through_id")
+    compaction_number = state.get("compaction_number")
     _update_session_history(
         session,
         split_point,
         summary,
         system_msg_count=system_msg_count if isinstance(system_msg_count, int) else 0,
+        covers_through_id=covers_through_id if isinstance(covers_through_id, str) else None,
+        compaction_number=compaction_number if isinstance(compaction_number, int) else None,
     )
     state["applied"] = True
     return True
@@ -867,41 +891,129 @@ def apply_compaction_state_for_session(
     return apply_compaction_state(session, compaction_state) if session else False
 
 
-def _update_session_history(session, split_point: int, summary: str,
-                            system_msg_count: int = 0):
-    """Update the in-memory session history after compaction.
+def _is_prior_summary(message: Dict) -> bool:
+    """A conversation summary already present in the prompt."""
+    metadata = message.get("metadata") if isinstance(message, dict) else None
+    if isinstance(metadata, dict) and metadata.get("compacted") is True:
+        return True
+    content = message.get("content") if isinstance(message, dict) else None
+    return isinstance(content, str) and content.lstrip().startswith("[Conversation summary")
 
-    `split_point` is the index in `convo_msgs` (system-stripped). The
-    in-memory `session.history` includes leading system messages, so the
-    actual recent-history slice starts at `system_msg_count + split_point`.
-    Prepending `session.history[:system_msg_count]` to the new history
-    preserves persona, preset, and RAG system messages that would
-    otherwise be dropped.
+
+def _prior_compaction_count(prior_summaries: List[Dict]) -> int:
+    """How many compactions the summaries in the prompt already represent."""
+    count = 0
+    for message in prior_summaries:
+        metadata = message.get("metadata") if isinstance(message, dict) else None
+        record = metadata.get(COMPACTION_RECORD_KEY) if isinstance(metadata, dict) else None
+        number = record.get("number") if isinstance(record, dict) else None
+        count = max(count, number if isinstance(number, int) and number > 0 else 1)
+    return count
+
+
+def _last_stored_message_id(messages: List[Dict]) -> Optional[str]:
+    """``_db_id`` of the last message in ``messages`` that came from storage."""
+    for message in reversed(messages):
+        metadata = message.get("metadata") if isinstance(message, dict) else None
+        row_id = metadata.get("_db_id") if isinstance(metadata, dict) else None
+        if isinstance(row_id, str) and row_id:
+            return row_id
+    return None
+
+
+def build_compaction_record(
+    summary: str,
+    *,
+    summarized_count: int,
+    covers_through_id: Optional[str] = None,
+    compaction_number: Optional[int] = None,
+    metadata: Optional[Dict[str, Any]] = None,
+) -> ChatMessage:
+    """The stored summary record that marks a compaction boundary.
+
+    It is inserted into the transcript right after the last summarized
+    message; ``Session.model_history`` shows the model this record plus the
+    messages after it, while the transcript itself keeps every message.
+    """
+    record_meta = dict(metadata or {})
+    record_meta.update({
+        "compacted": True,
+        "summarized_count": summarized_count,
+        COMPACTION_RECORD_KEY: {
+            "version": 1,
+            "number": compaction_number if isinstance(compaction_number, int) and compaction_number > 0 else 1,
+            "covers_through_id": covers_through_id,
+        },
+    })
+    return ChatMessage(
+        role="system",
+        content=f"[Conversation summary]\n{normalize_compaction_summary(summary)}",
+        metadata=record_meta,
+    )
+
+
+def _compaction_boundary(session, split_point: int, system_msg_count: int,
+                         covers_through_id: Optional[str]) -> Optional[int]:
+    """Index in ``session.history`` where the compaction record belongs."""
+    history = session.history
+    if covers_through_id:
+        for index, message in enumerate(history):
+            metadata = getattr(message, "metadata", None)
+            if isinstance(metadata, dict) and metadata.get("_db_id") == covers_through_id:
+                return index + 1
+        return None
+    # No stored id in the summarized half (unsaved/in-memory messages): fall
+    # back to the positional estimate, measured on the model view.
+    view = session.model_history() if hasattr(session, "model_history") else list(history)
+    effective_split = system_msg_count + split_point
+    if effective_split >= len(view):
+        return None
+    first_recent = view[effective_split]
+    for index, message in enumerate(history):
+        if message is first_recent:
+            return index
+    return None
+
+
+def _update_session_history(session, split_point: int, summary: str,
+                            system_msg_count: int = 0,
+                            covers_through_id: Optional[str] = None,
+                            compaction_number: Optional[int] = None):
+    """Record a compaction in the session without deleting stored messages.
+
+    A summary record is inserted right after the last summarized message
+    (located by its stored ``_db_id``; positional fallback for unsaved
+    messages). The model then sees system messages + that summary + the
+    messages after it (``Session.model_history``); UI, export, search and
+    recall keep the full transcript. Nothing is recorded when no stored
+    message follows the boundary.
     """
     if not session or not hasattr(session, "history"):
         return
 
-    effective_split = system_msg_count + split_point
-    if effective_split >= len(session.history):
+    boundary = _compaction_boundary(session, split_point, system_msg_count, covers_through_id)
+    if boundary is None or boundary >= len(session.history):
         return
 
-    # Keep the recent messages, prepend summary AND the leading system
-    # messages so the system prompt survives compaction.
-    system_prefix = list(session.history[:system_msg_count])
-    recent_history = session.history[effective_split:]
-    summary = normalize_compaction_summary(summary)
-    summary_msg = ChatMessage(
-        role="system",
-        content=f"[Conversation summary]\n{summary}",
-        metadata={"compacted": True, "summarized_count": split_point},
+    record = build_compaction_record(
+        summary,
+        summarized_count=split_point,
+        covers_through_id=covers_through_id,
+        compaction_number=compaction_number,
     )
-    new_history = system_prefix + [summary_msg] + recent_history
     try:
         from core.models import get_session_manager_instance
         manager = get_session_manager_instance()
     except Exception:
         manager = None
     if manager and getattr(session, "id", None):
-        if manager.replace_messages(session.id, new_history):
-            return
-    session.history = new_history
+        try:
+            if manager.insert_message_at(session.id, boundary, record):
+                if not any(message is record for message in session.history):
+                    # The manager holds a different cached object; keep the
+                    # caller's copy consistent with what was stored.
+                    session.history.insert(boundary, record)
+                return
+        except Exception:
+            logger.warning("Could not store compaction record", exc_info=True)
+    session.history.insert(boundary, record)

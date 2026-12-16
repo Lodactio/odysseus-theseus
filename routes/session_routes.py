@@ -10,7 +10,7 @@ from fastapi import APIRouter, Form, HTTPException, Response, Request, Depends, 
 import logging
 
 from core.session_manager import SessionManager
-from core.models import ChatMessage
+from core.models import ChatMessage, compaction_view
 from src.llm_timeouts import background_llm_timeout
 from src.request_models import SessionResponse
 from core.database import Session as DbSession, SessionLocal, Document, GalleryImage, utcnow_naive
@@ -1292,16 +1292,23 @@ def setup_session_routes(
             raise HTTPException(404, f"Session {session_id} not found")
         _reject_compact_during_active_run(session_id)
 
-        history = list(session.history or [])
+        # Compact what the model sees (earlier summary + messages after it);
+        # the stored transcript keeps every message.
+        history = compaction_view(list(session.history or []))
         if len(history) < _MIN_MESSAGES_TO_COMPACT:
             raise HTTPException(400, "Not enough messages to compact")
 
         # Keep a small recent tail verbatim. The prior half-chat/20-message
         # tail made manual compaction look like it did nothing on normal chats.
         recent_keep = min(_COMPACT_KEEP_MAX, max(_COMPACT_KEEP_MIN, len(history) // 4))
-        older = history[:-recent_keep]
-        recent = history[-recent_keep:]
-        if not older:
+        split = len(history) - recent_keep
+        # The kept tail must start at a conversation message so the new
+        # summary record lands after any earlier one.
+        while split < len(history) and _message_role(history[split]) == "system":
+            split += 1
+        older = history[:split]
+        recent = history[split:]
+        if not older or not recent:
             raise HTTPException(400, "Nothing old enough to compact")
 
         from src.context_compactor import SELF_SUMMARY_SYSTEM_PROMPT
@@ -1322,10 +1329,23 @@ def setup_session_routes(
         if not url or not model:
             raise HTTPException(400, "No model configured for compaction")
 
-        prior_compactions = sum(
-            1 for m in history
-            if _message_metadata(m).get("compacted") or "[Conversation summary" in _message_text(m)
+        from src.context_compactor import (
+            _is_prior_summary,
+            _last_stored_message_id,
+            _prior_compaction_count,
+            build_compaction_record,
         )
+        def _as_dict(message) -> dict:
+            return {
+                "role": _message_role(message),
+                "content": _message_text(message),
+                "metadata": _message_metadata(message),
+            }
+
+        prior_compactions = _prior_compaction_count([
+            _as_dict(m) for m in history
+            if _message_role(m) == "system" and _is_prior_summary(_as_dict(m))
+        ])
         prompt = SELF_SUMMARY_SYSTEM_PROMPT.replace(
             "{count}", str(len(older))
         ).replace(
@@ -1350,18 +1370,23 @@ def setup_session_routes(
             logger.error("Manual compaction failed: %s", e)
             raise HTTPException(500, "Compaction failed")
 
-        summary_msg = ChatMessage(
-            role="system",
-            content=f"[Conversation summary]\n{summary}",
-            metadata={
-                "compacted": True,
-                "summarized_count": len(older),
-                "timestamp": utcnow_naive().isoformat(),
-            },
+        summary_msg = build_compaction_record(
+            summary,
+            summarized_count=len(older),
+            covers_through_id=_last_stored_message_id([_as_dict(m) for m in older]),
+            compaction_number=prior_compactions + 1,
+            metadata={"timestamp": utcnow_naive().isoformat()},
         )
-        new_history = [summary_msg] + recent
-        if not session_manager.replace_messages(session_id, new_history):
+        # Insert the record just before the first kept message; nothing is
+        # deleted from the stored transcript.
+        boundary = next(
+            (index for index, message in enumerate(session.history) if message is recent[0]),
+            None,
+        )
+        if boundary is None or not session_manager.insert_message_at(session_id, boundary, summary_msg):
             raise HTTPException(500, "Failed to save compacted history")
+        session = session_manager.get_session(session_id)
+        new_history = compaction_view(list(session.history or []))
 
         # Rough token estimate of the compacted history so clients can
         # refresh their context-pressure display without waiting for the
@@ -1374,7 +1399,7 @@ def setup_session_routes(
             "ok": True,
             "summarized": len(older),
             "kept": len(recent),
-            "message_count": len(new_history),
+            "message_count": len(session.history),
             "context_tokens_estimate": context_tokens_estimate,
         }
 
@@ -1599,7 +1624,8 @@ def setup_session_routes(
                                         fallback_headers=headers, owner=user),
                 [{"role": "user", "content": prompt}],
                 temperature=_MERGE_TEMPERATURE, max_tokens=_MERGE_MAX_TOKENS, timeout=background_llm_timeout(_MERGE_TIMEOUT_SECONDS, url),
-                reasoning_effort=effort_for_call(url, model, user))
+                reasoning_effort=effort_for_call(url, model, user),
+                health_owner=user)
             logger.info(f"Auto-sort raw response ({len(raw)} chars): {raw[:300]}")
             # Extract JSON from response — handle markdown fences, leading text,
             # reasoning-model <think> blocks, and trailing commas.

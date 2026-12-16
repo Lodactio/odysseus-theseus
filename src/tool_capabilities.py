@@ -767,6 +767,119 @@ def capabilities_for_action(tool_name: Any, content: Any) -> ToolCapabilities:
     )
 
 
+class ApprovalTier(str, Enum):
+    """How far one approval of a gated action may reach.
+
+    ``SCOPED`` actions may ride a task-wide or chat-wide grant. ``EACH_CALL``
+    actions never do: every call that reaches the approval gate needs its own
+    approval, whatever scope the user picked for an earlier card.
+    """
+
+    SCOPED = "scoped"
+    EACH_CALL = "each_call"
+
+
+# Fixed security constants: the built-in each-call set cannot be narrowed by a
+# setting. Effects are taken from the concrete action, so ``manage_notes``
+# ``delete`` is each-call while ``manage_notes`` ``add`` is not.
+EACH_CALL_APPROVAL_EFFECTS = frozenset(
+    {
+        ToolEffect.ADMIN_CHANGE,
+        ToolEffect.DESTRUCTIVE,
+    }
+)
+# Irreversible actions whose effect lands outside Odysseus but that the effect
+# model files under EXTERNAL_SIDE_EFFECT together with reversible mailbox
+# housekeeping (archive, mark read).
+EACH_CALL_APPROVAL_TOOLS = frozenset(
+    {
+        "bulk_email",
+        "reply_to_email",
+        "send_email",
+    }
+)
+
+# User-extendable list of extra tool names (exact names, including MCP names
+# such as ``mcp__server__tool``). It can only add tools to the each-call tier.
+TOOL_CONFIRM_EVERY_CALL_SETTING = "tool_confirm_every_call"
+DEFAULT_TOOL_CONFIRM_EVERY_CALL: tuple[str, ...] = ()
+_MAX_CONFIRM_EVERY_CALL_ENTRIES = 256
+_MAX_CONFIRM_EVERY_CALL_NAME_CHARS = 512
+
+
+def _setting(key: str, default: Any) -> Any:
+    try:
+        from src.settings import get_setting
+
+        return get_setting(key, default)
+    except Exception:
+        return default
+
+
+def user_confirm_every_call_tools() -> frozenset[str]:
+    """Extra each-call tool names from settings; malformed entries are ignored.
+
+    Accepts a list of names or one comma/newline separated string.
+    """
+    raw = _setting(TOOL_CONFIRM_EVERY_CALL_SETTING, DEFAULT_TOOL_CONFIRM_EVERY_CALL)
+    if isinstance(raw, str):
+        raw = re.split(r"[,\n]", raw)
+    if not isinstance(raw, (list, tuple, set, frozenset)):
+        return frozenset()
+    names: set[str] = set()
+    for item in raw:
+        if not isinstance(item, str):
+            continue
+        name = item.strip()
+        if not name or len(name) > _MAX_CONFIRM_EVERY_CALL_NAME_CHARS:
+            continue
+        names.add(name)
+        if len(names) >= _MAX_CONFIRM_EVERY_CALL_ENTRIES:
+            break
+    return frozenset(names)
+
+
+def _bare_tool_name(tool_name: str) -> str:
+    if tool_name.startswith("mcp__email__"):
+        bare_name = tool_name[len("mcp__email__"):]
+        if bare_name in BUILTIN_EMAIL_TOOLS:
+            return bare_name
+    return tool_name
+
+
+def approval_tier_for_action(tool_name: Any, content: Any = None) -> ApprovalTier:
+    """Return the approval tier of one concrete call.
+
+    Unknown tools keep the scoped tier: they are classified with every effect
+    only to fail closed at the gate, and treating all of them as each-call
+    would end task grants for every undeclared MCP tool. Owners can name such
+    tools in the ``tool_confirm_every_call`` setting.
+    """
+    if not isinstance(tool_name, str) or not tool_name.strip():
+        return ApprovalTier.SCOPED
+    name = tool_name.strip()
+    bare_name = _bare_tool_name(name)
+    if bare_name in EACH_CALL_APPROVAL_TOOLS:
+        return ApprovalTier.EACH_CALL
+    extra = user_confirm_every_call_tools()
+    if name in extra or bare_name in extra:
+        return ApprovalTier.EACH_CALL
+    capabilities = capabilities_for_action(name, content)
+    if capabilities.known and capabilities.effects & EACH_CALL_APPROVAL_EFFECTS:
+        return ApprovalTier.EACH_CALL
+    return ApprovalTier.SCOPED
+
+
+def requires_each_call_approval(tool_name: Any, content: Any = None) -> bool:
+    return approval_tier_for_action(tool_name, content) is ApprovalTier.EACH_CALL
+
+
+def _approval_gate_disabled_by_admin() -> bool:
+    # ``tool_approval_mode=off`` turns the whole gate off, like the
+    # ODYSSEUS_TOOL_APPROVAL_GATE=0 switch; it is not a per-chat grant.
+    return str(_setting("tool_approval_mode", "ask") or "").strip().lower() == "off"
+
+
 def tool_result_is_successful(result: Any) -> bool:
     """Return whether a result actually introduced successful tool output."""
     return bool(
@@ -1298,7 +1411,12 @@ class ToolRunSecurityContext:
             )
         if not TOOL_APPROVAL_GATE_ENABLED:
             return ToolGateDecision(True)
-        if self.approval_gate_bypassed:
+        if self.approval_gate_bypassed and (
+            _approval_gate_disabled_by_admin()
+            or not requires_each_call_approval(tool_name, content)
+        ):
+            # A task or chat grant never covers an each-call action: it falls
+            # through to the gate below and asks again if the run is tainted.
             return ToolGateDecision(True)
         if isinstance(tool_name, str) and tool_name in self.unattended_tools:
             return ToolGateDecision(True)

@@ -33,6 +33,24 @@ def setup_diagnostics_routes(
         from src.service_health import collect_service_health
         return await collect_service_health(rag_manager, memory_vector)
 
+    @router.get("/api/diagnostics/utility-models")
+    async def get_utility_model_health(request: Request) -> Dict[str, Any]:
+        """Read-only health of the routes that run background (utility-chain)
+        jobs: healthy / degraded / isolated, with reason and last error class.
+        In-memory, this process only; reading never changes the state."""
+        require_admin(request)
+        from src.utility_model_health import health, Thresholds
+        limits = Thresholds.from_settings()
+        return {
+            "thresholds": {
+                "window": limits.window,
+                "warn_failures": limits.warn_failures,
+                "isolate_failures": limits.isolate_failures,
+                "retry_seconds": limits.retry_seconds,
+            },
+            "models": health.snapshot(),
+        }
+
     @router.get("/api/diagnostics/logs")
     async def get_diagnostics_logs(request: Request, limit: int = _DEFAULT_LOG_LIMIT) -> Dict[str, Any]:
         require_admin(request)

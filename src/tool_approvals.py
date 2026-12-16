@@ -24,7 +24,11 @@ from src.tool_approval_scopes import (
     ToolApprovalScope,
     scope_for_decision,
 )
-from src.tool_capabilities import ToolCapabilities, capabilities_for_action
+from src.tool_capabilities import (
+    ToolCapabilities,
+    capabilities_for_action,
+    requires_each_call_approval,
+)
 from src.agent_runtime.authority import RequestAuthority
 
 if TYPE_CHECKING:
@@ -192,6 +196,51 @@ class PendingToolApproval:
     owned_operation: BoundOwnedOperation | None = None
     process_operation: BoundProcessOperation | None = None
     browser_operation: BoundBrowserOperation | None = None
+    # Each-call tier (destructive/admin/outbound actions, plus the owner's
+    # ``tool_confirm_every_call`` list), fixed when the card is created. Such
+    # an approval never widens into a task or chat-session grant.
+    confirm_each_call: bool = False
+
+    def allowed_scopes(self) -> tuple[ToolApprovalScope, ...]:
+        if self.confirm_each_call:
+            return (ToolApprovalScope.SINGLE_ACTION,)
+        return (ToolApprovalScope.TASK, ToolApprovalScope.CHAT_SESSION)
+
+    def _approve_options(self) -> list[dict[str, str]]:
+        if self.confirm_each_call:
+            # ``approve_task`` is the wire value that never stamps a chat
+            # grant; the store downgrades it to one action for this card.
+            return [
+                {
+                    "label": "Allow this action only",
+                    "value": TASK_APPROVAL_DECISION,
+                    "description": (
+                        "Execute only the sealed action. This kind of action "
+                        "always asks again, so later calls in this task or chat "
+                        "need their own approval."
+                    ),
+                },
+            ]
+        return [
+            {
+                "label": "Allow for this task",
+                "value": TASK_APPROVAL_DECISION,
+                "description": (
+                    "Execute the sealed action and allow every otherwise-gated "
+                    "action needed to finish this request. Current tool, account, "
+                    "workspace, and sandbox restrictions still apply."
+                ),
+            },
+            {
+                "label": "Allow for this chat session",
+                "value": CHAT_SESSION_APPROVAL_DECISION,
+                "description": (
+                    "Execute the sealed action and stop asking at this gate for "
+                    "later requests in this chat. Current tool, account, workspace, "
+                    "and sandbox restrictions still apply."
+                ),
+            },
+        ]
 
     def public_payload(self, *, reason: str | None = None) -> dict[str, Any]:
         return {
@@ -206,25 +255,11 @@ class PendingToolApproval:
                 "Untrusted context influenced this run, so continuing with "
                 "otherwise-gated actions needs your explicit approval."
             ),
+            # Display hint only; the store enforces the tier on consume.
+            "confirm_each_call": self.confirm_each_call,
+            "allowed_scopes": [scope.value for scope in self.allowed_scopes()],
             "options": [
-                {
-                    "label": "Allow for this task",
-                    "value": TASK_APPROVAL_DECISION,
-                    "description": (
-                        "Execute the sealed action and allow every otherwise-gated "
-                        "action needed to finish this request. Current tool, account, "
-                        "workspace, and sandbox restrictions still apply."
-                    ),
-                },
-                {
-                    "label": "Allow for this chat session",
-                    "value": CHAT_SESSION_APPROVAL_DECISION,
-                    "description": (
-                        "Execute the sealed action and stop asking at this gate for "
-                        "later requests in this chat. Current tool, account, workspace, "
-                        "and sandbox restrictions still apply."
-                    ),
-                },
+                *self._approve_options(),
                 {
                     "label": "Deny",
                     "value": DENY_APPROVAL_DECISION,
@@ -522,6 +557,7 @@ class ToolApprovalStore:
             owned_operation=owned_operation,
             process_operation=process_operation,
             browser_operation=browser_operation,
+            confirm_each_call=requires_each_call_approval(tool_name, content),
         )
         with self._lock:
             self._purge_expired_locked(now)
@@ -590,7 +626,9 @@ class ToolApprovalStore:
         scope = scope_for_decision(normalized_decision)
         if scope is None:
             return None
-        if not allow_continuation:
+        if not allow_continuation or self._confirm_each_call(pending):
+            # Whatever the client sent, an each-call action is approved for
+            # itself only and the gate stays armed behind it.
             return ExactToolApproval(
                 pending,
                 scope=ToolApprovalScope.SINGLE_ACTION,
@@ -600,6 +638,14 @@ class ToolApprovalStore:
             pending,
             scope=scope,
             allow_remaining_actions=True,
+        )
+
+    @staticmethod
+    def _confirm_each_call(pending: PendingToolApproval) -> bool:
+        # Re-derive as well, so a tool the owner added to the each-call list
+        # after the card was shown is not widened by a stale card.
+        return pending.confirm_each_call or requires_each_call_approval(
+            pending.tool_name, pending.content
         )
 
     def peek(self, approval_id: Any) -> PendingToolApproval | None:

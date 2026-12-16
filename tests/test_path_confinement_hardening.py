@@ -168,6 +168,27 @@ def test_confine_windows_case_variant_exact_root_and_posix_strictness(monkeypatc
         "data\\mcp_oauth\\tokens.json",
         "data\\auth.json.",
         "data\\SESSIONS.JSON ",
+        "/home/u/.aws/credentials",
+        "/home/u/.AWS/config",
+        "/home/u/.azure/msal_token_cache.json",
+        "/home/u/.kube/config",
+        "/home/u/.docker/config.json",
+        "/home/u/.config/gcloud/application_default_credentials.json",
+        "/home/u/.config/gcloud",
+        "/home/u/.config/gh/hosts.yml",
+        "/home/u/.config/git/credentials",
+        "/workspace/.npmrc",
+        "/home/u/.pypirc",
+        "/home/u/.netrc",
+        "/home/u/.git-credentials",
+        "/workspace/deploy/server.pem",
+        "/workspace/tls/server.KEY",
+        "/workspace/certs/client.p12",
+        "/workspace/certs/client.pfx",
+        "/workspace/vault.kdbx",
+        "C:\\Users\\alice\\.aws\\credentials",
+        "C:\\Users\\alice\\.docker\\config.json",
+        "/workspace/server.pem.",
     ],
 )
 def test_sensitive_path_policy_blocks_app_secret_stores_and_foreign_separators(sensitive_path):
@@ -181,3 +202,24 @@ def test_sensitive_path_policy_allows_env_example_and_normal_files():
 
     assert _is_sensitive_path("/workspace/.env.example") is False
     assert _is_sensitive_path("/workspace/src/main.py") is False
+
+
+@pytest.mark.parametrize(
+    "ordinary_path",
+    [
+        "/workspace/.docker/daemon.json",
+        "/workspace/docker/config.json",
+        "/workspace/.config/gh/config.yml",
+        "/workspace/.config/git/ignore",
+        "/workspace/certs/server.crt",
+        "/workspace/.ssh_notes.md",
+        "/workspace/keys.py",
+        "/workspace/pem/readme.md",
+        "/workspace/api.key.md",
+        "/workspace/credentials.md",
+    ],
+)
+def test_sensitive_path_policy_keeps_neighbouring_ordinary_files(ordinary_path):
+    from src.agent_runtime.path_policy import _is_sensitive_path
+
+    assert _is_sensitive_path(ordinary_path) is False

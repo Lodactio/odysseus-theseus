@@ -160,6 +160,28 @@ DEFAULT_SETTINGS = {
     # Wall clock for one agent bash command (python keeps at least 1 hour).
     "agent_command_timeout_seconds": 120,
     "auto_compact_threshold_percent": 85,
+    # Model request retries (src/llm_retry.py). Attempts include the first
+    # one. Overload, 5xx and connection errors wait base * 2^n (capped, with
+    # jitter); HTTP 429 waits the rate-limit delay (at most 2 attempts); quota
+    # and billing errors are never retried. A longer Retry-After fails at once.
+    "llm_retry_max_attempts": 3,
+    "llm_retry_base_delay_seconds": 2.0,
+    "llm_retry_max_delay_seconds": 30.0,
+    "llm_rate_limit_retry_delay_seconds": 15.0,
+    # Longest one MCP tool call may run (src/mcp_manager.py); 0 = no limit.
+    # Failed or timed-out MCP calls are never repeated automatically.
+    "mcp_call_timeout_seconds": 1800,
+    # Utility model health (src/utility_model_health.py): failures among the
+    # last N background calls that mark a utility model degraded (notify) or
+    # isolated (tried last until the retry time).
+    "utility_health_window": 10,
+    "utility_health_warn_failures": 3,
+    "utility_health_isolate_failures": 5,
+    "utility_health_retry_seconds": 60,
+    # Extra tool names that need approval on every call after untrusted
+    # content, even with a task- or chat-wide grant (src/tool_capabilities.py).
+    # Built-in destructive, admin and email-sending actions always do.
+    "tool_confirm_every_call": [],
     # Extra directory roots that read_file / write_file may access, in
     # addition to the built-in project data/ and system temp dirs. Each
     # entry is an absolute path. Sensitive subpaths (.ssh, .gnupg, shell

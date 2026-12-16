@@ -34,6 +34,40 @@ def browser_mcp_call_timeout() -> float:
         return 90.0
     return value if value > 0 else 90.0
 
+
+# Per-call upper bound for every MCP server (setting ``mcp_call_timeout_seconds``).
+# A backstop against hung servers, generous enough for slow tools such as image
+# generation on modest hardware. 0 disables the limit.
+DEFAULT_MCP_CALL_TIMEOUT_SECONDS = 1800.0
+_MCP_CALL_TIMEOUT_MAX_SECONDS = 86400.0
+
+
+def mcp_call_timeout() -> Optional[float]:
+    """Upper bound for one MCP tool call on any server, or None for no limit."""
+    try:
+        from src.settings import get_setting
+
+        raw = get_setting("mcp_call_timeout_seconds", DEFAULT_MCP_CALL_TIMEOUT_SECONDS)
+    except Exception:
+        raw = DEFAULT_MCP_CALL_TIMEOUT_SECONDS
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        value = DEFAULT_MCP_CALL_TIMEOUT_SECONDS
+    if value != value or value < 0:  # NaN or negative: fall back to the default
+        value = DEFAULT_MCP_CALL_TIMEOUT_SECONDS
+    if value == 0:
+        return None
+    return min(value, _MCP_CALL_TIMEOUT_MAX_SECONDS)
+
+
+def _not_repeated_error(qualified_name: str, what: str) -> str:
+    return (
+        f"MCP call {qualified_name} {what} The call was not repeated and its "
+        "effect is unknown (it may or may not have run); check the current "
+        "state before retrying."
+    )
+
 def _format_mcp_connection_error(name: str, command: str = "", args: Optional[List[str]] = None, error: Exception = None) -> str:
     """Return a user-actionable MCP connection error message."""
     args = args or []
@@ -665,11 +699,14 @@ class McpManager:
             return {"error": "MCP resource binding changed", "exit_code": 1,
                     "failure_kind": "resource_identity_denied"}
 
+        general_limit = mcp_call_timeout()
         try:
             if server_id == BROWSER_MCP_SERVER_ID:
                 # The shared Playwright browser must not hold a turn forever.
                 # The call is abandoned, not retried: page state is unknown.
                 limit = browser_mcp_call_timeout()
+                if general_limit is not None:
+                    limit = min(limit, general_limit)
                 try:
                     return await asyncio.wait_for(
                         self._do_call(session, tool_name, arguments), timeout=limit
@@ -684,28 +721,51 @@ class McpManager:
                         ),
                         "exit_code": 1,
                     }
-            result = await self._do_call(session, tool_name, arguments)
-        except Exception as e:
-            # Auto-reconnect for builtin servers whose subprocess may have died
-            if bound_backend is None and self.is_builtin(server_id):
-                logger.warning(f"MCP call failed for {qualified_name}, attempting reconnect: {e}")
-                reconnected = await self._reconnect_builtin(server_id)
-                if reconnected:
-                    session = self._sessions.get(server_id)
-                    if session:
-                        try:
-                            result = await self._do_call(session, tool_name, arguments)
-                        except Exception as e2:
-                            logger.error(f"MCP tool call failed after reconnect: {qualified_name}: {e2}")
-                            return {"error": str(e2), "exit_code": 1}
-                    else:
-                        return {"error": f"Reconnected but no session for {server_id}", "exit_code": 1}
-                else:
-                    logger.error(f"MCP reconnect failed for {server_id}")
-                    return {"error": f"MCP server crashed and reconnect failed: {server_id}", "exit_code": 1}
+            if general_limit is None:
+                result = await self._do_call(session, tool_name, arguments)
             else:
-                logger.error(f"MCP tool call failed: {qualified_name}: {e}")
-                return {"error": str(e), "exit_code": 1}
+                try:
+                    result = await asyncio.wait_for(
+                        self._do_call(session, tool_name, arguments), timeout=general_limit
+                    )
+                except asyncio.TimeoutError:
+                    # Abandoned, never repeated: the server may have acted.
+                    logger.warning("MCP call %s timed out after %ss", qualified_name, general_limit)
+                    return {
+                        "error": _not_repeated_error(
+                            qualified_name, f"timed out after {general_limit:g}s."
+                        ),
+                        "exit_code": 1,
+                    }
+        except Exception as e:
+            # A builtin server whose subprocess died is restarted so the next
+            # call works, but this call is never repeated automatically: the
+            # request may already have reached the server and performed a
+            # write. "Not yet sent" cannot be told apart reliably: mcp 1.x
+            # surfaces a closed write stream as an anyio error, mcp 2.x maps a
+            # failed send and a lost in-flight request to the same
+            # CONNECTION_CLOSED error, and other failures carry no such hint.
+            if bound_backend is None and self.is_builtin(server_id):
+                logger.warning(f"MCP call failed for {qualified_name}, restarting server (call not repeated): {e}")
+                reconnected = await self._reconnect_builtin(server_id)
+                if reconnected and self._sessions.get(server_id):
+                    return {
+                        "error": _not_repeated_error(
+                            qualified_name,
+                            f"failed ({e}). The {server_id} server was restarted.",
+                        ),
+                        "exit_code": 1,
+                    }
+                logger.error(f"MCP reconnect failed for {server_id}")
+                return {
+                    "error": _not_repeated_error(
+                        qualified_name,
+                        f"failed ({e}) and the {server_id} server could not be restarted.",
+                    ),
+                    "exit_code": 1,
+                }
+            logger.error(f"MCP tool call failed: {qualified_name}: {e}")
+            return {"error": str(e), "exit_code": 1}
 
         return result
 

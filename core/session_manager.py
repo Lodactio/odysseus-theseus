@@ -194,7 +194,14 @@ class SessionManager:
 
         # Try relationship first, then direct query
         if db_session.messages:
-            for db_msg in db_session.messages:
+            # The relationship has no ORDER BY; use the same timestamp order as
+            # the direct query below and the display-history routes, so a
+            # compaction record inserted mid-transcript loads where it was
+            # inserted. sorted() is stable, so equal timestamps keep row order.
+            for db_msg in sorted(
+                db_session.messages,
+                key=lambda row: row.timestamp or datetime.min,
+            ):
                 meta = json.loads(db_msg.meta_data) if db_msg.meta_data else {}
                 if meta is None: meta = {}
                 meta['_db_id'] = db_msg.id
@@ -389,6 +396,93 @@ class SessionManager:
 
         except Exception as e:
             logger.error(f"Error truncating session: {e}")
+            db.rollback()
+            return False
+        finally:
+            db.close()
+
+    def insert_message_at(self, session_id: str, index: int, message: ChatMessage) -> bool:
+        """Insert ``message`` before ``history[index]`` without touching other rows.
+
+        Used for compaction records, which mark a boundary inside the stored
+        transcript. Rows are ordered by timestamp, so the new row gets a
+        timestamp between its stored neighbours (ties with the previous row
+        when there is no room, which keeps it after that row because it is
+        written later). The message's own ``metadata.timestamp`` is the time
+        it was created.
+        """
+        session = self.get_session(session_id)
+        history = session.history
+        if index < 0 or index > len(history):
+            return False
+
+        def _row_id(position: int) -> Optional[str]:
+            if 0 <= position < len(history):
+                meta = getattr(history[position], "metadata", None)
+                if isinstance(meta, dict):
+                    return meta.get("_db_id")
+            return None
+
+        db = SessionLocal()
+        try:
+            db_session = db.query(DbSession).filter(DbSession.id == session_id).first()
+            if db_session is None:
+                logger.warning("Cannot insert message into missing session %s", session_id)
+                return False
+
+            def _row_time(row_id: Optional[str]) -> Optional[datetime]:
+                if not row_id:
+                    return None
+                row = db.query(DbChatMessage).filter(
+                    DbChatMessage.id == row_id,
+                    DbChatMessage.session_id == session_id,
+                ).first()
+                return row.timestamp if row is not None else None
+
+            prev_time = _row_time(_row_id(index - 1))
+            next_time = _row_time(_row_id(index))
+            if (index > 0 and prev_time is None) or (index < len(history) and next_time is None):
+                # A neighbour is not stored (or the cache is stale); placing the
+                # row by guesswork could move it to the wrong side of a message.
+                logger.warning(
+                    "Cannot place inserted message in session %s: neighbour row missing",
+                    session_id,
+                )
+                return False
+            step = timedelta(microseconds=1)
+            if prev_time is not None and next_time is not None:
+                gap = next_time - prev_time
+                msg_time = prev_time + gap / 2 if gap >= 2 * step else prev_time
+            elif next_time is not None:
+                msg_time = next_time - step
+            elif prev_time is not None:
+                msg_time = prev_time + step
+            else:
+                msg_time = datetime.utcnow()
+
+            if message.metadata is None:
+                message.metadata = {}
+            message.metadata.setdefault("timestamp", _message_timestamp_iso(datetime.utcnow()))
+            msg_id = str(uuid.uuid4())
+            db.add(DbChatMessage(
+                id=msg_id,
+                session_id=session_id,
+                role=message.role,
+                content=persistable_message_content(message.content, message.metadata),
+                meta_data=json.dumps(message.metadata),
+                timestamp=msg_time,
+            ))
+            db_session.message_count = len(history) + 1
+            db_session.updated_at = datetime.now(timezone.utc)
+            db.commit()
+
+            message.metadata["_db_id"] = msg_id
+            history.insert(index, message)
+            session._history = session.history
+            session.message_count = len(history)
+            return True
+        except Exception as e:
+            logger.error("Error inserting message into session %s: %s", session_id, e)
             db.rollback()
             return False
         finally:

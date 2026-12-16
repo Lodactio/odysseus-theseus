@@ -2668,6 +2668,10 @@
                 prompt-injected instruction can reach them directly.
               </div>
               <div id="set-toolApprovalEnvNote" class="admin-toggle-sub" style="margin-top:4px;display:none;color:var(--red);"></div>
+              <div class="settings-row" style="margin-top:6px;">
+                <label class="settings-label" for="set-toolConfirmEveryCall">Always confirm these tools</label>
+                <input id="set-toolConfirmEveryCall" type="text" placeholder="tool_name, mcp__server__tool" class="settings-select" title="Extra tool names, separated by commas, that need approval for every call after untrusted content, even when you chose Allow for this task or Allow for this chat. Built-in destructive, admin and email-sending actions always need this.">
+              </div>
               <div id="set-agentMsg" style="font-size:11px;color:color-mix(in srgb, var(--fg) 45%, transparent);"></div>
             </div>
           </div>
@@ -2702,6 +2706,42 @@
               <div class="settings-row">
                 <label class="settings-label" for="set-agentCommandTimeout">Agent command timeout</label>
                 <input id="set-agentCommandTimeout" type="text" inputmode="numeric" placeholder="120" class="settings-select" title="Longest one agent bash command may run. Python runs keep at least one hour.">
+              </div>
+              <div class="settings-row">
+                <label class="settings-label" for="set-mcpCallTimeout">MCP tool call timeout</label>
+                <input id="set-mcpCallTimeout" type="text" inputmode="numeric" placeholder="1800" class="settings-select" title="Longest one MCP tool call may run before it is abandoned. Failed or timed-out calls are never repeated automatically. 0 = no limit.">
+              </div>
+              <div class="settings-row">
+                <label class="settings-label" for="set-llmRetryAttempts">Model request attempts</label>
+                <input id="set-llmRetryAttempts" type="text" inputmode="numeric" placeholder="3" class="settings-select" title="Total attempts for a failed model request, the first one included (1 to 10).">
+              </div>
+              <div class="settings-row">
+                <label class="settings-label" for="set-llmRetryBase">Retry base delay</label>
+                <input id="set-llmRetryBase" type="text" inputmode="decimal" placeholder="2" class="settings-select" title="First wait after an overload, server or connection error. It doubles each attempt, with jitter.">
+              </div>
+              <div class="settings-row">
+                <label class="settings-label" for="set-llmRetryMax">Retry maximum delay</label>
+                <input id="set-llmRetryMax" type="text" inputmode="decimal" placeholder="30" class="settings-select" title="Longest wait between attempts. If the server asks for a longer wait (Retry-After), the request fails at once instead.">
+              </div>
+              <div class="settings-row">
+                <label class="settings-label" for="set-llmRateLimitDelay">Rate-limit retry delay</label>
+                <input id="set-llmRateLimitDelay" type="text" inputmode="decimal" placeholder="15" class="settings-select" title="Wait after a rate-limit error (HTTP 429); at most 2 attempts. Quota and billing errors are never retried.">
+              </div>
+              <div class="settings-row">
+                <label class="settings-label" for="set-utilityHealthWindow">Utility health window</label>
+                <input id="set-utilityHealthWindow" type="text" inputmode="numeric" placeholder="10" class="settings-select" title="Recent background calls per utility model used to judge its health.">
+              </div>
+              <div class="settings-row">
+                <label class="settings-label" for="set-utilityHealthWarn">Utility warn after failures</label>
+                <input id="set-utilityHealthWarn" type="text" inputmode="numeric" placeholder="3" class="settings-select" title="Failures in the window that mark a utility model as degraded and notify you.">
+              </div>
+              <div class="settings-row">
+                <label class="settings-label" for="set-utilityHealthIsolate">Utility isolate after failures</label>
+                <input id="set-utilityHealthIsolate" type="text" inputmode="numeric" placeholder="5" class="settings-select" title="Failures in the window that move a utility model to the end of its chain. Auth and missing-model errors isolate at once.">
+              </div>
+              <div class="settings-row">
+                <label class="settings-label" for="set-utilityHealthRetry">Isolated utility model retry</label>
+                <input id="set-utilityHealthRetry" type="text" inputmode="numeric" placeholder="60" class="settings-select" title="Seconds an isolated utility model waits at the end of the chain before its normal place is tried again.">
               </div>
               <div id="set-timeoutsMsg" style="font-size:11px;color:color-mix(in srgb, var(--fg) 45%, transparent);"></div>
             </div>

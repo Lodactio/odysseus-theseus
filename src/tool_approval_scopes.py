@@ -91,6 +91,26 @@ def sanitize_client_message_metadata(metadata):
     }
 
 
+def _card_confirms_each_call(ask_user: dict) -> bool:
+    """Whether a server-written approval card is in the each-call tier.
+
+    Fails closed: the card's own flag, or the tier re-derived from its sealed
+    action, is enough to refuse a chat-session grant.
+    """
+    if ask_user.get("confirm_each_call") is True:
+        return True
+    action = ask_user.get("action")
+    if not isinstance(action, dict):
+        return False
+    try:
+        from src.tool_capabilities import requires_each_call_approval
+
+        return requires_each_call_approval(action.get("tool"), action.get("content"))
+    except Exception as exc:
+        logger.warning("Tool approval tier unavailable for grant: %s", exc)
+        return True
+
+
 def stamp_chat_session_grant(
     ask_user: dict,
     session_id: object,
@@ -104,7 +124,10 @@ def stamp_chat_session_grant(
     """
     if not isinstance(ask_user, dict):
         return
-    if str(decision or "").strip().lower() != CHAT_SESSION_APPROVAL_DECISION:
+    if (
+        str(decision or "").strip().lower() != CHAT_SESSION_APPROVAL_DECISION
+        or _card_confirms_each_call(ask_user)
+    ):
         ask_user.pop(CHAT_SESSION_APPROVAL_SIGNATURE_FIELD, None)
         return
     signature = sign_chat_session_grant(
