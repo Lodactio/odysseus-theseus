@@ -18,11 +18,12 @@ from src.embedding_lanes import (
     lane_count,
     migrate_legacy_collection,
 )
+from src.constants import MEMORY_RECALL_COUNT
 
 logger = logging.getLogger(__name__)
 
 
-_DEFAULT_TOP_K = 8
+_DEFAULT_TOP_K = MEMORY_RECALL_COUNT
 _DUPLICATE_SIMILARITY_THRESHOLD = 0.92
 
 

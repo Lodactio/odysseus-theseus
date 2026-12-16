@@ -6,6 +6,17 @@ Every item was confirmed by reading the code path.
 
 **Status (2026-12-16):** the owner chose to fix the latent bugs and squashed limits now and leave the split-value choices for review. Fixed, one commit per item or group, each with a focused `tests/test_mb_fix_*.py` test: B1–B12, S1–S10 and the cookbook terminal-status skip set from I2. Two judgment calls in those fixes: direct (inline) research calls keep the 300 s default while background runs take their budget from the run timeout, and heavy research generations make one attempt rather than three. S11 is not fixed because the settings UI bounds live in `routes/auth_routes.py`, a PR #1 file. Still open for the owner: the split values V1–V12 (V1, V3 and V8 were resolved as part of B1, B10 and B9; the scheduler's `research_max_tokens` fallback in V6 was resolved by S8), the duplicated definitions D1–D9 and the remaining status inconsistencies in I2. Names are exact; line numbers are left out because the refactor moved them.
 
+**Split values settled (2026-12-16):** the owner picked one value for each remaining split.
+
+- V2: one `EMAIL_REPLY_TEMPERATURE = 0.7` in `src/email_reply_stream.py`, used by every reply path. Retries keep their own value.
+- V4: one `EMAIL_SUMMARY_MAX_TOKENS = 8192` in `routes/email/email_helpers.py`.
+- V5 was a naming mistake from MB, not a split. The document and note constants named `_TITLE_*` configure junk classification, field detection and reminder persona rewrites. They are renamed `_CLASSIFY_*`, `_JUNK_CLASSIFY_*` and `_REMINDER_*`, with their values unchanged.
+- V6 and V7: the fallbacks read `DEFAULT_SETTINGS`. The image-generation fallback in `routes/chat_routes.py` waits for PR #1.
+- V9: one `MEMORY_RECALL_COUNT = 5` in `src/constants.py`. A user setting for it waits for PR #1.
+- V10: one artifact-completion nudge cap of 3.
+- V11: one `MAX_PATH_UNQUOTE_PASSES = 3` in `src/constants.py`. Three passes is the stricter of the two values.
+- V12: background jobs use `MAX_OUTPUT_CHARS`.
+
 Reading guide: a **squashed limit** is a generous setting or default cut short by a smaller timeout or cap further down the same call path. A **split value** is one decision written as two different numbers. Following the owner's guidance, a split is treated as one drifted decision unless code or comments show the difference is deliberate.
 
 ## 1. Duplicated definitions

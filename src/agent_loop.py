@@ -270,8 +270,8 @@ _MAX_TUI_INVALID_TOOL_STEP_NUDGES = 2
 _MAX_MEMORY_SEARCH_CALLS = 2
 _MAX_ARTIFACT_NO_ACTION_ROUNDS = 2
 _MIN_LOCAL_MEDIA_DETAIL_INSPECTIONS = 2
+# One cap for the artifact-completion nudge counter, on every path that bumps it.
 _MAX_ARTIFACT_COMPLETION_NUDGES = 3
-_MAX_UNCHANGED_RESULT_COMPLETION_NUDGES = 2
 _MAX_ARTIFACT_FINAL_RESPONSE_RECOVERIES = 2
 _MAX_WEB_EVIDENCE_RECOVERY_ROUNDS = 2
 _MEDIA_INSPECTION_BUDGET = 8
@@ -37698,7 +37698,7 @@ async def stream_agent_loop(
             if (
                 _artifact_recovery_enabled
                 and _loop_missing_artifacts
-                and _artifact_completion_nudges < _MAX_UNCHANGED_RESULT_COMPLETION_NUDGES
+                and _artifact_completion_nudges < _MAX_ARTIFACT_COMPLETION_NUDGES
             ):
                 _artifact_completion_nudges += 1
                 _unchanged_tool_result_rounds = 0

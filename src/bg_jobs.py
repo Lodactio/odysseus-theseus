@@ -37,7 +37,7 @@ from core.platform_compat import (
 )
 
 from src import process_ownership
-from src.constants import BG_JOBS_DIR, BG_JOBS_FILE
+from src.constants import BG_JOBS_DIR, BG_JOBS_FILE, MAX_OUTPUT_CHARS
 
 _JOBS_DIR = Path(BG_JOBS_DIR)
 _STORE = Path(BG_JOBS_FILE)
@@ -53,8 +53,9 @@ JOB_FINISHED_STATUSES = frozenset({JOB_STATUS_DONE, JOB_STATUS_FAILED})
 # A job that runs longer than this is presumed stuck and reaped (the agent
 # still gets a "timed out" follow-up so nothing hangs forever).
 DEFAULT_MAX_RUNTIME_S = 3600  # 1 hour
-# Cap how much captured output we keep / feed back to the model.
-_MAX_OUTPUT_CHARS = 16000
+# Cap how much captured output we keep / feed back to the model: the same
+# cap as foreground bash/python output.
+_MAX_OUTPUT_CHARS = MAX_OUTPUT_CHARS
 # How long a finished-and-followed-up job (record + its .sh/.cmd.sh/.log/.exit
 # files) is kept before pruning, so neither the store nor data/bg_jobs/ grows
 # without bound. The agent has already consumed the result by then.

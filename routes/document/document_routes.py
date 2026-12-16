@@ -27,10 +27,10 @@ _CONVERSION_TIMEOUT_SECONDS = 120
 # Documents created within 15 minutes (or 30 for the wider check) count as recent.
 _RECENT_EDIT_WINDOW_SECONDS = 900
 _RECENT_EDIT_WIDE_WINDOW_SECONDS = 1800
-# LLM calls: title suggestion and form-field detection.
-_TITLE_TEMPERATURE = 0.1
-_TITLE_MAX_TOKENS = 200
-_TITLE_TIMEOUT_SECONDS = 30
+# LLM calls: junk-document classification and form-field detection.
+_CLASSIFY_TEMPERATURE = 0.1
+_JUNK_CLASSIFY_MAX_TOKENS = 200
+_JUNK_CLASSIFY_TIMEOUT_SECONDS = 30
 _FIELD_DETECTION_MAX_TOKENS = 2000
 
 
@@ -1306,9 +1306,9 @@ def setup_document_routes(session_manager, upload_handler=None) -> APIRouter:
                  {"role": "user", "content": prompt}],
                 fallback_url=url, fallback_model=model, fallback_headers=headers,
                 owner=user or None,
-                temperature=_TITLE_TEMPERATURE,
-                max_tokens=_TITLE_MAX_TOKENS,
-                timeout=_TITLE_TIMEOUT_SECONDS,
+                temperature=_CLASSIFY_TEMPERATURE,
+                max_tokens=_JUNK_CLASSIFY_MAX_TOKENS,
+                timeout=_JUNK_CLASSIFY_TIMEOUT_SECONDS,
             )
 
             # Parse verdicts
@@ -1615,7 +1615,7 @@ def setup_document_routes(session_manager, upload_handler=None) -> APIRouter:
                 try:
                     raw = await llm_call_async(
                         url, model_id, messages,
-                        temperature=_TITLE_TEMPERATURE, max_tokens=_FIELD_DETECTION_MAX_TOKENS, headers=headers,
+                        temperature=_CLASSIFY_TEMPERATURE, max_tokens=_FIELD_DETECTION_MAX_TOKENS, headers=headers,
                     )
                 except Exception as e:
                     logger.error(f"VL call failed on page {page_index + 1}: {e}")

@@ -12,7 +12,7 @@ from src import ai_interaction, database, settings
 def test_native_generation_uses_configured_model_and_multiline_prompt(image_transport, monkeypatch):
     configure, source, requests, rows = image_transport
     configure('https://openrouter.ai/api/v1')
-    monkeypatch.setattr(settings, 'load_settings', lambda: {'image_model': 'openai/gpt-5-image'})
+    monkeypatch.setattr(settings, 'load_settings', lambda: {'image_gen_enabled': True, 'image_model': 'openai/gpt-5-image'})
     seen = []
     def resolve(model, **kwargs):
         seen.append((model, kwargs.get('owner')))
@@ -79,7 +79,7 @@ def image_transport(monkeypatch, tmp_path):
             pass
 
     monkeypatch.setattr(database, 'SessionLocal', GalleryDb)
-    monkeypatch.setattr(settings, 'load_settings', lambda: {})
+    monkeypatch.setattr(settings, 'load_settings', lambda: {'image_gen_enabled': True})
     monkeypatch.setattr(ai_interaction, 'GENERATED_IMAGES_DIR', str(tmp_path / 'generated'))
     source = tmp_path / 'input.png'
     Image.new('RGB', (120, 80), 'red').save(source)

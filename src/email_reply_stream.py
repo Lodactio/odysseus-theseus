@@ -4,7 +4,10 @@ import re
 
 
 _DEFAULT_MAX_TOKENS = 1536
-_REPLY_TEMPERATURE = 0.3
+# Temperature for every AI email reply: manual (streamed or not), background
+# draft and MCP. Retries use their own lower value in routes/email/email_routes.py.
+EMAIL_REPLY_TEMPERATURE = 0.7
+_REPLY_TEMPERATURE = EMAIL_REPLY_TEMPERATURE
 _REPLY_TIMEOUT_SECONDS = 120
 
 

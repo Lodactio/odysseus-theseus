@@ -10,6 +10,7 @@ from src.youtube_handler import is_youtube_url
 from src.search import comprehensive_web_search, fetch_webpage_content
 from src.prompt_security import UNTRUSTED_CONTEXT_POLICY, untrusted_context_message
 from src.text_helpers import strip_think
+from src.constants import MEMORY_RECALL_COUNT
 
 logger = logging.getLogger(__name__)
 
@@ -23,7 +24,7 @@ _SEARCH_QUERY_MAX_TOKENS = 50
 _SEARCH_QUERY_TIMEOUT_SECONDS = 15
 # Memory retrieval relevance gates: a memory needs this much vector or keyword
 # match to be considered, and this final score to be kept.
-_HYBRID_RETRIEVE_DEFAULT_K = 5
+_HYBRID_RETRIEVE_DEFAULT_K = MEMORY_RECALL_COUNT
 _MIN_VECTOR_SCORE = 0.20
 _MIN_KEYWORD_SCORE = 0.08
 _MIN_FINAL_SCORE = 0.12
@@ -156,7 +157,7 @@ class ChatProcessor:
 
     # Minimum similarity score for RAG results to be injected
     RAG_SIMILARITY_THRESHOLD = 0.35
-    MEMORY_CONTEXT_LIMIT = 5
+    MEMORY_CONTEXT_LIMIT = MEMORY_RECALL_COUNT
     PINNED_MEMORY_LIMIT = MEMORY_CONTEXT_LIMIT
     CORE_MEMORY_AUTO_INJECT_LIMIT = 5
 

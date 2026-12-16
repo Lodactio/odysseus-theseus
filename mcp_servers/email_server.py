@@ -35,6 +35,7 @@ from mcp.types import Tool, TextContent
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from src.email_mime import decode_text_part as _decode_text_part
+from src.email_reply_stream import EMAIL_REPLY_TEMPERATURE
 server = Server("email")
 EMAIL_SOCKET_TIMEOUT = float(os.environ.get("EMAIL_SOCKET_TIMEOUT", "20"))
 from src.constants import DATA_DIR as _DATA_DIR, APP_DB, EMAIL_CACHE_DB, SETTINGS_FILE as _SETTINGS_FILE, MAIL_ATTACHMENTS_DIR, DEFAULT_IMAP_PORT, DEFAULT_SMTP_PORT
@@ -91,7 +92,7 @@ _FIXTURE_UID_SEARCH_MAX_ROWS = 10000
 _READ_BODY_MAX_CHARS = 8000
 # AI reply drafting: original-email excerpt and LLM call settings
 _AI_REPLY_ORIGINAL_MAX_CHARS = 6000
-_AI_REPLY_TEMPERATURE = 0.7
+_AI_REPLY_TEMPERATURE = EMAIL_REPLY_TEMPERATURE
 _AI_REPLY_MAX_TOKENS = 1024
 _AI_REPLY_TIMEOUT_SECONDS = 60
 # Messages searched per sender when blocking without explicit UIDs

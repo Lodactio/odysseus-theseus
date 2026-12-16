@@ -50,6 +50,8 @@ _OAUTH_TIMEOUT_SECONDS = 10
 _DEFAULT_TOKEN_LIFETIME_SECONDS = 3600
 _SMTP_TIMEOUT_SECONDS = 30
 _DEFAULT_BODY_LIMIT = 6000
+# Output budget for an email-inbox summary, manual or scheduled (same prompt).
+EMAIL_SUMMARY_MAX_TOKENS = 8192
 # Shared summary/draft LLM calls.
 _LLM_TEMPERATURE = 0.3
 _LLM_MAX_TOKENS = 8192

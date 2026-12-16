@@ -5,9 +5,10 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from typing import Any, Dict, Iterable, List, Optional
+from src.constants import MEMORY_RECALL_COUNT
 
 
-_DEFAULT_TOP_K = 5
+_DEFAULT_TOP_K = MEMORY_RECALL_COUNT
 _DEFAULT_LIST_LIMIT = 100
 
 

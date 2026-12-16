@@ -89,11 +89,12 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 
 
-# A note title is not regenerated more often than this.
-_TITLE_REFRESH_MINUTES = 25
-_TITLE_TEMPERATURE = 0.7
-_TITLE_MAX_TOKENS = 200
-_TITLE_TIMEOUT_SECONDS = 30
+# A reminder is not dispatched again within this window.
+_REMINDER_DEDUPE_MINUTES = 25
+# Optional LLM rewrite of a reminder in the chosen persona's voice.
+_REMINDER_SYNTHESIS_TEMPERATURE = 0.7
+_REMINDER_SYNTHESIS_MAX_TOKENS = 200
+_REMINDER_SYNTHESIS_TIMEOUT_SECONDS = 30
 _REQUEST_TIMEOUT_SECONDS = 10.0
 
 
@@ -440,7 +441,7 @@ async def dispatch_reminder(
                 # written by the frontend even when the email/ntfy send failed.
                 # Treat those as browser-only dedupe so email reminders can be
                 # retried by the backend scanner after a failed frontend path.
-                should_skip = last_dt >= _dt.now(_tz.utc) - _td(minutes=_TITLE_REFRESH_MINUTES)
+                should_skip = last_dt >= _dt.now(_tz.utc) - _td(minutes=_REMINDER_DEDUPE_MINUTES)
                 if should_skip and channel in ("email", "ntfy", "webhook"):
                     should_skip = last_channel == channel
                 if should_skip:
@@ -474,7 +475,7 @@ async def dispatch_reminder(
                         {"role": "system", "content": sys_prompt},
                         {"role": "user", "content": f"Title: {title}\n\n{note_body}".strip()},
                     ],
-                    temperature=_TITLE_TEMPERATURE, max_tokens=_TITLE_MAX_TOKENS, headers=headers, timeout=_TITLE_TIMEOUT_SECONDS,
+                    temperature=_REMINDER_SYNTHESIS_TEMPERATURE, max_tokens=_REMINDER_SYNTHESIS_MAX_TOKENS, headers=headers, timeout=_REMINDER_SYNTHESIS_TIMEOUT_SECONDS,
                 )
                 from src.text_helpers import strip_think as _strip_think
                 # prose=True strips untagged "The user wants me to…" chain-of-thought.

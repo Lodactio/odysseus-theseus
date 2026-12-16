@@ -33,6 +33,7 @@ from src.prompt_security import UNTRUSTED_CONTEXT_POLICY, untrusted_context_mess
 from src.task_endpoint import resolve_task_candidates, task_llm_call_async
 
 from src.email_calendar_settlement import CalendarSettlement, pending_messages
+from src.email_reply_stream import EMAIL_REPLY_TEMPERATURE
 from .email_helpers import (
     _strip_think, _extract_reply, _apply_email_style_mechanics, _load_settings, _save_settings, _get_email_config,
     _account_visible_to_owner,
@@ -44,7 +45,7 @@ from .email_helpers import (
     _attach_compose_uploads, _cleanup_compose_uploads, _q,
     SCHEDULED_DB, _EMAIL_REPLY_SYS_PROMPT_BASE, _build_email_reply_messages, _email_cache_owner_clause,
     _generate_scheduled_email_summary, _email_summary_failure_log_detail,
-    _DEFAULT_BODY_LIMIT,
+    _DEFAULT_BODY_LIMIT, EMAIL_SUMMARY_MAX_TOKENS,
 )
 
 logger = logging.getLogger(__name__)
@@ -69,11 +70,11 @@ _CALENDAR_ONLY_MAX_PROCESS = 3
 _DEFAULT_MAX_PROCESS = 5
 _ATTACHMENT_TEXT_MAX_CHARS = 6000
 # Scheduled summary, auto-reply draft, calendar extraction, urgency, spam.
-_SUMMARY_MAX_TOKENS = 16384
+_SUMMARY_MAX_TOKENS = EMAIL_SUMMARY_MAX_TOKENS
 _SUMMARY_TIMEOUT_SECONDS = 240
 # Auto-reply drafts send the model email_helpers._DEFAULT_BODY_LIMIT characters
 # of the body, the same as the other reply paths.
-_REPLY_TEMPERATURE = 0.7
+_REPLY_TEMPERATURE = EMAIL_REPLY_TEMPERATURE
 _REPLY_MAX_TOKENS = 1024
 _REPLY_TIMEOUT_SECONDS = 90
 _CALENDAR_TEMPERATURE = 0.1

@@ -14,6 +14,7 @@ from typing import Any, Dict, List, Optional
 
 from services.memory.skill_lifecycle import SKILL_STATUS_DRAFT, SKILL_STATUS_PUBLISHED
 from src.tools._common import _parse_tool_args
+from src.constants import MAX_PATH_UNQUOTE_PASSES
 
 logger = logging.getLogger(__name__)
 
@@ -23,8 +24,7 @@ _TASK_NAME_FROM_PROMPT_CHARS = 50
 _OPENAPI_FETCH_TIMEOUT_SECONDS = 15
 _ENDPOINT_SUMMARY_CHARS = 140
 _MAX_LISTED_ENDPOINTS = 200
-# Percent-decoding passes before an app_api path must be stable
-_MAX_PATH_UNQUOTE_PASSES = 3
+_MAX_PATH_UNQUOTE_PASSES = MAX_PATH_UNQUOTE_PASSES
 _APP_API_CALL_TIMEOUT_SECONDS = 60
 # Response body returned to the model
 _APP_API_PREVIEW_CHARS = 4000
