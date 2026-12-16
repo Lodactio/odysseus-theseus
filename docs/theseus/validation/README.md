@@ -2,6 +2,10 @@
 
 Retain baseline results, regression evidence, integration checks and performance comparisons here. Distinguish executed checks from proposed tests and record the commit and environment when available.
 
+## Phase 1
+
+- [Magic Begone baseline inventory](phase-1-magic-begone/INVENTORY.md) (audit only, `a4b9289`) and its [scanner](phase-1-magic-begone/scan.py)
+
 ## Historical evidence
 
 - [Upstream main reconnaissance (9d0d372)](upstream-main-9d0d372/RECONNAISSANCE.md)
