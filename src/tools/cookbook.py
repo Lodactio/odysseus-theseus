@@ -1887,7 +1887,7 @@ async def do_list_serve_presets(content: str, owner: Optional[str] = None) -> Di
             bits.append(f"port={port}")
         lines.append("  ".join(bits))
         if cmd:
-            cmd_preview = cmd if len(cmd) < _CMD_PREVIEW_CHARS else cmd[:_CMD_PREVIEW_CHARS] + "…"
+            cmd_preview = cmd[:_CMD_PREVIEW_CHARS] + ("…" if len(cmd) > _CMD_PREVIEW_CHARS else "")
             lines.append(f"    cmd: {cmd_preview}")
     return {"output": "\n".join(lines), "presets": presets, "exit_code": 0}
 
