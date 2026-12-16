@@ -16,7 +16,8 @@ from urllib.parse import urlparse, urlsplit, urlunsplit
 import httpx
 
 from src import containment
-from src.constants import AGENT_ISOLATED_TMP_DIRNAME, MAX_OUTPUT_CHARS, WORKSPACE_MOUNT
+from src.constants import AGENT_ISOLATED_TMP_DIRNAME, WORKSPACE_MOUNT
+from src.tool_output_limit import tool_output_chars
 
 logger = logging.getLogger(__name__)
 
@@ -338,7 +339,7 @@ def _execution_boundary(
                 workspace=cwd,
                 env={},
                 wall_clock_s=wall_clock_s,
-                max_output_bytes=MAX_OUTPUT_CHARS,
+                max_output_bytes=tool_output_chars(),
             )
         )
     except ValueError as exc:
@@ -599,27 +600,27 @@ async def _run_owned_command(command, ctx: dict, *, tool: str, timeout: int, arg
     output = result.stdout.rstrip()
     if result.stderr.rstrip():
         output = (output + "\nSTDERR: " + result.stderr.rstrip()).strip()
-    truncated = result.output_truncated or len(output) > MAX_OUTPUT_CHARS
+    truncated = result.output_truncated or len(output) > tool_output_chars()
     capture_note = " Captured output was truncated." if truncated else ""
     common = {"containment": boundary, "teardown": teardown, "output_truncated": truncated}
     if not teardown["dead"]:
         return {**common, "error": f"{tool}: process teardown could not verify death.{capture_note}",
                 "failure_kind": "process_teardown_failed", "exit_code": 1,
-                "stdout": _truncate(result.stdout, MAX_OUTPUT_CHARS),
-                "stderr": _truncate(result.stderr, MAX_OUTPUT_CHARS)}
+                "stdout": _truncate(result.stdout, tool_output_chars()),
+                "stderr": _truncate(result.stderr, tool_output_chars())}
     if result.timed_out:
         return {**common, "error": f"{tool}: timed out after {timeout}s; process tree terminated.{capture_note}",
-                "exit_code": 124, "timed_out": True, "stdout": _truncate(result.stdout, MAX_OUTPUT_CHARS),
-                "stderr": _truncate(result.stderr, MAX_OUTPUT_CHARS)}
+                "exit_code": 124, "timed_out": True, "stdout": _truncate(result.stdout, tool_output_chars()),
+                "stderr": _truncate(result.stderr, tool_output_chars())}
     if tool == "python":
         child_failure = _python_child_runtime_failure(result.stdout, result.stderr, result.exit_code)
         if child_failure:
-            return {**common, "error": _truncate("python: a child operation failed despite a zero Python exit status:\n" + child_failure, MAX_OUTPUT_CHARS),
-                    "exit_code": 1, "stderr": _truncate(result.stderr, MAX_OUTPUT_CHARS)}
+            return {**common, "error": _truncate("python: a child operation failed despite a zero Python exit status:\n" + child_failure, tool_output_chars()),
+                    "exit_code": 1, "stderr": _truncate(result.stderr, tool_output_chars())}
     if truncated:
         note = "\n…[output truncated by containment capture limit]…"
-        output = output[:MAX_OUTPUT_CHARS - len(note)] + note
-    return {**common, "output": _truncate(output, MAX_OUTPUT_CHARS) or "(no output)",
+        output = output[:tool_output_chars() - len(note)] + note
+    return {**common, "output": _truncate(output, tool_output_chars()) or "(no output)",
             "exit_code": result.exit_code if result.exit_code is not None else 1}
 
 
@@ -820,7 +821,7 @@ class HostShellTool:
             return {"error": "host_shell: bridge returned invalid payload", "exit_code": 1, "containment": boundary}
         if data.get("error"):
             return {
-                "error": _truncate(str(data["error"]), MAX_OUTPUT_CHARS),
+                "error": _truncate(str(data["error"]), tool_output_chars()),
                 "exit_code": 1,
                 "host_bridge": "tui",
                 "containment": boundary,
@@ -845,7 +846,7 @@ class HostShellTool:
             output = (output + "\nSTDERR: " + stderr.strip()).strip() if output else "STDERR: " + stderr.strip()
         boundary["executed"] = True
         result = {
-            "output": _truncate(output, MAX_OUTPUT_CHARS) or "(no output)",
+            "output": _truncate(output, tool_output_chars()) or "(no output)",
             "exit_code": exit_code,
             "host_bridge": "tui",
             "containment": boundary,

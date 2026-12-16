@@ -3,6 +3,7 @@
 
 import { byId as el } from './dom.js';
 import { escapeHtmlDoubleQuoted } from '../shared/domain/html.js';
+import { postSettings } from './api.js';
 
 // Remove private prose caches left by older versions at module load, even if
 // the legacy email panel is not mounted. Never persist writing style locally.
@@ -14,9 +15,43 @@ try {
   }
 } catch (_) {}
 
+// Admin settings for AI email replies and summaries (Email AI card).
+async function initEmailAiSettings() {
+  const tempInput = el('set-emailReplyTemperature');
+  const tokensInput = el('set-emailSummaryMaxTokens');
+  const msg = el('set-emailAiMsg');
+  if (!tempInput || !tokensInput || tempInput.dataset.bound === '1') return;
+  tempInput.dataset.bound = '1';
+  try {
+    const res = await fetch('/api/auth/settings', { credentials: 'same-origin' });
+    const settings = await res.json();
+    if (settings.email_reply_temperature != null) tempInput.value = settings.email_reply_temperature;
+    if (settings.email_summary_max_tokens != null) tokensInput.value = settings.email_summary_max_tokens;
+  } catch (_) {}
+  async function save() {
+    let temp = parseFloat(tempInput.value);
+    if (isNaN(temp)) temp = 0.7;
+    temp = Math.max(0, Math.min(temp, 2));
+    let tokens = parseInt(tokensInput.value, 10);
+    if (isNaN(tokens)) tokens = 8192;
+    tokens = Math.max(256, tokens);
+    tempInput.value = temp;
+    tokensInput.value = tokens;
+    try {
+      await postSettings({ email_reply_temperature: temp, email_summary_max_tokens: tokens });
+      if (msg) { msg.textContent = 'Saved'; msg.style.color = 'var(--fg)'; }
+    } catch (e) {
+      if (msg) { msg.textContent = e.status === 403 ? 'Admin access is required to change these settings.' : 'Failed to save'; msg.style.color = 'var(--red)'; }
+    }
+  }
+  tempInput.addEventListener('change', save);
+  tokensInput.addEventListener('change', save);
+}
+
 export async function initEmailAccountsSettings({ openSettings }) {
   const root = el('settings-modal');
   if (!root || !root.querySelector('[data-settings-panel="email"]')) return;
+  initEmailAiSettings();
 
   const emailPreferences = el('settings-email-preferences');
   if (emailPreferences && emailPreferences.dataset.emailSettingsBound !== '1') {

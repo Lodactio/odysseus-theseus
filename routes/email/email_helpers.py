@@ -51,7 +51,10 @@ _DEFAULT_TOKEN_LIFETIME_SECONDS = 3600
 _SMTP_TIMEOUT_SECONDS = 30
 _DEFAULT_BODY_LIMIT = 6000
 # Output budget for an email-inbox summary, manual or scheduled (same prompt).
-EMAIL_SUMMARY_MAX_TOKENS = 8192
+# The email_summary_max_tokens setting overrides it.
+EMAIL_SUMMARY_MAX_TOKENS_SETTING = "email_summary_max_tokens"
+DEFAULT_EMAIL_SUMMARY_MAX_TOKENS = 8192
+_MIN_EMAIL_SUMMARY_MAX_TOKENS = 256
 # Shared summary/draft LLM calls.
 _LLM_TEMPERATURE = 0.3
 _LLM_MAX_TOKENS = 8192
@@ -84,6 +87,17 @@ class EmailNotConfiguredError(RuntimeError):
     rather than a failure can catch this type specifically.
     """
 
+
+
+def email_summary_max_tokens() -> int:
+    """Output token budget for an email summary, from settings."""
+    try:
+        from src.settings import get_setting
+
+        value = int(get_setting(EMAIL_SUMMARY_MAX_TOKENS_SETTING, DEFAULT_EMAIL_SUMMARY_MAX_TOKENS))
+    except Exception:
+        return DEFAULT_EMAIL_SUMMARY_MAX_TOKENS
+    return max(_MIN_EMAIL_SUMMARY_MAX_TOKENS, value)
 
 def _xoauth2_raw(user: str, access_token: str) -> str:
     """The SASL XOAUTH2 initial-response string (unencoded).

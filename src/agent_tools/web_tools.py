@@ -22,7 +22,7 @@ from typing import Dict, Any
 
 from core import platform_compat
 from src import browser_lifecycle, process_lifecycle
-from src.constants import MAX_OUTPUT_CHARS
+from src.tool_output_limit import tool_output_chars
 
 PDF_EXTRACT_MAX_BYTES = 80_000_000
 _ACTIVE_BROWSER_SESSIONS: set[str] = set()
@@ -428,7 +428,7 @@ class WebSearchTool:
                 )
                 text, sources = _format_search_metadata(query, results)
                 if sources:
-                    output = text[:MAX_OUTPUT_CHARS] if len(text) > MAX_OUTPUT_CHARS else text
+                    output = text[:tool_output_chars()] if len(text) > tool_output_chars() else text
                     output += "\n\n<!-- SOURCES:" + json.dumps(sources) + " -->"
                     return {
                         "output": output,
@@ -487,8 +487,8 @@ class WebSearchTool:
         # Compact the complete report before the transport cap. Otherwise
         # repeated summaries from early sources permanently erase later pages.
         from src.search_passages import bounded_search_observation
-        text = bounded_search_observation(text, MAX_OUTPUT_CHARS)
-        output = text[:MAX_OUTPUT_CHARS] if len(text) > MAX_OUTPUT_CHARS else text
+        text = bounded_search_observation(text, tool_output_chars())
+        output = text[:tool_output_chars()] if len(text) > tool_output_chars() else text
         if sources:
             output += "\n\n<!-- SOURCES:" + json.dumps(sources) + " -->"
         return {"output": output, "exit_code": 0,
@@ -688,7 +688,7 @@ class WebFetchTool:
                 return await self.execute(json.dumps(request), child_ctx)
 
         results = await asyncio.gather(*(fetch_one(request) for request in requests))
-        per_item_cap = max(_BATCH_ITEM_MIN_CHARS, min(_BATCH_ITEM_MAX_CHARS, (MAX_OUTPUT_CHARS - _BATCH_OUTPUT_RESERVE_CHARS) // len(results)))
+        per_item_cap = max(_BATCH_ITEM_MIN_CHARS, min(_BATCH_ITEM_MAX_CHARS, (tool_output_chars() - _BATCH_OUTPUT_RESERVE_CHARS) // len(results)))
         sections: list[str] = []
         successful = 0
         summaries: list[dict[str, Any]] = []
@@ -707,8 +707,8 @@ class WebFetchTool:
                 "exit_code": int(result.get("exit_code", 1)),
             })
         output = "\n\n".join(sections)
-        if len(output) > MAX_OUTPUT_CHARS:
-            output = output[:MAX_OUTPUT_CHARS] + "\n\n[...batch output truncated]"
+        if len(output) > tool_output_chars():
+            output = output[:tool_output_chars()] + "\n\n[...batch output truncated]"
         return {
             "output": output,
             "batch_results": summaries,
@@ -861,10 +861,10 @@ class WebFetchTool:
             title = title[:_FETCH_TITLE_MAX_CHARS] + "..."
         header = (f"# {title}\n" if title else "") + f"Source: {url}\n\n"
         if query:
-            text = self._focused_passages(text, query, MAX_OUTPUT_CHARS - len(header) - _OUTPUT_NOTICE_RESERVE_CHARS)
+            text = self._focused_passages(text, query, tool_output_chars() - len(header) - _OUTPUT_NOTICE_RESERVE_CHARS)
         output = size_note + header + text
-        if len(output) > MAX_OUTPUT_CHARS:
-            output = output[:MAX_OUTPUT_CHARS] + (
+        if len(output) > tool_output_chars():
+            output = output[:tool_output_chars()] + (
                 "\n\n[...truncated; re-call web_fetch with query terms to retrieve matching passages]"
                 if not query else "\n\n[...truncated]"
             )
@@ -1054,8 +1054,8 @@ class PdfExtractTool:
                     f"reference entries {first}-{last}]\n"
                     + "\n\n".join(selected_entries)
                 )
-                if len(body) > MAX_OUTPUT_CHARS - _OUTPUT_NOTICE_RESERVE_CHARS:
-                    body = body[:MAX_OUTPUT_CHARS - _OUTPUT_NOTICE_RESERVE_CHARS] + "\n[...bibliography entries truncated]"
+                if len(body) > tool_output_chars() - _OUTPUT_NOTICE_RESERVE_CHARS:
+                    body = body[:tool_output_chars() - _OUTPUT_NOTICE_RESERVE_CHARS] + "\n[...bibliography entries truncated]"
                 return body
 
         wants_arxiv = bool(
@@ -1076,16 +1076,16 @@ class PdfExtractTool:
                     f"{len(entries)} arXiv/preprint entries]\n"
                     + "\n\n".join(entries)
                 )
-                if len(body) > MAX_OUTPUT_CHARS - _OUTPUT_NOTICE_RESERVE_CHARS:
-                    body = body[:MAX_OUTPUT_CHARS - _OUTPUT_NOTICE_RESERVE_CHARS] + "\n[...bibliography entries truncated]"
+                if len(body) > tool_output_chars() - _OUTPUT_NOTICE_RESERVE_CHARS:
+                    body = body[:tool_output_chars() - _OUTPUT_NOTICE_RESERVE_CHARS] + "\n[...bibliography entries truncated]"
                 return body
 
         body = "\n\n".join(
             f"[Local PDF bibliography evidence, page {page_number}]\n{text}"
             for page_number, text in ordered_pages
         )
-        if len(body) > MAX_OUTPUT_CHARS - _OUTPUT_NOTICE_RESERVE_CHARS:
-            body = body[:MAX_OUTPUT_CHARS - _OUTPUT_NOTICE_RESERVE_CHARS] + "\n[...bibliography text truncated]"
+        if len(body) > tool_output_chars() - _OUTPUT_NOTICE_RESERVE_CHARS:
+            body = body[:tool_output_chars() - _OUTPUT_NOTICE_RESERVE_CHARS] + "\n[...bibliography text truncated]"
         return body
 
     @staticmethod
@@ -1694,8 +1694,8 @@ class PdfExtractTool:
             )
             rendered.append(f"y={top:.0f} :: {cells}")
         body = "\n".join(rendered)
-        if len(body) > MAX_OUTPUT_CHARS - 1000:
-            body = body[:MAX_OUTPUT_CHARS - 1000] + "\n[...positioned rows truncated]"
+        if len(body) > tool_output_chars() - 1000:
+            body = body[:tool_output_chars() - 1000] + "\n[...positioned rows truncated]"
         resolved_text = ""
         all_resolutions: list[tuple[str, dict[str, str]]] = []
         if resolved:
@@ -1841,8 +1841,8 @@ class PdfExtractTool:
             f"[Local PDF text evidence, page {page_number}]\n{text}"
             for _score, page_number, text in selected
         )
-        if len(body) > MAX_OUTPUT_CHARS - _OUTPUT_NOTICE_RESERVE_CHARS:
-            body = body[:MAX_OUTPUT_CHARS - _OUTPUT_NOTICE_RESERVE_CHARS] + "\n[...local PDF text truncated]"
+        if len(body) > tool_output_chars() - _OUTPUT_NOTICE_RESERVE_CHARS:
+            body = body[:tool_output_chars() - _OUTPUT_NOTICE_RESERVE_CHARS] + "\n[...local PDF text truncated]"
         return body
 
     async def execute(self, content: str, ctx: dict) -> dict:
@@ -1953,8 +1953,8 @@ class PdfExtractTool:
                     "skip those columns rather than treating the next contiguous number as the requested metric.]\n\n"
                     + "\n\n--- PDF/HTML corroboration ---\n\n".join(evidence)
                 )
-                if len(output) > MAX_OUTPUT_CHARS:
-                    output = output[:MAX_OUTPUT_CHARS] + "\n[...combined evidence truncated]"
+                if len(output) > tool_output_chars():
+                    output = output[:tool_output_chars()] + "\n[...combined evidence truncated]"
                 return {"output": output, "exit_code": 0}
         else:
             positioned = await positioned_task
@@ -2165,7 +2165,7 @@ class YouTubeTool:
             text = re.sub(r"\s+", " ", str(comment.get("text") or "")).strip()
             lines.append(f"{idx}. @{author}{like_text}: {text}")
         output = "\n".join(lines)
-        return output[:MAX_OUTPUT_CHARS] + ("\n\n[...truncated]" if len(output) > MAX_OUTPUT_CHARS else "")
+        return output[:tool_output_chars()] + ("\n\n[...truncated]" if len(output) > tool_output_chars() else "")
 
     def _format_transcript(self, data: dict, url: str) -> str:
         lines = [
@@ -2183,7 +2183,7 @@ class YouTubeTool:
         else:
             lines.append(str(data.get("transcript") or ""))
         output = "\n".join(lines)
-        return output[:MAX_OUTPUT_CHARS] + ("\n\n[...truncated]" if len(output) > MAX_OUTPUT_CHARS else "")
+        return output[:tool_output_chars()] + ("\n\n[...truncated]" if len(output) > tool_output_chars() else "")
 
     async def _metadata(self, url: str) -> dict:
         result = await self._ytdlp_json(url, timeout=_YTDLP_METADATA_TIMEOUT_SECONDS)

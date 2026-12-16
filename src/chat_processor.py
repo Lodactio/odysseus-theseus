@@ -148,6 +148,36 @@ def _content_tokens(text: str) -> list:
     return [w for w in words if len(w) >= 3 and w not in _STOPWORDS]
 
 
+
+# Per-user preference (Memory panel) and admin setting for how many memories
+# one chat turn recalls. The preference wins; MEMORY_RECALL_COUNT is the default.
+MEMORY_RECALL_COUNT_KEY = "memory_recall_count"
+_MIN_MEMORY_RECALL_COUNT = 0
+
+
+def memory_recall_count(owner: Optional[str] = None) -> int:
+    """How many memories a chat turn may recall for ``owner``."""
+    value = None
+    if owner:
+        try:
+            from routes.prefs_routes import _load_for_user
+
+            value = (_load_for_user(owner) or {}).get(MEMORY_RECALL_COUNT_KEY)
+        except Exception:
+            value = None
+    if value in (None, ""):
+        try:
+            from src.settings import get_setting
+
+            value = get_setting(MEMORY_RECALL_COUNT_KEY, MEMORY_RECALL_COUNT)
+        except Exception:
+            value = MEMORY_RECALL_COUNT
+    try:
+        return max(_MIN_MEMORY_RECALL_COUNT, int(value))
+    except (TypeError, ValueError):
+        return MEMORY_RECALL_COUNT
+
+
 class ChatProcessor:
     def __init__(self, memory_manager, personal_docs_manager, memory_vector=None, skills_manager=None):
         self.memory_manager = memory_manager
@@ -178,7 +208,7 @@ class ChatProcessor:
             "address",
         ))
 
-    def _select_pinned_memories(self, message: str, pinned: list) -> list:
+    def _select_pinned_memories(self, message: str, pinned: list, limit: Optional[int] = None) -> list:
         """Keep pinned memories high-priority without injecting all of them.
 
         Pinned used to mean "always send every pinned memory to the model".
@@ -200,7 +230,9 @@ class ChatProcessor:
             m for m in pinned
             if not (m.get("id") and m.get("id") in core_ids)
         ]
-        remaining_slots = max(self.PINNED_MEMORY_LIMIT - len(core), 0)
+        if limit is None:
+            limit = self.PINNED_MEMORY_LIMIT
+        remaining_slots = max(limit - len(core), 0)
         contextual = self._hybrid_retrieve(
             message,
             contextual_candidates,
@@ -215,7 +247,7 @@ class ChatProcessor:
                 continue
             seen.add(key)
             selected.append(memory)
-        return selected[:self.PINNED_MEMORY_LIMIT]
+        return selected[:limit]
 
     @staticmethod
     def _is_memory_management_request(message: str) -> bool:
@@ -397,12 +429,13 @@ class ChatProcessor:
         self._last_used_memories = []  # track what was injected
         if use_memory and not self._is_memory_management_request(message):
             mem_entries = self.memory_manager.load(owner=owner)
+            memory_limit = memory_recall_count(owner)
 
             pinned = [m for m in mem_entries if m.get("pinned")]
             extended = [m for m in mem_entries if not m.get("pinned")]
 
             _used_ids: list = []
-            selected_pinned = self._select_pinned_memories(message, pinned)
+            selected_pinned = self._select_pinned_memories(message, pinned, memory_limit)
             if selected_pinned:
                 pinned_text = "\n- ".join([m["text"] for m in selected_pinned])
                 preface.append(untrusted_context_message(
@@ -417,7 +450,7 @@ class ChatProcessor:
                     if m.get("id"):
                         _used_ids.append(m["id"])
 
-            remaining_memory_slots = max(self.MEMORY_CONTEXT_LIMIT - len(self._last_used_memories), 0)
+            remaining_memory_slots = max(memory_limit - len(self._last_used_memories), 0)
             if extended and remaining_memory_slots:
                 relevant = self._hybrid_retrieve(message, extended, k=remaining_memory_slots)
                 if relevant:

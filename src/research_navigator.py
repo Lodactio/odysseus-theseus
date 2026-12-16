@@ -14,7 +14,7 @@ import urllib.parse
 from dataclasses import dataclass
 from typing import Any
 
-from src.constants import MAX_OUTPUT_CHARS
+from src.tool_output_limit import tool_output_chars
 
 logger = logging.getLogger(__name__)
 
@@ -231,7 +231,7 @@ class ResearchNavigator:
         return ResearchPage(
             url=url,
             title=url,
-            content=output[:MAX_OUTPUT_CHARS],
+            content=output[:tool_output_chars()],
             success=True,
             retrieval="browser",
         )

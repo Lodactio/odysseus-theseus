@@ -270,8 +270,10 @@ _MAX_TUI_INVALID_TOOL_STEP_NUDGES = 2
 _MAX_MEMORY_SEARCH_CALLS = 2
 _MAX_ARTIFACT_NO_ACTION_ROUNDS = 2
 _MIN_LOCAL_MEDIA_DETAIL_INSPECTIONS = 2
-# One cap for the artifact-completion nudge counter, on every path that bumps it.
+# One cap for the artifact-completion nudge counter, on every path that bumps
+# it. The agent_artifact_completion_nudges setting overrides it.
 _MAX_ARTIFACT_COMPLETION_NUDGES = 3
+_ARTIFACT_COMPLETION_NUDGES_SETTING = "agent_artifact_completion_nudges"
 _MAX_ARTIFACT_FINAL_RESPONSE_RECOVERIES = 2
 _MAX_WEB_EVIDENCE_RECOVERY_ROUNDS = 2
 _MEDIA_INSPECTION_BUDGET = 8
@@ -25222,6 +25224,10 @@ async def stream_agent_loop(
         (endpoint_url, model),
         context_length,
     )
+    # Tool results scale with this model's context window unless the
+    # tool_output_max_chars setting fixes them.
+    from src.tool_output_limit import bind_tool_output_limit
+    bind_tool_output_limit(_initial_route_context_length)
     prep_timings["context_trim"] = time.time() - _t3
 
     run_security.observe_messages(_initial_route_request_messages)
@@ -25285,6 +25291,12 @@ async def stream_agent_loop(
     _html_artifact_browser_verified = False
     _evidence_repair_rounds = 0
     _artifact_completion_nudges = 0
+    try:
+        _artifact_nudge_cap = max(0, int(get_setting(
+            _ARTIFACT_COMPLETION_NUDGES_SETTING, _MAX_ARTIFACT_COMPLETION_NUDGES,
+        )))
+    except (TypeError, ValueError):
+        _artifact_nudge_cap = _MAX_ARTIFACT_COMPLETION_NUDGES
     _artifact_finish_nudge_sent = False
     _artifact_finish_correction_seen = False
     _artifact_finish_post_correction_tool_used = False
@@ -31516,7 +31528,7 @@ async def stream_agent_loop(
                 and _completion_requirements.required_artifacts
                 and not _force_answer
                 and not tool_blocks
-                and _artifact_completion_nudges >= _MAX_ARTIFACT_COMPLETION_NUDGES
+                and _artifact_completion_nudges >= _artifact_nudge_cap
                 and _artifact_final_response_recoveries < _MAX_ARTIFACT_FINAL_RESPONSE_RECOVERIES
             ):
                 # Tool-preamble cleanup intentionally removes phrases such as
@@ -36595,7 +36607,7 @@ async def stream_agent_loop(
                 _failed_tail_missing = tuple(
                     _failed_tail_evidence.missing_artifacts
                 )
-                if _failed_tail_missing and _artifact_completion_nudges < _MAX_ARTIFACT_COMPLETION_NUDGES:
+                if _failed_tail_missing and _artifact_completion_nudges < _artifact_nudge_cap:
                     _artifact_completion_nudges += 1
                     if not _artifact_mutation_only_mode:
                         _artifact_recovery_relevant_tools = (
@@ -37098,7 +37110,7 @@ async def stream_agent_loop(
                 _completion_requirements,
             ).evaluate()
             _wrong_tool_missing = tuple(_wrong_tool_evidence.missing_artifacts)
-            if _wrong_tool_missing and _artifact_completion_nudges < _MAX_ARTIFACT_COMPLETION_NUDGES:
+            if _wrong_tool_missing and _artifact_completion_nudges < _artifact_nudge_cap:
                 _artifact_completion_nudges += 1
                 if not _artifact_mutation_only_mode:
                     _artifact_recovery_relevant_tools = (
@@ -37182,7 +37194,7 @@ async def stream_agent_loop(
             _post_mutation_missing = tuple(
                 _post_mutation_evidence.missing_artifacts
             )
-            if _post_mutation_missing and _artifact_completion_nudges < _MAX_ARTIFACT_COMPLETION_NUDGES:
+            if _post_mutation_missing and _artifact_completion_nudges < _artifact_nudge_cap:
                 _artifact_completion_nudges += 1
                 if not _artifact_mutation_only_mode:
                     _artifact_recovery_relevant_tools = (
@@ -37698,7 +37710,7 @@ async def stream_agent_loop(
             if (
                 _artifact_recovery_enabled
                 and _loop_missing_artifacts
-                and _artifact_completion_nudges < _MAX_ARTIFACT_COMPLETION_NUDGES
+                and _artifact_completion_nudges < _artifact_nudge_cap
             ):
                 _artifact_completion_nudges += 1
                 _unchanged_tool_result_rounds = 0

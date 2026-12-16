@@ -4,7 +4,8 @@ import html
 import difflib
 import logging
 import re
-from src.constants import MAX_OUTPUT_CHARS, MAX_READ_CHARS
+from src.constants import MAX_READ_CHARS
+from src.tool_output_limit import tool_output_chars
 from src.tool_approvals import document_content_digest
 from src.tool_utils import _parse_tool_args, get_upload_handler
 from src.upload_handler import reserve_upload_references
@@ -1203,7 +1204,7 @@ class ManageDocumentTool:
                 # notice before selecting the page. The common output cap must
                 # never hide content that next_offset claims was delivered.
                 notice = f"\n... (truncated, {len(body)} chars total; next_offset={len(body)})"
-                page_budget = MAX_OUTPUT_CHARS - len(header) - len(notice) - len("\n```")
+                page_budget = tool_output_chars() - len(header) - len(notice) - len("\n```")
                 if page_budget < 1:
                     return {"error": "Document title or language is too long to display a read page", "exit_code": 1}
                 preview_limit = min(preview_limit, page_budget)

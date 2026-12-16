@@ -37,7 +37,8 @@ from core.platform_compat import (
 )
 
 from src import process_ownership
-from src.constants import BG_JOBS_DIR, BG_JOBS_FILE, MAX_OUTPUT_CHARS
+from src.constants import BG_JOBS_DIR, BG_JOBS_FILE
+from src.tool_output_limit import tool_output_chars
 
 _JOBS_DIR = Path(BG_JOBS_DIR)
 _STORE = Path(BG_JOBS_FILE)
@@ -53,9 +54,6 @@ JOB_FINISHED_STATUSES = frozenset({JOB_STATUS_DONE, JOB_STATUS_FAILED})
 # A job that runs longer than this is presumed stuck and reaped (the agent
 # still gets a "timed out" follow-up so nothing hangs forever).
 DEFAULT_MAX_RUNTIME_S = 3600  # 1 hour
-# Cap how much captured output we keep / feed back to the model: the same
-# cap as foreground bash/python output.
-_MAX_OUTPUT_CHARS = MAX_OUTPUT_CHARS
 # How long a finished-and-followed-up job (record + its .sh/.cmd.sh/.log/.exit
 # files) is kept before pruning, so neither the store nor data/bg_jobs/ grows
 # without bound. The agent has already consumed the result by then.
@@ -213,10 +211,12 @@ def _read_output(rec: Dict[str, Any]) -> str:
         txt = Path(rec["log_path"]).read_text(encoding="utf-8", errors="replace")
     except Exception:
         return ""
-    if len(txt) > _MAX_OUTPUT_CHARS:
+    # Same cap as foreground tool output (see src/tool_output_limit.py).
+    limit = tool_output_chars()
+    if len(txt) > limit:
         # Keep head + tail — the interesting bits are usually at both ends.
-        head = txt[: _MAX_OUTPUT_CHARS // 2]
-        tail = txt[-_MAX_OUTPUT_CHARS // 2:]
+        head = txt[: limit // 2]
+        tail = txt[-limit // 2:]
         txt = head + "\n…[truncated]…\n" + tail
     return txt
 

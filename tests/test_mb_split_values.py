@@ -7,9 +7,8 @@ def test_email_reply_temperature_is_shared():
     import routes.email.email_routes as routes
     import src.email_reply_stream as stream
 
-    values = {stream._REPLY_TEMPERATURE, routes._REPLY_TEMPERATURE,
-              pollers._REPLY_TEMPERATURE, server._AI_REPLY_TEMPERATURE}
-    assert values == {stream.EMAIL_REPLY_TEMPERATURE}
+    for module in (routes, pollers, server):
+        assert module.email_reply_temperature is stream.email_reply_temperature
 
 
 def test_email_summary_budget_is_shared():
@@ -17,7 +16,7 @@ def test_email_summary_budget_is_shared():
     import routes.email.email_pollers as pollers
     import routes.email.email_routes as routes
 
-    assert routes._SUMMARY_MAX_TOKENS == pollers._SUMMARY_MAX_TOKENS == helpers.EMAIL_SUMMARY_MAX_TOKENS
+    assert routes.email_summary_max_tokens is pollers.email_summary_max_tokens is helpers.email_summary_max_tokens
 
 
 def test_research_report_budget_follows_the_setting_default():
@@ -58,11 +57,16 @@ def test_path_unquote_passes_are_shared():
     assert owned._MAX_PATH_UNQUOTE_PASSES == system._MAX_PATH_UNQUOTE_PASSES == MAX_PATH_UNQUOTE_PASSES == 3
 
 
-def test_background_job_output_cap_matches_foreground():
+def test_background_job_output_uses_the_tool_output_cap(tmp_path, monkeypatch):
     import src.bg_jobs as jobs
-    from src.constants import MAX_OUTPUT_CHARS
+    import src.tool_output_limit as limit
 
-    assert jobs._MAX_OUTPUT_CHARS == MAX_OUTPUT_CHARS
+    monkeypatch.setattr(limit, "tool_output_chars", lambda: 100)
+    monkeypatch.setattr(jobs, "tool_output_chars", lambda: 100)
+    log = tmp_path / "job.log"
+    log.write_text("x" * 500, encoding="utf-8")
+    out = jobs._read_output({"log_path": str(log)})
+    assert out.count("x") == 100
 
 
 def test_artifact_nudge_cap_has_one_name():

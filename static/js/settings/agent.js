@@ -11,6 +11,8 @@ export async function initAgentSettings() {
   var roundsInput = el('set-agentMaxRounds');
   var supInput = el('set-agentSupervisorLadder');
   var approvalModeInput = el('set-toolApprovalMode');
+  var nudgesInput = el('set-agentArtifactNudges');
+  var toolOutputInput = el('set-toolOutputMaxChars');
   var msg = el('set-agentMsg');
   if (!toolsInput) return;
 
@@ -19,6 +21,8 @@ export async function initAgentSettings() {
     var settings = await res.json();
     if (settings.agent_max_tool_calls) toolsInput.value = settings.agent_max_tool_calls;
     if (roundsInput && settings.agent_max_rounds) roundsInput.value = settings.agent_max_rounds;
+    if (nudgesInput && settings.agent_artifact_completion_nudges != null) nudgesInput.value = settings.agent_artifact_completion_nudges;
+    if (toolOutputInput && settings.tool_output_max_chars != null) toolOutputInput.value = settings.tool_output_max_chars;
     if (supInput) supInput.checked = !!settings.agent_supervisor_ladder;
     if (approvalModeInput) {
       approvalModeInput.value =
@@ -52,6 +56,17 @@ export async function initAgentSettings() {
     if (roundsInput) roundsInput.value = rounds;
     var payload = { agent_max_tool_calls: tools };
     if (rounds != null) payload.agent_max_rounds = rounds;
+    if (nudgesInput) {
+      var nudges = clampInt(nudgesInput.value, 0, Number.MAX_SAFE_INTEGER, 3);
+      nudgesInput.value = nudges;
+      payload.agent_artifact_completion_nudges = nudges;
+    }
+    if (toolOutputInput) {
+      // 0 scales with the model; the server raises small explicit values to 1000.
+      var outChars = clampInt(toolOutputInput.value, 0, Number.MAX_SAFE_INTEGER, 0);
+      toolOutputInput.value = outChars;
+      payload.tool_output_max_chars = outChars;
+    }
     if (supInput) payload.agent_supervisor_ladder = !!supInput.checked;
     if (approvalModeInput) {
       payload.tool_approval_mode =
@@ -70,6 +85,8 @@ export async function initAgentSettings() {
   if (roundsInput) roundsInput.addEventListener('change', save);
   if (supInput) supInput.addEventListener('change', save);
   if (approvalModeInput) approvalModeInput.addEventListener('change', save);
+  if (nudgesInput) nudgesInput.addEventListener('change', save);
+  if (toolOutputInput) toolOutputInput.addEventListener('change', save);
   var cur = parseInt(toolsInput.value, 10) || 0;
   var curR = roundsInput ? (parseInt(roundsInput.value, 10) || 20) : null;
   msg.textContent = (cur > 0 ? 'Limit: ' + cur + ' tool calls' : 'Unlimited tool calls') +
