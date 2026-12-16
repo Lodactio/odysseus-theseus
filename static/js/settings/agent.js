@@ -7,6 +7,7 @@ import { byId as el } from './dom.js';
 import { postSettings as _postSettings } from './api.js';
 
 export async function initAgentSettings() {
+  initTimeoutSettings();
   var toolsInput = el('set-agentMaxTools');
   var roundsInput = el('set-agentMaxRounds');
   var supInput = el('set-agentSupervisorLadder');
@@ -94,4 +95,58 @@ export async function initAgentSettings() {
     (curR != null ? ' · ' + curR + ' steps/message' : '') +
     (supInput && supInput.checked ? ' · supervisor on' : '');
 
+}
+
+// Timeouts card (Agent Tools panel). Each field saves on change; a blank or
+// non-numeric value falls back to the default. Ranges mirror the server-side
+// validation in routes/auth_routes.py.
+var TIMEOUT_FIELDS = [
+  { id: 'set-requestTimeout', key: 'request_timeout_seconds', lo: 10, hi: 86400, dflt: 45 },
+  { id: 'set-firstTokenTimeout', key: 'first_token_timeout_seconds', lo: 0, hi: 86400, dflt: 60 },
+  { id: 'set-streamTimeout', key: 'agent_stream_timeout_seconds', lo: 5, hi: 86400, dflt: 300 },
+  { id: 'set-quickLlmTimeout', key: 'quick_llm_timeout_seconds', lo: 5, hi: 86400, dflt: 30 },
+  { id: 'set-backgroundLlmTimeout', key: 'background_llm_timeout_seconds', lo: 5, hi: 86400, dflt: 180 },
+  { id: 'set-localLlmMultiplier', key: 'local_llm_timeout_multiplier', lo: 1, hi: 10, dflt: 2, decimal: true },
+  { id: 'set-agentCommandTimeout', key: 'agent_command_timeout_seconds', lo: 5, hi: 86400, dflt: 120 },
+];
+
+export async function initTimeoutSettings() {
+  var msg = el('set-timeoutsMsg');
+  var fields = TIMEOUT_FIELDS.map(function (f) { return Object.assign({ input: el(f.id) }, f); })
+    .filter(function (f) { return !!f.input; });
+  if (!fields.length) return;
+
+  try {
+    var res = await fetch('/api/auth/settings', { credentials: 'same-origin' });
+    var settings = await res.json();
+    fields.forEach(function (f) {
+      if (settings[f.key] != null) f.input.value = settings[f.key];
+    });
+  } catch (e) {}
+
+  function clamp(f) {
+    var n = f.decimal ? parseFloat(f.input.value) : parseInt(f.input.value, 10);
+    if (isNaN(n)) n = f.dflt;
+    return Math.max(f.lo, Math.min(n, f.hi));
+  }
+
+  async function save(f) {
+    var value = clamp(f);
+    f.input.value = value;
+    var payload = {};
+    payload[f.key] = value;
+    try {
+      await _postSettings(payload);
+      if (msg) { msg.textContent = 'Saved'; msg.style.color = 'var(--fg)'; }
+    } catch (e) {
+      if (msg) {
+        msg.textContent = e.status === 403 ? 'Admin access is required to change these settings.' : 'Failed to save';
+        msg.style.color = 'var(--red)';
+      }
+    }
+  }
+
+  fields.forEach(function (f) {
+    f.input.addEventListener('change', function () { save(f); });
+  });
 }
