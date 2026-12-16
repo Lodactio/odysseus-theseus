@@ -327,6 +327,19 @@ def _no_leaked_app_key_cache():
 
 
 @pytest.fixture(autouse=True)
+def _fresh_utility_model_health():
+    """Utility-model health is process-wide; one test's failures must not
+    reorder another test's fallback chain."""
+    module = sys.modules.get("src.utility_model_health")
+    if module is not None and hasattr(module, "health"):
+        module.health.reset()
+    yield
+    module = sys.modules.get("src.utility_model_health")
+    if module is not None and hasattr(module, "health"):
+        module.health.reset()
+
+
+@pytest.fixture(autouse=True)
 def _no_leaked_module_stubs():
     """Fail the test that leaves a bare ``src.*``/``core.*`` stub behind.
 

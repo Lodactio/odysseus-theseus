@@ -17,6 +17,8 @@ from typing import Optional, Dict, List, Tuple
 from src.model_context import get_context_length, UnknownContextWindow, is_local_endpoint
 from src.model_profiles import is_odysseus_merged_tools_model
 from src import model_customization
+from src import llm_retry as _llm_retry
+from src import utility_model_health as _utility_health
 from src.constants import DEFAULT_MAX_TOKENS as _DEFAULT_MAX_TOKENS
 from src.constants import DEFAULT_TEMPERATURE as _DEFAULT_TEMPERATURE
 from src.constants import OLLAMA_DEFAULT_PORT
@@ -93,9 +95,6 @@ _MINIMAX_MLX_FALLBACK_MAX_TOKENS = 2048
 _PROVIDER_ERROR_DETAIL_CHARS = 240
 # First Opus (major, minor) version that rejects sampling parameters.
 _ANTHROPIC_NO_TEMPERATURE_MIN_OPUS = (4, 7)
-# Anthropic payload max_tokens only when the model's maximum and the
-# default_max_output_tokens setting both fail to resolve (see _anthropic_max_tokens).
-_ANTHROPIC_FALLBACK_MAX_TOKENS = 4096
 # System prompts longer than this get a prompt-cache breakpoint (tool calls always do).
 _ANTHROPIC_PROMPT_CACHE_MIN_SYSTEM_CHARS = 4000
 # Preview of an unexpected provider response in the error text.
@@ -269,8 +268,7 @@ class LLMConfig:
     DEFAULT_TIMEOUT = 30
     DEFAULT_TEMPERATURE = _DEFAULT_TEMPERATURE  # single owner: src.constants
     DEFAULT_MAX_TOKENS = _DEFAULT_MAX_TOKENS  # single owner: src.constants
-    MAX_RETRIES = 3
-    RETRY_DELAY = 0.5
+    # Retry counts and delays are settings now; see src/llm_retry.py.
     STREAM_TIMEOUT = 300
     # TCP+TLS connect budget for a SINGLE attempt. The old hard-coded 3.0s
     # assumed LAN/Tailscale peers ('SYN in <100ms'); it is too tight for public
@@ -2078,7 +2076,7 @@ def _build_anthropic_payload(model, messages, temperature, max_tokens, stream=Fa
     payload = {
         "model": model,
         "messages": chat_messages,
-        "max_tokens": max_tokens if max_tokens and max_tokens > 0 else _ANTHROPIC_FALLBACK_MAX_TOKENS,
+        "max_tokens": max_tokens if max_tokens and max_tokens > 0 else _default_output_tokens(),
     }
     # Opus 4.7+ removed the sampling parameters — sending `temperature` (even 0.0)
     # returns HTTP 400. Omit it for those models; older Claude models still take it.
@@ -2173,7 +2171,18 @@ def _anthropic_max_tokens(url, model, max_tokens, headers):
             return max_output_tokens(url, model, headers)
         return bound_output_tokens(url, model, max_tokens, headers)
     except Exception:
-        return max_tokens if max_tokens and max_tokens > 0 else _ANTHROPIC_FALLBACK_MAX_TOKENS
+        return max_tokens if max_tokens and max_tokens > 0 else _default_output_tokens()
+
+
+def _default_output_tokens() -> int:
+    """The default_max_output_tokens setting, for a request that must name
+    an output budget when the model's own maximum is unknown."""
+    try:
+        from src.model_output_limit import default_max_output_tokens
+
+        return default_max_output_tokens()
+    except Exception:
+        return _DEFAULT_MAX_TOKENS
 
 
 def _build_anthropic_headers(headers):
@@ -2760,14 +2769,22 @@ def llm_call_with_fallback(candidates, messages, **kwargs) -> str:
     the next candidate. The dead-host cooldown inside `llm_call` makes repeat
     attempts at an offline primary effectively free.
     """
+    health_owner = kwargs.pop("health_owner", None)
     cands = dedupe_model_candidates(candidates)
     if not cands:
         raise HTTPException(503, "No model endpoint configured")
+    cands = _utility_health.health.order(health_owner, cands)
     last_err = None
     for i, (url, model, headers) in enumerate(cands):
+        real_call = not _is_host_dead(url)
         try:
-            return llm_call(url, model, messages, headers=headers, **kwargs)
+            response = llm_call(url, model, messages, headers=headers, **kwargs)
+            if real_call:
+                _utility_health.health.record_success(health_owner, url, model)
+            return response
         except Exception as e:
+            if real_call:
+                _utility_health.health.record_failure(health_owner, url, model, e)
             last_err = e
             tag = "primary" if i == 0 else "candidate"
             logger.warning(f"[fallback] {tag} {model} failed ({type(e).__name__}); trying next")
@@ -2783,11 +2800,15 @@ async def llm_call_async_with_fallback(candidates, messages, **kwargs) -> str:
     candidate (same contract as `llm_call_async_with_route_fallback`).
     """
     candidate_request_factory = kwargs.pop("candidate_request_factory", None)
+    health_owner = kwargs.pop("health_owner", None)
     cands = dedupe_model_candidates(candidates)
     if not cands:
         raise HTTPException(503, "No model endpoint configured")
+    # Routes isolated by utility-model health go last (never dropped).
+    cands = _utility_health.health.order(health_owner, cands)
     last_err = None
     for i, (url, model, headers) in enumerate(cands):
+        real_call = False
         try:
             candidate_messages = messages
             candidate_kwargs = kwargs
@@ -2797,10 +2818,17 @@ async def llm_call_async_with_fallback(candidates, messages, **kwargs) -> str:
                     request = await request
                 candidate_messages = request.get("messages", messages)
                 candidate_kwargs = {**kwargs, **(request.get("kwargs") or {})}
-            return await llm_call_async(
+            # A dead-host cooldown short-circuit is not a real request.
+            real_call = not _is_host_dead(url)
+            response = await llm_call_async(
                 url, model, candidate_messages, headers=headers, **candidate_kwargs
             )
+            if real_call:
+                _utility_health.health.record_success(health_owner, url, model)
+            return response
         except Exception as e:
+            if real_call:
+                _utility_health.health.record_failure(health_owner, url, model, e)
             last_err = e
             tag = "primary" if i == 0 else "candidate"
             logger.warning(f"[fallback] {tag} {model} failed ({type(e).__name__}); trying next")
@@ -2903,7 +2931,7 @@ async def llm_call_async(
     max_tokens: int = LLMConfig.DEFAULT_MAX_TOKENS,
     headers: Optional[Dict] = None,
     timeout: int = LLMConfig.STREAM_TIMEOUT,
-    max_retries: int = LLMConfig.MAX_RETRIES,
+    max_retries: Optional[int] = None,
     prompt_type: Optional[str] = None,
     session_id: Optional[str] = None,
     workload: str = "foreground",
@@ -3083,8 +3111,11 @@ async def llm_call_async(
         raise HTTPException(503, f"Upstream {_host_key(target_url)} marked unreachable (cooldown active)")
 
     call_timeout = _call_timeout(timeout)
+    # max_retries is the total number of attempts; None means the setting.
+    retry_policy = _llm_retry.RetryPolicy.from_settings(max_retries)
+    max_attempts = retry_policy.max_attempts
     attempt = 0
-    while attempt < max_retries:
+    while attempt < max_attempts:
         attempt += 1
         start = time.time()
         try:
@@ -3099,8 +3130,9 @@ async def llm_call_async(
                     f"LLM async call to {target_url} failed in {duration:.2f}s "
                     f"(attempt {attempt}): HTTP {r.status_code} {friendly}"
                 )
-                if r.status_code in (429, 502, 503, 504) and attempt < max_retries:
-                    await asyncio.sleep(LLMConfig.RETRY_DELAY)
+                delay = retry_policy.delay_after_status(r.status_code, attempt, r.text, r.headers)
+                if delay is not None:
+                    await _llm_retry.sleep(delay)
                     continue
                 raise HTTPException(r.status_code, friendly)
             logger.info(f"LLM async call to {target_url} succeeded in {duration:.2f}s (attempt {attempt})")
@@ -3151,15 +3183,17 @@ async def llm_call_async(
             duration = time.time() - start
             _tail = f" — host cooled for {DEAD_HOST_COOLDOWN:.0f}s" if _cooled else " — transient, will retry"
             logger.warning(f"LLM async connect to {target_url} failed after {duration:.2f}s: {e}{_tail}")
-            if _cooled or attempt >= max_retries:
+            delay = None if _cooled else retry_policy.delay_after(_llm_retry.OVERLOAD, attempt)
+            if delay is None:
                 raise HTTPException(503, f"Cannot reach {_host_key(target_url)}: {e}")
-            await asyncio.sleep(LLMConfig.RETRY_DELAY)
+            await _llm_retry.sleep(delay)
         except httpx.ReadTimeout as e:
             duration = time.time() - start
             logger.warning(f"LLM async read timed out after {duration:.2f}s: {e}")
-            if attempt >= max_retries:
-                raise HTTPException(504, f"POST {target_url} timed out after {max_retries} attempts")
-            await asyncio.sleep(LLMConfig.RETRY_DELAY)
+            delay = retry_policy.delay_after(_llm_retry.OVERLOAD, attempt)
+            if delay is None:
+                raise HTTPException(504, f"POST {target_url} timed out after {attempt} attempts")
+            await _llm_retry.sleep(delay)
         except httpx.PoolTimeout as e:
             duration = time.time() - start
             logger.warning(f"LLM async connection pool timed out after {duration:.2f}s: {e}")
@@ -3168,9 +3202,10 @@ async def llm_call_async(
                     504,
                     f"POST {target_url} could not acquire an upstream connection",
                 )
-            if attempt >= max_retries:
-                raise HTTPException(504, f"POST {target_url} timed out after {max_retries} attempts")
-            await asyncio.sleep(LLMConfig.RETRY_DELAY)
+            delay = retry_policy.delay_after(_llm_retry.OVERLOAD, attempt)
+            if delay is None:
+                raise HTTPException(504, f"POST {target_url} timed out after {attempt} attempts")
+            await _llm_retry.sleep(delay)
         except httpx.WriteTimeout as e:
             duration = time.time() - start
             logger.warning(f"LLM async upstream timeout after {duration:.2f}s: {e}")
@@ -3179,9 +3214,10 @@ async def llm_call_async(
                     504,
                     f"POST {target_url} failed during request delivery",
                 )
-            if attempt >= max_retries:
-                raise HTTPException(504, f"POST {target_url} timed out after {max_retries} attempts")
-            await asyncio.sleep(LLMConfig.RETRY_DELAY)
+            delay = retry_policy.delay_after(_llm_retry.OVERLOAD, attempt)
+            if delay is None:
+                raise HTTPException(504, f"POST {target_url} timed out after {attempt} attempts")
+            await _llm_retry.sleep(delay)
         except httpx.ProtocolError as e:
             duration = time.time() - start
             logger.warning(f"LLM async protocol failure after {duration:.2f}s: {e}")
@@ -3190,9 +3226,10 @@ async def llm_call_async(
                     502,
                     f"POST {target_url} failed with a protocol error",
                 )
-            if attempt >= max_retries:
-                raise HTTPException(502, f"POST {target_url} failed after {max_retries} attempts: {e}")
-            await asyncio.sleep(LLMConfig.RETRY_DELAY)
+            delay = retry_policy.delay_after(_llm_retry.OVERLOAD, attempt)
+            if delay is None:
+                raise HTTPException(502, f"POST {target_url} failed after {attempt} attempts: {e}")
+            await _llm_retry.sleep(delay)
         except httpx.NetworkError as e:
             duration = time.time() - start
             logger.warning(f"LLM async network failure after {duration:.2f}s: {e}")
@@ -3201,9 +3238,10 @@ async def llm_call_async(
                     502,
                     f"POST {target_url} failed with a network error",
                 )
-            if attempt >= max_retries:
-                raise HTTPException(502, f"POST {target_url} failed after {max_retries} attempts: {e}")
-            await asyncio.sleep(LLMConfig.RETRY_DELAY)
+            delay = retry_policy.delay_after(_llm_retry.OVERLOAD, attempt)
+            if delay is None:
+                raise HTTPException(502, f"POST {target_url} failed after {attempt} attempts: {e}")
+            await _llm_retry.sleep(delay)
         except httpx.HTTPStatusError as e:
             status = e.response.status_code if e.response is not None else 502
             raise HTTPException(status, str(e))
@@ -4512,7 +4550,11 @@ async def _stream_candidate_with_context_recovery(
                         model,
                         _stream_error_status(chunk),
                     )
-                    await asyncio.sleep(LLMConfig.RETRY_DELAY)
+                    # Nothing was emitted yet (checked above), so a retry
+                    # cannot duplicate output the caller already has.
+                    await _llm_retry.sleep(
+                        _llm_retry.RetryPolicy.from_settings().backoff(_llm_retry.OVERLOAD, 1)
+                    )
                     retry = True
                     break
 

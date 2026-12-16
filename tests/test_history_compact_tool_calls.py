@@ -10,7 +10,7 @@ class _FakeSessionManager:
     def __init__(self, session):
         self.session = session
         self.saved = False
-        self.replaced_messages = None
+        self.inserted = None
 
     def get_session(self, session_id):
         if session_id != self.session.id:
@@ -20,12 +20,12 @@ class _FakeSessionManager:
     def save_sessions(self):
         self.saved = True
 
-    def replace_messages(self, session_id, messages):
+    def insert_message_at(self, session_id, index, message):
         if session_id != self.session.id:
             return False
-        self.replaced_messages = list(messages)
-        self.session.history = list(messages)
-        self.session.message_count = len(messages)
+        self.inserted = (index, message)
+        self.session.history.insert(index, message)
+        self.session.message_count = len(self.session.history)
         return True
 
 
@@ -54,7 +54,7 @@ def _compact_prompt_for(monkeypatch, history):
     response, captured, manager = _registered_compact_response(monkeypatch, history)
     assert response.status_code == 200
     assert response.json()["ok"] is True
-    assert manager.replaced_messages is not None
+    assert manager.inserted is not None
     assert any(
         kind == "utility"
         and kwargs.get("fallback_url") == manager.session.endpoint_url
@@ -161,7 +161,7 @@ def test_registered_manual_compact_route_tolerates_none_content(monkeypatch):
     compact_prompt = captured["messages"][1]["content"]
     assert "ASSISTANT: None" not in compact_prompt
     assert "ASSISTANT: " in compact_prompt
-    assert manager.replaced_messages is not None
+    assert manager.inserted is not None
 
 
 def test_registered_manual_compact_route_uses_session_owner(monkeypatch):
@@ -178,7 +178,7 @@ def test_registered_manual_compact_route_uses_session_owner(monkeypatch):
     )
 
     assert response.status_code == 200
-    assert manager.replaced_messages is not None
+    assert manager.inserted is not None
     assert ("utility", "session-owner") in captured["resolve_calls"]
     assert any(
         kind == "utility"
@@ -207,4 +207,26 @@ def test_registered_manual_compact_route_rejects_active_agent_run(monkeypatch):
     assert response.status_code == 409
     assert "active run" in response.text
     assert captured == {}
-    assert manager.replaced_messages is None
+    assert manager.inserted is None
+
+
+def test_manual_compact_keeps_every_stored_message(monkeypatch):
+    history = [
+        ChatMessage(role="user", content=f"turn {i}") if i % 2 == 0
+        else ChatMessage(role="assistant", content=f"reply {i}")
+        for i in range(12)
+    ]
+    original = list(history)
+    response, _captured, manager = _registered_compact_response(monkeypatch, history)
+
+    assert response.status_code == 200
+    body = response.json()
+    # 12 // 4 = 3 -> kept tail is clamped to the 4-message minimum.
+    assert body["summarized"] == 8 and body["kept"] == 4
+    stored = manager.session.history
+    index, record = manager.inserted
+    assert index == 8
+    assert [m for m in stored if m is not record] == original
+    assert record.metadata["compacted"] is True
+    assert record.metadata["compaction"]["number"] == 1
+    assert body["message_count"] == 13

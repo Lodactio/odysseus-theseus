@@ -6921,6 +6921,7 @@ def setup_email_routes():
                 max_tokens=email_summary_max_tokens(),
                 timeout=background_llm_timeout(_SUMMARY_TIMEOUT_SECONDS, first_candidate_url(candidates)),
                 candidate_request_factory=candidate_effort_factory(owner),
+                health_owner=owner,
             )
             model = candidates[0][1] if candidates else ""
             content = (content or "").strip()
@@ -7218,6 +7219,7 @@ def setup_email_routes():
                         max_tokens=_FAST_REPLY_MAX_TOKENS if fast_reply else _FULL_REPLY_MAX_TOKENS,
                         timeout=background_llm_timeout(_FAST_REPLY_TIMEOUT_SECONDS if fast_reply else _FULL_REPLY_TIMEOUT_SECONDS, first_candidate_url(_candidates)),
                         thinking_mode='off',
+                        health_owner=owner,
                     )
             except Exception as e:
                 from core.log_safety import sanitize_log_text

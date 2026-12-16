@@ -38,6 +38,62 @@ set_session_manager = set_session_manager_instance
 get_session_manager = get_session_manager_instance
 
 
+# Metadata key that marks a non-destructive compaction record. Compaction used
+# to replace the stored transcript with "summary + recent messages"; it now
+# inserts one summary record at the compaction boundary and keeps every stored
+# message. Legacy records (from the destructive path) carry only
+# ``compacted: True`` and sit at the head of an already-shortened transcript.
+COMPACTION_RECORD_KEY = "compaction"
+
+
+def _message_metadata(message) -> Dict[str, Any]:
+    if isinstance(message, dict):
+        metadata = message.get("metadata")
+    else:
+        metadata = getattr(message, "metadata", None)
+    return metadata if isinstance(metadata, dict) else {}
+
+
+def _message_role(message) -> Optional[str]:
+    if isinstance(message, dict):
+        return message.get("role")
+    return getattr(message, "role", None)
+
+
+def is_compaction_record(message) -> bool:
+    """True for a stored conversation-summary record (new or legacy)."""
+    return _message_metadata(message).get("compacted") is True
+
+
+def compaction_view(history: List["ChatMessage"]) -> List["ChatMessage"]:
+    """Return the model-facing view of a stored transcript.
+
+    The stored transcript is never shortened by compaction. When it contains a
+    (non-legacy) compaction record, the model sees: the system messages stored
+    before that record (persona, research primer, ...), the latest record (its
+    summary already folds in any earlier summary), then every message stored
+    after it. Without a record, or when the latest record is a legacy one whose
+    transcript was already shortened on disk, the history is returned as is.
+    The returned list holds the same message objects as ``history``.
+    """
+    messages = list(history or [])
+    record_index = None
+    for index in range(len(messages) - 1, -1, -1):
+        if is_compaction_record(messages[index]):
+            record_index = index
+            break
+    if record_index is None:
+        return messages
+    record = messages[record_index]
+    if not isinstance(_message_metadata(record).get(COMPACTION_RECORD_KEY), dict):
+        return messages
+    earlier_system = [
+        message for message in messages[:record_index]
+        if _message_role(message) == "system" and not is_compaction_record(message)
+    ]
+    return earlier_system + [record] + messages[record_index + 1:]
+
+
 def _history_grants_chat_session_approval(
     history: List["ChatMessage"],
     session_id: str,
@@ -162,6 +218,14 @@ class Session:
         if _SESSION_MANAGER_INSTANCE:
             _SESSION_MANAGER_INSTANCE._persist_message(self.id, message)
 
+    def model_history(self) -> List[ChatMessage]:
+        """Stored messages the model sees, honouring compaction records.
+
+        ``history`` stays the complete stored transcript (UI, export, search,
+        recall); see ``compaction_view``.
+        """
+        return compaction_view(self.history)
+
     def get_context_messages(self) -> List[Dict[str, Any]]:
         """Get messages in format for LLM API.
 
@@ -172,9 +236,10 @@ class Session:
         the model. Display/history-load paths use the raw ``history`` and are
         unaffected.
         """
+        model_history = self.model_history()
         messages = [
             msg.to_dict()
-            for msg in self.history
+            for msg in model_history
             if (msg.metadata or {}).get("source") != "slash"
         ]
         from src.background_tool_jobs import background_result_context
@@ -195,7 +260,10 @@ class Session:
                 resumed["reasoning_content"] = thinking
                 messages[index] = resumed
             break
-        if not _history_grants_chat_session_approval(self.history, self.id):
+        # Scan the model view, not the full transcript: a grant that sits in
+        # compacted-away messages stayed invisible before compaction became
+        # non-destructive, and this must not start honouring it again.
+        if not _history_grants_chat_session_approval(model_history, self.id):
             return messages
 
         # Keep the grant close to the latest user request so route-neutral

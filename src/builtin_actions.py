@@ -818,6 +818,7 @@ async def action_consolidate_memory(owner: str, **kwargs) -> Tuple[str, bool]:
                     temperature=0.0,
                     max_tokens=_MEMORY_TIDY_MAX_TOKENS,
                     timeout=background_llm_timeout(_MEMORY_TIDY_TIMEOUT_SECONDS, first_candidate_url(candidates)),
+                    health_owner=owner,
                 )
                 from src.text_helpers import strip_think
 
@@ -1714,6 +1715,7 @@ async def action_classify_events(owner: str, **kwargs) -> Tuple[str, bool]:
                         messages=[{"role": "user", "content": prompt}],
                         temperature=_CALENDAR_CLASSIFY_TEMPERATURE, max_tokens=_CALENDAR_CLASSIFY_MAX_TOKENS,
                         timeout=background_llm_timeout(_CALENDAR_CLASSIFY_TIMEOUT_SECONDS, first_candidate_url(llm_candidates)),
+                        health_owner=owner,
                     )
                     from src.text_helpers import strip_think as _st
                     raw = _st(raw or "", prose=False, prompt_echo=False)
@@ -1998,6 +2000,7 @@ async def action_learn_sender_signatures(owner: str, **kwargs) -> Tuple[str, boo
                     messages=[{"role": "user", "content": prompt}],
                     temperature=0.0, max_tokens=_SIG_MAX_TOKENS,
                     timeout=background_llm_timeout(_SIG_TIMEOUT_SECONDS, first_candidate_url(candidates)),
+                    health_owner=owner,
                 )
                 from src.text_helpers import strip_think as _st
                 sig = _st(raw or "", prose=False, prompt_echo=False).strip()
@@ -3087,6 +3090,7 @@ async def action_check_email_urgency(owner: str, **kwargs) -> Tuple[str, bool]:
                         candidates,
                         [{"role": "user", "content": prompt}],
                         temperature=_URGENCY_TEMPERATURE, max_tokens=_URGENCY_MAX_TOKENS, timeout=quick_llm_timeout(_URGENCY_TIMEOUT_SECONDS, first_candidate_url(candidates)),
+                        health_owner=owner,
                     )
                     # Tolerant JSON-parse: strip code fences if present.
                     txt = (raw or "").strip()

@@ -12,6 +12,7 @@ export async function initAgentSettings() {
   var roundsInput = el('set-agentMaxRounds');
   var supInput = el('set-agentSupervisorLadder');
   var approvalModeInput = el('set-toolApprovalMode');
+  var confirmEveryCallInput = el('set-toolConfirmEveryCall');
   var nudgesInput = el('set-agentArtifactNudges');
   var maxOutputInput = el('set-defaultMaxOutputTokens');
   var reserveInput = el('set-reasoningTokenReserve');
@@ -45,6 +46,9 @@ export async function initAgentSettings() {
     if (approvalModeInput) {
       approvalModeInput.value =
         settings.tool_approval_mode === 'off' ? 'off' : 'ask';
+    }
+    if (confirmEveryCallInput && Array.isArray(settings.tool_confirm_every_call)) {
+      confirmEveryCallInput.value = settings.tool_confirm_every_call.join(', ');
     }
     var approvalEnvNote = el('set-toolApprovalEnvNote');
     if (approvalEnvNote) {
@@ -107,6 +111,10 @@ export async function initAgentSettings() {
       payload.tool_approval_mode =
         approvalModeInput.value === 'off' ? 'off' : 'ask';
     }
+    if (confirmEveryCallInput) {
+      payload.tool_confirm_every_call = confirmEveryCallInput.value
+        .split(/[,\n]/).map(function (t) { return t.trim(); }).filter(Boolean);
+    }
     try {
       await _postSettings(payload);
       msg.textContent = (tools > 0 ? 'Limit: ' + tools + ' tool calls' : 'Unlimited tool calls') +
@@ -120,6 +128,7 @@ export async function initAgentSettings() {
   if (roundsInput) roundsInput.addEventListener('change', save);
   if (supInput) supInput.addEventListener('change', save);
   if (approvalModeInput) approvalModeInput.addEventListener('change', save);
+  if (confirmEveryCallInput) confirmEveryCallInput.addEventListener('change', save);
   if (nudgesInput) nudgesInput.addEventListener('change', save);
   if (maxOutputInput) maxOutputInput.addEventListener('change', save);
   if (reserveInput) reserveInput.addEventListener('change', save);
@@ -150,6 +159,15 @@ var TIMEOUT_FIELDS = [
   { id: 'set-backgroundLlmTimeout', key: 'background_llm_timeout_seconds', lo: 5, hi: 86400, dflt: 180 },
   { id: 'set-localLlmMultiplier', key: 'local_llm_timeout_multiplier', lo: 1, hi: 10, dflt: 2, decimal: true },
   { id: 'set-agentCommandTimeout', key: 'agent_command_timeout_seconds', lo: 5, hi: 86400, dflt: 120 },
+  { id: 'set-mcpCallTimeout', key: 'mcp_call_timeout_seconds', lo: 0, hi: 86400, dflt: 1800 },
+  { id: 'set-llmRetryAttempts', key: 'llm_retry_max_attempts', lo: 1, hi: 10, dflt: 3 },
+  { id: 'set-llmRetryBase', key: 'llm_retry_base_delay_seconds', lo: 0, hi: 600, dflt: 2, decimal: true },
+  { id: 'set-llmRetryMax', key: 'llm_retry_max_delay_seconds', lo: 0, hi: 600, dflt: 30, decimal: true },
+  { id: 'set-llmRateLimitDelay', key: 'llm_rate_limit_retry_delay_seconds', lo: 0, hi: 600, dflt: 15, decimal: true },
+  { id: 'set-utilityHealthWindow', key: 'utility_health_window', lo: 1, hi: 100, dflt: 10 },
+  { id: 'set-utilityHealthWarn', key: 'utility_health_warn_failures', lo: 1, hi: 100, dflt: 3 },
+  { id: 'set-utilityHealthIsolate', key: 'utility_health_isolate_failures', lo: 1, hi: 100, dflt: 5 },
+  { id: 'set-utilityHealthRetry', key: 'utility_health_retry_seconds', lo: 1, hi: 86400, dflt: 60 },
 ];
 
 export async function initTimeoutSettings() {

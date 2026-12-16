@@ -1449,9 +1449,18 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
             "background_llm_timeout_seconds": (5, 86400),
             "agent_stream_timeout_seconds": (5, 86400),
             "agent_command_timeout_seconds": (5, 86400),
+            "mcp_call_timeout_seconds": (0, 86400),  # 0 = no limit
+            "llm_retry_max_attempts": (1, 10),
+            "utility_health_window": (1, 100),
+            "utility_health_warn_failures": (1, 100),
+            "utility_health_isolate_failures": (1, 100),
+            "utility_health_retry_seconds": (1, 86400),
         }
         _FLOAT_RANGES = {
             "local_llm_timeout_multiplier": (1.0, 10.0),
+            "llm_retry_base_delay_seconds": (0.0, 600.0),
+            "llm_retry_max_delay_seconds": (0.0, 600.0),
+            "llm_rate_limit_retry_delay_seconds": (0.0, 600.0),
         }
         _VALID_VALUES = {
             "tool_approval_mode": {"ask", "off"},

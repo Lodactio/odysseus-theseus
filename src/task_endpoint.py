@@ -104,6 +104,7 @@ async def task_llm_call_async(
         raise RuntimeError("No LLM endpoint available for background task")
     await wait_for_interactive_quiet("background task LLM")
     kwargs.setdefault("workload", "background")
+    kwargs.setdefault("health_owner", owner)
     if kwargs.get("reasoning_effort") is None:
         kwargs.pop("reasoning_effort", None)
         from src.utility_effort import candidate_effort_factory
