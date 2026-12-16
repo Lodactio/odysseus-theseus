@@ -1150,6 +1150,20 @@ function _fmtCtx(n) {
   return Math.round(n / 1000) + 'K';
 }
 
+// Where the server got the context window (context_info.context_source).
+const _CTX_SOURCE_LABELS = {
+  override: 'set per model',
+  server: 'reported by server',
+  catalog: 'from provider catalog',
+  table: 'from model table',
+  unknown: 'not reported: default from settings',
+};
+
+function _ctxSourceNote(source) {
+  const label = source && _CTX_SOURCE_LABELS[source];
+  return label ? ' <span style="opacity:0.35">(' + label + ')</span>' : '';
+}
+
 /**
  * Apply model color to a role element (sets color + dot color).
  */
@@ -1199,6 +1213,7 @@ export function applyModelColor(roleEl, modelName) {
       const _realCtx = window._realContextLengths && window._realContextLengths[modelName];
       if (_realCtx) {
         html += '<div><span class="ctx-label">Context</span> ' + _fmtCtx(_realCtx) + ' tokens';
+        html += _ctxSourceNote(window._realContextSources && window._realContextSources[modelName]);
         if (info && info.ctx && info.ctx !== _realCtx) html += ' <span style="opacity:0.35">(spec: ' + _fmtCtx(info.ctx) + ')</span>';
         html += '</div>';
       } else if (info && info.ctx) {
@@ -1212,9 +1227,11 @@ export function applyModelColor(roleEl, modelName) {
             if (d && d.context_length) {
               if (!window._realContextLengths) window._realContextLengths = {};
               window._realContextLengths[modelName] = d.context_length;
+              if (!window._realContextSources) window._realContextSources = {};
+              window._realContextSources[modelName] = d.context_source;
               const el = document.getElementById('_ctx-val');
               if (el) {
-                el.innerHTML = _fmtCtx(d.context_length) + ' tokens';
+                el.innerHTML = _fmtCtx(d.context_length) + ' tokens' + _ctxSourceNote(d.context_source);
                 if (info && info.ctx && info.ctx !== d.context_length) {
                   el.innerHTML += ' <span style="opacity:0.35">(spec: ' + _fmtCtx(info.ctx) + ')</span>';
                 }
