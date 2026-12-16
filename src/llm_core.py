@@ -32,11 +32,11 @@ _CALL_WRITE_TIMEOUT_SECONDS = 10.0
 _STREAM_WRITE_TIMEOUT_SECONDS = 30.0
 _POOL_TIMEOUT_SECONDS = 5.0
 # First-event watchdog for managed local streaming endpoints when
-# ODYSSEUS_FIRST_TOKEN_TIMEOUT is unset (still capped by the stream timeout).
-# It is the value at the default agent stream timeout and scales up in
-# proportion when the caller's stream timeout is raised above that default.
-_MANAGED_STREAM_FIRST_TOKEN_TIMEOUT_SECONDS = 60.0
-# Default agent_stream_timeout_seconds; reference point for the scaling above.
+# ODYSSEUS_FIRST_TOKEN_TIMEOUT is unset (still capped by the stream timeout):
+# the first_token_timeout_seconds setting (src/llm_timeouts.py) applies at the
+# default agent stream timeout and scales up in proportion when the caller's
+# stream timeout is raised above that default.
+# Default agent_stream_timeout_seconds; reference point for that scaling.
 _DEFAULT_AGENT_STREAM_TIMEOUT_SECONDS = 300.0
 # Timeout for each Kimi Code User-Agent probe of the /models endpoint.
 _KIMI_CODE_UA_PROBE_TIMEOUT_SECONDS = 8
@@ -307,17 +307,18 @@ def _first_token_timeout(url: str, stream_timeout: int) -> float:
     watchdog local-only and configurable so hosted providers retain their
     existing behavior.
     """
-    raw = os.getenv("ODYSSEUS_FIRST_TOKEN_TIMEOUT", "").strip()
-    if raw:
-        try:
-            value = float(raw)
-        except ValueError:
-            value = 0.0
-        return max(0.0, min(value, float(stream_timeout)))
+    from src.llm_timeouts import first_token_setting_seconds, first_token_timeout_seconds
+
+    override = first_token_timeout_seconds()
+    if override is not None:
+        return max(0.0, min(override, float(stream_timeout)))
     if _is_managed_stream_endpoint(url):
+        base = first_token_setting_seconds()
+        if base <= 0:
+            return 0.0
         scaled = max(
-            _MANAGED_STREAM_FIRST_TOKEN_TIMEOUT_SECONDS,
-            _MANAGED_STREAM_FIRST_TOKEN_TIMEOUT_SECONDS * float(stream_timeout) / _DEFAULT_AGENT_STREAM_TIMEOUT_SECONDS,
+            base,
+            base * float(stream_timeout) / _DEFAULT_AGENT_STREAM_TIMEOUT_SECONDS,
         )
         return min(scaled, float(stream_timeout))
     return 0.0

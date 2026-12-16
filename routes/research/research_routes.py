@@ -25,7 +25,6 @@ from src.research_handler import (
 )
 from src import shutdown as _shutdown
 from src.deep_research import (
-    DEFAULT_MAX_TIME_SECONDS,
     DEFAULT_MIN_ROUNDS,
     MAX_EXTRACTION_CONCURRENCY,
     MAX_STAGE_TIMEOUT_SECONDS,
@@ -564,7 +563,8 @@ def setup_research_routes(research_handler, session_manager=None) -> APIRouter:
         search_provider: Optional[str] = None
         endpoint_id: Optional[str] = None
         model: Optional[str] = None
-        max_time: int = Field(default=DEFAULT_MAX_TIME_SECONDS, ge=_MIN_MAX_TIME_SECONDS, le=_MAX_MAX_TIME_SECONDS)
+        # None derives the round budget from research_run_timeout_seconds.
+        max_time: Optional[int] = Field(default=None, ge=_MIN_MAX_TIME_SECONDS, le=_MAX_MAX_TIME_SECONDS)
         extraction_timeout: Optional[int] = Field(default=None, ge=MIN_STAGE_TIMEOUT_SECONDS, le=MAX_STAGE_TIMEOUT_SECONDS)
         extraction_concurrency: Optional[int] = Field(default=None, ge=1, le=MAX_EXTRACTION_CONCURRENCY)
         category: Optional[Literal["product", "comparison", "howto", "factcheck"]] = None

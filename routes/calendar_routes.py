@@ -18,6 +18,7 @@ from core.database import SessionLocal, CalendarCal, CalendarDeletedEvent, Calen
 from core.notes_markdown import items_to_markdown
 from core.notes_sharing import delete_note_shares
 from core.note_versions import delete_note_versions
+from src.llm_timeouts import quick_llm_timeout
 from src.auth_helpers import effective_user, require_user
 from src.upload_limits import read_upload_limited, ICS_MAX_BYTES
 from src.upload_handler import reserve_upload_references
@@ -1995,7 +1996,7 @@ def setup_calendar_routes(upload_handler=None) -> APIRouter:
                 headers=headers,
                 temperature=0.0,
                 max_tokens=_EVENT_PARSE_MAX_TOKENS,
-                timeout=_EVENT_PARSE_TIMEOUT_SECONDS,
+                timeout=quick_llm_timeout(_EVENT_PARSE_TIMEOUT_SECONDS, url),
             )
         except Exception as e:
             from core.log_safety import safe_error_message

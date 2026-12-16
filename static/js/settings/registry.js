@@ -362,6 +362,12 @@ export const SETTINGS_PANELS = Object.freeze([
         keywords: ['agent', 'tool call limit', 'max steps', 'rounds', 'approval', 'tool approval', 'permissions', 'yolo', 'nudges', 'tool output', 'output limit', 'context'],
       },
       {
+        id: 'timeouts',
+        label: 'Timeouts',
+        description: 'Request, first token, stream, model call and agent command timeouts, and the local model multiplier.',
+        keywords: ['timeout', 'timeouts', 'slow', 'local model', 'first token', 'stream', 'request', 'multiplier', 'bash', 'command'],
+      },
+      {
         id: 'builtin-tools',
         label: 'Built-in tools',
         description: 'Enable or disable tools available to the agent.',

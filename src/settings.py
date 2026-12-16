@@ -144,6 +144,21 @@ DEFAULT_SETTINGS = {
     # `compute_input_token_budget`.
     "agent_input_token_hard_max": 200_000,
     "agent_stream_timeout_seconds": 300,
+    # Timeouts that depend on model and machine speed (src/llm_timeouts.py).
+    # Hard limit on one non-streaming request; REQUEST_HARD_TIMEOUT overrides.
+    # Routes that wait on a longer LLM call get that call's timeout instead.
+    "request_timeout_seconds": 45,
+    # Wait for the first streamed token from a local endpoint; 0 turns the
+    # watchdog off. ODYSSEUS_FIRST_TOKEN_TIMEOUT overrides.
+    "first_token_timeout_seconds": 60,
+    # Short LLM calls (titles, classifiers, queries) and longer ones
+    # (summaries, drafts, merges). A call never gets less than its old value.
+    "quick_llm_timeout_seconds": 30,
+    "background_llm_timeout_seconds": 180,
+    # Both LLM timeouts are multiplied by this for local endpoints.
+    "local_llm_timeout_multiplier": 2.0,
+    # Wall clock for one agent bash command (python keeps at least 1 hour).
+    "agent_command_timeout_seconds": 120,
     "auto_compact_threshold_percent": 85,
     # Extra directory roots that read_file / write_file may access, in
     # addition to the built-in project data/ and system temp dirs. Each

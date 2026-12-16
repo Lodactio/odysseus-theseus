@@ -136,7 +136,9 @@ async def test_panel_auto_rounds_use_normal_minimum(monkeypatch, rounds, expecte
         r = await c.post("/api/research/start", json=body)
         assert r.status_code == 200, r.text
     assert started[0]["min_rounds"] == expected_min
-    assert started[0]["max_time"] == dr.DEFAULT_MAX_TIME_SECONDS
+    # No max_time in the request: start_research derives it from
+    # research_run_timeout_seconds instead of a fixed 300 s.
+    assert started[0]["max_time"] is None
 
 
 @pytest.mark.asyncio
@@ -246,8 +248,9 @@ def test_scheduled_research_passes_resolved_settings(use_settings, monkeypatch):
         "planning_timeout": 240,
         "query_timeout": 200,
     }
-    # The scheduled round budget never exceeds what the run timeout leaves.
-    assert min(task_scheduler._SCHEDULED_RESEARCH_MAX_SECONDS, rh.default_max_time(rh.resolve_run_timeout())) == 600
+    # The scheduled round budget is what the run timeout leaves (no 600 s cap).
+    assert "max_time=default_max_time(run_timeout)" in src
+    assert rh.default_max_time(rh.resolve_run_timeout()) == 2700
 
 
 # ---------------------------------------------------------------- S9

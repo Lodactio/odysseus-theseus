@@ -21,6 +21,7 @@ import shlex
 import shutil
 import time
 import hashlib
+from src.llm_timeouts import background_llm_timeout
 from src.web_recovery import WebRecoveryBudget
 from itertools import count
 from datetime import date, datetime, timedelta
@@ -239,7 +240,8 @@ _EXHAUSTION_SYNTHESIS_MIN_TOKENS = 256
 _EXHAUSTION_SYNTHESIS_MAX_TOKENS = 2048
 _WEB_SUMMARY_SYNTHESIS_TEMPERATURE = 0.3
 _EMAIL_SYNTHESIS_TEMPERATURE = 0.1
-_EMAIL_SYNTHESIS_MAX_TOKENS = 1200
+# The email lookup answer is capped by the email_summary_max_tokens setting
+# (_email_synthesis_max_tokens), the same budget as an inbox summary.
 _ARTIFACT_CONVERGENCE_MAX_TOKENS = 2048
 _EMPTY_RESPONSE_RETRY_MAX_TOKENS = 1024
 # Route trimming budgets.
@@ -289,6 +291,13 @@ _MAX_ARTIFACT_FAILED_MUTATION_ATTEMPTS = 3
 _MAX_ARTIFACT_FAILED_MUTATION_BATCHES = 6
 _MAX_ARTIFACT_FAILED_BATCH_REPAIRS = 3
 _MAX_UNCHANGED_TOOL_RESULT_ROUNDS = 2
+
+
+def _email_synthesis_max_tokens() -> int:
+    """Ceiling for the agent's email lookup answer: email_summary_max_tokens."""
+    from routes.email.email_helpers import email_summary_max_tokens
+
+    return email_summary_max_tokens()
 
 
 def _local_media_discovery_call_allowed(tool_name: str, command: str) -> bool:
@@ -17138,7 +17147,7 @@ async def _run_verifier_subagent(
         raw = await llm_call_async(
             url=endpoint_url, model=model,
             messages=[{"role": "user", "content": prompt}],
-            headers=headers, temperature=_VERIFIER_TEMPERATURE, max_tokens=_VERIFIER_MAX_TOKENS, timeout=_VERIFIER_TIMEOUT_SECONDS,
+            headers=headers, temperature=_VERIFIER_TEMPERATURE, max_tokens=_VERIFIER_MAX_TOKENS, timeout=background_llm_timeout(_VERIFIER_TIMEOUT_SECONDS, endpoint_url),
         )
     except Exception as e:
         logger.warning(f"[agent] verifier subagent failed: {e}")
@@ -38268,7 +38277,7 @@ async def stream_agent_loop(
                     ],
                     headers=headers,
                     temperature=_EMAIL_SYNTHESIS_TEMPERATURE,
-                    max_tokens=min(max_tokens, _EMAIL_SYNTHESIS_MAX_TOKENS),
+                    max_tokens=min(max_tokens, _email_synthesis_max_tokens()),
                     timeout=_final_synthesis_timeout,
                 )
                 _email_synth = _strip_think_blocks(

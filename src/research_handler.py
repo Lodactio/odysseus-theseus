@@ -15,6 +15,7 @@ import time
 from pathlib import Path
 from typing import Optional, Dict
 
+from src.llm_timeouts import quick_llm_timeout
 from src.research_utils import strip_thinking, is_low_quality
 from src.constants import DEEP_RESEARCH_DIR
 from src.settings import DEFAULT_SETTINGS
@@ -75,8 +76,9 @@ MAX_RUN_TIMEOUT_SECONDS = 86400
 # from the research rounds for the last synthesis and the final report.
 _REPORT_MARGIN_FRACTION = 0.25
 _MIN_REPORT_MARGIN_SECONDS = 120
-# Research round budget when the run has no hard timeout (setting 0).
-_UNCAPPED_RUN_MAX_TIME_SECONDS = 3600
+# Research round budget when the run has no hard timeout (setting 0): the
+# longest budget a capped run may have, so "no cap" is never tighter than a cap.
+_UNCAPPED_RUN_MAX_TIME_SECONDS = MAX_RUN_TIMEOUT_SECONDS
 # Fallbacks for the research_* stage settings when a value is unusable.
 _DEFAULT_MAX_REPORT_TOKENS = DEFAULT_SETTINGS["research_max_tokens"]
 _DEFAULT_EXTRACTION_TIMEOUT_SECONDS = 90
@@ -116,7 +118,7 @@ def default_max_time(hard_timeout: Optional[int]) -> int:
     """Research round budget (max_time) for a run with this hard timeout.
 
     Keeps a margin for the final synthesis and report, never drops below the
-    historical 300 s default, and uses a large fixed budget when uncapped.
+    historical 300 s default, and uses the largest allowed budget when uncapped.
     """
     if hard_timeout is None or hard_timeout <= 0:
         return _UNCAPPED_RUN_MAX_TIME_SECONDS
@@ -1080,7 +1082,7 @@ class ResearchHandler:
                 temperature=0,
                 max_tokens=_PROBE_MAX_TOKENS,
                 headers=headers,
-                timeout=_PROBE_TIMEOUT_SECONDS,
+                timeout=quick_llm_timeout(_PROBE_TIMEOUT_SECONDS, endpoint),
                 max_retries=1,
             )
             logger.info(f"Endpoint probe OK: {model}")

@@ -60,7 +60,8 @@ async def test_generate_email_summary_uses_shared_llm_adapter(monkeypatch):
     assert calls["kwargs"]["headers"] == {"Authorization": "Bearer test"}
     assert calls["kwargs"]["temperature"] == 0.3
     assert calls["kwargs"]["max_tokens"] == 1234
-    assert calls["kwargs"]["timeout"] == 45
+    # The caller's 45 s is a floor under background_llm_timeout_seconds (180).
+    assert calls["kwargs"]["timeout"] == 180
     assert calls["kwargs"]["workload"] == "foreground"
     assert calls["messages"][0]["role"] == "system"
     assert calls["messages"][1]["role"] == "user"
@@ -121,7 +122,8 @@ async def test_scheduled_email_summary_uses_background_fallback_chain(monkeypatc
     assert [call[1] for call in llm_calls] == ["primary-model", "fallback-model"]
     assert all(call[3]["workload"] == "background" for call in llm_calls)
     assert all(call[3]["max_tokens"] == 321 for call in llm_calls)
-    assert all(call[3]["timeout"] == 54 for call in llm_calls)
+    # The caller's 54 s is a floor under background_llm_timeout_seconds (180).
+    assert all(call[3]["timeout"] == 180 for call in llm_calls)
 
 
 @pytest.mark.asyncio

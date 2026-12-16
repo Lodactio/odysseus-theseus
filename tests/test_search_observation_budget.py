@@ -164,7 +164,8 @@ def test_all_fetched_sources_survive_observation_budget():
                    + f'Evidence from page {i}. ' * 200
                    + '\nTL;DR:\n' + 'Repeated summary. ' * 200)
     output = preview_tool_result_text({'output': report, 'exit_code': 0}, 'web_search', {})
-    assert len(output) <= 8000
+    from src.tool_output_limit import tool_output_chars
+    assert len(output) <= tool_output_chars()
     for i in range(1, 6):
         assert f'[CONTENT {i}] From: https://example.org/{i}' in output
         assert f'Evidence from page {i}.' in output
@@ -227,7 +228,9 @@ def test_failure_status_is_not_lost_to_search_compaction():
     assert 'fetch failed' in output[:100]
 
 
-def test_other_tool_observations_keep_existing_budget():
-    output = preview_tool_result_text({'output': 'x' * 9000}, 'bash', {})
-    assert output.startswith('x' * 8000)
-    assert 'truncated at 8000' in output
+def test_other_tool_observations_follow_tool_output_limit():
+    from src.tool_output_limit import tool_output_chars
+    limit = tool_output_chars()
+    output = preview_tool_result_text({'output': 'x' * (limit + 1000)}, 'bash', {})
+    assert output.startswith('x' * limit)
+    assert f'truncated at {limit}' in output

@@ -19,9 +19,9 @@ from src.tools._common import _parse_tool_args
 _READ_MAX_SOURCES = 30
 _READ_MAX_OUTPUT_CHARS = 16000
 _LIBRARY_MAX_ITEMS = 50
-# Quick-research cap for jobs started from a chat
+# Quick-research round cap for jobs started from a chat. Their time budget
+# comes from research_run_timeout_seconds (research_handler.default_max_time).
 _CHAT_RESEARCH_MAX_ROUNDS = 2
-_CHAT_RESEARCH_MAX_TIME_SECONDS = 120
 _START_TIMEOUT_SECONDS = 30
 _MAX_ERROR_CHARS = 200
 
@@ -134,15 +134,11 @@ async def do_trigger_research(content: str, owner: Optional[str] = None, *, chat
     payload: Dict[str, Any] = {"query": topic}
     if chat_session_id:
         # The dispatcher supplies the origin, never model-authored arguments.
-        payload.update(origin_chat_id=chat_session_id, max_rounds=_CHAT_RESEARCH_MAX_ROUNDS, max_time=_CHAT_RESEARCH_MAX_TIME_SECONDS)
+        payload.update(origin_chat_id=chat_session_id, max_rounds=_CHAT_RESEARCH_MAX_ROUNDS)
     # Optional knobs the research panel supports.
     if args.get("max_rounds") is not None:
         try: payload["max_rounds"] = int(args["max_rounds"])
         except (ValueError, TypeError): pass
-    if chat_session_id and payload.get('max_rounds') not in (1, _CHAT_RESEARCH_MAX_ROUNDS):
-        # Explicit deeper/Auto requests also regain the panel's normal time
-        # budget; do not promise more rounds while keeping the quick cap.
-        payload.pop('max_time', None)
     if args.get("max_time") is not None:
         try: payload["max_time"] = int(args["max_time"])
         except (ValueError, TypeError): pass

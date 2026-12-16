@@ -12,6 +12,7 @@ from pydantic import BaseModel
 
 from core.database import SessionLocal, ScheduledTask, TaskRun, NotificationLog
 from core.constants import internal_api_base
+from src.llm_timeouts import background_llm_timeout, quick_llm_timeout
 from src.auth_helpers import get_current_user, storage_owner_for_request
 from src.constants import DATA_DIR, EMAIL_URGENCY_CACHE_DIR
 from src.endpoint_resolver import resolve_owner_registered_endpoint_url
@@ -376,7 +377,7 @@ def setup_task_routes(task_scheduler) -> APIRouter:
                 ],
                 max_tokens=_CLASSIFY_MAX_TOKENS,
                 headers=headers,
-                timeout=_CLASSIFY_TIMEOUT_SECONDS,
+                timeout=quick_llm_timeout(_CLASSIFY_TIMEOUT_SECONDS, url),
                 thinking_mode="off",
             )
             title = result.strip().strip('"\'').strip()
@@ -1280,7 +1281,7 @@ def setup_task_routes(task_scheduler) -> APIRouter:
                 url=url, model=model,
                 messages=[{"role": "system", "content": sys},
                           {"role": "user", "content": desc[:1000]}],
-                temperature=_DRAFT_TEMPERATURE, max_tokens=_DRAFT_MAX_TOKENS, headers=headers, timeout=_DRAFT_TIMEOUT_SECONDS,
+                temperature=_DRAFT_TEMPERATURE, max_tokens=_DRAFT_MAX_TOKENS, headers=headers, timeout=background_llm_timeout(_DRAFT_TIMEOUT_SECONDS, url),
             )
             text = _strip_think(raw or "", prose=False, prompt_echo=False).strip()
             if text.startswith("```"):

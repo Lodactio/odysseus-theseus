@@ -18,6 +18,7 @@ import re
 import time
 from typing import Optional
 
+from src.llm_timeouts import background_llm_timeout
 from src.memory import MemoryStoreUnreadable
 
 logger = logging.getLogger(__name__)
@@ -929,7 +930,7 @@ async def audit_memories(
             headers=headers,
             # Bound the call so the Tidy whirlpool can't spin indefinitely on a
             # slow/large generation.
-            timeout=_AUDIT_TIMEOUT_SECONDS,
+            timeout=background_llm_timeout(_AUDIT_TIMEOUT_SECONDS, endpoint_url),
             reasoning_effort=effort_for_call(endpoint_url, model, owner),
         )
 

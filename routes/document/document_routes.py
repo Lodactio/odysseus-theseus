@@ -14,6 +14,7 @@ from fastapi.responses import HTMLResponse
 from sqlalchemy import case, func, or_
 from core.database import SessionLocal, Document, DocumentVersion
 from core.database import Session as DbSession
+from src.llm_timeouts import quick_llm_timeout
 from src.auth_helpers import get_current_user, _auth_disabled
 from src.constants import MAIL_ATTACHMENTS_DIR
 from src.session_search import _escape_like
@@ -1308,7 +1309,7 @@ def setup_document_routes(session_manager, upload_handler=None) -> APIRouter:
                 owner=user or None,
                 temperature=_CLASSIFY_TEMPERATURE,
                 max_tokens=_JUNK_CLASSIFY_MAX_TOKENS,
-                timeout=_JUNK_CLASSIFY_TIMEOUT_SECONDS,
+                timeout=quick_llm_timeout(_JUNK_CLASSIFY_TIMEOUT_SECONDS, url),
             )
 
             # Parse verdicts

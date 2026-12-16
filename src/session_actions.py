@@ -5,6 +5,7 @@ Reusable session actions that can be called from both REST routes
 and the task scheduler / builtin actions system.
 """
 
+from src.llm_timeouts import background_llm_timeout
 import json
 import logging
 import re
@@ -200,7 +201,7 @@ async def run_auto_sort(owner: str, skip_llm: bool = False, delete_throwaway: bo
                 [{"role": "user", "content": prompt}],
                 fallback_url=url, fallback_model=model, fallback_headers=headers,
                 owner=owner or None,
-                temperature=_MERGE_TEMPERATURE, max_tokens=_MERGE_MAX_TOKENS, timeout=_MERGE_TIMEOUT_SECONDS,
+                temperature=_MERGE_TEMPERATURE, max_tokens=_MERGE_MAX_TOKENS, timeout=background_llm_timeout(_MERGE_TIMEOUT_SECONDS, url),
             )
         except Exception as e:
             logger.warning(f"Auto-sort LLM call failed: {e}")
