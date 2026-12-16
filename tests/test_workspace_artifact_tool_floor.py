@@ -982,7 +982,8 @@ def test_native_local_media_prunes_host_bridge_and_cookbook_tools():
 
 def test_terminal_artifact_observation_budget_forces_mutation_recovery():
     source = (Path(__file__).parents[1] / "src" / "agent_loop.py").read_text()
-    assert "_artifact_observation_rounds >= 6" in source
+    assert "_artifact_observation_rounds >= _MAX_ARTIFACT_OBSERVATION_ROUNDS" in source
+    assert "_MAX_ARTIFACT_OBSERVATION_ROUNDS = 6" in source
     assert '"reason": "artifact_observation_budget"' in source
     assert "_artifact_mutation_only_mode = True" in source
     assert '"python",' in source
@@ -1646,7 +1647,8 @@ def test_artifact_recovery_redirects_wrong_http_and_partial_mutations():
 
 def test_answer_only_local_media_has_bounded_inspection_budget():
     source = (Path(__file__).parents[1] / "src" / "agent_loop.py").read_text()
-    assert "_completed_media_inspections >= 8" in source
+    assert "_completed_media_inspections >= _MEDIA_INSPECTION_BUDGET" in source
+    assert "_MEDIA_INSPECTION_BUDGET = 8" in source
     assert "round_num >= _round_limit - 1" in source
     assert "_media_inspection_budget_exhausted" in source
     assert "local-media inspection budget exhausted" in source
@@ -1829,7 +1831,8 @@ def test_failed_artifact_verifier_skips_readonly_followthrough():
     source = (Path(__file__).parents[1] / "src" / "agent_loop.py").read_text()
     assert "_failed_artifact_verifier = any(" in source
     assert '"private_browser", "builtin_browser"' in source
-    assert "2 if _failed_artifact_verifier else 0" in source
+    assert "_LOCAL_MEDIA_INSPECTION_LIMIT if _failed_artifact_verifier else 0" in source
+    assert "_LOCAL_MEDIA_INSPECTION_LIMIT = 2" in source
     assert "Source acquisition and artifact mutation" in source
     assert "_acquisition_mutation_floor" in source
     assert "_selected_acquisition_surface" in source

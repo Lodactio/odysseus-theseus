@@ -378,7 +378,8 @@ def test_default_server_matches_exclusive_model_directory_selector():
 
 def test_trending_models_use_headroom_when_filtering_vram():
     source = _read("routes/cookbook_routes.py")
-    assert "usable_vram = vram_gb * 0.90" in source
+    assert "usable_vram = vram_gb * _USABLE_VRAM_FRACTION" in source
+    assert "_USABLE_VRAM_FRACTION = 0.90" in source
     assert "needed_vram > usable_vram" in source
 
 

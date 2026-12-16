@@ -61,7 +61,8 @@ def test_research_panel_has_no_model_only_visual_mode():
     assert '<option value="-1">' not in panel
     assert '<option value="visual">' not in panel
     assert "categorySelect.value = 'visual'" not in panel
-    assert 'Field(default=0, ge=0, le=20)' in routes
+    assert 'Field(default=0, ge=0, le=_MAX_RESEARCH_ROUNDS)' in routes
+    assert '_MAX_RESEARCH_ROUNDS = 20' in routes
     assert 'explain_only = effective_max_rounds == -1' not in routes
     assert 'if max_rounds == -1:' not in handler
     assert "mode: 'research'" in jobs
