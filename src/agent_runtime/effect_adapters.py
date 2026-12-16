@@ -419,13 +419,14 @@ def _file_observation(capture: DispatchCapture, action: Any) -> dict[str, Any] |
     args = json.loads(bound.execution_input)
     partial = bool(args.get("offset") or args.get("limit")) or (
         os.path.splitext(resource.path)[1].lower() in producer._STRUCTURED_DOCUMENT_SUFFIXES)
-    read = _read_whole(resource, producer.MAX_READ_CHARS * 4)
+    max_read_chars = producer.read_file_chars()
+    read = _read_whole(resource, max_read_chars * 4)
     data = read.data
     if data is None and not read.known_absent:
         return None
     if read.known_absent:
         partial = False  # ENOENT establishes absence of the whole bound path.
-    elif len(data) > producer.MAX_READ_CHARS * 4 or len(data.decode("utf-8", errors="replace")) > producer.MAX_READ_CHARS:
+    elif len(data) > max_read_chars * 4 or len(data.decode("utf-8", errors="replace")) > max_read_chars:
         partial = True  # the producer truncated what it read
     complete = not partial
     return dict(observation_id=action.action_id + ":observation", resource=resource_ref(resource, binding.role),

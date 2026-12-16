@@ -15,6 +15,7 @@ from src.constants import (
 )
 from core.models import ChatMessage
 from src.chat_helpers import extract_urls, model_supports_vision
+from src.context_share import model_context_tokens, scaled_chars
 from src.document_processor import build_user_content, analyze_image_with_vl_result
 from src.youtube_handler import (
     is_youtube_url,
@@ -24,6 +25,9 @@ from src.youtube_handler import (
     fetch_youtube_comments,
     format_comments_for_context,
     YOUTUBE_INSTRUCTION_PROMPT,
+    _COMMENTS_CONTEXT_MAX_CHARS,
+    _TIMESTAMPED_CONTEXT_MAX_CHARS,
+    _TRANSCRIPT_MAX_CHARS,
 )
 
 logger = logging.getLogger(__name__)
@@ -144,6 +148,14 @@ class ChatHandler:
         """
         enhanced_message = message
         attachment_meta: List[Dict[str, Any]] = []
+        # The chat model's window, looked up only when a budget needs it.
+        _window: List[int] = []
+
+        def context_tokens() -> int:
+            if not _window:
+                _window.append(model_context_tokens(
+                    getattr(sess, "endpoint_url", None), getattr(sess, "model", None)))
+            return _window[0]
 
         # Extract URLs and process YouTube transcripts
         urls = extract_urls(enhanced_message) if allow_tool_preprocessing else []
@@ -158,7 +170,10 @@ class ChatHandler:
                 has_youtube = True
                 logger.info(f"Processing YouTube URL: {url}")
                 # Fetch transcript and comments in parallel
-                transcript_task = extract_transcript_async(url, video_id)
+                transcript_task = extract_transcript_async(
+                    url, video_id,
+                    max_chars=scaled_chars(context_tokens(), _TRANSCRIPT_MAX_CHARS),
+                )
                 comments_task = fetch_youtube_comments(video_id)
                 transcript_data, comments_data = await asyncio.gather(
                     transcript_task, comments_task
@@ -167,9 +182,15 @@ class ChatHandler:
                 title = comments_data.get("title", "")
                 channel = comments_data.get("channel", "")
                 youtube_transcripts.append(
-                    format_transcript_for_context(transcript_data, url, title, channel)
+                    format_transcript_for_context(
+                        transcript_data, url, title, channel,
+                        max_chars=scaled_chars(context_tokens(), _TIMESTAMPED_CONTEXT_MAX_CHARS),
+                    )
                 )
-                comments_ctx = format_comments_for_context(comments_data, url)
+                comments_ctx = format_comments_for_context(
+                    comments_data, url,
+                    max_chars=scaled_chars(context_tokens(), _COMMENTS_CONTEXT_MAX_CHARS),
+                )
                 if comments_ctx:
                     youtube_transcripts.append(comments_ctx)
 
@@ -303,6 +324,7 @@ class ChatHandler:
             auto_opened_docs=auto_opened_docs,
             owner=owner,
             resolved_uploads=files_by_id,
+            context_tokens=context_tokens() if effective_att_ids else 0,
         )
 
         # Strip image_url entries for text-only models (VL description is already in the text)

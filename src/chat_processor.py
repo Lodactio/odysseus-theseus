@@ -28,6 +28,8 @@ _HYBRID_RETRIEVE_DEFAULT_K = MEMORY_RECALL_COUNT
 _MIN_VECTOR_SCORE = 0.20
 _MIN_KEYWORD_SCORE = 0.08
 _MIN_FINAL_SCORE = 0.12
+# Retrieved-document text for a 128,000-token model; scales with the chat
+# model's window and never goes below this (src/context_share.py).
 _MAX_RAG_CONTEXT_CHARS = 10000
 # Skip URL fetching for long or link-heavy pastes.
 _URL_FETCH_MAX_MESSAGE_CHARS = 2000
@@ -498,8 +500,17 @@ class ChatProcessor:
                         rag_content = "Relevant documents:\n\n" + "\n\n---\n\n".join(
                             f"[{s['filename']}]\n{r['document']}" for s, r in zip(rag_sources, relevant)
                         )
-                        if len(rag_content) > _MAX_RAG_CONTEXT_CHARS:
-                            rag_content = rag_content[:_MAX_RAG_CONTEXT_CHARS] + "\n[Truncated]"
+                        from src.context_share import model_context_tokens, scaled_chars
+
+                        rag_limit = scaled_chars(
+                            model_context_tokens(
+                                getattr(session, "endpoint_url", None),
+                                getattr(session, "model", None),
+                            ),
+                            _MAX_RAG_CONTEXT_CHARS,
+                        )
+                        if len(rag_content) > rag_limit:
+                            rag_content = rag_content[:rag_limit] + "\n[Truncated]"
                         preface.append(untrusted_context_message(
                             "retrieved documents",
                             rag_content,

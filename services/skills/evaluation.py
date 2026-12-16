@@ -20,7 +20,9 @@ _VERDICT_PROSE_RE = re.compile(
 )
 
 
-# Judge input is clipped to this length, keeping head and tail.
+# Judge input is clipped to this length, keeping head and tail. This is the
+# value for a 128,000-token judge model; larger windows get proportionally
+# more (src/context_share.py).
 _TRANSCRIPT_CLIP_CHARS = 24000
 _JUDGE_ATTEMPTS = 2
 # LLM calls: judge, rubric, quick check (temperature, max tokens, timeout).
@@ -205,7 +207,11 @@ async def evaluate_run(skill_md: str, task: str, transcript: str,
     # (the final result lives at the end) plus a bit of the head — truncating to
     # a short prefix made the judge wrongly call complete runs "incomplete /
     # missing sections" because it never saw the end.
-    def _clip(t: str, limit: int = _TRANSCRIPT_CLIP_CHARS) -> str:
+    from src.context_share import model_context_tokens, scaled_chars
+
+    clip_chars = scaled_chars(model_context_tokens(url, model), _TRANSCRIPT_CLIP_CHARS)
+
+    def _clip(t: str, limit: int = clip_chars) -> str:
         t = (t or "").strip() or "(no output produced)"
         if len(t) <= limit:
             return t

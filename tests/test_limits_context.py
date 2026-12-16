@@ -167,3 +167,135 @@ def test_context_info_route_reports_source():
     from routes import session_routes
 
     assert '"context_source": ctx_source' in inspect.getsource(session_routes)
+
+
+# ── Step 6: input budgets scale with the context window ─────────────────────
+
+from src import context_share  # noqa: E402
+
+
+def test_context_share_equals_old_value_at_reference_and_grows():
+    for old in (24000, 15000, 10000, 8000, 6000):
+        share = context_share.share_at_reference(old)
+        assert context_share.context_share_chars(128_000, share, old) == old
+        assert context_share.scaled_chars(128_000, old) == old
+        assert context_share.scaled_chars(1_000_000, old) == int(1_000_000 * share * 4)
+        # Small or unknown windows keep the old value as the floor.
+        assert context_share.scaled_chars(8192, old) == old
+        assert context_share.scaled_chars(0, old) == old
+        assert context_share.scaled_chars(None, old) == old
+
+
+def test_tool_output_share_follows_bound_tool_output_limit():
+    from src.tool_output_limit import bind_tool_output_limit, reset_tool_output_limit
+
+    assert context_share.tool_output_share_chars(8000) == 8000  # unbound
+    token = bind_tool_output_limit(128_000)
+    try:
+        assert context_share.tool_output_share_chars(8000) == 8000
+    finally:
+        reset_tool_output_limit(token)
+    token = bind_tool_output_limit(1_000_000)
+    try:
+        assert context_share.tool_output_share_chars(8000) == 8000 * 80_000 // 10_240
+    finally:
+        reset_tool_output_limit(token)
+
+
+def test_model_context_tokens_only_trusts_discovered_windows(monkeypatch):
+    monkeypatch.setattr(model_context, "get_context_length_known", lambda u, m: (32768, False))
+    assert context_share.model_context_tokens("http://x/v1", "m") == 0
+    monkeypatch.setattr(model_context, "get_context_length_known", lambda u, m: (400_000, True))
+    assert context_share.model_context_tokens("http://x/v1", "m") == 400_000
+    assert context_share.model_context_tokens("", "m") == 0
+
+
+def test_inline_attachment_budget_scales_with_window(tmp_path):
+    from src import document_processor as dp
+
+    body = "x" * 200_000
+    path = tmp_path / "big.txt"
+    path.write_text(body)
+
+    class _Handler:
+        def resolve_upload(self, fid, owner=None):
+            return {"path": str(path), "name": "big.txt", "mime": "text/plain"}
+
+        def _inside_upload_dir(self, p):
+            return True
+
+        def is_image_file(self, *a):
+            return False
+
+        def is_audio_file(self, *a):
+            return False
+
+        def is_document_file(self, *a):
+            return True
+
+    def inline_len(window):
+        content = dp.build_user_content("hi", ["f"], str(tmp_path), _Handler(), context_tokens=window)
+        text = content if isinstance(content, str) else content[0]["text"]
+        return text.count("x")
+
+    at_ref = inline_len(128_000)
+    # The shared budget (24,000 at 128k) also holds the file header.
+    assert dp.MAX_INLINE_ATTACHMENT_CHARS - 500 < at_ref <= dp.MAX_INLINE_ATTACHMENT_CHARS
+    assert inline_len(0) == at_ref
+    assert inline_len(1_000_000) > 100_000
+    # The budget is per call: nothing leaks into the next call.
+    assert dp._INLINE_CONTEXT_TOKENS.get() == 0
+
+
+def test_youtube_caps_accept_scaled_limits():
+    from services.youtube import youtube_handler as yt
+
+    data = {"success": True, "transcript": "t", "video_id": "v",
+            "segments": [{"timestamp": "00:01", "text": "w" * 20_000}]}
+    small = yt.format_transcript_for_context(data, "u")
+    big = yt.format_transcript_for_context(data, "u", max_chars=50_000)
+    assert "Timestamped Transcript" not in small
+    assert "Timestamped Transcript" in big
+
+
+def test_read_file_cap_is_old_value_at_reference_window():
+    from src.agent_tools import filesystem_tools
+    from src.constants import MAX_READ_CHARS
+    from src.tool_output_limit import bind_tool_output_limit, reset_tool_output_limit
+
+    assert filesystem_tools.read_file_chars() == MAX_READ_CHARS
+    token = bind_tool_output_limit(2_000_000)
+    try:
+        assert filesystem_tools.read_file_chars() > MAX_READ_CHARS
+    finally:
+        reset_tool_output_limit(token)
+
+
+def test_converted_sites_use_shared_helper():
+    import inspect
+    from routes.email import email_pollers, email_routes
+    from routes.memory import memory_routes
+    from services.skills import evaluation
+    from src import chat_processor, deep_research
+
+    for module, name in (
+        (chat_processor, "_MAX_RAG_CONTEXT_CHARS"),
+        (deep_research, "DEFAULT_MAX_CONTENT_CHARS"),
+        (evaluation, "_TRANSCRIPT_CLIP_CHARS"),
+        (memory_routes, "_IMPORT_MAX_CHARS"),
+        (email_pollers, "_ATTACHMENT_TEXT_MAX_CHARS"),
+        (email_routes, "_ATTACHMENT_TEXT_MAX_CHARS"),
+    ):
+        source = inspect.getsource(module)
+        assert f"scaled_chars(" in source and name in source, module.__name__
+
+
+def test_deep_research_content_budget_scales(monkeypatch):
+    from src import deep_research
+
+    monkeypatch.setattr(context_share, "model_context_tokens", lambda u, m: 1_000_000)
+    researcher = deep_research.DeepResearcher("http://x/v1", "m")
+    assert researcher.max_content_chars == context_share.scaled_chars(1_000_000, 15000)
+    monkeypatch.setattr(context_share, "model_context_tokens", lambda u, m: 0)
+    assert deep_research.DeepResearcher("http://x/v1", "m").max_content_chars == 15000
+    assert deep_research.DeepResearcher("http://x/v1", "m", max_content_chars=500).max_content_chars == 500

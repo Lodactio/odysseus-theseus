@@ -68,6 +68,8 @@ _RECENT_UIDS = 30
 # Messages processed per poll (fewer when only calendar extraction is on).
 _CALENDAR_ONLY_MAX_PROCESS = 3
 _DEFAULT_MAX_PROCESS = 5
+# Attachment text at a 128,000-token window; scales with the task model's
+# window (src/context_share.py).
 _ATTACHMENT_TEXT_MAX_CHARS = 6000
 # Scheduled summary, auto-reply draft, calendar extraction, urgency, spam.
 _SUMMARY_TIMEOUT_SECONDS = 240
@@ -892,6 +894,11 @@ async def _auto_summarize_pass_single(days_back: int = 1, account_id: str | None
         else:
             url, model, headers = None, "", None
 
+        from src.context_share import model_context_tokens, scaled_chars
+        attachment_text_max_chars = scaled_chars(
+            model_context_tokens(url, model), _ATTACHMENT_TEXT_MAX_CHARS,
+        )
+
         from src.document_writing_style import email_style_for_owner
         writing_style = email_style_for_owner(settings, account_id, account_owner)
         processed = 0
@@ -1016,7 +1023,7 @@ async def _auto_summarize_pass_single(days_back: int = 1, account_id: str | None
                 att_text = ""
                 if need_sum or need_reply:
                     try:
-                        att_text = _extract_attachment_text(msg, max_chars=_ATTACHMENT_TEXT_MAX_CHARS)
+                        att_text = _extract_attachment_text(msg, max_chars=attachment_text_max_chars)
                     except Exception as _ae:
                         logger.debug(f"attachment text extraction failed for uid={uid}: {_ae}")
                 # No threshold for calendar or reply drafting — even "can you
