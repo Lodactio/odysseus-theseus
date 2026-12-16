@@ -27,7 +27,8 @@ MAX_MESSAGE_LEN = 32_000
 from core.middleware import require_admin as _require_admin
 
 
-_DELIVERY_TIMEOUT_SECONDS = 5
+# Probe of the endpoint's /models list when an incoming webhook asks for model "auto".
+_MODELS_PROBE_TIMEOUT_SECONDS = 5
 _RUN_TIMEOUT_SECONDS = 120
 
 
@@ -342,7 +343,7 @@ def setup_webhook_routes(
 
             if model == "auto":
                 try:
-                    async with httpx.AsyncClient(timeout=_DELIVERY_TIMEOUT_SECONDS) as client:
+                    async with httpx.AsyncClient(timeout=_MODELS_PROBE_TIMEOUT_SECONDS) as client:
                         models_url = build_models_url(base_url)
                         hdrs = build_headers(api_key, base_url)
                         if models_url:
