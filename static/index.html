@@ -2638,8 +2638,11 @@
                 <input id="set-toolOutputMaxChars" type="text" inputmode="numeric" placeholder="0 = scale with model" class="settings-select" title="Most characters of one tool result sent back to the model. 0 scales with the model's context window (2%, at least 10,000).">
               </div>
               <div class="settings-row">
-                <label class="settings-label" for="set-unknownContextWindow">Unknown context window (tokens)</label>
-                <input id="set-unknownContextWindow" type="text" inputmode="numeric" placeholder="32768" class="settings-select" title="Context window assumed for a model whose server and the known-model table report none. A per-model num_ctx overrides it. At least 1024.">
+                <label class="settings-label" for="set-unknownContextWindowRange">Context window when unknown</label>
+                <span style="display:flex;align-items:center;gap:8px;flex:1;min-width:0" title="Context windows are Auto: the server, its model catalog or the known-model table decide. This is the window assumed only when none of them reports one. A per-model num_ctx pins a model's window.">
+                  <input type="range" id="set-unknownContextWindowRange" class="preset-range" min="11" max="21" step="1" value="15" style="flex:1;min-width:80px;margin:0" aria-label="Context window when unknown (tokens, powers of two)">
+                  <input id="set-unknownContextWindow" type="text" inputmode="numeric" placeholder="32768" class="settings-select" style="width:96px;flex:none;font-variant-numeric:tabular-nums" aria-label="Context window when unknown (tokens)">
+                </span>
               </div>
               <div class="settings-row">
                 <label class="settings-label">Tool approval</label>
