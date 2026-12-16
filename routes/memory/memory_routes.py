@@ -16,6 +16,17 @@ import logging
 _LIST_PREFIX_RE = re.compile(r"^\s*(?:\d{1,3}[.):]\s+|[-*•]\s+)")
 
 
+# Memory relevance search: score threshold and result cap.
+_RELEVANCE_THRESHOLD = 0.05
+_RELEVANT_MAX_ITEMS = 20
+# LLM calls: memory summary and bulk import.
+_LLM_TEMPERATURE = 0.2
+_SUMMARY_MAX_TOKENS = 500
+_IMPORT_MAX_TOKENS = 2000
+_IMPORT_MAX_CHARS = 15000
+_MIN_IMPORT_LINE_CHARS = 5
+
+
 def _strip_list_prefix(text: str) -> str:
     if not text:
         return text
@@ -87,7 +98,7 @@ def setup_memory_routes(memory_manager: MemoryManager, session_manager: SessionM
         """Debug which memories would be triggered for a query"""
         user = _owner(request)
         memories = memory_manager.load(owner=user)
-        relevant = memory_manager.get_relevant_memories(query, memories, threshold=0.05)
+        relevant = memory_manager.get_relevant_memories(query, memories, threshold=_RELEVANCE_THRESHOLD)
 
         return {
             "query": query,
@@ -163,7 +174,7 @@ def setup_memory_routes(memory_manager: MemoryManager, session_manager: SessionM
         if category:
             memories = [m for m in memories if category in m.get("categories", [m.get("category", "")])]
 
-        relevant = memory_manager.get_relevant_memories(query, memories, threshold=0.05, max_items=20)
+        relevant = memory_manager.get_relevant_memories(query, memories, threshold=_RELEVANCE_THRESHOLD, max_items=_RELEVANT_MAX_ITEMS)
 
         return {"memories": relevant, "total": len(relevant), "query": query}
 
@@ -268,8 +279,8 @@ def setup_memory_routes(memory_manager: MemoryManager, session_manager: SessionM
                 t_url,
                 t_model,
                 messages,
-                temperature=0.2,
-                max_tokens=500,
+                temperature=_LLM_TEMPERATURE,
+                max_tokens=_SUMMARY_MAX_TOKENS,
                 headers=t_headers,
                 reasoning_effort=effort_for_call(t_url, t_model, _owner(request), sess),
             )
@@ -438,7 +449,7 @@ def setup_memory_routes(memory_manager: MemoryManager, session_manager: SessionM
                     return {"suggestions": direct, "filename": filename}
 
         # Truncate very long documents
-        if len(text) > 15000:
+        if len(text) > _IMPORT_MAX_CHARS:
             text = text[:15000] + "\n[Truncated]"
 
         # Send to LLM for memory extraction
@@ -467,8 +478,8 @@ def setup_memory_routes(memory_manager: MemoryManager, session_manager: SessionM
                     {"role": "system", "content": import_prompt},
                     {"role": "user", "content": f"Document: {filename}\n\n{text}"},
                 ],
-                temperature=0.2,
-                max_tokens=2000,
+                temperature=_LLM_TEMPERATURE,
+                max_tokens=_IMPORT_MAX_TOKENS,
                 headers=headers,
                 reasoning_effort=effort_for_call(endpoint_url, model, user, sess),
             )
@@ -500,7 +511,7 @@ def setup_memory_routes(memory_manager: MemoryManager, session_manager: SessionM
         except json.JSONDecodeError:
             # Fallback: split by lines, stripping any "1.", "2)" markdown-list
             # numbering the model added so saved memories don't keep the prefix.
-            lines = [_strip_list_prefix(l.strip()) for l in raw.splitlines() if l.strip() and len(l.strip()) > 5]
+            lines = [_strip_list_prefix(l.strip()) for l in raw.splitlines() if l.strip() and len(l.strip()) > _MIN_IMPORT_LINE_CHARS]
             return {"suggestions": [{"text": l, "category": "fact"} for l in lines[:20]], "filename": filename}
         except Exception as e:
             logger.error(f"Memory import extraction failed: {e}")

@@ -57,6 +57,25 @@ from core.platform_compat import (
 )
 
 
+# Interactive PTY and streamed commands: read timeout, read size, poll interval.
+_PTY_READ_TIMEOUT_SECONDS = 2.0
+_PTY_READ_BYTES = 4096
+_STREAM_POLL_SECONDS = 2.0
+_FINAL_READ_DELAY_SECONDS = 0.5
+_EXIT_DRAIN_DELAY_SECONDS = 0.3
+# Remote package probes over SSH (full scan and quick binary checks).
+_REMOTE_PACKAGE_PROBE_TIMEOUT_SECONDS = 12
+_REMOTE_QUICK_PROBE_TIMEOUT_SECONDS = 8
+# Characters of command output returned to the UI.
+_PIP_OUTPUT_TAIL_CHARS = 200
+_PIP_ERROR_TAIL_CHARS = 300
+_SYSTEM_DEPS_TIMEOUT_SECONDS = 180
+_SYSTEM_DEPS_LOG_TAIL_CHARS = 500
+_SYSTEM_DEPS_OUTPUT_TAIL_CHARS = 1000
+_REBUILD_TIMEOUT_SECONDS = 30
+_REBUILD_OUTPUT_TAIL_CHARS = 400
+
+
 def _require_admin(request: Request):
     """Reject non-admin callers. Shell exec is admin-only — never expose to
     regular users; that's RCE-after-signup."""
@@ -895,7 +914,7 @@ async def _generate_pty(cmd: str, timeout: int, request: Request):
             try:
                 chunk = await asyncio.wait_for(
                     loop.run_in_executor(None, _pty_read, master_fd),
-                    timeout=2.0,
+                    timeout=_PTY_READ_TIMEOUT_SECONDS,
                 )
             except asyncio.TimeoutError:
                 continue
@@ -970,7 +989,7 @@ def _pty_read(fd: int) -> bytes | None:
     r, _, _ = select.select([fd], [], [], 1.0)
     if r:
         try:
-            data = os.read(fd, 4096)
+            data = os.read(fd, _PTY_READ_BYTES)
             return data if data else b""  # empty = EOF
         except OSError:
             return b""  # fd closed = EOF
@@ -1065,7 +1084,7 @@ async def _generate_tmux(cmd: str, request: Request):
         await check.wait()
         if check.returncode != 0:
             # Session ended — do one final read
-            await asyncio.sleep(0.5)
+            await asyncio.sleep(_FINAL_READ_DELAY_SECONDS)
             if log_path.exists():
                 lines = log_path.read_text(
                     encoding="utf-8", errors="replace"
@@ -1162,7 +1181,7 @@ async def _generate_win_detached(cmd: str, request: Request):
 
         if exit_path.exists():
             # Drain any final lines, then read the recorded exit code.
-            await asyncio.sleep(0.3)
+            await asyncio.sleep(_EXIT_DRAIN_DELAY_SECONDS)
             try:
                 if log_path.exists():
                     lines = log_path.read_text(
@@ -1271,7 +1290,7 @@ def setup_shell_routes() -> APIRouter:
                     try:
                         buf = b""
                         while not _shutdown.is_shutting_down():
-                            chunk = await stream.read(4096)
+                            chunk = await stream.read(_PTY_READ_BYTES)
                             if not chunk:
                                 if buf:
                                     await q.put(
@@ -1306,9 +1325,9 @@ def setup_shell_routes() -> APIRouter:
                         remaining = deadline - loop.time()
                         if remaining <= 0:
                             raise asyncio.TimeoutError()
-                        wait = min(remaining, 2.0)
+                        wait = min(remaining, _STREAM_POLL_SECONDS)
                     else:
-                        wait = 2.0
+                        wait = _STREAM_POLL_SECONDS
 
                     try:
                         name, text = await asyncio.wait_for(q.get(), timeout=wait)
@@ -1716,7 +1735,7 @@ def setup_shell_routes() -> APIRouter:
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.PIPE,
                 )
-                out, _err = await asyncio.wait_for(proc.communicate(), timeout=12)
+                out, _err = await asyncio.wait_for(proc.communicate(), timeout=_REMOTE_PACKAGE_PROBE_TIMEOUT_SECONDS)
                 txt = out.decode("utf-8", errors="replace").strip()
                 # The activate script can emit noise — take the last JSON line.
                 for line in reversed(txt.splitlines()):
@@ -1747,7 +1766,7 @@ def setup_shell_routes() -> APIRouter:
                         stdout=asyncio.subprocess.PIPE,
                         stderr=asyncio.subprocess.PIPE,
                     )
-                    out, _err = await asyncio.wait_for(proc.communicate(), timeout=8)
+                    out, _err = await asyncio.wait_for(proc.communicate(), timeout=_REMOTE_QUICK_PROBE_TIMEOUT_SECONDS)
                     llama_server_path = out.decode("utf-8", errors="replace").strip().splitlines()
                     llama_server_path = llama_server_path[-1].strip() if llama_server_path else ""
                     if llama_server_path:
@@ -1788,7 +1807,7 @@ def setup_shell_routes() -> APIRouter:
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.PIPE,
                 )
-                out, _err = await asyncio.wait_for(proc.communicate(), timeout=12)
+                out, _err = await asyncio.wait_for(proc.communicate(), timeout=_REMOTE_PACKAGE_PROBE_TIMEOUT_SECONDS)
                 txt = out.decode("utf-8", errors="replace").strip()
                 _section, _osrel_lines = "probe", []
                 for line in txt.splitlines():
@@ -1953,7 +1972,7 @@ def setup_shell_routes() -> APIRouter:
                         proc = await asyncio.create_subprocess_exec(
                             *argv, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
                         )
-                        out, _ = await asyncio.wait_for(proc.communicate(), timeout=8)
+                        out, _ = await asyncio.wait_for(proc.communicate(), timeout=_REMOTE_QUICK_PROBE_TIMEOUT_SECONDS)
                         txt = out.decode("utf-8", errors="replace")
                         if "llama_cpp_gpu=1" in txt:
                             _gpu_capable = True
@@ -2089,8 +2108,8 @@ def setup_shell_routes() -> APIRouter:
         stdout, stderr = await proc.communicate()
         _PACKAGE_STATUS_CACHE.clear()
         if proc.returncode == 0:
-            return {"ok": True, "output": stdout.decode()[-200:]}
-        return {"ok": False, "error": stderr.decode()[-300:]}
+            return {"ok": True, "output": stdout.decode()[-_PIP_OUTPUT_TAIL_CHARS:]}
+        return {"ok": False, "error": stderr.decode()[-_PIP_ERROR_TAIL_CHARS:]}
 
     @router.post("/api/cookbook/install-system-deps")
     async def install_system_deps(request: Request):
@@ -2198,7 +2217,7 @@ def setup_shell_routes() -> APIRouter:
             proc = await asyncio.create_subprocess_exec(
                 *argv, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
             )
-            out, err = await asyncio.wait_for(proc.communicate(), timeout=180)
+            out, err = await asyncio.wait_for(proc.communicate(), timeout=_SYSTEM_DEPS_TIMEOUT_SECONDS)
         except asyncio.TimeoutError:
             return {"ok": False, "error": "Install timed out after 180s"}
         ok = (proc.returncode == 0)
@@ -2210,7 +2229,7 @@ def setup_shell_routes() -> APIRouter:
         err_txt = err.decode("utf-8", errors="replace").strip()
         out_txt = out.decode("utf-8", errors="replace").strip()
         if not ok:
-            tail_out = out_txt[-500:] if out_txt else ""
+            tail_out = out_txt[-_SYSTEM_DEPS_LOG_TAIL_CHARS:] if out_txt else ""
             combined = err_txt or tail_out or f"exit code {proc.returncode}"
         else:
             combined = None
@@ -2218,7 +2237,7 @@ def setup_shell_routes() -> APIRouter:
         return {
             "ok": ok,
             "exit_code": proc.returncode,
-            "output": out_txt[-1000:],
+            "output": out_txt[-_SYSTEM_DEPS_OUTPUT_TAIL_CHARS:],
             "error": combined,
         }
 
@@ -2257,11 +2276,11 @@ def setup_shell_routes() -> APIRouter:
             proc = await asyncio.create_subprocess_exec(
                 *argv, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
             )
-            out, err = await asyncio.wait_for(proc.communicate(), timeout=30)
+            out, err = await asyncio.wait_for(proc.communicate(), timeout=_REBUILD_TIMEOUT_SECONDS)
         except asyncio.TimeoutError:
             return {"ok": False, "error": "Rebuild-engine command timed out."}
         if proc.returncode == 0:
-            return {"ok": True, "output": out.decode("utf-8", errors="replace")[-400:]}
-        return {"ok": False, "error": err.decode("utf-8", errors="replace")[-400:]}
+            return {"ok": True, "output": out.decode("utf-8", errors="replace")[-_REBUILD_OUTPUT_TAIL_CHARS:]}
+        return {"ok": False, "error": err.decode("utf-8", errors="replace")[-_REBUILD_OUTPUT_TAIL_CHARS:]}
 
     return router

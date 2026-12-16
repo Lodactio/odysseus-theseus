@@ -25,9 +25,6 @@ Base = declarative_base()
 # SQLite lock wait. The PRAGMA busy_timeout=30000 (ms) statement below
 # encodes the same 30 seconds.
 _SQLITE_BUSY_TIMEOUT_SECONDS = 30.0
-# Default mail ports (IMAPS, SMTPS) for email accounts.
-_DEFAULT_IMAP_PORT = 993
-_DEFAULT_SMTP_PORT = 465
 # Rows streamed per batch while re-encrypting session headers.
 _MIGRATION_YIELD_PER = 1000
 _MIGRATION_BATCH_SIZE = 100
@@ -54,6 +51,7 @@ class TimestampMixin:
 
 # Ensure the writable data directory exists before SQLite connects.
 from src.constants import DATA_DIR, AUTH_FILE, MEMORY_FILE, USER_PREFS_FILE, SETTINGS_FILE
+from src.constants import DEFAULT_IMAP_PORT as _DEFAULT_IMAP_PORT, DEFAULT_SMTP_PORT as _DEFAULT_SMTP_PORT
 Path(DATA_DIR).mkdir(parents=True, exist_ok=True)
 
 

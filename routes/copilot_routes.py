@@ -29,6 +29,8 @@ from fastapi import HTTPException, Request
 
 from core.database import SessionLocal, ModelEndpoint
 from routes.device_flow import (
+    DEFAULT_EXPIRES_IN_SECONDS,
+    DEFAULT_POLL_INTERVAL_SECONDS,
     DeviceFlowPoll,
     DeviceFlowStart,
     PendingDeviceFlowStore,
@@ -131,8 +133,8 @@ def _start_device_flow(request: Request, form) -> DeviceFlowStart:
             "verification_uri": data.get("verification_uri"),
             "verification_uri_complete": data.get("verification_uri_complete"),
         },
-        interval=int(data.get("interval") or 5),
-        expires_in=int(data.get("expires_in") or 900),
+        interval=int(data.get("interval") or DEFAULT_POLL_INTERVAL_SECONDS),
+        expires_in=int(data.get("expires_in") or DEFAULT_EXPIRES_IN_SECONDS),
     )
 
 

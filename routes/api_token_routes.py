@@ -38,6 +38,10 @@ TOKEN_PROFILES = {
 }
 
 
+# Random bytes in a new "ody_" API token.
+_API_TOKEN_BYTES = 32
+
+
 def _normalize_scopes(scopes: str | list[str] | None = None, profile: str | None = None) -> list[str]:
     profile = profile if isinstance(profile, str) else None
     profile_key = (profile or "").strip()
@@ -148,7 +152,7 @@ def setup_api_token_routes() -> APIRouter:
         scope_list = _normalize_scopes(scopes, profile)
         scopes_value = ",".join(scope_list)
 
-        raw_token = "ody_" + secrets.token_urlsafe(32)
+        raw_token = "ody_" + secrets.token_urlsafe(_API_TOKEN_BYTES)
         token_hash = bcrypt.hashpw(raw_token.encode(), bcrypt.gensalt()).decode()
         token_id = str(uuid.uuid4())[:8]
 
@@ -284,7 +288,7 @@ def setup_api_token_routes() -> APIRouter:
         _validate_self_scopes(request, user, scope_list)
         scopes_value = ",".join(scope_list)
 
-        raw_token = "ody_" + secrets.token_urlsafe(32)
+        raw_token = "ody_" + secrets.token_urlsafe(_API_TOKEN_BYTES)
         token_hash = bcrypt.hashpw(raw_token.encode(), bcrypt.gensalt()).decode()
         token_id = str(uuid.uuid4())[:8]
 

@@ -32,6 +32,26 @@ from src.flag_values import TRUTHY_VALUES_WITHOUT_ON
 _SESSION_MODEL_VALIDATION_MAX_TIMEOUT_SECONDS = 3.0
 
 
+# Context-info panel: skills/tools listed and AGENTS.md files scanned.
+_CONTEXT_INFO_INVENTORY_LIMIT = 80
+_CONTEXT_INFO_AGENTS_MD_LIMIT = 8
+_SAVE_RETRY_DELAYS_SECONDS = (0.05, 0.15, 0.35)
+_ARCHIVED_PAGE_SIZE = 20
+# Compaction: minimum history, recent messages kept (8 max, 4 min, a quarter
+# of history otherwise), and the summary call.
+_MIN_MESSAGES_TO_COMPACT = 6
+_COMPACT_KEEP_MAX = 8
+_COMPACT_KEEP_MIN = 4
+_COMPACT_TEMPERATURE = 0.2
+_COMPACT_MAX_TOKENS = 1024
+_COMPACT_TIMEOUT_SECONDS = 60
+_SESSION_SCAN_LIMIT = 2000
+# LLM call that merges several sessions.
+_MERGE_TEMPERATURE = 0.3
+_MERGE_MAX_TOKENS = 16384
+_MERGE_TIMEOUT_SECONDS = 120
+
+
 def _sanitize_export_filename(name: str) -> str:
     """Return a conservative filename safe for Content-Disposition."""
     name = name if isinstance(name, str) else ""
@@ -76,7 +96,7 @@ def _content_to_text(content) -> str:
 
 
 def _context_info_skill_inventory(
-    skills_manager, owner: str | None, limit: int = 80
+    skills_manager, owner: str | None, limit: int = _CONTEXT_INFO_INVENTORY_LIMIT
 ) -> list[dict]:
     """Compact skill metadata for TUI context/status/autocomplete.
 
@@ -121,7 +141,7 @@ def _context_info_skill_inventory(
     return out
 
 
-def _context_info_tool_inventory(limit: int = 80) -> list[dict]:
+def _context_info_tool_inventory(limit: int = _CONTEXT_INFO_INVENTORY_LIMIT) -> list[dict]:
     """Compact built-in tool metadata for TUI context/status/autocomplete."""
     try:
         from src.tool_index import BUILTIN_TOOL_DESCRIPTIONS
@@ -142,7 +162,7 @@ def _context_info_tool_inventory(limit: int = 80) -> list[dict]:
     return out
 
 
-def _context_info_agents_md_inventory(workspace: str | None, limit: int = 8) -> list[dict]:
+def _context_info_agents_md_inventory(workspace: str | None, limit: int = _CONTEXT_INFO_AGENTS_MD_LIMIT) -> list[dict]:
     """Compact AGENTS.md path metadata for the active workspace.
 
     Bodies intentionally stay on disk. The TUI can read a selected file only
@@ -304,7 +324,7 @@ def _reject_delegated_session_options(
 
 def _persist_session_headers(session_id: str, headers: dict | None) -> bool:
     """Persist endpoint auth headers for DB-backed session metadata."""
-    delays = (0.05, 0.15, 0.35)
+    delays = _SAVE_RETRY_DELAYS_SECONDS
     last_exc: Exception | None = None
     for attempt in range(len(delays) + 1):
         db = SessionLocal()
@@ -1055,7 +1075,7 @@ def setup_session_routes(
             db.close()
 
     @router.get("/sessions/archived")
-    def list_archived_sessions(request: Request, search: str = "", offset: int = 0, limit: int = 20, sort: str = "recent", model: str = ""):
+    def list_archived_sessions(request: Request, search: str = "", offset: int = 0, limit: int = _ARCHIVED_PAGE_SIZE, sort: str = "recent", model: str = ""):
         """List archived sessions for the archive browser."""
         user = effective_user(request)
         db = SessionLocal()
@@ -1272,12 +1292,12 @@ def setup_session_routes(
         _reject_compact_during_active_run(session_id)
 
         history = list(session.history or [])
-        if len(history) < 6:
+        if len(history) < _MIN_MESSAGES_TO_COMPACT:
             raise HTTPException(400, "Not enough messages to compact")
 
         # Keep a small recent tail verbatim. The prior half-chat/20-message
         # tail made manual compaction look like it did nothing on normal chats.
-        recent_keep = min(8, max(4, len(history) // 4))
+        recent_keep = min(_COMPACT_KEEP_MAX, max(_COMPACT_KEEP_MIN, len(history) // 4))
         older = history[:-recent_keep]
         recent = history[-recent_keep:]
         if not older:
@@ -1319,10 +1339,10 @@ def setup_session_routes(
                 url,
                 model,
                 [{"role": "system", "content": prompt}, {"role": "user", "content": convo_text}],
-                temperature=0.2,
-                max_tokens=1024,
+                temperature=_COMPACT_TEMPERATURE,
+                max_tokens=_COMPACT_MAX_TOKENS,
                 headers=headers,
-                timeout=60,
+                timeout=_COMPACT_TIMEOUT_SECONDS,
                 reasoning_effort=effort_for_call(url, model, owner, session),
             )
         except Exception as e:
@@ -1424,7 +1444,7 @@ def setup_session_routes(
                 rows_q = _apply_owner_scope(
                     db.query(DbSession).filter(DbSession.archived == False)
                 )
-                rows = rows_q.limit(2000).all()
+                rows = rows_q.limit(_SESSION_SCAN_LIMIT).all()
                 folder_map = {r.id: r.folder for r in rows}
                 _counts = dict(
                     db.query(DbMsg.session_id, _sa_func.count(DbMsg.id))
@@ -1577,7 +1597,7 @@ def setup_session_routes(
                 resolve_task_candidates(fallback_url=url, fallback_model=model,
                                         fallback_headers=headers, owner=user),
                 [{"role": "user", "content": prompt}],
-                temperature=0.3, max_tokens=16384, timeout=120,
+                temperature=_MERGE_TEMPERATURE, max_tokens=_MERGE_MAX_TOKENS, timeout=_MERGE_TIMEOUT_SECONDS,
                 reasoning_effort=effort_for_call(url, model, user))
             logger.info(f"Auto-sort raw response ({len(raw)} chars): {raw[:300]}")
             # Extract JSON from response — handle markdown fences, leading text,

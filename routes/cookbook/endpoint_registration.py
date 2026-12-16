@@ -9,6 +9,13 @@ from routes.cookbook_helpers import ServeRequest
 logger = logging.getLogger(__name__)
 
 
+# Default ports when the launch command does not name one.
+_DIFFUSION_SERVER_DEFAULT_PORT = 8100
+_OLLAMA_DEFAULT_PORT = 11434
+_LLAMA_SERVER_DEFAULT_PORT = 8080
+_PROBE_TIMEOUT_SECONDS = 5
+
+
 def _auto_register_image_endpoint(
     req: ServeRequest,
     remote: str | None,
@@ -22,7 +29,7 @@ def _auto_register_image_endpoint(
 
     # Parse port from command (--port NNNN), default 8100 for diffusion_server
     port_match = re.search(r'--port\s+(\d+)', req.cmd)
-    port = int(port_match.group(1)) if port_match else 8100
+    port = int(port_match.group(1)) if port_match else _DIFFUSION_SERVER_DEFAULT_PORT
 
     # Determine host
     if remote:
@@ -136,9 +143,9 @@ def _auto_register_llm_endpoint(
     elif ollama_host_match:
         port = int(ollama_host_match.group(1))
     elif "ollama" in req.cmd:
-        port = 11434
+        port = _OLLAMA_DEFAULT_PORT
     else:
-        port = 8080  # llama.cpp's llama-server default — the Apple Silicon path
+        port = _LLAMA_SERVER_DEFAULT_PORT  # llama.cpp's llama-server default — the Apple Silicon path
 
     # Determine host. The cookbook tmux for `local=true` serves runs INSIDE
     # the odysseus container — so the right URL for the in-container
@@ -227,7 +234,7 @@ def _auto_register_llm_endpoint(
                 else:
                     from routes.model_routes import _probe_endpoint
                     import json as _json2
-                    probed = _probe_endpoint(base_url, existing.api_key, timeout=5)
+                    probed = _probe_endpoint(base_url, existing.api_key, timeout=_PROBE_TIMEOUT_SECONDS)
                     if probed:
                         existing.cached_models = _json2.dumps(probed)
                         db.commit()
@@ -268,7 +275,7 @@ def _auto_register_llm_endpoint(
             else:
                 from routes.model_routes import _probe_endpoint
                 import json as _json2
-                probed = _probe_endpoint(base_url, None, timeout=5)
+                probed = _probe_endpoint(base_url, None, timeout=_PROBE_TIMEOUT_SECONDS)
                 if probed:
                     ep.cached_models = _json2.dumps(probed)
                     db.commit()

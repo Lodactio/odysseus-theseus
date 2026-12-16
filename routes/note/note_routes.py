@@ -88,6 +88,15 @@ logger = logging.getLogger(__name__)
 # Request models
 # ---------------------------------------------------------------------------
 
+
+# A note title is not regenerated more often than this.
+_TITLE_REFRESH_MINUTES = 25
+_TITLE_TEMPERATURE = 0.7
+_TITLE_MAX_TOKENS = 200
+_TITLE_TIMEOUT_SECONDS = 30
+_REQUEST_TIMEOUT_SECONDS = 10.0
+
+
 class NoteCreate(BaseModel):
     title: str = ""
     content: Optional[str] = None
@@ -431,7 +440,7 @@ async def dispatch_reminder(
                 # written by the frontend even when the email/ntfy send failed.
                 # Treat those as browser-only dedupe so email reminders can be
                 # retried by the backend scanner after a failed frontend path.
-                should_skip = last_dt >= _dt.now(_tz.utc) - _td(minutes=25)
+                should_skip = last_dt >= _dt.now(_tz.utc) - _td(minutes=_TITLE_REFRESH_MINUTES)
                 if should_skip and channel in ("email", "ntfy", "webhook"):
                     should_skip = last_channel == channel
                 if should_skip:
@@ -465,7 +474,7 @@ async def dispatch_reminder(
                         {"role": "system", "content": sys_prompt},
                         {"role": "user", "content": f"Title: {title}\n\n{note_body}".strip()},
                     ],
-                    temperature=0.7, max_tokens=200, headers=headers, timeout=30,
+                    temperature=_TITLE_TEMPERATURE, max_tokens=_TITLE_MAX_TOKENS, headers=headers, timeout=_TITLE_TIMEOUT_SECONDS,
                 )
                 from src.text_helpers import strip_think as _strip_think
                 # prose=True strips untagged "The user wants me to…" chain-of-thought.
@@ -701,7 +710,7 @@ async def dispatch_reminder(
                             webhook_error = f"Webhook URL rejected: {_reason}"
                         else:
                             async with httpx.AsyncClient(
-                                timeout=10.0,
+                                timeout=_REQUEST_TIMEOUT_SECONDS,
                                 transport=_SafeAsyncTransport(block_private=_block),
                                 trust_env=False,
                                 follow_redirects=False,
@@ -750,7 +759,7 @@ async def dispatch_reminder(
                     ntfy_error = f"ntfy URL rejected: {_reason}"
                 else:
                     async with httpx.AsyncClient(
-                        timeout=10.0,
+                        timeout=_REQUEST_TIMEOUT_SECONDS,
                         transport=_SafeAsyncTransport(block_private=_block),
                         trust_env=False,
                         follow_redirects=False,

@@ -15,6 +15,10 @@ from src.auth_helpers import effective_user, is_delegated_credential, require_ch
 logger = logging.getLogger(__name__)
 
 
+_GENERATE_TEMPERATURE = 0.8
+_GENERATE_MAX_TOKENS = 500
+
+
 class UserTemplateRequest(BaseModel):
     id: str = ""
     name: str = Field(..., min_length=1, max_length=100)
@@ -112,7 +116,7 @@ def setup_preset_routes(preset_manager) -> APIRouter:
             model_spec = data.get("model") or ""
             user = effective_user(request)
             url, model, headers = await asyncio.to_thread(_resolve_model, model_spec, owner=user)
-            result = await llm_call_async(url, model, messages, temperature=0.8, max_tokens=500, headers=headers)
+            result = await llm_call_async(url, model, messages, temperature=_GENERATE_TEMPERATURE, max_tokens=_GENERATE_MAX_TOKENS, headers=headers)
             return {"success": True, "prompt": result.strip()}
         except Exception as e:
             from core.log_safety import safe_error_message

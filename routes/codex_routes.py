@@ -53,6 +53,18 @@ _COOKBOOK_OUTPUT_MIN_TAIL = 20
 _COOKBOOK_OUTPUT_MAX_TAIL = 4000
 
 
+# Pagination for codex listings: default and maximum page sizes.
+_DEFAULT_PAGE_LIMIT = 50
+_LARGE_PAGE_LIMIT = 100
+# Cookbook commands run locally or over SSH.
+_SSH_COMMAND_TIMEOUT_SECONDS = 15.0
+_TMUX_KILL_TIMEOUT_SECONDS = 10.0
+_TMUX_CHECK_TIMEOUT_SECONDS = 8.0
+# A bare `port` at or above this is treated as an SSH port.
+_MIN_SSH_PORT_GUESS = 1000
+_DEFAULT_SERVE_PORT = 8000
+
+
 def _ssh_target_for_task(task: dict) -> tuple[str, str | None]:
     """Resolve a cookbook task's stored SSH target into ``(host, ssh_port)``."""
     raw_host = task.get("remoteHost")
@@ -161,7 +173,7 @@ def _find_endpoint(router: APIRouter | None, method: str, path: str):
     return None
 
 
-def _clamp_pagination(offset: Any, limit: Any, *, default_limit: int = 50, max_limit: int = 50) -> tuple[int, int]:
+def _clamp_pagination(offset: Any, limit: Any, *, default_limit: int = _DEFAULT_PAGE_LIMIT, max_limit: int = _DEFAULT_PAGE_LIMIT) -> tuple[int, int]:
     try:
         parsed_offset = int(0 if offset in (None, "") else offset)
     except (TypeError, ValueError):
@@ -260,7 +272,7 @@ def setup_codex_routes(
         request: Request,
         session_id: str,
         offset: int = 0,
-        limit: int = 100,
+        limit: int = _LARGE_PAGE_LIMIT,
     ):
         _scope_owner(request, CHAT_READ_SCOPES)
         if chat_history_endpoint is None:
@@ -268,8 +280,8 @@ def setup_codex_routes(
         offset, limit = _clamp_pagination(
             offset,
             limit,
-            default_limit=100,
-            max_limit=100,
+            default_limit=_LARGE_PAGE_LIMIT,
+            max_limit=_LARGE_PAGE_LIMIT,
         )
         result = await chat_history_endpoint(request, session_id, limit, offset)
         return {
@@ -531,7 +543,7 @@ def setup_codex_routes(
         language: str | None = None,
         sort: str = "recent",
         offset: int = 0,
-        limit: int = 50,
+        limit: int = _DEFAULT_PAGE_LIMIT,
         archived: bool = False,
     ):
         owner = _scope_owner(request, DOCS_READ_SCOPES)
@@ -608,7 +620,7 @@ def setup_codex_routes(
     # allowlist (vllm/python3/sglang/llama-server/etc., no shell metachars)
     # keeps the agent inside the same sandbox the UI uses.
 
-    async def _run_argv(argv: list[str], timeout: float = 15.0) -> dict:
+    async def _run_argv(argv: list[str], timeout: float = _SSH_COMMAND_TIMEOUT_SECONDS) -> dict:
         """Run a subprocess via argv list (no shell), return {exit_code, stdout, stderr}."""
         import asyncio as _asyncio
         try:
@@ -711,7 +723,7 @@ def setup_codex_routes(
             )
             try:
                 rc, stdout_b, stderr_b = await run_ssh_command_async(
-                    host, ssh_port, inner, timeout=15.0
+                    host, ssh_port, inner, timeout=_SSH_COMMAND_TIMEOUT_SECONDS
                 )
                 result = {
                     "exit_code": rc,
@@ -736,7 +748,7 @@ def setup_codex_routes(
             else:
                 result = await _run_argv(
                     ["tmux", "capture-pane", "-t", session_id, "-p", "-S", f"-{tail}"],
-                    timeout=15.0,
+                    timeout=_SSH_COMMAND_TIMEOUT_SECONDS,
                 )
         return {
             "session_id": session_id,
@@ -763,7 +775,7 @@ def setup_codex_routes(
             norm["remote_host"] = norm.pop("host")
         if "model" in norm and "repo_id" not in norm:
             norm["repo_id"] = norm.pop("model")
-        if "ssh_port" not in norm and "port" in norm and (str(norm.get("port") or "").isdigit() and int(norm["port"]) >= 1000):
+        if "ssh_port" not in norm and "port" in norm and (str(norm.get("port") or "").isdigit() and int(norm["port"]) >= _MIN_SSH_PORT_GUESS):
             # Heuristic: if `port` looks like an SSH port (≥1000) and there's
             # no explicit ssh_port, treat it as such. UI ports (8000, 8001,
             # 30000) belong inside the cmd string, not here.
@@ -799,7 +811,7 @@ def setup_codex_routes(
             from routes.cookbook_helpers import run_ssh_command_async
             try:
                 rc, stdout_b, stderr_b = await run_ssh_command_async(
-                    host, ssh_port, f"tmux kill-session -t {session_id}", timeout=10.0
+                    host, ssh_port, f"tmux kill-session -t {session_id}", timeout=_TMUX_KILL_TIMEOUT_SECONDS
                 )
                 result = {
                     "exit_code": rc,
@@ -810,7 +822,7 @@ def setup_codex_routes(
                 logger.warning("Remote cookbook stop failed: %s", exc)
                 result = {"exit_code": -1, "stdout": "", "stderr": "Failed to stop session"}
         else:
-            result = await _run_argv(["tmux", "kill-session", "-t", session_id], timeout=10.0)
+            result = await _run_argv(["tmux", "kill-session", "-t", session_id], timeout=_TMUX_KILL_TIMEOUT_SECONDS)
         return {"session_id": session_id, "exit_code": result.get("exit_code"), "host": host or "local"}
 
     @router.get("/cookbook/cached")
@@ -957,7 +969,7 @@ def setup_codex_routes(
         sess = (norm.get("tmux_session") or norm.get("session_id") or "").strip()
         model = (norm.get("model") or norm.get("repo_id") or "").strip()
         host = validate_remote_host((norm.get("host") or norm.get("remote_host") or "").strip() or None) or ""
-        port = norm.get("port") or 8000
+        port = norm.get("port") or _DEFAULT_SERVE_PORT
         import re as _re
         if not sess or not _re.fullmatch(r"[a-zA-Z0-9_-]+", sess):
             raise HTTPException(400, "tmux_session required, [a-zA-Z0-9_-]+ only")
@@ -968,14 +980,14 @@ def setup_codex_routes(
             from routes.cookbook_helpers import run_ssh_command_async
             try:
                 rc, _, _ = await run_ssh_command_async(
-                    host, None, f"tmux has-session -t {sess}", timeout=8.0
+                    host, None, f"tmux has-session -t {sess}", timeout=_TMUX_CHECK_TIMEOUT_SECONDS
                 )
                 chk = {"exit_code": rc}
             except Exception as exc:
                 logger.warning("Remote cookbook adopt check failed: %s", exc)
                 chk = {"exit_code": -1}
         else:
-            chk = await _run_argv(["tmux", "has-session", "-t", sess], timeout=8.0)
+            chk = await _run_argv(["tmux", "has-session", "-t", sess], timeout=_TMUX_CHECK_TIMEOUT_SECONDS)
         if chk.get("exit_code") not in (0, None):
             raise HTTPException(404, f"tmux session {sess!r} not found on {host or 'local'}")
         # Write into cookbook_state.json.

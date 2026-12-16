@@ -60,6 +60,35 @@ _CAL_ACTION_ARRAY_RE = re.compile(
 )
 
 
+# UIDs checked per poll for away replies and new-mail processing.
+_AWAY_RECENT_UIDS = 8
+_RECENT_UIDS = 30
+# Messages processed per poll (fewer when only calendar extraction is on).
+_CALENDAR_ONLY_MAX_PROCESS = 3
+_DEFAULT_MAX_PROCESS = 5
+_ATTACHMENT_TEXT_MAX_CHARS = 6000
+# Scheduled summary, auto-reply draft, calendar extraction, urgency, spam.
+_SUMMARY_MAX_TOKENS = 16384
+_SUMMARY_TIMEOUT_SECONDS = 240
+_REPLY_BODY_LIMIT = 12000
+_REPLY_TEMPERATURE = 0.7
+_REPLY_MAX_TOKENS = 1024
+_REPLY_TIMEOUT_SECONDS = 90
+_CALENDAR_TEMPERATURE = 0.1
+_CALENDAR_MAX_TOKENS = 16384
+_CALENDAR_TIMEOUT_SECONDS = 75
+_URGENCY_MAX_TOKENS = 200
+_URGENCY_TIMEOUT_SECONDS = 60
+_NOTIFY_BODY_PREVIEW_CHARS = 800
+_SPAM_TEMPERATURE = 0.1
+_SPAM_MAX_TOKENS = 512
+_SPAM_TIMEOUT_SECONDS = 120
+# Mail poll interval with auto-reply on and off.
+_AUTO_REPLY_POLL_SECONDS = 60
+_POLL_SECONDS = 1800
+_SCHEDULED_SEND_POLL_SECONDS = 30
+
+
 def _extract_json_array_from_text(text: str):
     """Return the last valid JSON array embedded in model output, if any."""
     if not text:
@@ -547,7 +576,7 @@ def _latest_inbox_fallback_uids(conn, reconnect):
         status, data = conn.uid("SEARCH", None, "ALL")
         uids = []
         if status == "OK" and data and data[0]:
-            for u in reversed(data[0].split()[-8:]):
+            for u in reversed(data[0].split()[-_AWAY_RECENT_UIDS:]):
                 uids.append(("INBOX", u))
             logger.info("Email task SINCE scan found no messages; fell back to latest INBOX messages")
         return uids, conn
@@ -773,7 +802,7 @@ async def _auto_summarize_pass_single(days_back: int = 1, account_id: str | None
                 conn.select(_q(folder), readonly=True)
                 status, data = conn.uid("SEARCH", None, f'(SINCE {since})')
                 if status == "OK" and data[0]:
-                    for u in reversed(data[0].split()[-30:]):
+                    for u in reversed(data[0].split()[-_RECENT_UIDS:]):
                         uid_list.append((folder, u))
             except Exception as _e:
                 logger.warning(f"Folder {folder} scan failed: {_e}")
@@ -881,7 +910,7 @@ async def _auto_summarize_pass_single(days_back: int = 1, account_id: str | None
         # Calendar extraction is sequential and each row can involve a model
         # call plus a calendar write. Keep the scheduled calendar-only pass
         # below the 5-minute action budget instead of timing out mid-run.
-        _default_max_process = 3 if (auto_cal and not auto_sum and not auto_reply_draft and not auto_reply_away and not auto_tag and not auto_spam) else 5
+        _default_max_process = _CALENDAR_ONLY_MAX_PROCESS if (auto_cal and not auto_sum and not auto_reply_draft and not auto_reply_away and not auto_tag and not auto_spam) else _DEFAULT_MAX_PROCESS
         try:
             _max_process = max(1, int(max_process)) if max_process is not None else _default_max_process
         except Exception:
@@ -986,7 +1015,7 @@ async def _auto_summarize_pass_single(days_back: int = 1, account_id: str | None
                 att_text = ""
                 if need_sum or need_reply:
                     try:
-                        att_text = _extract_attachment_text(msg, max_chars=6000)
+                        att_text = _extract_attachment_text(msg, max_chars=_ATTACHMENT_TEXT_MAX_CHARS)
                     except Exception as _ae:
                         logger.debug(f"attachment text extraction failed for uid={uid}: {_ae}")
                 # No threshold for calendar or reply drafting — even "can you
@@ -1062,8 +1091,8 @@ async def _auto_summarize_pass_single(days_back: int = 1, account_id: str | None
                             body_for_llm=body_for_llm,
                             headers=req_headers,
                             owner=account_owner or None,
-                            max_tokens=16384,
-                            timeout=240,
+                            max_tokens=_SUMMARY_MAX_TOKENS,
+                            timeout=_SUMMARY_TIMEOUT_SECONDS,
                         )
                         require_current_owner()
                         if summary:
@@ -1109,14 +1138,14 @@ async def _auto_summarize_pass_single(days_back: int = 1, account_id: str | None
                         email_style_heading="WRITING STYLE TO MATCH",
                         context_snippets=context_snippets,
                         has_attachments=bool(att_text),
-                        body_limit=12000,
+                        body_limit=_REPLY_BODY_LIMIT,
                     )
                     try:
                         reply = await task_llm_call_async(
                             messages=reply_messages,
                             fallback_url=url, fallback_model=model, fallback_headers=headers,
                             owner=account_owner or None,
-                            temperature=0.7, max_tokens=1024, timeout=90,
+                            temperature=_REPLY_TEMPERATURE, max_tokens=_REPLY_MAX_TOKENS, timeout=_REPLY_TIMEOUT_SECONDS,
                             reasoning_effort="",
                         )
                         require_current_owner()
@@ -1206,7 +1235,7 @@ async def _auto_summarize_pass_single(days_back: int = 1, account_id: str | None
                                 ],
                                 fallback_url=url, fallback_model=model, fallback_headers=headers,
                                 owner=account_owner or None,
-                                temperature=0.1, max_tokens=16384, timeout=75,
+                                temperature=_CALENDAR_TEMPERATURE, max_tokens=_CALENDAR_MAX_TOKENS, timeout=_CALENDAR_TIMEOUT_SECONDS,
                             )
                             _raw_original = cal_extract or ""
                             cal_extract = _strip_think(_raw_original)
@@ -1367,14 +1396,14 @@ async def _auto_summarize_pass_single(days_back: int = 1, account_id: str | None
                                 },
                             ],
                             "temperature": 0,
-                            tok_key: 200,
+                            tok_key: _URGENCY_MAX_TOKENS,
                         }
                         require_current_owner()
                         urg_raw = await task_llm_call_async(
                             messages=payload["messages"],
                             fallback_url=url, fallback_model=model, fallback_headers=headers,
                             owner=account_owner or None,
-                            temperature=0, max_tokens=200, timeout=60,
+                            temperature=0, max_tokens=_URGENCY_MAX_TOKENS, timeout=_URGENCY_TIMEOUT_SECONDS,
                         )
                         require_current_owner()
                         urg_raw = _strip_think(urg_raw or "")
@@ -1427,12 +1456,12 @@ async def _auto_summarize_pass_single(days_back: int = 1, account_id: str | None
                                         f"From: {sender}\n"
                                         f"Subject: {subject}\n"
                                         f"Date: {msg.get('Date','')}\n\n"
-                                        f"{body[:800]}"
-                                        + ("..." if len(body or "") > 800 else "")
+                                        f"{body[:_NOTIFY_BODY_PREVIEW_CHARS]}"
+                                        + ("..." if len(body or "") > _NOTIFY_BODY_PREVIEW_CHARS else "")
                                     )
                                     # HTML alternative with a clickable "Open in Odysseus" button
                                     import html as _h
-                                    body_excerpt = _h.escape((body or "")[:800])
+                                    body_excerpt = _h.escape((body or "")[:_NOTIFY_BODY_PREVIEW_CHARS])
                                     open_html = (
                                         f'<p><a href="{_h.escape(open_url)}" '
                                         'style="display:inline-block;padding:8px 14px;background:#50fa7b;'
@@ -1451,7 +1480,7 @@ async def _auto_summarize_pass_single(days_back: int = 1, account_id: str | None
                                         f'<strong>Date:</strong> {_h.escape(msg.get("Date",""))}'
                                         f'</p>'
                                         f'<pre style="white-space:pre-wrap;font-family:inherit;background:#f6f8fa;padding:10px;border-radius:4px;font-size:13px">{body_excerpt}'
-                                        + ("..." if len(body or "") > 800 else "")
+                                        + ("..." if len(body or "") > _NOTIFY_BODY_PREVIEW_CHARS else "")
                                         + "</pre></div>"
                                     )
 
@@ -1519,7 +1548,7 @@ async def _auto_summarize_pass_single(days_back: int = 1, account_id: str | None
                             ],
                             fallback_url=url, fallback_model=model, fallback_headers=headers,
                             owner=account_owner or None,
-                            temperature=0.1, max_tokens=512, timeout=120,
+                            temperature=_SPAM_TEMPERATURE, max_tokens=_SPAM_MAX_TOKENS, timeout=_SPAM_TIMEOUT_SECONDS,
                         )
                         require_current_owner()
                         raw_out = _strip_think((raw_out or "").strip())
@@ -1634,7 +1663,7 @@ async def _auto_summarize_poller():
     while True:
         try:
             settings = _load_settings()
-            await _asyncio.sleep(60 if settings.get("email_auto_reply", False) else 1800)
+            await _asyncio.sleep(_AUTO_REPLY_POLL_SECONDS if settings.get("email_auto_reply", False) else _POLL_SECONDS)
             await _auto_summarize_pass()
         except Exception as e:
             logger.error(f"Auto-summarize poller crash: {e}")
@@ -1787,7 +1816,7 @@ async def _scheduled_email_poller():
 
     while True:
         try:
-            await asyncio.sleep(30)
+            await asyncio.sleep(_SCHEDULED_SEND_POLL_SECONDS)
             await asyncio.to_thread(_scheduled_poll_once)
         except Exception as e:
             logger.error(f"Scheduled poller error: {e}")

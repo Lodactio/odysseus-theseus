@@ -30,6 +30,9 @@ RECOMMENDED_MODELS = {
 }
 
 
+_PROBE_TIMEOUT_SECONDS = 10
+
+
 def _cache_dir() -> str:
     """Get the fastembed cache directory.
 
@@ -282,7 +285,7 @@ def setup_embedding_routes():
                 httpx_module=httpx,
                 json={"input": ["test"], "model": embedding_model(model)},
                 headers={"Authorization": f"Bearer {api_key}"} if api_key else {},
-                timeout=10,
+                timeout=_PROBE_TIMEOUT_SECONDS,
             )
             resp.raise_for_status()
         except Exception as e:

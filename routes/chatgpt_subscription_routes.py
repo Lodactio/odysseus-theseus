@@ -16,6 +16,8 @@ from fastapi import HTTPException, Request, Response
 from core.database import ModelEndpoint, ProviderAuthSession, SessionLocal, utcnow_naive
 from core.middleware import require_admin
 from routes.device_flow import (
+    DEFAULT_EXPIRES_IN_SECONDS,
+    DEFAULT_POLL_INTERVAL_SECONDS,
     DeviceFlowPoll,
     DeviceFlowStart,
     PendingDeviceFlowStore,
@@ -29,6 +31,9 @@ logger = logging.getLogger(__name__)
 _DEVICE_FLOW_STORE = PendingDeviceFlowStore()
 
 _PROVIDER = chatgpt_subscription.CHATGPT_SUBSCRIPTION_PROVIDER
+
+
+_NEW_ID_ATTEMPTS = 8
 
 
 def _owner_scope(query, model_cls, owner: Optional[str]):
@@ -96,7 +101,7 @@ def _default_new_label(db, owner: Optional[str]) -> str:
 
 
 def _new_id(db, model_cls) -> str:
-    for _ in range(8):
+    for _ in range(_NEW_ID_ATTEMPTS):
         candidate = str(uuid.uuid4())[:8]
         if db.query(model_cls).filter(model_cls.id == candidate).first() is None:
             return candidate
@@ -305,8 +310,8 @@ def _start_device_flow(request: Request, form) -> DeviceFlowStart:
     return DeviceFlowStart(
         pending=pending,
         response=response,
-        interval=int(data.get("interval") or 5),
-        expires_in=int(data.get("expires_in") or 900),
+        interval=int(data.get("interval") or DEFAULT_POLL_INTERVAL_SECONDS),
+        expires_in=int(data.get("expires_in") or DEFAULT_EXPIRES_IN_SECONDS),
     )
 
 

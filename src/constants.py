@@ -174,6 +174,10 @@ WORKSPACE_MOUNT = "/workspace"
 # the full path is only knowable per turn.
 AGENT_ISOLATED_TMP_DIRNAME = ".tmp"
 
+# Default mail server ports for new email accounts: IMAPS and SMTPS (implicit TLS).
+DEFAULT_IMAP_PORT = 993
+DEFAULT_SMTP_PORT = 465
+
 # Auth policy
 PASSWORD_MIN_LENGTH = 8
 USERNAME_MAX_LENGTH = 64

@@ -22,6 +22,18 @@ from src.upload_handler import reserve_upload_references
 logger = logging.getLogger(__name__)
 
 
+_RECENT_DOCUMENTS_LIMIT = 25
+_CONVERSION_TIMEOUT_SECONDS = 120
+# Documents created within 15 minutes (or 30 for the wider check) count as recent.
+_RECENT_EDIT_WINDOW_SECONDS = 900
+_RECENT_EDIT_WIDE_WINDOW_SECONDS = 1800
+# LLM calls: title suggestion and form-field detection.
+_TITLE_TEMPERATURE = 0.1
+_TITLE_MAX_TOKENS = 200
+_TITLE_TIMEOUT_SECONDS = 30
+_FIELD_DETECTION_MAX_TOKENS = 2000
+
+
 def _get_session_or_404(db, session_id: str, user: Optional[str]):
     session = db.query(DbSession).filter(DbSession.id == session_id).first()
     if not session:
@@ -154,7 +166,7 @@ def setup_document_routes(session_manager, upload_handler=None) -> APIRouter:
                         .filter(Document.is_active == True)
                         .filter(Document.language == "email")
                         .order_by(Document.updated_at.desc())
-                        .limit(25)
+                        .limit(_RECENT_DOCUMENTS_LIMIT)
                         .all()
                     )
                     for existing in candidates:
@@ -499,7 +511,7 @@ def setup_document_routes(session_manager, upload_handler=None) -> APIRouter:
                         [soffice, f"-env:UserInstallation={(tmp_dir / 'profile').as_uri()}",
                          "--headless", "--convert-to", target, "--outdir", str(tmp_dir), str(source)],
                         stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                        text=True, timeout=120, check=False,
+                        text=True, timeout=_CONVERSION_TIMEOUT_SECONDS, check=False,
                     )
                 except subprocess.TimeoutExpired as exc:
                     raise HTTPException(504, "Document conversion timed out") from exc
@@ -1157,7 +1169,7 @@ def setup_document_routes(session_manager, upload_handler=None) -> APIRouter:
                     created = created.replace(tzinfo=timezone.utc)
 
                 # Skip freshly created documents to avoid deleting them while the user is actively editing
-                if created and (now - created).total_seconds() < 900:  # 15 minutes
+                if created and (now - created).total_seconds() < _RECENT_EDIT_WINDOW_SECONDS:
                     continue
 
                 content = (doc.current_content or "").strip()
@@ -1166,7 +1178,7 @@ def setup_document_routes(session_manager, upload_handler=None) -> APIRouter:
                 is_fresh_empty = (
                     not content
                     and created is not None
-                    and (now - created).total_seconds() < 1800
+                    and (now - created).total_seconds() < _RECENT_EDIT_WIDE_WINDOW_SECONDS
                 )
                 if is_fresh_empty:
                     continue
@@ -1294,9 +1306,9 @@ def setup_document_routes(session_manager, upload_handler=None) -> APIRouter:
                  {"role": "user", "content": prompt}],
                 fallback_url=url, fallback_model=model, fallback_headers=headers,
                 owner=user or None,
-                temperature=0.1,
-                max_tokens=200,
-                timeout=30,
+                temperature=_TITLE_TEMPERATURE,
+                max_tokens=_TITLE_MAX_TOKENS,
+                timeout=_TITLE_TIMEOUT_SECONDS,
             )
 
             # Parse verdicts
@@ -1603,7 +1615,7 @@ def setup_document_routes(session_manager, upload_handler=None) -> APIRouter:
                 try:
                     raw = await llm_call_async(
                         url, model_id, messages,
-                        temperature=0.1, max_tokens=2000, headers=headers,
+                        temperature=_TITLE_TEMPERATURE, max_tokens=_FIELD_DETECTION_MAX_TOKENS, headers=headers,
                     )
                 except Exception as e:
                     logger.error(f"VL call failed on page {page_index + 1}: {e}")

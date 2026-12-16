@@ -30,6 +30,14 @@ _HISTORY_INLINE_MEDIA_THRESHOLD = 200_000
 _DATA_IMAGE_RE = re.compile(r"data:image/[^;,\"]+;base64,[A-Za-z0-9+/=\s]+")
 
 
+# Compaction: minimum history, messages kept verbatim, and the summary call.
+_MIN_MESSAGES_TO_COMPACT = 6
+_COMPACT_KEEP_COUNT = 4
+_COMPACT_TEMPERATURE = 0.2
+_COMPACT_MAX_TOKENS = 1024
+_COMPACT_TIMEOUT_SECONDS = 30
+
+
 def _sft_trace_file_for_owner(owner: str | None) -> str | None:
     if not str(owner or "").startswith("sft_"):
         return None
@@ -1173,7 +1181,7 @@ def setup_history_routes(session_manager, upload_handler=None) -> APIRouter:
             from src.llm_core import llm_call_async
             from src.endpoint_resolver import resolve_endpoint
 
-            if len(session.history) < 6:
+            if len(session.history) < _MIN_MESSAGES_TO_COMPACT:
                 return {"status": "ok", "message": "Not enough messages to compact"}
 
             ctx_len = get_context_length(session.endpoint_url, session.model)
@@ -1183,7 +1191,7 @@ def setup_history_routes(session_manager, upload_handler=None) -> APIRouter:
             msg_count_before = len(session.history)
 
             # Keep only last 4 messages, summarize the rest
-            keep_count = 4
+            keep_count = _COMPACT_KEEP_COUNT
             older = session.history[:-keep_count]
             recent = session.history[-keep_count:]
 
@@ -1216,8 +1224,8 @@ def setup_history_routes(session_manager, upload_handler=None) -> APIRouter:
                     {"role": "system", "content": sys_prompt},
                     {"role": "user", "content": convo_text},
                 ],
-                temperature=0.2, max_tokens=1024,
-                headers=compact_headers, timeout=30,
+                temperature=_COMPACT_TEMPERATURE, max_tokens=_COMPACT_MAX_TOKENS,
+                headers=compact_headers, timeout=_COMPACT_TIMEOUT_SECONDS,
                 reasoning_effort=effort_for_call(compact_url, compact_model, owner, session),
             )
             summary = normalize_compaction_summary(summary)

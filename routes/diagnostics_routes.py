@@ -13,6 +13,10 @@ from core.middleware import require_admin
 logger = logging.getLogger(__name__)
 
 
+_DEFAULT_LOG_LIMIT = 200
+_MAX_LOG_LIMIT = 1000
+
+
 def setup_diagnostics_routes(
     rag_manager,
     rag_available: bool,
@@ -30,9 +34,9 @@ def setup_diagnostics_routes(
         return await collect_service_health(rag_manager, memory_vector)
 
     @router.get("/api/diagnostics/logs")
-    async def get_diagnostics_logs(request: Request, limit: int = 200) -> Dict[str, Any]:
+    async def get_diagnostics_logs(request: Request, limit: int = _DEFAULT_LOG_LIMIT) -> Dict[str, Any]:
         require_admin(request)
-        limit = max(1, min(limit, 1000))
+        limit = max(1, min(limit, _MAX_LOG_LIMIT))
         try:
             log_file = os.path.join(DATA_DIR, "logs", "app.log")
             if not os.path.exists(log_file):

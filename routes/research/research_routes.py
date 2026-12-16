@@ -18,8 +18,25 @@ from src.auth_helpers import _auth_disabled, get_current_user
 from src.owner_identity import REQUEST_SENTINEL_OWNERS
 from src.constants import DEEP_RESEARCH_DIR
 from src import shutdown as _shutdown
+from src.deep_research import (
+    DEFAULT_MAX_TIME_SECONDS,
+    MAX_EXTRACTION_CONCURRENCY,
+    MAX_STAGE_TIMEOUT_SECONDS,
+    MIN_STAGE_TIMEOUT_SECONDS,
+)
 
 _SESSION_ID_RE = re.compile(r"^[a-zA-Z0-9-]{1,128}$")
+
+
+_DEFAULT_LIST_LIMIT = 50
+# Research request bounds. 0 rounds means auto, capped at the maximum;
+# research launched from a chat defaults to 2 rounds.
+_MAX_RESEARCH_ROUNDS = 20
+_CHAT_ORIGIN_DEFAULT_ROUNDS = 2
+_MIN_MAX_TIME_SECONDS = 60
+_MAX_MAX_TIME_SECONDS = 1800
+_POLL_DELAY_SECONDS = 1.5
+_MAX_TITLE_QUERY_CHARS = 60
 
 
 def _validate_session_id(session_id: str) -> str:
@@ -420,7 +437,7 @@ def setup_research_routes(research_handler, session_manager=None) -> APIRouter:
         request: Request,
         search: Optional[str] = Query(None),
         sort: str = Query("recent"),
-        limit: int = Query(50),
+        limit: int = Query(_DEFAULT_LIST_LIMIT),
         archived: bool = Query(False),
     ):
         user = _require_user(request)
@@ -535,13 +552,13 @@ def setup_research_routes(research_handler, session_manager=None) -> APIRouter:
         query: str
         origin_chat_id: Optional[str] = None
         # max_rounds=0 means "Auto" — let the AI decide when to stop, capped at 20.
-        max_rounds: int = Field(default=0, ge=0, le=20)
+        max_rounds: int = Field(default=0, ge=0, le=_MAX_RESEARCH_ROUNDS)
         search_provider: Optional[str] = None
         endpoint_id: Optional[str] = None
         model: Optional[str] = None
-        max_time: int = Field(default=300, ge=60, le=1800)
-        extraction_timeout: Optional[int] = Field(default=None, ge=15, le=3600)
-        extraction_concurrency: Optional[int] = Field(default=None, ge=1, le=12)
+        max_time: int = Field(default=DEFAULT_MAX_TIME_SECONDS, ge=_MIN_MAX_TIME_SECONDS, le=_MAX_MAX_TIME_SECONDS)
+        extraction_timeout: Optional[int] = Field(default=None, ge=MIN_STAGE_TIMEOUT_SECONDS, le=MAX_STAGE_TIMEOUT_SECONDS)
+        extraction_concurrency: Optional[int] = Field(default=None, ge=1, le=MAX_EXTRACTION_CONCURRENCY)
         category: Optional[Literal["product", "comparison", "howto", "factcheck"]] = None
 
     @router.post("/api/research/start")
@@ -631,9 +648,9 @@ def setup_research_routes(research_handler, session_manager=None) -> APIRouter:
         )
 
         # 0 = auto research capped at 20.
-        effective_max_rounds = body.max_rounds if body.max_rounds != 0 else 20
+        effective_max_rounds = body.max_rounds if body.max_rounds != 0 else _MAX_RESEARCH_ROUNDS
         if body.origin_chat_id and 'max_rounds' not in body.model_fields_set:
-            effective_max_rounds = 2
+            effective_max_rounds = _CHAT_ORIGIN_DEFAULT_ROUNDS
         if body.origin_chat_id:
             delivery.register(session_id, body.origin_chat_id, user, 'research', body.query, effective_max_rounds)
         research_handler.start_research(
@@ -713,7 +730,7 @@ def setup_research_routes(research_handler, session_manager=None) -> APIRouter:
                         final['error'] = str(task["result"])[:500]
                     yield f"data: {json.dumps(final)}\n\n"
                     return
-                await asyncio.sleep(1.5)
+                await asyncio.sleep(_POLL_DELAY_SECONDS)
 
         return StreamingResponse(
             _generate(),
@@ -852,7 +869,7 @@ def setup_research_routes(research_handler, session_manager=None) -> APIRouter:
         new_sid = str(uuid.uuid4())
 
         title_query = (query or "research").strip()
-        if len(title_query) > 60:
+        if len(title_query) > _MAX_TITLE_QUERY_CHARS:
             title_query = title_query[:57] + "…"
         new_name = f"Follow-up: {title_query}"
 
