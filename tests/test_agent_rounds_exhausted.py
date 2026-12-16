@@ -2854,9 +2854,11 @@ def test_repeated_artifact_redirect_uses_bounded_body_handoff(monkeypatch):
     assert len(synth_calls) == 1
     assert synth_calls[0]["max_retries"] == 1
     assert synth_calls[0]["thinking_mode"] == "off"
-    # S10: body recovery uses the run's output budget (default 4096 here),
-    # not a fixed 2048 cap; a full rewrite must fit in one response.
-    assert synth_calls[0]["max_tokens"] == al._DEFAULT_AGENT_MAX_TOKENS
+    # S10: body recovery uses the run's output budget, not a fixed 2048 cap; a
+    # full rewrite must fit in one response. With no budget given, the run uses
+    # the model's maximum output, here the default_max_output_tokens setting.
+    from src.settings import DEFAULT_SETTINGS
+    assert synth_calls[0]["max_tokens"] == DEFAULT_SETTINGS["default_max_output_tokens"]
     assert all(
         "Artifact recovery mode" not in str(message.get("content") or "")
         and "tool access" not in str(message.get("content") or "")

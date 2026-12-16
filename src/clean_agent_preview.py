@@ -228,9 +228,11 @@ _TRANSPORT_RETRY_DELAY_SECONDS = 0.1
 _DEFAULT_MAX_ROUNDS = 8
 # Same ceiling as the agent_max_rounds setting.
 _MAX_INTERACTIVE_ROUNDS = 200
+# Output budget of an ordinary preview round when the caller sets none. An
+# explicit budget is used as given; llm_core lowers it to the model's reported
+# maximum. Editor, code and native rounds with no budget get the model's
+# maximum output (src/model_output_limit.py).
 _PREVIEW_DEFAULT_MAX_TOKENS = 768
-_MAX_OUTPUT_TOKENS_CAP = 8192
-_LARGE_OUTPUT_DEFAULT_MAX_TOKENS = 4096
 _NATIVE_MIN_MAX_TOKENS = 256
 # Accepted range for runner-declared native artifact timing.
 _MIN_AGENT_WALL_SECONDS = 60
@@ -6118,17 +6120,35 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
     has_real_usage = False
     first_request_tokens = last_request_tokens = 0
     rounds_used = 0
-    request_max_tokens = _PREVIEW_DEFAULT_MAX_TOKENS
+    from src.model_output_limit import max_output_tokens as _model_max_output
+
+    def _model_output_budget():
+        # The model's maximum output, fitted to what its context window leaves.
+        budget = _model_max_output(endpoint_url, model, headers)
+        try:
+            from src.generation_budget import fit_output_token_budget
+            from src.model_context import get_context_length
+
+            return fit_output_token_budget(budget, get_context_length(endpoint_url, model), messages)
+        except Exception:
+            return budget
+
+    def _large_output_budget():
+        if max_tokens and int(max_tokens) > 0:
+            return int(max_tokens)
+        return _model_output_budget()
+
+    request_max_tokens = int(max_tokens) if max_tokens and int(max_tokens) > 0 else _PREVIEW_DEFAULT_MAX_TOKENS
     if active_editor_target:
         # Editor payloads include exact source and replacement text. The chat
         # default truncated valid edits mid-JSON and caused repeated retries.
-        request_max_tokens = min(int(max_tokens), _MAX_OUTPUT_TOKENS_CAP) if max_tokens and int(max_tokens) > 0 else _LARGE_OUTPUT_DEFAULT_MAX_TOKENS
+        request_max_tokens = _large_output_budget()
     from src.turn_contract import standalone_code_request
     if standalone_code_request(direct_user_text) and any(
         canonical(s['function']['name']) == 'create_document' for s in offered
     ):
         # Code-bearing tool arguments need more room than short routing calls.
-        request_max_tokens = min(int(max_tokens), _MAX_OUTPUT_TOKENS_CAP) if max_tokens and int(max_tokens) > 0 else _LARGE_OUTPUT_DEFAULT_MAX_TOKENS
+        request_max_tokens = _large_output_budget()
     prior_summary_answer = (
         prior_short_answer_for_no_tool_summary(direct_user_text, history)
         or prior_collection_repeat_answer(direct_user_text, history)
@@ -6155,7 +6175,10 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
     )
     if native_workspace_enabled:
         try:
-            request_max_tokens = max(_NATIVE_MIN_MAX_TOKENS, min(int(max_tokens), _MAX_OUTPUT_TOKENS_CAP))
+            request_max_tokens = (
+                max(_NATIVE_MIN_MAX_TOKENS, int(max_tokens)) if max_tokens and int(max_tokens) > 0
+                else _model_output_budget()
+            )
         except (TypeError, ValueError):
             request_max_tokens = _PREVIEW_DEFAULT_MAX_TOKENS
         round_limit, tool_call_limit = native_execution_limits(max_rounds)

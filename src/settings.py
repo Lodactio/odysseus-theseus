@@ -11,7 +11,7 @@ import logging
 from typing import Any
 
 from src.agent_runtime.budgets import DEFAULT_AGENT_ROUNDS
-from src.constants import SETTINGS_FILE, FEATURES_FILE, MEMORY_RECALL_COUNT
+from src.constants import DEFAULT_MAX_TOKENS, SETTINGS_FILE, FEATURES_FILE, MEMORY_RECALL_COUNT
 
 logger = logging.getLogger(__name__)
 
@@ -192,6 +192,13 @@ DEFAULT_SETTINGS = {
     "memory_recall_count": MEMORY_RECALL_COUNT,
     # Times the agent is told to finish a promised file it has not written.
     "agent_artifact_completion_nudges": 3,
+    # Reply size when nothing else sets one and the model doesn't report its
+    # own maximum output (src/model_output_limit.py). A reported maximum
+    # always wins and also lowers larger budgets.
+    "default_max_output_tokens": DEFAULT_MAX_TOKENS,
+    # Extra output tokens added to every positive budget so a reasoning model
+    # can think and still answer (src/reasoning_reserve.py). 0 turns it off.
+    "reasoning_token_reserve": 8192,
     # Characters of one tool result sent back to the model. 0 scales with the
     # model's context window (src/tool_output_limit.py).
     "tool_output_max_chars": 0,

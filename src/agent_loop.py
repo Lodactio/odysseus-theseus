@@ -219,7 +219,6 @@ _EMAIL_EVIDENCE_EVENT_LOOKBACK = 8
 _EMAIL_EVIDENCE_MAX_CHARS = 24000
 # LLM call settings: agent defaults, side calls and synthesis fallbacks.
 _DEFAULT_AGENT_TEMPERATURE = 0.3
-_DEFAULT_AGENT_MAX_TOKENS = 4096
 _ODYSSEUS_QWEN_MAX_TEMPERATURE = 0.2
 _DIRECT_ANSWER_MAX_TOKENS = 128
 _VERIFIER_TEMPERATURE = 0.0
@@ -21541,7 +21540,7 @@ async def stream_agent_loop(
     messages: List[Dict],
     headers: Optional[Dict] = None,
     temperature: float = _DEFAULT_AGENT_TEMPERATURE,
-    max_tokens: int = _DEFAULT_AGENT_MAX_TOKENS,
+    max_tokens: Optional[int] = None,
     prompt_type: Optional[str] = None,
     max_rounds: Optional[int] = MAX_AGENT_ROUNDS,
     max_tool_calls: int = 0,
@@ -21591,6 +21590,17 @@ async def stream_agent_loop(
       - data: {"type": "metrics", "data": {...}}            (final metrics)
       - data: [DONE]                                        (end)
     """
+
+    # A caller that sets no budget (scheduled tasks, background monitors,
+    # escalation) gets the model's maximum output; each round still fits it
+    # to the context window that remains.
+    if max_tokens is None:
+        try:
+            from src.model_output_limit import max_output_tokens as _model_max_output
+
+            max_tokens = _model_max_output(endpoint_url, model, headers)
+        except Exception:
+            max_tokens = DEFAULT_SETTINGS["default_max_output_tokens"]
 
     # Caller and credential denials remain absolute across contract routing.
     disabled_tools = set(disabled_tools or ())

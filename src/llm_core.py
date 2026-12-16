@@ -93,7 +93,8 @@ _MINIMAX_MLX_FALLBACK_MAX_TOKENS = 2048
 _PROVIDER_ERROR_DETAIL_CHARS = 240
 # First Opus (major, minor) version that rejects sampling parameters.
 _ANTHROPIC_NO_TEMPERATURE_MIN_OPUS = (4, 7)
-# Anthropic payload max_tokens when the caller gave none.
+# Anthropic payload max_tokens only when the model's maximum and the
+# default_max_output_tokens setting both fail to resolve (see _anthropic_max_tokens).
 _ANTHROPIC_FALLBACK_MAX_TOKENS = 4096
 # System prompts longer than this get a prompt-cache breakpoint (tool calls always do).
 _ANTHROPIC_PROMPT_CACHE_MIN_SYSTEM_CHARS = 4000
@@ -2114,6 +2115,30 @@ def _build_anthropic_payload(model, messages, temperature, max_tokens, stream=Fa
             payload["tools"] = anthropic_tools
     return payload
 
+def _bound_to_model_output(url, model, max_tokens, headers):
+    """Lower a positive budget to the model's reported maximum output."""
+    try:
+        from src.model_output_limit import bound_output_tokens
+
+        return bound_output_tokens(url, model, max_tokens, headers)
+    except Exception:
+        return max_tokens
+
+
+def _anthropic_max_tokens(url, model, max_tokens, headers):
+    """Anthropic requires max_tokens. "No limit" (0) means the model's own
+    maximum from its Models API entry, else the default_max_output_tokens
+    setting; a positive budget is lowered to the model's maximum."""
+    try:
+        from src.model_output_limit import bound_output_tokens, max_output_tokens
+
+        if not max_tokens or max_tokens <= 0:
+            return max_output_tokens(url, model, headers)
+        return bound_output_tokens(url, model, max_tokens, headers)
+    except Exception:
+        return max_tokens if max_tokens and max_tokens > 0 else _ANTHROPIC_FALLBACK_MAX_TOKENS
+
+
 def _build_anthropic_headers(headers):
     """Convert Bearer auth to x-api-key for Anthropic."""
     h = {"Content-Type": "application/json", "anthropic-version": "2023-06-01"}
@@ -2565,6 +2590,7 @@ def llm_call(url: str, model: str, messages: List[Dict], temperature: Optional[f
     if provider == "anthropic":
         target_url = _normalize_anthropic_url(url)
         h = _build_anthropic_headers(headers)
+        max_tokens = _anthropic_max_tokens(url, model, max_tokens, h)
         payload = _build_anthropic_payload(model, messages_copy, temperature, max_tokens)
     elif provider == "ollama":
         target_url = _normalize_ollama_url(url)
@@ -2879,6 +2905,7 @@ async def llm_call_async(
                 get_context_length(url, model),
                 messages_copy,
             )
+            max_tokens = _bound_to_model_output(url, model, max_tokens, headers)
         except Exception:
             # Context discovery is best-effort. Preserve the established call
             # path when endpoint metadata is unavailable.
@@ -2963,6 +2990,7 @@ async def llm_call_async(
     if provider == "anthropic":
         target_url = _normalize_anthropic_url(url)
         h = _build_anthropic_headers(headers)
+        max_tokens = _anthropic_max_tokens(url, model, max_tokens, h)
         payload = _build_anthropic_payload(model, messages_copy, temperature, max_tokens)
     elif provider == "ollama":
         target_url = _normalize_ollama_url(url)
@@ -3220,9 +3248,14 @@ async def _stream_llm_inner(url: str, model: str, messages: List[Dict], temperat
     else:
         messages_copy = non_sys
 
+    # A positive budget never asks for more than the model reports it can write.
+    if max_tokens and max_tokens > 0:
+        max_tokens = _bound_to_model_output(url, model, max_tokens, headers)
+
     if provider == "anthropic":
         target_url = _normalize_anthropic_url(url)
         h = _build_anthropic_headers(headers)
+        max_tokens = _anthropic_max_tokens(url, model, max_tokens, h)
         payload = _build_anthropic_payload(model, messages_copy, temperature, max_tokens, stream=True, tools=tools)
     elif provider == "ollama":
         target_url = _normalize_ollama_url(url)
