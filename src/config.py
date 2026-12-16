@@ -54,6 +54,11 @@ class LLMConfig(BaseSettings):
     openai_compat_path: str = Field(default="/v1/chat/completions", description="OpenAI compatible API path")
     
     # LLM behavior
+    # Not authoritative: no runtime caller reads the fields below. The live
+    # values are src.constants.MAX_CONTEXT_MESSAGES and REQUEST_TIMEOUT, and
+    # src.llm_core.LLMConfig (STREAM_TIMEOUT, DEFAULT_MAX_TOKENS,
+    # DEFAULT_TEMPERATURE), whose defaults differ from these. Kept unchanged
+    # because removing them changes the LLM_* environment surface.
     max_context_messages: int = Field(default=90, description="Maximum number of context messages to keep")
     request_timeout: int = Field(default=20, description="Request timeout in seconds")
     llm_stream_timeout: int = Field(default=30, description="LLM streaming timeout in seconds")
