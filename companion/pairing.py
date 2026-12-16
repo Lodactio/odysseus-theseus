@@ -10,14 +10,11 @@ import ipaddress
 import json
 import os
 import re
-import secrets
 import socket
-import uuid
 from urllib.parse import urlsplit
 
-import bcrypt
-
-from src.constants import AUTH_FILE
+from src.api_tokens import mint_api_token
+from src.constants import AUTH_FILE, DEFAULT_APP_PORT
 
 PAIRING_VERSION = 1
 COMPANION_SCOPE = "chat"
@@ -37,11 +34,10 @@ _COMPANION_IPV4_NETWORKS = tuple(
 _DNS_LABEL_RE = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\Z")
 
 
-# Used when APP_PORT is unset. Note: app.py and launcher.py bind 7011 by
-# default; see the Magic Begone inventory (F10) before changing either.
-_FALLBACK_APP_PORT = 7000
-# Random bytes in a companion pairing API token.
-_PAIRING_TOKEN_BYTES = 32
+# Used when APP_PORT is unset and the request carries no port: the port the
+# app binds natively. This is the port the phone must reach, so inside Docker
+# (APP_PORT=7000 behind a host port map) only COMPANION_BASE_URL is reliable.
+_FALLBACK_APP_PORT = DEFAULT_APP_PORT
 
 
 def _valid_companion_client_host(host: str) -> bool:
@@ -190,26 +186,24 @@ def mint_token(owner: str, name: str = "companion") -> tuple[str, str]:
     """Create a chat-scoped API token row and return (token_id, raw_token).
 
     The raw token is returned ONCE -- only its bcrypt hash + an 8-char prefix
-    are persisted. Mirrors routes/api_token_routes.py so cookie- and
-    companion-minted tokens are indistinguishable to the auth middleware.
+    are persisted. Uses the shared src.api_tokens.mint_api_token() so cookie-
+    and companion-minted tokens are indistinguishable to the auth middleware.
     """
     from core.database import get_db_session, ApiToken
 
-    raw_token = "ody_" + secrets.token_urlsafe(_PAIRING_TOKEN_BYTES)
-    token_hash = bcrypt.hashpw(raw_token.encode(), bcrypt.gensalt()).decode()
-    token_id = str(uuid.uuid4())[:8]
+    minted = mint_api_token()
 
     with get_db_session() as db:
         db.add(ApiToken(
-            id=token_id,
+            id=minted.token_id,
             owner=owner,
             name=name,
-            token_hash=token_hash,
-            token_prefix=raw_token[:8],
+            token_hash=minted.token_hash,
+            token_prefix=minted.token_prefix,
             scopes=COMPANION_SCOPE,
             is_active=True,
         ))
-    return token_id, raw_token
+    return minted.token_id, minted.raw_token
 
 
 def pairing_payload(host: str, port: int, token: str) -> dict:

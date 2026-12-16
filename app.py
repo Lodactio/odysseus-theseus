@@ -7,6 +7,7 @@ import time
 import shutil
 import socket
 from src.flag_values import FALSY_VALUES, TRUTHY_VALUES
+from src.constants import DEFAULT_APP_PORT
 
 MIN_PYTHON_VERSION = (3, 11, 5)
 
@@ -1598,7 +1599,7 @@ if __name__ == "__main__":
     import uvicorn
 
     bind_host = os.getenv("APP_BIND", "127.0.0.1")
-    bind_port = int(os.getenv("APP_PORT", "7011"))
+    bind_port = int(os.getenv("APP_PORT", str(DEFAULT_APP_PORT)))
 
     # Give in-flight requests time to finish on SIGTERM instead of being cut
     # off mid-flight. Diffusion edits run 60-120 s; outpaint/extend can run up

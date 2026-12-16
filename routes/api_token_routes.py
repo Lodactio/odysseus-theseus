@@ -1,14 +1,12 @@
 """API Token management routes — /api/tokens/*."""
 
 import os
-import secrets
-import uuid
 
-import bcrypt
 from fastapi import APIRouter, HTTPException, Request, Form
 
 from core.database import get_db_session, ApiToken
 from core.middleware import require_admin
+from src.api_tokens import mint_api_token, normalize_token_owner
 from src.auth_helpers import get_current_user, require_user
 
 MAX_NAME_LEN = 100
@@ -36,10 +34,6 @@ TOKEN_PROFILES = {
     "codex_documents": ["documents:read", "documents:write"],
     "codex_email_drafts": ["email:read", "email:draft", "documents:read", "documents:write"],
 }
-
-
-# Random bytes in a new "ody_" API token.
-_API_TOKEN_BYTES = 32
 
 
 def _normalize_scopes(scopes: str | list[str] | None = None, profile: str | None = None) -> list[str]:
@@ -146,34 +140,30 @@ def setup_api_token_routes() -> APIRouter:
         name = name.strip()[:MAX_NAME_LEN]
         if not name:
             raise HTTPException(400, "Token name is required")
-        owner = get_current_user(request)
-        if owner:
-            owner = owner.strip().lower()
+        owner = normalize_token_owner(get_current_user(request))
         scope_list = _normalize_scopes(scopes, profile)
         scopes_value = ",".join(scope_list)
 
-        raw_token = "ody_" + secrets.token_urlsafe(_API_TOKEN_BYTES)
-        token_hash = bcrypt.hashpw(raw_token.encode(), bcrypt.gensalt()).decode()
-        token_id = str(uuid.uuid4())[:8]
+        minted = mint_api_token()
 
         with get_db_session() as db:
             db.add(ApiToken(
-                id=token_id,
+                id=minted.token_id,
                 owner=owner,
                 name=name,
-                token_hash=token_hash,
-                token_prefix=raw_token[:8],
+                token_hash=minted.token_hash,
+                token_prefix=minted.token_prefix,
                 scopes=scopes_value,
                 is_active=True,
             ))
         _invalidate_cache(request)
 
         return {
-            "id": token_id,
+            "id": minted.token_id,
             "name": name,
             "owner": owner,
-            "token": raw_token,
-            "token_prefix": raw_token[:8],
+            "token": minted.raw_token,
+            "token_prefix": minted.token_prefix,
             "scopes": scope_list,
         }
 
@@ -278,9 +268,7 @@ def setup_api_token_routes() -> APIRouter:
         profile: str = Form(None),
     ):
         """Create an API token for the current user. Cookie session only."""
-        user = _require_self_token_user(request)
-        if user:
-            user = user.strip().lower()
+        user = normalize_token_owner(_require_self_token_user(request))
         name = name.strip()[:MAX_NAME_LEN]
         if not name:
             raise HTTPException(400, "Token name is required")
@@ -288,28 +276,26 @@ def setup_api_token_routes() -> APIRouter:
         _validate_self_scopes(request, user, scope_list)
         scopes_value = ",".join(scope_list)
 
-        raw_token = "ody_" + secrets.token_urlsafe(_API_TOKEN_BYTES)
-        token_hash = bcrypt.hashpw(raw_token.encode(), bcrypt.gensalt()).decode()
-        token_id = str(uuid.uuid4())[:8]
+        minted = mint_api_token()
 
         with get_db_session() as db:
             db.add(ApiToken(
-                id=token_id,
+                id=minted.token_id,
                 owner=user,
                 name=name,
-                token_hash=token_hash,
-                token_prefix=raw_token[:8],
+                token_hash=minted.token_hash,
+                token_prefix=minted.token_prefix,
                 scopes=scopes_value,
                 is_active=True,
             ))
         _invalidate_cache(request)
 
         return {
-            "id": token_id,
+            "id": minted.token_id,
             "name": name,
             "owner": user,
-            "token": raw_token,
-            "token_prefix": raw_token[:8],
+            "token": minted.raw_token,
+            "token_prefix": minted.token_prefix,
             "scopes": scope_list,
         }
 

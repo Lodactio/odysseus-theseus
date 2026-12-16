@@ -140,9 +140,10 @@ if __name__ == "__main__":
     import uvicorn
     # Import the FastAPI app from app.py
     from app import app
+    from src.constants import DEFAULT_APP_PORT
 
     bind_host = os.getenv("APP_BIND", "127.0.0.1")
-    bind_port = int(os.getenv("APP_PORT", "7011"))
+    bind_port = int(os.getenv("APP_PORT", str(DEFAULT_APP_PORT)))
     url = f"http://{bind_host}:{bind_port}"
 
     if getattr(sys, 'frozen', False):

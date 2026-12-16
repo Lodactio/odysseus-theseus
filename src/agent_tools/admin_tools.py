@@ -21,7 +21,6 @@ logger = logging.getLogger(__name__)
 
 
 _MCP_TOOL_DESCRIPTION_PREVIEW_CHARS = 100
-_API_TOKEN_BYTES = 32
 
 
 async def do_manage_endpoints(content: str, owner: Optional[str] = None) -> Dict:
@@ -479,18 +478,20 @@ async def do_manage_tokens(content: str, owner: Optional[str] = None) -> Dict:
             return {"response": f"{len(items)} API tokens", "tokens": items, "exit_code": 0}
 
         elif action == "create":
-            import uuid as _uuid, secrets, bcrypt
             from datetime import datetime
+            from src.api_tokens import mint_api_token, normalize_token_owner
             name = args.get("name", "API Token")
-            raw_token = secrets.token_urlsafe(_API_TOKEN_BYTES)
-            token_hash = bcrypt.hashpw(raw_token.encode(), bcrypt.gensalt()).decode()
-            tid = str(_uuid.uuid4())[:8]
-            t = ApiToken(id=tid, name=name, token_hash=token_hash,
-                         token_prefix=raw_token[:8], is_active=True,
+            minted = mint_api_token()
+            t = ApiToken(id=minted.token_id, owner=normalize_token_owner(owner),
+                         name=name, token_hash=minted.token_hash,
+                         token_prefix=minted.token_prefix, is_active=True,
                          created_at=datetime.utcnow(), updated_at=datetime.utcnow())
             db.add(t)
             db.commit()
-            return {"response": f"Created token '{name}'", "token": raw_token, "exit_code": 0}
+            # Same as the /api/tokens routes: the bearer middleware caches tokens.
+            from core.auth import invalidate_token_cache
+            invalidate_token_cache()
+            return {"response": f"Created token '{name}'", "token": minted.raw_token, "exit_code": 0}
 
         elif action == "delete":
             tid = args.get("token_id", "")
@@ -500,6 +501,8 @@ async def do_manage_tokens(content: str, owner: Optional[str] = None) -> Dict:
             name = t.name
             db.delete(t)
             db.commit()
+            from core.auth import invalidate_token_cache
+            invalidate_token_cache()
             return {"response": f"Deleted token '{name}'", "exit_code": 0}
 
         else:

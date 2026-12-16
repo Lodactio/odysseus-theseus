@@ -241,20 +241,26 @@ DEFAULT_TEMPERATURE = 1.0
 DEFAULT_MAX_TOKENS = 32768
 
 
+# Port the app binds natively when APP_PORT is unset (app.py, launcher.py).
+# The container image sets APP_PORT=7000, the port its uvicorn listens on.
+DEFAULT_APP_PORT = 7011
+
+
 def internal_api_base() -> str:
     """Base URL for in-process loopback calls to Odysseus's own API.
 
     Agent tools and background jobs reach admin-gated routes by calling the
     running server over HTTP. Resolution order:
       1. ODYSSEUS_INTERNAL_BASE  - explicit override (e.g. behind a TLS proxy).
-      2. APP_PORT                - http://127.0.0.1:$APP_PORT (docker-compose).
-      3. Fallback http://127.0.0.1:7011 - matches app.py's bind default.
+      2. APP_PORT                - http://127.0.0.1:$APP_PORT (launchers; the
+                                   container image sets 7000).
+      3. Fallback http://127.0.0.1:DEFAULT_APP_PORT - app.py's bind default.
 
     127.0.0.1 (not "localhost") avoids IPv6/DNS ambiguity for a strictly-local
     call. Without this, loopback tools fail with "All connection attempts
-    failed" whenever the server is not on port 7000.
+    failed" whenever the server is not on the port this resolves to.
     """
     override = os.environ.get("ODYSSEUS_INTERNAL_BASE")
     if override:
         return override.rstrip("/")
-    return f"http://127.0.0.1:{os.environ.get('APP_PORT', '7011')}"
+    return f"http://127.0.0.1:{os.environ.get('APP_PORT', str(DEFAULT_APP_PORT))}"

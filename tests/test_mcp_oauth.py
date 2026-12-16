@@ -158,8 +158,10 @@ def test_redirect_base_defaults_to_the_bound_port(monkeypatch):
     assert _resolve_base(monkeypatch, APP_PORT="7860") == "http://localhost:7860"
 
 
-def test_redirect_base_keeps_7000_when_app_port_is_unset(monkeypatch):
-    assert _resolve_base(monkeypatch) == "http://localhost:7000"
+def test_redirect_base_uses_the_native_bind_port_when_app_port_is_unset(monkeypatch):
+    # app.py binds DEFAULT_APP_PORT (7011) when APP_PORT is unset; the
+    # container image sets APP_PORT=7000 itself, so Docker still resolves 7000.
+    assert _resolve_base(monkeypatch) == "http://localhost:7011"
 
 
 def test_redirect_base_prefers_the_explicit_origin(monkeypatch):
