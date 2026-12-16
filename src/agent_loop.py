@@ -116,6 +116,177 @@ from src.agent_tools import (
     MAX_AGENT_ROUNDS,
 )
 from src.flag_values import FALSY_VALUES, TRUTHY_VALUES, TRUTHY_VALUES_WITHOUT_ON
+from src.constants import OLLAMA_DEFAULT_PORT
+
+
+# Explicit-request parser defaults and bounds.
+_QWEN_ROUTER_DEFAULT_OUTPUT_TOKENS = 1024
+_HWFIT_FIT_QUERY_LIMIT = 10
+_COOKBOOK_DEFAULT_TAIL_LINES = 400
+_EMAIL_SEARCH_DEFAULT_MAX_RESULTS = 10
+_SEND_LOOKUP_EMAIL_SEARCH_MAX_RESULTS = 10
+_EMAIL_TOPIC_BULK_MAX_RESULTS = 50
+_EMAIL_DATE_LIST_MAX_RESULTS = 50
+_SPAM_SCAN_DEFAULT_LIMIT = 10
+_SPAM_SCAN_MAX_LIMIT = 20
+_SPAM_SCAN_MAX_SCAN = 100
+_UNSUBSCRIBE_SCAN_DEFAULT_LIMIT = 25
+_UNSUBSCRIBE_SCAN_MAX_LIMIT = 500
+_UNSUBSCRIBE_SCAN_MAX_SCAN = 500
+_TEST_RUNNER_TIMEOUT_SECONDS = 120
+# Client runtime context value lengths and counts.
+_SAFE_RUNTIME_VALUE_DEFAULT_CHARS = 240
+_RUNTIME_INPUT_FILE_PATH_CHARS = 400
+_RUNTIME_MAX_INPUT_FILES = 32
+_RUNTIME_ACTIVE_SKILL_NAME_CHARS = 120
+_UPLOAD_MANIFEST_MAX_FILES = 20
+# Tool-output summary sizes.
+_NOTE_RESULT_MAX_UNWRAP_DEPTH = 3
+_NOTE_LIST_SUMMARY_MAX_ITEMS = 20
+_MEMORY_LIST_SUMMARY_MAX_ITEMS = 20
+_DOCUMENT_LIST_SUMMARY_MAX_ITEMS = 8
+_SESSION_LIST_SUMMARY_MAX_ITEMS = 12
+_REGISTRY_LIST_SUMMARY_MAX_ITEMS = 12
+_RESEARCH_LIST_SUMMARY_MAX_ITEMS = 6
+_SKILLS_LIST_SUMMARY_MAX_ITEMS = 8
+_SKILL_ROW_MAX_CHARS = 96
+_CALENDAR_LIST_SUMMARY_MAX_ITEMS = 20
+_EMAIL_LIST_SUMMARY_MAX_ITEMS = 10
+_UNREAD_SHOW_ALL_MAX_TOTAL = 20
+_EMAIL_READ_SUMMARY_BODY_CHARS = 1200
+_EMAIL_ATTACHMENT_CONTENT_CHARS = 1600
+_EMAIL_READ_EVIDENCE_BODY_CHARS = 6000
+_EMAIL_ACCOUNTS_SUMMARY_MAX_ITEMS = 8
+_WEB_FETCH_SUMMARY_BODY_CHARS = 600
+_LIST_MODELS_MAX_LINES = 24
+_WEB_SEARCH_MODEL_TEXT_MAX_CHARS = 3200
+# Recent-context lookback windows and lengths.
+_NETWORK_RECOVERY_EVENT_LOOKBACK = 6
+_CLARIFICATION_TAIL_CHARS = 1200
+_RECENT_CONTEXT_DEFAULT_MAX_USER = 3
+_RECENT_CONTEXT_DEFAULT_MAX_CHARS = 600
+_EXTENDED_RECENT_CONTEXT_MAX_USER = 5
+_EXTENDED_RECENT_CONTEXT_MAX_CHARS = 1200
+_CALENDAR_EVENT_CONTEXT_MAX_EVENTS = 30
+_RECENT_NOTES_TOOL_CONTEXT_EVENTS = 4
+_RECENT_NOTES_TOOL_COMMAND_CHARS = 500
+_RECENT_NOTES_EMAIL_OUTPUT_CHARS = 2200
+_RECENT_NOTES_TOOL_OUTPUT_CHARS = 700
+_EMAIL_TOOL_CONTEXT_LOOKBACK_MESSAGES = 8
+_RECENT_EMAIL_REFERENCE_LOOKBACK = 6
+_RECENT_ANCHOR_LOOKBACK_MESSAGES = 12
+_RECENT_NOTE_TITLE_LOOKBACK_MESSAGES = 12
+_EMAIL_DRAFT_OWN_CHARS = 1200
+_EMAIL_DRAFT_HISTORY_CHARS = 1200
+_EMAIL_DRAFT_UNSPLIT_CHARS = 3500
+_WEB_TOOL_CONTEXT_LOOKBACK_MESSAGES = 6
+_PRIVATE_BROWSER_CONTEXT_LOOKBACK_MESSAGES = 6
+# Skill injection bounds.
+_SKILL_MAX_INJECTED_CAP = 12
+_SKILL_MAX_INJECTED_FALLBACK = 3
+_SKILL_MIN_CONFIDENCE_FALLBACK = 0.85
+_SKILL_RELEVANCE_THRESHOLD = 0.25
+_TOOL_SURFACE_SKILL_MAX_ITEMS = 3
+_TOOL_RETRIEVAL_TOP_K = 8
+# Media, web evidence and artifact recovery bounds.
+_OVERSIZED_SVG_MIN_LINES = 80
+_OVERSIZED_SVG_MIN_CHARS = 8000
+_MAX_VISUAL_EVIDENCE_IMAGES_CAP = 8
+_MAX_VISUAL_EVIDENCE_FRAMES_CAP = 8
+_ACTIONS_SNAPSHOT_MAX_CHARS = 8000
+_ACTIONS_SNAPSHOT_OUTPUT_HEAD_CHARS = 1200
+_RUNAWAY_CALL_THRESHOLD = 15
+_PDF_URL_REPLACEMENT_MIN_SIMILARITY = 0.75
+_WEB_QUERY_OVERLAP_MIN_JACCARD = 0.85
+_DICTIONARY_CHECK_SNIPPET_LIMIT = 10
+_WEB_PREAMBLE_MAX_CHARS = 600
+_WEB_SEARCH_SNIPPETS_DEFAULT_LIMIT = 4
+_WEB_FETCHED_CHUNKS_DEFAULT_LIMIT = 4
+_FETCHED_SYNTHESIS_CHUNK_LIMIT = 24
+_BROWSER_SNAPSHOT_REPEAT_LIMIT = 3
+_BROWSER_ACTION_REPEAT_LIMIT = 2
+_ARTIFACT_WORKING_NOTE_CHARS = 2400
+_ARTIFACT_RECOVERY_EVIDENCE_CHARS = 8000
+_ARTIFACT_WEB_FETCH_MIN_CHARS = 800
+_ARTIFACT_ACQUISITION_EVIDENCE_CHARS = 5000
+_LOCAL_MEDIA_INSPECTION_LIMIT = 2
+_BROWSER_SUBMIT_WAIT_MS = 1500
+_BROWSER_CLICK_WAIT_MS = 1000
+_EMAIL_EVIDENCE_EVENT_LOOKBACK = 8
+_EMAIL_EVIDENCE_MAX_CHARS = 24000
+# LLM call settings: agent defaults, side calls and synthesis fallbacks.
+_DEFAULT_AGENT_TEMPERATURE = 0.3
+_DEFAULT_AGENT_MAX_TOKENS = 4096
+_ODYSSEUS_QWEN_MAX_TEMPERATURE = 0.2
+_DIRECT_ANSWER_MAX_TOKENS = 128
+_VERIFIER_TEMPERATURE = 0.0
+_VERIFIER_MAX_TOKENS = 600
+_VERIFIER_TIMEOUT_SECONDS = 60
+_SYNTHESIS_TIMEOUT_SECONDS = 60
+_SYNTHESIS_MIN_TIMEOUT_SECONDS = 90
+_SYNTHESIS_MAX_RETRIES = 1
+_MALFORMED_SYNTHESIS_TEMPERATURE = 0.0
+_MALFORMED_SYNTHESIS_MAX_TOKENS = 4096
+_SALVAGE_SYNTHESIS_TEMPERATURE = 0.3
+_SALVAGE_SYNTHESIS_MAX_TOKENS = 4096
+_ARTIFACT_BODY_SYNTHESIS_TEMPERATURE = 0.0
+_ARTIFACT_BODY_SYNTHESIS_MAX_TOKENS = 2048
+_EXHAUSTION_SYNTHESIS_TEMPERATURE = 0.2
+_EXHAUSTION_SYNTHESIS_MIN_TOKENS = 256
+_EXHAUSTION_SYNTHESIS_MAX_TOKENS = 2048
+_WEB_SUMMARY_SYNTHESIS_TEMPERATURE = 0.3
+_EMAIL_SYNTHESIS_TEMPERATURE = 0.1
+_EMAIL_SYNTHESIS_MAX_TOKENS = 1200
+_ARTIFACT_CONVERGENCE_MAX_TOKENS = 2048
+_EMPTY_RESPONSE_RETRY_MAX_TOKENS = 1024
+# Route trimming budgets.
+_ROUTE_RESERVE_DEFAULT_TOKENS = 1024
+_ROUTE_RESERVE_MIN_TOKENS = 512
+_ROUTE_RESERVE_MAX_TOKENS = 2048
+_SMALL_CONTEXT_WINDOW_TOKENS = 8192
+_SMALL_CONTEXT_MIN_BUDGET_TOKENS = 1200
+_SMALL_CONTEXT_BUDGET_FRACTION = 0.40
+_SMALL_CONTEXT_MIN_RESERVE_TOKENS = 1024
+# Agent loop guards: wall-clock deadline, repeat windows and per-turn recovery caps.
+_ROUND_DEADLINE_TIMEOUT_MULTIPLIER = 4
+_ROUND_DEADLINE_MIN_SECONDS = 1200
+_RECENT_CALL_SIG_WINDOW = 6
+_ACTION_PROMISE_SHORT_CHARS = 400
+_ACTION_PROMISE_TAIL_CHARS = 600
+_ACTION_PROMISE_CJK_TAIL_CHARS = 240
+_ACTION_PROMISE_END_SLACK_CHARS = 40
+_INTENT_MATCH_TAIL_CHARS = 600
+_INTENT_FALLBACK_PHRASE_CHARS = 180
+_DEFAULT_FAILED_TOOL_ROUND_LIMIT = 2
+_TERMINAL_FAILED_TOOL_ROUND_LIMIT = 5
+_TERMINAL_FAILED_TOOL_ROUND_MIN = 3
+_TERMINAL_FAILED_TOOL_ROUND_MAX = 8
+_MAX_EVIDENCE_REPAIR_ROUNDS = 2
+_MAX_TUI_INVALID_TOOL_STEP_NUDGES = 2
+_MAX_MEMORY_SEARCH_CALLS = 2
+_MAX_ARTIFACT_NO_ACTION_ROUNDS = 2
+_MIN_LOCAL_MEDIA_DETAIL_INSPECTIONS = 2
+_MAX_ARTIFACT_COMPLETION_NUDGES = 3
+_MAX_UNCHANGED_RESULT_COMPLETION_NUDGES = 2
+_MAX_ARTIFACT_FINAL_RESPONSE_RECOVERIES = 2
+_MAX_WEB_EVIDENCE_RECOVERY_ROUNDS = 2
+_MEDIA_INSPECTION_BUDGET = 8
+_MEDIA_INSPECTION_LAST_ROUND_BUDGET = 6
+_MAX_ARTIFACT_OBSERVATION_ROUNDS = 6
+_MAX_ARTIFACT_SOURCE_RECOVERY_CYCLES = 2
+_MAX_ARTIFACT_OBSERVATION_ONLY_ROUNDS = 4
+_MAX_STUCK_ROUNDS = 4
+_MAX_BLOCKED_STATUS_ROUNDS = 2
+_MAX_READ_ONLY_INSPECTION_ROUNDS = 6
+_MAX_WORKSPACE_MUTATION_DEFERRALS = 3
+_MAX_ARTIFACT_FOLLOWTHROUGH_DEFERRALS = 2
+_MAX_ARTIFACT_BODY_HANDOFF_ATTEMPTS = 2
+_MAX_LOCAL_MEDIA_EVIDENCE_BLOCKS = 3
+_MAX_WEB_FETCH_PAGINATION_REPEATS = 3
+_MAX_ARTIFACT_FAILED_MUTATION_ATTEMPTS = 3
+_MAX_ARTIFACT_FAILED_MUTATION_BATCHES = 6
+_MAX_ARTIFACT_FAILED_BATCH_REPAIRS = 3
+_MAX_UNCHANGED_TOOL_RESULT_ROUNDS = 2
 
 
 def _local_media_discovery_call_allowed(tool_name: str, command: str) -> bool:
@@ -229,7 +400,7 @@ def _qwen_tool_router_output_budget(requested: int | None) -> int:
         value = int(requested or 0)
     except (TypeError, ValueError):
         value = 0
-    return value if value > 0 else 1024
+    return value if value > 0 else _QWEN_ROUTER_DEFAULT_OUTPUT_TOKENS
 
 
 def _allow_visual_tool_evidence_for_model(model: str) -> bool:
@@ -2813,7 +2984,7 @@ def _parse_qwen_explicit_admin_request(text: str) -> Optional[tuple[str, str]]:
             "action": "call",
             "method": "GET",
             "path": "/api/hwfit/models",
-            "query": {"fit_only": "true", "limit": 10, "sort": "fit"},
+            "query": {"fit_only": "true", "limit": _HWFIT_FIT_QUERY_LIMIT, "sort": "fit"},
         })
     if listish and _looks_like_explicit_app_settings_request(q):
         return "manage_settings", json.dumps({"action": "list"})
@@ -2960,7 +3131,7 @@ def _parse_explicit_cookbook_task_action(
         return None
     if re.search(r"\b(?:tail|logs?|output|traceback|stderr)\b", value, re.IGNORECASE):
         tail_match = re.search(r"\b(?:last|tail)\s+(\d{1,4})\s+lines?\b", value, re.IGNORECASE)
-        tail = int(tail_match.group(1)) if tail_match else 400
+        tail = int(tail_match.group(1)) if tail_match else _COOKBOOK_DEFAULT_TAIL_LINES
         return "tail_serve_output", json.dumps({"session_id": session_id, "tail": tail})
     if re.search(r"\b(?:stop|kill|terminate|cancel)\b", value, re.IGNORECASE) and (
         re.search(r"\bdownload\b", value, re.IGNORECASE)
@@ -3367,7 +3538,7 @@ def _parse_qwen_explicit_email_search_request(text: str) -> Optional[dict[str, A
         re.IGNORECASE,
     ):
         return None
-    return {"query": query, "max_results": 10}
+    return {"query": query, "max_results": _EMAIL_SEARCH_DEFAULT_MAX_RESULTS}
 
 
 def _parse_qwen_explicit_email_topic_bulk_action_request(text: str) -> Optional[dict[str, Any]]:
@@ -3401,7 +3572,7 @@ def _parse_qwen_explicit_email_topic_bulk_action_request(text: str) -> Optional[
     query = re.sub(r"\s+", " ", captures[0]).strip(" .\"'")
     if not query or query.lower() in {"all", "the", "my"}:
         return None
-    return {"action": action, "query": query, "folder": "INBOX", "max_results": 50}
+    return {"action": action, "query": query, "folder": "INBOX", "max_results": _EMAIL_TOPIC_BULK_MAX_RESULTS}
 
 
 def _parse_explicit_email_uid_action(text: str) -> Optional[tuple[str, str]]:
@@ -3479,9 +3650,9 @@ def _parse_qwen_explicit_spam_scan_request(text: str) -> Optional[dict[str, Any]
     if mentions_inbox and mentions_junk:
         return None
     limit_match = re.search(r"\b(?:top|first|last|latest)?\s*(\d{1,2})\b", value)
-    limit = int(limit_match.group(1)) if limit_match else 10
+    limit = int(limit_match.group(1)) if limit_match else _SPAM_SCAN_DEFAULT_LIMIT
     folder = "Junk" if re.search(r"\bjunk\s+(?:folder|mailbox)\b|\bin\s+junk\b", value, re.IGNORECASE) else "INBOX"
-    return {"folder": folder, "limit": min(max(limit, 1), 20), "max_scan": 100}
+    return {"folder": folder, "limit": min(max(limit, 1), _SPAM_SCAN_MAX_LIMIT), "max_scan": _SPAM_SCAN_MAX_SCAN}
 
 
 def _parse_qwen_explicit_unsubscribe_scan_request(text: str) -> Optional[dict[str, Any]]:
@@ -3493,8 +3664,8 @@ def _parse_qwen_explicit_unsubscribe_scan_request(text: str) -> Optional[dict[st
     if re.search(r"\b(?:execute|do\s+it|use\s+unsubscribe|using\s+unsubscribe|unsubscribe\s+(?:me\s+)?from|click|open\s+the\s+unsubscribe)\b", value, re.IGNORECASE):
         return None
     limit_match = re.search(r"\b(?:top|first|last|latest)?\s*(\d{1,2})\b", value)
-    limit = int(limit_match.group(1)) if limit_match else 25
-    return {"folder": "INBOX", "limit": min(max(limit, 1), 500), "max_scan": 500}
+    limit = int(limit_match.group(1)) if limit_match else _UNSUBSCRIBE_SCAN_DEFAULT_LIMIT
+    return {"folder": "INBOX", "limit": min(max(limit, 1), _UNSUBSCRIBE_SCAN_MAX_LIMIT), "max_scan": _UNSUBSCRIBE_SCAN_MAX_SCAN}
 
 
 def _parse_qwen_explicit_unsubscribe_email_request(text: str) -> Optional[dict[str, Any]]:
@@ -3639,7 +3810,7 @@ def _parse_qwen_explicit_email_date_list_request(text: str) -> Optional[dict[str
     date_range = _email_relative_date_range(value)
     if not date_range:
         return None
-    return {"folder": "INBOX", "max_results": 50, "unread_only": False, **date_range}
+    return {"folder": "INBOX", "max_results": _EMAIL_DATE_LIST_MAX_RESULTS, "unread_only": False, **date_range}
 
 
 def _qwen_no_tool_boundary_answer(text: str) -> Optional[str]:
@@ -4162,7 +4333,7 @@ def _model_request_snapshot(
     }
 
 
-def _safe_runtime_value(value: Any, *, limit: int = 240) -> str:
+def _safe_runtime_value(value: Any, *, limit: int = _SAFE_RUNTIME_VALUE_DEFAULT_CHARS) -> str:
     """Flatten and bound client-provided runtime metadata before prompt use."""
     return re.sub(r"\s+", " ", str(value or "")).strip()[:limit]
 
@@ -4231,9 +4402,9 @@ def _client_runtime_context_message(
     input_files = context.get("input_files")
     if isinstance(input_files, list):
         safe_input_files = [
-            _safe_runtime_value(path, limit=400)
-            for path in input_files[:32]
-            if _safe_runtime_value(path, limit=400)
+            _safe_runtime_value(path, limit=_RUNTIME_INPUT_FILE_PATH_CHARS)
+            for path in input_files[:_RUNTIME_MAX_INPUT_FILES]
+            if _safe_runtime_value(path, limit=_RUNTIME_INPUT_FILE_PATH_CHARS)
         ]
         if safe_input_files:
             lines.append(f"input_files={', '.join(safe_input_files)}")
@@ -4394,7 +4565,7 @@ def _looks_like_notes_list_request(text: str) -> bool:
     )
 
 
-def _note_list_summary_from_tool_output(raw: str, max_items: int = 20) -> str:
+def _note_list_summary_from_tool_output(raw: str, max_items: int = _NOTE_LIST_SUMMARY_MAX_ITEMS) -> str:
     """Format manage_notes list/search output for chat without an LLM pass."""
     if not isinstance(raw, str) or not raw.strip():
         return ""
@@ -4402,7 +4573,7 @@ def _note_list_summary_from_tool_output(raw: str, max_items: int = 20) -> str:
     # envelope, leaving the event output as serialized JSON. Unwrap only the
     # known text fields so the canonical note-link renderer still owns the
     # final response.
-    for _ in range(3):
+    for _ in range(_NOTE_RESULT_MAX_UNWRAP_DEPTH):
         try:
             payload = json.loads(raw)
         except (TypeError, ValueError, json.JSONDecodeError):
@@ -4837,7 +5008,7 @@ def _has_successful_notes_action_evidence(
     return False
 
 
-def _memory_list_summary_from_tool_output(raw: str, max_items: int = 20) -> str:
+def _memory_list_summary_from_tool_output(raw: str, max_items: int = _MEMORY_LIST_SUMMARY_MAX_ITEMS) -> str:
     """Keep broad memory listings reviewable without dumping the whole store."""
     if not isinstance(raw, str) or not raw.strip():
         return ""
@@ -4902,7 +5073,7 @@ def _memory_list_summary_from_tool_output(raw: str, max_items: int = 20) -> str:
     return "\n".join([header, *items])
 
 
-def _document_list_summary_from_tool_output(raw: str, max_items: int = 8) -> str:
+def _document_list_summary_from_tool_output(raw: str, max_items: int = _DOCUMENT_LIST_SUMMARY_MAX_ITEMS) -> str:
     """Format manage_documents list output for chat without an LLM pass."""
     if not isinstance(raw, str) or not raw.strip():
         return ""
@@ -5005,7 +5176,7 @@ def _session_link_from_row(row: str) -> str:
     return row[start:link_end] if link_end >= 0 else ""
 
 
-def _session_list_summary_from_tool_output(raw: str, max_items: int = 12) -> str:
+def _session_list_summary_from_tool_output(raw: str, max_items: int = _SESSION_LIST_SUMMARY_MAX_ITEMS) -> str:
     """Keep a broad session listing readable and terminal for small routers."""
     if not isinstance(raw, str) or not raw.strip():
         return ""
@@ -5042,7 +5213,7 @@ def _session_list_summary_from_tool_output(raw: str, max_items: int = 12) -> str
     return "\n".join([lines[0], *shown])
 
 
-def _registry_list_summary_from_tool_output(raw: str, max_items: int = 12) -> str:
+def _registry_list_summary_from_tool_output(raw: str, max_items: int = _REGISTRY_LIST_SUMMARY_MAX_ITEMS) -> str:
     """Bound simple list/read registry output without another model round."""
     if not isinstance(raw, str) or not raw.strip():
         return ""
@@ -5083,7 +5254,7 @@ def _research_listing_row(line: str) -> tuple[str, str, str] | None:
     return None
 
 
-def _research_list_summary_from_tool_output(raw: str, max_items: int = 6) -> str:
+def _research_list_summary_from_tool_output(raw: str, max_items: int = _RESEARCH_LIST_SUMMARY_MAX_ITEMS) -> str:
     """Keep saved research listings concise while preserving report anchors."""
     if not isinstance(raw, str) or not raw.strip():
         return ""
@@ -5163,7 +5334,7 @@ def _skill_listing_row(line: str) -> tuple[str, str | None, str | None, str | No
     return None
 
 
-def _skills_list_summary_from_tool_output(raw: str, max_items: int = 8) -> str:
+def _skills_list_summary_from_tool_output(raw: str, max_items: int = _SKILLS_LIST_SUMMARY_MAX_ITEMS) -> str:
     """Keep the skill index visible without dumping the full registry."""
     if not isinstance(raw, str) or not raw.strip():
         return ""
@@ -5191,7 +5362,7 @@ def _skills_list_summary_from_tool_output(raw: str, max_items: int = 8) -> str:
             meta = re.sub(r"\s+", " ", (parenthesized_meta or draft_meta or label).strip())
             rows.append((label, f"- [{name}](#skill-{quote(name, safe='')}) ({meta})"))
         else:
-            rows.append((label, line[:96].rstrip() + ("..." if len(line) > 96 else "")))
+            rows.append((label, line[:_SKILL_ROW_MAX_CHARS].rstrip() + ("..." if len(line) > _SKILL_ROW_MAX_CHARS else "")))
 
     if not rows:
         clipped = lines[:max_items]
@@ -5279,7 +5450,7 @@ def _calendar_listing_row(line: str) -> tuple[str, str, str, str] | None:
 
 def _calendar_list_summary_from_tool_output(
     raw: str,
-    max_items: int = 20,
+    max_items: int = _CALENDAR_LIST_SUMMARY_MAX_ITEMS,
     include_details: bool = False,
     user_text: str = "",
 ) -> str:
@@ -5997,7 +6168,7 @@ def _collapse_repeated_email_singletons(
 
 def _email_list_summary_from_tool_output(
     raw: str,
-    max_items: int = 10,
+    max_items: int = _EMAIL_LIST_SUMMARY_MAX_ITEMS,
     *,
     attachments_only: bool = False,
     unread_requested: bool = False,
@@ -6067,7 +6238,7 @@ def _email_list_summary_from_tool_output(
             account = item.get("account") or "Mailbox"
             grouped.setdefault(account, []).append(item)
         lines = [f"You have {total} unread email{'s' if total != 1 else ''} across {len(grouped)} account{'s' if len(grouped) != 1 else ''}:"]
-        display_limit = max_items if total > 20 else max(max_items, total)
+        display_limit = max_items if total > _UNREAD_SHOW_ALL_MAX_TOTAL else max(max_items, total)
         shown = 0
         for account, account_items in grouped.items():
             if shown >= display_limit:
@@ -6491,8 +6662,8 @@ def _email_read_summary_from_tool_output(raw: str) -> str:
             cleaned_lines.append(body_line)
         body = "\n".join(cleaned_lines).strip()
     if body:
-        if len(body) > 1200:
-            body = body[:1200].rstrip() + "\n..."
+        if len(body) > _EMAIL_READ_SUMMARY_BODY_CHARS:
+            body = body[:_EMAIL_READ_SUMMARY_BODY_CHARS].rstrip() + "\n..."
         lines.append("")
         lines.append(body)
     return "\n".join(lines)
@@ -6538,8 +6709,8 @@ def _email_attachment_summary_from_tool_output(raw: str) -> str:
         lines.append(f"Size: {size}")
     content = "\n".join(content_lines).strip()
     if content:
-        if len(content) > 1600:
-            content = content[:1600].rstrip() + "\n..."
+        if len(content) > _EMAIL_ATTACHMENT_CONTENT_CHARS:
+            content = content[:_EMAIL_ATTACHMENT_CONTENT_CHARS].rstrip() + "\n..."
         if lines:
             lines.append("")
         lines.append(content)
@@ -6576,7 +6747,7 @@ def _strip_horizontal_space_before_lf(text: str) -> str:
     return "".join(out)
 
 
-def _email_read_evidence_from_tool_output(raw: str, *, max_body_chars: int = 6000) -> str:
+def _email_read_evidence_from_tool_output(raw: str, *, max_body_chars: int = _EMAIL_READ_EVIDENCE_BODY_CHARS) -> str:
     """Return bounded, plain-text evidence for a final email lookup synthesis."""
     if not isinstance(raw, str) or not raw.strip():
         return ""
@@ -6830,7 +7001,7 @@ def _email_urgent_summary_from_read_summaries(summaries: list[str]) -> str:
     return "\n".join(lines)
 
 
-def _email_accounts_summary_from_tool_output(raw: str, max_items: int = 8) -> str:
+def _email_accounts_summary_from_tool_output(raw: str, max_items: int = _EMAIL_ACCOUNTS_SUMMARY_MAX_ITEMS) -> str:
     """Format list_email_accounts output without a second model round."""
     if not isinstance(raw, str) or not raw.strip():
         return ""
@@ -6889,8 +7060,8 @@ def _web_fetch_summary_from_tool_output(raw: str) -> str:
             continue
         body_lines.append(stripped)
     body = re.sub(r"\s+", " ", " ".join(body_lines)).strip()
-    if len(body) > 600:
-        body = body[:600].rstrip() + "..."
+    if len(body) > _WEB_FETCH_SUMMARY_BODY_CHARS:
+        body = body[:_WEB_FETCH_SUMMARY_BODY_CHARS].rstrip() + "..."
     if title and source:
         return f"{title}\nSource: {source}" + (f"\n\n{body}" if body else "")
     if title:
@@ -7258,7 +7429,7 @@ def _blocked_network_recovery_tools(events: Sequence[Dict[str, Any]]) -> Set[str
     guard prefix on tool-role results so user or fetched content cannot widen
     the tool surface.
     """
-    for event in reversed(list(events or [])[-6:]):
+    for event in reversed(list(events or [])[-_NETWORK_RECOVERY_EVENT_LOOKBACK:]):
         if not isinstance(event, dict):
             continue
         candidates: list[str] = []
@@ -8350,7 +8521,7 @@ def _is_ollama_openai_compat_url(endpoint_url: str) -> bool:
     except Exception:
         return False
     path = (parsed.path or "").rstrip("/")
-    return parsed.port == 11434 and (path == "/v1" or path.startswith("/v1/"))
+    return parsed.port == OLLAMA_DEFAULT_PORT and (path == "/v1" or path.startswith("/v1/"))
 
 
 def _is_local_openai_compat_url(endpoint_url: str) -> bool:
@@ -8678,7 +8849,7 @@ def _uploaded_files_context_message(uploaded_files: Optional[List[Dict]]) -> Opt
     lines = [
         "Uploaded files attached to the latest user turn:",
     ]
-    for item in uploaded_files[:20]:
+    for item in uploaded_files[:_UPLOAD_MANIFEST_MAX_FILES]:
         name = str(item.get("name") or item.get("id") or "upload")
         bits = [
             f"id={item.get('id', '')}",
@@ -8691,8 +8862,8 @@ def _uploaded_files_context_message(uploaded_files: Optional[List[Dict]]) -> Opt
         if item.get("path"):
             bits.append(f"path={item.get('path')}")
         lines.append("- " + "; ".join(bits))
-    if len(uploaded_files) > 20:
-        lines.append(f"- ... {len(uploaded_files) - 20} more upload(s) omitted from this manifest")
+    if len(uploaded_files) > _UPLOAD_MANIFEST_MAX_FILES:
+        lines.append(f"- ... {len(uploaded_files) - _UPLOAD_MANIFEST_MAX_FILES} more upload(s) omitted from this manifest")
     lines.extend([
         "",
         "For a readable non-image attachment, call `read_file` on its listed path before answering. "
@@ -8882,7 +9053,7 @@ def _looks_like_unattended_clarification(text: str) -> bool:
     visible = _strip_think_blocks(str(text or "")).strip()
     if not visible:
         return False
-    tail = visible[-1200:]
+    tail = visible[-_CLARIFICATION_TAIL_CHARS:]
     return bool(re.search(
         r"\b(?:would|do)\s+you\s+(?:like|want)\s+me\s+to\b"
         r"|\bshall\s+i\b"
@@ -9628,7 +9799,7 @@ def _failed_tool_round_limit(
     """Allow autonomous terminal agents enough rounds to correct tool errors."""
 
     if not isinstance(client_runtime_context, dict):
-        return 2
+        return _DEFAULT_FAILED_TOOL_ROUND_LIMIT
     terminal_agent = bool(
         client_runtime_context.get("terminal_agent")
         or client_runtime_context.get("terminalAgent")
@@ -9636,12 +9807,12 @@ def _failed_tool_round_limit(
         == "terminal-agent"
     )
     if not terminal_agent:
-        return 2
-    requested = client_runtime_context.get("failed_tool_round_limit", 5)
+        return _DEFAULT_FAILED_TOOL_ROUND_LIMIT
+    requested = client_runtime_context.get("failed_tool_round_limit", _TERMINAL_FAILED_TOOL_ROUND_LIMIT)
     try:
-        return max(3, min(int(requested), 8))
+        return max(_TERMINAL_FAILED_TOOL_ROUND_MIN, min(int(requested), _TERMINAL_FAILED_TOOL_ROUND_MAX))
     except (TypeError, ValueError):
-        return 5
+        return _TERMINAL_FAILED_TOOL_ROUND_LIMIT
 
 
 def _tui_python_runner_setup() -> str:
@@ -9716,7 +9887,7 @@ def _tui_local_test_runner_host_shell_content(text: str = "") -> str:
         "command": _tui_local_test_runner_command(
             full=_tui_explicit_full_test_request(text),
         ),
-        "timeout": 120,
+        "timeout": _TEST_RUNNER_TIMEOUT_SECONDS,
     })
 
 
@@ -10346,7 +10517,7 @@ def _has_matching_skill_for_turn(
         prefs = _load_prefs(owner) or {}
         if not prefs.get("skills_enabled", True):
             return False
-        max_items = max(0, min(12, int(prefs.get(
+        max_items = max(0, min(_SKILL_MAX_INJECTED_CAP, int(prefs.get(
             "skill_max_injected",
             get_setting("skill_max_injected", 3),
         ))))
@@ -10369,7 +10540,7 @@ def _has_matching_skill_for_turn(
         return bool(manager.get_relevant_skills(
             query,
             skills=skills,
-            threshold=0.25,
+            threshold=_SKILL_RELEVANCE_THRESHOLD,
             max_items=max_items,
             min_confidence=min_confidence,
             published_only=published_only,
@@ -10382,8 +10553,8 @@ def _has_matching_skill_for_turn(
 def _extract_oversized_svg(
     text: str,
     *,
-    min_lines: int = 80,
-    min_chars: int = 8000,
+    min_lines: int = _OVERSIZED_SVG_MIN_LINES,
+    min_chars: int = _OVERSIZED_SVG_MIN_CHARS,
 ) -> Optional[str]:
     """Return the first complete SVG too large for a useful inline visual."""
     source = str(text or "")
@@ -10503,7 +10674,7 @@ def _is_contextual_retry_continuation(messages: List[Dict], text: str) -> bool:
     latest = str(text or "").strip()
     if not latest or not _RETRY_CONTINUATION_RE.search(latest):
         return False
-    recent = _recent_context_for_retrieval(messages, max_user=5, max_chars=1200)
+    recent = _recent_context_for_retrieval(messages, max_user=_EXTENDED_RECENT_CONTEXT_MAX_USER, max_chars=_EXTENDED_RECENT_CONTEXT_MAX_CHARS)
     return bool(_COOKBOOK_CONTEXT_RE.search(recent))
 
 
@@ -11522,7 +11693,7 @@ def _minimal_recent_notes_tool_context_message(messages: List[Dict]) -> Optional
     if not events:
         return None
 
-    def _calendar_event_context_lines(event: Dict[str, Any], max_events: int = 30) -> List[str]:
+    def _calendar_event_context_lines(event: Dict[str, Any], max_events: int = _CALENDAR_EVENT_CONTEXT_MAX_EVENTS) -> List[str]:
         if _resolved_tool_event_name(event) != "manage_calendar":
             return []
         rows = event.get("events")
@@ -11557,13 +11728,13 @@ def _minimal_recent_notes_tool_context_message(messages: List[Dict]) -> Optional
         return lines
 
     parts: List[str] = []
-    for event in events[-4:]:
+    for event in events[-_RECENT_NOTES_TOOL_CONTEXT_EVENTS:]:
         tool = _resolved_tool_event_name(event)
         command = str(event.get("command") or "").strip()
         output = str(event.get("output") or "").strip()
-        if len(command) > 500:
-            command = command[:500].rstrip() + " ..."
-        output_limit = 2200 if "email" in tool else 700
+        if len(command) > _RECENT_NOTES_TOOL_COMMAND_CHARS:
+            command = command[:_RECENT_NOTES_TOOL_COMMAND_CHARS].rstrip() + " ..."
+        output_limit = _RECENT_NOTES_EMAIL_OUTPUT_CHARS if "email" in tool else _RECENT_NOTES_TOOL_OUTPUT_CHARS
         if len(output) > output_limit:
             output = output[:output_limit].rstrip() + " ..."
         body = f"[{tool}]"
@@ -11647,7 +11818,7 @@ _EMAIL_CONTEXT_TOOL_NAMES = {
 }
 
 
-def _has_recent_email_tool_context(messages: List[Dict], *, max_messages: int = 8) -> bool:
+def _has_recent_email_tool_context(messages: List[Dict], *, max_messages: int = _EMAIL_TOOL_CONTEXT_LOOKBACK_MESSAGES) -> bool:
     """Return true when the latest turn is following recent email tool output."""
     seen_latest_user = False
     checked = 0
@@ -11731,7 +11902,7 @@ def _recent_mentioned_email_reference(messages: List[Dict]) -> dict[str, str]:
         if not seen_latest_user:
             continue
         checked += 1
-        if checked > 6:
+        if checked > _RECENT_EMAIL_REFERENCE_LOOKBACK:
             break
         if role != "assistant":
             continue
@@ -12522,10 +12693,10 @@ def _recent_odysseus_anchor_refs(messages: List[Dict], history_session: Any = No
     memory_re = re.compile(r"(?:memory_id['\"]?\s*[:=]\s*['\"]?|Memory id:\s*)([0-9a-fA-F-]{8,64})", re.IGNORECASE)
     memory_compact_re = re.compile(r"`([0-9a-fA-F-]{8,64})`\s+—")
 
-    candidates: list[Any] = list(messages[-12:])
+    candidates: list[Any] = list(messages[-_RECENT_ANCHOR_LOOKBACK_MESSAGES:])
     if history_session is not None:
         with contextlib.suppress(Exception):
-            candidates.extend(list(getattr(history_session, "history", None) or [])[-12:])
+            candidates.extend(list(getattr(history_session, "history", None) or [])[-_RECENT_ANCHOR_LOOKBACK_MESSAGES:])
 
     for message in reversed(candidates):
         fields: list[str] = []
@@ -12738,10 +12909,10 @@ def _ordinal_collection_mutation_target(
 
 def _recent_odysseus_note_title(messages: List[Dict], history_session: Any = None) -> str:
     """Recover the most recent created note title when compact context lacks an id."""
-    candidates: list[Any] = list(messages[-12:])
+    candidates: list[Any] = list(messages[-_RECENT_NOTE_TITLE_LOOKBACK_MESSAGES:])
     if history_session is not None:
         with contextlib.suppress(Exception):
-            candidates.extend(list(getattr(history_session, "history", None) or [])[-12:])
+            candidates.extend(list(getattr(history_session, "history", None) or [])[-_RECENT_NOTE_TITLE_LOOKBACK_MESSAGES:])
     skipped_latest_user = False
     for message in reversed(candidates):
         content = str(message.get("content") or "") if isinstance(message, dict) else str(getattr(message, "content", "") or "")
@@ -13198,7 +13369,7 @@ def _extract_followup_prompt_update(text: str) -> str:
     return ""
 
 
-def _compact_email_draft_context(raw: str, *, max_own_chars: int = 1200, max_history_chars: int = 1200) -> str:
+def _compact_email_draft_context(raw: str, *, max_own_chars: int = _EMAIL_DRAFT_OWN_CHARS, max_history_chars: int = _EMAIL_DRAFT_HISTORY_CHARS) -> str:
     """Compact an email compose document for prompt injection.
 
     The editor/backend preserve quoted history mechanically, so the model only
@@ -13206,7 +13377,7 @@ def _compact_email_draft_context(raw: str, *, max_own_chars: int = 1200, max_his
     """
     text = raw or ""
     if "\n---\n" not in text:
-        return text[:3500] + ("\n...[truncated]" if len(text) > 3500 else "")
+        return text[:_EMAIL_DRAFT_UNSPLIT_CHARS] + ("\n...[truncated]" if len(text) > _EMAIL_DRAFT_UNSPLIT_CHARS else "")
     header, body = text.split("\n---\n", 1)
     literal = "---------- Previous message ----------"
     idx = body.find(literal)
@@ -13821,7 +13992,7 @@ def _ody_qwen_terminal_tool_summary(tool_event: dict[str, Any], user_text: str =
             return f"```text\n{body}\n```"
     if tool_name == "list_models":
         lines = output.removeprefix("AI: ").strip().splitlines()
-        max_lines = 24
+        max_lines = _LIST_MODELS_MAX_LINES
         if len(lines) > max_lines:
             lines = lines[:max_lines] + [
                 f"... {len(lines) - max_lines} more models omitted; use the model picker or ask for a provider/model prefix."
@@ -14071,7 +14242,7 @@ def _document_stream_events(block: ToolBlock) -> list[dict]:
     return []
 
 
-def _recent_context_for_retrieval(messages: List[Dict], max_user: int = 3, max_chars: int = 600) -> str:
+def _recent_context_for_retrieval(messages: List[Dict], max_user: int = _RECENT_CONTEXT_DEFAULT_MAX_USER, max_chars: int = _RECENT_CONTEXT_DEFAULT_MAX_CHARS) -> str:
     """Build the tool-retrieval query from the last few USER turns, not just
     the latest one.
 
@@ -14464,9 +14635,9 @@ def _ody_qwen_temperature_cap(temperature):
     temperature.
     """
     try:
-        return min(float(temperature if temperature is not None else 0.2), 0.2)
+        return min(float(temperature if temperature is not None else _ODYSSEUS_QWEN_MAX_TEMPERATURE), _ODYSSEUS_QWEN_MAX_TEMPERATURE)
     except (TypeError, ValueError):
-        return 0.2
+        return _ODYSSEUS_QWEN_MAX_TEMPERATURE
 
 
 def _build_system_prompt(
@@ -14550,9 +14721,9 @@ def _build_system_prompt(
         raw_active = client_runtime_context.get("active_skills")
         if isinstance(raw_active, (list, tuple, set)):
             active_skill_names = [
-                _safe_runtime_value(name, limit=120)
+                _safe_runtime_value(name, limit=_RUNTIME_ACTIVE_SKILL_NAME_CHARS)
                 for name in raw_active
-                if _safe_runtime_value(name, limit=120)
+                if _safe_runtime_value(name, limit=_RUNTIME_ACTIVE_SKILL_NAME_CHARS)
             ]
     if active_skill_names and relevant_tools is not None:
         try:
@@ -15027,19 +15198,19 @@ def _build_system_prompt(
                             "skill_min_confidence",
                             get_setting("skill_autosave_min_confidence", 0.85)))
                     except (TypeError, ValueError):
-                        _skill_min_conf = 0.85
+                        _skill_min_conf = _SKILL_MIN_CONFIDENCE_FALLBACK
                 try:
                     _skill_max_injected = int(_prefs.get(
                         "skill_max_injected",
                         get_setting("skill_max_injected", 3)))
                 except (TypeError, ValueError):
-                    _skill_max_injected = 3
-                _skill_max_injected = max(0, min(12, _skill_max_injected))
+                    _skill_max_injected = _SKILL_MAX_INJECTED_FALLBACK
+                _skill_max_injected = max(0, min(_SKILL_MAX_INJECTED_CAP, _skill_max_injected))
                 if relevant_skills is None:
                     relevant_skills = sm.get_relevant_skills(
                         last_user,
                         skills=all_skills,
-                        threshold=0.25,
+                        threshold=_SKILL_RELEVANCE_THRESHOLD,
                         max_items=_skill_max_injected,
                         min_confidence=_skill_min_conf,
                         available_toolsets=relevant_tools,
@@ -16026,7 +16197,7 @@ def _append_tool_results(
     try:
         max_visual_images = max(
             1,
-            min(8, int(os.environ.get("ODYSSEUS_MAX_VISUAL_EVIDENCE_IMAGES", "1"))),
+            min(_MAX_VISUAL_EVIDENCE_IMAGES_CAP, int(os.environ.get("ODYSSEUS_MAX_VISUAL_EVIDENCE_IMAGES", "1"))),
         )
     except (TypeError, ValueError):
         max_visual_images = 1
@@ -16058,7 +16229,7 @@ def _append_tool_results(
     try:
         max_visual_frames = max(
             1,
-            min(8, int(os.environ.get("ODYSSEUS_MAX_VISUAL_EVIDENCE_FRAMES", "3"))),
+            min(_MAX_VISUAL_EVIDENCE_FRAMES_CAP, int(os.environ.get("ODYSSEUS_MAX_VISUAL_EVIDENCE_FRAMES", "3"))),
         )
     except (TypeError, ValueError):
         max_visual_frames = 3
@@ -16208,7 +16379,7 @@ def _append_tool_results(
         messages.append(result_message)
 
 
-def _compact_web_search_tool_text_for_model(text: str, max_chars: int = 3200) -> str:
+def _compact_web_search_tool_text_for_model(text: str, max_chars: int = _WEB_SEARCH_MODEL_TEXT_MAX_CHARS) -> str:
     """Return a compact evidence view for the model's post-search round.
 
     The UI can display the full fetched output, but small router models get
@@ -16875,7 +17046,7 @@ def _requested_verification_command(text: str, path: str = "") -> str:
     return ""
 
 
-def _build_actions_snapshot(tool_events: list, limit: int = 8000) -> str:
+def _build_actions_snapshot(tool_events: list, limit: int = _ACTIONS_SNAPSHOT_MAX_CHARS) -> str:
     """Compact record of what the agent actually did this turn, for the
     verifier to judge against. One block per tool execution: the command and
     a head of its output."""
@@ -16887,7 +17058,7 @@ def _build_actions_snapshot(tool_events: list, limit: int = 8000) -> str:
         rc = ev.get("exit_code")
         head = f"[{tool}] {cmd}" if cmd else f"[{tool}]"
         rc_s = f" (exit {rc})" if rc not in (None, 0) else ""
-        body = (out[:1200] + " …") if len(out) > 1200 else (out or "(no output)")
+        body = (out[:_ACTIONS_SNAPSHOT_OUTPUT_HEAD_CHARS] + " …") if len(out) > _ACTIONS_SNAPSHOT_OUTPUT_HEAD_CHARS else (out or "(no output)")
         parts.append(f"{head}{rc_s}\n-> {body}")
     snap = "\n\n".join(parts)
     return snap[:limit] if len(snap) > limit else snap
@@ -16927,7 +17098,7 @@ async def _run_verifier_subagent(
         raw = await llm_call_async(
             url=endpoint_url, model=model,
             messages=[{"role": "user", "content": prompt}],
-            headers=headers, temperature=0.0, max_tokens=600, timeout=60,
+            headers=headers, temperature=_VERIFIER_TEMPERATURE, max_tokens=_VERIFIER_MAX_TOKENS, timeout=_VERIFIER_TIMEOUT_SECONDS,
         )
     except Exception as e:
         logger.warning(f"[agent] verifier subagent failed: {e}")
@@ -17059,7 +17230,7 @@ def build_active_plan_note(approved_plan: str) -> str:
     )
 
 
-def _detect_runaway_call(call_freq, threshold=15):
+def _detect_runaway_call(call_freq, threshold=_RUNAWAY_CALL_THRESHOLD):
     """Tool name of a call signature repeated >= ``threshold`` times — a real
     runaway loop. Counts IDENTICAL repeated calls (same tool AND args), so a
     legitimate batch of distinct calls to one tool (e.g. creating 18 calendar
@@ -17412,7 +17583,7 @@ def _should_retry_empty_search_in_browser(
     )
 
 
-def _has_recent_web_tool_context(messages: List[Dict], *, max_messages: int = 6) -> bool:
+def _has_recent_web_tool_context(messages: List[Dict], *, max_messages: int = _WEB_TOOL_CONTEXT_LOOKBACK_MESSAGES) -> bool:
     """Return true when the latest turn follows recent public-web tool output."""
     seen_latest_user = False
     checked = 0
@@ -17444,7 +17615,7 @@ def _has_recent_web_tool_context(messages: List[Dict], *, max_messages: int = 6)
     return False
 
 
-def _has_recent_private_browser_context(messages: List[Dict], *, max_messages: int = 6) -> bool:
+def _has_recent_private_browser_context(messages: List[Dict], *, max_messages: int = _PRIVATE_BROWSER_CONTEXT_LOOKBACK_MESSAGES) -> bool:
     seen_latest_user = False
     checked = 0
     for message in reversed(messages or []):
@@ -18310,7 +18481,7 @@ def _normalize_pdf_extract_source_url(block: ToolBlock, user_text: str) -> ToolB
                     None, called_url, candidate
                 ).ratio(),
             )
-            if difflib.SequenceMatcher(None, called_url, replacement).ratio() < 0.75:
+            if difflib.SequenceMatcher(None, called_url, replacement).ratio() < _PDF_URL_REPLACEMENT_MIN_SIMILARITY:
                 replacement = ""
     if not replacement:
         return block
@@ -18763,7 +18934,7 @@ def _web_search_queries_overlap(left: str, right: str) -> bool:
         return True
 
     jaccard = len(shared) / len(union)
-    return jaccard >= 0.85
+    return jaccard >= _WEB_QUERY_OVERLAP_MIN_JACCARD
 
 
 def _web_search_is_coordinate_query(user_text: str) -> bool:
@@ -18823,7 +18994,7 @@ def _web_search_output_has_answer_evidence(user_text: str, output: str) -> bool:
         # Judge dictionary contamination per structured result, not against the
         # combined fetched-page corpus. A legitimate article can mention a city
         # or company named Cambridge and must not invalidate unrelated sources.
-        result_rows = _web_search_result_snippets(output, limit=10)
+        result_rows = _web_search_result_snippets(output, limit=_DICTIONARY_CHECK_SNIPPET_LIMIT)
         dictionary_rows = 0
         for row in result_rows:
             identity = " ".join((row.get("title", ""), row.get("url", ""))).lower()
@@ -19190,7 +19361,7 @@ def _web_model_reports_insufficient_evidence(text: str) -> bool:
 def _looks_like_web_preamble_only_response(text: str) -> bool:
     """Recognize one or more transitional web-search lines with no answer."""
     visible = _strip_think_blocks(strip_tool_blocks(str(text or ""))).strip()
-    if not visible or len(visible) > 600:
+    if not visible or len(visible) > _WEB_PREAMBLE_MAX_CHARS:
         return False
     if _substantive_web_model_answer(visible):
         return False
@@ -19240,7 +19411,7 @@ def _web_search_terminal_summary_should_replace(model_text: str, summary: str) -
     return True
 
 
-def _web_search_result_snippets(output: str, *, limit: int = 4) -> list[dict[str, str]]:
+def _web_search_result_snippets(output: str, *, limit: int = _WEB_SEARCH_SNIPPETS_DEFAULT_LIMIT) -> list[dict[str, str]]:
     """Extract title/snippet pairs from the local web_search renderer output."""
     raw = str(output or "")
     hits: list[dict[str, str]] = []
@@ -19409,7 +19580,7 @@ def _web_search_snippet_synthesis(user_text: str, hits: list[dict[str, str]]) ->
     return f"From the search results: {joined}"
 
 
-def _web_search_fetched_content_chunks(output: str, *, limit: int = 4) -> list[str]:
+def _web_search_fetched_content_chunks(output: str, *, limit: int = _WEB_FETCHED_CHUNKS_DEFAULT_LIMIT) -> list[str]:
     """Extract answer-like evidence from fetched pages in the search artifact."""
     raw = str(output or "")
     match = re.search(
@@ -19536,7 +19707,7 @@ def _compact_web_search_terminal_summary(output: str, user_text: str = "") -> st
     if re.search(r"\b(?:why|how|what causes|reason|explain|summarize)\b", str(user_text or ""), re.IGNORECASE):
         fetched_summary = _web_search_fetched_content_synthesis(
             user_text,
-            _web_search_fetched_content_chunks(raw, limit=24),
+            _web_search_fetched_content_chunks(raw, limit=_FETCHED_SYNTHESIS_CHUNK_LIMIT),
         )
         if fetched_summary:
             return fetched_summary
@@ -19954,7 +20125,7 @@ def _read_only_repeat_limit(block: Any) -> int:
     # One retry of an open can recover a transient navigation race. Snapshots
     # may legitimately sample a changing page, but three identical successful
     # observations are enough before the model must use evidence or act.
-    return 3 if action == "snapshot" else 2
+    return _BROWSER_SNAPSHOT_REPEAT_LIMIT if action == "snapshot" else _BROWSER_ACTION_REPEAT_LIMIT
 
 
 def _redundant_read_should_block(
@@ -20020,7 +20191,7 @@ def _artifact_recovery_messages(
                 str(message.get("content") or "")
             )).strip()
             if candidate:
-                latest_working_note = candidate[-2400:]
+                latest_working_note = candidate[-_ARTIFACT_WORKING_NOTE_CHARS:]
                 break
         if latest_working_note:
             recovered.append(untrusted_context_message(
@@ -20030,7 +20201,7 @@ def _artifact_recovery_messages(
             ))
 
     evidence_parts: List[str] = []
-    remaining = 8000
+    remaining = _ARTIFACT_RECOVERY_EVIDENCE_CHARS
     for event in reversed(list(tool_events)):
         if event.get("exit_code") != 0:
             continue
@@ -20256,7 +20427,7 @@ def _artifact_source_evidence_ready(
             r"\bPDF has \d+ pages?\b", output, re.IGNORECASE
         ) and not external_verification_required:
             return True
-        if tool_name == "web_fetch" and len(output) >= 800:
+        if tool_name == "web_fetch" and len(output) >= _ARTIFACT_WEB_FETCH_MIN_CHARS:
             # Require two topic anchors so a generic arXiv landing page does
             # not masquerade as the requested paper.
             fetched_tokens = _tokens(output[:20000])
@@ -20365,7 +20536,7 @@ def _artifact_acquisition_recovery_messages(
         ]
 
     evidence_parts: List[str] = []
-    remaining = 5000
+    remaining = _ARTIFACT_ACQUISITION_EVIDENCE_CHARS
     for event in reversed(list(tool_events)):
         if event.get("exit_code") != 0:
             continue
@@ -20754,7 +20925,7 @@ def _bounded_local_media_inspection_blocks(
     *,
     local_media_turn: bool,
     already_used: int,
-    limit: int = 2,
+    limit: int = _LOCAL_MEDIA_INSPECTION_LIMIT,
 ) -> tuple[list[Any], int]:
     """Allow a tiny native visual-read budget during artifact recovery.
 
@@ -20792,7 +20963,7 @@ def _bounded_local_pdf_inspection_blocks(
     *,
     local_pdf_turn: bool,
     already_used: int,
-    limit: int = 2,
+    limit: int = _LOCAL_MEDIA_INSPECTION_LIMIT,
 ) -> tuple[list[Any], int]:
     """Compatibility wrapper for callers that only classify local PDFs."""
 
@@ -21325,8 +21496,8 @@ async def stream_agent_loop(
     model: str,
     messages: List[Dict],
     headers: Optional[Dict] = None,
-    temperature: float = 0.3,
-    max_tokens: int = 4096,
+    temperature: float = _DEFAULT_AGENT_TEMPERATURE,
+    max_tokens: int = _DEFAULT_AGENT_MAX_TOKENS,
     prompt_type: Optional[str] = None,
     max_rounds: Optional[int] = MAX_AGENT_ROUNDS,
     max_tool_calls: int = 0,
@@ -22088,7 +22259,7 @@ async def stream_agent_loop(
         _intent["low_signal"] = False
         _intent["continuation"] = True
         _intent["retrieval_query"] = (
-            _recent_context_for_retrieval(messages, max_user=5, max_chars=1200)
+            _recent_context_for_retrieval(messages, max_user=_EXTENDED_RECENT_CONTEXT_MAX_USER, max_chars=_EXTENDED_RECENT_CONTEXT_MAX_CHARS)
             + "\n"
             + _last_user
         ).strip()
@@ -22107,7 +22278,7 @@ async def stream_agent_loop(
         _intent["low_signal"] = False
         _intent["continuation"] = True
         _intent["retrieval_query"] = _web_search_user_text or (
-            _recent_context_for_retrieval(messages, max_user=5, max_chars=1200)
+            _recent_context_for_retrieval(messages, max_user=_EXTENDED_RECENT_CONTEXT_MAX_USER, max_chars=_EXTENDED_RECENT_CONTEXT_MAX_CHARS)
             + "\n"
             + _last_user
         ).strip()
@@ -22121,7 +22292,7 @@ async def stream_agent_loop(
         _intent["low_signal"] = False
         _intent["continuation"] = True
         _intent["retrieval_query"] = (
-            _recent_context_for_retrieval(messages, max_user=5, max_chars=1200)
+            _recent_context_for_retrieval(messages, max_user=_EXTENDED_RECENT_CONTEXT_MAX_USER, max_chars=_EXTENDED_RECENT_CONTEXT_MAX_CHARS)
             + "\n"
             + _last_user
         ).strip()
@@ -22510,7 +22681,7 @@ async def stream_agent_loop(
                 [(endpoint_url, model, headers)] + list(fallbacks or []),
                 direct_messages,
                 temperature=temperature,
-                max_tokens=min(max_tokens or 128, 128),
+                max_tokens=min(max_tokens or _DIRECT_ANSWER_MAX_TOKENS, _DIRECT_ANSWER_MAX_TOKENS),
                 prompt_type=None,
                 tools=None,
                 timeout=int(get_setting("agent_stream_timeout_seconds", 300) or 300),
@@ -22797,7 +22968,7 @@ async def stream_agent_loop(
                 if _retrieval_query:
                     try:
                         _relevant_tools = await asyncio.wait_for(
-                            asyncio.to_thread(tool_idx.get_tools_for_query, _retrieval_query, 8),
+                            asyncio.to_thread(tool_idx.get_tools_for_query, _retrieval_query, _TOOL_RETRIEVAL_TOP_K),
                             timeout=_TOOL_SELECTION_TIMEOUT_SECONDS,
                         )
                         logger.info(f"[tool-rag] Retrieved tools for query: {sorted(_relevant_tools - ALWAYS_AVAILABLE)}")
@@ -23061,7 +23232,7 @@ async def stream_agent_loop(
                     _known = known_tool_names()
                     for _sk in _sm.get_relevant_skills(
                         _retrieval_query, skills=_owner_skills,
-                        threshold=0.25, max_items=3,
+                        threshold=_SKILL_RELEVANCE_THRESHOLD, max_items=_TOOL_SURFACE_SKILL_MAX_ITEMS,
                         available_toolsets=(set(_known) - set(disabled_tools or [])),
                     ):
                         _relevant_tools.update(
@@ -24276,7 +24447,7 @@ async def stream_agent_loop(
             if soft_budget <= 0:
                 return _without_protection(route_messages)
             before_trim_tokens = estimate_tokens(route_messages)
-            reserve_tokens = min(max(max_tokens or 1024, 512), 2048)
+            reserve_tokens = min(max(max_tokens or _ROUTE_RESERVE_DEFAULT_TOKENS, _ROUTE_RESERVE_MIN_TOKENS), _ROUTE_RESERVE_MAX_TOKENS)
             try:
                 hard_max = int(
                     get_setting("agent_input_token_hard_max", DEFAULT_HARD_MAX)
@@ -24293,7 +24464,7 @@ async def stream_agent_loop(
                 budget_is_explicit,
                 hard_max=hard_max,
             )
-            if 0 < candidate_context <= 8192:
+            if 0 < candidate_context <= _SMALL_CONTEXT_WINDOW_TOKENS:
                 # Small local servers often tokenize chat wrappers and tool
                 # results much more generously than our rough estimator. Keep
                 # substantial headroom for those wrappers and generation so a
@@ -24303,9 +24474,9 @@ async def stream_agent_loop(
                 # request to 1200 tokens and dropped open documents (#6678).
                 effective_budget = min(
                     effective_budget,
-                    max(1200, int(candidate_context * 0.40)),
+                    max(_SMALL_CONTEXT_MIN_BUDGET_TOKENS, int(candidate_context * _SMALL_CONTEXT_BUDGET_FRACTION)),
                 )
-                reserve_tokens = max(reserve_tokens, 1024)
+                reserve_tokens = max(reserve_tokens, _SMALL_CONTEXT_MIN_RESERVE_TOKENS)
             trim_window, reserve_tokens = compute_trim_context_window(
                 effective_budget,
                 candidate_context,
@@ -25184,7 +25355,7 @@ async def stream_agent_loop(
     # stuck firing the same tool call over and over with no text — burns
     # all 20 rounds, looks like the chat "died". Track recent call
     # signatures + consecutive no-text tool rounds to bail early.
-    _recent_call_sigs = collections.deque(maxlen=6)
+    _recent_call_sigs = collections.deque(maxlen=_RECENT_CALL_SIG_WINDOW)
     _stuck_rounds = 0
     _blocked_status_rounds = 0
     _read_only_inspection_rounds = 0
@@ -25380,9 +25551,9 @@ async def stream_agent_loop(
         visible = _strip_think_blocks(str(text or "")).strip()
         if not visible:
             return False
-        if len(visible) < 400:
+        if len(visible) < _ACTION_PROMISE_SHORT_CHARS:
             return "```" not in visible and bool(_INTENT_RE.search(visible))
-        trailing = visible[-600:].strip()
+        trailing = visible[-_ACTION_PROMISE_TAIL_CHARS:].strip()
         if "```" in trailing:
             return False
         if trailing.endswith(":"):
@@ -25390,11 +25561,11 @@ async def stream_agent_loop(
         if re.search(
             r"(?:^|[。！？\n]\s*)(?:我需要|需要先|让我|先|接下来(?:我)?(?:会|要)?).{0,12}"
             r"(?:查看|检查|读取|分析|继续|使用|调用)",
-            trailing[-240:],
+            trailing[-_ACTION_PROMISE_CJK_TAIL_CHARS:],
         ):
             return True
         match = _INTENT_RE.search(trailing)
-        return bool(match and match.end() >= len(trailing) - 40)
+        return bool(match and match.end() >= len(trailing) - _ACTION_PROMISE_END_SLACK_CHARS)
 
     _awaiting_user = False  # set by ask_user → end the turn and wait for a choice
 
@@ -26235,7 +26406,7 @@ async def stream_agent_loop(
             if (
                 _local_media_derivation
                 and not _source_media_extraction_requested
-                and _artifact_followthrough_media_inspections >= 2
+                and _artifact_followthrough_media_inspections >= _LOCAL_MEDIA_INSPECTION_LIMIT
             ):
                 _selected_mutation_surface.difference_update({
                     "inspect_media", "transcribe_media",
@@ -26619,7 +26790,7 @@ async def stream_agent_loop(
             # model would loop on rejected retries.  Once the correction has
             # itself been verified, the convergence response remains bounded.
             if _artifact_finish_nudge_sent and _artifact_finish_correction_seen:
-                candidate_max_tokens = min(candidate_max_tokens, 2048)
+                candidate_max_tokens = min(candidate_max_tokens, _ARTIFACT_CONVERGENCE_MAX_TOKENS)
             state["max_tokens"] = candidate_max_tokens
             if candidate_max_tokens != max_tokens:
                 logger.info(
@@ -26731,7 +26902,7 @@ async def stream_agent_loop(
         # which kills a wedged/silent endpoint. This wall-clock deadline is the
         # complementary cap for the rare stream that trickles bytes forever and
         # so never trips the inactivity timeout. Generous — only catches runaway.
-        _round_deadline = time.time() + max(agent_stream_timeout * 4, 1200)
+        _round_deadline = time.time() + max(agent_stream_timeout * _ROUND_DEADLINE_TIMEOUT_MULTIPLIER, _ROUND_DEADLINE_MIN_SECONDS)
         _round_start = time.time()
         _round_first_event_logged = False
         _round_first_token_logged = False
@@ -27006,7 +27177,7 @@ async def stream_agent_loop(
                         json.dumps({
                             "query": _preemptive_topic_bulk_email_request["query"],
                             "folder": _preemptive_topic_bulk_email_request.get("folder", "INBOX"),
-                            "max_results": _preemptive_topic_bulk_email_request.get("max_results", 50),
+                            "max_results": _preemptive_topic_bulk_email_request.get("max_results", _EMAIL_TOPIC_BULK_MAX_RESULTS),
                         }),
                     )
                     if _preemptive_topic_bulk_email_request
@@ -27372,7 +27543,7 @@ async def stream_agent_loop(
                     "[agent-timing] round_deadline round=%s elapsed=%.3fs deadline_s=%s",
                     round_num,
                     time.time() - _round_start,
-                    max(agent_stream_timeout * 4, 1200),
+                    max(agent_stream_timeout * _ROUND_DEADLINE_TIMEOUT_MULTIPLIER, _ROUND_DEADLINE_MIN_SECONDS),
                 )
                 break
             # Forward error events from stream_llm to the frontend
@@ -27401,7 +27572,7 @@ async def stream_agent_loop(
                     # reasoning phase. Raise the retry to a bounded 1024-token
                     # tool-turn budget while still staying below small local
                     # server context limits.
-                    max_tokens = 1024
+                    max_tokens = _EMPTY_RESPONSE_RETRY_MAX_TOKENS
                     logger.info(
                         "[agent] retrying empty provider response after workspace read "
                         "with max_tokens=%s",
@@ -28151,15 +28322,15 @@ async def stream_agent_loop(
                     model=model,
                     messages=_malformed_synthesis_messages,
                     headers=headers,
-                    temperature=0.0,
+                    temperature=_MALFORMED_SYNTHESIS_TEMPERATURE,
                     max_tokens=fit_output_token_budget(
-                        min(max_tokens, 4096),
+                        min(max_tokens, _MALFORMED_SYNTHESIS_MAX_TOKENS),
                         _last_route_context_length or context_length,
                         _malformed_synthesis_messages,
                         None,
                     ),
-                    timeout=max(90, int(agent_stream_timeout or 90)),
-                    max_retries=1,
+                    timeout=max(_SYNTHESIS_MIN_TIMEOUT_SECONDS, int(agent_stream_timeout or _SYNTHESIS_MIN_TIMEOUT_SECONDS)),
+                    max_retries=_SYNTHESIS_MAX_RETRIES,
                     thinking_mode="off",
                 )
                 _malformed_body = _artifact_body_from_synthesis(
@@ -28305,7 +28476,7 @@ async def stream_agent_loop(
                     "[agent] recovered fenced media artifact command: %s",
                     _fenced_media_shell.content[:200],
                 )
-            elif not tool_blocks and _evidence_repair_rounds >= 2:
+            elif not tool_blocks and _evidence_repair_rounds >= _MAX_EVIDENCE_REPAIR_ROUNDS:
                 # After two explicit completion repairs, a weak model may
                 # provide the finished file body in chat instead of invoking
                 # write_file. Recover that body only for one declared missing
@@ -28736,7 +28907,7 @@ async def stream_agent_loop(
             _qwen_explicit_args = json.dumps({
                 "query": _explicit_topic_bulk_email_pre["query"],
                 "folder": _explicit_topic_bulk_email_pre.get("folder", "INBOX"),
-                "max_results": _explicit_topic_bulk_email_pre.get("max_results", 50),
+                "max_results": _explicit_topic_bulk_email_pre.get("max_results", _EMAIL_TOPIC_BULK_MAX_RESULTS),
             })
         elif (
             _explicit_session_action
@@ -28850,7 +29021,7 @@ async def stream_agent_loop(
                 _qwen_explicit_args = json.dumps({
                     "query": _explicit_topic_bulk_email_request["query"],
                     "folder": _explicit_topic_bulk_email_request.get("folder", "INBOX"),
-                    "max_results": _explicit_topic_bulk_email_request.get("max_results", 50),
+                    "max_results": _explicit_topic_bulk_email_request.get("max_results", _EMAIL_TOPIC_BULK_MAX_RESULTS),
                 })
             elif _explicit_unblock_sender_request:
                 _qwen_explicit_tool = "mcp__email__manage_email_state"
@@ -29479,7 +29650,7 @@ async def stream_agent_loop(
                             "or backend tools for this request."
                         ),
                     })
-                    if _tui_invalid_tool_nudges <= 2:
+                    if _tui_invalid_tool_nudges <= _MAX_TUI_INVALID_TOOL_STEP_NUDGES:
                         yield f'data: {json.dumps({"type": "agent_step", "round": round_num + 1})}\n\n'
                         continue
                     _force_answer = True
@@ -29595,7 +29766,7 @@ async def stream_agent_loop(
                     "plain text before calling it."
                 ),
             })
-            if _tui_invalid_tool_nudges <= 2:
+            if _tui_invalid_tool_nudges <= _MAX_TUI_INVALID_TOOL_STEP_NUDGES:
                 yield f'data: {json.dumps({"type": "agent_step", "round": round_num + 1})}\n\n'
                 continue
             _force_answer = True
@@ -29753,7 +29924,7 @@ async def stream_agent_loop(
                     pass
                 if not _memory_action:
                     _memory_action = str(_block.content or "").strip().splitlines()[0].lower()
-                if _memory_action == "search" and _memory_search_calls < 2:
+                if _memory_action == "search" and _memory_search_calls < _MAX_MEMORY_SEARCH_CALLS:
                     _memory_search_calls += 1
                     _memory_filtered_blocks.append(_block)
                     if _idx < len(converted_calls):
@@ -30226,14 +30397,14 @@ async def stream_agent_loop(
                         _raw = await llm_call_async(
                             url=endpoint_url, model=model, messages=_synth_messages,
                             headers=headers,
-                            temperature=0.3,
+                            temperature=_SALVAGE_SYNTHESIS_TEMPERATURE,
                             max_tokens=fit_output_token_budget(
-                                min(max_tokens, 4096),
+                                min(max_tokens, _SALVAGE_SYNTHESIS_MAX_TOKENS),
                                 _last_route_context_length or context_length,
                                 _synth_messages,
                                 None,
                             ),
-                            timeout=60,
+                            timeout=_SYNTHESIS_TIMEOUT_SECONDS,
                         )
                         _raw_text = _raw or ""
                         _synth = _visible_response_text(_raw_text)
@@ -30628,7 +30799,7 @@ async def stream_agent_loop(
                 ).evaluate()
                 if _no_action_evidence.missing_artifacts:
                     _artifact_no_action_rounds += 1
-                    if _artifact_no_action_rounds >= 2:
+                    if _artifact_no_action_rounds >= _MAX_ARTIFACT_NO_ACTION_ROUNDS:
                         _force_answer = True
                         logger.warning(
                             "[agent] artifact recovery produced no mutation for %d rounds; "
@@ -30676,7 +30847,7 @@ async def stream_agent_loop(
                     if str(event.get("tool") or "").lower() == "inspect_media"
                     and event.get("exit_code") in (0, None)
                 )
-                if _successful_media_inspections < 2:
+                if _successful_media_inspections < _MIN_LOCAL_MEDIA_DETAIL_INSPECTIONS:
                     _local_media_detail_nudge_sent = True
                     if round_texts:
                         round_texts.pop()
@@ -30822,7 +30993,7 @@ async def stream_agent_loop(
                 # Missing evidence is an incomplete result, not a reason to
                 # manufacture additional provider rounds. Actual diagnostic
                 # failures can still enter the bounded recovery path.
-                if _round_decision.status.value == "failed" and _evidence_repair_rounds < 2:
+                if _round_decision.status.value == "failed" and _evidence_repair_rounds < _MAX_EVIDENCE_REPAIR_ROUNDS:
                     _evidence_repair_rounds += 1
                     _missing = ", ".join(_round_decision.missing_artifacts)
                     _declared_verifiers = _completion_requirements.verifier_commands
@@ -31303,8 +31474,8 @@ async def stream_agent_loop(
                 and _completion_requirements.required_artifacts
                 and not _force_answer
                 and not tool_blocks
-                and _artifact_completion_nudges >= 3
-                and _artifact_final_response_recoveries < 2
+                and _artifact_completion_nudges >= _MAX_ARTIFACT_COMPLETION_NUDGES
+                and _artifact_final_response_recoveries < _MAX_ARTIFACT_FINAL_RESPONSE_RECOVERIES
             ):
                 # Tool-preamble cleanup intentionally removes phrases such as
                 # "I wrote the script; now I need to run it" from the normal
@@ -31392,11 +31563,11 @@ async def stream_agent_loop(
             )
             if _looks_like_promise and _intent_nudge_count < _MAX_INTENT_NUDGES:
                 _intent_nudge_count += 1
-                _intent_match = _INTENT_RE.search(_intent_text[-600:])
+                _intent_match = _INTENT_RE.search(_intent_text[-_INTENT_MATCH_TAIL_CHARS:])
                 _matched_phrase = (
                     _intent_match.group(0).strip()
                     if _intent_match is not None
-                    else _intent_text[-180:].strip()
+                    else _intent_text[-_INTENT_FALLBACK_PHRASE_CHARS:].strip()
                 )
                 logger.info(f"[agent] intent-without-action nudge #{_intent_nudge_count} on round {round_num}: {_matched_phrase!r}")
                 _lower_phrase = _matched_phrase.lower()
@@ -31455,11 +31626,11 @@ async def stream_agent_loop(
                 yield f'data: {json.dumps({"type": "agent_step", "round": round_num + 1})}\n\n'
                 continue
             if _looks_like_promise:
-                _intent_match = _INTENT_RE.search(_intent_text[-600:])
+                _intent_match = _INTENT_RE.search(_intent_text[-_INTENT_MATCH_TAIL_CHARS:])
                 _matched_phrase = (
                     _intent_match.group(0).strip()
                     if _intent_match is not None
-                    else _intent_text[-180:].strip()
+                    else _intent_text[-_INTENT_FALLBACK_PHRASE_CHARS:].strip()
                 )
                 _guard_message = (
                     "The agent stopped because it repeatedly announced a tool "
@@ -31520,7 +31691,7 @@ async def stream_agent_loop(
                 and not _force_answer
                 and _web_model_reports_insufficient_evidence(cleaned_round)
                 and (_qwen38_tool_router or _full_inventory_mode)
-                and _web_evidence_recovery_rounds < 2
+                and _web_evidence_recovery_rounds < _MAX_WEB_EVIDENCE_RECOVERY_ROUNDS
             ):
                 _web_evidence_recovery_rounds += 1
                 if round_texts:
@@ -31570,11 +31741,11 @@ async def stream_agent_loop(
         # eighth (or later) inspection can be forced to answer after the loop
         # has already exhausted, leaving only reasoning and no user answer.
         _media_inspection_budget_exhausted = (
-            _completed_media_inspections >= 8
+            _completed_media_inspections >= _MEDIA_INSPECTION_BUDGET
             or (
                 _round_limit is not None
                 and round_num >= _round_limit - 1
-                and _completed_media_inspections >= 6
+                and _completed_media_inspections >= _MEDIA_INSPECTION_LAST_ROUND_BUDGET
             )
         )
         if (
@@ -31625,7 +31796,7 @@ async def stream_agent_loop(
                 _artifact_observation_rounds = 0
             else:
                 _artifact_observation_rounds += 1
-                if _artifact_observation_rounds >= 6:
+                if _artifact_observation_rounds >= _MAX_ARTIFACT_OBSERVATION_ROUNDS:
                     _available_acquisition_tools = set(
                         _artifact_recovery_relevant_tools or _relevant_tools or ()
                     )
@@ -31669,7 +31840,7 @@ async def stream_agent_loop(
                         # still absent.  Hand off to the normal mutation
                         # recovery path after two complete cycles; the source
                         # results remain in context for the model to use.
-                        if _artifact_source_recovery_cycles >= 2:
+                        if _artifact_source_recovery_cycles >= _MAX_ARTIFACT_SOURCE_RECOVERY_CYCLES:
                             _artifact_acquisition_recovery_active = False
                             _artifact_mutation_only_mode = True
                             _artifact_completion_nudges += 1
@@ -31789,7 +31960,7 @@ async def stream_agent_loop(
             ).evaluate()
             if _observation_evidence.missing_artifacts:
                 _artifact_observation_only_rounds += 1
-                if _artifact_observation_only_rounds >= 4:
+                if _artifact_observation_only_rounds >= _MAX_ARTIFACT_OBSERVATION_ONLY_ROUNDS:
                     _artifact_completion_nudges += 1
                     _artifact_mutation_only_mode = True
                     _artifact_recovery_relevant_tools = (
@@ -31902,10 +32073,10 @@ async def stream_agent_loop(
         # count identical call signatures, not raw per-tool-type totals.
         _runaway = _detect_runaway_call(_call_freq)
         if (
-            _stuck_rounds >= 4
+            _stuck_rounds >= _MAX_STUCK_ROUNDS
             or _runaway
-            or _blocked_status_rounds >= 2
-            or _read_only_inspection_rounds >= 6
+            or _blocked_status_rounds >= _MAX_BLOCKED_STATUS_ROUNDS
+            or _read_only_inspection_rounds >= _MAX_READ_ONLY_INSPECTION_ROUNDS
         ):
             _stall_evidence = EvidenceLedger.from_tool_events(
                 tool_events,
@@ -31948,9 +32119,9 @@ async def stream_agent_loop(
                 continue
             reason = (
                 "repeating blocked-task status commands without new progress"
-                if _blocked_status_rounds >= 2
+                if _blocked_status_rounds >= _MAX_BLOCKED_STATUS_ROUNDS
                 else "repeated read-only inspections without a mutation or new answer"
-                if _read_only_inspection_rounds >= 6
+                if _read_only_inspection_rounds >= _MAX_READ_ONLY_INSPECTION_ROUNDS
                 else f"calling {_runaway} with identical arguments over and over"
                 if _runaway
                 else "repeating the same tool calls without new progress"
@@ -32038,7 +32209,7 @@ async def stream_agent_loop(
                 native_tool_calls = []
             elif tool_blocks:
                 _workspace_mutation_defer_count += 1
-                if _workspace_mutation_defer_count >= 3:
+                if _workspace_mutation_defer_count >= _MAX_WORKSPACE_MUTATION_DEFERRALS:
                     _blocked = (
                         "I could not safely apply the requested workspace change: "
                         "the model kept trying to run verification before producing "
@@ -32175,7 +32346,7 @@ async def stream_agent_loop(
                     # contract-driven and applies to every artifact task.
                     _inspection_budget_used = max(
                         _artifact_followthrough_media_inspections,
-                        2 if _failed_artifact_verifier else 0,
+                        _LOCAL_MEDIA_INSPECTION_LIMIT if _failed_artifact_verifier else 0,
                     )
                     _local_media_inspection_blocks, _local_media_inspection_count = (
                         _bounded_local_media_inspection_blocks(
@@ -32202,7 +32373,7 @@ async def stream_agent_loop(
                             "[agent] allowed bounded native media inspection "
                             "during artifact recovery used=%d/%d",
                             _artifact_followthrough_media_inspections,
-                            2,
+                            _LOCAL_MEDIA_INSPECTION_LIMIT,
                         )
                 if _inspection_only and any(
                     (
@@ -32289,7 +32460,7 @@ async def stream_agent_loop(
                         set(_artifact_recovery_relevant_tools or _relevant_tools or ()),
                     )
                     if (
-                        _artifact_followthrough_deferrals >= 2
+                        _artifact_followthrough_deferrals >= _MAX_ARTIFACT_FOLLOWTHROUGH_DEFERRALS
                         and _generator_block is not None
                     ):
                         tool_blocks = [_generator_block]
@@ -32303,8 +32474,8 @@ async def stream_agent_loop(
                             _generator_block.content.splitlines()[-1],
                         )
                     elif (
-                        _artifact_followthrough_deferrals >= 2
-                        and _artifact_body_handoff_attempts < 2
+                        _artifact_followthrough_deferrals >= _MAX_ARTIFACT_FOLLOWTHROUGH_DEFERRALS
+                        and _artifact_body_handoff_attempts < _MAX_ARTIFACT_BODY_HANDOFF_ATTEMPTS
                         and not _binary_artifact_path(_followthrough_missing[0])
                         and "write_file" in set(
                             _artifact_recovery_relevant_tools or _relevant_tools or ()
@@ -32325,9 +32496,9 @@ async def stream_agent_loop(
                                 model=model,
                                 messages=_synthesis_messages,
                                 headers=headers,
-                                temperature=0.0,
+                                temperature=_ARTIFACT_BODY_SYNTHESIS_TEMPERATURE,
                                 max_tokens=fit_output_token_budget(
-                                    min(max_tokens, 2048),
+                                    min(max_tokens, _ARTIFACT_BODY_SYNTHESIS_MAX_TOKENS),
                                     _last_route_context_length or context_length,
                                     _synthesis_messages,
                                     None,
@@ -32338,8 +32509,8 @@ async def stream_agent_loop(
                                 # though ordinary agent turns use the configured
                                 # stream timeout.  Keep the historical floor,
                                 # but follow the same runtime budget here.
-                                timeout=max(90, int(agent_stream_timeout or 90)),
-                                max_retries=1,
+                                timeout=max(_SYNTHESIS_MIN_TIMEOUT_SECONDS, int(agent_stream_timeout or _SYNTHESIS_MIN_TIMEOUT_SECONDS)),
+                                max_retries=_SYNTHESIS_MAX_RETRIES,
                                 thinking_mode="off",
                             )
                             _artifact_body = _artifact_body_from_synthesis(
@@ -33203,7 +33374,7 @@ async def stream_agent_loop(
                     if normalized_pytest and normalized_pytest != command_text:
                         test_content = json.dumps({
                             "command": normalized_pytest,
-                            "timeout": 120,
+                            "timeout": _TEST_RUNNER_TIMEOUT_SECONDS,
                         })
                         logger.info(
                             "Normalized pytest interpreter while preserving explicit targets"
@@ -33619,7 +33790,7 @@ async def stream_agent_loop(
                     "[agent] blocked non-media tool before local-media evidence: %s",
                     block.tool_type,
                 )
-                if _local_media_evidence_block_count >= 3:
+                if _local_media_evidence_block_count >= _MAX_LOCAL_MEDIA_EVIDENCE_BLOCKS:
                     _force_answer = True
                     messages.append({
                         "role": "system",
@@ -34722,7 +34893,7 @@ async def stream_agent_loop(
                 if not _email_search_already_pending and not _email_search_already_done:
                     tool_blocks.append(ToolBlock(
                         "mcp__email__search_emails",
-                        json.dumps({"query": _send_lookup_name, "max_results": 10}),
+                        json.dumps({"query": _send_lookup_name, "max_results": _SEND_LOOKUP_EMAIL_SEARCH_MAX_RESULTS}),
                     ))
                     converted_calls.append({})
                     full_response = ""
@@ -35612,7 +35783,7 @@ async def stream_agent_loop(
                             break
                     if not _pending_browser_inspection:
                         for _post_submit_args in (
-                            {"action": "wait", "timeout_ms": 1500},
+                            {"action": "wait", "timeout_ms": _BROWSER_SUBMIT_WAIT_MS},
                             {"action": "snapshot"},
                         ):
                             _post_submit_content = json.dumps(_post_submit_args)
@@ -35646,7 +35817,7 @@ async def stream_agent_loop(
                     _store_ref = "@" + _store_ref_match.group("ref")
                     _auto_browser_commands = (
                         {"action": "click", "target": _store_ref},
-                        {"action": "wait", "timeout_ms": 1000},
+                        {"action": "wait", "timeout_ms": _BROWSER_CLICK_WAIT_MS},
                         {"action": "snapshot"},
                     )
                     for _auto_index, _auto_args in enumerate(_auto_browser_commands, 1):
@@ -35679,7 +35850,7 @@ async def stream_agent_loop(
                     _auto_browser_commands = (
                         {"action": "fill", "selector": _search_ref, "text": _product_query},
                         {"action": "press", "key": "Enter"},
-                        {"action": "wait", "timeout_ms": 1500},
+                        {"action": "wait", "timeout_ms": _BROWSER_SUBMIT_WAIT_MS},
                         {"action": "snapshot"},
                     )
                     for _auto_index, _auto_args in enumerate(_auto_browser_commands, 1):
@@ -36378,7 +36549,7 @@ async def stream_agent_loop(
                 _failed_tail_missing = tuple(
                     _failed_tail_evidence.missing_artifacts
                 )
-                if _failed_tail_missing and _artifact_completion_nudges < 3:
+                if _failed_tail_missing and _artifact_completion_nudges < _MAX_ARTIFACT_COMPLETION_NUDGES:
                     _artifact_completion_nudges += 1
                     if not _artifact_mutation_only_mode:
                         _artifact_recovery_relevant_tools = (
@@ -36713,7 +36884,7 @@ async def stream_agent_loop(
             logger.info("[agent] product catalogue evidence ready; forcing recommendation")
         if (
             _failed_tool_completion_decision is not None
-            and _evidence_repair_rounds < 2
+            and _evidence_repair_rounds < _MAX_EVIDENCE_REPAIR_ROUNDS
         ):
             _evidence_repair_rounds += 1
             _missing = ", ".join(
@@ -36881,7 +37052,7 @@ async def stream_agent_loop(
                 _completion_requirements,
             ).evaluate()
             _wrong_tool_missing = tuple(_wrong_tool_evidence.missing_artifacts)
-            if _wrong_tool_missing and _artifact_completion_nudges < 3:
+            if _wrong_tool_missing and _artifact_completion_nudges < _MAX_ARTIFACT_COMPLETION_NUDGES:
                 _artifact_completion_nudges += 1
                 if not _artifact_mutation_only_mode:
                     _artifact_recovery_relevant_tools = (
@@ -36965,7 +37136,7 @@ async def stream_agent_loop(
             _post_mutation_missing = tuple(
                 _post_mutation_evidence.missing_artifacts
             )
-            if _post_mutation_missing and _artifact_completion_nudges < 3:
+            if _post_mutation_missing and _artifact_completion_nudges < _MAX_ARTIFACT_COMPLETION_NUDGES:
                 _artifact_completion_nudges += 1
                 if not _artifact_mutation_only_mode:
                     _artifact_recovery_relevant_tools = (
@@ -37240,7 +37411,7 @@ async def stream_agent_loop(
             (
                 _sig
                 for _sig in _round_pagination_sigs
-                if _web_fetch_pagination_counts[_sig] >= 3
+                if _web_fetch_pagination_counts[_sig] >= _MAX_WEB_FETCH_PAGINATION_REPEATS
             ),
             "",
         )
@@ -37277,7 +37448,7 @@ async def stream_agent_loop(
         else:
             _failed_tool_rounds = 0
         if (
-            _artifact_failed_mutation_attempts >= 3
+            _artifact_failed_mutation_attempts >= _MAX_ARTIFACT_FAILED_MUTATION_ATTEMPTS
             and not _force_answer
         ):
             _force_answer = True
@@ -37311,7 +37482,7 @@ async def stream_agent_loop(
             })
         _failed_round_limit = _failed_tool_round_limit(client_runtime_context)
         if (
-            _artifact_failed_mutation_batches >= 6
+            _artifact_failed_mutation_batches >= _MAX_ARTIFACT_FAILED_MUTATION_BATCHES
             and not _force_answer
         ):
             _force_answer = True
@@ -37351,7 +37522,7 @@ async def stream_agent_loop(
             if (
                 _artifact_recovery_enabled
                 and _failed_missing_artifacts
-                and _artifact_failed_batch_repairs < 3
+                and _artifact_failed_batch_repairs < _MAX_ARTIFACT_FAILED_BATCH_REPAIRS
             ):
                 _artifact_failed_batch_repairs += 1
                 _failed_tool_rounds = 0
@@ -37472,7 +37643,7 @@ async def stream_agent_loop(
                     "to verify the rest. Do not fetch another page."
                 ),
             })
-        if _unchanged_tool_result_rounds >= 2 and not _force_answer:
+        if _unchanged_tool_result_rounds >= _MAX_UNCHANGED_TOOL_RESULT_ROUNDS and not _force_answer:
             _loop_evidence = EvidenceLedger.from_tool_events(
                 tool_events,
                 _completion_requirements,
@@ -37481,7 +37652,7 @@ async def stream_agent_loop(
             if (
                 _artifact_recovery_enabled
                 and _loop_missing_artifacts
-                and _artifact_completion_nudges < 2
+                and _artifact_completion_nudges < _MAX_UNCHANGED_RESULT_COMPLETION_NUDGES
             ):
                 _artifact_completion_nudges += 1
                 _unchanged_tool_result_rounds = 0
@@ -37645,10 +37816,10 @@ async def stream_agent_loop(
                 model=model,
                 messages=_exhaustion_synthesis_messages,
                 headers=headers,
-                temperature=0.2,
-                max_tokens=max(256, min(int(max_tokens or 2048), 2048)),
-                timeout=60,
-                max_retries=1,
+                temperature=_EXHAUSTION_SYNTHESIS_TEMPERATURE,
+                max_tokens=max(_EXHAUSTION_SYNTHESIS_MIN_TOKENS, min(int(max_tokens or _EXHAUSTION_SYNTHESIS_MAX_TOKENS), _EXHAUSTION_SYNTHESIS_MAX_TOKENS)),
+                timeout=_SYNTHESIS_TIMEOUT_SECONDS,
+                max_retries=_SYNTHESIS_MAX_RETRIES,
                 thinking_mode="off",
             )
             _exhaustion_final = _visible_response_text(
@@ -37931,9 +38102,9 @@ async def stream_agent_loop(
                 model=model,
                 messages=_synth_messages,
                 headers=headers,
-                temperature=0.3,
+                temperature=_WEB_SUMMARY_SYNTHESIS_TEMPERATURE,
                 max_tokens=max_tokens,
-                timeout=60,
+                timeout=_SYNTHESIS_TIMEOUT_SECONDS,
             )
             _web_model_summary = _visible_response_text(
                 strip_tool_blocks(_raw or "")
@@ -37976,11 +38147,11 @@ async def stream_agent_loop(
     ):
         _email_evidence_parts: list[str] = []
         _email_evidence_chars = 0
-        for _event in _email_lookup_events[-8:]:
+        for _event in _email_lookup_events[-_EMAIL_EVIDENCE_EVENT_LOOKBACK:]:
             _part = _email_read_evidence_from_tool_output(_event.get("output") or "")
             if not _part:
                 continue
-            _remaining = 24000 - _email_evidence_chars
+            _remaining = _EMAIL_EVIDENCE_MAX_CHARS - _email_evidence_chars
             if _remaining <= 0:
                 break
             _part = _part[:_remaining]
@@ -38014,9 +38185,9 @@ async def stream_agent_loop(
                         },
                     ],
                     headers=headers,
-                    temperature=0.1,
-                    max_tokens=min(max_tokens, 1200),
-                    timeout=60,
+                    temperature=_EMAIL_SYNTHESIS_TEMPERATURE,
+                    max_tokens=min(max_tokens, _EMAIL_SYNTHESIS_MAX_TOKENS),
+                    timeout=_SYNTHESIS_TIMEOUT_SECONDS,
                 )
                 _email_synth = _strip_think_blocks(
                     strip_tool_blocks(_email_synth_raw or "")
