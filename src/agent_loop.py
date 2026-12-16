@@ -243,9 +243,6 @@ _EMAIL_SYNTHESIS_MAX_TOKENS = 1200
 _ARTIFACT_CONVERGENCE_MAX_TOKENS = 2048
 _EMPTY_RESPONSE_RETRY_MAX_TOKENS = 1024
 # Route trimming budgets.
-_ROUTE_RESERVE_DEFAULT_TOKENS = 1024
-_ROUTE_RESERVE_MIN_TOKENS = 512
-_ROUTE_RESERVE_MAX_TOKENS = 2048
 _SMALL_CONTEXT_WINDOW_TOKENS = 8192
 _SMALL_CONTEXT_MIN_BUDGET_TOKENS = 1200
 _SMALL_CONTEXT_BUDGET_FRACTION = 0.40
@@ -24501,7 +24498,9 @@ async def stream_agent_loop(
             if soft_budget <= 0:
                 return _without_protection(route_messages)
             before_trim_tokens = estimate_tokens(route_messages)
-            reserve_tokens = min(max(max_tokens or _ROUTE_RESERVE_DEFAULT_TOKENS, _ROUTE_RESERVE_MIN_TOKENS), _ROUTE_RESERVE_MAX_TOKENS)
+            from src.reasoning_reserve import output_reserve_for_trim
+
+            reserve_tokens = output_reserve_for_trim(max_tokens, candidate_context or context_length)
             try:
                 hard_max = int(
                     get_setting("agent_input_token_hard_max", DEFAULT_HARD_MAX)

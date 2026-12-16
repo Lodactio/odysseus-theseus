@@ -23,7 +23,6 @@ logger = logging.getLogger(__name__)
 _DEFAULT_MAX_IMAGES = 8
 _DEFAULT_KEEP_IMAGE_TURNS = 2
 _MIN_TRUNCATION_TOKEN_BUDGET = 32
-_DEFAULT_RESERVE_TOKENS = 512
 _MAX_TRUNCATED_SYSTEM_CHARS = 2000
 # Conversation compaction (summary) call.
 _MIN_MESSAGES_TO_COMPACT = 4
@@ -467,14 +466,19 @@ def _truncate_message_to_token_budget(msg: Dict[str, Any], token_budget: int) ->
     return _truncate_tool_call_args(out, token_budget)
 
 
-def trim_for_context(messages: List[Dict], context_length: int, reserve_tokens: int = _DEFAULT_RESERVE_TOKENS) -> List[Dict]:
+def trim_for_context(messages: List[Dict], context_length: int, reserve_tokens: Optional[int] = None) -> List[Dict]:
     """Trim system messages to fit within context_length.
 
     For small-context models, progressively strips:
     1. RAG/memory system messages (keep preset system prompt)
     2. Older conversation turns
-    Reserves space for the response.
+    Reserves space for the response: by default the reasoning reserve plus a
+    short answer, capped at a quarter of the window (src/reasoning_reserve.py).
     """
+    if reserve_tokens is None:
+        from src.reasoning_reserve import output_reserve_for_trim
+
+        reserve_tokens = output_reserve_for_trim(0, context_length)
     budget = context_length - reserve_tokens
     used = estimate_tokens(messages)
     if used <= budget:

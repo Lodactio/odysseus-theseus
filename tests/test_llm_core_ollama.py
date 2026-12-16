@@ -7,6 +7,16 @@ from tests.helpers.outbound_fakes import route_safe_requests_to_patched_httpx
 
 
 @pytest.fixture(autouse=True)
+def _no_reasoning_reserve(monkeypatch):
+    # These tests pin payload shaping; the reasoning reserve is covered in
+    # tests/test_limits_output.py.
+    import src.reasoning_reserve as reserve
+
+    monkeypatch.setattr(reserve, "reasoning_token_reserve", lambda: 0)
+
+
+
+@pytest.fixture(autouse=True)
 def _route_outbound_to_patched_httpx(monkeypatch):
     # These tests fake the network by patching httpx methods; see the helper.
     route_safe_requests_to_patched_httpx(monkeypatch)

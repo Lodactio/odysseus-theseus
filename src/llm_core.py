@@ -2115,6 +2115,42 @@ def _build_anthropic_payload(model, messages, temperature, max_tokens, stream=Fa
             payload["tools"] = anthropic_tools
     return payload
 
+def _thinking_off_honoured(provider, url, model, thinking_mode) -> bool:
+    """True when thinking_mode="off" reaches a switch this provider obeys."""
+    if _normalize_thinking_mode(thinking_mode) != "off":
+        return False
+    model_id = str(model or "").lower()
+    if provider == "openrouter":
+        return not _openrouter_requires_reasoning(model_id)
+    if provider in {"moonshot", "kimi-code"} and "kimi" in model_id:
+        return True
+    return is_local_endpoint(url) and (
+        _supports_thinking(model) or _is_odysseus_qwen_tool_router_model(model)
+    )
+
+
+def _output_budget_with_reserve(provider, url, model, max_tokens, messages, thinking_mode):
+    """Add room for thinking to a positive budget, then fit it to the context
+    window that remains (src/reasoning_reserve.py)."""
+    if not max_tokens or max_tokens <= 0:
+        return max_tokens
+    try:
+        from src.reasoning_reserve import with_reasoning_reserve
+
+        widened = with_reasoning_reserve(
+            max_tokens,
+            thinking_off_honoured=_thinking_off_honoured(provider, url, model, thinking_mode),
+        )
+        if widened == max_tokens:
+            return max_tokens
+        from src.generation_budget import fit_output_token_budget
+
+        # Never fit below what the caller asked for: the reserve is extra.
+        return max(max_tokens, fit_output_token_budget(widened, get_context_length(url, model), messages))
+    except Exception:
+        return max_tokens
+
+
 def _bound_to_model_output(url, model, max_tokens, headers):
     """Lower a positive budget to the model's reported maximum output."""
     try:
@@ -2577,6 +2613,7 @@ def llm_call(url: str, model: str, messages: List[Dict], temperature: Optional[f
         messages_copy = non_sys
 
     provider = _detect_provider(url)
+    max_tokens = _output_budget_with_reserve(provider, url, model, max_tokens, messages_copy, thinking_mode)
     cache_key = _get_cache_key(
         url, model, messages_copy, temperature, max_tokens, headers=headers,
         thinking_mode=thinking_mode, reasoning_effort=reasoning_effort,
@@ -2891,6 +2928,10 @@ async def llm_call_async(
         messages_copy = [{"role": "system", "content": "\n\n".join(sys_parts)}] + non_sys
     else:
         messages_copy = non_sys
+
+    max_tokens = _output_budget_with_reserve(
+        _detect_provider(url), url, model, max_tokens, messages_copy, thinking_mode,
+    )
 
     # Non-streaming background callers historically inherited the 32k global
     # default even when the selected local endpoint exposed a smaller context
@@ -3248,8 +3289,11 @@ async def _stream_llm_inner(url: str, model: str, messages: List[Dict], temperat
     else:
         messages_copy = non_sys
 
-    # A positive budget never asks for more than the model reports it can write.
+    # Room to think, then never more than the model reports it can write.
     if max_tokens and max_tokens > 0:
+        max_tokens = _output_budget_with_reserve(
+            provider, url, model, max_tokens, messages_copy, thinking_mode,
+        )
         max_tokens = _bound_to_model_output(url, model, max_tokens, headers)
 
     if provider == "anthropic":
