@@ -153,5 +153,5 @@ These Odysseus claims were re-read by hand at `d43c267` before publishing:
 1. Write a phase 3 decision record for the harness contract from ranks 1 to 10, using the H doc's contract sketch (§8) as the draft.
 2. Decide whether to port Cindy's handoff assembly text and auto-resume classifier nearly verbatim (Apache-2.0 attribution) or rewrite them from the description (H doc open questions).
 3. Take quick wins Q1 to Q3 as a small security PR, and fold Q4 to Q9 into the Magic Begone settings work.
-4. Ask the owner whether compaction replacing stored messages (rank 29) is intended.
+4. Fix compaction (rank 29). The owner confirmed on 2026-12-16 that replacing the stored conversation with its summary is probably not intended: the summary should be what is presented to the model, while the full stored conversation stays available for recall.
 5. Run the phase 6 survey with ACP support as one of the selection criteria.
