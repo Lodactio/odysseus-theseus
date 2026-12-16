@@ -5,7 +5,11 @@ import re
 _FILLER = frozenset('the and for with from this that what which how find search compare explain latest current recent official source sources documentation document please about'.split())
 
 
-def bounded_search_observation(output, budget=8000):
+_DEFAULT_OBSERVATION_BUDGET_CHARS = 8000
+_MAX_ANCHORS = 24
+
+
+def bounded_search_observation(output, budget=_DEFAULT_OBSERVATION_BUDGET_CHARS):
     """Budget all fetched sources before any transport-level prefix truncation."""
     if len(output) <= budget:
         return output
@@ -56,7 +60,7 @@ def search_excerpt(text: str, query: str, max_chars: int) -> str:
         anchors, count = [], 0
         for match in pattern.finditer(text):
             count += 1
-            if len(anchors) < 24:
+            if len(anchors) < _MAX_ANCHORS:
                 anchors.append(match)
         hits.append(anchors)
         counts.append(count)

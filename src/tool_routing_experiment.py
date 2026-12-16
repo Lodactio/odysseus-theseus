@@ -11,6 +11,10 @@ FIXTURE_MODES = frozenset({'recent_no_family_gate', 'recent_fixture_only'})
 MODEL_CHOICE_MODE = 'recent_model_choice'
 MODEL_CHOICE_MODEL = 'odysseus-qwen3.5-tools-pre-heretic'
 
+# Recently executed tool families: how far back to look and how many to keep.
+_RECENT_FAMILY_USER_TURNS = 6
+_RECENT_FAMILY_MAX = 3
+
 _HTTP_URL_RE = re.compile(r'https?://[^\s<>]+', re.I)
 _HOST_SPAN_RE = re.compile(r'[\w@.-]+')
 _FILE_EXTS = frozenset({
@@ -122,7 +126,7 @@ def select_experiment_inventory(inventory, routed, history, mode, *, user_text='
         # previously used families here lets an explicit domain switch retain
         # stale authority and lets a resolved follow-up drift into shell.
         families.update(recently_executed_families(
-            history, user_turns=6, maximum=3,
+            history, user_turns=_RECENT_FAMILY_USER_TURNS, maximum=_RECENT_FAMILY_MAX,
             include_failed_attempts=mode == MODEL_CHOICE_MODE,
         ))
     names = set().union(*(FAMILY_TOOLS.get(f, ()) for f in families))

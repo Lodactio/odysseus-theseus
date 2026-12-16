@@ -32,6 +32,18 @@ AI_CHAT_TIMEOUT = 120  # seconds for a single LLM call
 MAX_DEBATE_ROUNDS = 5
 MAX_PIPELINE_STEPS = 10
 
+_MODEL_LIST_TIMEOUT_SECONDS = 5
+_PIPELINE_STEP_OUTPUT_CHARS = 5000
+# Memory search: vector-match threshold, result cap, shortest keyword.
+_MEMORY_SEARCH_THRESHOLD = 0.05
+_MEMORY_SEARCH_MAX_RESULTS = 20
+_MEMORY_KEYWORD_MIN_CHARS = 4
+_RAG_FILE_LIST_LIMIT = 50
+# Image generation HTTP timeouts.
+_IMAGE_MODEL_PROBE_TIMEOUT_SECONDS = 3
+_IMAGE_DOWNLOAD_TIMEOUT_SECONDS = 60
+_IMAGE_PROGRESS_TIMEOUT_SECONDS = 5.0
+
 # ---------------------------------------------------------------------------
 # Global managers (set from app.py, same pattern as _mcp_manager)
 # _session_manager is kept as a local cache for performance (avoiding
@@ -156,7 +168,7 @@ def _resolve_model(spec: str, owner: Optional[str] = None, model_type: Optional[
                 try:
                     models_url = build_models_url(base)
                     if models_url:
-                        r = httpx_get_kimi_aware(models_url, headers, timeout=5)
+                        r = httpx_get_kimi_aware(models_url, headers, timeout=_MODEL_LIST_TIMEOUT_SECONDS)
                         r.raise_for_status()
                         endpoint_reachable = True
                         data = r.json()
@@ -310,7 +322,7 @@ async def do_pipeline(content: str, session_id: Optional[str] = None, owner: Opt
                 "step": i + 1,
                 "model": model,
                 "instruction": instruction,
-                "output": response[:5000] if len(response) > 5000 else response,
+                "output": response[:_PIPELINE_STEP_OUTPUT_CHARS] if len(response) > _PIPELINE_STEP_OUTPUT_CHARS else response,
             })
 
             previous_output = response
@@ -552,7 +564,7 @@ async def do_manage_memory(content: str, session_id: Optional[str] = None, owner
         if exact_results or exact_marker_query:
             vector_results = []
         elif hasattr(_memory_manager, 'get_relevant_memories'):
-            vector_results = _memory_manager.get_relevant_memories(query, memories, threshold=0.05, max_items=20)
+            vector_results = _memory_manager.get_relevant_memories(query, memories, threshold=_MEMORY_SEARCH_THRESHOLD, max_items=_MEMORY_SEARCH_MAX_RESULTS)
         else:
             vector_results = []
         seen = set()
@@ -563,16 +575,16 @@ async def do_manage_memory(content: str, session_id: Optional[str] = None, owner
                 continue
             seen.add(mid)
             results.append(m)
-            if len(results) >= 20:
+            if len(results) >= _MEMORY_SEARCH_MAX_RESULTS:
                 break
 
         # Keep a lexical safety net for short preference/identity queries. A
         # vector-only top-k result can bury an exact fact such as "Maya uses
         # Pacific time" beneath several related Maya fixture facts.
-        if not exact_results and not exact_marker_query and len(results) < 20:
+        if not exact_results and not exact_marker_query and len(results) < _MEMORY_SEARCH_MAX_RESULTS:
             query_terms = {
                 token for token in re.findall(r"[a-z0-9]+", query_lower)
-                if len(token) >= 4 and token not in {"what", "does", "with", "saved", "memory", "search", "look"}
+                if len(token) >= _MEMORY_KEYWORD_MIN_CHARS and token not in {"what", "does", "with", "saved", "memory", "search", "look"}
             }
             lexical = []
             for memory in memories:
@@ -586,7 +598,7 @@ async def do_manage_memory(content: str, session_id: Optional[str] = None, owner
                     continue
                 seen.add(mid)
                 results.append(memory)
-                if len(results) >= 20:
+                if len(results) >= _MEMORY_SEARCH_MAX_RESULTS:
                     break
 
         if not results:
@@ -637,11 +649,11 @@ async def do_manage_rag(content: str, session_id: Optional[str] = None) -> Dict:
                     result_lines.append(f"  - `{d}`")
             if files:
                 result_lines.append(f"\n**Indexed files ({len(files)}):**")
-                for f in files[:50]:
+                for f in files[:_RAG_FILE_LIST_LIMIT]:
                     name = f.get("name", str(f)) if isinstance(f, dict) else str(f)
                     result_lines.append(f"  - {name}")
-                if len(files) > 50:
-                    result_lines.append(f"  ... and {len(files) - 50} more")
+                if len(files) > _RAG_FILE_LIST_LIMIT:
+                    result_lines.append(f"  ... and {len(files) - _RAG_FILE_LIST_LIMIT} more")
 
             if not result_lines:
                 return {"results": "No files or directories indexed in RAG."}
@@ -1324,7 +1336,7 @@ async def do_generate_image(content: str, session_id: Optional[str] = None, owne
                         if not _ibase.endswith("/v1"):
                             _ibase += "/v1"
                         try:
-                            async with image_http_client(timeout=3, model_endpoint=True) as client:
+                            async with image_http_client(timeout=_IMAGE_MODEL_PROBE_TIMEOUT_SECONDS, model_endpoint=True) as client:
                                 _r = await client.get(_ibase + "/models")
                             _r.raise_for_status()
                             _data = _r.json()
@@ -1520,7 +1532,7 @@ async def do_generate_image(content: str, session_id: Optional[str] = None, owne
                 if not ok:
                     return {"error": f"Image API returned unsafe image URL: {reason}"}
                 try:
-                    async with image_http_client(timeout=60) as download:
+                    async with image_http_client(timeout=_IMAGE_DOWNLOAD_TIMEOUT_SECONDS) as download:
                         dl_resp = await download.get(result_url)
                     if dl_resp.status_code == 200:
                         image_url, image_id = _store_image(dl_resp.content)
@@ -1756,7 +1768,7 @@ async def do_edit_image(
                     last_sig = None
                     while True:
                         try:
-                            pr = await client.get(progress_url, headers=headers, timeout=5.0)
+                            pr = await client.get(progress_url, headers=headers, timeout=_IMAGE_PROGRESS_TIMEOUT_SECONDS)
                             if pr.status_code == 404:
                                 return
                             if pr.status_code == 200:
@@ -1883,7 +1895,7 @@ async def do_edit_image(
                 )
                 if not ok:
                     return {"error": f"Image edit API returned unsafe image URL: {reason}"}
-                async with image_http_client(timeout=60) as download:
+                async with image_http_client(timeout=_IMAGE_DOWNLOAD_TIMEOUT_SECONDS) as download:
                     dl_resp = await download.get(result_url)
                 if dl_resp.status_code != 200:
                     return {"error": f"Could not download edited image ({dl_resp.status_code})"}

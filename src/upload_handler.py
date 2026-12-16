@@ -25,6 +25,11 @@ from src.upload_reference_guard import (
 from src.upload_limits import format_byte_limit, get_chat_upload_max_bytes
 
 
+_RECENT_UPLOAD_WINDOW_SECONDS = 10.0
+_ACCESS_REFRESH_MINUTES = 5
+_MAX_SCAN_DEPTH = 3
+
+
 def secure_filename(filename: str) -> str:
     """Sanitize a filename (replaces werkzeug.utils.secure_filename)."""
     import unicodedata
@@ -300,7 +305,7 @@ def _build_upload_id(safe_filename: str) -> str:
     return uuid.uuid4().hex + (("." + ext) if ext else "")
 
 
-def count_recent_uploads(timestamps, now: float, window: float = 10.0) -> int:
+def count_recent_uploads(timestamps, now: float, window: float = _RECENT_UPLOAD_WINDOW_SECONDS) -> int:
     """Number of upload events in *timestamps* within the last *window* seconds.
 
     Used by the per-IP concurrency guard. The count is of genuine prior upload
@@ -1052,7 +1057,7 @@ class UploadHandler:
             needs_write = (
                 path_changed
                 or last_accessed is None
-                or last_accessed < now - timedelta(minutes=5)
+                or last_accessed < now - timedelta(minutes=_ACCESS_REFRESH_MINUTES)
             )
             if needs_write:
                 accessed_at = now.isoformat()
@@ -1502,7 +1507,7 @@ class UploadHandler:
         for root, dirs, files in os.walk(self.upload_dir, followlinks=False):
             is_junction = getattr(os.path, "isjunction", lambda _path: False)
             depth = os.path.normpath(root).count(os.sep) - base_depth
-            if depth >= 3:
+            if depth >= _MAX_SCAN_DEPTH:
                 dirs[:] = []
             else:
                 dirs[:] = [

@@ -36,6 +36,28 @@ _SEARCH_CONTINUATIONS = {
 }
 
 
+# Legacy research engine fallback.
+_LEGACY_MAX_SEARCHES = 12
+_LEGACY_MAX_CONTENT_PER_PAGE = 15000
+# Query synthesis, plan preview and endpoint probe LLM calls.
+_QUERY_SYNTH_TEMPERATURE = 0.1
+_QUERY_SYNTH_MAX_TOKENS = 200
+_QUERY_SYNTH_TIMEOUT_SECONDS = 15
+_PLAN_TEMPERATURE = 0.3
+_PLAN_MAX_TOKENS = 1024
+_PLAN_TIMEOUT_SECONDS = 30
+_PROBE_MAX_TOKENS = 5
+_PROBE_TIMEOUT_SECONDS = 15
+_MIN_QUERY_CHARS = 5
+# Research run defaults; max_rounds is a safety cap, the model normally
+# stops earlier.
+_DEFAULT_MAX_TIME_SECONDS = 300
+_DEFAULT_MAX_ROUNDS = 20
+# Bounds for the research_run_timeout_seconds setting (0 means no cap).
+_MIN_RUN_TIMEOUT_SECONDS = 60
+_MAX_RUN_TIMEOUT_SECONDS = 86400
+
+
 def _bounded_int(value, *, default: int, minimum: int, maximum: int) -> int:
     try:
         n = int(value)
@@ -87,7 +109,7 @@ class ResearchHandler:
         """Initialize the legacy research engine as a fallback."""
         try:
             from research_engine import ResearchOrchestrator, Config
-            config = Config(max_searches=12, max_content_per_page=15000)
+            config = Config(max_searches=_LEGACY_MAX_SEARCHES, max_content_per_page=_LEGACY_MAX_CONTENT_PER_PAGE)
             self._legacy_engine = ResearchOrchestrator(config)
             logger.info("Legacy ResearchOrchestrator initialized (fallback)")
         except ImportError:
@@ -172,14 +194,14 @@ class ResearchHandler:
                     "they mentioned. Output ONLY the research query — nothing else.\n\n"
                     f"Conversation:\n{convo}"
                 }],
-                temperature=0.1,
-                max_tokens=200,
+                temperature=_QUERY_SYNTH_TEMPERATURE,
+                max_tokens=_QUERY_SYNTH_MAX_TOKENS,
                 headers=llm_headers,
-                timeout=15,
+                timeout=_QUERY_SYNTH_TIMEOUT_SECONDS,
                 max_retries=1,
             )
             query = strip_thinking(response).strip().strip('"\'')
-            if query and len(query) > 5:
+            if query and len(query) > _MIN_QUERY_CHARS:
                 return query
         except Exception as e:
             logger.warning(f"Query synthesis failed: {e}")
@@ -199,10 +221,10 @@ class ResearchHandler:
                 url=llm_endpoint,
                 model=llm_model,
                 messages=[{"role": "user", "content": prompt}],
-                temperature=0.3,
-                max_tokens=1024,
+                temperature=_PLAN_TEMPERATURE,
+                max_tokens=_PLAN_MAX_TOKENS,
                 headers=llm_headers,
-                timeout=30,
+                timeout=_PLAN_TIMEOUT_SECONDS,
                 max_retries=1,
             )
             response = strip_thinking(response)
@@ -259,14 +281,14 @@ class ResearchHandler:
         query: str,
         llm_endpoint: str,
         llm_model: str,
-        max_time: int = 300,
+        max_time: int = _DEFAULT_MAX_TIME_SECONDS,
         hard_timeout: int = None,
         llm_headers: dict = None,
         on_complete: callable = None,
         prior_report: str = "",
         prior_findings: list = None,
         prior_urls: set = None,
-        max_rounds: int = 20,
+        max_rounds: int = _DEFAULT_MAX_ROUNDS,
         search_provider: str = None,
         category: str = None,
         extraction_timeout: int = None,
@@ -299,8 +321,8 @@ class ResearchHandler:
                 hard_timeout = _bounded_int(
                     raw_timeout,
                     default=1800,
-                    minimum=60,
-                    maximum=86400,
+                    minimum=_MIN_RUN_TIMEOUT_SECONDS,
+                    maximum=_MAX_RUN_TIMEOUT_SECONDS,
                 )
 
         # Cancel any existing research for this session
@@ -948,9 +970,9 @@ class ResearchHandler:
                 model=model,
                 messages=[{"role": "user", "content": "hi"}],
                 temperature=0,
-                max_tokens=5,
+                max_tokens=_PROBE_MAX_TOKENS,
                 headers=headers,
-                timeout=15,
+                timeout=_PROBE_TIMEOUT_SECONDS,
                 max_retries=1,
             )
             logger.info(f"Endpoint probe OK: {model}")
@@ -963,14 +985,14 @@ class ResearchHandler:
         query: str,
         llm_endpoint: str,
         llm_model: str,
-        max_time: int = 300,
+        max_time: int = _DEFAULT_MAX_TIME_SECONDS,
         progress_callback=None,
         _task_entry: dict = None,
         llm_headers: dict = None,
         prior_report: str = "",
         prior_findings: list = None,
         prior_urls: set = None,
-        max_rounds: int = 20,
+        max_rounds: int = _DEFAULT_MAX_ROUNDS,
         search_provider: str = None,
         category: str = None,
         extraction_timeout: int = None,
@@ -1013,33 +1035,35 @@ class ResearchHandler:
         await self._probe_endpoint(llm_endpoint, llm_model, llm_headers)
 
         try:
-            from src.deep_research import DeepResearcher
+            from src.deep_research import (
+                DeepResearcher, MAX_EXTRACTION_CONCURRENCY, MAX_STAGE_TIMEOUT_SECONDS, MIN_STAGE_TIMEOUT_SECONDS,
+            )
 
             from src.settings import get_setting
             _max_report_tokens = int(get_setting("research_max_tokens", 16384))
             _extraction_timeout = _bounded_int(
                 extraction_timeout if extraction_timeout is not None else get_setting("research_extraction_timeout_seconds", 90),
                 default=90,
-                minimum=15,
-                maximum=3600,
+                minimum=MIN_STAGE_TIMEOUT_SECONDS,
+                maximum=MAX_STAGE_TIMEOUT_SECONDS,
             )
             _extraction_concurrency = _bounded_int(
                 extraction_concurrency if extraction_concurrency is not None else get_setting("research_extraction_concurrency", 3),
                 default=3,
                 minimum=1,
-                maximum=12,
+                maximum=MAX_EXTRACTION_CONCURRENCY,
             )
             _planning_timeout = _bounded_int(
                 get_setting("research_planning_timeout_seconds", _extraction_timeout),
                 default=_extraction_timeout,
-                minimum=15,
-                maximum=3600,
+                minimum=MIN_STAGE_TIMEOUT_SECONDS,
+                maximum=MAX_STAGE_TIMEOUT_SECONDS,
             )
             _query_timeout = _bounded_int(
                 get_setting("research_query_timeout_seconds", _extraction_timeout),
                 default=_extraction_timeout,
-                minimum=15,
-                maximum=3600,
+                minimum=MIN_STAGE_TIMEOUT_SECONDS,
+                maximum=MAX_STAGE_TIMEOUT_SECONDS,
             )
 
             researcher = DeepResearcher(

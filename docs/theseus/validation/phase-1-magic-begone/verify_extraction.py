@@ -253,6 +253,7 @@ def normalized_pair(old_src: str, new_src: str, rel: str | None = None) -> tuple
         values = {k: _Inline(values).visit(copy.deepcopy(v)) for k, v in values.items()}
     _strip_definitions(new_tree, set(values))
     new_tree = _Inline(values).visit(new_tree)
+    old_tree = _StrOfNumber().visit(old_tree)
     new_tree = _StrOfNumber().visit(new_tree)
     old_tree = _FoldFString().visit(old_tree)
     new_tree = _FoldFString().visit(new_tree)

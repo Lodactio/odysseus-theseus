@@ -8,6 +8,8 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import List, Dict, Any, Optional
 from urllib.parse import urlparse
 
+from src.constants import LM_STUDIO_DEFAULT_PORT, OLLAMA_DEFAULT_PORT
+
 logger = logging.getLogger(__name__)
 
 # Cache for discovered hosts
@@ -15,6 +17,12 @@ _hosts_cache: List[str] = []
 _hosts_cache_time: float = 0
 _HOSTS_CACHE_TTL = 60  # seconds
 
+# Network model discovery: probe timeouts and scan parallelism.
+_TAILSCALE_STATUS_TIMEOUT_SECONDS = 5
+_PORT_PROBE_TIMEOUT_SECONDS = 1.5
+_MODELS_PROBE_TIMEOUT_SECONDS = 3
+_SCAN_MAX_WORKERS = 50
+_WARMUP_PING_LIMIT = 5
 
 def _parse_tailscale_status(raw: str) -> Dict[str, Any]:
     try:
@@ -47,7 +55,7 @@ def discover_tailscale_hosts() -> List[str]:
     hosts = []
     try:
         result = subprocess.run(
-            ["tailscale", "status", "--json"], capture_output=True, text=True, timeout=5
+            ["tailscale", "status", "--json"], capture_output=True, text=True, timeout=_TAILSCALE_STATUS_TIMEOUT_SECONDS
         )
         if result.returncode != 0:
             return hosts
@@ -153,7 +161,7 @@ class ModelDiscovery:
     def _fingerprint_provider(self, host: str, port: int) -> Optional[str]:
         """Identify the server software via its native API, independent of port."""
         try:
-            r = httpx.get(f"http://{host}:{port}/api/v1/models", timeout=1.5)
+            r = httpx.get(f"http://{host}:{port}/api/v1/models", timeout=_PORT_PROBE_TIMEOUT_SECONDS)
             if r.is_success:
                 models = (r.json() or {}).get("models")
                 if (
@@ -170,7 +178,7 @@ class ModelDiscovery:
         # describing the loaded model, slots, and chat template — distinct from
         # LM Studio (/api/v1/models) and vLLM (/version, /metrics).
         try:
-            r = httpx.get(f"http://{host}:{port}/props", timeout=1.5)
+            r = httpx.get(f"http://{host}:{port}/props", timeout=_PORT_PROBE_TIMEOUT_SECONDS)
             if r.is_success:
                 props = r.json() or {}
                 if isinstance(props, dict) and (
@@ -187,7 +195,7 @@ class ModelDiscovery:
         """Check a single host:port for models."""
         base = f"http://{host}:{port}/v1"
         try:
-            r = httpx.get(f"{base}/models", timeout=3)
+            r = httpx.get(f"{base}/models", timeout=_MODELS_PROBE_TIMEOUT_SECONDS)
             if not r.is_success:
                 return None
             data = r.json()
@@ -221,7 +229,7 @@ class ModelDiscovery:
         # llama-server default), 1234 (LM Studio), 11434 (Ollama), 11435 for APFEL
         # as its default port is occupied by Ollama. The env vars can add more
         # ports which will be merged in.
-        ports = list(range(8000, 8021)) + [8080, 1234, 11434, 11435]
+        ports = list(range(8000, 8021)) + [8080, LM_STUDIO_DEFAULT_PORT, OLLAMA_DEFAULT_PORT, 11435]
         ports += [p for p in sorted(self._extra_ports) if p not in ports]
         targets = [(h, p) for h in hosts for p in ports]
 
@@ -229,7 +237,7 @@ class ModelDiscovery:
             set()
         )  # dedupe by (port, model_ids) to avoid same machine via different IPs
 
-        with ThreadPoolExecutor(max_workers=50) as pool:
+        with ThreadPoolExecutor(max_workers=_SCAN_MAX_WORKERS) as pool:
             futures = {pool.submit(self._check_port, h, p): (h, p) for h, p in targets}
             for future in as_completed(futures):
                 result = future.result()
@@ -247,7 +255,7 @@ class ModelDiscovery:
         )
         return {"hosts": hosts, "items": items}
 
-    def warmup_ping_urls(self, limit: int = 5) -> List[str]:
+    def warmup_ping_urls(self, limit: int = _WARMUP_PING_LIMIT) -> List[str]:
         """The ``/models`` URLs of up to ``limit`` discovered endpoints.
 
         Used by the startup warmup / keepalive loop to prime connections. Each

@@ -43,6 +43,13 @@ _AGENT = "Odysseus, a personal tool-using assistant."
 _LAST_DECISION: ContextVar[Optional[Dict[str, Any]]] = ContextVar('spec_router_decision', default=None)
 
 
+_CONVERSATION_TURN_LIMIT = 4
+# Retry while the router answers 529 (busy), unless less than the margin
+# remains before the deadline.
+_BUSY_RETRY_SECONDS = 0.1
+_BUSY_RETRY_MARGIN_SECONDS = 0.15
+
+
 def latest_decision() -> Optional[Dict[str, Any]]:
     """Return the router decision in the current request context."""
     return _LAST_DECISION.get()
@@ -90,7 +97,7 @@ def prior_tool_names(messages: Optional[Iterable[Dict[str, Any]]]) -> Set[str]:
     return seen
 
 
-def _conversation(messages: Optional[Iterable[Dict[str, Any]]], limit: int = 4) -> List[Dict[str, str]]:
+def _conversation(messages: Optional[Iterable[Dict[str, Any]]], limit: int = _CONVERSATION_TURN_LIMIT) -> List[Dict[str, str]]:
     out: List[Dict[str, str]] = []
     for m in list(messages or []):
         if isinstance(m, dict) and m.get("role") in ("user", "assistant") and isinstance(m.get("content"), str) and m["content"].strip():
@@ -151,10 +158,10 @@ def spec_route_tools(
                 break
             except urllib.error.HTTPError as busy:
                 # 529 = router busy with another request; retry within budget.
-                if busy.code != 529 or time.time() + 0.15 >= deadline:
+                if busy.code != 529 or time.time() + _BUSY_RETRY_MARGIN_SECONDS >= deadline:
                     raise
                 decision["retries"] = decision.get("retries", 0) + 1
-                time.sleep(0.1)
+                time.sleep(_BUSY_RETRY_SECONDS)
         probs = out.get("probabilities") or {}
         choice = out.get("choice")
         if not isinstance(probs, dict) or choice not in criteria:
@@ -266,19 +273,19 @@ async def spec_route_tools_async(
                         timeout=remaining,
                     )
                     if resp.status_code == 529:
-                        if time.time() + 0.15 >= deadline:
+                        if time.time() + _BUSY_RETRY_MARGIN_SECONDS >= deadline:
                             resp.raise_for_status()
                         decision["retries"] = decision.get("retries", 0) + 1
-                        await asyncio.sleep(0.1)
+                        await asyncio.sleep(_BUSY_RETRY_SECONDS)
                         continue
                     resp.raise_for_status()
                     out = resp.json()["answers"]["tool"]
                     break
                 except httpx.HTTPStatusError as busy:
-                    if busy.response.status_code != 529 or time.time() + 0.15 >= deadline:
+                    if busy.response.status_code != 529 or time.time() + _BUSY_RETRY_MARGIN_SECONDS >= deadline:
                         raise
                     decision["retries"] = decision.get("retries", 0) + 1
-                    await asyncio.sleep(0.1)
+                    await asyncio.sleep(_BUSY_RETRY_SECONDS)
         probs = out.get("probabilities") or {}
         choice = out.get("choice")
         if not isinstance(probs, dict) or choice not in criteria:
@@ -566,9 +573,9 @@ def next_action(user_message: str, latest_result: str, schemas: Iterable[Dict[st
                 out = json.load(urllib.request.urlopen(http, timeout=max(0.2, deadline - time.time())))["answers"]["tool"]
                 break
             except urllib.error.HTTPError as busy:
-                if busy.code != 529 or time.time() + 0.15 >= deadline:
+                if busy.code != 529 or time.time() + _BUSY_RETRY_MARGIN_SECONDS >= deadline:
                     raise
-                time.sleep(0.1)
+                time.sleep(_BUSY_RETRY_SECONDS)
         probs = out.get("probabilities") or {}
         choice = str(out.get("choice") or "")
         if choice.startswith("t") and choice[1:].isdigit():
@@ -632,17 +639,17 @@ async def next_action_async(user_message: str, latest_result: str, schemas: Iter
                         timeout=remaining,
                     )
                     if resp.status_code == 529:
-                        if time.time() + 0.15 >= deadline:
+                        if time.time() + _BUSY_RETRY_MARGIN_SECONDS >= deadline:
                             resp.raise_for_status()
-                        await asyncio.sleep(0.1)
+                        await asyncio.sleep(_BUSY_RETRY_SECONDS)
                         continue
                     resp.raise_for_status()
                     out = resp.json()["answers"]["tool"]
                     break
                 except httpx.HTTPStatusError as busy:
-                    if busy.response.status_code != 529 or time.time() + 0.15 >= deadline:
+                    if busy.response.status_code != 529 or time.time() + _BUSY_RETRY_MARGIN_SECONDS >= deadline:
                         raise
-                    await asyncio.sleep(0.1)
+                    await asyncio.sleep(_BUSY_RETRY_SECONDS)
         probs = out.get("probabilities") or {}
         choice = str(out.get("choice") or "")
         if choice.startswith("t") and choice[1:].isdigit():

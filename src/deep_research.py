@@ -42,6 +42,41 @@ MIN_STAGE_TIMEOUT_SECONDS = 15
 MAX_STAGE_TIMEOUT_SECONDS = 3600
 MAX_EXTRACTION_CONCURRENCY = 12
 
+# Models named at or below this many billion parameters use the simpler loop.
+_SMALL_LOCAL_MODEL_MAX_BILLIONS = 10
+_MAX_ACTIONS_PER_ROUND = 4
+# Default LLM call settings, and per-stage overrides.
+_LLM_DEFAULT_TEMPERATURE = 0.3
+_LLM_DEFAULT_MAX_TOKENS = 4096
+_LLM_DEFAULT_TIMEOUT_SECONDS = 60
+_PLAN_TEMPERATURE = 0.3
+_PLAN_MAX_TOKENS = 1024
+_CLASSIFY_MAX_TOKENS = 20
+_CLASSIFY_TIMEOUT_SECONDS = 15
+_QUERY_GEN_TEMPERATURE = 0.5
+_ACTION_PLAN_TEMPERATURE = 0.25
+_ACTION_PLAN_MAX_TOKENS = 1536
+_EXTRACT_TEMPERATURE = 0.2
+_EXTRACT_MAX_TOKENS = 2048
+_SYNTHESIS_TEMPERATURE = 0.3
+_STOP_CHECK_TEMPERATURE = 0.1
+_STOP_CHECK_MAX_TOKENS = 128
+_REPORT_TEMPERATURE = 0.3
+_REPORT_EXPAND_TEMPERATURE = 0.4
+# Synthesis and the final report are heavy generations; slow local models
+# routinely need more than 60 s (#1551).
+_HEAVY_GENERATION_TIMEOUT_SECONDS = 180
+_MAX_EXPLICIT_URLS = 4
+_SEARCH_RESULT_COUNT = 10
+_FETCH_TIMEOUT_SECONDS = 10
+_NAV_TRACE_DEFAULT_LIMIT = 8
+_NAV_TRACE_REPORT_LIMIT = 12
+# Evidence depth gates checked before asking the model whether to stop.
+_MIN_DIVERSE_FINDINGS = 3
+_MIN_USEFUL_FINDINGS = 2
+_MIN_ANALYZED_SOURCES = 2
+_ENOUGH_USEFUL_FINDINGS = 4
+_MIN_BEST_SOURCE_SCORE = 55
 
 def current_date_context() -> str:
     """Preamble that grounds query-generation/planning LLMs in the real current
@@ -434,7 +469,7 @@ class DeepResearcher:
         name = str(model or "").lower()
         for match in re.finditer(r"(?<![\w.])(\d+(?:\.\d+)?)\s*b(?!\w)", name):
             try:
-                if 0 < float(match.group(1)) <= 10:
+                if 0 < float(match.group(1)) <= _SMALL_LOCAL_MODEL_MAX_BILLIONS:
                     return True
             except ValueError:
                 continue
@@ -536,7 +571,7 @@ class DeepResearcher:
                 actions = self._merge_seed_actions(
                     self._explicit_url_actions(question),
                     actions,
-                    max_actions=4,
+                    max_actions=_MAX_ACTIONS_PER_ROUND,
                 )
             queries = [a.args.get("query", "") for a in actions if a.tool == "web_search" and a.args.get("query")]
             if not actions:
@@ -643,8 +678,8 @@ class DeepResearcher:
     # ------------------------------------------------------------------
     # LLM helper
     # ------------------------------------------------------------------
-    async def _llm(self, messages: List[Dict], temperature: float = 0.3,
-                   max_tokens: int = 4096, timeout: int = 60,
+    async def _llm(self, messages: List[Dict], temperature: float = _LLM_DEFAULT_TEMPERATURE,
+                   max_tokens: int = _LLM_DEFAULT_MAX_TOKENS, timeout: int = _LLM_DEFAULT_TIMEOUT_SECONDS,
                    thinking_mode: Optional[str] = None) -> str:
         """Call the LLM asynchronously and strip thinking tags."""
         from src.llm_core import llm_call_async
@@ -669,8 +704,8 @@ class DeepResearcher:
         try:
             response = await self._llm(
                 [{"role": "user", "content": prompt}],
-                temperature=0.3,
-                max_tokens=1024,
+                temperature=_PLAN_TEMPERATURE,
+                max_tokens=_PLAN_MAX_TOKENS,
                 timeout=getattr(self, "planning_timeout", 90),
             )
             # Try to parse as JSON for structured plan
@@ -717,7 +752,7 @@ class DeepResearcher:
         try:
             result = await self._llm(
                 [{"role": "user", "content": prompt}],
-                temperature=0, max_tokens=20, timeout=15, thinking_mode="off",
+                temperature=0, max_tokens=_CLASSIFY_MAX_TOKENS, timeout=_CLASSIFY_TIMEOUT_SECONDS, thinking_mode="off",
             )
             cat = (result or "").strip().lower()
             # Clean one-word answer first.
@@ -775,7 +810,7 @@ class DeepResearcher:
         try:
             response = await self._llm(
                 [{"role": "user", "content": prompt}],
-                temperature=0.5,
+                temperature=_QUERY_GEN_TEMPERATURE,
                 max_tokens=512 if getattr(self, "simple_research_mode", False) else 4096,
                 timeout=getattr(self, "query_timeout", 120),
             )
@@ -853,8 +888,8 @@ class DeepResearcher:
         try:
             response = await self._llm(
                 [{"role": "user", "content": prompt}],
-                temperature=0.25,
-                max_tokens=1536,
+                temperature=_ACTION_PLAN_TEMPERATURE,
+                max_tokens=_ACTION_PLAN_MAX_TOKENS,
                 timeout=getattr(self, "query_timeout", 120),
             )
         except Exception as e:
@@ -962,7 +997,7 @@ class DeepResearcher:
             max_actions=max_actions,
         )
 
-    def _explicit_url_actions(self, question: str, *, max_urls: int = 4) -> List[ResearchAction]:
+    def _explicit_url_actions(self, question: str, *, max_urls: int = _MAX_EXPLICIT_URLS) -> List[ResearchAction]:
         """Turn URLs in the user's research question into direct reads."""
         actions: List[ResearchAction] = []
         seen = set()
@@ -1270,7 +1305,7 @@ class DeepResearcher:
             )
             self.navigator = navigator
         try:
-            results = await navigator.search(query, count=10)
+            results = await navigator.search(query, count=_SEARCH_RESULT_COUNT)
             self.providers_used = list(dict.fromkeys([*self.providers_used, *navigator.providers_used]))
             status = "ok" if results else "no_results"
             error = ""
@@ -1309,7 +1344,7 @@ class DeepResearcher:
         if prefer_browser:
             page = await navigator.browser_read(url)
         else:
-            page = await navigator.fetch(url, timeout=10)
+            page = await navigator.fetch(url, timeout=_FETCH_TIMEOUT_SECONDS)
         if not page.success or not page.content:
             self._record_navigation(
                 requested_tool,
@@ -1366,8 +1401,8 @@ class DeepResearcher:
                         {"role": "user", "content": EXTRACTOR_SYSTEM.format(goal=question)},
                         untrusted_context_message("webpage", content),
                     ],
-                    temperature=0.2,
-                    max_tokens=2048,
+                    temperature=_EXTRACT_TEMPERATURE,
+                    max_tokens=_EXTRACT_MAX_TOKENS,
                     timeout=self.extraction_timeout,
                 )
             except Exception as e:
@@ -1580,7 +1615,7 @@ class DeepResearcher:
             })
         del trace[:-80]
 
-    def _navigation_trace_summary(self, limit: int = 8) -> str:
+    def _navigation_trace_summary(self, limit: int = _NAV_TRACE_DEFAULT_LIMIT) -> str:
         """Compact recent tool outcomes for the next planning round."""
         trace = [t for t in getattr(self, "navigation_trace", []) if isinstance(t, dict)]
         if not trace:
@@ -1673,7 +1708,7 @@ class DeepResearcher:
         primary_count = counts.get("official", 0) + counts.get("primary", 0)
         if primary_count == 0:
             gaps.append("primary/official evidence missing")
-        if len(findings) < 3:
+        if len(findings) < _MIN_DIVERSE_FINDINGS:
             gaps.append("source diversity still thin")
         if counts.get("commercial", 0) and primary_count == 0:
             gaps.append("commercial/listicle evidence needs verification")
@@ -1705,13 +1740,13 @@ class DeepResearcher:
         analyzed = int(coverage.get("sources_analyzed") or 0)
         primary = int(coverage.get("primary_or_official") or 0)
         best = int(coverage.get("best_source_score") or 0)
-        if useful < 2:
+        if useful < _MIN_USEFUL_FINDINGS:
             return "fewer than two useful findings"
-        if analyzed < 2:
+        if analyzed < _MIN_ANALYZED_SOURCES:
             return "fewer than two analyzed sources"
-        if primary == 0 and useful < 4:
+        if primary == 0 and useful < _ENOUGH_USEFUL_FINDINGS:
             return "no primary or official source yet"
-        if best < 55 and useful < 4:
+        if best < _MIN_BEST_SOURCE_SCORE and useful < _ENOUGH_USEFUL_FINDINGS:
             return "source quality still weak"
         return ""
 
@@ -1739,13 +1774,13 @@ class DeepResearcher:
         try:
             return await self._llm(
                 [{"role": "user", "content": prompt}],
-                temperature=0.3,
+                temperature=_SYNTHESIS_TEMPERATURE,
                 max_tokens=self.max_report_tokens,
                 # Synthesis is a heavy generation call like the final report
                 # (which gets 180s); a slow local model (e.g. a 20B served from
                 # LM Studio) routinely needs >60s for it. The old 60s cap timed
                 # out mid-stream and discarded the round's findings (#1551).
-                timeout=180,
+                timeout=_HEAVY_GENERATION_TIMEOUT_SECONDS,
             )
         except Exception as e:
             logger.error(f"Synthesis failed: {e}")
@@ -1770,8 +1805,8 @@ class DeepResearcher:
         try:
             response = await self._llm(
                 [{"role": "user", "content": prompt}],
-                temperature=0.1,
-                max_tokens=128,
+                temperature=_STOP_CHECK_TEMPERATURE,
+                max_tokens=_STOP_CHECK_MAX_TOKENS,
             )
             # Reasoning models prepend a <think>...</think> block — strip it
             # before checking for YES/NO, otherwise the answer always looks
@@ -1797,7 +1832,7 @@ class DeepResearcher:
             report=report,
             source_state=self._source_state_summary(),
             source_coverage_json=self._source_coverage_json(),
-            navigation_trace=self._navigation_trace_summary(limit=12),
+            navigation_trace=self._navigation_trace_summary(limit=_NAV_TRACE_REPORT_LIMIT),
         )
         if cat_extra:
             prompt += "\n\n" + cat_extra
@@ -1805,9 +1840,9 @@ class DeepResearcher:
         try:
             result = await self._llm(
                 [{"role": "user", "content": prompt}],
-                temperature=0.3,
+                temperature=_REPORT_TEMPERATURE,
                 max_tokens=self.max_report_tokens,
-                timeout=180,
+                timeout=_HEAVY_GENERATION_TIMEOUT_SECONDS,
             )
 
             # If report is too short, ask the LLM to expand it
@@ -1828,9 +1863,9 @@ class DeepResearcher:
                             "Write the full expanded report now."
                         },
                     ],
-                    temperature=0.4,
+                    temperature=_REPORT_EXPAND_TEMPERATURE,
                     max_tokens=self.max_report_tokens,
-                    timeout=180,
+                    timeout=_HEAVY_GENERATION_TIMEOUT_SECONDS,
                 )
                 if len(expanded.split()) > len(result.split()):
                     return expanded

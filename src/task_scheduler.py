@@ -21,6 +21,29 @@ from src.task_action_policy import (
 logger = logging.getLogger(__name__)
 
 
+# How far a due task is pushed back when foreground activity defers it or a
+# queued run is cancelled.
+_DEFER_MINUTES = 15
+_STALL_RECOVERY_MINUTES = 5
+_MAX_PENDING_NOTIFICATIONS = 50
+# Background loops: startup delay and interval.
+_SCHEDULER_START_DELAY_SECONDS = 10
+_NOTE_PINGS_START_DELAY_SECONDS = 30
+_NOTE_PINGS_INTERVAL_SECONDS = 60  # 1 min
+_EVENT_PINGS_START_DELAY_SECONDS = 90
+_EVENT_PINGS_INTERVAL_SECONDS = 600  # 10 min
+# Background-means-background watcher while a task action runs.
+_FOREGROUND_GATE_GRACE_SECONDS = 0.1
+_FOREGROUND_POLL_SECONDS = 0.25
+_MINIFLUX_TIMEOUT_SECONDS = 10
+_LLM_TASK_TIMEOUT_SECONDS = 120
+_TASK_EMAIL_TIMEOUT_SECONDS = 30
+_AGENT_TASK_LLM_TIMEOUT_SECONDS = 30
+_SCHEDULED_RESEARCH_MAX_ROUNDS = 8
+_SCHEDULED_RESEARCH_MAX_SECONDS = 600  # 10 min
+_MAX_CHAIN_DEPTH = 10
+
+
 class TaskEndpointAuthorityError(RuntimeError):
     """A scheduled task's endpoint or its credentials cannot be authorized."""
 
@@ -513,7 +536,7 @@ class TaskScheduler:
             if task:
                 task.last_run = _utcnow()
                 if foreground:
-                    task.next_run = _utcnow() + timedelta(minutes=15)
+                    task.next_run = _utcnow() + timedelta(minutes=_DEFER_MINUTES)
                 elif (task.trigger_type or 'schedule') == 'schedule':
                     task.next_run = compute_next_run(
                         task.schedule, task.scheduled_time, task.scheduled_day,
@@ -564,8 +587,8 @@ class TaskScheduler:
             # reaching the user or interrupt task completion.
             logger.warning("Could not persist task notification", exc_info=True)
         # Cap at 50 to avoid unbounded growth
-        if len(self._pending_notifications) > 50:
-            self._pending_notifications = self._pending_notifications[-50:]
+        if len(self._pending_notifications) > _MAX_PENDING_NOTIFICATIONS:
+            self._pending_notifications = self._pending_notifications[-_MAX_PENDING_NOTIFICATIONS:]
 
     def pop_notifications(self, owner: str = None) -> list:
         """Return and clear pending notifications.
@@ -750,7 +773,7 @@ class TaskScheduler:
         cache entries for notes not in the current scan's seen_ids) doesn't
         cross-delete other users' entries (review C4).
         """
-        await asyncio.sleep(30)
+        await asyncio.sleep(_NOTE_PINGS_START_DELAY_SECONDS)
         from src.builtin_actions import action_ping_notes, TaskNoop
         while self._running:
             owners = self._known_task_owners()
@@ -761,7 +784,7 @@ class TaskScheduler:
                     pass
                 except Exception as e:
                     logger.warning(f"ping_notes background scanner errored for owner={ow!r}: {e}")
-            await asyncio.sleep(60)  # 1 min
+            await asyncio.sleep(_NOTE_PINGS_INTERVAL_SECONDS)
 
     async def _event_pings_loop(self):
         """Built-in calendar-event scanner — same recipe as note pings. Runs
@@ -770,7 +793,7 @@ class TaskScheduler:
         (passing owner="" globally would email User B's events to User A's
         configured SMTP "from" address — see review C3).
         """
-        await asyncio.sleep(90)
+        await asyncio.sleep(_EVENT_PINGS_START_DELAY_SECONDS)
         from src.builtin_actions import action_ping_events, TaskNoop
         while self._running:
             owners = self._known_task_owners()
@@ -781,7 +804,7 @@ class TaskScheduler:
                     pass
                 except Exception as e:
                     logger.warning(f"ping_events background scanner errored for owner={ow!r}: {e}")
-            await asyncio.sleep(600)  # 10 min
+            await asyncio.sleep(_EVENT_PINGS_INTERVAL_SECONDS)
 
     def _known_task_owners(self) -> list:
         """Distinct non-empty owners that background scanners should visit.
@@ -813,7 +836,7 @@ class TaskScheduler:
             db.close()
 
     async def _loop(self):
-        await asyncio.sleep(10)
+        await asyncio.sleep(_SCHEDULER_START_DELAY_SECONDS)
         while self._running:
             try:
                 await self._check_due_tasks()
@@ -867,7 +890,7 @@ class TaskScheduler:
                     if task.id in self._executing:
                         continue
                     if foreground_active:
-                        task.next_run = now + timedelta(minutes=15)
+                        task.next_run = now + timedelta(minutes=_DEFER_MINUTES)
                         continue
                     self._executing.add(task.id)
                     to_dispatch.append(task.id)
@@ -926,7 +949,7 @@ class TaskScheduler:
             # _execute_task_locked never runs and cannot update the Activity row.
             await asyncio.to_thread(self._mark_run_aborted, task_id, run_id)
             await asyncio.to_thread(
-                self._defer_immediately_due_task, task_id, delay=timedelta(minutes=15),
+                self._defer_immediately_due_task, task_id, delay=timedelta(minutes=_DEFER_MINUTES),
             )
             raise
         finally:
@@ -1073,10 +1096,10 @@ class TaskScheduler:
                     # Give the just-finished quiet gate a tiny grace window,
                     # then keep enforcing "background means background" while
                     # a long email/LLM action is already running.
-                    await asyncio.sleep(0.1)
+                    await asyncio.sleep(_FOREGROUND_GATE_GRACE_SECONDS)
                     from src.interactive_gate import has_foreground_activity
                     while True:
-                        await asyncio.sleep(0.25)
+                        await asyncio.sleep(_FOREGROUND_POLL_SECONDS)
                         if has_foreground_activity():
                             foreground_cancel["hit"] = True
                             logger.info("Task '%s' interrupted because Odysseus became active", task.name)
@@ -1325,7 +1348,7 @@ class TaskScheduler:
                         if _t and (_t.trigger_type or "schedule") == "schedule":
                             # Push next_run forward 5min as a safe stall so the
                             # scheduler doesn't immediately re-dispatch.
-                            _t.next_run = _utcnow() + _td(minutes=5)
+                            _t.next_run = _utcnow() + _td(minutes=_STALL_RECOVERY_MINUTES)
                             _t.last_run = _utcnow()
                         _recover_db.commit()
                     except Exception as recover_err:
@@ -1618,7 +1641,7 @@ class TaskScheduler:
                             raise ValueError(f"Blocked Miniflux URL: {reason}")
                         transport = SafeAsyncTransport(block_private=block_private)
                         async with httpx.AsyncClient(
-                            timeout=10,
+                            timeout=_MINIFLUX_TIMEOUT_SECONDS,
                             transport=transport,
                             follow_redirects=False,
                             trust_env=False,
@@ -1918,7 +1941,7 @@ class TaskScheduler:
                 fallback_url=endpoint_url,
                 fallback_model=model,
                 owner=task.owner,
-                timeout=120,
+                timeout=_LLM_TASK_TIMEOUT_SECONDS,
             )
 
         # Strip the model's chain-of-thought before saving/delivering. Task
@@ -2107,7 +2130,7 @@ class TaskScheduler:
             msg["X-Odysseus-Kind"] = "task"
             msg["X-Odysseus-Ref"] = str(task.id)
             msg.set_content(result or "")
-            _send_smtp_message(cfg, from_addr, [to_addr], msg.as_string(), timeout=30)
+            _send_smtp_message(cfg, from_addr, [to_addr], msg.as_string(), timeout=_TASK_EMAIL_TIMEOUT_SECONDS)
             logger.info("Task %s emailed result (recipient_set=%s, %sb)", task.id, bool(to_addr), len(result or ""))
         except Exception as e:
             logger.error("Task %s email delivery failed: %s", task.id, e, exc_info=True)
@@ -2300,7 +2323,7 @@ class TaskScheduler:
                     fallback_model=model,
                     fallback_headers=headers,
                     owner=task.owner or None,
-                    timeout=30,
+                    timeout=_AGENT_TASK_LLM_TIMEOUT_SECONDS,
                 )
                 full_text = (full_text or "").strip()
             except Exception as e:
@@ -2389,8 +2412,8 @@ class TaskScheduler:
             llm_endpoint=endpoint_url,
             llm_model=model,
             llm_headers=headers,
-            max_rounds=8,
-            max_time=600,  # 10 min for scheduled research
+            max_rounds=_SCHEDULED_RESEARCH_MAX_ROUNDS,
+            max_time=_SCHEDULED_RESEARCH_MAX_SECONDS,
             max_report_tokens=max_tokens,
             extraction_timeout=extraction_timeout,
             extraction_concurrency=extraction_concurrency,
@@ -2470,7 +2493,7 @@ class TaskScheduler:
             self._executing.add(task_id)
         await self._execute_task(task_id)
 
-    def _has_chain_cycle(self, db, start_id: str, max_depth: int = 10, owner: str | None = None) -> bool:
+    def _has_chain_cycle(self, db, start_id: str, max_depth: int = _MAX_CHAIN_DEPTH, owner: str | None = None) -> bool:
         """Detect cycles in task chains."""
         from core.database import ScheduledTask
         visited = set()

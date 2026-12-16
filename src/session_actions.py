@@ -16,6 +16,12 @@ _FRESH_EMPTY_SESSION_GRACE = timedelta(minutes=10)
 _FRESH_SESSION_GRACE = _FRESH_EMPTY_SESSION_GRACE
 
 
+# Session merge summary call.
+_MERGE_TEMPERATURE = 0.3
+_MERGE_MAX_TOKENS = 16384
+_MERGE_TIMEOUT_SECONDS = 120
+
+
 def _utcnow_naive() -> datetime:
     """Return naive UTC for existing session DateTime columns."""
     return datetime.now(timezone.utc).replace(tzinfo=None)
@@ -194,7 +200,7 @@ async def run_auto_sort(owner: str, skip_llm: bool = False, delete_throwaway: bo
                 [{"role": "user", "content": prompt}],
                 fallback_url=url, fallback_model=model, fallback_headers=headers,
                 owner=owner or None,
-                temperature=0.3, max_tokens=16384, timeout=120,
+                temperature=_MERGE_TEMPERATURE, max_tokens=_MERGE_MAX_TOKENS, timeout=_MERGE_TIMEOUT_SECONDS,
             )
         except Exception as e:
             logger.warning(f"Auto-sort LLM call failed: {e}")

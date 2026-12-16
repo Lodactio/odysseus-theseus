@@ -180,6 +180,10 @@ DEFAULT_SMTP_PORT = 465
 
 # Port Ollama listens on unless OLLAMA_HOST says otherwise.
 OLLAMA_DEFAULT_PORT = 11434
+# Default ports of other local model servers, used to recognize them by URL.
+LM_STUDIO_DEFAULT_PORT = 1234
+VLLM_DEFAULT_PORT = 8000
+SGLANG_DEFAULT_PORT = 30000
 
 # Auth policy
 PASSWORD_MIN_LENGTH = 8

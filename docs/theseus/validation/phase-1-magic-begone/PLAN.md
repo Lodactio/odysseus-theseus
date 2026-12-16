@@ -118,3 +118,13 @@ Replacing the runtime `os.name` check with `core.platform_compat.IS_WINDOWS` is 
 - Checker: now inlines a constant that existed before the change when its value is unchanged, follows constants renamed on the way to an owner, accepts `str(CONSTANT)` and named-constant references, folds constant f-string fields, and prints the AST difference with `--show`. Re-run from the baseline `a4b9289` over every file changed so far: SAME apart from the recorded `core/database.py` difference.
 - Scanner, changed files only: non-FINE numeric candidates 282 → 131.
 - Verification: checker SAME for all files; pyflakes unchanged apart from shifted line numbers; every module imports.
+
+### MB9a: src modules, part 1
+
+- 30 `src/` modules: deep research, research handler, AI interaction tools, task scheduler, chat processor, tool execution, containment, context compactor, editor agent model, ChatGPT subscription, spec router, tool-routing experiment, document actions, model discovery, capability readers, integrations, uploads, document processing, RAG vector store, web recovery budget, email/calendar settlement, background tool jobs, search passages, editor style guide, MCP manager, memory provider, session actions, cookbook serve lifecycle, Real-ESRGAN wheel builder.
+- Cross-file owners: `src/constants.py` now also owns `LM_STUDIO_DEFAULT_PORT`, `VLLM_DEFAULT_PORT` and `SGLANG_DEFAULT_PORT` (capability readers, model discovery, model routes). `src/research_handler.py` imports the stage-timeout and concurrency bounds from `src/deep_research.py` inside the function that already imported it lazily, so import order is unchanged.
+- Named: per-stage LLM temperatures, output budgets and timeouts; research evidence gates; scheduler loop delays and intervals, deferral and stall windows; memory retrieval relevance gates; bridge polling; containment release grace; compaction thresholds; discovery parallelism; truncation lengths.
+- Left as FINE: argument-count checks, DNS label limits, clock arithmetic, retrieval score weights used once, HTTP 529 (router busy).
+- Not changed: `get_setting(...)` literal fallbacks (F11).
+- Scanner, changed files only: non-FINE numeric candidates 566 → 334 (the rest are FINE by the rules above).
+- Verification: checker SAME for every file (it now also normalizes `str(<number>)` on the old side); pyflakes unchanged apart from a shifted line number; every module imports.

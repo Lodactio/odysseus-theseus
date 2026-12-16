@@ -38,7 +38,7 @@ except ModuleNotFoundError:
         except Exception:
             return "<endpoint>"
 from core.middleware import require_admin
-from src.constants import COOKBOOK_STATE_FILE, OLLAMA_DEFAULT_PORT
+from src.constants import COOKBOOK_STATE_FILE, LM_STUDIO_DEFAULT_PORT, OLLAMA_DEFAULT_PORT
 from src.llm_core import _detect_provider, _host_match, ANTHROPIC_MODELS
 from src.tls_overrides import llm_verify
 from src.settings import load_settings as _load_settings, save_settings as _save_settings
@@ -96,7 +96,6 @@ _LOCAL_LIST_TIMEOUT_SECONDS = 15.0
 _OLLAMA_LIST_TIMEOUT_SECONDS = 3.0
 _DEFAULT_LIST_TIMEOUT_SECONDS = 2.0
 _LOOPBACK_PROBE_TIMEOUT_SECONDS = 0.2
-_LM_STUDIO_DEFAULT_PORT = 1234
 # Single-model probe: default timeout and the tiny output budget it requests.
 _PROBE_TIMEOUT_SECONDS = 10
 _PROBE_MAX_TOKENS = 5
@@ -1439,7 +1438,7 @@ def _model_endpoint_error_message(base_url: str, ping: Dict[str, Any] = None) ->
     host = (parsed.hostname or "").lower()
     is_ollama = parsed.port == OLLAMA_DEFAULT_PORT or "ollama" in host or "ollama" in base_url.lower()
     is_lmstudio = (
-        parsed.port == _LM_STUDIO_DEFAULT_PORT
+        parsed.port == LM_STUDIO_DEFAULT_PORT
         or "lmstudio" in host
         or "lm-studio" in host
         or "lm_studio" in host

@@ -162,6 +162,11 @@ INTEGRATION_PRESETS: Dict[str, Dict[str, Any]] = {
 # ---------------------------------------------------------------------------
 
 
+_REQUEST_TIMEOUT_SECONDS = 30.0
+# Integration responses are truncated to this many characters.
+_MAX_RESPONSE_CHARS = 12000
+
+
 def _ensure_data_dir() -> None:
     os.makedirs(os.path.dirname(DATA_FILE), exist_ok=True)
 
@@ -627,7 +632,7 @@ async def execute_api_call(
 
     try:
         async with httpx.AsyncClient(
-            timeout=30.0, transport=_PinnedAsyncTransport(pinned_ips)
+            timeout=_REQUEST_TIMEOUT_SECONDS, transport=_PinnedAsyncTransport(pinned_ips)
         ) as client:
             response = await client.request(
                 method,
@@ -646,7 +651,7 @@ async def execute_api_call(
             try:
                 data = response.json()
                 full = json.dumps(data, indent=2, ensure_ascii=False)
-                if len(full) > 12000:
+                if len(full) > _MAX_RESPONSE_CHARS:
                     if isinstance(data, list):
                         # Binary-search for the largest prefix such that the
                         # final array (prefix + sentinel) fits within the limit.
@@ -662,7 +667,7 @@ async def execute_api_call(
                         sentinel_overhead = len(
                             json.dumps(sentinel_placeholder, indent=2, ensure_ascii=False)
                         ) + 6
-                        budget = 12000 - sentinel_overhead
+                        budget = _MAX_RESPONSE_CHARS - sentinel_overhead
                         lo, hi = 0, len(data)
                         while lo < hi:
                             mid = (lo + hi + 1) // 2
@@ -684,7 +689,7 @@ async def execute_api_call(
                     elif isinstance(data, dict):
                         # Truncate dict entries until the result fits, then add
                         # the _truncated marker.  Walk keys in insertion order.
-                        DICT_LIMIT = 12000
+                        DICT_LIMIT = _MAX_RESPONSE_CHARS
                         kept: dict = {}
                         for k, v in data.items():
                             candidate = json.dumps(
@@ -701,24 +706,24 @@ async def execute_api_call(
                         )
                     else:
                         total = len(full)
-                        formatted = full[:12000] + f"\n... (truncated, {total} chars total)"
+                        formatted = full[:_MAX_RESPONSE_CHARS] + f"\n... (truncated, {total} chars total)"
                 else:
                     formatted = full
             except (json.JSONDecodeError, ValueError):
                 formatted = response.text
-                if len(formatted) > 12000:
+                if len(formatted) > _MAX_RESPONSE_CHARS:
                     total = len(formatted)
-                    formatted = formatted[:12000] + f"\n... (truncated, {total} chars total)"
+                    formatted = formatted[:_MAX_RESPONSE_CHARS] + f"\n... (truncated, {total} chars total)"
         elif "text/html" in content_type:
             formatted = _strip_html_tags(response.text)
-            if len(formatted) > 12000:
+            if len(formatted) > _MAX_RESPONSE_CHARS:
                 total = len(formatted)
-                formatted = formatted[:12000] + f"\n... (truncated, {total} chars total)"
+                formatted = formatted[:_MAX_RESPONSE_CHARS] + f"\n... (truncated, {total} chars total)"
         else:
             formatted = response.text
-            if len(formatted) > 12000:
+            if len(formatted) > _MAX_RESPONSE_CHARS:
                 total = len(formatted)
-                formatted = formatted[:12000] + f"\n... (truncated, {total} chars total)"
+                formatted = formatted[:_MAX_RESPONSE_CHARS] + f"\n... (truncated, {total} chars total)"
 
         output = f"HTTP {status}\n{formatted}"
 
