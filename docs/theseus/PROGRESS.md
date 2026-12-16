@@ -27,6 +27,12 @@ See [EXECUTION_PLAN.md](EXECUTION_PLAN.md) for the milestone roadmap. Current ph
 - Behavior preserved: an AST checker reports every changed file identical after inlining the new constants (one recorded int-to-float SQLite timeout); full test suite matches the baseline failure set in this environment.
 - Findings by category (duplicated definitions, implicit contracts, buried configuration, inconsistent values, latent bugs): [FINDINGS.md](validation/phase-1-magic-begone/FINDINGS.md). None fixed yet; fixes change behavior and await the owner's decision.
 
+## 2026-12-16 — Frontend responsibility audit
+
+- Read-only audit of logic the static frontend performs that belongs in the backend or a shared contract: [research/2026-12-16-frontend-responsibility-audit.md](research/2026-12-16-frontend-responsibility-audit.md). About 32 findings, ranked in five tiers; the top items were spot-checked against source.
+- Notable gaps confirmed in source: privileges enforced only in the UI (skills, document and memory routes), incoming email HTML sanitized only client-side, repeating note reminders advanced only by an open browser tab, and a 1:1 vs 4:5 "instagram" crop disagreement between JS and Python.
+- Added as ordered planned work (H1–H5) in [EXECUTION_PLAN.md](EXECUTION_PLAN.md#planned-work-frontend-responsibility-handoff). No code changed; no item is implemented yet.
+
 ## 2026-12-16 — Magic Begone baseline inventory
 
 - Audit-only inventory of the backend Python at `a4b92894dbdb516a2c84cb97a64c2e4883a10204`: [phase-1-magic-begone/INVENTORY.md](validation/phase-1-magic-begone/INVENTORY.md), reproducible with the read-only scanner beside it. Tests, frontend, scripts and vendored code are out of scope.
