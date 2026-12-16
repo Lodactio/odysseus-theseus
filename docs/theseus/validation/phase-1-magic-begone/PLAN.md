@@ -135,3 +135,34 @@ Replacing the runtime `os.name` check with `core.platform_compat.IS_WINDOWS` is 
 - Cross-file owner: `src/constants.py` owns `MAX_CHAT_MESSAGE_CHARS = 50000` (chat request model and chat helpers). `routes/chat_routes.py` restates the same bound but is a PR #1 file, so it is left for later. `src/model_context.py` uses `OLLAMA_DEFAULT_PORT`.
 - Left as FINE: `src/visual_report.py` SVG layout geometry, Pydantic `Field` bounds in `src/request_models.py` other than the shared chat bound, WebSocket opcodes and frame limits, sRGB conversion constants, model architecture parameters, file-format magic offsets, port range checks.
 - Verification: checker SAME for every file; pyflakes unchanged; every module imports.
+
+### MB10: agent tools and runtime
+
+- 31 files in `src/agent_tools/` (14) and `src/tools/` plus `src/agent_runtime/` (17). Not touched: `src/agent_tools/__init__.py`, `src/agent_runtime/budgets.py` (PR #1), `src/agent_tools/web_tools_prewave3.py` (F8).
+- Cross-file owners: `src/agent_tools/ocr_engine.py` owns `OCR_DEFAULT_MIN_CONFIDENCE` and `OCR_MAX_RESULTS` (media tools import them); `src/agent_runtime/resources.py` owns `MAX_LAUNCH_RUNTIME_SECONDS` (process resources import it, since launch validation compares the two); `src/tools/cookbook.py` uses `OLLAMA_DEFAULT_PORT`; `src/tools/system.py` uses `DEFAULT_SKILL_CONFIDENCE` through its existing lazy import.
+- Named: web search/fetch/PDF/YouTube timeouts and caps, ffmpeg/ffprobe timeouts and frame-sampling values, OCR and PDF page caps, JPEG qualities, document repair-hint limits, bridge and host-shell timeouts, editor bridge waits, cookbook state/launch/tail/Hugging Face timeouts and limits, calendar and notes defaults, research and search caps.
+- Candidate owners not done: reminder-dedup scan limit 25 (calendar and notes tools), API token size 32 (admin tools and API token routes), 10000-char chat response cap (session and model-interaction tools).
+- Findings (values unchanged): agent-tool API tokens lack the `ody_` prefix and owner that route-created tokens have; web search reports a fixed `elapsed_s: 30`; percent-decoding passes are 4 in `owned_resources` and 3 in `system.do_app_api`; two cookbook command previews disagree on `>` vs `>=` 140 for the ellipsis; several error texts restate limits that are now constants.
+- Verification: checker SAME, pyflakes unchanged, every module imports. Candidates for changed files: agent tools 345 → 175.
+
+### MB11: MCP servers
+
+- 4 files: `image_gen_server.py`, `memory_server.py`, `rag_server.py`, `email_server.py` (reusing the MB1 block).
+- Cross-file owner: `email_server.py` now imports `DEFAULT_IMAP_PORT` and `DEFAULT_SMTP_PORT` from `src.constants`; the implicit-TLS IMAP port, STARTTLS port and legacy fallback port get their own names.
+- Candidate owners not done: default image size `"1024x1024"` and size sets (AI interaction, gallery routes, image server); memory search threshold 0.05 and cap 20 (four files); AI reply temperature 0.7 / 1024 tokens (email server, pollers, routes).
+- Findings (unchanged): in `email_server.py` the `SCHEDULED_EMAILS_DB` import fallback uses `DATA_DIR` before it is assigned (dormant); the image server's "timed out (300s)" text is not tied to its timeout constant.
+- Verification: checker SAME, pyflakes unchanged, every module imports.
+
+### MB12: llm_core, clean_agent_preview, builtin_actions
+
+- `src/llm_core.py` (44 names: degenerate-stream guard, httpx pool limits, response cache, local router and MLX sampling, Anthropic settings, context-recovery attempts and trim fractions; `OLLAMA_DEFAULT_PORT`), `src/clean_agent_preview.py` (about 90: truncation lengths, editor batch size, browser loop guards, per-renderer list defaults, preview HTTP timeouts, token caps, wall-time bounds, history compaction caps, recovery limits), `src/builtin_actions.py` (63: task deferral, subprocess timeouts, memory consolidation, auto-translate, calendar classification, sender signatures, email urgency settings).
+- Candidate owner not done: agent round ceiling 200 (`clean_agent_preview`, `routes/auth_routes.py` (PR #1), `src/settings.py` comment). The email urgency tier scale (0–3) is a stored vocabulary and moves to MB14.
+- Findings (unchanged): some user-facing strings restate constants ("truncated at 8000 characters", "at most 12 high-impact suggestions", `ConnectTimeout=10`).
+- Verification: checker SAME, pyflakes unchanged, every module imports. Candidates: llm_core 105 → 60, clean_agent_preview 167 → 54, builtin_actions 112 → 34.
+
+### MB13: agent_loop
+
+- `src/agent_loop.py`, whole file in one pass: 165 private constants in one grouped block after the imports, about 200 sites. Groups: explicit-request parser defaults, client runtime context limits, tool-output summary caps, recent-context lookbacks, skill injection, media/web/artifact recovery, per-call LLM settings, route trimming budgets, loop guards and nudge caps. `11434` uses `OLLAMA_DEFAULT_PORT`.
+- Findings (unchanged): the artifact-completion nudge cap is 3 at four sites but 2 on the unchanged-tool-result path (kept as two names); synthesis fallback calls use differing temperatures and token caps for similar jobs.
+- Left as FINE: one-off intent-classification heuristics and ranking weights, clip pairs derived arithmetically (317/320, 3197/3200), calendar arithmetic, regex groups, `// 4` token estimates. `get_setting` fallbacks left for F11.
+- Verification: checker SAME, pyflakes unchanged, module imports. Candidates 484 → 287.
