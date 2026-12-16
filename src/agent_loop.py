@@ -160,6 +160,8 @@ _EMAIL_READ_EVIDENCE_BODY_CHARS = 6000
 _EMAIL_ACCOUNTS_SUMMARY_MAX_ITEMS = 8
 _WEB_FETCH_SUMMARY_BODY_CHARS = 600
 _LIST_MODELS_MAX_LINES = 24
+# web_search text cap for router models and small context windows only
+# (see _should_compact_web_search_for_model); other models get full output.
 _WEB_SEARCH_MODEL_TEXT_MAX_CHARS = 3200
 # Recent-context lookback windows and lengths.
 _NETWORK_RECOVERY_EVENT_LOOKBACK = 6
@@ -223,7 +225,6 @@ _DIRECT_ANSWER_MAX_TOKENS = 128
 _VERIFIER_TEMPERATURE = 0.0
 _VERIFIER_MAX_TOKENS = 600
 _VERIFIER_TIMEOUT_SECONDS = 60
-_SYNTHESIS_TIMEOUT_SECONDS = 60
 _SYNTHESIS_MIN_TIMEOUT_SECONDS = 90
 _SYNTHESIS_MAX_RETRIES = 1
 _MALFORMED_SYNTHESIS_TEMPERATURE = 0.0
@@ -231,7 +232,9 @@ _MALFORMED_SYNTHESIS_MAX_TOKENS = 4096
 _SALVAGE_SYNTHESIS_TEMPERATURE = 0.3
 _SALVAGE_SYNTHESIS_MAX_TOKENS = 4096
 _ARTIFACT_BODY_SYNTHESIS_TEMPERATURE = 0.0
-_ARTIFACT_BODY_SYNTHESIS_MAX_TOKENS = 2048
+# Floor for artifact-body recovery; the run's max_tokens is used when larger
+# (a full rewrite must not be capped at 2048), still fitted to the route context.
+_ARTIFACT_BODY_SYNTHESIS_MIN_TOKENS = 2048
 _EXHAUSTION_SYNTHESIS_TEMPERATURE = 0.2
 _EXHAUSTION_SYNTHESIS_MIN_TOKENS = 256
 _EXHAUSTION_SYNTHESIS_MAX_TOKENS = 2048
@@ -16380,6 +16383,44 @@ def _append_tool_results(
         messages.append(result_message)
 
 
+def _fallback_synthesis_timeout_seconds(stream_timeout) -> int:
+    """Timeout for fallback synthesis calls: the agent stream timeout, floored."""
+    try:
+        value = int(stream_timeout or 0)
+    except (TypeError, ValueError):
+        value = 0
+    return max(_SYNTHESIS_MIN_TIMEOUT_SECONDS, value)
+
+
+def _artifact_body_synthesis_max_tokens(max_tokens) -> int:
+    """Output budget for artifact-body recovery: the run's budget, floored.
+
+    The caller still fits the result to the route's context window.
+    """
+    try:
+        value = int(max_tokens or 0)
+    except (TypeError, ValueError):
+        value = 0
+    return max(value, _ARTIFACT_BODY_SYNTHESIS_MIN_TOKENS)
+
+
+def _should_compact_web_search_for_model(router_model: bool, context_length: int) -> bool:
+    """Return whether web_search output should be compacted for the model.
+
+    Compaction exists for small router models that get distracted by long
+    fetched page bodies. Larger models need that page content to answer, so
+    only the Odysseus Qwen/tool-router routes and small context windows get
+    the compact view; every other model sees the full fetched output.
+    """
+    if router_model:
+        return True
+    try:
+        window = int(context_length or 0)
+    except (TypeError, ValueError):
+        window = 0
+    return 0 < window <= _SMALL_CONTEXT_WINDOW_TOKENS
+
+
 def _compact_web_search_tool_text_for_model(text: str, max_chars: int = _WEB_SEARCH_MODEL_TEXT_MAX_CHARS) -> str:
     """Return a compact evidence view for the model's post-search round.
 
@@ -30405,7 +30446,7 @@ async def stream_agent_loop(
                                 _synth_messages,
                                 None,
                             ),
-                            timeout=_SYNTHESIS_TIMEOUT_SECONDS,
+                            timeout=_fallback_synthesis_timeout_seconds(agent_stream_timeout),
                         )
                         _raw_text = _raw or ""
                         _synth = _visible_response_text(_raw_text)
@@ -32499,7 +32540,7 @@ async def stream_agent_loop(
                                 headers=headers,
                                 temperature=_ARTIFACT_BODY_SYNTHESIS_TEMPERATURE,
                                 max_tokens=fit_output_token_budget(
-                                    min(max_tokens, _ARTIFACT_BODY_SYNTHESIS_MAX_TOKENS),
+                                    _artifact_body_synthesis_max_tokens(max_tokens),
                                     _last_route_context_length or context_length,
                                     _synthesis_messages,
                                     None,
@@ -36128,6 +36169,10 @@ async def stream_agent_loop(
             model_formatted = (
                 _compact_web_search_tool_text_for_model(formatted)
                 if block.tool_type == "web_search"
+                and _should_compact_web_search_for_model(
+                    _ody_qwen_finetune_model or _qwen38_tool_router,
+                    _last_route_context_length or context_length,
+                )
                 else formatted
             )
             tool_results.append(formatted)
@@ -37728,6 +37773,14 @@ async def stream_agent_loop(
         # bottom-of-loop flag missed those).
         _exhausted_rounds = True
 
+    # Post-loop fallback syntheses get the same budget as the in-loop
+    # synthesis calls: the agent stream timeout, never below the minimum.
+    # Read the setting again because the loop may not have assigned
+    # ``agent_stream_timeout`` on every path.
+    _final_synthesis_timeout = _fallback_synthesis_timeout_seconds(
+        get_setting("agent_stream_timeout_seconds", 300)
+    )
+
     # If the loop hit the round cap while still working, tell the client so it
     # can show a "Continue" affordance instead of the turn just stopping.
     if _exhausted_rounds and _round_limit is not None:
@@ -37819,7 +37872,7 @@ async def stream_agent_loop(
                 headers=headers,
                 temperature=_EXHAUSTION_SYNTHESIS_TEMPERATURE,
                 max_tokens=max(_EXHAUSTION_SYNTHESIS_MIN_TOKENS, min(int(max_tokens or _EXHAUSTION_SYNTHESIS_MAX_TOKENS), _EXHAUSTION_SYNTHESIS_MAX_TOKENS)),
-                timeout=_SYNTHESIS_TIMEOUT_SECONDS,
+                timeout=_final_synthesis_timeout,
                 max_retries=_SYNTHESIS_MAX_RETRIES,
                 thinking_mode="off",
             )
@@ -38026,7 +38079,14 @@ async def stream_agent_loop(
                 _last_web_search_output = _retry_output
                 full_response = ""
                 _retry_formatted = format_tool_result(_retry_desc, _retry_result)
-                _retry_model_formatted = _compact_web_search_tool_text_for_model(_retry_formatted)
+                _retry_model_formatted = (
+                    _compact_web_search_tool_text_for_model(_retry_formatted)
+                    if _should_compact_web_search_for_model(
+                        _ody_qwen_finetune_model or _qwen38_tool_router,
+                        _last_route_context_length or context_length,
+                    )
+                    else _retry_formatted
+                )
                 _retry_record = {
                     "tool_name": "web_search",
                     "desc": _retry_desc,
@@ -38105,7 +38165,7 @@ async def stream_agent_loop(
                 headers=headers,
                 temperature=_WEB_SUMMARY_SYNTHESIS_TEMPERATURE,
                 max_tokens=max_tokens,
-                timeout=_SYNTHESIS_TIMEOUT_SECONDS,
+                timeout=_final_synthesis_timeout,
             )
             _web_model_summary = _visible_response_text(
                 strip_tool_blocks(_raw or "")
@@ -38188,7 +38248,7 @@ async def stream_agent_loop(
                     headers=headers,
                     temperature=_EMAIL_SYNTHESIS_TEMPERATURE,
                     max_tokens=min(max_tokens, _EMAIL_SYNTHESIS_MAX_TOKENS),
-                    timeout=_SYNTHESIS_TIMEOUT_SECONDS,
+                    timeout=_final_synthesis_timeout,
                 )
                 _email_synth = _strip_think_blocks(
                     strip_tool_blocks(_email_synth_raw or "")
