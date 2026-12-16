@@ -166,3 +166,10 @@ Replacing the runtime `os.name` check with `core.platform_compat.IS_WINDOWS` is 
 - Findings (unchanged): the artifact-completion nudge cap is 3 at four sites but 2 on the unchanged-tool-result path (kept as two names); synthesis fallback calls use differing temperatures and token caps for similar jobs.
 - Left as FINE: one-off intent-classification heuristics and ranking weights, clip pairs derived arithmetically (317/320, 3197/3200), calendar arithmetic, regex groups, `// 4` token estimates. `get_setting` fallbacks left for F11.
 - Verification: checker SAME, pyflakes unchanged, module imports. Candidates 484 → 287.
+
+### Test run after MB13
+
+- Full suite (`pytest -n 4`, 20,625 tests) on the branch and on the baseline `a4b9289` in this container: baseline 207 failed / 20,191 passed; branch 206 failed / 20,192 passed, with no test failing on the branch that passes on the baseline. The shared failures are environmental here (no `node_modules` for browser tests, outbound network blocked).
+- Seven tests pinned literal source text that is now a named constant (for example `"usable_vram = vram_gb * 0.90" in source`). Each now asserts the new expression and the constant's value, so the pinned number is still checked.
+- `scripts/generate_env_reference.py` now renders `str(NAMED_NUMBER)` env defaults as the string they evaluate to, so `website/configuration-reference.md` is unchanged.
+- Findings from two read-only audits (squashed limits, split values) are in [FINDINGS.md](FINDINGS.md), grouped into the five categories the owner asked for.

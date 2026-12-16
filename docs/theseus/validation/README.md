@@ -6,6 +6,7 @@ Retain baseline results, regression evidence, integration checks and performance
 
 - [Magic Begone baseline inventory](phase-1-magic-begone/INVENTORY.md) (audit only, `a4b9289`) and its [scanner](phase-1-magic-begone/scan.py)
 - [Magic Begone implementation plan](phase-1-magic-begone/PLAN.md) and its [extraction checker](phase-1-magic-begone/verify_extraction.py)
+- [Magic Begone findings](phase-1-magic-begone/FINDINGS.md): duplicated definitions, implicit contracts, buried configuration, inconsistent values and latent bugs
 
 ## Historical evidence
 
