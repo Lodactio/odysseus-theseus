@@ -100,6 +100,14 @@ Replacing the runtime `os.name` check with `core.platform_compat.IS_WINDOWS` is 
 - Scanner, changed files only: non-FINE numeric candidates 443 → 251.
 - Verification: checker SAME for all files (it now resolves relative imports and accepts read-only dict constants); pyflakes unchanged; every module imports.
 
+### MB8a: routes, part 1
+
+- 33 route files plus `src/constants.py`: email routes, helpers and pollers, device flow, sessions, tasks, research, shell, documents, history, memory, notes, hwfit, codex and the smaller route modules get per-file constants.
+- Cross-file owners: `src/constants.py` owns `DEFAULT_IMAP_PORT` and `DEFAULT_SMTP_PORT` (`core/database.py` and the email routes import them); `routes/device_flow.py` owns the poll interval, slow-down step and code lifetime (Copilot and ChatGPT subscription routes import them); research request bounds come from `src.deep_research`; skills and backup routes import `DEFAULT_SKILL_CONFIDENCE`.
+- Not changed: `routes/chat_routes.py` and `routes/auth_routes.py` (PR #1 files).
+- Scanner, changed files only: non-FINE numeric candidates 425 → 110.
+- Verification: checker SAME for every file; pyflakes unchanged apart from a shifted line number; every module imports.
+
 ### MB8b: routes, part 2
 
 - 7 files: `model_routes.py`, `cookbook_routes.py`, `cookbook_helpers.py`, `cookbook/endpoint_registration.py`, `chat_helpers.py`, `calendar_routes.py`, `editor_agent_routes.py`.
