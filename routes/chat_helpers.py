@@ -30,6 +30,27 @@ logger = logging.getLogger(__name__)
 _INVISIBLE_RESPONSE_CHARS = "\u2063\u200b\u200c\u200d\ufeff"
 
 
+# A run is complex enough for automatic skill extraction with this many tool
+# calls, or with fewer calls spread over enough rounds.
+_SKILL_MIN_TOOL_CALLS = 4
+_SKILL_MIN_ROUNDS = 5
+_SKILL_MIN_TOOL_CALLS_OVER_ROUNDS = 3
+# Session auto-title: LLM call settings and the longest title accepted.
+_FALLBACK_TITLE_MAX_WORDS = 6
+_TITLE_TEMPERATURE = 0.3
+_SPEC_TITLE_MAX_TOKENS = 32
+_SPEC_TITLE_TIMEOUT_SECONDS = 20
+_TITLE_MAX_TOKENS = 64
+_TITLE_TIMEOUT_SECONDS = 15
+_MAX_TITLE_CHARS = 80
+# Waiting for a session stream to go idle before background work.
+_TITLE_STREAM_WAIT_SECONDS = 30.0
+_STREAM_POLL_SECONDS = 0.25
+_STREAM_SETTLE_SECONDS = 0.5
+_EXTRACTION_MAX_WAIT_SECONDS = 120.0
+_MEMORY_EXTRACT_EVERY_N_MESSAGES = 4
+
+
 def youtube_prefetch_sources(message: str, transcripts: list) -> list[dict[str, str]]:
     """Expose successful automatic YouTube acquisition as answer provenance."""
     evidence = "\n".join(str(item or "") for item in transcripts)
@@ -57,7 +78,7 @@ def youtube_prefetch_sources(message: str, transcripts: list) -> list[dict[str, 
 
 def _skill_run_is_complex(agent_rounds: int, agent_tool_calls: int) -> bool:
     """Keep one-off TUI edit loops out of automatic skill extraction."""
-    return agent_tool_calls >= 4 or (agent_rounds >= 5 and agent_tool_calls >= 3)
+    return agent_tool_calls >= _SKILL_MIN_TOOL_CALLS or (agent_rounds >= _SKILL_MIN_ROUNDS and agent_tool_calls >= _SKILL_MIN_TOOL_CALLS_OVER_ROUNDS)
 
 
 def clean_repeated_assistant_content(text: object) -> str:
@@ -533,7 +554,7 @@ def needs_auto_name(name: str) -> bool:
     return False
 
 
-def fallback_session_title(text: str, *, max_words: int = 6) -> str:
+def fallback_session_title(text: str, *, max_words: int = _FALLBACK_TITLE_MAX_WORDS) -> str:
     words = re.findall(r"[A-Za-z0-9@._'-]+", text)
     if not words:
         return "New chat"
@@ -612,10 +633,10 @@ async def auto_name_session(session_manager, sess):
                         {"role": "system", "content": "Generate a short title (3-6 words, no quotes) for a conversation that starts with this message. Reply with ONLY the title, nothing else. Do NOT include any thinking, reasoning, or explanation \u2014 just the title."},
                         {"role": "user", "content": first_msg},
                     ],
-                    temperature=0.3,
-                    max_tokens=32,
+                    temperature=_TITLE_TEMPERATURE,
+                    max_tokens=_SPEC_TITLE_MAX_TOKENS,
                     headers=title_headers,
-                    timeout=20,
+                    timeout=_SPEC_TITLE_TIMEOUT_SECONDS,
                     thinking_mode="off",
                 )
             except Exception as e:
@@ -624,7 +645,7 @@ async def auto_name_session(session_manager, sess):
             title = str(title or "").strip().strip('"\'').strip()
             from src.text_helpers import strip_think
             title = strip_think(title, prose=False, prompt_echo=False)
-            if not title or len(title) >= 80 or "\n" in title:
+            if not title or len(title) >= _MAX_TITLE_CHARS or "\n" in title:
                 title = fallback_session_title(first_msg)
             session_manager.update_session_name(sess.id, title)
             logger.info(f"Auto-named spec session {sess.id}: {title}")
@@ -703,10 +724,10 @@ async def auto_name_session(session_manager, sess):
                     {"role": "system", "content": "Generate a short title (3-6 words, no quotes) for a conversation that starts with this message. Reply with ONLY the title, nothing else. Do NOT include any thinking, reasoning, or explanation — just the title."},
                     {"role": "user", "content": first_msg},
                 ],
-                temperature=0.3,
-                max_tokens=64,
+                temperature=_TITLE_TEMPERATURE,
+                max_tokens=_TITLE_MAX_TOKENS,
                 headers=t_headers,
-                timeout=15,
+                timeout=_TITLE_TIMEOUT_SECONDS,
                 reasoning_effort=title_effort,
                 thinking_mode=None if title_effort else "off",
             )
@@ -719,7 +740,7 @@ async def auto_name_session(session_manager, sess):
         # via the central helper.
         from src.text_helpers import strip_think
         title = strip_think(title, prose=False, prompt_echo=False)
-        if not title or len(title) >= 80 or "\n" in title:
+        if not title or len(title) >= _MAX_TITLE_CHARS or "\n" in title:
             fallback = fallback_session_title(first_msg)
             session_manager.update_session_name(sess.id, fallback)
             logger.info(
@@ -741,12 +762,12 @@ async def auto_name_session_after_stream(session_id: str, session_manager, sess)
     """Delay chat title generation until the first response stream is settled."""
     try:
         waited = 0.0
-        while _is_session_stream_active(session_id) and waited < 30.0:
-            await asyncio.sleep(0.25)
-            waited += 0.25
+        while _is_session_stream_active(session_id) and waited < _TITLE_STREAM_WAIT_SECONDS:
+            await asyncio.sleep(_STREAM_POLL_SECONDS)
+            waited += _STREAM_POLL_SECONDS
         # Let the final SSE chunk/message_saved bookkeeping clear before any
         # title model call can contend with the user's visible response.
-        await asyncio.sleep(0.5)
+        await asyncio.sleep(_STREAM_SETTLE_SECONDS)
         try:
             sess = session_manager.get_session(session_id)
         except Exception as e:
@@ -1784,7 +1805,7 @@ def _is_session_stream_active(session_id: str) -> bool:
         return False
 
 
-async def _run_extraction_jobs_sequentially(session_id: str, jobs: list, max_wait_s: float = 120.0):
+async def _run_extraction_jobs_sequentially(session_id: str, jobs: list, max_wait_s: float = _EXTRACTION_MAX_WAIT_SECONDS):
     """Run queued background-extraction coroutines one at a time, only once
     no chat completion is actively streaming for this session.
 
@@ -1801,7 +1822,7 @@ async def _run_extraction_jobs_sequentially(session_id: str, jobs: list, max_wai
     # almost always already has by the time this task gets scheduled — this
     # is a small safety margin, not the primary mechanism).
     waited = 0.0
-    poll = 0.25
+    poll = _STREAM_POLL_SECONDS
     while _is_session_stream_active(session_id) and waited < max_wait_s:
         await asyncio.sleep(poll)
         waited += poll
@@ -1861,7 +1882,7 @@ def run_post_response_tasks(
 
     # Memory extraction — only every 4th message pair to avoid excess LLM calls
     _msg_count = len(sess.history) if hasattr(sess, 'history') else 0
-    _should_extract = (_msg_count >= 4) and (_msg_count % 4 == 0)
+    _should_extract = (_msg_count >= _MEMORY_EXTRACT_EVERY_N_MESSAGES) and (_msg_count % _MEMORY_EXTRACT_EVERY_N_MESSAGES == 0)
     _chat_memory_extract = getattr(sess, "memory_extraction_enabled", True) is not False
     if allow_background_extraction and not incognito and not compare_mode and _chat_memory_extract and _should_extract and uprefs.get("auto_memory", True):
         from services.memory.memory_extractor import extract_and_store

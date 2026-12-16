@@ -61,8 +61,11 @@ def _is_literal_expr(node: ast.AST) -> bool:
         return all(k is not None and _is_literal_expr(k) for k in node.keys) and all(
             _is_literal_expr(v) for v in node.values)
     if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
-            and node.func.id == "frozenset" and len(node.args) == 1 and not node.keywords):
+            and node.func.id in ("frozenset", "str") and len(node.args) == 1 and not node.keywords):
         return _is_literal_expr(node.args[0])
+    if isinstance(node, ast.Name):
+        # Another named constant; resolved before comparison.
+        return _is_constant_name(node.id)
     return False
 
 
@@ -181,6 +184,26 @@ class _StrOfNumber(ast.NodeTransformer):
         return node
 
 
+class _FoldFString(ast.NodeTransformer):
+    """An f-string field holding an inlined str or int constant, with no
+    conversion or format spec, renders as that constant's text."""
+
+    def visit_JoinedStr(self, node: ast.JoinedStr):
+        self.generic_visit(node)
+        parts: list[ast.AST] = []
+        for value in node.values:
+            if (isinstance(value, ast.FormattedValue) and value.conversion == -1
+                    and value.format_spec is None and isinstance(value.value, ast.Constant)
+                    and type(value.value.value) in (str, int)):
+                value = ast.Constant(value=str(value.value.value))
+            if parts and isinstance(value, ast.Constant) and isinstance(parts[-1], ast.Constant):
+                parts[-1] = ast.Constant(value=parts[-1].value + value.value)
+            else:
+                parts.append(value)
+        node.values = parts
+        return node
+
+
 class _CanonicalMembership(ast.NodeTransformer):
     """`x in ("a", "b")`, `x in {"b", "a"}` and `x in frozenset({...})` test the
     same membership when x is a str, so compare them as one sorted set.
@@ -208,18 +231,37 @@ def normalized_pair(old_src: str, new_src: str, rel: str | None = None) -> tuple
     imported = _imported_constants(new_tree, old_names, old_constants, rel)
     values.update(imported)
     moved = {k for k in imported if k in old_constants}
-    if moved:
-        _strip_definitions(old_tree, moved)
-        old_tree = _Inline({k: old_constants[k] for k in moved}).visit(old_tree)
+    # A constant the new file no longer mentions at all was moved under a new
+    # name (for example a private `_X` replaced by an imported owner `X`).
+    new_names = _names_in(new_tree)
+    moved |= {k for k in old_constants if k not in new_names}
+    # An existing constant now also used where its literal stood: inline it on
+    # both sides when its value is unchanged.
+    new_constants = _module_constants(new_tree)
+    kept = {k: v for k, v in old_constants.items()
+            if k in new_constants and k not in values and k not in moved
+            and ast.dump(v) == ast.dump(new_constants[k])}
+    values.update(kept)
+    old_values = {k: old_constants[k] for k in moved | set(kept)}
+    for _ in range(len(old_values)):
+        old_values = {k: _Inline(old_values).visit(copy.deepcopy(v)) for k, v in old_values.items()}
+    if old_values:
+        _strip_definitions(old_tree, set(old_values))
+        old_tree = _Inline(old_values).visit(old_tree)
     # Resolve constants defined in terms of other new constants.
     for _ in range(len(values)):
         values = {k: _Inline(values).visit(copy.deepcopy(v)) for k, v in values.items()}
     _strip_definitions(new_tree, set(values))
     new_tree = _Inline(values).visit(new_tree)
     new_tree = _StrOfNumber().visit(new_tree)
+    old_tree = _FoldFString().visit(old_tree)
+    new_tree = _FoldFString().visit(new_tree)
     old_tree = _CanonicalMembership().visit(old_tree)
     new_tree = _CanonicalMembership().visit(new_tree)
-    return ast.dump(old_tree), ast.dump(new_tree)
+    return ast.dump(old_tree, indent=1), ast.dump(new_tree, indent=1)
+
+
+SHOW = False
 
 
 def check(base: str, files: list[str]) -> list[str]:
@@ -237,6 +279,10 @@ def check(base: str, files: list[str]) -> list[str]:
         else:
             print(f"DIFF  {rel}")
             differing.append(rel)
+            if SHOW:
+                import difflib
+                sys.stdout.writelines(list(difflib.unified_diff(
+                    old_dump.splitlines(True), new_dump.splitlines(True), n=6))[:120])
     return differing
 
 
@@ -244,7 +290,10 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("files", nargs="*")
     parser.add_argument("--base", default="HEAD")
+    parser.add_argument("--show", action="store_true", help="print the AST difference")
     args = parser.parse_args(argv)
+    global SHOW
+    SHOW = args.show
     files = args.files or [
         f for f in _git("diff", "--name-only", args.base, "--", "*.py").split()
         if os.path.isfile(os.path.join(REPO_ROOT, f)) and not f.startswith("docs/")

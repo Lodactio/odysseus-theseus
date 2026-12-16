@@ -17,7 +17,7 @@ from pathlib import Path
 from fastapi import APIRouter, HTTPException, Request, Depends
 
 from src.auth_helpers import require_user
-from src.constants import COOKBOOK_STATE_FILE
+from src.constants import COOKBOOK_STATE_FILE, OLLAMA_DEFAULT_PORT
 from core.optional_json import read_optional_json
 from pydantic import BaseModel
 
@@ -66,7 +66,7 @@ from routes.cookbook_helpers import (
     _append_llama_server_shim_definition_lines,
     _append_llama_server_shim_reconciliation_lines,
     _append_llama_server_finalization_lines,
-    ModelDownloadRequest, ServeRequest,
+    ModelDownloadRequest, ServeRequest, TMUX_HISTORY_LIMIT,
 )
 
 _HF_TOKEN_STATUS_SNIPPET = (
@@ -77,6 +77,54 @@ _HF_TOKEN_STATUS_SNIPPET = (
     'Add one in Odysseus Cookbook -> Settings -> HuggingFace Token."; '
     'fi'
 )
+
+
+# SGLang --mem-fraction-static: values below this floor (or unset) are raised
+# to the replacement value.
+_SGLANG_MIN_MEM_FRACTION = 0.76
+_SGLANG_REPLACEMENT_MEM_FRACTION = "0.80"
+# SSH setup and test commands.
+_SSH_ERROR_DETAIL_CHARS = 500
+_SSH_TEST_TIMEOUT_SECONDS = 8
+_SSH_CONNECT_TIMEOUT_SECONDS = 5
+_REMOTE_OS_PROBE_TIMEOUT_SECONDS = 10
+_REMOTE_SETUP_TIMEOUT_SECONDS = 120
+# Hugging Face download worker count, lower when hf_transfer is disabled.
+_HF_DOWNLOAD_WORKERS = 8
+_HF_DOWNLOAD_WORKERS_WITHOUT_TRANSFER = 4
+# Serve/download launch steps.
+_SCP_LAUNCH_TIMEOUT_SECONDS = 60
+_SSH_LAUNCH_TIMEOUT_SECONDS = 60
+_TMUX_LAUNCH_TIMEOUT_SECONDS = 30
+# Serve-ready watchdog: seconds slept before each check (cumulative 25 s, 60 s,
+# 2 min, 5 min).
+_READY_WATCHDOG_WAITS_SECONDS = [25, 35, 60, 180]
+# How many ports above the Ollama default to try when picking a free one.
+_OLLAMA_PORT_SEARCH_SPAN = 10
+# GPU probes: default command timeout, and the free-memory fraction below
+# which a GPU is reported busy, per probe path.
+_GPU_QUERY_TIMEOUT_SECONDS = 8
+_AMD_BUSY_FREE_FRACTION = 0.85
+_APPLE_BUSY_FREE_FRACTION = 0.2
+_NVIDIA_BUSY_FREE_FRACTION = 0.5
+_APPLE_FALLBACK_BUSY_FREE_FRACTION = 0.5
+# Short-lived response caches.
+_STATE_GET_CACHE_SECONDS = 1.5
+_TASKS_STATUS_CACHE_SECONDS = 2.0
+# Hugging Face "latest models that fit" search.
+_HF_LATEST_DEFAULT_LIMIT = 10
+_HF_LATEST_POOL_MULTIPLIER = 15
+_HF_LATEST_MIN_POOL = 100
+_HF_API_TIMEOUT_SECONDS = 15
+_VRAM_HEADROOM_FACTOR = 1.3
+_USABLE_VRAM_FRACTION = 0.90
+_OLLAMA_LIBRARY_MAX_MODELS = 80
+# Orphan tmux session adoption and task status polling.
+_ORPHAN_SCAN_TIMEOUT_SECONDS = 6
+_ADOPTED_OUTPUT_TAIL_CHARS = 5000
+_HF_CACHE_PROBE_TIMEOUT_SECONDS = 12
+_TMUX_POLL_TIMEOUT_SECONDS = 4
+_TASK_OUTPUT_SNAPSHOT_CHARS = 12000
 
 
 def _windows_local_pid_record_line(pid_path: Path, ready_path: Path) -> str:
@@ -323,7 +371,7 @@ def _remote_tmux_launch_command(session_id: str, runner: str) -> str:
     return (
         f'{_remote_posix_path_prefix()}{tmux}'
         f'chmod +x {runner_q} && '
-        f'"$ODYSSEUS_TMUX" set-option -g history-limit 100000 2>/dev/null; '
+        f'"$ODYSSEUS_TMUX" set-option -g history-limit {TMUX_HISTORY_LIMIT} 2>/dev/null; '
         f'"$ODYSSEUS_TMUX" new-session -d -s {sid} {runner_exec}'
     )
 
@@ -657,9 +705,9 @@ def setup_cookbook_routes() -> APIRouter:
         except (TypeError, ValueError):
             mem_fraction_num = None
         if mem_fraction in (None, "", "0.90", "0.9") or (
-            mem_fraction_num is not None and mem_fraction_num < 0.76
+            mem_fraction_num is not None and mem_fraction_num < _SGLANG_MIN_MEM_FRACTION
         ):
-            set_flag("--mem-fraction-static", "0.80")
+            set_flag("--mem-fraction-static", _SGLANG_REPLACEMENT_MEM_FRACTION)
         if not has_flag("--reasoning-parser"):
             set_flag("--reasoning-parser", "deepseek-v4")
         if not has_flag("--tool-call-parser"):
@@ -829,7 +877,7 @@ def setup_cookbook_routes() -> APIRouter:
             )
             stdout, stderr = await proc.communicate()
             if proc.returncode != 0:
-                detail = (stderr or stdout).decode("utf-8", errors="replace").strip()[-500:]
+                detail = (stderr or stdout).decode("utf-8", errors="replace").strip()[-_SSH_ERROR_DETAIL_CHARS:]
                 return {"ok": False, "error": detail or "Failed to generate SSH key"}
         safe_chmod(key_path, 0o600)
         safe_chmod(key_path.with_suffix(".pub"), 0o644)
@@ -850,8 +898,8 @@ def setup_cookbook_routes() -> APIRouter:
                 host,
                 ssh_port,
                 "echo ok",
-                timeout=8,
-                connect_timeout=5,
+                timeout=_SSH_TEST_TIMEOUT_SECONDS,
+                connect_timeout=_SSH_CONNECT_TIMEOUT_SECONDS,
                 strict_host_key_checking=False,
             )
         except asyncio.TimeoutError:
@@ -1179,7 +1227,7 @@ def setup_cookbook_routes() -> APIRouter:
                 runner_lines.append(_HF_TOKEN_STATUS_SNIPPET)
             # Wrap the download in a retry loop. Large HF/Ollama transfers can
             # hit transient network failures; both backends resume cached partials.
-            mw = 4 if req.disable_hf_transfer else 8
+            mw = _HF_DOWNLOAD_WORKERS_WITHOUT_TRANSFER if req.disable_hf_transfer else _HF_DOWNLOAD_WORKERS
             runner_lines.append('_max_retries=10; _attempt=0; _ec=0')
             runner_lines.append('while [ $_attempt -lt $_max_retries ]; do')
             runner_lines.append('  _attempt=$((_attempt+1))')
@@ -1254,12 +1302,12 @@ def setup_cookbook_routes() -> APIRouter:
             _, scp_pairs, remote_launch_cmd = launch_spec
             try:
                 for local_file, remote_dest in scp_pairs:
-                    rc, _, stderr_b = await run_scp_async(local_file, remote, remote_dest, req.ssh_port, timeout=60)
+                    rc, _, stderr_b = await run_scp_async(local_file, remote, remote_dest, req.ssh_port, timeout=_SCP_LAUNCH_TIMEOUT_SECONDS)
                     if rc != 0:
                         stderr = stderr_b.decode(errors="replace")
                         logger.error(f"Download scp failed (rc={rc}): {stderr}")
                         return {"ok": False, "error": stderr, "session_id": session_id}
-                rc, _, stderr_b = await run_ssh_command_async(remote, req.ssh_port, remote_launch_cmd, timeout=60)
+                rc, _, stderr_b = await run_ssh_command_async(remote, req.ssh_port, remote_launch_cmd, timeout=_SSH_LAUNCH_TIMEOUT_SECONDS)
                 if rc != 0:
                     stderr = stderr_b.decode(errors="replace")
                     logger.error(f"Download failed (rc={rc}): {stderr}")
@@ -1271,7 +1319,7 @@ def setup_cookbook_routes() -> APIRouter:
                 return {"ok": False, "error": safe_error_message("Remote download launch failed", e, logger=logger), "session_id": session_id}
         else:
             try:
-                rc, _, stderr_b = await run_local_tmux_launch_async(session_id, launch_spec[1], timeout=30)
+                rc, _, stderr_b = await run_local_tmux_launch_async(session_id, launch_spec[1], timeout=_TMUX_LAUNCH_TIMEOUT_SECONDS)
                 if rc != 0:
                     stderr = stderr_b.decode(errors="replace")
                     logger.error(f"Download failed (rc={rc}): {stderr}")
@@ -1507,7 +1555,7 @@ def setup_cookbook_routes() -> APIRouter:
         per-endpoint probe takes over from there.
         """
         # Cumulative wait points: 25 s, 60 s, 2 min, 5 min.
-        _waits = [25, 35, 60, 180]
+        _waits = _READY_WATCHDOG_WAITS_SECONDS
         # Tmux capture-pane equivalent of the polling path used elsewhere in
         # this file. Build it once and reuse on each tick. Skip the watchdog
         # entirely on native-Windows local runs (no tmux). The Windows
@@ -1761,7 +1809,7 @@ def setup_cookbook_routes() -> APIRouter:
         if re.search(r"\bollama\s+serve\b", req.cmd) and "OLLAMA_HOST=" not in req.cmd:
             _ollama_bind_host = "0.0.0.0" if remote else "127.0.0.1"
             _ollama_chosen_port = _pick_free_port_for_ollama(
-                remote, req.ssh_port, start_port=11434, max_offset=10,
+                remote, req.ssh_port, start_port=OLLAMA_DEFAULT_PORT, max_offset=_OLLAMA_PORT_SEARCH_SPAN,
             )
             if _ollama_chosen_port:
                 req.cmd = f"OLLAMA_HOST={_ollama_bind_host}:{_ollama_chosen_port} {req.cmd}"
@@ -2455,11 +2503,11 @@ def setup_cookbook_routes() -> APIRouter:
             _, scp_pairs, remote_launch_cmd = serve_launch_spec
             try:
                 for local_file, remote_dest in scp_pairs:
-                    rc, _, stderr_b = await run_scp_async(local_file, remote, remote_dest, req.ssh_port, timeout=60)
+                    rc, _, stderr_b = await run_scp_async(local_file, remote, remote_dest, req.ssh_port, timeout=_SCP_LAUNCH_TIMEOUT_SECONDS)
                     if rc != 0:
                         stderr = stderr_b.decode(errors="replace")
                         return {"ok": False, "error": stderr, "session_id": session_id}
-                rc, _, stderr_b = await run_ssh_command_async(remote, req.ssh_port, remote_launch_cmd, timeout=60)
+                rc, _, stderr_b = await run_ssh_command_async(remote, req.ssh_port, remote_launch_cmd, timeout=_SSH_LAUNCH_TIMEOUT_SECONDS)
                 if rc != 0:
                     stderr = stderr_b.decode(errors="replace")
                     return {"ok": False, "error": stderr, "session_id": session_id}
@@ -2470,7 +2518,7 @@ def setup_cookbook_routes() -> APIRouter:
                 return {"ok": False, "error": safe_error_message("Remote serve launch failed", e, logger=logger), "session_id": session_id}
         else:
             try:
-                rc, _, stderr_b = await run_local_tmux_launch_async(session_id, serve_launch_spec[1], timeout=30)
+                rc, _, stderr_b = await run_local_tmux_launch_async(session_id, serve_launch_spec[1], timeout=_TMUX_LAUNCH_TIMEOUT_SECONDS)
                 if rc != 0:
                     stderr = stderr_b.decode(errors="replace")
                     return {"ok": False, "error": stderr, "session_id": session_id}
@@ -2554,7 +2602,7 @@ def setup_cookbook_routes() -> APIRouter:
         # Detect platform: Windows first (echo %OS% -> Windows_NT), then Termux, then Linux
         platform = "linux"
         try:
-            _, stdout, _ = await run_ssh_command_async(host, port, "echo %OS%", timeout=10)
+            _, stdout, _ = await run_ssh_command_async(host, port, "echo %OS%", timeout=_REMOTE_OS_PROBE_TIMEOUT_SECONDS)
             out = stdout.decode(errors="replace").strip()
             if "Windows_NT" in out:
                 platform = "windows"
@@ -2563,7 +2611,7 @@ def setup_cookbook_routes() -> APIRouter:
                     host,
                     port,
                     "test -d /data/data/com.termux && echo termux || echo linux",
-                    timeout=10,
+                    timeout=_REMOTE_OS_PROBE_TIMEOUT_SECONDS,
                 )
                 platform = stdout2.decode(errors="replace").strip() or "linux"
         except Exception:
@@ -2610,7 +2658,7 @@ def setup_cookbook_routes() -> APIRouter:
             )
 
         try:
-            _, stdout, stderr = await run_ssh_command_async(host, port, setup_script, timeout=120)
+            _, stdout, stderr = await run_ssh_command_async(host, port, setup_script, timeout=_REMOTE_SETUP_TIMEOUT_SECONDS)
             output = stdout.decode(errors="replace") + stderr.decode(errors="replace")
             ok = "OK" in output
             return {"ok": ok, "output": output.strip(), "platform": platform}
@@ -2623,7 +2671,7 @@ def setup_cookbook_routes() -> APIRouter:
 
     # -- GPU availability probe --
 
-    async def _run_nvidia_smi(query: str, host: str | None, ssh_port: str | None, timeout: int = 8):
+    async def _run_nvidia_smi(query: str, host: str | None, ssh_port: str | None, timeout: int = _GPU_QUERY_TIMEOUT_SECONDS):
         """Run nvidia-smi locally or over SSH. Returns (stdout, error_or_None)."""
         try:
             if host:
@@ -2632,7 +2680,7 @@ def setup_cookbook_routes() -> APIRouter:
                     ssh_port,
                     query,
                     timeout=timeout,
-                    connect_timeout=5,
+                    connect_timeout=_SSH_CONNECT_TIMEOUT_SECONDS,
                     strict_host_key_checking=False,
                 )
             else:
@@ -2656,7 +2704,7 @@ def setup_cookbook_routes() -> APIRouter:
             return None, err or "nvidia-smi failed"
         return stdout.decode("utf-8", errors="replace"), None
 
-    async def _run_gpu_shell(cmd_text: str, host: str | None, ssh_port: str | None, timeout: int = 8):
+    async def _run_gpu_shell(cmd_text: str, host: str | None, ssh_port: str | None, timeout: int = _GPU_QUERY_TIMEOUT_SECONDS):
         """Run a small GPU probe shell command locally or over SSH."""
         if not host and IS_WINDOWS:
             return None, "POSIX GPU probe unavailable on native Windows"
@@ -2674,7 +2722,7 @@ def setup_cookbook_routes() -> APIRouter:
                     ssh_port,
                     remote_cmd,
                     timeout=timeout,
-                    connect_timeout=5,
+                    connect_timeout=_SSH_CONNECT_TIMEOUT_SECONDS,
                     strict_host_key_checking=False,
                 )
             else:
@@ -2795,7 +2843,7 @@ def setup_cookbook_routes() -> APIRouter:
                 "index": len(gpus), "name": name, "uuid": entry,
                 "free_mb": free_mb, "total_mb": total_mb, "used_mb": used_mb,
                 "gtt_used_mb": gtt_used_mb,
-                "util_pct": 0, "busy": bool(total_mb and (free_mb / total_mb) < 0.85),
+                "util_pct": 0, "busy": bool(total_mb and (free_mb / total_mb) < _AMD_BUSY_FREE_FRACTION),
                 "processes": [], "backend": _amd_runtime, "source": "amd-sysfs",
                 "unified_memory": unified,
             })
@@ -2849,7 +2897,7 @@ def setup_cookbook_routes() -> APIRouter:
                 "total_mb": total_mb,
                 "used_mb": used_mb,
                 "util_pct": 0,
-                "busy": bool(total_mb and (free_mb / total_mb) < 0.2),
+                "busy": bool(total_mb and (free_mb / total_mb) < _APPLE_BUSY_FREE_FRACTION),
                 "processes": [],
                 "backend": "metal",
                 "source": "apple-vm-stat",
@@ -2912,7 +2960,7 @@ def setup_cookbook_routes() -> APIRouter:
                 gpu_uuid = parts[6]
             except (ValueError, IndexError):
                 continue
-            busy = total_mb > 0 and (free_mb / total_mb) < 0.5
+            busy = total_mb > 0 and (free_mb / total_mb) < _NVIDIA_BUSY_FREE_FRACTION
             uuid_to_idx[gpu_uuid] = idx
             gpus.append({
                 "index": idx, "name": name, "uuid": gpu_uuid,
@@ -2975,7 +3023,7 @@ def setup_cookbook_routes() -> APIRouter:
                             "total_mb": max(0, total_mb),
                             "used_mb": used_mb,
                             "util_pct": 0,
-                            "busy": bool(total_mb and (free_mb / total_mb) < 0.5),
+                            "busy": bool(total_mb and (free_mb / total_mb) < _APPLE_FALLBACK_BUSY_FREE_FRACTION),
                             "processes": [],
                             "backend": "metal",
                             "source": "apple-metal",
@@ -3059,7 +3107,7 @@ def setup_cookbook_routes() -> APIRouter:
                     req.ssh_port,
                     kill_cmd,
                     timeout=5,
-                    connect_timeout=5,
+                    connect_timeout=_SSH_CONNECT_TIMEOUT_SECONDS,
                     strict_host_key_checking=False,
                 )
             elif IS_WINDOWS:
@@ -3102,7 +3150,7 @@ def setup_cookbook_routes() -> APIRouter:
         except Exception:
             mtime = 0.0
         cached = _state_get_cache.get("value")
-        if cached is not None and _state_get_cache.get("mtime") == mtime and now - float(_state_get_cache.get("ts") or 0) < 1.5:
+        if cached is not None and _state_get_cache.get("mtime") == mtime and now - float(_state_get_cache.get("ts") or 0) < _STATE_GET_CACHE_SECONDS:
             return cached
         if _cookbook_state_path.exists():
             try:
@@ -3243,7 +3291,7 @@ def setup_cookbook_routes() -> APIRouter:
     @router.get("/api/cookbook/hf-latest")
     async def hf_latest(
         vram_gb: float = 0,
-        limit: int = 10,
+        limit: int = _HF_LATEST_DEFAULT_LIMIT,
         pipeline: str = "text-generation",
         official_only: bool = False,
         owner: str = Depends(require_user),
@@ -3262,9 +3310,9 @@ def setup_cookbook_routes() -> APIRouter:
         if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", pipeline):
             raise HTTPException(400, "Invalid pipeline filter")
         # Fetch a larger pool so we have enough to filter from (we drop ~80%)
-        pool_size = max(limit * 15, 100)
+        pool_size = max(limit * _HF_LATEST_POOL_MULTIPLIER, _HF_LATEST_MIN_POOL)
         try:
-            async with httpx.AsyncClient(timeout=15, follow_redirects=False) as client:
+            async with httpx.AsyncClient(timeout=_HF_API_TIMEOUT_SECONDS, follow_redirects=False) as client:
                 resp = await client.get(
                     "https://huggingface.co/api/models",
                     params={
@@ -3362,7 +3410,7 @@ def setup_cookbook_routes() -> APIRouter:
             quant_mult = _quant_factor(repo_id, tags)
             est_vram = (est_fp16 * quant_mult) if est_fp16 else None
             # Add 30% headroom for KV cache, activations, etc.
-            needed_vram = (est_vram * 1.3) if est_vram else None
+            needed_vram = (est_vram * _VRAM_HEADROOM_FACTOR) if est_vram else None
 
             if vram_gb > 0:
                 if needed_vram is None:
@@ -3373,7 +3421,7 @@ def setup_cookbook_routes() -> APIRouter:
                 # Leave allocator/runtime headroom instead of treating the
                 # reported total as a safe load budget. This keeps the
                 # official-only list honest on tight GPUs as well.
-                usable_vram = vram_gb * 0.90
+                usable_vram = vram_gb * _USABLE_VRAM_FRACTION
                 if needed_vram > usable_vram:
                     continue
 
@@ -3479,7 +3527,7 @@ def setup_cookbook_routes() -> APIRouter:
             try:
                 ls = subprocess.run(
                     ssh_base + [host, _remote_tmux_command("ls")],
-                    timeout=6, capture_output=True, text=True,
+                    timeout=_ORPHAN_SCAN_TIMEOUT_SECONDS, capture_output=True, text=True,
                 )
             except Exception:
                 continue
@@ -3492,7 +3540,7 @@ def setup_cookbook_routes() -> APIRouter:
                 try:
                     cap = subprocess.run(
                         ssh_base + [host, _remote_tmux_command("capture-pane", "-t", sid, "-p", "-S", "-300")],
-                        timeout=6, capture_output=True, text=True,
+                        timeout=_ORPHAN_SCAN_TIMEOUT_SECONDS, capture_output=True, text=True,
                     )
                     pane = cap.stdout or ""
                 except Exception:
@@ -3503,7 +3551,7 @@ def setup_cookbook_routes() -> APIRouter:
                     try:
                         script = subprocess.run(
                             ssh_base + [host, "cat", f".{sid}_run.sh"],
-                            timeout=6, capture_output=True, text=True,
+                            timeout=_ORPHAN_SCAN_TIMEOUT_SECONDS, capture_output=True, text=True,
                         )
                         script_text = script.stdout or ""
                     except Exception:
@@ -3531,7 +3579,7 @@ def setup_cookbook_routes() -> APIRouter:
                         "type": "download",
                         "status": "completed" if adopted_download_done else "running",
                         "progress": "Download complete" if adopted_download_done else "",
-                        "output": (pane or f"Auto-adopted from orphan tmux download session on {host}.")[-5000:],
+                        "output": (pane or f"Auto-adopted from orphan tmux download session on {host}.")[-_ADOPTED_OUTPUT_TAIL_CHARS:],
                         "ts": int(_t2.time() * 1000),
                         "completedAt": int(_t2.time() * 1000) if adopted_download_done else None,
                         "payload": {
@@ -3565,7 +3613,7 @@ def setup_cookbook_routes() -> APIRouter:
                     pc = subprocess.run(
                         ssh_base + [host, "tmux", "list-panes", "-t", sid,
                                     "-F", "#{pane_current_command}"],
-                        timeout=4, capture_output=True, text=True,
+                        timeout=_TMUX_POLL_TIMEOUT_SECONDS, capture_output=True, text=True,
                     )
                     cur = (pc.stdout or "").strip().splitlines()
                 except Exception:
@@ -3637,7 +3685,7 @@ def setup_cookbook_routes() -> APIRouter:
             token = _load_stored_hf_token()
             if token:
                 headers["Authorization"] = f"Bearer {token}"
-            async with httpx.AsyncClient(timeout=15, follow_redirects=True) as client:
+            async with httpx.AsyncClient(timeout=_HF_API_TIMEOUT_SECONDS, follow_redirects=True) as client:
                 resp = await client.get(url, headers=headers)
                 if resp.status_code != 200:
                     return {"ok": False, "files": [], "error": f"HF API HTTP {resp.status_code}"}
@@ -3741,7 +3789,7 @@ def setup_cookbook_routes() -> APIRouter:
                             if s_low not in sizes:
                                 sizes.append(s_low)
                         models.append({"name": name, "description": desc, "sizes": sizes})
-                        if len(models) >= 80:
+                        if len(models) >= _OLLAMA_LIBRARY_MAX_MODELS:
                             break
                 else:
                     err = f"HTTP {resp.status_code}"
@@ -3969,7 +4017,7 @@ def setup_cookbook_routes() -> APIRouter:
         require_admin(request)
         now = time.monotonic()
         cached = _tasks_status_cache.get("value")
-        if cached is not None and now - float(_tasks_status_cache.get("ts") or 0) < 2.0:
+        if cached is not None and now - float(_tasks_status_cache.get("ts") or 0) < _TASKS_STATUS_CACHE_SECONDS:
             return cached
         inflight = _tasks_status_inflight.get("task")
         if inflight and not inflight.done():
@@ -4033,9 +4081,9 @@ def setup_cookbook_routes() -> APIRouter:
                     if ssh_port and ssh_port != "22":
                         ssh_base.extend(["-p", str(ssh_port)])
                     shell_cmd = " ".join(shlex.quote(x) for x in cmd)
-                    proc = subprocess.run(ssh_base + [remote_host, shell_cmd], timeout=12, capture_output=True)
+                    proc = subprocess.run(ssh_base + [remote_host, shell_cmd], timeout=_HF_CACHE_PROBE_TIMEOUT_SECONDS, capture_output=True)
                 else:
-                    proc = subprocess.run(cmd, timeout=12, capture_output=True)
+                    proc = subprocess.run(cmd, timeout=_HF_CACHE_PROBE_TIMEOUT_SECONDS, capture_output=True)
                 return proc.returncode == 0
             except Exception:
                 return False
@@ -4057,9 +4105,9 @@ def setup_cookbook_routes() -> APIRouter:
                     if ssh_port and ssh_port != "22":
                         ssh_base.extend(["-p", str(ssh_port)])
                     shell_cmd = " ".join(shlex.quote(x) for x in cmd)
-                    proc = subprocess.run(ssh_base + [remote_host, shell_cmd], timeout=12, capture_output=True)
+                    proc = subprocess.run(ssh_base + [remote_host, shell_cmd], timeout=_HF_CACHE_PROBE_TIMEOUT_SECONDS, capture_output=True)
                 else:
-                    proc = subprocess.run(cmd, timeout=12, capture_output=True)
+                    proc = subprocess.run(cmd, timeout=_HF_CACHE_PROBE_TIMEOUT_SECONDS, capture_output=True)
                 return proc.returncode == 0
             except Exception:
                 return False
@@ -4179,7 +4227,7 @@ def setup_cookbook_routes() -> APIRouter:
             local_win_task = (not remote) and IS_WINDOWS
 
             progress_text = ""
-            full_snapshot = (task.get("output") or "")[-12000:] if task_type == "serve" else ""
+            full_snapshot = (task.get("output") or "")[-_TASK_OUTPUT_SNAPSHOT_CHARS:] if task_type == "serve" else ""
             _persisted_terminal = False
 
             if local_win_task:
@@ -4196,7 +4244,7 @@ def setup_cookbook_routes() -> APIRouter:
                     if log_path.exists():
                         full_snapshot = log_path.read_text(
                             encoding="utf-8", errors="replace"
-                        ).strip()[-12000:]
+                        ).strip()[-_TASK_OUTPUT_SNAPSHOT_CHARS:]
                         lines = [l.strip() for l in full_snapshot.split('\n') if l.strip()]
                         progress_text = _pick_download_progress(lines)
                 except Exception:
@@ -4221,10 +4269,10 @@ def setup_cookbook_routes() -> APIRouter:
                     is_alive = False
                     # Keep the persisted output_tail for the UI — it's
                     # what the agent uses to diagnose past failures.
-                    full_snapshot = (task.get("output") or "")[-12000:]
+                    full_snapshot = (task.get("output") or "")[-_TASK_OUTPUT_SNAPSHOT_CHARS:]
                 else:
                     try:
-                        alive = subprocess.run(check_cmd, timeout=4, capture_output=True)
+                        alive = subprocess.run(check_cmd, timeout=_TMUX_POLL_TIMEOUT_SECONDS, capture_output=True)
                         is_alive = alive.returncode == 0
                     except Exception:
                         is_alive = False
@@ -4234,7 +4282,7 @@ def setup_cookbook_routes() -> APIRouter:
                     # lags with hf_transfer). Falls back to the true last line otherwise.
                     if is_alive:
                         try:
-                            cap = subprocess.run(capture_cmd, timeout=4, capture_output=True, text=True)
+                            cap = subprocess.run(capture_cmd, timeout=_TMUX_POLL_TIMEOUT_SECONDS, capture_output=True, text=True)
                             if cap.returncode == 0:
                                 full_snapshot = cap.stdout.strip()
                                 lines = [l.strip() for l in full_snapshot.split('\n') if l.strip()]

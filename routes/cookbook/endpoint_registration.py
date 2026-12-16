@@ -5,13 +5,13 @@ import logging
 import uuid
 
 from routes.cookbook_helpers import ServeRequest
+from src.constants import OLLAMA_DEFAULT_PORT
 
 logger = logging.getLogger(__name__)
 
 
 # Default ports when the launch command does not name one.
 _DIFFUSION_SERVER_DEFAULT_PORT = 8100
-_OLLAMA_DEFAULT_PORT = 11434
 _LLAMA_SERVER_DEFAULT_PORT = 8080
 _PROBE_TIMEOUT_SECONDS = 5
 
@@ -143,7 +143,7 @@ def _auto_register_llm_endpoint(
     elif ollama_host_match:
         port = int(ollama_host_match.group(1))
     elif "ollama" in req.cmd:
-        port = _OLLAMA_DEFAULT_PORT
+        port = OLLAMA_DEFAULT_PORT
     else:
         port = _LLAMA_SERVER_DEFAULT_PORT  # llama.cpp's llama-server default — the Apple Silicon path
 

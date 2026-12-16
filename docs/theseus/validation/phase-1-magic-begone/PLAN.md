@@ -99,3 +99,14 @@ Replacing the runtime `os.name` check with `core.platform_compat.IS_WINDOWS` is 
 - Not changed: `get_setting(...)` literal fallbacks; recorded as new finding F11 and deferred.
 - Scanner, changed files only: non-FINE numeric candidates 443 → 251.
 - Verification: checker SAME for all files (it now resolves relative imports and accepts read-only dict constants); pyflakes unchanged; every module imports.
+
+### MB8b: routes, part 2
+
+- 7 files: `model_routes.py`, `cookbook_routes.py`, `cookbook_helpers.py`, `cookbook/endpoint_registration.py`, `chat_helpers.py`, `calendar_routes.py`, `editor_agent_routes.py`.
+- Cross-file owners: `src/constants.py` now owns `OLLAMA_DEFAULT_PORT = 11434` (model routes, cookbook routes and helpers, endpoint registration; the string form `"11434"` in `cookbook_helpers.py` is `str(OLLAMA_DEFAULT_PORT)`). `cookbook_helpers.py` owns `TMUX_HISTORY_LIMIT`, which the tmux launch command in `cookbook_routes.py` now interpolates.
+- Named: model-list refresh bounds and per-category defaults, list/probe/ping timeouts, empty-list backoff, Featherless paging; SSH/SCP/tmux launch timeouts (each pair of duplicated launch blocks shares one name), GPU busy thresholds, Hugging Face "latest that fit" sizing, output tail lengths, response cache lifetimes; session auto-title settings, stream-idle polling, memory extraction cadence, skill-extraction complexity thresholds; CalDAV and event-parse settings; image-editor sampler steps, aspect tolerance and bridge limits.
+- Finding for the requester: the GPU "busy" free-memory threshold differs between the two Apple Silicon probe paths (0.2 in `_probe_apple_unified_memory`, 0.5 in the fallback path). Kept as two names with their current values.
+- Left as FINE: argv/part counts, chr() codes in PowerShell quoting, unit conversions, regex group numbers, quantization byte-per-parameter factors, clock arithmetic in calendar parsing, aspect presets.
+- Checker: now inlines a constant that existed before the change when its value is unchanged, follows constants renamed on the way to an owner, accepts `str(CONSTANT)` and named-constant references, folds constant f-string fields, and prints the AST difference with `--show`. Re-run from the baseline `a4b9289` over every file changed so far: SAME apart from the recorded `core/database.py` difference.
+- Scanner, changed files only: non-FINE numeric candidates 282 → 131.
+- Verification: checker SAME for all files; pyflakes unchanged apart from shifted line numbers; every module imports.
