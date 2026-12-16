@@ -18,7 +18,7 @@ Every item was confirmed by reading the code path.
 - V12: tool output sent back to the model scales with the model's context window: 2% of the window at 4 characters per token, never below the old 10,000-character cap. The `tool_output_max_chars` setting (0 = scale) fixes it instead. `src/tool_output_limit.py` owns this, and background jobs use the same cap.
 - S11: the skills card now states its maximum of 12.
 
-Next: an audit of the remaining token, timeout and character limits (about 76, 266 and 202 named values) that sorts each one into a setting, a value derived from the model, or a constant.
+Next: the [limits audit](limits-audit/README.md) sorts the remaining token, timeout, size and context limits into settings, values derived from the model, and constants.
 
 Reading guide: a **squashed limit** is a generous setting or default cut short by a smaller timeout or cap further down the same call path. A **split value** is one decision written as two different numbers. Following the owner's guidance, a split is treated as one drifted decision unless code or comments show the difference is deliberate.
 
