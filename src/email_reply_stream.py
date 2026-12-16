@@ -2,13 +2,15 @@
 import json
 import re
 
+from src.settings import DEFAULT_SETTINGS
+
 
 _DEFAULT_MAX_TOKENS = 1536
 # Temperature for every AI email reply: manual (streamed or not), background
 # draft and MCP. The email_reply_temperature setting overrides it. Retries use
 # their own lower value in routes/email/email_routes.py.
 EMAIL_REPLY_TEMPERATURE_SETTING = "email_reply_temperature"
-DEFAULT_EMAIL_REPLY_TEMPERATURE = 0.7
+DEFAULT_EMAIL_REPLY_TEMPERATURE = DEFAULT_SETTINGS[EMAIL_REPLY_TEMPERATURE_SETTING]
 _MAX_TEMPERATURE = 2.0
 _REPLY_TIMEOUT_SECONDS = 120
 

@@ -57,7 +57,7 @@ from src.context_compactor import (
     apply_compaction_state_for_session,
     maybe_compact,
 )
-from src.settings import get_setting
+from src.settings import DEFAULT_SETTINGS, get_setting
 from src.prompt_security import untrusted_context_message
 from src.tool_security import (
     blocked_tools_for_owner,
@@ -272,8 +272,8 @@ _MAX_ARTIFACT_NO_ACTION_ROUNDS = 2
 _MIN_LOCAL_MEDIA_DETAIL_INSPECTIONS = 2
 # One cap for the artifact-completion nudge counter, on every path that bumps
 # it. The agent_artifact_completion_nudges setting overrides it.
-_MAX_ARTIFACT_COMPLETION_NUDGES = 3
 _ARTIFACT_COMPLETION_NUDGES_SETTING = "agent_artifact_completion_nudges"
+_MAX_ARTIFACT_COMPLETION_NUDGES = DEFAULT_SETTINGS[_ARTIFACT_COMPLETION_NUDGES_SETTING]
 _MAX_ARTIFACT_FINAL_RESPONSE_RECOVERIES = 2
 _MAX_WEB_EVIDENCE_RECOVERY_ROUNDS = 2
 _MEDIA_INSPECTION_BUDGET = 8

@@ -4308,7 +4308,7 @@ def setup_chat_routes(
 
             _terminal_saved = False
             if image_generation_session:
-                from src.settings import get_setting
+                from src.settings import DEFAULT_SETTINGS, get_setting
                 _image_upload = _first_image_attachment(chat_handler, att_ids, owner=_user)
                 _image_tool_name = "edit_image" if _image_upload else "generate_image"
                 _blocked_image_tool = next((
@@ -4321,7 +4321,7 @@ def setup_chat_routes(
                     yield "data: [DONE]\n\n"
                     _active_streams.pop(session, None)
                     return
-                if not get_setting("image_gen_enabled", True):
+                if not get_setting("image_gen_enabled", DEFAULT_SETTINGS["image_gen_enabled"]):
                     yield f'data: {json.dumps({"delta": "Image generation is disabled by the administrator."})}\n\n'
                     yield "data: [DONE]\n\n"
                     _active_streams.pop(session, None)
