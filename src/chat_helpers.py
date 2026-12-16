@@ -19,6 +19,7 @@ from fastapi import UploadFile
 from typing import List, Optional
 
 from src.upload_limits import format_byte_limit, get_chat_upload_max_bytes
+from src.flag_values import FALSY_VALUES
 
 logger = logging.getLogger(__name__)
 
@@ -416,7 +417,7 @@ _vision_probe_cache: dict = {}
 
 
 def _vision_probe_enabled() -> bool:
-    return os.getenv("ODYSSEUS_VISION_PROBE", "1").strip().lower() not in ("0", "false", "off", "no")
+    return os.getenv("ODYSSEUS_VISION_PROBE", "1").strip().lower() not in FALSY_VALUES
 
 
 def _chat_completions_url(endpoint_url: str) -> str:

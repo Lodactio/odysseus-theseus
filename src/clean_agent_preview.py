@@ -58,6 +58,7 @@ from src.model_profiles import (
     is_odysseus_merged_tools_model,
     uses_odysseus_progressive_thinking,
 )
+from src.flag_values import TRUTHY_VALUES
 
 ENDPOINT_ID = 'cleanv3'
 MODE = COMPACT_PREVIEW_MODE
@@ -1551,8 +1552,7 @@ def spec_direct_no_tools_p(user_message, endpoint_url, model, owner, headers):
     to answer directly with enough confidence, else None. Default OFF, so the
     caller behaves exactly as before unless ODYSSEUS_SPEC_DIRECT_NOTOOLS is set.
     """
-    if str(os.getenv('ODYSSEUS_SPEC_DIRECT_NOTOOLS', '')).strip().lower() not in (
-        '1', 'true', 'yes', 'on'):
+    if str(os.getenv('ODYSSEUS_SPEC_DIRECT_NOTOOLS', '')).strip().lower() not in TRUTHY_VALUES:
         return None
     try:
         from src.agent_loop import _configured_model_tool_surface_raw

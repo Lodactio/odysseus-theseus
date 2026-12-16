@@ -11,6 +11,7 @@ import asyncio
 from contextlib import asynccontextmanager
 import os
 import time
+from src.flag_values import FALSY_VALUES
 
 
 _ACTIVE_REQUESTS = 0
@@ -21,7 +22,7 @@ _COND_LOOP: asyncio.AbstractEventLoop | None = None
 
 
 def _enabled() -> bool:
-    return os.getenv("BACKGROUND_TASK_FOREGROUND_GATE", "true").lower() not in {"0", "false", "no", "off"}
+    return os.getenv("BACKGROUND_TASK_FOREGROUND_GATE", "true").lower() not in FALSY_VALUES
 
 
 def _quiet_seconds() -> float:

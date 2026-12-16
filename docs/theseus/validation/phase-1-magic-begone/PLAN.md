@@ -70,3 +70,15 @@ Recorded per batch below as work lands: commit, files, before and after scanner 
 ### MB3: provider timeouts (N1)
 
 - `src/llm_core.py`: httpx write and pool timeouts, the managed-endpoint first-token watchdog, and the Kimi Code User-Agent probe timeout (two sites, one constant) are named at the top of the file. AST SAME, pyflakes unchanged, module imports.
+
+### MB4: boolean flag word sets (F3)
+
+- New owner `src/flag_values.py` names the six word sets in use (`TRUTHY_VALUES`, `FALSY_VALUES`, `TRUTHY_VALUES_WITHOUT_ON`, `FALSY_VALUES_WITHOUT_OFF`, `TRUTHY_VALUES_WITH_Y`, `TRUTHY_VALUES_WITH_ENABLE`). 37 inline sets in 22 files now import them, and `src/model_trust.py` `_TRUTHY` is an alias of `TRUTHY_VALUES`. Each site keeps exactly the set it had.
+- Not changed: the two sites in `routes/chat_routes.py` (PR #1 file).
+- Tuple literals became frozensets. Every affected operand is a `str` (each site was read), so membership results are identical. The checker now compares `in` targets as sorted sets and recognizes a constant moved to an owner module.
+- Verification: AST equivalence SAME for all 22 files; pyflakes unchanged apart from a shifted line number; every module imports, including `app`.
+- **Open decision for the requester:** whether flags should all accept the same spellings (for example, `on` everywhere). Not done, because it changes behavior.
+
+### MB5: `os.name == "nt"` (F7), not done
+
+Replacing the runtime `os.name` check with `core.platform_compat.IS_WINDOWS` is not behavior-neutral under test: `IS_WINDOWS` is computed once at import and copied by `from … import`, while tests monkeypatch both `platform_compat.os.name` and `platform_compat.IS_WINDOWS` (`tests/test_platform_compat.py`). Importing `core` from modules that don't already do so also runs `core/__init__.py`, which imports `src.llm_core`. The expression is self-explanatory stdlib vocabulary, so F7 is reclassified FINE.

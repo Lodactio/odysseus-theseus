@@ -51,6 +51,7 @@ from src.endpoint_resolver import (
 )
 from src.auth_helpers import _auth_disabled, effective_user, owner_filter
 from src.url_safety import check_outbound_url
+from src.flag_values import FALSY_VALUES, TRUTHY_VALUES, TRUTHY_VALUES_WITHOUT_ON
 
 logger = logging.getLogger(__name__)
 
@@ -476,7 +477,7 @@ def _curate_models(model_ids, provider):
 
 
 def _truthy(value: str | None) -> bool:
-    return (value or "").strip().lower() in ("true", "1", "yes", "on")
+    return (value or "").strip().lower() in TRUTHY_VALUES
 
 
 def _coerce_supports_tools(value: Any) -> Optional[bool]:
@@ -500,9 +501,9 @@ def _coerce_supports_tools(value: Any) -> Optional[bool]:
         raise ValueError("Invalid integer for supports_tools; expected 0 or 1")
     if isinstance(value, str):
         s = value.strip().lower()
-        if s in ("true", "1", "yes", "on"):
+        if s in TRUTHY_VALUES:
             return True
-        if s in ("false", "0", "no", "off"):
+        if s in FALSY_VALUES:
             return False
         if s in ("null", "auto", "none", ""):
             return None
@@ -2651,7 +2652,7 @@ def setup_model_routes(model_discovery):
             # to all users), preserving the pre-fix "everyone sees everything"
             # behaviour for endpoints the admin explicitly intends to share.
             from src.auth_helpers import get_current_user as _gcu
-            _shared_flag = (shared or "").strip().lower() in ("true", "1", "yes")
+            _shared_flag = (shared or "").strip().lower() in TRUTHY_VALUES_WITHOUT_ON
             _owner_val = None if _shared_flag else (_gcu(request) or None)
             ep = ModelEndpoint(
                 id=ep_id,
@@ -3214,7 +3215,7 @@ def setup_model_routes(model_discovery):
                         raise HTTPException(400, str(exc))
                 if "is_enabled" in body:
                     v_ie = body['is_enabled']
-                    ep.is_enabled = v_ie.lower() in ('true', '1', 'yes') if isinstance(v_ie, str) else bool(v_ie)
+                    ep.is_enabled = v_ie.lower() in TRUTHY_VALUES_WITHOUT_ON if isinstance(v_ie, str) else bool(v_ie)
                 if "name" in body and isinstance(body["name"], str):
                     ep.name = body["name"].strip() or ep.name
                 if "model_type" in body and isinstance(body["model_type"], str):

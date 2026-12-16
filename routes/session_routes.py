@@ -25,6 +25,7 @@ from src.session_actions import is_session_recently_active
 from src.upload_handler import reserve_message_upload_references
 from src.tool_approval_scopes import sanitize_client_message_metadata
 from src.constants import REQUEST_TIMEOUT as _DEFAULT_REQUEST_TIMEOUT
+from src.flag_values import TRUTHY_VALUES_WITHOUT_ON
 
 
 # Upper bound on the model-validation request made when a session changes model.
@@ -528,7 +529,7 @@ def setup_session_routes(
         skip_val = str(skip_validation).lower() == "true"
         is_incognito = (
             incognito is True
-            or (isinstance(incognito, str) and incognito.strip().lower() in ("1", "true", "yes"))
+            or (isinstance(incognito, str) and incognito.strip().lower() in TRUTHY_VALUES_WITHOUT_ON)
         )
         user = effective_user(request)
         # A chat started from a note: its agent may change that note only

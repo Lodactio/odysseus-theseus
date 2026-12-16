@@ -28,6 +28,7 @@ from typing import Dict, Iterable, List, Optional
 from src.path_confinement import confine
 
 from .skill_format import Skill, slugify
+from src.flag_values import FALSY_VALUES
 
 logger = logging.getLogger(__name__)
 
@@ -823,7 +824,7 @@ class SkillsManager:
         semantic_scores: Dict[int, float] = {}
         semantic_enabled = str(
             os.environ.get("ODYSSEUS_SKILL_SEMANTIC_RETRIEVAL", "1")
-        ).strip().lower() not in {"0", "false", "no", "off"}
+        ).strip().lower() not in FALSY_VALUES
         if semantic_enabled:
             try:
                 from src.skill_index import semantic_skill_scores

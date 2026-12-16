@@ -78,7 +78,8 @@ def _module_path(module: str) -> str:
     return os.path.join(REPO_ROOT, *module.split(".")) + ".py"
 
 
-def _imported_constants(tree: ast.Module, old_names: set[str]) -> dict[str, ast.AST]:
+def _imported_constants(tree: ast.Module, old_names: set[str],
+                         old_constants: dict[str, ast.AST]) -> dict[str, ast.AST]:
     found = {}
     for node in ast.walk(tree):
         if not isinstance(node, ast.ImportFrom) or not node.module or node.level:
@@ -90,7 +91,10 @@ def _imported_constants(tree: ast.Module, old_names: set[str]) -> dict[str, ast.
             owner = _module_constants(ast.parse(handle.read()))
         for alias in node.names:
             local = alias.asname or alias.name
-            if local not in old_names and alias.name in owner:
+            if alias.name not in owner:
+                continue
+            moved = local in old_constants and ast.dump(old_constants[local]) == ast.dump(owner[alias.name])
+            if local not in old_names or moved:
                 found[local] = owner[alias.name]
     return found
 
@@ -142,16 +146,43 @@ def _names_in(tree: ast.AST) -> set[str]:
     return names
 
 
+class _CanonicalMembership(ast.NodeTransformer):
+    """`x in ("a", "b")`, `x in {"b", "a"}` and `x in frozenset({...})` test the
+    same membership when x is a str, so compare them as one sorted set.
+    Callers must confirm the operand is a string at each such site."""
+
+    def visit_Compare(self, node: ast.Compare):
+        self.generic_visit(node)
+        if len(node.ops) == 1 and isinstance(node.ops[0], (ast.In, ast.NotIn)):
+            target = node.comparators[0]
+            if (isinstance(target, ast.Call) and isinstance(target.func, ast.Name)
+                    and target.func.id == "frozenset" and len(target.args) == 1):
+                target = target.args[0]
+            if (isinstance(target, (ast.Set, ast.Tuple, ast.List)) and target.elts
+                    and all(isinstance(e, ast.Constant) and isinstance(e.value, str) for e in target.elts)):
+                values = sorted({e.value for e in target.elts})
+                node.comparators[0] = ast.Set(elts=[ast.Constant(value=v) for v in values])
+        return node
+
+
 def normalized_pair(old_src: str, new_src: str) -> tuple[str, str]:
     old_tree, new_tree = ast.parse(old_src), ast.parse(new_src)
     old_names = _names_in(old_tree)
+    old_constants = _module_constants(old_tree)
     values = {k: v for k, v in _module_constants(new_tree).items() if k not in old_names}
-    values.update(_imported_constants(new_tree, old_names))
+    imported = _imported_constants(new_tree, old_names, old_constants)
+    values.update(imported)
+    moved = {k for k in imported if k in old_constants}
+    if moved:
+        _strip_definitions(old_tree, moved)
+        old_tree = _Inline({k: old_constants[k] for k in moved}).visit(old_tree)
     # Resolve constants defined in terms of other new constants.
     for _ in range(len(values)):
         values = {k: _Inline(values).visit(copy.deepcopy(v)) for k, v in values.items()}
     _strip_definitions(new_tree, set(values))
     new_tree = _Inline(values).visit(new_tree)
+    old_tree = _CanonicalMembership().visit(old_tree)
+    new_tree = _CanonicalMembership().visit(new_tree)
     return ast.dump(old_tree), ast.dump(new_tree)
 
 
@@ -180,7 +211,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     files = args.files or [
         f for f in _git("diff", "--name-only", args.base, "--", "*.py").split()
-        if os.path.isfile(os.path.join(REPO_ROOT, f))
+        if os.path.isfile(os.path.join(REPO_ROOT, f)) and not f.startswith("docs/")
     ]
     differing = check(args.base, files)
     return 1 if differing else 0

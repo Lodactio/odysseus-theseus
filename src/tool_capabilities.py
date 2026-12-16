@@ -18,6 +18,7 @@ from typing import Any, Iterable, Mapping
 
 from src.tool_approval_scopes import CHAT_SESSION_APPROVAL_CONTEXT_MARKER
 from src.tool_security import BUILTIN_EMAIL_TOOLS, is_public_blocked_tool
+from src.flag_values import FALSY_VALUES
 
 
 class ToolEffect(str, Enum):
@@ -846,7 +847,7 @@ POST_EXTERNAL_BLOCKED_EFFECTS = frozenset(
 # falsy value to opt out.
 TOOL_APPROVAL_GATE_ENABLED = (
     str(os.getenv("ODYSSEUS_TOOL_APPROVAL_GATE", "1")).strip().lower()
-    not in {"0", "false", "no", "off"}
+    not in FALSY_VALUES
 )
 
 

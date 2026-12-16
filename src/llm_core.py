@@ -20,6 +20,7 @@ from src import model_customization
 from src.constants import DEFAULT_MAX_TOKENS as _DEFAULT_MAX_TOKENS
 from src.constants import DEFAULT_TEMPERATURE as _DEFAULT_TEMPERATURE
 from urllib.parse import urlparse
+from src.flag_values import FALSY_VALUES, TRUTHY_VALUES
 
 logger = logging.getLogger(__name__)
 
@@ -107,7 +108,7 @@ def _normalize_http_status(value) -> Optional[int]:
 
 
 def _local_model_gate_enabled() -> bool:
-    return os.getenv("ODYSSEUS_LOCAL_MODEL_GATE", "true").lower() not in {"0", "false", "no", "off"}
+    return os.getenv("ODYSSEUS_LOCAL_MODEL_GATE", "true").lower() not in FALSY_VALUES
 
 
 def _local_model_gate_key(target_url: str) -> str:
@@ -3737,7 +3738,7 @@ async def _stream_llm_inner(url: str, model: str, messages: List[Dict], temperat
                                     _choice_has_meaningful_output(choice)
                                     for choice in choices
                                 )
-                                if os.getenv("ODYSSEUS_DEBUG_LLM_SHAPE", "").strip().lower() in {"1", "true", "yes", "on"}:
+                                if os.getenv("ODYSSEUS_DEBUG_LLM_SHAPE", "").strip().lower() in TRUTHY_VALUES:
                                     first_choice = choices[0] if choices and isinstance(choices[0], dict) else {}
                                     first_delta = first_choice.get("delta") or {}
                                     first_message = first_choice.get("message") or {}
@@ -4158,7 +4159,7 @@ def _debug_llm_request_shape(payload: Dict, *, provider: str, target_url: str) -
     This is intentionally structural: prompt text, image data, headers, and
     credentials are never logged.
     """
-    if os.getenv("ODYSSEUS_DEBUG_LLM_SHAPE", "").strip().lower() not in {"1", "true", "yes", "on"}:
+    if os.getenv("ODYSSEUS_DEBUG_LLM_SHAPE", "").strip().lower() not in TRUTHY_VALUES:
         return
     messages = payload.get("messages") or []
     shapes = []

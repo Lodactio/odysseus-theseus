@@ -22,6 +22,7 @@ from src.embedding_lanes import (
     dedupe_results,
     migrate_legacy_collection,
 )
+from src.flag_values import FALSY_VALUES
 
 try:
     import numpy as np
@@ -774,7 +775,7 @@ def tool_index_prewarm_enabled(environ: Optional[Dict[str, str]] = None) -> bool
     """Whether startup should initialize semantic tool retrieval in background."""
     source = os.environ if environ is None else environ
     value = str(source.get("ODYSSEUS_TOOL_INDEX_PREWARM", "1")).strip().lower()
-    return value not in {"0", "false", "no", "off"}
+    return value not in FALSY_VALUES
 
 
 def get_tool_index() -> Optional[ToolIndex]:

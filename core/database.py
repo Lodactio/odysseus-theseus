@@ -14,6 +14,7 @@ from sqlalchemy.orm import relationship, sessionmaker, backref, deferred
 
 from src.runtime_paths import get_app_root
 from core.platform_compat import safe_chmod, IS_WINDOWS
+from src.flag_values import TRUTHY_VALUES
 
 logger = logging.getLogger(__name__)
 
@@ -118,7 +119,7 @@ def _sqlite_db_path(url) -> Optional[str]:
         str(key).lower(): str(value).strip().lower()
         for key, value in dict(getattr(url, "query", {}) or {}).items()
     }
-    uri_enabled = query.get("uri") in {"1", "true", "yes", "on"}
+    uri_enabled = query.get("uri") in TRUTHY_VALUES
     is_file_uri = db_path.lower().startswith("file:")
 
     if not uri_enabled or not is_file_uri:

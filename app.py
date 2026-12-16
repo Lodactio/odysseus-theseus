@@ -6,6 +6,7 @@ import asyncio
 import time
 import shutil
 import socket
+from src.flag_values import FALSY_VALUES, TRUTHY_VALUES
 
 MIN_PYTHON_VERSION = (3, 11, 5)
 
@@ -181,7 +182,7 @@ app.add_middleware(
 # model-probe — all served with media_type="text/event-stream") are never
 # compressed or buffered; only complete bodies over minimum_size are. The
 # security-header middleware composes cleanly on top.
-if os.getenv("RESPONSE_COMPRESSION_ENABLED", "true").strip().lower() not in {"0", "false", "no", "off"}:
+if os.getenv("RESPONSE_COMPRESSION_ENABLED", "true").strip().lower() not in FALSY_VALUES:
     app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=6)
 
 # ========= SECURITY HEADERS MIDDLEWARE =========
@@ -1354,7 +1355,7 @@ async def _startup_event():
 
     # Model endpoint pings remain opt-in. They can compete with the first seconds
     # of UI use on slow or busy machines and are not required for local startup.
-    _startup_warmups_enabled = str(os.getenv("ODYSSEUS_STARTUP_WARMUPS", "")).lower() in {"1", "true", "yes", "on"}
+    _startup_warmups_enabled = str(os.getenv("ODYSSEUS_STARTUP_WARMUPS", "")).lower() in TRUTHY_VALUES
     if _startup_warmups_enabled:
         async def _warmup_endpoints():
             try:
@@ -1380,7 +1381,7 @@ async def _startup_event():
     # Keep-alive is opt-in. The ping path performs model discovery, and when
     # stale LAN endpoints are configured it can add periodic backend pressure
     # that delays unrelated UI requests such as Notes/Documents.
-    _keepalive_enabled = str(os.getenv("ODYSSEUS_MODEL_KEEPALIVE", "")).lower() in {"1", "true", "yes", "on"}
+    _keepalive_enabled = str(os.getenv("ODYSSEUS_MODEL_KEEPALIVE", "")).lower() in TRUTHY_VALUES
     if _keepalive_enabled:
         async def _keepalive_loop():
             while True:

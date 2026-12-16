@@ -22,6 +22,7 @@ from routes.session_routes import (
     _verify_session_owner,
 )
 from routes.chat_helpers import strip_tui_local_context
+from src.flag_values import FALSY_VALUES
 
 logger = logging.getLogger(__name__)
 
@@ -33,7 +34,7 @@ def _sft_trace_file_for_owner(owner: str | None) -> str | None:
     if not str(owner or "").startswith("sft_"):
         return None
     flag = os.getenv("ODYSSEUS_SFT_TRACE_CAPTURE", "1").strip().lower()
-    if flag in {"0", "false", "no", "off"}:
+    if flag in FALSY_VALUES:
         return None
     try:
         from src.constants import DATA_DIR

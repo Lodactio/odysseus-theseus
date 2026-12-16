@@ -23,6 +23,7 @@ from src.attachment_refs import attachment_ref
 from routes.prefs_routes import _load_for_user as load_prefs_for_user
 
 from fastapi import HTTPException
+from src.flag_values import FALSY_VALUES, TRUTHY_VALUES
 
 logger = logging.getLogger(__name__)
 
@@ -142,7 +143,7 @@ def _truthy_request_flag(value: Any) -> bool:
         return value
     if value is None:
         return False
-    return str(value).strip().lower() in {"1", "true", "yes", "on"}
+    return str(value).strip().lower() in TRUTHY_VALUES
 
 
 # Strong references to in-flight fire-and-forget tasks scheduled from this
@@ -161,7 +162,7 @@ _RUNTIME_REVISION_ENV = "ODYSSEUS_RUNTIME_REVISION"
 
 def _sft_trace_capture_enabled(owner: str | None) -> bool:
     flag = os.getenv(_SFT_TRACE_CAPTURE_ENV, "1").strip().lower()
-    return flag not in {"0", "false", "no", "off"} and str(owner or "").startswith("sft_")
+    return flag not in FALSY_VALUES and str(owner or "").startswith("sft_")
 
 
 def _json_safe(value: Any) -> Any:

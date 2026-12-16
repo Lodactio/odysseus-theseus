@@ -24,6 +24,7 @@ from typing import Any, Awaitable, Callable, Dict, Optional, Tuple
 
 from src.constants import GENERATED_IMAGES_DIR
 from src.memory import MemoryStoreUnreadable
+from src.flag_values import TRUTHY_VALUES, TRUTHY_VALUES_WITH_ENABLE
 
 logger = logging.getLogger(__name__)
 
@@ -736,7 +737,7 @@ async def do_ui_control(content: str, session_id: Optional[str] = None, owner: O
         if len(parts) < 3:
             return {"error": "toggle needs: toggle <name> <on|off>"}
         toggle_name = parts[1].lower()
-        state = parts[2].lower() in ("on", "true", "1", "yes", "enable", "enabled")
+        state = parts[2].lower() in TRUTHY_VALUES_WITH_ENABLE
         # Friendly aliases — users say "shell" / "search" naturally.
         _toggle_aliases = {
             "shell": "bash",
@@ -921,7 +922,7 @@ async def do_ui_control(content: str, session_id: Optional[str] = None, owner: O
                 except ValueError:
                     return {"error": f"Invalid number for {ak}: '{av}'"}
             elif ak == "frosted":
-                bg["frosted"] = av.lower() in ("true", "1", "yes", "on")
+                bg["frosted"] = av.lower() in TRUTHY_VALUES
         if advanced:
             colors["advanced"] = advanced
         try:

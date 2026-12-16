@@ -15,6 +15,7 @@ from typing import Optional, Dict
 
 from src.tool_utils import get_mcp_manager, _parse_tool_args
 from src.tool_security import BUILTIN_EMAIL_TOOLS
+from src.flag_values import TRUTHY_VALUES_WITH_ENABLE
 
 logger = logging.getLogger(__name__)
 
@@ -595,7 +596,7 @@ async def do_manage_settings(content: str, owner: Optional[str] = None) -> Dict:
         }
         def _coerce(value, default):
             if isinstance(default, bool):
-                return value if isinstance(value, bool) else str(value).strip().lower() in ("true", "on", "yes", "1", "enable", "enabled")
+                return value if isinstance(value, bool) else str(value).strip().lower() in TRUTHY_VALUES_WITH_ENABLE
             if isinstance(default, int):
                 return int(value)
             return value

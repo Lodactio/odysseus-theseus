@@ -18,6 +18,7 @@ from core.platform_compat import IS_WINDOWS, find_bash
 from core.constants import internal_api_base
 from src.constants import DATA_DIR, DEEP_RESEARCH_DIR, TIDY_CALENDAR_STATE_FILE, EMAIL_URGENCY_CACHE_DIR, COOKBOOK_STATE_FILE
 from src.interactive_gate import wait_for_interactive_quiet
+from src.flag_values import TRUTHY_VALUES_WITH_Y
 
 logger = logging.getLogger(__name__)
 
@@ -3043,7 +3044,7 @@ async def action_check_email_urgency(owner: str, **kwargs) -> Tuple[str, bool]:
                     elif isinstance(_spam_raw, (int, float)):
                         spam = bool(_spam_raw)
                     else:
-                        spam = str(_spam_raw or "").strip().lower() in {"1", "true", "yes", "y"}
+                        spam = str(_spam_raw or "").strip().lower() in TRUTHY_VALUES_WITH_Y
                     _blob = f"{item.get('headers','')}\n{item.get('subject','')}\n{item.get('body','')}".lower()
                     if _re.search(r"\b(i'?m|i am|im|we'?re|we are)\s+outside\b", _blob) or _re.search(
                         r"\b(waiting outside|at the door|locked out|can'?t get in|cannot get in)\b", _blob

@@ -67,6 +67,7 @@ from typing import Any, Callable, Iterable, Mapping
 from urllib.error import HTTPError
 from urllib.parse import urlparse
 from urllib.request import Request, urlopen
+from src.flag_values import TRUTHY_VALUES as _TRUTHY
 
 logger = logging.getLogger(__name__)
 
@@ -90,7 +91,6 @@ _ALLOWED_CHECKPOINT_HOSTS = frozenset({
     "release-assets.githubusercontent.com",
 })
 
-_TRUTHY = frozenset({"1", "true", "yes", "on"})
 _STALE_TMP_AGE_SECONDS = 3600
 
 _CHECKPOINT_LOCKS_GUARD = threading.Lock()

@@ -115,6 +115,7 @@ from src.agent_tools import (
     TOOL_TAGS,
     MAX_AGENT_ROUNDS,
 )
+from src.flag_values import FALSY_VALUES, TRUTHY_VALUES, TRUTHY_VALUES_WITHOUT_ON
 
 
 def _local_media_discovery_call_allowed(tool_name: str, command: str) -> bool:
@@ -4132,9 +4133,7 @@ def _model_request_capture_enabled() -> bool:
     """Whether safe model-request snapshots are enabled for local debugging."""
     if os.path.exists("/tmp/odysseus_capture_model_requests"):
         return True
-    return str(os.environ.get("ODYSSEUS_CAPTURE_MODEL_REQUESTS", "")).lower() in {
-        "1", "true", "yes", "on",
-    }
+    return str(os.environ.get("ODYSSEUS_CAPTURE_MODEL_REQUESTS", "")).lower() in TRUTHY_VALUES
 
 
 def _model_request_snapshot(
@@ -4341,7 +4340,7 @@ def _expand_browser_mcp_tools(
 
 def _should_hide_raw_browser_mcp(disabled_tools: Optional[Set[str]] = None) -> bool:
     """Hide raw Playwright MCP from agent prompts when private_browser is usable."""
-    if os.getenv("ODYSSEUS_EXPOSE_RAW_BROWSER_MCP", "").strip().lower() in {"1", "true", "yes"}:
+    if os.getenv("ODYSSEUS_EXPOSE_RAW_BROWSER_MCP", "").strip().lower() in TRUTHY_VALUES_WITHOUT_ON:
         return False
     return "private_browser" not in set(disabled_tools or set())
 
@@ -5915,7 +5914,7 @@ def _recover_manage_email_tool_block(
     if action in {"list", "list_email", "list_emails", "latest", "latest_email"}:
         unread = args.get("unread_only", False)
         if isinstance(unread, str):
-            unread = unread.strip().lower() in {"1", "true", "yes"}
+            unread = unread.strip().lower() in TRUTHY_VALUES_WITHOUT_ON
         max_results = args.get("max_results", 1)
         with contextlib.suppress(Exception):
             max_results = int(max_results)
@@ -7859,7 +7858,7 @@ _SFT_DISABLED_WORKSPACE_TOOLS = (
 def _workspace_tools_disabled_for_owner(owner: Optional[str]) -> bool:
     """Keep synthetic personal-assistant fixtures out of TUI workspace mode."""
     flag = os.getenv(_SFT_WORKSPACE_DISABLED_ENV, "1").strip().lower()
-    if flag in {"0", "false", "no", "off"}:
+    if flag in FALSY_VALUES:
         return False
     return str(owner or "").strip().startswith("sft_")
 
