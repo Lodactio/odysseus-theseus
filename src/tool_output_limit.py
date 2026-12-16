@@ -10,10 +10,10 @@ Outside an agent run (background follow-ups, scripts, tests) the limit is
 """
 from __future__ import annotations
 
-from contextvars import ContextVar, Token
-from typing import Optional
+from contextvars import Token
 
 from src.constants import MAX_OUTPUT_CHARS
+from src.tool_utils import TOOL_OUTPUT_LIMIT as _limit
 
 # Setting key: explicit character cap, or 0 to scale with the model.
 TOOL_OUTPUT_SETTING_KEY = "tool_output_max_chars"
@@ -27,8 +27,6 @@ CHARS_PER_TOKEN = 4
 MIN_SCALED_TOOL_OUTPUT_CHARS = MAX_OUTPUT_CHARS
 # An explicit setting below this would hide almost every result.
 MIN_EXPLICIT_TOOL_OUTPUT_CHARS = 1000
-
-_limit: ContextVar[Optional[int]] = ContextVar("tool_output_chars", default=None)
 
 
 def configured_tool_output_chars() -> int:

@@ -1,15 +1,18 @@
 """
 This module intentionally imports NOTHING from the project (except
-src.constants which imports nothing from src, and src.tool_output_limit,
-which imports only src.constants at module level). Adding a project import here
+src.constants which imports nothing from src). Adding a project import here
 will reintroduce the circular dependency that this module exists to break.
 """
 
 import json
+from contextvars import ContextVar
 from typing import Optional
 
-from src.constants import MAX_OUTPUT_CHARS  # noqa: F401  (re-exported for callers)
-from src.tool_output_limit import tool_output_chars
+from src.constants import MAX_OUTPUT_CHARS
+
+# Tool output cap bound for the current agent run (see src/tool_output_limit.py,
+# which sets it from the model's context window and the settings).
+TOOL_OUTPUT_LIMIT: ContextVar[Optional[int]] = ContextVar("tool_output_chars", default=None)
 
 _mcp_manager = None
 _upload_handler = None
@@ -54,7 +57,7 @@ def _truncate(text: str, limit: Optional[int] = None) -> str:
     which would just move the crash downstream.
     """
     if limit is None:
-        limit = tool_output_chars()
+        limit = TOOL_OUTPUT_LIMIT.get() or MAX_OUTPUT_CHARS
     if not isinstance(text, str):
         text = "" if text is None else str(text)
     if len(text) > limit:

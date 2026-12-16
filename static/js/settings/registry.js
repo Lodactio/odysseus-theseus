@@ -236,6 +236,13 @@ export const SETTINGS_PANELS = Object.freeze([
         description: 'Signature, greetings and email writing style.',
         keywords: ['email', 'preferences', 'signature', 'writing style', 'greeting'],
       },
+      {
+        id: 'email-ai',
+        scope: 'server',
+        label: 'Email AI',
+        description: 'Reply temperature and summary output tokens.',
+        keywords: ['email', 'ai', 'temperature', 'summary', 'tokens', 'reply'],
+      },
     ],
   }),
   definePanel({
@@ -351,8 +358,8 @@ export const SETTINGS_PANELS = Object.freeze([
       {
         id: 'agent-limits',
         label: 'Agent limits and approval',
-        description: 'Tool call limit, steps per message and tool approval.',
-        keywords: ['agent', 'tool call limit', 'max steps', 'rounds', 'approval', 'tool approval', 'permissions', 'yolo'],
+        description: 'Tool call limit, steps per message, artifact nudges, tool output limit and tool approval.',
+        keywords: ['agent', 'tool call limit', 'max steps', 'rounds', 'approval', 'tool approval', 'permissions', 'yolo', 'nudges', 'tool output', 'output limit', 'context'],
       },
       {
         id: 'builtin-tools',
