@@ -99,6 +99,13 @@ from src.model_profiles import (
 )
 from src.tool_execution import AgentExecutionBridge, bind_execution_bridge
 from src.agent_runtime.authority import is_internal_tool_request, request_authority_for_http
+from src.agent_runtime.budgets import (
+    MAX_CONFIGURABLE_AGENT_ROUNDS,
+    MAX_NATIVE_OUTPUT_TOKENS,
+    MIN_AGENT_ROUNDS,
+    MIN_NATIVE_OUTPUT_TOKENS,
+    TUI_INTERACTIVE_AGENT_ROUND_CAP as _TUI_AGENT_ROUND_CAP,
+)
 from src.agent_runtime.runtime_selection import uses_compact_preview_runtime
 from src.turn_contract import (
     FAMILY_TOOLS, bind_turn_contract, preserve_bound_editor_selected_tools,
@@ -121,10 +128,6 @@ def _append_internal_chat_context(ctx, message):
 # Track active streams for partial-save safety net
 _active_streams: Dict[str, dict] = {}
 
-# Ordinary TUI lookups stay bounded because they should finish in one short
-# interaction. Workspace coding follows the agent's own done/blocked/progress
-# contract instead of a second, smaller coding-specific ceiling.
-_TUI_AGENT_ROUND_CAP = 20
 _INVISIBLE_RESPONSE_CHARS = "\u2063\u200b\u200c\u200d\ufeff"
 _CLEAN_V3_ENDPOINT_ALIASES = frozenset({"cleanv3", "preheret"})
 
@@ -557,7 +560,7 @@ def _parse_legacy_client_runtime_context(raw: Any) -> Dict[str, Any]:
             max_agent_rounds = int(data.get("max_agent_rounds"))
         except (TypeError, ValueError):
             max_agent_rounds = 0
-        if 1 <= max_agent_rounds <= 200:
+        if MIN_AGENT_ROUNDS <= max_agent_rounds <= MAX_CONFIGURABLE_AGENT_ROUNDS:
             result["max_agent_rounds"] = max_agent_rounds
         result["artifact_recovery_enabled"] = (
             data.get("artifact_recovery_enabled") is not False
@@ -763,7 +766,9 @@ def _parse_client_runtime_context(raw: Any) -> Dict[str, Any]:
         except (TypeError, ValueError):
             max_output_tokens = 0
         if max_output_tokens > 0:
-            context["max_output_tokens"] = max(256, min(max_output_tokens, 32768))
+            context["max_output_tokens"] = max(
+                MIN_NATIVE_OUTPUT_TOKENS, min(max_output_tokens, MAX_NATIVE_OUTPUT_TOKENS),
+            )
 
         external_bridge = data.get("external_execution_bridge")
         if isinstance(external_bridge, dict):
@@ -1196,7 +1201,7 @@ def _effective_agent_rounds(
         rounds = int(raw_value or default)
     except (TypeError, ValueError):
         rounds = default
-    rounds = max(1, min(rounds, 200))
+    rounds = max(MIN_AGENT_ROUNDS, min(rounds, MAX_CONFIGURABLE_AGENT_ROUNDS))
     if (
         isinstance(client_runtime_context, dict)
         and str(client_runtime_context.get("surface") or "") == "odysseus-native"
@@ -1213,7 +1218,7 @@ def _effective_agent_rounds(
             native_rounds = int(client_runtime_context.get("max_agent_rounds"))
         except (TypeError, ValueError):
             native_rounds = rounds
-        return max(1, min(native_rounds, 200))
+        return max(MIN_AGENT_ROUNDS, min(native_rounds, MAX_CONFIGURABLE_AGENT_ROUNDS))
     if workspace_agent_intent:
         # WebUI and TUI workspace coding share the same progress-driven
         # stopping contract. The interface must not decide how long an
@@ -1263,7 +1268,7 @@ def _effective_native_output_tokens(
         requested = int(client_runtime_context.get("max_output_tokens"))
     except (TypeError, ValueError):
         return default
-    bounded = max(256, min(requested, 32768))
+    bounded = max(MIN_NATIVE_OUTPUT_TOKENS, min(requested, MAX_NATIVE_OUTPUT_TOKENS))
     if bounded != default:
         logger.info(
             "[native-output-budget] preset=%s requested=%s enforced=%s",

@@ -15,6 +15,7 @@ from pathlib import Path
 
 from core.atomic_io import atomic_write_json, atomic_write_text
 from core.auth import AuthManager, RESERVED_USERNAMES, SetAdminResult, TOKEN_TTL, username_error
+from src.agent_runtime.budgets import MAX_CONFIGURABLE_AGENT_ROUNDS, MIN_AGENT_ROUNDS
 from src.constants import DEEP_RESEARCH_DIR, MEMORY_FILE, PASSWORD_MIN_LENGTH, SKILLS_DIR
 from src.auth_helpers import _auth_disabled, is_delegated_credential
 from src.rate_limiter import RateLimiter, extract_client_ip
@@ -1437,7 +1438,7 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
         # Per-key validation for numeric settings: coerce to int and clamp to a
         # sane range so a bad value can't disable the agent or let it run away.
         _INT_RANGES = {
-            "agent_max_rounds": (1, 200),
+            "agent_max_rounds": (MIN_AGENT_ROUNDS, MAX_CONFIGURABLE_AGENT_ROUNDS),
             "agent_max_tool_calls": (0, 1000),  # 0 = unlimited
             "auto_compact_threshold_percent": (50, 95),
         }
