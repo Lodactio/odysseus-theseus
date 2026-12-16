@@ -382,6 +382,7 @@ class WebSearchTool:
             from src.search_intent import inferred_search_publication_window
             time_filter = inferred_search_publication_window(query)
         loop = asyncio.get_running_loop()
+        search_started = time.monotonic()
         if progress_cb:
             await progress_cb({
                 "elapsed_s": 0,
@@ -480,7 +481,7 @@ class WebSearchTool:
                     return weather
         if progress_cb:
             await progress_cb({
-                "elapsed_s": 30,
+                "elapsed_s": round(time.monotonic() - search_started, 1),
                 "tail": "Search completed; preparing sources.",
             })
         # Compact the complete report before the transport cap. Otherwise
