@@ -22,6 +22,7 @@ from src.agent_runtime.resources import (
     BackgroundJobResource, MAX_LAUNCH_RUNTIME_SECONDS, NativeBackendResource, ProcessLaunchResource,
     ProcessLaunchScope, ProcessResource, ResourceIdentityError,
 )
+from src.bg_jobs import JOB_STATUS_DONE, JOB_STATUS_FAILED, JOB_STATUS_RUNNING
 from src.constants import PROCESS_RESOURCES_DIR
 
 _LAUNCH_DIR = Path(PROCESS_RESOURCES_DIR)
@@ -124,7 +125,7 @@ def _validate_job(resource, *, mutation=False):
     record = bg_jobs.peek(resource.job_id)
     if job_from_record(record) != resource:
         raise ResourceIdentityError("Background job resource changed")
-    if record.get("status") not in {"running", "done", "failed"}:
+    if record.get("status") not in {JOB_STATUS_RUNNING, JOB_STATUS_DONE, JOB_STATUS_FAILED}:
         raise ResourceIdentityError("Unknown job lifecycle")
     launch = ProcessLaunchResource.from_dict(record["launch_resource"])
     persisted = json.loads(launch_path(resource.generation).read_text())
@@ -142,12 +143,12 @@ def _validate_job(resource, *, mutation=False):
     # Lifecycle receipts have a shorter retention than job results. A finished
     # exact generation needs only its durable application linkage for history;
     # it never regains signalling authority when its receipt has been pruned.
-    historical = record.get("status") in {"done", "failed"}
+    historical = record.get("status") in {JOB_STATUS_DONE, JOB_STATUS_FAILED}
     if receipt is None and not historical:
         raise ResourceIdentityError("Missing active containment receipt")
     if receipt is not None:
         validate_job_receipt(resource, receipt)
-    if record.get("status") == "running":
+    if record.get("status") == JOB_STATUS_RUNNING:
         for process in resource.processes:
             try:
                 process.validate()

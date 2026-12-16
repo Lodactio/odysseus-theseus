@@ -29,6 +29,7 @@ from src.path_confinement import confine
 
 from .skill_format import DEFAULT_SKILL_CONFIDENCE, Skill, slugify
 from src.flag_values import FALSY_VALUES
+from services.memory.skill_lifecycle import SKILL_STATUS_DRAFT, SKILL_STATUS_PUBLISHED
 
 logger = logging.getLogger(__name__)
 
@@ -339,7 +340,7 @@ class SkillsManager:
                             "version": "0.0.1",
                             "category": "legacy",
                             "tags": row.get("tags") or [],
-                            "status": row.get("status") or "draft",
+                            "status": row.get("status") or SKILL_STATUS_DRAFT,
                             "confidence": row.get("confidence", _DEFAULT_ROW_CONFIDENCE),
                             "source": row.get("source", "imported"),
                             "owner": row.get("owner"),
@@ -402,7 +403,7 @@ class SkillsManager:
         platforms: Optional[List[str]] = None,
         requires_toolsets: Optional[List[str]] = None,
         fallback_for_toolsets: Optional[List[str]] = None,
-        status: str = "draft",
+        status: str = SKILL_STATUS_DRAFT,
         version: str = "1.0.0",
     ) -> Dict:
         # Normalize name
@@ -455,7 +456,7 @@ class SkillsManager:
             platforms=list(platforms or []),
             requires_toolsets=list(requires_toolsets or []),
             fallback_for_toolsets=list(fallback_for_toolsets or []),
-            status=status or "draft",
+            status=status or SKILL_STATUS_DRAFT,
             confidence=float(confidence),
             source=source,
             teacher_model=teacher_model,
@@ -724,8 +725,8 @@ class SkillsManager:
             status = s.get("status")
             # Published + None (pre-status legacy) always included.
             # Drafts only if the teacher wrote them.
-            if status not in ("published", None):
-                if status == "draft" and s.get("source") == "teacher-escalation":
+            if status not in (SKILL_STATUS_PUBLISHED, None):
+                if status == SKILL_STATUS_DRAFT and s.get("source") == "teacher-escalation":
                     pass  # let it through
                 else:
                     continue
@@ -735,7 +736,7 @@ class SkillsManager:
             if audit_verdict in {"needs_work", "fail"}:
                 continue
             if s.get("source") != "builtin" and auto_approve:
-                if status != "published" or audit_verdict != "pass":
+                if status != SKILL_STATUS_PUBLISHED or audit_verdict != "pass":
                     continue
                 if _to_float(s.get("confidence"), 0.0) < min_confidence:
                     continue
@@ -765,7 +766,7 @@ class SkillsManager:
                 "name": s["name"],
                 "description": s.get("description") or s.get("title", ""),
                 "category": s.get("category", "general"),
-                "status": status or "published",
+                "status": status or SKILL_STATUS_PUBLISHED,
             })
         out.sort(key=lambda x: (x["category"], x["name"]))
         return out
@@ -799,7 +800,7 @@ class SkillsManager:
         # ones when they spot them.
         skills = [
             s for s in skills
-            if s.get("status") in ("published", "draft")
+            if s.get("status") in (SKILL_STATUS_PUBLISHED, SKILL_STATUS_DRAFT)
             and str(s.get("audit_verdict") or "").lower()
             not in {"needs_work", "fail", "skipped"}
         ]
@@ -822,14 +823,14 @@ class SkillsManager:
         if published_only:
             skills = [
                 s for s in skills
-                if s.get("source") == "builtin" or s.get("status") == "published"
+                if s.get("source") == "builtin" or s.get("status") == SKILL_STATUS_PUBLISHED
             ]
         elif min_confidence > 0:
             def _passes(s):
                 if s.get("source") == "builtin":
                     return True
                 return (
-                    s.get("status") == "published"
+                    s.get("status") == SKILL_STATUS_PUBLISHED
                     and str(s.get("audit_verdict") or "").lower() == "pass"
                     and _to_float(s.get("confidence"), 0.0) >= min_confidence
                 )

@@ -17,6 +17,7 @@ from src.endpoint_resolver import resolve_endpoint
 from src.auth_helpers import _auth_disabled, get_current_user
 from src.owner_identity import REQUEST_SENTINEL_OWNERS
 from src.constants import DEEP_RESEARCH_DIR
+from src.research_handler import RESEARCH_STATUS_DONE, RESEARCH_STATUS_ERROR, RESEARCH_STATUS_RUNNING
 from src import shutdown as _shutdown
 from src.deep_research import (
     DEFAULT_MAX_TIME_SECONDS,
@@ -266,7 +267,7 @@ def setup_research_routes(research_handler, session_manager=None) -> APIRouter:
         if entry is not None:
             if entry.get("owner", "") != user:
                 raise HTTPException(404, "No research found for this session")
-            if entry.get("status") != "running":
+            if entry.get("status") != RESEARCH_STATUS_RUNNING:
                 path = _find_owned_research_path(session_id, user)
                 if path is not None:
                     return path
@@ -286,11 +287,11 @@ def setup_research_routes(research_handler, session_manager=None) -> APIRouter:
             # SECURITY: only show this user's running tasks.
             if entry.get("owner", "") != user:
                 continue
-            if entry.get("status") == "running":
+            if entry.get("status") == RESEARCH_STATUS_RUNNING:
                 active.append({
                     "session_id": sid,
                     "query": entry.get("query", ""),
-                    "status": "running",
+                    "status": RESEARCH_STATUS_RUNNING,
                     "progress": entry.get("progress", {}),
                     "source_state": research_handler.get_source_state(sid),
                     "source_coverage": research_handler.get_source_coverage(sid),
@@ -466,7 +467,7 @@ def setup_research_routes(research_handler, session_manager=None) -> APIRouter:
                     "mode": d.get("mode") or "research",
                     "mode": d.get("mode") or "research",
                     "source_count": len(sources),
-                    "status": d.get("status", "done"),
+                    "status": d.get("status", RESEARCH_STATUS_DONE),
                     "duration": d.get("stats", {}).get("Duration", ""),
                     "rounds": d.get("stats", {}).get("Rounds", ""),
                     "started_at": d.get("started_at", 0),
@@ -671,7 +672,7 @@ def setup_research_routes(research_handler, session_manager=None) -> APIRouter:
         )
         return {
             "session_id": session_id,
-            "status": "running",
+            "status": RESEARCH_STATUS_RUNNING,
             "query": body.query,
             "category": body.category or "",
             "mode": "research",
@@ -723,10 +724,10 @@ def setup_research_routes(research_handler, session_manager=None) -> APIRouter:
                 if payload != last_payload:
                     last_payload = payload
                     yield f"data: {json.dumps(payload)}\n\n"
-                if st != "running":
+                if st != RESEARCH_STATUS_RUNNING:
                     final = {'status': st, 'final': True}
                     task = research_handler._active_tasks.get(session_id, {})
-                    if st == "error" and task.get("result"):
+                    if st == RESEARCH_STATUS_ERROR and task.get("result"):
                         final['error'] = str(task["result"])[:500]
                     yield f"data: {json.dumps(final)}\n\n"
                     return

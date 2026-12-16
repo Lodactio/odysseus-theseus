@@ -18,6 +18,12 @@ from fastapi import APIRouter, HTTPException, Request, Depends
 
 from src.auth_helpers import require_user
 from src.constants import COOKBOOK_STATE_FILE, OLLAMA_DEFAULT_PORT
+from src.cookbook_states import (
+    COOKBOOK_STATUS_COMPLETED, COOKBOOK_STATUS_CRASHED, COOKBOOK_STATUS_DONE,
+    COOKBOOK_STATUS_ENDED, COOKBOOK_STATUS_ERROR, COOKBOOK_STATUS_FAILED,
+    COOKBOOK_STATUS_KILLED, COOKBOOK_STATUS_READY, COOKBOOK_STATUS_RUNNING,
+    COOKBOOK_STATUS_STOPPED, COOKBOOK_STATUS_UNKNOWN,
+)
 from core.optional_json import read_optional_json
 from pydantic import BaseModel
 
@@ -3230,7 +3236,7 @@ def setup_cookbook_routes() -> APIRouter:
             # /snapshots/ sentinel is in the output.
             import re as _re_dl
             for _it in incoming_tasks:
-                if (not isinstance(_it, dict)) or _it.get("type") != "download" or _it.get("status") != "done":
+                if (not isinstance(_it, dict)) or _it.get("type") != "download" or _it.get("status") != COOKBOOK_STATUS_DONE:
                     continue
                 _out = _it.get("output") or ""
                 if ("DOWNLOAD_OK" in _out) or ("DOWNLOAD_FAILED" in _out) or ("/snapshots/" in _out):
@@ -3241,14 +3247,14 @@ def setup_cookbook_routes() -> APIRouter:
                     if int(_n) < int(_tot):
                         logger.info(f"cookbook state POST: rejecting stale done for {_it.get('sessionId')} "
                                     f"(last shard {_n}/{_tot}, no DOWNLOAD_OK)")
-                        _it["status"] = "running"
+                        _it["status"] = COOKBOOK_STATUS_RUNNING
                 else:
                     _completed = _out.count("Download complete")
                     _starts = _out.count("Downloading '")
                     if _starts > _completed:
                         logger.info(f"cookbook state POST: rejecting stale done for {_it.get('sessionId')} "
                                     f"({_completed}/{_starts} files complete, no DOWNLOAD_OK)")
-                        _it["status"] = "running"
+                        _it["status"] = COOKBOOK_STATUS_RUNNING
             incoming_ids = {t.get("sessionId") for t in incoming_tasks if isinstance(t, dict) and t.get("sessionId")}
             import time as _t
             now_ms = int(_t.time() * 1000)
@@ -3577,7 +3583,7 @@ def setup_cookbook_routes() -> APIRouter:
                         "sessionId": sid,
                         "name": repo_id.split("/")[-1] if "/" in repo_id else repo_id,
                         "type": "download",
-                        "status": "completed" if adopted_download_done else "running",
+                        "status": COOKBOOK_STATUS_COMPLETED if adopted_download_done else COOKBOOK_STATUS_RUNNING,
                         "progress": "Download complete" if adopted_download_done else "",
                         "output": (pane or f"Auto-adopted from orphan tmux download session on {host}.")[-_ADOPTED_OUTPUT_TAIL_CHARS:],
                         "ts": int(_t2.time() * 1000),
@@ -3643,7 +3649,7 @@ def setup_cookbook_routes() -> APIRouter:
                     "sessionId": sid,
                     "name": model.split("/")[-1] if "/" in model else model,
                     "type": "serve",
-                    "status": "running",
+                    "status": COOKBOOK_STATUS_RUNNING,
                     "output": f"Auto-adopted from orphan tmux session on {host}. "
                               "Open the task to see live output.",
                     "ts": int(_t2.time() * 1000),
@@ -4260,11 +4266,11 @@ def setup_cookbook_routes() -> APIRouter:
                 _persisted_serve_ready = (
                     task_type == "serve"
                     and bool(full_snapshot)
-                    and _parse_serve_phase(full_snapshot, task_type).get("status") == "ready"
+                    and _parse_serve_phase(full_snapshot, task_type).get("status") == COOKBOOK_STATUS_READY
                 )
-                _persisted_terminal = _task_status in {"stopped", "done", "completed",
-                                    "crashed", "error", "failed",
-                                    "ended", "killed"} and not _persisted_serve_ready
+                _persisted_terminal = _task_status in {COOKBOOK_STATUS_STOPPED, COOKBOOK_STATUS_DONE, COOKBOOK_STATUS_COMPLETED,
+                                    COOKBOOK_STATUS_CRASHED, COOKBOOK_STATUS_ERROR, COOKBOOK_STATUS_FAILED,
+                                    COOKBOOK_STATUS_ENDED, COOKBOOK_STATUS_KILLED} and not _persisted_serve_ready
                 if _persisted_terminal:
                     is_alive = False
                     # Keep the persisted output_tail for the UI — it's
@@ -4296,7 +4302,7 @@ def setup_cookbook_routes() -> APIRouter:
             # when the PID is gone instead of blindly reporting "stopped".
             download_zero_files = False
             exit_code = None
-            status = "unknown"
+            status = COOKBOOK_STATUS_UNKNOWN
             download_has_ok = task_type == "download" and "DOWNLOAD_OK" in full_snapshot
             download_has_failed = task_type == "download" and "DOWNLOAD_FAILED" in full_snapshot
             download_has_incomplete_evidence = (
@@ -4317,35 +4323,35 @@ def setup_cookbook_routes() -> APIRouter:
                 has_error = "error" in lower or "failed" in lower or "traceback" in lower
                 if has_exit and task_type == "serve":
                     # Serve tasks that exit are always errors — they should run indefinitely
-                    status = "error"
+                    status = COOKBOOK_STATUS_ERROR
                 elif has_exit and task_type == "download":
                     # Dependency installs are tracked as download tasks but only
                     # emit the generic runner exit marker, not HF download markers.
                     if download_has_incomplete_evidence and not download_has_ok:
-                        status = "running" if is_alive else "stopped"
+                        status = COOKBOOK_STATUS_RUNNING if is_alive else COOKBOOK_STATUS_STOPPED
                     else:
                         status = "completed" if exit_code == 0 else "error"
                 elif has_exit and "unrecognized arguments" in lower:
-                    status = "error"
+                    status = COOKBOOK_STATUS_ERROR
                 elif has_error and not ("application startup complete" in lower):
-                    status = "error"
+                    status = COOKBOOK_STATUS_ERROR
                 elif task_type == "download" and download_has_ok:
                     if re.search(r"Fetching\s+0\s+files", full_snapshot, re.IGNORECASE):
-                        status = "error"
+                        status = COOKBOOK_STATUS_ERROR
                         download_zero_files = True
                     else:
-                        status = "completed"
+                        status = COOKBOOK_STATUS_COMPLETED
                 elif task_type == "download" and download_has_failed:
-                    status = "error"
+                    status = COOKBOOK_STATUS_ERROR
                 elif task_type == "download" and download_has_incomplete_evidence:
-                    status = "running" if is_alive else "stopped"
+                    status = COOKBOOK_STATUS_RUNNING if is_alive else COOKBOOK_STATUS_STOPPED
                 elif "application startup complete" in lower:
-                    status = "ready"
+                    status = COOKBOOK_STATUS_READY
                 elif not is_alive:
                     # local-Windows: process gone, log has no success/ready marker.
-                    status = "stopped"
+                    status = COOKBOOK_STATUS_STOPPED
                 else:
-                    status = "running"
+                    status = COOKBOOK_STATUS_RUNNING
             else:
                 # Session is dead — check if it completed or crashed. The
                 # runner markers in the retained output are conclusive
@@ -4354,7 +4360,7 @@ def setup_cookbook_routes() -> APIRouter:
                 marker = classify_dead_download(full_snapshot) if task_type == "download" else None
                 if marker is not None:
                     status, download_zero_files = marker
-                    if status == "completed" and not progress_text:
+                    if status == COOKBOOK_STATUS_COMPLETED and not progress_text:
                         progress_text = "Download complete"
                 elif (
                     task_type == "download"
@@ -4362,22 +4368,22 @@ def setup_cookbook_routes() -> APIRouter:
                     and not download_has_incomplete_evidence
                     and _download_cache_complete(_payload.get("repo_id") or model, remote, str(_tport or ""), _payload.get("local_dir") or "")
                 ):
-                    status = "completed"
+                    status = COOKBOOK_STATUS_COMPLETED
                     if not progress_text:
                         progress_text = "Download complete"
                     if not full_snapshot:
                         full_snapshot = "DOWNLOAD_OK"
                 else:
-                    status = "stopped"
+                    status = COOKBOOK_STATUS_STOPPED
 
             # Parse structured phase info — single source of truth for the UI
             phase_info = _parse_serve_phase(full_snapshot, task_type) if (task_type == "serve" and full_snapshot) else {}
-            if phase_info.get("status") == "ready" and is_alive:
-                status = "ready"
+            if phase_info.get("status") == COOKBOOK_STATUS_READY and is_alive:
+                status = COOKBOOK_STATUS_READY
             serve_phase = phase_info.get("phase", "")
             diagnosis = _diagnose_serve_output(full_snapshot) if task_type == "serve" and full_snapshot else None
-            if diagnosis and status in {"running", "unknown", "stopped"} and phase_info.get("status") != "ready":
-                status = "error"
+            if diagnosis and status in {COOKBOOK_STATUS_RUNNING, COOKBOOK_STATUS_UNKNOWN, COOKBOOK_STATUS_STOPPED} and phase_info.get("status") != COOKBOOK_STATUS_READY:
+                status = COOKBOOK_STATUS_ERROR
             if download_zero_files:
                 diagnosis = {"message": "No matching files were downloaded. The model repo or filename/quant pattern may be wrong (for example a ':Q4_K_M' tag that does not exist in the repo). Check the repo and the include/quant pattern."}
             output_tail = error_aware_output_tail(full_snapshot, status)

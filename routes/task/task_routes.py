@@ -21,6 +21,10 @@ from src.task_action_policy import (
     owner_has_admin_task_privileges,
 )
 from src.task_scheduler import compute_next_run, is_valid_cron, HOUSEKEEPING_DEFAULTS
+from src.task_states import (
+    TASK_RUN_STATUS_ERROR, TASK_RUN_STATUS_SUCCESS, TASK_STATUS_ACTIVE, TASK_STATUS_COMPLETED,
+    TASK_STATUS_PAUSED,
+)
 from routes.prefs_routes import _load_for_user, _update_off_loop
 
 logger = logging.getLogger(__name__)
@@ -449,9 +453,9 @@ def setup_task_routes(task_scheduler) -> APIRouter:
                     defs = HOUSEKEEPING_DEFAULTS.get(task.action or "")
                     if defs and defs.get("ship_paused"):
                         continue
-                    if task.status == "active":
+                    if task.status == TASK_STATUS_ACTIVE:
                         continue
-                    task.status = "active"
+                    task.status = TASK_STATUS_ACTIVE
                     if (task.trigger_type or "schedule") == "schedule":
                         task.next_run = compute_next_run(
                             task.schedule,
@@ -600,7 +604,7 @@ def setup_task_routes(task_scheduler) -> APIRouter:
                 trigger_count=req.trigger_count,
                 trigger_counter=0,
                 next_run=next_run,
-                status="active" if (req.trigger_type in ("event", "webhook") or next_run) else "completed",
+                status=TASK_STATUS_ACTIVE if (req.trigger_type in ("event", "webhook") or next_run) else TASK_STATUS_COMPLETED,
                 output_target=req.output_target,
                 model=req.model or None,
                 endpoint_url=endpoint_url,
@@ -668,7 +672,7 @@ def setup_task_routes(task_scheduler) -> APIRouter:
         row = NotificationLog(
             id=str(uuid.uuid4()), owner=user,
             task_name=str(body.get("title") or "Odysseus")[:200],
-            status="error" if body.get("status") == "error" else "success",
+            status=TASK_RUN_STATUS_ERROR if body.get("status") == TASK_RUN_STATUS_ERROR else TASK_RUN_STATUS_SUCCESS,
             body=message,
         )
         db = SessionLocal()
@@ -878,7 +882,7 @@ def setup_task_routes(task_scheduler) -> APIRouter:
             if req.cron_expression is not None:
                 schedule_changed = True
 
-            if schedule_changed and task.status == "active" and (task.trigger_type or "schedule") == "schedule":
+            if schedule_changed and task.status == TASK_STATUS_ACTIVE and (task.trigger_type or "schedule") == "schedule":
                 task.next_run = compute_next_run(
                     task.schedule, task.scheduled_time,
                     task.scheduled_day, task.scheduled_date,
@@ -923,9 +927,9 @@ def setup_task_routes(task_scheduler) -> APIRouter:
                 raise HTTPException(404, "Task not found")
             if user and task.owner != user:
                 raise HTTPException(403, "Access denied")
-            task.status = "paused"
+            task.status = TASK_STATUS_PAUSED
             db.commit()
-            return {"ok": True, "status": "paused"}
+            return {"ok": True, "status": TASK_STATUS_PAUSED}
         finally:
             db.close()
 
@@ -940,7 +944,7 @@ def setup_task_routes(task_scheduler) -> APIRouter:
             if user and task.owner != user:
                 raise HTTPException(403, "Access denied")
             _require_admin_for_task_action(user, task.task_type, task.action)
-            task.status = "active"
+            task.status = TASK_STATUS_ACTIVE
             if (task.trigger_type or "schedule") == "schedule":
                 task.next_run = compute_next_run(
                     task.schedule, task.scheduled_time,
@@ -948,7 +952,7 @@ def setup_task_routes(task_scheduler) -> APIRouter:
                     cron_expression=task.cron_expression,
                 )
             db.commit()
-            return {"ok": True, "status": "active", "next_run": task.next_run.isoformat() + "Z" if task.next_run else None}
+            return {"ok": True, "status": TASK_STATUS_ACTIVE, "next_run": task.next_run.isoformat() + "Z" if task.next_run else None}
         finally:
             db.close()
 
@@ -979,7 +983,7 @@ def setup_task_routes(task_scheduler) -> APIRouter:
             task.prompt = None
             task.model = None
             task.endpoint_url = None
-            task.status = "paused" if defs.get("ship_paused") else "active"
+            task.status = TASK_STATUS_PAUSED if defs.get("ship_paused") else TASK_STATUS_ACTIVE
             task.next_run = None
             if task.trigger_type == "schedule":
                 task.next_run = compute_next_run(
@@ -1188,7 +1192,7 @@ def setup_task_routes(task_scheduler) -> APIRouter:
             task = db.query(ScheduledTask).filter(
                 ScheduledTask.id == task_id,
                 ScheduledTask.webhook_token == token,
-                ScheduledTask.status == "active",
+                ScheduledTask.status == TASK_STATUS_ACTIVE,
             ).first()
             if not task:
                 raise HTTPException(404, "Not found")
@@ -1196,7 +1200,7 @@ def setup_task_routes(task_scheduler) -> APIRouter:
                 is_admin_only_task_action(task.task_type, task.action)
                 and not owner_has_admin_task_privileges(task.owner)
             ):
-                task.status = "paused"
+                task.status = TASK_STATUS_PAUSED
                 task.next_run = None
                 db.commit()
                 raise HTTPException(403, f"Action '{task.action}' requires admin privileges")

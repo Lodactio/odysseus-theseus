@@ -52,6 +52,7 @@ class TimestampMixin:
 # Ensure the writable data directory exists before SQLite connects.
 from src.constants import DATA_DIR, AUTH_FILE, MEMORY_FILE, USER_PREFS_FILE, SETTINGS_FILE
 from src.constants import DEFAULT_IMAP_PORT as _DEFAULT_IMAP_PORT, DEFAULT_SMTP_PORT as _DEFAULT_SMTP_PORT
+from src.task_states import TASK_RUN_STATUS_RUNNING, TASK_RUN_STATUS_SUCCESS, TASK_STATUS_ACTIVE
 Path(DATA_DIR).mkdir(parents=True, exist_ok=True)
 
 
@@ -874,7 +875,7 @@ class ScheduledTask(TimestampMixin, Base):
     trigger_counter = Column(Integer, default=0)              # current count toward trigger_count
     next_run       = Column(DateTime, nullable=True, index=True)
     last_run       = Column(DateTime, nullable=True)
-    status         = Column(String, default="active")         # "active", "paused", "completed"
+    status         = Column(String, default=TASK_STATUS_ACTIVE)         # "active", "paused", "completed"
     output_target  = Column(String, default="session")        # "session" (extensible later)
     session_id     = Column(String, ForeignKey("sessions.id", ondelete="SET NULL"), nullable=True)
     model          = Column(String, nullable=True)
@@ -942,7 +943,7 @@ class TaskRun(Base):
     task_id     = Column(String, ForeignKey("scheduled_tasks.id", ondelete="CASCADE"), nullable=False)
     started_at  = Column(DateTime, nullable=False, default=utcnow_naive)
     finished_at = Column(DateTime, nullable=True)
-    status      = Column(String, default="running")  # "running", "success", "error"
+    status      = Column(String, default=TASK_RUN_STATUS_RUNNING)  # "running", "success", "error"
     result      = Column(Text, nullable=True)
     error       = Column(Text, nullable=True)
     tokens_used = Column(Integer, nullable=True)
@@ -965,7 +966,7 @@ class NotificationLog(Base):
     owner      = Column(String, nullable=True, index=True)
     task_name  = Column(String, nullable=False)
     task_id    = Column(String, nullable=True, index=True)
-    status     = Column(String, nullable=False, default="success")
+    status     = Column(String, nullable=False, default=TASK_RUN_STATUS_SUCCESS)
     body       = Column(Text, nullable=True)
     timestamp  = Column(DateTime, nullable=False, default=utcnow_naive, index=True)
 

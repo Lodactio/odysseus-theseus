@@ -21,6 +21,10 @@ from pathlib import Path
 import httpx
 from core.constants import internal_api_base
 from src.constants import COOKBOOK_STATE_FILE
+from src.cookbook_states import (
+    COOKBOOK_STATUS_CRASHED, COOKBOOK_STATUS_ENDED, COOKBOOK_STATUS_KILLED,
+    COOKBOOK_STATUS_STOPPED,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -142,7 +146,7 @@ async def _tick() -> None:
             continue
         if stop_at > now_ms:
             continue
-        if (t.get("status") or "").lower() in {"stopped", "ended", "killed", "crashed"}:
+        if (t.get("status") or "").lower() in {COOKBOOK_STATUS_STOPPED, COOKBOOK_STATUS_ENDED, COOKBOOK_STATUS_KILLED, COOKBOOK_STATUS_CRASHED}:
             continue
         sid = t.get("sessionId") or t.get("id")
         if not sid:
@@ -166,7 +170,7 @@ async def _tick() -> None:
                 if isinstance(t, dict) and (t.get("sessionId") == sid or t.get("id") == sid):
                     if t.get("type") == "serve":
                         await _delete_endpoint_for_task(t)
-                    t["status"] = "stopped"
+                    t["status"] = COOKBOOK_STATUS_STOPPED
                     t["_scheduledStopAtMs"] = None
                     t["_lastStatusFlipAt"] = now_ms
                     break
@@ -183,7 +187,7 @@ async def _tick() -> None:
                     continue
                 ft_sid = ft.get("sessionId") or ft.get("id")
                 if ft_sid in successfully_stopped_sids:
-                    ft["status"] = "stopped"
+                    ft["status"] = COOKBOOK_STATUS_STOPPED
                     ft["_scheduledStopAtMs"] = None
                     ft["_lastStatusFlipAt"] = now_ms
             fresh["tasks"] = fresh_tasks

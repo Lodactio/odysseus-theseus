@@ -12,6 +12,7 @@ import os
 import re
 from typing import Any, Dict, List, Optional
 
+from services.memory.skill_lifecycle import SKILL_STATUS_DRAFT, SKILL_STATUS_PUBLISHED
 from src.tools._common import _parse_tool_args
 
 logger = logging.getLogger(__name__)
@@ -73,8 +74,8 @@ async def do_manage_skills(content: str, owner: Optional[str] = None) -> Dict:
         all_skills = sm.load(owner=owner)
         if not all_skills:
             return {"results": "No skills yet. Create one with action='add'."}
-        published = [s for s in all_skills if s.get("status") == "published"]
-        drafts = [s for s in all_skills if s.get("status") == "draft"]
+        published = [s for s in all_skills if s.get("status") == SKILL_STATUS_PUBLISHED]
+        drafts = [s for s in all_skills if s.get("status") == SKILL_STATUS_DRAFT]
         lines = []
         if published:
             lines.append("## Published")
@@ -122,7 +123,7 @@ async def do_manage_skills(content: str, owner: Optional[str] = None) -> Dict:
         # into chat context. The automatic audit promotes passing skills.
         _status_arg = args.get("status")
         if not _status_arg:
-            _status_arg = "draft"
+            _status_arg = SKILL_STATUS_DRAFT
         entry = sm.add_skill(
             name=args.get("name"),
             description=(args.get("description") or args.get("title") or "").strip(),
@@ -158,7 +159,7 @@ async def do_manage_skills(content: str, owner: Optional[str] = None) -> Dict:
         except Exception:
             logger.debug("skill_added event dispatch failed", exc_info=True)
         verify_hint = ""
-        if entry.get("status") == "draft":
+        if entry.get("status") == SKILL_STATUS_DRAFT:
             verify_hint = (
                 "\n\nThis skill is a DRAFT. Run through the procedure once to verify, "
                 f"then publish with action='publish', name='{entry['name']}'."
@@ -228,7 +229,7 @@ async def do_manage_skills(content: str, owner: Optional[str] = None) -> Dict:
         match = next((s for s in all_skills if s.get("name") == name), None)
         if not match:
             return {"error": f"Skill {name!r} not found", "exit_code": 1}
-        updates = {"status": "published"}
+        updates = {"status": SKILL_STATUS_PUBLISHED}
         if args.get("confidence") is not None:
             updates["confidence"] = max(0.0, min(1.0, float(args["confidence"])))
         if not sm.update_skill(name, updates, owner=owner):

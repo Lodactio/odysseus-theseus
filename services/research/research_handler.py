@@ -16,6 +16,9 @@ from typing import Optional, Dict
 
 from src.research_utils import is_low_quality
 from src.constants import DEEP_RESEARCH_DIR
+from src.research_handler import (
+    RESEARCH_STATUS_CANCELLED, RESEARCH_STATUS_DONE, RESEARCH_STATUS_ERROR, RESEARCH_STATUS_RUNNING,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -70,14 +73,14 @@ class ResearchHandler:
         # Cancel any existing research for this session
         if session_id in self._active_tasks:
             existing = self._active_tasks[session_id]
-            if existing.get("status") == "running":
+            if existing.get("status") == RESEARCH_STATUS_RUNNING:
                 self.cancel_research(session_id)
 
         entry = {
             "task": None,
             "researcher": None,
             "query": query,
-            "status": "running",
+            "status": RESEARCH_STATUS_RUNNING,
             "progress": {},
             "result": None,
             "started_at": time.time(),
@@ -97,19 +100,19 @@ class ResearchHandler:
                     llm_headers=llm_headers,
                 )
                 entry["result"] = result
-                entry["status"] = "done"
+                entry["status"] = RESEARCH_STATUS_DONE
                 self._save_result(session_id, entry)
             except asyncio.CancelledError:
-                entry["status"] = "cancelled"
+                entry["status"] = RESEARCH_STATUS_CANCELLED
                 raise
             except Exception as e:
                 logger.error(f"Background research failed: {e}", exc_info=True)
                 entry["result"] = str(e)
-                entry["status"] = "error"
+                entry["status"] = RESEARCH_STATUS_ERROR
 
         task = asyncio.create_task(_run())
         entry["task"] = task
-        return {"session_id": session_id, "status": "running", "query": query}
+        return {"session_id": session_id, "status": RESEARCH_STATUS_RUNNING, "query": query}
 
     def get_status(self, session_id: str) -> Optional[dict]:
         """Get current research status for a session."""
@@ -127,7 +130,7 @@ class ResearchHandler:
             try:
                 data = json.loads(path.read_text(encoding="utf-8"))
                 return {
-                    "status": data.get("status", "done"),
+                    "status": data.get("status", RESEARCH_STATUS_DONE),
                     "progress": {},
                     "query": data.get("query", ""),
                     "started_at": data.get("started_at", 0),
@@ -141,7 +144,7 @@ class ResearchHandler:
         if session_id not in self._active_tasks:
             return False
         entry = self._active_tasks[session_id]
-        if entry["status"] != "running":
+        if entry["status"] != RESEARCH_STATUS_RUNNING:
             return False
         researcher = entry.get("researcher")
         if researcher:
@@ -149,14 +152,14 @@ class ResearchHandler:
         task = entry.get("task")
         if task and not task.done():
             task.cancel()
-        entry["status"] = "cancelled"
+        entry["status"] = RESEARCH_STATUS_CANCELLED
         return True
 
     def get_result(self, session_id: str) -> Optional[str]:
         """Get the completed research result."""
         if session_id in self._active_tasks:
             entry = self._active_tasks[session_id]
-            if entry["status"] in ("done", "error", "cancelled"):
+            if entry["status"] in (RESEARCH_STATUS_DONE, RESEARCH_STATUS_ERROR, RESEARCH_STATUS_CANCELLED):
                 return entry.get("result")
         # Check disk
         path = RESEARCH_DATA_DIR / f"{session_id}.json"

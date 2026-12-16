@@ -117,6 +117,7 @@ from src.agent_tools import (
 )
 from src.flag_values import FALSY_VALUES, TRUTHY_VALUES, TRUTHY_VALUES_WITHOUT_ON
 from src.constants import OLLAMA_DEFAULT_PORT
+from services.memory.skill_lifecycle import SKILL_STATUS_DRAFT, SKILL_STATUS_PUBLISHED
 
 
 # Explicit-request parser defaults and bounds.
@@ -1454,7 +1455,7 @@ def _parse_explicit_skill_request(text: str) -> Optional[dict[str, Any]]:
         if purpose_match:
             args["description"] = purpose_match.group(1).strip()
     if "status" not in args and re.search(r"\bdraft\b", value, re.IGNORECASE):
-        args["status"] = "draft"
+        args["status"] = SKILL_STATUS_DRAFT
     for field in ("procedure", "verification", "pitfalls"):
         match = re.search(rf"\b{field}\s+(\[[^\]]*\])", value, re.IGNORECASE)
         if not match:
@@ -5327,9 +5328,9 @@ def _skill_listing_row(line: str) -> tuple[str, str | None, str | None, str | No
             elif line.startswith("[draft]", meta_start):
                 tail = meta_start + len("[draft]")
                 if tail == len(line):
-                    return line[name_start:closer], None, "draft", None
+                    return line[name_start:closer], None, SKILL_STATUS_DRAFT, None
                 if tail < len(line) and line[tail] == ":":
-                    return line[name_start:closer], None, "draft", line[tail + 1:].lstrip()
+                    return line[name_start:closer], None, SKILL_STATUS_DRAFT, line[tail + 1:].lstrip()
         closer = line.find("**", closer + 1)
     return None
 
@@ -15224,13 +15225,13 @@ def _build_system_prompt(
                         if skill.get("source") == "builtin":
                             return True
                         if not _prefs.get("auto_approve_skills", True):
-                            return skill.get("status") == "published"
+                            return skill.get("status") == SKILL_STATUS_PUBLISHED
                         try:
                             confidence = float(skill.get("confidence") or 0)
                         except (TypeError, ValueError):
                             confidence = 0.0
                         return (
-                            skill.get("status") == "published"
+                            skill.get("status") == SKILL_STATUS_PUBLISHED
                             and str(skill.get("audit_verdict") or "").lower() == "pass"
                             and confidence >= _skill_min_conf
                         )
@@ -15530,7 +15531,7 @@ def _build_base_prompt(
                 for cat in sorted(by_cat):
                     lines.append(f"\n**{cat}**")
                     for s in by_cat[cat]:
-                        badge = " *(draft)*" if s.get("status") == "draft" else ""
+                        badge = " *(draft)*" if s.get("status") == SKILL_STATUS_DRAFT else ""
                         lines.append(f"- `{s['name']}` — {s['description']}{badge}")
                 skill_index_block = "\n\n" + "\n".join(lines)
         except Exception as _e:

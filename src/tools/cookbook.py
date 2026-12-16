@@ -23,6 +23,10 @@ from routes._validators import validate_remote_host, validate_ssh_port
 
 from src.tools._common import _parse_tool_args
 from src.constants import OLLAMA_DEFAULT_PORT
+from src.cookbook_states import (
+    COOKBOOK_STATUS_COMPLETED, COOKBOOK_STATUS_DONE, COOKBOOK_STATUS_ERROR,
+    COOKBOOK_STATUS_RUNNING, COOKBOOK_STATUS_STOPPED, COOKBOOK_STATUS_UNKNOWN,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -512,7 +516,7 @@ async def _cookbook_register_task(
         "name": display_name,
         "modelId": model,
         "type": task_type,
-        "status": "running",
+        "status": COOKBOOK_STATUS_RUNNING,
         "output": placeholder,
         "ts": int(_time.time() * 1000),
         "payload": {"repo_id": model, "remote_host": host or "", "_cmd": cmd},
@@ -720,8 +724,8 @@ def _cookbook_find_task(tasks: List[Dict[str, Any]], session_id: str) -> Optiona
 
 def _cookbook_phase(task: Optional[Dict[str, Any]]) -> str:
     if not task:
-        return "unknown"
-    return str(task.get("phase") or task.get("status") or "unknown").lower()
+        return COOKBOOK_STATUS_UNKNOWN
+    return str(task.get("phase") or task.get("status") or COOKBOOK_STATUS_UNKNOWN).lower()
 
 
 def _scan_running_model_processes() -> List[Dict[str, Any]]:
@@ -1021,7 +1025,7 @@ async def do_list_served_models(content: str, owner: Optional[str] = None) -> Di
         "done": 7, "completed": 7, "finished": 7,
     }
     def _rank(t: Dict[str, Any]) -> int:
-        phase = (t.get("phase") or t.get("status") or "unknown").lower()
+        phase = (t.get("phase") or t.get("status") or COOKBOOK_STATUS_UNKNOWN).lower()
         return _ORDER.get(phase, 3)
     merged.sort(key=_rank)
 
@@ -1037,7 +1041,7 @@ async def do_list_served_models(content: str, owner: Optional[str] = None) -> Di
         header.insert(0, f"{live_n} LIVE")
     lines = [f"Running: {', '.join(header)}."]
     for t in merged:
-        phase = t.get("phase") or t.get("status", "unknown")
+        phase = t.get("phase") or t.get("status", COOKBOOK_STATUS_UNKNOWN)
         model = t.get("model", "?")
         remote = t.get("remote", "local")
         sid = t.get("session_id", "?")
@@ -1058,7 +1062,7 @@ async def do_list_served_models(content: str, owner: Optional[str] = None) -> Di
                     actionable.append(label)
             if actionable:
                 lines.append("    suggestions: " + " | ".join(actionable))
-        if t.get("status") == "error" and t.get("output_tail"):
+        if t.get("status") == COOKBOOK_STATUS_ERROR and t.get("output_tail"):
             tail = str(t.get("output_tail") or "").strip()
             if tail:
                 # Prefer a window around a Python traceback if one exists,
@@ -1350,7 +1354,7 @@ async def _cookbook_kill_session(session_id: str, *, remote_host: str = "",
         # Update state: mark stopped (so the UI + list reflect reality).
         if matched is not None:
             try:
-                matched["status"] = "stopped"
+                matched["status"] = COOKBOOK_STATUS_STOPPED
                 async with httpx.AsyncClient(timeout=_COOKBOOK_STATE_TIMEOUT_SECONDS) as client:
                     await client.post(f"{_INTERNAL_BASE}/api/cookbook/state",
                                       json=state, headers=headers)
@@ -1533,7 +1537,7 @@ async def do_list_downloads(content: str, owner: Optional[str] = None) -> Dict:
             return {"output": "No downloads in progress.", "exit_code": 0}
         lines = [f"{len(tasks)} download(s) in progress:"]
         for t in tasks:
-            phase = t.get("phase") or t.get("status", "unknown")
+            phase = t.get("phase") or t.get("status", COOKBOOK_STATUS_UNKNOWN)
             model = t.get("model", "?")
             pct = t.get("progress_percent") or t.get("percent")
             pct_str = f" {pct}%" if pct is not None else ""
@@ -1760,7 +1764,7 @@ async def do_adopt_served_model(content: str, owner: Optional[str] = None) -> Di
             "sessionId": sess,
             "name": display_name,
             "type": "serve",
-            "status": "running",
+            "status": COOKBOOK_STATUS_RUNNING,
             "output": (
                 f"Adopted externally-launched session {sess!r} on {host or 'local'}.\n"
                 "Reconnect polling will start streaming tmux output shortly."
@@ -2158,7 +2162,7 @@ async def do_list_cached_models(content: str, owner: Optional[str] = None) -> Di
                 for t in (state.get("tasks") or []):
                     if not isinstance(t, dict) or t.get("type") != "download":
                         continue
-                    if (t.get("status") or "").lower() not in {"done", "completed"}:
+                    if (t.get("status") or "").lower() not in {COOKBOOK_STATUS_DONE, COOKBOOK_STATUS_COMPLETED}:
                         continue
                     task_host = t.get("remoteHost") or (t.get("payload") or {}).get("remote_host") or ""
                     if raw_host and task_host != raw_host:

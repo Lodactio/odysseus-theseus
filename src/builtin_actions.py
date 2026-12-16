@@ -106,6 +106,13 @@ _URGENCY_REMINDER_MAX_ITEMS = 10
 _URGENCY_TAG_DETAIL_ROWS = 16
 _URGENCY_REPORT_SECTION_ROWS = 8
 
+# Email urgency tiers (the verdict "score"): 0 Trivial, 1 Informational, 2 Reply soon, 3 Urgent.
+# Reply soon and above counts as urgent for the reminder notification.
+_URGENCY_TRIVIAL = 0
+_URGENCY_INFORMATIONAL = 1
+_URGENCY_REPLY_SOON = 2
+_URGENCY_URGENT = 3
+
 
 def _heuristic_email_urgency_verdict(
     item: dict,
@@ -193,16 +200,16 @@ def _heuristic_email_urgency_verdict(
         if len(tags) >= len(response_tags) + 2:
             break
 
-    score = 0
+    score = _URGENCY_TRIVIAL
     reason = "categorized by email metadata"
     if "action-needed" in response_tags:
-        score = 2
+        score = _URGENCY_REPLY_SOON
         reason = "action likely needed"
     if re.search(r"\b(urgent|immediately|final notice|locked out|waiting outside|can't get in|cannot get in)\b", blob):
-        score = 3
+        score = _URGENCY_URGENT
         reason = "urgent wording"
-    if (bulkish or marketingish) and score < 2:
-        score = 0
+    if (bulkish or marketingish) and score < _URGENCY_REPLY_SOON:
+        score = _URGENCY_TRIVIAL
         reason = "bulk marketing/newsletter"
 
     _from_raw = item.get("from", "") or ""
@@ -211,7 +218,7 @@ def _heuristic_email_urgency_verdict(
     else:
         _from_short = _from_raw
     return {
-        "score": max(0, min(3, score)),
+        "score": max(_URGENCY_TRIVIAL, min(_URGENCY_URGENT, score)),
         "tags": tags[:4],
         "spam": False,
         "reason": reason,
@@ -587,18 +594,18 @@ def _merge_email_urgency_state(
 
     total_unread = 0
     total_urgent = 0
-    max_score = 0
+    max_score = _URGENCY_TRIVIAL
     for value in merged_per_uid.values():
         if not isinstance(value, dict):
             continue
         try:
-            score = max(0, min(3, int(value.get("score", 0))))
+            score = max(_URGENCY_TRIVIAL, min(_URGENCY_URGENT, int(value.get("score", _URGENCY_TRIVIAL))))
         except (TypeError, ValueError):
-            score = 0
+            score = _URGENCY_TRIVIAL
         max_score = max(max_score, score)
         if value.get("unread"):
             total_unread += 1
-            if score >= 2:
+            if score >= _URGENCY_REPLY_SOON:
                 total_urgent += 1
 
     return {
@@ -2610,7 +2617,7 @@ async def _spec_triage_email_urgency(item: dict, *, triage_version: int) -> dict
         return None
 
     # Adapter's 0-4 urgency scale -> the app's 0-3 score.
-    score = max(0, min(3, int(round(exp))))
+    score = max(_URGENCY_TRIVIAL, min(_URGENCY_URGENT, int(round(exp))))
     reason = "triage adapter"
 
     # Same high-precision correction the prompt path applies: a person waiting
@@ -2619,9 +2626,9 @@ async def _spec_triage_email_urgency(item: dict, *, triage_version: int) -> dict
     if re.search(r"\b(i'?m|i am|im|we'?re|we are)\s+outside\b", blob) or re.search(
         r"\b(waiting outside|at the door|locked out|can'?t get in|cannot get in)\b", blob
     ):
-        if score < 3:
+        if score < _URGENCY_URGENT:
             reason = "person is waiting outside"
-        score = 3
+        score = _URGENCY_URGENT
 
     # Same bulk/marketing guard the prompt path applies: a newsletter or
     # promotion is not urgent no matter how time-limited it sounds.
@@ -2637,13 +2644,13 @@ async def _spec_triage_email_urgency(item: dict, *, triage_version: int) -> dict
         "sold out", "low tickets",
     ) if t in blob)
     if bulkish or marketing_hits >= 2:
-        score = 0
+        score = _URGENCY_TRIVIAL
         reason = "bulk mail; no personal reply needed"
 
     tags = []
-    if score >= 3:
+    if score >= _URGENCY_URGENT:
         tags.append("urgent")
-    elif score >= 2:
+    elif score >= _URGENCY_REPLY_SOON:
         tags.append("reply-soon")
 
     _from_raw = item.get("from", "") or ""
@@ -3099,7 +3106,7 @@ async def action_check_email_urgency(owner: str, **kwargs) -> Tuple[str, bool]:
                         })
                         continue
                     obj = _json.loads(txt[s:e + 1])
-                    score = int(obj.get("score", 0))
+                    score = int(obj.get("score", _URGENCY_TRIVIAL))
                     reason = str(obj.get("reason", ""))[:200]
                     raw_tags = obj.get("tags") or []
                     if isinstance(raw_tags, str):
@@ -3124,9 +3131,9 @@ async def action_check_email_urgency(owner: str, **kwargs) -> Tuple[str, bool]:
                     if _re.search(r"\b(i'?m|i am|im|we'?re|we are)\s+outside\b", _blob) or _re.search(
                         r"\b(waiting outside|at the door|locked out|can'?t get in|cannot get in)\b", _blob
                     ):
-                        if score < 3:
+                        if score < _URGENCY_URGENT:
                             reason = "person is waiting outside"
-                        score = max(score, 3)
+                        score = max(score, _URGENCY_URGENT)
                     bulkish = bool(_re.search(
                         r"\b(list-unsubscribe|list-id|mailchimp|mailchimpapp|view this email in your browser|unsubscribe|newsletter|digest|precedence:\s*bulk)\b",
                         _blob,
@@ -3135,8 +3142,8 @@ async def action_check_email_urgency(owner: str, **kwargs) -> Tuple[str, bool]:
                         r"\b(advertisement|sponsored|promo|promotion|sale|discount|offer|limited time|deal|tickets?|tour|merch|stream|purchase|sold out|low tickets|coupon|shop now|buy now)\b",
                         _blob,
                     ))
-                    if (bulkish or marketingish) and score < 2:
-                        score = 0
+                    if (bulkish or marketingish) and score < _URGENCY_REPLY_SOON:
+                        score = _URGENCY_TRIVIAL
                         if not reason or "urgent" in reason.lower():
                             reason = "bulk mail; no personal reply needed"
                     # Strip "Name <addr>" to bare display name for compact summary.
@@ -3146,7 +3153,7 @@ async def action_check_email_urgency(owner: str, **kwargs) -> Tuple[str, bool]:
                     else:
                         _from_short = _from_raw
                     verdict = {
-                        "score": max(0, min(3, score)),
+                        "score": max(_URGENCY_TRIVIAL, min(_URGENCY_URGENT, score)),
                         "tags": tags[:4],
                         "spam": spam,
                         "reason": reason,
@@ -3196,13 +3203,13 @@ async def action_check_email_urgency(owner: str, **kwargs) -> Tuple[str, bool]:
             try:
                 for _key, _v in per_uid_scores.items():
                     _msg_id = (_v.get("message_id") or "").strip()
-                    _score = _v.get("score", 0)
+                    _score = _v.get("score", _URGENCY_TRIVIAL)
                     if not _msg_id:
                         continue
                     _new_tags = []
-                    if _score >= 3:
+                    if _score >= _URGENCY_URGENT:
                         _new_tags.append("urgent")
-                    elif _score >= 2:
+                    elif _score >= _URGENCY_REPLY_SOON:
                         _new_tags.append("reply-soon")
                     for _tag in (_v.get("tags") or []):
                         _tag = str(_tag).strip().lower().replace("_", "-")
@@ -3280,7 +3287,7 @@ async def action_check_email_urgency(owner: str, **kwargs) -> Tuple[str, bool]:
             logger.warning(f"urgency: bulk tag write failed: {_te}")
 
         # ── 4. Aggregate state. urgent = score ≥ 2.
-        urgent_keys = [k for k, v in per_uid_scores.items() if v.get("score", 0) >= 2 and v.get("unread")]
+        urgent_keys = [k for k, v in per_uid_scores.items() if v.get("score", _URGENCY_TRIVIAL) >= _URGENCY_REPLY_SOON and v.get("unread")]
 
         # ── 5. Fire a reminder only when a previously-unnotified UID scores
         # urgent. The read, decision, delivery, and checkpoint are serialized
@@ -3294,7 +3301,7 @@ async def action_check_email_urgency(owner: str, **kwargs) -> Tuple[str, bool]:
             title = "Urgent email" if total == 1 else f"{total} urgent emails"
             sorted_urgent = sorted(
                 ((key, per_uid_scores[key]) for key in reminder_keys),
-                key=lambda item: item[1].get("score", 0),
+                key=lambda item: item[1].get("score", _URGENCY_TRIVIAL),
                 reverse=True,
             )[:_URGENCY_REMINDER_MAX_ITEMS]
             _pub = (settings.get("app_public_url") or "").strip().rstrip("/")
@@ -3410,14 +3417,14 @@ async def action_check_email_urgency(owner: str, **kwargs) -> Tuple[str, bool]:
         # ── 6. Activity-log summary — counts line on top, then per-tier
         # bulleted breakdown so the user can see WHICH emails ranked where
         # (subject · sender · reason) and which ones triggered notifications.
-        tier_counts = {0: 0, 1: 0, 2: 0, 3: 0}
+        tier_counts = {_URGENCY_TRIVIAL: 0, _URGENCY_INFORMATIONAL: 0, _URGENCY_REPLY_SOON: 0, _URGENCY_URGENT: 0}
         for v in per_uid_scores.values():
-            tier_counts[v.get("score", 0)] = tier_counts.get(v.get("score", 0), 0) + 1
+            tier_counts[v.get("score", _URGENCY_TRIVIAL)] = tier_counts.get(v.get("score", _URGENCY_TRIVIAL), 0) + 1
         if scanned == 0:
             raise TaskNoop("no unread emails in last 7 days")
         head = (
-            f"scanned {scanned} · urgent {tier_counts[3]} · "
-            f"reply-soon {tier_counts[2]} · info {tier_counts[1]} · trivial {tier_counts[0]} · "
+            f"scanned {scanned} · urgent {tier_counts[_URGENCY_URGENT]} · "
+            f"reply-soon {tier_counts[_URGENCY_REPLY_SOON]} · info {tier_counts[_URGENCY_INFORMATIONAL]} · trivial {tier_counts[_URGENCY_TRIVIAL]} · "
             f"{saved_classifications} saved classifications"
         )
         if failed_classifications:
@@ -3453,9 +3460,9 @@ async def action_check_email_urgency(owner: str, **kwargs) -> Tuple[str, bool]:
             return line + tag
 
         # Sort each tier by reason length (longest reason first → most info).
-        by_tier = {3: [], 2: [], 1: [], 0: []}
+        by_tier = {_URGENCY_URGENT: [], _URGENCY_REPLY_SOON: [], _URGENCY_INFORMATIONAL: [], _URGENCY_TRIVIAL: []}
         for k, v in per_uid_scores.items():
-            by_tier.setdefault(v.get("score", 0), []).append((k, v))
+            by_tier.setdefault(v.get("score", _URGENCY_TRIVIAL), []).append((k, v))
         lines = [head]
         if tag_write_details:
             lines.append("")
@@ -3464,8 +3471,8 @@ async def action_check_email_urgency(owner: str, **kwargs) -> Tuple[str, bool]:
                 lines.append(_fmt_tag_write(v))
             if len(tag_write_details) > _URGENCY_TAG_DETAIL_ROWS:
                 lines.append(f"…and {len(tag_write_details) - _URGENCY_TAG_DETAIL_ROWS} more")
-        tier_labels = {3: "Urgent", 2: "Reply soon", 1: "Informational", 0: "Trivial"}
-        for tier in (3, 2, 1, 0):
+        tier_labels = {_URGENCY_URGENT: "Urgent", _URGENCY_REPLY_SOON: "Reply soon", _URGENCY_INFORMATIONAL: "Informational", _URGENCY_TRIVIAL: "Trivial"}
+        for tier in (_URGENCY_URGENT, _URGENCY_REPLY_SOON, _URGENCY_INFORMATIONAL, _URGENCY_TRIVIAL):
             items_t = by_tier.get(tier, [])
             if not items_t:
                 continue

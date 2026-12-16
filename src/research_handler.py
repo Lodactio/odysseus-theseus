@@ -22,6 +22,16 @@ logger = logging.getLogger(__name__)
 
 RESEARCH_DATA_DIR = Path(DEEP_RESEARCH_DIR)
 _RESEARCH_SESSION_ID_RE = re.compile(r"^[A-Za-z0-9-]{1,128}$")
+
+# Deep-research job states (in-memory entry and saved report "status";
+# read by routes.research.research_routes and services.research.research_handler)
+RESEARCH_STATUS_RUNNING = "running"
+RESEARCH_STATUS_DONE = "done"
+RESEARCH_STATUS_ERROR = "error"
+RESEARCH_STATUS_CANCELLED = "cancelled"
+RESEARCH_STATUSES = frozenset({RESEARCH_STATUS_RUNNING, RESEARCH_STATUS_DONE, RESEARCH_STATUS_ERROR, RESEARCH_STATUS_CANCELLED})
+RESEARCH_FINISHED_STATUSES = frozenset({RESEARCH_STATUS_DONE, RESEARCH_STATUS_ERROR, RESEARCH_STATUS_CANCELLED})
+
 _SEARCH_CONTINUATIONS = {
     "search",
     "search this",
@@ -328,14 +338,14 @@ class ResearchHandler:
         # Cancel any existing research for this session
         if session_id in self._active_tasks:
             existing = self._active_tasks[session_id]
-            if existing.get("status") == "running":
+            if existing.get("status") == RESEARCH_STATUS_RUNNING:
                 self.cancel_research(session_id)
 
         entry = {
             "task": None,
             "researcher": None,
             "query": query,
-            "status": "running",
+            "status": RESEARCH_STATUS_RUNNING,
             "progress": {},
             "result": None,
             "started_at": time.time(),
@@ -383,7 +393,7 @@ class ResearchHandler:
                     timeout=hard_timeout,
                 )
                 entry["result"] = result
-                entry["status"] = "done"
+                entry["status"] = RESEARCH_STATUS_DONE
                 self._save_result(session_id, entry)
                 # Persist to DB via callback (ensures result survives even if SSE disconnected)
                 try:
@@ -395,7 +405,7 @@ class ResearchHandler:
                     logger.error(f"on_complete callback failed: {cb_err}")
             except asyncio.TimeoutError:
                 logger.error(f"Research hard timeout ({hard_timeout}s) for session {session_id}")
-                entry["status"] = "error"
+                entry["status"] = RESEARCH_STATUS_ERROR
                 # If we have partial results, save what we have
                 researcher = entry.get("researcher")
                 if researcher and researcher.evolving_report:
@@ -403,7 +413,7 @@ class ResearchHandler:
                         query, researcher.evolving_report,
                         researcher.get_stats(), hard_timeout,
                     )
-                    entry["status"] = "done"
+                    entry["status"] = RESEARCH_STATUS_DONE
                     self._save_result(session_id, entry)
                     try:
                         sources = self._extract_sources(researcher.findings) if researcher.findings else []
@@ -415,7 +425,7 @@ class ResearchHandler:
                     entry["result"] = f"Research timed out after {hard_timeout}s. The model may be too slow for deep research."
                 on_progress({"phase": "error", "message": f"Research timed out after {hard_timeout}s"})
             except asyncio.CancelledError:
-                entry["status"] = "cancelled"
+                entry["status"] = RESEARCH_STATUS_CANCELLED
                 raise
             except Exception as e:
                 logger.error(f"Background research failed: {e}", exc_info=True)
@@ -427,7 +437,7 @@ class ResearchHandler:
                         query, researcher.evolving_report,
                         researcher.get_stats(), _elapsed,
                     )
-                    entry["status"] = "done"
+                    entry["status"] = RESEARCH_STATUS_DONE
                     self._save_result(session_id, entry)
                     try:
                         sources = self._extract_sources(researcher.findings) if researcher.findings else []
@@ -438,11 +448,11 @@ class ResearchHandler:
                     on_progress({"phase": "warning", "message": f"Research finished with errors — partial results saved ({_elapsed:.0f}s elapsed)"})
                 else:
                     entry["result"] = str(e)
-                    entry["status"] = "error"
+                    entry["status"] = RESEARCH_STATUS_ERROR
 
         task = asyncio.create_task(_run())
         entry["task"] = task
-        return {"session_id": session_id, "status": "running", "query": query}
+        return {"session_id": session_id, "status": RESEARCH_STATUS_RUNNING, "query": query}
 
     def get_status(self, session_id: str) -> Optional[dict]:
         """Get current research status for a session."""
@@ -481,7 +491,7 @@ class ResearchHandler:
                 if data.get("consumed"):
                     return None
                 return {
-                    "status": data.get("status", "done"),
+                    "status": data.get("status", RESEARCH_STATUS_DONE),
                     "progress": {},
                     "query": data.get("query", ""),
                     "started_at": data.get("started_at", 0),
@@ -517,7 +527,7 @@ class ResearchHandler:
         if session_id not in self._active_tasks:
             return False
         entry = self._active_tasks[session_id]
-        if entry["status"] != "running":
+        if entry["status"] != RESEARCH_STATUS_RUNNING:
             return False
         researcher = entry.get("researcher")
         if researcher:
@@ -525,14 +535,14 @@ class ResearchHandler:
         task = entry.get("task")
         if task and not task.done():
             task.cancel()
-        entry["status"] = "cancelled"
+        entry["status"] = RESEARCH_STATUS_CANCELLED
         return True
 
     def get_result(self, session_id: str) -> Optional[str]:
         """Get the completed research result."""
         if session_id in self._active_tasks:
             entry = self._active_tasks[session_id]
-            if entry["status"] in ("done", "error", "cancelled"):
+            if entry["status"] in RESEARCH_FINISHED_STATUSES:
                 return entry.get("result")
         # Check disk (skip consumed results)
         path = _research_json_path(session_id)
@@ -720,7 +730,7 @@ class ResearchHandler:
             for p in RESEARCH_DATA_DIR.glob("*.json"):
                 try:
                     data = json.loads(p.read_text(encoding="utf-8"))
-                    if data.get("status") == "done":
+                    if data.get("status") == RESEARCH_STATUS_DONE:
                         started = data.get("started_at", 0)
                         completed = data.get("completed_at", 0)
                         if started and completed and completed > started:

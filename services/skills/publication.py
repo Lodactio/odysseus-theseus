@@ -4,6 +4,8 @@ import logging
 import re
 from typing import Optional
 
+from services.memory.skill_lifecycle import SKILL_STATUS_BINNED, SKILL_STATUS_DRAFT, SKILL_STATUS_PUBLISHED
+
 from .dependencies import AuditDependencies
 
 logger = logging.getLogger(__name__)
@@ -67,14 +69,14 @@ def duplicate_blocker(skills_manager, name: str, owner) -> Optional[str]:
 
     def _score(sk: dict) -> float:
         return (
-            (100000 if (sk.get("status") == "published") else 0)
+            (100000 if (sk.get("status") == SKILL_STATUS_PUBLISHED) else 0)
             + int(sk.get("uses") or 0) * 100
             + round(float(sk.get("confidence") or 0) * 100)
             + (-5 if sk.get("audit_by_teacher") else 0)
             - (len(str(sk.get("name") or "")) / 1000)
         )
 
-    skills = [s for s in skills_manager.load(owner=owner) if s.get("status") != "binned"]
+    skills = [s for s in skills_manager.load(owner=owner) if s.get("status") != SKILL_STATUS_BINNED]
     current = next((s for s in skills if (s.get("name") or s.get("id")) == name), None)
     if not current:
         return None
@@ -118,7 +120,7 @@ def finalize_batch(skills_manager, results: list[dict], owner, log, *, deps: Aud
     auto_publish, min_conf = deps.auto_publish_policy(owner)
     current = [
         s for s in skills_manager.load(owner=owner)
-        if s.get("source") != "builtin" and s.get("status") != "binned"
+        if s.get("source") != "builtin" and s.get("status") != SKILL_STATUS_BINNED
     ]
     by_name = {s.get("name"): s for s in current if s.get("name")}
     processed = {str(r.get("skill")) for r in results if r.get("skill")}
@@ -152,7 +154,7 @@ def finalize_batch(skills_manager, results: list[dict], owner, log, *, deps: Aud
         except (TypeError, ValueError):
             confidence = 0.0
         return (
-            (100000 if sk.get("status") == "published" else 0)
+            (100000 if sk.get("status") == SKILL_STATUS_PUBLISHED else 0)
             + int(sk.get("uses") or 0) * 100
             + round(confidence * 100)
             + (-5 if sk.get("audit_by_teacher") else 0)
@@ -174,7 +176,7 @@ def finalize_batch(skills_manager, results: list[dict], owner, log, *, deps: Aud
             verdict == "pass" and confidence < min_conf
         ):
             try:
-                skills_manager.update_skill(name, {"status": "draft"}, owner=owner)
+                skills_manager.update_skill(name, {"status": SKILL_STATUS_DRAFT}, owner=owner)
                 log(f"{name}: kept as draft after audit")
             except Exception:
                 logger.warning("Could not bin audited skill %s", name, exc_info=True)
@@ -221,7 +223,7 @@ def finalize_batch(skills_manager, results: list[dict], owner, log, *, deps: Aud
         keeper = max(passing, key=score)
         if auto_publish:
             try:
-                skills_manager.update_skill(keeper["name"], {"status": "published"}, owner=owner)
+                skills_manager.update_skill(keeper["name"], {"status": SKILL_STATUS_PUBLISHED}, owner=owner)
                 log(f"{keeper['name']}: auto-approved as best passing duplicate")
             except Exception:
                 logger.warning("Could not auto-approve skill %s", keeper["name"], exc_info=True)
@@ -230,7 +232,7 @@ def finalize_batch(skills_manager, results: list[dict], owner, log, *, deps: Aud
             if name == keeper["name"] or name not in processed or name in protected:
                 continue
             try:
-                skills_manager.update_skill(name, {"status": "binned"}, owner=owner)
+                skills_manager.update_skill(name, {"status": SKILL_STATUS_BINNED}, owner=owner)
                 log(f"{name}: moved to bin as duplicate of {keeper['name']}")
             except Exception:
                 logger.warning("Could not bin duplicate skill %s", name, exc_info=True)
@@ -304,7 +306,7 @@ def finalize_status(skills_manager, name: str, owner, verdict: str,
     necessary = True
     current = next((s for s in skills_manager.load(owner=owner) if s.get("name") == name), None)
     if verdict in {"inconclusive", "unknown"}:
-        return (current or {}).get("status") or "draft"
+        return (current or {}).get("status") or SKILL_STATUS_DRAFT
     utility_reason = deps.utility_blocker(current, necessity, verdict_data)
     if (
         isinstance(necessity, dict)
@@ -322,7 +324,7 @@ def finalize_status(skills_manager, name: str, owner, verdict: str,
     if duplicate_of:
         necessary = False
     c = float(confidence or 0.0)
-    status = "published" if (auto_publish and necessary and verdict == "pass" and c >= min_conf) else "draft"
+    status = SKILL_STATUS_PUBLISHED if (auto_publish and necessary and verdict == "pass" and c >= min_conf) else SKILL_STATUS_DRAFT
     try:
         skills_manager.update_skill(name, {"status": status}, owner=owner)
     except Exception:
