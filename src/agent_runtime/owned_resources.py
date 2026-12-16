@@ -6,6 +6,8 @@ import json
 import re
 from typing import TYPE_CHECKING
 
+from src.constants import MAX_PATH_UNQUOTE_PASSES
+
 if TYPE_CHECKING:
     from src.agent_runtime.authority import ExactOperation
 
@@ -15,8 +17,7 @@ from src.agent_runtime.resources import (
 )
 
 
-# Percent-decoding passes before an internal path must be stable
-_MAX_PATH_UNQUOTE_PASSES = 4
+_MAX_PATH_UNQUOTE_PASSES = MAX_PATH_UNQUOTE_PASSES
 
 
 def _args(content):

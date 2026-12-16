@@ -210,7 +210,10 @@ async function syncToggles() {
   await syncPrefToggle('auto-skills-toggle', 'auto_skills', 'Auto-extract skills enabled', 'Auto-extract skills disabled', false);
   await syncPrefToggle('auto-approve-skills-toggle', 'auto_approve_skills', 'Auto-approve skills enabled', 'Auto-approve skills disabled', false);
   await syncPrefSlider('skill-confidence-slider', 'skill_min_confidence', 'skill-confidence-label', 0.85);
-  await syncPrefNumber('skill-max-input', 'skill_max_injected', 3);
+  await syncPrefNumber('skill-max-input', 'skill_max_injected', 3,
+    v => (v === 0 ? 'No skills injected' : `Max injected skills: ${v}`));
+  await syncPrefNumber('memory-recall-input', 'memory_recall_count', 5,
+    v => (v === 0 ? 'No memories recalled' : `Memories per message: ${v}`));
 
   // Reflect the header toggle into the sidebar dim + modal body opacity.
   const headerToggle = document.getElementById('memory-enabled-header-toggle');
@@ -393,13 +396,15 @@ async function syncPrefSlider(elementId, prefKey, labelId, defaultVal) {
 }
 
 /** Load/save an integer-valued pref backed by a <input type="number">. */
-async function syncPrefNumber(elementId, prefKey, defaultVal) {
+async function syncPrefNumber(elementId, prefKey, defaultVal, describe = v => `Saved: ${v}`) {
   const input = document.getElementById(elementId);
   if (!input) return;
   const clamp = (raw) => {
     let v = parseInt(raw, 10);
     if (isNaN(v)) v = defaultVal;
-    const lo = Number(input.min), hi = Number(input.max);
+    // An absent min/max attribute is '' (Number('') is 0), so it means no bound.
+    const lo = input.min === '' ? NaN : Number(input.min);
+    const hi = input.max === '' ? NaN : Number(input.max);
     if (!isNaN(lo)) v = Math.max(lo, v);
     if (!isNaN(hi)) v = Math.min(hi, v);
     return v;
@@ -425,7 +430,7 @@ async function syncPrefNumber(elementId, prefKey, defaultVal) {
           body: JSON.stringify({ value: v })
         });
         if (!res.ok) { showError('Failed to save preference'); return; }
-        showToast(v === 0 ? 'No skills injected' : `Max injected skills: ${v}`);
+        showToast(describe(v));
       } catch (e) {
         console.error(`Failed to save ${prefKey} pref:`, e);
         showError('Failed to save preference');

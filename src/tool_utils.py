@@ -5,8 +5,14 @@ will reintroduce the circular dependency that this module exists to break.
 """
 
 import json
+from contextvars import ContextVar
+from typing import Optional
 
 from src.constants import MAX_OUTPUT_CHARS
+
+# Tool output cap bound for the current agent run (see src/tool_output_limit.py,
+# which sets it from the model's context window and the settings).
+TOOL_OUTPUT_LIMIT: ContextVar[Optional[int]] = ContextVar("tool_output_chars", default=None)
 
 _mcp_manager = None
 _upload_handler = None
@@ -42,7 +48,7 @@ def get_upload_handler():
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
-def _truncate(text: str, limit: int = MAX_OUTPUT_CHARS) -> str:
+def _truncate(text: str, limit: Optional[int] = None) -> str:
     """
     Truncate text to *limit* characters with a suffix note.
 
@@ -50,6 +56,8 @@ def _truncate(text: str, limit: int = MAX_OUTPUT_CHARS) -> str:
     non-string (None -> "", otherwise str(...)) instead of returning it raw,
     which would just move the crash downstream.
     """
+    if limit is None:
+        limit = TOOL_OUTPUT_LIMIT.get() or MAX_OUTPUT_CHARS
     if not isinstance(text, str):
         text = "" if text is None else str(text)
     if len(text) > limit:

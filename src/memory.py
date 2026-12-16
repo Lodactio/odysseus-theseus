@@ -7,6 +7,7 @@ import uuid
 import re
 from typing import List, Dict, Tuple
 from datetime import datetime
+from src.constants import MEMORY_RECALL_COUNT
 
 logger = logging.getLogger(__name__)
 
@@ -14,7 +15,7 @@ logger = logging.getLogger(__name__)
 # General facts are included only when this similar to the message.
 _FACT_SIMILARITY_THRESHOLD = 0.4
 _DEFAULT_RELEVANCE_THRESHOLD = 0.05
-_DEFAULT_MAX_RELEVANT = 8
+_DEFAULT_MAX_RELEVANT = MEMORY_RECALL_COUNT
 
 
 class MemoryStoreUnreadable(RuntimeError):

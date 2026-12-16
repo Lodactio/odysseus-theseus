@@ -1193,9 +1193,10 @@ def image_editing_provider_available(owner: Optional[str] = None) -> bool:
     request on this so it never falls back to deterministic approximations.
     """
     try:
-        from src.settings import get_user_setting, load_settings
+        from src.settings import DEFAULT_SETTINGS, get_user_setting, load_settings
 
-        if not load_settings().get("image_gen_enabled", True) or not get_user_setting("image_gen_enabled", owner=owner or "", default=True):
+        _image_gen_default = DEFAULT_SETTINGS["image_gen_enabled"]
+        if not load_settings().get("image_gen_enabled", _image_gen_default) or not get_user_setting("image_gen_enabled", owner=owner or "", default=_image_gen_default):
             return False
     except Exception:
         pass
@@ -1288,18 +1289,21 @@ async def do_generate_image(content: str, session_id: Optional[str] = None, owne
 
     # Load settings for defaults
     try:
-        from src.settings import get_user_setting, load_settings
+        from src.settings import DEFAULT_SETTINGS, get_user_setting, load_settings
         _settings = load_settings()
+        _image_gen_default = DEFAULT_SETTINGS["image_gen_enabled"]
     except Exception:
         _settings = {}
+        # Fail closed like the setting's own default.
+        _image_gen_default = False
         def get_user_setting(key, owner="", default=None):
             return default
 
     # The administrator's global image-generation disable switch is authoritative.
     # Non-admin preferences cannot re-enable generation when disabled globally.
-    if not _settings.get("image_gen_enabled", True):
+    if not _settings.get("image_gen_enabled", _image_gen_default):
         return {"error": "Image generation is disabled by the administrator."}
-    if not get_user_setting("image_gen_enabled", owner=owner or "", default=True):
+    if not get_user_setting("image_gen_enabled", owner=owner or "", default=_image_gen_default):
         return {"error": "Image generation is disabled by user preference."}
 
     # Use user- or admin-configured model/quality if not specified by the tool call

@@ -68,7 +68,7 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
 
     try:
         import httpx
-        from src.settings import load_settings, get_setting
+        from src.settings import DEFAULT_SETTINGS, load_settings, get_setting
         from src.ai_interaction import _resolve_model
         from src.owner_identity import auth_disabled
         from src.url_safety import image_http_client
@@ -77,7 +77,7 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
         if not owner and not auth_disabled():
             return [TextContent(type="text", text="Error: Image generation needs an authenticated owner.")]
 
-        if not get_setting("image_gen_enabled", True):
+        if not get_setting("image_gen_enabled", DEFAULT_SETTINGS["image_gen_enabled"]):
             return [TextContent(type="text", text="Error: Image generation is disabled by the administrator.")]
 
         _settings = load_settings()

@@ -98,7 +98,11 @@ def setup_memory_routes(memory_manager: MemoryManager, session_manager: SessionM
         """Debug which memories would be triggered for a query"""
         user = _owner(request)
         memories = memory_manager.load(owner=user)
-        relevant = memory_manager.get_relevant_memories(query, memories, threshold=_RELEVANCE_THRESHOLD)
+        # Same count as a chat turn would recall for this user.
+        from src.chat_processor import memory_recall_count
+        relevant = memory_manager.get_relevant_memories(
+            query, memories, threshold=_RELEVANCE_THRESHOLD, max_items=memory_recall_count(user),
+        )
 
         return {
             "query": query,

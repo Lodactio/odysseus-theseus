@@ -20,6 +20,7 @@ from src.research_navigator import ResearchAction, ResearchNavigator, ResearchPa
 
 from src.goal_based_extractor import EXTRACTOR_SYSTEM
 from src.prompt_security import untrusted_context_message
+from src.settings import DEFAULT_SETTINGS
 
 logger = logging.getLogger(__name__)
 
@@ -29,7 +30,8 @@ DEFAULT_MAX_ROUNDS = 8
 DEFAULT_MAX_TIME_SECONDS = 300
 DEFAULT_MAX_URLS_PER_ROUND = 3
 DEFAULT_MAX_CONTENT_CHARS = 15000
-DEFAULT_MAX_REPORT_TOKENS = 8192
+# Report token budget when a caller passes none: the research_max_tokens default.
+DEFAULT_MAX_REPORT_TOKENS = DEFAULT_SETTINGS["research_max_tokens"]
 DEFAULT_EXTRACTION_TIMEOUT_SECONDS = 90
 DEFAULT_PLANNING_TIMEOUT_SECONDS = 90
 DEFAULT_QUERY_TIMEOUT_SECONDS = 120

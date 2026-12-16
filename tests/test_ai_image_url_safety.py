@@ -39,7 +39,7 @@ def _patch_generation(monkeypatch, image_url, download):
     import httpx
     import src.settings as settings
 
-    monkeypatch.setattr(settings, "load_settings", lambda: {})
+    monkeypatch.setattr(settings, "load_settings", lambda: {"image_gen_enabled": True})
     monkeypatch.setattr(httpx, "AsyncClient", _AsyncClient)
     monkeypatch.setattr(
         ai_interaction,

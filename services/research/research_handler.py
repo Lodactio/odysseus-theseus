@@ -271,7 +271,7 @@ class ResearchHandler:
 
         try:
             from src.deep_research import DeepResearcher
-            from src.settings import get_setting
+            from src.settings import DEFAULT_SETTINGS, get_setting
 
             researcher = DeepResearcher(
                 llm_endpoint=llm_endpoint,
@@ -279,7 +279,7 @@ class ResearchHandler:
                 llm_headers=llm_headers,
                 max_rounds=_MAX_ROUNDS,
                 max_time=max_time,
-                max_report_tokens=int(get_setting("research_max_tokens", 8192)),
+                max_report_tokens=int(get_setting("research_max_tokens", DEFAULT_SETTINGS["research_max_tokens"])),
                 progress_callback=progress_callback,
             )
             if _task_entry is not None:

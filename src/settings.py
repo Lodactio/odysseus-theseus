@@ -11,7 +11,7 @@ import logging
 from typing import Any
 
 from src.agent_runtime.budgets import DEFAULT_AGENT_ROUNDS
-from src.constants import SETTINGS_FILE, FEATURES_FILE
+from src.constants import SETTINGS_FILE, FEATURES_FILE, MEMORY_RECALL_COUNT
 
 logger = logging.getLogger(__name__)
 
@@ -187,6 +187,17 @@ DEFAULT_SETTINGS = {
     # Max relevant skills injected into the prompt for one request. The skills
     # library can grow beyond this; cleanup/retirement is an explicit review flow.
     "skill_max_injected": 3,
+    # Memories recalled into one chat turn. A user's Memory-panel preference
+    # overrides this server default (src/chat_processor.memory_recall_count).
+    "memory_recall_count": MEMORY_RECALL_COUNT,
+    # Times the agent is told to finish a promised file it has not written.
+    "agent_artifact_completion_nudges": 3,
+    # Characters of one tool result sent back to the model. 0 scales with the
+    # model's context window (src/tool_output_limit.py).
+    "tool_output_max_chars": 0,
+    # AI email replies (0..2) and inbox summaries (output tokens, at least 256).
+    "email_reply_temperature": 0.7,
+    "email_summary_max_tokens": 8192,
     # Reminders
     "reminder_channel": "browser",   # "browser" | "email" | "ntfy" | "webhook"
     "reminder_llm_synthesis": False,

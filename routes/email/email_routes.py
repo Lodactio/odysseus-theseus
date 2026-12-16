@@ -48,6 +48,7 @@ from src.path_confinement import confine
 
 from src.llm_core import llm_call_async
 from src.prompt_security import UNTRUSTED_CONTEXT_POLICY, untrusted_context_message
+from src.email_reply_stream import email_reply_temperature
 from src.upload_limits import read_upload_limited, EMAIL_COMPOSE_UPLOAD_MAX_BYTES
 
 from .email_helpers import (
@@ -68,6 +69,7 @@ from .email_helpers import (
     _extract_attachment_to_disk, _extract_html, _extract_text,
     _fetch_sender_thread_context, _pre_retrieve_context,
     _EMAIL_REPLY_SYS_PROMPT_BASE, _build_email_reply_messages, _POOL_HOOKS,
+    email_summary_max_tokens,
     _friendly_email_auth_error, _email_summary_failure_log_detail,
     _mail_connection_test_error, _mail_private_blocked, _PolicySMTP, _PolicySMTP_SSL,
     _generate_email_summary, EMAIL_SUMMARY_ERROR_CODE, EMAIL_SUMMARY_ERROR_MESSAGE,
@@ -153,7 +155,6 @@ _STYLE_MIN_SAMPLES = 3
 _STYLE_MAX_TOKENS = 2048
 _ATTACHMENT_TEXT_MAX_CHARS = 6000
 # Summary and translation calls.
-_SUMMARY_MAX_TOKENS = 8192
 _SUMMARY_TIMEOUT_SECONDS = 180
 _TRANSLATE_TEMPERATURE = 0.2
 # AI reply: replies under 4 words are retried unless the original is 3 words or fewer.
@@ -164,7 +165,6 @@ _REPLY_CONTEXT_LIMIT = 3
 _REPLY_BODY_LIMIT = 6000
 # AI reply generation (fast and full) and its retry.
 _FAST_REPLY_MAX_TOKENS = 1536
-_REPLY_TEMPERATURE = 0.7
 _FULL_REPLY_MAX_TOKENS = 6144
 _FAST_REPLY_TIMEOUT_SECONDS = 120
 _FULL_REPLY_TIMEOUT_SECONDS = 180
@@ -6753,7 +6753,7 @@ def setup_email_routes():
                     subject=subject,
                     body_for_llm=body_for_llm,
                     headers=req_headers,
-                    max_tokens=_SUMMARY_MAX_TOKENS,
+                    max_tokens=email_summary_max_tokens(),
                     timeout=_SUMMARY_TIMEOUT_SECONDS,
                     owner=owner,
                 )
@@ -6911,7 +6911,7 @@ def setup_email_routes():
                     },
                 ],
                 temperature=_TRANSLATE_TEMPERATURE,
-                max_tokens=_SUMMARY_MAX_TOKENS,
+                max_tokens=email_summary_max_tokens(),
                 timeout=_SUMMARY_TIMEOUT_SECONDS,
                 candidate_request_factory=candidate_effort_factory(owner),
             )
@@ -7207,7 +7207,7 @@ def setup_email_routes():
                     reply_raw = await llm_call_async_with_fallback(
                         _candidates,
                         messages=_messages,
-                        temperature=_REPLY_TEMPERATURE,
+                        temperature=email_reply_temperature(),
                         max_tokens=_FAST_REPLY_MAX_TOKENS if fast_reply else _FULL_REPLY_MAX_TOKENS,
                         timeout=_FAST_REPLY_TIMEOUT_SECONDS if fast_reply else _FULL_REPLY_TIMEOUT_SECONDS,
                         thinking_mode='off',

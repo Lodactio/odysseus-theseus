@@ -37,7 +37,7 @@ async def do_edit_image(content: str, owner: Optional[str] = None, *, incognito:
 
     if str(image_id).startswith('odysseus://attachment/'):
         from src.tool_utils import get_upload_handler
-        from src.settings import load_settings
+        from src.settings import DEFAULT_SETTINGS, load_settings
         ref = re.fullmatch(r'odysseus://attachment/([A-Za-z0-9_-]+(?:\.[A-Za-z0-9]+)?)', image_id)
         handler = get_upload_handler()
         info = handler.resolve_upload(ref[1], owner=owner, allow_admin=False) if ref and owner and handler else None
@@ -45,7 +45,7 @@ async def do_edit_image(content: str, owner: Optional[str] = None, *, incognito:
             return {'error': 'Uploaded image not found or not accessible', 'exit_code': 1}
         if action != 'prompt':
             return {'error': 'Uploaded images support action=prompt here', 'exit_code': 1}
-        if not load_settings().get('image_gen_enabled', True):
+        if not load_settings().get('image_gen_enabled', DEFAULT_SETTINGS['image_gen_enabled']):
             return {'error': 'Image generation is disabled by the administrator.', 'exit_code': 1}
         from src.ai_interaction import do_edit_image as edit_with_model
         return await edit_with_model(str(args.get('prompt') or '').strip(), info['path'], owner=owner, size='auto', incognito=incognito)
@@ -73,8 +73,8 @@ async def do_edit_image(content: str, owner: Optional[str] = None, *, incognito:
             return {"error": "Image file not found", "exit_code": 1}
 
         if action == "prompt":
-            from src.settings import load_settings
-            if not load_settings().get('image_gen_enabled', True):
+            from src.settings import DEFAULT_SETTINGS, load_settings
+            if not load_settings().get('image_gen_enabled', DEFAULT_SETTINGS['image_gen_enabled']):
                 return {"error": "Image generation is disabled by the administrator.", "exit_code": 1}
             prompt = str(args.get('prompt') or '').strip()
             if not prompt:

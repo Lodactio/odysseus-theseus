@@ -17,6 +17,7 @@ from typing import Optional, Dict
 
 from src.research_utils import strip_thinking, is_low_quality
 from src.constants import DEEP_RESEARCH_DIR
+from src.settings import DEFAULT_SETTINGS
 
 logger = logging.getLogger(__name__)
 
@@ -77,7 +78,7 @@ _MIN_REPORT_MARGIN_SECONDS = 120
 # Research round budget when the run has no hard timeout (setting 0).
 _UNCAPPED_RUN_MAX_TIME_SECONDS = 3600
 # Fallbacks for the research_* stage settings when a value is unusable.
-_DEFAULT_MAX_REPORT_TOKENS = 16384
+_DEFAULT_MAX_REPORT_TOKENS = DEFAULT_SETTINGS["research_max_tokens"]
 _DEFAULT_EXTRACTION_TIMEOUT_SECONDS = 90
 _DEFAULT_EXTRACTION_CONCURRENCY = 3
 

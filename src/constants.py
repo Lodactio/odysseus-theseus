@@ -188,6 +188,13 @@ SGLANG_DEFAULT_PORT = 30000
 # Longest chat message accepted, in characters (request model and chat helpers).
 MAX_CHAT_MESSAGE_CHARS = 50000
 
+# Percent-decoding passes for an internal or app_api path. A path still encoded
+# after this many passes is rejected, so a lower number is stricter.
+MAX_PATH_UNQUOTE_PASSES = 3
+
+# Memories recalled into one chat turn (chat, memory search and the debug view).
+MEMORY_RECALL_COUNT = 5
+
 # Auth policy
 PASSWORD_MIN_LENGTH = 8
 USERNAME_MAX_LENGTH = 64
