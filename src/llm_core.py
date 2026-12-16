@@ -33,7 +33,11 @@ _STREAM_WRITE_TIMEOUT_SECONDS = 30.0
 _POOL_TIMEOUT_SECONDS = 5.0
 # First-event watchdog for managed local streaming endpoints when
 # ODYSSEUS_FIRST_TOKEN_TIMEOUT is unset (still capped by the stream timeout).
+# It is the value at the default agent stream timeout and scales up in
+# proportion when the caller's stream timeout is raised above that default.
 _MANAGED_STREAM_FIRST_TOKEN_TIMEOUT_SECONDS = 60.0
+# Default agent_stream_timeout_seconds; reference point for the scaling above.
+_DEFAULT_AGENT_STREAM_TIMEOUT_SECONDS = 300.0
 # Timeout for each Kimi Code User-Agent probe of the /models endpoint.
 _KIMI_CODE_UA_PROBE_TIMEOUT_SECONDS = 8
 
@@ -74,7 +78,7 @@ _RESPONSE_CACHE_MAX_ENTRIES = 128
 _RESPONSE_CACHE_EVICT_COUNT = 64
 # Local Odysseus Qwen tool router: output budget when the caller gave none.
 _QWEN_TOOL_ROUTER_FALLBACK_MAX_TOKENS = 1024
-# Local Odysseus Qwen native model: output budget default and cap.
+# Local Odysseus Qwen native model: output budget when the caller gave none.
 _QWEN_NATIVE_MAX_TOKENS = 1024
 # Local MiniMax MLX sampling: temperature cap/fallback and setdefault values.
 _MINIMAX_MLX_MAX_TEMPERATURE = 0.2
@@ -310,7 +314,11 @@ def _first_token_timeout(url: str, stream_timeout: int) -> float:
             value = 0.0
         return max(0.0, min(value, float(stream_timeout)))
     if _is_managed_stream_endpoint(url):
-        return min(_MANAGED_STREAM_FIRST_TOKEN_TIMEOUT_SECONDS, float(stream_timeout))
+        scaled = max(
+            _MANAGED_STREAM_FIRST_TOKEN_TIMEOUT_SECONDS,
+            _MANAGED_STREAM_FIRST_TOKEN_TIMEOUT_SECONDS * float(stream_timeout) / _DEFAULT_AGENT_STREAM_TIMEOUT_SECONDS,
+        )
+        return min(scaled, float(stream_timeout))
     return 0.0
 
 
@@ -1465,7 +1473,11 @@ def _apply_local_generation_stability(payload: Dict, url: str, model: str) -> No
         payload["temperature"] = 0.0
         payload["top_p"] = 1.0
         payload["top_k"] = 0
-        payload["max_tokens"] = min(int(payload.get("max_tokens") or _QWEN_NATIVE_MAX_TOKENS), _QWEN_NATIVE_MAX_TOKENS)
+        # Same rule as the tool-router branch above: keep the caller's explicit
+        # budget (replies, reports and file writes need it) and use the 1K
+        # value only when no budget was given.
+        if not payload.get("max_tokens") and not payload.get("max_completion_tokens"):
+            payload["max_tokens"] = _QWEN_NATIVE_MAX_TOKENS
         return
     if not _is_local_minimax_mlx_request(url, model):
         return

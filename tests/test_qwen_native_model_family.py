@@ -51,4 +51,6 @@ def test_qwen_native_generation_defaults_apply_to_both_families(model):
     assert payload["temperature"] == 0.0
     assert payload["top_p"] == 1.0
     assert payload["top_k"] == 0
-    assert payload["max_tokens"] == 1024
+    # The caller's explicit budget is kept (B2/S4); 1024 is only the default
+    # when no budget was given.
+    assert payload["max_tokens"] == 4096
