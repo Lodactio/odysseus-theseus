@@ -22,7 +22,8 @@ export async function initAgentSettings() {
     if (settings.agent_max_tool_calls) toolsInput.value = settings.agent_max_tool_calls;
     if (roundsInput && settings.agent_max_rounds) roundsInput.value = settings.agent_max_rounds;
     if (nudgesInput && settings.agent_artifact_completion_nudges != null) nudgesInput.value = settings.agent_artifact_completion_nudges;
-    if (toolOutputInput && settings.tool_output_max_chars != null) toolOutputInput.value = settings.tool_output_max_chars;
+    // 0 (scale with the model) shows as the placeholder.
+    if (toolOutputInput && settings.tool_output_max_chars) toolOutputInput.value = settings.tool_output_max_chars;
     if (supInput) supInput.checked = !!settings.agent_supervisor_ladder;
     if (approvalModeInput) {
       approvalModeInput.value =
