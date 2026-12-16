@@ -1455,6 +1455,11 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
             "utility_health_warn_failures": (1, 100),
             "utility_health_isolate_failures": (1, 100),
             "utility_health_retry_seconds": (1, 86400),
+            "agent_run_event_buffer_max": (0, 10_000_000),  # 0 = unlimited
+            "tool_output_store_max_mb": (0, 8192),  # 0 = off
+            "tool_output_store_ttl_minutes": (5, 10080),
+            "task_webhook_queue_max": (0, 100),
+            "task_webhook_debounce_seconds": (0, 3600),
         }
         _FLOAT_RANGES = {
             "local_llm_timeout_multiplier": (1.0, 10.0),
@@ -1464,6 +1469,7 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
         }
         _VALID_VALUES = {
             "tool_approval_mode": {"ask", "off"},
+            "volatile_context_placement": {"before_history", "before_latest_user"},
         }
         for key in DEFAULT_SETTINGS:
             if key in RETIRED_SETTING_KEYS:

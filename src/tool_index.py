@@ -197,6 +197,7 @@ BUILTIN_TOOL_DESCRIPTIONS: Dict[str, str] = {
     "get_editor_screenshot": "Capture the open image editor's current canvas as a PNG data URL for inspection.",
     "ai_edit_image": "Apply an AI image edit (remove/inpaint objects, generative replace, remove-bg, upscale, denoise, enhance-face) to the open image and place the result as a new layer. Use for object removal/addition/replacement; never approximate those with selection/adjustment/filter ops.",
     "trigger_research": "Start a deep research job on any topic — appears in the Deep Research sidebar, streams progress, produces a detailed report. Use for 'research X', 'look into Y', 'do deep research on Z', 'investigate'. NOT a scheduled task — it runs now and surfaces in the sidebar.",
+    "read_tool_output": "Read the rest of a long tool result that was cut short: page through the full output by result_id (from the truncation note) with a character offset or a line range. Use for 'show the omitted part', 'read more of that output', 'see the middle of the log'.",
     "manage_bg_jobs": "Inspect and control detached background `bash` jobs (the ones started with a `#!bg` marker). action='list' shows this chat's jobs (id/status/age/command); action='output' returns a job's captured output so far (check on a long-running job, or re-read a finished one); action='kill' stops a runaway job by id. Use for 'is the background job done', 'check on that job', 'show the build output', 'kill the background job', 'stop the bg task'. output/kill need a job_id from list.",
 }
 

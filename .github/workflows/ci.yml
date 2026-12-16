@@ -86,6 +86,34 @@ jobs:
       - name: Check committed frontend deployment modules
         run: python scripts/build_frontend.py --check
 
+  engineering-rules:
+    name: Engineering rules (strict + ratchet) and rules index
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          # Full history so the PR base commit is available locally: the
+          # ratchet baseline is read from the base, not from the PR itself.
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
+        with:
+          python-version: "3.11"
+      # Standard library only; no dependency install. See
+      # docs/theseus/rules/engineering-guards.md.
+      - name: Check rules against the trusted baseline
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if [ -n "$BASE_SHA" ] && git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
+            python scripts/check_rules.py --base-ref "$BASE_SHA"
+          else
+            python scripts/check_rules.py
+          fi
+      - name: Check rules index and path globs
+        run: python scripts/rules_for.py --check
+
   node-syntax:
     name: JS syntax (node --check)
     runs-on: ubuntu-latest

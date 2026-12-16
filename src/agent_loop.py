@@ -60,6 +60,7 @@ from src.context_compactor import (
 )
 from src.settings import DEFAULT_SETTINGS, get_setting
 from src.prompt_security import untrusted_context_message
+from src.prompt_footprint import log_prompt_footprint, prompt_footprint
 from src.tool_security import (
     blocked_tools_for_owner,
     delegated_credential_blocked_tools,
@@ -4331,6 +4332,7 @@ def _model_request_snapshot(
 ) -> dict:
     """Return only model-visible request fields for opt-in diagnostics."""
     return {
+        "prompt_parts": prompt_footprint(messages, tools),
         "round": round_num,
         "model": model,
         "messages": messages,
@@ -4342,6 +4344,79 @@ def _model_request_snapshot(
         "prompt_type": None,
         "agent_prompt_mode": agent_prompt_mode,
     }
+
+
+# When a turn overflows the model's context window after the transport's own
+# request-level recovery (src/llm_core.py, which retries the same request with
+# a smaller output budget and a trim), the agent replays the turn once with the
+# prompt trimmed to this fraction of the reported (or known) window. Being a
+# fraction, it scales with each model's window rather than fixing a size.
+_OVERFLOW_REPLAY_CONTEXT_FRACTION = 0.7
+
+
+def _stream_error_text(chunk: str) -> str:
+    parts = []
+    for line in str(chunk or "").splitlines():
+        if not line.startswith("data: "):
+            continue
+        try:
+            payload = json.loads(line[6:])
+        except (TypeError, ValueError):
+            parts.append(line[6:])
+            continue
+        if not isinstance(payload, dict):
+            continue
+        for key in ("text", "error", "raw", "message", "detail"):
+            value = payload.get(key)
+            if isinstance(value, str) and value:
+                parts.append(value)
+            elif isinstance(value, dict):
+                parts.append(json.dumps(value, ensure_ascii=False))
+    return "\n".join(parts) or str(chunk or "")
+
+
+def _overflow_replay_messages(
+    error_chunk: str,
+    messages: List[Dict],
+    *,
+    tools_ran: bool,
+    output_emitted: bool,
+    already_replayed: bool,
+    rounds_remaining: bool,
+    fallback_context_length: int,
+) -> Optional[List[Dict]]:
+    """Trimmed messages for a one-time replay of an overflowed turn, or None.
+
+    A replay restarts the model's answer from the user's request, so it is only
+    allowed when nothing happened after that request: no tool ran (a trim could
+    drop its result and lead the model to run the side effect again), no
+    approved action result was injected, and no text reached the client.
+    It is also refused when the error is not a context overflow, when the turn
+    was already replayed once, when no round is left, or when trimming does not
+    shrink the prompt (the same request would fail again).
+    """
+    if already_replayed or tools_ran or output_emitted or not rounds_remaining:
+        return None
+    from src.generation_budget import parse_context_error
+
+    details = parse_context_error(_stream_error_text(error_chunk))
+    if details is None:
+        return None
+    try:
+        window = int(details.context_limit or fallback_context_length or 0)
+    except (TypeError, ValueError):
+        window = 0
+    if window <= 0:
+        return None
+    from src.context_compactor import trim_for_context
+
+    trimmed = trim_for_context(
+        list(messages),
+        max(1, int(window * _OVERFLOW_REPLAY_CONTEXT_FRACTION)),
+    )
+    if len(trimmed) == len(messages) and trimmed == list(messages):
+        return None
+    return trimmed
 
 
 def _safe_runtime_value(value: Any, *, limit: int = _SAFE_RUNTIME_VALUE_DEFAULT_CHARS) -> str:
@@ -25829,6 +25904,12 @@ async def stream_agent_loop(
                     for schema in FUNCTION_TOOL_SCHEMAS
                     if schema.get("function", {}).get("name") == "search_chats"
                 )
+            # A tool result cut earlier in this chat names a result_id; offer
+            # the reader so the model can page through the omitted part.
+            from src.agent_tools.tool_output_tools import offer_read_tool_output
+            schemas = offer_read_tool_output(
+                schemas, route_state.get("messages"), disabled_tools,
+            )
             return _filter_route_tool_schemas(schemas)
 
         wants_mcp = any(keyword in _last_user.lower() for keyword in _MCP_KEYWORDS)
@@ -26399,6 +26480,8 @@ async def stream_agent_loop(
     if _round_limit is not None:
         _round_limit = max(1, _round_limit)
     _last_round_num = 0
+    _overflow_replay_used = False
+    _overflow_replay_pending = False
 
     for round_num in (
         count(1) if _round_limit is None else range(1, _round_limit + 1)
@@ -26874,6 +26957,16 @@ async def stream_agent_loop(
                     state["context_length"],
                 )
             _candidate_request_states[index] = state
+            log_prompt_footprint(
+                "agent",
+                request_messages,
+                candidate_tools,
+                log=logger,
+                session=session_id,
+                round=round_num,
+                candidate=index,
+                model=candidate_model,
+            )
             return {
                 "messages": request_messages,
                 "kwargs": {
@@ -27654,6 +27747,33 @@ async def stream_agent_loop(
                     # next model request. Do not expose a transient provider
                     # error or terminate the turn before that retry.
                     break
+                _overflow_replay = _overflow_replay_messages(
+                    chunk,
+                    messages,
+                    tools_ran=bool(tool_events or total_tool_calls or _approved_result_injected),
+                    output_emitted=bool(
+                        round_response.strip() or full_response.strip() or round_texts
+                    ),
+                    already_replayed=_overflow_replay_used,
+                    rounds_remaining=(_round_limit is None or round_num < _round_limit),
+                    fallback_context_length=(
+                        _last_route_context_length or context_length or 0
+                    ),
+                )
+                if _overflow_replay is not None:
+                    # Nothing ran after the user's request, so replaying the
+                    # turn on a trimmed prompt cannot repeat a side effect.
+                    # The next round also runs the usual deferred compaction.
+                    _overflow_replay_used = True
+                    _overflow_replay_pending = True
+                    logger.warning(
+                        "[agent] context overflow before any tool ran; replaying "
+                        "turn once with trimmed prompt (%s -> %s messages)",
+                        len(messages),
+                        len(_overflow_replay),
+                    )
+                    messages = _overflow_replay
+                    break
                 # Let the completion gate retain the original failure even
                 # when earlier tool evidence supplies useful fallback prose.
                 yield chunk
@@ -28243,6 +28363,9 @@ async def stream_agent_loop(
                 yield chunk
             # Intercept [DONE] — don't forward until all rounds finish
 
+        if _overflow_replay_pending:
+            _overflow_replay_pending = False
+            continue
         logger.info(
             "[agent-timing] round_stream_done round=%s elapsed=%.3fs text_chars=%s tool_calls=%s first_event=%s first_token=%s",
             round_num,

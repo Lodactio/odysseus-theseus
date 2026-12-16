@@ -5325,7 +5325,16 @@ def setup_chat_routes(
                     "X-Accel-Buffering": "no",
                 })
 
-        _detached_run = agent_runs.start(session, _safe_stream())
+        # The turn's user message is already stored; its id goes into the
+        # run's in-flight marker so a restart can mark this turn interrupted.
+        try:
+            _turn_user_msg = next((m for m in reversed(getattr(sess, "history", None) or [])
+                                   if getattr(m, "role", None) == "user"), None)
+            _turn_user_msg_id = ((getattr(_turn_user_msg, "metadata", None) or {}).get("_db_id")
+                                 if _turn_user_msg is not None else None)
+        except Exception:
+            _turn_user_msg_id = None
+        _detached_run = agent_runs.start(session, _safe_stream(), user_message_id=_turn_user_msg_id)
         return StreamingResponse(
             agent_runs.subscribe(session, _detached_run),
             media_type="text/event-stream",
@@ -5342,18 +5351,33 @@ def setup_chat_routes(
     # ------------------------------------------------------------------ #
     @router.get("/api/chat/resume/{session_id}")
     async def chat_resume(request: Request, session_id: str) -> StreamingResponse:
+        """Optional ``?since=N`` replays from event sequence N (cursor mode:
+        each event carries an SSE ``id:`` line). Without it the whole buffer is
+        replayed as before."""
         _verify_session_owner(request, session_id)
         _active_run = agent_runs.get_active_run(session_id)
         if _active_run is None:
             raise HTTPException(404, "No active run for this session")
+        _since_raw = request.query_params.get("since")
+        _since: Optional[int] = None
+        if _since_raw not in (None, ""):
+            try:
+                _since = int(_since_raw)
+            except (TypeError, ValueError):
+                raise HTTPException(400, "since must be an integer event sequence number")
+            if _since < 0:
+                raise HTTPException(400, "since must be zero or greater")
+        _headers = {
+            "X-Odysseus-Run-Id": _active_run.run_id,
+            "Cache-Control": "no-cache, no-transform",
+            "X-Accel-Buffering": "no",
+        }
+        if agent_runs.is_replay_lossy(_active_run, _since):
+            _headers["X-Odysseus-Replay-Lossy"] = "1"
         return StreamingResponse(
-            agent_runs.subscribe(session_id, _active_run),
+            agent_runs.subscribe(session_id, _active_run, since_seq=_since),
             media_type="text/event-stream",
-            headers={
-                "X-Odysseus-Run-Id": _active_run.run_id,
-                "Cache-Control": "no-cache, no-transform",
-                "X-Accel-Buffering": "no",
-            },
+            headers=_headers,
         )
 
     # ------------------------------------------------------------------ #

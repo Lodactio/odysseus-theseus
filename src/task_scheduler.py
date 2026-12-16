@@ -432,6 +432,10 @@ class TaskScheduler:
         self._run_semaphore = asyncio.Semaphore(1)
         self._concurrency_cap = 1
         self._task_handles = {}
+        # Webhook triggers that arrived while their task was running; the
+        # next one starts when the run finishes (see _execute_task finally).
+        from src.task_webhook_queue import WebhookTriggerQueue
+        self._webhook_queue = WebhookTriggerQueue()
 
     @contextlib.asynccontextmanager
     async def _executing_guard(self):
@@ -932,8 +936,17 @@ class TaskScheduler:
             if handle is current:
                 self._task_handles.pop(task_id, None)
             if release_executing:
+                next_trigger = None
                 async with self._executing_guard():
                     self._executing.discard(task_id)
+                    queue = getattr(self, "_webhook_queue", None)
+                    if queue is not None:
+                        next_trigger = queue.pop_next(task_id)
+                        if next_trigger is not None:
+                            self._executing.add(task_id)
+                if next_trigger is not None:
+                    logger.info("Starting queued webhook trigger for task %s", task_id)
+                    asyncio.create_task(self._execute_task(task_id))
 
     def _defer_immediately_due_task(self, task_id: str, *, delay: timedelta):
         """A queued task can be cancelled before _execute_task_locked gets a DB
@@ -2599,10 +2612,28 @@ class TaskScheduler:
         asyncio.create_task(self._execute_task(task_id))
         return True
 
+    async def trigger_from_webhook(self, task_id: str, dedupe_key: str):
+        """Start a task for an inbound webhook, or queue the trigger while the
+        task runs. Returns a ``WebhookOffer`` (status started, queued,
+        duplicate, or busy when queueing is turned off)."""
+        from src.task_webhook_queue import STARTED
+        async with self._executing_guard():
+            busy = task_id in self._executing
+            offer = self._webhook_queue.offer(task_id, dedupe_key, busy=busy)
+            if offer.status == STARTED:
+                self._executing.add(task_id)
+        if offer.status == STARTED:
+            asyncio.create_task(self._execute_task(task_id))
+        return offer
+
     async def stop_task(self, task_id: str) -> bool:
         """Request cancellation of a running/queued task and mark its run aborted."""
+        # Stop means stop: waiting webhook triggers must not start a new run
+        # as soon as the cancelled one unwinds.
+        queue = getattr(self, "_webhook_queue", None)
+        dropped = queue.clear(task_id) if queue is not None else 0
         handle = self._task_handles.get(task_id)
-        stopped = False
+        stopped = bool(dropped)
         if handle and not handle.done():
             # A second cancel interrupts the first cancellation's async DB
             # cleanup, potentially leaving an overdue task immediately due.

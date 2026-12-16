@@ -148,6 +148,16 @@ These Odysseus claims were re-read by hand at `d43c267` before publishing:
 | Plugin workers with full user OS privileges | T33 | Use containment |
 | Hardcoded `Asia/Shanghai` timezone in templates | O33 | Use the IANA zone stored per task (EXECUTION_PLAN H2) |
 
+## Implementation status
+
+| Items | Status |
+| --- | --- |
+| Quick wins Q1-Q9, rank 29 (compaction keeps the transcript) | Implemented (PR 8) |
+| Ranks 1-5, 9, 10 (harness contract, events, capabilities, interaction bridge, usage) | Contract modules in `src/harness/` and [decision 0001](../decisions/0001-harness-contract.md); the chat path is not yet routed through it |
+| Ranks 6, 7 (run status vocabulary, resumable run cursor, interrupted-turn recovery) | Implemented; auto-resume and the native-resume ladder remain |
+| Rank 19 (failover table), 24 (webhook queue only), 25 (tool output paging), 30 (prompt part sizes, cache-friendly placement option), 31 (overflow replay), 32 and 35 (rule checker, rules index) | Implemented |
+| Ranks 8, 11-18, 20-23, 26-28, 33, 34; rest of 24 (pre-run check, PR following, trigger input) | Open |
+
 ## Suggested next steps
 
 1. Write a phase 3 decision record for the harness contract from ranks 1 to 10, using the H doc's contract sketch (§8) as the draft.

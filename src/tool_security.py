@@ -119,6 +119,8 @@ PLAN_MODE_READONLY_TOOLS = {
     "search_chats",
     "list_models",
     "list_sessions",
+    # Pages of a cut tool result already produced in this chat.
+    "read_tool_output",
     # Read-only email tools. list_email_accounts must be here because the
     # bare/qualified alias gate in execute_tool_block works both ways: it has
     # a native function schema, so plan mode's schema-derived bare denylist

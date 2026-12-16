@@ -91,7 +91,9 @@ def _run_provider_stream(monkeypatch, url, lines):
 def test_fallback_emits_indicator_when_primary_fails(monkeypatch):
     def per_model(model):
         if model == "primary":
-            return ['event: error\ndata: {"status": 400, "text": "Provider X returned HTTP 400"}\n\n']
+            # An auth failure switches provider (src.llm_failover); a plain
+            # invalid-request 400 no longer does.
+            return ['event: error\ndata: {"status": 401, "text": "Provider X rejected the API key"}\n\n']
         return ['data: {"delta": "hello"}\n\n', "data: [DONE]\n\n"]
     chunks = _run_fallback(monkeypatch, per_model)
     fb = [json.loads(c[6:]) for c in chunks if c.startswith("data: ") and '"fallback"' in c]
@@ -100,7 +102,7 @@ def test_fallback_emits_indicator_when_primary_fails(monkeypatch):
     assert fb[0]["selected_model"] == "primary"
     assert fb[0]["answered_by"] == "backup"
     assert fb[0]["candidate_index"] == 1
-    assert "400" in fb[0]["reason"]
+    assert "401" in fb[0]["reason"]
     # the fallback notice must precede the answer content
     order = [i for i, c in enumerate(chunks) if '"fallback"' in c or '"delta": "hello"' in c]
     assert order == sorted(order)

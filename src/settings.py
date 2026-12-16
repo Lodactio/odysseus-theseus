@@ -182,6 +182,30 @@ DEFAULT_SETTINGS = {
     # content, even with a task- or chat-wide grant (src/tool_capabilities.py).
     # Built-in destructive, admin and email-sending actions always do.
     "tool_confirm_every_call": [],
+    # Stream events each running chat turn keeps so a reconnecting tab can
+    # replay them (src/agent_runs.py). 0 = unlimited; older events are dropped
+    # and the replay is flagged as incomplete.
+    "agent_run_event_buffer_max": 200000,
+    # Full text of tool results that were cut for the model, readable back
+    # with read_tool_output (src/tool_output_store.py). 0 MB turns it off.
+    "tool_output_store_max_mb": 256,
+    "tool_output_store_ttl_minutes": 1440,
+    # Try the next fallback model on a plain invalid-request error (HTTP
+    # 400/422) instead of showing it (src/llm_failover.py).
+    "failover_on_invalid_request": False,
+    # Log the size of each prompt part at INFO, never the text
+    # (src/prompt_footprint.py). Off: DEBUG only.
+    "log_prompt_part_sizes": False,
+    # Where per-turn recalled memory, documents, web results and notes go:
+    # "before_history" (default) or "before_latest_user" (keeps the cached
+    # prompt prefix stable). See routes/chat_helpers.py.
+    "volatile_context_placement": "before_history",
+    # Webhook triggers that arrive while their task runs are queued
+    # (src/task_webhook_queue.py). 0 = refuse with 409 as before.
+    "task_webhook_queue_max": 10,
+    # Repeat deliveries (same delivery id or identical body) within this many
+    # seconds are ignored. 0 = off.
+    "task_webhook_debounce_seconds": 30,
     # Extra directory roots that read_file / write_file may access, in
     # addition to the built-in project data/ and system temp dirs. Each
     # entry is an absolute path. Sensitive subpaths (.ssh, .gnupg, shell

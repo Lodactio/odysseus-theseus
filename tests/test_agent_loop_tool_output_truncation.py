@@ -17,13 +17,18 @@ def test_short_output_unchanged():
 
 
 def test_long_output_truncated_with_indicator():
-    """Outputs exceeding MAX_OUTPUT_CHARS are truncated with a suffix."""
+    """Outputs exceeding MAX_OUTPUT_CHARS are cut to fit, with a note.
+
+    The preview (head, note, tail) stays within the cap and the note reports
+    the original length.
+    """
     text = "x" * (MAX_OUTPUT_CHARS + 500)
     result = _truncate(text)
-    assert len(result) > MAX_OUTPUT_CHARS  # includes suffix
-    assert result.startswith("x" * MAX_OUTPUT_CHARS)
+    assert len(result) <= MAX_OUTPUT_CHARS
+    assert result.startswith("x" * 1000)
+    assert result.endswith("x" * 1000)
     assert "truncated" in result
-    assert str(len(text)) in result  # original length reported
+    assert f"{len(text):,}" in result  # original length reported
 
 
 def test_exact_limit_unchanged():

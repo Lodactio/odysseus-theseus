@@ -1,3 +1,7 @@
 # Architectural decisions
 
 Retain Theseus-specific architecture decisions, rationale, alternatives, implications and supersession history here. Proposed decisions are distinct from accepted decisions.
+
+| # | Decision | Status | Date |
+| --- | --- | --- | --- |
+| [0001](0001-harness-contract.md) | Harness contract (phase 3): adapter and session protocols, closed kind registry, event envelope, capability records, interaction resolver, usage snapshot, wire-compatibility rule | Accepted for implementation | 2026-12-16 |

@@ -168,11 +168,23 @@ var TIMEOUT_FIELDS = [
   { id: 'set-utilityHealthWarn', key: 'utility_health_warn_failures', lo: 1, hi: 100, dflt: 3 },
   { id: 'set-utilityHealthIsolate', key: 'utility_health_isolate_failures', lo: 1, hi: 100, dflt: 5 },
   { id: 'set-utilityHealthRetry', key: 'utility_health_retry_seconds', lo: 1, hi: 86400, dflt: 60 },
+  { id: 'set-agentRunBufferMax', key: 'agent_run_event_buffer_max', lo: 0, hi: 10000000, dflt: 200000 },
+  { id: 'set-toolOutputStoreMb', key: 'tool_output_store_max_mb', lo: 0, hi: 8192, dflt: 256 },
+  { id: 'set-toolOutputStoreTtl', key: 'tool_output_store_ttl_minutes', lo: 5, hi: 10080, dflt: 1440 },
+  { id: 'set-webhookQueueMax', key: 'task_webhook_queue_max', lo: 0, hi: 100, dflt: 10 },
+  { id: 'set-webhookDebounce', key: 'task_webhook_debounce_seconds', lo: 0, hi: 3600, dflt: 30 },
+  { id: 'set-failoverInvalid', key: 'failover_on_invalid_request', kind: 'bool', dflt: false },
+  { id: 'set-logPromptParts', key: 'log_prompt_part_sizes', kind: 'bool', dflt: false },
+  { id: 'set-volatilePlacement', key: 'volatile_context_placement', kind: 'choice',
+    choices: ['before_history', 'before_latest_user'], dflt: 'before_history' },
 ];
 
 export async function initTimeoutSettings() {
   var msg = el('set-timeoutsMsg');
-  var fields = TIMEOUT_FIELDS.map(function (f) { return Object.assign({ input: el(f.id) }, f); })
+  var firstRuntime = TIMEOUT_FIELDS.findIndex(function (f) { return f.id === 'set-agentRunBufferMax'; });
+  var fields = TIMEOUT_FIELDS.map(function (f, i) {
+    return Object.assign({ input: el(f.id), top: firstRuntime < 0 || i < firstRuntime }, f);
+  })
     .filter(function (f) { return !!f.input; });
   if (!fields.length) return;
 
@@ -180,11 +192,14 @@ export async function initTimeoutSettings() {
     var res = await fetch('/api/auth/settings', { credentials: 'same-origin' });
     var settings = await res.json();
     fields.forEach(function (f) {
-      if (settings[f.key] != null) f.input.value = settings[f.key];
+      if (settings[f.key] == null) return;
+      f.input.value = f.kind === 'bool' ? (settings[f.key] ? 'true' : 'false') : settings[f.key];
     });
   } catch (e) {}
 
   function clamp(f) {
+    if (f.kind === 'bool') return f.input.value === 'true';
+    if (f.kind === 'choice') return f.choices.indexOf(f.input.value) >= 0 ? f.input.value : f.dflt;
     var n = f.decimal ? parseFloat(f.input.value) : parseInt(f.input.value, 10);
     if (isNaN(n)) n = f.dflt;
     return Math.max(f.lo, Math.min(n, f.hi));
@@ -192,16 +207,18 @@ export async function initTimeoutSettings() {
 
   async function save(f) {
     var value = clamp(f);
-    f.input.value = value;
+    f.input.value = String(value);
     var payload = {};
     payload[f.key] = value;
     try {
       await _postSettings(payload);
-      if (msg) { msg.textContent = 'Saved'; msg.style.color = 'var(--fg)'; }
+      var m = (f.top && el('set-timeoutsMsgTop')) || msg;
+      if (m) { m.textContent = 'Saved'; m.style.color = 'var(--fg)'; }
     } catch (e) {
-      if (msg) {
-        msg.textContent = e.status === 403 ? 'Admin access is required to change these settings.' : 'Failed to save';
-        msg.style.color = 'var(--red)';
+      var em = (f.top && el('set-timeoutsMsgTop')) || msg;
+      if (em) {
+        em.textContent = e.status === 403 ? 'Admin access is required to change these settings.' : 'Failed to save';
+        em.style.color = 'var(--red)';
       }
     }
   }

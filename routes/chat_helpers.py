@@ -20,6 +20,7 @@ from src.context_compactor import maybe_compact, trim_for_context
 from src.model_context import estimate_tokens, get_context_length
 from src.auth_helpers import effective_user
 from src.prompt_security import untrusted_context_message
+from src.prompt_footprint import log_prompt_footprint
 from src.attachment_refs import attachment_ref
 from routes.prefs_routes import _load_for_user as load_prefs_for_user
 
@@ -466,6 +467,10 @@ class ChatContext:
     # retained only when explicit foreground fallbacks are enabled so each
     # concrete candidate can apply its own context budget independently.
     route_messages: list = field(default_factory=list)
+    # Per-turn context blocks moved next to the latest user turn when
+    # ``volatile_context_placement`` is ``before_latest_user`` (else empty;
+    # they then stay in ``preface``).
+    volatile_context: list = field(default_factory=list)
 
 
 # ── Helpers ────────────────────────────────────────────────────────────── #
@@ -1144,6 +1149,80 @@ def _session_is_research_spinoff(sess) -> bool:
     return False
 
 
+# Where per-turn volatile context (recalled memory, retrieved documents, web
+# results, selected notes, transcripts) goes in the chat message list.
+#   before_history:      today's order: preface, volatile context, history,
+#                        latest user turn. Context is read before the
+#                        conversation, but any change in the recalled set
+#                        invalidates the provider/llama.cpp cached prefix for
+#                        the whole history on every turn.
+#   before_latest_user:  stable preface, history, volatile context, latest user
+#                        turn. The preface+history prefix stays byte-identical
+#                        turn over turn so prompt caches survive; the context
+#                        sits next to the question, which raises its weight
+#                        (recency) and makes trimming keep it ahead of older
+#                        history.
+VOLATILE_CONTEXT_PLACEMENT_SETTING = "volatile_context_placement"
+VOLATILE_PLACEMENT_BEFORE_HISTORY = "before_history"
+VOLATILE_PLACEMENT_BEFORE_LATEST_USER = "before_latest_user"
+DEFAULT_VOLATILE_CONTEXT_PLACEMENT = VOLATILE_PLACEMENT_BEFORE_HISTORY
+_VOLATILE_CONTEXT_PLACEMENTS = frozenset({
+    VOLATILE_PLACEMENT_BEFORE_HISTORY,
+    VOLATILE_PLACEMENT_BEFORE_LATEST_USER,
+})
+# metadata.source label prefixes (lower-case) of preface blocks whose content
+# is chosen per turn. Anything else (preset, policy, persona continuity notes,
+# pinned memory, skills index) is session-stable and keeps its place.
+_VOLATILE_CONTEXT_SOURCE_PREFIXES = (
+    "saved memory: retrieved",
+    "retrieved documents",
+    "web search results",
+    "web page",
+    "prefetched search context",
+    "selected notes",
+    "youtube transcript",
+)
+
+
+def volatile_context_placement() -> str:
+    """The configured placement, falling back to today's order."""
+    try:
+        from src.settings import get_setting
+
+        raw = get_setting(VOLATILE_CONTEXT_PLACEMENT_SETTING, DEFAULT_VOLATILE_CONTEXT_PLACEMENT)
+    except Exception:
+        return DEFAULT_VOLATILE_CONTEXT_PLACEMENT
+    value = str(raw or "").strip().lower()
+    return value if value in _VOLATILE_CONTEXT_PLACEMENTS else DEFAULT_VOLATILE_CONTEXT_PLACEMENT
+
+
+def _is_volatile_context_message(message: Any) -> bool:
+    if not isinstance(message, dict) or message.get("role") == "system":
+        return False
+    metadata = message.get("metadata")
+    if not isinstance(metadata, dict) or metadata.get("trusted") is not False:
+        return False
+    source = str(metadata.get("source") or "").strip().lower()
+    return bool(source) and source.startswith(_VOLATILE_CONTEXT_SOURCE_PREFIXES)
+
+
+def split_volatile_context(preface: list) -> tuple[list, list]:
+    """Split a preface into (stable, volatile), each in original order."""
+    stable, volatile = [], []
+    for message in preface:
+        (volatile if _is_volatile_context_message(message) else stable).append(message)
+    return stable, volatile
+
+
+def _insert_before_latest_user(messages: list, blocks: list) -> list:
+    """Insert ``blocks`` right before a trailing user turn, else append."""
+    if not blocks:
+        return messages
+    if messages and messages[-1].get("role") == "user":
+        return messages[:-1] + list(blocks) + messages[-1:]
+    return messages + list(blocks)
+
+
 def selected_notes_context_message(selected_notes_context: str, *, arm_tool_gate: bool = True) -> dict:
     """The selected notes as untrusted reference context.
 
@@ -1377,7 +1456,17 @@ async def build_chat_context(
     # Build messages. In Nobody/incognito mode, never read saved session
     # history: the session id may be a temporary wrapper or, in buggy clients, a
     # stale normal session id. Only the ephemeral incognito transcript is safe.
-    messages = preface + (_incognito_messages(session_id) if incognito else sess.get_context_messages())
+    history_messages = _incognito_messages(session_id) if incognito else sess.get_context_messages()
+    volatile_context: list = []
+    if volatile_context_placement() == VOLATILE_PLACEMENT_BEFORE_LATEST_USER:
+        # Keep the preface + history prefix byte-stable across turns: move
+        # per-turn context next to the latest user turn. ``preface`` then
+        # holds only the stable blocks, so callers that insert at
+        # ``len(ctx.preface)`` still land between preface and history.
+        preface, volatile_context = split_volatile_context(preface)
+        messages = _insert_before_latest_user(preface + list(history_messages), volatile_context)
+    else:
+        messages = preface + list(history_messages)
 
     # Current date/time — injected as a standalone *user*-role context message
     # placed immediately before the latest user turn, NOT folded into the
@@ -1427,6 +1516,19 @@ async def build_chat_context(
     _after_trim_tokens = estimate_tokens(messages)
     _context_trimmed = _after_trim_messages < _before_trim_messages or _after_trim_tokens < _before_trim_tokens
 
+    if not agent_mode:
+        # The agent loop logs its own per-round request; plain chat logs the
+        # prompt it built here. Sizes only, never text.
+        log_prompt_footprint(
+            "chat",
+            messages,
+            preset_text=preset.system_prompt,
+            log=logger,
+            session=session_id,
+            model=getattr(sess, "model", None),
+            placement=volatile_context_placement(),
+        )
+
     return ChatContext(
         preface=preface,
         rag_sources=rag_sources,
@@ -1447,6 +1549,7 @@ async def build_chat_context(
         auto_opened_docs=auto_opened_docs,
         uploaded_files=uploaded_files,
         route_messages=route_messages,
+        volatile_context=volatile_context,
     )
 
 

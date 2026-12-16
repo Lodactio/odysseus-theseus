@@ -1,0 +1,105 @@
+{
+  "_comment": "Routes that are intentionally callable without a per-route caller check. Each entry needs a reason. Checked by scripts/check_rules.py (public_route_allowlist).",
+  "routes": [
+    {
+      "file": "app.py",
+      "function": "serve_index",
+      "reason": "SPA page shell (static HTML); AuthMiddleware authenticates, no per-user data"
+    },
+    {
+      "file": "app.py",
+      "function": "serve_notes",
+      "reason": "SPA page shell (static HTML); AuthMiddleware authenticates, no per-user data"
+    },
+    {
+      "file": "app.py",
+      "function": "serve_calendar",
+      "reason": "SPA page shell (static HTML); AuthMiddleware authenticates, no per-user data"
+    },
+    {
+      "file": "app.py",
+      "function": "serve_cookbook",
+      "reason": "SPA page shell (static HTML); AuthMiddleware authenticates, no per-user data"
+    },
+    {
+      "file": "app.py",
+      "function": "serve_email",
+      "reason": "SPA page shell (static HTML); AuthMiddleware authenticates, no per-user data"
+    },
+    {
+      "file": "app.py",
+      "function": "serve_memory",
+      "reason": "SPA page shell (static HTML); AuthMiddleware authenticates, no per-user data"
+    },
+    {
+      "file": "app.py",
+      "function": "serve_gallery",
+      "reason": "SPA page shell (static HTML); AuthMiddleware authenticates, no per-user data"
+    },
+    {
+      "file": "app.py",
+      "function": "serve_tasks",
+      "reason": "SPA page shell (static HTML); AuthMiddleware authenticates, no per-user data"
+    },
+    {
+      "file": "app.py",
+      "function": "serve_library",
+      "reason": "SPA page shell (static HTML); AuthMiddleware authenticates, no per-user data"
+    },
+    {
+      "file": "app.py",
+      "function": "serve_backgrounds",
+      "reason": "SPA page shell (static HTML); AuthMiddleware authenticates, no per-user data"
+    },
+    {
+      "file": "app.py",
+      "function": "serve_login",
+      "reason": "listed in AUTH_EXEMPT_EXACT in app.py: reachable before login by design"
+    },
+    {
+      "file": "app.py",
+      "function": "get_version",
+      "reason": "listed in AUTH_EXEMPT_EXACT in app.py: reachable before login by design"
+    },
+    {
+      "file": "app.py",
+      "function": "health_check",
+      "reason": "listed in AUTH_EXEMPT_EXACT in app.py: reachable before login by design"
+    },
+    {
+      "file": "routes/auth_routes.py",
+      "function": "first_run_setup",
+      "reason": "listed in AUTH_EXEMPT_EXACT in app.py: reachable before login by design"
+    },
+    {
+      "file": "routes/auth_routes.py",
+      "function": "signup",
+      "reason": "listed in AUTH_EXEMPT_EXACT in app.py: reachable before login by design"
+    },
+    {
+      "file": "routes/auth_routes.py",
+      "function": "login",
+      "reason": "listed in AUTH_EXEMPT_EXACT in app.py: reachable before login by design"
+    },
+    {
+      "file": "routes/auth_routes.py",
+      "function": "logout",
+      "reason": "listed in AUTH_EXEMPT_EXACT in app.py: reachable before login by design"
+    },
+    {
+      "file": "routes/auth_routes.py",
+      "function": "get_features",
+      "reason": "listed in AUTH_EXEMPT_EXACT in app.py: reachable before login by design"
+    },
+    {
+      "file": "routes/auth_routes.py",
+      "function": "list_presets",
+      "reason": "listed in AUTH_EXEMPT_EXACT in app.py: reachable before login by design"
+    },
+    {
+      "file": "routes/task/task_routes.py",
+      "function": "webhook_trigger",
+      "reason": "AUTH_EXEMPT_PATTERNS in app.py: the per-task webhook token in the path is the credential and the handler verifies it"
+    }
+  ]
+}

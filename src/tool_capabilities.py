@@ -141,6 +141,13 @@ _register(
     result_integrity=ResultIntegrity.EXTERNAL_UNTRUSTED,
 )
 _register(
+    {"read_tool_output"},
+    ToolEffect.READ_PRIVATE,
+    # Pages of an earlier tool result in the same chat, which can be any
+    # tool's output (web pages, files, email), so it stays untrusted data.
+    result_integrity=ResultIntegrity.EXTERNAL_UNTRUSTED,
+)
+_register(
     {"bash", "host_shell", "manage_bg_jobs", "python"},
     ToolEffect.EXECUTE_CODE,
     result_integrity=ResultIntegrity.WORKSPACE_UNTRUSTED,
