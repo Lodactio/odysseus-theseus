@@ -1441,6 +1441,16 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
             "agent_max_rounds": (MIN_AGENT_ROUNDS, MAX_CONFIGURABLE_AGENT_ROUNDS),
             "agent_max_tool_calls": (0, 1000),  # 0 = unlimited
             "auto_compact_threshold_percent": (50, 95),
+            # Timeouts in seconds (src/llm_timeouts.py); upper bound one day.
+            "request_timeout_seconds": (10, 86400),
+            "first_token_timeout_seconds": (0, 86400),  # 0 = watchdog off
+            "quick_llm_timeout_seconds": (5, 86400),
+            "background_llm_timeout_seconds": (5, 86400),
+            "agent_stream_timeout_seconds": (5, 86400),
+            "agent_command_timeout_seconds": (5, 86400),
+        }
+        _FLOAT_RANGES = {
+            "local_llm_timeout_multiplier": (1.0, 10.0),
         }
         _VALID_VALUES = {
             "tool_approval_mode": {"ask", "off"},
@@ -1457,6 +1467,15 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
                     val = int(val)
                 except (TypeError, ValueError):
                     raise HTTPException(400, f"{key} must be an integer")
+                val = max(lo, min(val, hi))
+            if key in _FLOAT_RANGES:
+                lo, hi = _FLOAT_RANGES[key]
+                try:
+                    val = float(val)
+                except (TypeError, ValueError):
+                    raise HTTPException(400, f"{key} must be a number")
+                if val != val:
+                    raise HTTPException(400, f"{key} must be a number")
                 val = max(lo, min(val, hi))
 
             if key in _VALID_VALUES:

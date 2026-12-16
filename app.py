@@ -215,12 +215,13 @@ app.add_middleware(SecurityHeadersMiddleware)
 
 
 # ========= REQUEST TIMEOUT (FALLBACK FOR HUNG HANDLERS) =========
-# If a single request takes longer than REQUEST_HARD_TIMEOUT, abort it and
+# If a single request takes longer than the request timeout, abort it and
 # return 504 instead of holding the event loop hostage. Whitelisted paths
 # (streaming, long-running shell exec, research) are exempt because they
 # legitimately stay open. Without this, a single hung subprocess.run or
 # missing-timeout httpx call locks up the entire server for everyone.
 import asyncio as _asyncio
+import re as _re_routes
 from starlette.middleware.base import BaseHTTPMiddleware as _BaseHTTPMiddleware
 from starlette.responses import JSONResponse as _JSONResponse
 import anyio as _anyio
@@ -232,7 +233,9 @@ from starlette.requests import ClientDisconnect as _ClientDisconnect
 # events, not server errors, so we map them to a 499 instead of a 500 traceback.
 _STREAM_CLIENT_EXC = (_anyio.EndOfStream, _ClientDisconnect)
 
-REQUEST_HARD_TIMEOUT = float(os.getenv("REQUEST_HARD_TIMEOUT", "45"))
+# The hard timeout is the request_timeout_seconds setting (default 45);
+# REQUEST_HARD_TIMEOUT in the environment still overrides it. See
+# src/llm_timeouts.request_timeout_seconds.
 _TIMEOUT_EXEMPT_PREFIXES = (
     "/api/chat",            # streaming
     "/api/shell/stream",    # SSE
@@ -248,16 +251,52 @@ _TIMEOUT_EXEMPT_PREFIXES = (
 )
 
 
+# Non-streaming routes that wait on an LLM call. Each gets the timeout of that
+# call (its kind of LLM timeout, at least the old fixed value, times the local
+# multiplier) plus a margin, instead of the request timeout, so the request
+# timeout no longer cuts calls whose own timeout is longer.
+# (path pattern, LLM timeout kind, old fixed timeout, LLM calls in sequence)
+_LONG_LLM_ROUTES = tuple(
+    (_re_routes.compile(pattern), kind, floor, calls)
+    for pattern, kind, floor, calls in (
+        (r"^/api/session/[^/]+/compact$", "background", 60, 1),
+        (r"^/api/sessions/auto-sort$", "background", 120, 1),
+        (r"^/api/email/(summarize|translate)$", "background", 180, 1),
+        (r"^/api/email/ai-reply$", "background", 180, 2),  # reply, then one retry
+        (r"^/api/tasks$", "quick", 15, 1),                  # task name
+        (r"^/api/tasks/parse$", "background", 45, 1),
+        (r"^/api/calendar/quick-parse$", "quick", 20, 1),
+        (r"^/api/documents/ai-tidy$", "quick", 30, 1),
+        (r"^/api/notes/fire-reminder$", "quick", 30, 1),
+        (r"^/api/v1/chat$", "background", 120, 1),
+        (r"^/api/memory/import$", "background", 0, 1),
+        (r"^/api/auth/settings/document-style/extract$", "background", 0, 1),
+    )
+)
+
+
+def _request_timeout_for(path: str) -> float:
+    """Hard timeout for one request to ``path``, in seconds."""
+    from src.llm_timeouts import long_request_allowance, request_timeout_seconds
+
+    for pattern, kind, floor, calls in _LONG_LLM_ROUTES:
+        if pattern.match(path):
+            single = long_request_allowance(kind, floor)
+            return max(request_timeout_seconds(), single * calls)
+    return request_timeout_seconds()
+
+
 class _RequestTimeoutMiddleware(_BaseHTTPMiddleware):
     async def dispatch(self, request, call_next):
         path = request.url.path or ""
         if any(path.startswith(p) for p in _TIMEOUT_EXEMPT_PREFIXES):
             return await call_next(request)
+        timeout = _request_timeout_for(path)
         try:
-            return await _asyncio.wait_for(call_next(request), timeout=REQUEST_HARD_TIMEOUT)
+            return await _asyncio.wait_for(call_next(request), timeout=timeout)
         except _asyncio.TimeoutError:
             return _JSONResponse(
-                {"detail": f"Request exceeded {REQUEST_HARD_TIMEOUT:.0f}s timeout"},
+                {"detail": f"Request exceeded {timeout:.0f}s timeout"},
                 status_code=504,
             )
 
