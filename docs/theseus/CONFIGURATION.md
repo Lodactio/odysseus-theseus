@@ -1,0 +1,123 @@
+# Theseus settings reference
+
+This page documents the settings that Odysseus-Theseus adds or changes compared with upstream Odysseus. Deployment variables (`.env`), ports and the inherited settings are documented in the [setup guide](../../website/setup.md#configuration) and the generated [configuration reference](../../website/configuration-reference.md).
+
+Every setting below is stored in `data/settings.json`, defaults to the value shown, and is validated on the server. Most have a row in **Settings**; the location is given for each group. The defaults live in [`src/settings.py`](../../src/settings.py).
+
+## Contents
+
+- [Model limits: output, reasoning and context](#model-limits-output-reasoning-and-context)
+- [Agent and tool limits](#agent-and-tool-limits)
+- [Timeouts](#timeouts)
+- [Model request retries](#model-request-retries)
+- [MCP tool calls](#mcp-tool-calls)
+- [Tool approval](#tool-approval)
+- [Utility model health](#utility-model-health)
+- [Conversation compaction](#conversation-compaction)
+- [Email and memory](#email-and-memory)
+
+## Model limits: output, reasoning and context
+
+Location: **Settings > Agent Tools > Agent**.
+
+Theseus asks each model what it can do instead of assuming. The maximum output comes from the endpoint's `/models` catalog (Anthropic `max_tokens`, OpenRouter `top_provider.max_completion_tokens`, Google `outputTokenLimit`, or the common OpenAI-style fields). The context window comes from the server, the catalog, or the known-model table, in that order.
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| `default_max_output_tokens` | 32768 | Reply size used when nothing else sets one and the model does not report its maximum output. A reported maximum always wins, and also lowers larger budgets. |
+| `reasoning_token_reserve` | 8192 | Extra output tokens added to every positive budget so a reasoning model can think and still answer. The total is then fitted to the remaining context and the model's maximum. Not added when the provider honours `thinking_mode="off"`. 0 turns it off. |
+| `unknown_context_window` | 32768 | Context window assumed when neither the endpoint nor the known-model table reports one. Budgets built on it are marked "unknown". A per-model `num_ctx` override beats it. Shown as a slider, "Context window when unknown". |
+| Per-model `num_ctx` | Auto | Blank means Auto, and the field shows what Auto resolves to and where the value came from. |
+
+Input budgets for attachments, retrieved documents, email attachments, research pages, YouTube transcripts, file reads, memory import and web passages scale with the context window. Each equals its old upstream value at a 128k-token window and grows for larger windows; the old value is the floor.
+
+## Agent and tool limits
+
+Location: **Settings > Agent Tools > Agent**.
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| `tool_output_max_chars` | 0 | Characters of one tool result sent back to the model. 0 scales with the context window: 2% of the window at 4 characters per token, never below 10,000 characters (about 80,000 at a 1M window). Background jobs and the native preview use the same cap. |
+| `agent_max_rounds` | 20 | Max steps per message. Now honoured by the native path too, which used to stop at 64. |
+| `agent_max_tool_calls` | 0 | Tool call limit per message (0 = no limit). Now honoured by the native path too, which used to stop at 32. |
+| `agent_artifact_completion_nudges` | 3 | Times the agent is reminded to finish a file it promised but has not written. |
+
+## Timeouts
+
+Location: **Settings > Agent Tools > Timeouts**.
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| `request_timeout_seconds` | 45 | Hard limit for one HTTP request. Long-running routes are exempt. The `REQUEST_HARD_TIMEOUT` environment variable overrides it. |
+| `first_token_timeout_seconds` | 60 | How long to wait for a model's first token. The `ODYSSEUS_FIRST_TOKEN_TIMEOUT` environment variable overrides it. |
+| `agent_stream_timeout_seconds` | 300 | Stream timeout. The preview and email streams follow it too. |
+| `quick_llm_timeout_seconds` | 30 | Short model side calls (titles, classification). Each call keeps its old fixed value as a floor. |
+| `background_llm_timeout_seconds` | 180 | Longer background model calls, including compaction. |
+| `local_llm_timeout_multiplier` | 2 | Multiplies the quick and background timeouts for local models. |
+| `agent_command_timeout_seconds` | 120 | Wall clock for one agent bash or host shell command. Python commands keep at least one hour. |
+| `research_run_timeout_seconds` | 1800 | Deep Research run budget. Now honoured throughout; it used to be capped at 120 to 3600 seconds depending on the path. |
+| `mcp_call_timeout_seconds` | 1800 | See [MCP tool calls](#mcp-tool-calls). |
+
+## Model request retries
+
+Location: **Settings > Agent Tools > Timeouts**.
+
+Retries use jittered exponential backoff that depends on the error. Overload, 5xx and connection errors wait `base × 2^n`, capped. HTTP 429 waits the rate-limit delay and gets at most 2 attempts. Quota and billing errors are never retried. `Retry-After` is honoured, but the request fails at once if the wait would exceed the cap. Nothing is retried after output has started reaching you.
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| `llm_retry_max_attempts` | 3 | Attempts per request, including the first. |
+| `llm_retry_base_delay_seconds` | 2 | First backoff delay. |
+| `llm_retry_max_delay_seconds` | 30 | Longest backoff delay. |
+| `llm_rate_limit_retry_delay_seconds` | 15 | Wait after a 429. |
+
+## MCP tool calls
+
+Location: **Settings > Agent Tools > Timeouts**.
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| `mcp_call_timeout_seconds` | 1800 | Longest one MCP tool call may run. 0 means no limit. |
+
+A failed or timed-out MCP call is never repeated automatically, because a write could run twice. A failed call on a built-in server still reconnects the server, and the error says the call's effect is unknown.
+
+## Tool approval
+
+Location: **Settings > Agent Tools > Agent > Tool approval**.
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| `tool_confirm_every_call` | empty | Extra tool names that need approval on every call after untrusted content, even with a task- or chat-wide grant. It can add tools but cannot remove the built-in ones. |
+
+After the agent has read untrusted content (a web page, an email, a file), destructive, admin and email-sending actions need approval on every call. The server enforces this, and the approval card offers only "this action" for those tools. `api_call` and `app_api` count as admin calls.
+
+Credential files are also off limits to the agent's file tools, for both reads and writes: `.ssh`, `.gnupg`, `.aws`, `.azure`, `.kube`, `.docker/config.json`, `.config/gcloud`, the gh CLI's `hosts.yml`, `.npmrc`, `.pypirc`, `.git-credentials`, and files ending in `.pem`, `.key`, `.p12`, `.pfx` or `.kdbx`. This list is a fixed security guard, not a setting.
+
+## Utility model health
+
+Location: **Settings > Agent Tools > Timeouts**. Current state: `GET /api/diagnostics/utility-models`.
+
+The utility model runs background side jobs such as titles and summaries. Theseus tracks each utility model's recent calls. Auth, quota and missing-model errors isolate a model at once. Otherwise enough failures in the window mark it degraded (with one notice per failure episode) and then isolated. An isolated model is tried last in its fallback chain, never removed, and gets another chance after the retry time.
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| `utility_health_window` | 10 | Recent calls counted. |
+| `utility_health_warn_failures` | 3 | Failures in the window that mark a model degraded. |
+| `utility_health_isolate_failures` | 5 | Failures in the window that isolate a model. |
+| `utility_health_retry_seconds` | 60 | How long an isolated model waits before it is tried first again. |
+
+## Conversation compaction
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| `auto_compact_threshold_percent` | 85 | Context use at which a conversation is compacted. Inherited from upstream. |
+
+Compaction is non-destructive in Theseus. It inserts a summary record at the boundary instead of deleting the older messages. The model sees the summary followed by the later messages, while the UI, export, search and recall keep the full transcript. Sessions compacted the old way load unchanged, and a second compaction folds the earlier summary into the new one. Compaction uses the background timeout, so slower local models can finish it.
+
+## Email and memory
+
+| Setting | Default | Location | What it does |
+| --- | --- | --- | --- |
+| `email_reply_temperature` | 0.7 | Settings > Email > Email AI | Temperature for AI email replies (0 to 2). |
+| `email_summary_max_tokens` | 8192 | Settings > Email > Email AI | Output tokens for inbox summaries and email synthesis (at least 256). |
+| `memory_recall_count` | 5 | Memory > Settings | Memories recalled into one chat turn. A user's own Memory-panel value overrides it. 0 recalls none. |
