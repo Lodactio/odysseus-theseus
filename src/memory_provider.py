@@ -7,6 +7,10 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, Iterable, List, Optional
 
 
+_DEFAULT_TOP_K = 5
+_DEFAULT_LIST_LIMIT = 100
+
+
 @dataclass
 class MemoryRecord:
     """Provider-neutral memory entry."""
@@ -67,7 +71,7 @@ class MemoryProvider(ABC):
         query: str,
         *,
         owner: Optional[str] = None,
-        top_k: int = 5,
+        top_k: int = _DEFAULT_TOP_K,
     ) -> List[MemorySearchHit]:
         """Return provider memories relevant to the query."""
 
@@ -76,7 +80,7 @@ class MemoryProvider(ABC):
         self,
         *,
         owner: Optional[str] = None,
-        limit: int = 100,
+        limit: int = _DEFAULT_LIST_LIMIT,
     ) -> List[MemoryRecord]:
         """List memories visible to the owner."""
 
@@ -175,7 +179,7 @@ class NativeMemoryProvider(MemoryProvider):
         query: str,
         *,
         owner: Optional[str] = None,
-        top_k: int = 5,
+        top_k: int = _DEFAULT_TOP_K,
     ) -> List[MemorySearchHit]:
         memories = self.memory_manager.load(owner=owner)
         by_id = {m.get("id"): m for m in memories}
@@ -219,7 +223,7 @@ class NativeMemoryProvider(MemoryProvider):
         self,
         *,
         owner: Optional[str] = None,
-        limit: int = 100,
+        limit: int = _DEFAULT_LIST_LIMIT,
     ) -> List[MemoryRecord]:
         return [
             self._to_record(entry)

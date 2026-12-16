@@ -131,6 +131,12 @@ NEW_OPS: List[Dict[str, Any]] = [
 NEW_OP_NAMES: List[str] = [op["op"] for op in NEW_OPS]
 
 
+# A color counts as chromatic (hue-rotatable) with this much channel spread
+# and brightness.
+_MIN_CHROMA_SPREAD = 0.15
+_MIN_CHROMA_BRIGHTNESS = 0.12
+
+
 def _adj(kind: str, params: Dict[str, Any]) -> Dict[str, Any]:
     return {"op": "adjustments.apply", "params": {"type": kind, "params": params}}
 
@@ -539,7 +545,7 @@ def _is_chromatic(hex_color: str) -> bool:
     if rgb is None:
         return False
     mx, mn = max(rgb), min(rgb)
-    return (mx - mn) >= 0.15 and mx >= 0.12
+    return (mx - mn) >= _MIN_CHROMA_SPREAD and mx >= _MIN_CHROMA_BRIGHTNESS
 
 
 def _recolor_object_phrase(prompt: str, target_word: str) -> str:

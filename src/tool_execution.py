@@ -337,6 +337,16 @@ def _client_bridge(client_runtime_context: Optional[Dict]) -> Optional[Dict]:
 
 _ROUTED_BRIDGE_TOOLS = TUI_ROUTED_BRIDGE_TOOL_NAMES
 _BRIDGE_TOOL_TIMEOUT_S = 900.0
+
+# Bridge job polling and per-request timeouts.
+_BRIDGE_JOB_POLL_DEADLINE_SECONDS = 120.0
+_BRIDGE_JOB_POLL_SECONDS = 0.25
+_BRIDGE_POLL_TIMEOUT_S = 30.0
+_BRIDGE_FILE_OP_TIMEOUT_S = 60.0
+_MAX_GREP_RESULTS = 1000
+# Tool result extra data is capped to protect the context window.
+_MAX_EXTRA_JSON_CHARS = 8000
+
 # ``write_file`` transports UTF-8 source/text only.  Keep this guard on the
 # bridge route as well as the local WriteFileTool: native/Harbor runs use the
 # bridge for workspace files, so otherwise a model can overwrite a verified
@@ -417,14 +427,14 @@ async def _route_tool_via_bridge(tool: str, content: str, session_id: Optional[s
         # Explicit #!bg is intentionally left for the agent's poll contract.
         if auto_poll and isinstance(result, dict) and result.get("job_id") and result.get("status") == "running":
             job_id = str(result["job_id"])
-            deadline = time.monotonic() + 120.0
+            deadline = time.monotonic() + _BRIDGE_JOB_POLL_DEADLINE_SECONDS
             while time.monotonic() < deadline:
-                await asyncio.sleep(0.25)
+                await asyncio.sleep(_BRIDGE_JOB_POLL_SECONDS)
                 polled = await _bridge_post(
                     bridge,
                     "/run",
                     {"job_id": job_id},
-                    timeout_s=30.0,
+                    timeout_s=_BRIDGE_POLL_TIMEOUT_S,
                     err_prefix="bash",
                 )
                 if not isinstance(polled, dict):
@@ -484,7 +494,7 @@ async def _route_tool_via_bridge(tool: str, content: str, session_id: Optional[s
             or (glob is not None and (not isinstance(glob, str) or not glob))
             or not isinstance(ignore_case, bool)
             or isinstance(max_results, bool) or not isinstance(max_results, int)
-            or max_results < 1 or max_results > 1000
+            or max_results < 1 or max_results > _MAX_GREP_RESULTS
         ):
             return "grep: invalid arguments", {
                 "error": "grep: invalid pattern, path, glob, ignore_case, or max_results",
@@ -499,7 +509,7 @@ async def _route_tool_via_bridge(tool: str, content: str, session_id: Optional[s
         if glob is not None:
             payload["glob"] = glob
         return f"grep: {pattern[:80]}", await _bridge_post(
-            bridge, "/grep", payload, timeout_s=60.0, err_prefix="grep",
+            bridge, "/grep", payload, timeout_s=_BRIDGE_FILE_OP_TIMEOUT_S, err_prefix="grep",
         )
     if tool in {"ls", "list_dir"}:
         stripped = content.strip()
@@ -548,7 +558,7 @@ async def _route_tool_via_bridge(tool: str, content: str, session_id: Optional[s
                 "limit": limit,
                 "recursive": tool == "list_dir",
             },
-            timeout_s=60.0,
+            timeout_s=_BRIDGE_FILE_OP_TIMEOUT_S,
             err_prefix=tool,
         )
     if tool in {"glob", "find_files"}:
@@ -595,7 +605,7 @@ async def _route_tool_via_bridge(tool: str, content: str, session_id: Optional[s
             bridge,
             "/find",
             find_payload,
-            timeout_s=60.0,
+            timeout_s=_BRIDGE_FILE_OP_TIMEOUT_S,
             err_prefix=tool,
         )
     if tool == "read_file":
@@ -654,7 +664,7 @@ async def _route_tool_via_bridge(tool: str, content: str, session_id: Optional[s
             bridge,
             "/read",
             payload,
-            timeout_s=60.0,
+            timeout_s=_BRIDGE_FILE_OP_TIMEOUT_S,
             err_prefix="read_file",
         )
     if tool == "edit_file":
@@ -712,7 +722,7 @@ async def _route_tool_via_bridge(tool: str, content: str, session_id: Optional[s
                 "replace_all": replace_all,
                 "request_id": secrets.token_urlsafe(18),
             },
-            timeout_s=60.0,
+            timeout_s=_BRIDGE_FILE_OP_TIMEOUT_S,
             err_prefix="edit_file",
         )
     stripped = content.strip()
@@ -770,7 +780,7 @@ async def _route_tool_via_bridge(tool: str, content: str, session_id: Optional[s
             "content_b64": base64.b64encode(body.encode("utf-8")).decode("ascii"),
             "request_id": secrets.token_urlsafe(18),
         },
-        timeout_s=60.0,
+        timeout_s=_BRIDGE_FILE_OP_TIMEOUT_S,
         err_prefix="write_file",
     )
 
@@ -2661,8 +2671,8 @@ def format_tool_result(description: str, result: Dict) -> str:
         try:
             extra_json = json.dumps(extra, indent=2, default=str, ensure_ascii=False)
             # Cap to avoid blowing the context window on huge payloads.
-            if len(extra_json) > 8000:
-                extra_json = extra_json[:8000] + f"\n... (truncated, {len(extra_json)} chars total)"
+            if len(extra_json) > _MAX_EXTRA_JSON_CHARS:
+                extra_json = extra_json[:_MAX_EXTRA_JSON_CHARS] + f"\n... (truncated, {len(extra_json)} chars total)"
             parts.append(f"**data:**\n```json\n{extra_json}\n```")
         except (TypeError, ValueError):
             pass

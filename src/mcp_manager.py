@@ -21,6 +21,10 @@ logger = logging.getLogger(__name__)
 BROWSER_MCP_SERVER_ID = "builtin_browser"
 
 
+_HTTP_CONNECT_WAIT_SECONDS = 8.0
+_STARTUP_CONNECT_TIMEOUT_SECONDS = 20
+
+
 def browser_mcp_call_timeout() -> float:
     """Upper bound for one Playwright MCP tool call, in seconds."""
 
@@ -355,7 +359,7 @@ class McpManager:
             self._connections[server_id] = {"status": "error", "error": "mcp package not installed", "name": name}
             return False
 
-    async def _start_http_connect(self, server_id: str, name: str, url: str, wait: float = 8.0) -> bool:
+    async def _start_http_connect(self, server_id: str, name: str, url: str, wait: float = _HTTP_CONNECT_WAIT_SECONDS) -> bool:
         """Begin a Streamable HTTP connect in the background. Returns within
         `wait` seconds: True if it connected (cached-token path), otherwise the
         flow is awaiting browser authorization and status becomes 'needs_auth'."""
@@ -547,7 +551,7 @@ class McpManager:
                     env=env,
                     url=srv.url,
                 ),
-                timeout=20,
+                timeout=_STARTUP_CONNECT_TIMEOUT_SECONDS,
             )
         except asyncio.TimeoutError:
             logger.warning("Timed out connecting to %s", srv.name)

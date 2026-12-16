@@ -15,8 +15,13 @@ import sys
 
 from core.platform_compat import IS_WINDOWS, operator_proxy_env, sanitized_subprocess_env, which_tool
 from src.runtime_paths import get_app_root
+from src.flag_values import FALSY_VALUES_WITHOUT_OFF, TRUTHY_VALUES_WITHOUT_ON
 
 logger = logging.getLogger(__name__)
+
+
+_NODE_SERVERS_START_DELAY_SECONDS = 3
+_NPX_CACHE_PROBE_TIMEOUT_SECONDS = 5
 
 
 def _find_npx() -> str:
@@ -86,8 +91,8 @@ _BUILTIN_NPX_SERVERS = {
 }
 
 # Global flag to disable MCP if there are compatibility issues
-MCP_DISABLED = os.environ.get("ODYSSEUS_DISABLE_MCP", "").lower() in ("1", "true", "yes")
-BROWSER_MCP_REQUIRE_CACHE = os.environ.get("ODYSSEUS_BROWSER_MCP_REQUIRE_CACHE", "").lower() in ("1", "true", "yes")
+MCP_DISABLED = os.environ.get("ODYSSEUS_DISABLE_MCP", "").lower() in TRUTHY_VALUES_WITHOUT_ON
+BROWSER_MCP_REQUIRE_CACHE = os.environ.get("ODYSSEUS_BROWSER_MCP_REQUIRE_CACHE", "").lower() in TRUTHY_VALUES_WITHOUT_ON
 
 
 # Strong references to the fire-and-forget startup tasks scheduled below.
@@ -136,10 +141,10 @@ def _browser_mcp_args(args: list[str]) -> list[str]:
         browser = _find_browser_executable()
         if browser:
             out.extend(["--executable-path", browser])
-    if os.environ.get("ODYSSEUS_BROWSER_ISOLATED", "1").lower() not in ("0", "false", "no"):
+    if os.environ.get("ODYSSEUS_BROWSER_ISOLATED", "1").lower() not in FALSY_VALUES_WITHOUT_OFF:
         if "--isolated" not in out and "--user-data-dir" not in out:
             out.append("--isolated")
-    if os.environ.get("ODYSSEUS_BROWSER_NO_SANDBOX", "1").lower() not in ("0", "false", "no"):
+    if os.environ.get("ODYSSEUS_BROWSER_NO_SANDBOX", "1").lower() not in FALSY_VALUES_WITHOUT_OFF:
         if "--no-sandbox" not in out and "--sandbox" not in out:
             out.append("--no-sandbox")
     return out
@@ -259,7 +264,7 @@ async def register_builtin_servers(mcp_manager):
     logger.info(f"NPX binary resolved to: {npx_path}")
 
     async def _start_npx_servers():
-        await asyncio.sleep(3)  # let Python servers finish first
+        await asyncio.sleep(_NODE_SERVERS_START_DELAY_SECONDS)  # let Python servers finish first
         for server_id, cfg in _BUILTIN_NPX_SERVERS.items():
             # Browser automation is a shipped built-in, so the default path
             # lets `npx -y` install @playwright/mcp on first start. Locked-down
@@ -332,7 +337,7 @@ def _npx_package_from_args(args):
     return None
 
 
-async def _is_npx_package_cached(npx_path, package_spec, timeout_s=5):
+async def _is_npx_package_cached(npx_path, package_spec, timeout_s=_NPX_CACHE_PROBE_TIMEOUT_SECONDS):
     """Probe whether an npx package is already in the local cache.
 
     First checks the local `_npx` cache for an installed package. If the

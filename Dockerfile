@@ -197,6 +197,10 @@ RUN chmod 0755 /usr/local/bin/entrypoint.sh /usr/local/bin/repair-ownership.py /
     && chmod 0644 /etc/chromium/policies/managed/odysseus-emudhra.json
 
 EXPOSE 7000
+# The port uvicorn listens on (CMD below). Agent tools reach the app over
+# loopback through internal_api_base(), which reads APP_PORT and otherwise
+# falls back to the native default (7011). The host-network overlay sets its own.
+ENV APP_PORT=7000
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
     CMD ["sh", "-c", "if [ \"${ODYSSEUS_CONTAINER_NETWORK_MODE:-}\" = \"host\" ]; then port=\"${APP_PORT:-7011}\"; host=\"${APP_BIND:-127.0.0.1}\"; case \"$host\" in \"\"|0.0.0.0) url=\"http://127.0.0.1:${port}/api/health\" ;; ::|\"[::]\") curl -fsSg --max-time 4 --noproxy \"*\" \"http://[::1]:${port}/api/health\" >/dev/null || curl -fsSg --max-time 4 --noproxy \"*\" \"http://127.0.0.1:${port}/api/health\" >/dev/null; exit $? ;; \\[*\\]) url=\"http://${host}:${port}/api/health\" ;; *:*) url=\"http://[${host}]:${port}/api/health\" ;; *) url=\"http://${host}:${port}/api/health\" ;; esac; else url=\"http://127.0.0.1:7000/api/health\"; fi; curl -fsSg --max-time 4 --noproxy \"*\" \"$url\" >/dev/null"]

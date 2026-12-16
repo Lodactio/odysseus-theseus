@@ -35,6 +35,13 @@ CHATGPT_ACCOUNT_LABEL_MAX_LENGTH = 40
 CHATGPT_USAGE_URL = "https://chatgpt.com/backend-api/wham/usage"
 CHATGPT_USAGE_TIMEOUT_SECONDS = 8.0
 CHATGPT_USAGE_CACHE_TTL_SECONDS = 45.0
+
+# OAuth and model-list request timeouts.
+CHATGPT_MODELS_TIMEOUT_SECONDS = 10.0
+CHATGPT_OAUTH_TIMEOUT_SECONDS = 15.0
+CHATGPT_TOKEN_REFRESH_TIMEOUT_SECONDS = 20.0
+CHATGPT_USAGE_CACHE_MAX_ENTRIES = 256
+
 CHATGPT_OAUTH_CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann"
 CHATGPT_OAUTH_TOKEN_URL = "https://auth.openai.com/oauth/token"
 CHATGPT_OAUTH_ISSUER = "https://auth.openai.com"
@@ -240,7 +247,7 @@ def validate_reasoning_effort(model: str, effort: Optional[str]) -> Optional[str
     return None
 
 
-def fetch_available_models(access_token: str, timeout: float = 10.0) -> list[str]:
+def fetch_available_models(access_token: str, timeout: float = CHATGPT_MODELS_TIMEOUT_SECONDS) -> list[str]:
     if not access_token:
         return []
     try:
@@ -320,7 +327,7 @@ def _json_or_error(response: httpx.Response, action: str) -> Dict[str, Any]:
     return data
 
 
-def request_device_code(timeout: float = 15.0) -> Dict[str, Any]:
+def request_device_code(timeout: float = CHATGPT_OAUTH_TIMEOUT_SECONDS) -> Dict[str, Any]:
     response = httpx.post(
         f"{CHATGPT_OAUTH_ISSUER}/api/accounts/deviceauth/usercode",
         json={"client_id": CHATGPT_OAUTH_CLIENT_ID},
@@ -336,7 +343,7 @@ def request_device_code(timeout: float = 15.0) -> Dict[str, Any]:
     return data
 
 
-def poll_device_auth(device_auth_id: str, user_code: str, timeout: float = 15.0) -> Dict[str, Any]:
+def poll_device_auth(device_auth_id: str, user_code: str, timeout: float = CHATGPT_OAUTH_TIMEOUT_SECONDS) -> Dict[str, Any]:
     response = httpx.post(
         f"{CHATGPT_OAUTH_ISSUER}/api/accounts/deviceauth/token",
         json={"device_auth_id": device_auth_id, "user_code": user_code},
@@ -348,7 +355,7 @@ def poll_device_auth(device_auth_id: str, user_code: str, timeout: float = 15.0)
     return _json_or_error(response, "device-code poll")
 
 
-def exchange_authorization_code(authorization_code: str, code_verifier: str, timeout: float = 15.0) -> Dict[str, Any]:
+def exchange_authorization_code(authorization_code: str, code_verifier: str, timeout: float = CHATGPT_OAUTH_TIMEOUT_SECONDS) -> Dict[str, Any]:
     response = httpx.post(
         CHATGPT_OAUTH_TOKEN_URL,
         headers={"Content-Type": "application/x-www-form-urlencoded"},
@@ -367,7 +374,7 @@ def exchange_authorization_code(authorization_code: str, code_verifier: str, tim
     return data
 
 
-def refresh_oauth_tokens(access_token: str, refresh_token: str, timeout: float = 20.0) -> Dict[str, Any]:
+def refresh_oauth_tokens(access_token: str, refresh_token: str, timeout: float = CHATGPT_TOKEN_REFRESH_TIMEOUT_SECONDS) -> Dict[str, Any]:
     del access_token
     if not refresh_token:
         raise ChatGPTSubscriptionReauthRequired("ChatGPT Subscription is missing a refresh token. Reconnect the provider.")
@@ -695,7 +702,7 @@ def fetch_usage_payload(access_token: str, timeout: float = CHATGPT_USAGE_TIMEOU
 class UsageCache:
     """Short per-auth-session cache for normalized usage snapshots."""
 
-    def __init__(self, ttl_seconds: float = CHATGPT_USAGE_CACHE_TTL_SECONDS, time_func=time.monotonic, max_entries: int = 256):
+    def __init__(self, ttl_seconds: float = CHATGPT_USAGE_CACHE_TTL_SECONDS, time_func=time.monotonic, max_entries: int = CHATGPT_USAGE_CACHE_MAX_ENTRIES):
         self._ttl = float(ttl_seconds)
         self._max_entries = max(1, int(max_entries))
         self._time = time_func

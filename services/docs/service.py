@@ -8,6 +8,9 @@ from src.rag_manager import RAGManager
 from src.constants import CHROMA_DIR
 
 
+_DEFAULT_QUERY_TOP_K = 5
+
+
 @dataclass
 class DocChunk:
     """A retrieved document chunk."""
@@ -38,7 +41,7 @@ class DocsService:
     def __init__(self, persist_dir: str = CHROMA_DIR):
         self.rag = RAGManager(persist_directory=persist_dir)
 
-    async def query(self, query: str, top_k: int = 5) -> List[DocChunk]:
+    async def query(self, query: str, top_k: int = _DEFAULT_QUERY_TOP_K) -> List[DocChunk]:
         """
         Query the document index.
 

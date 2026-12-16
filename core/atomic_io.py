@@ -34,6 +34,10 @@ WINDOWS_LOCK_POLL_SECONDS = 0.05
 _WINDOWS_LOCK_BUSY_ERRNOS = frozenset({errno.EACCES, errno.EDEADLK})
 
 
+# Random bytes in the temporary-file suffix used for atomic writes.
+_TMP_SUFFIX_BYTES = 8
+
+
 def lock_windows_first_byte(fd: int) -> None:
     """Block until byte 0 of ``fd`` is locked (callers seek to 0 first)."""
     import msvcrt
@@ -134,7 +138,7 @@ def atomic_write_json(
     """
     _check_destination_symlink(path, reject_symlink)
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-    tmp = f"{path}.tmp.{secrets.token_hex(8)}"
+    tmp = f"{path}.tmp.{secrets.token_hex(_TMP_SUFFIX_BYTES)}"
 
     try:
         with _open_atomic_tmp(tmp, mode=mode, binary=False) as f:
@@ -162,7 +166,7 @@ def atomic_write_text(
         raise TypeError("atomic_write_text expects a string")
     _check_destination_symlink(path, reject_symlink)
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-    tmp = f"{path}.tmp.{secrets.token_hex(8)}"
+    tmp = f"{path}.tmp.{secrets.token_hex(_TMP_SUFFIX_BYTES)}"
 
     try:
         with _open_atomic_tmp(tmp, mode=mode, binary=False) as f:
@@ -190,7 +194,7 @@ def atomic_write_bytes(
         raise TypeError("atomic_write_bytes expects bytes")
     _check_destination_symlink(path, reject_symlink)
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-    tmp = f"{path}.tmp.{secrets.token_hex(8)}"
+    tmp = f"{path}.tmp.{secrets.token_hex(_TMP_SUFFIX_BYTES)}"
 
     try:
         with _open_atomic_tmp(tmp, mode=mode, binary=True) as f:

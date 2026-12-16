@@ -13,6 +13,9 @@ from src.markitdown_runtime import MARKITDOWN_EXTS
 logger = logging.getLogger(__name__)
 
 
+_DEFAULT_TOP_K = 5
+
+
 def extract_pdf_text(file_path: str) -> str:
     """Extract text from a PDF file using pypdf (permissive, BSD)."""
     try:
@@ -134,7 +137,7 @@ def load_personal_index(
             files.append({"name": display, "path": p, "size": size, "chunks": chunks})
     return files
 
-def retrieve_personal_keyword(personal_index: List[Dict], query: str, k: int = 5) -> List[str]:
+def retrieve_personal_keyword(personal_index: List[Dict], query: str, k: int = _DEFAULT_TOP_K) -> List[str]:
     """
     Retrieve relevant documents using keyword search.
 
@@ -165,7 +168,7 @@ def retrieve_personal_keyword(personal_index: List[Dict], query: str, k: int = 5
         out.append(f"[{fname} :: chunk {idx+1}]\n{ch}")
     return out
 
-def retrieve_personal(personal_index: List[Dict], query: str, k: int = 5,
+def retrieve_personal(personal_index: List[Dict], query: str, k: int = _DEFAULT_TOP_K,
                      rag_manager=None) -> List[str]:
     """
     Retrieve relevant personal documents using vector search first, falling back to keyword search.
@@ -419,7 +422,7 @@ class PersonalDocsManager:
 
         logger.info(f"Refreshed index: {len(self.index)} documents from {len(self.indexed_directories) + 1} directories")
 
-    def retrieve(self, query: str, k: int = 5) -> List[str]:
+    def retrieve(self, query: str, k: int = _DEFAULT_TOP_K) -> List[str]:
         """Retrieve relevant documents for a query."""
         return retrieve_personal(self.index, query, k, self.rag_manager)
 

@@ -46,6 +46,8 @@ def _position(value: Any) -> None:
 
 _SHA256 = re.compile(r"[a-f0-9]{64}")
 
+# Longest accepted producer/failure label
+_MAX_LABEL_CHARS = 64
 
 # ---------------------------------------------------------------------------
 # Exact resource references (Wave 3 consumption only)
@@ -403,7 +405,7 @@ class ProducerFacts:
         for name in ("failure_kind", "job_state"):
             value = getattr(self, name)
             _text(value, name, optional=True)
-            if len(value) > 64 or (value and not re.fullmatch(r"[a-z0-9_.:-]+", value)):
+            if len(value) > _MAX_LABEL_CHARS or (value and not re.fullmatch(r"[a-z0-9_.:-]+", value)):
                 raise ValueError("Malformed producer label")
 
     def to_dict(self) -> dict[str, Any]:
@@ -421,7 +423,7 @@ class ProducerFacts:
 
 def _label(value: Any) -> str:
     text = value.strip().lower() if isinstance(value, str) else ""
-    return text if len(text) <= 64 and re.fullmatch(r"[a-z0-9_.:-]+", text) else ""
+    return text if len(text) <= _MAX_LABEL_CHARS and re.fullmatch(r"[a-z0-9_.:-]+", text) else ""
 
 
 def producer_facts(result: Any) -> ProducerFacts:

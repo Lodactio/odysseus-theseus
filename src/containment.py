@@ -140,6 +140,13 @@ _PROTECTED_WRITABLE_HIERARCHIES = frozenset({
 })
 
 
+_BWRAP_PROBE_TIMEOUT_SECONDS = 3
+_PROGRESS_INTERVAL_SECONDS = 2.0
+_NAMESPACE_IDENTITY_MAX_BYTES = 4096
+# Seconds a contained process tree gets between terminate and kill on release.
+_RELEASE_GRACE_SECONDS = 2.0
+
+
 def _is_protected_writable_destination(path: str) -> bool:
     normalized = os.path.abspath(path)
     if normalized in _RESERVED_BIND_DESTS:
@@ -317,7 +324,7 @@ def _bwrap_available() -> bool:
             [executable, "--die-with-parent", "--unshare-pid", "--ro-bind", "/", "/",
              "--proc", "/proc", "--dev", "/dev", "/bin/true"],
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            timeout=3, check=False,
+            timeout=_BWRAP_PROBE_TIMEOUT_SECONDS, check=False,
         )
         return probe.returncode == 0
     except (OSError, subprocess.SubprocessError):
@@ -1153,7 +1160,7 @@ async def run(
 
     async def _progress() -> None:
         while True:
-            await asyncio.sleep(2.0)
+            await asyncio.sleep(_PROGRESS_INTERVAL_SECONDS)
             if progress_cb:
                 try:
                     tail = "\n".join(("".join(out_buf) + "".join(err_buf)).splitlines()[-12:])[-8192:]
@@ -1244,7 +1251,7 @@ async def _capture_namespace_identity(proc) -> None:
             if not chunk:
                 break
             data.extend(chunk)
-            if len(data) > 4096:
+            if len(data) > _NAMESPACE_IDENTITY_MAX_BYTES:
                 raise ValueError("oversized namespace identity")
         info = json.loads(data)
         pid = int(info["child-pid"])
@@ -1399,7 +1406,7 @@ def _ownership_gate(
     )
 
 
-def release(grant: ContainmentGrant, *, grace_s: float = 2.0,
+def release(grant: ContainmentGrant, *, grace_s: float = _RELEASE_GRACE_SECONDS,
             start_token: Optional[str] = None, require_identity: bool = False) -> ReleaseOutcome:
     """Release owner and recorded namespace init; report death only for both."""
     record = _load_records().get(grant.id, {})
@@ -1453,7 +1460,7 @@ def release(grant: ContainmentGrant, *, grace_s: float = 2.0,
     return outcome
 
 
-def _release_owner(grant: ContainmentGrant, *, grace_s: float = 2.0,
+def _release_owner(grant: ContainmentGrant, *, grace_s: float = _RELEASE_GRACE_SECONDS,
                    start_token: Optional[str] = None, require_identity: bool = False,
                    _record_release: bool = True, _pidfd: Optional[int] = None) -> ReleaseOutcome:
     """Authoritative teardown: signal the group, escalate, then verify.
@@ -1546,7 +1553,7 @@ def _release_owner(grant: ContainmentGrant, *, grace_s: float = 2.0,
     return outcome
 
 
-def reap_record(record: Mapping[str, Any], *, grace_s: float = 2.0) -> ReleaseOutcome:
+def reap_record(record: Mapping[str, Any], *, grace_s: float = _RELEASE_GRACE_SECONDS) -> ReleaseOutcome:
     """Tear down a grant known only by its durable record.
 
     The entry point for a reaper after a restart: the process that acquired the
@@ -1590,7 +1597,7 @@ def reap_record(record: Mapping[str, Any], *, grace_s: float = 2.0) -> ReleaseOu
 async def _release_awaited(
     grant: ContainmentGrant,
     proc: "asyncio.subprocess.Process",
-    *, grace_s: float = 2.0,
+    *, grace_s: float = _RELEASE_GRACE_SECONDS,
 ) -> ReleaseOutcome:
     try:
         return await _release_awaited_impl(grant, proc, grace_s=grace_s)
@@ -1610,7 +1617,7 @@ async def _release_awaited_impl(
     grant: ContainmentGrant,
     proc: "asyncio.subprocess.Process",
     *,
-    grace_s: float = 2.0,
+    grace_s: float = _RELEASE_GRACE_SECONDS,
 ) -> ReleaseOutcome:
     """Teardown for a child this coroutine owns.
 

@@ -7,6 +7,7 @@ from datetime import datetime
 from fastapi import APIRouter, HTTPException, Request, Response
 from core.middleware import require_admin
 from services.memory import MemoryStoreUnreadable
+from services.memory.skill_format import DEFAULT_SKILL_CONFIDENCE
 from src.auth_helpers import get_current_user
 from src.settings import load_settings, save_settings, load_features, save_features
 
@@ -200,7 +201,7 @@ def setup_backup_routes(memory_manager, preset_manager, skills_manager) -> APIRo
                     tags=skill.get("tags"),
                     source="user",
                     teacher_model=skill.get("teacher_model"),
-                    confidence=skill.get("confidence", 0.8),
+                    confidence=skill.get("confidence", DEFAULT_SKILL_CONFIDENCE),
                     owner=owner,
                     category=skill.get("category", "general"),
                     when_to_use=skill.get("when_to_use"),

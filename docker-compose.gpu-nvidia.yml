@@ -41,6 +41,9 @@ services:
       # Ollama at http://host.docker.internal:11434.
       - "host.docker.internal:host-gateway"
     environment:
+      # The port uvicorn listens on inside the container (not the host port in
+      # the map above). internal_api_base() reads it for loopback agent tools.
+      - APP_PORT=7000
       - LLM_HOST=${LLM_HOST:-localhost}
       - LLM_HOSTS=${LLM_HOSTS:-}
       - OPENAI_API_KEY=${OPENAI_API_KEY:-}

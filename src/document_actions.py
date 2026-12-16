@@ -20,6 +20,16 @@ _JUNK_TITLES = {
 }
 
 
+# Cleanup never deletes documents created this recently (15 min), and treats
+# empty documents younger than the second window (30 min) as fresh.
+_FRESH_DOCUMENT_SECONDS = 900
+_FRESH_EMPTY_DOCUMENT_SECONDS = 1800
+# An email quote chain with less original text than this is deleted.
+_QUOTE_CHAIN_MAX_ORIGINAL_CHARS = 50
+_QUOTE_CHAIN_MIN_RATIO = 0.4
+_MAX_DELETED_EXAMPLES = 5
+
+
 def _norm_title(t: str) -> str:
     """Normalize a title for grouping: trim, collapse whitespace, lowercase."""
     t = t if isinstance(t, str) else ""
@@ -85,7 +95,7 @@ async def run_document_tidy(owner: str) -> str:
                 created = created.replace(tzinfo=timezone.utc)
 
             # Skip freshly created documents to avoid deleting them while the user is actively editing
-            if created and (now - created).total_seconds() < 900:  # 15 minutes
+            if created and (now - created).total_seconds() < _FRESH_DOCUMENT_SECONDS:
                 survivors.append(doc)
                 continue
 
@@ -94,7 +104,7 @@ async def run_document_tidy(owner: str) -> str:
             is_fresh_empty = (
                 not content
                 and created is not None
-                and (now - created).total_seconds() < 1800
+                and (now - created).total_seconds() < _FRESH_EMPTY_DOCUMENT_SECONDS
             )
             if is_fresh_empty:
                 survivors.append(doc)
@@ -131,13 +141,13 @@ async def run_document_tidy(owner: str) -> str:
                 should_delete = True
                 reason = "throwaway content"
             # No length-based deletion: short notes are legitimate content.
-            elif (quoted_lines or header_lines) and len(non_quote_content) < 50 and quote_ratio > 0.4:
+            elif (quoted_lines or header_lines) and len(non_quote_content) < _QUOTE_CHAIN_MAX_ORIGINAL_CHARS and quote_ratio > _QUOTE_CHAIN_MIN_RATIO:
                 # Email reply chain with no original content
                 should_delete = True
                 reason = "email quote-chain only"
 
             if should_delete:
-                if len(deleted_examples) < 5:
+                if len(deleted_examples) < _MAX_DELETED_EXAMPLES:
                     label = (doc.title or "(no title)")[:40]
                     deleted_examples.append(f"{label} ({reason})")
                 db.delete(doc)
@@ -176,7 +186,7 @@ async def run_document_tidy(owner: str) -> str:
             keeper = members[0]
             kept += 1
             dupes = members[1:]
-            if len(deleted_examples) < 5:
+            if len(deleted_examples) < _MAX_DELETED_EXAMPLES:
                 label = (keeper.title or "(no title)")[:40]
                 deleted_examples.append(f"{label} (+{len(dupes)} duplicate copies)")
             for d in dupes:

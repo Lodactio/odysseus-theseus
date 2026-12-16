@@ -11,6 +11,14 @@ logger = logging.getLogger(__name__)
 _skill_test_jobs: dict = {}
 
 
+# Skill agent runs: sampling, round cap and output budget (4096 matches the chat default).
+_SKILL_AGENT_TEMPERATURE = 0.3
+_SKILL_AGENT_MAX_ROUNDS = 8
+_SKILL_TEST_MAX_TOKENS = 4096
+_MAX_LOG_LINES = 600
+_VERDICT_CONFIDENCE = {"pass": 0.95, "needs_work": 0.6, "fail": 0.4}
+
+
 class SkillAuditUnavailable(RuntimeError):
     """The test infrastructure failed; this is not evidence about a skill."""
 
@@ -58,7 +66,7 @@ async def run_test_job(
         # finalizer (#6635).
         async with aclosing(stream_agent_loop(
             url, model, messages, headers=headers,
-            temperature=0.3, max_tokens=0, max_rounds=8, owner=owner,
+            temperature=_SKILL_AGENT_TEMPERATURE, max_tokens=0, max_rounds=_SKILL_AGENT_MAX_ROUNDS, owner=owner,
             exact_approval=exact_approval,
             request_authority=(request_authority or (
                 exact_approval.pending.request_authority if exact_approval is not None else None
@@ -119,8 +127,8 @@ async def run_test_job(
                         skill_stats["tool_calls"] = max(skill_stats["tool_calls"], int(data.get("tool_calls") or 0))
                     except (TypeError, ValueError):
                         pass
-                if len(log) > 600:
-                    del log[0:len(log) - 600]
+                if len(log) > _MAX_LOG_LINES:
+                    del log[0:len(log) - _MAX_LOG_LINES]
         _flush_say()
     except Exception as e:
         _flush_say()
@@ -182,7 +190,7 @@ async def run_test_job(
             )
         except Exception:
             pass
-        conf = {"pass": 0.95, "needs_work": 0.6, "fail": 0.4}.get(v)
+        conf = _VERDICT_CONFIDENCE.get(v)
         if conf is not None:
             try:
                 skills_manager.update_skill(name, {"confidence": conf}, owner=owner)
@@ -208,7 +216,7 @@ async def run_audit_arm(messages: list[dict], url, model, headers, owner,
         # aclosing: stopping for an approval leaves this loop early (#6635).
         async with aclosing(stream_agent_loop(
             url, model, messages, headers=headers,
-            temperature=0.3, max_tokens=4096, max_rounds=8,
+            temperature=_SKILL_AGENT_TEMPERATURE, max_tokens=_SKILL_TEST_MAX_TOKENS, max_rounds=_SKILL_AGENT_MAX_ROUNDS,
             owner=owner, workload=workload, suppress_skills=True,
             request_authority=(active_request_authority() or RequestAuthority.empty(owner=owner)),
         )) as stream:

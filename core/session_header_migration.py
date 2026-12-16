@@ -43,6 +43,12 @@ from src.secret_storage import (
 logger = logging.getLogger(__name__)
 
 
+# Rows streamed per batch and rows committed per batch.
+_MIGRATION_YIELD_PER = 1000
+_MIGRATION_BATCH_SIZE = 100
+_TMP_SUFFIX_BYTES = 8
+
+
 def _sqlite_path_from_engine(target_engine) -> Path | None:
     url = getattr(target_engine, "url", None)
     if url is None or url.get_backend_name() != "sqlite":
@@ -123,7 +129,7 @@ def iter_session_header_ciphertexts(conn):
             "SELECT id, CAST(headers AS TEXT) FROM sessions "
             "WHERE CAST(headers AS TEXT) LIKE :plain "
             "OR ltrim(CAST(headers AS TEXT), :whitespace) LIKE :quoted"
-        ).execution_options(yield_per=1000),
+        ).execution_options(yield_per=_MIGRATION_YIELD_PER),
         {"plain": "enc:%", "whitespace": " \t\r\n", "quoted": '"%'},
     )
     for sid, raw in rows:
@@ -265,7 +271,7 @@ def _needs_quarantine(kind):
 def migrate_encrypt_session_headers(
     target_engine,
     *,
-    batch_size: int = 100,
+    batch_size: int = _MIGRATION_BATCH_SIZE,
     verified_key_digest: bytes | None = None,
 ) -> dict[str, int]:
     """Normalize legacy headers and retain damaged values in same-row quarantine.
@@ -557,7 +563,7 @@ def backup_sqlite_database(source_db_path: str | Path, backup_path: str | Path) 
     if dst.is_symlink():
         raise SecretStorageError(f"Backup path must not be a symlink: {dst}")
     dst.parent.mkdir(parents=True, exist_ok=True)
-    tmp_dst = dst.parent / f".{dst.name}.{secrets.token_hex(8)}.tmp"
+    tmp_dst = dst.parent / f".{dst.name}.{secrets.token_hex(_TMP_SUFFIX_BYTES)}.tmp"
     src_conn = None
     dst_conn = None
     try:

@@ -15,6 +15,7 @@ from typing import Any, Protocol
 from urllib.parse import urlparse
 
 from src import model_capabilities as mc
+from src.constants import LM_STUDIO_DEFAULT_PORT, OLLAMA_DEFAULT_PORT, SGLANG_DEFAULT_PORT, VLLM_DEFAULT_PORT
 
 
 VENDOR_GENERIC_OPENAI = "generic_openai"
@@ -305,12 +306,12 @@ def detect_vendor(base_url: Any = "", endpoint_kind: Any = "") -> str:
         return VENDOR_ANTHROPIC
     if host_matches("googleapis.com"):
         return VENDOR_GOOGLE
-    if host_matches("ollama.com") or port == 11434:
+    if host_matches("ollama.com") or port == OLLAMA_DEFAULT_PORT:
         return VENDOR_OLLAMA
-    if port == 1234:
+    if port == LM_STUDIO_DEFAULT_PORT:
         return VENDOR_LMSTUDIO
-    if port == 8000:
+    if port == VLLM_DEFAULT_PORT:
         return VENDOR_VLLM
-    if port == 30000:
+    if port == SGLANG_DEFAULT_PORT:
         return VENDOR_SGLANG
     return VENDOR_GENERIC_OPENAI if host else VENDOR_UNKNOWN

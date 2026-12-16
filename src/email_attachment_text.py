@@ -2,7 +2,13 @@
 from pathlib import Path
 
 
-def attachment_text(path, *, max_chars=12000):
+# Attachment text extraction limits.
+_DEFAULT_MAX_CHARS = 12000
+_MAX_PDF_PAGES = 50
+_MAX_SHEET_ROWS = 1000
+
+
+def attachment_text(path, *, max_chars=_DEFAULT_MAX_CHARS):
     path = Path(path)
     if path.stat().st_size > 20 * 1024 * 1024:
         return {'content_status': 'too_large', 'content_note': 'Attachment exceeds the 20 MB reading limit.'}
@@ -16,7 +22,7 @@ def attachment_text(path, *, max_chars=12000):
             if reader.is_encrypted and not reader.decrypt(''):
                 return {'content_status': 'encrypted', 'content_note': 'PDF requires a password.'}
             for number, page in enumerate(reader.pages):
-                if number >= 50 or sum(map(len, parts)) >= max_chars:
+                if number >= _MAX_PDF_PAGES or sum(map(len, parts)) >= max_chars:
                     truncated = True
                     break
                 parts.append(f'Page {number + 1}:\n' + (page.extract_text() or ''))
@@ -38,7 +44,7 @@ def attachment_text(path, *, max_chars=12000):
                 for sheet in book:
                     parts.append(f'Sheet: {sheet.title}')
                     for index, row in enumerate(sheet.iter_rows(values_only=True)):
-                        if index >= 1000 or sum(map(len, parts)) >= max_chars:
+                        if index >= _MAX_SHEET_ROWS or sum(map(len, parts)) >= max_chars:
                             truncated = True
                             break
                         parts.append('\t'.join('' if cell is None else str(cell) for cell in row))

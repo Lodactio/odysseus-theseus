@@ -40,6 +40,11 @@ _PRIVATE_NETWORKS = [
 ]
 
 
+_MAX_URL_CHARS = 2048
+_MAX_ERROR_CHARS = 200
+_DELIVERY_TIMEOUT_SECONDS = 10
+
+
 def _utcnow() -> datetime:
     """Return naive UTC for existing DB columns while avoiding datetime.utcnow()."""
     return datetime.now(timezone.utc).replace(tzinfo=None)
@@ -120,7 +125,7 @@ def _is_private_url(url: str) -> bool:
 def validate_webhook_url(url: str) -> str:
     """Validate and normalize a webhook URL. Raises ValueError if invalid."""
     url = url.strip()
-    if len(url) > 2048:
+    if len(url) > _MAX_URL_CHARS:
         raise ValueError("URL too long (max 2048 characters)")
     parsed = urlparse(url)
     if parsed.scheme not in ("http", "https"):
@@ -310,7 +315,7 @@ def _redact_ip_candidate(match: re.Match) -> str:
     return token
 
 
-def sanitize_error(error: str, max_len: int = 200) -> str:
+def sanitize_error(error: str, max_len: int = _MAX_ERROR_CHARS) -> str:
     """Strip potentially sensitive details from error messages."""
     # Redact IPv6 (and bracketed-authority) addresses first, so an IPv4-mapped
     # form like ::ffff:192.168.0.1 is scrubbed as one unit instead of having its
@@ -403,7 +408,7 @@ class WebhookManager:
         """
         transport = _PinnedAsyncTransport(ip)
         async with httpx.AsyncClient(
-            timeout=10, follow_redirects=False, transport=transport,
+            timeout=_DELIVERY_TIMEOUT_SECONDS, follow_redirects=False, transport=transport,
         ) as client:
             return await client.post(url, content=body, headers=headers)
 

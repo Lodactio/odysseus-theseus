@@ -17,6 +17,7 @@ from pydantic import BaseModel
 from routes._validators import validate_remote_host, validate_ssh_port
 from routes.cookbook_output import HF_PARTIAL_BLOB_HELPER
 from core.platform_compat import _scp_exec_argv, _ssh_exec_argv
+from src.constants import OLLAMA_DEFAULT_PORT
 
 logger = logging.getLogger(__name__)
 
@@ -54,6 +55,19 @@ _GPU_LIST_RE = re.compile(r"^\d+(?:,\d+)*$")
 _LOCAL_DIR_RE = re.compile(r"^~?(?:/[\w. -]*)+$|^~$")
 _WINDOWS_LOCAL_DIR_RE = re.compile(r"^[A-Za-z]:[\\/](?:[\w. -]+(?:[\\/][\w. -]+)*[\\/]?)?$")
 _WINDOWS_DRIVE_PATH_RE = re.compile(r"^[A-Za-z]:[\\/]")
+
+
+# Ollama port as it appears in a launch command.
+_OLLAMA_DEFAULT_PORT_TEXT = str(OLLAMA_DEFAULT_PORT)
+_SUBSHELL_SENTINEL_HEX_BYTES = 8
+# Serve output scanned for known failure patterns.
+_DIAGNOSE_OUTPUT_TAIL_CHARS = 6000
+# Remote copy and local tmux launch.
+_SCP_DEFAULT_TIMEOUT_SECONDS = 60.0
+_TMUX_LAUNCH_DEFAULT_TIMEOUT_SECONDS = 30.0
+_TMUX_OPTION_TIMEOUT_SECONDS = 5.0
+# Scrollback lines kept in launch sessions (also used by cookbook_routes).
+TMUX_HISTORY_LIMIT = 100000
 
 
 def _git_bash_path(path: str) -> str:
@@ -702,25 +716,25 @@ def _ollama_bind_from_cmd(cmd: str | None, *, default_host: str = "127.0.0.1") -
     wider default host so the resulting API is reachable by Odysseus.
     """
     if not cmd:
-        return default_host, "11434"
+        return default_host, _OLLAMA_DEFAULT_PORT_TEXT
     match = _OLLAMA_HOST_ASSIGNMENT_RE.search(cmd)
     if not match:
-        return default_host, "11434"
+        return default_host, _OLLAMA_DEFAULT_PORT_TEXT
     value = match.group(1).strip("'\"")
     bind_match = _OLLAMA_BIND_RE.match(value)
     if not bind_match:
-        return "127.0.0.1", "11434"
+        return "127.0.0.1", _OLLAMA_DEFAULT_PORT_TEXT
     bracketed_host = bind_match.group(1)
     host = bracketed_host or bind_match.group(3) or "127.0.0.1"
-    port = bind_match.group(2) or bind_match.group(4) or "11434"
+    port = bind_match.group(2) or bind_match.group(4) or _OLLAMA_DEFAULT_PORT_TEXT
     if not _OLLAMA_BIND_HOST_RE.match(host):
-        return "127.0.0.1", "11434"
+        return "127.0.0.1", _OLLAMA_DEFAULT_PORT_TEXT
     try:
         port_num = int(port, 10)
     except ValueError:
-        return "127.0.0.1", "11434"
+        return "127.0.0.1", _OLLAMA_DEFAULT_PORT_TEXT
     if port_num < 1 or port_num > 65535:
-        return "127.0.0.1", "11434"
+        return "127.0.0.1", _OLLAMA_DEFAULT_PORT_TEXT
     return f"[{host}]" if bracketed_host else host, port
 
 
@@ -1229,7 +1243,7 @@ def _checked_serve_words(cmd: str, *, windows_paths: bool = False):
     between this lexer and shlex is refused rather than rendered.
     """
     subshells: list[str] = []
-    sentinel = f"odysseus{secrets.token_hex(8)}subshell"
+    sentinel = f"odysseus{secrets.token_hex(_SUBSHELL_SENTINEL_HEX_BYTES)}subshell"
     sentinel_re = re.compile(rf"{sentinel}(\d+)x")
 
     def _hold_subshell(match: re.Match[str]) -> str:
@@ -2074,7 +2088,7 @@ def _diagnose_serve_output(text: str) -> dict | None:
     """
     if not text:
         return None
-    tail = text[-6000:]
+    tail = text[-_DIAGNOSE_OUTPUT_TAIL_CHARS:]
     patterns = [
         (
             r"No available memory for the cache blocks|Available KV cache memory:.*-",
@@ -2317,7 +2331,7 @@ async def run_scp_async(
     remote_path: str,
     ssh_port: str | None = None,
     *,
-    timeout: float = 60.0,
+    timeout: float = _SCP_DEFAULT_TIMEOUT_SECONDS,
     connect_timeout: int | None = None,
     strict_host_key_checking: bool | None = None,
 ) -> tuple[int, bytes, bytes]:
@@ -2348,7 +2362,7 @@ async def run_local_tmux_launch_async(
     session_id: str,
     script_path: str | Path,
     *,
-    timeout: float = 30.0,
+    timeout: float = _TMUX_LAUNCH_DEFAULT_TIMEOUT_SECONDS,
 ) -> tuple[int, bytes, bytes]:
     """Create a detached local tmux session running *script_path* without a shell."""
     import asyncio
@@ -2364,11 +2378,11 @@ async def run_local_tmux_launch_async(
             "set-option",
             "-g",
             "history-limit",
-            "100000",
+            str(TMUX_HISTORY_LIMIT),
             stdout=asyncio.subprocess.DEVNULL,
             stderr=asyncio.subprocess.DEVNULL,
         )
-        await asyncio.wait_for(opt_proc.wait(), timeout=5.0)
+        await asyncio.wait_for(opt_proc.wait(), timeout=_TMUX_OPTION_TIMEOUT_SECONDS)
     except Exception:
         pass
     # Pass multiple argv tokens ("bash", script_str) after "--" so tmux executes

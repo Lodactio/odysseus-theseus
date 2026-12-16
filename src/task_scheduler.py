@@ -13,12 +13,42 @@ from typing import Any, Awaitable, Callable, Dict, Tuple
 
 from core.auth import RESERVED_USERNAMES
 from src.owner_identity import REQUEST_SENTINEL_OWNERS, auth_disabled
+from src.task_states import (
+    TASK_RUN_STATUS_ABORTED, TASK_RUN_STATUS_ERROR, TASK_RUN_STATUS_QUEUED,
+    TASK_RUN_STATUS_RUNNING, TASK_RUN_STATUS_SKIPPED, TASK_RUN_STATUS_SUCCESS,
+    TASK_STATUS_ACTIVE, TASK_STATUS_COMPLETED, TASK_STATUS_PAUSED,
+)
 from src.task_action_policy import (
     is_admin_only_task_action,
     owner_has_admin_task_privileges,
 )
 
 logger = logging.getLogger(__name__)
+
+
+# How far a due task is pushed back when foreground activity defers it or a
+# queued run is cancelled.
+_DEFER_MINUTES = 15
+_STALL_RECOVERY_MINUTES = 5
+_MAX_PENDING_NOTIFICATIONS = 50
+# Background loops: startup delay and interval.
+_SCHEDULER_START_DELAY_SECONDS = 10
+_NOTE_PINGS_START_DELAY_SECONDS = 30
+_NOTE_PINGS_INTERVAL_SECONDS = 60  # 1 min
+_EVENT_PINGS_START_DELAY_SECONDS = 90
+_EVENT_PINGS_INTERVAL_SECONDS = 600  # 10 min
+# Background-means-background watcher while a task action runs.
+_FOREGROUND_GATE_GRACE_SECONDS = 0.1
+_FOREGROUND_POLL_SECONDS = 0.25
+_MINIFLUX_TIMEOUT_SECONDS = 10
+_LLM_TASK_TIMEOUT_SECONDS = 120
+_TASK_EMAIL_TIMEOUT_SECONDS = 30
+_AGENT_TASK_LLM_TIMEOUT_SECONDS = 30
+_SCHEDULED_RESEARCH_MAX_ROUNDS = 8
+# Scheduled research round budget; also never more than the round budget
+# the research_run_timeout_seconds setting leaves (see research_handler).
+_SCHEDULED_RESEARCH_MAX_SECONDS = 600  # 10 min
+_MAX_CHAIN_DEPTH = 10
 
 
 class TaskEndpointAuthorityError(RuntimeError):
@@ -384,36 +414,6 @@ def _normalize_chat_endpoint(url: str) -> str:
         return url
 
 
-def _resolve_research_settings(get_setting_fn):
-    """Resolve the scheduled-research settings with crash-proof fallbacks.
-
-    A hand-edited or agent-written data/settings.json can hold non-numeric
-    values for the research_* keys; the bare int() reads previously raised
-    inside TaskScheduler._execute_research_task and killed every scheduled
-    research run until settings.json was fixed by hand (#5049).
-    src/research_handler.py already guards the same reads defensively —
-    this mirrors that for the scheduler. Valid values pass through
-    unchanged (numeric strings like "4096" still parse).
-    """
-    try:
-        max_tokens = int(get_setting_fn("research_max_tokens", 8192))
-    except (TypeError, ValueError, OverflowError):
-        max_tokens = 8192
-    try:
-        extraction_timeout = int(
-            get_setting_fn("research_extraction_timeout_seconds", 90) or 90
-        )
-    except (TypeError, ValueError, OverflowError):
-        extraction_timeout = 90
-    try:
-        extraction_concurrency = int(
-            get_setting_fn("research_extraction_concurrency", 3) or 3
-        )
-    except (TypeError, ValueError, OverflowError):
-        extraction_concurrency = 3
-    return max_tokens, extraction_timeout, extraction_concurrency
-
-
 class TaskScheduler:
     def __init__(self, session_manager):
         self._session_manager = session_manager
@@ -462,7 +462,7 @@ class TaskScheduler:
             db = SessionLocal()
             try:
                 run = db.query(TaskRun).filter(TaskRun.id == run_id).first()
-                if run and run.status in ("queued", "running"):
+                if run and run.status in (TASK_RUN_STATUS_QUEUED, TASK_RUN_STATUS_RUNNING):
                     run.result = (message or "")[:4000]
                     db.commit()
             finally:
@@ -482,10 +482,10 @@ class TaskScheduler:
                 else:
                     q = q.filter(
                         TaskRun.task_id == task_id,
-                        TaskRun.status.in_(("queued", "running")),
+                        TaskRun.status.in_((TASK_RUN_STATUS_QUEUED, TASK_RUN_STATUS_RUNNING)),
                     ).order_by(TaskRun.started_at.desc())
                 run = q.first()
-                if not run or run.status not in ("queued", "running"):
+                if not run or run.status not in (TASK_RUN_STATUS_QUEUED, TASK_RUN_STATUS_RUNNING):
                     return False
                 run.status = "aborted"
                 run.error = message
@@ -513,7 +513,7 @@ class TaskScheduler:
             if task:
                 task.last_run = _utcnow()
                 if foreground:
-                    task.next_run = _utcnow() + timedelta(minutes=15)
+                    task.next_run = _utcnow() + timedelta(minutes=_DEFER_MINUTES)
                 elif (task.trigger_type or 'schedule') == 'schedule':
                     task.next_run = compute_next_run(
                         task.schedule, task.scheduled_time, task.scheduled_day,
@@ -552,7 +552,7 @@ class TaskScheduler:
                     owner=owner,
                     task_name=task_name or "Untitled task",
                     task_id=task_id,
-                    status=status or "success",
+                    status=status or TASK_RUN_STATUS_SUCCESS,
                     body=notification["body"],
                     timestamp=timestamp,
                 ))
@@ -564,8 +564,8 @@ class TaskScheduler:
             # reaching the user or interrupt task completion.
             logger.warning("Could not persist task notification", exc_info=True)
         # Cap at 50 to avoid unbounded growth
-        if len(self._pending_notifications) > 50:
-            self._pending_notifications = self._pending_notifications[-50:]
+        if len(self._pending_notifications) > _MAX_PENDING_NOTIFICATIONS:
+            self._pending_notifications = self._pending_notifications[-_MAX_PENDING_NOTIFICATIONS:]
 
     def pop_notifications(self, owner: str = None) -> list:
         """Return and clear pending notifications.
@@ -604,13 +604,13 @@ class TaskScheduler:
                 # "error") so the Activity view + error-rate stats don't
                 # falsely blame the task for what was an infrastructure event.
                 stale = db.query(TaskRun).filter(
-                    TaskRun.status.in_(("running", "queued"))
+                    TaskRun.status.in_((TASK_RUN_STATUS_RUNNING, TASK_RUN_STATUS_QUEUED))
                 ).all()
                 if stale:
                     now = _utcnow()
                     for r in stale:
-                        old_status = r.status or "running"
-                        r.status = "aborted"
+                        old_status = r.status or TASK_RUN_STATUS_RUNNING
+                        r.status = TASK_RUN_STATUS_ABORTED
                         r.error = "Server restarted while task was " + old_status
                         r.finished_at = now
                     db.commit()
@@ -630,7 +630,7 @@ class TaskScheduler:
             try:
                 now = _utcnow()
                 overdue = db.query(_ST).filter(
-                    _ST.status == "active",
+                    _ST.status == TASK_STATUS_ACTIVE,
                     _ST.next_run.isnot(None),
                     _ST.next_run < now,
                     _background_owner_filter(_ST.owner),
@@ -707,7 +707,7 @@ class TaskScheduler:
             db = SessionLocal()
             try:
                 rows = db.query(ScheduledTask).filter(
-                    ScheduledTask.status == "active",
+                    ScheduledTask.status == TASK_STATUS_ACTIVE,
                     ScheduledTask.trigger_type == "schedule",
                     ScheduledTask.next_run.isnot(None),
                     _background_owner_filter(ScheduledTask.owner),
@@ -750,7 +750,7 @@ class TaskScheduler:
         cache entries for notes not in the current scan's seen_ids) doesn't
         cross-delete other users' entries (review C4).
         """
-        await asyncio.sleep(30)
+        await asyncio.sleep(_NOTE_PINGS_START_DELAY_SECONDS)
         from src.builtin_actions import action_ping_notes, TaskNoop
         while self._running:
             owners = self._known_task_owners()
@@ -761,7 +761,7 @@ class TaskScheduler:
                     pass
                 except Exception as e:
                     logger.warning(f"ping_notes background scanner errored for owner={ow!r}: {e}")
-            await asyncio.sleep(60)  # 1 min
+            await asyncio.sleep(_NOTE_PINGS_INTERVAL_SECONDS)
 
     async def _event_pings_loop(self):
         """Built-in calendar-event scanner — same recipe as note pings. Runs
@@ -770,7 +770,7 @@ class TaskScheduler:
         (passing owner="" globally would email User B's events to User A's
         configured SMTP "from" address — see review C3).
         """
-        await asyncio.sleep(90)
+        await asyncio.sleep(_EVENT_PINGS_START_DELAY_SECONDS)
         from src.builtin_actions import action_ping_events, TaskNoop
         while self._running:
             owners = self._known_task_owners()
@@ -781,7 +781,7 @@ class TaskScheduler:
                     pass
                 except Exception as e:
                     logger.warning(f"ping_events background scanner errored for owner={ow!r}: {e}")
-            await asyncio.sleep(600)  # 10 min
+            await asyncio.sleep(_EVENT_PINGS_INTERVAL_SECONDS)
 
     def _known_task_owners(self) -> list:
         """Distinct non-empty owners that background scanners should visit.
@@ -813,7 +813,7 @@ class TaskScheduler:
             db.close()
 
     async def _loop(self):
-        await asyncio.sleep(10)
+        await asyncio.sleep(_SCHEDULER_START_DELAY_SECONDS)
         while self._running:
             try:
                 await self._check_due_tasks()
@@ -828,7 +828,7 @@ class TaskScheduler:
                 _db = _SL()
                 try:
                     next_run = _db.query(_ST.next_run).filter(
-                        _ST.status == "active",
+                        _ST.status == TASK_STATUS_ACTIVE,
                         _ST.next_run.isnot(None),
                         _background_owner_filter(_ST.owner),
                     ).order_by(_ST.next_run.asc()).first()
@@ -857,7 +857,7 @@ class TaskScheduler:
                 executing_snapshot = set(self._executing)
                 # Scheduled tasks and deferred event tasks both use next_run.
                 due = db.query(ScheduledTask).filter(
-                    ScheduledTask.status == "active",
+                    ScheduledTask.status == TASK_STATUS_ACTIVE,
                     ScheduledTask.next_run <= now,
                     _background_owner_filter(ScheduledTask.owner),
                     ScheduledTask.id.notin_(executing_snapshot) if executing_snapshot else True,
@@ -867,7 +867,7 @@ class TaskScheduler:
                     if task.id in self._executing:
                         continue
                     if foreground_active:
-                        task.next_run = now + timedelta(minutes=15)
+                        task.next_run = now + timedelta(minutes=_DEFER_MINUTES)
                         continue
                     self._executing.add(task.id)
                     to_dispatch.append(task.id)
@@ -894,7 +894,7 @@ class TaskScheduler:
                 id=run_id,
                 task_id=task_id,
                 started_at=_utcnow(),
-                status="queued",
+                status=TASK_RUN_STATUS_QUEUED,
                 result="Queued — waiting for a free slot…",
             )
             _q_db.add(run)
@@ -926,7 +926,7 @@ class TaskScheduler:
             # _execute_task_locked never runs and cannot update the Activity row.
             await asyncio.to_thread(self._mark_run_aborted, task_id, run_id)
             await asyncio.to_thread(
-                self._defer_immediately_due_task, task_id, delay=timedelta(minutes=15),
+                self._defer_immediately_due_task, task_id, delay=timedelta(minutes=_DEFER_MINUTES),
             )
             raise
         finally:
@@ -948,7 +948,7 @@ class TaskScheduler:
                 task = db.query(ScheduledTask).filter(ScheduledTask.id == task_id).first()
                 if (
                     task
-                    and task.status == "active"
+                    and task.status == TASK_STATUS_ACTIVE
                     and task.next_run is not None
                     and task.next_run <= _utcnow()
                 ):
@@ -974,12 +974,12 @@ class TaskScheduler:
         authority = None
         try:
             task = db.query(ScheduledTask).filter(ScheduledTask.id == task_id).first()
-            if not task or task.status != "active":
+            if not task or task.status != TASK_STATUS_ACTIVE:
                 # Task was paused/deleted while queued — record that outcome
                 # so the run row doesn't sit as "queued" forever.
                 stale = db.query(TaskRun).filter(TaskRun.id == run_id).first()
-                if stale and stale.status == "queued":
-                    stale.status = "skipped"
+                if stale and stale.status == TASK_RUN_STATUS_QUEUED:
+                    stale.status = TASK_RUN_STATUS_SKIPPED
                     stale.finished_at = _utcnow()
                     stale.error = f"Task no longer active (status={task.status if task else 'deleted'})"
                     db.commit()
@@ -993,10 +993,10 @@ class TaskScheduler:
             if not authority.owner_is_current():
                 blocked = db.get(TaskRun, run_id)
                 if blocked is not None:
-                    blocked.status = "skipped"
+                    blocked.status = TASK_RUN_STATUS_SKIPPED
                     blocked.finished_at = _utcnow()
                     blocked.error = "Scheduled task needs authorization for the current account."
-                task.status = "paused"
+                task.status = TASK_STATUS_PAUSED
                 task.next_run = None
                 db.commit()
                 return
@@ -1008,11 +1008,11 @@ class TaskScheduler:
                 msg = f"Action '{task.action}' requires admin privileges"
                 blocked = db.query(TaskRun).filter(TaskRun.id == run_id).first()
                 if blocked:
-                    blocked.status = "error"
+                    blocked.status = TASK_RUN_STATUS_ERROR
                     blocked.result = msg
                     blocked.error = msg
                     blocked.finished_at = _utcnow()
-                task.status = "paused"
+                task.status = TASK_STATUS_PAUSED
                 task.next_run = None
                 task.last_run = _utcnow()
                 logger.warning(
@@ -1025,7 +1025,7 @@ class TaskScheduler:
 
             if gate_foreground:
                 waiting = db.query(TaskRun).filter(TaskRun.id == run_id).first()
-                if waiting and waiting.status == "queued":
+                if waiting and waiting.status == TASK_RUN_STATUS_QUEUED:
                     waiting.result = "Queued — waiting for Odysseus to be idle…"
                     db.commit()
                 from src.interactive_gate import wait_for_interactive_quiet
@@ -1039,7 +1039,7 @@ class TaskScheduler:
             # created_at vs started_at if we ever surface that.
             run = db.query(TaskRun).filter(TaskRun.id == run_id).first()
             if run:
-                run.status = "running"
+                run.status = TASK_RUN_STATUS_RUNNING
                 run.started_at = _utcnow()
                 run.result = "Starting…"
                 db.commit()
@@ -1050,7 +1050,7 @@ class TaskScheduler:
                     id=run_id,
                     task_id=task.id,
                     started_at=_utcnow(),
-                    status="running",
+                    status=TASK_RUN_STATUS_RUNNING,
                     result="Starting…",
                 )
                 db.add(run)
@@ -1073,10 +1073,10 @@ class TaskScheduler:
                     # Give the just-finished quiet gate a tiny grace window,
                     # then keep enforcing "background means background" while
                     # a long email/LLM action is already running.
-                    await asyncio.sleep(0.1)
+                    await asyncio.sleep(_FOREGROUND_GATE_GRACE_SECONDS)
                     from src.interactive_gate import has_foreground_activity
                     while True:
-                        await asyncio.sleep(0.25)
+                        await asyncio.sleep(_FOREGROUND_POLL_SECONDS)
                         if has_foreground_activity():
                             foreground_cancel["hit"] = True
                             logger.info("Task '%s' interrupted because Odysseus became active", task.name)
@@ -1091,24 +1091,24 @@ class TaskScheduler:
                     return
                 if task_type == "action":
                     result, success = await self._execute_action(task, run_id=run_id)
-                    run.status = "success" if success else "error"
+                    run.status = TASK_RUN_STATUS_SUCCESS if success else TASK_RUN_STATUS_ERROR
                     run.result = result
                     if not success:
                         run.error = result
                 elif task_type == "research":
                     result = await self._execute_research_task(task, db)
-                    run.status = "success"
+                    run.status = TASK_RUN_STATUS_SUCCESS
                     run.result = result
                 else:
                     result = await self._execute_llm_task(task, db)
-                    run.status = "success"
+                    run.status = TASK_RUN_STATUS_SUCCESS
                     run.result = result
                 if not authority.owner_is_current():
                     db.rollback()
                     return
                 if getattr(self, "_last_run_model", None):
                     run.model = self._last_run_model
-                if run.status == "success":
+                if run.status == TASK_RUN_STATUS_SUCCESS:
                     await self._deliver_task_result(task, result, db, model=getattr(self, "_last_run_model", None))
             except TaskDeferred as defer:
                 if not authority.owner_is_current():
@@ -1155,7 +1155,7 @@ class TaskScheduler:
                 # (Previous behavior was `db.delete(run)`, which made the user
                 # think queued tasks had been dropped on the floor.)
                 logger.info(f"Task '{task.name}' no-op: {noop}")
-                run.status = "skipped"
+                run.status = TASK_RUN_STATUS_SKIPPED
                 run.result = str(noop)
                 run.finished_at = _utcnow()
                 task.last_run = _utcnow()
@@ -1199,7 +1199,7 @@ class TaskScheduler:
                     tz_name=_resolve_task_timezone(db, task),
                 )
                 if task.next_run is None and task.schedule == "once":
-                    task.status = "completed"
+                    task.status = TASK_STATUS_COMPLETED
             else:
                 task.next_run = None
 
@@ -1222,10 +1222,10 @@ class TaskScheduler:
                     owner=task.owner,
                     body=run.result if output == "notification" else None,
                 )
-            elif run.status == "error":
+            elif run.status == TASK_RUN_STATUS_ERROR:
                 self.add_notification(
                     task.name,
-                    "error",
+                    TASK_RUN_STATUS_ERROR,
                     task_id,
                     owner=task.owner,
                     body=run.error or run.result,
@@ -1235,11 +1235,11 @@ class TaskScheduler:
             # Skip skipped/error rows — user shouldn't see "skipped: …" noise
             # for cron tasks that no-op'd, or duplicate error spam for tasks
             # that already fired an error notification above.
-            if run.status == "success":
+            if run.status == TASK_RUN_STATUS_SUCCESS:
                 self._log_to_assistant(db, task, run.result or "[success]")
 
             # Task chaining — trigger the next task on success
-            if run.status == "success" and task.then_task_id:
+            if run.status == TASK_RUN_STATUS_SUCCESS and task.then_task_id:
                 chain_id = task.then_task_id
                 chain_task = db.query(ScheduledTask).filter(ScheduledTask.id == chain_id).first()
                 if not chain_task or chain_task.owner != task.owner:
@@ -1277,13 +1277,13 @@ class TaskScheduler:
             except Exception:
                 _should_notify_error = False
             if _should_notify_error:
-                self.add_notification(f"Task {task_id}", "error", task_id, owner=_owner)
+                self.add_notification(f"Task {task_id}", TASK_RUN_STATUS_ERROR, task_id, owner=_owner)
             try:
                 # Persist the actual exception message so the UI can show it
                 err_text = f"{type(exec_exc).__name__}: {exec_exc}"
                 run_obj = db.query(TaskRun).filter(TaskRun.id == run_id).first()
-                if run_obj and run_obj.status in ("running", "success"):
-                    run_obj.status = "error"
+                if run_obj and run_obj.status in (TASK_RUN_STATUS_RUNNING, TASK_RUN_STATUS_SUCCESS):
+                    run_obj.status = TASK_RUN_STATUS_ERROR
                     run_obj.error = err_text[:2000]
                     run_obj.finished_at = _utcnow()
                 # Advance next_run even on failure so a broken task doesn't
@@ -1317,15 +1317,15 @@ class TaskScheduler:
                     _recover_db = SessionLocal()
                     try:
                         _r = _recover_db.query(TaskRun).filter(TaskRun.id == run_id).first()
-                        if _r and _r.status in ("running", "queued"):
-                            _r.status = "aborted"
+                        if _r and _r.status in (TASK_RUN_STATUS_RUNNING, TASK_RUN_STATUS_QUEUED):
+                            _r.status = TASK_RUN_STATUS_ABORTED
                             _r.error = f"commit_failed: {type(commit_err).__name__}: {commit_err}"[:2000]
                             _r.finished_at = _utcnow()
                         _t = _recover_db.query(ScheduledTask).filter(ScheduledTask.id == task_id).first()
                         if _t and (_t.trigger_type or "schedule") == "schedule":
                             # Push next_run forward 5min as a safe stall so the
                             # scheduler doesn't immediately re-dispatch.
-                            _t.next_run = _utcnow() + _td(minutes=5)
+                            _t.next_run = _utcnow() + _td(minutes=_STALL_RECOVERY_MINUTES)
                             _t.last_run = _utcnow()
                         _recover_db.commit()
                     except Exception as recover_err:
@@ -1618,7 +1618,7 @@ class TaskScheduler:
                             raise ValueError(f"Blocked Miniflux URL: {reason}")
                         transport = SafeAsyncTransport(block_private=block_private)
                         async with httpx.AsyncClient(
-                            timeout=10,
+                            timeout=_MINIFLUX_TIMEOUT_SECONDS,
                             transport=transport,
                             follow_redirects=False,
                             trust_env=False,
@@ -1918,7 +1918,7 @@ class TaskScheduler:
                 fallback_url=endpoint_url,
                 fallback_model=model,
                 owner=task.owner,
-                timeout=120,
+                timeout=_LLM_TASK_TIMEOUT_SECONDS,
             )
 
         # Strip the model's chain-of-thought before saving/delivering. Task
@@ -2107,7 +2107,7 @@ class TaskScheduler:
             msg["X-Odysseus-Kind"] = "task"
             msg["X-Odysseus-Ref"] = str(task.id)
             msg.set_content(result or "")
-            _send_smtp_message(cfg, from_addr, [to_addr], msg.as_string(), timeout=30)
+            _send_smtp_message(cfg, from_addr, [to_addr], msg.as_string(), timeout=_TASK_EMAIL_TIMEOUT_SECONDS)
             logger.info("Task %s emailed result (recipient_set=%s, %sb)", task.id, bool(to_addr), len(result or ""))
         except Exception as e:
             logger.error("Task %s email delivery failed: %s", task.id, e, exc_info=True)
@@ -2300,7 +2300,7 @@ class TaskScheduler:
                     fallback_model=model,
                     fallback_headers=headers,
                     owner=task.owner or None,
-                    timeout=30,
+                    timeout=_AGENT_TASK_LLM_TIMEOUT_SECONDS,
                 )
                 full_text = (full_text or "").strip()
             except Exception as e:
@@ -2381,24 +2381,37 @@ class TaskScheduler:
             raise TaskEndpointAuthorityError("Scheduled research endpoint is unavailable or unauthorized") from exc
         endpoint_url = _normalize_chat_endpoint(endpoint_url)
 
-        max_tokens, extraction_timeout, extraction_concurrency = (
-            _resolve_research_settings(get_setting)
+        # Same resolved settings as chat and panel research: stage timeouts,
+        # concurrency, report tokens and the hard run timeout.
+        from src.research_handler import (
+            default_max_time, resolve_research_settings, resolve_run_timeout,
         )
+        research_settings = resolve_research_settings()
+        run_timeout = resolve_run_timeout()
 
+        started_ts = time.time()
         researcher = DeepResearcher(
             llm_endpoint=endpoint_url,
             llm_model=model,
             llm_headers=headers,
-            max_rounds=8,
-            max_time=600,  # 10 min for scheduled research
-            max_report_tokens=max_tokens,
-            extraction_timeout=extraction_timeout,
-            extraction_concurrency=extraction_concurrency,
+            max_rounds=_SCHEDULED_RESEARCH_MAX_ROUNDS,
+            max_time=min(_SCHEDULED_RESEARCH_MAX_SECONDS, default_max_time(run_timeout)),
+            hard_deadline=started_ts + run_timeout if run_timeout else None,
+            **research_settings,
         )
 
-        started_ts = time.time()
         with bind_request_authority(authority):
-            report = await researcher.research(task.prompt)
+            try:
+                report = await asyncio.wait_for(researcher.research(task.prompt), timeout=run_timeout)
+            except asyncio.TimeoutError:
+                # Keep partial findings, as chat research does on its hard timeout.
+                if not researcher.evolving_report:
+                    raise
+                logger.warning(
+                    "Scheduled research %s hit the %ss run timeout; saving partial report",
+                    task.id, run_timeout,
+                )
+                report = researcher.evolving_report
         completed_ts = time.time()
         try:
             stats = researcher.get_stats() or {}
@@ -2470,7 +2483,7 @@ class TaskScheduler:
             self._executing.add(task_id)
         await self._execute_task(task_id)
 
-    def _has_chain_cycle(self, db, start_id: str, max_depth: int = 10, owner: str | None = None) -> bool:
+    def _has_chain_cycle(self, db, start_id: str, max_depth: int = _MAX_CHAIN_DEPTH, owner: str | None = None) -> bool:
         """Detect cycles in task chains."""
         from core.database import ScheduledTask
         visited = set()
@@ -2724,7 +2737,7 @@ class TaskScheduler:
                     )
                     created = candidate.created_at or datetime.min
                     created_key = (created.toordinal(), created.hour, created.minute, created.second, created.microsecond)
-                    return (1 if matches_default else 0, 1 if candidate.status == "active" else 0, created_key)
+                    return (1 if matches_default else 0, 1 if candidate.status == TASK_STATUS_ACTIVE else 0, created_key)
 
                 keep = sorted(tasks, key=_score, reverse=True)[0]
                 kept_ids.add(keep.id)
@@ -2805,10 +2818,10 @@ class TaskScheduler:
                     renamed.append(task.action)
                 ships_paused = bool(defs.get("ship_paused"))
                 if not tasks_enabled and not tasks_opened:
-                    if ships_paused and task.status == "active":
-                        task.status = "paused"
-                    elif not ships_paused and task.status == "paused":
-                        task.status = "active"
+                    if ships_paused and task.status == TASK_STATUS_ACTIVE:
+                        task.status = TASK_STATUS_PAUSED
+                    elif not ships_paused and task.status == TASK_STATUS_PAUSED:
+                        task.status = TASK_STATUS_ACTIVE
                         if (task.trigger_type or "schedule") == "schedule":
                             task.next_run = compute_next_run(
                                 task.schedule, task.scheduled_time,
@@ -2852,7 +2865,7 @@ class TaskScheduler:
                     # Most built-ins are active by default. The invasive
                     # AI/email/calendar tasks opt into a paused starting state
                     # via ship_paused so users can enable them deliberately.
-                    status="paused" if ships_paused else "active",
+                    status=TASK_STATUS_PAUSED if ships_paused else TASK_STATUS_ACTIVE,
                     output_target=defs.get("output_target", "none"),
                     notifications_enabled=False,
                 )

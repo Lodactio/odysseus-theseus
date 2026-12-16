@@ -45,6 +45,11 @@ KEYWORD_WEIGHT = 0.3
 COLLECTION_NAME = "odysseus_rag"
 
 
+_DEFAULT_TOP_K = 5
+_DEFAULT_CHUNK_SIZE = 1000
+_DEFAULT_CHUNK_OVERLAP = 200
+
+
 def _generate_doc_id(text: str, owner: str = "") -> str:
     # Owner-scope the id so two owners can index byte-identical chunks
     # without the second one's add early-returning on the first's id and
@@ -345,7 +350,7 @@ class VectorRAG:
     # Search — hybrid: vector similarity + keyword overlap
     # ------------------------------------------------------------------
 
-    def search(self, query: str, k: int = 5, owner: Optional[str] = None) -> List[Dict[str, Any]]:
+    def search(self, query: str, k: int = _DEFAULT_TOP_K, owner: Optional[str] = None) -> List[Dict[str, Any]]:
         if not self.healthy:
             return []
         if not query or not isinstance(query, str):
@@ -402,7 +407,7 @@ class VectorRAG:
             logger.error(f"search failed: {e}")
             return self._keyword_search_fallback(query, k, owner=owner)
 
-    def _keyword_search_fallback(self, query: str, k: int = 5, owner: Optional[str] = None) -> List[Dict[str, Any]]:
+    def _keyword_search_fallback(self, query: str, k: int = _DEFAULT_TOP_K, owner: Optional[str] = None) -> List[Dict[str, Any]]:
         try:
             if not self._active_collections():
                 return []
@@ -619,7 +624,7 @@ class VectorRAG:
     # ------------------------------------------------------------------
 
     def _split_into_chunks(
-        self, text: str, chunk_size: int = 1000, overlap: int = 200
+        self, text: str, chunk_size: int = _DEFAULT_CHUNK_SIZE, overlap: int = _DEFAULT_CHUNK_OVERLAP
     ) -> List[str]:
         if not text:
             return []
@@ -701,5 +706,5 @@ class VectorRAG:
     # Convenience
     # ------------------------------------------------------------------
 
-    def retrieve(self, query: str, k: int = 5) -> List[str]:
+    def retrieve(self, query: str, k: int = _DEFAULT_TOP_K) -> List[str]:
         return [r['document'] for r in self.search(query, k)]

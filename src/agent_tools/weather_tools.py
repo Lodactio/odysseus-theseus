@@ -7,9 +7,16 @@ import urllib.parse
 import urllib.request
 
 
+_OPEN_METEO_TIMEOUT_SECONDS = 8
+# Longest place name taken from a search query, and longest location accepted.
+_MAX_QUERY_PLACE_CHARS = 100
+_MAX_LOCATION_CHARS = 160
+_FORECAST_DAYS = 3
+
+
 def _get_json(url: str) -> dict:
     request = urllib.request.Request(url, headers={"User-Agent": "Odysseus/1.0"})
-    with urllib.request.urlopen(request, timeout=8) as response:
+    with urllib.request.urlopen(request, timeout=_OPEN_METEO_TIMEOUT_SECONDS) as response:
         return json.load(response)
 
 
@@ -26,7 +33,7 @@ def weather_location_from_query(query: str) -> str | None:
         match = re.match(pattern, text, re.IGNORECASE)
         if match:
             place = re.sub(r"\b(?:today|tomorrow|now|current)\b.*$", "", match.group("place"), flags=re.IGNORECASE).strip(" ,")
-            if 1 <= len(place) <= 100:
+            if 1 <= len(place) <= _MAX_QUERY_PLACE_CHARS:
                 return place
     return None
 
@@ -38,7 +45,7 @@ class WeatherTool:
             if not isinstance(args, dict):
                 return {"error": "get_weather expects a location string or JSON object", "exit_code": 1}
             location = str(args.get("location") or "").strip()
-            if not location or len(location) > 160:
+            if not location or len(location) > _MAX_LOCATION_CHARS:
                 return {"error": "get_weather requires a location (up to 160 characters)", "exit_code": 1}
 
             geo_url = "https://geocoding-api.open-meteo.com/v1/search?" + urllib.parse.urlencode({
@@ -54,7 +61,7 @@ class WeatherTool:
                 "longitude": place["longitude"],
                 "current": "temperature_2m,relative_humidity_2m,precipitation,weather_code,wind_speed_10m",
                 "daily": "temperature_2m_max,temperature_2m_min,precipitation_probability_max,weather_code",
-                "forecast_days": 3,
+                "forecast_days": _FORECAST_DAYS,
                 "timezone": place.get("timezone") or "auto",
             })
             forecast = await asyncio.to_thread(_get_json, forecast_url)

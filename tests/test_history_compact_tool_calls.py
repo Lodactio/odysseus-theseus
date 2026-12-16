@@ -1,53 +1,9 @@
-from types import SimpleNamespace
-
 from fastapi import APIRouter, FastAPI
 from fastapi.testclient import TestClient
 
 from core.models import ChatMessage
 import routes.history_routes as history_routes
 import routes.session_routes as session_routes
-
-
-class _FakeQuery:
-    def __init__(self, rows=None, first_row=None):
-        self._rows = rows or []
-        self._first_row = first_row
-
-    def filter(self, *args, **kwargs):
-        return self
-
-    def order_by(self, *args, **kwargs):
-        return self
-
-    def all(self):
-        return self._rows
-
-    def first(self):
-        return self._first_row
-
-
-class _FakeDb:
-    def __init__(self):
-        self.added = []
-        self.deleted = []
-        self.session_row = SimpleNamespace(message_count=0, updated_at=None)
-
-    def query(self, model):
-        if model is history_routes.DbSession:
-            return _FakeQuery(first_row=self.session_row)
-        return _FakeQuery(rows=[])
-
-    def add(self, row):
-        self.added.append(row)
-
-    def delete(self, row):
-        self.deleted.append(row)
-
-    def commit(self):
-        pass
-
-    def close(self):
-        pass
 
 
 class _FakeSessionManager:
@@ -93,52 +49,27 @@ class _FakeSession:
 
 
 def _compact_prompt_for(monkeypatch, history):
-    captured = {}
-
-    async def fake_llm_call_async(endpoint_url, model, messages, **kwargs):
-        captured["messages"] = messages
-        return "Summary text"
-
-    monkeypatch.setattr(history_routes, "_verify_session_owner", lambda request, session_id: None)
-    monkeypatch.setattr(history_routes, "SessionLocal", lambda: _FakeDb())
-
-    import src.agent_runs as agent_runs
-    import src.endpoint_resolver as endpoint_resolver
-    import src.llm_core as llm_core
-    import src.model_context as model_context
-
-    monkeypatch.setattr(agent_runs, "is_active", lambda session_id: False)
-    def fake_resolve_endpoint(kind, owner=None, **kwargs):
-        captured.setdefault("resolve_calls", []).append((kind, owner))
-        if "fallback_url" in kwargs:
-            captured.setdefault("fallback_calls", []).append(
-                (kind, owner, kwargs)
-            )
-        return None, None, {}
-
-    monkeypatch.setattr(endpoint_resolver, "resolve_endpoint", fake_resolve_endpoint)
-    monkeypatch.setattr(llm_core, "llm_call_async", fake_llm_call_async)
-    monkeypatch.setattr(model_context, "estimate_tokens", lambda messages: 100)
-    monkeypatch.setattr(model_context, "get_context_length", lambda endpoint_url, model: 1000)
-
-    session = _FakeSession(history)
-    manager = _FakeSessionManager(session)
-    app = FastAPI()
-    app.include_router(history_routes.setup_history_routes(manager))
-
-    response = TestClient(app).post("/api/session/session-1/compact")
-
+    # The live POST /api/session/{id}/compact is session_routes' route; the
+    # shadowed duplicate in history_routes was removed (Magic Begone B5).
+    response, captured, manager = _registered_compact_response(monkeypatch, history)
     assert response.status_code == 200
-    assert response.json()["status"] == "ok"
-    assert manager.saved is True
+    assert response.json()["ok"] is True
+    assert manager.replaced_messages is not None
     assert any(
         kind == "utility"
-        and kwargs.get("fallback_url") == session.endpoint_url
-        and kwargs.get("fallback_model") == session.model
-        and kwargs.get("fallback_headers") == session.headers
+        and kwargs.get("fallback_url") == manager.session.endpoint_url
+        and kwargs.get("fallback_model") == manager.session.model
+        and kwargs.get("fallback_headers") == manager.session.headers
         for kind, _owner, kwargs in captured.get("fallback_calls", [])
     )
     return captured["messages"][1]["content"]
+
+
+def test_history_router_no_longer_defines_compact():
+    app = FastAPI()
+    app.include_router(history_routes.setup_history_routes(_FakeSessionManager(_FakeSession([]))))
+    paths = {getattr(route, "path", "") for route in app.routes}
+    assert "/api/session/{session_id}/compact" not in paths
 
 
 def _registered_compact_response(monkeypatch, history, active_run=False):
@@ -154,8 +85,6 @@ def _registered_compact_response(monkeypatch, history, active_run=False):
         APIRouter(prefix="/api", tags=["sessions"]),
     )
     monkeypatch.setattr(session_routes, "_verify_session_owner", lambda request, session_id: None)
-    monkeypatch.setattr(history_routes, "_verify_session_owner", lambda request, session_id: None)
-    monkeypatch.setattr(history_routes, "SessionLocal", lambda: _FakeDb())
 
     import src.agent_runs as agent_runs
     import src.endpoint_resolver as endpoint_resolver
@@ -177,7 +106,6 @@ def _registered_compact_response(monkeypatch, history, active_run=False):
     manager = _FakeSessionManager(session)
     app = FastAPI()
     app.include_router(session_routes.setup_session_routes(manager, {}))
-    app.include_router(history_routes.setup_history_routes(manager))
 
     response = TestClient(app).post("/api/session/session-1/compact")
     return response, captured, manager

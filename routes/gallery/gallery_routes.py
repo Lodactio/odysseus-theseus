@@ -33,6 +33,7 @@ from src.url_safety import image_http_client
 from routes.gallery.gallery_helpers import (
     GalleryPatch, _extract_exif, _image_to_dict, _owner_filter, _human_size,
 )
+from src.flag_values import TRUTHY_VALUES
 
 logger = logging.getLogger(__name__)
 
@@ -82,9 +83,7 @@ def _local_image_models_enabled() -> bool:
     ``ODYSSEUS_ALLOW_LOCAL_IMAGE_MODELS=1`` or point ``ODYSSEUS_IMAGE_OPS_BASE``
     at a remote service that implements the same ``/api/image/*`` endpoints.
     """
-    return os.getenv("ODYSSEUS_ALLOW_LOCAL_IMAGE_MODELS", "").strip().lower() in (
-        "1", "true", "yes", "on",
-    )
+    return os.getenv("ODYSSEUS_ALLOW_LOCAL_IMAGE_MODELS", "").strip().lower() in TRUTHY_VALUES
 
 
 def _remote_image_ops_base() -> str:

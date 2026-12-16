@@ -40,6 +40,14 @@ _HF_VARIANT_CACHE: dict[str, dict[str, str]] = {}
 _HF_SEARCH_DISABLED_UNTIL = 0.0
 
 
+# Hugging Face lookups for image models: request timeout and result limits.
+_HF_REQUEST_TIMEOUT_SECONDS = 2.5
+_HF_SEARCH_DEFAULT_LIMIT = 10
+_HF_SEARCH_VARIANT_LIMIT = 12
+# A variant fits when it needs at most this share of the VRAM budget (10% headroom).
+_VRAM_BUDGET_USABLE_FRACTION = 0.90
+
+
 def _repo_display_name(repo_id: str) -> str:
     name = str(repo_id or "").split("/")[-1]
     return name.replace("-", " ").replace("_", " ").strip() or repo_id
@@ -202,7 +210,7 @@ def _fetch_hf_image_collection_models() -> list[dict[str, Any]]:
         url = f"https://huggingface.co/api/collections/{slug}"
         try:
             req = urllib.request.Request(url, headers={"User-Agent": "Odysseus-Cookbook/1.0"})
-            with urllib.request.urlopen(req, timeout=2.5) as resp:
+            with urllib.request.urlopen(req, timeout=_HF_REQUEST_TIMEOUT_SECONDS) as resp:
                 data = json.loads(resp.read().decode("utf-8", "replace"))
         except Exception:
             continue
@@ -232,7 +240,7 @@ def _fetch_hf_image_collection_models() -> list[dict[str, Any]]:
     return []
 
 
-def _hf_model_search(query: str, limit: int = 10) -> list[dict[str, Any]]:
+def _hf_model_search(query: str, limit: int = _HF_SEARCH_DEFAULT_LIMIT) -> list[dict[str, Any]]:
     global _HF_SEARCH_DISABLED_UNTIL
     now = time.time()
     if now < _HF_SEARCH_DISABLED_UNTIL:
@@ -243,7 +251,7 @@ def _hf_model_search(query: str, limit: int = 10) -> list[dict[str, Any]]:
     })
     try:
         req = urllib.request.Request(url, headers={"User-Agent": "Odysseus-Cookbook/1.0"})
-        with urllib.request.urlopen(req, timeout=2.5) as resp:
+        with urllib.request.urlopen(req, timeout=_HF_REQUEST_TIMEOUT_SECONDS) as resp:
             data = json.loads(resp.read().decode("utf-8", "replace"))
         return data if isinstance(data, list) else []
     except Exception:
@@ -281,7 +289,7 @@ def _variant_score(candidate: dict[str, Any], base_repo: str, want: str) -> floa
 
 def _best_variant_repo(base_repo: str, want: str) -> str:
     base_short = str(base_repo or "").rsplit("/", 1)[-1]
-    candidates = _hf_model_search(f"{base_short} {want}", limit=12)
+    candidates = _hf_model_search(f"{base_short} {want}", limit=_HF_SEARCH_VARIANT_LIMIT)
     scored = []
     for item in candidates:
         if not isinstance(item, dict):
@@ -402,7 +410,7 @@ def rank_image_models(system, search=None, sort="fit"):
             # Try BF16 first, then FP8, then Q4
             for q, vram_key in [("BF16", "vram_bf16"), ("FP8", "vram_fp8"), ("Q4", "vram_q4")]:
                 v = model.get(vram_key)
-                if v is not None and v <= budget_gb * 0.90:  # 10% headroom
+                if v is not None and v <= budget_gb * _VRAM_BUDGET_USABLE_FRACTION:
                     quant = q
                     vram_needed = v
                     fits = True

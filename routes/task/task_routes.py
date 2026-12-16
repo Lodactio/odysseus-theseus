@@ -21,9 +21,38 @@ from src.task_action_policy import (
     owner_has_admin_task_privileges,
 )
 from src.task_scheduler import compute_next_run, is_valid_cron, HOUSEKEEPING_DEFAULTS
+from src.task_states import (
+    TASK_RUN_STATUS_ERROR, TASK_RUN_STATUS_SUCCESS, TASK_STATUS_ACTIVE, TASK_STATUS_COMPLETED,
+    TASK_STATUS_PAUSED,
+)
 from routes.prefs_routes import _load_for_user, _update_off_loop
 
 logger = logging.getLogger(__name__)
+
+
+# Task notification log listing: default and maximum entries.
+_NOTIFICATION_LOGS_DEFAULT_LIMIT = 200
+_NOTIFICATION_LOGS_MAX_LIMIT = 1000
+
+
+_HTTP_TIMEOUT_SECONDS = 10
+# Calendar window scanned for task scheduling context.
+_CALENDAR_LOOKBACK_DAYS = 30
+_CALENDAR_LOOKAHEAD_DAYS = 365
+_CLASSIFY_MAX_TOKENS = 20
+_CLASSIFY_TIMEOUT_SECONDS = 15
+_WEBHOOK_TOKEN_BYTES = 32
+# Run listings: page sizes and result-text caps.
+_RECENT_RUNS_LIMIT = 50
+_RECENT_RUNS_RESULT_CHARS = 6000
+_MIN_RESULT_CHARS = 500
+_MAX_RESULT_CHARS = 20000
+_RUN_SCAN_MULTIPLIER = 3
+_RUNS_PAGE_SIZE = 20
+# LLM call that drafts a task from a description.
+_DRAFT_TEMPERATURE = 0.2
+_DRAFT_MAX_TOKENS = 400
+_DRAFT_TIMEOUT_SECONDS = 45
 
 
 def _seal_request_task_authority(request, prompt, task_type, action, owner):
@@ -70,7 +99,7 @@ def _maybe_cascade_calendar_event(task) -> None:
 
     def _try_delete(uid: str) -> bool:
         try:
-            with httpx.Client(timeout=10) as client:
+            with httpx.Client(timeout=_HTTP_TIMEOUT_SECONDS) as client:
                 r = client.delete(
                     f"{internal_api_base()}/api/calendar/events/{uid}",
                     headers=headers,
@@ -95,7 +124,7 @@ def _maybe_cascade_calendar_event(task) -> None:
     if not task.name:
         return
     try:
-        with httpx.Client(timeout=10) as client:
+        with httpx.Client(timeout=_HTTP_TIMEOUT_SECONDS) as client:
             # Find the Cookbook calendar.
             cal_r = client.get(f"{internal_api_base()}/api/calendar/calendars", headers=headers)
             if cal_r.status_code >= 400:
@@ -111,8 +140,8 @@ def _maybe_cascade_calendar_event(task) -> None:
             # List events in a wide window to catch recurring + upcoming.
             from datetime import datetime as _dt, timedelta as _td, timezone as _tz
             now = _dt.now(_tz.utc)
-            start = (now - _td(days=30)).isoformat()
-            end = (now + _td(days=365)).isoformat()
+            start = (now - _td(days=_CALENDAR_LOOKBACK_DAYS)).isoformat()
+            end = (now + _td(days=_CALENDAR_LOOKAHEAD_DAYS)).isoformat()
             ev_r = client.get(
                 f"{internal_api_base()}/api/calendar/events",
                 params={"start": start, "end": end, "calendar": cal_href},
@@ -345,9 +374,9 @@ def setup_task_routes(task_scheduler) -> APIRouter:
                     {"role": "system", "content": "Generate a short title (3-5 words, no quotes) for this scheduled task. Reply with ONLY the title, nothing else."},
                     {"role": "user", "content": prompt[:500]},
                 ],
-                max_tokens=20,
+                max_tokens=_CLASSIFY_MAX_TOKENS,
                 headers=headers,
-                timeout=15,
+                timeout=_CLASSIFY_TIMEOUT_SECONDS,
                 thinking_mode="off",
             )
             title = result.strip().strip('"\'').strip()
@@ -424,9 +453,9 @@ def setup_task_routes(task_scheduler) -> APIRouter:
                     defs = HOUSEKEEPING_DEFAULTS.get(task.action or "")
                     if defs and defs.get("ship_paused"):
                         continue
-                    if task.status == "active":
+                    if task.status == TASK_STATUS_ACTIVE:
                         continue
-                    task.status = "active"
+                    task.status = TASK_STATUS_ACTIVE
                     if (task.trigger_type or "schedule") == "schedule":
                         task.next_run = compute_next_run(
                             task.schedule,
@@ -530,7 +559,7 @@ def setup_task_routes(task_scheduler) -> APIRouter:
         # Generate webhook token if needed
         webhook_token = None
         if req.trigger_type == "webhook":
-            webhook_token = secrets.token_urlsafe(32)
+            webhook_token = secrets.token_urlsafe(_WEBHOOK_TOKEN_BYTES)
 
         task_id = str(uuid.uuid4())
         db = SessionLocal()
@@ -575,7 +604,7 @@ def setup_task_routes(task_scheduler) -> APIRouter:
                 trigger_count=req.trigger_count,
                 trigger_counter=0,
                 next_run=next_run,
-                status="active" if (req.trigger_type in ("event", "webhook") or next_run) else "completed",
+                status=TASK_STATUS_ACTIVE if (req.trigger_type in ("event", "webhook") or next_run) else TASK_STATUS_COMPLETED,
                 output_target=req.output_target,
                 model=req.model or None,
                 endpoint_url=endpoint_url,
@@ -603,12 +632,12 @@ def setup_task_routes(task_scheduler) -> APIRouter:
         return {"notifications": notes}
 
     @router.get("/notification-logs")
-    async def get_notification_logs(request: Request, limit: int = 200):
+    async def get_notification_logs(request: Request, limit: int = _NOTIFICATION_LOGS_DEFAULT_LIMIT):
         """Return persisted task notifications without consuming them."""
         user = _notification_owner(request)
         if not user:
             return {"notifications": []}
-        limit = max(1, min(int(limit or 200), 1000))
+        limit = max(1, min(int(limit or _NOTIFICATION_LOGS_DEFAULT_LIMIT), _NOTIFICATION_LOGS_MAX_LIMIT))
         db = SessionLocal()
         try:
             rows = (db.query(NotificationLog)
@@ -643,7 +672,7 @@ def setup_task_routes(task_scheduler) -> APIRouter:
         row = NotificationLog(
             id=str(uuid.uuid4()), owner=user,
             task_name=str(body.get("title") or "Odysseus")[:200],
-            status="error" if body.get("status") == "error" else "success",
+            status=TASK_RUN_STATUS_ERROR if body.get("status") == TASK_RUN_STATUS_ERROR else TASK_RUN_STATUS_SUCCESS,
             body=message,
         )
         db = SessionLocal()
@@ -811,7 +840,7 @@ def setup_task_routes(task_scheduler) -> APIRouter:
             if req.trigger_type is not None:
                 # Generate webhook token when switching to webhook trigger
                 if req.trigger_type == "webhook" and not task.webhook_token:
-                    task.webhook_token = secrets.token_urlsafe(32)
+                    task.webhook_token = secrets.token_urlsafe(_WEBHOOK_TOKEN_BYTES)
                 task.trigger_type = req.trigger_type
             if req.trigger_event is not None:
                 task.trigger_event = req.trigger_event
@@ -853,7 +882,7 @@ def setup_task_routes(task_scheduler) -> APIRouter:
             if req.cron_expression is not None:
                 schedule_changed = True
 
-            if schedule_changed and task.status == "active" and (task.trigger_type or "schedule") == "schedule":
+            if schedule_changed and task.status == TASK_STATUS_ACTIVE and (task.trigger_type or "schedule") == "schedule":
                 task.next_run = compute_next_run(
                     task.schedule, task.scheduled_time,
                     task.scheduled_day, task.scheduled_date,
@@ -898,9 +927,9 @@ def setup_task_routes(task_scheduler) -> APIRouter:
                 raise HTTPException(404, "Task not found")
             if user and task.owner != user:
                 raise HTTPException(403, "Access denied")
-            task.status = "paused"
+            task.status = TASK_STATUS_PAUSED
             db.commit()
-            return {"ok": True, "status": "paused"}
+            return {"ok": True, "status": TASK_STATUS_PAUSED}
         finally:
             db.close()
 
@@ -915,7 +944,7 @@ def setup_task_routes(task_scheduler) -> APIRouter:
             if user and task.owner != user:
                 raise HTTPException(403, "Access denied")
             _require_admin_for_task_action(user, task.task_type, task.action)
-            task.status = "active"
+            task.status = TASK_STATUS_ACTIVE
             if (task.trigger_type or "schedule") == "schedule":
                 task.next_run = compute_next_run(
                     task.schedule, task.scheduled_time,
@@ -923,7 +952,7 @@ def setup_task_routes(task_scheduler) -> APIRouter:
                     cron_expression=task.cron_expression,
                 )
             db.commit()
-            return {"ok": True, "status": "active", "next_run": task.next_run.isoformat() + "Z" if task.next_run else None}
+            return {"ok": True, "status": TASK_STATUS_ACTIVE, "next_run": task.next_run.isoformat() + "Z" if task.next_run else None}
         finally:
             db.close()
 
@@ -954,7 +983,7 @@ def setup_task_routes(task_scheduler) -> APIRouter:
             task.prompt = None
             task.model = None
             task.endpoint_url = None
-            task.status = "paused" if defs.get("ship_paused") else "active"
+            task.status = TASK_STATUS_PAUSED if defs.get("ship_paused") else TASK_STATUS_ACTIVE
             task.next_run = None
             if task.trigger_type == "schedule":
                 task.next_run = compute_next_run(
@@ -1003,11 +1032,11 @@ def setup_task_routes(task_scheduler) -> APIRouter:
         return {"ok": True, "message": "Task stopped"}
 
     @router.get("/runs/recent")
-    async def list_recent_runs(request: Request, limit: int = 50, max_result_chars: int = 6000):
+    async def list_recent_runs(request: Request, limit: int = _RECENT_RUNS_LIMIT, max_result_chars: int = _RECENT_RUNS_RESULT_CHARS):
         """Recent task runs across ALL tasks for this owner. Drives the Activity view."""
         user = _owner(request)
         limit = max(1, min(limit, 200))
-        max_result_chars = max(500, min(max_result_chars, 20000))
+        max_result_chars = max(_MIN_RESULT_CHARS, min(max_result_chars, _MAX_RESULT_CHARS))
         db = SessionLocal()
         try:
             q = db.query(TaskRun, ScheduledTask).join(
@@ -1027,7 +1056,7 @@ def setup_task_routes(task_scheduler) -> APIRouter:
             # produces several identical "no email accounts configured" rows in
             # the same minute. Keep the task records intact, but collapse those
             # duplicate Activity rows for display.
-            rows = q.order_by(TaskRun.started_at.desc()).limit(limit * 3).all()
+            rows = q.order_by(TaskRun.started_at.desc()).limit(limit * _RUN_SCAN_MULTIPLIER).all()
             deduped = []
             seen_urgency_rows = set()
             for r, t in rows:
@@ -1075,7 +1104,7 @@ def setup_task_routes(task_scheduler) -> APIRouter:
             db.close()
 
     @router.get("/{task_id}/runs")
-    async def list_runs(request: Request, task_id: str, limit: int = 20, offset: int = 0):
+    async def list_runs(request: Request, task_id: str, limit: int = _RUNS_PAGE_SIZE, offset: int = 0):
         user = _owner(request)
         db = SessionLocal()
         try:
@@ -1163,7 +1192,7 @@ def setup_task_routes(task_scheduler) -> APIRouter:
             task = db.query(ScheduledTask).filter(
                 ScheduledTask.id == task_id,
                 ScheduledTask.webhook_token == token,
-                ScheduledTask.status == "active",
+                ScheduledTask.status == TASK_STATUS_ACTIVE,
             ).first()
             if not task:
                 raise HTTPException(404, "Not found")
@@ -1171,7 +1200,7 @@ def setup_task_routes(task_scheduler) -> APIRouter:
                 is_admin_only_task_action(task.task_type, task.action)
                 and not owner_has_admin_task_privileges(task.owner)
             ):
-                task.status = "paused"
+                task.status = TASK_STATUS_PAUSED
                 task.next_run = None
                 db.commit()
                 raise HTTPException(403, f"Action '{task.action}' requires admin privileges")
@@ -1192,7 +1221,7 @@ def setup_task_routes(task_scheduler) -> APIRouter:
                 raise HTTPException(404, "Task not found")
             if user and task.owner != user:
                 raise HTTPException(403, "Access denied")
-            task.webhook_token = secrets.token_urlsafe(32)
+            task.webhook_token = secrets.token_urlsafe(_WEBHOOK_TOKEN_BYTES)
             db.commit()
             return {"ok": True, "webhook_token": task.webhook_token}
         finally:
@@ -1251,7 +1280,7 @@ def setup_task_routes(task_scheduler) -> APIRouter:
                 url=url, model=model,
                 messages=[{"role": "system", "content": sys},
                           {"role": "user", "content": desc[:1000]}],
-                temperature=0.2, max_tokens=400, headers=headers, timeout=45,
+                temperature=_DRAFT_TEMPERATURE, max_tokens=_DRAFT_MAX_TOKENS, headers=headers, timeout=_DRAFT_TIMEOUT_SECONDS,
             )
             text = _strip_think(raw or "", prose=False, prompt_echo=False).strip()
             if text.startswith("```"):

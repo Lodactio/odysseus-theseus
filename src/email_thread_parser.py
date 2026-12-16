@@ -118,6 +118,9 @@ _GMAIL_ATTRIB = re.compile(
 )
 
 
+_MAX_HTML_CHARS = 200_000
+
+
 def _extract_quote_meta(text_or_html: str) -> str | None:
     """Pull a '<sender> · <date>' chip from a quoted block. Preserves
     angle-bracketed email addresses (`<foo@bar.com>`) so callers can
@@ -434,7 +437,7 @@ def _parse_html(html: str) -> list[dict[str, Any]] | None:
     Returns None if no quote markers are present. Recognises <blockquote>
     plus the Gmail / Apple Mail / Yahoo / Outlook / Thunderbird wrappers
     that don't use <blockquote>."""
-    if not html or len(html) > 200_000:
+    if not html or len(html) > _MAX_HTML_CHARS:
         return None
     try:
         from bs4 import BeautifulSoup

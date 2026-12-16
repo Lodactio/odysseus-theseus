@@ -21,6 +21,11 @@ logger = logging.getLogger(__name__)
 
 # ---- Request schemas ----
 
+
+_MAX_TITLE_CHARS = 50
+_MAX_TITLE_LINE_CHARS = 60
+
+
 class DocumentCreate(BaseModel):
     session_id: Optional[str] = None
     title: str = "Untitled"
@@ -217,7 +222,7 @@ def _derive_title(content: str) -> str:
     md = re.match(r'^#{1,3}\s+(.+)', text, re.MULTILINE)
     if md:
         title = md.group(1).strip()
-        if len(title) > 50:
+        if len(title) > _MAX_TITLE_CHARS:
             title = title[:48] + "…"
         return title
 
@@ -225,16 +230,16 @@ def _derive_title(content: str) -> str:
     html = re.search(r'<h[1-3][^>]*>([^<]+)</h[1-3]>', text, re.IGNORECASE)
     if html:
         title = html.group(1).strip()
-        if len(title) > 50:
+        if len(title) > _MAX_TITLE_CHARS:
             title = title[:48] + "…"
         return title
 
     # First non-empty line (if short enough)
     for line in text.split('\n'):
         line = line.strip()
-        if line and 2 <= len(line) <= 60:
+        if line and 2 <= len(line) <= _MAX_TITLE_LINE_CHARS:
             title = re.sub(r'[:#*`]+$', '', line).strip()
-            if title and len(title) > 50:
+            if title and len(title) > _MAX_TITLE_CHARS:
                 title = title[:48] + "…"
             return title or "Untitled"
 

@@ -17,6 +17,10 @@ from services.search.providers import _get_provider_key, _get_search_instance
 logger = logging.getLogger(__name__)
 
 
+_DEFAULT_COUNT = 10
+_MAX_COUNT = 20
+
+
 async def _request_values(request: Request) -> Dict[str, Any]:
     """Accept JSON, form data, or query params for search endpoints.
 
@@ -193,16 +197,16 @@ def setup_search_routes(config) -> APIRouter:
         query = str(values.get("query") or values.get("q") or "").strip()
         provider = str(values.get("provider") or "").strip()
         try:
-            count = int(values.get("count") or values.get("limit") or 10)
+            count = int(values.get("count") or values.get("limit") or _DEFAULT_COUNT)
         except Exception:
-            count = 10
+            count = _DEFAULT_COUNT
         if not query:
             return {"results": [], "provider": provider, "error": "query is required"}
         if provider not in PROVIDER_INFO or provider == "disabled":
             return {"results": [], "provider": provider, "error": "Unknown provider"}
         t0 = time.time()
         try:
-            results = _call_provider(provider, query, min(count, 20))
+            results = _call_provider(provider, query, min(count, _MAX_COUNT))
             elapsed = round(time.time() - t0, 2)
             return {"results": results, "provider": provider, "time": elapsed}
         except Exception as e:

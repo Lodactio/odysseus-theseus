@@ -11,6 +11,9 @@ from typing import Optional, Dict, Any
 logger = logging.getLogger(__name__)
 
 
+_TRANSCRIBE_TIMEOUT_SECONDS = 60
+
+
 class STTService:
     """Multi-provider STT service.
 
@@ -141,7 +144,7 @@ class STTService:
             data["language"] = language
 
         try:
-            r = httpx.post(url, headers=headers, files=files, data=data, timeout=60)
+            r = httpx.post(url, headers=headers, files=files, data=data, timeout=_TRANSCRIBE_TIMEOUT_SECONDS)
             r.raise_for_status()
             result = r.json()
             text = result.get("text", "")

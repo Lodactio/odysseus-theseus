@@ -63,6 +63,19 @@ SEARCH_CONFIG: Dict[str, Any] = {
 }
 
 
+# Scholarly title lookups: default results and per-provider cap.
+_TITLE_LOOKUP_DEFAULT_COUNT = 3
+_TITLE_LOOKUP_MAX_COUNT = 5
+# Default SearXNG result count. A caller passing this value gets the
+# configured search_result_count instead.
+_DEFAULT_RESULT_COUNT = 10
+_SEARCH_ATTEMPTS = 2
+_DEFAULT_MAX_PAGES = 3
+_DEFAULT_MAX_WORKERS = 4
+_PAGE_FETCH_TIMEOUT_SECONDS = 8
+_EXCERPT_MAX_CHARS = 3000
+
+
 def _is_secret_key(name: str) -> bool:
     """True for config keys that hold a credential (e.g. ``brave_api_key``)."""
     return name.endswith(("_api_key", "_key", "_token", "_secret"))
@@ -586,7 +599,7 @@ def _scholarly_api_get(url: str, params: dict) -> Optional[httpx.Response]:
     return None
 
 
-def _arxiv_title_results(title: str, count: int = 3) -> list[dict]:
+def _arxiv_title_results(title: str, count: int = _TITLE_LOOKUP_DEFAULT_COUNT) -> list[dict]:
     """Resolve a paper title through arXiv's public Atom API."""
 
     try:
@@ -595,7 +608,7 @@ def _arxiv_title_results(title: str, count: int = 3) -> list[dict]:
             {
                 "search_query": f'ti:"{title}"',
                 "start": 0,
-                "max_results": max(1, min(int(count), 5)),
+                "max_results": max(1, min(int(count), _TITLE_LOOKUP_MAX_COUNT)),
             },
         )
         if response is None:
@@ -629,7 +642,7 @@ def _arxiv_title_results(title: str, count: int = 3) -> list[dict]:
     return matches
 
 
-def _openalex_title_results(title: str, count: int = 3) -> list[dict]:
+def _openalex_title_results(title: str, count: int = _TITLE_LOOKUP_DEFAULT_COUNT) -> list[dict]:
     """Resolve an exact scholarly title through OpenAlex metadata."""
 
     try:
@@ -640,7 +653,7 @@ def _openalex_title_results(title: str, count: int = 3) -> list[dict]:
             OPENALEX_API_URL,
             {
                 "search": search_title,
-                "per-page": max(1, min(int(count), 5)),
+                "per-page": max(1, min(int(count), _TITLE_LOOKUP_MAX_COUNT)),
                 "select": (
                     "display_name,doi,primary_location,publication_year,type"
                 ),
@@ -689,7 +702,7 @@ def _openalex_title_results(title: str, count: int = 3) -> list[dict]:
     return matches
 
 
-def _scholarly_title_results(title: str, count: int = 3) -> list[dict]:
+def _scholarly_title_results(title: str, count: int = _TITLE_LOOKUP_DEFAULT_COUNT) -> list[dict]:
     """Retry a noisy scholarly query as a bare title, then use arXiv API.
 
     The three hops share one wall-clock budget so a slow upstream cannot hold a
@@ -701,7 +714,7 @@ def _scholarly_title_results(title: str, count: int = 3) -> list[dict]:
 
 def _scholarly_title_results_inner(title: str, count: int) -> list[dict]:
     try:
-        simplified = searxng_search_api(title, count=max(3, count))
+        simplified = searxng_search_api(title, count=max(_TITLE_LOOKUP_DEFAULT_COUNT, count))
     except Exception as exc:
         logger.info("Simplified scholarly search failed for %r: %s", title, exc)
         simplified = []
@@ -717,7 +730,7 @@ def _scholarly_title_results_inner(title: str, count: int) -> list[dict]:
     return _arxiv_title_results(title, count)
 
 
-def _direct_scholarly_title_results(title: str, count: int = 3) -> list[dict]:
+def _direct_scholarly_title_results(title: str, count: int = _TITLE_LOOKUP_DEFAULT_COUNT) -> list[dict]:
     """Resolve a clear paper title without waiting on generic search providers."""
 
     # OpenAlex typically resolves titles in under a second and often returns
@@ -740,7 +753,7 @@ def _augment_scholarly_results(query: str, results: list[dict], count: int) -> l
         if title:
             formal_results = [
                 item
-                for item in _openalex_title_results(title, min(count, 3))
+                for item in _openalex_title_results(title, min(count, _TITLE_LOOKUP_DEFAULT_COUNT))
                 if "arxiv.org/" not in str(item.get("url") or "").lower()
             ]
         exact_urls = {str(item["url"]) for item in identifier_results}
@@ -763,7 +776,7 @@ def _augment_scholarly_results(query: str, results: list[dict], count: int) -> l
     if exact_current:
         exact_ids = {id(item) for item in exact_current}
         return (exact_current + [item for item in current if id(item) not in exact_ids])[:count]
-    arxiv_results = _scholarly_title_results(title, min(count, 3))
+    arxiv_results = _scholarly_title_results(title, min(count, _TITLE_LOOKUP_DEFAULT_COUNT))
     if not arxiv_results:
         return current
     seen = {str(item.get("url") or "") for item in arxiv_results}
@@ -841,14 +854,14 @@ def _provider_friendly_query(query: str) -> str:
 # ----------------------------------------------------------------------
 # Unified search with caching and retry
 # ----------------------------------------------------------------------
-def searxng_search_results(query: str, count: int = 10, time_filter: str = None) -> list[dict]:
+def searxng_search_results(query: str, count: int = _DEFAULT_RESULT_COUNT, time_filter: str = None) -> list[dict]:
     """Perform a web search using configured provider with caching and retry."""
     provider_query = _provider_friendly_query(query)
     settings = _get_search_settings()
     search_provider = settings.get("search_provider", "searxng")
     result_count = _get_result_count()
     # Use configured count if caller used default
-    if count == 10:
+    if count == _DEFAULT_RESULT_COUNT:
         count = result_count
 
     # A named scholarly work has a deterministic metadata path. Resolve that
@@ -909,7 +922,7 @@ def searxng_search_results(query: str, count: int = 10, time_filter: str = None)
 
     results: List[dict] = []
     for provider_name in provider_chain:
-        for attempt in range(2):
+        for attempt in range(_SEARCH_ATTEMPTS):
             try:
                 logger.info(f"Attempting {provider_name} search (attempt {attempt + 1})")
                 results = _call_provider(provider_name, provider_query, count, time_filter)
@@ -1010,8 +1023,8 @@ def invalidate_search_cache(query: Optional[str] = None) -> None:
 # ----------------------------------------------------------------------
 def comprehensive_web_search(
     query: str,
-    max_pages: int = 3,
-    max_workers: int = 4,
+    max_pages: int = _DEFAULT_MAX_PAGES,
+    max_workers: int = _DEFAULT_MAX_WORKERS,
     time_filter: str = None,
     domain_whitelist: Optional[Set[str]] = None,
     domain_blacklist: Optional[Set[str]] = None,
@@ -1045,7 +1058,7 @@ def comprehensive_web_search(
     for provider_name in provider_chain:
         last_err = None
         empty = False
-        for attempt in range(2):
+        for attempt in range(_SEARCH_ATTEMPTS):
             try:
                 search_results = _call_provider(provider_name, provider_query, fetch_count, time_filter)
                 search_results = _filter_low_relevance_results(provider_query, search_results)
@@ -1169,7 +1182,7 @@ def comprehensive_web_search(
     fetched_content = []
     with ThreadPoolExecutor(max_workers=max_workers) as executor:
         future_to_url = {
-            executor.submit(fetch_webpage_content, url, 8, retry_attempt=0): url
+            executor.submit(fetch_webpage_content, url, _PAGE_FETCH_TIMEOUT_SECONDS, retry_attempt=0): url
             for url in filtered_urls
         }
         for future in as_completed(future_to_url):
@@ -1233,7 +1246,7 @@ def comprehensive_web_search(
             output_parts.append(f"Title: {content['title']}")
             output_parts.append("-" * 30)
 
-            text = search_excerpt(content["content"], provider_query, 3000)
+            text = search_excerpt(content["content"], provider_query, _EXCERPT_MAX_CHARS)
             output_parts.append(text)
 
             key_points = extract_key_points(content["content"])

@@ -62,6 +62,10 @@ COPILOT_SCOPE = "read:user"
 GITHUB_HOST = "github.com"
 
 
+_DEVICE_FLOW_TIMEOUT_SECONDS = 10.0
+_MODELS_TIMEOUT_SECONDS = 15.0
+
+
 def device_code_url(host: str = GITHUB_HOST) -> str:
     return f"https://{host}/login/device/code"
 
@@ -147,7 +151,7 @@ def _oauth_post_headers() -> Dict[str, str]:
     }
 
 
-def request_device_code(host: str = GITHUB_HOST, *, timeout: float = 10.0) -> Dict:
+def request_device_code(host: str = GITHUB_HOST, *, timeout: float = _DEVICE_FLOW_TIMEOUT_SECONDS) -> Dict:
     """Start the device flow. Returns GitHub's
     ``{device_code, user_code, verification_uri, expires_in, interval}``.
     """
@@ -161,7 +165,7 @@ def request_device_code(host: str = GITHUB_HOST, *, timeout: float = 10.0) -> Di
     return r.json()
 
 
-def poll_access_token(host: str, device_code: str, *, timeout: float = 10.0) -> Dict:
+def poll_access_token(host: str, device_code: str, *, timeout: float = _DEVICE_FLOW_TIMEOUT_SECONDS) -> Dict:
     """Poll once for the access token. GitHub returns HTTP 200 with an
     ``error`` field (``authorization_pending``/``slow_down``) while the user
     hasn't authorised yet, or ``{access_token, ...}`` once they have.
@@ -180,7 +184,7 @@ def poll_access_token(host: str, device_code: str, *, timeout: float = 10.0) -> 
     return r.json()
 
 
-def fetch_models(base: str, token: str, *, timeout: float = 15.0) -> List[Dict]:
+def fetch_models(base: str, token: str, *, timeout: float = _MODELS_TIMEOUT_SECONDS) -> List[Dict]:
     """Fetch Copilot's model catalogue, filtered to picker-enabled models.
 
     Returns a list of ``{id, tool_calls, vision}`` dicts. Falls back to the

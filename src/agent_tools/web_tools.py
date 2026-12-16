@@ -28,6 +28,60 @@ PDF_EXTRACT_MAX_BYTES = 80_000_000
 _ACTIVE_BROWSER_SESSIONS: set[str] = set()
 
 
+# yt-dlp flat-playlist listing: default and maximum entries fetched.
+_YTDLP_DEFAULT_PLAYLIST_END = 5
+_YTDLP_MAX_PLAYLIST_END = 50
+
+# agent-browser identities become Unix socket path parts.
+_BROWSER_IDENTITY_MAX_LENGTH = 20
+# web_search: result pages fetched by default, and the largest max_pages accepted.
+_WEB_SEARCH_DEFAULT_MAX_PAGES = 5
+_WEB_SEARCH_MAX_PAGES = 10
+# web_search timeouts: main search, metadata fallback after a timeout, weather retry.
+_WEB_SEARCH_TIMEOUT_SECONDS = 30
+_WEB_SEARCH_METADATA_FALLBACK_TIMEOUT_SECONDS = 12
+_WEB_SEARCH_WEATHER_RETRY_TIMEOUT_SECONDS = 20
+# Focused passages: range() stop offset when looking back for a "Table N" caption,
+# lines kept after a table anchor, and lines kept around other hits.
+_TABLE_CAPTION_SEARCH_STOP = 81
+_TABLE_PASSAGE_LINES_AFTER = 9
+_PASSAGE_LINES_BEFORE = 28
+_PASSAGE_LINES_AFTER = 15
+# Bounds for one focused passage, and how many hits per term are tried as window centers.
+_PASSAGE_CAP_MIN_CHARS = 2000
+_PASSAGE_CAP_MAX_CHARS = 8000
+_PASSAGE_WINDOWS_PER_TERM = 8
+# web_fetch batch: per-URL output bounds and the share of MAX_OUTPUT_CHARS kept for framing.
+_BATCH_ITEM_MIN_CHARS = 800
+_BATCH_ITEM_MAX_CHARS = 6000
+_BATCH_OUTPUT_RESERVE_CHARS = 1000
+# web_fetch: per-request timeout and overall wait.
+_WEB_FETCH_REQUEST_TIMEOUT_SECONDS = 10
+_WEB_FETCH_TIMEOUT_SECONDS = 30
+_FETCH_TITLE_MAX_CHARS = 300
+# Room left under MAX_OUTPUT_CHARS for headers and truncation notices.
+_OUTPUT_NOTICE_RESERVE_CHARS = 500
+_PDF_DOWNLOAD_TIMEOUT_SECONDS = 30
+# pdf_extract: wait for positioned-table and local-text evidence.
+_PDF_EVIDENCE_TIMEOUT_SECONDS = 30
+# youtube_tool max_results default and cap.
+_YOUTUBE_DEFAULT_MAX_RESULTS = 20
+_YOUTUBE_MAX_RESULTS = 50
+_YOUTUBE_COMMENTS_TIMEOUT_SECONDS = 45
+# YouTube Data API: HTTP request timeout and overall wait.
+_YOUTUBE_API_REQUEST_TIMEOUT_SECONDS = 15
+_YOUTUBE_API_TIMEOUT_SECONDS = 20
+_YTDLP_METADATA_TIMEOUT_SECONDS = 30
+_YTDLP_CHANNEL_TIMEOUT_SECONDS = 45
+_YTDLP_CHANNEL_SEARCH_TIMEOUT_SECONDS = 30
+# Entries searched when resolving a channel name.
+_CHANNEL_SEARCH_RESULTS = 10
+_SESSION_INFO_TIMEOUT_SECONDS = 20
+# Stale agent-browser process cleanup: SIGKILL wait and poll interval.
+_BROWSER_KILL_WAIT_SECONDS = 1.0
+_BROWSER_KILL_POLL_SECONDS = 0.02
+
+
 def _service_home() -> Path:
     """Return the account home even when a task overrides ``HOME``."""
 
@@ -74,7 +128,7 @@ def _browser_executable_candidates() -> list[Path]:
     return sorted(dict.fromkeys(candidates), reverse=True)
 
 
-def _bounded_browser_identity(value: str, *, max_length: int = 20) -> str:
+def _bounded_browser_identity(value: str, *, max_length: int = _BROWSER_IDENTITY_MAX_LENGTH) -> str:
     """Return an agent-browser identity safe for Unix socket paths."""
 
     safe = re.sub(r"[^A-Za-z0-9_.-]+", "-", str(value or "")).strip("-._")
@@ -308,7 +362,7 @@ class WebSearchTool:
         raw = content.strip()
         query = raw
         time_filter = None
-        max_pages = 5
+        max_pages = _WEB_SEARCH_DEFAULT_MAX_PAGES
         if raw.startswith("{"):
             try:
                 parsed = json.loads(raw)
@@ -318,7 +372,7 @@ class WebSearchTool:
                     if isinstance(tf, str) and tf.lower() in ("day", "week", "month", "year"):
                         time_filter = tf.lower()
                     mp = parsed.get("max_pages")
-                    if isinstance(mp, int) and 1 <= mp <= 10:
+                    if isinstance(mp, int) and 1 <= mp <= _WEB_SEARCH_MAX_PAGES:
                         max_pages = mp
             except json.JSONDecodeError:
                 pass
@@ -328,6 +382,7 @@ class WebSearchTool:
             from src.search_intent import inferred_search_publication_window
             time_filter = inferred_search_publication_window(query)
         loop = asyncio.get_running_loop()
+        search_started = time.monotonic()
         if progress_cb:
             await progress_cb({
                 "elapsed_s": 0,
@@ -340,7 +395,7 @@ class WebSearchTool:
                         None,
                         lambda: searxng_search_results(query, max_pages, **({'time_filter': time_filter} if time_filter else {})),
                     ),
-                    timeout=30,
+                    timeout=_WEB_SEARCH_TIMEOUT_SECONDS,
                 )
                 text, sources = _format_search_metadata(query, results)
             else:
@@ -354,7 +409,7 @@ class WebSearchTool:
                             return_sources=True,
                         ),
                     ),
-                    timeout=30,
+                    timeout=_WEB_SEARCH_TIMEOUT_SECONDS,
                 )
         except asyncio.TimeoutError:
             # Comprehensive search also downloads several result pages. A
@@ -369,7 +424,7 @@ class WebSearchTool:
                         None,
                         lambda: searxng_search_results(query, max_pages, **({'time_filter': time_filter} if time_filter else {})),
                     ),
-                    timeout=12,
+                    timeout=_WEB_SEARCH_METADATA_FALLBACK_TIMEOUT_SECONDS,
                 )
                 text, sources = _format_search_metadata(query, results)
                 if sources:
@@ -384,7 +439,7 @@ class WebSearchTool:
             except Exception:
                 pass
             return {
-                "error": f"web_search timed out after 30s: {query[:200]}",
+                "error": f"web_search timed out after {_WEB_SEARCH_TIMEOUT_SECONDS}s: {query[:200]}",
                 "exit_code": 1,
             }
         except Exception as e:
@@ -406,7 +461,7 @@ class WebSearchTool:
                             return_sources=True,
                         ),
                     ),
-                    timeout=20,
+                    timeout=_WEB_SEARCH_WEATHER_RETRY_TIMEOUT_SECONDS,
                 )
             except Exception:
                 pass
@@ -426,7 +481,7 @@ class WebSearchTool:
                     return weather
         if progress_cb:
             await progress_cb({
-                "elapsed_s": 30,
+                "elapsed_s": round(time.monotonic() - search_started, 1),
                 "tail": "Search completed; preparing sources.",
             })
         # Compact the complete report before the transport cap. Otherwise
@@ -499,14 +554,14 @@ class WebFetchTool:
         for anchor in anchors:
             table_start = None
             if len(re.findall(r"\b\d+(?:\.\d+)?\b", lines[anchor])) >= 4:
-                for candidate in range(anchor, max(-1, anchor - 81), -1):
+                for candidate in range(anchor, max(-1, anchor - _TABLE_CAPTION_SEARCH_STOP), -1):
                     if re.match(r"\s*Table\s+\d+", lines[candidate], re.IGNORECASE):
                         table_start = candidate
                         break
             interval = (
-                (table_start, min(len(lines), anchor + 9))
+                (table_start, min(len(lines), anchor + _TABLE_PASSAGE_LINES_AFTER))
                 if table_start is not None
-                else (max(0, anchor - 28), min(len(lines), anchor + 15))
+                else (max(0, anchor - _PASSAGE_LINES_BEFORE), min(len(lines), anchor + _PASSAGE_LINES_AFTER))
             )
             if interval not in windows:
                 windows.append(interval)
@@ -529,7 +584,7 @@ class WebFetchTool:
             # PDF table extraction can collapse a full page into one enormous
             # line. Bound each candidate so an earlier broad table cannot
             # consume the entire result before the exact matching table.
-            passage_cap = max(2000, min(8000, max_chars // 3))
+            passage_cap = max(_PASSAGE_CAP_MIN_CHARS, min(_PASSAGE_CAP_MAX_CHARS, max_chars // 3))
             if len(passage) > passage_cap:
                 # HTML-to-text can collapse an entire arXiv page into one line.
                 # Choose the densest term/numeric window instead of blindly
@@ -539,7 +594,7 @@ class WebFetchTool:
                 for term in terms:
                     term_low = term.casefold()
                     cursor = 0
-                    for _ in range(8):
+                    for _ in range(_PASSAGE_WINDOWS_PER_TERM):
                         position = passage_low.find(term_low, cursor)
                         if position < 0:
                             break
@@ -633,7 +688,7 @@ class WebFetchTool:
                 return await self.execute(json.dumps(request), child_ctx)
 
         results = await asyncio.gather(*(fetch_one(request) for request in requests))
-        per_item_cap = max(800, min(6000, (MAX_OUTPUT_CHARS - 1000) // len(results)))
+        per_item_cap = max(_BATCH_ITEM_MIN_CHARS, min(_BATCH_ITEM_MAX_CHARS, (MAX_OUTPUT_CHARS - _BATCH_OUTPUT_RESERVE_CHARS) // len(results)))
         sections: list[str] = []
         successful = 0
         summaries: list[dict[str, Any]] = []
@@ -751,7 +806,7 @@ class WebFetchTool:
         loop = asyncio.get_running_loop()
         try:
             def _fetch():
-                kwargs = {"timeout": 10}
+                kwargs = {"timeout": _WEB_FETCH_REQUEST_TIMEOUT_SECONDS}
                 try:
                     sig = inspect.signature(fetch_webpage_content)
                     if "max_bytes" in sig.parameters:
@@ -764,7 +819,7 @@ class WebFetchTool:
 
             result = await asyncio.wait_for(
                 loop.run_in_executor(None, _fetch),
-                timeout=30,
+                timeout=_WEB_FETCH_TIMEOUT_SECONDS,
             )
         except asyncio.TimeoutError:
             return {"error": f"web_fetch: timed out fetching {url}", "exit_code": 1}
@@ -802,11 +857,11 @@ class WebFetchTool:
         # never drop it. The title is untrusted, uncapped page content, so a
         # giant title ahead of the notice could push it out of range; keep the
         # notice first and cap the title as a second guard.
-        if len(title) > 300:
-            title = title[:300] + "..."
+        if len(title) > _FETCH_TITLE_MAX_CHARS:
+            title = title[:_FETCH_TITLE_MAX_CHARS] + "..."
         header = (f"# {title}\n" if title else "") + f"Source: {url}\n\n"
         if query:
-            text = self._focused_passages(text, query, MAX_OUTPUT_CHARS - len(header) - 500)
+            text = self._focused_passages(text, query, MAX_OUTPUT_CHARS - len(header) - _OUTPUT_NOTICE_RESERVE_CHARS)
         output = size_note + header + text
         if len(output) > MAX_OUTPUT_CHARS:
             output = output[:MAX_OUTPUT_CHARS] + (
@@ -999,8 +1054,8 @@ class PdfExtractTool:
                     f"reference entries {first}-{last}]\n"
                     + "\n\n".join(selected_entries)
                 )
-                if len(body) > MAX_OUTPUT_CHARS - 500:
-                    body = body[:MAX_OUTPUT_CHARS - 500] + "\n[...bibliography entries truncated]"
+                if len(body) > MAX_OUTPUT_CHARS - _OUTPUT_NOTICE_RESERVE_CHARS:
+                    body = body[:MAX_OUTPUT_CHARS - _OUTPUT_NOTICE_RESERVE_CHARS] + "\n[...bibliography entries truncated]"
                 return body
 
         wants_arxiv = bool(
@@ -1021,16 +1076,16 @@ class PdfExtractTool:
                     f"{len(entries)} arXiv/preprint entries]\n"
                     + "\n\n".join(entries)
                 )
-                if len(body) > MAX_OUTPUT_CHARS - 500:
-                    body = body[:MAX_OUTPUT_CHARS - 500] + "\n[...bibliography entries truncated]"
+                if len(body) > MAX_OUTPUT_CHARS - _OUTPUT_NOTICE_RESERVE_CHARS:
+                    body = body[:MAX_OUTPUT_CHARS - _OUTPUT_NOTICE_RESERVE_CHARS] + "\n[...bibliography entries truncated]"
                 return body
 
         body = "\n\n".join(
             f"[Local PDF bibliography evidence, page {page_number}]\n{text}"
             for page_number, text in ordered_pages
         )
-        if len(body) > MAX_OUTPUT_CHARS - 500:
-            body = body[:MAX_OUTPUT_CHARS - 500] + "\n[...bibliography text truncated]"
+        if len(body) > MAX_OUTPUT_CHARS - _OUTPUT_NOTICE_RESERVE_CHARS:
+            body = body[:MAX_OUTPUT_CHARS - _OUTPUT_NOTICE_RESERVE_CHARS] + "\n[...bibliography text truncated]"
         return body
 
     @staticmethod
@@ -1253,7 +1308,7 @@ class PdfExtractTool:
             response = _get_public_url(
                 url,
                 headers=headers,
-                timeout=30,
+                timeout=_PDF_DOWNLOAD_TIMEOUT_SECONDS,
                 max_bytes=WEB_FETCH_HARD_MAX_BYTES,
             )
             response.raise_for_status()
@@ -1786,8 +1841,8 @@ class PdfExtractTool:
             f"[Local PDF text evidence, page {page_number}]\n{text}"
             for _score, page_number, text in selected
         )
-        if len(body) > MAX_OUTPUT_CHARS - 500:
-            body = body[:MAX_OUTPUT_CHARS - 500] + "\n[...local PDF text truncated]"
+        if len(body) > MAX_OUTPUT_CHARS - _OUTPUT_NOTICE_RESERVE_CHARS:
+            body = body[:MAX_OUTPUT_CHARS - _OUTPUT_NOTICE_RESERVE_CHARS] + "\n[...local PDF text truncated]"
         return body
 
     async def execute(self, content: str, ctx: dict) -> dict:
@@ -1827,7 +1882,7 @@ class PdfExtractTool:
             try:
                 return await asyncio.wait_for(
                     loop.run_in_executor(None, self._positioned_table_evidence, url, query),
-                    timeout=30,
+                    timeout=_PDF_EVIDENCE_TIMEOUT_SECONDS,
                 )
             except Exception:
                 return ""
@@ -1910,7 +1965,7 @@ class PdfExtractTool:
                     loop.run_in_executor(
                         None, self._local_text_evidence, local_path, query
                     ),
-                    timeout=30,
+                    timeout=_PDF_EVIDENCE_TIMEOUT_SECONDS,
                 )
                 if text_evidence:
                     return {
@@ -1961,8 +2016,8 @@ class YouTubeTool:
 
         max_results = args.get("max_results")
         if not isinstance(max_results, int) or max_results <= 0:
-            max_results = 20
-        max_results = max(1, min(50, max_results))
+            max_results = _YOUTUBE_DEFAULT_MAX_RESULTS
+        max_results = max(1, min(_YOUTUBE_MAX_RESULTS, max_results))
 
         progress_cb = ctx.get("progress_cb") if isinstance(ctx, dict) else None
         if progress_cb:
@@ -2009,7 +2064,7 @@ class YouTubeTool:
             api_result = await self._comments_from_data_api(video_id, max_results)
             if api_result.get("success"):
                 return {"output": self._format_comments(api_result, url), "exit_code": 0, "untrusted_content": True}
-            comments_data = await fetch_youtube_comments(video_id, max_comments=max_results, timeout=45)
+            comments_data = await fetch_youtube_comments(video_id, max_comments=max_results, timeout=_YOUTUBE_COMMENTS_TIMEOUT_SECONDS)
             if not comments_data.get("success"):
                 api_error = api_result.get("error")
                 fallback_error = comments_data.get("error") or "unknown error"
@@ -2062,11 +2117,11 @@ class YouTubeTool:
 
         def _fetch() -> dict:
             req = urllib.request.Request(url, headers={"User-Agent": "odysseus-ui/1.0"})
-            with urllib.request.urlopen(req, timeout=15) as resp:
+            with urllib.request.urlopen(req, timeout=_YOUTUBE_API_REQUEST_TIMEOUT_SECONDS) as resp:
                 return json.loads(resp.read().decode("utf-8", errors="replace"))
 
         try:
-            data = await asyncio.wait_for(asyncio.to_thread(_fetch), timeout=20)
+            data = await asyncio.wait_for(asyncio.to_thread(_fetch), timeout=_YOUTUBE_API_TIMEOUT_SECONDS)
         except Exception as e:
             return {"success": False, "error": f"{type(e).__name__}: {e}", "comments": []}
 
@@ -2131,7 +2186,7 @@ class YouTubeTool:
         return output[:MAX_OUTPUT_CHARS] + ("\n\n[...truncated]" if len(output) > MAX_OUTPUT_CHARS else "")
 
     async def _metadata(self, url: str) -> dict:
-        result = await self._ytdlp_json(url, timeout=30)
+        result = await self._ytdlp_json(url, timeout=_YTDLP_METADATA_TIMEOUT_SECONDS)
         if not result.get("success"):
             return {"error": f"youtube_tool metadata: {result.get('error')}", "exit_code": 1, "untrusted_content": True}
         data = result["data"]
@@ -2146,7 +2201,7 @@ class YouTubeTool:
         ]
         return {"output": "\n".join(lines), "exit_code": 0, "untrusted_content": True}
 
-    async def _latest_channel_video(self, channel: str, *, max_results: int = 5) -> dict:
+    async def _latest_channel_video(self, channel: str, *, max_results: int = _YTDLP_DEFAULT_PLAYLIST_END) -> dict:
         original_channel = channel
         if channel.startswith("@"):
             channel = f"https://www.youtube.com/{channel}/videos"
@@ -2155,13 +2210,13 @@ class YouTubeTool:
                 channel = channel.rstrip("/") + "/videos"
         else:
             channel = f"https://www.youtube.com/{channel.strip('/')}/videos"
-        result = await self._ytdlp_json(channel, timeout=45, flat_playlist=True, playlist_end=max_results)
+        result = await self._ytdlp_json(channel, timeout=_YTDLP_CHANNEL_TIMEOUT_SECONDS, flat_playlist=True, playlist_end=max_results)
         if not result.get("success"):
             resolved_channel = await self._resolve_channel_from_search(original_channel)
             if resolved_channel:
                 retry = await self._ytdlp_json(
                     resolved_channel,
-                    timeout=45,
+                    timeout=_YTDLP_CHANNEL_TIMEOUT_SECONDS,
                     flat_playlist=True,
                     playlist_end=max_results,
                 )
@@ -2206,10 +2261,10 @@ class YouTubeTool:
         if not query:
             return ""
         result = await self._ytdlp_json(
-            f"ytsearch10:{query} official YouTube channel",
-            timeout=30,
+            f"ytsearch{_CHANNEL_SEARCH_RESULTS}:{query} official YouTube channel",
+            timeout=_YTDLP_CHANNEL_SEARCH_TIMEOUT_SECONDS,
             flat_playlist=True,
-            playlist_end=10,
+            playlist_end=_CHANNEL_SEARCH_RESULTS,
         )
         if not result.get("success"):
             return ""
@@ -2276,7 +2331,7 @@ class YouTubeTool:
         value = re.sub(r"[^a-z0-9]+", "", value)
         return value
 
-    async def _ytdlp_json(self, url: str, *, timeout: int, flat_playlist: bool = False, playlist_end: int = 5) -> dict:
+    async def _ytdlp_json(self, url: str, *, timeout: int, flat_playlist: bool = False, playlist_end: int = _YTDLP_DEFAULT_PLAYLIST_END) -> dict:
         binary = shutil.which("yt-dlp")
         if not binary:
             venv_binary = os.path.join(os.path.dirname(sys.executable), "yt-dlp")
@@ -2285,7 +2340,7 @@ class YouTubeTool:
             return {"success": False, "error": "yt-dlp not installed"}
         cmd = [binary, "--skip-download", "--no-warnings", "--js-runtimes", "node"]
         if flat_playlist:
-            playlist_end = max(1, min(50, int(playlist_end or 5)))
+            playlist_end = max(1, min(_YTDLP_MAX_PLAYLIST_END, int(playlist_end or _YTDLP_DEFAULT_PLAYLIST_END)))
             cmd.extend(["--flat-playlist", "--playlist-end", str(playlist_end), "--dump-single-json"])
         else:
             cmd.append("--dump-json")
@@ -2379,7 +2434,7 @@ class PrivateBrowserTool:
         raise ValueError("Model-authored browser batch is forbidden")
 
     def _timeout_seconds(self, args, *, action=""):
-        return 20
+        return _SESSION_INFO_TIMEOUT_SECONDS
 
     @staticmethod
     def _shopping_landing_hint(output: str) -> str:
@@ -2461,7 +2516,7 @@ class PrivateBrowserTool:
         if owned:
             process_lifecycle.terminate_identities(
                 sorted(owned, key=lambda identity: identity.pid, reverse=True),
-                steps=((signal.SIGKILL, 1.0),), poll_s=0.02,
+                steps=((signal.SIGKILL, _BROWSER_KILL_WAIT_SECONDS),), poll_s=_BROWSER_KILL_POLL_SECONDS,
             )
 
     @staticmethod
@@ -2512,7 +2567,7 @@ class PrivateBrowserTool:
                 continue
             if "agent-browser" in command_line:
                 sweep = process_lifecycle.terminate_identities(
-                    [seen.identity], steps=((signal.SIGKILL, 1.0),), poll_s=0.02,
+                    [seen.identity], steps=((signal.SIGKILL, _BROWSER_KILL_WAIT_SECONDS),), poll_s=_BROWSER_KILL_POLL_SECONDS,
                 )
                 if not sweep.survivors and not sweep.unverified:
                     with contextlib.suppress(FileNotFoundError, PermissionError, OSError):

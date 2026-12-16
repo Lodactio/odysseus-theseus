@@ -12,6 +12,9 @@ from email.utils import parseaddr
 from pathlib import Path
 
 
+_YIELD_SECONDS = 0.025
+
+
 @asynccontextmanager
 async def _invitation_lock(owner, sender, source_uid):
     """Serialize a series across pollers/workers, including detached instances.
@@ -44,7 +47,7 @@ async def _invitation_lock(owner, sender, source_uid):
             except OSError as exc:
                 if exc.errno not in {errno.EACCES, errno.EAGAIN, errno.EDEADLK}:
                     raise
-                await asyncio.sleep(0.025)
+                await asyncio.sleep(_YIELD_SECONDS)
         yield
     finally:
         os.close(fd)

@@ -3,6 +3,9 @@ import logging
 
 logger = logging.getLogger(__name__)
 
+_PLAN_MAX_CHARS = 8192
+
+
 class AskUserTool:
     async def execute(self, content, ctx):
         """
@@ -82,7 +85,7 @@ class UpdatePlanTool:
                 "exit_code": 1,
             }
 
-        plan = plan[:8192]
+        plan = plan[:_PLAN_MAX_CHARS]
         done = plan.count("- [x]") + plan.count("- [X]")
         total = done + plan.count("- [ ]")
         desc = f"update_plan: {done}/{total} done" if total else "update_plan"

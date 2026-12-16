@@ -8,10 +8,13 @@ from src.constants import DATA_DIR
 
 _TODO_DIR = os.path.join(DATA_DIR, "agent_todos")
 
+# Todo file names use at most this many characters of the session id.
+_SESSION_ID_MAX_CHARS = 120
+
 
 def _safe_session_id(value: str) -> str:
     value = value or "current"
-    return re.sub(r"[^A-Za-z0-9_.-]+", "_", value)[:120] or "current"
+    return re.sub(r"[^A-Za-z0-9_.-]+", "_", value)[:_SESSION_ID_MAX_CHARS] or "current"
 
 
 class TodoWriteTool:

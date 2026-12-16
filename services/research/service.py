@@ -12,6 +12,10 @@ from .research_handler import ResearchHandler
 _SOURCE_LINK_RE = re.compile(r"^\s*-\s*\[(?P<title>[^\]]*)\]\((?P<url>[^)]+)\)\s*$")
 
 
+# Default wall-clock budget for a research run.
+_DEFAULT_MAX_TIME_SECONDS = 300
+
+
 @dataclass
 class ResearchSource:
     """A source found during research."""
@@ -51,7 +55,7 @@ class ResearchService:
         topic: str,
         llm_endpoint: str,
         llm_model: str,
-        max_time: int = 300,
+        max_time: int = _DEFAULT_MAX_TIME_SECONDS,
         on_progress: Optional[Callable[[dict], None]] = None,
     ) -> ResearchResult:
         """
@@ -151,7 +155,7 @@ class ResearchService:
         topic: str,
         llm_endpoint: str,
         llm_model: str,
-        max_time: int = 300,
+        max_time: int = _DEFAULT_MAX_TIME_SECONDS,
     ) -> dict:
         """Start research in background. Returns task info."""
         return self.handler.start_research(

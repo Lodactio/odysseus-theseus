@@ -37,6 +37,10 @@ EMAIL_EVENT_UID_PREFIX = "odysseus-email-"
 _UNSET = object()
 
 
+_SQLITE_TIMEOUT_SECONDS = 10
+_PENDING_MESSAGES_LIMIT = 3
+
+
 class StaleSettlementOwner(RuntimeError):
     """The admitted owner generation or mailbox ownership no longer holds."""
 
@@ -120,7 +124,7 @@ class CalendarSettlement:
 
     @contextmanager
     def _transaction(self):
-        with closing(sqlite3.connect(self.path, timeout=10)) as conn:
+        with closing(sqlite3.connect(self.path, timeout=_SQLITE_TIMEOUT_SECONDS)) as conn:
             with conn:
                 conn.execute("BEGIN IMMEDIATE")
                 yield conn
@@ -133,7 +137,7 @@ class CalendarSettlement:
         ).fetchone()
 
     def exists(self) -> bool:
-        with closing(sqlite3.connect(self.path, timeout=10)) as conn:
+        with closing(sqlite3.connect(self.path, timeout=_SQLITE_TIMEOUT_SECONDS)) as conn:
             return self._row(conn) is not None
 
     def persist(self, payloads: list[dict], uid: str):
@@ -236,7 +240,7 @@ class CalendarSettlement:
             return True
 
     def status(self):
-        with closing(sqlite3.connect(self.path, timeout=10)) as conn:
+        with closing(sqlite3.connect(self.path, timeout=_SQLITE_TIMEOUT_SECONDS)) as conn:
             row = self._row(conn)
             if not row:
                 return False, 0
@@ -301,9 +305,9 @@ class CalendarSettlement:
         return created_count, done, recovery
 
 
-def pending_messages(path, owner: str | None, account_id: str | None, limit: int = 3):
+def pending_messages(path, owner: str | None, account_id: str | None, limit: int = _PENDING_MESSAGES_LIMIT):
     """Select due work even when its original email is no longer in IMAP."""
-    with closing(sqlite3.connect(path, timeout=10)) as conn:
+    with closing(sqlite3.connect(path, timeout=_SQLITE_TIMEOUT_SECONDS)) as conn:
         return [row[0] for row in conn.execute(
             "SELECT message_id FROM email_calendar_extractions "
             "WHERE owner=? AND settlement_account_id=? AND settlement_state='pending' "

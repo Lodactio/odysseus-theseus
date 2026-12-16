@@ -12,9 +12,22 @@ import os
 import re
 from typing import Any, Dict, List, Optional
 
+from services.memory.skill_lifecycle import SKILL_STATUS_DRAFT, SKILL_STATUS_PUBLISHED
 from src.tools._common import _parse_tool_args
 
 logger = logging.getLogger(__name__)
+
+_SKILL_SEARCH_MAX_RESULTS = 5
+# Task name derived from the prompt when no name is given
+_TASK_NAME_FROM_PROMPT_CHARS = 50
+_OPENAPI_FETCH_TIMEOUT_SECONDS = 15
+_ENDPOINT_SUMMARY_CHARS = 140
+_MAX_LISTED_ENDPOINTS = 200
+# Percent-decoding passes before an app_api path must be stable
+_MAX_PATH_UNQUOTE_PASSES = 3
+_APP_API_CALL_TIMEOUT_SECONDS = 60
+# Response body returned to the model
+_APP_API_PREVIEW_CHARS = 4000
 
 
 # ---------------------------------------------------------------------------
@@ -50,7 +63,7 @@ async def do_manage_skills(content: str, owner: Optional[str] = None) -> Dict:
     if not action:
         return {"error": "action is required (list|view|view_ref|add|edit|patch|publish|delete|search)", "exit_code": 1}
     from services.memory.skills import SkillsManager
-    from services.memory.skill_format import Skill, slugify
+    from services.memory.skill_format import DEFAULT_SKILL_CONFIDENCE, Skill, slugify
     from src.constants import DATA_DIR
     sm = SkillsManager(DATA_DIR)
 
@@ -61,8 +74,8 @@ async def do_manage_skills(content: str, owner: Optional[str] = None) -> Dict:
         all_skills = sm.load(owner=owner)
         if not all_skills:
             return {"results": "No skills yet. Create one with action='add'."}
-        published = [s for s in all_skills if s.get("status") == "published"]
-        drafts = [s for s in all_skills if s.get("status") == "draft"]
+        published = [s for s in all_skills if s.get("status") == SKILL_STATUS_PUBLISHED]
+        drafts = [s for s in all_skills if s.get("status") == SKILL_STATUS_DRAFT]
         lines = []
         if published:
             lines.append("## Published")
@@ -110,7 +123,7 @@ async def do_manage_skills(content: str, owner: Optional[str] = None) -> Dict:
         # into chat context. The automatic audit promotes passing skills.
         _status_arg = args.get("status")
         if not _status_arg:
-            _status_arg = "draft"
+            _status_arg = SKILL_STATUS_DRAFT
         entry = sm.add_skill(
             name=args.get("name"),
             description=(args.get("description") or args.get("title") or "").strip(),
@@ -126,7 +139,7 @@ async def do_manage_skills(content: str, owner: Optional[str] = None) -> Dict:
             verification=args.get("verification") or [],
             status=_status_arg,
             version=args.get("version") or "1.0.0",
-            confidence=args.get("confidence", 0.8),
+            confidence=args.get("confidence", DEFAULT_SKILL_CONFIDENCE),
             source=args.get("source", "learned"),
             teacher_model=args.get("teacher_model"),
             owner=owner,
@@ -146,7 +159,7 @@ async def do_manage_skills(content: str, owner: Optional[str] = None) -> Dict:
         except Exception:
             logger.debug("skill_added event dispatch failed", exc_info=True)
         verify_hint = ""
-        if entry.get("status") == "draft":
+        if entry.get("status") == SKILL_STATUS_DRAFT:
             verify_hint = (
                 "\n\nThis skill is a DRAFT. Run through the procedure once to verify, "
                 f"then publish with action='publish', name='{entry['name']}'."
@@ -216,7 +229,7 @@ async def do_manage_skills(content: str, owner: Optional[str] = None) -> Dict:
         match = next((s for s in all_skills if s.get("name") == name), None)
         if not match:
             return {"error": f"Skill {name!r} not found", "exit_code": 1}
-        updates = {"status": "published"}
+        updates = {"status": SKILL_STATUS_PUBLISHED}
         if args.get("confidence") is not None:
             updates["confidence"] = max(0.0, min(1.0, float(args["confidence"])))
         if not sm.update_skill(name, updates, owner=owner):
@@ -233,7 +246,7 @@ async def do_manage_skills(content: str, owner: Optional[str] = None) -> Dict:
         query = (args.get("query") or "").strip()
         if not query:
             return {"error": "query is required for search", "exit_code": 1}
-        results = sm.get_relevant_skills(query, sm.load(owner=owner), max_items=5)
+        results = sm.get_relevant_skills(query, sm.load(owner=owner), max_items=_SKILL_SEARCH_MAX_RESULTS)
         if not results:
             return {"results": "No matching skills found."}
         lines = []
@@ -512,7 +525,7 @@ async def do_manage_tasks(content: str, owner: Optional[str] = None) -> Dict:
             task_id = str(_uuid.uuid4())
             # Guard each fallback with `or`: args.get("prompt", default) returns
             # None when the key is present but null, and None[:50] raises.
-            name = args.get("name") or (args.get("prompt") or args.get("action_name") or "Task")[:50]
+            name = args.get("name") or (args.get("prompt") or args.get("action_name") or "Task")[:_TASK_NAME_FROM_PROMPT_CHARS]
             from src.agent_runtime.authority import seal_task_authority
 
             task = ScheduledTask(
@@ -867,7 +880,7 @@ async def do_app_api(content: str, owner: Optional[str] = None) -> Dict:
         # `filter` keyword (substring match on path or summary).
         kw = (args.get("filter") or "").lower()
         try:
-            async with httpx.AsyncClient(timeout=15) as client:
+            async with httpx.AsyncClient(timeout=_OPENAPI_FETCH_TIMEOUT_SECONDS) as client:
                 resp = await client.get(f"{base}/openapi.json",
                                         headers=_internal_headers())
                 data = resp.json()
@@ -890,7 +903,7 @@ async def do_app_api(content: str, owner: Optional[str] = None) -> Dict:
                     continue
                 summary = (op or {}).get("summary") or (op or {}).get("description") or ""
                 if isinstance(summary, str):
-                    summary = summary.strip().split("\n")[0][:140]
+                    summary = summary.strip().split("\n")[0][:_ENDPOINT_SUMMARY_CHARS]
                 if kw and kw not in path.lower() and kw not in (summary or "").lower():
                     continue
                 rows.append({"method": method.upper(), "path": path, "summary": summary})
@@ -898,13 +911,13 @@ async def do_app_api(content: str, owner: Optional[str] = None) -> Dict:
         if not rows:
             return {"output": f"No endpoints match filter {kw!r}." if kw else "No endpoints found.", "exit_code": 0}
         lines = [f"{len(rows)} endpoint(s)" + (f" matching {kw!r}" if kw else "") + ":"]
-        for r in rows[:200]:
+        for r in rows[:_MAX_LISTED_ENDPOINTS]:
             line = f"  {r['method']:6s} {r['path']}"
             if r["summary"]:
                 line += f"  — {r['summary']}"
             lines.append(line)
-        if len(rows) > 200:
-            lines.append(f"  ...({len(rows) - 200} more — filter to narrow)")
+        if len(rows) > _MAX_LISTED_ENDPOINTS:
+            lines.append(f"  ...({len(rows) - _MAX_LISTED_ENDPOINTS} more — filter to narrow)")
         return {"output": "\n".join(lines), "endpoints": rows, "exit_code": 0}
 
     # action == "call"
@@ -920,7 +933,7 @@ async def do_app_api(content: str, owner: Optional[str] = None) -> Dict:
         return {"error": f"Invalid app_api path: {raw_path}", "exit_code": 1}
     # Iteratively percent-decode to detect single/double-encoded traversal or slashes.
     decoded = raw_path
-    for _ in range(3):
+    for _ in range(_MAX_PATH_UNQUOTE_PASSES):
         nxt = unquote(decoded)
         if nxt == decoded:
             break
@@ -986,7 +999,7 @@ async def do_app_api(content: str, owner: Optional[str] = None) -> Dict:
     headers = {**_internal_headers(owner=owner), "Content-Type": "application/json"}
 
     try:
-        async with httpx.AsyncClient(timeout=60) as client:
+        async with httpx.AsyncClient(timeout=_APP_API_CALL_TIMEOUT_SECONDS) as client:
             resp = await client.request(
                 method, f"{base}{path}",
                 json=body if body is not None and method in ("POST", "PUT", "PATCH") else None,
@@ -997,11 +1010,11 @@ async def do_app_api(content: str, owner: Optional[str] = None) -> Dict:
         try:
             payload = resp.json()
             preview = json.dumps(payload, indent=2, default=str)
-            if len(preview) > 4000:
-                preview = preview[:4000] + "\n... (truncated)"
+            if len(preview) > _APP_API_PREVIEW_CHARS:
+                preview = preview[:_APP_API_PREVIEW_CHARS] + "\n... (truncated)"
         except Exception:
             payload = None
-            preview = (resp.text or "")[:4000]
+            preview = (resp.text or "")[:_APP_API_PREVIEW_CHARS]
         if resp.status_code >= 400:
             return {
                 "error": f"{method} {path} -> HTTP {resp.status_code}",

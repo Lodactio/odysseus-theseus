@@ -16,6 +16,21 @@ logger = logging.getLogger(__name__)
 _SEARCH_QUERY_HISTORY_TURNS = 4
 _SEARCH_QUERY_HISTORY_TURN_CHARS = 500
 
+_SEARCH_QUERY_MAX_CHARS = 200
+_GENERATED_SEARCH_QUERY_MAX_CHARS = 150
+_SEARCH_QUERY_TEMPERATURE = 0.1
+_SEARCH_QUERY_MAX_TOKENS = 50
+_SEARCH_QUERY_TIMEOUT_SECONDS = 15
+# Memory retrieval relevance gates: a memory needs this much vector or keyword
+# match to be considered, and this final score to be kept.
+_HYBRID_RETRIEVE_DEFAULT_K = 5
+_MIN_VECTOR_SCORE = 0.20
+_MIN_KEYWORD_SCORE = 0.08
+_MIN_FINAL_SCORE = 0.12
+_MAX_RAG_CONTEXT_CHARS = 10000
+# Skip URL fetching for long or link-heavy pastes.
+_URL_FETCH_MAX_MESSAGE_CHARS = 2000
+_URL_FETCH_MAX_URLS = 3
 
 def _search_query_messages(message: str, history: List[Any]) -> List[Dict[str, str]]:
     """Build the query extraction prompt, with recent turns to resolve references.
@@ -65,7 +80,7 @@ def _search_query_messages(message: str, history: List[Any]) -> List[Dict[str, s
     ]
 
 
-def _clean_search_query(query: str, max_len: int = 200) -> str:
+def _clean_search_query(query: str, max_len: int = _SEARCH_QUERY_MAX_CHARS) -> str:
     """Strip fenced code blocks from a search query while preserving inline
     code text.
 
@@ -213,7 +228,7 @@ class ChatProcessor:
             text,
         ))
 
-    def _hybrid_retrieve(self, message: str, mem_entries: list, k: int = 5) -> list:
+    def _hybrid_retrieve(self, message: str, mem_entries: list, k: int = _HYBRID_RETRIEVE_DEFAULT_K) -> list:
         """Retrieve memories relevant to the message.
 
         Uses BM25-style keyword scoring + optional vector similarity.
@@ -304,15 +319,15 @@ class ChatProcessor:
 
             # Gate: need real relevance, not just recency
             if has_vector:
-                if vs < 0.20 and kw_norm < 0.08:
+                if vs < _MIN_VECTOR_SCORE and kw_norm < _MIN_KEYWORD_SCORE:
                     continue
                 final = (0.55 * vs) + (0.40 * kw_norm) + (0.05 * recency)
             else:
-                if kw_norm < 0.08:
+                if kw_norm < _MIN_KEYWORD_SCORE:
                     continue
                 final = (0.95 * kw_norm) + (0.05 * recency)
 
-            if final > 0.12:
+            if final > _MIN_FINAL_SCORE:
                 scored.append((final, mem))
 
         scored.sort(key=lambda x: x[0], reverse=True)
@@ -449,8 +464,8 @@ class ChatProcessor:
                         rag_content = "Relevant documents:\n\n" + "\n\n---\n\n".join(
                             f"[{s['filename']}]\n{r['document']}" for s, r in zip(rag_sources, relevant)
                         )
-                        if len(rag_content) > 10000:
-                            rag_content = rag_content[:10000] + "\n[Truncated]"
+                        if len(rag_content) > _MAX_RAG_CONTEXT_CHARS:
+                            rag_content = rag_content[:_MAX_RAG_CONTEXT_CHARS] + "\n[Truncated]"
                         preface.append(untrusted_context_message(
                             "retrieved documents",
                             rag_content,
@@ -479,9 +494,9 @@ class ChatProcessor:
                             [] if incognito else getattr(session, "history", None) or [],
                         ),
                         headers=t_headers,
-                        temperature=0.1,
-                        max_tokens=50,
-                        timeout=15,
+                        temperature=_SEARCH_QUERY_TEMPERATURE,
+                        max_tokens=_SEARCH_QUERY_MAX_TOKENS,
+                        timeout=_SEARCH_QUERY_TIMEOUT_SECONDS,
                         thinking_mode="off",
                     )
                     # Models without a reasoning parser put thinking in the content.
@@ -506,7 +521,7 @@ class ChatProcessor:
                 # neither the generated query nor the first-line fallback leaks
                 # fences or backticks into the search call. No-op on clean
                 # generated queries; collapses to "" when the query is all code.
-                search_query = _clean_search_query(search_query, max_len=150)
+                search_query = _clean_search_query(search_query, max_len=_GENERATED_SEARCH_QUERY_MAX_CHARS)
 
                 if search_query:
                     # Execute web search using the final selected query
@@ -526,7 +541,7 @@ class ChatProcessor:
         # blog post, not a "summarize this URL" request).
         urls = extract_urls(message)
         non_yt_urls = [u for u in urls if not is_youtube_url(u)]
-        skip_url_fetch = len(message) > 2000 or len(non_yt_urls) > 3
+        skip_url_fetch = len(message) > _URL_FETCH_MAX_MESSAGE_CHARS or len(non_yt_urls) > _URL_FETCH_MAX_URLS
         if not skip_url_fetch:
             for url in non_yt_urls:
                 try:

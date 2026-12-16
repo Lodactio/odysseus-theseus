@@ -15,7 +15,7 @@ import httpx
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
-from services.memory.skill_format import slugify
+from services.memory.skill_format import DEFAULT_SKILL_CONFIDENCE, slugify
 from services.memory.skills import SkillsManager
 from src.auth_helpers import get_current_user
 from services.skills import evaluation as _evaluation
@@ -39,6 +39,10 @@ _verdict_efficiency = _evaluation.verdict_efficiency
 # Implementations receive current collaborators through _audit_dependencies.
 
 
+_DEFAULT_AUDIT_MAX_SKILLS = 8
+_RELEVANT_SKILLS_LIMIT = 10
+
+
 class SkillAddRequest(BaseModel):
     # New schema (preferred)
     name: Optional[str] = Field(None, max_length=80)
@@ -54,7 +58,7 @@ class SkillAddRequest(BaseModel):
     verification: List[str] = Field(default_factory=list)
     status: str = "draft"
     version: str = "1.0.0"
-    confidence: float = 0.8
+    confidence: float = DEFAULT_SKILL_CONFIDENCE
     # Manual adds via this endpoint are human-authored → "user", which exempts
     # them from auto-dedup and cap-eviction in add_skill. (The agent's own
     # skill writes go through do_manage_skills with source="learned".)
@@ -252,7 +256,7 @@ def _resolve_audit_models(owner=None, model_spec=None, endpoint_url=None):
 
 async def run_scheduled_skill_audit(skills_manager: SkillsManager,
                                     owner: Optional[str] = None,
-                                    max_skills: int = 8) -> dict:
+                                    max_skills: int = _DEFAULT_AUDIT_MAX_SKILLS) -> dict:
     return await _audit_workflow.run_scheduled_skill_audit(
         skills_manager, owner, max_skills, deps=_audit_dependencies(),
     )
@@ -870,7 +874,7 @@ def setup_skills_routes(skills_manager: SkillsManager) -> APIRouter:
             raise HTTPException(400, "query is required")
         user = _owner(request)
         skills = skills_manager.load(owner=user)
-        results = skills_manager.get_relevant_skills(query, skills, max_items=10)
+        results = skills_manager.get_relevant_skills(query, skills, max_items=_RELEVANT_SKILLS_LIMIT)
         return {"skills": results, "query": query, "count": len(results)}
 
     return router

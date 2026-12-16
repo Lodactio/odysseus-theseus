@@ -12,6 +12,10 @@ from src.constants import VAULT_FILE
 from src.tools._common import _parse_tool_args
 
 
+_MAX_ERROR_CHARS = 300
+_MAX_SEARCH_RESULTS = 20
+
+
 def _load_vault_config() -> Dict:
     """Load Vaultwarden config from data/vault.json (decrypting and migrating legacy plaintext)."""
     from pathlib import Path
@@ -68,7 +72,7 @@ async def do_vault_search(content: str, owner: Optional[str] = None) -> Dict:
 
     stdout, stderr, rc = await _run_bw(["list", "items", "--search", query], session=session)
     if rc != 0:
-        return {"error": f"bw failed: {stderr[:300]}", "exit_code": 1}
+        return {"error": f"bw failed: {stderr[:_MAX_ERROR_CHARS]}", "exit_code": 1}
 
     try:
         items = json.loads(stdout)
@@ -83,7 +87,7 @@ async def do_vault_search(content: str, owner: Optional[str] = None) -> Dict:
         return {"output": f"No vault items match '{query}'.", "exit_code": 0}
 
     lines = [f"Found {len(items)} item(s) matching '{query}':"]
-    for it in items[:20]:
+    for it in items[:_MAX_SEARCH_RESULTS]:
         item_id = it.get("id", "?")
         name = it.get("name", "?")
         login = it.get("login") or {}
@@ -120,7 +124,7 @@ async def do_vault_get(content: str, owner: Optional[str] = None) -> Dict:
 
     stdout, stderr, rc = await _run_bw(["get", "item", item_id], session=session)
     if rc != 0:
-        return {"error": f"bw failed: {stderr[:300]}", "exit_code": 1}
+        return {"error": f"bw failed: {stderr[:_MAX_ERROR_CHARS]}", "exit_code": 1}
 
     try:
         item = json.loads(stdout)
@@ -172,7 +176,7 @@ async def do_vault_unlock(content: str, owner: Optional[str] = None) -> Dict:
     # can expose argv to other users; stdin keeps the secret out of `ps`.
     stdout, stderr, rc = await _run_bw(["unlock", "--raw"], input_text=master_password + "\n")
     if rc != 0:
-        return {"error": f"Unlock failed: {stderr[:300]}", "exit_code": 1}
+        return {"error": f"Unlock failed: {stderr[:_MAX_ERROR_CHARS]}", "exit_code": 1}
 
     session = stdout.strip()
     if not session:

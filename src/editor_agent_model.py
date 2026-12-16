@@ -40,6 +40,14 @@ DEFAULT_LOCAL_MODEL = "Qwen/Qwen3.5-9B"
 DEFAULT_CAPTION_BASE = ""
 DEFAULT_CAPTION_MODEL = "Qwen/Qwen3.5-9B"
 
+# Editor agent model calls: output budgets and timeouts.
+_DEFAULT_MAX_TOKENS = 1024
+_CAPTION_MAX_TOKENS = 200
+_SELF_CHECK_MAX_TOKENS = 140
+_PROBE_TIMEOUT_SECONDS = 3.0
+_GENERATION_TIMEOUT_SECONDS = 90.0
+_SELF_CHECK_TIMEOUT_SECONDS = 30.0
+
 # Served-model-id cache per base (populated on first use). The local servers 400
 # with "Failed to load model" when asked for an id they do not serve (e.g. the
 # client's default "Qwen3.5-9B-MLX-8bit", or a stale caption model), so we
@@ -184,7 +192,7 @@ async def _post_chat(
     messages: List[dict],
     headers: Optional[dict],
     timeout: float,
-    max_tokens: int = 1024,
+    max_tokens: int = _DEFAULT_MAX_TOKENS,
     response_format: Optional[dict] = None,
 ) -> Optional[str]:
     if not base or not model:
@@ -219,7 +227,7 @@ async def _post_chat(
         return None
 
 
-async def _served_models(base: str, timeout: float = 3.0) -> set:
+async def _served_models(base: str, timeout: float = _PROBE_TIMEOUT_SECONDS) -> set:
     """Return the set of model ids a base serves (cached; empty on failure)."""
     if not base:
         return set()
@@ -261,7 +269,7 @@ async def _resolve_model(base: str, requested: str, fallback: str) -> str:
     return requested or fallback
 
 
-async def caption_image(data_url: str, owner: Optional[str] = None, timeout: float = 90.0) -> Optional[str]:
+async def caption_image(data_url: str, owner: Optional[str] = None, timeout: float = _GENERATION_TIMEOUT_SECONDS) -> Optional[str]:
     if not isinstance(data_url, str) or not data_url.startswith("data:image/"):
         return None
     messages = [
@@ -277,7 +285,7 @@ async def caption_image(data_url: str, owner: Optional[str] = None, timeout: flo
     if not base:
         return None
     model = await _resolve_model(base, caption_model(), local_model())
-    return await _post_chat(base, model, messages, None, timeout, max_tokens=200)
+    return await _post_chat(base, model, messages, None, timeout, max_tokens=_CAPTION_MAX_TOKENS)
 
 
 _DONE_RE = re.compile(r"^\s*DONE\b", re.I)
@@ -301,7 +309,7 @@ async def self_check(
     prompt: str,
     model: Optional[str] = None,
     owner: Optional[str] = None,
-    timeout: float = 30.0,
+    timeout: float = _SELF_CHECK_TIMEOUT_SECONDS,
 ) -> Dict[str, Any]:
     """Same-origin VL self-check: compare BEFORE vs AFTER against the intent.
 
@@ -331,7 +339,7 @@ async def self_check(
             {"type": "image_url", "image_url": {"url": after}},
         ],
     }]
-    text = await _post_chat(base, mdl, messages, None, timeout, max_tokens=140)
+    text = await _post_chat(base, mdl, messages, None, timeout, max_tokens=_SELF_CHECK_MAX_TOKENS)
     if not text:
         return {"done": True, "issues": [], "retry_hint": "",
                 "reason": "unavailable", "text": "DONE"}
@@ -596,7 +604,7 @@ async def plan_with_editor_agent(
     messages: List[dict],
     owner: Optional[str] = None,
     override: Optional[str] = None,
-    timeout: float = 90.0,
+    timeout: float = _GENERATION_TIMEOUT_SECONDS,
     response_format: Optional[dict] = None,
 ) -> Optional[Tuple[str, str, str]]:
     """Return (raw_plan_text, model_used, source) or None.
@@ -702,7 +710,7 @@ async def list_editor_agent_models(owner: Optional[str] = None) -> List[Dict[str
 _PROBE: Dict[str, bool] = {}
 
 
-def probe_models(base: str, timeout: float = 3.0) -> bool:
+def probe_models(base: str, timeout: float = _PROBE_TIMEOUT_SECONDS) -> bool:
     try:
         with httpx.Client(timeout=timeout) as client:
             resp = client.get(str(base).rstrip("/") + "/models")

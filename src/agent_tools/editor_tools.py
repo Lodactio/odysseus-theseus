@@ -67,6 +67,25 @@ _AI_OPS = {
 }
 _PLACE_OP = "layers.placeImage"
 
+# Border band left out of the instruction-mode difference mask.
+_INSTRUCTION_EDGE_EXCLUDE_PX = 3
+# Layer placement: bridge wait and HTTP timeout.
+_PLACE_LAYER_WAIT_SECONDS = 60
+_PLACE_LAYER_TIMEOUT_SECONDS = 90
+# Selection-mask and screenshot bridge commands: wait and HTTP timeout.
+_BRIDGE_COMMAND_WAIT_SECONDS = 30
+_BRIDGE_COMMAND_HTTP_TIMEOUT_SECONDS = 45
+_RUN_COMMAND_DEFAULT_WAIT_SECONDS = 60
+_COMMAND_SUMMARY_MAX_CHARS = 4000
+# A result whose non-transparent share is below this is treated as blank.
+_BLANK_ALPHA_FRACTION = 0.001
+# Grounding-box masks are dilated by this fraction of the box size.
+_MASK_BOX_PAD_FRACTION = 0.15
+_GROUNDING_TIMEOUT_SECONDS = 90
+_IMAGE_FETCH_TIMEOUT_SECONDS = 60
+_DEFAULT_UPSCALE_SCALE = 2
+_DEFAULT_DENOISE_STRENGTH = 0.5
+
 
 def _parse(content: Any) -> Dict[str, Any]:
     raw = content if isinstance(content, str) else json.dumps(content or {})
@@ -213,16 +232,16 @@ async def _place_layer(data_url: str, name: str, owner: Optional[str], session: 
         if mode == "instruction":
             # Exclude a thin edge band from the client difference mask: full-frame
             # regenerations can shift pixels along the border.
-            params["edgeExcludePx"] = 3
+            params["edgeExcludePx"] = _INSTRUCTION_EDGE_EXCLUDE_PX
     payload = {
         "session": session,
         "op": _PLACE_OP,
         "params": params,
         "wait": True,
-        "timeout": 60,
+        "timeout": _PLACE_LAYER_WAIT_SECONDS,
     }
     try:
-        data = await _post("/api/editor/bridge/command", payload, owner, timeout=90)
+        data = await _post("/api/editor/bridge/command", payload, owner, timeout=_PLACE_LAYER_TIMEOUT_SECONDS)
         return bool(data.get("ok") is True and data.get("completed", True) is not False)
     except Exception as exc:  # pragma: no cover - defensive
         logger.warning("editor layer placement failed: %s", exc)
@@ -240,10 +259,10 @@ async def _fetch_selection_mask(owner: Optional[str], session: str) -> Optional[
         "op": "selection.exportMask",
         "params": {},
         "wait": True,
-        "timeout": 30,
+        "timeout": _BRIDGE_COMMAND_WAIT_SECONDS,
     }
     try:
-        data = await _post("/api/editor/bridge/command", payload, owner, timeout=45)
+        data = await _post("/api/editor/bridge/command", payload, owner, timeout=_BRIDGE_COMMAND_HTTP_TIMEOUT_SECONDS)
     except Exception as exc:  # pragma: no cover - defensive
         logger.warning("editor selection mask fetch failed: %s", exc)
         return None
@@ -281,12 +300,12 @@ def _image_is_blank(data_url: str) -> bool:
             alpha = im.convert("RGBA").getchannel("A")
             hist = alpha.histogram()
             total = sum(hist)
-            return total > 0 and (sum(hist[1:]) / total) < 0.001
+            return total > 0 and (sum(hist[1:]) / total) < _BLANK_ALPHA_FRACTION
     except Exception:
         return False
 
 
-def _rect_mask_data_url(image_data_url: str, box: List[float], *, pad_frac: float = 0.15) -> Optional[str]:
+def _rect_mask_data_url(image_data_url: str, box: List[float], *, pad_frac: float = _MASK_BOX_PAD_FRACTION) -> Optional[str]:
     """Build a rectangular mask data URL from a [x1,y1,x2,y2] box, dilated.
 
     Used when the grounding detector finds an object but SAM returns an empty
@@ -313,7 +332,7 @@ def _rect_mask_data_url(image_data_url: str, box: List[float], *, pad_frac: floa
 async def _ground_box(owner: Optional[str], image_data_url: str, label: str) -> Optional[List[float]]:
     """Use the in-app grounding detector (OWL-ViT via /api/image/mask) for a box."""
     try:
-        data = await _post("/api/image/mask", {"image": image_data_url, "text": label}, owner, timeout=90)
+        data = await _post("/api/image/mask", {"image": image_data_url, "text": label}, owner, timeout=_GROUNDING_TIMEOUT_SECONDS)
     except Exception as exc:  # pragma: no cover - defensive
         logger.warning("editor grounding box failed: %s", exc)
         return None
@@ -400,7 +419,7 @@ class RunEditorCommandTool:
             "op": op,
             "params": params,
             "wait": wait,
-            "timeout": float(args.get("timeout") or 60),
+            "timeout": float(args.get("timeout") or _RUN_COMMAND_DEFAULT_WAIT_SECONDS),
         }
         try:
             data = await _post("/api/editor/bridge/command", payload, ctx.get("owner"))
@@ -425,7 +444,7 @@ class RunEditorCommandTool:
         result = data.get("result")
         summary = json.dumps({"ok": ok, "status": status, "error": data.get("error"), "result": result}, ensure_ascii=False)
         return f"run_editor_command: {op}", {
-            "output": summary[:4000],
+            "output": summary[:_COMMAND_SUMMARY_MAX_CHARS],
             "result": result,
             "screenshot": data.get("screenshot"),
             "status": status,
@@ -445,10 +464,10 @@ class GetEditorScreenshotTool:
             "op": "screenshot",
             "params": {},
             "wait": True,
-            "timeout": float(args.get("timeout") or 30),
+            "timeout": float(args.get("timeout") or _BRIDGE_COMMAND_WAIT_SECONDS),
         }
         try:
-            data = await _post("/api/editor/bridge/command", payload, ctx.get("owner"), timeout=45)
+            data = await _post("/api/editor/bridge/command", payload, ctx.get("owner"), timeout=_BRIDGE_COMMAND_HTTP_TIMEOUT_SECONDS)
         except Exception as exc:
             return "get_editor_screenshot: error", {"error": f"get_editor_screenshot failed: {exc}", "exit_code": 1}
         result = data.get("result") if isinstance(data.get("result"), dict) else {}
@@ -489,7 +508,7 @@ class AiEditImageTool:
             if not _image_reference_path(ref_path):
                 return "ai_edit_image: invalid image", {"error": "Invalid image reference.", "exit_code": 1}
             try:
-                async with httpx.AsyncClient(timeout=60, follow_redirects=False) as client:
+                async with httpx.AsyncClient(timeout=_IMAGE_FETCH_TIMEOUT_SECONDS, follow_redirects=False) as client:
                     resp = await client.get(f"{_INTERNAL_BASE}{ref_path}", headers=_internal_headers(owner))
                     resp.raise_for_status()
                     if not resp.headers.get("content-type", "").lower().startswith("image/"):
@@ -515,9 +534,9 @@ class AiEditImageTool:
         mask_used = False
         place_mode: Optional[str] = None
         if op == "upscale":
-            payload["scale"] = int(args.get("scale") or 2)
+            payload["scale"] = int(args.get("scale") or _DEFAULT_UPSCALE_SCALE)
         elif op == "denoise":
-            payload["strength"] = float(args.get("strength") or 0.5)
+            payload["strength"] = float(args.get("strength") or _DEFAULT_DENOISE_STRENGTH)
         elif op in ("inpaint", "generative"):
             payload["prompt"] = str(args.get("prompt") or "").strip()
             if model_choice:
@@ -541,7 +560,7 @@ class AiEditImageTool:
                     # box mask around the matching object.
                     box = await _ground_box(owner, image, _mask_label(args, payload["prompt"]))
                     if box:
-                        candidate = _rect_mask_data_url(image, box, pad_frac=0.15)
+                        candidate = _rect_mask_data_url(image, box, pad_frac=_MASK_BOX_PAD_FRACTION)
                         if candidate and _mask_white_fraction(candidate) >= _MIN_MASK_FRACTION:
                             mask = candidate
                 if mask:

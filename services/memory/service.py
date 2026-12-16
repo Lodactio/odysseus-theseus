@@ -11,6 +11,10 @@ from src.memory_provider import MemoryRecord, NativeMemoryProvider
 from src.constants import DATA_DIR
 
 
+_DEFAULT_RECALL_TOP_K = 5
+_DEFAULT_LIST_LIMIT = 100
+
+
 @dataclass
 class Memory:
     """A stored memory."""
@@ -87,7 +91,7 @@ class MemoryService:
         record = await self.provider.remember(text, session_id=session_id)
         return self._record_to_memory(record)
 
-    async def recall(self, query: str, top_k: int = 5) -> MemorySearchResult:
+    async def recall(self, query: str, top_k: int = _DEFAULT_RECALL_TOP_K) -> MemorySearchResult:
         """
         Search memories.
 
@@ -108,7 +112,7 @@ class MemoryService:
         ]
         return MemorySearchResult(memories=memories, query=query, total=len(memories))
 
-    def get_all(self, limit: int = 100) -> List[Memory]:
+    def get_all(self, limit: int = _DEFAULT_LIST_LIMIT) -> List[Memory]:
         """Get all memories."""
         records = self.manager.load_all()[:limit]
         return [self._to_memory(m) for m in records]

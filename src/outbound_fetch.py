@@ -35,6 +35,9 @@ _PRIVATE_NETWORKS = (
 )
 
 
+_DEFAULT_MAX_REDIRECTS = 5
+
+
 def _is_private_address(addr: ipaddress._BaseAddress) -> bool:
     from src.url_safety import _classify
 
@@ -319,7 +322,7 @@ def _get_public_url(
     url: str,
     headers: dict,
     timeout: int,
-    max_redirects: int = 5,
+    max_redirects: int = _DEFAULT_MAX_REDIRECTS,
     max_bytes: int | None = None,
     *,
     resolve_public_ips: Callable[[str], list[ipaddress._BaseAddress]] | None = None,

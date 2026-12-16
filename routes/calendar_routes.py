@@ -25,6 +25,14 @@ from src.upload_handler import reserve_upload_references
 logger = logging.getLogger(__name__)
 
 
+# CalDAV requests and natural-language event parsing.
+_CALDAV_TIMEOUT_SECONDS = 8.0
+_EVENT_PARSE_MAX_TOKENS = 512
+_EVENT_PARSE_TIMEOUT_SECONDS = 20
+_DEFAULT_EVENT_MINUTES = 60
+_DEFAULT_PARSE_CONFIDENCE = 0.7
+
+
 def _ics_naive_dtstart(dt):
     """Naive value matching how import_ics STORES CalendarEvent.dtstart.
 
@@ -1288,7 +1296,7 @@ def setup_calendar_routes(upload_handler=None) -> APIRouter:
                 _allow_private_caldav = False
             _caldav_transport = SafeAsyncTransport(block_private=not _allow_private_caldav, verify=_ssl_ctx)
             async with httpx.AsyncClient(
-                timeout=8.0,
+                timeout=_CALDAV_TIMEOUT_SECONDS,
                 follow_redirects=False, trust_env=False,
                 verify=_ssl_ctx,
                 transport=_caldav_transport,
@@ -1986,8 +1994,8 @@ def setup_calendar_routes(upload_handler=None) -> APIRouter:
                 ],
                 headers=headers,
                 temperature=0.0,
-                max_tokens=512,
-                timeout=20,
+                max_tokens=_EVENT_PARSE_MAX_TOKENS,
+                timeout=_EVENT_PARSE_TIMEOUT_SECONDS,
             )
         except Exception as e:
             from core.log_safety import safe_error_message
@@ -2049,7 +2057,7 @@ def setup_calendar_routes(upload_handler=None) -> APIRouter:
                     dtend = dtstart
                 else:
                     dt = datetime.fromisoformat(dtstart)
-                    dtend = (dt + timedelta(minutes=60)).strftime("%Y-%m-%dT%H:%M:00")
+                    dtend = (dt + timedelta(minutes=_DEFAULT_EVENT_MINUTES)).strftime("%Y-%m-%dT%H:%M:00")
             except Exception:
                 dtend = dtstart
 
@@ -2063,7 +2071,7 @@ def setup_calendar_routes(upload_handler=None) -> APIRouter:
                 "location": (parsed.get("location") or "").strip()[:200],
                 "description": (parsed.get("description") or "").strip()[:2000],
             },
-            "confidence": float(parsed.get("confidence", 0.7) or 0.7),
+            "confidence": float(parsed.get("confidence", _DEFAULT_PARSE_CONFIDENCE) or _DEFAULT_PARSE_CONFIDENCE),
         }
 
     return router

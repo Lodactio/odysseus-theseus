@@ -52,6 +52,13 @@ MIN_CONFIDENCE = 0.6
 CONTEXT_WINDOW = 12
 
 
+# Skip skill extraction for runs with fewer than 2 rounds and 2 tool calls.
+_MIN_ROUNDS_OR_TOOLS = 2
+_EXTRACTION_TIMEOUT_SECONDS = 30
+# Confidence given to an extracted skill when the model omits or garbles it.
+_DEFAULT_EXTRACTED_CONFIDENCE = 0.7
+
+
 def _skill_dicts(skills):
     for skill in skills or []:
         if isinstance(skill, dict):
@@ -143,7 +150,7 @@ async def maybe_extract_skill(
         "[skill-extract] start: rounds=%d tools=%d model=%s owner=%s",
         round_count, tool_count, model, owner,
     )
-    if round_count < 2 and tool_count < 2:
+    if round_count < _MIN_ROUNDS_OR_TOOLS and tool_count < _MIN_ROUNDS_OR_TOOLS:
         logger.debug("[skill-extract] BELOW threshold (need rounds>=2 or tools>=2)")
         return None
 
@@ -204,7 +211,7 @@ async def maybe_extract_skill(
                 {"role": "user", "content": f"Conversation:\n{conversation}"},
             ],
             headers=headers,
-            timeout=30,
+            timeout=_EXTRACTION_TIMEOUT_SECONDS,
             reasoning_effort=effort_for_call(endpoint_url, model, owner, session),
         )
         logger.debug(
@@ -249,9 +256,9 @@ async def maybe_extract_skill(
         # Honour the model's own reliability/reusability estimate — low-
         # confidence extractions are usually one-offs or shaky procedures.
         try:
-            _conf = float(data.get("confidence", 0.7))
+            _conf = float(data.get("confidence", _DEFAULT_EXTRACTED_CONFIDENCE))
         except (TypeError, ValueError):
-            _conf = 0.7
+            _conf = _DEFAULT_EXTRACTED_CONFIDENCE
         if _conf < MIN_CONFIDENCE:
             logger.debug(
                 "[skill-extract] '%s' below confidence floor (%.2f < %.2f) — dropped",
@@ -276,7 +283,7 @@ async def maybe_extract_skill(
             steps=data.get("steps", []),
             tags=data.get("tags", []),
             source="learned",
-            confidence=data.get("confidence", 0.7),
+            confidence=data.get("confidence", _DEFAULT_EXTRACTED_CONFIDENCE),
             session_id=getattr(session, "session_id", None),
             owner=owner,
             status=_initial_status,

@@ -36,6 +36,11 @@ SETTINGS_FILE = Path(_SETTINGS_FILE)
 LOCAL_CONTACTS_FILE = Path(_CONTACTS_FILE)
 
 
+# CardDAV/provider request timeouts.
+_CARDDAV_TIMEOUT_SECONDS = 10
+_CARDDAV_DISCOVERY_TIMEOUT_SECONDS = 15
+
+
 def _load_settings():
     from core.optional_json import read_optional_json
     return read_optional_json(SETTINGS_FILE, store="settings")
@@ -565,7 +570,7 @@ def _create_contact(name: str, email: str = "", address: str = "", phones: Optio
             content=vcard.encode("utf-8"),
             headers={"Content-Type": "text/vcard; charset=utf-8"},
             auth=auth,
-            timeout=10,
+            timeout=_CARDDAV_TIMEOUT_SECONDS,
         )
         if r.status_code in (200, 201, 204):
             # Invalidate cache
@@ -660,7 +665,7 @@ def _import_vcards(text: str) -> Dict:
                 content=vcard.encode("utf-8"),
                 headers={"Content-Type": "text/vcard; charset=utf-8"},
                 auth=auth,
-                timeout=15,
+                timeout=_CARDDAV_DISCOVERY_TIMEOUT_SECONDS,
             )
             if r.status_code in (200, 201, 204):
                 imported += 1
@@ -841,7 +846,7 @@ def _update_contact(uid: str, name: str, emails: List[str], phones: List[str], a
             content=vcard.encode("utf-8"),
             headers={"Content-Type": "text/vcard; charset=utf-8"},
             auth=auth,
-            timeout=10,
+            timeout=_CARDDAV_TIMEOUT_SECONDS,
         )
         if r.status_code in (200, 201, 204):
             _contact_cache["fetched_at"] = None
@@ -877,7 +882,7 @@ def _delete_contact(uid: str, owner: Optional[str] = None) -> bool:
             follow_redirects=False,
             httpx_module=httpx,
             auth=auth,
-            timeout=10,
+            timeout=_CARDDAV_TIMEOUT_SECONDS,
         )
         if r.status_code in (200, 204, 404):
             # Invalidate cache so the next fetch sees the server truth.

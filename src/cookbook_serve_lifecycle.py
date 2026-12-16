@@ -21,8 +21,16 @@ from pathlib import Path
 import httpx
 from core.constants import internal_api_base
 from src.constants import COOKBOOK_STATE_FILE
+from src.cookbook_states import COOKBOOK_STATUS_STOPPED, COOKBOOK_TERMINAL_STATUSES
 
 logger = logging.getLogger(__name__)
+
+
+_ENDPOINT_DELETE_TIMEOUT_SECONDS = 8
+_SESSION_STOP_TIMEOUT_SECONDS = 15
+# Loop: wait for the rest of startup to settle, then tick at this interval.
+_STARTUP_DELAY_SECONDS = 20
+_TICK_INTERVAL_SECONDS = 60
 
 
 def _internal_headers() -> dict:
@@ -45,7 +53,7 @@ async def _delete_endpoint_for_task(task: dict) -> None:
         return
 
     try:
-        async with httpx.AsyncClient(timeout=8) as client:
+        async with httpx.AsyncClient(timeout=_ENDPOINT_DELETE_TIMEOUT_SECONDS) as client:
             response = await client.delete(
                 f"{internal_api_base()}/api/model-endpoints/{quote(endpoint_id, safe='')}",
                 params={"expected_cookbook_serve_session_id": serve_session_id},
@@ -92,7 +100,7 @@ async def _stop_serve(session_id: str, remote_host: str = "", ssh_port: str = ""
     else:
         cmd = f"tmux kill-session -t {shlex.quote(session_id)}"
     try:
-        async with httpx.AsyncClient(timeout=15) as client:
+        async with httpx.AsyncClient(timeout=_SESSION_STOP_TIMEOUT_SECONDS) as client:
             r = await client.post(
                 f"{internal_api_base()}/api/shell/exec",
                 json={"command": cmd},
@@ -135,7 +143,7 @@ async def _tick() -> None:
             continue
         if stop_at > now_ms:
             continue
-        if (t.get("status") or "").lower() in {"stopped", "ended", "killed", "crashed"}:
+        if (t.get("status") or "").lower() in COOKBOOK_TERMINAL_STATUSES:
             continue
         sid = t.get("sessionId") or t.get("id")
         if not sid:
@@ -159,7 +167,7 @@ async def _tick() -> None:
                 if isinstance(t, dict) and (t.get("sessionId") == sid or t.get("id") == sid):
                     if t.get("type") == "serve":
                         await _delete_endpoint_for_task(t)
-                    t["status"] = "stopped"
+                    t["status"] = COOKBOOK_STATUS_STOPPED
                     t["_scheduledStopAtMs"] = None
                     t["_lastStatusFlipAt"] = now_ms
                     break
@@ -176,7 +184,7 @@ async def _tick() -> None:
                     continue
                 ft_sid = ft.get("sessionId") or ft.get("id")
                 if ft_sid in successfully_stopped_sids:
-                    ft["status"] = "stopped"
+                    ft["status"] = COOKBOOK_STATUS_STOPPED
                     ft["_scheduledStopAtMs"] = None
                     ft["_lastStatusFlipAt"] = now_ms
             fresh["tasks"] = fresh_tasks
@@ -188,10 +196,10 @@ async def _tick() -> None:
 
 async def cookbook_serve_lifecycle_loop() -> None:
     """Forever-loop. Registered as a startup task in app.py."""
-    await asyncio.sleep(20)  # let the rest of startup settle
+    await asyncio.sleep(_STARTUP_DELAY_SECONDS)
     while True:
         try:
             await _tick()
         except Exception as e:
             logger.warning(f"cookbook_serve_lifecycle tick failed: {e}")
-        await asyncio.sleep(60)
+        await asyncio.sleep(_TICK_INTERVAL_SECONDS)

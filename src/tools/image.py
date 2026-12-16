@@ -16,6 +16,9 @@ from typing import Dict, Optional
 from src.tools._common import _parse_tool_args
 
 
+_DEFAULT_UPSCALE_FACTOR = 2
+
+
 async def do_edit_image(content: str, owner: Optional[str] = None, *, incognito: bool = False) -> Dict:
     """Create an owner-scoped edited copy of a gallery image."""
     try:
@@ -87,9 +90,9 @@ async def do_edit_image(content: str, owner: Optional[str] = None, *, incognito:
             image = opened.convert("RGBA")
             if action == "upscale":
                 try:
-                    scale = int(args.get("scale") or 2)
+                    scale = int(args.get("scale") or _DEFAULT_UPSCALE_FACTOR)
                 except (TypeError, ValueError):
-                    scale = 2
+                    scale = _DEFAULT_UPSCALE_FACTOR
                 if scale not in {2, 4}:
                     return {"error": "scale must be 2 or 4", "exit_code": 1}
                 image = image.resize(

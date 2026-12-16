@@ -19,11 +19,16 @@ from fastapi import UploadFile
 from typing import List, Optional
 
 from src.upload_limits import format_byte_limit, get_chat_upload_max_bytes
+from src.constants import MAX_CHAT_MESSAGE_CHARS
+from src.flag_values import FALSY_VALUES
 
 logger = logging.getLogger(__name__)
 
 _ORIGINAL_HTTPX_GET = httpx.get
 _ORIGINAL_HTTPX_POST = httpx.post
+
+
+_PROBE_TIMEOUT_SECONDS = 8.0
 
 
 def extract_urls(text: str) -> List[str]:
@@ -253,7 +258,7 @@ def _safe_probe_get(url: str, *, headers: Optional[dict] = None, timeout: float 
         return client.get(url, headers=headers, timeout=timeout)
 
 
-def _safe_probe_post(url: str, *, json: typing.Any = None, headers: Optional[dict] = None, timeout: float = 8.0) -> httpx.Response:
+def _safe_probe_post(url: str, *, json: typing.Any = None, headers: Optional[dict] = None, timeout: float = _PROBE_TIMEOUT_SECONDS) -> httpx.Response:
     if httpx.post is not _ORIGINAL_HTTPX_POST:
         try:
             if headers:
@@ -416,7 +421,7 @@ _vision_probe_cache: dict = {}
 
 
 def _vision_probe_enabled() -> bool:
-    return os.getenv("ODYSSEUS_VISION_PROBE", "1").strip().lower() not in ("0", "false", "off", "no")
+    return os.getenv("ODYSSEUS_VISION_PROBE", "1").strip().lower() not in FALSY_VALUES
 
 
 def _chat_completions_url(endpoint_url: str) -> str:
@@ -466,7 +471,7 @@ def probe_endpoint_supports_vision(
             _chat_completions_url(endpoint_url),
             headers=headers,
             json=payload,
-            timeout=8.0,
+            timeout=_PROBE_TIMEOUT_SECONDS,
         )
         if r.status_code == 200:
             verdict = True
@@ -493,7 +498,7 @@ def validate_message(message: str) -> str:
     if len(message) == 0:
         raise HTTPException(status_code=400, detail="Message cannot be empty")
 
-    if len(message) > 50000:
+    if len(message) > MAX_CHAT_MESSAGE_CHARS:
         raise HTTPException(status_code=400, detail="Message exceeds maximum length")
 
     return message

@@ -27,6 +27,10 @@ from .models import set_session_manager_instance, get_session_manager_instance
 logger = logging.getLogger(__name__)
 
 
+# Empty sessions older than this are archived by cleanup_empty_sessions.
+_DEFAULT_AUTO_ARCHIVE_DAYS = 30
+
+
 def _message_timestamp_iso(value: Optional[datetime]) -> Optional[str]:
     """Return a stable ISO timestamp for chat message metadata."""
     if not value:
@@ -802,7 +806,7 @@ class SessionManager:
     # Cleanup
     # ------------------------------------------------------------------
 
-    def cleanup_empty_sessions(self, auto_archive_days: int = 30, min_age_hours: int = 1) -> dict:
+    def cleanup_empty_sessions(self, auto_archive_days: int = _DEFAULT_AUTO_ARCHIVE_DAYS, min_age_hours: int = 1) -> dict:
         """Clean up empty and old sessions.
 
         Args:

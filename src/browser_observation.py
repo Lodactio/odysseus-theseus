@@ -3,7 +3,10 @@ import json
 import re
 
 
-def compact_browser_observation(value, budget=8000):
+_DEFAULT_BUDGET_CHARS = 8000
+
+
+def compact_browser_observation(value, budget=_DEFAULT_BUDGET_CHARS):
     notices, pages = [], []
 
     def visit(item):

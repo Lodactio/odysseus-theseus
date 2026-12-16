@@ -20,6 +20,17 @@ from core.models import ChatMessage
 logger = logging.getLogger(__name__)
 
 
+_DEFAULT_MAX_IMAGES = 8
+_DEFAULT_KEEP_IMAGE_TURNS = 2
+_MIN_TRUNCATION_TOKEN_BUDGET = 32
+_DEFAULT_RESERVE_TOKENS = 512
+_MAX_TRUNCATED_SYSTEM_CHARS = 2000
+# Conversation compaction (summary) call.
+_MIN_MESSAGES_TO_COMPACT = 4
+_COMPACT_TEMPERATURE = 0.2
+_COMPACT_TIMEOUT_SECONDS = 30
+
+
 def _content_as_text(content: Any) -> str:
     """Flatten a message's content to plain text.
 
@@ -54,7 +65,7 @@ def _has_preservable_content(content: Any) -> bool:
 def prune_multimodal_images(
     messages: List[Dict],
     *,
-    max_images: int = 8,
+    max_images: int = _DEFAULT_MAX_IMAGES,
 ) -> List[Dict]:
     """Keep uniformly sampled visual blocks across a multimodal history."""
 
@@ -124,7 +135,7 @@ def _image_turn_label(message: Dict) -> str:
     return f"[Image: {name}]" if name else "[Image]"
 
 
-def keep_recent_image_turns(messages: List[Dict], *, keep: int = 2) -> List[Dict]:
+def keep_recent_image_turns(messages: List[Dict], *, keep: int = _DEFAULT_KEEP_IMAGE_TURNS) -> List[Dict]:
     """Keep image parts only for the last `keep` messages that carry an image.
 
     Older image blocks are dropped and replaced with a short ``[Image: name]``
@@ -351,7 +362,7 @@ def _message_text_token_estimate(text: str) -> int:
 
 def _truncate_text_to_token_budget(text: str, token_budget: int) -> str:
     """Trim a too-large current user message instead of dropping it entirely."""
-    if token_budget <= 32:
+    if token_budget <= _MIN_TRUNCATION_TOKEN_BUDGET:
         return "[Current user message omitted: it exceeded the model context window.]"
 
     if not isinstance(text, str):
@@ -456,7 +467,7 @@ def _truncate_message_to_token_budget(msg: Dict[str, Any], token_budget: int) ->
     return _truncate_tool_call_args(out, token_budget)
 
 
-def trim_for_context(messages: List[Dict], context_length: int, reserve_tokens: int = 512) -> List[Dict]:
+def trim_for_context(messages: List[Dict], context_length: int, reserve_tokens: int = _DEFAULT_RESERVE_TOKENS) -> List[Dict]:
     """Trim system messages to fit within context_length.
 
     For small-context models, progressively strips:
@@ -543,9 +554,9 @@ def trim_for_context(messages: List[Dict], context_length: int, reserve_tokens: 
     # Still too big — truncate the first system message (but keep more than 500 chars)
     if essential_system:
         sys_text = essential_system[0].get("content", "")
-        if len(sys_text) > 2000:
+        if len(sys_text) > _MAX_TRUNCATED_SYSTEM_CHARS:
             truncated_system = dict(essential_system[0])
-            truncated_system["content"] = sys_text[:2000] + "\n[System prompt truncated for context limits]"
+            truncated_system["content"] = sys_text[:_MAX_TRUNCATED_SYSTEM_CHARS] + "\n[System prompt truncated for context limits]"
             essential_tokens = essential_tokens - estimate_tokens([essential_system[0]]) + estimate_tokens([truncated_system])
             essential_system[0] = truncated_system
             if essential_tokens + convo_tokens <= budget:
@@ -712,7 +723,7 @@ async def maybe_compact(
         else:
             convo_msgs.append(msg)
 
-    if len(convo_msgs) < 4:
+    if len(convo_msgs) < _MIN_MESSAGES_TO_COMPACT:
         return messages, context_length, False
 
     # Split conversation: summarize older half, keep recent half
@@ -759,10 +770,10 @@ async def maybe_compact(
             compact_url,
             compact_model,
             summary_messages,
-            temperature=0.2,
+            temperature=_COMPACT_TEMPERATURE,
             max_tokens=SUMMARY_MAX_TOKENS,
             headers=compact_headers,
-            timeout=30,
+            timeout=_COMPACT_TIMEOUT_SECONDS,
             reasoning_effort=effort_for_call(compact_url, compact_model, owner, session),
         )
     except Exception as e:

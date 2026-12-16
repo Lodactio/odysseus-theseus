@@ -140,6 +140,18 @@ _AI_IMAGE_INNER_OPS = frozenset(
 )
 
 
+# Sampler steps for AI image edits (the server default is 4).
+_AI_EDIT_STEPS = 8
+# Aspect ratios closer than this count as equal.
+_ASPECT_RATIO_TOLERANCE = 0.02
+# Editor bridge limits and timeouts.
+_MAX_PROMPT_CHARS = 4096
+_MAX_BRIDGE_TIMEOUT_SECONDS = 900
+_MAX_PENDING_BRIDGE_COMMANDS = 1024
+_SSE_KEEPALIVE_SECONDS = 15
+_DOCUMENT_INFO_TIMEOUT_SECONDS = 60
+
+
 def _normalize_ai_step(params: Any) -> Dict[str, Any]:
     """Repair an ai_edit_image step's inner op so it always runs (restyle ->
     generative, masked -> inpaint)."""
@@ -612,7 +624,7 @@ def _generative_step(kind: str, prompt: str) -> Dict[str, Any]:
         return {
             "op": "ai_edit_image",
             "params": {"op": "generative", "mode": "instruction",
-                       "prompt": _restyle_prompt(instruction), "steps": 8},
+                       "prompt": _restyle_prompt(instruction), "steps": _AI_EDIT_STEPS},
         }
     if kind == "add":
         # A brand-new image is the only case for generate_image; adding an object
@@ -625,7 +637,7 @@ def _generative_step(kind: str, prompt: str) -> Dict[str, Any]:
                 "op": "generative",
                 "mode": "instruction",
                 "prompt": _instruction_prompt(instruction),
-                "steps": 8,
+                "steps": _AI_EDIT_STEPS,
             },
         }
     mode = _generative_mode(kind, prompt)
@@ -641,7 +653,7 @@ def _generative_step(kind: str, prompt: str) -> Dict[str, Any]:
     if kind in ("remove", "replace"):
         # Removal and background-replacement edits need more sampler steps than
         # the server's default of 4.
-        params["steps"] = 8
+        params["steps"] = _AI_EDIT_STEPS
     return {"op": "ai_edit_image", "params": params}
 
 
@@ -765,7 +777,7 @@ def _crop_rect_for_aspect(cur: Tuple[int, int], target: Tuple[int, int]) -> Opti
         return None
     target_ratio = tw / th
     cur_ratio = cw / ch
-    if abs(cur_ratio - target_ratio) < 0.02:
+    if abs(cur_ratio - target_ratio) < _ASPECT_RATIO_TOLERANCE:
         return None  # already the right aspect
     if cur_ratio > target_ratio:
         # too wide -> trim the sides
@@ -783,7 +795,7 @@ def _extend_dims(cur: Tuple[int, int], target: Tuple[int, int]) -> Tuple[int, in
     cw, ch = cur
     target_ratio = target[0] / target[1]
     cur_ratio = cw / ch
-    if abs(cur_ratio - target_ratio) < 0.02:
+    if abs(cur_ratio - target_ratio) < _ASPECT_RATIO_TOLERANCE:
         return (cw, ch)
     if cur_ratio < target_ratio:
         return (int(round(ch * target_ratio)), ch)  # add width
@@ -818,7 +830,7 @@ def _plan_format_steps(prompt: str, state: Any, provider_available: bool) -> Opt
             steps.append({"op": "ai.generativeExpand", "params": {
                 "width": new_w, "height": new_h,
                 "anchor": "center", "mode": "instruction", "feather": True,
-                "steps": 8,
+                "steps": _AI_EDIT_STEPS,
                 "prompt": "extend the surrounding scene and sky naturally into the new border, "
                           "keep the original photo unchanged"}})
         else:
@@ -829,7 +841,7 @@ def _plan_format_steps(prompt: str, state: Any, provider_available: bool) -> Opt
         if rect:
             steps.append({"op": "document.crop", "params": rect})
         # Only resize when an exact output size was requested.
-        if abs(target[0] / target[1] - cur[0] / cur[1]) >= 0.02 or target in ((1080, 1350), (1080, 1080), (1080, 1920), (1920, 1080)):
+        if abs(target[0] / target[1] - cur[0] / cur[1]) >= _ASPECT_RATIO_TOLERANCE or target in ((1080, 1350), (1080, 1080), (1080, 1920), (1920, 1080)):
             steps.append({"op": "document.resizeCanvas", "params": {
                 "width": target[0], "height": target[1], "anchor": "center"}})
     if not steps:
@@ -1247,7 +1259,7 @@ async def _json_object(request: Request) -> Dict[str, Any]:
 
 def _prompt(value: Any) -> str:
     text = str(value or "").strip()
-    if len(text) > 4096:
+    if len(text) > _MAX_PROMPT_CHARS:
         raise HTTPException(413, "Editor prompt is too long")
     return text
 
@@ -1257,7 +1269,7 @@ def _bridge_timeout(value: Any) -> float:
         timeout = float(value or _BRIDGE_DEFAULT_TIMEOUT)
     except (TypeError, ValueError, OverflowError):
         raise HTTPException(400, "Invalid bridge timeout")
-    if not math.isfinite(timeout) or timeout <= 0 or timeout > 900:
+    if not math.isfinite(timeout) or timeout <= 0 or timeout > _MAX_BRIDGE_TIMEOUT_SECONDS:
         raise HTTPException(400, "Invalid bridge timeout")
     return timeout
 
@@ -1369,7 +1381,7 @@ def setup_editor_agent_routes() -> APIRouter:
     subscribers: Dict[Tuple[Optional[str], str], List["asyncio.Queue[dict]"]] = {}
     backlog: Dict[Tuple[Optional[str], str], List[dict]] = {}
     pending: Dict[str, Tuple[Optional[str], asyncio.Future]] = {}
-    max_pending = 1024
+    max_pending = _MAX_PENDING_BRIDGE_COMMANDS
 
     def _subscribe(session: str) -> "asyncio.Queue[dict]":
         q: "asyncio.Queue[dict]" = asyncio.Queue(maxsize=_QUEUE_MAX)
@@ -1588,7 +1600,7 @@ def setup_editor_agent_routes() -> APIRouter:
                 yield ": connected\n\n"
                 while not _shutdown.is_shutting_down():
                     try:
-                        cmd = await asyncio.wait_for(q.get(), timeout=15)
+                        cmd = await asyncio.wait_for(q.get(), timeout=_SSE_KEEPALIVE_SECONDS)
                         yield f"data: {json.dumps(cmd)}\n\n"
                     except asyncio.TimeoutError:
                         yield ": keepalive\n\n"
@@ -1939,7 +1951,7 @@ def setup_editor_agent_routes() -> APIRouter:
                 _info_fut = asyncio.get_event_loop().create_future()
                 pending[_info_id] = (owner, _info_fut)
                 _broadcast(scoped, {"id": _info_id, "op": "document.info", "params": {}})
-                _info = await asyncio.wait_for(pending[_info_id][1], timeout=60)
+                _info = await asyncio.wait_for(pending[_info_id][1], timeout=_DOCUMENT_INFO_TIMEOUT_SECONDS)
                 if isinstance(_info, dict) and isinstance(_info.get("result"), dict):
                     final_state = _info["result"]
             except Exception:

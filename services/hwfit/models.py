@@ -85,6 +85,16 @@ PREQUANTIZED_PREFIXES = (
 )
 
 
+# Bytes per parameter for a quant missing from QUANT_BPP.
+DEFAULT_QUANT_BPP = 0.58
+# KV cache: GB per active billion parameters per context token (q8_0-ish).
+KV_GB_PER_ACTIVE_B_PARAM_TOKEN = 0.000008
+# Fixed runtime overhead added to every memory estimate.
+_RUNTIME_OVERHEAD_GB = 0.5
+# Smallest context tried when halving context to make a model fit.
+MIN_HALVED_CONTEXT = 1024
+
+
 def infer_quantization_from_name(name):
     n = (name or "").lower()
     model_name = n.rsplit("/", 1)[-1]
@@ -194,9 +204,9 @@ def estimate_memory_gb(model, quant, ctx):
     even for MoE (all experts live in memory, only active ones compute per token).
     KV cache scales with active params for MoE (only active experts have KV state)."""
     pb = params_b(model)
-    bpp = QUANT_BPP.get(quant, 0.58)
+    bpp = QUANT_BPP.get(quant, DEFAULT_QUANT_BPP)
     kv_params = _active_params_b(model)
-    return pb * bpp + 0.000008 * kv_params * ctx + 0.5
+    return pb * bpp + KV_GB_PER_ACTIVE_B_PARAM_TOKEN * kv_params * ctx + _RUNTIME_OVERHEAD_GB
 
 
 def _active_params_b(model):
@@ -219,7 +229,7 @@ def best_quant_for_budget(model, budget_gb, ctx):
             return q, ctx, mem
         # Try halving context
         cur_ctx = ctx // 2
-        while cur_ctx >= 1024:
+        while cur_ctx >= MIN_HALVED_CONTEXT:
             mem = estimate_memory_gb(model, q, cur_ctx)
             if mem <= budget_gb:
                 return q, cur_ctx, mem
@@ -233,7 +243,7 @@ def best_quant_for_budget(model, budget_gb, ctx):
             return q, ctx, mem
 
     cur_ctx = ctx // 2
-    while cur_ctx >= 1024:
+    while cur_ctx >= MIN_HALVED_CONTEXT:
         for q in QUANT_HIERARCHY:
             mem = estimate_memory_gb(model, q, cur_ctx)
             if mem <= budget_gb:

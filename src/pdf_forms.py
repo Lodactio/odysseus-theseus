@@ -29,6 +29,12 @@ _PYMUPDF_MISSING = (
 _PDF_OFF_STATE = "Off"
 
 
+_MIN_FILLABLE_FIELDS = 3
+# Farthest a text label may sit from its field, left of it or above it.
+_LEFT_LABEL_GAP_LIMIT = 200.0
+_ABOVE_LABEL_GAP_LIMIT = 40.0
+
+
 def _require_fitz():
     """Raise a clear error if the optional PyMuPDF dependency is absent."""
     if fitz is None:
@@ -84,7 +90,7 @@ def has_form_fields(path: str) -> bool:
             for w in page.widgets() or []:
                 if w.field_type != fitz.PDF_WIDGET_TYPE_SIGNATURE:
                     non_signature_count += 1
-                    if non_signature_count >= 3:
+                    if non_signature_count >= _MIN_FILLABLE_FIELDS:
                         return True
         return False
     finally:
@@ -125,10 +131,10 @@ def _infer_label(page: "fitz.Page", rect: "fitz.Rect", page_words: list) -> str:
         same.sort(key=lambda c: c[1])
         return " ".join(c[2] for c in same).strip()
 
-    label = _join_nearest(candidates_left, gap_limit=200.0)
+    label = _join_nearest(candidates_left, gap_limit=_LEFT_LABEL_GAP_LIMIT)
     if label:
         return label
-    return _join_nearest(candidates_above, gap_limit=40.0)
+    return _join_nearest(candidates_above, gap_limit=_ABOVE_LABEL_GAP_LIMIT)
 
 
 def _widget_on_state(w) -> str:

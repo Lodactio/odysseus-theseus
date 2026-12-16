@@ -15,8 +15,12 @@ from typing import Optional, Dict
 
 from src.tool_utils import get_mcp_manager, _parse_tool_args
 from src.tool_security import BUILTIN_EMAIL_TOOLS
+from src.flag_values import TRUTHY_VALUES_WITH_ENABLE
 
 logger = logging.getLogger(__name__)
+
+
+_MCP_TOOL_DESCRIPTION_PREVIEW_CHARS = 100
 
 
 async def do_manage_endpoints(content: str, owner: Optional[str] = None) -> Dict:
@@ -373,7 +377,7 @@ async def do_manage_mcp(content: str, owner: Optional[str] = None) -> Dict:
             return {"response": "No MCP manager", "tools": [], "exit_code": 0}
         tools = mcp.get_all_tools()
         items = [{"name": t["name"], "server": t["server_name"],
-                  "description": t.get("description", "")[:100]} for t in tools]
+                  "description": t.get("description", "")[:_MCP_TOOL_DESCRIPTION_PREVIEW_CHARS]} for t in tools]
         return {"response": f"{len(items)} MCP tools available", "tools": items, "exit_code": 0}
 
     else:
@@ -474,18 +478,20 @@ async def do_manage_tokens(content: str, owner: Optional[str] = None) -> Dict:
             return {"response": f"{len(items)} API tokens", "tokens": items, "exit_code": 0}
 
         elif action == "create":
-            import uuid as _uuid, secrets, bcrypt
             from datetime import datetime
+            from src.api_tokens import mint_api_token, normalize_token_owner
             name = args.get("name", "API Token")
-            raw_token = secrets.token_urlsafe(32)
-            token_hash = bcrypt.hashpw(raw_token.encode(), bcrypt.gensalt()).decode()
-            tid = str(_uuid.uuid4())[:8]
-            t = ApiToken(id=tid, name=name, token_hash=token_hash,
-                         token_prefix=raw_token[:8], is_active=True,
+            minted = mint_api_token()
+            t = ApiToken(id=minted.token_id, owner=normalize_token_owner(owner),
+                         name=name, token_hash=minted.token_hash,
+                         token_prefix=minted.token_prefix, is_active=True,
                          created_at=datetime.utcnow(), updated_at=datetime.utcnow())
             db.add(t)
             db.commit()
-            return {"response": f"Created token '{name}'", "token": raw_token, "exit_code": 0}
+            # Same as the /api/tokens routes: the bearer middleware caches tokens.
+            from core.auth import invalidate_token_cache
+            invalidate_token_cache()
+            return {"response": f"Created token '{name}'", "token": minted.raw_token, "exit_code": 0}
 
         elif action == "delete":
             tid = args.get("token_id", "")
@@ -495,6 +501,8 @@ async def do_manage_tokens(content: str, owner: Optional[str] = None) -> Dict:
             name = t.name
             db.delete(t)
             db.commit()
+            from core.auth import invalidate_token_cache
+            invalidate_token_cache()
             return {"response": f"Deleted token '{name}'", "exit_code": 0}
 
         else:
@@ -595,7 +603,7 @@ async def do_manage_settings(content: str, owner: Optional[str] = None) -> Dict:
         }
         def _coerce(value, default):
             if isinstance(default, bool):
-                return value if isinstance(value, bool) else str(value).strip().lower() in ("true", "on", "yes", "1", "enable", "enabled")
+                return value if isinstance(value, bool) else str(value).strip().lower() in TRUTHY_VALUES_WITH_ENABLE
             if isinstance(default, int):
                 return int(value)
             return value
