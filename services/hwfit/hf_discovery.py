@@ -88,6 +88,14 @@ HF_COLLECTION_SOURCES = (
 )
 
 
+# Minimum RAM = weights + overhead; recommended RAM = minimum x factor + slack.
+_MIN_RAM_OVERHEAD_GB = 0.8
+_RECOMMENDED_RAM_FACTOR = 1.3
+_RECOMMENDED_RAM_SLACK_GB = 0.5
+_COLLECTION_FETCH_TIMEOUT_SECONDS = 20
+_COLLECTION_MAX_PAGES = 20
+
+
 def _format_params(raw):
     try:
         n = int(raw or 0)
@@ -237,7 +245,7 @@ def _entry_from_collection_item(collection, item, source):
 
     quant = _infer_quant(repo_id, source)
     pipeline_tag = item.get("pipeline_tag") or ""
-    min_ram = round((raw_params / 1_000_000_000) * _quant_bytes_per_param(quant) + 0.8, 1)
+    min_ram = round((raw_params / 1_000_000_000) * _quant_bytes_per_param(quant) + _MIN_RAM_OVERHEAD_GB, 1)
     last_modified = item.get("lastModified") or collection.get("lastUpdated") or ""
     release_date = ""
     if last_modified:
@@ -252,7 +260,7 @@ def _entry_from_collection_item(collection, item, source):
         "parameter_count": param_label,
         "parameters_raw": raw_params,
         "min_ram_gb": min_ram,
-        "recommended_ram_gb": round(min_ram * 1.3 + 0.5, 1),
+        "recommended_ram_gb": round(min_ram * _RECOMMENDED_RAM_FACTOR + _RECOMMENDED_RAM_SLACK_GB, 1),
         "min_vram_gb": 0.0 if source.get("mlx_only") else min_ram,
         "quantization": quant,
         "context_length": _infer_context(repo_id, pipeline_tag),
@@ -289,7 +297,7 @@ def _next_link(header):
     return m.group(1) if m else None
 
 
-def fetch_collection_models(source, timeout=20, max_pages=20):
+def fetch_collection_models(source, timeout=_COLLECTION_FETCH_TIMEOUT_SECONDS, max_pages=_COLLECTION_MAX_PAGES):
     params = urllib.parse.urlencode({
         "owner": source["owner"],
         "limit": "100",

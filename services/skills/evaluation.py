@@ -20,6 +20,21 @@ _VERDICT_PROSE_RE = re.compile(
 )
 
 
+# Judge input is clipped to this length, keeping head and tail.
+_TRANSCRIPT_CLIP_CHARS = 24000
+_JUDGE_ATTEMPTS = 2
+# LLM calls: judge, rubric, quick check (temperature, max tokens, timeout).
+_JUDGE_TEMPERATURE = 0.1
+_JUDGE_MAX_TOKENS = 32768
+_JUDGE_TIMEOUT_SECONDS = 180
+_RUBRIC_MAX_TOKENS = 8192
+_RUBRIC_TIMEOUT_SECONDS = 120
+_QUICK_CHECK_MAX_TOKENS = 4096
+_QUICK_CHECK_TIMEOUT_SECONDS = 90
+_REVISION_TEMPERATURE = 0.2
+_REVISION_MAX_TOKENS = 16384
+
+
 def verdict_efficiency(verdict: Optional[dict]) -> dict:
     if not isinstance(verdict, dict):
         return {}
@@ -190,7 +205,7 @@ async def evaluate_run(skill_md: str, task: str, transcript: str,
     # (the final result lives at the end) plus a bit of the head — truncating to
     # a short prefix made the judge wrongly call complete runs "incomplete /
     # missing sections" because it never saw the end.
-    def _clip(t: str, limit: int = 24000) -> str:
+    def _clip(t: str, limit: int = _TRANSCRIPT_CLIP_CHARS) -> str:
         t = (t or "").strip() or "(no output produced)"
         if len(t) <= limit:
             return t
@@ -216,7 +231,7 @@ async def evaluate_run(skill_md: str, task: str, transcript: str,
     # forbids thinking and demands the JSON immediately.
     last_text = ""
     last_err = None
-    for attempt in range(2):
+    for attempt in range(_JUDGE_ATTEMPTS):
         msgs = [{"role": "system", "content": sys_prompt},
                 {"role": "user", "content": user_msg}]
         if attempt == 1:
@@ -230,7 +245,7 @@ async def evaluate_run(skill_md: str, task: str, transcript: str,
                 # room to emit the JSON afterwards (reasoning tokens come out of
                 # this same cap; the server clamps to its own max).
                 url, model, msgs,
-                temperature=0.1, max_tokens=32768, headers=headers, timeout=180,
+                temperature=_JUDGE_TEMPERATURE, max_tokens=_JUDGE_MAX_TOKENS, headers=headers, timeout=_JUDGE_TIMEOUT_SECONDS,
                 workload=workload,
                 reasoning_effort=_effort_for_call(url, model, owner),
             )
@@ -287,7 +302,7 @@ async def evaluate_necessity(skill_md: str, others: list, url: str, model: str,
         raw = await _llm_call(
             url, model,
             [{"role": "system", "content": sys_prompt}, {"role": "user", "content": user_msg}],
-            temperature=0.1, max_tokens=8192, headers=headers, timeout=120,
+            temperature=_JUDGE_TEMPERATURE, max_tokens=_RUBRIC_MAX_TOKENS, headers=headers, timeout=_RUBRIC_TIMEOUT_SECONDS,
             workload=workload,
             reasoning_effort=_effort_for_call(url, model, owner),
         )
@@ -382,7 +397,7 @@ async def evaluate_retrieval_precision(skill_md: str, others: list,
         raw = await _llm_call(
             url, model,
             [{"role": "system", "content": sys_prompt}, {"role": "user", "content": user_msg}],
-            temperature=0.1, max_tokens=4096, headers=headers, timeout=90,
+            temperature=_JUDGE_TEMPERATURE, max_tokens=_QUICK_CHECK_MAX_TOKENS, headers=headers, timeout=_QUICK_CHECK_TIMEOUT_SECONDS,
             workload=workload,
             reasoning_effort=_effort_for_call(url, model, owner),
         )
@@ -444,7 +459,7 @@ async def improve_markdown(skill_md: str, verdict: dict, transcript: str, url, m
         raw = await _llm_call(url, model,
                                    [{"role": "system", "content": sys_prompt},
                                     {"role": "user", "content": user_msg}],
-                                   temperature=0.2, max_tokens=16384, headers=headers, timeout=180,
+                                   temperature=_REVISION_TEMPERATURE, max_tokens=_REVISION_MAX_TOKENS, headers=headers, timeout=_JUDGE_TIMEOUT_SECONDS,
                                    workload=workload,
                                    reasoning_effort=_effort_for_call(url, model, owner))
     except Exception as e:

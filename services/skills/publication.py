@@ -8,6 +8,11 @@ from .dependencies import AuditDependencies
 
 logger = logging.getLogger(__name__)
 
+
+# Two skills are duplicates when their base names match or similarity reaches this.
+_DUPLICATE_SIMILARITY = 0.38
+
+
 def auto_publish_policy(owner) -> tuple[bool, float]:
     """Return (auto_publish_enabled, minimum_confidence) for audit finalization."""
     try:
@@ -79,7 +84,7 @@ def duplicate_blocker(skills_manager, name: str, owner) -> Optional[str]:
         other_name = other.get("name") or other.get("id")
         if not other_name or other_name == cur_name:
             continue
-        if _base(cur_name) == _base(other_name) or _sim(current, other) >= 0.38:
+        if _base(cur_name) == _base(other_name) or _sim(current, other) >= _DUPLICATE_SIMILARITY:
             duplicates.append(other)
     if not duplicates:
         return None
@@ -190,7 +195,7 @@ def finalize_batch(skills_manager, results: list[dict], owner, log, *, deps: Aud
 
     for index, left in enumerate(current):
         for right in current[index + 1:]:
-            if base(left["name"]) == base(right["name"]) or similar(left, right) >= 0.38:
+            if base(left["name"]) == base(right["name"]) or similar(left, right) >= _DUPLICATE_SIMILARITY:
                 unite(left["name"], right["name"])
     groups: dict[str, list[dict]] = {}
     for skill in current:

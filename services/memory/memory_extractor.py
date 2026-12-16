@@ -23,6 +23,30 @@ from src.memory import MemoryStoreUnreadable
 logger = logging.getLogger(__name__)
 
 
+# Length caps for values captured by the rule-based extractor.
+_MEMORY_VALUE_MAX_CHARS = 80
+_MEMORY_NAME_MAX_CHARS = 50
+_MEMORY_PREFERENCE_MAX_CHARS = 100
+_MIN_EVIDENCE_WORDS = 3
+# Duplicate detection: default text similarity, token-overlap rule
+# (at least 3 shared tokens covering 85% of the shorter text), vector similarity.
+_DUPLICATE_TEXT_THRESHOLD = 0.6
+_DUPLICATE_MIN_SHARED_TOKENS = 3
+_DUPLICATE_TOKEN_OVERLAP = 0.85
+_VECTOR_DUPLICATE_THRESHOLD = 0.72
+_MIN_FACT_CHARS = 5
+# LLM calls: fact extraction, continuity notes, and memory audit.
+_EXTRACTION_TEMPERATURE = 0.1
+_FACT_EXTRACTION_MAX_TOKENS = 4096
+_CONTINUITY_MAX_TOKENS = 1200
+_CONTINUITY_MAX_CHARS = 6000
+_AUDIT_MAX_TOKENS = 16384
+_AUDIT_TIMEOUT_SECONDS = 120
+# Reject an audit that removes more than half of 8 or more memories.
+_AUDIT_GUARD_MIN_MEMORIES = 8
+_AUDIT_GUARD_MAX_REMOVED_FRACTION = 0.5
+
+
 def _tidy_state_path(memory_manager) -> str:
     """Sidecar JSON next to memory.json that remembers the fingerprint of
     the last successfully-audited state per owner. Lets the audit short-
@@ -179,7 +203,7 @@ def _message_role(message) -> str:
     return str(role or "").lower()
 
 
-def _clean_memory_value(value: str, max_len: int = 80) -> str:
+def _clean_memory_value(value: str, max_len: int = _MEMORY_VALUE_MAX_CHARS) -> str:
     value = re.sub(r"\s+", " ", value or "").strip(" .,!?:;\"'`“”‘’")
     value = re.sub(r"^(?:the|a|an)\s+", "", value, flags=re.I)
     if not value or len(value) > max_len:
@@ -221,25 +245,25 @@ def _fallback_memory_candidates(messages) -> list[dict]:
             r"(?=\s+(?:and|but|please)\b|[.!?;,\n]|$)", text, re.I,
         )
         if m:
-            name = _clean_memory_value(m.group(1), 50)
+            name = _clean_memory_value(m.group(1), _MEMORY_NAME_MAX_CHARS)
             if name:
                 add(f"User's name is {name}.", "identity")
 
         m = re.search(r"\bcall me\s+([A-Za-z][A-Za-z0-9 .'\-]{1,50})\b", text, re.I)
         if m:
-            name = _clean_memory_value(m.group(1), 50)
+            name = _clean_memory_value(m.group(1), _MEMORY_NAME_MAX_CHARS)
             if name:
                 add(f"User wants to be called {name}.", "identity")
 
         m = re.search(r"\bi (?:live in|am from|'m from)\s+([^.!?\n]{2,80})", text, re.I)
         if m:
-            place = _clean_memory_value(m.group(1), 80)
+            place = _clean_memory_value(m.group(1), _MEMORY_VALUE_MAX_CHARS)
             if place:
                 add(f"User lives in {place}.", "identity")
 
         m = re.search(r"\bi (prefer|like|love|hate|do not like|don't like)\s+([^.!?\n]{4,100})", text, re.I)
         if m:
-            preference = _clean_memory_value(m.group(2), 100)
+            preference = _clean_memory_value(m.group(2), _MEMORY_PREFERENCE_MAX_CHARS)
             if preference:
                 # The same pattern catches likes and dislikes; keep the stored
                 # sentiment faithful instead of recording every match as a
@@ -258,7 +282,7 @@ def _fallback_memory_candidates(messages) -> list[dict]:
             re.I,
         )
         if m:
-            destination = _clean_memory_value(m.group(1), 80)
+            destination = _clean_memory_value(m.group(1), _MEMORY_VALUE_MAX_CHARS)
             if destination:
                 add(f"User wants to visit {destination}.", "goal")
 
@@ -280,7 +304,7 @@ def _has_user_fact_evidence(fact: dict, messages) -> bool:
     if not isinstance(evidence, str):
         return False
     evidence = re.sub(r"\s+", " ", evidence).strip()
-    if len(evidence.split()) < 3 or not _USER_FACT_ASSERTION.match(evidence):
+    if len(evidence.split()) < _MIN_EVIDENCE_WORDS or not _USER_FACT_ASSERTION.match(evidence):
         return False
     for message in messages:
         if _message_role(message) != "user":
@@ -385,7 +409,7 @@ def _name_vals_close(a: set, b: set) -> bool:
     return clean and (a <= b or b <= a)
 
 
-def _is_text_duplicate(new_text: str, existing: list, threshold: float = 0.6) -> bool:
+def _is_text_duplicate(new_text: str, existing: list, threshold: float = _DUPLICATE_TEXT_THRESHOLD) -> bool:
     """Check if new_text states the same fact as an existing memory.
 
     Three tests, cheapest first: symmetric Jaccard over content tokens,
@@ -412,7 +436,7 @@ def _is_text_duplicate(new_text: str, existing: list, threshold: float = 0.6) ->
         # Containment: one fact is a strict refinement of the other. Guard on
         # the shorter side so two-token facts ("Likes Python") are not merged
         # into longer sentences that merely start the same way.
-        if len(intersection) >= 3 and len(intersection) / min(len(new_tokens), len(old_tokens)) >= 0.85:
+        if len(intersection) >= _DUPLICATE_MIN_SHARED_TOKENS and len(intersection) / min(len(new_tokens), len(old_tokens)) >= _DUPLICATE_TOKEN_OVERLAP:
             return True
         # Name slot: both state the same kind of name and the values match
         # (short vs full name, or the same name behind different phrasing).
@@ -563,14 +587,14 @@ async def extract_and_store(
                 endpoint_url,
                 model,
                 extraction_messages,
-                temperature=0.1,
+                temperature=_EXTRACTION_TEMPERATURE,
                 # A reasoning model spends most of its budget on <think> tokens
                 # BEFORE emitting the JSON, so the old 500 truncated the response
                 # before any JSON appeared → every run logged "0 candidates". The
                 # audit path hit the same wall and raised to 16384; extraction's
                 # output (a short facts list) is small, so an ample ceiling is
                 # enough once thinking has room.
-                max_tokens=4096,
+                max_tokens=_FACT_EXTRACTION_MAX_TOKENS,
                 headers=headers,
                 reasoning_effort=effort_for_call(
                     endpoint_url, model, getattr(session, "owner", None), session
@@ -625,7 +649,7 @@ async def extract_and_store(
             else:
                 continue
 
-            if not fact_text or len(fact_text) < 5:
+            if not fact_text or len(fact_text) < _MIN_FACT_CHARS:
                 continue
 
             # A fuller owner-specific name must not rewrite a shared legacy
@@ -644,7 +668,7 @@ async def extract_and_store(
             # it does not catch failures that develop later.)
             if memory_vector and memory_vector.healthy:
                 try:
-                    existing_id = memory_vector.find_similar(fact_text, threshold=0.72)
+                    existing_id = memory_vector.find_similar(fact_text, threshold=_VECTOR_DUPLICATE_THRESHOLD)
                 except Exception as e:
                     logger.warning(f"Memory dedup (vector) unavailable, using text fallback: {e}")
                     existing_id = None
@@ -815,8 +839,8 @@ async def update_persona_memory(
                     + "\n\nReturn only the updated continuity notes."
                 )},
             ],
-            temperature=0.1,
-            max_tokens=1200,
+            temperature=_EXTRACTION_TEMPERATURE,
+            max_tokens=_CONTINUITY_MAX_TOKENS,
             headers=headers,
             reasoning_effort=effort_for_call(
                 endpoint_url, model, getattr(session, "owner", None), session
@@ -827,7 +851,7 @@ async def update_persona_memory(
         # No leading `\s*` before the closing fence: .strip() drops that
         # whitespace anyway, and scanning it from every offset was quadratic.
         updated = re.sub(r"^```(?:text|markdown)?\s*|```$", "", updated, flags=re.I | re.S).strip()
-        if len(updated) > 6000:
+        if len(updated) > _CONTINUITY_MAX_CHARS:
             updated = updated[:6000].rstrip()
         if updated == existing_memory:
             return
@@ -897,15 +921,15 @@ async def audit_memories(
             endpoint_url,
             model,
             audit_messages,
-            temperature=0.1,
+            temperature=_EXTRACTION_TEMPERATURE,
             # 16384 (was 2000): the deduped list of all memories can be large,
             # and a reasoning model spends tokens thinking first — 2000 truncated
             # the JSON so it never parsed ("bad_json").
-            max_tokens=16384,
+            max_tokens=_AUDIT_MAX_TOKENS,
             headers=headers,
             # Bound the call so the Tidy whirlpool can't spin indefinitely on a
             # slow/large generation.
-            timeout=120,
+            timeout=_AUDIT_TIMEOUT_SECONDS,
             reasoning_effort=effort_for_call(endpoint_url, model, owner),
         )
 
@@ -975,7 +999,7 @@ async def audit_memories(
         # returned far fewer entries than it was given (over-consolidation, a
         # dropped/truncated list, or it ignored ids), treat it as a misfire and
         # DON'T save. Better to no-op than to silently lose memories.
-        if before_count >= 8 and after_count < before_count * 0.5:
+        if before_count >= _AUDIT_GUARD_MIN_MEMORIES and after_count < before_count * _AUDIT_GUARD_MAX_REMOVED_FRACTION:
             logger.warning(
                 f"Memory audit would cut {before_count} -> {after_count} "
                 f"(>50% removed) — refusing as unsafe, keeping originals"

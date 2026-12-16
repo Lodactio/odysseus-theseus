@@ -8,6 +8,11 @@ from typing import Dict, List, Optional, Tuple
 logger = logging.getLogger(__name__)
 
 
+# Search cache lifetime for news and reference queries.
+_NEWS_CACHE_MINUTES = 30
+_REFERENCE_CACHE_HOURS = 24
+
+
 # ----------------------------------------------------------------------
 # Query processing helpers
 # ----------------------------------------------------------------------
@@ -145,5 +150,5 @@ def _is_news_query(query: str) -> bool:
 def _cache_duration_for_query(query: str) -> timedelta:
     """News queries -> 30 minutes, reference queries -> 24 hours."""
     if _is_news_query(query):
-        return timedelta(minutes=30)
-    return timedelta(hours=24)
+        return timedelta(minutes=_NEWS_CACHE_MINUTES)
+    return timedelta(hours=_REFERENCE_CACHE_HOURS)

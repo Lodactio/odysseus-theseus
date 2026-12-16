@@ -33,6 +33,18 @@ PROVIDER_INFO = {
 
 # ── Settings helpers ──
 
+
+_SEARCH_REQUEST_TIMEOUT_SECONDS = 15
+_SEARXNG_DEFAULT_MAX_RESULTS = 10
+_SEARXNG_TIMEOUT_SECONDS = 10
+_MAX_PROVIDER_TIMEOUT_SECONDS = 5
+# Google Programmable Search returns at most 10 results per request.
+_GOOGLE_PSE_MAX_PER_REQUEST = 10
+# You.com result cap with and without an API key.
+_YOU_COM_MAX_COUNT_WITH_KEY = 100
+_YOU_COM_MAX_COUNT_WITHOUT_KEY = 50
+
+
 def _get_search_settings() -> dict:
     """Return search settings from admin config, falling back to env defaults."""
     try:
@@ -268,7 +280,7 @@ def searxng_search_api(query: str, count: Optional[int] = None, categories: str 
                 f"{instance}/search",
                 params=search_params,
                 headers=headers or None,
-                timeout=15,
+                timeout=_SEARCH_REQUEST_TIMEOUT_SECONDS,
             )
             response.raise_for_status()
             data = response.json()
@@ -320,7 +332,7 @@ def searxng_search_api(query: str, count: Optional[int] = None, categories: str 
         return html_results
 
 
-def searxng_search(query, max_results=10, *, search_params=None):
+def searxng_search(query, max_results=_SEARXNG_DEFAULT_MAX_RESULTS, *, search_params=None):
     """Search using SearXNG instance - parsing HTML."""
     instance = _get_search_instance()
     api_key = ""
@@ -337,7 +349,7 @@ def searxng_search(query, max_results=10, *, search_params=None):
             f"{instance}/search",
             params=params,
             headers=req_headers,
-            timeout=10,
+            timeout=_SEARXNG_TIMEOUT_SECONDS,
         )
         if response.is_success:
             soup = BeautifulSoup(response.text, "html.parser")
@@ -473,7 +485,7 @@ def duckduckgo_search(query: str, count: Optional[int] = None, time_filter: Opti
                 # optional ``ddgs`` dependency is absent. Keep it short so a
                 # blocked public endpoint cannot consume the full search SLA
                 # across provider and query-relaxation retries.
-                timeout=min(REQUEST_TIMEOUT, 5),
+                timeout=min(REQUEST_TIMEOUT, _MAX_PROVIDER_TIMEOUT_SECONDS),
             )
             response.raise_for_status()
             soup = BeautifulSoup(response.text, "html.parser")
@@ -556,7 +568,7 @@ def google_pse_search(query: str, count: Optional[int] = None, time_filter: Opti
         "key": api_key,
         "cx": cx,
         "q": query,
-        "num": min(count, 10),  # Google PSE max is 10 per request
+        "num": min(count, _GOOGLE_PSE_MAX_PER_REQUEST),
     }
     safe = _safesearch_for("google_pse")
     if safe:
@@ -792,7 +804,7 @@ def you_com_search(query: str, count: Optional[int] = None, time_filter: Optiona
     if not query or not query.strip():
         return []
     api_key = _get_provider_key("you_com")
-    max_count = 100 if api_key else 50
+    max_count = _YOU_COM_MAX_COUNT_WITH_KEY if api_key else _YOU_COM_MAX_COUNT_WITHOUT_KEY
     try:
         count = int(count) if count is not None else _get_result_count()
     except (ValueError, TypeError):

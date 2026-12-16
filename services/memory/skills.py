@@ -27,7 +27,7 @@ from typing import Dict, Iterable, List, Optional
 
 from src.path_confinement import confine
 
-from .skill_format import Skill, slugify
+from .skill_format import DEFAULT_SKILL_CONFIDENCE, Skill, slugify
 from src.flag_values import FALSY_VALUES
 
 logger = logging.getLogger(__name__)
@@ -36,6 +36,23 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 # Token / similarity helpers (kept for the relevance fallback)
 # ---------------------------------------------------------------------------
+
+
+# Confidence assumed for an index row or skill that has none.
+_DEFAULT_ROW_CONFIDENCE = 0.5
+# Name/description similarity above which a new skill is a near duplicate.
+_NEAR_DUPLICATE_JACCARD = 0.82
+# Skill matching: default score threshold and result count, semantic
+# threshold, lexical boost and floors, confidence weight, bonus for skills used before.
+_MATCH_DEFAULT_THRESHOLD = 0.3
+_MATCH_DEFAULT_MAX_ITEMS = 5
+_SEMANTIC_MATCH_THRESHOLD = 0.4
+_LEXICAL_BOOST_FLOOR = 0.3
+_LEXICAL_BOOST_FACTOR = 1.3
+_LEXICAL_STRONG_FLOOR = 0.6
+_CONFIDENCE_SCORE_WEIGHT = 0.1
+_USED_SKILL_SCORE_BONUS = 1.05
+
 
 def _tokenize(text: str) -> set:
     return {w.strip('.,!?";:()[]') for w in (text or "").lower().split() if len(w) > 1}
@@ -323,7 +340,7 @@ class SkillsManager:
                             "category": "legacy",
                             "tags": row.get("tags") or [],
                             "status": row.get("status") or "draft",
-                            "confidence": row.get("confidence", 0.5),
+                            "confidence": row.get("confidence", _DEFAULT_ROW_CONFIDENCE),
                             "source": row.get("source", "imported"),
                             "owner": row.get("owner"),
                             "when_to_use": row.get("problem", ""),
@@ -371,7 +388,7 @@ class SkillsManager:
         tags: Optional[List[str]] = None,
         source: str = "learned",
         teacher_model: Optional[str] = None,
-        confidence: float = 0.8,
+        confidence: float = DEFAULT_SKILL_CONFIDENCE,
         session_id: Optional[str] = None,
         owner: Optional[str] = None,
         # New-schema fields (optional; fall back to old shape if absent)
@@ -411,7 +428,7 @@ class SkillsManager:
                         s.get("when_to_use", ""),
                         " ".join(s.get("procedure", []) or []),
                     ]))
-                    if _jaccard(cand, ex) >= 0.82:
+                    if _jaccard(cand, ex) >= _NEAR_DUPLICATE_JACCARD:
                         # Near-identical — don't grow the library; bump the
                         # existing skill's usage and return it so the caller
                         # knows it already exists.
@@ -763,8 +780,8 @@ class SkillsManager:
         self,
         query: str,
         skills: Optional[List[Dict]] = None,
-        threshold: float = 0.3,
-        max_items: int = 5,
+        threshold: float = _MATCH_DEFAULT_THRESHOLD,
+        max_items: int = _MATCH_DEFAULT_MAX_ITEMS,
         min_confidence: float = 0.0,
         available_toolsets: Optional[Iterable[str]] = None,
         platform: Optional[str] = None,
@@ -837,7 +854,7 @@ class SkillsManager:
                 os.environ.get("ODYSSEUS_SKILL_SEMANTIC_THRESHOLD", "0.4")
             )
         except (TypeError, ValueError):
-            semantic_threshold = 0.4
+            semantic_threshold = _SEMANTIC_MATCH_THRESHOLD
         semantic_threshold = max(-1.0, min(1.0, semantic_threshold))
 
         scored = []
@@ -855,16 +872,16 @@ class SkillsManager:
                 # boosted e.g. a "ai" tag for any query containing "email".
                 tag_tokens = _tokenize(tag)
                 if tag_tokens and tag_tokens <= query_tokens:
-                    lexical_score = max(lexical_score, 0.3) * 1.3
+                    lexical_score = max(lexical_score, _LEXICAL_BOOST_FLOOR) * _LEXICAL_BOOST_FACTOR
             if query.lower() in (sk.get("description") or "").lower():
-                lexical_score = max(lexical_score, 0.6)
+                lexical_score = max(lexical_score, _LEXICAL_STRONG_FLOOR)
             semantic_score = semantic_scores.get(position, -1.0)
             if lexical_score < threshold and semantic_score < semantic_threshold:
                 continue
             score = max(lexical_score, semantic_score)
-            score *= 1.0 + _to_float(sk.get("confidence"), 0.5) * 0.1
+            score *= 1.0 + _to_float(sk.get("confidence"), _DEFAULT_ROW_CONFIDENCE) * _CONFIDENCE_SCORE_WEIGHT
             if sk.get("uses", 0) > 0:
-                score *= 1.05
+                score *= _USED_SKILL_SCORE_BONUS
             scored.append((score, sk))
         scored.sort(key=lambda x: x[0], reverse=True)
         return [sk for _, sk in scored[:max_items]]

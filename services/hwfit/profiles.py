@@ -16,6 +16,8 @@ whether it even loads) is what's computed from real numbers.
 """
 
 from services.hwfit.models import (
+    DEFAULT_QUANT_BPP,
+    KV_GB_PER_ACTIVE_B_PARAM_TOKEN,
     QUANT_BPP,
     params_b,
     _active_params_b,
@@ -32,19 +34,34 @@ _KV_FACTOR = {"q4_0": 0.5, "q8_0": 1.0, "f16": 2.0}
 _QUANT_LADDER = ["Q8_0", "Q6_K", "Q5_K_M", "Q4_K_M", "Q3_K_M", "Q2_K"]
 
 
+# llama.cpp runtime and compute buffers on top of weights and KV cache.
+_RUNTIME_BUFFER_GB = 0.6
+# Conservative context limit when the catalog omits one.
+_DEFAULT_MODEL_CTX_MAX = 131072
+# VRAM held back for the image encoder (vision) or general slack.
+_VISION_ENCODER_HEADROOM_GB = 1.1
+_DEFAULT_HEADROOM_GB = 0.4
+# Ladder position used when the preferred quant is not on the ladder.
+_DEFAULT_QUANT_LADDER_INDEX = 3
+# Profiles stop shrinking context at min(this, model limit).
+_MAX_CTX_FLOOR = 8192
+# llama.cpp n_gpu_layers value meaning "offload every layer".
+_ALL_GPU_LAYERS = 999
+
+
 def _weights_gb(model, quant, fixed_gb=None):
     """VRAM for the full weights. When fixed_gb is given (serving a specific GGUF
     file already on disk), use its real size — the quant is whatever the file is,
     not something we get to pick."""
     if fixed_gb and fixed_gb > 0:
         return float(fixed_gb)
-    return params_b(model) * QUANT_BPP.get(quant, 0.58)
+    return params_b(model) * QUANT_BPP.get(quant, DEFAULT_QUANT_BPP)
 
 
 def _kv_gb(model, ctx, kv_type):
     """KV-cache VRAM at a context length and cache type."""
     kv_params = _active_params_b(model)
-    return 0.000008 * kv_params * ctx * _KV_FACTOR.get(kv_type, 1.0)
+    return KV_GB_PER_ACTIVE_B_PARAM_TOKEN * kv_params * ctx * _KV_FACTOR.get(kv_type, 1.0)
 
 
 def _n_layers(model):
@@ -73,7 +90,7 @@ def _cpu_moe_for_budget(model, quant, kv_gb, vram_budget_gb, fixed_gb=None):
     they fit at the given n_gpu_layers=999.
     """
     weights = _weights_gb(model, quant, fixed_gb)
-    needed = weights + kv_gb + 0.6  # +0.6 GB runtime/compute buffers
+    needed = weights + kv_gb + _RUNTIME_BUFFER_GB
     if needed <= vram_budget_gb:
         return 0, True
     if not model.get("is_moe"):
@@ -123,14 +140,14 @@ def compute_serve_profiles(system, model, serve_weights_gb=None, serve_quant=Non
             model_ctx_max = int(v)
             break
     if model_ctx_max <= 0:
-        model_ctx_max = 131072  # conservative default when the catalog omits it
+        model_ctx_max = _DEFAULT_MODEL_CTX_MAX
 
     # Vision models need headroom for the image encoder (~1 GB on top of weights).
     is_vision = bool(
         model.get("is_multimodal") or model.get("vision") or model.get("mmproj")
         or "vl" in str(model.get("name", "")).lower()
     )
-    headroom = 1.1 if is_vision else 0.4
+    headroom = _VISION_ENCODER_HEADROOM_GB if is_vision else _DEFAULT_HEADROOM_GB
     budget = max(vram - headroom, 1.0)
 
     # Prequantized (AWQ/GPTQ/FP8) served via GGUF fallback use a fixed ~Q4 quant;
@@ -152,10 +169,10 @@ def compute_serve_profiles(system, model, serve_weights_gb=None, serve_quant=Non
         """
         if fixed_quant:
             return fixed_quant
-        start = _QUANT_LADDER.index(prefer) if prefer in _QUANT_LADDER else 3
+        start = _QUANT_LADDER.index(prefer) if prefer in _QUANT_LADDER else _DEFAULT_QUANT_LADDER_INDEX
         if require_full_fit or not is_moe:
             for q in _QUANT_LADDER[start:]:
-                if _weights_gb(model, q) + 0.6 <= budget:
+                if _weights_gb(model, q) + _RUNTIME_BUFFER_GB <= budget:
                     return q
             return _QUANT_LADDER[-1]
         # MoE quality: keep the preferred (big) quant; offload handles overflow.
@@ -196,18 +213,18 @@ def compute_serve_profiles(system, model, serve_weights_gb=None, serve_quant=Non
         # SmolLM) starts below 8192, so a hard-coded 8192 guard skipped the loop
         # entirely and produced NO profile — the serve UI then fell back to
         # manual flags even though the model fits the GPU trivially.
-        ctx_floor = min(8192, model_ctx_max)
+        ctx_floor = min(_MAX_CTX_FLOOR, model_ctx_max)
         while cur_ctx >= ctx_floor:
             kv = _kv_gb(model, cur_ctx, kv_type)
             n_cpu_moe, fits = _cpu_moe_for_budget(model, quant, kv, budget, fixed_gb=serve_weights_gb)
-            est = _weights_gb(model, quant, serve_weights_gb) + kv + 0.6
+            est = _weights_gb(model, quant, serve_weights_gb) + kv + _RUNTIME_BUFFER_GB
             # If a non-MoE model can't fit even fully offloaded, try less context.
             if model.get("is_moe") or fits or cur_ctx <= ctx_floor:
                 profiles.append({
                     "key": key,
                     "label": label,
                     "quant": quant,
-                    "n_gpu_layers": 999,
+                    "n_gpu_layers": _ALL_GPU_LAYERS,
                     "n_cpu_moe": n_cpu_moe,
                     "cache_type": kv_type,
                     "ctx": cur_ctx,

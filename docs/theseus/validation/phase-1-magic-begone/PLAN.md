@@ -91,3 +91,11 @@ Replacing the runtime `os.name` check with `core.platform_compat.IS_WINDOWS` is 
 - **One intended AST difference:** `core/database.py` `connect_args={"timeout": 30}` now uses `_SQLITE_BUSY_TIMEOUT_SECONDS = 30.0`, shared with two `sqlite3.connect(timeout=30.0)` calls. `sqlite3.connect` converts the timeout to a double either way. With that one site reverted to `30`, the checker reports SAME.
 - New finding F10 (APP_PORT fallback 7000 vs 7011) recorded in the inventory. Values unchanged; needs the requester's decision.
 - Verification: checker SAME for 13 files (plus the one recorded difference); pyflakes unchanged; every module imports.
+
+### MB7: services
+
+- 27 files. Cross-file owners: `services/hwfit/models.py` now owns `DEFAULT_QUANT_BPP`, `KV_GB_PER_ACTIVE_B_PARAM_TOKEN` and `MIN_HALVED_CONTEXT` (imported by `fit.py` and `profiles.py`); `services/memory/skill_format.py` owns `DEFAULT_SKILL_CONFIDENCE` (imported by `skills.py`). Within-file duplicates fixed include the 0.50/0.78 fit-ratio thresholds (used in two places in `fit.py`), the search result-count sentinel that equalled its default, the TTS cache cap, and the content cache TTL.
+- Left as FINE: piecewise scoring curves and formula coefficients used once (hwfit quality/speed/memory curves, image-model size formulas, search ranking adjustments, publication sort weights), the Apple unified-memory fraction table, WAV encoding constants, separator widths, regex group numbers.
+- Not changed: `get_setting(...)` literal fallbacks; recorded as new finding F11 and deferred.
+- Scanner, changed files only: non-FINE numeric candidates 443 → 251.
+- Verification: checker SAME for all files (it now resolves relative imports and accepts read-only dict constants); pyflakes unchanged; every module imports.

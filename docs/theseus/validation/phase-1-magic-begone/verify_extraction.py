@@ -45,7 +45,10 @@ def _is_constant_name(name: str) -> bool:
 
 
 def _is_literal_expr(node: ast.AST) -> bool:
-    """Literals and arithmetic, tuples, sets, frozensets of literals."""
+    """Literals and arithmetic, tuples, sets, dicts, frozensets of literals.
+
+    Inlining a module-level dict or list into its use sites is only equivalent
+    when the sites never mutate it; review such constants by hand."""
     if isinstance(node, ast.Constant):
         return True
     if isinstance(node, ast.UnaryOp):
@@ -54,6 +57,9 @@ def _is_literal_expr(node: ast.AST) -> bool:
         return _is_literal_expr(node.left) and _is_literal_expr(node.right)
     if isinstance(node, (ast.Tuple, ast.Set, ast.List)):
         return all(_is_literal_expr(e) for e in node.elts)
+    if isinstance(node, ast.Dict):
+        return all(k is not None and _is_literal_expr(k) for k in node.keys) and all(
+            _is_literal_expr(v) for v in node.values)
     if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
             and node.func.id == "frozenset" and len(node.args) == 1 and not node.keywords):
         return _is_literal_expr(node.args[0])
@@ -78,13 +84,27 @@ def _module_path(module: str) -> str:
     return os.path.join(REPO_ROOT, *module.split(".")) + ".py"
 
 
+def _resolve_module(node: ast.ImportFrom, rel: str | None) -> str | None:
+    if not node.level:
+        return node.module
+    if rel is None:
+        return None
+    package = os.path.dirname(rel).split(os.sep)
+    if node.level > 1:
+        package = package[: len(package) - (node.level - 1)]
+    return ".".join([p for p in package if p] + ([node.module] if node.module else []))
+
+
 def _imported_constants(tree: ast.Module, old_names: set[str],
-                         old_constants: dict[str, ast.AST]) -> dict[str, ast.AST]:
+                         old_constants: dict[str, ast.AST], rel: str | None = None) -> dict[str, ast.AST]:
     found = {}
     for node in ast.walk(tree):
-        if not isinstance(node, ast.ImportFrom) or not node.module or node.level:
+        if not isinstance(node, ast.ImportFrom):
             continue
-        path = _module_path(node.module)
+        module = _resolve_module(node, rel)
+        if not module:
+            continue
+        path = _module_path(module)
         if not os.path.isfile(path):
             continue
         with open(path, encoding="utf-8") as handle:
@@ -180,12 +200,12 @@ class _CanonicalMembership(ast.NodeTransformer):
         return node
 
 
-def normalized_pair(old_src: str, new_src: str) -> tuple[str, str]:
+def normalized_pair(old_src: str, new_src: str, rel: str | None = None) -> tuple[str, str]:
     old_tree, new_tree = ast.parse(old_src), ast.parse(new_src)
     old_names = _names_in(old_tree)
     old_constants = _module_constants(old_tree)
     values = {k: v for k, v in _module_constants(new_tree).items() if k not in old_names}
-    imported = _imported_constants(new_tree, old_names, old_constants)
+    imported = _imported_constants(new_tree, old_names, old_constants, rel)
     values.update(imported)
     moved = {k for k in imported if k in old_constants}
     if moved:
@@ -211,7 +231,7 @@ def check(base: str, files: list[str]) -> list[str]:
             continue
         with open(os.path.join(REPO_ROOT, rel), encoding="utf-8") as handle:
             new_src = handle.read()
-        old_dump, new_dump = normalized_pair(old_src, new_src)
+        old_dump, new_dump = normalized_pair(old_src, new_src, rel)
         if old_dump == new_dump:
             print(f"SAME  {rel}")
         else:

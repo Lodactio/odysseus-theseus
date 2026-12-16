@@ -62,6 +62,10 @@ logger = logging.getLogger(__name__)
 _SLUG_RE = re.compile(r"[^a-z0-9]+")
 
 
+# Confidence of a skill whose file does not state one.
+DEFAULT_SKILL_CONFIDENCE = 0.8
+
+
 def slugify(text: str, fallback: str = "skill") -> str:
     """Convert a free-form title to a kebab-case slug suitable for a directory
     name. Strips non-alphanumerics, collapses runs, trims leading/trailing
@@ -243,7 +247,7 @@ def _as_list(v: Any) -> List[str]:
     return [str(v)]
 
 
-def _as_float(v: Any, default: float = 0.8) -> float:
+def _as_float(v: Any, default: float = DEFAULT_SKILL_CONFIDENCE) -> float:
     try:
         return float(v)
     except (TypeError, ValueError):
@@ -376,7 +380,7 @@ class Skill:
     requires_toolsets: List[str] = field(default_factory=list)
     fallback_for_toolsets: List[str] = field(default_factory=list)
     status: str = "draft"                              # draft | published
-    confidence: float = 0.8
+    confidence: float = DEFAULT_SKILL_CONFIDENCE
     source: str = "learned"
     teacher_model: Optional[str] = None
     owner: Optional[str] = None
@@ -464,7 +468,7 @@ class Skill:
             requires_toolsets=_as_list(fm.get("requires_toolsets")),
             fallback_for_toolsets=_as_list(fm.get("fallback_for_toolsets")),
             status=str(fm.get("status", "draft") or "draft"),
-            confidence=_as_float(fm.get("confidence", 0.8), 0.8),
+            confidence=_as_float(fm.get("confidence", DEFAULT_SKILL_CONFIDENCE), DEFAULT_SKILL_CONFIDENCE),
             source=str(fm.get("source", "learned") or "learned"),
             teacher_model=str(fm.get("teacher_model")) if fm.get("teacher_model") else None,
             owner=str(fm.get("owner")) if fm.get("owner") else None,
