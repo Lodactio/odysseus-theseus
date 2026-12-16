@@ -2,7 +2,9 @@
 
 Findings from the inventory, batches MB1–MB13 and two read-only audits run after them (squashed limits, and values that should agree). They are grouped by the five categories the project owner asked for. An item can appear in two categories when it fits both; the detailed entry is in the first.
 
-Nothing in this file has been changed in code yet. Every item was confirmed by reading the code path. Names are exact; line numbers are left out because the refactor moved them.
+Every item was confirmed by reading the code path.
+
+**Status (2026-12-16):** the owner chose to fix the latent bugs and squashed limits now and leave the split-value choices for review. Fixed, one commit per item or group, each with a focused `tests/test_mb_fix_*.py` test: B1–B12, S1–S10 and the cookbook terminal-status skip set from I2. Two judgment calls in those fixes: direct (inline) research calls keep the 300 s default while background runs take their budget from the run timeout, and heavy research generations make one attempt rather than three. S11 is not fixed because the settings UI bounds live in `routes/auth_routes.py`, a PR #1 file. Still open for the owner: the split values V1–V12 (V1, V3 and V8 were resolved as part of B1, B10 and B9; the scheduler's `research_max_tokens` fallback in V6 was resolved by S8), the duplicated definitions D1–D9 and the remaining status inconsistencies in I2. Names are exact; line numbers are left out because the refactor moved them.
 
 Reading guide: a **squashed limit** is a generous setting or default cut short by a smaller timeout or cap further down the same call path. A **split value** is one decision written as two different numbers. Following the owner's guidance, a split is treated as one drifted decision unless code or comments show the difference is deliberate.
 
