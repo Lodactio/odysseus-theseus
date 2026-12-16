@@ -65,7 +65,13 @@ _REPORT_TEMPERATURE = 0.3
 _REPORT_EXPAND_TEMPERATURE = 0.4
 # Synthesis and the final report are heavy generations; slow local models
 # routinely need more than 60 s (#1551).
+# This is the floor; the timeout grows with the report token budget at an
+# assumed slow generation rate, and is capped by the time left before the
+# run's hard timeout. One attempt only: a retry of a call this long would
+# overrun the run budget.
 _HEAVY_GENERATION_TIMEOUT_SECONDS = 180
+_HEAVY_GENERATION_SLOW_TOKENS_PER_SECOND = 20
+_HEAVY_GENERATION_MAX_ATTEMPTS = 1
 _MAX_EXPLICIT_URLS = 4
 _SEARCH_RESULT_COUNT = 10
 _FETCH_TIMEOUT_SECONDS = 10
@@ -417,8 +423,12 @@ class DeepResearcher:
         search_provider: Optional[str] = None,
         category: Optional[str] = None,
         session_id: str = "",
+        hard_deadline: Optional[float] = None,
     ):
         self.llm_endpoint = llm_endpoint
+        # Wall-clock time (time.time()) at which the caller's hard run timeout
+        # fires, or None when the run has no hard cap.
+        self.hard_deadline = hard_deadline
         self.llm_model = llm_model
         self.simple_research_mode = self._looks_like_small_local_model(llm_model)
         self.llm_headers = llm_headers
@@ -680,9 +690,13 @@ class DeepResearcher:
     # ------------------------------------------------------------------
     async def _llm(self, messages: List[Dict], temperature: float = _LLM_DEFAULT_TEMPERATURE,
                    max_tokens: int = _LLM_DEFAULT_MAX_TOKENS, timeout: int = _LLM_DEFAULT_TIMEOUT_SECONDS,
-                   thinking_mode: Optional[str] = None) -> str:
+                   thinking_mode: Optional[str] = None,
+                   max_retries: Optional[int] = None) -> str:
         """Call the LLM asynchronously and strip thinking tags."""
         from src.llm_core import llm_call_async
+        kwargs = {}
+        if max_retries is not None:
+            kwargs["max_retries"] = max_retries
         response = await llm_call_async(
             url=self.llm_endpoint,
             model=self.llm_model,
@@ -692,8 +706,30 @@ class DeepResearcher:
             headers=self.llm_headers,
             timeout=timeout,
             thinking_mode=thinking_mode,
+            **kwargs,
         )
         return strip_thinking(response)
+
+    def _heavy_generation_timeout(self) -> float:
+        """Timeout for synthesis and final-report calls.
+
+        Scales with the report token budget at a slow generation rate (never
+        below the historical 180 s floor), then is capped by the time left
+        before the hard run timeout so the call can finish before it fires.
+        """
+        try:
+            tokens = int(getattr(self, "max_report_tokens", None) or DEFAULT_MAX_REPORT_TOKENS)
+        except (TypeError, ValueError, OverflowError):
+            tokens = DEFAULT_MAX_REPORT_TOKENS
+        timeout = max(
+            _HEAVY_GENERATION_TIMEOUT_SECONDS,
+            min(MAX_STAGE_TIMEOUT_SECONDS, tokens / _HEAVY_GENERATION_SLOW_TOKENS_PER_SECOND),
+        )
+        hard_deadline = getattr(self, "hard_deadline", None)
+        if hard_deadline is not None:
+            remaining = hard_deadline - time.time()
+            timeout = max(MIN_STAGE_TIMEOUT_SECONDS, min(timeout, remaining))
+        return timeout
 
     # ------------------------------------------------------------------
     # PLAN: create research strategy
@@ -1780,7 +1816,8 @@ class DeepResearcher:
                 # (which gets 180s); a slow local model (e.g. a 20B served from
                 # LM Studio) routinely needs >60s for it. The old 60s cap timed
                 # out mid-stream and discarded the round's findings (#1551).
-                timeout=_HEAVY_GENERATION_TIMEOUT_SECONDS,
+                timeout=self._heavy_generation_timeout(),
+                max_retries=_HEAVY_GENERATION_MAX_ATTEMPTS,
             )
         except Exception as e:
             logger.error(f"Synthesis failed: {e}")
@@ -1842,7 +1879,8 @@ class DeepResearcher:
                 [{"role": "user", "content": prompt}],
                 temperature=_REPORT_TEMPERATURE,
                 max_tokens=self.max_report_tokens,
-                timeout=_HEAVY_GENERATION_TIMEOUT_SECONDS,
+                timeout=self._heavy_generation_timeout(),
+                max_retries=_HEAVY_GENERATION_MAX_ATTEMPTS,
             )
 
             # If report is too short, ask the LLM to expand it
@@ -1865,7 +1903,8 @@ class DeepResearcher:
                     ],
                     temperature=_REPORT_EXPAND_TEMPERATURE,
                     max_tokens=self.max_report_tokens,
-                    timeout=_HEAVY_GENERATION_TIMEOUT_SECONDS,
+                    timeout=self._heavy_generation_timeout(),
+                    max_retries=_HEAVY_GENERATION_MAX_ATTEMPTS,
                 )
                 if len(expanded.split()) > len(result.split()):
                     return expanded

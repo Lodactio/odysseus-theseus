@@ -45,6 +45,8 @@ _LLM_TASK_TIMEOUT_SECONDS = 120
 _TASK_EMAIL_TIMEOUT_SECONDS = 30
 _AGENT_TASK_LLM_TIMEOUT_SECONDS = 30
 _SCHEDULED_RESEARCH_MAX_ROUNDS = 8
+# Scheduled research round budget; also never more than the round budget
+# the research_run_timeout_seconds setting leaves (see research_handler).
 _SCHEDULED_RESEARCH_MAX_SECONDS = 600  # 10 min
 _MAX_CHAIN_DEPTH = 10
 
@@ -410,36 +412,6 @@ def _normalize_chat_endpoint(url: str) -> str:
         # reverts to the 404 this fixes, so make the silent revert visible.
         logger.debug("task endpoint normalization failed for %r; using as-is", url, exc_info=True)
         return url
-
-
-def _resolve_research_settings(get_setting_fn):
-    """Resolve the scheduled-research settings with crash-proof fallbacks.
-
-    A hand-edited or agent-written data/settings.json can hold non-numeric
-    values for the research_* keys; the bare int() reads previously raised
-    inside TaskScheduler._execute_research_task and killed every scheduled
-    research run until settings.json was fixed by hand (#5049).
-    src/research_handler.py already guards the same reads defensively —
-    this mirrors that for the scheduler. Valid values pass through
-    unchanged (numeric strings like "4096" still parse).
-    """
-    try:
-        max_tokens = int(get_setting_fn("research_max_tokens", 8192))
-    except (TypeError, ValueError, OverflowError):
-        max_tokens = 8192
-    try:
-        extraction_timeout = int(
-            get_setting_fn("research_extraction_timeout_seconds", 90) or 90
-        )
-    except (TypeError, ValueError, OverflowError):
-        extraction_timeout = 90
-    try:
-        extraction_concurrency = int(
-            get_setting_fn("research_extraction_concurrency", 3) or 3
-        )
-    except (TypeError, ValueError, OverflowError):
-        extraction_concurrency = 3
-    return max_tokens, extraction_timeout, extraction_concurrency
 
 
 class TaskScheduler:
@@ -2409,24 +2381,37 @@ class TaskScheduler:
             raise TaskEndpointAuthorityError("Scheduled research endpoint is unavailable or unauthorized") from exc
         endpoint_url = _normalize_chat_endpoint(endpoint_url)
 
-        max_tokens, extraction_timeout, extraction_concurrency = (
-            _resolve_research_settings(get_setting)
+        # Same resolved settings as chat and panel research: stage timeouts,
+        # concurrency, report tokens and the hard run timeout.
+        from src.research_handler import (
+            default_max_time, resolve_research_settings, resolve_run_timeout,
         )
+        research_settings = resolve_research_settings()
+        run_timeout = resolve_run_timeout()
 
+        started_ts = time.time()
         researcher = DeepResearcher(
             llm_endpoint=endpoint_url,
             llm_model=model,
             llm_headers=headers,
             max_rounds=_SCHEDULED_RESEARCH_MAX_ROUNDS,
-            max_time=_SCHEDULED_RESEARCH_MAX_SECONDS,
-            max_report_tokens=max_tokens,
-            extraction_timeout=extraction_timeout,
-            extraction_concurrency=extraction_concurrency,
+            max_time=min(_SCHEDULED_RESEARCH_MAX_SECONDS, default_max_time(run_timeout)),
+            hard_deadline=started_ts + run_timeout if run_timeout else None,
+            **research_settings,
         )
 
-        started_ts = time.time()
         with bind_request_authority(authority):
-            report = await researcher.research(task.prompt)
+            try:
+                report = await asyncio.wait_for(researcher.research(task.prompt), timeout=run_timeout)
+            except asyncio.TimeoutError:
+                # Keep partial findings, as chat research does on its hard timeout.
+                if not researcher.evolving_report:
+                    raise
+                logger.warning(
+                    "Scheduled research %s hit the %ss run timeout; saving partial report",
+                    task.id, run_timeout,
+                )
+                report = researcher.evolving_report
         completed_ts = time.time()
         try:
             stats = researcher.get_stats() or {}

@@ -17,10 +17,16 @@ from src.endpoint_resolver import resolve_endpoint
 from src.auth_helpers import _auth_disabled, get_current_user
 from src.owner_identity import REQUEST_SENTINEL_OWNERS
 from src.constants import DEEP_RESEARCH_DIR
-from src.research_handler import RESEARCH_STATUS_DONE, RESEARCH_STATUS_ERROR, RESEARCH_STATUS_RUNNING
+from src.research_handler import (
+    MAX_RUN_TIMEOUT_SECONDS,
+    RESEARCH_STATUS_DONE,
+    RESEARCH_STATUS_ERROR,
+    RESEARCH_STATUS_RUNNING,
+)
 from src import shutdown as _shutdown
 from src.deep_research import (
     DEFAULT_MAX_TIME_SECONDS,
+    DEFAULT_MIN_ROUNDS,
     MAX_EXTRACTION_CONCURRENCY,
     MAX_STAGE_TIMEOUT_SECONDS,
     MIN_STAGE_TIMEOUT_SECONDS,
@@ -35,7 +41,8 @@ _DEFAULT_LIST_LIMIT = 50
 _MAX_RESEARCH_ROUNDS = 20
 _CHAT_ORIGIN_DEFAULT_ROUNDS = 2
 _MIN_MAX_TIME_SECONDS = 60
-_MAX_MAX_TIME_SECONDS = 1800
+# The research time may go as high as the run timeout setting allows.
+_MAX_MAX_TIME_SECONDS = MAX_RUN_TIMEOUT_SECONDS
 _POLL_DELAY_SECONDS = 1.5
 _MAX_TITLE_QUERY_CHARS = 60
 
@@ -648,10 +655,13 @@ def setup_research_routes(research_handler, session_manager=None) -> APIRouter:
             auth_manager=getattr(request.app.state, "auth_manager", None),
         )
 
-        # 0 = auto research capped at 20.
+        # 0 = auto research capped at 20. Auto lets the model stop after the
+        # normal minimum rounds instead of max_rounds - 2.
         effective_max_rounds = body.max_rounds if body.max_rounds != 0 else _MAX_RESEARCH_ROUNDS
+        effective_min_rounds = DEFAULT_MIN_ROUNDS if body.max_rounds == 0 else None
         if body.origin_chat_id and 'max_rounds' not in body.model_fields_set:
             effective_max_rounds = _CHAT_ORIGIN_DEFAULT_ROUNDS
+            effective_min_rounds = None
         if body.origin_chat_id:
             delivery.register(session_id, body.origin_chat_id, user, 'research', body.query, effective_max_rounds)
         research_handler.start_research(
@@ -662,6 +672,7 @@ def setup_research_routes(research_handler, session_manager=None) -> APIRouter:
             max_time=body.max_time,
             llm_headers=ep_headers,
             max_rounds=effective_max_rounds,
+            min_rounds=effective_min_rounds,
             search_provider=body.search_provider or None,
             category=body.category or None,
             extraction_timeout=body.extraction_timeout,
