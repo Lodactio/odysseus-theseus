@@ -250,15 +250,22 @@ def test_build_ollama_payload_omits_none_and_zero():
 
 
 def test_build_ollama_payload_omits_default_context_fallback():
-    """get_context_length returns DEFAULT_CONTEXT (128000) when it can't
-    discover the model's actual window. Emitting that as num_ctx would
-    lie to Ollama for unknown models, so the builder filters it out."""
-    from src.model_context import DEFAULT_CONTEXT
+    """get_context_length returns the unknown_context_window fallback when it
+    can't discover the model's actual window. Emitting that as num_ctx would
+    lie to Ollama for unknown models, so the builder filters it out; a real
+    window of the same size is still sent."""
+    from src.model_context import unknown_context_window
+    fallback = unknown_context_window()
     payload = llm_core._build_ollama_payload(
         "unknown-llm-9001", [{"role": "user", "content": "x"}],
-        temperature=0.5, max_tokens=100, num_ctx=DEFAULT_CONTEXT,
+        temperature=0.5, max_tokens=100, num_ctx=fallback,
     )
     assert "num_ctx" not in payload.get("options", {})
+    payload = llm_core._build_ollama_payload(
+        "qwq", [{"role": "user", "content": "x"}],
+        temperature=0.5, max_tokens=100, num_ctx=int(fallback),
+    )
+    assert payload["options"]["num_ctx"] == int(fallback)
 
 
 def test_llm_call_threads_discovered_num_ctx(monkeypatch):

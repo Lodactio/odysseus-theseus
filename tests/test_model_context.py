@@ -316,7 +316,7 @@ class TestGetContextLength:
         monkeypatch.setattr(model_context.httpx, "get", fake_get)
 
         endpoint = "http://100.117.136.97:34521/v1/chat/completions"
-        assert model_context.get_context_length(endpoint, "absent-model") == model_context.DEFAULT_CONTEXT
+        assert model_context.get_context_length(endpoint, "absent-model") == model_context.unknown_context_window()
 
     def test_configured_proxy_catalog_fetch_failure_uses_default(self, monkeypatch):
         # A failed/unreachable catalog must not raise — fall back to the default.
@@ -328,4 +328,4 @@ class TestGetContextLength:
         monkeypatch.setattr(model_context.httpx, "get", fake_get)
 
         endpoint = "http://100.117.136.97:34521/v1/chat/completions"
-        assert model_context.get_context_length(endpoint, "unknown-proxy-model") == model_context.DEFAULT_CONTEXT
+        assert model_context.get_context_length(endpoint, "unknown-proxy-model") == model_context.unknown_context_window()

@@ -105,8 +105,46 @@ def is_local_endpoint(url: str) -> bool:
 # ---------------------------------------------------------------------------
 # Constants
 # ---------------------------------------------------------------------------
-DEFAULT_CONTEXT = 128000
+# Setting that holds the window assumed when nothing reports one. Its default
+# lives only in ``src.settings.DEFAULT_SETTINGS``.
+UNKNOWN_CONTEXT_SETTING_KEY = "unknown_context_window"
+# A saved value below this would starve every prompt; raise it to this floor.
+MIN_UNKNOWN_CONTEXT_WINDOW = 1024
 REQUEST_TIMEOUT = 5
+
+# Where a context window came from (``get_context_info``).
+SOURCE_OVERRIDE = "override"   # per-model admin value (Ollama num_ctx)
+SOURCE_SERVER = "server"       # the serving endpoint reported it
+SOURCE_CATALOG = "catalog"     # an api/proxy /models catalog listed it
+SOURCE_TABLE = "table"         # KNOWN_CONTEXT_WINDOWS name match
+SOURCE_UNKNOWN = "unknown"     # nothing reported: the unknown_context_window setting
+
+
+class UnknownContextWindow(int):
+    """The assumed window used when no source reports one.
+
+    An ``int`` so every caller can budget with it, and its own type so code
+    that must not trust it (the Ollama ``num_ctx`` builder) can tell it apart
+    from a real window of the same size.
+    """
+
+
+def unknown_context_window() -> UnknownContextWindow:
+    """The ``unknown_context_window`` setting, read at call time.
+
+    Imported lazily so this module stays importable without settings.
+    """
+    from src.settings import DEFAULT_SETTINGS
+
+    default = DEFAULT_SETTINGS[UNKNOWN_CONTEXT_SETTING_KEY]
+    try:
+        from src.settings import get_setting
+
+        value = int(get_setting(UNKNOWN_CONTEXT_SETTING_KEY, default) or default)
+    except Exception:
+        value = default
+    return UnknownContextWindow(max(MIN_UNKNOWN_CONTEXT_WINDOW, value))
+
 
 # Known context windows for major API models (used as fallback when /models
 # endpoint doesn't report context_length).
@@ -243,11 +281,14 @@ KNOWN_CONTEXT_WINDOWS = {
 # Cache
 # ---------------------------------------------------------------------------
 _context_cache: Dict[Tuple[str, str], Tuple[int, bool]] = {}
+# Source of the last discovered window per (endpoint_url, model); see
+# ``get_context_info``.
+_context_source: Dict[Tuple[str, str], str] = {}
 
 
 def _get_context_length_cached(endpoint_url: str, model: str) -> Tuple[int, bool]:
-    """Return (context_length, known). ``known`` is False only when the value is a
-    bare DEFAULT_CONTEXT fallback (no endpoint report and not in the known table)."""
+    """Return (context_length, known). ``known`` is False only when the value is
+    the ``unknown_context_window`` fallback (nothing reported, not in the table)."""
     configured_kind = _configured_endpoint_kind(endpoint_url)
     is_local = is_local_endpoint(endpoint_url)
     # Key on (endpoint_url, model): the same model id can be served by two
@@ -256,13 +297,18 @@ def _get_context_length_cached(endpoint_url: str, model: str) -> Tuple[int, bool
     # serve one endpoint's window for the other (issue #2603).
     cache_key = (endpoint_url, model)
     if not is_local and cache_key in _context_cache:
-        return _context_cache[cache_key]
+        ctx, known = _context_cache[cache_key]
+        # The fallback is re-read so a changed setting applies at once.
+        return (ctx, True) if known else (unknown_context_window(), False)
 
     ctx, known = _query_context_length(endpoint_url, model)
-    # Only cache non-default values to allow retry on next request.
+    if not known:
+        ctx = unknown_context_window()
+    # Only cache discovered values to allow retry on next request (configured
+    # api/proxy endpoints also cache "unknown" to avoid repeat catalog fetches).
     # Local endpoints can restart with a different --max-model-len while keeping
     # the same model id, so always re-query them instead of serving stale cache.
-    if not is_local and (ctx != DEFAULT_CONTEXT or configured_kind in ("api", "proxy")):
+    if not is_local and (known or configured_kind in ("api", "proxy")):
         _context_cache[cache_key] = (ctx, known)
     logger.info(f"Context length for {model}: {ctx}")
     return ctx, known
@@ -283,7 +329,7 @@ def get_context_length(endpoint_url: str, model: str) -> int:
 
     Queries /v1/models on the endpoint and looks for context_length
     or context_window fields. Caches result per (endpoint, model).
-    Falls back to DEFAULT_CONTEXT if unavailable.
+    Falls back to the ``unknown_context_window`` setting if unavailable.
     """
     override = _configured_context_window(endpoint_url, model)
     if override:
@@ -293,14 +339,29 @@ def get_context_length(endpoint_url: str, model: str) -> int:
 
 def get_context_length_known(endpoint_url: str, model: str) -> Tuple[int, bool]:
     """Like ``get_context_length`` but also returns whether the window was actually
-    discovered (endpoint-reported or in the known-models table) rather than the bare
-    DEFAULT_CONTEXT fallback. Callers that *scale* a budget off the window must not
+    discovered (endpoint-reported or in the known-models table) rather than the
+    ``unknown_context_window`` fallback. Callers that *scale* a budget off the window must not
     trust an unknown value — a fallback 128K isn't proof the model holds 128K
     (review on #4122)."""
     override = _configured_context_window(endpoint_url, model)
     if override:
         return override, True
     return _get_context_length_cached(endpoint_url, model)
+
+
+def get_context_info(endpoint_url: str, model: str) -> Tuple[int, str]:
+    """Context window and where it came from.
+
+    The source is one of ``override``, ``server``, ``catalog``, ``table`` or
+    ``unknown`` (the ``unknown_context_window`` setting).
+    """
+    override = _configured_context_window(endpoint_url, model)
+    if override:
+        return override, SOURCE_OVERRIDE
+    ctx, known = _get_context_length_cached(endpoint_url, model)
+    if not known:
+        return ctx, SOURCE_UNKNOWN
+    return ctx, _context_source.get((endpoint_url, model), SOURCE_SERVER)
 
 
 def budget_context_for_model(endpoint_url: str, model: str, *, fallback: int = 0) -> int:
@@ -353,6 +414,9 @@ def _model_ctx_from_entry(m: dict) -> Optional[int]:
         "max_model_len",
         "max_context_length",
         "max_seq_len",
+        # Anthropic /v1/models and Google's models list name it the input limit.
+        "max_input_tokens",
+        "inputTokenLimit",
     ):
         val = m.get(field)
         if val and isinstance(val, (int, float)) and val > 0:
@@ -418,7 +482,24 @@ def _proxy_catalog_context(endpoint_url: str, model: str) -> Optional[int]:
 
 def _query_context_length(endpoint_url: str, model: str) -> Tuple[int, bool]:
     """Query the model API for context length. Returns (context_length, known) where
-    ``known`` is False only for the bare DEFAULT_CONTEXT fallback."""
+    ``known`` is False when nothing reported a window (the caller then uses the
+    ``unknown_context_window`` setting). Records the source for ``get_context_info``."""
+    ctx, source = _query_context_info(endpoint_url, model)
+    _context_source[(endpoint_url, model)] = source
+    if source == SOURCE_UNKNOWN:
+        return unknown_context_window(), False
+    return ctx, True
+
+
+def _query_context_info(endpoint_url: str, model: str) -> Tuple[int, str]:
+    """Discover the window and its source. Order: the serving endpoint's own
+    report, then the /models entry, then KNOWN_CONTEXT_WINDOWS. A reported
+    window always beats the name table, larger or smaller.
+
+    Exception: an endpoint configured as api/proxy uses the table without
+    downloading its (possibly huge) catalog; the catalog is read only for
+    models the table does not cover.
+    """
     known = _lookup_known(model)
     api_ctx = None
     configured_kind = _configured_endpoint_kind(endpoint_url)
@@ -429,7 +510,7 @@ def _query_context_length(endpoint_url: str, model: str) -> Tuple[int, bool]:
     if configured_kind in ("api", "proxy"):
         if known:
             logger.info(f"Using known context window for {model}: {known}")
-            return known, True
+            return known, SOURCE_TABLE
         # Not in the known table: read the real window from the catalog (cached
         # once per endpoint) instead of capping every unknown model at the
         # default — that under-reported large windows on aggregators like
@@ -437,8 +518,8 @@ def _query_context_length(endpoint_url: str, model: str) -> Tuple[int, bool]:
         api_ctx = _proxy_catalog_context(endpoint_url, model)
         if api_ctx:
             logger.info(f"Proxy catalog reports context window for {model}: {api_ctx}")
-            return api_ctx, True
-        return DEFAULT_CONTEXT, False
+            return api_ctx, SOURCE_CATALOG
+        return 0, SOURCE_UNKNOWN
 
     # Try llama.cpp /slots endpoint first — reports actual serving context
     if is_local_endpoint(endpoint_url):
@@ -451,7 +532,7 @@ def _query_context_length(endpoint_url: str, model: str) -> Tuple[int, bool]:
                     n_ctx = slots[0].get("n_ctx")
                     if n_ctx and isinstance(n_ctx, int) and n_ctx > 0:
                         logger.info(f"llama.cpp /slots reports n_ctx={n_ctx} for {model}")
-                        return n_ctx, True
+                        return n_ctx, SOURCE_SERVER
         except Exception:
             pass
         # llama-server only exposes /slots when started with --slots. Its
@@ -465,7 +546,7 @@ def _query_context_length(endpoint_url: str, model: str) -> Tuple[int, bool]:
                 n_ctx = generation.get("n_ctx") if isinstance(generation, dict) else None
                 if n_ctx and isinstance(n_ctx, (int, float)) and n_ctx > 0:
                     logger.info(f"llama.cpp /props reports n_ctx={int(n_ctx)} for {model}")
-                    return int(n_ctx), True
+                    return int(n_ctx), SOURCE_SERVER
         except Exception:
             pass
 
@@ -477,8 +558,8 @@ def _query_context_length(endpoint_url: str, model: str) -> Tuple[int, bool]:
     if is_copilot_base(endpoint_url):
         if known:
             logger.info(f"Using known context window for {model}: {known}")
-            return known, True
-        return DEFAULT_CONTEXT, False
+            return known, SOURCE_TABLE
+        return 0, SOURCE_UNKNOWN
 
     from src.endpoint_resolver import build_models_url
 
@@ -497,24 +578,18 @@ def _query_context_length(endpoint_url: str, model: str) -> Tuple[int, bool]:
     except Exception as e:
         logger.debug(f"Failed to query context length for {model}: {e}")
 
-    # For local/self-hosted endpoints, trust the API value (user set --max-model-len)
-    # For cloud APIs, use the larger value (API can report low defaults)
-    if api_ctx and known:
-        _is_local = is_local_endpoint(endpoint_url)
-        if _is_local and api_ctx < known:
-            logger.info(f"Local endpoint reports {api_ctx} for {model} (known max: {known}) — using API value")
-            return api_ctx, True
-        result = max(api_ctx, known)
-        if api_ctx < known:
-            logger.info(f"API reported {api_ctx} for {model}, using known {known} instead")
-        return result, True
+    # A reported window wins over the name table, larger or smaller: the
+    # endpoint knows what it serves (a capped proxy, a local --max-model-len),
+    # the table only knows the model family.
     if api_ctx:
-        return api_ctx, True
+        if known and api_ctx != known:
+            logger.info(f"Endpoint reports {api_ctx} for {model} (table: {known}); using the reported value")
+        return api_ctx, SOURCE_SERVER
     if known:
         logger.info(f"Using known context window for {model}: {known}")
-        return known, True
+        return known, SOURCE_TABLE
 
-    return DEFAULT_CONTEXT, False
+    return 0, SOURCE_UNKNOWN
 
 
 def estimate_text_tokens(value: object) -> int:

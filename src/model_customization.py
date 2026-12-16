@@ -398,7 +398,7 @@ def inject(payload: Dict[str, Any], fmt: str, settings: Optional[dict]) -> Dict[
         if name in carried and name in settings:
             for key in payload_keys:
                 target[key] = settings[name]
-    # ``_build_ollama_payload`` omits num_ctx when it equals DEFAULT_CONTEXT;
+    # ``_build_ollama_payload`` omits num_ctx when it is the unknown fallback;
     # the admin's explicit value must still reach Ollama.
     if fmt == "ollama-native" and "num_ctx" in carried and "num_ctx" not in target:
         if settings.get("num_ctx"):
