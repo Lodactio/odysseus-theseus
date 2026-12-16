@@ -23,7 +23,8 @@ def test_long_report_preserves_late_source_through_tool_and_runtime(monkeypatch)
     monkeypatch.setattr(search, 'comprehensive_web_search', lambda *a, **kw: (report, sources))
     result = asyncio.run(WebSearchTool().execute(json.dumps({'query': 'measured battery evidence'}), {}))
     observation = preview_tool_result_text(result, 'web_search', {})
-    assert len(observation) <= 8000
+    from src.tool_output_limit import tool_output_chars
+    assert len(observation) <= tool_output_chars()
     for i in range(1, 6):
         assert f'[CONTENT {i}] From:' in observation
         assert f'Unique evidence for page {i}.' in observation
