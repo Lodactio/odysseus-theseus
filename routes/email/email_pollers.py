@@ -44,6 +44,7 @@ from .email_helpers import (
     _attach_compose_uploads, _cleanup_compose_uploads, _q,
     SCHEDULED_DB, _EMAIL_REPLY_SYS_PROMPT_BASE, _build_email_reply_messages, _email_cache_owner_clause,
     _generate_scheduled_email_summary, _email_summary_failure_log_detail,
+    _DEFAULT_BODY_LIMIT,
 )
 
 logger = logging.getLogger(__name__)
@@ -70,7 +71,8 @@ _ATTACHMENT_TEXT_MAX_CHARS = 6000
 # Scheduled summary, auto-reply draft, calendar extraction, urgency, spam.
 _SUMMARY_MAX_TOKENS = 16384
 _SUMMARY_TIMEOUT_SECONDS = 240
-_REPLY_BODY_LIMIT = 12000
+# Auto-reply drafts send the model email_helpers._DEFAULT_BODY_LIMIT characters
+# of the body, the same as the other reply paths.
 _REPLY_TEMPERATURE = 0.7
 _REPLY_MAX_TOKENS = 1024
 _REPLY_TIMEOUT_SECONDS = 90
@@ -1138,7 +1140,7 @@ async def _auto_summarize_pass_single(days_back: int = 1, account_id: str | None
                         email_style_heading="WRITING STYLE TO MATCH",
                         context_snippets=context_snippets,
                         has_attachments=bool(att_text),
-                        body_limit=_REPLY_BODY_LIMIT,
+                        body_limit=_DEFAULT_BODY_LIMIT,
                     )
                     try:
                         reply = await task_llm_call_async(
