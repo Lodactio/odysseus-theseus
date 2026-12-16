@@ -14,11 +14,24 @@ from sqlalchemy.orm import relationship, sessionmaker, backref, deferred
 
 from src.runtime_paths import get_app_root
 from core.platform_compat import safe_chmod, IS_WINDOWS
+from src.flag_values import TRUTHY_VALUES
 
 logger = logging.getLogger(__name__)
 
 # Create base class for declarative models
 Base = declarative_base()
+
+
+# SQLite lock wait. The PRAGMA busy_timeout=30000 (ms) statement below
+# encodes the same 30 seconds.
+_SQLITE_BUSY_TIMEOUT_SECONDS = 30.0
+# Rows streamed per batch while re-encrypting session headers.
+_MIGRATION_YIELD_PER = 1000
+_MIGRATION_BATCH_SIZE = 100
+_DEFAULT_SESSION_CLEANUP_DAYS = 30
+# Upcoming calendar events: look-ahead window and maximum returned.
+_UPCOMING_EVENTS_HORIZON_DAYS = 60
+_UPCOMING_EVENTS_LIMIT = 40
 
 
 def utcnow_naive() -> datetime:
@@ -38,6 +51,8 @@ class TimestampMixin:
 
 # Ensure the writable data directory exists before SQLite connects.
 from src.constants import DATA_DIR, AUTH_FILE, MEMORY_FILE, USER_PREFS_FILE, SETTINGS_FILE
+from src.constants import DEFAULT_IMAP_PORT as _DEFAULT_IMAP_PORT, DEFAULT_SMTP_PORT as _DEFAULT_SMTP_PORT
+from src.task_states import TASK_RUN_STATUS_RUNNING, TASK_RUN_STATUS_SUCCESS, TASK_STATUS_ACTIVE
 Path(DATA_DIR).mkdir(parents=True, exist_ok=True)
 
 
@@ -84,7 +99,7 @@ DATABASE_URL = _normalize_database_url(os.getenv("DATABASE_URL", _default_databa
 # Create engine
 engine = create_engine(
     DATABASE_URL,
-    connect_args={"check_same_thread": False, "timeout": 30}
+    connect_args={"check_same_thread": False, "timeout": _SQLITE_BUSY_TIMEOUT_SECONDS}
     if make_url(DATABASE_URL).get_backend_name() == "sqlite" else {},
 )
 
@@ -118,7 +133,7 @@ def _sqlite_db_path(url) -> Optional[str]:
         str(key).lower(): str(value).strip().lower()
         for key, value in dict(getattr(url, "query", {}) or {}).items()
     }
-    uri_enabled = query.get("uri") in {"1", "true", "yes", "on"}
+    uri_enabled = query.get("uri") in TRUTHY_VALUES
     is_file_uri = db_path.lower().startswith("file:")
 
     if not uri_enabled or not is_file_uri:
@@ -497,14 +512,14 @@ class EmailAccount(TimestampMixin, Base):
 
     # IMAP (receiving)
     imap_host      = Column(String, default="")
-    imap_port      = Column(Integer, default=993)
+    imap_port      = Column(Integer, default=_DEFAULT_IMAP_PORT)
     imap_user      = Column(String, default="")
     imap_password  = Column(String, default="")
     imap_starttls  = Column(Boolean, default=True)
 
     # SMTP (sending)
     smtp_host      = Column(String, default="")
-    smtp_port      = Column(Integer, default=465)
+    smtp_port      = Column(Integer, default=_DEFAULT_SMTP_PORT)
     smtp_security  = Column(String, default="ssl")  # ssl | starttls | none
     smtp_user      = Column(String, default="")
     smtp_password  = Column(String, default="")
@@ -860,7 +875,7 @@ class ScheduledTask(TimestampMixin, Base):
     trigger_counter = Column(Integer, default=0)              # current count toward trigger_count
     next_run       = Column(DateTime, nullable=True, index=True)
     last_run       = Column(DateTime, nullable=True)
-    status         = Column(String, default="active")         # "active", "paused", "completed"
+    status         = Column(String, default=TASK_STATUS_ACTIVE)         # "active", "paused", "completed"
     output_target  = Column(String, default="session")        # "session" (extensible later)
     session_id     = Column(String, ForeignKey("sessions.id", ondelete="SET NULL"), nullable=True)
     model          = Column(String, nullable=True)
@@ -928,7 +943,7 @@ class TaskRun(Base):
     task_id     = Column(String, ForeignKey("scheduled_tasks.id", ondelete="CASCADE"), nullable=False)
     started_at  = Column(DateTime, nullable=False, default=utcnow_naive)
     finished_at = Column(DateTime, nullable=True)
-    status      = Column(String, default="running")  # "running", "success", "error"
+    status      = Column(String, default=TASK_RUN_STATUS_RUNNING)  # "running", "success", "error"
     result      = Column(Text, nullable=True)
     error       = Column(Text, nullable=True)
     tokens_used = Column(Integer, nullable=True)
@@ -951,7 +966,7 @@ class NotificationLog(Base):
     owner      = Column(String, nullable=True, index=True)
     task_name  = Column(String, nullable=False)
     task_id    = Column(String, nullable=True, index=True)
-    status     = Column(String, nullable=False, default="success")
+    status     = Column(String, nullable=False, default=TASK_RUN_STATUS_SUCCESS)
     body       = Column(Text, nullable=True)
     timestamp  = Column(DateTime, nullable=False, default=utcnow_naive, index=True)
 
@@ -1583,7 +1598,7 @@ def _migrate_unify_notes():
     log = logging.getLogger(__name__)
     conn = None
     try:
-        conn = sqlite3.connect(db_path, timeout=30.0)
+        conn = sqlite3.connect(db_path, timeout=_SQLITE_BUSY_TIMEOUT_SECONDS)
         conn.isolation_level = None
         columns = [row[1] for row in conn.execute("PRAGMA table_info(notes)").fetchall()]
         if not columns or "items" not in columns:
@@ -1654,7 +1669,7 @@ def _migrate_fold_image_url():
     log = logging.getLogger(__name__)
     conn = None
     try:
-        conn = sqlite3.connect(db_path, timeout=30.0)
+        conn = sqlite3.connect(db_path, timeout=_SQLITE_BUSY_TIMEOUT_SECONDS)
         conn.isolation_level = None
         columns = [row[1] for row in conn.execute("PRAGMA table_info(notes)").fetchall()]
         if not columns or "image_url" not in columns:
@@ -2851,12 +2866,12 @@ def _migrate_seed_email_account():
             "is_default": True,
             "enabled": True,
             "imap_host": imap_host,
-            "imap_port": int(s.get("imap_port") or 993),
+            "imap_port": int(s.get("imap_port") or _DEFAULT_IMAP_PORT),
             "imap_user": s.get("imap_user") or "",
             "imap_password": s.get("imap_password") or "",
             "imap_starttls": bool(s.get("imap_starttls", True)),
             "smtp_host": smtp_host,
-            "smtp_port": int(s.get("smtp_port") or 465),
+            "smtp_port": int(s.get("smtp_port") or _DEFAULT_SMTP_PORT),
             "smtp_user": s.get("smtp_user") or "",
             "smtp_password": s.get("smtp_password") or "",
             "from_address": s.get("email_from") or "",
@@ -3440,7 +3455,7 @@ def _preflight_app_key_for_encrypted_rows(target_engine=None, *, file_paths=None
 
                 for sid, raw in conn.execute(text(
                     "SELECT id, headers_quarantine FROM sessions WHERE headers_quarantine IS NOT NULL"
-                ).execution_options(yield_per=1000)):
+                ).execution_options(yield_per=_MIGRATION_YIELD_PER)):
                     if _check_quarantine(raw, sid):
                         verified += 1
                 continue
@@ -3457,7 +3472,7 @@ def _preflight_app_key_for_encrypted_rows(target_engine=None, *, file_paths=None
                     f'SELECT CAST("{column}" AS TEXT) FROM "{table}" '
                     f'WHERE CAST("{column}" AS TEXT) LIKE :plain '
                     f'OR CAST("{column}" AS TEXT) LIKE :json'
-                ).execution_options(yield_per=1000),
+                ).execution_options(yield_per=_MIGRATION_YIELD_PER),
                 {"plain": plain_pattern, "json": json_pattern},
             )
             for (raw_value,) in rows:
@@ -3493,7 +3508,7 @@ def _preflight_app_key_for_encrypted_rows(target_engine=None, *, file_paths=None
 
 
 def _migrate_encrypt_session_headers(
-    target_engine=None, *, batch_size: int = 100, verified_key_digest: bytes | None = None
+    target_engine=None, *, batch_size: int = _MIGRATION_BATCH_SIZE, verified_key_digest: bytes | None = None
 ):
     """Encrypt any plaintext session headers in `sessions.headers`.
 
@@ -3835,7 +3850,7 @@ def bulk_insert_messages(session_id: str, messages: list):
             ]
         )
 
-def cleanup_old_sessions(days: int = 30):
+def cleanup_old_sessions(days: int = _DEFAULT_SESSION_CLEANUP_DAYS):
     """Remove sessions older than specified days"""
     from datetime import timedelta
     
@@ -3922,7 +3937,7 @@ def get_session_by_id(session_id: str):
     with get_db_session() as db:
         return db.query(Session).filter(Session.id == session_id).first()
 
-def get_upcoming_events(owner, horizon_days: int = 60, limit: int = 40):
+def get_upcoming_events(owner, horizon_days: int = _UPCOMING_EVENTS_HORIZON_DAYS, limit: int = _UPCOMING_EVENTS_LIMIT):
     """Upcoming, non-cancelled events as {uid, title, start} dicts, soonest first.
 
     owner=None means NO owner scoping (single-user / legacy). Multi-user callers

@@ -36,6 +36,15 @@ YouTubeTranscriptApi = None
 YOUTUBE_AVAILABLE = False
 
 
+_TRANSCRIPT_MAX_RETRIES = 3
+_TRANSCRIPT_MAX_CHARS = 8000
+# Beyond this, the timestamped transcript is dropped for plain text.
+_TIMESTAMPED_CONTEXT_MAX_CHARS = 12000
+_DEFAULT_MAX_COMMENTS = 25
+_COMMENTS_TIMEOUT_SECONDS = 30
+_COMMENTS_CONTEXT_MAX_CHARS = 4000
+
+
 def _find_ytdlp() -> str:
     """Find the yt-dlp binary: venv bin first, then system PATH."""
     venv_bin = Path(sys.executable).parent / "yt-dlp"
@@ -106,7 +115,7 @@ def extract_youtube_id(url: str) -> Optional[str]:
 
 
 async def extract_transcript_async(
-    url: str, video_id: str, max_retries: int = 3
+    url: str, video_id: str, max_retries: int = _TRANSCRIPT_MAX_RETRIES
 ) -> Dict[str, Any]:
     """
     Async YouTube transcript extraction with retries.
@@ -142,7 +151,7 @@ async def extract_transcript_async(
                 })
 
             full_text = " ".join(e["text"] for e in formatted)
-            max_len = 8000
+            max_len = _TRANSCRIPT_MAX_CHARS
             if len(full_text) > max_len:
                 full_text = full_text[:max_len] + "... [transcript truncated]"
 
@@ -198,7 +207,7 @@ def format_transcript_for_context(
                 continue
             ctx += f"[{seg['timestamp']}] {seg['text']}\n"
         # Check length — fall back to plain text if too long
-        if len(ctx) > 12000:
+        if len(ctx) > _TIMESTAMPED_CONTEXT_MAX_CHARS:
             ctx = ctx[:ctx.index("Timestamped Transcript:\n")]
             ctx += "Transcript:\n"
             ctx += transcript
@@ -210,7 +219,7 @@ def format_transcript_for_context(
 
 
 async def fetch_youtube_comments(
-    video_id: str, max_comments: int = 25, timeout: int = 30
+    video_id: str, max_comments: int = _DEFAULT_MAX_COMMENTS, timeout: int = _COMMENTS_TIMEOUT_SECONDS
 ) -> Dict[str, Any]:
     """Fetch top comments for a YouTube video using yt-dlp.
 
@@ -299,8 +308,8 @@ def format_comments_for_context(comments_data: Dict[str, Any], url: str) -> str:
         likes_str = f" [{likes} likes]" if likes else ""
         ctx += f"{i}. @{c['author']}{likes_str}: {c['text']}\n\n"
 
-    if len(ctx) > 4000:
-        ctx = ctx[:4000] + "\n[Comments truncated]\n"
+    if len(ctx) > _COMMENTS_CONTEXT_MAX_CHARS:
+        ctx = ctx[:_COMMENTS_CONTEXT_MAX_CHARS] + "\n[Comments truncated]\n"
 
     ctx += "[END COMMENTS]\n"
     return ctx

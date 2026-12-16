@@ -17,6 +17,8 @@ import shutil
 import subprocess
 import tempfile
 
+from .ocr_engine import OCR_DEFAULT_MIN_CONFIDENCE, OCR_MAX_RESULTS
+
 
 _IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".webp", ".gif"}
 _SVG_SUFFIXES = {".svg"}
@@ -35,6 +37,61 @@ _DEFAULT_MODEL_FRAME_DIMENSION = 512
 _MIN_MODEL_FRAME_DIMENSION = 256
 _MAX_MODEL_FRAME_DIMENSION = 1024
 _MAX_INLINE_TRANSCRIPT_CHARS = 4000
+
+# ffmpeg/ffprobe/renderer subprocess timeouts.
+_MEDIA_COMMAND_TIMEOUT_SECONDS = 60
+# ffprobe metadata probe, and its one retry after a timeout.
+_VIDEO_PROBE_TIMEOUT_SECONDS = 30
+_VIDEO_PROBE_RETRY_TIMEOUT_SECONDS = 60
+# Full-range scene/motion scans.
+_MEDIA_SCAN_TIMEOUT_SECONDS = 120
+_CLIP_TIMEOUT_SECONDS = 120
+# Tail of tool stderr kept in error messages.
+_STDERR_TAIL_CHARS = 2000
+# Scene/motion sampling: stay inside the range end, step past the detected cut,
+# and drop samples closer than 80 ms to one already chosen.
+_SCAN_END_GUARD_SECONDS = 0.001
+_CUT_FRAME_OFFSET_SECONDS = 0.05
+_FRAME_DEDUP_SECONDS = 0.08
+# Dense fill when too few samples survive deduplication: candidate multiplier and
+# minimum gap that only rejects an exact duplicate.
+_DENSE_FILL_FACTOR = 4
+_DENSE_FILL_MIN_GAP_SECONDS = 0.001
+_MOTION_MIN_SPACING_SECONDS = 0.5
+# Seek this far before the container duration for an end/100% request.
+_FINAL_FRAME_GUARD_SECONDS = 0.05
+# Extra tail positions tried when the endpoint frame does not decode.
+_ENDPOINT_RETRY_OFFSETS_SECONDS = (0.5, 1.0, 2.0)
+# Seek backoffs tried when a sampled frame does not decode.
+_FRAME_DECODE_BACKOFFS_SECONDS = (0.0, 0.25, 1.0, 3.0)
+# PDF pages rendered in one OCR call.
+_PDF_OCR_MAX_PAGES = 12
+_PDF_RENDER_SCALE = 2.0
+# inspect_media PDF: explicit page list cap, default and maximum page count, text cap.
+_PDF_MAX_EXPLICIT_PAGES = 12
+_PDF_DEFAULT_PAGES = 2
+_PDF_MAX_PAGES = 4
+_PDF_TEXT_MAX_CHARS = 12000
+# JPEG quality per output kind.
+_CONTACT_SHEET_JPEG_QUALITY = 86
+_IMAGE_PREVIEW_JPEG_QUALITY = 90
+_PDF_PAGE_JPEG_QUALITY = 88
+_EXPORT_PREVIEW_JPEG_QUALITY = 82
+_STILL_PREVIEW_JPEG_QUALITY = 88
+# Video frame counts: overview default, ordinary default, the most frames returned
+# loose (more are packed into contact sheets), and the contact-sheet cap.
+_OVERVIEW_DEFAULT_FRAMES = 48
+_DEFAULT_VIDEO_FRAMES = 4
+_MAX_LOOSE_VIDEO_FRAMES = 8
+_MAX_CONTACT_SHEET_FRAMES = 64
+# Segment caps with and without output_path, and the still-export cap.
+_MAX_EXPORT_SEGMENTS = 12
+_MAX_INSPECT_SEGMENTS = 32
+_MAX_BATCH_EXPORTS = 12
+_MIN_CLIP_SPEED = 0.25
+_MAX_CLIP_SPEED = 4.0
+_WHISPER_BEAM_SIZE = 5
+
 _INSPECT_MEDIA_ARGUMENTS = {
     "path", "start", "end", "duration", "frames", "sampling",
     "max_dimension", "query", "page", "pages", "timestamp",
@@ -200,7 +257,7 @@ def _resolve_media_path(raw_path: str, *, tool_name: str = "inspect_media") -> P
     )
 
 
-def _run(command: list[str], timeout: int = 60) -> subprocess.CompletedProcess[str]:
+def _run(command: list[str], timeout: int = _MEDIA_COMMAND_TIMEOUT_SECONDS) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         command,
         text=True,
@@ -213,9 +270,9 @@ def _run(command: list[str], timeout: int = 60) -> subprocess.CompletedProcess[s
 async def _run_video_probe(command: list[str]) -> subprocess.CompletedProcess[str]:
     """Run a cheap metadata probe with one retry for transient I/O stalls."""
     try:
-        return await asyncio.to_thread(_run, command, 30)
+        return await asyncio.to_thread(_run, command, _VIDEO_PROBE_TIMEOUT_SECONDS)
     except subprocess.TimeoutExpired:
-        return await asyncio.to_thread(_run, command, 60)
+        return await asyncio.to_thread(_run, command, _VIDEO_PROBE_RETRY_TIMEOUT_SECONDS)
 
 
 async def _scene_change_timestamps(
@@ -235,14 +292,14 @@ async def _scene_change_timestamps(
             "scale=160:-1,select=gt(scene\\,0.1),showinfo",
             "-an", "-fps_mode", "vfr", "-f", "null", "-",
         ],
-        120,
+        _MEDIA_SCAN_TIMEOUT_SECONDS,
     )
     if scan.returncode != 0:
         return []
     timestamps: list[float] = []
     for match in re.finditer(r"\bpts_time:([0-9]+(?:\.[0-9]+)?)", scan.stderr):
-        timestamp = min(end - 0.001, start + float(match.group(1)) + 0.05)
-        if timestamp >= start and all(abs(timestamp - seen) >= 0.08 for seen in timestamps):
+        timestamp = min(end - _SCAN_END_GUARD_SECONDS, start + float(match.group(1)) + _CUT_FRAME_OFFSET_SECONDS)
+        if timestamp >= start and all(abs(timestamp - seen) >= _FRAME_DEDUP_SECONDS for seen in timestamps):
             timestamps.append(timestamp)
     return timestamps
 
@@ -264,7 +321,7 @@ async def _motion_score_timestamps(
             "fps=2,scale=160:-1,scdet=t=0,metadata=print:key=lavfi.scd.score",
             "-an", "-f", "null", "-",
         ],
-        120,
+        _MEDIA_SCAN_TIMEOUT_SECONDS,
     )
     if scan.returncode != 0:
         return []
@@ -279,7 +336,7 @@ async def _motion_score_timestamps(
             continue
         score_match = re.search(r"\blavfi\.scd\.score=([0-9]+(?:\.[0-9]+)?)", line)
         if score_match and current_time is not None:
-            timestamp = min(end - 0.001, start + current_time + 0.05)
+            timestamp = min(end - _SCAN_END_GUARD_SECONDS, start + current_time + _CUT_FRAME_OFFSET_SECONDS)
             scored.append((timestamp, float(score_match.group(1))))
             current_time = None
     return scored
@@ -307,20 +364,20 @@ def _bounded_scene_sample(
     for timestamp in uniform:
         if len(chosen) >= count:
             break
-        if all(abs(timestamp - seen) >= 0.08 for seen in chosen):
+        if all(abs(timestamp - seen) >= _FRAME_DEDUP_SECONDS for seen in chosen):
             chosen.append(timestamp)
     if len(chosen) < count:
         # Dense contact-sheet requests can legitimately ask for observations
         # closer than the ordinary 80 ms deduplication threshold. Fill any
         # remainder deterministically without duplicating an exact timestamp.
         dense = [
-            start + (end - start) * (index + 0.5) / max(count * 4, 1)
-            for index in range(count * 4)
+            start + (end - start) * (index + 0.5) / max(count * _DENSE_FILL_FACTOR, 1)
+            for index in range(count * _DENSE_FILL_FACTOR)
         ]
         for timestamp in dense:
             if len(chosen) >= count:
                 break
-            if all(abs(timestamp - seen) >= 0.001 for seen in chosen):
+            if all(abs(timestamp - seen) >= _DENSE_FILL_MIN_GAP_SECONDS for seen in chosen):
                 chosen.append(timestamp)
     return sorted(chosen)
 
@@ -334,7 +391,7 @@ def _bounded_motion_sample(
 ) -> list[float]:
     """Rank visually active moments while preserving temporal diversity."""
     chosen: list[float] = []
-    minimum_spacing = max(0.5, (end - start) / max(1, count * 4))
+    minimum_spacing = max(_MOTION_MIN_SPACING_SECONDS, (end - start) / max(1, count * 4))
     for timestamp, _score in sorted(scored_timestamps, key=lambda item: item[1], reverse=True):
         if all(abs(timestamp - seen) >= minimum_spacing for seen in chosen):
             chosen.append(timestamp)
@@ -344,17 +401,17 @@ def _bounded_motion_sample(
     for timestamp in uniform:
         if len(chosen) >= count:
             break
-        if all(abs(timestamp - seen) >= 0.08 for seen in chosen):
+        if all(abs(timestamp - seen) >= _FRAME_DEDUP_SECONDS for seen in chosen):
             chosen.append(timestamp)
     if len(chosen) < count:
         dense = [
-            start + (end - start) * (index + 0.5) / max(count * 4, 1)
-            for index in range(count * 4)
+            start + (end - start) * (index + 0.5) / max(count * _DENSE_FILL_FACTOR, 1)
+            for index in range(count * _DENSE_FILL_FACTOR)
         ]
         for timestamp in dense:
             if len(chosen) >= count:
                 break
-            if all(abs(timestamp - seen) >= 0.001 for seen in chosen):
+            if all(abs(timestamp - seen) >= _DENSE_FILL_MIN_GAP_SECONDS for seen in chosen):
                 chosen.append(timestamp)
     return sorted(chosen)
 
@@ -393,7 +450,7 @@ def _pack_overview_contact_sheets(
                 font=font,
             )
         buffer = io.BytesIO()
-        sheet.save(buffer, "JPEG", quality=86)
+        sheet.save(buffer, "JPEG", quality=_CONTACT_SHEET_JPEG_QUALITY)
         sheets.append({
             "data": base64.b64encode(buffer.getvalue()).decode("ascii"),
             "mimeType": "image/jpeg",
@@ -466,10 +523,10 @@ class ExtractTextTool:
             return {"error": "extract_text supports local image and PDF files", "exit_code": 1}
         mode = str(args.get("mode") or "all").strip().casefold()
         try:
-            minimum, maximum = float(args.get("min_confidence", .5)), int(args.get("max_results", 512))
+            minimum, maximum = float(args.get("min_confidence", OCR_DEFAULT_MIN_CONFIDENCE)), int(args.get("max_results", OCR_MAX_RESULTS))
         except (TypeError, ValueError):
             return {"error": "extract_text confidence/result limits must be numeric", "exit_code": 1}
-        if mode not in {"all", "numbers"} or not 0 <= minimum <= 1 or not 1 <= maximum <= 512:
+        if mode not in {"all", "numbers"} or not 0 <= minimum <= 1 or not 1 <= maximum <= OCR_MAX_RESULTS:
             return {"error": "invalid extract_text mode or bounds", "exit_code": 1}
         try:
             from .ocr_engine import extract_image_text
@@ -487,10 +544,10 @@ class ExtractTextTool:
                     # Keep one OCR call bounded while covering ordinary
                     # documents completely. Larger PDFs can be inspected in
                     # page ranges with inspect_media.
-                    rendered_count = min(page_count, 12)
+                    rendered_count = min(page_count, _PDF_OCR_MAX_PAGES)
                     with tempfile.TemporaryDirectory(prefix="odysseus-pdf-ocr-") as temp_dir:
                         for index in range(rendered_count):
-                            rendered = document[index].render(scale=2.0).to_pil().convert("RGB")
+                            rendered = document[index].render(scale=_PDF_RENDER_SCALE).to_pil().convert("RGB")
                             image_path = Path(temp_dir) / f"page-{index + 1}.png"
                             rendered.save(image_path, "PNG")
                             remaining = max(1, maximum - len(lines))
@@ -813,11 +870,11 @@ class InspectMediaTool:
                         if renderer_kind == "rsvg"
                         else [renderer, str(path), str(output)]
                     ),
-                    60,
+                    _MEDIA_COMMAND_TIMEOUT_SECONDS,
                 )
                 if rendered.returncode != 0 or not output.is_file() or output.stat().st_size == 0:
                     return {
-                        "error": "SVG rendering failed: " + rendered.stderr[-2000:],
+                        "error": "SVG rendering failed: " + rendered.stderr[-_STDERR_TAIL_CHARS:],
                         "exit_code": 1,
                     }
                 result = {
@@ -878,7 +935,7 @@ class InspectMediaTool:
                     image.thumbnail((preview_limit, preview_limit))
                     preview_size = image.size
                     buffer = io.BytesIO()
-                    image.save(buffer, "JPEG", quality=90)
+                    image.save(buffer, "JPEG", quality=_IMAGE_PREVIEW_JPEG_QUALITY)
 
                 ignored = [
                     name for name in ("frames", "sampling", "segments", "speed", "page", "pages")
@@ -948,7 +1005,7 @@ class InspectMediaTool:
                 if isinstance(raw_pages, (list, tuple)):
                     if not raw_pages:
                         raise ValueError("pages list must contain at least one page number")
-                    if len(raw_pages) > 12:
+                    if len(raw_pages) > _PDF_MAX_EXPLICIT_PAGES:
                         raise ValueError("pages list may contain at most 12 page numbers")
                     explicit_page_numbers = []
                     for value in raw_pages:
@@ -968,7 +1025,7 @@ class InspectMediaTool:
                             explicit_page_numbers.append(page_number)
                     count = len(explicit_page_numbers)
                 else:
-                    count = max(1, min(4, int(raw_pages or 2)))
+                    count = max(1, min(_PDF_MAX_PAGES, int(raw_pages or _PDF_DEFAULT_PAGES)))
                 requested_page = args.get("page")
                 if requested_page in (None, ""):
                     # Models often reuse the video-range vocabulary when
@@ -999,9 +1056,9 @@ class InspectMediaTool:
                 document = pdfium.PdfDocument(str(path))
                 images = []
                 for index in indices:
-                    rendered = document[index].render(scale=2.0).to_pil().convert("RGB")
+                    rendered = document[index].render(scale=_PDF_RENDER_SCALE).to_pil().convert("RGB")
                     with tempfile.NamedTemporaryFile(suffix=".jpg") as temp:
-                        rendered.save(temp.name, "JPEG", quality=88)
+                        rendered.save(temp.name, "JPEG", quality=_PDF_PAGE_JPEG_QUALITY)
                         images.append({
                             "data": base64.b64encode(Path(temp.name).read_bytes()).decode("ascii"),
                             "mimeType": "image/jpeg",
@@ -1013,8 +1070,8 @@ class InspectMediaTool:
                     if page_text:
                         extracted_pages.append(f"[Page {index + 1}]\n{page_text}")
                 extracted_text = "\n\n".join(extracted_pages)
-                if len(extracted_text) > 12000:
-                    extracted_text = extracted_text[:12000] + "\n[...PDF text truncated]"
+                if len(extracted_text) > _PDF_TEXT_MAX_CHARS:
+                    extracted_text = extracted_text[:_PDF_TEXT_MAX_CHARS] + "\n[...PDF text truncated]"
                 text_guidance = ""
                 if extracted_text:
                     text_guidance = (
@@ -1055,7 +1112,7 @@ class InspectMediaTool:
             [ffprobe, "-v", "error", "-show_entries", "format=duration", "-of", "json", str(path)]
         )
         if probe.returncode != 0:
-            return {"error": "ffprobe failed: " + probe.stderr[-2000:], "exit_code": 1}
+            return {"error": "ffprobe failed: " + probe.stderr[-_STDERR_TAIL_CHARS:], "exit_code": 1}
         try:
             duration = float(json.loads(probe.stdout)["format"]["duration"])
         except (KeyError, TypeError, ValueError, json.JSONDecodeError):
@@ -1138,7 +1195,7 @@ class InspectMediaTool:
             raw_frame_count = int(args.get("frames") or 0)
             normalized_uniform_overview = bool(
                 sampling == "uniform"
-                and raw_frame_count > 8
+                and raw_frame_count > _MAX_LOOSE_VIDEO_FRAMES
                 and not args.get("segments")
                 and not args.get("exports")
                 and not str(args.get("output_path") or "").strip()
@@ -1204,7 +1261,7 @@ class InspectMediaTool:
                     "no artifact was written."
                 )
             if overview_inspection and "frames" not in args:
-                requested_count = 48
+                requested_count = _OVERVIEW_DEFAULT_FRAMES
                 if args.get("pages") is not None:
                     argument_notes.append(
                         "Ignored PDF-only `pages` for video overview; use `frames` only to "
@@ -1225,7 +1282,7 @@ class InspectMediaTool:
                         raw_video_pages = decoded_video_pages
                 if isinstance(raw_video_pages, (list, tuple)):
                     if not raw_video_pages:
-                        requested_count = 4
+                        requested_count = _DEFAULT_VIDEO_FRAMES
                     else:
                         requested_count = len(raw_video_pages)
                     argument_notes.append(
@@ -1234,9 +1291,9 @@ class InspectMediaTool:
                     )
                 else:
                     try:
-                        requested_count = int(raw_video_pages or 4)
+                        requested_count = int(raw_video_pages or _DEFAULT_VIDEO_FRAMES)
                     except (TypeError, ValueError):
-                        requested_count = 4
+                        requested_count = _DEFAULT_VIDEO_FRAMES
                         argument_notes.append(
                             "Ignored malformed PDF-only `pages` for video; use `frames` for video."
                         )
@@ -1247,18 +1304,18 @@ class InspectMediaTool:
             else:
                 requested_count = int(
                     args.get("frames")
-                    or (48 if overview_inspection else 1 if timestamp_inspection else 4)
+                    or (_OVERVIEW_DEFAULT_FRAMES if overview_inspection else 1 if timestamp_inspection else _DEFAULT_VIDEO_FRAMES)
                 )
                 if args.get("pages") is not None:
                     argument_notes.append(
                         "Ignored PDF-only `pages` because video `frames` was also provided."
                     )
             dense_contact_sheet = bool(
-                requested_count > 8
+                requested_count > _MAX_LOOSE_VIDEO_FRAMES
                 and not args.get("exports")
                 and not str(args.get("output_path") or "").strip()
             )
-            frame_limit = 64 if overview_inspection or dense_contact_sheet else 8
+            frame_limit = _MAX_CONTACT_SHEET_FRAMES if overview_inspection or dense_contact_sheet else _MAX_LOOSE_VIDEO_FRAMES
             count = max(1, min(frame_limit, requested_count))
             if requested_count > count:
                 argument_notes.append(
@@ -1274,7 +1331,7 @@ class InspectMediaTool:
         requested_segments: list[tuple[float, float]] = []
         raw_segments = args.get("segments")
         if raw_segments is not None:
-            segment_limit = 12 if str(args.get("output_path") or "").strip() else 32
+            segment_limit = _MAX_EXPORT_SEGMENTS if str(args.get("output_path") or "").strip() else _MAX_INSPECT_SEGMENTS
             if (
                 not isinstance(raw_segments, list)
                 or not raw_segments
@@ -1411,7 +1468,7 @@ class InspectMediaTool:
                 for index, timestamp in enumerate(sampled, 1)
             ]
         if batch_exports is not None:
-            if not isinstance(batch_exports, list) or not batch_exports or len(batch_exports) > 12:
+            if not isinstance(batch_exports, list) or not batch_exports or len(batch_exports) > _MAX_BATCH_EXPORTS:
                 return {
                     "error": "inspect_media exports must be a non-empty array of at most 12 still-image exports",
                     "exit_code": 1,
@@ -1448,7 +1505,7 @@ class InspectMediaTool:
                         # seeking exactly to it commonly yields no decoded
                         # frame. Interpret an exact endpoint/100% request as
                         # the final decodable instant.
-                        timestamp = max(0.0, duration - 0.05)
+                        timestamp = max(0.0, duration - _FINAL_FRAME_GUARD_SECONDS)
                 except ValueError as exc:
                     return {"error": str(exc), "exit_code": 1}
                 if output.suffix.lower() not in _IMAGE_SUFFIXES:
@@ -1488,11 +1545,11 @@ class InspectMediaTool:
                 still = await asyncio.to_thread(
                     _run,
                     still_command,
-                    60,
+                    _MEDIA_COMMAND_TIMEOUT_SECONDS,
                 )
                 if still.returncode != 0 or not output.is_file():
                     return {
-                        "error": "ffmpeg batch still extraction failed: " + still.stderr[-2000:],
+                        "error": "ffmpeg batch still extraction failed: " + still.stderr[-_STDERR_TAIL_CHARS:],
                         "exit_code": 1,
                     }
                 crop = item.get("crop")
@@ -1534,7 +1591,7 @@ class InspectMediaTool:
                         preview = preview.convert("RGB")
                         preview.thumbnail((model_frame_dimension, model_frame_dimension))
                         buffer = io.BytesIO()
-                        preview.save(buffer, "JPEG", quality=82)
+                        preview.save(buffer, "JPEG", quality=_EXPORT_PREVIEW_JPEG_QUALITY)
                     preview_images.append({
                         "data": base64.b64encode(buffer.getvalue()).decode("ascii"),
                         "mimeType": "image/jpeg",
@@ -1676,7 +1733,7 @@ class InspectMediaTool:
                 except ValueError as exc:
                     return {"error": str(exc), "exit_code": 1}
                 endpoint_request = requested_timestamp >= duration
-                timestamp = max(0.0, min(max(0.0, duration - 0.05), requested_timestamp))
+                timestamp = max(0.0, min(max(0.0, duration - _FINAL_FRAME_GUARD_SECONDS), requested_timestamp))
                 candidate_timestamps = [timestamp]
                 if endpoint_request:
                     # Container duration is an exclusive bound and can exceed
@@ -1686,7 +1743,7 @@ class InspectMediaTool:
                     # media.
                     candidate_timestamps.extend(
                         max(0.0, duration - offset)
-                        for offset in (0.5, 1.0, 2.0)
+                        for offset in _ENDPOINT_RETRY_OFFSETS_SECONDS
                     )
                 still = None
                 for timestamp in dict.fromkeys(candidate_timestamps):
@@ -1697,7 +1754,7 @@ class InspectMediaTool:
                             "-ss", f"{timestamp:.3f}", "-i", str(path),
                             "-frames:v", "1", "-q:v", "2", "-y", str(output_path),
                         ],
-                        60,
+                        _MEDIA_COMMAND_TIMEOUT_SECONDS,
                     )
                     if still.returncode == 0 and output_path.is_file() and output_path.stat().st_size:
                         break
@@ -1705,7 +1762,7 @@ class InspectMediaTool:
                         output_path.unlink()
                 assert still is not None
                 if still.returncode != 0 or not output_path.is_file():
-                    return {"error": "ffmpeg still extraction failed: " + still.stderr[-2000:], "exit_code": 1}
+                    return {"error": "ffmpeg still extraction failed: " + still.stderr[-_STDERR_TAIL_CHARS:], "exit_code": 1}
                 caption = str(args.get("caption") or "").strip()
                 crop = args.get("crop")
                 if caption or isinstance(crop, dict):
@@ -1744,7 +1801,7 @@ class InspectMediaTool:
                     speed = float(args.get("speed") or 1.0)
                 except (TypeError, ValueError):
                     return {"error": "inspect_media speed must be a number", "exit_code": 1}
-                if not 0.25 <= speed <= 4.0:
+                if not _MIN_CLIP_SPEED <= speed <= _MAX_CLIP_SPEED:
                     return {"error": "inspect_media speed must be between 0.25 and 4.0", "exit_code": 1}
                 if segments:
                     clip_command = [
@@ -1808,10 +1865,10 @@ class InspectMediaTool:
                 clip = await asyncio.to_thread(
                     _run,
                     clip_command,
-                    120,
+                    _CLIP_TIMEOUT_SECONDS,
                 )
                 if clip.returncode != 0 or not output_path.is_file():
-                    return {"error": "ffmpeg clip creation failed: " + clip.stderr[-2000:], "exit_code": 1}
+                    return {"error": "ffmpeg clip creation failed: " + clip.stderr[-_STDERR_TAIL_CHARS:], "exit_code": 1}
             if timestamp_raw:
                 try:
                     timestamp_path = _resolve_workspace_path(
@@ -1844,7 +1901,7 @@ class InspectMediaTool:
                     preview = preview.convert("RGB")
                     preview.thumbnail((model_frame_dimension, model_frame_dimension))
                     buffer = io.BytesIO()
-                    preview.save(buffer, "JPEG", quality=88)
+                    preview.save(buffer, "JPEG", quality=_STILL_PREVIEW_JPEG_QUALITY)
                 preview_image = {
                     "data": base64.b64encode(buffer.getvalue()).decode("ascii"),
                     "mimeType": "image/jpeg",
@@ -1958,8 +2015,8 @@ class InspectMediaTool:
             sampling_used = "uniform"
             scene_changes_detected = 0
             motion_candidates_detected = 0
-        if len(timestamps) > 8:
-            frame_limit = 64
+        if len(timestamps) > _MAX_LOOSE_VIDEO_FRAMES:
+            frame_limit = _MAX_CONTACT_SHEET_FRAMES
         images: list[dict[str, str]] = []
         decoded_timestamps: list[float] = []
         skipped_timestamps: list[float] = []
@@ -1968,7 +2025,7 @@ class InspectMediaTool:
                 output = Path(temp_dir) / f"frame-{index:02d}.jpg"
                 requested_timestamp = preview_timestamp
                 attempted_timestamps: set[float] = set()
-                for backoff in (0.0, 0.25, 1.0, 3.0):
+                for backoff in _FRAME_DECODE_BACKOFFS_SECONDS:
                     preview_timestamp = max(start, requested_timestamp - backoff)
                     if preview_timestamp in attempted_timestamps:
                         continue
@@ -1982,7 +2039,7 @@ class InspectMediaTool:
                             "-q:v", "4", "-pix_fmt", "yuvj420p", "-threads", "1",
                             "-y", str(output),
                         ],
-                        60,
+                        _MEDIA_COMMAND_TIMEOUT_SECONDS,
                     )
                     if extract.returncode == 0 and output.is_file():
                         break
@@ -2016,7 +2073,7 @@ class InspectMediaTool:
             )
 
         contact_sheet_observations = 0
-        if sampling_used == "overview" or len(images) > 8:
+        if sampling_used == "overview" or len(images) > _MAX_LOOSE_VIDEO_FRAMES:
             try:
                 images = _pack_overview_contact_sheets(images, timestamps)
             except (ImportError, OSError, ValueError) as exc:
@@ -2256,7 +2313,7 @@ class TranscribeMediaTool:
                 _WHISPER_MODELS[model_name] = model
             kwargs = {
                 "language": language,
-                "beam_size": 5,
+                "beam_size": _WHISPER_BEAM_SIZE,
                 "vad_filter": True,
             }
             if end is not None:

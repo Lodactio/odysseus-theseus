@@ -33,9 +33,11 @@ def test_task_parse_resolves_with_owner_scope():
     assert 'resolve_endpoint("default", owner=user or None)' in body
 
 
-def test_history_compact_resolves_with_owner_scope():
-    body = _function_source("routes/history/history_routes.py", "compact_session")
-    assert "owner = effective_user(request)" in body
+def test_session_compact_resolves_with_owner_scope():
+    # The live manual-compaction route (the history_routes duplicate was
+    # shadowed by this one and removed).
+    body = _function_source("routes/session_routes.py", "compact_session")
+    assert 'owner = getattr(session, "owner", None) or effective_user(request)' in body
     tree = ast.parse(body)
     calls = [
         node for node in ast.walk(tree)
@@ -52,7 +54,7 @@ def test_history_compact_resolves_with_owner_scope():
         kw.arg: ast.unparse(kw.value)
         for kw in calls[0].keywords
     }
-    assert kwargs["owner"] == "owner or None"
+    assert kwargs["owner"] == "owner"
     assert kwargs["fallback_url"] == "getattr(session, 'endpoint_url', None)"
     assert kwargs["fallback_model"] == "getattr(session, 'model', None)"
     assert kwargs["fallback_headers"] == "getattr(session, 'headers', None)"

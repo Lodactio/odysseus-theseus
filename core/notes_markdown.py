@@ -40,6 +40,11 @@ _CLOSE_PAREN_OR_SPACE_RE = re.compile(r"[)\s]")
 _NON_SPACE_RE = re.compile(r"\S")
 
 
+# Pending tasks listed in summaries and reminders; reminder text length.
+_TASK_SUMMARY_LIMIT = 8
+_REMINDER_TEXT_LIMIT = 400
+
+
 class _NextOf:
     """Index of the next match of a one-character pattern at or after `pos`
     (len(text) when there is none), remembering the last answer so that
@@ -595,7 +600,7 @@ def append_task_line(content: Optional[str], text: str, indent=0) -> Tuple[str, 
     return updated, item
 
 
-def pending_task_summary(content: Optional[str], limit: int = 8) -> str:
+def pending_task_summary(content: Optional[str], limit: int = _TASK_SUMMARY_LIMIT) -> str:
     """"Pending (N):" plus up to `limit` open tasks, or "" when none are open.
 
     Task text is reminder text (`reminder_text`): a task that is only an image
@@ -795,7 +800,7 @@ def reminder_text(text: Optional[str]) -> str:
     return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
 
 
-def reminder_body(content: Optional[str], text_limit: int = 400, task_limit: int = 8) -> str:
+def reminder_body(content: Optional[str], text_limit: int = _REMINDER_TEXT_LIMIT, task_limit: int = _TASK_SUMMARY_LIMIT) -> str:
     """Reminder text for a note: its prose (task lines removed) plus open tasks.
 
     Shared by the fire-reminder route and the background ping scanner so the

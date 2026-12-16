@@ -20,6 +20,10 @@ _ROUTES = {"download_model": "/api/model/download", "serve_model": "/api/model/s
 _PENDING = {}
 _LOCK = threading.Lock()
 
+# A one-use capability expires this long after issue
+_CAPABILITY_TTL_SECONDS = 60
+_CAPABILITY_TOKEN_BYTES = 32
+
 
 def _digest(payload):
     return hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":"),
@@ -69,8 +73,8 @@ def model_control_headers(tool, content, owner, payload, *, scheduled=False):
                 (authority.request_id, authority.owner, authority.session_id, tool, operation.input)):
             raise ResourceIdentityError("Local model producer operation or backend changed")
         resource = backend.resource
-    capability = _Capability(authority, operation, resource, _ROUTES[tool], _digest(payload), time.monotonic() + 60)
-    token = secrets.token_urlsafe(32)
+    capability = _Capability(authority, operation, resource, _ROUTES[tool], _digest(payload), time.monotonic() + _CAPABILITY_TTL_SECONDS)
+    token = secrets.token_urlsafe(_CAPABILITY_TOKEN_BYTES)
     headers.update({CAPABILITY_HEADER: token, "X-Odysseus-Owner": authority.owner})
     with _LOCK:
         _PENDING[token] = capability

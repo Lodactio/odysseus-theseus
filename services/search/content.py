@@ -26,6 +26,16 @@ from .cache import (
 
 logger = logging.getLogger(__name__)
 
+
+_MAX_REDIRECTS = 5
+_DEFAULT_FETCH_TIMEOUT_SECONDS = 5
+# Fetched page content is cached this long.
+_CONTENT_CACHE_TTL_HOURS = 2
+# A bot-challenge page is only recognised when its body is this short.
+_CHALLENGE_PAGE_MAX_CHARS = 2000
+_TLDR_MAX_SENTENCES = 3
+
+
 def _is_private_address(addr):
     return _outbound_fetch._is_private_address(addr)
 
@@ -48,7 +58,7 @@ BodyTooLargeError = _outbound_fetch.BodyTooLargeError
 _CappedFetch = _outbound_fetch._CappedFetch
 
 
-def _get_public_url(url, headers, timeout, max_redirects=5, max_bytes=None):
+def _get_public_url(url, headers, timeout, max_redirects=_MAX_REDIRECTS, max_bytes=None):
     return _outbound_fetch._get_public_url(
         url,
         headers=headers,
@@ -285,7 +295,7 @@ def _empty_result(url: str, error: str = "") -> dict:
 # ----------------------------------------------------------------------
 # Main content fetcher
 # ----------------------------------------------------------------------
-def fetch_webpage_content(url: str, timeout: int = 5, retry_attempt: int = 0,
+def fetch_webpage_content(url: str, timeout: int = _DEFAULT_FETCH_TIMEOUT_SECONDS, retry_attempt: int = 0,
                           max_bytes: int = None) -> dict:
     """Fetch and extract meaningful content from a webpage with caching.
 
@@ -306,7 +316,7 @@ def fetch_webpage_content(url: str, timeout: int = 5, retry_attempt: int = 0,
             with open(cache_file, "r", encoding="utf-8") as f:
                 cached_data = json.load(f)
             timestamp = datetime.fromisoformat(cached_data["timestamp"])
-            if datetime.now() - timestamp < timedelta(hours=2):
+            if datetime.now() - timestamp < timedelta(hours=_CONTENT_CACHE_TTL_HOURS):
                 logger.debug(f"Content cache hit for URL: {url}")
                 return cached_data["data"]
             else:
@@ -529,7 +539,7 @@ def fetch_webpage_content(url: str, timeout: int = 5, retry_attempt: int = 0,
     # ordinary articles mentioning CAPTCHA must remain readable evidence.
     challenge_title = title_text.strip().lower().rstrip('.!')
     challenge_titles = {'client challenge', 'just a moment', 'security verification', 'verify you are human'}
-    if (challenge_title in challenge_titles and len(main_content) < 2000
+    if (challenge_title in challenge_titles and len(main_content) < _CHALLENGE_PAGE_MAX_CHARS
             and re.search(r"required part of this site|verify (?:that )?you are human|checking your browser|enable javascript|security verification|performing security", main_content, re.I)):
         return {
             **_empty_result(url, 'Page access challenge: article content was not retrieved. Try private_browser or another authoritative source; do not treat the challenge page as evidence.'),
@@ -567,7 +577,7 @@ def _cache_result(cache_file, cache_key: str, result: dict, url: str):
         with open(cache_file, "w", encoding="utf-8") as f:
             json.dump(cache_data, f)
         content_cache_index[cache_key] = datetime.now()
-        cleanup_cache(CONTENT_CACHE_DIR, content_cache_index, timedelta(hours=2))
+        cleanup_cache(CONTENT_CACHE_DIR, content_cache_index, timedelta(hours=_CONTENT_CACHE_TTL_HOURS))
     except Exception as e:
         logger.warning(f"Failed to write content cache for {url}: {e}")
 
@@ -587,7 +597,7 @@ def extract_key_points(text: str) -> List[str]:
     return points
 
 
-def get_tldr(text: str, max_sentences: int = 3) -> str:
+def get_tldr(text: str, max_sentences: int = _TLDR_MAX_SENTENCES) -> str:
     """Produce a very short TL;DR by taking the first few sentences."""
     sentences = re.split(r"(?<=[.!?])\s+", text)
     selected = [s.strip() for s in sentences if s][:max_sentences]

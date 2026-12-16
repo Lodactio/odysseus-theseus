@@ -21,6 +21,10 @@ INTERNAL_TOOL_TOKEN = os.environ.get("ODYSSEUS_INTERNAL_TOKEN") or secrets.token
 INTERNAL_TOOL_HEADER = "X-Odysseus-Internal-Token"
 
 
+# Random bytes in the per-response CSP script nonce.
+_CSP_NONCE_BYTES = 16
+
+
 def get_application_route_path(scope: Mapping[str, object]) -> str:
     """Return the application-relative path used by Starlette routing.
 
@@ -87,7 +91,7 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
 
     async def dispatch(self, request: Request, call_next) -> Response:
         # Generate a per-request nonce for inline scripts
-        nonce = secrets.token_hex(16)
+        nonce = secrets.token_hex(_CSP_NONCE_BYTES)
         request.state.csp_nonce = nonce
 
         response = await call_next(request)

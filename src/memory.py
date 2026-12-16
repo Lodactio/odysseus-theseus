@@ -11,6 +11,12 @@ from datetime import datetime
 logger = logging.getLogger(__name__)
 
 
+# General facts are included only when this similar to the message.
+_FACT_SIMILARITY_THRESHOLD = 0.4
+_DEFAULT_RELEVANCE_THRESHOLD = 0.05
+_DEFAULT_MAX_RELEVANT = 8
+
+
 class MemoryStoreUnreadable(RuntimeError):
     """memory.json exists on disk but could not be read or parsed.
 
@@ -353,12 +359,12 @@ class MemoryManager:
             
             # General facts - only if very relevant
             else:
-                if get_text_similarity(message, mem["text"]) > 0.4:
+                if get_text_similarity(message, mem["text"]) > _FACT_SIMILARITY_THRESHOLD:
                     categories["facts"].append(mem)
         
         return categories
 
-    def get_relevant_memories(self, query: str, memories: list, threshold: float = 0.05, max_items: int = 8):
+    def get_relevant_memories(self, query: str, memories: list, threshold: float = _DEFAULT_RELEVANCE_THRESHOLD, max_items: int = _DEFAULT_MAX_RELEVANT):
         """Get memories that are relevant to the query based on text similarity and semantic keyword matching."""
         if not memories or not query.strip():
             return []

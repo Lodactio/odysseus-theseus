@@ -21,9 +21,20 @@ See [EXECUTION_PLAN.md](EXECUTION_PLAN.md) for the milestone roadmap. Current ph
 
 [Draft PR #1](https://github.com/Lodactio/odysseus-theseus/pull/1), commit `820cafd2af9e5ed59382f5fa3a3464c0baa84b61`, contains the native round and output budget consolidation adapted to the actual fork. The compare endpoint confirms the eight intended files, with no frontend changes. Characterization tests are included but not executed. The candidate is not merged; current-fork baseline qualification and regression execution remain the next gate. After validation, resume B1 with provider fallback and transport timeout policy.
 
+## 2026-12-16 — Magic Begone MB1–MB14 executed
+
+- Branch `claude/project-thread-1kn4cy`: tuning values in about 190 backend files are named constants at the top of their file or imported from one shared owner; shared status vocabularies have one owner per store; a tool-name agreement test guards tool-name strings. Log: [PLAN.md](validation/phase-1-magic-begone/PLAN.md).
+- Behavior preserved: an AST checker reports every changed file identical after inlining the new constants (one recorded int-to-float SQLite timeout); full test suite matches the baseline failure set in this environment.
+- Findings by category (duplicated definitions, implicit contracts, buried configuration, inconsistent values, latent bugs): [FINDINGS.md](validation/phase-1-magic-begone/FINDINGS.md). None fixed yet; fixes change behavior and await the owner's decision.
+
 ## 2026-12-16 — Frontend responsibility audit
 
 - Read-only audit of logic the static frontend performs that belongs in the backend or a shared contract: [research/2026-12-16-frontend-responsibility-audit.md](research/2026-12-16-frontend-responsibility-audit.md). About 32 findings, ranked in five tiers; the top items were spot-checked against source.
 - Notable gaps confirmed in source: privileges enforced only in the UI (skills, document and memory routes), incoming email HTML sanitized only client-side, repeating note reminders advanced only by an open browser tab, and a 1:1 vs 4:5 "instagram" crop disagreement between JS and Python.
 - Added as ordered planned work (H1–H5) in [EXECUTION_PLAN.md](EXECUTION_PLAN.md#planned-work-frontend-responsibility-handoff). No code changed; no item is implemented yet.
 
+## 2026-12-16 — Magic Begone baseline inventory
+
+- Audit-only inventory of the backend Python at `a4b92894dbdb516a2c84cb97a64c2e4883a10204`: [phase-1-magic-begone/INVENTORY.md](validation/phase-1-magic-begone/INVENTORY.md), reproducible with the read-only scanner beside it. Tests, frontend, scripts and vendored code are out of scope.
+- Highest-priority findings: two `LLMConfig` classes with conflicting defaults, duplicated default/fallback values, inconsistent truthy-flag parsing, and provider timeouts outside `LLMConfig`.
+- No application source changed. No tests run; Phase 0 parity qualification remains open.

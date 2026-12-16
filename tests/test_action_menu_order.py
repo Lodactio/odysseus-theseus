@@ -384,14 +384,18 @@ def test_unsubscribe_scan_defaults_to_bounded_page_in_api_and_tool_prompt() -> N
     scan_end = backend.index('@router.post("/unsubscribe/execute")', scan_start)
     scan_route = backend[scan_start:scan_end]
     assert 'max_scan: int = Query(500)' in scan_route
-    assert 'max_scan = max(limit, min(requested_max_scan or 500, 500))' in backend
+    assert 'max_scan = max(limit, min(requested_max_scan or _UNSUBSCRIBE_MAX_SCAN, _UNSUBSCRIBE_MAX_SCAN))' in backend
+    assert '_UNSUBSCRIBE_MAX_SCAN = 500' in backend
     assert 'for start in range(0, len(uids), 100)' in backend
     assert 'capped at 500' in schema
-    assert '"max_scan": 500' in agent[agent.index('def _parse_qwen_explicit_unsubscribe_scan_request'):agent.index('def _parse_qwen_explicit_unsubscribe_email_request')]
+    assert '"max_scan": _UNSUBSCRIBE_SCAN_MAX_SCAN' in agent[agent.index('def _parse_qwen_explicit_unsubscribe_scan_request'):agent.index('def _parse_qwen_explicit_unsubscribe_email_request')]
+    assert '_UNSUBSCRIBE_SCAN_MAX_SCAN = 500' in agent
     mcp = (ROOT / "mcp_servers" / "email_server.py").read_text()
     mcp_scan = mcp[mcp.index('def _scan_unsubscribe_candidates'):mcp.index('def _unsubscribe_email')]
-    assert 'max_scan=500' in mcp_scan
-    assert 'for start in range(0, len(uids), 100)' in mcp_scan
+    assert 'max_scan=_UNSUBSCRIBE_MAX_SCAN' in mcp_scan
+    assert '_UNSUBSCRIBE_MAX_SCAN = 500' in mcp
+    assert 'for start in range(0, len(uids), _HEADER_FETCH_BATCH_SIZE)' in mcp_scan
+    assert '_HEADER_FETCH_BATCH_SIZE = 100' in mcp
     assert 'capped at 500' in mcp
     assert 'Scan up to 500 newest email headers' in mcp
 

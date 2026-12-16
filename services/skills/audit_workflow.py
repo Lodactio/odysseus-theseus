@@ -13,6 +13,10 @@ logger = logging.getLogger(__name__)
 _skill_audit_jobs: dict = {}
 
 
+_MAX_LOG_LINES = 1000
+_DEFAULT_MAX_SKILLS = 8
+
+
 async def audit_one_skill(skills_manager, skill, url, model, headers,
                            teacher, owner, log, workload: str = "foreground", *, deps: AuditDependencies) -> dict:
     """Test → judge → self-edit+retry → (teacher edit+retry) → flag. Never deletes;
@@ -326,7 +330,7 @@ async def run_audit_batch(key, skills_manager, names, url, model, headers, teach
 
     def log(msg):
         job["log"].append(msg)
-        if len(job["log"]) > 1000:
+        if len(job["log"]) > _MAX_LOG_LINES:
             del job["log"][0:len(job["log"]) - 1000]
 
     cancelled = False
@@ -397,7 +401,7 @@ async def run_audit_batch(key, skills_manager, names, url, model, headers, teach
 
 async def run_scheduled_skill_audit(skills_manager: SkillsManager,
                                     owner: Optional[str] = None,
-                                    max_skills: int = 8, *, deps: AuditDependencies) -> dict:
+                                    max_skills: int = _DEFAULT_MAX_SKILLS, *, deps: AuditDependencies) -> dict:
     """Nightly audit pass. Audits the LEAST-recently-audited skills first and
     caps the batch so it rotates through the library over successive nights
     instead of re-checking the same ones every run. Reuses the same job store

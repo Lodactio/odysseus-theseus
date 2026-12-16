@@ -38,7 +38,7 @@ except ModuleNotFoundError:
         except Exception:
             return "<endpoint>"
 from core.middleware import require_admin
-from src.constants import COOKBOOK_STATE_FILE
+from src.constants import COOKBOOK_STATE_FILE, LM_STUDIO_DEFAULT_PORT, OLLAMA_DEFAULT_PORT
 from src.llm_core import _detect_provider, _host_match, ANTHROPIC_MODELS
 from src.tls_overrides import llm_verify
 from src.settings import load_settings as _load_settings, save_settings as _save_settings
@@ -51,6 +51,7 @@ from src.endpoint_resolver import (
 )
 from src.auth_helpers import _auth_disabled, effective_user, owner_filter
 from src.url_safety import check_outbound_url
+from src.flag_values import FALSY_VALUES, TRUTHY_VALUES, TRUTHY_VALUES_WITHOUT_ON
 
 logger = logging.getLogger(__name__)
 
@@ -73,6 +74,48 @@ _ENDPOINT_FALLBACK_FIELDS = {
 }
 # `default_model_fallbacks` is intentionally absent. The legacy data remains
 # stored as-is even when an endpoint is removed, but no longer affects routing.
+
+
+# Page size for the Google models listing (also its maximum).
+_GOOGLE_MODELS_PAGE_SIZE = 1000
+_GOOGLE_MODELS_PROBE_TIMEOUT_SECONDS = 5
+
+
+# Model-list refresh: configurable interval and timeout bounds, and defaults
+# by endpoint category.
+_MIN_REFRESH_INTERVAL_SECONDS = 30
+_MAX_REFRESH_INTERVAL_SECONDS = 86400
+_LOCAL_REFRESH_INTERVAL_SECONDS = 60.0
+_REMOTE_REFRESH_INTERVAL_SECONDS = 3600.0
+_MAX_REFRESH_TIMEOUT_SECONDS = 60
+_BACKGROUND_REFRESH_TIMEOUT_SECONDS = 2.0
+_MIN_MANUAL_REFRESH_TIMEOUT_SECONDS = 30
+# Explicit model-list fetch timeouts during endpoint setup.
+_API_LIST_TIMEOUT_SECONDS = 30.0
+_LOCAL_LIST_TIMEOUT_SECONDS = 15.0
+_OLLAMA_LIST_TIMEOUT_SECONDS = 3.0
+_DEFAULT_LIST_TIMEOUT_SECONDS = 2.0
+_LOOPBACK_PROBE_TIMEOUT_SECONDS = 0.2
+# Single-model probe: default timeout and the tiny output budget it requests.
+_PROBE_TIMEOUT_SECONDS = 10
+_PROBE_MAX_TOKENS = 5
+_MODEL_PROBE_TIMEOUT_SECONDS = 8
+_GOOGLE_MODELS_MAX_PAGES = 20
+_ENDPOINT_PROBE_TIMEOUT_SECONDS = 5
+_PING_TIMEOUT_SECONDS = 1.5
+_SETUP_PING_TIMEOUT_SECONDS = 3.5
+_MAX_SETUP_PING_TIMEOUT_SECONDS = 10.0
+# Backoff for local endpoints that answer with an empty model list.
+_EMPTY_LOCAL_RETRY_BASE_SECONDS = 5.0
+_EMPTY_LOCAL_RETRY_MAX_SECONDS = 30.0
+_PROBE_GROUP_TIMEOUT_SECONDS = 2
+_MAX_PROBE_WORKERS = 4
+_API_MODELS_WAIT_SECONDS = 15
+# Featherless model search: page size, cache lifetime, request timeout.
+_FEATHERLESS_DEFAULT_PER_PAGE = 50
+_FEATHERLESS_MAX_PER_PAGE = 100
+_FEATHERLESS_CACHE_SECONDS = 45.0
+_FEATHERLESS_TIMEOUT_SECONDS = 10.0
 
 
 def _speech_settings_using_endpoint(settings: dict, ep_id: str) -> list:
@@ -280,7 +323,7 @@ def _docker_host_gateway_reachable() -> bool:
     except OSError:
         return False
 
-def _container_loopback_reachable(base_url: str, timeout: float = 0.2) -> bool:
+def _container_loopback_reachable(base_url: str, timeout: float = _LOOPBACK_PROBE_TIMEOUT_SECONDS) -> bool:
     """True when the requested loopback host:port is already reachable from
     inside the current container.
 
@@ -471,7 +514,7 @@ def _curate_models(model_ids, provider):
 
 
 def _truthy(value: str | None) -> bool:
-    return (value or "").strip().lower() in ("true", "1", "yes", "on")
+    return (value or "").strip().lower() in TRUTHY_VALUES
 
 
 def _coerce_supports_tools(value: Any) -> Optional[bool]:
@@ -495,9 +538,9 @@ def _coerce_supports_tools(value: Any) -> Optional[bool]:
         raise ValueError("Invalid integer for supports_tools; expected 0 or 1")
     if isinstance(value, str):
         s = value.strip().lower()
-        if s in ("true", "1", "yes", "on"):
+        if s in TRUTHY_VALUES:
             return True
-        if s in ("false", "0", "no", "off"):
+        if s in FALSY_VALUES:
             return False
         if s in ("null", "auto", "none", ""):
             return None
@@ -575,8 +618,8 @@ def _endpoint_refresh_interval(ep: Any, category: str) -> float:
     except Exception:
         val = 0
     if val > 0:
-        return float(max(30, val))
-    return 60.0 if category == "local" else 3600.0
+        return float(max(_MIN_REFRESH_INTERVAL_SECONDS, val))
+    return _LOCAL_REFRESH_INTERVAL_SECONDS if category == "local" else _REMOTE_REFRESH_INTERVAL_SECONDS
 
 
 def _endpoint_refresh_timeout(ep: Any, category: str) -> float:
@@ -586,11 +629,11 @@ def _endpoint_refresh_timeout(ep: Any, category: str) -> float:
     except Exception:
         val = 0
     if val > 0:
-        return float(max(1, min(60, val)))
+        return float(max(1, min(_MAX_REFRESH_TIMEOUT_SECONDS, val)))
     # Keep the background refresh short so a single dead endpoint cannot stall
     # the model picker. A timed-out refresh never clears a non-empty model
     # cache, so a briefly-warming local server is simply retried next round.
-    return 2.0
+    return _BACKGROUND_REFRESH_TIMEOUT_SECONDS
 
 
 def _manual_refresh_timeout(ep: Any, category: str, requested: Any = None) -> float:
@@ -599,13 +642,13 @@ def _manual_refresh_timeout(ep: Any, category: str, requested: Any = None) -> fl
     Background refreshes stay short. A manual refresh is the one path where a
     large proxy may legitimately need 15-30s to aggregate its catalog.
     """
-    requested_val = _parse_positive_int(requested, minimum=1, maximum=60)
+    requested_val = _parse_positive_int(requested, minimum=1, maximum=_MAX_REFRESH_TIMEOUT_SECONDS)
     if requested_val is not None:
         return float(requested_val)
-    stored = _parse_positive_int(getattr(ep, "model_refresh_timeout", None), minimum=1, maximum=60)
+    stored = _parse_positive_int(getattr(ep, "model_refresh_timeout", None), minimum=1, maximum=_MAX_REFRESH_TIMEOUT_SECONDS)
     if category == "local":
         return float(stored) if stored is not None else _endpoint_refresh_timeout(ep, category)
-    return float(max(stored or 30, 30))
+    return float(max(stored or _MIN_MANUAL_REFRESH_TIMEOUT_SECONDS, _MIN_MANUAL_REFRESH_TIMEOUT_SECONDS))
 
 
 def _parse_model_list(raw: Any) -> List[str]:
@@ -638,7 +681,7 @@ def _parse_model_list(raw: Any) -> List[str]:
     return out
 
 
-def _parse_positive_int(raw: Any, *, minimum: int = 1, maximum: int = 86400) -> Optional[int]:
+def _parse_positive_int(raw: Any, *, minimum: int = 1, maximum: int = _MAX_REFRESH_INTERVAL_SECONDS) -> Optional[int]:
     try:
         val = int(str(raw).strip())
     except Exception:
@@ -650,14 +693,14 @@ def _parse_positive_int(raw: Any, *, minimum: int = 1, maximum: int = 86400) -> 
 
 def _explicit_model_list_timeout(base_url: str, endpoint_kind: str = "auto", requested: Any = None) -> float:
     """Timeout for explicit user-triggered model-list fetches during setup."""
-    requested_val = _parse_positive_int(requested, minimum=1, maximum=60)
+    requested_val = _parse_positive_int(requested, minimum=1, maximum=_MAX_REFRESH_TIMEOUT_SECONDS)
     if requested_val is not None:
         return float(requested_val)
     kind = _normalize_endpoint_kind(endpoint_kind)
     category = _classify_endpoint(base_url, kind)
     if kind in ("api", "proxy") or category == "api":
-        return 30.0
-    return 15.0 if category == "local" else (3.0 if _is_ollama_base(base_url) else 2.0)
+        return _API_LIST_TIMEOUT_SECONDS
+    return _LOCAL_LIST_TIMEOUT_SECONDS if category == "local" else (_OLLAMA_LIST_TIMEOUT_SECONDS if _is_ollama_base(base_url) else _DEFAULT_LIST_TIMEOUT_SECONDS)
 
 
 def _cached_model_ids(ep: Any) -> List[str]:
@@ -672,7 +715,7 @@ def _is_ollama_base(base_url: str) -> bool:
     try:
         parsed = urlparse(base_url)
         host = (parsed.hostname or "").lower()
-        return parsed.port == 11434 or "ollama" in host
+        return parsed.port == OLLAMA_DEFAULT_PORT or "ollama" in host
     except Exception:
         return "ollama" in (base_url or "").lower()
 
@@ -791,7 +834,7 @@ def _model_endpoint_block_private() -> bool:
     return os.getenv("MODELENDPOINT_BLOCK_PRIVATE_IPS", "false").lower() == "true"
 
 
-def _probe_single_model(base: str, api_key: str, model_id: str, timeout: int = 10, with_tools: bool = False) -> dict:
+def _probe_single_model(base: str, api_key: str, model_id: str, timeout: int = _PROBE_TIMEOUT_SECONDS, with_tools: bool = False) -> dict:
     """Send a realistic completion request to a single model. Returns {status, latency_ms, error?}."""
     provider = _safe_detect_provider(base)
     if _is_discovery_only_provider(provider):
@@ -808,7 +851,7 @@ def _probe_single_model(base: str, api_key: str, model_id: str, timeout: int = 1
         target_url = _normalize_anthropic_url(base)
         auth_headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
         h = _build_anthropic_headers(auth_headers)
-        payload = _build_anthropic_payload(model_id, messages, 0.0, 5)
+        payload = _build_anthropic_payload(model_id, messages, 0.0, _PROBE_MAX_TOKENS)
         if _test_tools:
             payload["tools"] = [{"name": "test", "description": "Test tool", "input_schema": {"type": "object", "properties": {}}}]
     elif provider == "ollama":
@@ -816,14 +859,14 @@ def _probe_single_model(base: str, api_key: str, model_id: str, timeout: int = 1
         target_url = build_chat_url(base)
         h = _safe_build_headers(api_key, base)
         h["Content-Type"] = "application/json"
-        payload = _build_ollama_payload(model_id, messages, 0.0, 5, stream=False, tools=_test_tools)
+        payload = _build_ollama_payload(model_id, messages, 0.0, _PROBE_MAX_TOKENS, stream=False, tools=_test_tools)
     else:
         target_url = build_chat_url(base)
         h = _safe_build_headers(api_key, base)
         h["Content-Type"] = "application/json"
         from src.llm_core import _uses_max_completion_tokens, _restricts_temperature
         _max_key = "max_completion_tokens" if _uses_max_completion_tokens(model_id) else "max_tokens"
-        payload = {"model": model_id, "messages": messages, _max_key: 5}
+        payload = {"model": model_id, "messages": messages, _max_key: _PROBE_MAX_TOKENS}
         # Reasoning models (o1/o3/o4/gpt-5) reject an explicit temperature, so a
         # probe that hardcodes one falsely reports a working endpoint as failing.
         if not _restricts_temperature(model_id):
@@ -1022,7 +1065,7 @@ def _google_model_supports_chat(item: Any) -> bool:
     return any(method in chat_methods for method in methods)
 
 
-def _probe_google_models(base_url: str, api_key: str = None, timeout: int = 5, page_size: int = 1000) -> List[str]:
+def _probe_google_models(base_url: str, api_key: str = None, timeout: int = _GOOGLE_MODELS_PROBE_TIMEOUT_SECONDS, page_size: int = _GOOGLE_MODELS_PAGE_SIZE) -> List[str]:
     """Read Google's native paginated Models API.
 
     This intentionally returns only provider-reported model IDs. Capability
@@ -1031,9 +1074,9 @@ def _probe_google_models(base_url: str, api_key: str = None, timeout: int = 5, p
     """
     url = _google_native_models_url(base_url)
     try:
-        page_size = min(max(int(page_size or 1000), 1), 1000)
+        page_size = min(max(int(page_size or _GOOGLE_MODELS_PAGE_SIZE), 1), _GOOGLE_MODELS_PAGE_SIZE)
     except Exception:
-        page_size = 1000
+        page_size = _GOOGLE_MODELS_PAGE_SIZE
     headers = {"Accept": "application/json"}
     if api_key:
         headers["x-goog-api-key"] = api_key
@@ -1041,7 +1084,7 @@ def _probe_google_models(base_url: str, api_key: str = None, timeout: int = 5, p
     models: List[str] = []
     seen = set()
     page_token = ""
-    for _ in range(20):
+    for _ in range(_GOOGLE_MODELS_MAX_PAGES):
         request_params = dict(params)
         if page_token:
             request_params["pageToken"] = page_token
@@ -1072,7 +1115,7 @@ def _probe_google_models(base_url: str, api_key: str = None, timeout: int = 5, p
     return models
 
 
-def _probe_endpoint(base_url: str, api_key: str = None, timeout: int = 5) -> List[str]:
+def _probe_endpoint(base_url: str, api_key: str = None, timeout: int = _ENDPOINT_PROBE_TIMEOUT_SECONDS) -> List[str]:
     """Probe a base URL's /models endpoint and return list of model IDs.
     For Anthropic, queries their /v1/models API, falling back to hardcoded list."""
     from src.endpoint_resolver import resolve_url
@@ -1176,7 +1219,7 @@ def _probe_endpoint(base_url: str, api_key: str = None, timeout: int = 5) -> Lis
     # the OpenAI-compatible /v1/models path is unavailable.
     try:
         parsed = urlparse(base)
-        if parsed.port == 11434 or "ollama" in (parsed.hostname or "").lower():
+        if parsed.port == OLLAMA_DEFAULT_PORT or "ollama" in (parsed.hostname or "").lower():
             from src.url_safety import safe_httpx_request
             root = base[:-3].rstrip("/") if base.endswith("/v1") else base
             r = safe_httpx_request(
@@ -1204,7 +1247,7 @@ def _probe_endpoint(base_url: str, api_key: str = None, timeout: int = 5) -> Lis
     return []
 
 
-def _ping_endpoint(base_url: str, api_key: str = None, timeout: float = 1.5) -> Dict[str, Any]:
+def _ping_endpoint(base_url: str, api_key: str = None, timeout: float = _PING_TIMEOUT_SECONDS) -> Dict[str, Any]:
     """Reachability probe that does not require installed/listed models."""
     from src.endpoint_resolver import resolve_url
     base = resolve_url(_normalize_base(base_url))
@@ -1215,7 +1258,7 @@ def _ping_endpoint(base_url: str, api_key: str = None, timeout: float = 1.5) -> 
     # /models as a generic health check because large proxy catalogs can be slow.
     parsed_base = urlparse(base)
     looks_like_ollama = (
-        parsed_base.port == 11434
+        parsed_base.port == OLLAMA_DEFAULT_PORT
         or "ollama" in (parsed_base.hostname or "").lower()
     )
 
@@ -1393,9 +1436,9 @@ def _model_endpoint_error_message(base_url: str, ping: Dict[str, Any] = None) ->
         probed = base_url
     parsed = urlparse(base_url)
     host = (parsed.hostname or "").lower()
-    is_ollama = parsed.port == 11434 or "ollama" in host or "ollama" in base_url.lower()
+    is_ollama = parsed.port == OLLAMA_DEFAULT_PORT or "ollama" in host or "ollama" in base_url.lower()
     is_lmstudio = (
-        parsed.port == 1234
+        parsed.port == LM_STUDIO_DEFAULT_PORT
         or "lmstudio" in host
         or "lm-studio" in host
         or "lm_studio" in host
@@ -1671,7 +1714,7 @@ def setup_model_routes(model_discovery):
         if fails <= 0:
             return 0.0
         if empty_local:
-            return min(5.0 * (2 ** max(0, fails - 1)), 30.0)
+            return min(_EMPTY_LOCAL_RETRY_BASE_SECONDS * (2 ** max(0, fails - 1)), _EMPTY_LOCAL_RETRY_MAX_SECONDS)
         return min(_REFRESH_FAILURE_BASE * (2 ** max(0, fails - 1)), _REFRESH_FAILURE_MAX)
 
     def _should_refresh_endpoint(ep: Any, now: float, force: bool = False) -> tuple[bool, Dict[str, Any]]:
@@ -1767,13 +1810,13 @@ def setup_model_routes(model_discovery):
 
                     def _probe_one(key: str, data: Dict[str, Any]):
                         try:
-                            ids = _probe_endpoint(data["base"], data.get("api_key"), timeout=data.get("timeout") or 2)
+                            ids = _probe_endpoint(data["base"], data.get("api_key"), timeout=data.get("timeout") or _PROBE_GROUP_TIMEOUT_SECONDS)
                             return key, data["endpoint_ids"], ids, None
                         except Exception as e:
                             return key, data["endpoint_ids"], None, e
 
                     if groups:
-                        with ThreadPoolExecutor(max_workers=min(4, len(groups))) as pool:
+                        with ThreadPoolExecutor(max_workers=min(_MAX_PROBE_WORKERS, len(groups))) as pool:
                             futures = [pool.submit(_probe_one, key, data) for key, data in groups.items()]
                             for fut in as_completed(futures):
                                 key, endpoint_ids, ids, err = fut.result()
@@ -2095,7 +2138,7 @@ def setup_model_routes(model_discovery):
         if background or refresh:
             done = _refresh_caches_bg(force=refresh)
             if refresh and wait_refresh and done is not None:
-                done.wait(timeout=15)
+                done.wait(timeout=_API_MODELS_WAIT_SECONDS)
                 refreshed = _models_cache.get(_cache_key)
                 if refreshed is not None:
                     result = refreshed["data"]
@@ -2169,7 +2212,7 @@ def setup_model_routes(model_discovery):
                     # which pushed _ping_endpoint's full path-discovery sweep
                     # past the cap and marked the row offline despite the
                     # user actively chatting with it.
-                    ping = await _asyncio.to_thread(_ping_endpoint, data["base"], data.get("api_key"), 3.5)
+                    ping = await _asyncio.to_thread(_ping_endpoint, data["base"], data.get("api_key"), _SETUP_PING_TIMEOUT_SECONDS)
                     lat = round((_time.time() - t0) * 1000)
                     return {
                         "alive": bool(ping.get("reachable")),
@@ -2228,7 +2271,7 @@ def setup_model_routes(model_discovery):
             }
             try:
                 t0 = _time.time()
-                ping = _ping_endpoint(base, ep.api_key, timeout=1.5)
+                ping = _ping_endpoint(base, ep.api_key, timeout=_PING_TIMEOUT_SECONDS)
                 entry["latency_ms"] = round((_time.time() - t0) * 1000)
                 entry["status"] = "loading" if ping.get("loading") else ("online" if ping.get("reachable") or cached_count else "offline")
                 entry["error"] = ping.get("error")
@@ -2284,7 +2327,7 @@ def setup_model_routes(model_discovery):
 
                 base = _normalize_base(ep_data["base_url"])
                 _with_tools = item.get("with_tools", False)
-                result = _probe_single_model(base, ep_data.get("api_key"), model_id, timeout=8, with_tools=_with_tools)
+                result = _probe_single_model(base, ep_data.get("api_key"), model_id, timeout=_MODEL_PROBE_TIMEOUT_SECONDS, with_tools=_with_tools)
                 result["model"] = model_id
                 result["endpoint_id"] = ep_id
                 results.append(result)
@@ -2348,7 +2391,7 @@ def setup_model_routes(model_discovery):
 
                 for model_id in models:
                     total += 1
-                    result = _probe_single_model(base, ep.get("api_key"), model_id, timeout=8)
+                    result = _probe_single_model(base, ep.get("api_key"), model_id, timeout=_MODEL_PROBE_TIMEOUT_SECONDS)
                     result["type"] = "probe_result"
                     result["endpoint"] = ep["name"]
                     result["model"] = model_id
@@ -2508,8 +2551,8 @@ def setup_model_routes(model_discovery):
         if is_featherless and not pinned_models.strip():
             pinned_models = "[]"
         refresh_mode = _normalize_endpoint_refresh_mode(model_refresh_mode, requested_kind, base_url)
-        refresh_interval = _parse_positive_int(model_refresh_interval, minimum=30, maximum=86400)
-        refresh_timeout = _parse_positive_int(model_refresh_timeout, minimum=1, maximum=60)
+        refresh_interval = _parse_positive_int(model_refresh_interval, minimum=_MIN_REFRESH_INTERVAL_SECONDS, maximum=_MAX_REFRESH_INTERVAL_SECONDS)
+        refresh_timeout = _parse_positive_int(model_refresh_timeout, minimum=1, maximum=_MAX_REFRESH_TIMEOUT_SECONDS)
         require_model_list = _truthy(require_models)
         should_probe = (
             require_model_list or requested_kind in ("api", "proxy") or not _truthy(skip_probe)
@@ -2626,7 +2669,7 @@ def setup_model_routes(model_discovery):
         model_ids = _probe_endpoint(base_url, api_key.strip() or None, timeout=explicit_timeout) if should_probe else []
         ping = {"reachable": False, "error": None}
         if (should_probe or requested_kind in ("api", "proxy")) and not model_ids:
-            ping = _ping_endpoint(base_url, api_key.strip() or None, timeout=min(explicit_timeout, 10.0))
+            ping = _ping_endpoint(base_url, api_key.strip() or None, timeout=min(explicit_timeout, _MAX_SETUP_PING_TIMEOUT_SECONDS))
         if require_model_list and not model_ids and not is_featherless:
             raise HTTPException(400, _model_endpoint_error_message(base_url, ping))
 
@@ -2646,7 +2689,7 @@ def setup_model_routes(model_discovery):
             # to all users), preserving the pre-fix "everyone sees everything"
             # behaviour for endpoints the admin explicitly intends to share.
             from src.auth_helpers import get_current_user as _gcu
-            _shared_flag = (shared or "").strip().lower() in ("true", "1", "yes")
+            _shared_flag = (shared or "").strip().lower() in TRUTHY_VALUES_WITHOUT_ON
             _owner_val = None if _shared_flag else (_gcu(request) or None)
             ep = ModelEndpoint(
                 id=ep_id,
@@ -2746,10 +2789,10 @@ def setup_model_routes(model_discovery):
         is_featherless = _host_match(base_url, "featherless.ai") or _safe_detect_provider(base_url) == "featherless"
         if is_featherless and requested_kind == "auto":
             requested_kind = "api"
-        configured_timeout = _parse_positive_int(model_refresh_timeout, minimum=1, maximum=60)
+        configured_timeout = _parse_positive_int(model_refresh_timeout, minimum=1, maximum=_MAX_REFRESH_TIMEOUT_SECONDS)
         probe_timeout = _explicit_model_list_timeout(base_url, requested_kind, configured_timeout)
         models = _probe_endpoint(base_url, api_key.strip() or None, timeout=probe_timeout)
-        ping = {"reachable": True, "error": None} if models else _ping_endpoint(base_url, api_key.strip() or None, timeout=min(probe_timeout, 10.0))
+        ping = {"reachable": True, "error": None} if models else _ping_endpoint(base_url, api_key.strip() or None, timeout=min(probe_timeout, _MAX_SETUP_PING_TIMEOUT_SECONDS))
         is_online = bool(models) or bool(ping.get("reachable")) or (is_featherless and ping.get("reachable"))
         is_status = "online" if (models or (is_featherless and ping.get("reachable"))) else ("loading" if ping.get("loading") else ("empty" if ping.get("reachable") else "offline"))
         return {
@@ -2786,7 +2829,7 @@ def setup_model_routes(model_discovery):
             failed = []
             ok_count = 0
             for mid in chat_models:
-                result = _probe_single_model(base, ep_data["api_key"], mid, timeout=8)
+                result = _probe_single_model(base, ep_data["api_key"], mid, timeout=_MODEL_PROBE_TIMEOUT_SECONDS)
                 result["model"] = mid
                 result["type"] = "probe_result"
                 result["endpoint"] = ep_data["name"]
@@ -2819,7 +2862,7 @@ def setup_model_routes(model_discovery):
         request: Request,
         response: Response,
         refresh: bool = False,
-        refresh_timeout: Optional[int] = Query(None, ge=1, le=60),
+        refresh_timeout: Optional[int] = Query(None, ge=1, le=_MAX_REFRESH_TIMEOUT_SECONDS),
     ):
         """List all discovered models for an endpoint with hidden/visible state."""
         require_admin(request)
@@ -2946,7 +2989,7 @@ def setup_model_routes(model_discovery):
         request: Request,
         q: str = Query(..., min_length=2, max_length=100),
         page: int = Query(1, ge=1),
-        per_page: int = Query(50, ge=1, le=100),
+        per_page: int = Query(_FEATHERLESS_DEFAULT_PER_PAGE, ge=1, le=_FEATHERLESS_MAX_PER_PAGE),
     ):
         """Search catalog for large-inventory providers like Featherless."""
         require_admin(request)
@@ -2974,9 +3017,9 @@ def setup_model_routes(model_discovery):
         except Exception:
             page = 1
         try:
-            per_page = min(max(int(per_page or 50), 1), 100)
+            per_page = min(max(int(per_page or _FEATHERLESS_DEFAULT_PER_PAGE), 1), _FEATHERLESS_MAX_PER_PAGE)
         except Exception:
-            per_page = 50
+            per_page = _FEATHERLESS_DEFAULT_PER_PAGE
 
         # In-memory cache check
         cache_key = (ep_id, q_clean.lower(), page, per_page)
@@ -2985,7 +3028,7 @@ def setup_model_routes(model_discovery):
             cached_entry = _featherless_search_cache.get(cache_key)
             if cached_entry:
                 ts, cached_data = cached_entry
-                if now - ts < 45.0:
+                if now - ts < _FEATHERLESS_CACHE_SECONDS:
                     return cached_data
                 else:
                     _featherless_search_cache.pop(cache_key, None)
@@ -3013,7 +3056,7 @@ def setup_model_routes(model_discovery):
                 verify=_verify,
             )
             async with httpx.AsyncClient(
-                timeout=10.0,
+                timeout=_FEATHERLESS_TIMEOUT_SECONDS,
                 verify=_verify,
                 follow_redirects=False,
                 trust_env=False,
@@ -3085,7 +3128,7 @@ def setup_model_routes(model_discovery):
 
         with _featherless_search_cache_lock:
             if len(_featherless_search_cache) >= 200:
-                expired_keys = [k for k, (t, _) in _featherless_search_cache.items() if now - t >= 45.0]
+                expired_keys = [k for k, (t, _) in _featherless_search_cache.items() if now - t >= _FEATHERLESS_CACHE_SECONDS]
                 for k in expired_keys:
                     _featherless_search_cache.pop(k, None)
                 if len(_featherless_search_cache) >= 200:
@@ -3209,7 +3252,7 @@ def setup_model_routes(model_discovery):
                         raise HTTPException(400, str(exc))
                 if "is_enabled" in body:
                     v_ie = body['is_enabled']
-                    ep.is_enabled = v_ie.lower() in ('true', '1', 'yes') if isinstance(v_ie, str) else bool(v_ie)
+                    ep.is_enabled = v_ie.lower() in TRUTHY_VALUES_WITHOUT_ON if isinstance(v_ie, str) else bool(v_ie)
                 if "name" in body and isinstance(body["name"], str):
                     ep.name = body["name"].strip() or ep.name
                 if "model_type" in body and isinstance(body["model_type"], str):
@@ -3232,10 +3275,10 @@ def setup_model_routes(model_discovery):
                         ep.base_url,
                     )
                 if "model_refresh_interval" in body:
-                    interval = _parse_positive_int(body.get("model_refresh_interval"), minimum=30, maximum=86400)
+                    interval = _parse_positive_int(body.get("model_refresh_interval"), minimum=_MIN_REFRESH_INTERVAL_SECONDS, maximum=_MAX_REFRESH_INTERVAL_SECONDS)
                     ep.model_refresh_interval = interval
                 if "model_refresh_timeout" in body:
-                    timeout = _parse_positive_int(body.get("model_refresh_timeout"), minimum=1, maximum=60)
+                    timeout = _parse_positive_int(body.get("model_refresh_timeout"), minimum=1, maximum=_MAX_REFRESH_TIMEOUT_SECONDS)
                     ep.model_refresh_timeout = timeout
                 # Rotating an API key used to require DELETE+POST, which wiped
                 # endpoint_url/model from every session referencing the old base

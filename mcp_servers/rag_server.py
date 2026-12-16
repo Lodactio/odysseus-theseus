@@ -21,6 +21,9 @@ _rag_manager = None
 _personal_docs_manager = None
 _initialized = False
 
+# Indexed files shown by the list action before "... and N more"
+_LIST_MAX_FILES = 50
+
 
 def _ensure_init():
     """Lazy-init RAG managers on first use."""
@@ -89,11 +92,11 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
                     lines.append(f"  - `{d}`")
             if files:
                 lines.append(f"\n**Indexed files ({len(files)}):**")
-                for f in files[:50]:
+                for f in files[:_LIST_MAX_FILES]:
                     fname = f.get("name", str(f)) if isinstance(f, dict) else str(f)
                     lines.append(f"  - {fname}")
-                if len(files) > 50:
-                    lines.append(f"  ... and {len(files) - 50} more")
+                if len(files) > _LIST_MAX_FILES:
+                    lines.append(f"  ... and {len(files) - _LIST_MAX_FILES} more")
             if not lines:
                 return [TextContent(type="text", text="No files or directories indexed in RAG.")]
             return [TextContent(type="text", text="\n".join(lines))]

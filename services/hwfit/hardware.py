@@ -24,6 +24,14 @@ _remote_platform = None  # set by detect_system(platform=...): "windows", "linux
 _last_gpu_error = None  # set by _detect_nvidia() when nvidia-smi errors (driver mismatch, etc.)
 
 
+# Hardware probe commands: SSH run and connect timeouts, local run timeout.
+_REMOTE_COMMAND_TIMEOUT_SECONDS = 15
+_REMOTE_CONNECT_TIMEOUT_SECONDS = 5
+_LOCAL_COMMAND_TIMEOUT_SECONDS = 10
+# Share of total RAM assumed available when MemAvailable is missing.
+_AVAILABLE_RAM_FALLBACK_FRACTION = 0.7
+
+
 def _run(cmd):
     try:
         if _remote_host:
@@ -36,13 +44,13 @@ def _run(cmd):
                 _remote_host,
                 _remote_port,
                 cmd_str,
-                timeout=15,
-                connect_timeout=5,
+                timeout=_REMOTE_COMMAND_TIMEOUT_SECONDS,
+                connect_timeout=_REMOTE_CONNECT_TIMEOUT_SECONDS,
                 strict_host_key_checking=False,
                 text=True,
             )
         else:
-            r = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=_LOCAL_COMMAND_TIMEOUT_SECONDS)
         if r.returncode == 0:
             return r.stdout.strip()
     except Exception:
@@ -476,7 +484,7 @@ def _get_available_ram_gb():
     meminfo = _parse_meminfo()
     if "MemAvailable" in meminfo:
         return meminfo["MemAvailable"] / (1024**2)
-    return _get_ram_gb() * 0.7
+    return _get_ram_gb() * _AVAILABLE_RAM_FALLBACK_FRACTION
 
 
 def _get_cpu_name():

@@ -50,6 +50,10 @@ _UPLOAD_WALK_CACHE_LOCK = threading.Lock()
 _UPLOAD_WALK_CACHE: dict[str, tuple[tuple[tuple[str, int], ...], dict[str, str] | None]] = {}
 
 
+_THUMBNAIL_JPEG_QUALITY = 80
+_CLEANUP_INTERVAL_SECONDS = 3600
+
+
 def _dir_signature_matches(dir_sig: tuple[tuple[str, int], ...]) -> bool:
     for dir_path, expected_mtime in dir_sig:
         try:
@@ -643,7 +647,7 @@ def setup_upload_routes(upload_handler):
                         im.thumbnail((320, 320))
                         if im.mode not in ("RGB", "L"):
                             im = im.convert("RGB")
-                        im.save(thumb_path, "JPEG", quality=80)
+                        im.save(thumb_path, "JPEG", quality=_THUMBNAIL_JPEG_QUALITY)
                     return FileResponse(thumb_path, media_type="image/jpeg", headers=UPLOAD_RESPONSE_HEADERS)
                 except Exception as e:
                     logger.warning(f"Thumbnail generation failed for {file_id}: {e}")
@@ -764,7 +768,7 @@ def setup_upload_routes(upload_handler):
     async def periodic_rate_limit_cleanup():
         """Background task to run cleanup every hour"""
         while True:
-            await asyncio.sleep(3600)
+            await asyncio.sleep(_CLEANUP_INTERVAL_SECONDS)
             upload_handler.cleanup_rate_limits()
     
     return router, periodic_rate_limit_cleanup

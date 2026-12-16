@@ -9,6 +9,11 @@ import re
 _OCR_QUERY_RE = re.compile(r"(?:\b(?:ocr|text|words?|labels?|numbers?|numbered|subtitle|receipt)\b|文字|文本|字幕|编号|数字|标签|票据)", re.I)
 _NUMERIC_QUERY_RE = re.compile(r"(?:\b(?:numbers?|numbered|digits?)\b|编号|数字)", re.I)
 
+# Default confidence floor and result cap for extract_image_text (media_tools imports these).
+OCR_DEFAULT_MIN_CONFIDENCE = 0.5
+OCR_MAX_RESULTS = 512
+
+
 def query_requests_ocr(query: object) -> bool:
     return bool(_OCR_QUERY_RE.search(str(query or "")))
 
@@ -24,7 +29,7 @@ def _engine():
     return RapidOCR()
 
 def extract_image_text(path: Path, *, include_layout: bool = False, numeric_only: bool = False,
-                       min_confidence: float = 0.5, max_results: int = 512) -> dict:
+                       min_confidence: float = OCR_DEFAULT_MIN_CONFIDENCE, max_results: int = OCR_MAX_RESULTS) -> dict:
     result = _engine()(str(path))
     lines, accepted = [], 0
     boxes = [] if result.boxes is None else result.boxes

@@ -7,6 +7,12 @@ import asyncio
 from pathlib import Path
 
 
+_DEFAULT_TIMEOUT_SECONDS = 30
+_DEFAULT_MAX_OUTPUT_CHARS = 200_000
+_STREAM_TIMEOUT_SECONDS = 120
+_STREAM_POLL_SECONDS = 2.0
+
+
 @dataclass
 class ShellResult:
     """Result of a shell command."""
@@ -26,7 +32,7 @@ class ShellService:
         print(result.stdout)
     """
 
-    def __init__(self, timeout: int = 30, max_output: int = 200_000):
+    def __init__(self, timeout: int = _DEFAULT_TIMEOUT_SECONDS, max_output: int = _DEFAULT_MAX_OUTPUT_CHARS):
         self.timeout = timeout
         self.max_output = max_output
         self.cwd = str(Path.home())
@@ -88,7 +94,7 @@ class ShellService:
     async def stream(
         self,
         command: str,
-        timeout: int = 120,
+        timeout: int = _STREAM_TIMEOUT_SECONDS,
     ) -> AsyncIterator[dict]:
         """
         Execute a command and stream output.
@@ -134,7 +140,7 @@ class ShellService:
                     raise asyncio.TimeoutError()
 
                 try:
-                    name, text = await asyncio.wait_for(q.get(), timeout=min(remaining, 2.0))
+                    name, text = await asyncio.wait_for(q.get(), timeout=min(remaining, _STREAM_POLL_SECONDS))
                 except asyncio.TimeoutError:
                     continue
 

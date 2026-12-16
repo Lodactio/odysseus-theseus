@@ -21,6 +21,10 @@ UPLOADS_DIR = PERSONAL_UPLOADS_DIR
 
 logger = logging.getLogger(__name__)
 
+
+_RAG_CHUNK_SIZE = 500
+
+
 def _personal_upload_dir_for_owner(owner: str | None, *, create: bool = True) -> str:
     """Return the per-owner upload directory used for direct RAG uploads."""
     owner_segment = secure_filename((owner or "local").strip())[:80] or "local"
@@ -352,7 +356,7 @@ def setup_personal_routes(personal_docs_manager, rag_manager, rag_available):
 
                         indexed = 0
                         failed = 0
-                        chunks = rag._split_into_chunks(text, chunk_size=500)
+                        chunks = rag._split_into_chunks(text, chunk_size=_RAG_CHUNK_SIZE)
                         for i, chunk in enumerate(chunks):
                             metadata = {
                                 "source": file_path,

@@ -1,6 +1,7 @@
 import re
 
 from services.hwfit.models import (
+    MIN_HALVED_CONTEXT,
     params_b, estimate_memory_gb, infer_use_case,
     get_models, is_prequantized, _active_params_b, QUANT_BYTES_PER_PARAM,
     QUANT_SPEED_MULT, QUANT_QUALITY_PENALTY,
@@ -72,6 +73,35 @@ CONTEXT_TARGET = {
     "reasoning": 8192, "multimodal": 4096, "embedding": 512,
     "tts": 2048, "stt": 2048,
 }
+
+
+# Speed estimate: bytes per parameter for an unknown quant, achieved fraction
+# of memory bandwidth, CPU RAM bandwidth for offload (dual-channel DDR4-3200 is
+# about 50 GB/s), assumed spill when the offload fraction is unknown, and the
+# MoE slowdown factor.
+_DEFAULT_BYTES_PER_PARAM = 0.5
+_BANDWIDTH_EFFICIENCY = 0.55
+_CPU_OFFLOAD_BANDWIDTH_GBPS = 55.0
+_DEFAULT_OFFLOAD_FRACTION = 0.5
+_MOE_SPEED_FACTOR = 0.8
+# Fallbacks for backends and use cases missing from the tables above; they
+# match the cpu_x86 and "general" entries.
+_DEFAULT_FALLBACK_K = 70
+_DEFAULT_SPEED_TARGET_TPS = 40
+_DEFAULT_CONTEXT_TARGET = 4096
+_DEFAULT_USE_CASE_WEIGHTS = (0.45, 0.30, 0.15, 0.10)
+# Required/available memory ratios for the "perfect" and "good" fit levels.
+_PERFECT_FIT_MAX_RATIO = 0.50
+_GOOD_FIT_MAX_RATIO = 0.78
+# GPU-only fit: VRAM must exceed the requirement by these factors.
+_GPU_PERFECT_FIT_HEADROOM = 1.50
+_GPU_GOOD_FIT_HEADROOM = 1.2
+# Context length assumed when a model does not report one.
+_DEFAULT_MODEL_CONTEXT = 4096
+# A size search such as "70b" matches models within max(5B, 8%) of it.
+_SIZE_SEARCH_MIN_TOLERANCE_B = 5.0
+_SIZE_SEARCH_TOLERANCE_FRACTION = 0.08
+_DEFAULT_RANK_LIMIT = 50
 
 
 def _lookup_apple_bandwidth(system):
@@ -204,31 +234,31 @@ def _estimate_speed(model, quant, run_mode, system, offload_frac=0.0):
         backend = _canonical_cpu_backend(system)
 
     if bw and run_mode in ("gpu", "cpu_offload"):
-        bpp = QUANT_BYTES_PER_PARAM.get(quant, 0.5)
+        bpp = QUANT_BYTES_PER_PARAM.get(quant, _DEFAULT_BYTES_PER_PARAM)
         model_gb = pb * bpp
         if model_gb <= 0:
             return 0.0
-        efficiency = 0.55
+        efficiency = _BANDWIDTH_EFFICIENCY
         if run_mode == "cpu_offload":
             # Dual-channel DDR4-3200 ≈ 50 GB/s; DDR5 systems higher, but be
             # conservative since offloaded MoE is also compute-bound on CPU.
-            cpu_bw = 55.0
+            cpu_bw = _CPU_OFFLOAD_BANDWIDTH_GBPS
             frac = min(max(offload_frac, 0.0), 1.0)
             # If we don't know the fraction (legacy callers pass 0 with
             # cpu_offload), assume a meaningful spill so we don't overestimate.
             if frac <= 0.0:
-                frac = 0.5
+                frac = _DEFAULT_OFFLOAD_FRACTION
             # Harmonic-style blend: time = frac/cpu_bw + (1-frac)/gpu_bw, so the
             # slow CPU portion dominates as it grows (matches the steep real-world
             # drop-off when more experts offload).
             eff_bw = 1.0 / (frac / cpu_bw + (1.0 - frac) / bw)
             raw_tps = (eff_bw / model_gb) * efficiency
-            return raw_tps * (0.8 if is_moe else 1.0)
+            return raw_tps * (_MOE_SPEED_FACTOR if is_moe else 1.0)
         # Fully on GPU.
         raw_tps = (bw / model_gb) * efficiency
-        return raw_tps * (0.8 if is_moe else 1.0)
+        return raw_tps * (_MOE_SPEED_FACTOR if is_moe else 1.0)
 
-    k = FALLBACK_K.get(backend, 70)
+    k = FALLBACK_K.get(backend, _DEFAULT_FALLBACK_K)
     if pb <= 0:
         return 0.0
     sm = QUANT_SPEED_MULT.get(quant, 1.0)
@@ -307,7 +337,7 @@ def _quality_score(model, quant, use_case):
 
 
 def _speed_score(tps, use_case):
-    target = SPEED_TARGET.get(use_case, 40)
+    target = SPEED_TARGET.get(use_case, _DEFAULT_SPEED_TARGET_TPS)
     return max(0, min(100, (tps / target) * 100))
 
 
@@ -335,15 +365,15 @@ def _fit_level_for_budget(required_gb, budget_gb):
     if not required_gb or not budget_gb or required_gb > budget_gb:
         return "too_tight"
     ratio = required_gb / budget_gb
-    if ratio <= 0.50:
+    if ratio <= _PERFECT_FIT_MAX_RATIO:
         return "perfect"
-    if ratio <= 0.78:
+    if ratio <= _GOOD_FIT_MAX_RATIO:
         return "good"
     return "marginal"
 
 
 def _context_score(ctx, use_case):
-    target = CONTEXT_TARGET.get(use_case, 4096)
+    target = CONTEXT_TARGET.get(use_case, _DEFAULT_CONTEXT_TARGET)
     if ctx >= target:
         return 100
     if ctx >= target / 2:
@@ -362,7 +392,7 @@ def _try_quant_at(model, quant, ctx, gpu_vram, available_ram):
         return "cpu_only", quant, ctx, mem
     # Try halving context
     cur_ctx = ctx // 2
-    while cur_ctx >= 1024:
+    while cur_ctx >= MIN_HALVED_CONTEXT:
         mem = estimate_memory_gb(model, quant, cur_ctx)
         if gpu_vram > 0 and mem <= gpu_vram:
             return "gpu", quant, cur_ctx, mem
@@ -448,7 +478,7 @@ def analyze_model(model, system, target_quant=None, scoring_use_case=None, targe
     gpu_only = bool(system.get("gpu_only")) and has_gpu and gpu_vram > 0
     eff_ram = 0 if gpu_only else available_ram
     is_moe = model.get("is_moe", False)
-    model_ctx = model.get("context_length", 4096) or 4096
+    model_ctx = model.get("context_length", _DEFAULT_MODEL_CONTEXT) or _DEFAULT_MODEL_CONTEXT
     try:
         target_context = int(target_context or 0)
     except (TypeError, ValueError):
@@ -560,9 +590,9 @@ def analyze_model(model, system, target_quant=None, scoring_use_case=None, targe
             # which made any model that barely fit VRAM read as "perfect".
             # On CUDA/vLLM/SGLang that is misleading: 141 GB on a 160 GB box is
             # runnable, but not a comfortable perfect fit.
-            if gpu_vram >= required_gb * 1.50:
+            if gpu_vram >= required_gb * _GPU_PERFECT_FIT_HEADROOM:
                 fit_level = "perfect"
-            elif gpu_vram >= required_gb * 1.2:
+            elif gpu_vram >= required_gb * _GPU_GOOD_FIT_HEADROOM:
                 fit_level = "good"
             else:
                 fit_level = "marginal"
@@ -577,9 +607,9 @@ def analyze_model(model, system, target_quant=None, scoring_use_case=None, targe
 
     # Rows that comfortably fit in a huge RAM/unified-memory pool should not all
     # look "marginal"; that made 1B-70B CPU/Ollama rows orange on 256 GB systems.
-    if fit_level == "marginal" and budget and required_gb <= budget * 0.78:
+    if fit_level == "marginal" and budget and required_gb <= budget * _GOOD_FIT_MAX_RATIO:
         fit_level = "good"
-    if fit_level == "good" and budget and required_gb <= budget * 0.50 and run_mode != "cpu_offload":
+    if fit_level == "good" and budget and required_gb <= budget * _PERFECT_FIT_MAX_RATIO and run_mode != "cpu_offload":
         fit_level = "perfect"
 
     # Fraction of the model that spills to CPU RAM (drives the offload speed
@@ -594,7 +624,7 @@ def analyze_model(model, system, target_quant=None, scoring_use_case=None, targe
     f_score = _fit_score(required_gb, budget)
     c_score = _context_score(fit_ctx, score_use_case)
 
-    wq, ws, wf, wc = USE_CASE_WEIGHTS.get(score_use_case, (0.45, 0.30, 0.15, 0.10))
+    wq, ws, wf, wc = USE_CASE_WEIGHTS.get(score_use_case, _DEFAULT_USE_CASE_WEIGHTS)
     composite = q_score * wq + s_score * ws + f_score * wf + c_score * wc
 
     return {
@@ -699,13 +729,13 @@ def _matches_search(model, search):
                     actual = params_b(model)
                 except (TypeError, ValueError):
                     actual = 0
-                if wanted > 0 and actual > 0 and abs(actual - wanted) <= max(5.0, wanted * 0.08):
+                if wanted > 0 and actual > 0 and abs(actual - wanted) <= max(_SIZE_SEARCH_MIN_TOLERANCE_B, wanted * _SIZE_SEARCH_TOLERANCE_FRACTION):
                     continue
             return False
     return True
 
 
-def rank_models(system, use_case=None, limit=50, search=None, sort="score", quant=None, target_context=None, fit_only=False):
+def rank_models(system, use_case=None, limit=_DEFAULT_RANK_LIMIT, search=None, sort="score", quant=None, target_context=None, fit_only=False):
     """Rank all models against detected hardware. Returns sorted list of fit results.
 
     fit_only: when True, drop rows whose fit_level is "too_tight" (model doesn't

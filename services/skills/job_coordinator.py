@@ -7,6 +7,7 @@ import asyncio as _asyncio
 import logging
 import time as _time
 
+from services.memory.skill_lifecycle import SKILL_STATUS_DRAFT, SKILL_STATUS_PUBLISHED
 from src.prompt_security import untrusted_context_message
 from .dependencies import AuditDependencies
 
@@ -151,7 +152,7 @@ def select_audit_names(skills_manager, user, scope, requested_names, skip_audite
             nm = str(raw or "").strip()
             if not nm or nm in seen or nm not in by_name:
                 continue
-            if scope not in ("all", "selected") and (by_name[nm].get("status") or "draft") == "published":
+            if scope not in ("all", "selected") and (by_name[nm].get("status") or SKILL_STATUS_DRAFT) == SKILL_STATUS_PUBLISHED:
                 continue
             if skip_audited and by_name[nm].get("audit_verdict"):
                 continue
@@ -168,7 +169,7 @@ def select_audit_names(skills_manager, user, scope, requested_names, skip_audite
         names = [
             s.get("name") for s in auditable_skills
             if s.get("name")
-            and (s.get("status") or "draft") != "published"
+            and (s.get("status") or SKILL_STATUS_DRAFT) != SKILL_STATUS_PUBLISHED
             and not s.get("audit_verdict")
         ]
     return names, scope

@@ -203,4 +203,5 @@ def test_graceful_shutdown_window_covers_a_long_outpaint():
     from pathlib import Path
 
     src = (Path(__file__).resolve().parent.parent / "app.py").read_text()
-    assert '"ODYSSEUS_GRACEFUL_SHUTDOWN_TIMEOUT", "900"' in src
+    assert '"ODYSSEUS_GRACEFUL_SHUTDOWN_TIMEOUT", str(_DEFAULT_GRACEFUL_SHUTDOWN_SECONDS)' in src
+    assert "_DEFAULT_GRACEFUL_SHUTDOWN_SECONDS = 900" in src

@@ -30,6 +30,13 @@ _GITHUB_HOSTS = frozenset({
 _SKILLS_SH_HOSTS = frozenset({"skills.sh", "www.skills.sh"})
 
 
+# Skill import over HTTP: default and GitHub API timeouts, raw file timeout,
+# and the deepest directory level walked.
+_FETCH_TIMEOUT_SECONDS = 30.0
+_RAW_FILE_TIMEOUT_SECONDS = 20.0
+_MAX_TREE_DEPTH = 4
+
+
 def _github_host(url: str) -> str:
     return (urlparse(str(url)).hostname or "").lower()
 
@@ -233,7 +240,7 @@ def _get_checked(
     url: str,
     *,
     headers: Optional[dict] = None,
-    timeout: float = 30.0,
+    timeout: float = _FETCH_TIMEOUT_SECONDS,
 ) -> httpx.Response:
     """GET that follows redirects manually, re-running the SSRF guard per hop.
 
@@ -293,7 +300,7 @@ def parse_skill_source(url: str) -> ResolvedSource:
     # subdirectory, so the scrape resolves every skill in a repo to the same
     # (wrong) bundle. Fail with an actionable message instead.
     if hostname in _SKILLS_SH_HOSTS:
-        r = _get_checked(url, timeout=20.0)
+        r = _get_checked(url, timeout=_RAW_FILE_TIMEOUT_SECONDS)
         if r.status_code >= 400:
             raise _github_response_error(r)
         final = str(r.url)
@@ -377,7 +384,7 @@ def _github_response_error(response: httpx.Response) -> SkillImportError:
 
 
 def _fetch_bytes(url: str) -> bytes:
-    r = _get_checked(url, headers={"Accept": "application/vnd.github+json"}, timeout=30.0)
+    r = _get_checked(url, headers={"Accept": "application/vnd.github+json"}, timeout=_FETCH_TIMEOUT_SECONDS)
     if r.status_code >= 400:
         raise _github_response_error(r)
     _assert_github_url(str(r.url), context="redirect target")
@@ -395,10 +402,10 @@ def _fetch_text(url: str) -> str:
 
 
 def _list_github_dir(src: ResolvedSource, rel_dir: str, out: Dict[str, str], *, depth: int = 0) -> None:
-    if depth > 4 or len(out) >= MAX_FILES:
+    if depth > _MAX_TREE_DEPTH or len(out) >= MAX_FILES:
         return
     url = _api_contents_url(src, rel_dir)
-    r = _get_checked(url, headers={"Accept": "application/vnd.github+json"}, timeout=30.0)
+    r = _get_checked(url, headers={"Accept": "application/vnd.github+json"}, timeout=_FETCH_TIMEOUT_SECONDS)
     if r.status_code >= 400:
         raise _github_response_error(r)
     _assert_github_url(str(r.url), context="redirect target")

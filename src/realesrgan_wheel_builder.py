@@ -185,6 +185,10 @@ _PIP_INSTALL_LONG_VALUE_FLAGS = frozenset(
 )
 
 
+_FETCH_TIMEOUT_SECONDS = 30
+_PROBE_TIMEOUT_SECONDS = 15
+
+
 @dataclass(frozen=True)
 class BasicSRInstallInspection:
     """Structured analysis of a pip install invocation for BasicSR security policy."""
@@ -688,7 +692,7 @@ def _validate_https_download_url(url: str) -> None:
         raise BasicSRSecurityError(f"Refusing sdist download from untrusted host: {host}")
 
 
-def _fetch_https_bytes(url: str, timeout: int = 30) -> bytes:
+def _fetch_https_bytes(url: str, timeout: int = _FETCH_TIMEOUT_SECONDS) -> bytes:
     _validate_https_download_url(url)
     req = urllib.request.Request(url, headers={"User-Agent": "odysseus-realesrgan-wheel-builder/1.0"})
     with urllib.request.urlopen(req, timeout=timeout) as resp:
@@ -797,7 +801,7 @@ def verify_installed_basicsr_hardened(python_exe: str | None = None) -> tuple[bo
             [py, "-c", probe],
             capture_output=True,
             text=True,
-            timeout=15,
+            timeout=_PROBE_TIMEOUT_SECONDS,
             check=False,
         )
     except (OSError, subprocess.SubprocessError) as exc:
@@ -908,7 +912,7 @@ def _pip_supports_break_system_packages(python_exe: str) -> bool:
             [python_exe, "-m", "pip", "install", "--help"],
             capture_output=True,
             text=True,
-            timeout=15,
+            timeout=_PROBE_TIMEOUT_SECONDS,
             check=False,
         )
         return "--break-system-packages" in (proc.stdout or "")

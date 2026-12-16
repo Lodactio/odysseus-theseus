@@ -184,6 +184,19 @@ def _fold(node: ast.AST, constants: dict[str, ast.AST]) -> str:
     """
     if isinstance(node, ast.Name) and node.id in constants:
         return ast.unparse(constants[node.id])
+    if (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "str"
+        and len(node.args) == 1
+        and not node.keywords
+        and isinstance(node.args[0], ast.Name)
+        and isinstance(constants.get(node.args[0].id), ast.Constant)
+        and isinstance(constants[node.args[0].id].value, (int, float))
+    ):
+        # `str(NAMED_NUMBER)` keeps an env default in step with a numeric
+        # constant; show the string it evaluates to.
+        return repr(str(constants[node.args[0].id].value))
     if isinstance(node, ast.Attribute):
         resolved = constants.get(f".{node.attr}")
         if resolved is not None:

@@ -17,6 +17,15 @@ from typing import Optional, Dict, Any, List, Callable, Sequence
 _TOKEN_CACHE_INVALIDATOR: Optional[Callable[[], None]] = None
 
 
+# bcrypt only hashes the first 72 bytes, so longer passwords are rejected.
+_BCRYPT_MAX_PASSWORD_BYTES = 72
+# TOTP backup codes issued at enrollment, and random bytes per code.
+_TOTP_BACKUP_CODE_COUNT = 8
+_TOTP_BACKUP_CODE_BYTES = 4
+# Random bytes in a login session token.
+_SESSION_TOKEN_BYTES = 32
+
+
 def register_token_cache_invalidator(fn: Callable[[], None]) -> None:
     global _TOKEN_CACHE_INVALIDATOR
     _TOKEN_CACHE_INVALIDATOR = fn
@@ -141,7 +150,7 @@ _BCRYPT_PASSWORD_POLICY = "bcrypt-72-v1"
 
 def _hash_password(password: str) -> str:
     raw = password.encode("utf-8")
-    if len(raw) > 72:
+    if len(raw) > _BCRYPT_MAX_PASSWORD_BYTES:
         raise ValueError("Password must be at most 72 UTF-8 bytes")
     return bcrypt.hashpw(raw, bcrypt.gensalt()).decode("utf-8")
 
@@ -174,7 +183,7 @@ def _verify_user_password(password: str, user: dict) -> bool:
     policy = user.get("password_policy")
     if "password_policy" not in user:
         return matched
-    return bool(matched and policy == _BCRYPT_PASSWORD_POLICY and len(password.encode("utf-8")) <= 72)
+    return bool(matched and policy == _BCRYPT_PASSWORD_POLICY and len(password.encode("utf-8")) <= _BCRYPT_MAX_PASSWORD_BYTES)
 
 
 class SetAdminResult(enum.Enum):
@@ -865,7 +874,7 @@ class AuthManager:
     ) -> bool:
         """Create a new user account."""
         username = username.strip().lower()
-        if not username or len(password.encode("utf-8")) > 72:
+        if not username or len(password.encode("utf-8")) > _BCRYPT_MAX_PASSWORD_BYTES:
             return False
         if username in RESERVED_USERNAMES:
             logger.warning("Refused to create reserved username '%s'", username)
@@ -1210,7 +1219,7 @@ class AuthManager:
 
     def reset_user_password(self, username: str, new_password: str, requesting_user: str) -> bool:
         """Allow an admin to reset a non-admin account and revoke its sessions."""
-        if len(new_password.encode("utf-8")) > 72:
+        if len(new_password.encode("utf-8")) > _BCRYPT_MAX_PASSWORD_BYTES:
             return False
         username = username.strip().lower()
         with self._config_lock:
@@ -1226,7 +1235,7 @@ class AuthManager:
 
     def change_password(self, username: str, current_password: str, new_password: str) -> bool:
         username = username.strip().lower()
-        if username not in self.users or len(new_password.encode("utf-8")) > 72:
+        if username not in self.users or len(new_password.encode("utf-8")) > _BCRYPT_MAX_PASSWORD_BYTES:
             return False
         if not _verify_user_password(current_password, self.users[username]):
             return False
@@ -1279,7 +1288,7 @@ class AuthManager:
             self._config["users"][username]["totp_enabled"] = True
             self._config["users"][username].pop("totp_secret_pending", None)
             # Generate backup codes
-            backup = [secrets.token_hex(4) for _ in range(8)]
+            backup = [secrets.token_hex(_TOTP_BACKUP_CODE_BYTES) for _ in range(_TOTP_BACKUP_CODE_COUNT)]
             self._config["users"][username]["totp_backup_codes"] = backup
             self._save()
         logger.info(f"2FA enabled for '{username}'")
@@ -1349,7 +1358,7 @@ class AuthManager:
         """Issue a session token for an already-verified user.
         Call only after verify_password (and TOTP if enabled) have passed."""
         username = username.strip().lower()
-        token = secrets.token_hex(32)
+        token = secrets.token_hex(_SESSION_TOKEN_BYTES)
         with self._config_lock:
             generation = self.get_user_created_stamp(username)
             if generation is None or (expected_generation is not None and generation != expected_generation):

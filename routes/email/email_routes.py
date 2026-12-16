@@ -42,7 +42,7 @@ from email.mime.multipart import MIMEMultipart
 from starlette.concurrency import run_in_threadpool
 from fastapi import APIRouter, Query, UploadFile, File, BackgroundTasks, HTTPException, Depends, Request, Response
 from fastapi.responses import FileResponse, StreamingResponse
-from src.constants import DATA_DIR
+from src.constants import DATA_DIR, DEFAULT_IMAP_PORT, DEFAULT_SMTP_PORT
 from src import shutdown as _shutdown
 from src.path_confinement import confine
 
@@ -92,6 +92,92 @@ _SERVER_OWNED_OAUTH_FIELDS = {
 _CACHE_HOOKS: dict = {"invalidate_list": None}
 
 
+# Ports Google OAuth IMAP accepts: implicit TLS or STARTTLS.
+_IMAPS_PORT = 993
+_IMAP_STARTTLS_PORT = 143
+# Gmail server ports filled in after Google OAuth.
+_GMAIL_IMAP_PORT = 993
+_GMAIL_SMTP_PORT = 587
+_MAX_EVENTS_LOGGED = 50
+_MAX_EVENTS_PROCESSED = 5
+# A sender needs at least this score (and an unsubscribe header) to be listed.
+_UNSUBSCRIBE_SCORE_THRESHOLD = 45
+# Email index listing and search: default and maximum page sizes.
+_DEFAULT_PAGE_LIMIT = 50
+_MAX_PAGE_LIMIT = 200
+# In-memory cache caps: size that triggers pruning, and entries kept.
+_LIST_STALE_CACHE_MAX = 96
+_LIST_STALE_CACHE_KEEP = 48
+_LIST_CACHE_MAX = 64
+_LIST_CACHE_KEEP = 32
+_FOLDER_CACHE_MAX = 32
+_FOLDER_CACHE_KEEP = 16
+_READ_CACHE_KEEP = 128
+# Window used for IMAP SINCE/BEFORE when listing by date.
+_FALLBACK_SEARCH_DAYS = 30
+_MIN_SCAN_WINDOW = 400
+_SCAN_WINDOW_MULTIPLIER = 8
+# Related-thread attachments: result cap, thread ids checked, UIDs per id.
+_RELATED_ATTACHMENTS_LIMIT = 12
+_RELATED_THREAD_IDS_CHECKED = 10
+_RELATED_UIDS_PER_ID = 3
+_SLOW_LIST_LOG_MS = 1500
+# Unsubscribe scan (same values as mcp_servers/email_server.py, which runs
+# as a separate process).
+_UNSUBSCRIBE_DEFAULT_LIMIT = 25
+_UNSUBSCRIBE_MAX_LIMIT = 500
+_UNSUBSCRIBE_MAX_SCAN = 500
+_UNSUBSCRIBE_FETCH_BATCH = 100
+_UNSUBSCRIBE_UID_BATCH = 200
+_CONTACTS_PAGE_SIZE = 20
+_MIN_SEARCH_CHARS = 2
+_PREVIEW_BYTES = 384 * 1024
+_SLOW_READ_LOG_SECONDS = 2.0
+_WARM_FIRST_DELAY_SECONDS = 0.25
+_WARM_NEXT_DELAY_SECONDS = 0.35
+# Bulk downloads: batch sizes and byte limits.
+_BULK_ATTACHMENT_BATCH = 20
+_BULK_MAX_TOTAL_BYTES = 512 * 1024 * 1024
+_BULK_MAX_MESSAGE_BYTES = 64 * 1024 * 1024
+_BULK_SPOOL_THRESHOLD_BYTES = 32 * 1024 * 1024
+_BULK_MAX_BATCH_BYTES = 10 * 1024 * 1024
+_SPOOL_CHUNK_BYTES = 64 * 1024
+_CONVERT_TIMEOUT_SECONDS = 60
+_CONVERT_ERROR_TAIL_CHARS = 500
+_LIST_FOLDERS_TIMEOUT_SECONDS = 8.0
+_CONTACT_RESOLVE_SCAN = 200
+_CONTACT_RESOLVE_MAX_MATCHES = 10
+# Writing-style extraction: minimum body length, minimum samples, output budget.
+_STYLE_MIN_BODY_CHARS = 20
+_STYLE_MIN_SAMPLES = 3
+_STYLE_MAX_TOKENS = 2048
+_ATTACHMENT_TEXT_MAX_CHARS = 6000
+# Summary and translation calls.
+_SUMMARY_MAX_TOKENS = 8192
+_SUMMARY_TIMEOUT_SECONDS = 180
+_TRANSLATE_TEMPERATURE = 0.2
+# AI reply: replies under 4 words are retried unless the original is 3 words or fewer.
+_MIN_REPLY_WORDS = 4
+_SHORT_ORIGINAL_MAX_WORDS = 3
+_REPLY_CONTEXT_ATTEMPTS = 3
+_REPLY_CONTEXT_LIMIT = 3
+_REPLY_BODY_LIMIT = 6000
+# AI reply generation (fast and full) and its retry.
+_FAST_REPLY_MAX_TOKENS = 1536
+_REPLY_TEMPERATURE = 0.7
+_FULL_REPLY_MAX_TOKENS = 6144
+_FAST_REPLY_TIMEOUT_SECONDS = 120
+_FULL_REPLY_TIMEOUT_SECONDS = 180
+_RETRY_TEMPERATURE = 0.3
+_FAST_RETRY_MAX_TOKENS = 2048
+_FULL_RETRY_MAX_TOKENS = 4096
+_FAST_RETRY_TIMEOUT_SECONDS = 90
+_FULL_RETRY_TIMEOUT_SECONDS = 120
+_MAIL_TEST_TIMEOUT_SECONDS = 10
+_OAUTH_TIMEOUT_SECONDS = 10
+_DEFAULT_TOKEN_LIFETIME_SECONDS = 3600
+
+
 def _check_mail_host(host, owner: str, label: str) -> str | None:
     """Reject unsafe or unresolved mail hosts before saving or testing them."""
     from src.url_safety import check_outbound_host
@@ -109,7 +195,7 @@ def _normalized_mail_host(value) -> str:
 
 
 def _google_oauth_imap_transport_allowed(port: int, starttls: bool) -> bool:
-    return (port == 993 and not starttls) or (port == 143 and starttls)
+    return (port == _IMAPS_PORT and not starttls) or (port == _IMAP_STARTTLS_PORT and starttls)
 
 
 def _google_oauth_smtp_transport_allowed(port: int, security: str) -> bool:
@@ -467,7 +553,7 @@ def _record_email_received_events(owner: str, account_id: str | None, folder: st
         if count and new_keys:
             for _ in new_keys[:50]:
                 fire_event("email_received", owner)
-            logger.info("Fired email_received for %d new message(s)", min(len(new_keys), 50))
+            logger.info("Fired email_received for %d new message(s)", min(len(new_keys), _MAX_EVENTS_LOGGED))
             try:
                 loop = asyncio.get_running_loop()
 
@@ -477,7 +563,7 @@ def _record_email_received_events(owner: str, account_id: str | None, folder: st
                         result = await _auto_summarize_pass(
                             days_back=1,
                             account_id=account_id,
-                            max_process=min(max(len(new_keys), 1), 5),
+                            max_process=min(max(len(new_keys), 1), _MAX_EVENTS_PROCESSED),
                             away_only=True,
                             owner=owner,
                         )
@@ -756,7 +842,7 @@ def _email_unsubscribe_candidate_from_msg(msg, uid: str, folder: str, *, spam_ca
         score += 10
         reasons.append("promotional subject")
     executable = [m for m in methods if m.get("executable")]
-    if score < 45 or not has_unsub:
+    if score < _UNSUBSCRIBE_SCORE_THRESHOLD or not has_unsub:
         return None
     return {
         "uid": str(uid),
@@ -963,7 +1049,7 @@ def _email_index_list(owner: str, account_id: str | None, folder: str, filter_: 
     truth. The normal IMAP list still runs after this in the browser to refresh
     flags/new mail.
     """
-    limit = max(1, min(int(limit or 50), 200))
+    limit = max(1, min(int(limit or _DEFAULT_PAGE_LIMIT), _MAX_PAGE_LIMIT))
     offset = max(0, int(offset or 0))
     account_key = _account_cache_key(account_id, owner)
     clauses = ["owner=?", "account_key=?", "folder=?"]
@@ -1036,7 +1122,7 @@ def _email_index_search(owner: str, account_id: str | None, folder: str, query: 
     q = (query or "").strip()
     if not q:
         return [], 0, None
-    limit = max(1, min(int(limit or 50), 200))
+    limit = max(1, min(int(limit or _DEFAULT_PAGE_LIMIT), _MAX_PAGE_LIMIT))
     account_key = _account_cache_key(account_id, owner)
     folder_clause = ""
     params: list = [owner or "", account_key]
@@ -1859,8 +1945,8 @@ def setup_email_routes():
 
     def _list_stale_put(key, value):
         _LIST_STALE[key] = value
-        if len(_LIST_STALE) > 96:
-            for k in list(_LIST_STALE.keys())[:-48]:
+        if len(_LIST_STALE) > _LIST_STALE_CACHE_MAX:
+            for k in list(_LIST_STALE.keys())[:-_LIST_STALE_CACHE_KEEP]:
                 _LIST_STALE.pop(k, None)
 
     _LIST_REFRESHING = set()
@@ -1870,8 +1956,8 @@ def setup_email_routes():
             _LIST_CACHE[key] = (_time.monotonic() + _LIST_TTL, value)
             # Also snapshot the last-good response for stale-while-revalidate.
             _list_stale_put(key, value)
-            if len(_LIST_CACHE) > 64:
-                for k in list(_LIST_CACHE.keys())[:-32]:
+            if len(_LIST_CACHE) > _LIST_CACHE_MAX:
+                for k in list(_LIST_CACHE.keys())[:-_LIST_CACHE_KEEP]:
                     _LIST_CACHE.pop(k, None)
 
     def _schedule_list_refresh(sync_args, cache_key, folder, account_id, owner):
@@ -1923,8 +2009,8 @@ def setup_email_routes():
 
     def _folder_cache_put(account_id, owner, value):
         _FOLDER_CACHE[(account_id or "", owner or "")] = (_time.monotonic() + _FOLDER_TTL, value)
-        if len(_FOLDER_CACHE) > 32:
-            for k in list(_FOLDER_CACHE.keys())[:-16]:
+        if len(_FOLDER_CACHE) > _FOLDER_CACHE_MAX:
+            for k in list(_FOLDER_CACHE.keys())[:-_FOLDER_CACHE_KEEP]:
                 _FOLDER_CACHE.pop(k, None)
 
     def _invalidate_list_cache(account_id=None, folder=None):
@@ -2020,7 +2106,7 @@ def setup_email_routes():
     def _read_cache_put(key, value):
         _READ_CACHE[key] = (_time.monotonic() + _READ_TTL, value)
         if len(_READ_CACHE) > 256:
-            for k in list(_READ_CACHE.keys())[:-128]:
+            for k in list(_READ_CACHE.keys())[:-_READ_CACHE_KEEP]:
                 _READ_CACHE.pop(k, None)
 
     # Expose helpers in the closure to be used by handlers below
@@ -2280,7 +2366,7 @@ def setup_email_routes():
             rows = [e for e in rows if e.get("has_attachments")]
         total = len(rows)
         start = max(0, int(offset or 0))
-        stop = start + max(1, min(int(limit or 50), 200))
+        stop = start + max(1, min(int(limit or _DEFAULT_PAGE_LIMIT), _MAX_PAGE_LIMIT))
         visible = []
         for e in rows[start:stop]:
             item = dict(e)
@@ -2433,13 +2519,13 @@ def setup_email_routes():
                 # "What's pending in the last month" — UNANSWERED + delivered
                 # within the last 30 days. SINCE takes a DD-Mon-YYYY date.
                 from datetime import datetime as _dt, timedelta as _td
-                _since = (_dt.utcnow() - _td(days=30)).strftime("%d-%b-%Y")
+                _since = (_dt.utcnow() - _td(days=_FALLBACK_SEARCH_DAYS)).strftime("%d-%b-%Y")
                 status, data = _imap_uid_search(conn, f'(UNANSWERED SINCE "{_since}"{from_clause})')
             elif filter_ == "stale_30d":
                 # "What's been sitting too long" — UNANSWERED + delivered
                 # MORE than 30 days ago. BEFORE excludes the cutoff date itself.
                 from datetime import datetime as _dt, timedelta as _td
-                _before = (_dt.utcnow() - _td(days=30)).strftime("%d-%b-%Y")
+                _before = (_dt.utcnow() - _td(days=_FALLBACK_SEARCH_DAYS)).strftime("%d-%b-%Y")
                 status, data = _imap_uid_search(conn, f'(UNANSWERED BEFORE "{_before}"{from_clause})')
             elif filter_ and filter_.startswith("tag:"):
                 # Tag-based filter — resolve UIDs from email_tags first, then
@@ -2583,7 +2669,7 @@ def setup_email_routes():
                 # Can't filter via IMAP — widen the window so post-filter
                 # still yields enough rows to fill `limit` after dropping
                 # rows without attachments.
-                scan_window = max(400, offset + limit * 8)
+                scan_window = max(_MIN_SCAN_WINDOW, offset + limit * _SCAN_WINDOW_MULTIPLIER)
                 uid_list = uid_list[:scan_window]
             else:
                 uid_list = uid_list[offset:offset + limit]
@@ -2843,7 +2929,7 @@ def setup_email_routes():
         current_message_id: str,
         in_reply_to: str,
         references: str,
-        limit: int = 12,
+        limit: int = _RELATED_ATTACHMENTS_LIMIT,
     ) -> list[dict]:
         """Return visible attachments from referenced messages in this folder."""
         wanted_ids = _message_id_chain(references, in_reply_to)
@@ -2858,13 +2944,13 @@ def setup_email_routes():
                 conn.select(_q(folder), readonly=True)
                 # Search newest referenced messages first; cap work so opening
                 # a long thread stays bounded.
-                for mid in reversed(wanted_ids[-10:]):
+                for mid in reversed(wanted_ids[-_RELATED_THREAD_IDS_CHECKED:]):
                     if len(related) >= limit:
                         break
                     status, data = _imap_uid_search(conn, f'(HEADER Message-ID {_imap_search_quote(mid)})')
                     if status != "OK" or not data or not data[0]:
                         continue
-                    for uid_b in reversed(data[0].split()[-3:]):
+                    for uid_b in reversed(data[0].split()[-_RELATED_UIDS_PER_ID:]):
                         source_uid = uid_b.decode(errors="ignore")
                         if not source_uid or source_uid == str(current_uid):
                             continue
@@ -2897,7 +2983,7 @@ def setup_email_routes():
     @router.get("/list")
     async def list_emails(
         folder: str = Query("INBOX"),
-        limit: int = Query(50),
+        limit: int = Query(_DEFAULT_PAGE_LIMIT),
         offset: int = Query(0),
         filter: str = Query("all"),  # all, unread, unanswered
         from_addr: str | None = Query(None, alias="from"),
@@ -3028,7 +3114,7 @@ def setup_email_routes():
                 if cache_generation == _LIST_CACHE_GENERATION[0]:
                     _list_cache_put(ck, result)
         elapsed_ms = int((_time.monotonic() - started_at) * 1000)
-        if elapsed_ms > 1500:
+        if elapsed_ms > _SLOW_LIST_LOG_MS:
             logger.warning(
                 "Slow email list owner=%s account=%s folder=%s filter=%s limit=%s offset=%s cache_bust=%s emails=%s total=%s elapsed=%sms",
                 owner, account_id or "", folder, filter, limit, offset, bool(cache_bust),
@@ -3154,13 +3240,13 @@ def setup_email_routes():
 
     def _scan_unsubscribe_candidates_sync(folder: str, account_id: str | None, owner: str, limit: int, max_scan: int) -> dict:
         folder = folder or "INBOX"
-        limit = max(1, min(int(limit or 25), 500))
+        limit = max(1, min(int(limit or _UNSUBSCRIBE_DEFAULT_LIMIT), _UNSUBSCRIBE_MAX_LIMIT))
         requested_max_scan = int(max_scan or 0)
         # A synchronous request cannot safely inspect an unbounded mailbox:
         # Gmail, in particular, can take minutes to search/fetch old headers.
         # Keep the normal review responsive while allowing callers to request
         # a larger bounded page explicitly.
-        max_scan = max(limit, min(requested_max_scan or 500, 500))
+        max_scan = max(limit, min(requested_max_scan or _UNSUBSCRIBE_MAX_SCAN, _UNSUBSCRIBE_MAX_SCAN))
         spam_cache = _unsubscribe_spam_cache(owner, account_id, folder)
         candidates: list[dict] = []
         with _imap(account_id, owner=owner) as conn:
@@ -3186,7 +3272,7 @@ def setup_email_routes():
             msg_data = []
             fetched_any = False
             for start in range(0, len(uids), 100):
-                batch_uids = uids[start:start + 100]
+                batch_uids = uids[start:start + _UNSUBSCRIBE_FETCH_BATCH]
                 fetch_set = ",".join(str(u) for u in batch_uids)
                 try:
                     st, batch = _imap_uid_fetch(conn, fetch_set, "(UID RFC822.HEADER)")
@@ -3279,7 +3365,7 @@ def setup_email_routes():
             # Keep each FETCH reasonably sized for IMAP servers with strict
             # command-line limits while still scanning the whole folder.
             for start in range(0, len(raw_uids), 200):
-                fetch_set = ",".join(str(uid) for uid in raw_uids[start:start + 200])
+                fetch_set = ",".join(str(uid) for uid in raw_uids[start:start + _UNSUBSCRIBE_UID_BATCH])
                 st, msg_data = _imap_uid_fetch(conn, fetch_set, "(UID RFC822.HEADER)")
                 if st != "OK":
                     continue
@@ -3300,7 +3386,7 @@ def setup_email_routes():
     async def scan_unsubscribe_candidates(
         folder: str = Query("INBOX"),
         account_id: str | None = Query(None),
-        limit: int = Query(25),
+        limit: int = Query(_UNSUBSCRIBE_DEFAULT_LIMIT),
         max_scan: int = Query(500),
         owner: str = Depends(require_email_read),
     ):
@@ -3504,7 +3590,7 @@ def setup_email_routes():
     @router.get("/contacts")
     async def list_contacts(
         q: str = Query(""),
-        limit: int = Query(20),
+        limit: int = Query(_CONTACTS_PAGE_SIZE),
         owner: str = Depends(require_email_read),
     ):
         """Distinct name/address pairs aggregated from the email_tags table
@@ -3553,7 +3639,7 @@ def setup_email_routes():
     def search_emails(
         q: str = Query(""),
         folder: str = Query("INBOX"),
-        limit: int = Query(50),
+        limit: int = Query(_DEFAULT_PAGE_LIMIT),
         account_id: str | None = Query(None),
         local_only: bool = Query(False),
         scope: str = Query("all"),
@@ -3567,7 +3653,7 @@ def setup_email_routes():
         accounts fall back to whatever folder the caller specified."""
         with _LIST_CACHE_LOCK:
             index_generation = _LIST_CACHE_GENERATION[0]
-        if not q or len(q) < 2:
+        if not q or len(q) < _MIN_SEARCH_CHARS:
             return {"emails": [], "total": 0, "query": q}
         # CRLF in q would terminate the IMAP command early — reject defensively.
         if "\r" in q or "\n" in q:
@@ -3752,7 +3838,7 @@ def setup_email_routes():
         import time as _t
         _t0 = _t.monotonic()
         raw = None
-        preview_bytes = 384 * 1024
+        preview_bytes = _PREVIEW_BYTES
         _t_select = 0.0
         _t_fetch = 0.0
         mark_seen_failed = False
@@ -3866,7 +3952,7 @@ def setup_email_routes():
                 _email_attachment_meta_cache_put(owner, account_id, folder, uid, message_id, attachments)
 
             _t_total = _t.monotonic() - _t0
-            if _t_total > 2.0:
+            if _t_total > _SLOW_READ_LOG_SECONDS:
                 logger.warning(
                     f"Slow email read uid={uid} folder={folder} "
                     f"select={_t_select*1000:.0f}ms fetch={_t_fetch*1000:.0f}ms "
@@ -4083,7 +4169,7 @@ def setup_email_routes():
             return
 
         async def _warm():
-            await _asyncio.sleep(0.25)
+            await _asyncio.sleep(_WARM_FIRST_DELAY_SECONDS)
             for uid, ck in selected:
                 if _read_cache_get(ck) is not None:
                     _WARMING_READS.discard(ck)
@@ -4096,7 +4182,7 @@ def setup_email_routes():
                     logger.debug(f"email read warm skipped uid={uid}: {e}")
                 finally:
                     _WARMING_READS.discard(ck)
-                    await _asyncio.sleep(0.35)
+                    await _asyncio.sleep(_WARM_NEXT_DELAY_SECONDS)
 
         try:
             _asyncio.create_task(_warm())
@@ -4317,8 +4403,8 @@ def setup_email_routes():
                 try:
                     with _imap(acct, owner=owner) as conn:
                         conn.select(_q(folder), readonly=True)
-                        for batch_start in range(0, len(rows), 20):
-                            batch = rows[batch_start:batch_start + 20]
+                        for batch_start in range(0, len(rows), _BULK_ATTACHMENT_BATCH):
+                            batch = rows[batch_start:batch_start + _BULK_ATTACHMENT_BATCH]
                             names_by_uid = {uid: folder_name for uid, folder_name in batch}
                             uid_set = ",".join(uid for uid, _ in batch).encode()
                             status, msg_data = _imap_uid_fetch(conn, uid_set, "(UID RFC822)")
@@ -4394,9 +4480,9 @@ def setup_email_routes():
 
         # 512 MiB safety cap prevents unbounded memory growth when exporting
         # many large messages.
-        max_total_bytes = 512 * 1024 * 1024
-        max_message_bytes = 64 * 1024 * 1024
-        spool_threshold_bytes = 32 * 1024 * 1024
+        max_total_bytes = _BULK_MAX_TOTAL_BYTES
+        max_message_bytes = _BULK_MAX_MESSAGE_BYTES
+        spool_threshold_bytes = _BULK_SPOOL_THRESHOLD_BYTES
         used_names: set[str] = set()
         exported = 0
         skipped = 0
@@ -4678,12 +4764,12 @@ def setup_email_routes():
                             batches: list[list[tuple[str, tuple[str, dict]]]] = []
                             cur_batch: list[tuple[str, tuple[str, dict]]] = []
                             cur_batch_bytes = 0
-                            max_batch_bytes = 10 * 1024 * 1024
+                            max_batch_bytes = _BULK_MAX_BATCH_BYTES
                             for item in rows:
                                 uid_val = item[0]
                                 sz = size_by_uid[uid_val]
                                 if cur_batch and (
-                                    len(cur_batch) >= 20 or
+                                    len(cur_batch) >= _BULK_ATTACHMENT_BATCH or
                                     (cur_batch_bytes + sz > max_batch_bytes)
                                 ):
                                     batches.append(cur_batch)
@@ -4751,7 +4837,7 @@ def setup_email_routes():
             zip_name = _safe_attachment_zip_name(f"{export_folder}.zip", "selected-emails.zip")
             logger.info("Bulk email export complete owner=%s selected=%s exported=%s skipped=%s", owner, len(messages), exported, skipped)
 
-            def _iter_spooled(f, chunk_size=64 * 1024):
+            def _iter_spooled(f, chunk_size=_SPOOL_CHUNK_BYTES):
                 try:
                     while True:
                         chunk = f.read(chunk_size)
@@ -5092,15 +5178,15 @@ def setup_email_routes():
                         stdout=_subprocess.PIPE,
                         stderr=_subprocess.PIPE,
                         text=True,
-                        timeout=60,
+                        timeout=_CONVERT_TIMEOUT_SECONDS,
                         check=False,
                     )
                     if proc.returncode != 0:
                         logger.info(
                             "DOCX preview conversion failed for %s: %s%s",
                             src_docx.name,
-                            proc.stdout[-500:],
-                            proc.stderr[-500:],
+                            proc.stdout[-_CONVERT_ERROR_TAIL_CHARS:],
+                            proc.stderr[-_CONVERT_ERROR_TAIL_CHARS:],
                         )
                         return None
                     out_pdf = _Path(tmp_dir) / (src_docx.stem + ".pdf")
@@ -5620,7 +5706,7 @@ def setup_email_routes():
             }
 
         try:
-            payload = await _asyncio.wait_for(_asyncio.to_thread(_list_folders_sync), timeout=8.0)
+            payload = await _asyncio.wait_for(_asyncio.to_thread(_list_folders_sync), timeout=_LIST_FOLDERS_TIMEOUT_SECONDS)
             _folder_cache_put(account_id, owner, payload)
             return payload
         except _asyncio.TimeoutError:
@@ -6136,7 +6222,7 @@ def setup_email_routes():
                         st, data = conn.search(None, "ALL")
                         if st != "OK" or not data[0]:
                             continue
-                        uids = data[0].split()[-200:]
+                        uids = data[0].split()[-_CONTACT_RESOLVE_SCAN:]
                         for uid in reversed(uids):
                             try:
                                 st2, msg_data = conn.fetch(uid, "(BODY.PEEK[HEADER.FIELDS (FROM TO CC)])")
@@ -6162,7 +6248,7 @@ def setup_email_routes():
                                 continue
                     except Exception:
                         continue
-                    if len(matches) >= 10:
+                    if len(matches) >= _CONTACT_RESOLVE_MAX_MATCHES:
                         break
                 results = [{"email": addr, "name": display} for addr, display in matches.items()]
                 return {"contacts": results[:10], "query": name}
@@ -6533,7 +6619,7 @@ def setup_email_routes():
                                 if payload:
                                     charset = msg.get_content_charset() or "utf-8"
                                     body = payload.decode(charset, errors="replace")
-                            if body.strip() and len(body) > 20:
+                            if body.strip() and len(body) > _STYLE_MIN_BODY_CHARS:
                                 out.append(body[:1000])
                         except Exception:
                             continue
@@ -6546,7 +6632,7 @@ def setup_email_routes():
             if err and not samples:
                 return {"success": False, "error": err}
 
-            if len(samples) < 3:
+            if len(samples) < _STYLE_MIN_SAMPLES:
                 return {"success": False, "error": f"Only found {len(samples)} usable sent emails, need at least 3"}
 
             # Call LLM to analyze writing style. Prefer the utility model;
@@ -6582,7 +6668,7 @@ def setup_email_routes():
             from src.utility_effort import effort_for_call
 
             style = await llm_call_async(
-                url, model, messages, headers=headers, max_tokens=2048,
+                url, model, messages, headers=headers, max_tokens=_STYLE_MAX_TOKENS,
                 reasoning_effort=effort_for_call(url, model, owner),
             )
             style = _strip_think(style or "")
@@ -6637,7 +6723,7 @@ def setup_email_routes():
                                 return ""
                             raw = msg_data[0][1]
                             msg_obj = email_mod.message_from_bytes(raw)
-                            return _extract_attachment_text(msg_obj, max_chars=6000)
+                            return _extract_attachment_text(msg_obj, max_chars=_ATTACHMENT_TEXT_MAX_CHARS)
                     att_text = await asyncio.to_thread(_fetch_atts)
                 except Exception as _ae:
                     logger.debug(f"on-demand summarize attachment fetch failed for uid={uid}: {_ae}")
@@ -6667,8 +6753,8 @@ def setup_email_routes():
                     subject=subject,
                     body_for_llm=body_for_llm,
                     headers=req_headers,
-                    max_tokens=8192,
-                    timeout=180,
+                    max_tokens=_SUMMARY_MAX_TOKENS,
+                    timeout=_SUMMARY_TIMEOUT_SECONDS,
                     owner=owner,
                 )
             except Exception as e:
@@ -6824,9 +6910,9 @@ def setup_email_routes():
                         ),
                     },
                 ],
-                temperature=0.2,
-                max_tokens=8192,
-                timeout=180,
+                temperature=_TRANSLATE_TEMPERATURE,
+                max_tokens=_SUMMARY_MAX_TOKENS,
+                timeout=_SUMMARY_TIMEOUT_SECONDS,
                 candidate_request_factory=candidate_effort_factory(owner),
             )
             model = candidates[0][1] if candidates else ""
@@ -6936,8 +7022,8 @@ def setup_email_routes():
                         # as a finished draft; let the current model generate
                         # a fresh reply instead.
                         cached_reply_is_usable = (
-                            len(cached_reply.split()) >= 4
-                            or len(original_body.split()) <= 3
+                            len(cached_reply.split()) >= _MIN_REPLY_WORDS
+                            or len(original_body.split()) <= _SHORT_ORIGINAL_MAX_WORDS
                         )
                         if cached_reply and cached_reply_is_usable:
                             return {
@@ -6987,7 +7073,7 @@ def setup_email_routes():
                         # then throws "dictionary update sequence element…".
                         # Unwrap until we have a dict (or give up → no headers).
                         _h = sess.headers
-                        for _ in range(3):
+                        for _ in range(_REPLY_CONTEXT_ATTEMPTS):
                             if isinstance(_h, str):
                                 try:
                                     _h = json.loads(_h)
@@ -7055,7 +7141,7 @@ def setup_email_routes():
                         sender_addr=from_addr_for_ctx,
                         exclude_uid=source_uid,
                         exclude_folder=source_folder,
-                        limit=3,
+                        limit=_REPLY_CONTEXT_LIMIT,
                         owner=owner,
                     )
                 except Exception as _e:
@@ -7074,7 +7160,7 @@ def setup_email_routes():
                 "context_snippets": context_snippets,
                 "referenced": referenced,
                 "user_hint": user_hint,
-                "body_limit": 6000,
+                "body_limit": _REPLY_BODY_LIMIT,
             }
             _messages = _build_email_reply_messages(**reply_prompt_kwargs, retry=False)
 
@@ -7116,14 +7202,14 @@ def setup_email_routes():
             try:
                 if callable(data.get('_emit')):
                     from src.email_reply_stream import stream_reply
-                    reply_raw, model = await stream_reply(_candidates, _messages, data['_emit'], max_tokens=1536)
+                    reply_raw, model = await stream_reply(_candidates, _messages, data['_emit'], max_tokens=_FAST_REPLY_MAX_TOKENS)
                 else:
                     reply_raw = await llm_call_async_with_fallback(
                         _candidates,
                         messages=_messages,
-                        temperature=0.7,
-                        max_tokens=1536 if fast_reply else 6144,
-                        timeout=120 if fast_reply else 180,
+                        temperature=_REPLY_TEMPERATURE,
+                        max_tokens=_FAST_REPLY_MAX_TOKENS if fast_reply else _FULL_REPLY_MAX_TOKENS,
+                        timeout=_FAST_REPLY_TIMEOUT_SECONDS if fast_reply else _FULL_REPLY_TIMEOUT_SECONDS,
                         thinking_mode='off',
                     )
             except Exception as e:
@@ -7138,9 +7224,9 @@ def setup_email_routes():
             # one-word acknowledgement ("Thanks.") even though the email
             # needs an actual draft. Treat that as an unusable result and
             # give the retry prompt a chance to produce a complete reply.
-            reply_is_too_short = bool(reply) and len(reply.split()) < 4
+            reply_is_too_short = bool(reply) and len(reply.split()) < _MIN_REPLY_WORDS
             if not reply or reply_is_too_short:
-                allow_short_reply = reply_is_too_short and len(original_body.split()) <= 3
+                allow_short_reply = reply_is_too_short and len(original_body.split()) <= _SHORT_ORIGINAL_MAX_WORDS
                 logger.warning(
                     "AI reply returned %s usable text on first pass model=%s raw_len=%s; retrying candidates",
                     "too-short" if reply_is_too_short else "empty",
@@ -7155,14 +7241,14 @@ def setup_email_routes():
                             cand_model,
                             retry_messages,
                             headers=cand_headers,
-                            temperature=0.3,
-                            max_tokens=2048 if fast_reply else 4096,
-                            timeout=90 if fast_reply else 120,
+                            temperature=_RETRY_TEMPERATURE,
+                            max_tokens=_FAST_RETRY_MAX_TOKENS if fast_reply else _FULL_RETRY_MAX_TOKENS,
+                            timeout=_FAST_RETRY_TIMEOUT_SECONDS if fast_reply else _FULL_RETRY_TIMEOUT_SECONDS,
                             max_retries=1,
                             thinking_mode='off',
                         )
                         retry_reply = _apply_email_style_mechanics(reply_body(raw_retry or "", complete=True))
-                        if retry_reply and (len(retry_reply.split()) >= 4 or allow_short_reply):
+                        if retry_reply and (len(retry_reply.split()) >= _MIN_REPLY_WORDS or allow_short_reply):
                             reply = retry_reply
                             model = cand_model
                             break
@@ -7173,7 +7259,7 @@ def setup_email_routes():
                         )
                     except Exception as retry_exc:
                         logger.warning("AI reply retry failed (%s)", type(retry_exc).__name__)
-                if reply_is_too_short and not allow_short_reply and len(reply.split()) < 4:
+                if reply_is_too_short and not allow_short_reply and len(reply.split()) < _MIN_REPLY_WORDS:
                     reply = ""
             if not reply:
                 _attempted = ", ".join(f"{m}@{u.split('/')[2] if '/' in u else u}" for u, m, _ in _candidates) or "no candidates"
@@ -7411,11 +7497,11 @@ def setup_email_routes():
                     "is_default": bool(r.is_default),
                     "enabled": bool(r.enabled),
                     "imap_host": r.imap_host or "",
-                    "imap_port": int(r.imap_port or 993),
+                    "imap_port": int(r.imap_port or DEFAULT_IMAP_PORT),
                     "imap_user": r.imap_user or "",
                     "imap_starttls": bool(r.imap_starttls),
                     "smtp_host": r.smtp_host or "",
-                    "smtp_port": int(r.smtp_port or 465),
+                    "smtp_port": int(r.smtp_port or DEFAULT_SMTP_PORT),
                     "smtp_security": _smtp_security_mode({"smtp_security": getattr(r, "smtp_security", ""), "smtp_port": r.smtp_port}),
                     "smtp_user": r.smtp_user or "",
                     "from_address": r.from_address or "",
@@ -7437,7 +7523,7 @@ def setup_email_routes():
         name = (data.get("name") or "").strip()
         if not name:
             return {"ok": False, "error": "name required"}
-        imap_port, port_err = _coerce_port(data.get("imap_port"), 993)
+        imap_port, port_err = _coerce_port(data.get("imap_port"), DEFAULT_IMAP_PORT)
         if port_err:
             return {"ok": False, "error": port_err}
         smtp_port, port_err = _coerce_port(data.get("smtp_port"), 465)
@@ -7581,7 +7667,7 @@ def setup_email_routes():
         smtp_result = None
 
         imap_host = (body.get("imap_host") or "").strip()
-        imap_port, imap_port_err = _coerce_port(body.get("imap_port"), 993)
+        imap_port, imap_port_err = _coerce_port(body.get("imap_port"), DEFAULT_IMAP_PORT)
         imap_user = (body.get("imap_user") or "").strip()
         imap_pass = body.get("imap_password") or ""
         imap_starttls = bool(body.get("imap_starttls"))
@@ -7666,12 +7752,12 @@ def setup_email_routes():
                     smtp = _PolicySMTP_SSL(
                         smtp_host,
                         smtp_port,
-                        timeout=10,
+                        timeout=_MAIL_TEST_TIMEOUT_SECONDS,
                         block_private=_mail_private_blocked(owner),
                         context=tls_ssl_context,
                     )
                 else:
-                    smtp = _PolicySMTP(smtp_host, smtp_port, timeout=10, block_private=_mail_private_blocked(owner))
+                    smtp = _PolicySMTP(smtp_host, smtp_port, timeout=_MAIL_TEST_TIMEOUT_SECONDS, block_private=_mail_private_blocked(owner))
                     if smtp_security == "starttls":
                         try:
                             smtp.starttls(context=tls_ssl_context)
@@ -7744,12 +7830,12 @@ def setup_email_routes():
                     return {"ok": False, "imap": {"ok": False, "error": "Account not found"}}
                 saved_body = {
                     "imap_host": row.imap_host or "",
-                    "imap_port": row.imap_port or 993,
+                    "imap_port": row.imap_port or DEFAULT_IMAP_PORT,
                     "imap_user": row.imap_user or "",
                     "imap_password": _decrypt(row.imap_password or ""),
                     "imap_starttls": bool(row.imap_starttls),
                     "smtp_host": row.smtp_host or "",
-                    "smtp_port": row.smtp_port or 465,
+                    "smtp_port": row.smtp_port or DEFAULT_SMTP_PORT,
                     "smtp_security": _smtp_security_mode({"smtp_security": getattr(row, "smtp_security", ""), "smtp_port": row.smtp_port}),
                     "smtp_user": row.smtp_user or "",
                     "smtp_password": _decrypt(row.smtp_password or ""),
@@ -7853,7 +7939,7 @@ def setup_email_routes():
                 "client_secret": client_secret,
                 "redirect_uri": redirect_uri,
                 "grant_type": "authorization_code",
-            }, timeout=10)
+            }, timeout=_OAUTH_TIMEOUT_SECONDS)
             resp.raise_for_status()
             data = resp.json()
         except Exception:
@@ -7864,13 +7950,13 @@ def setup_email_routes():
         if not access_token or not refresh_token:
             logger.warning("Google token exchange omitted required offline credentials")
             return _RR("/?section=integrations&email_oauth_error=token_exchange_failed")
-        expiry = str(int(time.time()) + data.get("expires_in", 3600))
+        expiry = str(int(time.time()) + data.get("expires_in", _DEFAULT_TOKEN_LIFETIME_SECONDS))
         # Fetch the email address from userinfo so we can auto-fill imap_user.
         email_addr = ""
         display_name = ""
         try:
             ui = _httpx.get("https://www.googleapis.com/oauth2/v1/userinfo",
-                            headers={"Authorization": f"Bearer {access_token}"}, timeout=10)
+                            headers={"Authorization": f"Bearer {access_token}"}, timeout=_OAUTH_TIMEOUT_SECONDS)
             if ui.is_success:
                 ui_data = ui.json()
                 email_addr = ui_data.get("email", "")
@@ -7919,11 +8005,11 @@ def setup_email_routes():
             # Auto-fill Google IMAP/SMTP settings if not already configured.
             if not row.imap_host:
                 row.imap_host = "imap.gmail.com"
-                row.imap_port = 993
+                row.imap_port = _GMAIL_IMAP_PORT
                 row.imap_starttls = False
             if not row.smtp_host:
                 row.smtp_host = "smtp.gmail.com"
-                row.smtp_port = 587
+                row.smtp_port = _GMAIL_SMTP_PORT
             if email_addr:
                 if not row.imap_user:
                     row.imap_user = email_addr

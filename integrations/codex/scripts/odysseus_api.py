@@ -10,6 +10,14 @@ import urllib.error
 import urllib.request
 
 
+REQUEST_TIMEOUT_SECONDS = 20
+# Defaults sent when the user gives none. The email and cookbook values match
+# the server defaults in routes/codex_routes.py.
+DEFAULT_EMAIL_LIST_LIMIT = "10"
+DEFAULT_DOCUMENT_LIST_LIMIT = "50"
+DEFAULT_OUTPUT_TAIL_LINES = "400"
+
+
 def _usage() -> int:
     print("usage:", file=sys.stderr)
     print("  odysseus_api.py capabilities", file=sys.stderr)
@@ -77,7 +85,7 @@ def main() -> int:
         action = sys.argv[2].lower()
         if action == "list":
             method = "GET"
-            limit = sys.argv[3] if len(sys.argv) >= 4 else "10"
+            limit = sys.argv[3] if len(sys.argv) >= 4 else DEFAULT_EMAIL_LIST_LIMIT
             path = f"/api/codex/emails?folder=INBOX&limit={limit}&offset=0&filter=all"
             body = None
         elif action == "read" and len(sys.argv) >= 4:
@@ -96,7 +104,7 @@ def main() -> int:
         action = sys.argv[2].lower()
         if action == "list":
             method = "GET"
-            limit = sys.argv[3] if len(sys.argv) >= 4 else "50"
+            limit = sys.argv[3] if len(sys.argv) >= 4 else DEFAULT_DOCUMENT_LIST_LIMIT
             path = f"/api/codex/documents?limit={limit}"
             body = None
         elif action == "read" and len(sys.argv) >= 4:
@@ -128,7 +136,7 @@ def main() -> int:
         elif action == "output" and len(sys.argv) >= 4:
             method = "GET"
             sid = sys.argv[3]
-            tail = sys.argv[4] if len(sys.argv) >= 5 else "400"
+            tail = sys.argv[4] if len(sys.argv) >= 5 else DEFAULT_OUTPUT_TAIL_LINES
             path = f"/api/codex/cookbook/output/{sid}?tail={tail}"
             body = None
         elif action == "cached":
@@ -202,7 +210,7 @@ def main() -> int:
 
     req = urllib.request.Request(base_url + path, data=data, headers=headers, method=method)
     try:
-        with urllib.request.urlopen(req, timeout=20) as resp:
+        with urllib.request.urlopen(req, timeout=REQUEST_TIMEOUT_SECONDS) as resp:
             print(resp.read().decode("utf-8"))
             return 0
     except urllib.error.HTTPError as exc:

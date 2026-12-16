@@ -23,6 +23,10 @@ from src.tool_schemas import FUNCTION_TOOL_SCHEMAS, function_call_to_tool_block
 logger = logging.getLogger(__name__)
 
 
+_DEFAULT_MAX_TOKENS = 768
+_DEFAULT_MAX_ROUNDS = 8
+
+
 def _text(content):
     if isinstance(content, str):
         return content
@@ -99,7 +103,7 @@ async def _model_round(client, endpoint_url, headers, request, recovery):
 async def stream_spec_turn(*, endpoint_url, model, messages, headers, session_id, owner,
                            disabled_tools, tool_policy, workspace=None, active_document=None,
                            client_runtime_context=None, external_untrusted_context_seen=False,
-                           max_tokens=768, max_rounds=8, temperature=0.0,
+                           max_tokens=_DEFAULT_MAX_TOKENS, max_rounds=_DEFAULT_MAX_ROUNDS, temperature=0.0,
                            request_authority=MISSING_AUTHORITY, **ignored):
     # This experimental runtime lacks the normal turn and completion gates.
     # Refuse direct callers too, before contacting a router or executor.

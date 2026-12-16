@@ -45,6 +45,34 @@ from src.url_safety import OutboundAddressBlocked, connect_outbound_tcp
 logger = logging.getLogger(__name__)
 
 
+_CSP_NONCE_BYTES = 16
+_OAUTH_TIMEOUT_SECONDS = 10
+_DEFAULT_TOKEN_LIFETIME_SECONDS = 3600
+_SMTP_TIMEOUT_SECONDS = 30
+_DEFAULT_BODY_LIMIT = 6000
+# Shared summary/draft LLM calls.
+_LLM_TEMPERATURE = 0.3
+_LLM_MAX_TOKENS = 8192
+_LLM_TIMEOUT_SECONDS = 180
+_SQLITE_TIMEOUT_SECONDS = 10.0
+_IMAPS_PORT = 993
+# IMAP socket timeout: default and bounds (override with ODYSSEUS_IMAP_TIMEOUT_SECONDS).
+_DEFAULT_IMAP_TIMEOUT_SECONDS = 30
+_MIN_IMAP_TIMEOUT_SECONDS = 5
+_MAX_IMAP_TIMEOUT_SECONDS = 300
+# Raised imaplib line limit so large mailboxes' responses are not rejected.
+_IMAP_MAX_LINE_BYTES = 50_000_000
+_ATTACHMENT_TEXT_MAX_CHARS = 6000
+_MAX_ATTACHMENT_PAYLOAD_BYTES = 2_000_000
+_INLINE_IMAGE_MAX_BYTES = 30 * 1024
+# Related emails pulled into reply context, and their size caps.
+_CONTEXT_EMAIL_LIMIT = 3
+_CONTEXT_MAX_CHARS_PER_EMAIL = 1500
+_CONTEXT_MAX_ATTACHMENT_CHARS = 4000
+_MIN_CONTEXT_TERM_CHARS = 5
+_STYLE_SAMPLE_COUNT = 20
+
+
 class EmailNotConfiguredError(RuntimeError):
     """Raised when an IMAP operation is attempted on an account that has no
     inbox configured (e.g. a send-only / SMTP-only account).
@@ -79,7 +107,7 @@ def make_oauth_state(account_id: str, owner: str) -> str:
     """
     import hmac as _hmac, hashlib as _hl, secrets as _sec
     from src.secret_storage import _load_or_create_key
-    nonce = _sec.token_hex(16)
+    nonce = _sec.token_hex(_CSP_NONCE_BYTES)
     payload = json.dumps({"a": account_id, "o": owner, "n": nonce}, separators=(",", ":"))
     sig = _hmac.new(_load_or_create_key(), payload.encode(), _hl.sha256).hexdigest()
     return base64.urlsafe_b64encode(f"{payload}|{sig}".encode()).decode()
@@ -126,12 +154,12 @@ def _refresh_google_token(account_id: str) -> str | None:
             "client_secret": client_secret,
             "refresh_token": refresh_token,
             "grant_type": "refresh_token",
-        }, timeout=10)
+        }, timeout=_OAUTH_TIMEOUT_SECONDS)
         resp.raise_for_status()
         data = resp.json()
         access_token = data["access_token"]
         row.oauth_access_token = _enc(access_token)
-        row.oauth_token_expiry = str(int(time.time()) + data.get("expires_in", 3600))
+        row.oauth_token_expiry = str(int(time.time()) + data.get("expires_in", _DEFAULT_TOKEN_LIFETIME_SECONDS))
         db.commit()
         return access_token
     except Exception:
@@ -159,7 +187,7 @@ def _smtp_security_mode(cfg: dict) -> str:
     raw = str(cfg.get("smtp_security") or "").strip().lower()
     if raw in {"ssl", "starttls", "none"}:
         return raw
-    port = int(cfg.get("smtp_port") or 465)
+    port = int(cfg.get("smtp_port") or DEFAULT_SMTP_PORT)
     if port == 587:
         return "starttls"
     return "ssl"
@@ -272,10 +300,10 @@ class _PolicySMTP_SSL(smtplib.SMTP_SSL):
         return self.context.wrap_socket(sock, server_hostname=self._host)
 
 
-def _send_smtp_message(cfg: dict, from_addr: str, recipients: list[str], message: str | bytes, timeout: int = 30) -> None:
+def _send_smtp_message(cfg: dict, from_addr: str, recipients: list[str], message: str | bytes, timeout: int = _SMTP_TIMEOUT_SECONDS) -> None:
     """Send through SMTP using the configured transport security mode."""
     host = cfg["smtp_host"]
-    port = int(cfg.get("smtp_port") or 465)
+    port = int(cfg.get("smtp_port") or DEFAULT_SMTP_PORT)
     user = cfg.get("smtp_user") or ""
     password = cfg.get("smtp_password") or ""
 
@@ -478,7 +506,7 @@ def _build_email_reply_messages(
     referenced: str = "",
     has_attachments: bool = False,
     user_hint: str = "",
-    body_limit: int = 6000,
+    body_limit: int = _DEFAULT_BODY_LIMIT,
     retry: bool = False,
 ) -> list[dict]:
     """Build LLM messages for email reply drafting with strict trust separation.
@@ -605,8 +633,8 @@ async def _generate_email_summary(
     body_for_llm: str,
     *,
     headers: dict | None = None,
-    max_tokens: int = 8192,
-    timeout: int = 180,
+    max_tokens: int = _LLM_MAX_TOKENS,
+    timeout: int = _LLM_TIMEOUT_SECONDS,
     owner: str | None = None,
 ) -> str:
     """Generate an interactive email summary through the shared LLM adapter."""
@@ -617,7 +645,7 @@ async def _generate_email_summary(
         url=url,
         model=model,
         messages=_build_email_summary_messages(sender, subject, body_for_llm),
-        temperature=0.3,
+        temperature=_LLM_TEMPERATURE,
         max_tokens=max_tokens,
         headers=headers,
         timeout=timeout,
@@ -636,8 +664,8 @@ async def _generate_scheduled_email_summary(
     *,
     headers: dict | None = None,
     owner: str | None = None,
-    max_tokens: int = 8192,
-    timeout: int = 180,
+    max_tokens: int = _LLM_MAX_TOKENS,
+    timeout: int = _LLM_TIMEOUT_SECONDS,
 ) -> str:
     """Generate a scheduled summary through the background task candidate chain."""
     from src.task_endpoint import task_llm_call_async
@@ -648,7 +676,7 @@ async def _generate_scheduled_email_summary(
         fallback_model=model,
         fallback_headers=headers,
         owner=owner,
-        temperature=0.3,
+        temperature=_LLM_TEMPERATURE,
         max_tokens=max_tokens,
         timeout=timeout,
     )
@@ -909,6 +937,7 @@ def _cleanup_compose_uploads(tokens) -> None:
             pass
 
 
+from src.constants import DEFAULT_IMAP_PORT, DEFAULT_SMTP_PORT
 from src.constants import DATA_DIR as _DATA_DIR, MAIL_ATTACHMENTS_DIR, SETTINGS_FILE as _SETTINGS_FILE, SCHEDULED_EMAILS_DB
 DATA_DIR = Path(_DATA_DIR)
 SETTINGS_FILE = Path(_SETTINGS_FILE)
@@ -968,7 +997,7 @@ def rename_scheduled_email_owner(old_owner: str, new_owner: str, db_path=None) -
     if not old_key or not new_key or old_key == new_key or not path.is_file():
         return 0
     moved = 0
-    conn = sqlite3.connect(path, timeout=10.0)
+    conn = sqlite3.connect(path, timeout=_SQLITE_TIMEOUT_SECONDS)
     try:
         with conn:
             conn.execute("BEGIN IMMEDIATE")
@@ -1497,12 +1526,12 @@ def _get_email_config(account_id: str | None = None, owner: str = "") -> dict:
                     # Principal for the outbound mail address policy.
                     "owner": row.owner or owner or "",
                     "smtp_host": row.smtp_host or "",
-                    "smtp_port": int(row.smtp_port or 465),
+                    "smtp_port": int(row.smtp_port or DEFAULT_SMTP_PORT),
                     "smtp_security": _smtp_security_mode({"smtp_security": getattr(row, "smtp_security", ""), "smtp_port": row.smtp_port}),
                     "smtp_user": row.smtp_user or "",
                     "smtp_password": _decrypt(row.smtp_password or ""),
                     "imap_host": row.imap_host or "",
-                    "imap_port": int(row.imap_port or 993),
+                    "imap_port": int(row.imap_port or DEFAULT_IMAP_PORT),
                     "imap_user": row.imap_user or "",
                     "imap_password": _decrypt(row.imap_password or ""),
                     "imap_starttls": bool(row.imap_starttls),
@@ -1537,7 +1566,7 @@ def _get_email_config(account_id: str | None = None, owner: str = "") -> dict:
         "account_name": "legacy",
         "owner": owner or "",
         "smtp_host": settings.get("smtp_host", os.environ.get("SMTP_HOST", "")),
-        "smtp_port": int(settings.get("smtp_port", os.environ.get("SMTP_PORT", "465")) or 465),
+        "smtp_port": int(settings.get("smtp_port", os.environ.get("SMTP_PORT", str(DEFAULT_SMTP_PORT))) or DEFAULT_SMTP_PORT),
         "smtp_security": _smtp_security_mode({
             "smtp_security": settings.get("smtp_security", os.environ.get("SMTP_SECURITY", "")),
             "smtp_port": settings.get("smtp_port", os.environ.get("SMTP_PORT", "465")),
@@ -1545,7 +1574,7 @@ def _get_email_config(account_id: str | None = None, owner: str = "") -> dict:
         "smtp_user": settings.get("smtp_user", os.environ.get("SMTP_USER", "")),
         "smtp_password": settings.get("smtp_password", os.environ.get("SMTP_PASSWORD", "")),
         "imap_host": settings.get("imap_host", os.environ.get("IMAP_HOST", "")),
-        "imap_port": int(settings.get("imap_port", os.environ.get("IMAP_PORT", "993")) or 993),
+        "imap_port": int(settings.get("imap_port", os.environ.get("IMAP_PORT", str(DEFAULT_IMAP_PORT))) or DEFAULT_IMAP_PORT),
         "imap_user": settings.get("imap_user", os.environ.get("IMAP_USER", "")),
         "imap_password": settings.get("imap_password", os.environ.get("IMAP_PASSWORD", "")),
         "imap_starttls": settings.get("imap_starttls", True),
@@ -1591,10 +1620,10 @@ def _list_email_accounts() -> list[dict]:
 
 def _coerce_imap_timeout_seconds(raw: str | None) -> int:
     try:
-        value = int(raw or "30")
+        value = int(raw or str(_DEFAULT_IMAP_TIMEOUT_SECONDS))
     except (TypeError, ValueError):
-        value = 30
-    return max(5, min(value, 300))
+        value = _DEFAULT_IMAP_TIMEOUT_SECONDS
+    return max(_MIN_IMAP_TIMEOUT_SECONDS, min(value, _MAX_IMAP_TIMEOUT_SECONDS))
 
 
 _IMAP_TIMEOUT_SECONDS = _coerce_imap_timeout_seconds(os.environ.get("ODYSSEUS_IMAP_TIMEOUT_SECONDS"))
@@ -1613,7 +1642,7 @@ def _open_imap_connection(
 
     `owner` is the principal the destination is judged for
     (see _mail_private_blocked)."""
-    port = int(port or 993)
+    port = int(port or DEFAULT_IMAP_PORT)
     block_private = _mail_private_blocked(owner)
     if starttls:
         effective_ssl_context = ssl_context if ssl_context is not None else _default_mail_ssl_context()
@@ -1628,7 +1657,7 @@ def _open_imap_connection(
             except Exception:
                 pass
             raise
-    elif port == 993:
+    elif port == _IMAPS_PORT:
         effective_ssl_context = ssl_context if ssl_context is not None else _default_mail_ssl_context()
         conn = _PolicyIMAP4_SSL(
             host,
@@ -1646,7 +1675,7 @@ def _open_imap_connection(
     # Raise the IMAP line-length limit from the default 1 MB to 50 MB so that
     # large mailboxes (tens of thousands of messages) don't crash with
     # "got more than 1000000 bytes" on UID SEARCH ALL.  (#2883)
-    imaplib._MAXLINE = 50_000_000
+    imaplib._MAXLINE = _IMAP_MAX_LINE_BYTES
     return conn
 
 def _imap_connect(account_id: str | None = None, owner: str = "",
@@ -1902,7 +1931,7 @@ def _imap_move(uid, dest, src="INBOX", account_id: str | None = None, owner: str
                 pass
 
 
-def _extract_attachment_text(msg, max_chars: int = 6000) -> str:
+def _extract_attachment_text(msg, max_chars: int = _ATTACHMENT_TEXT_MAX_CHARS) -> str:
     """Pull readable text out of an email's attachments — PDF (via PyMuPDF),
     plain text, markdown, csv, log. Caps total at `max_chars`. Returns a
     formatted string with `[Attachment: filename]\\n<content>` blocks
@@ -1935,7 +1964,7 @@ def _extract_attachment_text(msg, max_chars: int = 6000) -> str:
         if not payload:
             continue
         # Cap per-attachment size to avoid huge PDFs blowing the budget.
-        if len(payload) > 2_000_000:
+        if len(payload) > _MAX_ATTACHMENT_PAYLOAD_BYTES:
             continue
         text = ""
         try:
@@ -2024,7 +2053,7 @@ def _is_likely_signature_image_attachment(att: dict) -> bool:
         return True
     if re.search(r"^(signature|logo|sig|footer|banner)[-_\d]*\.(png|jpe?g|gif|svg)$", filename):
         return True
-    return 0 < size < 30 * 1024
+    return 0 < size < _INLINE_IMAGE_MAX_BYTES
 
 
 def _has_visible_attachments(msg) -> bool:
@@ -2129,9 +2158,9 @@ def _extract_text(msg):
 def _fetch_sender_thread_context(sender_addr: str,
                                  exclude_uid: str = "",
                                  exclude_folder: str = "INBOX",
-                                 limit: int = 3,
-                                 max_chars_per_email: int = 1500,
-                                 max_attachment_chars: int = 4000,
+                                 limit: int = _CONTEXT_EMAIL_LIMIT,
+                                 max_chars_per_email: int = _CONTEXT_MAX_CHARS_PER_EMAIL,
+                                 max_attachment_chars: int = _CONTEXT_MAX_ATTACHMENT_CHARS,
                                  account_id: str | None = None,
                                  owner: str = "") -> str:
     """Pull the last N emails from `sender_addr` (across common folders),
@@ -2318,7 +2347,7 @@ def _pre_retrieve_context(
             first = term.split()[0].lower()
             if first in STOPWORDS:
                 continue
-            if len(term) < 5:
+            if len(term) < _MIN_CONTEXT_TERM_CHARS:
                 continue
             seen.add(key)
             (multiword if " " in term else singleword).append(term)
@@ -2463,4 +2492,4 @@ class SendEmailRequest(BaseModel):
 
 
 class ExtractStyleRequest(BaseModel):
-    sample_count: Optional[int] = 20
+    sample_count: Optional[int] = _STYLE_SAMPLE_COUNT

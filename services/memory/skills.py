@@ -27,7 +27,9 @@ from typing import Dict, Iterable, List, Optional
 
 from src.path_confinement import confine
 
-from .skill_format import Skill, slugify
+from .skill_format import DEFAULT_SKILL_CONFIDENCE, Skill, slugify
+from src.flag_values import FALSY_VALUES
+from services.memory.skill_lifecycle import SKILL_STATUS_DRAFT, SKILL_STATUS_PUBLISHED
 
 logger = logging.getLogger(__name__)
 
@@ -35,6 +37,23 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 # Token / similarity helpers (kept for the relevance fallback)
 # ---------------------------------------------------------------------------
+
+
+# Confidence assumed for an index row or skill that has none.
+_DEFAULT_ROW_CONFIDENCE = 0.5
+# Name/description similarity above which a new skill is a near duplicate.
+_NEAR_DUPLICATE_JACCARD = 0.82
+# Skill matching: default score threshold and result count, semantic
+# threshold, lexical boost and floors, confidence weight, bonus for skills used before.
+_MATCH_DEFAULT_THRESHOLD = 0.3
+_MATCH_DEFAULT_MAX_ITEMS = 5
+_SEMANTIC_MATCH_THRESHOLD = 0.4
+_LEXICAL_BOOST_FLOOR = 0.3
+_LEXICAL_BOOST_FACTOR = 1.3
+_LEXICAL_STRONG_FLOOR = 0.6
+_CONFIDENCE_SCORE_WEIGHT = 0.1
+_USED_SKILL_SCORE_BONUS = 1.05
+
 
 def _tokenize(text: str) -> set:
     return {w.strip('.,!?";:()[]') for w in (text or "").lower().split() if len(w) > 1}
@@ -321,8 +340,8 @@ class SkillsManager:
                             "version": "0.0.1",
                             "category": "legacy",
                             "tags": row.get("tags") or [],
-                            "status": row.get("status") or "draft",
-                            "confidence": row.get("confidence", 0.5),
+                            "status": row.get("status") or SKILL_STATUS_DRAFT,
+                            "confidence": row.get("confidence", _DEFAULT_ROW_CONFIDENCE),
                             "source": row.get("source", "imported"),
                             "owner": row.get("owner"),
                             "when_to_use": row.get("problem", ""),
@@ -370,7 +389,7 @@ class SkillsManager:
         tags: Optional[List[str]] = None,
         source: str = "learned",
         teacher_model: Optional[str] = None,
-        confidence: float = 0.8,
+        confidence: float = DEFAULT_SKILL_CONFIDENCE,
         session_id: Optional[str] = None,
         owner: Optional[str] = None,
         # New-schema fields (optional; fall back to old shape if absent)
@@ -384,7 +403,7 @@ class SkillsManager:
         platforms: Optional[List[str]] = None,
         requires_toolsets: Optional[List[str]] = None,
         fallback_for_toolsets: Optional[List[str]] = None,
-        status: str = "draft",
+        status: str = SKILL_STATUS_DRAFT,
         version: str = "1.0.0",
     ) -> Dict:
         # Normalize name
@@ -410,7 +429,7 @@ class SkillsManager:
                         s.get("when_to_use", ""),
                         " ".join(s.get("procedure", []) or []),
                     ]))
-                    if _jaccard(cand, ex) >= 0.82:
+                    if _jaccard(cand, ex) >= _NEAR_DUPLICATE_JACCARD:
                         # Near-identical — don't grow the library; bump the
                         # existing skill's usage and return it so the caller
                         # knows it already exists.
@@ -437,7 +456,7 @@ class SkillsManager:
             platforms=list(platforms or []),
             requires_toolsets=list(requires_toolsets or []),
             fallback_for_toolsets=list(fallback_for_toolsets or []),
-            status=status or "draft",
+            status=status or SKILL_STATUS_DRAFT,
             confidence=float(confidence),
             source=source,
             teacher_model=teacher_model,
@@ -706,8 +725,8 @@ class SkillsManager:
             status = s.get("status")
             # Published + None (pre-status legacy) always included.
             # Drafts only if the teacher wrote them.
-            if status not in ("published", None):
-                if status == "draft" and s.get("source") == "teacher-escalation":
+            if status not in (SKILL_STATUS_PUBLISHED, None):
+                if status == SKILL_STATUS_DRAFT and s.get("source") == "teacher-escalation":
                     pass  # let it through
                 else:
                     continue
@@ -717,7 +736,7 @@ class SkillsManager:
             if audit_verdict in {"needs_work", "fail"}:
                 continue
             if s.get("source") != "builtin" and auto_approve:
-                if status != "published" or audit_verdict != "pass":
+                if status != SKILL_STATUS_PUBLISHED or audit_verdict != "pass":
                     continue
                 if _to_float(s.get("confidence"), 0.0) < min_confidence:
                     continue
@@ -747,7 +766,7 @@ class SkillsManager:
                 "name": s["name"],
                 "description": s.get("description") or s.get("title", ""),
                 "category": s.get("category", "general"),
-                "status": status or "published",
+                "status": status or SKILL_STATUS_PUBLISHED,
             })
         out.sort(key=lambda x: (x["category"], x["name"]))
         return out
@@ -762,8 +781,8 @@ class SkillsManager:
         self,
         query: str,
         skills: Optional[List[Dict]] = None,
-        threshold: float = 0.3,
-        max_items: int = 5,
+        threshold: float = _MATCH_DEFAULT_THRESHOLD,
+        max_items: int = _MATCH_DEFAULT_MAX_ITEMS,
         min_confidence: float = 0.0,
         available_toolsets: Optional[Iterable[str]] = None,
         platform: Optional[str] = None,
@@ -781,7 +800,7 @@ class SkillsManager:
         # ones when they spot them.
         skills = [
             s for s in skills
-            if s.get("status") in ("published", "draft")
+            if s.get("status") in (SKILL_STATUS_PUBLISHED, SKILL_STATUS_DRAFT)
             and str(s.get("audit_verdict") or "").lower()
             not in {"needs_work", "fail", "skipped"}
         ]
@@ -804,14 +823,14 @@ class SkillsManager:
         if published_only:
             skills = [
                 s for s in skills
-                if s.get("source") == "builtin" or s.get("status") == "published"
+                if s.get("source") == "builtin" or s.get("status") == SKILL_STATUS_PUBLISHED
             ]
         elif min_confidence > 0:
             def _passes(s):
                 if s.get("source") == "builtin":
                     return True
                 return (
-                    s.get("status") == "published"
+                    s.get("status") == SKILL_STATUS_PUBLISHED
                     and str(s.get("audit_verdict") or "").lower() == "pass"
                     and _to_float(s.get("confidence"), 0.0) >= min_confidence
                 )
@@ -823,7 +842,7 @@ class SkillsManager:
         semantic_scores: Dict[int, float] = {}
         semantic_enabled = str(
             os.environ.get("ODYSSEUS_SKILL_SEMANTIC_RETRIEVAL", "1")
-        ).strip().lower() not in {"0", "false", "no", "off"}
+        ).strip().lower() not in FALSY_VALUES
         if semantic_enabled:
             try:
                 from src.skill_index import semantic_skill_scores
@@ -836,7 +855,7 @@ class SkillsManager:
                 os.environ.get("ODYSSEUS_SKILL_SEMANTIC_THRESHOLD", "0.4")
             )
         except (TypeError, ValueError):
-            semantic_threshold = 0.4
+            semantic_threshold = _SEMANTIC_MATCH_THRESHOLD
         semantic_threshold = max(-1.0, min(1.0, semantic_threshold))
 
         scored = []
@@ -854,16 +873,16 @@ class SkillsManager:
                 # boosted e.g. a "ai" tag for any query containing "email".
                 tag_tokens = _tokenize(tag)
                 if tag_tokens and tag_tokens <= query_tokens:
-                    lexical_score = max(lexical_score, 0.3) * 1.3
+                    lexical_score = max(lexical_score, _LEXICAL_BOOST_FLOOR) * _LEXICAL_BOOST_FACTOR
             if query.lower() in (sk.get("description") or "").lower():
-                lexical_score = max(lexical_score, 0.6)
+                lexical_score = max(lexical_score, _LEXICAL_STRONG_FLOOR)
             semantic_score = semantic_scores.get(position, -1.0)
             if lexical_score < threshold and semantic_score < semantic_threshold:
                 continue
             score = max(lexical_score, semantic_score)
-            score *= 1.0 + _to_float(sk.get("confidence"), 0.5) * 0.1
+            score *= 1.0 + _to_float(sk.get("confidence"), _DEFAULT_ROW_CONFIDENCE) * _CONFIDENCE_SCORE_WEIGHT
             if sk.get("uses", 0) > 0:
-                score *= 1.05
+                score *= _USED_SKILL_SCORE_BONUS
             scored.append((score, sk))
         scored.sort(key=lambda x: x[0], reverse=True)
         return [sk for _, sk in scored[:max_items]]

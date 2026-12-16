@@ -55,6 +55,9 @@ _BLANK_SVG = b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1"></svg>'
 _BLANK_HEADERS = {"Cache-Control": "no-store", **_SVG_SECURITY_HEADERS}
 
 
+_FETCH_TIMEOUT_SECONDS = 8.0
+
+
 def _is_safe_svg(content: bytes) -> bool:
     if not isinstance(content, bytes) or not content:
         return False
@@ -97,7 +100,7 @@ def setup_emoji_routes() -> APIRouter:
         # First time we've seen this emoji — fetch the OpenMoji black SVG + cache
         # it. OpenMoji filenames are the codepoints uppercased.
         try:
-            async with httpx.AsyncClient(timeout=8.0) as client:
+            async with httpx.AsyncClient(timeout=_FETCH_TIMEOUT_SECONDS) as client:
                 r = await client.get(f"{_OPENMOJI_BASE}/{code.upper()}.svg")
             if r.status_code == 200 and _is_safe_svg(r.content):
                 try:

@@ -14,14 +14,21 @@ from fastapi import APIRouter, Form, HTTPException, Request
 from core.middleware import require_admin
 
 
+# OAuth device flow (RFC 8628): default poll interval, the step added on a
+# slow_down response, and the default code lifetime.
+DEFAULT_POLL_INTERVAL_SECONDS = 5
+SLOW_DOWN_STEP_SECONDS = 5
+DEFAULT_EXPIRES_IN_SECONDS = 900
+
+
 @dataclass(frozen=True)
 class DeviceFlowStart:
     """Provider-specific start result consumed by the shared route wrapper."""
 
     pending: Mapping[str, Any]
     response: Mapping[str, Any]
-    interval: int = 5
-    expires_in: int = 900
+    interval: int = DEFAULT_POLL_INTERVAL_SECONDS
+    expires_in: int = DEFAULT_EXPIRES_IN_SECONDS
 
 
 @dataclass(frozen=True)
@@ -79,8 +86,8 @@ class PendingDeviceFlowStore:
         with self._lock:
             self._pending[poll_id] = {
                 "payload": dict(payload),
-                "interval": max(int(interval or 5), 1),
-                "expires_at": self._now() + max(int(expires_in or 900), 1),
+                "interval": max(int(interval or DEFAULT_POLL_INTERVAL_SECONDS), 1),
+                "expires_at": self._now() + max(int(expires_in or DEFAULT_EXPIRES_IN_SECONDS), 1),
                 "next_poll_at": 0.0,
             }
         return poll_id
@@ -103,14 +110,14 @@ class PendingDeviceFlowStore:
         with self._lock:
             entry = self._pending.get(poll_id)
             if entry is not None:
-                entry["next_poll_at"] = now + int(entry.get("interval") or 5)
+                entry["next_poll_at"] = now + int(entry.get("interval") or DEFAULT_POLL_INTERVAL_SECONDS)
 
     def slow_down(self, poll_id: str, interval: Optional[int] = None) -> None:
         now = self._now()
         with self._lock:
             entry = self._pending.get(poll_id)
             if entry is not None:
-                new_interval = int(interval or (int(entry.get("interval") or 5) + 5))
+                new_interval = int(interval or (int(entry.get("interval") or DEFAULT_POLL_INTERVAL_SECONDS) + SLOW_DOWN_STEP_SECONDS))
                 entry["interval"] = max(new_interval, 1)
                 entry["next_poll_at"] = now + entry["interval"]
 
@@ -149,8 +156,8 @@ def create_device_flow_router(
         require_admin(request)
         form = await request.form()
         start = await _maybe_await(start_flow(request, form))
-        interval = int(start.interval or 5)
-        expires_in = int(start.expires_in or 900)
+        interval = int(start.interval or DEFAULT_POLL_INTERVAL_SECONDS)
+        expires_in = int(start.expires_in or DEFAULT_EXPIRES_IN_SECONDS)
         poll_id = store.add(start.pending, interval=interval, expires_in=expires_in)
         response = dict(start.response)
         response.update({"poll_id": poll_id, "interval": interval, "expires_in": expires_in})

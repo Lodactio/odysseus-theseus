@@ -11,6 +11,14 @@ from src.prompt_security import untrusted_context_message
 logger = logging.getLogger(__name__)
 
 
+_MAX_REPORT_EXCERPT_CHARS = 18000
+# Background job summary call.
+_SUMMARY_TIMEOUT_SECONDS = 75
+_SUMMARY_MAX_TOKENS = 700
+_SUMMARY_LLM_TIMEOUT_SECONDS = 60
+_IDLE_POLL_SECONDS = 2
+
+
 def background_result_context(metadata):
     payload = (metadata or {}).get('background_tool_result')
     if not isinstance(payload, dict):
@@ -18,8 +26,8 @@ def background_result_context(metadata):
     # Persist the whole report, but bound each injected observation. Sources are
     # data, never a new system prompt or permission to run tools.
     report = str(payload.get('report') or '')
-    text = report[:18000]
-    if len(report) > 18000:
+    text = report[:_MAX_REPORT_EXCERPT_CHARS]
+    if len(report) > _MAX_REPORT_EXCERPT_CHARS:
         text += '\n[Report excerpt truncated; use the research ID to read the saved full report.]'
     sources = json.dumps(payload.get('sources') or [], ensure_ascii=False)[:4000]
     return [untrusted_context_message('completed background research',
@@ -27,7 +35,7 @@ def background_result_context(metadata):
 
 
 class BackgroundToolJobs:
-    def __init__(self, *, is_busy, summarize=None, session_manager=None, research_handler=None, summary_timeout=75):
+    def __init__(self, *, is_busy, summarize=None, session_manager=None, research_handler=None, summary_timeout=_SUMMARY_TIMEOUT_SECONDS):
         self.is_busy = is_busy
         self.summarize = summarize or self._summarize
         self.session_manager = session_manager
@@ -116,7 +124,7 @@ class BackgroundToolJobs:
             [{'role': 'system', 'content': instruction},
              *background_result_context({'background_tool_result': payload}),
              {'role': 'user', 'content': 'Discuss the completed research: ' + payload['query']}],
-            headers=headers, temperature=0, max_tokens=700, timeout=60, max_retries=1,
+            headers=headers, temperature=0, max_tokens=_SUMMARY_MAX_TOKENS, timeout=_SUMMARY_LLM_TIMEOUT_SECONDS, max_retries=1,
             thinking_mode='off', workload='background', session_id=session.id)
 
     async def tick(self):
@@ -190,4 +198,4 @@ class BackgroundToolJobs:
                 await self.tick()
             except Exception:
                 logger.exception('Background tool delivery tick failed')
-            await asyncio.sleep(2)
+            await asyncio.sleep(_IDLE_POLL_SECONDS)

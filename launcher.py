@@ -14,6 +14,11 @@ import threading
 import time
 import webbrowser
 
+
+# Wait before opening the browser so uvicorn and app warmups can finish.
+_BROWSER_OPEN_DELAY_SECONDS = 3.5
+
+
 # PyInstaller multiprocessing children re-enter this executable with a private
 # bootstrap argument. Consume it before splash/UI or application imports so a
 # spawn-based worker does not relaunch the full desktop application.
@@ -118,7 +123,7 @@ def setup_system_tray(url):
 
 def open_browser(url):
     # Allow uvicorn and app lifecycles to complete warmups
-    time.sleep(3.5)
+    time.sleep(_BROWSER_OPEN_DELAY_SECONDS)
 
     # Safely close the splash screen
     try:
@@ -135,9 +140,10 @@ if __name__ == "__main__":
     import uvicorn
     # Import the FastAPI app from app.py
     from app import app
+    from src.constants import DEFAULT_APP_PORT
 
     bind_host = os.getenv("APP_BIND", "127.0.0.1")
-    bind_port = int(os.getenv("APP_PORT", "7011"))
+    bind_port = int(os.getenv("APP_PORT", str(DEFAULT_APP_PORT)))
     url = f"http://{bind_host}:{bind_port}"
 
     if getattr(sys, 'frozen', False):

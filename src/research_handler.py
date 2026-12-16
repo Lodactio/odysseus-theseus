@@ -22,6 +22,16 @@ logger = logging.getLogger(__name__)
 
 RESEARCH_DATA_DIR = Path(DEEP_RESEARCH_DIR)
 _RESEARCH_SESSION_ID_RE = re.compile(r"^[A-Za-z0-9-]{1,128}$")
+
+# Deep-research job states (in-memory entry and saved report "status";
+# read by routes.research.research_routes and services.research.research_handler)
+RESEARCH_STATUS_RUNNING = "running"
+RESEARCH_STATUS_DONE = "done"
+RESEARCH_STATUS_ERROR = "error"
+RESEARCH_STATUS_CANCELLED = "cancelled"
+RESEARCH_STATUSES = frozenset({RESEARCH_STATUS_RUNNING, RESEARCH_STATUS_DONE, RESEARCH_STATUS_ERROR, RESEARCH_STATUS_CANCELLED})
+RESEARCH_FINISHED_STATUSES = frozenset({RESEARCH_STATUS_DONE, RESEARCH_STATUS_ERROR, RESEARCH_STATUS_CANCELLED})
+
 _SEARCH_CONTINUATIONS = {
     "search",
     "search this",
@@ -36,12 +46,135 @@ _SEARCH_CONTINUATIONS = {
 }
 
 
+# Legacy research engine fallback.
+_LEGACY_MAX_SEARCHES = 12
+_LEGACY_MAX_CONTENT_PER_PAGE = 15000
+# Query synthesis, plan preview and endpoint probe LLM calls.
+_QUERY_SYNTH_TEMPERATURE = 0.1
+_QUERY_SYNTH_MAX_TOKENS = 200
+# Floor for the query-synthesis call; research_query_timeout_seconds raises it.
+_QUERY_SYNTH_TIMEOUT_SECONDS = 15
+_PLAN_TEMPERATURE = 0.3
+_PLAN_MAX_TOKENS = 1024
+# Floor for the plan-preview call; research_planning_timeout_seconds raises it.
+_PLAN_TIMEOUT_SECONDS = 30
+_PROBE_MAX_TOKENS = 5
+_PROBE_TIMEOUT_SECONDS = 15
+_MIN_QUERY_CHARS = 5
+# Research run defaults; max_rounds is a safety cap, the model normally
+# stops earlier. _DEFAULT_MAX_TIME_SECONDS is also the floor of the research
+# round budget derived from research_run_timeout_seconds.
+_DEFAULT_MAX_TIME_SECONDS = 300
+_DEFAULT_MAX_ROUNDS = 20
+# Bounds for the research_run_timeout_seconds setting (0 means no cap).
+_DEFAULT_RUN_TIMEOUT_SECONDS = 1800
+_MIN_RUN_TIMEOUT_SECONDS = 60
+MAX_RUN_TIMEOUT_SECONDS = 86400
+# Share of the hard run timeout (and at least this many seconds) kept back
+# from the research rounds for the last synthesis and the final report.
+_REPORT_MARGIN_FRACTION = 0.25
+_MIN_REPORT_MARGIN_SECONDS = 120
+# Research round budget when the run has no hard timeout (setting 0).
+_UNCAPPED_RUN_MAX_TIME_SECONDS = 3600
+# Fallbacks for the research_* stage settings when a value is unusable.
+_DEFAULT_MAX_REPORT_TOKENS = 16384
+_DEFAULT_EXTRACTION_TIMEOUT_SECONDS = 90
+_DEFAULT_EXTRACTION_CONCURRENCY = 3
+
+
 def _bounded_int(value, *, default: int, minimum: int, maximum: int) -> int:
     try:
         n = int(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return default
     return max(minimum, min(maximum, n))
+
+
+def resolve_run_timeout() -> Optional[int]:
+    """Hard wall-clock cap for one research run from research_run_timeout_seconds.
+
+    0 (or less) means no cap and returns None; any other value is bounded to
+    [_MIN_RUN_TIMEOUT_SECONDS, MAX_RUN_TIMEOUT_SECONDS].
+    """
+    from src.settings import get_setting
+    try:
+        raw_timeout = int(get_setting("research_run_timeout_seconds", _DEFAULT_RUN_TIMEOUT_SECONDS))
+    except (TypeError, ValueError, OverflowError):
+        raw_timeout = _DEFAULT_RUN_TIMEOUT_SECONDS
+    if raw_timeout <= 0:
+        return None
+    return _bounded_int(
+        raw_timeout,
+        default=_DEFAULT_RUN_TIMEOUT_SECONDS,
+        minimum=_MIN_RUN_TIMEOUT_SECONDS,
+        maximum=MAX_RUN_TIMEOUT_SECONDS,
+    )
+
+
+def default_max_time(hard_timeout: Optional[int]) -> int:
+    """Research round budget (max_time) for a run with this hard timeout.
+
+    Keeps a margin for the final synthesis and report, never drops below the
+    historical 300 s default, and uses a large fixed budget when uncapped.
+    """
+    if hard_timeout is None or hard_timeout <= 0:
+        return _UNCAPPED_RUN_MAX_TIME_SECONDS
+    margin = max(_MIN_REPORT_MARGIN_SECONDS, int(hard_timeout * _REPORT_MARGIN_FRACTION))
+    return max(_DEFAULT_MAX_TIME_SECONDS, int(hard_timeout) - margin)
+
+
+def resolve_research_settings(
+    extraction_timeout: Optional[int] = None,
+    extraction_concurrency: Optional[int] = None,
+) -> Dict[str, int]:
+    """Resolve the research_* stage settings once, with bounded, crash-proof reads.
+
+    Explicit arguments override the stored extraction settings. Returns
+    max_report_tokens, extraction_timeout, extraction_concurrency,
+    planning_timeout and query_timeout, ready for DeepResearcher.
+    """
+    from src.deep_research import (
+        MAX_EXTRACTION_CONCURRENCY, MAX_STAGE_TIMEOUT_SECONDS, MIN_STAGE_TIMEOUT_SECONDS,
+    )
+    from src.settings import get_setting
+
+    try:
+        max_report_tokens = int(get_setting("research_max_tokens", _DEFAULT_MAX_REPORT_TOKENS))
+    except (TypeError, ValueError, OverflowError):
+        max_report_tokens = _DEFAULT_MAX_REPORT_TOKENS
+    _extraction_timeout = _bounded_int(
+        extraction_timeout if extraction_timeout is not None
+        else get_setting("research_extraction_timeout_seconds", _DEFAULT_EXTRACTION_TIMEOUT_SECONDS),
+        default=_DEFAULT_EXTRACTION_TIMEOUT_SECONDS,
+        minimum=MIN_STAGE_TIMEOUT_SECONDS,
+        maximum=MAX_STAGE_TIMEOUT_SECONDS,
+    )
+    _extraction_concurrency = _bounded_int(
+        extraction_concurrency if extraction_concurrency is not None
+        else get_setting("research_extraction_concurrency", _DEFAULT_EXTRACTION_CONCURRENCY),
+        default=_DEFAULT_EXTRACTION_CONCURRENCY,
+        minimum=1,
+        maximum=MAX_EXTRACTION_CONCURRENCY,
+    )
+    planning_timeout = _bounded_int(
+        get_setting("research_planning_timeout_seconds", _extraction_timeout),
+        default=_extraction_timeout,
+        minimum=MIN_STAGE_TIMEOUT_SECONDS,
+        maximum=MAX_STAGE_TIMEOUT_SECONDS,
+    )
+    query_timeout = _bounded_int(
+        get_setting("research_query_timeout_seconds", _extraction_timeout),
+        default=_extraction_timeout,
+        minimum=MIN_STAGE_TIMEOUT_SECONDS,
+        maximum=MAX_STAGE_TIMEOUT_SECONDS,
+    )
+    return {
+        "max_report_tokens": max_report_tokens,
+        "extraction_timeout": _extraction_timeout,
+        "extraction_concurrency": _extraction_concurrency,
+        "planning_timeout": planning_timeout,
+        "query_timeout": query_timeout,
+    }
 
 
 def _format_probe_failure(model: str, exc: Exception) -> str:
@@ -87,7 +220,7 @@ class ResearchHandler:
         """Initialize the legacy research engine as a fallback."""
         try:
             from research_engine import ResearchOrchestrator, Config
-            config = Config(max_searches=12, max_content_per_page=15000)
+            config = Config(max_searches=_LEGACY_MAX_SEARCHES, max_content_per_page=_LEGACY_MAX_CONTENT_PER_PAGE)
             self._legacy_engine = ResearchOrchestrator(config)
             logger.info("Legacy ResearchOrchestrator initialized (fallback)")
         except ImportError:
@@ -172,14 +305,14 @@ class ResearchHandler:
                     "they mentioned. Output ONLY the research query — nothing else.\n\n"
                     f"Conversation:\n{convo}"
                 }],
-                temperature=0.1,
-                max_tokens=200,
+                temperature=_QUERY_SYNTH_TEMPERATURE,
+                max_tokens=_QUERY_SYNTH_MAX_TOKENS,
                 headers=llm_headers,
-                timeout=15,
+                timeout=max(_QUERY_SYNTH_TIMEOUT_SECONDS, resolve_research_settings()["query_timeout"]),
                 max_retries=1,
             )
             query = strip_thinking(response).strip().strip('"\'')
-            if query and len(query) > 5:
+            if query and len(query) > _MIN_QUERY_CHARS:
                 return query
         except Exception as e:
             logger.warning(f"Query synthesis failed: {e}")
@@ -199,10 +332,10 @@ class ResearchHandler:
                 url=llm_endpoint,
                 model=llm_model,
                 messages=[{"role": "user", "content": prompt}],
-                temperature=0.3,
-                max_tokens=1024,
+                temperature=_PLAN_TEMPERATURE,
+                max_tokens=_PLAN_MAX_TOKENS,
                 headers=llm_headers,
-                timeout=30,
+                timeout=max(_PLAN_TIMEOUT_SECONDS, resolve_research_settings()["planning_timeout"]),
                 max_retries=1,
             )
             response = strip_thinking(response)
@@ -259,24 +392,27 @@ class ResearchHandler:
         query: str,
         llm_endpoint: str,
         llm_model: str,
-        max_time: int = 300,
+        max_time: Optional[int] = None,
         hard_timeout: int = None,
         llm_headers: dict = None,
         on_complete: callable = None,
         prior_report: str = "",
         prior_findings: list = None,
         prior_urls: set = None,
-        max_rounds: int = 20,
+        max_rounds: int = _DEFAULT_MAX_ROUNDS,
         search_provider: str = None,
         category: str = None,
         extraction_timeout: int = None,
         extraction_concurrency: int = None,
         owner: str = "",
+        min_rounds: Optional[int] = None,
     ) -> dict:
         """Start research as a background task. Returns task info dict.
 
         max_rounds is the safety cap; the AI's _should_stop decision (after
         min_rounds) terminates the loop earlier in normal operation.
+        max_time=None derives the research round budget from the hard run
+        timeout (research_run_timeout_seconds), keeping a margin for the report.
         """
         if _research_json_path(session_id) is None:
             raise ValueError("Invalid research session_id")
@@ -288,32 +424,22 @@ class ResearchHandler:
         # bounded to [60, 86400] so a misconfigured settings.json can't
         # explode into a multi-day hang.
         if hard_timeout is None:
-            from src.settings import get_setting
-            try:
-                raw_timeout = int(get_setting("research_run_timeout_seconds", 1800))
-            except (TypeError, ValueError):
-                raw_timeout = 1800
-            if raw_timeout <= 0:
-                hard_timeout = None  # 0 = no wall-clock cap (asyncio.wait_for timeout=None)
-            else:
-                hard_timeout = _bounded_int(
-                    raw_timeout,
-                    default=1800,
-                    minimum=60,
-                    maximum=86400,
-                )
+            # None = no wall-clock cap (asyncio.wait_for timeout=None)
+            hard_timeout = resolve_run_timeout()
+        if max_time is None:
+            max_time = default_max_time(hard_timeout)
 
         # Cancel any existing research for this session
         if session_id in self._active_tasks:
             existing = self._active_tasks[session_id]
-            if existing.get("status") == "running":
+            if existing.get("status") == RESEARCH_STATUS_RUNNING:
                 self.cancel_research(session_id)
 
         entry = {
             "task": None,
             "researcher": None,
             "query": query,
-            "status": "running",
+            "status": RESEARCH_STATUS_RUNNING,
             "progress": {},
             "result": None,
             "started_at": time.time(),
@@ -340,6 +466,7 @@ class ResearchHandler:
         async def _run():
             # Hard wall-clock timeout — saves partial results if an LLM call hangs
             # hard_timeout passed from start_research()
+            _hard_deadline = time.time() + hard_timeout if hard_timeout else None
             try:
                 result = await asyncio.wait_for(
                     self.call_research_service(
@@ -357,11 +484,13 @@ class ResearchHandler:
                         session_id=session_id,
                         extraction_timeout=extraction_timeout,
                         extraction_concurrency=extraction_concurrency,
+                        min_rounds=min_rounds,
+                        _hard_deadline=_hard_deadline,
                     ),
                     timeout=hard_timeout,
                 )
                 entry["result"] = result
-                entry["status"] = "done"
+                entry["status"] = RESEARCH_STATUS_DONE
                 self._save_result(session_id, entry)
                 # Persist to DB via callback (ensures result survives even if SSE disconnected)
                 try:
@@ -373,7 +502,7 @@ class ResearchHandler:
                     logger.error(f"on_complete callback failed: {cb_err}")
             except asyncio.TimeoutError:
                 logger.error(f"Research hard timeout ({hard_timeout}s) for session {session_id}")
-                entry["status"] = "error"
+                entry["status"] = RESEARCH_STATUS_ERROR
                 # If we have partial results, save what we have
                 researcher = entry.get("researcher")
                 if researcher and researcher.evolving_report:
@@ -381,7 +510,7 @@ class ResearchHandler:
                         query, researcher.evolving_report,
                         researcher.get_stats(), hard_timeout,
                     )
-                    entry["status"] = "done"
+                    entry["status"] = RESEARCH_STATUS_DONE
                     self._save_result(session_id, entry)
                     try:
                         sources = self._extract_sources(researcher.findings) if researcher.findings else []
@@ -393,7 +522,7 @@ class ResearchHandler:
                     entry["result"] = f"Research timed out after {hard_timeout}s. The model may be too slow for deep research."
                 on_progress({"phase": "error", "message": f"Research timed out after {hard_timeout}s"})
             except asyncio.CancelledError:
-                entry["status"] = "cancelled"
+                entry["status"] = RESEARCH_STATUS_CANCELLED
                 raise
             except Exception as e:
                 logger.error(f"Background research failed: {e}", exc_info=True)
@@ -405,7 +534,7 @@ class ResearchHandler:
                         query, researcher.evolving_report,
                         researcher.get_stats(), _elapsed,
                     )
-                    entry["status"] = "done"
+                    entry["status"] = RESEARCH_STATUS_DONE
                     self._save_result(session_id, entry)
                     try:
                         sources = self._extract_sources(researcher.findings) if researcher.findings else []
@@ -416,11 +545,11 @@ class ResearchHandler:
                     on_progress({"phase": "warning", "message": f"Research finished with errors — partial results saved ({_elapsed:.0f}s elapsed)"})
                 else:
                     entry["result"] = str(e)
-                    entry["status"] = "error"
+                    entry["status"] = RESEARCH_STATUS_ERROR
 
         task = asyncio.create_task(_run())
         entry["task"] = task
-        return {"session_id": session_id, "status": "running", "query": query}
+        return {"session_id": session_id, "status": RESEARCH_STATUS_RUNNING, "query": query}
 
     def get_status(self, session_id: str) -> Optional[dict]:
         """Get current research status for a session."""
@@ -459,7 +588,7 @@ class ResearchHandler:
                 if data.get("consumed"):
                     return None
                 return {
-                    "status": data.get("status", "done"),
+                    "status": data.get("status", RESEARCH_STATUS_DONE),
                     "progress": {},
                     "query": data.get("query", ""),
                     "started_at": data.get("started_at", 0),
@@ -495,7 +624,7 @@ class ResearchHandler:
         if session_id not in self._active_tasks:
             return False
         entry = self._active_tasks[session_id]
-        if entry["status"] != "running":
+        if entry["status"] != RESEARCH_STATUS_RUNNING:
             return False
         researcher = entry.get("researcher")
         if researcher:
@@ -503,14 +632,14 @@ class ResearchHandler:
         task = entry.get("task")
         if task and not task.done():
             task.cancel()
-        entry["status"] = "cancelled"
+        entry["status"] = RESEARCH_STATUS_CANCELLED
         return True
 
     def get_result(self, session_id: str) -> Optional[str]:
         """Get the completed research result."""
         if session_id in self._active_tasks:
             entry = self._active_tasks[session_id]
-            if entry["status"] in ("done", "error", "cancelled"):
+            if entry["status"] in RESEARCH_FINISHED_STATUSES:
                 return entry.get("result")
         # Check disk (skip consumed results)
         path = _research_json_path(session_id)
@@ -698,7 +827,7 @@ class ResearchHandler:
             for p in RESEARCH_DATA_DIR.glob("*.json"):
                 try:
                     data = json.loads(p.read_text(encoding="utf-8"))
-                    if data.get("status") == "done":
+                    if data.get("status") == RESEARCH_STATUS_DONE:
                         started = data.get("started_at", 0)
                         completed = data.get("completed_at", 0)
                         if started and completed and completed > started:
@@ -948,9 +1077,9 @@ class ResearchHandler:
                 model=model,
                 messages=[{"role": "user", "content": "hi"}],
                 temperature=0,
-                max_tokens=5,
+                max_tokens=_PROBE_MAX_TOKENS,
                 headers=headers,
-                timeout=15,
+                timeout=_PROBE_TIMEOUT_SECONDS,
                 max_retries=1,
             )
             logger.info(f"Endpoint probe OK: {model}")
@@ -963,19 +1092,21 @@ class ResearchHandler:
         query: str,
         llm_endpoint: str,
         llm_model: str,
-        max_time: int = 300,
+        max_time: Optional[int] = None,
         progress_callback=None,
         _task_entry: dict = None,
         llm_headers: dict = None,
         prior_report: str = "",
         prior_findings: list = None,
         prior_urls: set = None,
-        max_rounds: int = 20,
+        max_rounds: int = _DEFAULT_MAX_ROUNDS,
         search_provider: str = None,
         category: str = None,
         extraction_timeout: int = None,
         extraction_concurrency: int = None,
         session_id: str = "",
+        min_rounds: Optional[int] = None,
+        _hard_deadline: Optional[float] = None,
     ) -> str:
         """
         Run iterative deep research using the LLM-in-the-loop DeepResearcher.
@@ -984,7 +1115,10 @@ class ResearchHandler:
             query: Research question
             llm_endpoint: LLM endpoint URL for chat completions
             llm_model: Model name/ID
-            max_time: Maximum research time in seconds (default 5 minutes)
+            max_time: Research round budget in seconds; None derives it from
+                research_run_timeout_seconds with a margin for the report.
+            min_rounds: Rounds before the model may stop; None keeps the
+                default of max(2, max_rounds - 2).
             _task_entry: Internal - registry entry to store researcher ref
             prior_report: Previous report to continue from.
             prior_findings: Previous findings to build on.
@@ -995,6 +1129,11 @@ class ResearchHandler:
         """
         if max_rounds < 0:
             raise ValueError("max_rounds must be 0 or greater")
+        if max_time is None:
+            # Direct callers (inline chat research context, diagnostics) wait
+            # on this call, so they keep the short default. Background runs
+            # get their budget from the run timeout via start_research().
+            max_time = _DEFAULT_MAX_TIME_SECONDS
         allowed_categories = {None, "product", "comparison", "howto", "factcheck"}
         if category not in allowed_categories:
             raise ValueError(f"Unsupported research category: {category}")
@@ -1015,49 +1154,21 @@ class ResearchHandler:
         try:
             from src.deep_research import DeepResearcher
 
-            from src.settings import get_setting
-            _max_report_tokens = int(get_setting("research_max_tokens", 16384))
-            _extraction_timeout = _bounded_int(
-                extraction_timeout if extraction_timeout is not None else get_setting("research_extraction_timeout_seconds", 90),
-                default=90,
-                minimum=15,
-                maximum=3600,
-            )
-            _extraction_concurrency = _bounded_int(
-                extraction_concurrency if extraction_concurrency is not None else get_setting("research_extraction_concurrency", 3),
-                default=3,
-                minimum=1,
-                maximum=12,
-            )
-            _planning_timeout = _bounded_int(
-                get_setting("research_planning_timeout_seconds", _extraction_timeout),
-                default=_extraction_timeout,
-                minimum=15,
-                maximum=3600,
-            )
-            _query_timeout = _bounded_int(
-                get_setting("research_query_timeout_seconds", _extraction_timeout),
-                default=_extraction_timeout,
-                minimum=15,
-                maximum=3600,
-            )
+            _settings = resolve_research_settings(extraction_timeout, extraction_concurrency)
 
             researcher = DeepResearcher(
                 llm_endpoint=llm_endpoint,
                 llm_model=llm_model,
                 llm_headers=llm_headers,
                 max_rounds=max_rounds,
-                min_rounds=max(2, max_rounds - 2),
+                min_rounds=min_rounds if min_rounds is not None else max(2, max_rounds - 2),
                 max_time=max_time,
-                max_report_tokens=_max_report_tokens,
-                extraction_timeout=_extraction_timeout,
-                planning_timeout=_planning_timeout,
-                query_timeout=_query_timeout,
-                extraction_concurrency=_extraction_concurrency,
                 progress_callback=progress_callback,
                 search_provider=search_provider,
                 category=category,
                 session_id=session_id,
+                hard_deadline=_hard_deadline,
+                **_settings,
             )
             if _task_entry is not None:
                 _task_entry["researcher"] = researcher

@@ -11,6 +11,7 @@ import os
 import uuid
 from datetime import datetime
 from typing import Dict
+from src.flag_values import TRUTHY_VALUES
 
 logger = logging.getLogger(__name__)
 
@@ -66,7 +67,7 @@ def check_readiness() -> Dict[str, object]:
     # can remain available with deterministic tool-selection fallback.
     require_tool_index = str(
         os.environ.get("ODYSSEUS_REQUIRE_TOOL_INDEX_READY", "")
-    ).strip().lower() in {"1", "true", "yes", "on"}
+    ).strip().lower() in TRUTHY_VALUES
     try:
         from src.tool_index import get_tool_index_status, tool_index_prewarm_enabled
 

@@ -15,6 +15,14 @@ from src.constants import TTS_CACHE_DIR
 logger = logging.getLogger(__name__)
 
 
+# Audio cache size cap (override with ODYSSEUS_TTS_CACHE_MAX_BYTES); pruning
+# trims to this share of the cap.
+_DEFAULT_CACHE_MAX_BYTES = 500 * 1024 * 1024
+_CACHE_PRUNE_TARGET_FRACTION = 0.8
+_SYNTHESIS_TIMEOUT_SECONDS = 60
+_MAX_TEXT_CHARS = 5000
+
+
 def _safe_speed(value, default: float = 1.0) -> float:
     """Parse the stored tts_speed defensively. The settings layer tolerates
     corrupt/agent-written config, so a non-numeric or empty value (e.g. an agent
@@ -44,9 +52,9 @@ class TTSService:
         self._kokoro = None  # lazy-init
         
         try:
-            self.max_cache_bytes = int(os.getenv("ODYSSEUS_TTS_CACHE_MAX_BYTES", 500 * 1024 * 1024))
+            self.max_cache_bytes = int(os.getenv("ODYSSEUS_TTS_CACHE_MAX_BYTES", _DEFAULT_CACHE_MAX_BYTES))
         except ValueError:
-            self.max_cache_bytes = 500 * 1024 * 1024
+            self.max_cache_bytes = _DEFAULT_CACHE_MAX_BYTES
 
     # ── Settings ──
 
@@ -127,7 +135,7 @@ class TTSService:
                         logger.warning(f"Failed to sort cache files by mtime: {e}")
 
                     # Trim down to 80% of max capacity
-                    target_size = self.max_cache_bytes * 0.8
+                    target_size = self.max_cache_bytes * _CACHE_PRUNE_TARGET_FRACTION
 
                     while files and total_size > target_size:
                         f = files.pop(0)
@@ -186,7 +194,7 @@ class TTSService:
         }
 
         try:
-            r = httpx.post(url, json=payload, headers=headers, timeout=60)
+            r = httpx.post(url, json=payload, headers=headers, timeout=_SYNTHESIS_TIMEOUT_SECONDS)
             r.raise_for_status()
             logger.info(f"API TTS: {len(r.content)} bytes from {base_url}")
             return r.content
@@ -208,8 +216,8 @@ class TTSService:
         if provider in ("disabled", "browser"):
             return None
 
-        if len(text) > 5000:
-            text = text[:5000]
+        if len(text) > _MAX_TEXT_CHARS:
+            text = text[:_MAX_TEXT_CHARS]
 
         if use_cache:
             key = self._cache_key(text, provider, model, voice, speed)

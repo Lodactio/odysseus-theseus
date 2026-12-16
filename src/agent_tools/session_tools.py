@@ -18,6 +18,13 @@ from src.ai_interaction import get_session_manager, _resolve_model, AI_CHAT_TIME
 
 logger = logging.getLogger(__name__)
 
+_SESSION_LIST_MAX_ROWS = 50
+# Recent messages echoed when the target session uses the offline fixture model.
+_OFFLINE_TRANSCRIPT_MESSAGES = 12
+_SEND_RESPONSE_MAX_CHARS = 10000
+# manage_session truncate: messages kept when no count is given.
+_DEFAULT_TRUNCATE_KEEP = 10
+
 
 async def create_session(content: str, session_id: Optional[str] = None, owner: Optional[str] = None) -> Dict:
     """Create a new chat session.
@@ -150,8 +157,8 @@ async def list_sessions(content: str, session_id: Optional[str] = None, owner: O
 
         lines = []
         for i, (ts, sid, sess) in enumerate(rows):
-            if i >= 50:
-                lines.append(f"... and {len(rows) - 50} more (showing first 50)")
+            if i >= _SESSION_LIST_MAX_ROWS:
+                lines.append(f"... and {len(rows) - _SESSION_LIST_MAX_ROWS} more (showing first {_SESSION_LIST_MAX_ROWS})")
                 break
             safe_name = (sess.name or "Untitled").replace("[", "\\[").replace("]", "\\]")
             msg_count = getattr(sess, "message_count", 0) or 0
@@ -223,7 +230,7 @@ async def send_to_session(content: str, session_id: Optional[str] = None, owner:
         model = str(getattr(sess, "model", "") or "")
         if model == "fixture-tool-model" or "host.docker.internal:8003" in endpoint_url:
             transcript_lines = []
-            for msg in context[-12:]:
+            for msg in context[-_OFFLINE_TRANSCRIPT_MESSAGES:]:
                 role = msg.get("role", "unknown")
                 text = (msg.get("content") or "").strip()
                 if text:
@@ -251,8 +258,8 @@ async def send_to_session(content: str, session_id: Optional[str] = None, owner:
         sess.add_message(ChatMessage("assistant", response))
 
         # Truncate for tool output
-        if len(response) > 10000:
-            response = response[:10000] + "\n... (truncated)"
+        if len(response) > _SEND_RESPONSE_MAX_CHARS:
+            response = response[:_SEND_RESPONSE_MAX_CHARS] + "\n... (truncated)"
 
         return {
             "session_id": target_sid,
@@ -429,7 +436,7 @@ async def manage_session(content: str, session_id: Optional[str] = None, owner: 
             db_sess = _session_query(db).first()
             if not db_sess:
                 return {"error": f"Session '{target_sid}' not found. Use list_sessions and pass the exact id it returned."}
-            keep_count = 10
+            keep_count = _DEFAULT_TRUNCATE_KEEP
             if value:
                 try:
                     keep_count = int(value)

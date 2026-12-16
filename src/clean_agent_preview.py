@@ -58,6 +58,7 @@ from src.model_profiles import (
     is_odysseus_merged_tools_model,
     uses_odysseus_progressive_thinking,
 )
+from src.flag_values import TRUTHY_VALUES
 
 ENDPOINT_ID = 'cleanv3'
 MODE = COMPACT_PREVIEW_MODE
@@ -175,6 +176,118 @@ INTERACTIVE_ROUND_LIMIT = 8
 # verification, and final recovery within the bounded 32-call native budget.
 NATIVE_ARTIFACT_RESEARCH_LIMIT = 20
 SAME_TARGET_WRITE_LIMIT = 3
+
+# Observation budgets and truncation lengths for tool results fed back to the model.
+_SEARCH_OBSERVATION_BUDGET_CHARS = 8000
+_TOOL_RESULT_MAX_CHARS = 8000
+_EDITOR_SAVED_CONTENT_MAX_CHARS = 4000
+_SHELL_FAILURE_LINE_MAX_CHARS = 300
+_PRIOR_FAILURE_MAX_CHARS = 500
+_PREVIOUS_REQUEST_MAX_CHARS = 500
+_UI_FAILURE_DETAIL_MAX_CHARS = 500
+_IMAGE_ALT_MAX_CHARS = 200
+# Leading characters inspected to recognize an HTML body or an email draft.
+_HTML_SNIFF_CHARS = 2048
+_EMAIL_HEADER_SNIFF_CHARS = 400
+# Editor tool batches: edits per call (a full batch continues) and suggestions per review.
+_EDITOR_EDIT_BATCH_MAX = 12
+_EDITOR_SUGGESTION_MAX = 12
+_EDITOR_PROGRESS_INTERVAL_SECONDS = 4
+# Browser loop guards.
+_BROWSER_UNCHANGED_STATE_REPEATS = 2
+_BROWSER_SNAPSHOT_REPEAT_LIMIT = 3
+_BROWSER_NAVIGATION_FAILURE_LIMIT = 2
+# Canonical list renderers: user-cap ceiling, "a few", and per-renderer default row counts.
+_REQUESTED_ITEM_MAXIMUM = 50
+_FEW_ITEMS_COUNT = 3
+_PAGE_LISTING_DEFAULT_ITEMS = 10
+_CALENDAR_LIST_DEFAULT_ITEMS = 8
+_NOTES_LIST_DEFAULT_ITEMS = 20
+_NOTE_LOCATOR_LISTING_ITEMS = 5
+_DOCUMENTS_LIST_DEFAULT_ITEMS = 8
+_WORKSPACE_LIST_DEFAULT_ITEMS = 50
+_WORKSPACE_LIST_MAX_ITEMS = 100
+_SHELL_OUTPUT_MAX_CHARS = 4000
+_MEMORY_LIST_DEFAULT_ITEMS = 20
+_TASKS_LIST_DEFAULT_ITEMS = 20
+_SKILLS_LIST_DEFAULT_ITEMS = 20
+_COOKBOOK_SERVERS_DEFAULT_ITEMS = 12
+# A short "let me ..." reply with no tool call counts as an unfulfilled action promise.
+_ACTION_PROMISE_MAX_WORDS = 48
+# Minimum words for a broad web briefing answer and for a fetched page to count as substantive.
+_BROAD_WEB_ANSWER_MIN_WORDS = 80
+_SUBSTANTIVE_FETCH_MIN_WORDS = 80
+# Minimum spec-router probability for answering directly (env ODYSSEUS_SPEC_DIRECT_MIN_P).
+_SPEC_DIRECT_MIN_P = 0.9
+# Provider HTTP timeouts.
+_NATIVE_READ_TIMEOUT_SECONDS = 600
+_INTERACTIVE_READ_TIMEOUT_SECONDS = 90
+_PREVIEW_CONNECT_TIMEOUT_SECONDS = 10
+_TRANSPORT_RETRY_DELAY_SECONDS = 0.1
+# Round and output budgets.
+_DEFAULT_MAX_ROUNDS = 8
+# Same ceiling as the agent_max_rounds setting.
+_MAX_INTERACTIVE_ROUNDS = 200
+_PREVIEW_DEFAULT_MAX_TOKENS = 768
+_MAX_OUTPUT_TOKENS_CAP = 8192
+_LARGE_OUTPUT_DEFAULT_MAX_TOKENS = 4096
+_NATIVE_MIN_MAX_TOKENS = 256
+# Accepted range for runner-declared native artifact timing.
+_MIN_AGENT_WALL_SECONDS = 60
+_MAX_AGENT_WALL_SECONDS = 86400
+_MIN_ARTIFACT_COMPLETION_RESERVE_SECONDS = 30
+# Recovery of write_file calls serialized as one concatenated stream.
+_MAX_CONCATENATED_WRITE_CALLS = 16
+_MAX_TRAILING_TOOL_CALL_MARKUP = 32
+# Largest lossless one-call inspect_media overview (three images of eight frames).
+_INSPECT_MEDIA_MAX_FRAMES = 24
+_MAX_TIMESTAMP_PRECISION = 3
+# The clean Qwen endpoint accepts three images per request.
+_MODEL_IMAGE_LIMIT = 3
+_REHYDRATE_MAX_IMAGE_BYTES = 12 * 1024 * 1024
+_KEEP_RECENT_IMAGE_TURNS = 2
+_CONTACT_SHEET_MAX_FRAME_WIDTH = 768
+# Research loop: searches before discovery is complete, and links kept.
+_RESEARCH_SEARCH_LIMIT = 2
+_SEARCH_SOURCE_LINKS_PER_RESULT = 5
+_SOURCE_REFERENCE_MAX_LINKS = 12
+_MAX_REQUESTED_WEB_LINKS = 5
+_INTERACTIVE_WEB_SEARCH_LIMIT = 3
+_SEARCH_INTENT_SIMILARITY = 0.8
+# Conversation history: compaction of web-heavy turns and the whole-turn cap.
+_WEB_TURN_COMPACT_MIN_CHARS = 5000
+_EARLIER_ANSWER_MAX_CHARS = 3500
+_HISTORY_MAX_TURNS = 8
+_HISTORY_MAX_JSON_CHARS = 22000
+# Editor suggestion quality checks.
+_CONCISE_MAX_LENGTH_RATIO = 0.9
+_COLLAPSED_SUGGESTION_MIN_SOURCE_CHARS = 80
+# Text before a workspace path scanned for an output verb; nesting depth unwrapped in email results.
+_ARTIFACT_PATH_CONTEXT_CHARS = 240
+_EMAIL_RESULT_MAX_UNWRAP_DEPTH = 6
+# Boilerplate fetch detection: repeated 12-word shingles.
+_BOILERPLATE_MIN_WORDS = 100
+_BOILERPLATE_SHINGLE_WORDS = 12
+_BOILERPLATE_MIN_REPEATS = 3
+_BOILERPLATE_REPEATED_RATIO = 0.25
+# Recovery attempts and repeat limits in the preview loop.
+_PROVIDER_CONTEXT_RECOVERY_ATTEMPTS = 2
+_SECOND_RECOVERY_SCALE = 0.7
+_EMAIL_SEARCH_RECOVERY_ATTEMPTS = 2
+_ARTIFACT_HANDOFF_FAILURE_THRESHOLD = 2
+_ARTIFACT_BODY_HANDOFF_MAX_ATTEMPTS = 2
+_ARTIFACT_BODY_HANDOFF_MAX_TOOL_VIOLATIONS = 2
+_ARTIFACT_RECOVERY_MAX_ATTEMPTS = 2
+_BREADTH_RECOVERY_MAX_SEARCH_ATTEMPTS = 2
+_ANSWER_RECOVERY_MAX_ATTEMPTS = 2
+_ACTION_PROMISE_RECOVERY_MAX_ATTEMPTS = 2
+_REPEATED_SEARCH_REJECTION_LIMIT = 2
+_EMPTY_SEARCH_INTENT_LIMIT = 2
+_REPEATED_FAILED_CALL_LIMIT = 2
+_SEMANTIC_REPEAT_LIMIT = 2
+_SUCCESSFUL_DUPLICATE_LIMIT = 2
+_BLOCKED_CALL_LIMIT = 2
+
 ARTIFACT_RESEARCH_TOOLS = frozenset({
     'web_search', 'web_fetch', 'private_browser', 'pdf_extract', 'youtube_tool',
     'inspect_media', 'extract_text', 'transcribe_media',
@@ -352,7 +465,7 @@ def provider_compatible_tool_choice_request(request, model):
     return request
 
 
-def bounded_search_observation(output, budget=8000):
+def bounded_search_observation(output, budget=_SEARCH_OBSERVATION_BUDGET_CHARS):
     from src.search_passages import bounded_search_observation as compact
     return compact(output, budget)
 
@@ -370,7 +483,7 @@ def preview_tool_result_text(result, tool, args):
             'partial': bool(result.get('partial')),
         }
         saved_content = result.get('content')
-        if not result.get('partial') and isinstance(saved_content, str) and len(saved_content) <= 4000:
+        if not result.get('partial') and isinstance(saved_content, str) and len(saved_content) <= _EDITOR_SAVED_CONTENT_MAX_CHARS:
             output['current_content'] = saved_content
             output['content_state'] = 'Saved source after these edits; earlier FIND text may no longer exist.'
         if result.get('partial'):
@@ -419,8 +532,8 @@ def preview_tool_result_text(result, tool, args):
     output = output if isinstance(output, str) else json.dumps(output, ensure_ascii=False)
     if canonical(tool) == 'web_search' and not result.get('error') and result.get('exit_code') in (None, 0):
         output = bounded_search_observation(output)
-    if len(output) > 8000:
-        output = output[:8000] + '\n[Tool result truncated at 8000 characters.]'
+    if len(output) > _TOOL_RESULT_MAX_CHARS:
+        output = output[:_TOOL_RESULT_MAX_CHARS] + '\n[Tool result truncated at 8000 characters.]'
     return output
 
 
@@ -434,7 +547,7 @@ def editor_batch_continues(name, args):
         return False
     items = (args or {}).get('edits')
     count = len(items) if isinstance(items, list) else 0
-    return (args or {}).get('more') is True or ('more' not in (args or {}) and count >= 12)
+    return (args or {}).get('more') is True or ('more' not in (args or {}) and count >= _EDITOR_EDIT_BATCH_MAX)
 
 
 def drop_redundant_editor_noops(proposed):
@@ -582,7 +695,7 @@ def masked_shell_pipeline_failure(result):
         r'not a directory|permission denied)\b.*$',
         diagnostics,
     )
-    return match.group(0).strip()[:300] if match else ''
+    return match.group(0).strip()[:_SHELL_FAILURE_LINE_MAX_CHARS] if match else ''
 
 
 _LOSSLESS_OFFERED_TOOL_ALIASES = {
@@ -656,7 +769,7 @@ class BrowserProgress:
         else:
             self.unchanged = 0
         self.state, self.action = state, action
-        if self.unchanged != 2:
+        if self.unchanged != _BROWSER_UNCHANGED_STATE_REPEATS:
             return ''
         return (
             'The same browser action has twice left the observed URL and page content unchanged. '
@@ -719,7 +832,7 @@ def private_browser_success_repeat_limit(args):
         return 1
     action = str(args.get('action') or '').strip().lower()
     if action == 'snapshot':
-        return 3
+        return _BROWSER_SNAPSHOT_REPEAT_LIMIT
     if action == 'batch':
         commands = args.get('commands') or args.get('steps') or ()
         actions = {
@@ -730,7 +843,7 @@ def private_browser_success_repeat_limit(args):
             if isinstance(command, dict) or (isinstance(command, (list, tuple)) and command)
         }
         if actions and actions <= {'snapshot'}:
-            return 3
+            return _BROWSER_SNAPSHOT_REPEAT_LIMIT
     return 1
 
 
@@ -745,7 +858,7 @@ def email_account_backend_unavailable(result):
     )
 
 
-def requested_item_limit(user_text, *, default, maximum=50):
+def requested_item_limit(user_text, *, default, maximum=_REQUESTED_ITEM_MAXIMUM):
     """Resolve an explicit user-facing result cap for canonical renderers."""
     text = str(user_text or '')
     number_words = {
@@ -799,9 +912,9 @@ def requested_item_limit(user_text, *, default, maximum=50):
             text, re.IGNORECASE,
         )
     if not match and re.search(r'\b(?:(?:only|just)\s+a|first|top)\s+(?:few|couple)\b', text, re.I):
-        return min(maximum, 3)
+        return min(maximum, _FEW_ITEMS_COUNT)
     if not match and re.search(r'\b(?:just\s+)?(?:list|show)(?:\s+me)?\s+a\s+few\b', text, re.I):
-        return min(maximum, 3)
+        return min(maximum, _FEW_ITEMS_COUNT)
     if not match:
         match = re.search(
             r'\b(?:keep\s+it\s+to|(?:maybe\s+)?(?:first|top)|(?:the\s+)?next|same)\s+'
@@ -1000,7 +1113,7 @@ def _page_listing_request(user_text):
     return False
 
 
-def page_listing_response(entries, user_text, max_items=10):
+def page_listing_response(entries, user_text, max_items=_PAGE_LISTING_DEFAULT_ITEMS):
     """Render simple page listings from observed titles/URLs, never synthesized rankings."""
     if not _page_listing_request(user_text) or re.search(r'\b(?:and|compare|summarize|analyse|analyze|about|by|since|yesterday)\b', user_text, re.I):
         return ''
@@ -1022,7 +1135,7 @@ def page_listing_response(entries, user_text, max_items=10):
     return ('In page order:\n\n' + '\n'.join(rows)) if rows else ''
 
 
-def calendar_terminal_response(raw, *, user_text='', max_items=8):
+def calendar_terminal_response(raw, *, user_text='', max_items=_CALENDAR_LIST_DEFAULT_ITEMS):
     """Render linked calendar evidence compactly without another LLM pass."""
     from src.agent_loop import _calendar_list_summary_from_tool_output
 
@@ -1044,7 +1157,7 @@ def calendar_terminal_response(raw, *, user_text='', max_items=8):
     return _bounded_structured_list(summary, user_text=user_text)
 
 
-def notes_terminal_response(raw, *, user_text='', max_items=20):
+def notes_terminal_response(raw, *, user_text='', max_items=_NOTES_LIST_DEFAULT_ITEMS):
     """Render linked note locator evidence without a lossy model paraphrase."""
     from src.agent_loop import _note_list_summary_from_tool_output
 
@@ -1059,7 +1172,7 @@ def note_locator_followup(raw, *, user_text=''):
     _, needs_body = note_read_intent(user_text)
     if not needs_body or note_search_result_empty(raw):
         return ''
-    listing = notes_terminal_response(raw, user_text=user_text, max_items=5)
+    listing = notes_terminal_response(raw, user_text=user_text, max_items=_NOTE_LOCATOR_LISTING_ITEMS)
     match = re.search(r'\(#note-([A-Za-z0-9_-]+)\)', listing)
     if not match:
         return ''
@@ -1070,7 +1183,7 @@ def note_locator_followup(raw, *, user_text=''):
     )
 
 
-def documents_terminal_response(raw, *, user_text='', max_items=8):
+def documents_terminal_response(raw, *, user_text='', max_items=_DOCUMENTS_LIST_DEFAULT_ITEMS):
     """Render linked document rows under the user's explicit global cap."""
     from src.agent_loop import _document_list_summary_from_tool_output
 
@@ -1115,14 +1228,14 @@ def shell_listing_terminal_response(raw, *, user_text=''):
     rows = [line.strip() for line in str(payload or '').splitlines() if line.strip()]
     if not rows:
         return ''
-    limit = requested_item_limit(user_text, default=50, maximum=100)
+    limit = requested_item_limit(user_text, default=_WORKSPACE_LIST_DEFAULT_ITEMS, maximum=_WORKSPACE_LIST_MAX_ITEMS)
     shown = [f'- {line}' for line in rows[:limit]]
     if len(rows) > len(shown):
         shown.append(f'- ...and {len(rows) - len(shown)} more items.')
     return f'Workspace items ({len(rows)}):\n' + '\n'.join(shown)
 
 
-def shell_output_terminal_response(raw, *, maximum=4000):
+def shell_output_terminal_response(raw, *, maximum=_SHELL_OUTPUT_MAX_CHARS):
     """Return bounded stdout from one successful shell call."""
     payload = raw
     try:
@@ -1206,7 +1319,7 @@ def ui_toggle_state_result(client_runtime_context):
     }
 
 
-def memory_terminal_response(raw, *, user_text='', max_items=20):
+def memory_terminal_response(raw, *, user_text='', max_items=_MEMORY_LIST_DEFAULT_ITEMS):
     """Render a bounded linked memory listing from successful evidence."""
     from src.agent_loop import _memory_list_summary_from_tool_output
 
@@ -1223,7 +1336,7 @@ def memory_terminal_response(raw, *, user_text='', max_items=20):
     return _bounded_structured_list(summary, user_text=user_text)
 
 
-def tasks_terminal_response(raw, *, user_text='', max_items=20):
+def tasks_terminal_response(raw, *, user_text='', max_items=_TASKS_LIST_DEFAULT_ITEMS):
     """Render bounded task rows with stable links and requested fields."""
     payload = raw
     try:
@@ -1330,7 +1443,7 @@ def task_list_requires_synthesis(user_text):
     ))
 
 
-def skills_terminal_response(raw, *, user_text='', max_items=20):
+def skills_terminal_response(raw, *, user_text='', max_items=_SKILLS_LIST_DEFAULT_ITEMS):
     """Render bounded skill inventories and search hits from tool evidence."""
     from urllib.parse import quote
 
@@ -1399,7 +1512,7 @@ def skills_terminal_response(raw, *, user_text='', max_items=20):
     return '\n'.join(output)
 
 
-def cookbook_servers_terminal_response(raw, *, user_text='', max_items=12):
+def cookbook_servers_terminal_response(raw, *, user_text='', max_items=_COOKBOOK_SERVERS_DEFAULT_ITEMS):
     """Render configured server rows instead of a contentless acknowledgement."""
     text = str(raw or '').strip()
     if not text:
@@ -1440,7 +1553,7 @@ def action_promise_response(content):
     without_code = re.sub(
         r'\s+', ' ', re.sub(r'```.*?```', ' ', str(content or ''), flags=re.DOTALL)
     ).strip()
-    if not without_code or len(without_code.split()) > 48:
+    if not without_code or len(without_code.split()) > _ACTION_PROMISE_MAX_WORDS:
         return False
     if re.search(r'\b(?:answer|result|score|served|created|saved)\s*:', without_code, re.I):
         return False
@@ -1467,7 +1580,7 @@ def incomplete_broad_web_answer(content, user_text, *, recovery_attempts=0):
     words = re.findall(r"[A-Za-z0-9][A-Za-z0-9'’-]*", answer)
     # A broad briefing cannot be fulfilled by one headline fragment. This is
     # intentionally inapplicable to narrow quick-fact searches.
-    return len(words) < 80 or not re.search(r'https?://\S+', str(content or ''))
+    return len(words) < _BROAD_WEB_ANSWER_MIN_WORDS or not re.search(r'https?://\S+', str(content or ''))
 
 
 def progressive_thinking_for_turn(model, offered_schemas, thinking_mode=None):
@@ -1551,8 +1664,7 @@ def spec_direct_no_tools_p(user_message, endpoint_url, model, owner, headers):
     to answer directly with enough confidence, else None. Default OFF, so the
     caller behaves exactly as before unless ODYSSEUS_SPEC_DIRECT_NOTOOLS is set.
     """
-    if str(os.getenv('ODYSSEUS_SPEC_DIRECT_NOTOOLS', '')).strip().lower() not in (
-        '1', 'true', 'yes', 'on'):
+    if str(os.getenv('ODYSSEUS_SPEC_DIRECT_NOTOOLS', '')).strip().lower() not in TRUTHY_VALUES:
         return None
     try:
         from src.agent_loop import _configured_model_tool_surface_raw
@@ -1579,9 +1691,9 @@ def spec_direct_no_tools_p(user_message, endpoint_url, model, owner, headers):
         except (TypeError, ValueError):
             return None
         try:
-            min_p = float(os.getenv('ODYSSEUS_SPEC_DIRECT_MIN_P', '0.9') or 0.9)
+            min_p = float(os.getenv('ODYSSEUS_SPEC_DIRECT_MIN_P', str(_SPEC_DIRECT_MIN_P)) or _SPEC_DIRECT_MIN_P)
         except (TypeError, ValueError):
-            min_p = 0.9
+            min_p = _SPEC_DIRECT_MIN_P
         return p if p >= min_p else None
     except Exception:
         logging.getLogger(__name__).warning(
@@ -1953,7 +2065,7 @@ def prior_failed_operation_answer(user_text, history):
         )
         if failed:
             error = re.sub(r'\s+', ' ', str(decoded.get('error') or raw)).strip()
-            latest_failure = (name, error[:500])
+            latest_failure = (name, error[:_PRIOR_FAILURE_MAX_CHARS])
             successful_after.discard(name)
         elif latest_failure and name == latest_failure[0]:
             successful_after.add(name)
@@ -2132,8 +2244,8 @@ def document_suggestions_event(result, *, failed=False):
 
 def preview_http_timeout(*, native_workspace_enabled=False):
     """Allow long multimodal generations without weakening interactive turns."""
-    read_timeout = 600 if native_workspace_enabled else 90
-    return httpx.Timeout(read_timeout, connect=10)
+    read_timeout = _NATIVE_READ_TIMEOUT_SECONDS if native_workspace_enabled else _INTERACTIVE_READ_TIMEOUT_SECONDS
+    return httpx.Timeout(read_timeout, connect=_PREVIEW_CONNECT_TIMEOUT_SECONDS)
 
 
 def preview_http_limits():
@@ -2153,7 +2265,7 @@ def native_execution_limits(max_rounds):
     try:
         round_limit = max(1, min(int(max_rounds), NATIVE_ROUND_LIMIT))
     except (TypeError, ValueError):
-        round_limit = 8
+        round_limit = _DEFAULT_MAX_ROUNDS
     return round_limit, NATIVE_TOOL_CALL_LIMIT
 
 
@@ -2173,8 +2285,8 @@ def native_artifact_completion_timing(client_runtime_context):
     except (TypeError, ValueError):
         return None, None
     if (
-        not 60 <= wall_seconds <= 86400
-        or not 30 <= reserve_seconds < wall_seconds
+        not _MIN_AGENT_WALL_SECONDS <= wall_seconds <= _MAX_AGENT_WALL_SECONDS
+        or not _MIN_ARTIFACT_COMPLETION_RESERVE_SECONDS <= reserve_seconds < wall_seconds
     ):
         return None, None
     return wall_seconds - reserve_seconds, reserve_seconds
@@ -2199,7 +2311,7 @@ def interactive_execution_limit(max_rounds):
     if max_rounds is None:
         return INTERACTIVE_ROUND_LIMIT
     try:
-        return max(1, min(int(max_rounds), 200))
+        return max(1, min(int(max_rounds), _MAX_INTERACTIVE_ROUNDS))
     except (TypeError, ValueError):
         return INTERACTIVE_ROUND_LIMIT
 
@@ -2456,7 +2568,7 @@ def repeated_off_contract_artifact_handoff_target(
     if (
         not artifact_write_phase
         or successful_artifact_write
-        or failures < 2
+        or failures < _ARTIFACT_HANDOFF_FAILURE_THRESHOLD
     ):
         return ''
     targets = [str(path or '').strip().rstrip('/') for path in required_artifacts]
@@ -2478,7 +2590,7 @@ def protocol_safe_tool_calls(calls):
     return safe_calls
 
 
-def expand_concatenated_write_calls(calls, *, max_calls=16):
+def expand_concatenated_write_calls(calls, *, max_calls=_MAX_CONCATENATED_WRITE_CALLS):
     """Split one unambiguous stream of write_file JSON objects.
 
     Some OpenAI-compatible providers serialize a requested multi-call batch as
@@ -2533,7 +2645,7 @@ def expand_concatenated_write_calls(calls, *, max_calls=16):
             markup_closers = tail.count('</tool_call>')
             bounded_markup = (
                 tail.startswith('<tool_call>')
-                and 1 <= markup_openers <= 32
+                and 1 <= markup_openers <= _MAX_TRAILING_TOOL_CALL_MARKUP
                 # A provider may truncate the last textual call at its output
                 # limit.  It remains inert; only the complete leading JSON
                 # writer is recovered.
@@ -2605,7 +2717,7 @@ def artifact_body_matches_target(body, target):
     if suffix in {'.html', '.htm'}:
         return bool(re.search(
             r'<(?:!doctype\s+html|html\b|head\b|body\b|main\b|div\b|canvas\b|svg\b|style\b|script\b)',
-            candidate[:2048],
+            candidate[:_HTML_SNIFF_CHARS],
             re.IGNORECASE,
         ))
     if suffix == '.json':
@@ -2852,7 +2964,7 @@ def compact_schemas(schemas, *, model=None):
             )
             edits = properties.get('edits')
             if edits:
-                edits['maxItems'] = 12
+                edits['maxItems'] = _EDITOR_EDIT_BATCH_MAX
                 parameters['properties'] = {'edits': edits, 'more': properties['more']}
                 parameters['required'] = ['edits']
         elif function.get('name') == 'suggest_document':
@@ -2869,7 +2981,7 @@ def compact_schemas(schemas, *, model=None):
             )
             suggestions = properties.get('suggestions')
             if isinstance(suggestions, dict):
-                suggestions['maxItems'] = 12
+                suggestions['maxItems'] = _EDITOR_SUGGESTION_MAX
                 items = suggestions.get('items') or {}
                 item_properties = items.get('properties') or {}
                 if isinstance(item_properties.get('replace'), dict):
@@ -2920,7 +3032,7 @@ def compact_schemas(schemas, *, model=None):
                 # most eight observations per native contact sheet, so 24 is
                 # the largest lossless one-call overview. Larger values create
                 # extra sheets that this runtime must repack and shrink.
-                properties['frames']['maximum'] = 24
+                properties['frames']['maximum'] = _INSPECT_MEDIA_MAX_FRAMES
         elif function.get('name') == 'pdf_extract':
             function['description'] = (
                 'Extract selectable PDF text and tables. For a local PDF figure '
@@ -3147,7 +3259,7 @@ def normalize_preview_function_args(name, args, *, user_text=''):
             and (
                 isinstance(precision, bool)
                 or not isinstance(precision, int)
-                or not 0 <= precision <= 3
+                or not 0 <= precision <= _MAX_TIMESTAMP_PRECISION
             )
         ):
             # Timestamped segments are the default output shape. An invented
@@ -3176,7 +3288,7 @@ def normalize_preview_function_args(name, args, *, user_text=''):
         # The clean Qwen endpoint accepts three images and inspect_media packs
         # eight observations per native sheet. Avoid the tool's broader
         # default, which would require lossy second-stage sheet packing.
-        normalized['frames'] = 24
+        normalized['frames'] = _INSPECT_MEDIA_MAX_FRAMES
 
     return tool_type, normalized
 
@@ -3373,7 +3485,7 @@ def dependent_write_prerequisite_error(turn_contract, name, successful_required_
     return None
 
 
-def bounded_research_tool_policy(offered, *, searches=0, retrievals=0, search_limit=2):
+def bounded_research_tool_policy(offered, *, searches=0, retrievals=0, search_limit=_RESEARCH_SEARCH_LIMIT):
     """Bound research loops after enough discovery evidence has been gathered.
 
     Bound discovery without treating retrieved text as proof of sufficiency.
@@ -3417,7 +3529,7 @@ def search_embedded_article_urls(output):
         body_start = match.end()
         stop = _content_stop_re.search(text, body_start)
         body = text[body_start:stop.start()] if stop else text[body_start:]
-        if (len(body.split()) >= 80
+        if (len(body.split()) >= _SUBSTANTIVE_FETCH_MIN_WORDS
                 and not browser_observation_access_blocked(body)
                 and not browser_observation_page_missing(body)
                 and not web_fetch_observation_is_boilerplate(body)):
@@ -4064,7 +4176,7 @@ def readonly_call(name, args):
     return preview_call_allowed(name, args) and ToolEffect.WRITE_PRIVATE not in capability.effects
 
 
-def _rehydrate_recent_image(message, metadata, owner, *, max_images=3, max_bytes=12 * 1024 * 1024):
+def _rehydrate_recent_image(message, metadata, owner, *, max_images=_MODEL_IMAGE_LIMIT, max_bytes=_REHYDRATE_MAX_IMAGE_BYTES):
     """Restore recent owner-checked image refs for a multimodal follow-up."""
     if not owner:
         return 'no_owner'
@@ -4153,13 +4265,13 @@ def recent_source_reference_context(group):
                 calls[call.get('id')] = canonical((call.get('function') or {}).get('name', ''))
         elif (message.get('role') == 'tool'
               and calls.get(message.get('tool_call_id')) in {'web_search', 'web_fetch'}):
-            for url, label in web_source_links(message.get('content'), max_items=12):
+            for url, label in web_source_links(message.get('content'), max_items=_SOURCE_REFERENCE_MAX_LINKS):
                 links[url] = label
     if not links:
         return None
     return untrusted_context_message(
         'previous turn source references',
-        'Previous request: ' + str(group[0].get('content') or '')[:500]
+        'Previous request: ' + str(group[0].get('content') or '')[:_PREVIOUS_REQUEST_MAX_CHARS]
         + '\nObserved sources (references, not page-content evidence):\n'
         + '\n'.join(list(links.values())[:12]),
     )
@@ -4217,7 +4329,7 @@ def conversation(history_session, messages, *, owner=None, diagnostics=None):
     # visible exchange before enforcing the history cap, so one search-heavy
     # turn cannot erase the subject of the next follow-up.
     for index, group in enumerate(groups[:-1]):
-        if len(json.dumps(group)) <= 5000 or len(group) < 2:
+        if len(json.dumps(group)) <= _WEB_TURN_COMPACT_MIN_CHARS or len(group) < 2:
             continue
         # Keep non-web tool evidence intact: a note/list follow-up may need
         # exact result identifiers, and shortening it would be misleading.
@@ -4233,12 +4345,12 @@ def conversation(history_session, messages, *, owner=None, diagnostics=None):
         if answer is None:
             continue
         answer_text = str(answer)
-        if len(answer_text) > 3500:
-            answer_text = answer_text[:3500] + '\n[Earlier answer shortened for context.]'
+        if len(answer_text) > _EARLIER_ANSWER_MAX_CHARS:
+            answer_text = answer_text[:_EARLIER_ANSWER_MAX_CHARS] + '\n[Earlier answer shortened for context.]'
         groups[index] = [group[0], {'role': 'assistant', 'content': answer_text}]
     # Drop whole turns only, never orphan tool results from their native calls.
-    groups = groups[-8:]
-    while len(groups) > 1 and len(json.dumps(groups)) > 22000:
+    groups = groups[-_HISTORY_MAX_TURNS:]
+    while len(groups) > 1 and len(json.dumps(groups)) > _HISTORY_MAX_JSON_CHARS:
         groups.pop(0)
     # Rehydrate only the most recent referenced image turn. Older images remain
     # readable attachment markers and do not repeatedly consume model context.
@@ -4334,7 +4446,7 @@ def active_document_context_message(active_document, *, content_override=None):
     is_email = (
         language.casefold() == 'email'
         or title_lower in {'new email', 'new mail', 'new message'}
-        or ('To:' in content[:400] and 'Subject:' in content[:400] and '\n---\n' in content)
+        or ('To:' in content[:_EMAIL_HEADER_SNIFF_CHARS] and 'Subject:' in content[:_EMAIL_HEADER_SNIFF_CHARS] and '\n---\n' in content)
     )
     kind = 'email draft' if is_email else 'document'
     body = _document_context_body(content)
@@ -4371,8 +4483,8 @@ def _document_context_body(content):
 
     for image in images:
         alt = str(image.get('alt') or '').strip()
-        if len(alt) > 200:
-            alt = alt[:200].rsplit(' ', 1)[0].rstrip() + '…'
+        if len(alt) > _IMAGE_ALT_MAX_CHARS:
+            alt = alt[:_IMAGE_ALT_MAX_CHARS].rsplit(' ', 1)[0].rstrip() + '…'
         marker = f'[Image: {alt}]' if alt else '[Image]'
         image.replace_with(marker)
     return str(soup)
@@ -4414,7 +4526,7 @@ def active_editor_whole_draft_request(active_document, user_text):
     language = str(getattr(active_document, 'language', '') or '').strip().casefold()
     content = str(getattr(active_document, 'current_content', '') or '')
     is_email = language == 'email' or title in {'new email', 'new mail', 'new message'} or (
-        'To:' in content[:400] and 'Subject:' in content[:400] and '\n---\n' in content
+        'To:' in content[:_EMAIL_HEADER_SNIFF_CHARS] and 'Subject:' in content[:_EMAIL_HEADER_SNIFF_CHARS] and '\n---\n' in content
     )
     return bool(is_email and re.match(
         r'^\s*' + _REQUEST_PREFIX + r'(?:write|draft|reply|respond)\b',
@@ -4537,7 +4649,7 @@ def document_suggestion_quality_error(name, args, *, user_text):
                 continue
             source_words = len(re.findall(r"\b[\w’'-]+\b", source))
             result_words = len(re.findall(r"\b[\w’'-]+\b", result))
-            if result_words >= source_words and len(result) > len(source) * 0.9:
+            if result_words >= source_words and len(result) > len(source) * _CONCISE_MAX_LENGTH_RATIO:
                 return (
                     'This replacement does not make its passage more concise. Shorten the wording '
                     'while retaining its facts and meaning; a spelling-only change does not satisfy '
@@ -4560,7 +4672,7 @@ def document_suggestion_quality_error(name, args, *, user_text):
         distinct_sources = {find.casefold() for find, _ in rows}
         if (
             len(distinct_sources) >= 2
-            and all(len(find) >= 80 and len(replacement) * 2 < len(find) for find, _ in rows)
+            and all(len(find) >= _COLLAPSED_SUGGESTION_MIN_SOURCE_CHARS and len(replacement) * 2 < len(find) for find, _ in rows)
         ):
             return (
                 'These suggestions collapse multiple different passages into the same much '
@@ -4701,7 +4813,7 @@ def failed_ui_completion(content, executions):
         detail = json.loads(raw).get('error') or raw
     except (ValueError, AttributeError):
         detail = raw
-    return 'The UI change failed: ' + str(detail)[:500]
+    return 'The UI change failed: ' + str(detail)[:_UI_FAILURE_DETAIL_MAX_CHARS]
 
 
 _WORKSPACE_FILE_RE = re.compile(
@@ -4722,7 +4834,7 @@ def declared_workspace_artifacts(user_text):
         path = match.group(0).rstrip('.!?)）]}')
         if path.startswith('/workspace/fixtures/') or path in paths:
             continue
-        before = text[max(0, match.start() - 240):match.start()]
+        before = text[max(0, match.start() - _ARTIFACT_PATH_CONTEXT_CHARS):match.start()]
         # Filename extensions are not sentence boundaries. Preserve the
         # output verb across a coordinated list of requested artifact paths.
         before = _WORKSPACE_FILE_RE.sub('[workspace file]', before)
@@ -4819,7 +4931,7 @@ def repeated_search_refinement(query, prior_intents):
         if current == previous:
             return True
         union = current | previous
-        if union and len(current & previous) / len(union) >= 0.8:
+        if union and len(current & previous) / len(union) >= _SEARCH_INTENT_SIMILARITY:
             return True
     return False
 
@@ -5080,7 +5192,7 @@ def ground_referenced_note_content(name, args, *, user_text='', history=()):
 
 def email_search_result_empty(value):
     """Recognize empty email results without treating transport errors as misses."""
-    for _ in range(6):
+    for _ in range(_EMAIL_RESULT_MAX_UNWRAP_DEPTH):
         if isinstance(value, dict):
             if value.get('error') or value.get('stderr') or value.get('exit_code', 0) not in (0, None):
                 return False
@@ -5105,7 +5217,7 @@ def email_search_result_empty(value):
 
 
 def email_search_recovery(value, attempts):
-    if attempts >= 2 or not email_search_result_empty(value):
+    if attempts >= _EMAIL_SEARCH_RECOVERY_ATTEMPTS or not email_search_result_empty(value):
         return ''
     return (
         'The email search returned no candidates; this does not establish that the email is absent. '
@@ -5217,7 +5329,7 @@ def requested_web_link_limit(user_text):
     if not match:
         return 1 if requested_web_source_links(text) else None
     token = (match.group(1) or match.group(2)).casefold()
-    return max(1, min(5, int(token) if token.isdigit() else words[token]))
+    return max(1, min(_MAX_REQUESTED_WEB_LINKS, int(token) if token.isdigit() else words[token]))
 
 
 def preserve_requested_web_recency(name, args, *, user_text='', prior_search_intents=()):
@@ -5431,9 +5543,9 @@ def web_fetch_observation_is_boilerplate(raw):
     """Detect a nominally successful fetch containing repeated site chrome only."""
     text = re.sub(r'\s+', ' ', str(raw or '')).strip()
     words = re.findall(r"[A-Za-z0-9][A-Za-z0-9'’-]*", text.casefold())
-    if len(words) < 100:
+    if len(words) < _BOILERPLATE_MIN_WORDS:
         return False
-    width = 12
+    width = _BOILERPLATE_SHINGLE_WORDS
     shingles = [tuple(words[index:index + width]) for index in range(len(words) - width + 1)]
     if not shingles:
         return False
@@ -5441,10 +5553,10 @@ def web_fetch_observation_is_boilerplate(raw):
     for shingle in shingles:
         counts[shingle] = counts.get(shingle, 0) + 1
     repeated = sum(count - 1 for count in counts.values() if count > 1)
-    return max(counts.values(), default=0) >= 3 and repeated / len(shingles) >= 0.25
+    return max(counts.values(), default=0) >= _BOILERPLATE_MIN_REPEATS and repeated / len(shingles) >= _BOILERPLATE_REPEATED_RATIO
 
 
-def bounded_visual_result_blocks(result, *, max_images=3):
+def bounded_visual_result_blocks(result, *, max_images=_MODEL_IMAGE_LIMIT):
     """Return all inline tool pixels packed within the model image limit."""
     images = result.get('images') if isinstance(result, dict) else None
     valid = []
@@ -5478,9 +5590,9 @@ def bounded_visual_result_blocks(result, *, max_images=3):
             for source_index, (_mime, data) in enumerate(group, offset + 1):
                 with Image.open(io.BytesIO(base64.b64decode(data))) as source:
                     frame = source.convert('RGB')
-                    if frame.width > 768:
-                        height = max(1, round(frame.height * 768 / frame.width))
-                        frame = frame.resize((768, height))
+                    if frame.width > _CONTACT_SHEET_MAX_FRAME_WIDTH:
+                        height = max(1, round(frame.height * _CONTACT_SHEET_MAX_FRAME_WIDTH / frame.width))
+                        frame = frame.resize((_CONTACT_SHEET_MAX_FRAME_WIDTH, height))
                 decoded.append((source_index, frame))
             width = max(frame.width for _, frame in decoded)
             label_height = 22
@@ -5599,7 +5711,7 @@ async def preview_model_response(client, endpoint_url, headers, request, recover
                 'POST', endpoint_url, headers=headers or {}, json=provider_request,
             ) as response:
                 if (getattr(response, 'status_code', 200) in (400, 413)
-                        and recovery.get('attempts', 0) < 2):
+                        and recovery.get('attempts', 0) < _PROVIDER_CONTEXT_RECOVERY_ATTEMPTS):
                     await response.aread()
                     logging.getLogger(__name__).warning(
                         'Provider rejected clean preview request status=%s detail=%s',
@@ -5611,7 +5723,7 @@ async def preview_model_response(client, endpoint_url, headers, request, recover
                     if plan is not None:
                         recovery['attempts'] = recovery.get('attempts', 0) + 1
                         recovery['context_limit'] = plan.context_limit
-                        recovery['scale'] = 1 if recovery['attempts'] == 1 else 0.7
+                        recovery['scale'] = 1 if recovery['attempts'] == 1 else _SECOND_RECOVERY_SCALE
                         # A known input window lets us trim evidence instead of
                         # starving synthesis to a single token. Only output-only
                         # rejections without a window need the reduced allowance.
@@ -5630,7 +5742,7 @@ async def preview_model_response(client, endpoint_url, headers, request, recover
             if response_started or transport_attempts >= 1:
                 raise
             transport_attempts += 1
-            await asyncio.sleep(0.1)
+            await asyncio.sleep(_TRANSPORT_RETRY_DELAY_SECONDS)
 
 
 async def preview_lines_until_finish(response, finish_event=None):
@@ -5669,7 +5781,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                          history_session=None, external_untrusted_context_seen=False,
                          delegated_credential=False,
                          active_document=None, active_email=None, workspace=None,
-                         client_runtime_context=None, max_tokens=768, max_rounds=8,
+                         client_runtime_context=None, max_tokens=_PREVIEW_DEFAULT_MAX_TOKENS, max_rounds=_DEFAULT_MAX_ROUNDS,
                          max_tool_calls=0,
                          external_tool_schemas=None, temperature=0.0,
                          context_resolution=None,
@@ -6006,17 +6118,17 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
     has_real_usage = False
     first_request_tokens = last_request_tokens = 0
     rounds_used = 0
-    request_max_tokens = 768
+    request_max_tokens = _PREVIEW_DEFAULT_MAX_TOKENS
     if active_editor_target:
         # Editor payloads include exact source and replacement text. The chat
         # default truncated valid edits mid-JSON and caused repeated retries.
-        request_max_tokens = min(int(max_tokens), 8192) if max_tokens and int(max_tokens) > 0 else 4096
+        request_max_tokens = min(int(max_tokens), _MAX_OUTPUT_TOKENS_CAP) if max_tokens and int(max_tokens) > 0 else _LARGE_OUTPUT_DEFAULT_MAX_TOKENS
     from src.turn_contract import standalone_code_request
     if standalone_code_request(direct_user_text) and any(
         canonical(s['function']['name']) == 'create_document' for s in offered
     ):
         # Code-bearing tool arguments need more room than short routing calls.
-        request_max_tokens = min(int(max_tokens), 8192) if max_tokens and int(max_tokens) > 0 else 4096
+        request_max_tokens = min(int(max_tokens), _MAX_OUTPUT_TOKENS_CAP) if max_tokens and int(max_tokens) > 0 else _LARGE_OUTPUT_DEFAULT_MAX_TOKENS
     prior_summary_answer = (
         prior_short_answer_for_no_tool_summary(direct_user_text, history)
         or prior_collection_repeat_answer(direct_user_text, history)
@@ -6043,9 +6155,9 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
     )
     if native_workspace_enabled:
         try:
-            request_max_tokens = max(256, min(int(max_tokens), 8192))
+            request_max_tokens = max(_NATIVE_MIN_MAX_TOKENS, min(int(max_tokens), _MAX_OUTPUT_TOKENS_CAP))
         except (TypeError, ValueError):
-            request_max_tokens = 768
+            request_max_tokens = _PREVIEW_DEFAULT_MAX_TOKENS
         round_limit, tool_call_limit = native_execution_limits(max_rounds)
     required_artifacts = runtime_required_artifacts(
         direct_user_text, client_runtime_context,
@@ -6272,7 +6384,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                 # for another response, not after streaming a premature answer.
                 if (
                     web_briefing_target
-                    and successful_web_searches == 1 and web_search_attempts < 2
+                    and successful_web_searches == 1 and web_search_attempts < _BREADTH_RECOVERY_MAX_SEARCH_ATTEMPTS
                     and not breadth_recovery_attempted and not search_completion_attempted
                     and not force_no_tools_next_round and not required_artifacts
                     and round_number < round_limit
@@ -6342,7 +6454,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                     })
                 request_messages = provider_request_messages(
                     prune_multimodal_images(
-                        keep_recent_image_turns(history, keep=2), max_images=3
+                        keep_recent_image_turns(history, keep=_KEEP_RECENT_IMAGE_TURNS), max_images=_MODEL_IMAGE_LIMIT
                     )
                 )
                 if prior_summary_answer or force_no_tools_next_round or reserve_final_synthesis:
@@ -6371,7 +6483,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                         round_offered,
                         searches=successful_web_searches,
                         retrievals=successful_web_retrievals,
-                        search_limit=2,
+                        search_limit=_RESEARCH_SEARCH_LIMIT,
                     )
                 # Thinking providers can consume several thousand tokens before
                 # emitting the requested body.  Reusing the configured output
@@ -6807,7 +6919,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                                     yield event({'type': 'doc_stream_delta', 'content': draft})
                         if editor_progress_kind and pending:
                             now = time.monotonic()
-                            if now - editor_progress_last >= 4:
+                            if now - editor_progress_last >= _EDITOR_PROGRESS_INTERVAL_SECONDS:
                                 proposed_edits = sum(
                                     len(re.findall(r'"find"\s*:', call['function']['arguments']))
                                     for call in pending.values()
@@ -6981,13 +7093,13 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                             artifact_write_phase=artifact_write_phase,
                             successful_artifact_write=successful_artifact_write,
                             required_artifacts=required_artifacts,
-                            failures=2,
+                            failures=_ARTIFACT_HANDOFF_FAILURE_THRESHOLD,
                         )
                         if not content and not artifact_body_handoff_target else ''
                     )
                     if (
                         empty_artifact_target
-                        and artifact_body_handoff_attempts < 2
+                        and artifact_body_handoff_attempts < _ARTIFACT_BODY_HANDOFF_MAX_ATTEMPTS
                         and round_number < round_limit
                     ):
                         artifact_body_handoff_attempts += 1
@@ -7045,7 +7157,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                     research_expansion_due = (
                         web_briefing_target
                         and successful_web_searches == 1
-                        and web_search_attempts < 2
+                        and web_search_attempts < _BREADTH_RECOVERY_MAX_SEARCH_ATTEMPTS
                         and not breadth_recovery_attempted
                         and not search_completion_attempted
                         and round_number < round_limit
@@ -7057,7 +7169,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                         and successful_web_searches
                         and not re.search(r'https?://\S+', content or '')
                         and not citation_recovery_attempted
-                        and answer_recovery_attempts < 2
+                        and answer_recovery_attempts < _ANSWER_RECOVERY_MAX_ATTEMPTS
                         and round_number < round_limit
                     ):
                         citation_recovery_attempted = True
@@ -7102,7 +7214,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                     if (
                         not research_expansion_due
                         and action_promise_response(content)
-                        and action_promise_recovery_attempts < 2
+                        and action_promise_recovery_attempts < _ACTION_PROMISE_RECOVERY_MAX_ATTEMPTS
                         and round_number < round_limit
                     ):
                         action_promise_recovery_attempts += 1
@@ -7242,7 +7354,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                                     break
                         if (
                             not successful_artifact_write
-                            and artifact_body_handoff_attempts < 2
+                            and artifact_body_handoff_attempts < _ARTIFACT_BODY_HANDOFF_MAX_ATTEMPTS
                             and round_number < round_limit
                         ):
                             artifact_body_handoff_attempts += 1
@@ -7283,7 +7395,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                         )
                     if (
                         missing_artifacts
-                        and artifact_recovery_attempts < 2
+                        and artifact_recovery_attempts < _ARTIFACT_RECOVERY_MAX_ATTEMPTS
                         and round_number < round_limit
                     ):
                         artifact_recovery_attempts += 1
@@ -7581,7 +7693,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                                 )
                                 raise ValueError('Browser navigation already failed for this exact URL; use another source page.')
                             prior_outcome = browser_navigation_outcomes.get(requested_url)
-                            if requested_url and prior_outcome and prior_outcome[1] >= 2:
+                            if requested_url and prior_outcome and prior_outcome[1] >= _BROWSER_NAVIGATION_FAILURE_LIMIT:
                                 calls += 1
                                 validator_error = (
                                     f'Opening {requested_url} twice reached the same page '
@@ -7591,7 +7703,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                                 raise ValueError(validator_error)
                         if tool_type == 'web_search':
                             web_search_attempts += 1
-                            if not native_workspace_enabled and web_search_attempts > 3:
+                            if not native_workspace_enabled and web_search_attempts > _INTERACTIVE_WEB_SEARCH_LIMIT:
                                 suppressed_tool_until_round['web_search'] = round_limit + 1
                                 force_no_tools_next_round = True
                                 terminal_search_budget_violation = True
@@ -7607,7 +7719,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                             ):
                                 calls += 1
                                 repeated_search_rejection_count += 1
-                                if repeated_search_rejection_count >= 2:
+                                if repeated_search_rejection_count >= _REPEATED_SEARCH_REJECTION_LIMIT:
                                     terminal_suppression_violation = True
                                     permanently_suppressed_tools.add('web_search')
                                     round_recovery_messages.append(
@@ -7628,7 +7740,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                                     'angle, missing subtopic, source type, or '
                                     'corroboration target instead of only changing freshness wording.'
                                 )
-                            if search_intent and empty_search_intents.get(search_intent, 0) >= 2:
+                            if search_intent and empty_search_intents.get(search_intent, 0) >= _EMPTY_SEARCH_INTENT_LIMIT:
                                 calls += 1
                                 raise ValueError(
                                     'Two equivalent searches already returned no evidence. '
@@ -7669,7 +7781,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                             # rejected canonical call too, otherwise a model
                             # can emit the same malformed request for every
                             # remaining round without ever reaching that guard.
-                            if failed_call_counts.get(call_signature, 0) >= 2:
+                            if failed_call_counts.get(call_signature, 0) >= _REPEATED_FAILED_CALL_LIMIT:
                                 calls += 1
                                 terminal_suppression_violation = True
                                 permanently_suppressed_tools.add(canonical(name))
@@ -7729,7 +7841,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                                 canonical(item['function']['name']) == 'inspect_media'
                                 for item in round_offered
                             )
-                            if semantic_count >= 2 and inspect_media_available:
+                            if semantic_count >= _SEMANTIC_REPEAT_LIMIT and inspect_media_available:
                                 calls += 1
                                 suppressed_tool_until_round['bash'] = round_number + 1
                                 round_recovery_messages.append(
@@ -7777,13 +7889,13 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                             successful_duplicate_counts[call_signature] = duplicate_count
                             if (
                                 evidence_tool_keeps_distinct_requests_available(name)
-                                and duplicate_count < 2
+                                and duplicate_count < _SUCCESSFUL_DUPLICATE_LIMIT
                             ):
                                 suppression = (
                                     'rejected only for this exact request; the tool remains '
                                     'available with different arguments'
                                 )
-                            elif duplicate_count >= 2:
+                            elif duplicate_count >= _SUCCESSFUL_DUPLICATE_LIMIT:
                                 # A first duplicate leaves evidence tools available so a
                                 # corrected page/range/URL/query can execute immediately.
                                 # Repeating that exact successful call after the reminder
@@ -7809,7 +7921,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                                 'change the arguments or tool to gather different evidence, or finish from '
                                 'the evidence already available.'
                             )
-                        if failed_call_counts.get(call_signature, 0) >= 2:
+                        if failed_call_counts.get(call_signature, 0) >= _REPEATED_FAILED_CALL_LIMIT:
                             calls += 1
                             blocked_count = (
                                 blocked_failed_call_counts.get(call_signature, 0) + 1
@@ -7821,7 +7933,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                             # offer the tool only creates an unbounded no-op loop.  Suppress
                             # that tool for the remainder of this turn and enter the normal
                             # evidence-only completion path instead.
-                            if blocked_count >= 2:
+                            if blocked_count >= _BLOCKED_CALL_LIMIT:
                                 terminal_suppression_violation = True
                                 permanently_suppressed_tools.add(canonical(name))
                                 round_recovery_messages.append(
@@ -8042,7 +8154,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                             )
                             if (
                                 repeated_handoff_target
-                                and artifact_body_handoff_attempts < 2
+                                and artifact_body_handoff_attempts < _ARTIFACT_BODY_HANDOFF_MAX_ATTEMPTS
                                 and not artifact_body_handoff_target
                             ):
                                 artifact_body_handoff_attempts += 1
@@ -8058,7 +8170,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                         if (
                             handoff_target
                             and canonical(name) == 'write_file'
-                            and artifact_body_handoff_attempts < 2
+                            and artifact_body_handoff_attempts < _ARTIFACT_BODY_HANDOFF_MAX_ATTEMPTS
                         ):
                             artifact_body_handoff_attempts += 1
                             artifact_body_handoff_target = handoff_target
@@ -8161,14 +8273,14 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                         if result.get('evidence_status') != 'empty':
                             successful_web_searches += 1
                             for _title, source_url in web_source_links(
-                                output, max_items=5, query=args.get('query', ''),
+                                output, max_items=_SEARCH_SOURCE_LINKS_PER_RESULT, query=args.get('query', ''),
                             ):
                                 if source_url not in discovered_web_sources:
                                     discovered_web_sources.append(source_url)
                         successful_intent = normalized_search_intent(args.get('query'))
                         if successful_intent and result.get('evidence_status') != 'empty':
                             successful_search_intents.append(successful_intent)
-                        if successful_web_searches == 2 and not required_artifacts:
+                        if successful_web_searches == _RESEARCH_SEARCH_LIMIT and not required_artifacts:
                             round_recovery_messages.append(
                                 ('Search returned readable article content. Assess whether it '
                                  'answers the request; inspect another source if facts are missing, '
@@ -8222,7 +8334,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                         for source_url in retrieved_source_urls(args):
                             if source_url not in retrieved_web_sources:
                                 retrieved_web_sources.append(source_url)
-                        if successful_web_searches >= 2 and not required_artifacts:
+                        if successful_web_searches >= _RESEARCH_SEARCH_LIMIT and not required_artifacts:
                             round_recovery_messages.append(
                                 'Source text was retrieved, but retrieval alone does not prove the '
                                 'question is answered. If evidence is sufficient, answer now. '
@@ -8377,7 +8489,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                         if failed:
                             failed_count = failed_call_counts.get(call_signature, 0) + 1
                             failed_call_counts[call_signature] = failed_count
-                            if failed_count == 2:
+                            if failed_count == _REPEATED_FAILED_CALL_LIMIT:
                                 round_recovery_messages.append(
                                     f'The {name} call has failed twice with identical arguments. '
                                     'Only that exact call is blocked; the tool remains available '
@@ -8536,7 +8648,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                     # record_tool_execution keeps just the latest screenshot in
                     # saved metadata so multi-step browsing does not balloon a
                     # session with one base64 page image per interaction.
-                    visual_blocks = bounded_visual_result_blocks(result, max_images=3)
+                    visual_blocks = bounded_visual_result_blocks(result, max_images=_MODEL_IMAGE_LIMIT)
                     if visual_blocks:
                         tool_event['screenshot'] = visual_blocks[0]['image_url']['url']
                         round_visual_blocks.extend(visual_blocks)
@@ -8548,7 +8660,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                             and set(turn_contract.required) <= {'web_fetch', 'web_search', 'extract_text'}):
                         structured_terminal_response = page_listing_response(
                             result['page_entries'], direct_user_text,
-                            max_items=requested_item_limit(direct_user_text, default=10),
+                            max_items=requested_item_limit(direct_user_text, default=_PAGE_LISTING_DEFAULT_ITEMS),
                         )
                     if not failed and block is not None and block.tool_type == 'manage_notes':
                         action = str(args.get('action') or '').replace('-', '_').casefold()
@@ -8621,7 +8733,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                         # paraphrasing, so the structured result owns rendering.
                         structured_terminal_response = calendar_terminal_response(
                             output, user_text=latest_user,
-                            max_items=contract_item_limit(turn_contract, 8),
+                            max_items=contract_item_limit(turn_contract, _CALENDAR_LIST_DEFAULT_ITEMS),
                         )
                     if (
                         block is not None
@@ -8646,7 +8758,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                         # to collapse them into vague prose.
                         structured_terminal_response = notes_terminal_response(
                             output, user_text=latest_user,
-                            max_items=contract_item_limit(turn_contract, 20),
+                            max_items=contract_item_limit(turn_contract, _NOTES_LIST_DEFAULT_ITEMS),
                         )
                         followup = note_locator_followup(output, user_text=latest_user)
                         if followup:
@@ -8680,7 +8792,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                     ):
                         structured_terminal_response = documents_terminal_response(
                             result, user_text=latest_user,
-                            max_items=contract_item_limit(turn_contract, 8),
+                            max_items=contract_item_limit(turn_contract, _DOCUMENTS_LIST_DEFAULT_ITEMS),
                         )
                     if (
                         len(proposed) == 1
@@ -8724,7 +8836,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                     ):
                         structured_terminal_response = memory_terminal_response(
                             output, user_text=latest_user,
-                            max_items=contract_item_limit(turn_contract, 20),
+                            max_items=contract_item_limit(turn_contract, _MEMORY_LIST_DEFAULT_ITEMS),
                         )
                     if (
                         len(proposed) == 1
@@ -8735,7 +8847,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                     ):
                         structured_terminal_response = tasks_terminal_response(
                             result if 'task_rows' in result else output, user_text=latest_user,
-                            max_items=contract_item_limit(turn_contract, 20),
+                            max_items=contract_item_limit(turn_contract, _TASKS_LIST_DEFAULT_ITEMS),
                         )
                         if task_list_requires_synthesis(latest_user):
                             # The canonical list renderer cannot answer a
@@ -8755,7 +8867,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                     ):
                         structured_terminal_response = skills_terminal_response(
                             output, user_text=latest_user,
-                            max_items=contract_item_limit(turn_contract, 20),
+                            max_items=contract_item_limit(turn_contract, _SKILLS_LIST_DEFAULT_ITEMS),
                         )
                     if (
                         len(proposed) == 1
@@ -8791,7 +8903,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                 if artifact_body_handoff_target:
                     if artifact_body_handoff_active_at_round_start:
                         artifact_body_handoff_tool_violations += 1
-                    if artifact_body_handoff_tool_violations >= 2:
+                    if artifact_body_handoff_tool_violations >= _ARTIFACT_BODY_HANDOFF_MAX_TOOL_VIOLATIONS:
                         exhausted_target = artifact_body_handoff_target
                         artifact_body_handoff_target = ''
                         force_no_tools_next_round = False

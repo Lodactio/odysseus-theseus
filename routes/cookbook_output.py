@@ -54,6 +54,11 @@ HF_CACHE_INCOMPLETE_PROBE = (
 )
 
 
+# Output lines kept in a task summary on error and otherwise.
+_ERROR_TAIL_LINES = 50
+_TAIL_LINES = 12
+
+
 def classify_dead_download(full_snapshot: str):
     """Resolve a dead download session's status from its runner markers.
 
@@ -85,5 +90,5 @@ def error_aware_output_tail(full_snapshot: str, status: str) -> str:
     """
     if not full_snapshot:
         return ""
-    tail_lines = 50 if status == "error" else 12
+    tail_lines = _ERROR_TAIL_LINES if status == "error" else _TAIL_LINES
     return "\n".join(full_snapshot.splitlines()[-tail_lines:])

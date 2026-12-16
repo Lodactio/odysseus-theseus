@@ -19,6 +19,11 @@ from src.constants import MAX_OUTPUT_CHARS
 logger = logging.getLogger(__name__)
 
 
+_DEFAULT_SEARCH_COUNT = 10
+_DEFAULT_FETCH_TIMEOUT_SECONDS = 10
+_BROWSER_READ_TIMEOUT_SECONDS = 45
+
+
 @dataclass(frozen=True)
 class ResearchAction:
     """A bounded navigation action the research planner can request."""
@@ -152,7 +157,7 @@ class ResearchNavigator:
         self.last_search_error = ""
         self.browser_fetches = 0
 
-    async def search(self, query: str, *, count: int = 10) -> list[dict[str, Any]]:
+    async def search(self, query: str, *, count: int = _DEFAULT_SEARCH_COUNT) -> list[dict[str, Any]]:
         """Run a provider-chain web search and return structured results."""
         try:
             from src.search.providers import _get_search_settings
@@ -190,7 +195,7 @@ class ResearchNavigator:
             self.last_search_error = str(e)
             return []
 
-    async def fetch(self, url: str, *, timeout: int = 10, max_bytes: int | None = None) -> ResearchPage:
+    async def fetch(self, url: str, *, timeout: int = _DEFAULT_FETCH_TIMEOUT_SECONDS, max_bytes: int | None = None) -> ResearchPage:
         """Fetch readable text from a URL using Odysseus' web fetcher."""
         try:
             from src.search.content import fetch_webpage_content
@@ -203,7 +208,7 @@ class ResearchNavigator:
             return ResearchPage(url=url, success=False, error=str(e))
         return self._normalize_fetch_page(url, page)
 
-    async def browser_read(self, url: str, *, timeout: int = 45) -> ResearchPage:
+    async def browser_read(self, url: str, *, timeout: int = _BROWSER_READ_TIMEOUT_SECONDS) -> ResearchPage:
         """Read a JS-heavy page through the private browser tool."""
         from src.agent_tools.web_tools import PrivateBrowserTool
 

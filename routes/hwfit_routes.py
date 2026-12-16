@@ -28,6 +28,16 @@ _OFFICIAL_NAMESPACES = {
 }
 
 
+# Manual GPU config: VRAM per card when unspecified, and the card-count cap.
+_DEFAULT_GPU_VRAM_GB = 8.0
+_MAX_GPU_COUNT = 16
+_REMOTE_COMMAND_TIMEOUT_SECONDS = 15
+_REMOTE_CONNECT_TIMEOUT_SECONDS = 5
+_DEFAULT_MODELS_LIMIT = 50
+_MIN_TARGET_CONTEXT = 1024
+_MAX_TARGET_CONTEXT = 1000000
+
+
 def _is_official_model(model: dict) -> bool:
     """Recognize first-party namespaces without maintaining model-name lists."""
     # Image rows expose a friendly `name` without its namespace, while regular
@@ -92,10 +102,10 @@ def _apply_manual_hardware(system, manual_mode="", manual_gpu_count="", manual_v
     except ValueError:
         count = 1
     try:
-        vram_each = float(manual_vram_gb) if manual_vram_gb else 8.0
+        vram_each = float(manual_vram_gb) if manual_vram_gb else _DEFAULT_GPU_VRAM_GB
     except ValueError:
-        vram_each = 8.0
-    count = max(1, min(count, 16))
+        vram_each = _DEFAULT_GPU_VRAM_GB
+    count = max(1, min(count, _MAX_GPU_COUNT))
     vram_each = max(1.0, vram_each)
     backend = (manual_backend or system.get("backend") or "cuda").lower()
     if backend not in _MANUAL_BACKENDS:
@@ -141,13 +151,13 @@ def _run_model_probe(host: str, ssh_port: str, cmd: str) -> str:
                 host,
                 ssh_port or None,
                 cmd,
-                timeout=15,
-                connect_timeout=5,
+                timeout=_REMOTE_COMMAND_TIMEOUT_SECONDS,
+                connect_timeout=_REMOTE_CONNECT_TIMEOUT_SECONDS,
                 strict_host_key_checking=False,
                 text=True,
             )
         else:
-            r = subprocess.run(["bash", "-lc", cmd], capture_output=True, text=True, timeout=15)
+            r = subprocess.run(["bash", "-lc", cmd], capture_output=True, text=True, timeout=_REMOTE_COMMAND_TIMEOUT_SECONDS)
         if r.returncode == 0:
             return (r.stdout or "").strip()
     except Exception:
@@ -217,7 +227,7 @@ def setup_hwfit_routes():
         return detect_system(host=host, ssh_port=ssh_port, platform=platform, fresh=fresh)
 
     @router.get("/models")
-    def get_models(use_case: str = "", sort: str = "newest", limit: int = 50, search: str = "", host: str = "", quant: str = "", ctx: str = "", gpu_count: str = "", gpu_group: str = "", ssh_port: str = "", platform: str = "", fresh: bool = False, refresh_catalog: bool = False, manual_mode: str = "", manual_gpu_count: str = "", manual_vram_gb: str = "", manual_ram_gb: str = "", manual_backend: str = "", ignore_detected_gpu: bool = False, ignore_detected_ram: bool = False, fit_only: bool = False, official_only: bool = False):
+    def get_models(use_case: str = "", sort: str = "newest", limit: int = _DEFAULT_MODELS_LIMIT, search: str = "", host: str = "", quant: str = "", ctx: str = "", gpu_count: str = "", gpu_group: str = "", ssh_port: str = "", platform: str = "", fresh: bool = False, refresh_catalog: bool = False, manual_mode: str = "", manual_gpu_count: str = "", manual_vram_gb: str = "", manual_ram_gb: str = "", manual_backend: str = "", ignore_detected_gpu: bool = False, ignore_detected_ram: bool = False, fit_only: bool = False, official_only: bool = False):
         """Rank LLM models against detected hardware and return scored results.
         gpu_count: override GPU count (0 = CPU only, 1-N = simulate N GPUs of the
             active group). gpu_group: index into system.gpu_groups (the homogeneous
@@ -318,7 +328,7 @@ def setup_hwfit_routes():
         except ValueError:
             target_context = None
         if target_context is not None:
-            target_context = max(1024, min(target_context, 1000000))
+            target_context = max(_MIN_TARGET_CONTEXT, min(target_context, _MAX_TARGET_CONTEXT))
 
         rank_kwargs = {
             "use_case": use_case or None,

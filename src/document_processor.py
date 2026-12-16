@@ -19,6 +19,13 @@ MAX_INLINE_ATTACHMENT_CHARS = 24000
 MIN_INLINE_ATTACHMENT_SLICE = 500
 
 
+# A PDF page with less text than this is treated as scanned and its images analyzed.
+_SCANNED_PAGE_MAX_TEXT_CHARS = 50
+_MAX_INLINE_TEXT_CHARS = 15000
+_LEGACY_WORD_TIMEOUT_SECONDS = 20
+_VISION_TIMEOUT_SECONDS = 120
+
+
 def _is_text_file(path: str) -> bool:
     """Check if file has text extension."""
     return os.path.splitext(path.lower())[1] in {
@@ -136,7 +143,7 @@ def _process_pdf(
                 images = list(page.images)
             except Exception:
                 images = []
-            if analyze_embedded_images and images and len(page_text) < 50:
+            if analyze_embedded_images and images and len(page_text) < _SCANNED_PAGE_MAX_TEXT_CHARS:
                 for img_index, img in enumerate(images[:3]):  # cap at 3 images per page
                     try:
                         with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tmp:
@@ -159,8 +166,8 @@ def _process_pdf(
                         continue
 
         if pdf_text:
-            if len(pdf_text) > 15000:
-                pdf_text = pdf_text[:15000] + "\n[PDF content truncated]"
+            if len(pdf_text) > _MAX_INLINE_TEXT_CHARS:
+                pdf_text = pdf_text[:_MAX_INLINE_TEXT_CHARS] + "\n[PDF content truncated]"
             return f"\n\n[PDF content]:{pdf_text}"
         else:
             return "\n\n[PDF processed but no readable content found]"
@@ -170,7 +177,7 @@ def _process_pdf(
         return f"\n\n[PDF processing failed ({type(e).__name__})]"
 
 
-def _truncate_inline(text: str, limit: int = 15000) -> tuple[str, str]:
+def _truncate_inline(text: str, limit: int = _MAX_INLINE_TEXT_CHARS) -> tuple[str, str]:
     """Cap inline document text so a huge file can't blow the model's context."""
     text = (text or "").strip()
     if len(text) > limit:
@@ -326,7 +333,7 @@ def _process_legacy_word_document(path: str, display_name: str) -> str:
                 capture_output=True,
                 text=True,
                 errors="replace",
-                timeout=20,
+                timeout=_LEGACY_WORD_TIMEOUT_SECONDS,
                 check=False,
             )
         except (OSError, subprocess.SubprocessError) as exc:
@@ -481,7 +488,7 @@ def analyze_image_with_vl_result(image_path: str, owner: str | None = None) -> d
         last_err = None
         for i, (_url, _model, _headers) in enumerate([c for c in _vl_candidates if c and c[0] and c[1]]):
             try:
-                description = llm_call(_url, _model, vl_messages, headers=_headers, timeout=120)
+                description = llm_call(_url, _model, vl_messages, headers=_headers, timeout=_VISION_TIMEOUT_SECONDS)
                 logger.info("VL analysis complete with model %s", _model)
                 return {"text": description, "model": _model}
             except Exception as e:

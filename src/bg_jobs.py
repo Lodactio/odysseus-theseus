@@ -42,6 +42,14 @@ from src.constants import BG_JOBS_DIR, BG_JOBS_FILE
 _JOBS_DIR = Path(BG_JOBS_DIR)
 _STORE = Path(BG_JOBS_FILE)
 
+# Background job lifecycle states (stored in the job record's "status";
+# read by src.agent_tools.bg_job_tools and src.agent_runtime.process_resources)
+JOB_STATUS_RUNNING = "running"
+JOB_STATUS_DONE = "done"
+JOB_STATUS_FAILED = "failed"
+JOB_STATUSES = frozenset({JOB_STATUS_RUNNING, JOB_STATUS_DONE, JOB_STATUS_FAILED})
+JOB_FINISHED_STATUSES = frozenset({JOB_STATUS_DONE, JOB_STATUS_FAILED})
+
 # A job that runs longer than this is presumed stuck and reaped (the agent
 # still gets a "timed out" follow-up so nothing hangs forever).
 DEFAULT_MAX_RUNTIME_S = 3600  # 1 hour
@@ -52,6 +60,9 @@ _MAX_OUTPUT_CHARS = 16000
 # without bound. The agent has already consumed the result by then.
 _RETENTION_S = 3600  # 1 hour after follow-up
 _LIVE_PROCS: dict[int, subprocess.Popen] = {}
+
+
+_KILL_WAIT_SECONDS = 5
 
 
 def _load() -> Dict[str, Dict[str, Any]]:
@@ -142,7 +153,7 @@ def launch(command: str, session_id: str, cwd: Optional[str] = None,
         "id": job_id,
         "session_id": session_id,
         "command": command,
-        "status": "running",       # running | done | failed
+        "status": JOB_STATUS_RUNNING,       # running | done | failed
         "pid": proc.pid,
         "started_at": time.time(),
         "ended_at": None,
@@ -189,7 +200,7 @@ def launch(command: str, session_id: str, cwd: Optional[str] = None,
         if proc.stdin is not None and not proc.stdin.closed:
             proc.stdin.close()
         kill_process_tree(proc.pid, start_token=rec["start_token"], pgid=rec["pgid"], require_identity=True)
-        proc.wait(timeout=5)
+        proc.wait(timeout=_KILL_WAIT_SECONDS)
         containment.release(grant, grace_s=0)
         raise
     _LIVE_PROCS[proc.pid] = proc
@@ -213,7 +224,7 @@ def _prune(jobs: Dict[str, Dict[str, Any]], now: float) -> bool:
     """Drop records (and their on-disk files) for jobs that finished, were
     followed up, and are older than the retention window. Mutates `jobs`."""
     stale = [jid for jid, rec in jobs.items()
-             if rec.get("status") in {"done", "failed"}
+             if rec.get("status") in JOB_FINISHED_STATUSES
              and (rec.get("followed_up") or rec.get("followup_state") == "terminal_unfollowable")
              and rec.get("ended_at")
              and (rec.get("teardown") or {}).get("dead") is not False
@@ -248,7 +259,7 @@ def refresh(job_id=None) -> Dict[str, Dict[str, Any]]:
             # Historical numeric PIDs can name a replacement child's cached
             # handle. Targeted reads may poll only the frozen live incarnation;
             # independent service maintenance may still reap completed handles.
-            if (selected.get("status") != "running"
+            if (selected.get("status") != JOB_STATUS_RUNNING
                     or pid != selected.get("pid")
                     or process_ownership.verify(pid, selected.get("start_token"))
                     != process_ownership.OWNED):
@@ -260,7 +271,7 @@ def refresh(job_id=None) -> Dict[str, Dict[str, Any]]:
     for jid, rec in jobs.items():
         if job_id is not None and jid != job_id:
             continue
-        if rec.get("status") != "running":
+        if rec.get("status") != JOB_STATUS_RUNNING:
             continue
         exit_path = Path(rec.get("exit_path", ""))
         if exit_path.exists():
@@ -269,7 +280,7 @@ def refresh(job_id=None) -> Dict[str, Dict[str, Any]]:
             except Exception:
                 code = 1
             rec["exit_code"] = code
-            rec["status"] = "done" if code == 0 else "failed"
+            rec["status"] = JOB_STATUS_DONE if code == 0 else JOB_STATUS_FAILED
             rec["ended_at"] = now
             if rec.get("result_path"):
                 try:
@@ -284,7 +295,7 @@ def refresh(job_id=None) -> Dict[str, Dict[str, Any]]:
                         if key in report:
                             rec[key] = report[key]
                 except (OSError, ValueError):
-                    rec["status"], rec["exit_code"] = "failed", 1
+                    rec["status"], rec["exit_code"] = JOB_STATUS_FAILED, 1
                     rec["result_unavailable"] = True
             changed = True
         elif (now - rec.get("started_at", now)) > rec.get("max_runtime_s", DEFAULT_MAX_RUNTIME_S):
@@ -292,7 +303,7 @@ def refresh(job_id=None) -> Dict[str, Dict[str, Any]]:
             outcome = _kill_record(rec)
             rec["teardown"] = outcome.to_dict()
             if outcome.dead:
-                rec["status"] = "failed"
+                rec["status"] = JOB_STATUS_FAILED
                 rec["exit_code"] = -1
                 rec["ended_at"] = now
             else:
@@ -302,7 +313,7 @@ def refresh(job_id=None) -> Dict[str, Dict[str, Any]]:
         elif not _pid_alive(rec.get("pid")) and not exit_path.exists():
             # Process vanished without writing an exit code (killed, OOM,
             # crash). Don't leave it "running" forever.
-            rec["status"] = "failed"
+            rec["status"] = JOB_STATUS_FAILED
             rec["exit_code"] = -1
             rec["ended_at"] = now
             rec["died"] = True
@@ -334,7 +345,7 @@ def _kill_record(rec):
                     pgid=rec.get("pgid"), require_identity=True)
     proc = _LIVE_PROCS.get(rec.get("pid"))
     if proc and outcome.dead:
-        proc.wait(timeout=5)
+        proc.wait(timeout=_KILL_WAIT_SECONDS)
         _LIVE_PROCS.pop(proc.pid, None)
     if outcome.dead and rec.get("containment_id"):
         record = containment._load_records().get(rec["containment_id"])
@@ -349,7 +360,7 @@ def pending_followups() -> List[Dict[str, Any]]:
     linkage receives a terminal disposition without fabricating delivery."""
     jobs = refresh()
     return [r for r in jobs.values()
-            if r.get("status") in ("done", "failed") and not r.get("followed_up")
+            if r.get("status") in JOB_FINISHED_STATUSES and not r.get("followed_up")
             and r.get("followup_state") != "terminal_unfollowable"]
 
 
@@ -363,7 +374,7 @@ def mark_unfollowable(job_id: str, *, expected_record) -> bool:
     jobs = _load()
     record = jobs.get(job_id)
     if (record is None or record != expected_record or record.get("id") != job_id
-            or record.get("status") not in {"done", "failed"}):
+            or record.get("status") not in JOB_FINISHED_STATUSES):
         return False
     record["followup_state"] = "terminal_unfollowable"
     _save(jobs)
@@ -418,11 +429,11 @@ def kill(job_id: str, *, expected) -> Optional[Dict[str, Any]]:
     if expected.job_id != job_id:
         raise ValueError("Job selector changed")
     validate_job(expected, mutation=True)
-    if rec.get("status") == "running":
+    if rec.get("status") == JOB_STATUS_RUNNING:
         outcome = _kill_record(rec)
         rec["teardown"] = outcome.to_dict()
         if outcome.dead:
-            rec["status"] = "failed"
+            rec["status"] = JOB_STATUS_FAILED
             rec["exit_code"] = -1
             rec["ended_at"] = time.time()
             rec["killed"] = True
@@ -459,7 +470,7 @@ def disown_unverified() -> Dict[str, Any]:
     changed = False
     now = time.time()
     for rec in jobs.values():
-        if rec.get("status") != "running":
+        if rec.get("status") != JOB_STATUS_RUNNING:
             continue
         report["seen"] += 1
         verdict = process_ownership.verify(rec.get("pid"), rec.get("start_token"))
@@ -469,7 +480,7 @@ def disown_unverified() -> Dict[str, Any]:
             # yet find an exit-code file the job wrote before it went.
             report["kept"] += 1
             continue
-        rec["status"] = "failed"
+        rec["status"] = JOB_STATUS_FAILED
         rec["exit_code"] = -1
         rec["ended_at"] = now
         rec["ownership_lost"] = verdict

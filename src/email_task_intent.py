@@ -6,6 +6,10 @@ import re
 from dataclasses import dataclass, replace
 
 
+_MAX_SUMMARY_CHARS = 1200
+_CLASSIFY_TIMEOUT_SECONDS = 20
+
+
 @dataclass(frozen=True)
 class EmailTaskIntent:
     operation: str
@@ -101,7 +105,7 @@ def parse_email_task_intent(value):
     ):
         raise ValueError('Invalid email task dependencies')
     summary = value.get('summary')
-    if not isinstance(summary, str) or len(summary) > 1200:
+    if not isinstance(summary, str) or len(summary) > _MAX_SUMMARY_CHARS:
         raise ValueError('Invalid email task summary')
     destination = value.get('destination', 'chat')
     clarification = value.get('needs_clarification', False)
@@ -236,7 +240,7 @@ async def classify_email_task(client, *, endpoint_url, headers, model, history,
     if len(payload.encode('utf-8')) > CLASSIFIER_CONTEXT_BYTES:
         raise ValueError('Email task context exceeds classifier budget')
     started = time.monotonic()
-    response = await client.post(endpoint_url, headers=headers, timeout=20, json={
+    response = await client.post(endpoint_url, headers=headers, timeout=_CLASSIFY_TIMEOUT_SECONDS, json={
         'model': model, 'stream': False, 'temperature': 0, 'max_tokens': 500,
         'chat_template_kwargs': {'enable_thinking': False},
         'response_format': EMAIL_TASK_RESPONSE_FORMAT,

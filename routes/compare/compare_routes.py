@@ -19,6 +19,10 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/compare", tags=["compare"])
 
 
+_RECENT_COMPARISONS_LIMIT = 50
+_MAX_COMPARED_MODELS = 2
+
+
 def _owned_endpoint_by_url(db, base_url, owner):
     """ModelEndpoint whose base_url == `base_url` and is VISIBLE to `owner`
     (their own rows + legacy null-owner "shared" rows); None otherwise.
@@ -298,7 +302,7 @@ def setup_compare_routes(session_manager: SessionManager):
         model_b = body.models[1] if len(body.models) > 1 else ""
 
         # For N>2 models, store the full list as JSON in blind_mapping
-        if len(body.models) > 2:
+        if len(body.models) > _MAX_COMPARED_MODELS:
             blind_mapping = json.dumps({"models": body.models})
         else:
             blind_mapping = None
@@ -334,7 +338,7 @@ def setup_compare_routes(session_manager: SessionManager):
             q = db.query(Comparison)
             if user:
                 q = q.filter(Comparison.owner == user)
-            comps = q.order_by(Comparison.created_at.desc()).limit(50).all()
+            comps = q.order_by(Comparison.created_at.desc()).limit(_RECENT_COMPARISONS_LIMIT).all()
             return [
                 {
                     "id": c.id,

@@ -45,6 +45,11 @@ IS_APPLE_SILICON = (
 PROC_ROOT = Path("/proc")
 
 
+# Win32 ERROR_INVALID_PARAMETER: OpenProcess got a PID that does not exist.
+_ERROR_INVALID_PARAMETER = 87
+_WSL_POWERSHELL_TIMEOUT_SECONDS = 5
+
+
 def has_procfs() -> bool:
     """True when the host exposes a procfs pid tree that can be scanned."""
     return PROC_ROOT.is_dir()
@@ -134,7 +139,7 @@ def pid_alive(pid: Optional[int]) -> bool:
             PROCESS_QUERY_LIMITED_INFORMATION, False, pid_int
         )
         if not handle:
-            return kernel32.GetLastError() != 87  # ERROR_INVALID_PARAMETER: PID absent
+            return kernel32.GetLastError() != _ERROR_INVALID_PARAMETER  # PID absent
         try:
             code = wintypes.DWORD()
             if kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
@@ -363,7 +368,7 @@ def get_wsl_windows_user_profile() -> Optional[str]:
     if not is_wsl():
         return None
     try:
-        r = run_wsl_windows_powershell("Write-Output $env:USERPROFILE", timeout=5)
+        r = run_wsl_windows_powershell("Write-Output $env:USERPROFILE", timeout=_WSL_POWERSHELL_TIMEOUT_SECONDS)
         if r.returncode == 0 and r.stdout.strip():
             return translate_path(r.stdout.strip())
     except Exception:
@@ -618,7 +623,7 @@ def _windows_powershell_argv(
 def run_wsl_windows_powershell(
     command: str,
     *,
-    timeout: float = 5,
+    timeout: float = _WSL_POWERSHELL_TIMEOUT_SECONDS,
 ) -> subprocess.CompletedProcess[str]:
     """Run a PowerShell command on the Windows host from WSL.
 

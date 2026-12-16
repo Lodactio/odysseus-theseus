@@ -14,9 +14,14 @@ import json
 import time
 from typing import Any, Dict, List
 
+from src.bg_jobs import JOB_STATUS_DONE, JOB_STATUS_FAILED, JOB_STATUS_RUNNING
+
 _LIST_ACTIONS = {"list", "ls", "jobs"}
 _OUTPUT_ACTIONS = {"output", "get", "read", "tail", "status", "show"}
 _KILL_ACTIONS = {"kill", "stop", "cancel", "terminate"}
+
+# Characters of a job command shown in listings and kill confirmations.
+_COMMAND_PREVIEW_CHARS = 80
 
 
 def _age(rec: Dict[str, Any]) -> str:
@@ -39,7 +44,7 @@ def _status_label(rec: Dict[str, Any]) -> str:
         return "timed out"
     if rec.get("died"):
         return "died"
-    if status in ("done", "failed"):
+    if status in {JOB_STATUS_DONE, JOB_STATUS_FAILED}:
         return f"{status} (exit {rec.get('exit_code')})"
     return status
 
@@ -51,14 +56,14 @@ def job_lifecycle_facts(rec: Dict[str, Any]) -> Dict[str, Any]:
     filesystem, service or external state its command was meant to change.
     """
     code = rec.get("exit_code")
-    return {"status": rec.get("status") if rec.get("status") in {"running", "done", "failed"} else "unknown",
+    return {"status": rec.get("status") if rec.get("status") in {JOB_STATUS_RUNNING, JOB_STATUS_DONE, JOB_STATUS_FAILED} else "unknown",
             "exit_code": code if type(code) is int else None,
             "timed_out": rec.get("timed_out") is True, "killed": rec.get("killed") is True,
             "died": rec.get("died") is True}
 
 
 def _row(rec: Dict[str, Any]) -> str:
-    cmd = (rec.get("command") or "").strip().splitlines()[0][:80]
+    cmd = (rec.get("command") or "").strip().splitlines()[0][:_COMMAND_PREVIEW_CHARS]
     return f"[{rec.get('id')}] {_status_label(rec)} | {_age(rec)} | {cmd}"
 
 
@@ -113,14 +118,14 @@ class ManageBgJobsTool:
                 return {"error": f"manage_bg_jobs: no background job '{job_id}' in this chat.", "exit_code": 1}
 
             if action in _KILL_ACTIONS:
-                if rec.get("status") != "running":
+                if rec.get("status") != JOB_STATUS_RUNNING:
                     return {"output": f"Job `{job_id}` already {_status_label(rec)}; nothing to kill.", "exit_code": 0,
                             "job": job_lifecycle_facts(rec)}
                 killed = bg_jobs.kill(job_id, expected=resource)
                 if not killed or not killed.get("killed"):
                     return {"error": f"Could not verify termination of background job `{job_id}`.",
                             "exit_code": 1, "teardown": (killed or {}).get("teardown")}
-                return {"output": f"Killed background job `{job_id}` ({(killed or {}).get('command', '').splitlines()[0][:80]}).", "exit_code": 0,
+                return {"output": f"Killed background job `{job_id}` ({(killed or {}).get('command', '').splitlines()[0][:_COMMAND_PREVIEW_CHARS]}).", "exit_code": 0,
                         "job": job_lifecycle_facts(killed)}
 
             out = rec.get("output") or "(no output yet)"

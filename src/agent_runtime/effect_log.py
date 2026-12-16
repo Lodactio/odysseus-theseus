@@ -49,6 +49,9 @@ _TYPES = {"claim": EffectClaim, "outcome": EffectOutcome, "observation": Observa
 _VERSION = 1
 _O_BINARY = getattr(os, "O_BINARY", 0)  # Windows: raw os.open() is text-mode without it
 
+# Most bytes read from a launch-generation link file
+_LAUNCH_LINK_MAX_BYTES = 4096
+
 
 def _fsync_directory(directory: str | os.PathLike) -> None:
     """Make a directory's entries durable. POSIX only; a no-op elsewhere."""
@@ -483,7 +486,7 @@ class EffectLog:
             with os.fdopen(descriptor, "rb") as stream:
                 if os.fstat(stream.fileno()).st_nlink != 1:
                     return None
-                value = json.loads(stream.read(4096))
+                value = json.loads(stream.read(_LAUNCH_LINK_MAX_BYTES))
         except (OSError, ValueError):
             return None
         if (not isinstance(value, dict) or set(value) != {"run_id", "effect_id"}

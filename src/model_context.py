@@ -14,6 +14,8 @@ from urllib.parse import urlparse
 
 import httpx
 
+from src.constants import OLLAMA_DEFAULT_PORT
+
 logger = logging.getLogger(__name__)
 
 _LOCAL_HOSTS = {"localhost", "127.0.0.1", "0.0.0.0", "::1", "host.docker.internal"}
@@ -78,7 +80,7 @@ def _configured_endpoint_kind(url: str) -> Optional[str]:
                     parsed = urlparse(base)
                     host = (parsed.hostname or "").lower()
                     path = (parsed.path or "").rstrip("/")
-                    if parsed.port != 11434 and "ollama" not in host and (path.endswith("/v1") or "/openai" in path):
+                    if parsed.port != OLLAMA_DEFAULT_PORT and "ollama" not in host and (path.endswith("/v1") or "/openai" in path):
                         return "proxy"
                 return "auto"
         finally:

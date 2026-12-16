@@ -19,6 +19,8 @@ import pytest
 
 from fastapi import HTTPException
 
+import src.api_tokens as _api_tokens_mod  # mint_api_token() owns token hashing
+
 
 # ---------------------------------------------------------------------------
 # Fixture: install per-test stubs via monkeypatch so they are torn down
@@ -151,7 +153,7 @@ def test_create_token_attributes_owner_hashes_secret_and_returns_raw_once(monkey
         hashpw=lambda pw, salt: fake_hash,
         gensalt=lambda: b"fakesalt",
     )
-    monkeypatch.setattr(mod, "bcrypt", fake_bcrypt)
+    monkeypatch.setattr(_api_tokens_mod, "bcrypt", fake_bcrypt)
 
     captured = {}
 
@@ -772,7 +774,7 @@ def test_create_self_allows_cookbook_scopes_for_admin(monkeypatch, token_routes_
 
     fake_session = MagicMock()
     monkeypatch.setattr(mod, "get_db_session", lambda: _db_ctx(fake_session))
-    monkeypatch.setattr(mod, "bcrypt", SimpleNamespace(
+    monkeypatch.setattr(_api_tokens_mod, "bcrypt", SimpleNamespace(
         hashpw=lambda pw, salt: b"$2b$12$FAKEHASH",
         gensalt=lambda: b"fakesalt",
     ))
@@ -823,7 +825,7 @@ def test_create_self_forces_owner_from_session(monkeypatch, token_routes_mod):
     fake_uuid_str = "abcd1234-0000-0000-0000-000000000000"
     monkeypatch.setattr(_secrets_mod, "token_urlsafe", lambda n: fake_suffix)
     monkeypatch.setattr(_uuid_mod, "uuid4", lambda: SimpleNamespace(__str__=lambda self: fake_uuid_str))
-    monkeypatch.setattr(mod, "bcrypt", SimpleNamespace(
+    monkeypatch.setattr(_api_tokens_mod, "bcrypt", SimpleNamespace(
         hashpw=lambda pw, salt: b"$2b$12$FAKEHASH",
         gensalt=lambda: b"fakesalt",
     ))

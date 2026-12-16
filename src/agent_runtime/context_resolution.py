@@ -47,6 +47,9 @@ PROBE_DEADLINE_SECONDS = 3.0
 PROBE_CACHE_TTL_SECONDS = 600.0
 PROBE_FAILURE_TTL_SECONDS = 60.0
 
+# Floor for a caller-supplied probe deadline
+_MIN_PROBE_TIMEOUT_SECONDS = 0.1
+
 # Headers that describe the chat request body rather than the caller.
 _REQUEST_ONLY_HEADERS = frozenset({"content-type", "content-length", "accept", "accept-encoding"})
 
@@ -406,7 +409,7 @@ async def probe_provider_context(
     errors: list[str] = []
     if is_local is None:
         is_local = await _is_local(endpoint_url)
-    timeout = max(0.1, float(deadline_seconds))
+    timeout = max(_MIN_PROBE_TIMEOUT_SECONDS, float(deadline_seconds))
     try:
         await asyncio.wait_for(
             _probe(endpoint_url, model, headers, is_local, observations, errors, timeout),

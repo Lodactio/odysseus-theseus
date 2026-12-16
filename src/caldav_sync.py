@@ -32,6 +32,7 @@ import socket
 import uuid
 from datetime import date, datetime, timedelta, timezone
 from urllib.parse import urlparse, urlunparse
+from src.flag_values import TRUTHY_VALUES_WITHOUT_ON
 
 logger = logging.getLogger(__name__)
 
@@ -49,7 +50,7 @@ _BLOCKED_HOSTS = {
 
 
 def _private_caldav_allowed() -> bool:
-    return os.environ.get("ODYSSEUS_ALLOW_PRIVATE_CALDAV", "0").lower() in {"1", "true", "yes"}
+    return os.environ.get("ODYSSEUS_ALLOW_PRIVATE_CALDAV", "0").lower() in TRUTHY_VALUES_WITHOUT_ON
 
 
 def _validate_caldav_address(addr: ipaddress._BaseAddress) -> None:
