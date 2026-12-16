@@ -10,3 +10,11 @@ Retain dated, source-linked research on external harnesses, providers, integrati
 | 2026-12-16 | [SillyTavern API connections and capability discovery](2026-12-16-sillytavern-api-connections.md) |
 | 2026-12-16 | [SillyTavern token counting and context assembly](2026-12-16-sillytavern-tokens-and-context-assembly.md) |
 | 2026-12-16 | [SillyTavern default values catalogue](2026-12-16-sillytavern-default-values.md) |
+| 2026-12-16 | [Cindy patterns mapped to Theseus](2026-12-16-cindy-patterns-for-theseus.md) (start here for Cindy) |
+| 2026-12-16 | [Cindy harness switching and handoff](2026-12-16-cindy-harness-switching-and-handoff.md) |
+| 2026-12-16 | [Cindy providers, models and context](2026-12-16-cindy-providers-models-and-context.md) |
+| 2026-12-16 | [Cindy tools, plugins and extensions](2026-12-16-cindy-tools-plugins-and-extensions.md) |
+| 2026-12-16 | [Cindy timers, limits and defaults](2026-12-16-cindy-timers-limits-and-defaults.md) |
+| 2026-12-16 | [Cindy orchestration and automation](2026-12-16-cindy-orchestration-and-automation.md) |
+| 2026-12-16 | [Cindy memory, prompts and sessions](2026-12-16-cindy-memory-prompts-and-sessions.md) |
+| 2026-12-16 | [Cindy engineering practices](2026-12-16-cindy-engineering-practices.md) |
