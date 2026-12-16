@@ -19,10 +19,9 @@ from fastapi import APIRouter, HTTPException, Request, Depends
 from src.auth_helpers import require_user
 from src.constants import COOKBOOK_STATE_FILE, OLLAMA_DEFAULT_PORT
 from src.cookbook_states import (
-    COOKBOOK_STATUS_COMPLETED, COOKBOOK_STATUS_CRASHED, COOKBOOK_STATUS_DONE,
-    COOKBOOK_STATUS_ENDED, COOKBOOK_STATUS_ERROR, COOKBOOK_STATUS_FAILED,
-    COOKBOOK_STATUS_KILLED, COOKBOOK_STATUS_READY, COOKBOOK_STATUS_RUNNING,
-    COOKBOOK_STATUS_STOPPED, COOKBOOK_STATUS_UNKNOWN,
+    COOKBOOK_STATUS_COMPLETED, COOKBOOK_STATUS_DONE, COOKBOOK_STATUS_ERROR,
+    COOKBOOK_STATUS_READY, COOKBOOK_STATUS_RUNNING, COOKBOOK_STATUS_STOPPED,
+    COOKBOOK_STATUS_UNKNOWN, COOKBOOK_TERMINAL_STATUSES,
 )
 from core.optional_json import read_optional_json
 from pydantic import BaseModel
@@ -108,12 +107,12 @@ _READY_WATCHDOG_WAITS_SECONDS = [25, 35, 60, 180]
 # How many ports above the Ollama default to try when picking a free one.
 _OLLAMA_PORT_SEARCH_SPAN = 10
 # GPU probes: default command timeout, and the free-memory fraction below
-# which a GPU is reported busy, per probe path.
+# which a GPU is reported busy, per backend. Both Apple probe paths measure
+# available unified memory, so they share one threshold.
 _GPU_QUERY_TIMEOUT_SECONDS = 8
 _AMD_BUSY_FREE_FRACTION = 0.85
 _APPLE_BUSY_FREE_FRACTION = 0.2
 _NVIDIA_BUSY_FREE_FRACTION = 0.5
-_APPLE_FALLBACK_BUSY_FREE_FRACTION = 0.5
 # Short-lived response caches.
 _STATE_GET_CACHE_SECONDS = 1.5
 _TASKS_STATUS_CACHE_SECONDS = 2.0
@@ -2930,7 +2929,8 @@ def setup_cookbook_routes() -> APIRouter:
                  "processes": [{"pid": int, "name": str, "used_mb": int}, ...]
                 }, ...
             ]}
-        `busy` is True when free_mb/total_mb < 0.5.
+        `busy` is True when free_mb/total_mb is below the backend's
+        *_BUSY_FREE_FRACTION (0.5 for NVIDIA, 0.2 for Apple unified memory).
         """
         require_admin(request)
         host = validate_remote_host(host)
@@ -3029,7 +3029,7 @@ def setup_cookbook_routes() -> APIRouter:
                             "total_mb": max(0, total_mb),
                             "used_mb": used_mb,
                             "util_pct": 0,
-                            "busy": bool(total_mb and (free_mb / total_mb) < _APPLE_FALLBACK_BUSY_FREE_FRACTION),
+                            "busy": bool(total_mb and (free_mb / total_mb) < _APPLE_BUSY_FREE_FRACTION),
                             "processes": [],
                             "backend": "metal",
                             "source": "apple-metal",
@@ -4268,9 +4268,7 @@ def setup_cookbook_routes() -> APIRouter:
                     and bool(full_snapshot)
                     and _parse_serve_phase(full_snapshot, task_type).get("status") == COOKBOOK_STATUS_READY
                 )
-                _persisted_terminal = _task_status in {COOKBOOK_STATUS_STOPPED, COOKBOOK_STATUS_DONE, COOKBOOK_STATUS_COMPLETED,
-                                    COOKBOOK_STATUS_CRASHED, COOKBOOK_STATUS_ERROR, COOKBOOK_STATUS_FAILED,
-                                    COOKBOOK_STATUS_ENDED, COOKBOOK_STATUS_KILLED} and not _persisted_serve_ready
+                _persisted_terminal = _task_status in COOKBOOK_TERMINAL_STATUSES and not _persisted_serve_ready
                 if _persisted_terminal:
                     is_alive = False
                     # Keep the persisted output_tail for the UI — it's

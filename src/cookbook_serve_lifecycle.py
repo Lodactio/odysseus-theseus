@@ -21,10 +21,7 @@ from pathlib import Path
 import httpx
 from core.constants import internal_api_base
 from src.constants import COOKBOOK_STATE_FILE
-from src.cookbook_states import (
-    COOKBOOK_STATUS_CRASHED, COOKBOOK_STATUS_ENDED, COOKBOOK_STATUS_KILLED,
-    COOKBOOK_STATUS_STOPPED,
-)
+from src.cookbook_states import COOKBOOK_STATUS_STOPPED, COOKBOOK_TERMINAL_STATUSES
 
 logger = logging.getLogger(__name__)
 
@@ -146,7 +143,7 @@ async def _tick() -> None:
             continue
         if stop_at > now_ms:
             continue
-        if (t.get("status") or "").lower() in {COOKBOOK_STATUS_STOPPED, COOKBOOK_STATUS_ENDED, COOKBOOK_STATUS_KILLED, COOKBOOK_STATUS_CRASHED}:
+        if (t.get("status") or "").lower() in COOKBOOK_TERMINAL_STATUSES:
             continue
         sid = t.get("sessionId") or t.get("id")
         if not sid:
