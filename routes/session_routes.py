@@ -11,6 +11,7 @@ import logging
 
 from core.session_manager import SessionManager
 from core.models import ChatMessage
+from src.llm_timeouts import background_llm_timeout
 from src.request_models import SessionResponse
 from core.database import Session as DbSession, SessionLocal, Document, GalleryImage, utcnow_naive
 from src.auth_helpers import (
@@ -1342,7 +1343,7 @@ def setup_session_routes(
                 temperature=_COMPACT_TEMPERATURE,
                 max_tokens=_COMPACT_MAX_TOKENS,
                 headers=headers,
-                timeout=_COMPACT_TIMEOUT_SECONDS,
+                timeout=background_llm_timeout(_COMPACT_TIMEOUT_SECONDS, url),
                 reasoning_effort=effort_for_call(url, model, owner, session),
             )
         except Exception as e:
@@ -1597,7 +1598,7 @@ def setup_session_routes(
                 resolve_task_candidates(fallback_url=url, fallback_model=model,
                                         fallback_headers=headers, owner=user),
                 [{"role": "user", "content": prompt}],
-                temperature=_MERGE_TEMPERATURE, max_tokens=_MERGE_MAX_TOKENS, timeout=_MERGE_TIMEOUT_SECONDS,
+                temperature=_MERGE_TEMPERATURE, max_tokens=_MERGE_MAX_TOKENS, timeout=background_llm_timeout(_MERGE_TIMEOUT_SECONDS, url),
                 reasoning_effort=effort_for_call(url, model, user))
             logger.info(f"Auto-sort raw response ({len(raw)} chars): {raw[:300]}")
             # Extract JSON from response — handle markdown fences, leading text,

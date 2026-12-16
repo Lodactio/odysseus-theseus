@@ -14,6 +14,7 @@ import logging
 import uuid
 from typing import Dict, Optional
 
+from src.llm_timeouts import background_llm_timeout
 from src.ai_interaction import get_session_manager, _resolve_model, AI_CHAT_TIMEOUT
 
 logger = logging.getLogger(__name__)
@@ -250,7 +251,7 @@ async def send_to_session(content: str, session_id: Optional[str] = None, owner:
         response = await llm_call_async(
             sess.endpoint_url, sess.model, context,
             headers=sess.headers,
-            timeout=AI_CHAT_TIMEOUT,
+            timeout=background_llm_timeout(AI_CHAT_TIMEOUT, sess.endpoint_url),
         )
 
         # Save both messages to session

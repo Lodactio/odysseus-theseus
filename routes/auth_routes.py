@@ -15,6 +15,7 @@ from pathlib import Path
 
 from core.atomic_io import atomic_write_json, atomic_write_text
 from core.auth import AuthManager, RESERVED_USERNAMES, SetAdminResult, TOKEN_TTL, username_error
+from src.llm_timeouts import background_llm_timeout
 from src.agent_runtime.budgets import MAX_CONFIGURABLE_AGENT_ROUNDS, MIN_AGENT_ROUNDS
 from src.constants import DEEP_RESEARCH_DIR, MEMORY_FILE, PASSWORD_MIN_LENGTH, SKILLS_DIR
 from src.auth_helpers import _auth_disabled, is_delegated_credential
@@ -1546,6 +1547,7 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
             style = await llm_call_async(
                 url, model, messages, headers=headers, max_tokens=700, temperature=0.2,
                 thinking_mode="off",
+                timeout=background_llm_timeout(url=url),
             )
             style = re.sub(r"<think>[\s\S]*?</think>", "", str(style or ""), flags=re.I).strip()
             # Some endpoints ignore the no-thinking flag and print a visible

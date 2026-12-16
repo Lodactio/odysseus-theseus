@@ -219,7 +219,8 @@ _BROAD_WEB_ANSWER_MIN_WORDS = 80
 _SUBSTANTIVE_FETCH_MIN_WORDS = 80
 # Minimum spec-router probability for answering directly (env ODYSSEUS_SPEC_DIRECT_MIN_P).
 _SPEC_DIRECT_MIN_P = 0.9
-# Provider HTTP timeouts.
+# Provider HTTP read timeouts: floors for the agent_stream_timeout_seconds
+# setting, which wins when it is longer.
 _NATIVE_READ_TIMEOUT_SECONDS = 600
 _INTERACTIVE_READ_TIMEOUT_SECONDS = 90
 _PREVIEW_CONNECT_TIMEOUT_SECONDS = 10
@@ -2244,7 +2245,9 @@ def document_suggestions_event(result, *, failed=False):
 
 def preview_http_timeout(*, native_workspace_enabled=False):
     """Allow long multimodal generations without weakening interactive turns."""
-    read_timeout = _NATIVE_READ_TIMEOUT_SECONDS if native_workspace_enabled else _INTERACTIVE_READ_TIMEOUT_SECONDS
+    from src.llm_timeouts import stream_read_timeout
+    floor = _NATIVE_READ_TIMEOUT_SECONDS if native_workspace_enabled else _INTERACTIVE_READ_TIMEOUT_SECONDS
+    read_timeout = stream_read_timeout(floor)
     return httpx.Timeout(read_timeout, connect=_PREVIEW_CONNECT_TIMEOUT_SECONDS)
 
 

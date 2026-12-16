@@ -11,6 +11,7 @@ import subprocess
 import tempfile
 from typing import List, Dict, Any
 
+from src.llm_timeouts import background_llm_timeout
 from src.llm_core import llm_call
 
 logger = logging.getLogger(__name__)
@@ -488,7 +489,7 @@ def analyze_image_with_vl_result(image_path: str, owner: str | None = None) -> d
         last_err = None
         for i, (_url, _model, _headers) in enumerate([c for c in _vl_candidates if c and c[0] and c[1]]):
             try:
-                description = llm_call(_url, _model, vl_messages, headers=_headers, timeout=_VISION_TIMEOUT_SECONDS)
+                description = llm_call(_url, _model, vl_messages, headers=_headers, timeout=background_llm_timeout(_VISION_TIMEOUT_SECONDS, _url))
                 logger.info("VL analysis complete with model %s", _model)
                 return {"text": description, "model": _model}
             except Exception as e:

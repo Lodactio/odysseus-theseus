@@ -34,6 +34,7 @@ def _strip_list_prefix(text: str) -> str:
 
 from services.memory import MemoryManager, MemoryStoreUnreadable
 from core.session_manager import SessionManager
+from src.llm_timeouts import background_llm_timeout
 from src.request_models import MemoryAddRequest
 from core.database import SessionLocal
 from src.llm_core import llm_call_async
@@ -485,6 +486,7 @@ def setup_memory_routes(memory_manager: MemoryManager, session_manager: SessionM
                 temperature=_LLM_TEMPERATURE,
                 max_tokens=_IMPORT_MAX_TOKENS,
                 headers=headers,
+                timeout=background_llm_timeout(url=endpoint_url),
                 reasoning_effort=effort_for_call(endpoint_url, model, user, sess),
             )
 

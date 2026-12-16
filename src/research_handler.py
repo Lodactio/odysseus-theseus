@@ -15,6 +15,7 @@ import time
 from pathlib import Path
 from typing import Optional, Dict
 
+from src.llm_timeouts import quick_llm_timeout
 from src.research_utils import strip_thinking, is_low_quality
 from src.constants import DEEP_RESEARCH_DIR
 from src.settings import DEFAULT_SETTINGS
@@ -1080,7 +1081,7 @@ class ResearchHandler:
                 temperature=0,
                 max_tokens=_PROBE_MAX_TOKENS,
                 headers=headers,
-                timeout=_PROBE_TIMEOUT_SECONDS,
+                timeout=quick_llm_timeout(_PROBE_TIMEOUT_SECONDS, endpoint),
                 max_retries=1,
             )
             logger.info(f"Endpoint probe OK: {model}")

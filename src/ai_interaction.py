@@ -22,6 +22,7 @@ import uuid
 import time
 from typing import Any, Awaitable, Callable, Dict, Optional, Tuple
 
+from src.llm_timeouts import background_llm_timeout
 from src.constants import GENERATED_IMAGES_DIR
 from src.memory import MemoryStoreUnreadable
 from src.flag_values import TRUTHY_VALUES, TRUTHY_VALUES_WITH_ENABLE
@@ -315,7 +316,7 @@ async def do_pipeline(content: str, session_id: Optional[str] = None, owner: Opt
             ]
 
             response = await llm_call_async(
-                url, model, messages, headers=headers, timeout=AI_CHAT_TIMEOUT
+                url, model, messages, headers=headers, timeout=background_llm_timeout(AI_CHAT_TIMEOUT, url)
             )
 
             step_outputs.append({

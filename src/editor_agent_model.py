@@ -28,6 +28,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import httpx
 
+from src.llm_timeouts import background_llm_timeout, quick_llm_timeout
 from src.model_customization import apply_sampling
 
 logger = logging.getLogger(__name__)
@@ -269,7 +270,7 @@ async def _resolve_model(base: str, requested: str, fallback: str) -> str:
     return requested or fallback
 
 
-async def caption_image(data_url: str, owner: Optional[str] = None, timeout: float = _GENERATION_TIMEOUT_SECONDS) -> Optional[str]:
+async def caption_image(data_url: str, owner: Optional[str] = None, timeout: Optional[float] = None) -> Optional[str]:
     if not isinstance(data_url, str) or not data_url.startswith("data:image/"):
         return None
     messages = [
@@ -285,6 +286,8 @@ async def caption_image(data_url: str, owner: Optional[str] = None, timeout: flo
     if not base:
         return None
     model = await _resolve_model(base, caption_model(), local_model())
+    if timeout is None:
+        timeout = background_llm_timeout(_GENERATION_TIMEOUT_SECONDS, base)
     return await _post_chat(base, model, messages, None, timeout, max_tokens=_CAPTION_MAX_TOKENS)
 
 
@@ -309,7 +312,7 @@ async def self_check(
     prompt: str,
     model: Optional[str] = None,
     owner: Optional[str] = None,
-    timeout: float = _SELF_CHECK_TIMEOUT_SECONDS,
+    timeout: Optional[float] = None,
 ) -> Dict[str, Any]:
     """Same-origin VL self-check: compare BEFORE vs AFTER against the intent.
 
@@ -339,6 +342,8 @@ async def self_check(
             {"type": "image_url", "image_url": {"url": after}},
         ],
     }]
+    if timeout is None:
+        timeout = quick_llm_timeout(_SELF_CHECK_TIMEOUT_SECONDS, base)
     text = await _post_chat(base, mdl, messages, None, timeout, max_tokens=_SELF_CHECK_MAX_TOKENS)
     if not text:
         return {"done": True, "issues": [], "retry_hint": "",
@@ -604,7 +609,7 @@ async def plan_with_editor_agent(
     messages: List[dict],
     owner: Optional[str] = None,
     override: Optional[str] = None,
-    timeout: float = _GENERATION_TIMEOUT_SECONDS,
+    timeout: Optional[float] = None,
     response_format: Optional[dict] = None,
 ) -> Optional[Tuple[str, str, str]]:
     """Return (raw_plan_text, model_used, source) or None.
@@ -627,21 +632,22 @@ async def plan_with_editor_agent(
         is_local = cand["source"] == "local" or str(base).rstrip("/") in _local
         rf = response_format if (response_format and is_local) else None
         extra = {"response_format": rf} if rf else {}
+        call_timeout = timeout if timeout is not None else background_llm_timeout(_GENERATION_TIMEOUT_SECONDS, base)
         if has_img:
-            raw = await _post_chat(base, model, messages, headers, timeout, **extra)
+            raw = await _post_chat(base, model, messages, headers, call_timeout, **extra)
             if raw:
                 return raw, model, cand["source"]
             if caption is None and image:
                 caption = await caption_image(image, owner)
             if caption:
                 raw = await _post_chat(
-                    base, model, _with_caption(text_messages, caption), headers, timeout, **extra,
+                    base, model, _with_caption(text_messages, caption), headers, call_timeout, **extra,
                 )
                 if raw:
                     return raw, model, cand["source"] + "+caption"
         else:
             raw = await _post_chat(
-                base, model, text_messages, headers, timeout, **extra
+                base, model, text_messages, headers, call_timeout, **extra
             )
             if raw:
                 return raw, model, cand["source"]

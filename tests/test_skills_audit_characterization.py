@@ -380,13 +380,14 @@ async def test_review_failure_schema_and_transcript_tail(monkeypatch):
     assert 'm' * 4001 not in seen[0][1]['content']
 
 
+# Timeouts: the old 120 s and 90 s are floors under background_llm_timeout_seconds (180).
 @pytest.mark.parametrize('name, raw, expected, tokens, timeout', [
     ('_eval_skill_necessity', '<think>x</think>{"necessary":false,"redundant_with":["demo"],"reason":"duplicate",}',
-     {'necessary': False, 'redundant_with': ['demo'], 'reason': 'duplicate'}, 8192, 120),
+     {'necessary': False, 'redundant_with': ['demo'], 'reason': 'duplicate'}, 8192, 180),
     ('_eval_skill_retrieval_precision', '{"ok":false,"summary":"broad","issues":["metadata: retrieval: narrow"]}',
-     {'ok': False, 'summary': 'broad', 'issues': ['metadata: retrieval: narrow']}, 4096, 90),
-    ('_eval_skill_necessity', '<think>unfinished', None, 8192, 120),
-    ('_eval_skill_retrieval_precision', '[]', None, 4096, 90),
+     {'ok': False, 'summary': 'broad', 'issues': ['metadata: retrieval: narrow']}, 4096, 180),
+    ('_eval_skill_necessity', '<think>unfinished', None, 8192, 180),
+    ('_eval_skill_retrieval_precision', '[]', None, 4096, 180),
 ])
 async def test_advisory_schema_budget_and_owner(monkeypatch, name, raw, expected, tokens, timeout):
     async def call(*args, **kwargs):

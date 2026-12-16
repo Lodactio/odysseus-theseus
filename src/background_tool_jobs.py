@@ -6,13 +6,15 @@ import re
 import uuid
 
 from core import database
+from src.llm_timeouts import background_llm_timeout
 from src.prompt_security import untrusted_context_message
 
 logger = logging.getLogger(__name__)
 
 
 _MAX_REPORT_EXCERPT_CHARS = 18000
-# Background job summary call.
+# Background job summary call. The LLM timeout is a floor for
+# background_llm_timeout_seconds; the outer wait keeps the 15 s margin above it.
 _SUMMARY_TIMEOUT_SECONDS = 75
 _SUMMARY_MAX_TOKENS = 700
 _SUMMARY_LLM_TIMEOUT_SECONDS = 60
@@ -35,13 +37,20 @@ def background_result_context(metadata):
 
 
 class BackgroundToolJobs:
-    def __init__(self, *, is_busy, summarize=None, session_manager=None, research_handler=None, summary_timeout=_SUMMARY_TIMEOUT_SECONDS):
+    def __init__(self, *, is_busy, summarize=None, session_manager=None, research_handler=None, summary_timeout=None):
         self.is_busy = is_busy
         self.summarize = summarize or self._summarize
         self.session_manager = session_manager
         self.research_handler = research_handler
         self.summary_timeout = summary_timeout
         self._lock = asyncio.Lock()
+
+    def _summary_wait_seconds(self, session) -> float:
+        """Outer wait for one summary: the LLM call's timeout plus the old margin."""
+        if self.summary_timeout is not None:
+            return self.summary_timeout
+        llm = background_llm_timeout(_SUMMARY_LLM_TIMEOUT_SECONDS, getattr(session, "endpoint_url", None))
+        return llm + (_SUMMARY_TIMEOUT_SECONDS - _SUMMARY_LLM_TIMEOUT_SECONDS)
 
     def register(self, job_id, session_id, owner, tool, query, rounds):
         if not re.fullmatch(r'[A-Za-z0-9_-]+', job_id):
@@ -124,7 +133,7 @@ class BackgroundToolJobs:
             [{'role': 'system', 'content': instruction},
              *background_result_context({'background_tool_result': payload}),
              {'role': 'user', 'content': 'Discuss the completed research: ' + payload['query']}],
-            headers=headers, temperature=0, max_tokens=_SUMMARY_MAX_TOKENS, timeout=_SUMMARY_LLM_TIMEOUT_SECONDS, max_retries=1,
+            headers=headers, temperature=0, max_tokens=_SUMMARY_MAX_TOKENS, timeout=background_llm_timeout(_SUMMARY_LLM_TIMEOUT_SECONDS, session.endpoint_url), max_retries=1,
             thinking_mode='off', workload='background', session_id=session.id)
 
     async def tick(self):
@@ -160,7 +169,7 @@ class BackgroundToolJobs:
                             summary = payload['report']
                         else:
                             try:
-                                summary = await asyncio.wait_for(self.summarize(session, payload), timeout=self.summary_timeout)
+                                summary = await asyncio.wait_for(self.summarize(session, payload), timeout=self._summary_wait_seconds(session))
                             except Exception:
                                 logger.warning('Background result summary unavailable for job %s', job_id)
                                 summary = 'Research finished, but I could not generate its chat summary. The report is available below.'

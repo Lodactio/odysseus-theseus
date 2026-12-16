@@ -23,6 +23,7 @@ itself wasn't confident about.
 """
 from __future__ import annotations
 
+from src.llm_timeouts import background_llm_timeout, quick_llm_timeout
 import asyncio
 from contextlib import aclosing
 from contextvars import ContextVar
@@ -309,7 +310,7 @@ async def _call_teacher(teacher_model_spec: str, prompt: str,
                 {"role": "user", "content": prompt},
             ],
             headers=headers,
-            timeout=_TEACHER_TIMEOUT_SECONDS,
+            timeout=background_llm_timeout(_TEACHER_TIMEOUT_SECONDS, url),
         )
     except Exception as e:
         logger.warning(f"teacher call failed: {e}")
@@ -480,7 +481,7 @@ async def evaluate_turn_llm(
             url, model,
             [{"role": "user", "content": prompt}],
             headers=headers,
-            timeout=_EVALUATE_TIMEOUT_SECONDS,
+            timeout=quick_llm_timeout(_EVALUATE_TIMEOUT_SECONDS, url),
         )
         if response:
             cleaned_response = response.strip().strip("'\"").lower()

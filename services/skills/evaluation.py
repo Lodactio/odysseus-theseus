@@ -4,6 +4,7 @@ import logging
 import re
 from typing import Optional
 
+from src.llm_timeouts import background_llm_timeout
 from src.text_helpers import strip_closed_think_blocks
 from src.utility_effort import effort_for_call
 
@@ -245,7 +246,7 @@ async def evaluate_run(skill_md: str, task: str, transcript: str,
                 # room to emit the JSON afterwards (reasoning tokens come out of
                 # this same cap; the server clamps to its own max).
                 url, model, msgs,
-                temperature=_JUDGE_TEMPERATURE, max_tokens=_JUDGE_MAX_TOKENS, headers=headers, timeout=_JUDGE_TIMEOUT_SECONDS,
+                temperature=_JUDGE_TEMPERATURE, max_tokens=_JUDGE_MAX_TOKENS, headers=headers, timeout=background_llm_timeout(_JUDGE_TIMEOUT_SECONDS, url),
                 workload=workload,
                 reasoning_effort=_effort_for_call(url, model, owner),
             )
@@ -302,7 +303,7 @@ async def evaluate_necessity(skill_md: str, others: list, url: str, model: str,
         raw = await _llm_call(
             url, model,
             [{"role": "system", "content": sys_prompt}, {"role": "user", "content": user_msg}],
-            temperature=_JUDGE_TEMPERATURE, max_tokens=_RUBRIC_MAX_TOKENS, headers=headers, timeout=_RUBRIC_TIMEOUT_SECONDS,
+            temperature=_JUDGE_TEMPERATURE, max_tokens=_RUBRIC_MAX_TOKENS, headers=headers, timeout=background_llm_timeout(_RUBRIC_TIMEOUT_SECONDS, url),
             workload=workload,
             reasoning_effort=_effort_for_call(url, model, owner),
         )
@@ -397,7 +398,7 @@ async def evaluate_retrieval_precision(skill_md: str, others: list,
         raw = await _llm_call(
             url, model,
             [{"role": "system", "content": sys_prompt}, {"role": "user", "content": user_msg}],
-            temperature=_JUDGE_TEMPERATURE, max_tokens=_QUICK_CHECK_MAX_TOKENS, headers=headers, timeout=_QUICK_CHECK_TIMEOUT_SECONDS,
+            temperature=_JUDGE_TEMPERATURE, max_tokens=_QUICK_CHECK_MAX_TOKENS, headers=headers, timeout=background_llm_timeout(_QUICK_CHECK_TIMEOUT_SECONDS, url),
             workload=workload,
             reasoning_effort=_effort_for_call(url, model, owner),
         )
@@ -459,7 +460,7 @@ async def improve_markdown(skill_md: str, verdict: dict, transcript: str, url, m
         raw = await _llm_call(url, model,
                                    [{"role": "system", "content": sys_prompt},
                                     {"role": "user", "content": user_msg}],
-                                   temperature=_REVISION_TEMPERATURE, max_tokens=_REVISION_MAX_TOKENS, headers=headers, timeout=_JUDGE_TIMEOUT_SECONDS,
+                                   temperature=_REVISION_TEMPERATURE, max_tokens=_REVISION_MAX_TOKENS, headers=headers, timeout=background_llm_timeout(_JUDGE_TIMEOUT_SECONDS, url),
                                    workload=workload,
                                    reasoning_effort=_effort_for_call(url, model, owner))
     except Exception as e:

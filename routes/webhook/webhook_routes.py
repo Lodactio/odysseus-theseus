@@ -9,6 +9,7 @@ from fastapi import APIRouter, HTTPException, Request, Form
 from pydantic import BaseModel, Field
 
 from core.database import SessionLocal, Webhook, ModelEndpoint
+from src.llm_timeouts import background_llm_timeout
 from src.auth_helpers import owner_filter
 from src.url_security import validate_public_http_url
 from src.webhook_manager import WebhookManager, validate_webhook_url, validate_events
@@ -385,7 +386,7 @@ def setup_webhook_routes(
 
         reply = await llm_call_async(
             sess.endpoint_url, sess.model, messages,
-            headers=sess.headers, timeout=_RUN_TIMEOUT_SECONDS,
+            headers=sess.headers, timeout=background_llm_timeout(_RUN_TIMEOUT_SECONDS, sess.endpoint_url),
         )
         sess.add_message(ChatMessage("assistant", reply))
         session_manager.save_sessions()

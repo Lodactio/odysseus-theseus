@@ -5,6 +5,7 @@ import re
 import time
 from collections import Counter
 from typing import List, Dict, Any, Optional, Tuple
+from src.llm_timeouts import quick_llm_timeout
 from src.chat_helpers import extract_urls
 from src.youtube_handler import is_youtube_url
 from src.search import comprehensive_web_search, fetch_webpage_content
@@ -530,7 +531,7 @@ class ChatProcessor:
                         headers=t_headers,
                         temperature=_SEARCH_QUERY_TEMPERATURE,
                         max_tokens=_SEARCH_QUERY_MAX_TOKENS,
-                        timeout=_SEARCH_QUERY_TIMEOUT_SECONDS,
+                        timeout=quick_llm_timeout(_SEARCH_QUERY_TIMEOUT_SECONDS, t_url),
                         thinking_mode="off",
                     )
                     # Models without a reasoning parser put thinking in the content.

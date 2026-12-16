@@ -118,10 +118,17 @@ def test_native_visual_evidence_packs_every_frame_within_three_images():
     assert observed == set(colors)
 
 
-def test_native_multimodal_stream_gets_long_read_timeout_only_in_native_mode():
+def test_native_multimodal_stream_gets_long_read_timeout_only_in_native_mode(monkeypatch):
+    import src.llm_timeouts as llm_timeouts
+    # A short agent_stream_timeout_seconds leaves the old floors in place.
+    monkeypatch.setattr(llm_timeouts, "agent_stream_timeout_seconds", lambda: 30)
     assert preview_http_timeout().read == 90
     assert preview_http_timeout(native_workspace_enabled=True).read == 600
     assert preview_http_timeout(native_workspace_enabled=True).connect == 10
+    # A longer setting wins on both paths.
+    monkeypatch.setattr(llm_timeouts, "agent_stream_timeout_seconds", lambda: 900)
+    assert preview_http_timeout().read == 900
+    assert preview_http_timeout(native_workspace_enabled=True).read == 900
 
 
 def test_malformed_tool_arguments_are_safe_in_provider_history():

@@ -10,6 +10,7 @@ import logging
 import re
 from typing import Any, Dict, List, Optional
 
+from src.llm_timeouts import quick_llm_timeout
 from src.model_context import estimate_text_tokens, get_context_length, estimate_tokens
 from src.llm_core import llm_call_async
 from src.endpoint_resolver import resolve_endpoint
@@ -773,7 +774,7 @@ async def maybe_compact(
             temperature=_COMPACT_TEMPERATURE,
             max_tokens=SUMMARY_MAX_TOKENS,
             headers=compact_headers,
-            timeout=_COMPACT_TIMEOUT_SECONDS,
+            timeout=quick_llm_timeout(_COMPACT_TIMEOUT_SECONDS, compact_url),
             reasoning_effort=effort_for_call(compact_url, compact_model, owner, session),
         )
     except Exception as e:

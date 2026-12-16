@@ -42,6 +42,7 @@ from email.mime.multipart import MIMEMultipart
 from starlette.concurrency import run_in_threadpool
 from fastapi import APIRouter, Query, UploadFile, File, BackgroundTasks, HTTPException, Depends, Request, Response
 from fastapi.responses import FileResponse, StreamingResponse
+from src.llm_timeouts import background_llm_timeout, first_candidate_url
 from src.constants import DATA_DIR, DEFAULT_IMAP_PORT, DEFAULT_SMTP_PORT
 from src import shutdown as _shutdown
 from src.path_confinement import confine
@@ -6912,7 +6913,7 @@ def setup_email_routes():
                 ],
                 temperature=_TRANSLATE_TEMPERATURE,
                 max_tokens=email_summary_max_tokens(),
-                timeout=_SUMMARY_TIMEOUT_SECONDS,
+                timeout=background_llm_timeout(_SUMMARY_TIMEOUT_SECONDS, first_candidate_url(candidates)),
                 candidate_request_factory=candidate_effort_factory(owner),
             )
             model = candidates[0][1] if candidates else ""
@@ -7209,7 +7210,7 @@ def setup_email_routes():
                         messages=_messages,
                         temperature=email_reply_temperature(),
                         max_tokens=_FAST_REPLY_MAX_TOKENS if fast_reply else _FULL_REPLY_MAX_TOKENS,
-                        timeout=_FAST_REPLY_TIMEOUT_SECONDS if fast_reply else _FULL_REPLY_TIMEOUT_SECONDS,
+                        timeout=background_llm_timeout(_FAST_REPLY_TIMEOUT_SECONDS if fast_reply else _FULL_REPLY_TIMEOUT_SECONDS, first_candidate_url(_candidates)),
                         thinking_mode='off',
                     )
             except Exception as e:
@@ -7243,7 +7244,7 @@ def setup_email_routes():
                             headers=cand_headers,
                             temperature=_RETRY_TEMPERATURE,
                             max_tokens=_FAST_RETRY_MAX_TOKENS if fast_reply else _FULL_RETRY_MAX_TOKENS,
-                            timeout=_FAST_RETRY_TIMEOUT_SECONDS if fast_reply else _FULL_RETRY_TIMEOUT_SECONDS,
+                            timeout=background_llm_timeout(_FAST_RETRY_TIMEOUT_SECONDS if fast_reply else _FULL_RETRY_TIMEOUT_SECONDS, cand_url),
                             max_retries=1,
                             thinking_mode='off',
                         )

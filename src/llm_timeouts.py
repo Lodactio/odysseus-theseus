@@ -192,3 +192,18 @@ def first_token_setting_seconds() -> float:
 def agent_command_timeout_seconds() -> float:
     """Default timeout for the agent's bash and host shell commands."""
     return _number(AGENT_COMMAND_KEY, DEFAULT_AGENT_COMMAND_SECONDS, MIN_AGENT_COMMAND_SECONDS, MAX_SECONDS)
+
+
+def first_candidate_url(candidates) -> str | None:
+    """URL of the first ``(url, model, headers)`` candidate of a fallback chain.
+
+    Fallback chains try their candidates in order; the first one decides
+    whether the call counts as local.
+    """
+    try:
+        for candidate in candidates or ():
+            if candidate and candidate[0]:
+                return str(candidate[0])
+    except Exception:
+        return None
+    return None

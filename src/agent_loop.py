@@ -21,6 +21,7 @@ import shlex
 import shutil
 import time
 import hashlib
+from src.llm_timeouts import background_llm_timeout
 from src.web_recovery import WebRecoveryBudget
 from itertools import count
 from datetime import date, datetime, timedelta
@@ -17142,7 +17143,7 @@ async def _run_verifier_subagent(
         raw = await llm_call_async(
             url=endpoint_url, model=model,
             messages=[{"role": "user", "content": prompt}],
-            headers=headers, temperature=_VERIFIER_TEMPERATURE, max_tokens=_VERIFIER_MAX_TOKENS, timeout=_VERIFIER_TIMEOUT_SECONDS,
+            headers=headers, temperature=_VERIFIER_TEMPERATURE, max_tokens=_VERIFIER_MAX_TOKENS, timeout=background_llm_timeout(_VERIFIER_TIMEOUT_SECONDS, endpoint_url),
         )
     except Exception as e:
         logger.warning(f"[agent] verifier subagent failed: {e}")

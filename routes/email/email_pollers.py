@@ -29,6 +29,7 @@ from datetime import datetime
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
 
+from src.llm_timeouts import background_llm_timeout
 from src.prompt_security import UNTRUSTED_CONTEXT_POLICY, untrusted_context_message
 from src.task_endpoint import resolve_task_candidates, task_llm_call_async
 
@@ -1146,7 +1147,7 @@ async def _auto_summarize_pass_single(days_back: int = 1, account_id: str | None
                             messages=reply_messages,
                             fallback_url=url, fallback_model=model, fallback_headers=headers,
                             owner=account_owner or None,
-                            temperature=email_reply_temperature(), max_tokens=_REPLY_MAX_TOKENS, timeout=_REPLY_TIMEOUT_SECONDS,
+                            temperature=email_reply_temperature(), max_tokens=_REPLY_MAX_TOKENS, timeout=background_llm_timeout(_REPLY_TIMEOUT_SECONDS, url),
                             reasoning_effort="",
                         )
                         require_current_owner()
@@ -1236,7 +1237,7 @@ async def _auto_summarize_pass_single(days_back: int = 1, account_id: str | None
                                 ],
                                 fallback_url=url, fallback_model=model, fallback_headers=headers,
                                 owner=account_owner or None,
-                                temperature=_CALENDAR_TEMPERATURE, max_tokens=_CALENDAR_MAX_TOKENS, timeout=_CALENDAR_TIMEOUT_SECONDS,
+                                temperature=_CALENDAR_TEMPERATURE, max_tokens=_CALENDAR_MAX_TOKENS, timeout=background_llm_timeout(_CALENDAR_TIMEOUT_SECONDS, url),
                             )
                             _raw_original = cal_extract or ""
                             cal_extract = _strip_think(_raw_original)
@@ -1404,7 +1405,7 @@ async def _auto_summarize_pass_single(days_back: int = 1, account_id: str | None
                             messages=payload["messages"],
                             fallback_url=url, fallback_model=model, fallback_headers=headers,
                             owner=account_owner or None,
-                            temperature=0, max_tokens=_URGENCY_MAX_TOKENS, timeout=_URGENCY_TIMEOUT_SECONDS,
+                            temperature=0, max_tokens=_URGENCY_MAX_TOKENS, timeout=background_llm_timeout(_URGENCY_TIMEOUT_SECONDS, url),
                         )
                         require_current_owner()
                         urg_raw = _strip_think(urg_raw or "")
@@ -1549,7 +1550,7 @@ async def _auto_summarize_pass_single(days_back: int = 1, account_id: str | None
                             ],
                             fallback_url=url, fallback_model=model, fallback_headers=headers,
                             owner=account_owner or None,
-                            temperature=_SPAM_TEMPERATURE, max_tokens=_SPAM_MAX_TOKENS, timeout=_SPAM_TIMEOUT_SECONDS,
+                            temperature=_SPAM_TEMPERATURE, max_tokens=_SPAM_MAX_TOKENS, timeout=background_llm_timeout(_SPAM_TIMEOUT_SECONDS, url),
                         )
                         require_current_owner()
                         raw_out = _strip_think((raw_out or "").strip())
