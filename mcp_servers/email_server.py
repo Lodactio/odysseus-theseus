@@ -38,11 +38,11 @@ from src.email_mime import decode_text_part as _decode_text_part
 server = Server("email")
 EMAIL_SOCKET_TIMEOUT = float(os.environ.get("EMAIL_SOCKET_TIMEOUT", "20"))
 from src.constants import DATA_DIR as _DATA_DIR, APP_DB, EMAIL_CACHE_DB, SETTINGS_FILE as _SETTINGS_FILE, MAIL_ATTACHMENTS_DIR, DEFAULT_IMAP_PORT, DEFAULT_SMTP_PORT
+DATA_DIR = Path(_DATA_DIR)
 try:
     from src.constants import SCHEDULED_EMAILS_DB
 except Exception:
     SCHEDULED_EMAILS_DB = str(DATA_DIR / "scheduled_emails.db")
-DATA_DIR = Path(_DATA_DIR)
 
 
 # Default number of emails returned by the list and search tools (also their schema default).
