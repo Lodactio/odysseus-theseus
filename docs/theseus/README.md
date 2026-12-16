@@ -6,6 +6,7 @@ This directory contains fork-specific engineering knowledge. Inherited Odysseus 
 | --- | --- |
 | [EXECUTION_PLAN.md](EXECUTION_PLAN.md) | Project objectives and migration milestones |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | Source-verified architecture and contracts |
+| [CONFIGURATION.md](CONFIGURATION.md) | Settings Theseus adds or changes, with defaults |
 | [PROGRESS.md](PROGRESS.md) | Milestones, outstanding work and evidence |
 | [decisions/](decisions/) | Architectural decisions and their rationale |
 | [research/](research/) | Integration and technical research |

@@ -18,4 +18,6 @@ Theseus-specific documentation lives in [docs/theseus/](docs/theseus/), separate
 
 Use the applicable KASE (Knowledge-Accumulating Software Engineering) skill when available. Magic Begone, documentation reconciliation and architectural conformance are independent maintenance passes, not mandatory steps during feature implementation.
 
+When a change adds or alters user-facing behaviour, update the "Differences from upstream Odysseus" section of [README.md](README.md) in the same PR, listing only merged work, and document any new setting in [docs/theseus/CONFIGURATION.md](docs/theseus/CONFIGURATION.md).
+
 For upstream contributions, follow [CONTRIBUTING.md](CONTRIBUTING.md). The Theseus integration branch is `dev`.

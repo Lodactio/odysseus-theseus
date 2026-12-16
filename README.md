@@ -2,19 +2,19 @@
   <img src="assets/branding/odysseus-wordmark.png" alt="Odysseus" width="238">
 </p>
 
+<h1 align="center">Odysseus-Theseus</h1>
+
 <p align="center">
-  A self-hosted AI workspace for chat, agents, research, documents, email, notes, calendar, and local model workflows.
+  A self-hosted AI workspace for chat, agents, research, documents, email, notes, calendar, and local model workflows.<br>
+  A fork of <a href="https://github.com/odysseus-dev/odysseus">Odysseus</a> that asks each model what it can do instead of assuming.
 </p>
 
 <p align="center">
   <a href="#quick-start">Quick Start</a> ·
+  <a href="#differences-from-upstream-odysseus">What's different</a> ·
   <a href="website/setup.md">Setup Guide</a> ·
-  <a href="CONTRIBUTING.md">Contributing</a> ·
-  <a href="ROADMAP.md">Roadmap</a>
-</p>
-
-<p align="center">
-  <a href="https://repology.org/project/odysseus-ai/versions"><img src="https://repology.org/badge/vertical-allrepos/odysseus-ai.svg" alt="Packaging status"></a>
+  <a href="docs/theseus/CONFIGURATION.md">Theseus settings</a> ·
+  <a href="#development-roadmap">Roadmap</a>
 </p>
 
 <p align="center">
@@ -23,86 +23,205 @@
 
 ---
 
+## What is Odysseus-Theseus?
+
+Odysseus is a self-hosted workspace that puts chat, tool-using agents, deep research, a document editor, email, notes, tasks and a calendar on top of whichever models you run: local servers, cloud APIs, or both.
+
+Theseus is a fork of Odysseus. It keeps every upstream feature and focuses on two things:
+
+- **Today:** making Odysseus behave well across very different models and hardware. Limits that used to be hardcoded (output caps, context sizes, timeouts) now come from the model or from settings you control, and the agent is safer around retries, tools and credentials. See [Differences from upstream Odysseus](#differences-from-upstream-odysseus).
+- **Next:** turning Odysseus into a multi-harness environment, where the native agent is one execution engine among several. That work is planned, not shipped. See [Development roadmap](#development-roadmap).
+
+## Table of Contents
+
+- [What is Odysseus-Theseus?](#what-is-odysseus-theseus)
+- [Quick Start](#quick-start)
+- [Features](#features)
+- [Supported models and providers](#supported-models-and-providers)
+- [Hardware requirements](#hardware-requirements)
+- [Installation and deployment](#installation-and-deployment)
+- [Configuration](#configuration)
+- [Architecture](#architecture)
+- [Differences from upstream Odysseus](#differences-from-upstream-odysseus)
+- [Troubleshooting](#troubleshooting)
+- [Development roadmap](#development-roadmap)
+- [Contributing](#contributing)
+- [Security](#security)
+- [Acknowledgments and licensing](#acknowledgments-and-licensing)
+
 ## Quick Start
 
-> `dev` is the default branch and gets the newest changes first. Use [`main`](https://github.com/odysseus-dev/odysseus/tree/main) if you want the more curated branch.
+> `dev` is the default branch and gets Theseus changes first.
 
 ```bash
-git clone https://github.com/odysseus-dev/odysseus.git
-cd odysseus
+git clone https://github.com/lodactio/odysseus-theseus.git
+cd odysseus-theseus
 cp .env.example .env
 # Set ODYSSEUS_ADMIN_PASSWORD in .env before first boot.
+# Build this fork locally instead of pulling the upstream image:
+echo "ODYSSEUS_IMAGE=odysseus-theseus:local" >> .env
 docker compose up -d --build
 ```
 
-Open `http://localhost:7011` when the containers are healthy. Set `ODYSSEUS_ADMIN_PASSWORD` before first boot when using the standalone dependency image. See the [container startup guide](docs/container-startup.md) for credential retrieval, upgrade preparation and failure recovery.
+Open `http://localhost:7011` when the containers are healthy, log in as `admin`, then add your models under **Settings**.
 
-The compose files pull the official multi-arch image `ghcr.io/odysseus-dev/odysseus` (published by CI on every push to `main` and `dev`) and only build locally if the pull fails — so this also works on hosts without a build toolchain, e.g. as a [Portainer](https://www.portainer.io/) stack.
+> [!IMPORTANT]
+> The compose files default to the upstream image `ghcr.io/odysseus-dev/odysseus`, which does not contain the Theseus changes, and this fork does not publish an image yet. Setting `ODYSSEUS_IMAGE` to a local name, as above, makes Compose build from this checkout every time.
 
-**Production deployments:** pin the immutable tag instead of `:latest`. `:latest` and bare `:X.Y.Z` tags move on every push to `main`, but `:X.Y.Z-<sha>` (e.g. `1.0.2-7c8070f`) always refers to one specific build:
-
-```bash
-ODYSSEUS_IMAGE=ghcr.io/odysseus-dev/odysseus:1.0.2-7c8070f docker compose up -d
-```
-
-Native installs, GPU notes, Windows/macOS instructions, HTTPS, and configuration live in the [setup guide](website/setup.md).
+No Docker? See [native Linux / macOS](website/setup.md#native-linux--macos), [Apple Silicon](website/setup.md#apple-silicon) and [native Windows](website/setup.md#native-windows) in the setup guide. The [container startup guide](docs/container-startup.md) covers credential retrieval, upgrades and failure recovery.
 
 ## Features
 
-- **Chat + Agents** — local/API models, tools, MCP, files, shell, skills, and memory.
-- **Cookbook** — hardware-aware model recommendations, downloads, and serving.
-- **Deep Research** — multi-step web research with source reading and report generation.
-- **Compare** — blind side-by-side model testing and synthesis.
-- **Documents** — writing-first editor with AI edits, suggestions, Markdown, HTML, CSV, and syntax highlighting.
-- **Email** — IMAP/SMTP inbox with triage, tags, summaries, reminders, and reply drafts.
-- **Notes, Tasks + Calendar** — reminders, todos, scheduled agent tasks, and CalDAV sync.
-- **Extras** — gallery/image editor, themes, uploads, web search, presets, sessions, and 2FA.
+- **Chat + Agents**: local and API models, tools, MCP, files, shell, skills and memory.
+- **Cookbook**: hardware-aware model recommendations, downloads and serving.
+- **Deep Research**: multi-step web research with source reading and report generation.
+- **Compare**: blind side-by-side model testing and synthesis.
+- **Documents**: writing-first editor with AI edits, suggestions, Markdown, HTML, CSV and syntax highlighting.
+- **Email**: IMAP/SMTP inbox with triage, tags, summaries, reminders and reply drafts.
+- **Notes, Tasks + Calendar**: reminders, todos, scheduled agent tasks and CalDAV sync.
+- **Extras**: gallery and image editor, themes, uploads, web search, presets, sessions and 2FA.
 
-## Demo
+A hover-to-play tour of the upstream interface lives on the [Odysseus landing page](https://odysseus-dev.github.io/odysseus/).
 
-A full hover-to-play tour lives on the [Odysseus landing page](https://odysseus-dev.github.io/odysseus/). Its source lives under [`website/`](website/).
+## Supported models and providers
+
+Odysseus talks to any OpenAI-compatible endpoint, plus native integrations where a provider needs one. Add endpoints in **Settings**; models are discovered from each endpoint.
+
+- **Local servers:** Ollama, llama.cpp, vLLM, SGLang, LM Studio and other OpenAI-compatible servers. Cookbook can download and serve models for you on local or SSH-reachable machines.
+- **Cloud APIs:** Anthropic, OpenAI, Google, OpenRouter, xAI, Groq, Mistral, DeepSeek, Together, Fireworks, Cerebras, Featherless, NVIDIA, Ollama Cloud, OpenCode Zen and Go, Kimi Code, and others through a custom endpoint.
+- **Subscriptions:** ChatGPT subscription and GitHub Copilot sign-in.
+- **Web search:** SearXNG (bundled with Docker), DuckDuckGo, Brave, Google Programmable Search, Serper, You.com, Tavily, or a custom backend.
+
+Theseus reads each model's maximum output and context window from the endpoint's model catalog where the provider reports them, so new models work at their real limits without a code change. See [Model limits](docs/theseus/CONFIGURATION.md#model-limits-output-reasoning-and-context).
+
+## Hardware requirements
+
+The app itself is light: it runs on a small server or a laptop when your models are remote or in the cloud. Running models locally is the heavy part, and depends on the model, the runtime and your GPU memory.
+
+- **Software:** Docker with Compose, or Python 3.11.5+ for a native install. Cookbook also needs `tmux` for background downloads and serving.
+- **NVIDIA and AMD GPUs:** supported in Docker through GPU overlays. `scripts/check-docker-gpu.sh` diagnoses passthrough. See the "Cookbook, GPU, Ollama, and troubleshooting notes" block under [Apple Silicon](website/setup.md#apple-silicon) in the setup guide.
+- **Apple Silicon:** Docker cannot reach the Metal GPU, so run natively with `./start-macos.sh` for GPU serving through llama.cpp or Ollama. vLLM and SGLang need Linux or WSL2.
+- **First local model on an 8 GB GPU:** start with a GGUF Q4 model on llama.cpp.
+
+Cookbook's hardware fit check (hwfit) recommends models that fit the machine it is serving on.
+
+## Installation and deployment
+
+The [setup guide](website/setup.md) is the full reference. In short:
+
+| Path | Where to read |
+| --- | --- |
+| Docker Compose (recommended) | [Docker](website/setup.md#docker-recommended), with ChromaDB, SearXNG and ntfy bundled |
+| Native Linux / macOS | [Native Linux / macOS](website/setup.md#native-linux--macos) |
+| Apple Silicon with GPU serving | [Apple Silicon](website/setup.md#apple-silicon) |
+| Native Windows | [Native Windows](website/setup.md#native-windows) |
+| HTTPS, LAN, Tailscale or a reverse proxy | [HTTPS + LAN/Tailscale](website/setup.md#https--lantailscale-exposure) and [private or proxied deployments](website/setup.md#private-or-proxied-deployments) |
+| Backups | [Backup & Restore](website/backup-restore.md) |
+
+Docker binds the web UI and bundled services to `127.0.0.1` by default. Set `APP_BIND=0.0.0.0` only when you mean to expose it, and keep authentication on.
+
+## Configuration
+
+Most configuration happens in the app under **Settings**. Use `.env` only for deployment-level values you need before first boot.
+
+| What | Where |
+| --- | --- |
+| Theseus settings: output and context limits, reasoning reserve, timeouts, retries, MCP, tool approval, utility model health | [Theseus settings reference](docs/theseus/CONFIGURATION.md) |
+| Key `.env` variables: ports, binding, auth, database, ChromaDB, upload caps | [Setup guide: Configuration](website/setup.md#configuration) |
+| Every `ODYSSEUS_*` variable with its default | [Configuration reference](website/configuration-reference.md) |
+| Built-in MCP servers | [Setup guide: Built-in MCP servers](website/setup.md#built-in-mcp-servers-optional-setup) |
+| Optional packages (local speech, PDF viewer, Office extraction) | [Optional dependencies](website/setup.md#optional-dependencies) |
+
+All user data lives in `data/` (gitignored).
+
+## Architecture
+
+```
+app.py      FastAPI entry point
+core/       auth, database, middleware, constants
+src/        llm_core, agent_loop, agent_tools, agent_runtime, chat_processor, search/
+routes/     chat, session, document, memory, model … endpoints
+services/   docs, memory, search, hwfit (Cookbook) …
+static/     index.html, app.js and js/ modules (front end)
+mcp_servers/, integrations/, companion/   built-in MCP servers and add-ons
+```
+
+Theseus-specific engineering notes, including the source-verified architecture and the target multi-harness design, are in [docs/theseus/](docs/theseus/README.md).
+
+## Differences from upstream Odysseus
+
+Everything below is merged on `dev`. Upstream features are unchanged unless listed here. Settings are documented in the [Theseus settings reference](docs/theseus/CONFIGURATION.md).
+
+**Model-aware output and context** ([#6](https://github.com/lodactio/odysseus-theseus/pull/6))
+- Maximum output comes from the model's catalog entry instead of fixed caps. Claude replies with no limit set used to stop at 4,096 tokens, native agent rounds at 256 tokens, and agent runs at 4,096 tokens; each now gets the model's real maximum.
+- A reasoning reserve gives thinking models room to think before short answers, so titles, verifiers and summaries no longer come back empty.
+- A context window reported by the server beats the name table. When nothing is reported, a configurable fallback (32,768 tokens) replaces the old 128,000 assumption, and the settings show where each window came from.
+- Input budgets (attachments, retrieved documents, research pages, file reads and others) and tool output scale with the model's context window instead of staying at fixed sizes.
+
+**Configurable limits and timeouts** ([#5](https://github.com/lodactio/odysseus-theseus/pull/5), [#6](https://github.com/lodactio/odysseus-theseus/pull/6))
+- A Timeouts card for request, first-token, stream, quick and background model calls, agent commands and MCP calls, with a multiplier for slower local models.
+- Settings that upstream ignored in some paths are now honoured everywhere: research run time, agent step and tool-call limits, tool output limit and email summary length.
+- New settings for email reply temperature, email summary length, memories per message and artifact finish nudges.
+
+**Non-destructive conversation compaction** ([#8](https://github.com/lodactio/odysseus-theseus/pull/8))
+- Compaction inserts a summary instead of deleting older messages. The model sees the summary; you keep the full transcript in the UI, export, search and recall.
+
+**Utility model health monitoring** ([#8](https://github.com/lodactio/odysseus-theseus/pull/8))
+- Background utility models are tracked per model. Failing models are marked degraded or isolated, tried last until they recover, and reported once per episode. State is available at `GET /api/diagnostics/utility-models`.
+
+**Safer retries and tool execution** ([#8](https://github.com/lodactio/odysseus-theseus/pull/8))
+- Model requests retry with error-aware, jittered backoff. Rate limits wait longer, quota and billing errors are not retried, and nothing is retried once output has started.
+- Failed or timed-out MCP calls are never repeated automatically, because a write could run twice, and every MCP call has a timeout.
+- After the agent reads untrusted content, destructive, admin and email-sending actions need approval on every call. The server enforces this, and you can add more tools to the list.
+- Mermaid diagrams render in strict security mode.
+
+**Credential protection** ([#8](https://github.com/lodactio/odysseus-theseus/pull/8))
+- The agent's file tools cannot read or write cloud, container, package-registry and git credentials, or key and keystore files (`.pem`, `.key`, `.p12`, `.pfx`, `.kdbx`).
+- Logs redact JWTs, private-key blocks, secret-named fields and Authorization, Cookie and API-key headers.
+
+**Behaviour changes to know when switching from upstream**
+- The fallback context window for models that report none is 32,768 tokens instead of 128,000. Raise "Context window when unknown" in Settings if your unreported models are larger.
+- Short calls and agent runs get more output room than before.
+- The agent can no longer read `.pem`, `.key` (including Keynote files) or `.npmrc` files inside projects.
+- `api_call` and `app_api` count as admin calls, so after untrusted content they ask for approval on every call, including reads.
+
+> Maintainers: update this section in any PR that adds or changes user-facing behaviour, and list only what is merged.
+
+## Troubleshooting
+
+| Problem | Where to look |
+| --- | --- |
+| Containers will not start, or you lost the first admin password | [Container startup guide](docs/container-startup.md) |
+| Port in use, macOS AirPlay on 7000, `.env` ignored on Windows, copy buttons blocked over HTTP | [Common self-host traps](website/setup.md#common-self-host-traps-30-second-fixes) |
+| GPU not visible in Docker | `scripts/check-docker-gpu.sh`, then the GPU notes in the [setup guide](website/setup.md#apple-silicon) |
+| Ollama tool calls not firing, or Docker cannot reach Ollama | The Ollama notes in the [setup guide](website/setup.md#apple-silicon) |
+| Embedded ChromaDB fails | [`chromadb-client` conflicts](website/setup.md#chromadb-client-conflicts-with-embedded-chromadb) |
+| Outlook or Microsoft 365 email | [Outlook email guide](website/email-outlook.md) |
+| Replies cut short, or a local model times out | Check the model's detected limits and the timeouts in the [Theseus settings reference](docs/theseus/CONFIGURATION.md) |
+| Titles or summaries stop appearing | `GET /api/diagnostics/utility-models` shows whether a utility model is isolated |
+
+## Development roadmap
+
+Theseus is moving Odysseus toward a multi-harness AI environment: the workspace hosts interchangeable models and interchangeable execution engines. The phases, from reconnaissance and technical-debt cleanup through a harness contract, shared infrastructure, external harness integration and harness evaluation, are in the [execution plan](docs/theseus/EXECUTION_PLAN.md). What has actually landed is recorded in [PROGRESS.md](docs/theseus/PROGRESS.md).
+
+None of the multi-harness work is shipped yet. Upstream's own direction is in [ROADMAP.md](ROADMAP.md).
 
 ## Contributing
 
-Help is welcome. The best entry points are fresh-install testing, provider setup bugs, mobile/editor polish, docs, and small focused refactors. See [CONTRIBUTING.md](CONTRIBUTING.md) and [ROADMAP.md](ROADMAP.md).
+Theseus changes target the `dev` branch of this repository. Agent and project rules are in [AGENTS.md](AGENTS.md), and engineering knowledge is in [docs/theseus/](docs/theseus/README.md). Changes that would also help upstream are best contributed to [Odysseus](https://github.com/odysseus-dev/odysseus) following [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Security
 
-Odysseus is a self-hosted workspace with powerful local tools. Keep auth enabled, keep private data out of Git, and do not expose raw model/service ports publicly.
+Odysseus is a self-hosted workspace with powerful local tools. Treat it like an admin console.
 
 - Keep `AUTH_ENABLED=true` for any network-accessible deployment.
 - Keep `LOCALHOST_BYPASS=false` outside local development.
+- Do not expose raw model or service ports publicly; put HTTPS and a trusted proxy or private access layer in front.
 
-Deployment details are in the [setup guide](website/setup.md#security-notes).
+Details: [Security notes](website/setup.md#security-notes), [SECURITY.md](SECURITY.md) and [THREAT_MODEL.md](THREAT_MODEL.md).
 
-## Community & Growth
+## Acknowledgments and licensing
 
-<p align="center">
-  <a href="https://trendshift.io/repositories/43167">
-      <a href="https://trendshift.io/repositories/43167?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-43167" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/43167/monthly" alt="odysseus-dev%2Fodysseus | Trendshift" width="230"/></a>
-  </a>
-</p>
+Odysseus-Theseus is built on [Odysseus](https://github.com/odysseus-dev/odysseus) and its contributors. Upstream credits and third-party notices are in [ACKNOWLEDGMENTS.md](ACKNOWLEDGMENTS.md), [THIRD_PARTY_PROVENANCE.json](THIRD_PARTY_PROVENANCE.json) and [licenses/](licenses/).
 
-<p align="center">
-  <a href="https://star-history.dera.page/#odysseus-dev/odysseus&type=date&legend=top-left">
-    <picture>
-      <source
-        media="(prefers-color-scheme: dark)"
-        srcset="https://star-history.dera.page/svg?repos=odysseus-dev/odysseus&type=date&theme=dark&legend=top-left"
-      />
-      <source
-        media="(prefers-color-scheme: light)"
-        srcset="https://star-history.dera.page/svg?repos=odysseus-dev/odysseus&type=date&legend=top-left"
-      />
-      <img
-        src="https://star-history.dera.page/svg?repos=odysseus-dev/odysseus&type=date&legend=top-left"
-        alt="Odysseus GitHub star history"
-        width="100%"
-      />
-    </picture>
-  </a>
-</p>
-
-## License
-
-AGPL-3.0-or-later -- see [LICENSE](LICENSE) and [ACKNOWLEDGMENTS.md](ACKNOWLEDGMENTS.md).
+AGPL-3.0-or-later. See [LICENSE](LICENSE).
