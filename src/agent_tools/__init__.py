@@ -12,6 +12,7 @@ Sub-modules:
 """
 
 import logging
+from src.agent_runtime.budgets import DEFAULT_AGENT_ROUNDS as MAX_AGENT_ROUNDS
 from src.tool_security import BUILTIN_EMAIL_TOOLS
 from src.tool_utils import _truncate, get_mcp_manager, set_mcp_manager
 from src.tool_types import TOOL_TAGS, ToolBlock
@@ -82,13 +83,8 @@ TOOL_HANDLERS = {
 TOOL_HANDLERS.update(ADMIN_TOOL_HANDLERS)
 
 # ---------------------------------------------------------------------------
-# Constants (re-exported for backward compatibility — single source of truth
-# is src.constants; always prefer importing from there for new code)
+# Tool timeouts
 # ---------------------------------------------------------------------------
-# Keep an agent turn bounded by default. Callers can still opt into a higher
-# limit explicitly, but a stale/repeating tool loop must not consume a whole
-# session before the user gets control back.
-MAX_AGENT_ROUNDS = 20
 SHELL_TIMEOUT = 60
 PYTHON_TIMEOUT = 30
 

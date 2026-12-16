@@ -10,6 +10,7 @@ import time
 import logging
 from typing import Any
 
+from src.agent_runtime.budgets import DEFAULT_AGENT_ROUNDS
 from src.constants import SETTINGS_FILE, FEATURES_FILE
 
 logger = logging.getLogger(__name__)
@@ -124,7 +125,7 @@ DEFAULT_SETTINGS = {
     "research_run_timeout_seconds": 1800,
     "agent_max_tool_calls": 0,
     "tool_approval_mode": "ask",
-    "agent_max_rounds": 20,  # per-message agent step cap (clamped 1..200)
+    "agent_max_rounds": DEFAULT_AGENT_ROUNDS,  # per-message agent step cap
     # Soft input-token budget for the agent loop. The DEFAULT value (6000) is the
     # "auto" sentinel: it means "scale the budget to the model's context window"
     # (#1230) — so long-context models aren't capped at 6000. Set ANY OTHER value
