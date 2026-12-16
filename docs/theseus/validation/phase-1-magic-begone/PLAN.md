@@ -1,0 +1,57 @@
+# Phase 1 Magic Begone: implementation plan
+
+Source: [INVENTORY.md](INVENTORY.md) (finding IDs F, N, C refer to it). Branch: `claude/project-thread-1kn4cy`. Nothing merges into `dev` or opens a PR without the requester's approval.
+
+## Rules for every batch
+
+1. **No behavior change.** Each extracted constant keeps the exact value and type (`90` stays `int`, `90.0` stays `float`). Wire, storage and env values are unchanged.
+2. **Placement.** A value used only in one file becomes a constant at the top of that file, after the imports. A value that is the same decision in several files gets one owner, and the other files import it. Identical numbers with different meanings stay separate.
+3. **Naming.** `UPPER_SNAKE_CASE`, with a unit suffix where one applies (`_SECONDS`, `_CHARS`, `_TOKENS`, `_BYTES`). A leading underscore for values that are private to the module. A one-line comment where the reason for the value is known from code or history; no invented rationale.
+4. **Leave FINE literals alone.** HTTP status codes, unit conversions, arithmetic, format widths, user-facing and log text.
+5. **Do not touch PR #1 files** (`routes/auth_routes.py`, `routes/chat_routes.py`, `src/settings.py`, `src/agent_tools/__init__.py`, `src/agent_runtime/budgets.py`) until PR #1 is merged or closed.
+6. **One commit per batch**, so each can be reviewed or reverted alone. Large files get several commits.
+
+## Verification for every batch
+
+Tests are deferred until Magic Begone is complete, at the requester's direction. Each batch is still checked mechanically:
+
+- `py_compile` on every changed file.
+- `pyflakes` on every changed file, with no new undefined-name or unused-import warnings compared with the original.
+- **AST equivalence**: a checker parses the original and changed file, substitutes each new module-level constant back with its literal value, and compares the two syntax trees. For a pure extraction the trees must match exactly. Any intended difference (an imported owner, F1/F3 work) is listed in the commit message.
+- Rerun [scan.py](scan.py) and record before and after counts for the touched files.
+
+After the last batch: the focused harness-boundary tests named in the reconnaissance, then the full suite, with results recorded here. Phase 0 parity qualification (backlog B0) is still the merge gate the execution plan sets for Phase 1 repairs.
+
+## Batches
+
+| Batch | Findings | Scope | Notes |
+| --- | --- | --- | --- |
+| MB1 | F2, F4, F5 | `src/constants.py`, `src/llm_core.py` `LLMConfig` defaults, `routes/session_routes.py`, `src/deep_research.py`, `routes/codex_routes.py`, `routes/model_routes.py`, `routes/task/task_routes.py`, `src/session_search.py`, `src/tools/cookbook.py`, `src/agent_tools/web_tools.py`, `mcp_servers/email_server.py` | One constant per default/fallback pair. `LLMConfig` reads its shared defaults from `src.constants` if that import is cycle-free; otherwise the reverse. |
+| MB2 | F1 | `src/config.py` | Add a comment that its unused LLM timeout, token and temperature fields are not authoritative and point to `src/llm_core.LLMConfig`. Removing them changes the `LLM_*` env surface, so removal needs separate approval. |
+| MB3 | N1 | `src/llm_core.py` timeouts outside `LLMConfig` | Write and pool timeouts, first-token cap, model-discovery timeout (two sites, one constant). The backlog's next B1 owner. |
+| MB4 | F3 | Truthy flag parsing in 11 files | Name each accepted set once (`TRUTHY_FLAG_VALUES`, `TRUTHY_FLAG_VALUES_STRICT`, …) in one owner and import it. Each site keeps its current set. Proposing to unify them is a separate, behavior-changing decision for the requester. |
+| MB5 | F7 | 16 files with `os.name == "nt"` | Import `core.platform_compat.IS_WINDOWS`, after checking for import cycles in each file. |
+| MB6 | N2–N7 | `app.py`, `launcher.py`, `core/`, `companion/`, `integrations/` | Per-file NAME sweep. |
+| MB7 | N2–N7 | `services/` | Per-file NAME sweep, one commit per subpackage if large. |
+| MB8 | N2–N7 | `routes/` except PR #1 files | Per-file NAME sweep. |
+| MB9 | N2–N7 | `src/` modules under 5k lines, excluding the large files below | Per-file NAME sweep. |
+| MB10 | N2–N8 | `src/agent_tools/`, `src/tools/`, `src/agent_runtime/` | Per-file NAME sweep. |
+| MB11 | N2–N8 | `mcp_servers/` | Per-file NAME sweep. |
+| MB12 | N8 | `src/llm_core.py` (rest), `src/clean_agent_preview.py`, `src/builtin_actions.py` | Several commits. |
+| MB13 | N8 | `src/agent_loop.py` | 38k lines on the native execution seam. Slices of a few thousand lines per commit. |
+| MB14 | C1, C2 | Tool-name and status vocabularies | Typed owners (`Literal` or `str` `Enum`) with exact wire strings. Agreement tests must be written and run before this batch can merge, so it lands last. |
+
+## Deferred or handed off
+
+| Item | Reason |
+| --- | --- |
+| F6 | Depends on PR #1's `budgets.py`. Do it right after PR #1 merges. |
+| F8, F9 | Duplicate module copies; removal is architectural-conformance work. |
+| C3 | External provider vocabulary; FINE. |
+| C4 | SSE event names couple to the frontend; needs its own authorized pass with agreement tests. |
+| Frontend (`static/`, `frontend/`) | Needs explicit authorization under AGENTS.md. |
+| `scripts/`, `tests/` | Out of scope for runtime behavior. |
+
+## Progress
+
+Recorded per batch below as work lands: commit, files, before and after scanner counts, verification results, and anything not run.

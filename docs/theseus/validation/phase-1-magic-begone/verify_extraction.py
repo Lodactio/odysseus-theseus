@@ -1,0 +1,190 @@
+#!/usr/bin/env python3
+"""Check that a Magic Begone extraction left each Python file's behavior intact.
+
+For every changed file, the checker parses the original (from a git revision)
+and the current version. In the current version it inlines each module-level
+UPPER_CASE constant that the original did not have, and each UPPER_CASE name
+newly imported from another scanned module, back to its literal expression.
+It then drops those constant definitions and imports and compares the two
+syntax trees. A pure extraction produces identical trees.
+
+Usage:
+    python docs/theseus/validation/phase-1-magic-begone/verify_extraction.py [--base REV] [FILE ...]
+
+With no files, checks every *.py file changed between REV (default HEAD) and
+the working tree. Exit status 1 when any file differs; the differing files are
+listed so the intended differences can be reviewed and recorded.
+The script only reads files.
+"""
+from __future__ import annotations
+
+import argparse
+import ast
+import copy
+import os
+import subprocess
+import sys
+
+REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), *[os.pardir] * 4))
+
+
+def _git(*args: str) -> str:
+    return subprocess.run(["git", *args], cwd=REPO_ROOT, check=True,
+                          capture_output=True, text=True).stdout
+
+
+def _old_source(base: str, rel: str) -> str | None:
+    try:
+        return _git("show", f"{base}:{rel}")
+    except subprocess.CalledProcessError:
+        return None
+
+
+def _is_constant_name(name: str) -> bool:
+    return name.lstrip("_").isupper()
+
+
+def _is_literal_expr(node: ast.AST) -> bool:
+    """Literals and arithmetic, tuples, sets, frozensets of literals."""
+    if isinstance(node, ast.Constant):
+        return True
+    if isinstance(node, ast.UnaryOp):
+        return _is_literal_expr(node.operand)
+    if isinstance(node, ast.BinOp):
+        return _is_literal_expr(node.left) and _is_literal_expr(node.right)
+    if isinstance(node, (ast.Tuple, ast.Set, ast.List)):
+        return all(_is_literal_expr(e) for e in node.elts)
+    if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+            and node.func.id == "frozenset" and len(node.args) == 1 and not node.keywords):
+        return _is_literal_expr(node.args[0])
+    return False
+
+
+def _module_constants(tree: ast.Module) -> dict[str, ast.AST]:
+    found = {}
+    for stmt in tree.body:
+        if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1:
+            target, value = stmt.targets[0], stmt.value
+        elif isinstance(stmt, ast.AnnAssign) and stmt.value is not None:
+            target, value = stmt.target, stmt.value
+        else:
+            continue
+        if isinstance(target, ast.Name) and _is_constant_name(target.id) and _is_literal_expr(value):
+            found[target.id] = value
+    return found
+
+
+def _module_path(module: str) -> str:
+    return os.path.join(REPO_ROOT, *module.split(".")) + ".py"
+
+
+def _imported_constants(tree: ast.Module, old_names: set[str]) -> dict[str, ast.AST]:
+    found = {}
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.ImportFrom) or not node.module or node.level:
+            continue
+        path = _module_path(node.module)
+        if not os.path.isfile(path):
+            continue
+        with open(path, encoding="utf-8") as handle:
+            owner = _module_constants(ast.parse(handle.read()))
+        for alias in node.names:
+            local = alias.asname or alias.name
+            if local not in old_names and alias.name in owner:
+                found[local] = owner[alias.name]
+    return found
+
+
+class _Inline(ast.NodeTransformer):
+    def __init__(self, values: dict[str, ast.AST]):
+        self.values = values
+
+    def visit_Name(self, node: ast.Name):
+        if isinstance(node.ctx, ast.Load) and node.id in self.values:
+            return copy.deepcopy(self.values[node.id])
+        return node
+
+
+def _strip_definitions(tree: ast.Module, names: set[str]) -> None:
+    body = []
+    for stmt in tree.body:
+        target = None
+        if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1:
+            target = stmt.targets[0]
+        elif isinstance(stmt, ast.AnnAssign):
+            target = stmt.target
+        if isinstance(target, ast.Name) and target.id in names:
+            continue
+        body.append(stmt)
+    tree.body = body
+    for node in ast.walk(tree):
+        for field in ("body", "orelse", "finalbody", "handlers"):
+            stmts = getattr(node, field, None)
+            if not isinstance(stmts, list):
+                continue
+            kept = []
+            for stmt in stmts:
+                if isinstance(stmt, ast.ImportFrom):
+                    stmt.names = [a for a in stmt.names if (a.asname or a.name) not in names]
+                    if not stmt.names:
+                        continue
+                kept.append(stmt)
+            setattr(node, field, kept)
+
+
+def _names_in(tree: ast.AST) -> set[str]:
+    names = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name):
+            names.add(node.id)
+        elif isinstance(node, ast.alias):
+            names.add(node.asname or node.name)
+    return names
+
+
+def normalized_pair(old_src: str, new_src: str) -> tuple[str, str]:
+    old_tree, new_tree = ast.parse(old_src), ast.parse(new_src)
+    old_names = _names_in(old_tree)
+    values = {k: v for k, v in _module_constants(new_tree).items() if k not in old_names}
+    values.update(_imported_constants(new_tree, old_names))
+    # Resolve constants defined in terms of other new constants.
+    for _ in range(len(values)):
+        values = {k: _Inline(values).visit(copy.deepcopy(v)) for k, v in values.items()}
+    _strip_definitions(new_tree, set(values))
+    new_tree = _Inline(values).visit(new_tree)
+    return ast.dump(old_tree), ast.dump(new_tree)
+
+
+def check(base: str, files: list[str]) -> list[str]:
+    differing = []
+    for rel in files:
+        old_src = _old_source(base, rel)
+        if old_src is None:
+            print(f"NEW   {rel}")
+            continue
+        with open(os.path.join(REPO_ROOT, rel), encoding="utf-8") as handle:
+            new_src = handle.read()
+        old_dump, new_dump = normalized_pair(old_src, new_src)
+        if old_dump == new_dump:
+            print(f"SAME  {rel}")
+        else:
+            print(f"DIFF  {rel}")
+            differing.append(rel)
+    return differing
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("files", nargs="*")
+    parser.add_argument("--base", default="HEAD")
+    args = parser.parse_args(argv)
+    files = args.files or [
+        f for f in _git("diff", "--name-only", args.base, "--", "*.py").split()
+        if os.path.isfile(os.path.join(REPO_ROOT, f))
+    ]
+    differing = check(args.base, files)
+    return 1 if differing else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
