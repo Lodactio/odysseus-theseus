@@ -46,9 +46,6 @@ _LLM_TASK_TIMEOUT_SECONDS = 120
 _TASK_EMAIL_TIMEOUT_SECONDS = 30
 _AGENT_TASK_LLM_TIMEOUT_SECONDS = 30
 _SCHEDULED_RESEARCH_MAX_ROUNDS = 8
-# Scheduled research round budget; also never more than the round budget
-# the research_run_timeout_seconds setting leaves (see research_handler).
-_SCHEDULED_RESEARCH_MAX_SECONDS = 600  # 10 min
 _MAX_CHAIN_DEPTH = 10
 
 
@@ -2396,7 +2393,7 @@ class TaskScheduler:
             llm_model=model,
             llm_headers=headers,
             max_rounds=_SCHEDULED_RESEARCH_MAX_ROUNDS,
-            max_time=min(_SCHEDULED_RESEARCH_MAX_SECONDS, default_max_time(run_timeout)),
+            max_time=default_max_time(run_timeout),
             hard_deadline=started_ts + run_timeout if run_timeout else None,
             **research_settings,
         )
