@@ -16,6 +16,8 @@ Evolve Odysseus into a multi-harness AI workspace while preserving its existing 
 
 Theseus-specific documentation lives in [docs/theseus/](docs/theseus/), separate from inherited upstream documentation. The execution plan describes the intended architecture, not a claim about current implementation.
 
+Before changing files, run `python scripts/rules_for.py <paths>` to find the rule documents in [docs/theseus/rules/](docs/theseus/rules/INDEX.md) that govern them. `python scripts/check_rules.py` runs the strict and ratchet guards CI enforces.
+
 Use the applicable KASE (Knowledge-Accumulating Software Engineering) skill when available. Magic Begone, documentation reconciliation and architectural conformance are independent maintenance passes, not mandatory steps during feature implementation.
 
 For upstream contributions, follow [CONTRIBUTING.md](CONTRIBUTING.md). The Theseus integration branch is `dev`.

@@ -334,6 +334,27 @@ def _resolve_run_endpoint(db, task: ScheduledTask, run: TaskRun) -> str:
     return ""
 
 
+async def _read_capped_body(request: Request, limit: int) -> bytes:
+    """Read at most ``limit`` bytes of a request body; the rest is ignored."""
+    chunks = []
+    size = 0
+    try:
+        async for chunk in request.stream():
+            if not chunk:
+                continue
+            room = limit - size
+            if room <= 0:
+                break
+            chunk = chunk[:room]
+            chunks.append(chunk)
+            size += len(chunk)
+            if size >= limit:
+                break
+    except Exception:
+        logger.debug("webhook body read failed", exc_info=True)
+    return b"".join(chunks)
+
+
 def setup_task_routes(task_scheduler) -> APIRouter:
     router = APIRouter(prefix="/api/tasks", tags=["tasks"])
 
@@ -1186,8 +1207,17 @@ def setup_task_routes(task_scheduler) -> APIRouter:
         ]}
 
     @router.post("/{task_id}/webhook/{token}")
-    async def webhook_trigger(task_id: str, token: str):
-        """Unauthenticated endpoint — the token IS the auth."""
+    async def webhook_trigger(task_id: str, token: str, request: Request = None):
+        """Unauthenticated endpoint — the token IS the auth.
+
+        200 when the run starts now. When the task is already running the
+        trigger is queued and the answer is 202 {queued: true, position}
+        (this used to be a 409 that lost the event). A repeat delivery within
+        the debounce window answers 200 {duplicate: true}. 409 remains only
+        when queueing is turned off (task_webhook_queue_max = 0).
+
+        The body is read (size-capped) only to dedupe deliveries; tasks have
+        no trigger-input field, so it is not passed to the run."""
         db = SessionLocal()
         try:
             task = db.query(ScheduledTask).filter(
@@ -1207,9 +1237,33 @@ def setup_task_routes(task_scheduler) -> APIRouter:
                 raise HTTPException(403, f"Action '{task.action}' requires admin privileges")
         finally:
             db.close()
-        started = await task_scheduler.run_task_now(task_id)
-        if not started:
+        from fastapi.responses import JSONResponse
+        from src import task_webhook_queue as wq
+
+        if request is not None:
+            body = await _read_capped_body(request, wq.MAX_BODY_BYTES)
+            headers = request.headers
+        else:  # direct calls (tests, internal callers)
+            body, headers = b"", {}
+        offer = await task_scheduler.trigger_from_webhook(
+            task_id, wq.dedupe_key(headers, body))
+        if offer.status == wq.BUSY:
             raise HTTPException(409, "Task is already running")
+        if offer.status == wq.DUPLICATE:
+            return {
+                "ok": True,
+                "duplicate": True,
+                "queued": offer.position > 0,
+                "position": offer.position,
+                "message": "Duplicate webhook delivery ignored",
+            }
+        if offer.status == wq.QUEUED:
+            return JSONResponse(status_code=202, content={
+                "ok": True,
+                "queued": True,
+                "position": offer.position,
+                "message": "Task is running; trigger queued",
+            })
         return {"ok": True, "message": "Task triggered via webhook"}
 
     @router.post("/{task_id}/webhook-regenerate")

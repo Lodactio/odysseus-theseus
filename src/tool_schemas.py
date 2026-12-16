@@ -2000,6 +2000,24 @@ FUNCTION_TOOL_SCHEMAS = [
             }
         }
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "read_tool_output",
+            "description": "Read more of a tool result that was cut short. When a result is too long, you get its start and end plus a note with a result_id; this returns one page of the full text, by character offset or by line range. Read-only; works only for results of this chat.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "result_id": {"type": "string", "description": "The result_id from the truncation note (tr_...)"},
+                    "offset": {"type": "integer", "description": "Character offset to start from (default 0)"},
+                    "length": {"type": "integer", "description": "Characters to return (capped to one page)"},
+                    "start_line": {"type": "integer", "description": "First line to return (1-based); use instead of offset"},
+                    "line_count": {"type": "integer", "description": "Number of lines to return from start_line"},
+                },
+                "required": ["result_id"]
+            }
+        }
+    },
 ]
 
 if os.getenv("ODYSSEUS_PRIVATE_BROWSER_LEGACY", "0").strip().lower() not in {"", "0", "false", "no", "off"}:

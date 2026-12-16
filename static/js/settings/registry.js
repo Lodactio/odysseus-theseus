@@ -364,8 +364,14 @@ export const SETTINGS_PANELS = Object.freeze([
       {
         id: 'timeouts',
         label: 'Timeouts',
-        description: 'Request, first token, stream, model call and agent command timeouts, and the local model multiplier.',
-        keywords: ['timeout', 'timeouts', 'slow', 'local model', 'first token', 'stream', 'request', 'multiplier', 'bash', 'command'],
+        description: 'Request, first token, stream, model call, agent command and MCP call timeouts, the local model multiplier, model request retries and utility model health.',
+        keywords: ['timeout', 'timeouts', 'slow', 'local model', 'first token', 'stream', 'request', 'multiplier', 'bash', 'command', 'mcp', 'retry', 'retries', 'backoff', 'rate limit', 'utility', 'health'],
+      },
+      {
+        id: 'runtime',
+        label: 'Runtime behaviour',
+        description: 'Live run replay buffer, kept tool output, webhook queueing, failover on invalid requests, prompt part size logging and per-turn context placement.',
+        keywords: ['replay', 'buffer', 'tool output', 'read_tool_output', 'webhook', 'queue', 'debounce', 'failover', 'fallback', 'prompt', 'cache', 'placement', 'memory', 'rag'],
       },
       {
         id: 'builtin-tools',

@@ -18,6 +18,7 @@ from src.model_context import get_context_length, UnknownContextWindow, is_local
 from src.model_profiles import is_odysseus_merged_tools_model
 from src import model_customization
 from src import llm_retry as _llm_retry
+from src import llm_failover as _llm_failover
 from src import utility_model_health as _utility_health
 from src.constants import DEFAULT_MAX_TOKENS as _DEFAULT_MAX_TOKENS
 from src.constants import DEFAULT_TEMPERATURE as _DEFAULT_TEMPERATURE
@@ -2761,13 +2762,59 @@ def dedupe_model_candidates(candidates):
     return out
 
 
+def _larger_window_follows(error, failed, following) -> bool:
+    """True when ``following`` has a known context window larger than the one
+    ``failed`` overflowed. Only asked for context-overflow errors."""
+    if not following:
+        return False
+    try:
+        from src.model_context import get_context_length_known
+
+        next_window, next_known = get_context_length_known(following[0], following[1])
+        if not next_known or next_window <= 0:
+            return False
+        failed_window = _llm_failover.overflow_context_limit(error)
+        if not failed_window:
+            failed_window, failed_known = get_context_length_known(failed[0], failed[1])
+            if not failed_known:
+                return False
+        return next_window > failed_window
+    except Exception:
+        return False
+
+
+def _failover_decision(error, cands, index):
+    """``(switch, reason)`` for a pre-output failure of candidate ``index``.
+
+    The one decision point for every fallback helper (see ``src.llm_failover``
+    for the table). The last candidate never switches; there is nowhere to go.
+    """
+    following = cands[index + 1] if index + 1 < len(cands) else None
+    larger = False
+    if following is not None and _llm_failover.is_context_overflow(error):
+        larger = _larger_window_follows(error, cands[index], following)
+    switch, reason = _llm_failover.should_fail_over(error, larger_window_available=larger)
+    return (switch and following is not None), reason
+
+
+def _log_failover(index, model, switch, reason, *, last=False):
+    tag = "primary" if index == 0 else "candidate"
+    if switch:
+        logger.warning("[fallback] %s %s failed: %s; trying next", tag, model, reason)
+    elif not last:
+        logger.warning("[fallback] %s %s failed: %s; not switching provider", tag, model, reason)
+
+
 def llm_call_with_fallback(candidates, messages, **kwargs) -> str:
     """Sync `llm_call` with an ordered fallback chain.
 
     `candidates` is a list of (url, model, headers). The first one that returns
-    without an exception wins. Connection / 5xx-style failures fall through to
-    the next candidate. The dead-host cooldown inside `llm_call` makes repeat
-    attempts at an offline primary effectively free.
+    without an exception wins. A failure moves to the next candidate only when
+    ``src.llm_failover`` says it should (auth, quota, rate limit, overload,
+    unreachable, missing model, unsupported parameter, unclassified); context
+    overflow, invalid requests and content-filter refusals are raised at once.
+    The dead-host cooldown inside `llm_call` makes repeat attempts at an
+    offline primary effectively free.
     """
     health_owner = kwargs.pop("health_owner", None)
     cands = dedupe_model_candidates(candidates)
@@ -2786,8 +2833,10 @@ def llm_call_with_fallback(candidates, messages, **kwargs) -> str:
             if real_call:
                 _utility_health.health.record_failure(health_owner, url, model, e)
             last_err = e
-            tag = "primary" if i == 0 else "candidate"
-            logger.warning(f"[fallback] {tag} {model} failed ({type(e).__name__}); trying next")
+            switch, reason = _failover_decision(e, cands, i)
+            _log_failover(i, model, switch, reason, last=i == len(cands) - 1)
+            if not switch:
+                raise
             continue
     raise last_err if last_err else HTTPException(503, "All fallback candidates failed")
 
@@ -2830,8 +2879,10 @@ async def llm_call_async_with_fallback(candidates, messages, **kwargs) -> str:
             if real_call:
                 _utility_health.health.record_failure(health_owner, url, model, e)
             last_err = e
-            tag = "primary" if i == 0 else "candidate"
-            logger.warning(f"[fallback] {tag} {model} failed ({type(e).__name__}); trying next")
+            switch, reason = _failover_decision(e, cands, i)
+            _log_failover(i, model, switch, reason, last=i == len(cands) - 1)
+            if not switch:
+                raise
             continue
     raise last_err if last_err else HTTPException(503, "All fallback candidates failed")
 
@@ -2859,7 +2910,7 @@ async def llm_call_async_with_route_fallback(
     """Call an ordered non-stream route chain and return route provenance.
 
     Unlike the legacy utility helper, this advances only for an explicitly
-    eligible status.  A successful empty response still commits the current
+    eligible status that the ``src.llm_failover`` table also lets switch.  A successful empty response still commits the current
     candidate; empty output is not availability evidence.  The third return
     value is the provider-reported model when available, otherwise the exact
     configured candidate model.
@@ -2912,13 +2963,12 @@ async def llm_call_async_with_route_fallback(
             status = _nonstream_error_status(error)
             if index >= len(cands) - 1 or status not in eligible_statuses:
                 raise
-            tag = "primary" if index == 0 else "candidate"
-            logger.warning(
-                "[fallback] %s %s failed with eligible status %s; trying next",
-                tag,
-                model,
-                status,
-            )
+            # The caller's status allowlist admits it; the failover table
+            # still keeps e.g. a context overflow reported as 5xx in place.
+            switch, reason = _failover_decision(error, cands, index)
+            _log_failover(index, model, switch, reason)
+            if not switch:
+                raise
 
     raise HTTPException(503, "All fallback candidates failed")
 
@@ -4791,7 +4841,8 @@ async def stream_llm_with_fallback(candidates, messages, **kwargs):
     """Wrap stream_llm with an ordered fallback chain.
 
     `candidates` is a list of (url, model, headers). Each is tried in order,
-    but only retried on an eligible *pre-content* failure. Callers can restrict
+    but only retried on an eligible *pre-content* failure: one the
+    ``src.llm_failover`` table lets switch. Callers can further restrict
     errors with ``fallback_statuses`` and disable empty-completion switching
     with ``fallback_on_empty=False``. Omitting both preserves the generic
     fallback behavior for non-foreground call sites.
@@ -4846,16 +4897,19 @@ async def stream_llm_with_fallback(candidates, messages, **kwargs):
             except Exception as error:
                 status = _nonstream_error_status(error)
                 eligibility_override = getattr(error, "fallback_eligible", None)
+                switch, reason = _failover_decision(error, cands, i)
                 eligible = (
-                    True
+                    switch
                     if eligible_statuses is None
                     else (
                         eligibility_override
                         if isinstance(eligibility_override, bool)
-                        else status in eligible_statuses
+                        else (status in eligible_statuses and switch)
                     )
                 )
                 error_chunk = _request_factory_error_chunk(error, status)
+                if not is_last:
+                    _log_failover(i, model, eligible, f"request preparation: {reason}")
                 if not is_last and eligible:
                     last_error = error_chunk
                     failures.append({
@@ -4864,14 +4918,6 @@ async def stream_llm_with_fallback(candidates, messages, **kwargs):
                         "status": status,
                         "reason": _summarize_stream_error(error_chunk),
                     })
-                    tag = "primary" if i == 0 else "candidate"
-                    logger.warning(
-                        "[fallback] %s %s request preparation failed with "
-                        "eligible status %s; trying next",
-                        tag,
-                        model,
-                        status,
-                    )
                     continue
                 yield error_chunk
                 return
@@ -4927,16 +4973,23 @@ async def stream_llm_with_fallback(candidates, messages, **kwargs):
                 if chunk.startswith("event: error"):
                     status = _stream_error_status(chunk)
                     eligibility_override = _stream_error_fallback_override(chunk)
-                    eligible = (
-                        True
-                        if eligible_statuses is None
-                        else (
-                            eligibility_override
-                            if eligibility_override is not None
-                            else status in eligible_statuses
+                    if emitted or is_last:
+                        # Output already reached the caller (switching would
+                        # duplicate it) or nowhere left to go.
+                        eligible, reason = False, ""
+                    else:
+                        switch, reason = _failover_decision(chunk, cands, i)
+                        eligible = (
+                            switch
+                            if eligible_statuses is None
+                            else (
+                                eligibility_override
+                                if eligibility_override is not None
+                                else (status in eligible_statuses and switch)
+                            )
                         )
-                    )
-                    if not emitted and not is_last and eligible:
+                        _log_failover(i, model, eligible, f"before output: {reason}")
+                    if eligible:
                         # Pre-content failure with fallbacks left — swallow and
                         # move to the next candidate.
                         last_error = chunk
@@ -4947,10 +5000,6 @@ async def stream_llm_with_fallback(candidates, messages, **kwargs):
                             "reason": _summarize_stream_error(chunk),
                         })
                         retried = True
-                        if i == 0:
-                            logger.warning(f"[fallback] primary {model} failed before output; trying fallback")
-                        else:
-                            logger.warning(f"[fallback] candidate {model} failed; trying next")
                         break
                     if not emitted:
                         # A last-candidate error is already the clearest terminal

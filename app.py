@@ -1354,6 +1354,13 @@ async def _startup_event():
         )
     except Exception as e:
         logger.debug("Incognito purge skipped (%s)", type(e).__name__)
+    # Turns a crash cut off (in-flight markers left on disk) are recorded as
+    # interrupted so the chat shows them with Resume. Never auto-resumed.
+    try:
+        from src.agent_runs import recover_interrupted_turns
+        recover_interrupted_turns(session_manager)
+    except Exception as e:
+        logger.warning("Interrupted-turn recovery skipped (%s)", type(e).__name__)
     # Strong refs to fire-and-forget startup tasks. Without this, Python may
     # GC tasks created with `asyncio.create_task(...)` before they finish.
     _startup_tasks: list[asyncio.Task] = getattr(app.state, "_startup_tasks", [])
