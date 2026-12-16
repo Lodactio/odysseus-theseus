@@ -413,7 +413,7 @@ class DeepResearcher:
         max_rounds: int = DEFAULT_MAX_ROUNDS,
         max_time: int = DEFAULT_MAX_TIME_SECONDS,
         max_urls_per_round: int = DEFAULT_MAX_URLS_PER_ROUND,
-        max_content_chars: int = DEFAULT_MAX_CONTENT_CHARS,
+        max_content_chars: Optional[int] = None,
         max_report_tokens: int = DEFAULT_MAX_REPORT_TOKENS,
         extraction_timeout: int = DEFAULT_EXTRACTION_TIMEOUT_SECONDS,
         planning_timeout: int = DEFAULT_PLANNING_TIMEOUT_SECONDS,
@@ -441,6 +441,14 @@ class DeepResearcher:
         self.max_rounds = max_rounds
         self.max_time = max_time
         self.max_urls_per_round = max_urls_per_round
+        if not max_content_chars:
+            # Page text per source: DEFAULT_MAX_CONTENT_CHARS at a 128k window,
+            # more for a larger research model (src/context_share.py).
+            from src.context_share import model_context_tokens, scaled_chars
+
+            max_content_chars = scaled_chars(
+                model_context_tokens(llm_endpoint, llm_model), DEFAULT_MAX_CONTENT_CHARS,
+            )
         self.max_content_chars = max_content_chars
         self.max_report_tokens = max_report_tokens
         self.extraction_timeout = min(MAX_STAGE_TIMEOUT_SECONDS, max(MIN_STAGE_TIMEOUT_SECONDS, int(extraction_timeout or DEFAULT_EXTRACTION_TIMEOUT_SECONDS)))

@@ -154,6 +154,8 @@ _CONTACT_RESOLVE_MAX_MATCHES = 10
 _STYLE_MIN_BODY_CHARS = 20
 _STYLE_MIN_SAMPLES = 3
 _STYLE_MAX_TOKENS = 2048
+# Attachment text at a 128,000-token window; scales with the summary model's
+# window (src/context_share.py).
 _ATTACHMENT_TEXT_MAX_CHARS = 6000
 # Summary and translation calls.
 _SUMMARY_TIMEOUT_SECONDS = 180
@@ -6710,9 +6712,23 @@ def setup_email_routes():
                     "error_code": "email_summary_missing_body",
                 }
 
+            url, model, headers = resolve_endpoint("utility", owner=owner)
+            if not url:
+                url, model, headers = resolve_endpoint("default", owner=owner)
+            if not url or not model:
+                return {
+                    "success": False,
+                    "error": "No model configured for email summaries",
+                    "error_code": "email_summary_not_configured",
+                }
+
             # If we know which UID this is, fetch the raw message and pull
             # attachment text so the summary can reference invoice totals,
             # contract clauses, etc. — not just the body.
+            from src.context_share import model_context_tokens, scaled_chars
+            attachment_text_max_chars = scaled_chars(
+                model_context_tokens(url, model), _ATTACHMENT_TEXT_MAX_CHARS,
+            )
             att_text = ""
             if uid:
                 try:
@@ -6724,7 +6740,7 @@ def setup_email_routes():
                                 return ""
                             raw = msg_data[0][1]
                             msg_obj = email_mod.message_from_bytes(raw)
-                            return _extract_attachment_text(msg_obj, max_chars=_ATTACHMENT_TEXT_MAX_CHARS)
+                            return _extract_attachment_text(msg_obj, max_chars=attachment_text_max_chars)
                     att_text = await asyncio.to_thread(_fetch_atts)
                 except Exception as _ae:
                     logger.debug(f"on-demand summarize attachment fetch failed for uid={uid}: {_ae}")
@@ -6732,16 +6748,6 @@ def setup_email_routes():
             body_for_llm = body
             if att_text:
                 body_for_llm = body + "\n\n--- ATTACHMENTS ---\n\n" + att_text
-
-            url, model, headers = resolve_endpoint("utility", owner=owner)
-            if not url:
-                url, model, headers = resolve_endpoint("default", owner=owner)
-            if not url or not model:
-                return {
-                    "success": False,
-                    "error": "No model configured for email summaries",
-                    "error_code": "email_summary_not_configured",
-                }
 
             req_headers = {"Content-Type": "application/json"}
             if headers:

@@ -4,7 +4,7 @@
   Any non-default value is an explicit cap. A materialized default 6000 can't be
   told apart from a deliberate 6000 (the settings-save path persists defaults), so
   the default reads as auto — pin a cap with a nearby value (e.g. 5999).
-- Auto-scaling only trusts a DISCOVERED context window; a bare DEFAULT_CONTEXT
+- Auto-scaling only trusts a DISCOVERED context window; a bare unknown_context_window
   fallback stays conservative instead of scaling off an unproven window.
 """
 
@@ -73,9 +73,9 @@ def test_get_context_length_known_surfaces_endpoint_proven_vs_fallback():
     with patch.object(mc, "_query_context_length", return_value=(131072, True)):
         assert mc.get_context_length_known("http://proven/v1", "m1") == (131072, True)
     mc._context_cache.clear()
-    with patch.object(mc, "_query_context_length", return_value=(mc.DEFAULT_CONTEXT, False)):
+    with patch.object(mc, "_query_context_length", return_value=(mc.unknown_context_window(), False)):
         ctx, known = mc.get_context_length_known("http://unknown/v1", "m2")
-        assert ctx == mc.DEFAULT_CONTEXT and known is False
+        assert ctx == mc.unknown_context_window() and known is False
     # get_context_length keeps its plain-int contract for existing callers
     mc._context_cache.clear()
     with patch.object(mc, "_query_context_length", return_value=(64000, True)):

@@ -9,13 +9,18 @@ import base64
 import shutil
 import subprocess
 import tempfile
+from contextvars import ContextVar
 from typing import List, Dict, Any
 
+from src.context_share import scaled_chars
 from src.llm_timeouts import background_llm_timeout
 from src.llm_core import llm_call
 
 logger = logging.getLogger(__name__)
 
+# Inline budgets below are the values for a 128,000-token model and the
+# floors; build_user_content scales them with the chat model's window
+# (src/context_share.py).
 MAX_INLINE_ATTACHMENT_CHARS = 24000
 MIN_INLINE_ATTACHMENT_SLICE = 500
 
@@ -23,6 +28,16 @@ MIN_INLINE_ATTACHMENT_SLICE = 500
 # A PDF page with less text than this is treated as scanned and its images analyzed.
 _SCANNED_PAGE_MAX_TEXT_CHARS = 50
 _MAX_INLINE_TEXT_CHARS = 15000
+_MAX_TEXT_FILE_CHARS = 30000
+_MAX_LOG_FILE_CHARS = 10000
+# Context window of the model the current attachments are built for (0 =
+# unknown, use the floors). Set by build_user_content.
+_INLINE_CONTEXT_TOKENS: ContextVar[int] = ContextVar("inline_context_tokens", default=0)
+
+
+def _inline_chars(reference_chars: int) -> int:
+    """An inline budget scaled to the current model's window."""
+    return scaled_chars(_INLINE_CONTEXT_TOKENS.get(), reference_chars)
 _LEGACY_WORD_TIMEOUT_SECONDS = 20
 _VISION_TIMEOUT_SECONDS = 120
 
@@ -52,7 +67,7 @@ def _process_text_file(path: str) -> str:
     filename = os.path.basename(path)
     _, ext = os.path.splitext(path.lower())
     language = language_map.get(ext, "text")
-    max_len = 30000 if ext != ".log" else 10000
+    max_len = _inline_chars(_MAX_TEXT_FILE_CHARS if ext != ".log" else _MAX_LOG_FILE_CHARS)
 
     try:
         from src.personal_docs import read_text_file
@@ -167,8 +182,9 @@ def _process_pdf(
                         continue
 
         if pdf_text:
-            if len(pdf_text) > _MAX_INLINE_TEXT_CHARS:
-                pdf_text = pdf_text[:_MAX_INLINE_TEXT_CHARS] + "\n[PDF content truncated]"
+            pdf_limit = _inline_chars(_MAX_INLINE_TEXT_CHARS)
+            if len(pdf_text) > pdf_limit:
+                pdf_text = pdf_text[:pdf_limit] + "\n[PDF content truncated]"
             return f"\n\n[PDF content]:{pdf_text}"
         else:
             return "\n\n[PDF processed but no readable content found]"
@@ -178,8 +194,10 @@ def _process_pdf(
         return f"\n\n[PDF processing failed ({type(e).__name__})]"
 
 
-def _truncate_inline(text: str, limit: int = _MAX_INLINE_TEXT_CHARS) -> tuple[str, str]:
+def _truncate_inline(text: str, limit: int | None = None) -> tuple[str, str]:
     """Cap inline document text so a huge file can't blow the model's context."""
+    if limit is None:
+        limit = _inline_chars(_MAX_INLINE_TEXT_CHARS)
     text = (text or "").strip()
     if len(text) > limit:
         return text[:limit], "\n[…truncated for inline context.]"
@@ -190,6 +208,7 @@ def _fit_inline_attachment_text(
     text: str,
     remaining: int,
     display_name: str,
+    total: int = MAX_INLINE_ATTACHMENT_CHARS,
 ) -> tuple[str, int]:
     """Fit extracted attachment text into the shared inline attachment budget.
 
@@ -206,7 +225,7 @@ def _fit_inline_attachment_text(
     if remaining < MIN_INLINE_ATTACHMENT_SLICE:
         return (
             f"\n\n[Attachment omitted from inline context: {name}. "
-            f"The {MAX_INLINE_ATTACHMENT_CHARS:,}-character shared inline "
+            f"The {total:,}-character shared inline "
             "attachment budget was already used by earlier attachments. Ask "
             "to inspect this file specifically if more detail is needed.]",
             0,
@@ -214,7 +233,7 @@ def _fit_inline_attachment_text(
     marker = (
         f"\n\n[Attachment content truncated: {name}. "
         f"Only {remaining:,} characters of this attachment fit within "
-        f"the {MAX_INLINE_ATTACHMENT_CHARS:,}-character shared inline "
+        f"the {total:,}-character shared inline "
         "attachment budget. Ask to inspect this file specifically if more "
         "detail is needed.]"
     )
@@ -561,6 +580,7 @@ def build_user_content(
     auto_opened_docs: list[Dict[str, Any]] | None = None,
     owner: str | None = None,
     resolved_uploads: dict[str, Dict[str, Any]] | None = None,
+    context_tokens: int = 0,
 ) -> str | List[Dict[str, Any]]:
     """Build user content with attachments (text, images, audio, documents).
 
@@ -569,9 +589,34 @@ def build_user_content(
     editor. When `auto_opened_docs` is supplied, an entry is appended for each
     such doc so the chat route can emit a `doc_update` SSE event and the
     frontend can switch to the new doc immediately.
+
+    ``context_tokens`` is the chat model's discovered window (0 = unknown);
+    inline budgets scale with it and never drop below their 128k values.
     """
+    token = _INLINE_CONTEXT_TOKENS.set(int(context_tokens or 0))
+    try:
+        return _build_user_content(
+            text, attachment_ids, upload_dir, upload_handler,
+            session_id=session_id, auto_opened_docs=auto_opened_docs,
+            owner=owner, resolved_uploads=resolved_uploads,
+        )
+    finally:
+        _INLINE_CONTEXT_TOKENS.reset(token)
+
+
+def _build_user_content(
+    text: str,
+    attachment_ids: list[str] | None,
+    upload_dir: str,
+    upload_handler,
+    session_id: str | None = None,
+    auto_opened_docs: list[Dict[str, Any]] | None = None,
+    owner: str | None = None,
+    resolved_uploads: dict[str, Dict[str, Any]] | None = None,
+) -> str | List[Dict[str, Any]]:
     content = [{"type": "text", "text": text}]
-    inline_attachment_remaining = MAX_INLINE_ATTACHMENT_CHARS
+    inline_attachment_total = _inline_chars(MAX_INLINE_ATTACHMENT_CHARS)
+    inline_attachment_remaining = inline_attachment_total
 
     for fid in attachment_ids or []:
         upload_info = (resolved_uploads or {}).get(fid)
@@ -662,7 +707,7 @@ def build_user_content(
                         # Cap the inline copy so a multi-hundred-page PDF
                         # doesn't blow the model's context; the sidebar still
                         # carries the full body for direct reference.
-                        _MAX_INLINE_CHARS = 15000
+                        _MAX_INLINE_CHARS = _inline_chars(_MAX_INLINE_TEXT_CHARS)
                         body_for_chat = (pdf_body_text or "").strip()
                         truncated_marker = ""
                         if body_for_chat and len(body_for_chat) > _MAX_INLINE_CHARS:
@@ -746,6 +791,7 @@ def build_user_content(
                 extracted_text,
                 inline_attachment_remaining,
                 display_name,
+                inline_attachment_total,
             )
             if content and content[0]["type"] == "text":
                 content[0]["text"] += extracted_text

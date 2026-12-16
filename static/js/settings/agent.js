@@ -14,6 +14,16 @@ export async function initAgentSettings() {
   var approvalModeInput = el('set-toolApprovalMode');
   var nudgesInput = el('set-agentArtifactNudges');
   var toolOutputInput = el('set-toolOutputMaxChars');
+  var unknownCtxInput = el('set-unknownContextWindow');
+  // Slider in powers of two (2^11 = 2,048 to 2^21 = 2,097,152 tokens); the
+  // number box beside it holds the exact value.
+  var unknownCtxRange = el('set-unknownContextWindowRange');
+  function syncUnknownCtxRange() {
+    if (!unknownCtxRange || !unknownCtxInput) return;
+    var n = parseInt(unknownCtxInput.value || unknownCtxInput.placeholder, 10);
+    if (!(n > 0)) return;
+    unknownCtxRange.value = String(Math.round(Math.log2(n)));
+  }
   var msg = el('set-agentMsg');
   if (!toolsInput) return;
 
@@ -25,6 +35,8 @@ export async function initAgentSettings() {
     if (nudgesInput && settings.agent_artifact_completion_nudges != null) nudgesInput.value = settings.agent_artifact_completion_nudges;
     // 0 (scale with the model) shows as the placeholder.
     if (toolOutputInput && settings.tool_output_max_chars) toolOutputInput.value = settings.tool_output_max_chars;
+    if (unknownCtxInput && settings.unknown_context_window) unknownCtxInput.value = settings.unknown_context_window;
+    syncUnknownCtxRange();
     if (supInput) supInput.checked = !!settings.agent_supervisor_ladder;
     if (approvalModeInput) {
       approvalModeInput.value =
@@ -69,6 +81,13 @@ export async function initAgentSettings() {
       toolOutputInput.value = outChars;
       payload.tool_output_max_chars = outChars;
     }
+    if (unknownCtxInput && unknownCtxInput.value.trim()) {
+      // Blank keeps the saved value; below 1024 is raised to 1024.
+      var unknownCtx = clampInt(unknownCtxInput.value, 1024, Number.MAX_SAFE_INTEGER, 32768);
+      unknownCtxInput.value = unknownCtx;
+      syncUnknownCtxRange();
+      payload.unknown_context_window = unknownCtx;
+    }
     if (supInput) payload.agent_supervisor_ladder = !!supInput.checked;
     if (approvalModeInput) {
       payload.tool_approval_mode =
@@ -89,6 +108,13 @@ export async function initAgentSettings() {
   if (approvalModeInput) approvalModeInput.addEventListener('change', save);
   if (nudgesInput) nudgesInput.addEventListener('change', save);
   if (toolOutputInput) toolOutputInput.addEventListener('change', save);
+  if (unknownCtxInput) unknownCtxInput.addEventListener('change', save);
+  if (unknownCtxRange && unknownCtxInput) {
+    unknownCtxRange.addEventListener('input', function () {
+      unknownCtxInput.value = String(Math.pow(2, parseInt(unknownCtxRange.value, 10) || 15));
+    });
+    unknownCtxRange.addEventListener('change', save);
+  }
   var cur = parseInt(toolsInput.value, 10) || 0;
   var curR = roundsInput ? (parseInt(roundsInput.value, 10) || 20) : null;
   msg.textContent = (cur > 0 ? 'Limit: ' + cur + ' tool calls' : 'Unlimited tool calls') +

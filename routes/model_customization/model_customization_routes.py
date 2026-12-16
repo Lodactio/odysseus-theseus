@@ -23,6 +23,15 @@ def setup_model_customization_routes():
         require_admin(request)
         return {"endpoints": model_customization.cascade()}
 
+    @router.get("/context")
+    def detected_context_window(request: Request, endpoint_id: str, model: str):
+        """What a blank (Auto) context window resolves to for this model."""
+        require_admin(request)
+        found = model_customization.detected_context(endpoint_id, model)
+        if found is None:
+            raise HTTPException(404, "Context window not available")
+        return found
+
     @router.put("")
     def save_model_customization(request: Request, body: CustomizationSave):
         require_admin(request)

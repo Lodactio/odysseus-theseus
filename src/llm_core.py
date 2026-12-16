@@ -14,7 +14,7 @@ import ipaddress
 from contextlib import asynccontextmanager
 from fastapi import HTTPException
 from typing import Optional, Dict, List, Tuple
-from src.model_context import get_context_length, DEFAULT_CONTEXT, is_local_endpoint
+from src.model_context import get_context_length, UnknownContextWindow, is_local_endpoint
 from src.model_profiles import is_odysseus_merged_tools_model
 from src import model_customization
 from src.constants import DEFAULT_MAX_TOKENS as _DEFAULT_MAX_TOKENS
@@ -998,7 +998,7 @@ def _build_ollama_payload(
     window is silently truncated there, and a model with a smaller one
     gets an oversized window it can't service. Pass the discovered
     context length through ``num_ctx``; this builder only emits it when
-    the value is trusted (not the ``DEFAULT_CONTEXT`` fallback), so we
+    the value is trusted (not the ``unknown_context_window`` fallback), so we
     don't guess for unknown models but do tell Ollama the real window
     when we know it — even if it's smaller than 2048.
     """
@@ -1012,7 +1012,7 @@ def _build_ollama_payload(
         options["temperature"] = temperature
     if max_tokens and max_tokens > 0:
         options["num_predict"] = max_tokens
-    if num_ctx is not None and num_ctx > 0 and num_ctx != DEFAULT_CONTEXT:
+    if num_ctx is not None and num_ctx > 0 and not isinstance(num_ctx, UnknownContextWindow):
         options["num_ctx"] = num_ctx
     if options:
         payload["options"] = options

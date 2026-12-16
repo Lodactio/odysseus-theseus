@@ -217,6 +217,10 @@ DEFAULT_SETTINGS = {
     # Characters of one tool result sent back to the model. 0 scales with the
     # model's context window (src/tool_output_limit.py).
     "tool_output_max_chars": 0,
+    # Context window (tokens) assumed for a model when neither its endpoint nor
+    # the known-model table reports one (src/model_context.py). Budgets built on
+    # it are marked "unknown"; a per-model num_ctx override beats it.
+    "unknown_context_window": 32768,
     # AI email replies (0..2) and inbox summaries (output tokens, at least 256).
     "email_reply_temperature": 0.7,
     "email_summary_max_tokens": 8192,

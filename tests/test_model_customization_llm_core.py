@@ -15,6 +15,7 @@ import pytest
 
 from core import database
 from src import llm_core
+from src import model_context
 from tests.helpers.outbound_fakes import route_safe_requests_to_patched_httpx
 
 
@@ -49,7 +50,7 @@ def isolated(tmp_path, monkeypatch):
     factory, engine, tmpfile = make_temp_sqlite(database.Base.metadata)
     monkeypatch.setattr(mc, "_session_factory", lambda: factory)
     mc._reset_endpoint_cache()
-    monkeypatch.setattr(llm_core, "get_context_length", lambda url, model: llm_core.DEFAULT_CONTEXT)
+    monkeypatch.setattr(llm_core, "get_context_length", lambda url, model: model_context.unknown_context_window())
     monkeypatch.setattr(llm_core, "note_model_activity", lambda *a, **k: None)
     monkeypatch.setattr(llm_core, "_is_host_dead", lambda url: False)
     monkeypatch.setattr(llm_core, "_clear_host_dead", lambda *a, **k: None)
@@ -483,14 +484,14 @@ def test_ollama_payload_carries_the_configured_context_window(monkeypatch, custo
 
 @pytest.mark.parametrize("capture", [capture_sync, capture_async, capture_stream])
 def test_the_default_context_window_value_is_still_sent(monkeypatch, customize, capture):
-    """The payload builder drops num_ctx == DEFAULT_CONTEXT; the admin's value
-    must still reach Ollama. 128000 is the builder's sentinel, not the model's."""
-    from src.model_context import DEFAULT_CONTEXT
-    assert DEFAULT_CONTEXT == 128000
-    customize("lab-ollama", LAB, "qwen3:8b", {"num_ctx": 128000})
+    """The payload builder drops the unknown-window fallback; an admin value of
+    the same size must still reach Ollama. The fallback is a typed marker, not
+    a number the model can share."""
+    value = int(model_context.unknown_context_window())
+    customize("lab-ollama", LAB, "qwen3:8b", {"num_ctx": value})
     body = capture(monkeypatch, LAB_CHAT, "qwen3:8b")
     body = body[0] if isinstance(body, list) else body
-    assert body["options"]["num_ctx"] == 128000
+    assert body["options"]["num_ctx"] == value
 
 
 # ── Group 13 follow-up: background calls do not start thinking ──────────────

@@ -96,12 +96,18 @@ _GOOD_FIT_MAX_RATIO = 0.78
 # GPU-only fit: VRAM must exceed the requirement by these factors.
 _GPU_PERFECT_FIT_HEADROOM = 1.50
 _GPU_GOOD_FIT_HEADROOM = 1.2
-# Context length assumed when a model does not report one.
-_DEFAULT_MODEL_CONTEXT = 4096
 # A size search such as "70b" matches models within max(5B, 8%) of it.
 _SIZE_SEARCH_MIN_TOLERANCE_B = 5.0
 _SIZE_SEARCH_TOLERANCE_FRACTION = 0.08
 _DEFAULT_RANK_LIMIT = 50
+
+
+def _unknown_model_context() -> int:
+    """Context length assumed when a model does not report one: the same
+    ``unknown_context_window`` setting the chat runtime uses."""
+    from src.model_context import unknown_context_window
+
+    return int(unknown_context_window())
 
 
 def _lookup_apple_bandwidth(system):
@@ -478,7 +484,7 @@ def analyze_model(model, system, target_quant=None, scoring_use_case=None, targe
     gpu_only = bool(system.get("gpu_only")) and has_gpu and gpu_vram > 0
     eff_ram = 0 if gpu_only else available_ram
     is_moe = model.get("is_moe", False)
-    model_ctx = model.get("context_length", _DEFAULT_MODEL_CONTEXT) or _DEFAULT_MODEL_CONTEXT
+    model_ctx = model.get("context_length") or _unknown_model_context()
     try:
         target_context = int(target_context or 0)
     except (TypeError, ValueError):

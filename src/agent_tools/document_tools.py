@@ -1189,10 +1189,13 @@ class ManageDocumentTool:
                     return {"error": f"Document '{doc_id}' not found", "exit_code": 1}
                 set_active_document(doc.id)
                 body = doc.current_content or ""
+                from src.context_share import tool_output_share_chars
+
+                max_preview = tool_output_share_chars(MAX_READ_CHARS)
                 try:
-                    preview_limit = max(1, min(int(args.get("limit", MAX_READ_CHARS)), MAX_READ_CHARS))
+                    preview_limit = max(1, min(int(args.get("limit", max_preview)), max_preview))
                 except (TypeError, ValueError):
-                    preview_limit = MAX_READ_CHARS
+                    preview_limit = max_preview
                 try:
                     offset = max(0, int(args.get("offset", 0) or 0))
                 except (TypeError, ValueError):

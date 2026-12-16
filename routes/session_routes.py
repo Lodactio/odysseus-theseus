@@ -1760,10 +1760,13 @@ def setup_session_routes(
                 "tool_policy": _policy,
             }
         try:
-            from src.model_context import get_context_length
-            ctx = get_context_length(session.endpoint_url, session.model)
+            from src.model_context import get_context_info as _model_context_info
+            ctx, ctx_source = _model_context_info(session.endpoint_url, session.model)
             return {
-                "context_length": ctx,
+                "context_length": int(ctx),
+                # override | server | catalog | table | unknown (the
+                # unknown_context_window setting); shown next to the window.
+                "context_source": ctx_source,
                 "model": session.model,
                 "skills": skills,
                 "tools": tools,

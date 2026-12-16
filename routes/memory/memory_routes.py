@@ -23,6 +23,8 @@ _RELEVANT_MAX_ITEMS = 20
 _LLM_TEMPERATURE = 0.2
 _SUMMARY_MAX_TOKENS = 500
 _IMPORT_MAX_TOKENS = 2000
+# Document text sent for memory extraction at a 128,000-token window; scales
+# with the extraction model's window (src/context_share.py).
 _IMPORT_MAX_CHARS = 15000
 _MIN_IMPORT_LINE_CHARS = 5
 
@@ -454,8 +456,11 @@ def setup_memory_routes(memory_manager: MemoryManager, session_manager: SessionM
                     return {"suggestions": direct, "filename": filename}
 
         # Truncate very long documents
-        if len(text) > _IMPORT_MAX_CHARS:
-            text = text[:15000] + "\n[Truncated]"
+        from src.context_share import model_context_tokens, scaled_chars
+
+        import_max_chars = scaled_chars(model_context_tokens(endpoint_url, model), _IMPORT_MAX_CHARS)
+        if len(text) > import_max_chars:
+            text = text[:import_max_chars] + "\n[Truncated]"
 
         # Send to LLM for memory extraction
         import_prompt = (

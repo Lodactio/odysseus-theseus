@@ -369,8 +369,8 @@ async def test_build_chat_context_unknown_resolution_shapes_with_legacy_default(
     )
     # Shaping still needs a number, but no probe and no provenance is created.
     assert legacy == []
-    assert ctx.context_length == model_context.DEFAULT_CONTEXT
-    assert compactions == [{"context_length": model_context.DEFAULT_CONTEXT}]
+    assert ctx.context_length == model_context.unknown_context_window()
+    assert compactions == [{"context_length": model_context.unknown_context_window()}]
 
 
 @pytest.mark.asyncio

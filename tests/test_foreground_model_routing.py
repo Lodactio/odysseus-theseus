@@ -11,6 +11,7 @@ import core.database as database
 import src.agent_loop as agent_loop
 import src.endpoint_resolver as endpoint_resolver
 import src.foreground_model_routing as foreground_model_routing
+from src.model_context import unknown_context_window
 import src.llm_core as llm_core
 import routes.chat_routes as chat_routes
 import routes.chat_helpers as chat_helpers
@@ -1425,7 +1426,7 @@ async def test_nonstream_chat_opt_in_advances_only_on_eligible_failure(monkeypat
         "endpoint_label": "backup",
         "requested_endpoint_id": None,
         "requested_endpoint_label": "Selected route",
-        "context_length": 128000,
+        "context_length": unknown_context_window(),
         "context_trimmed": False,
     }
 

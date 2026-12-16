@@ -2581,7 +2581,7 @@
               </div>
               <div class="settings-row">
                 <label class="settings-label" for="adm-mc-num_ctx">Context window</label>
-                <input id="adm-mc-num_ctx" type="text" inputmode="numeric" placeholder="256 – 1048576" class="settings-select">
+                <input id="adm-mc-num_ctx" type="text" inputmode="numeric" placeholder="Auto" class="settings-select" title="Blank = Auto: the window the server, its catalog or the known-model table reports. Enter 256 – 1048576 to pin it.">
               </div>
               <div class="settings-row">
                 <label class="settings-label" for="adm-mc-thinking">Thinking</label>
@@ -2636,6 +2636,13 @@
               <div class="settings-row">
                 <label class="settings-label" for="set-toolOutputMaxChars">Tool output limit (characters)</label>
                 <input id="set-toolOutputMaxChars" type="text" inputmode="numeric" placeholder="0 = scale with model" class="settings-select" title="Most characters of one tool result sent back to the model. 0 scales with the model's context window (2%, at least 10,000).">
+              </div>
+              <div class="settings-row">
+                <label class="settings-label" for="set-unknownContextWindowRange">Context window when unknown</label>
+                <span style="display:flex;align-items:center;gap:8px;flex:1;min-width:0" title="Context windows are Auto: the server, its model catalog or the known-model table decide. This is the window assumed only when none of them reports one. A per-model num_ctx pins a model's window.">
+                  <input type="range" id="set-unknownContextWindowRange" class="preset-range" min="11" max="21" step="1" value="15" style="flex:1;min-width:80px;margin:0" aria-label="Context window when unknown (tokens, powers of two)">
+                  <input id="set-unknownContextWindow" type="text" inputmode="numeric" placeholder="32768" class="settings-select" style="width:96px;flex:none;font-variant-numeric:tabular-nums" aria-label="Context window when unknown (tokens)">
+                </span>
               </div>
               <div class="settings-row">
                 <label class="settings-label">Tool approval</label>
