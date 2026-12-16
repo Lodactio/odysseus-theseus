@@ -20,6 +20,10 @@ from src.flag_values import FALSY_VALUES_WITHOUT_OFF, TRUTHY_VALUES_WITHOUT_ON
 logger = logging.getLogger(__name__)
 
 
+_NODE_SERVERS_START_DELAY_SECONDS = 3
+_NPX_CACHE_PROBE_TIMEOUT_SECONDS = 5
+
+
 def _find_npx() -> str:
     """Find the npx binary, checking common locations if not on PATH.
 
@@ -260,7 +264,7 @@ async def register_builtin_servers(mcp_manager):
     logger.info(f"NPX binary resolved to: {npx_path}")
 
     async def _start_npx_servers():
-        await asyncio.sleep(3)  # let Python servers finish first
+        await asyncio.sleep(_NODE_SERVERS_START_DELAY_SECONDS)  # let Python servers finish first
         for server_id, cfg in _BUILTIN_NPX_SERVERS.items():
             # Browser automation is a shipped built-in, so the default path
             # lets `npx -y` install @playwright/mcp on first start. Locked-down
@@ -333,7 +337,7 @@ def _npx_package_from_args(args):
     return None
 
 
-async def _is_npx_package_cached(npx_path, package_spec, timeout_s=5):
+async def _is_npx_package_cached(npx_path, package_spec, timeout_s=_NPX_CACHE_PROBE_TIMEOUT_SECONDS):
     """Probe whether an npx package is already in the local cache.
 
     First checks the local `_npx` cache for an installed package. If the

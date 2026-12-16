@@ -185,6 +185,9 @@ LM_STUDIO_DEFAULT_PORT = 1234
 VLLM_DEFAULT_PORT = 8000
 SGLANG_DEFAULT_PORT = 30000
 
+# Longest chat message accepted, in characters (request model and chat helpers).
+MAX_CHAT_MESSAGE_CHARS = 50000
+
 # Auth policy
 PASSWORD_MIN_LENGTH = 8
 USERNAME_MAX_LENGTH = 64

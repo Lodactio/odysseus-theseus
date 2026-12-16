@@ -145,6 +145,9 @@ CHECKPOINT_REGISTRY: dict[str, dict[str, str]] = {
 }
 
 
+_CHECKPOINT_DOWNLOAD_TIMEOUT_SECONDS = 120
+
+
 class ModelTrustError(ValueError):
     """Raised when a model reference, revision, code hook, or checkpoint violates trust policy."""
 
@@ -734,7 +737,7 @@ def _private_cache_dir(subdir: str, cache_dir: Path | None = None) -> Path:
     return target
 
 
-def _default_checkpoint_download(url: str, dest: Path, timeout: int = 120) -> None:
+def _default_checkpoint_download(url: str, dest: Path, timeout: int = _CHECKPOINT_DOWNLOAD_TIMEOUT_SECONDS) -> None:
     _validate_checkpoint_url(url)
     req = Request(url, headers={"User-Agent": "odysseus-model-trust/1.0"})
     with urlopen(req, timeout=timeout) as resp:  # nosec - host allowlisted & SHA-256 verified

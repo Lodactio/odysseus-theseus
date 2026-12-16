@@ -40,6 +40,9 @@ from src import process_lifecycle, process_ownership
 logger = logging.getLogger(__name__)
 
 
+_PS_TIMEOUT_SECONDS = 5
+
+
 def reap_containment_grants() -> Dict[str, Any]:
     """Tear down or retire every grant a previous run left active.
 
@@ -175,7 +178,7 @@ def reap_legacy_agent_tmux() -> Dict[str, Any]:
     pattern = "#{session_id}\t#{session_name}\t#{session_created}\t#{pane_pid}\t#{pane_id}\t#{pid}\t#{pane_start_command}"
     def snapshot():
         result = subprocess.run([tmux, "list-panes", "-a", "-F", pattern],
-                                capture_output=True, text=True, timeout=5)
+                                capture_output=True, text=True, timeout=_PS_TIMEOUT_SECONDS)
         if result.returncode:
             if not result.stdout and any(message in result.stderr.lower() for message in ("no server", "no sessions", "error connecting")):
                 return {}
@@ -267,7 +270,7 @@ def reap_legacy_agent_tmux() -> Dict[str, Any]:
                     dead = False
                 else:
                     result = subprocess.run([tmux, "kill-session", "-t", session_id],
-                                            capture_output=True, timeout=5)
+                                            capture_output=True, timeout=_PS_TIMEOUT_SECONDS)
                     dead = result.returncode == 0 and session_id not in snapshot()
             report["torn_down" if dead else "failed"] += 1
     except Exception:

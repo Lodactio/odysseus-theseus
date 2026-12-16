@@ -54,6 +54,9 @@ _RETENTION_S = 3600  # 1 hour after follow-up
 _LIVE_PROCS: dict[int, subprocess.Popen] = {}
 
 
+_KILL_WAIT_SECONDS = 5
+
+
 def _load() -> Dict[str, Dict[str, Any]]:
     try:
         if _STORE.exists():
@@ -189,7 +192,7 @@ def launch(command: str, session_id: str, cwd: Optional[str] = None,
         if proc.stdin is not None and not proc.stdin.closed:
             proc.stdin.close()
         kill_process_tree(proc.pid, start_token=rec["start_token"], pgid=rec["pgid"], require_identity=True)
-        proc.wait(timeout=5)
+        proc.wait(timeout=_KILL_WAIT_SECONDS)
         containment.release(grant, grace_s=0)
         raise
     _LIVE_PROCS[proc.pid] = proc
@@ -334,7 +337,7 @@ def _kill_record(rec):
                     pgid=rec.get("pgid"), require_identity=True)
     proc = _LIVE_PROCS.get(rec.get("pid"))
     if proc and outcome.dead:
-        proc.wait(timeout=5)
+        proc.wait(timeout=_KILL_WAIT_SECONDS)
         _LIVE_PROCS.pop(proc.pid, None)
     if outcome.dead and rec.get("containment_id"):
         record = containment._load_records().get(rec["containment_id"])

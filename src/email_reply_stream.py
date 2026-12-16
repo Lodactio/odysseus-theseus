@@ -3,6 +3,11 @@ import json
 import re
 
 
+_DEFAULT_MAX_TOKENS = 1536
+_REPLY_TEMPERATURE = 0.3
+_REPLY_TIMEOUT_SECONDS = 120
+
+
 def reply_body(raw, *, complete=False):
     match = re.search(r'<<<\s*REPLY\s*>>>', raw, re.I)
     if not match:
@@ -17,7 +22,7 @@ def reply_body(raw, *, complete=False):
     return body.strip()
 
 
-async def stream_reply(candidates, messages, emit, *, max_tokens=1536):
+async def stream_reply(candidates, messages, emit, *, max_tokens=_DEFAULT_MAX_TOKENS):
     from src.llm_core import stream_llm
     error = 'No usable reply returned'
     for url, model, headers in candidates:
@@ -26,7 +31,7 @@ async def stream_reply(candidates, messages, emit, *, max_tokens=1536):
         await emit({'type': 'reply', 'text': ''})
         try:
             async for chunk in stream_llm(url, model, messages, headers=headers,
-                    temperature=0.3, max_tokens=max_tokens, timeout=120, thinking_mode='off'):
+                    temperature=_REPLY_TEMPERATURE, max_tokens=max_tokens, timeout=_REPLY_TIMEOUT_SECONDS, thinking_mode='off'):
                 for line in chunk.splitlines():
                     if not line.startswith('data: ') or line[6:] == '[DONE]':
                         continue

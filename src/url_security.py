@@ -36,6 +36,9 @@ _BLOCKED_NETWORKS = (
 )
 
 
+_MAX_URL_CHARS = 2048
+
+
 def _resolve_hostname_ips(hostname: str) -> list[ipaddress._BaseAddress]:
     ips: list[ipaddress._BaseAddress] = []
     for family, _, _, _, sockaddr in socket.getaddrinfo(hostname, None):
@@ -82,7 +85,7 @@ def is_public_http_url(url: str) -> bool:
     return _host_resolves_publicly(parsed.hostname)
 
 
-def validate_public_http_url(url: str, *, max_length: int = 2048) -> str:
+def validate_public_http_url(url: str, *, max_length: int = _MAX_URL_CHARS) -> str:
     """Validate a user/API-token supplied server-side HTTP(S) endpoint.
 
     This is for untrusted outbound URLs, not admin-created model endpoints

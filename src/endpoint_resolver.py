@@ -29,6 +29,9 @@ _NON_CHAT_MODEL = (
 )
 
 
+_SUBPROCESS_TIMEOUT_SECONDS = 5
+
+
 def endpoint_cost_tracked(url: str, endpoint_kind: Optional[str] = None) -> bool:
     """Return whether token cost should be tracked for a concrete route.
 
@@ -224,7 +227,7 @@ def _resolve_tailscale_host(hostname: str) -> Optional[str]:
     try:
         result = subprocess.run(
             ["tailscale", "status", "--json"],
-            capture_output=True, text=True, timeout=5
+            capture_output=True, text=True, timeout=_SUBPROCESS_TIMEOUT_SECONDS
         )
         if result.returncode == 0:
             import json as _json

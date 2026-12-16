@@ -29,6 +29,10 @@ _DEFAULT_URL = "http://127.0.0.1:8765"
 _FALSEY = ("", "0", "false", "off", "no")
 
 
+_DEFAULT_TIMEOUT_SECONDS = 4.0
+_AVAILABILITY_TIMEOUT_SECONDS = 1.5
+
+
 def jeff_url() -> str:
     """Base URL of the local jeff-serve (no trailing slash)."""
     return os.getenv("ODYSSEUS_JEFF_URL", _DEFAULT_URL).strip().rstrip("/")
@@ -40,7 +44,7 @@ def jeff_job_enabled(job: str) -> bool:
     return os.getenv("ODYSSEUS_JEFF_" + slug, "0").strip().lower() not in _FALSEY
 
 
-def jeff_timeout(default: float = 4.0) -> float:
+def jeff_timeout(default: float = _DEFAULT_TIMEOUT_SECONDS) -> float:
     try:
         return float(os.getenv("ODYSSEUS_JEFF_TIMEOUT", str(default)))
     except Exception:
@@ -82,7 +86,7 @@ async def jeff_systemone(
         return None
 
 
-async def jeff_available(timeout: float = 1.5) -> bool:
+async def jeff_available(timeout: float = _AVAILABILITY_TIMEOUT_SECONDS) -> bool:
     """Best-effort health probe for the local jeff-serve."""
     url = jeff_url()
     if not url:

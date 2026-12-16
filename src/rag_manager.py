@@ -20,6 +20,10 @@ except ImportError:
 
 logger = logging.getLogger(__name__)
 
+
+_DEFAULT_TOP_K = 5
+
+
 class RAGManager:
     """
     A manager class that wraps VectorRAG for backward compatibility.
@@ -32,7 +36,7 @@ class RAGManager:
         logger.info("RAGManager initialized as wrapper for VectorRAG")
     
     # Delegate all methods to VectorRAG
-    def search(self, query: str, k: int = 5, owner: Optional[str] = None) -> List[Dict[str, Any]]:
+    def search(self, query: str, k: int = _DEFAULT_TOP_K, owner: Optional[str] = None) -> List[Dict[str, Any]]:
         """Search for documents - delegates to VectorRAG."""
         return self.vector_rag.search(query, k, owner=owner)
     
@@ -49,7 +53,7 @@ class RAGManager:
             owner=owner,
         )
     
-    def retrieve(self, query: str, k: int = 5) -> List[str]:
+    def retrieve(self, query: str, k: int = _DEFAULT_TOP_K) -> List[str]:
         """Retrieve relevant chunks - delegates to VectorRAG."""
         return self.vector_rag.retrieve(query, k)
     

@@ -46,6 +46,9 @@ _INPUT_TOKEN_PATTERNS = (
 MULTIMODAL_IMAGE_TOKEN_RESERVE = 1024
 
 
+_CONTEXT_RECOVERY_MAX_TOKENS = 1024
+
+
 @dataclass(frozen=True)
 class ContextErrorDetails:
     context_limit: Optional[int] = None
@@ -215,7 +218,7 @@ def plan_context_recovery(
         ):
             return None
         return ContextRecoveryPlan(
-            max_tokens=1024,
+            max_tokens=_CONTEXT_RECOVERY_MAX_TOKENS,
             context_limit=details.context_limit,
             observed_input_tokens=details.input_tokens,
         )

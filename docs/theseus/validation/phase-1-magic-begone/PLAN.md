@@ -128,3 +128,10 @@ Replacing the runtime `os.name` check with `core.platform_compat.IS_WINDOWS` is 
 - Not changed: `get_setting(...)` literal fallbacks (F11).
 - Scanner, changed files only: non-FINE numeric candidates 566 → 334 (the rest are FINE by the rules above).
 - Verification: checker SAME for every file (it now also normalizes `str(<number>)` on the old side); pyflakes unchanged apart from a shifted line number; every module imports.
+
+### MB9b: src modules, part 2
+
+- 32 smaller `src/` modules: per-file timeouts, retrieval top-k defaults, truncation limits, polling intervals and thresholds.
+- Cross-file owner: `src/constants.py` owns `MAX_CHAT_MESSAGE_CHARS = 50000` (chat request model and chat helpers). `routes/chat_routes.py` restates the same bound but is a PR #1 file, so it is left for later. `src/model_context.py` uses `OLLAMA_DEFAULT_PORT`.
+- Left as FINE: `src/visual_report.py` SVG layout geometry, Pydantic `Field` bounds in `src/request_models.py` other than the shared chat bound, WebSocket opcodes and frame limits, sRGB conversion constants, model architecture parameters, file-format magic offsets, port range checks.
+- Verification: checker SAME for every file; pyflakes unchanged; every module imports.

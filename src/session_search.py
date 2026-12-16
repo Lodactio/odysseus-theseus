@@ -24,6 +24,9 @@ DEFAULT_SEARCH_LIMIT = 20
 MAX_SEARCH_LIMIT = 100
 
 
+_SNIPPET_RADIUS_CHARS = 60
+
+
 @dataclass(frozen=True)
 class SessionSearchResult:
     message_id: str
@@ -75,7 +78,7 @@ def _escape_like(value: str) -> str:
     return escape_like_pattern(value)
 
 
-def _snippet(content: str, query: str, radius: int = 60) -> str:
+def _snippet(content: str, query: str, radius: int = _SNIPPET_RADIUS_CHARS) -> str:
     content = content or ""
     query = query or ""
     if not query:

@@ -201,6 +201,9 @@ BUILTIN_TOOL_DESCRIPTIONS: Dict[str, str] = {
 }
 
 
+_DEFAULT_TOP_K = 8
+
+
 class ToolIndex:
     """ChromaDB-backed tool index for RAG-based tool selection."""
 
@@ -359,7 +362,7 @@ class ToolIndex:
         self._mcp_generation = gen
         logger.info(f"Indexed {len(docs)} MCP tools")
 
-    def retrieve(self, query: str, k: int = 8) -> List[str]:
+    def retrieve(self, query: str, k: int = _DEFAULT_TOP_K) -> List[str]:
         """Retrieve the top-K most relevant tool names for a query."""
         rows = []
         lane_priority = {LANE_CUSTOM: 0, LANE_FASTEMBED: 1}
@@ -603,7 +606,7 @@ class ToolIndex:
     }
 
     def get_tools_for_query(
-        self, query: str, k: int = 8, always_include: Optional[Set[str]] = None
+        self, query: str, k: int = _DEFAULT_TOP_K, always_include: Optional[Set[str]] = None
     ) -> Set[str]:
         """Get the set of tool names to include for a given user query."""
         base = set(always_include or ALWAYS_AVAILABLE)

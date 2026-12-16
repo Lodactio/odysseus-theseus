@@ -23,6 +23,9 @@ from typing import AsyncGenerator, Dict, Optional
 logger = logging.getLogger(__name__)
 
 
+_HEARTBEAT_SECONDS = 10.0
+
+
 class _Run:
     __slots__ = ("buffer", "subscribers", "status", "task", "evict_task", "run_id", "finish_requested", "finish_event")
 
@@ -240,7 +243,7 @@ async def subscribe(
         heartbeat_idx = 0
         while True:
             try:
-                seq, ev = await asyncio.wait_for(q.get(), timeout=10.0)
+                seq, ev = await asyncio.wait_for(q.get(), timeout=_HEARTBEAT_SECONDS)
             except asyncio.TimeoutError:
                 # Keep slow local models/proxies alive while they prefill before
                 # the first token. SSE comments are ignored by the UI but reset

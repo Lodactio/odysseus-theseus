@@ -22,6 +22,10 @@ from src.embedding_lanes import (
 logger = logging.getLogger(__name__)
 
 
+_DEFAULT_TOP_K = 8
+_DUPLICATE_SIMILARITY_THRESHOLD = 0.92
+
+
 class MemoryVectorStore:
     """Vector index over memory entries for semantic retrieval."""
 
@@ -129,7 +133,7 @@ class MemoryVectorStore:
             except Exception as e:
                 logger.warning(f"memory remove {memory_id}: {e}")
 
-    def search(self, query: str, k: int = 8) -> List[Dict]:
+    def search(self, query: str, k: int = _DEFAULT_TOP_K) -> List[Dict]:
         """Search for the most relevant memory IDs by semantic similarity.
         Returns list of {"memory_id": str, "score": float}.
 
@@ -162,7 +166,7 @@ class MemoryVectorStore:
         out.sort(key=lambda row: (-row["score"], lane_priority.get(row["embedding_lane"], 99)))
         return dedupe_results(out, id_key="memory_id", limit=k)
 
-    def find_similar(self, text: str, threshold: float = 0.92) -> Optional[str]:
+    def find_similar(self, text: str, threshold: float = _DUPLICATE_SIMILARITY_THRESHOLD) -> Optional[str]:
         """Check if a near-duplicate exists. Returns memory_id if found, else None."""
         if not self._healthy or self.count() == 0:
             return None

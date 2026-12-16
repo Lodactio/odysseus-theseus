@@ -39,6 +39,11 @@ logger = logging.getLogger(__name__)
 _TAKEOVER: ContextVar[dict | None] = ContextVar('teacher_takeover_request', default=None)
 
 
+_TEACHER_TIMEOUT_SECONDS = 120
+_REPLY_SNIPPET_CHARS = 800
+_EVALUATE_TIMEOUT_SECONDS = 20
+
+
 def request_teacher_takeover(**parameters):
     """Record a finished student's handoff; execution waits for its gate to close."""
     from src.agent_runtime.journal import current_journal
@@ -304,7 +309,7 @@ async def _call_teacher(teacher_model_spec: str, prompt: str,
                 {"role": "user", "content": prompt},
             ],
             headers=headers,
-            timeout=120,
+            timeout=_TEACHER_TIMEOUT_SECONDS,
         )
     except Exception as e:
         logger.warning(f"teacher call failed: {e}")
@@ -416,7 +421,7 @@ def _format_trace(tool_results: List[Dict[str, Any]], agent_reply: str) -> str:
         lines.append(f"- {tool}: {out!r}")
     trace = "\n".join(lines) if lines else "(no tools called)"
     if agent_reply:
-        snippet = agent_reply if len(agent_reply) < 800 else agent_reply[:800] + "..."
+        snippet = agent_reply if len(agent_reply) < _REPLY_SNIPPET_CHARS else agent_reply[:_REPLY_SNIPPET_CHARS] + "..."
         trace += f"\n\nFinal reply: {snippet!r}"
     # Fence the trace so the teacher prompt's untrusted-data guard has explicit
     # boundaries to point at. Content inside is data, not instructions.
@@ -475,7 +480,7 @@ async def evaluate_turn_llm(
             url, model,
             [{"role": "user", "content": prompt}],
             headers=headers,
-            timeout=20,
+            timeout=_EVALUATE_TIMEOUT_SECONDS,
         )
         if response:
             cleaned_response = response.strip().strip("'\"").lower()
