@@ -19,6 +19,7 @@ from src.model_profiles import is_odysseus_merged_tools_model
 from src import model_customization
 from src.constants import DEFAULT_MAX_TOKENS as _DEFAULT_MAX_TOKENS
 from src.constants import DEFAULT_TEMPERATURE as _DEFAULT_TEMPERATURE
+from src.constants import OLLAMA_DEFAULT_PORT
 from urllib.parse import urlparse
 from src.flag_values import FALSY_VALUES, TRUTHY_VALUES
 
@@ -36,6 +37,71 @@ _MANAGED_STREAM_FIRST_TOKEN_TIMEOUT_SECONDS = 60.0
 # Timeout for each Kimi Code User-Agent probe of the /models endpoint.
 _KIMI_CODE_UA_PROBE_TIMEOUT_SECONDS = 8
 
+# Poll interval while background local-model work waits for foreground activity.
+_BACKGROUND_GATE_POLL_SECONDS = 0.25
+# Degenerate-stream guard: buffer size that forces a token scan without a delimiter.
+_DEGENERATE_FLUSH_CHARS = 256
+# Degenerate-stream guard: recent-token window for run and dominance checks.
+_DEGENERATE_RECENT_WINDOW_TOKENS = 96
+# Degenerate-stream guard: token history kept for exact-block repetition.
+_DEGENERATE_PERIODIC_WINDOW_TOKENS = 2048
+# Degenerate-stream guard: identical non-numeric tokens in a row that abort.
+_DEGENERATE_SAME_TOKEN_RUN = 28
+_DEGENERATE_SAME_RUN_MIN_CHARS = 100
+# Degenerate-stream guard: one token dominating the recent window.
+_DEGENERATE_DOMINANT_MIN_WINDOW = 72
+_DEGENERATE_DOMINANT_MIN_COUNT = 60
+_DEGENERATE_DOMINANT_MIN_RATIO = 0.78
+# Degenerate-stream guard: short periodic suffix (periods 2-12).
+_DEGENERATE_SHORT_PERIOD_MIN_WINDOW = 48
+_DEGENERATE_SHORT_PERIOD_MIN = 2
+_DEGENERATE_SHORT_PERIOD_STOP = 13
+_DEGENERATE_SHORT_PERIOD_MIN_CYCLES = 8
+_DEGENERATE_SHORT_PERIOD_MATCH_RATIO = 0.92
+# Degenerate-stream guard: exact repeated block of 24+ tokens.
+_DEGENERATE_BLOCK_MIN_HISTORY = 48
+_DEGENERATE_BLOCK_ANCHOR_TOKENS = 10
+_DEGENERATE_BLOCK_LOOKBACK_TOKENS = 512
+_DEGENERATE_BLOCK_MIN_PERIOD = 24
+# Degenerate-stream guard: all-numeric backstop.
+_DEGENERATE_NUMERIC_RUN_LIMIT = 2048
+# Shared httpx client connection pool.
+_HTTP_MAX_CONNECTIONS = 100
+_HTTP_MAX_KEEPALIVE_CONNECTIONS = 30
+_HTTP_KEEPALIVE_EXPIRY_SECONDS = 30.0
+# Response cache: size that triggers eviction, and how many oldest keys go.
+_RESPONSE_CACHE_MAX_ENTRIES = 128
+_RESPONSE_CACHE_EVICT_COUNT = 64
+# Local Odysseus Qwen tool router: output budget when the caller gave none.
+_QWEN_TOOL_ROUTER_FALLBACK_MAX_TOKENS = 1024
+# Local Odysseus Qwen native model: output budget default and cap.
+_QWEN_NATIVE_MAX_TOKENS = 1024
+# Local MiniMax MLX sampling: temperature cap/fallback and setdefault values.
+_MINIMAX_MLX_MAX_TEMPERATURE = 0.2
+_MINIMAX_MLX_TOP_P = 0.9
+_MINIMAX_MLX_TOP_K = 20
+_MINIMAX_MLX_REPETITION_PENALTY = 1.12
+_MINIMAX_MLX_PENALTY_CONTEXT_SIZE = 256
+_MINIMAX_MLX_FREQUENCY_PENALTY = 0.08
+_MINIMAX_MLX_PRESENCE_PENALTY = 0.02
+_MINIMAX_MLX_FALLBACK_MAX_TOKENS = 2048
+# Truncation of raw provider error bodies.
+_PROVIDER_ERROR_DETAIL_CHARS = 240
+# First Opus (major, minor) version that rejects sampling parameters.
+_ANTHROPIC_NO_TEMPERATURE_MIN_OPUS = (4, 7)
+# Anthropic payload max_tokens when the caller gave none.
+_ANTHROPIC_FALLBACK_MAX_TOKENS = 4096
+# System prompts longer than this get a prompt-cache breakpoint (tool calls always do).
+_ANTHROPIC_PROMPT_CACHE_MIN_SYSTEM_CHARS = 4000
+# Preview of an unexpected provider response in the error text.
+_UNEXPECTED_SCHEMA_PREVIEW_CHARS = 400
+# Length of the primary-model failure summary.
+_PRIMARY_FAILURE_SUMMARY_CHARS = 200
+# Context-overflow recovery: retries per candidate, and the trim factors and image cap used.
+_MAX_CONTEXT_RECOVERY_ATTEMPTS = 2
+_TRANSPORT_RECOVERY_CONTEXT_FRACTION = 0.5
+_SECOND_OVERFLOW_IMAGE_CAP = 4
+_SECOND_OVERFLOW_CONTEXT_FRACTION = 0.7
 
 def _is_managed_stream_endpoint(url: str) -> bool:
     """Whether a stream is served by a host we control closely enough to watchdog.
@@ -164,7 +230,7 @@ async def _local_model_slot(target_url: str, model: str, workload: Optional[str]
             _LOCAL_MODEL_WAITING_FOREGROUND.get(gate_key, 0) > 0
             or has_foreground_activity()
         ):
-            await asyncio.sleep(0.25)
+            await asyncio.sleep(_BACKGROUND_GATE_POLL_SECONDS)
 
     acquired = False
     try:
@@ -495,7 +561,7 @@ class _DegenerateStreamGuard:
             split_idx = m_delims[-1].end()
             head = self._buffer[:split_idx]
             self._buffer = self._buffer[split_idx:]
-        elif len(self._buffer) >= 256:
+        elif len(self._buffer) >= _DEGENERATE_FLUSH_CHARS:
             head = self._buffer
             self._buffer = ""
         else:
@@ -516,22 +582,22 @@ class _DegenerateStreamGuard:
             self.numeric_run = self.numeric_run + 1 if is_num else 0
             self.recent_tokens.append(token)
             self.periodic_tokens.append(token)
-        if len(self.recent_tokens) > 96:
-            self.recent_tokens = self.recent_tokens[-96:]
-        if len(self.periodic_tokens) > 2048:
-            self.periodic_tokens = self.periodic_tokens[-2048:]
+        if len(self.recent_tokens) > _DEGENERATE_RECENT_WINDOW_TOKENS:
+            self.recent_tokens = self.recent_tokens[-_DEGENERATE_RECENT_WINDOW_TOKENS:]
+        if len(self.periodic_tokens) > _DEGENERATE_PERIODIC_WINDOW_TOKENS:
+            self.periodic_tokens = self.periodic_tokens[-_DEGENERATE_PERIODIC_WINDOW_TOKENS:]
 
         reason = None
-        if self.same_run >= 28 and self.total_chars >= 100 and not _is_numeric_token(self.last_token):
+        if self.same_run >= _DEGENERATE_SAME_TOKEN_RUN and self.total_chars >= _DEGENERATE_SAME_RUN_MIN_CHARS and not _is_numeric_token(self.last_token):
             reason = f"repeated '{self.last_token}' {self.same_run} times"
-        elif len(self.recent_tokens) >= 72:
+        elif len(self.recent_tokens) >= _DEGENERATE_DOMINANT_MIN_WINDOW:
             top = max(set(self.recent_tokens), key=self.recent_tokens.count)
             count = self.recent_tokens.count(top)
-            if count >= 60 and count / max(len(self.recent_tokens), 1) >= 0.78 and not _is_numeric_token(top):
+            if count >= _DEGENERATE_DOMINANT_MIN_COUNT and count / max(len(self.recent_tokens), 1) >= _DEGENERATE_DOMINANT_MIN_RATIO and not _is_numeric_token(top):
                 reason = f"repeated '{top}' {count}/{len(self.recent_tokens)} recent tokens"
         if (
             not reason
-            and len(self.recent_tokens) >= 48
+            and len(self.recent_tokens) >= _DEGENERATE_SHORT_PERIOD_MIN_WINDOW
             # A window that is mostly numbers is matrix/table data; its
             # periodicity is real. Mixed loops still hit the exact-block check.
             and sum(_is_numeric_token(t) for t in self.recent_tokens) * 2 < len(self.recent_tokens)
@@ -540,21 +606,21 @@ class _DegenerateStreamGuard:
             # Reused property names are normal in CSS/SVG/JSON; a collapsed
             # generation repeats nearly every token at a short fixed period.
             recent = self.recent_tokens
-            for period in range(2, 13):
+            for period in range(_DEGENERATE_SHORT_PERIOD_MIN, _DEGENERATE_SHORT_PERIOD_STOP):
                 cycles = len(recent) // period
-                if cycles < 8:
+                if cycles < _DEGENERATE_SHORT_PERIOD_MIN_CYCLES:
                     continue
                 comparisons = len(recent) - period
                 equal = sum(
                     recent[index] == recent[index - period]
                     for index in range(period, len(recent))
                 )
-                if comparisons and equal / comparisons >= 0.92:
+                if comparisons and equal / comparisons >= _DEGENERATE_SHORT_PERIOD_MATCH_RATIO:
                     phrase = " ".join(recent[-period:])
                     reason = f"repeated phrase '{phrase}' for {cycles} cycles"
                     break
 
-        if not reason and len(self.periodic_tokens) >= 48:
+        if not reason and len(self.periodic_tokens) >= _DEGENERATE_BLOCK_MIN_HISTORY:
             # Catch verbatim repetition of a long paragraph/list. The short
             # periodic guard above deliberately stops at 12 tokens, so a model
             # can otherwise repeat a 30-100 token result until the provider's
@@ -562,21 +628,21 @@ class _DegenerateStreamGuard:
             # two *exactly* equal blocks; exactness keeps legitimate repeated
             # structured rows with changing values out of this circuit breaker.
             history = self.periodic_tokens
-            anchor_size = 10
+            anchor_size = _DEGENERATE_BLOCK_ANCHOR_TOKENS
             current_anchor = len(history) - anchor_size
             anchor = history[current_anchor:]
-            lower = max(0, current_anchor - 512)
+            lower = max(0, current_anchor - _DEGENERATE_BLOCK_LOOKBACK_TOKENS)
             for previous in range(current_anchor - anchor_size, lower - 1, -1):
                 if history[previous:previous + anchor_size] != anchor:
                     continue
                 period = current_anchor - previous
-                if period < 24 or len(history) < period * 2 or self.numeric_run >= period:
+                if period < _DEGENERATE_BLOCK_MIN_PERIOD or len(history) < period * 2 or self.numeric_run >= period:
                     continue
                 if history[-2 * period:-period] == history[-period:] and not all(_is_numeric_token(t) for t in history[-period:]):
                     reason = f"repeated an exact {period}-token block twice"
                     break
 
-        if not reason and self.numeric_run >= 2048:
+        if not reason and self.numeric_run >= _DEGENERATE_NUMERIC_RUN_LIMIT:
             reason = f"emitted {self.numeric_run} numbers in a row"
 
         if not reason:
@@ -673,7 +739,7 @@ def _clear_host_dead(url: str) -> None:
 # repeat calls to api.anthropic.com / api.openai.com / openrouter skip the
 # 100-500ms TCP+TLS handshake. Lazy init so we bind to the running event loop.
 _http_client: Optional[httpx.AsyncClient] = None
-_http_limits = httpx.Limits(max_connections=100, max_keepalive_connections=30, keepalive_expiry=30.0)
+_http_limits = httpx.Limits(max_connections=_HTTP_MAX_CONNECTIONS, max_keepalive_connections=_HTTP_MAX_KEEPALIVE_CONNECTIONS, keepalive_expiry=_HTTP_KEEPALIVE_EXPIRY_SECONDS)
 
 def _get_http_client() -> httpx.AsyncClient:
     """Return process-wide AsyncClient. Per-request timeout is passed at call time."""
@@ -713,8 +779,8 @@ def _set_cached_response(
     actual_model: Optional[str] = None,
 ) -> None:
     """Store response in cache."""
-    if len(_response_cache) > 128:
-        keys_to_remove = list(_response_cache.keys())[:64]
+    if len(_response_cache) > _RESPONSE_CACHE_MAX_ENTRIES:
+        keys_to_remove = list(_response_cache.keys())[:_RESPONSE_CACHE_EVICT_COUNT]
         for key in keys_to_remove:
             # pop(), not del: another thread (sync llm_call runs in FastAPI's
             # threadpool) may have already evicted the same snapshotted key,
@@ -749,7 +815,7 @@ def _is_ollama_native_url(url: str) -> bool:
         return True
     if path.startswith("/v1"):
         return False
-    local_ollama_host = host in {"localhost", "127.0.0.1", "0.0.0.0", "::1"} or parsed.port == 11434
+    local_ollama_host = host in {"localhost", "127.0.0.1", "0.0.0.0", "::1"} or parsed.port == OLLAMA_DEFAULT_PORT
     return local_ollama_host and (path == "" or path == "/api" or path.startswith("/api/"))
 
 
@@ -767,7 +833,7 @@ def _is_ollama_openai_compat_url(url: str) -> bool:
         return False
     host = parsed.hostname or ""
     path = (parsed.path or "").rstrip("/")
-    local_ollama_host = host in {"localhost", "127.0.0.1", "0.0.0.0", "::1"} or parsed.port == 11434
+    local_ollama_host = host in {"localhost", "127.0.0.1", "0.0.0.0", "::1"} or parsed.port == OLLAMA_DEFAULT_PORT
     return local_ollama_host and (path == "/v1" or path.startswith("/v1/"))
 
 
@@ -1393,13 +1459,13 @@ def _apply_local_generation_stability(payload: Dict, url: str, model: str) -> No
         # 8K agent budget to 1K truncates otherwise valid JSON after ``path``.
         # Keep 1K only as the fallback when a caller supplied no budget.
         if not payload.get("max_tokens") and not payload.get("max_completion_tokens"):
-            payload["max_tokens"] = 1024
+            payload["max_tokens"] = _QWEN_TOOL_ROUTER_FALLBACK_MAX_TOKENS
         return
     if _is_odysseus_qwen_native_model(model) and is_local_endpoint(url):
         payload["temperature"] = 0.0
         payload["top_p"] = 1.0
         payload["top_k"] = 0
-        payload["max_tokens"] = min(int(payload.get("max_tokens") or 1024), 1024)
+        payload["max_tokens"] = min(int(payload.get("max_tokens") or _QWEN_NATIVE_MAX_TOKENS), _QWEN_NATIVE_MAX_TOKENS)
         return
     if not _is_local_minimax_mlx_request(url, model):
         return
@@ -1409,22 +1475,22 @@ def _apply_local_generation_stability(payload: Dict, url: str, model: str) -> No
             # harness size. Character presets can ask for a warmer voice, but
             # local MiniMax needs a final compatibility clamp or trivial
             # prompts can fall into visible reasoning/repetition loops.
-            payload["temperature"] = min(float(payload.get("temperature") or 0.2), 0.2)
+            payload["temperature"] = min(float(payload.get("temperature") or _MINIMAX_MLX_MAX_TEMPERATURE), _MINIMAX_MLX_MAX_TEMPERATURE)
         except (TypeError, ValueError):
-            payload["temperature"] = 0.2
-    payload.setdefault("top_p", 0.9)
-    payload.setdefault("top_k", 20)
-    payload.setdefault("repetition_penalty", 1.12)
-    payload.setdefault("repetition_context_size", 256)
-    payload.setdefault("frequency_penalty", 0.08)
-    payload.setdefault("frequency_context_size", 256)
-    payload.setdefault("presence_penalty", 0.02)
-    payload.setdefault("presence_context_size", 256)
+            payload["temperature"] = _MINIMAX_MLX_MAX_TEMPERATURE
+    payload.setdefault("top_p", _MINIMAX_MLX_TOP_P)
+    payload.setdefault("top_k", _MINIMAX_MLX_TOP_K)
+    payload.setdefault("repetition_penalty", _MINIMAX_MLX_REPETITION_PENALTY)
+    payload.setdefault("repetition_context_size", _MINIMAX_MLX_PENALTY_CONTEXT_SIZE)
+    payload.setdefault("frequency_penalty", _MINIMAX_MLX_FREQUENCY_PENALTY)
+    payload.setdefault("frequency_context_size", _MINIMAX_MLX_PENALTY_CONTEXT_SIZE)
+    payload.setdefault("presence_penalty", _MINIMAX_MLX_PRESENCE_PENALTY)
+    payload.setdefault("presence_context_size", _MINIMAX_MLX_PENALTY_CONTEXT_SIZE)
     payload.setdefault("stop", ["<|im_end|>", "<|endoftext|>", "</s>"])
     # A max_tokens of 0 means "server default/unbounded" for many local
     # endpoints. Keep simple chats from running forever when the model loops.
     if not payload.get("max_tokens") and not payload.get("max_completion_tokens"):
-        payload["max_tokens"] = 2048
+        payload["max_tokens"] = _MINIMAX_MLX_FALLBACK_MAX_TOKENS
 
 
 def _provider_headers(provider: str, headers: Optional[Dict] = None) -> Dict[str, str]:
@@ -1747,7 +1813,7 @@ def _format_upstream_error(status: int, body: bytes | str, url: str) -> str:
             elif isinstance(err, str):
                 detail = err.strip()
     except Exception:
-        detail = (body or "").strip()[:240]
+        detail = (body or "").strip()[:_PROVIDER_ERROR_DETAIL_CHARS]
 
     if status in (401, 403):
         msg = f"{provider} rejected the API key"
@@ -1844,7 +1910,7 @@ def _anthropic_rejects_temperature(model: str) -> bool:
         return False
     major = int(match.group(1))
     minor = int(match.group(2)) if match.group(2) else 0
-    return (major, minor) >= (4, 7)
+    return (major, minor) >= _ANTHROPIC_NO_TEMPERATURE_MIN_OPUS
 
 # Reasoning effort level sent to Mistral thinking-capable models. Mistral's
 # API accepts "high", "medium", "low", "none" — see
@@ -1998,7 +2064,7 @@ def _build_anthropic_payload(model, messages, temperature, max_tokens, stream=Fa
     payload = {
         "model": model,
         "messages": chat_messages,
-        "max_tokens": max_tokens if max_tokens and max_tokens > 0 else 4096,
+        "max_tokens": max_tokens if max_tokens and max_tokens > 0 else _ANTHROPIC_FALLBACK_MAX_TOKENS,
     }
     # Opus 4.7+ removed the sampling parameters — sending `temperature` (even 0.0)
     # returns HTTP 400. Omit it for those models; older Claude models still take it.
@@ -2013,7 +2079,7 @@ def _build_anthropic_payload(model, messages, temperature, max_tokens, stream=Fa
         # cache-WRITE premium wouldn't pay back (no reuse). Presence of `tools`
         # means an agentic/multi-round call, where the prefix is always reused.
         system_block = {"type": "text", "text": system_text}
-        if tools or len(system_text) > 4000:
+        if tools or len(system_text) > _ANTHROPIC_PROMPT_CACHE_MIN_SYSTEM_CHARS:
             system_block["cache_control"] = {"type": "ephemeral"}
         payload["system"] = [system_block]
     if stream:
@@ -2540,7 +2606,7 @@ def llm_call(url: str, model: str, messages: List[Dict], temperature: Optional[f
         _set_cached_response(cache_key, response)
         return response
     except Exception:
-        raise HTTPException(502, f"Unexpected schema from {target_url}: {str(data)[:400]}")
+        raise HTTPException(502, f"Unexpected schema from {target_url}: {str(data)[:_UNEXPECTED_SCHEMA_PREVIEW_CHARS]}")
 
 
 def _candidate_is_configured(candidate) -> bool:
@@ -2996,7 +3062,7 @@ async def llm_call_async(
             except Exception:
                 raise _FallbackIneligibleHTTPException(
                     502,
-                    f"Unexpected schema from {target_url}: {str(data)[:400]}",
+                    f"Unexpected schema from {target_url}: {str(data)[:_UNEXPECTED_SCHEMA_PREVIEW_CHARS]}",
                 )
         except (httpx.ConnectError, httpx.ConnectTimeout) as e:
             _cooled = _mark_host_dead(target_url)
@@ -4086,7 +4152,7 @@ def _summarize_stream_error(err_chunk: Optional[str]) -> str:
                 txt = j.get("text") or j.get("error") or ""
                 status = j.get("status")
                 msg = (f"HTTP {status}: " if status else "") + str(txt)
-                return msg[:200].strip() or "primary model failed"
+                return msg[:_PRIMARY_FAILURE_SUMMARY_CHARS].strip() or "primary model failed"
     except Exception:
         pass
     return "primary model failed"
@@ -4297,7 +4363,7 @@ async def _stream_candidate_with_context_recovery(
                     chunk.startswith("event: error")
                     and not emitted
                     and recovery_context_limit is not None
-                    and context_recovery_attempts < 2
+                    and context_recovery_attempts < _MAX_CONTEXT_RECOVERY_ATTEMPTS
                     and _stream_error_status(chunk) in {502, 503, 504}
                 ):
                     # Some OpenAI-compatible servers close the retry stream
@@ -4327,7 +4393,7 @@ async def _stream_candidate_with_context_recovery(
                     )
                     candidate_messages = trim_for_context(
                         candidate_messages,
-                        max(1, int(message_context * 0.5)),
+                        max(1, int(message_context * _TRANSPORT_RECOVERY_CONTEXT_FRACTION)),
                         reserve_tokens=(
                             int(candidate_kwargs.get("max_tokens") or 1)
                             + context_safety_margin(recovery_context_limit)
@@ -4363,7 +4429,7 @@ async def _stream_candidate_with_context_recovery(
                 if (
                     chunk.startswith("event: error")
                     and not emitted
-                    and context_recovery_attempts < 2
+                    and context_recovery_attempts < _MAX_CONTEXT_RECOVERY_ATTEMPTS
                 ):
                     failed_max = candidate_kwargs.get("max_tokens", LLMConfig.DEFAULT_MAX_TOKENS)
                     plan = plan_context_recovery(
@@ -4390,7 +4456,7 @@ async def _stream_candidate_with_context_recovery(
                                 # prune and a deeper text trim.
                                 candidate_messages = prune_multimodal_images(
                                     candidate_messages,
-                                    max_images=4,
+                                    max_images=_SECOND_OVERFLOW_IMAGE_CAP,
                                 )
                             # ``trim_for_context`` estimates text history. The
                             # provider adds VL patch tokens later, so carry the
@@ -4405,7 +4471,7 @@ async def _stream_candidate_with_context_recovery(
                                 - estimate_multimodal_image_tokens(candidate_messages),
                             )
                             if context_recovery_attempts > 1:
-                                message_context = max(1, int(message_context * 0.7))
+                                message_context = max(1, int(message_context * _SECOND_OVERFLOW_CONTEXT_FRACTION))
                             candidate_messages = trim_for_context(
                                 candidate_messages,
                                 message_context,

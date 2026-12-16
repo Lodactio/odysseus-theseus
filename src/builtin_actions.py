@@ -28,6 +28,85 @@ EMAIL_URGENCY_CATEGORY_TAGS = {
 }
 
 
+# Default delay before a deferred task runs again.
+_TASK_DEFER_SECONDS = 20 * 60
+# Scheduled shell command and script timeouts.
+_SUBPROCESS_TIMEOUT_SECONDS = 120
+_SCRIPT_TIMEOUT_SECONDS = 300
+_MODEL_SERVE_REQUEST_TIMEOUT_SECONDS = 30
+_TIDY_SESSIONS_TIMEOUT_SECONDS = 60
+# Cross-process email-urgency state lock: overall wait, per-attempt sqlite timeout and retry pause.
+_URGENCY_STATE_LOCK_TIMEOUT_SECONDS = 120
+_URGENCY_LOCK_ATTEMPT_MAX_SECONDS = 0.25
+_URGENCY_LOCK_ATTEMPT_MIN_SECONDS = 0.01
+_URGENCY_LOCK_RETRY_MAX_SECONDS = 0.05
+# Memory consolidation: text sent per memory, duplicate detection, LLM call and report previews.
+_MEMORY_TIDY_TEXT_LIMIT_CHARS = 2000
+_MEMORY_DUP_MIN_SUBSTRING_CHARS = 24
+_MEMORY_DUP_SIMILARITY = 0.88
+_MEMORY_TIDY_MAX_TOKENS = 4096
+_MEMORY_TIDY_TIMEOUT_SECONDS = 120
+_MAX_REMOVED_EXAMPLES = 3
+_REMOVED_EXAMPLE_PREVIEW_CHARS = 60
+# Calendar tidy: duplicate titles listed in the summary.
+_CALENDAR_REMOVED_PREVIEW_COUNT = 5
+# Email auto-reply drafts: days of mail scanned.
+_AUTO_REPLY_DAYS_BACK = 7
+# Email auto-translate: defaults and caps for days_back/max_process, scan size and LLM call.
+_TRANSLATE_DEFAULT_DAYS_BACK = 7
+_TRANSLATE_DEFAULT_MAX_PROCESS = 5
+_TRANSLATE_MAX_DAYS_BACK = 30
+_TRANSLATE_MAX_PROCESS = 20
+_TRANSLATE_SCAN_MAX_MESSAGES = 50
+_TRANSLATE_MIN_BODY_CHARS = 80
+_TRANSLATE_BODY_MAX_CHARS = 16000
+_TRANSLATE_TEMPERATURE = 0.2
+_TRANSLATE_MAX_TOKENS = 8192
+_TRANSLATE_TIMEOUT_SECONDS = 180
+# Calendar event classification: memory context, horizon and LLM call.
+_MEMORY_CONTEXT_MAX_LINES = 40
+_MEMORY_CONTEXT_QUERY_LIMIT = 60
+_CALENDAR_CLASSIFY_HORIZON_DAYS = 30
+_CALENDAR_CLASSIFY_TEMPERATURE = 0.1
+_CALENDAR_CLASSIFY_MAX_TOKENS = 16384
+_CALENDAR_CLASSIFY_TIMEOUT_SECONDS = 180
+# Email-to-calendar fallback ladder: (label, days_back, max_process, timeout_seconds).
+_EMAIL_CALENDAR_ATTEMPTS = [
+    ("3d window, 3 emails", 3, 3, 240),
+    ("3d window, 2 emails", 3, 2, 150),
+    ("1d window, 1 email", 1, 1, 90),
+]
+# Sender signature learner.
+_SIG_SCAN_MAX_MESSAGES = 300
+_SIG_RECHECK_DAYS = 30
+_SIG_MIN_MESSAGES_PER_SENDER = 3
+_SIG_MAX_SENDERS_PER_RUN = 20
+_SIG_BODY_MAX_CHARS = 4000
+_SIG_MIN_BODIES = 2
+_SIG_MAX_TOKENS = 600
+_SIG_TIMEOUT_SECONDS = 60
+_SIG_MIN_CHARS = 15
+_SIG_MAX_CHARS = 3000
+# Daily brief, skill audit and note reminders.
+_UNREAD_HEADER_PREVIEW_COUNT = 5
+_BRIEF_MAX_TODOS = 10
+_AUDIT_MODEL_QUIET_SECONDS = 20 * 60
+_REMINDER_PREVIEW_COUNT = 3
+# Email urgency: stored verdict fields, scan size, LLM call and report sections.
+_VERDICT_SUBJECT_MAX_CHARS = 200
+_VERDICT_FROM_MAX_CHARS = 120
+_TRIAGE_MESSAGE_MAX_CHARS = 8000
+_URGENCY_MAX_AGE_DAYS = 7
+_URGENCY_SCAN_MAX_MESSAGES = 30
+_URGENCY_BODY_SNIPPET_CHARS = 1600
+_URGENCY_TEMPERATURE = 0.1
+_URGENCY_MAX_TOKENS = 220
+_URGENCY_TIMEOUT_SECONDS = 30
+_URGENCY_REMINDER_MAX_ITEMS = 10
+_URGENCY_TAG_DETAIL_ROWS = 16
+_URGENCY_REPORT_SECTION_ROWS = 8
+
+
 def _heuristic_email_urgency_verdict(
     item: dict,
     *,
@@ -136,8 +215,8 @@ def _heuristic_email_urgency_verdict(
         "tags": tags[:4],
         "spam": False,
         "reason": reason,
-        "subject": (item.get("subject") or "")[:200],
-        "from": _from_short[:120],
+        "subject": (item.get("subject") or "")[:_VERDICT_SUBJECT_MAX_CHARS],
+        "from": _from_short[:_VERDICT_FROM_MAX_CHARS],
         "triage_version": triage_version,
         "message_id": (item.get("message_id") or "").strip(),
         "unread": bool(item.get("unread")),
@@ -207,7 +286,7 @@ def _acquire_email_urgency_state_lock(
     state_path,
     lock_db_path,
     cancel_event,
-    timeout_seconds=120,
+    timeout_seconds=_URGENCY_STATE_LOCK_TIMEOUT_SECONDS,
 ):
     """Acquire the cross-process urgency lock without blocking the app loop."""
     import sqlite3
@@ -224,7 +303,7 @@ def _acquire_email_urgency_state_lock(
             raise sqlite3.OperationalError("timed out waiting for urgency state lock")
         conn = sqlite3.connect(
             str(lock_db_path),
-            timeout=min(0.25, max(0.01, remaining)),
+            timeout=min(_URGENCY_LOCK_ATTEMPT_MAX_SECONDS, max(_URGENCY_LOCK_ATTEMPT_MIN_SECONDS, remaining)),
             check_same_thread=False,
         )
         try:
@@ -233,7 +312,7 @@ def _acquire_email_urgency_state_lock(
             conn.close()
             if "locked" not in str(exc).lower():
                 raise
-            cancel_event.wait(min(0.05, max(0.0, remaining)))
+            cancel_event.wait(min(_URGENCY_LOCK_RETRY_MAX_SECONDS, max(0.0, remaining)))
             continue
         except BaseException:
             conn.close()
@@ -549,7 +628,7 @@ class TaskNoop(BaseException):
 class TaskDeferred(BaseException):
     """Raised when a task should run later without recording a skipped run."""
 
-    def __init__(self, reason: str, delay_seconds: int = 20 * 60):
+    def __init__(self, reason: str, delay_seconds: int = _TASK_DEFER_SECONDS):
         super().__init__(reason)
         self.reason = reason
         self.delay_seconds = delay_seconds
@@ -564,7 +643,7 @@ async def action_tidy_sessions(owner: str, **kwargs) -> Tuple[str, bool]:
         from src.session_actions import run_auto_sort
         result = await asyncio.wait_for(
             run_auto_sort(owner, skip_llm=True, delete_throwaway=False),
-            timeout=60,
+            timeout=_TIDY_SESSIONS_TIMEOUT_SECONDS,
         )
         return result, True
     except asyncio.TimeoutError:
@@ -600,7 +679,7 @@ async def action_consolidate_memory(owner: str, **kwargs) -> Tuple[str, bool]:
         all_memories = manager.load_all()
 
         _owner_clean = (owner or "").strip()
-        text_limit = 2000
+        text_limit = _MEMORY_TIDY_TEXT_LIMIT_CHARS
 
         def _memory_owner(mem: dict) -> str:
             return (mem.get("owner") or "").strip()
@@ -654,9 +733,9 @@ async def action_consolidate_memory(owner: str, **kwargs) -> Tuple[str, bool]:
             if a_text == b_text:
                 return True
             shorter, longer = sorted((a_text, b_text), key=len)
-            if len(shorter) >= 24 and shorter in longer:
+            if len(shorter) >= _MEMORY_DUP_MIN_SUBSTRING_CHARS and shorter in longer:
                 return True
-            return SequenceMatcher(None, a_text, b_text).ratio() >= 0.88
+            return SequenceMatcher(None, a_text, b_text).ratio() >= _MEMORY_DUP_SIMILARITY
 
         def _dedupe_group(group_memories: list) -> tuple[list, int]:
             kept = []
@@ -665,7 +744,7 @@ async def action_consolidate_memory(owner: str, **kwargs) -> Tuple[str, bool]:
                 text = (mem.get("text") or "").strip()
                 if not text:
                     removed += 1
-                    if len(removed_examples) < 3:
+                    if len(removed_examples) < _MAX_REMOVED_EXAMPLES:
                         removed_examples.append("(empty)")
                     continue
                 duplicate_idx = next(
@@ -677,12 +756,12 @@ async def action_consolidate_memory(owner: str, **kwargs) -> Tuple[str, bool]:
                     continue
                 removed += 1
                 if _memory_rank(mem) > _memory_rank(kept[duplicate_idx]):
-                    if len(removed_examples) < 3:
+                    if len(removed_examples) < _MAX_REMOVED_EXAMPLES:
                         old_text = (kept[duplicate_idx].get("text") or "").strip()
-                        removed_examples.append(old_text[:60] + ("..." if len(old_text) > 60 else ""))
+                        removed_examples.append(old_text[:_REMOVED_EXAMPLE_PREVIEW_CHARS] + ("..." if len(old_text) > _REMOVED_EXAMPLE_PREVIEW_CHARS else ""))
                     kept[duplicate_idx] = mem
-                elif len(removed_examples) < 3:
-                    removed_examples.append(text[:60] + ("..." if len(text) > 60 else ""))
+                elif len(removed_examples) < _MAX_REMOVED_EXAMPLES:
+                    removed_examples.append(text[:_REMOVED_EXAMPLE_PREVIEW_CHARS] + ("..." if len(text) > _REMOVED_EXAMPLE_PREVIEW_CHARS else ""))
             return kept, removed
 
         async def _try_ai_tidy_group(group_owner: str, group_memories: list) -> bool:
@@ -729,8 +808,8 @@ async def action_consolidate_memory(owner: str, **kwargs) -> Tuple[str, bool]:
                     candidates,
                     messages=[{"role": "user", "content": prompt}],
                     temperature=0.0,
-                    max_tokens=4096,
-                    timeout=120,
+                    max_tokens=_MEMORY_TIDY_MAX_TOKENS,
+                    timeout=_MEMORY_TIDY_TIMEOUT_SECONDS,
                 )
                 from src.text_helpers import strip_think
 
@@ -834,12 +913,12 @@ async def action_consolidate_memory(owner: str, **kwargs) -> Tuple[str, bool]:
                 text = (mem.get("text") or "").strip()
                 key = " ".join(text.lower().split())
                 if not key:
-                    if len(removed_examples) < 3:
+                    if len(removed_examples) < _MAX_REMOVED_EXAMPLES:
                         removed_examples.append("(empty)")
                     continue
                 if key in seen:
-                    if len(removed_examples) < 3:
-                        removed_examples.append(text[:60] + ("..." if len(text) > 60 else ""))
+                    if len(removed_examples) < _MAX_REMOVED_EXAMPLES:
+                        removed_examples.append(text[:_REMOVED_EXAMPLE_PREVIEW_CHARS] + ("..." if len(text) > _REMOVED_EXAMPLE_PREVIEW_CHARS else ""))
                     continue
                 seen[key] = mem
                 keep_refs.add(id(mem))
@@ -878,7 +957,7 @@ async def action_consolidate_memory(owner: str, **kwargs) -> Tuple[str, bool]:
 # Registry: action name -> async function(owner, **kwargs) -> (result_str, success_bool)
 
 
-async def _run_subprocess(argv, *, shell: bool = False, timeout: int = 120, label: str = "Command") -> Tuple[str, bool]:
+async def _run_subprocess(argv, *, shell: bool = False, timeout: int = _SUBPROCESS_TIMEOUT_SECONDS, label: str = "Command") -> Tuple[str, bool]:
     """Scheduled local work consumes the request's sealed launch ceiling."""
     from src.agent_runtime.authority import active_request_authority, ExactOperation
     from src.agent_runtime.process_resources import resolve_process_operation, bind_process_operation
@@ -911,11 +990,11 @@ async def action_ssh_command(owner: str, command: str = "", host: str = "localho
         if IS_WINDOWS:
             bash = find_bash()
             if bash:
-                return await _run_subprocess([bash, "-c", command], timeout=120, label="Command")
-            return await _run_subprocess(command, shell=True, timeout=120, label="Command")
-        return await _run_subprocess(["bash", "-c", command], timeout=120, label="Command")
+                return await _run_subprocess([bash, "-c", command], timeout=_SUBPROCESS_TIMEOUT_SECONDS, label="Command")
+            return await _run_subprocess(command, shell=True, timeout=_SUBPROCESS_TIMEOUT_SECONDS, label="Command")
+        return await _run_subprocess(["bash", "-c", command], timeout=_SUBPROCESS_TIMEOUT_SECONDS, label="Command")
     return await _run_subprocess(
-        ["ssh", "-o", "ConnectTimeout=10", host, command], timeout=120, label="Command",
+        ["ssh", "-o", "ConnectTimeout=10", host, command], timeout=_SUBPROCESS_TIMEOUT_SECONDS, label="Command",
     )
 
 
@@ -926,9 +1005,9 @@ async def action_run_script(owner: str, script: str = "", host: str = "", **kwar
     target_host = (host or os.getenv("ODYSSEUS_SCRIPT_HOST", "localhost")).strip()
     if target_host in ("", "localhost", "127.0.0.1", "local"):
         if IS_WINDOWS and find_bash():
-            return await _run_subprocess([find_bash(), "-c", script], timeout=300, label="Script")
-        return await _run_subprocess(script, shell=True, timeout=300, label="Script")
-    return await _run_subprocess(["ssh", target_host, script], timeout=300, label="Script")
+            return await _run_subprocess([find_bash(), "-c", script], timeout=_SCRIPT_TIMEOUT_SECONDS, label="Script")
+        return await _run_subprocess(script, shell=True, timeout=_SCRIPT_TIMEOUT_SECONDS, label="Script")
+    return await _run_subprocess(["ssh", target_host, script], timeout=_SCRIPT_TIMEOUT_SECONDS, label="Script")
 
 
 async def action_run_local(owner: str, script: str = "", **kwargs) -> Tuple[str, bool]:
@@ -936,8 +1015,8 @@ async def action_run_local(owner: str, script: str = "", **kwargs) -> Tuple[str,
     if not script:
         return "No script specified", False
     if IS_WINDOWS and find_bash():
-        return await _run_subprocess([find_bash(), "-c", script], timeout=300, label="Script")
-    return await _run_subprocess(script, shell=True, timeout=300, label="Script")
+        return await _run_subprocess([find_bash(), "-c", script], timeout=_SCRIPT_TIMEOUT_SECONDS, label="Script")
+    return await _run_subprocess(script, shell=True, timeout=_SCRIPT_TIMEOUT_SECONDS, label="Script")
 
 
 async def action_tidy_research(owner: str, **kwargs) -> Tuple[str, bool]:
@@ -1073,9 +1152,9 @@ async def action_tidy_calendar(owner: str, **kwargs) -> Tuple[str, bool]:
             new_since = len(candidates)
             parts = [f"Scanned {len(events)} event(s), {new_since} new since last run"]
             if removed:
-                preview = "; ".join(removed[:5])
-                if len(removed) > 5:
-                    preview += f" (+{len(removed) - 5} more)"
+                preview = "; ".join(removed[:_CALENDAR_REMOVED_PREVIEW_COUNT])
+                if len(removed) > _CALENDAR_REMOVED_PREVIEW_COUNT:
+                    preview += f" (+{len(removed) - _CALENDAR_REMOVED_PREVIEW_COUNT} more)"
                 parts.append(f"removed {len(removed)} duplicate(s): {preview}")
             if no_title:
                 parts.append(f"{no_title} untitled (kept)")
@@ -1176,7 +1255,7 @@ async def action_draft_email_replies(owner: str, **kwargs) -> Tuple[str, bool]:
             do_summary=False,
             do_reply=True,
             account_id=_email_task_account_id(kwargs),
-            days_back=7,
+            days_back=_AUTO_REPLY_DAYS_BACK,
             progress_cb=kwargs.get("progress_cb"),
             override_url=kwargs.get("endpoint_url"),
             override_model=kwargs.get("model"),
@@ -1225,13 +1304,13 @@ async def action_email_auto_translate(owner: str, **kwargs) -> Tuple[str, bool]:
 
         target_language = (settings.get("email_translate_language") or "English").strip() or "English"
         account_id = _email_task_account_id(kwargs)
-        days_back = 7
-        max_process = 5
+        days_back = _TRANSLATE_DEFAULT_DAYS_BACK
+        max_process = _TRANSLATE_DEFAULT_MAX_PROCESS
         try:
             data = _json.loads((kwargs.get("prompt") or "").strip() or "{}")
             if isinstance(data, dict):
-                days_back = max(1, min(30, int(data.get("days_back") or days_back)))
-                max_process = max(1, min(20, int(data.get("max_process") or max_process)))
+                days_back = max(1, min(_TRANSLATE_MAX_DAYS_BACK, int(data.get("days_back") or days_back)))
+                max_process = max(1, min(_TRANSLATE_MAX_PROCESS, int(data.get("max_process") or max_process)))
         except Exception:
             pass
 
@@ -1306,7 +1385,7 @@ async def action_email_auto_translate(owner: str, **kwargs) -> Tuple[str, bool]:
                         "role": "user",
                         "content": (
                             f"Target language: {target_language}\n\n"
-                            f"From: {sender}\nSubject: {subject}\n\n{body[:16000]}\n\n"
+                            f"From: {sender}\nSubject: {subject}\n\n{body[:_TRANSLATE_BODY_MAX_CHARS]}\n\n"
                             "Translate the email unless it is already primarily in the target language.\n"
                             "Return only:\n<<<TRANSLATION>>>\ntranslated text\n<<<END>>>"
                         ),
@@ -1315,9 +1394,9 @@ async def action_email_auto_translate(owner: str, **kwargs) -> Tuple[str, bool]:
                 owner=owner,
                 override_url=kwargs.get("endpoint_url"),
                 override_model=kwargs.get("model"),
-                temperature=0.2,
-                max_tokens=8192,
-                timeout=180,
+                temperature=_TRANSLATE_TEMPERATURE,
+                max_tokens=_TRANSLATE_MAX_TOKENS,
+                timeout=_TRANSLATE_TIMEOUT_SECONDS,
             )
             content = (content or "").strip()
             if "<<<SAME_LANGUAGE>>>" in content:
@@ -1365,7 +1444,7 @@ async def action_email_auto_translate(owner: str, **kwargs) -> Tuple[str, bool]:
                 status, data = imap.uid("SEARCH", None, f'(SINCE {since})')
                 if status != "OK" or not data or not data[0]:
                     continue
-                uids = list(reversed(data[0].split()))[:50]
+                uids = list(reversed(data[0].split()))[:_TRANSLATE_SCAN_MAX_MESSAGES]
                 for uid_b in uids:
                     if processed >= max_process:
                         break
@@ -1385,7 +1464,7 @@ async def action_email_auto_translate(owner: str, **kwargs) -> Tuple[str, bool]:
                     sender = _decode_header(msg.get("From", ""))
                     body = (_extract_text(msg) or "").strip()
                     examined += 1
-                    if len(body) < 80:
+                    if len(body) < _TRANSLATE_MIN_BODY_CHARS:
                         skipped += 1
                         continue
                     body_hash = email_translation_body_hash(body)
@@ -1499,7 +1578,7 @@ def _classify_event_heuristic(summary: str) -> tuple:
     return etype, None
 
 
-def _memory_context_lines(mems, limit: int = 40) -> list:
+def _memory_context_lines(mems, limit: int = _MEMORY_CONTEXT_MAX_LINES) -> list:
     """Render Memory rows into short personal-context bullets for event classify.
 
     Reads the Memory ORM `text` column. The previous inline code read a
@@ -1530,7 +1609,7 @@ async def action_classify_events(owner: str, **kwargs) -> Tuple[str, bool]:
         db = SessionLocal()
         try:
             now = datetime.utcnow()
-            horizon = now + timedelta(days=30)
+            horizon = now + timedelta(days=_CALENDAR_CLASSIFY_HORIZON_DAYS)
             events = db.query(CalendarEvent).filter(
                 CalendarEvent.dtstart >= now,
                 CalendarEvent.dtstart <= horizon,
@@ -1553,7 +1632,7 @@ async def action_classify_events(owner: str, **kwargs) -> Tuple[str, bool]:
             _memory_context = ""
             try:
                 from core.database import Memory as _Mem
-                _mems = db.query(_Mem).filter(_Mem.owner == owner).limit(60).all() if owner else []
+                _mems = db.query(_Mem).filter(_Mem.owner == owner).limit(_MEMORY_CONTEXT_QUERY_LIMIT).all() if owner else []
                 _lines = _memory_context_lines(_mems)
                 if _lines:
                     _memory_context = "USER CONTEXT (relationships, work, life):\n" + "\n".join(_lines) + "\n\n"
@@ -1625,8 +1704,8 @@ async def action_classify_events(owner: str, **kwargs) -> Tuple[str, bool]:
                     raw = await llm_call_async_with_fallback(
                         llm_candidates,
                         messages=[{"role": "user", "content": prompt}],
-                        temperature=0.1, max_tokens=16384,
-                        timeout=180,
+                        temperature=_CALENDAR_CLASSIFY_TEMPERATURE, max_tokens=_CALENDAR_CLASSIFY_MAX_TOKENS,
+                        timeout=_CALENDAR_CLASSIFY_TIMEOUT_SECONDS,
                     )
                     from src.text_helpers import strip_think as _st
                     raw = _st(raw or "", prose=False, prompt_echo=False)
@@ -1697,11 +1776,7 @@ async def action_extract_email_events(owner: str, **kwargs) -> Tuple[str, bool]:
     try:
         from routes.email_pollers import _run_auto_summarize_once
         account_id = _email_task_account_id(kwargs)
-        attempts = [
-            ("3d window, 3 emails", 3, 3, 240),
-            ("3d window, 2 emails", 3, 2, 150),
-            ("1d window, 1 email", 1, 1, 90),
-        ]
+        attempts = _EMAIL_CALENDAR_ATTEMPTS
         timed_out = []
         last_result = ""
         for label, days_back, max_process, timeout in attempts:
@@ -1778,7 +1853,7 @@ async def action_learn_sender_signatures(owner: str, **kwargs) -> Tuple[str, boo
                 status, data = conn.uid("SEARCH", None, "ALL")
                 if status != "OK" or not data or not data[0]:
                     return results
-                uids = data[0].split()[-300:][::-1]  # newest 300
+                uids = data[0].split()[-_SIG_SCAN_MAX_MESSAGES:][::-1]  # newest 300
                 for uid in uids:
                     try:
                         st, msg_data = conn.uid(
@@ -1835,10 +1910,10 @@ async def action_learn_sender_signatures(owner: str, **kwargs) -> Tuple[str, boo
         except Exception:
             cached = {}
 
-        cutoff_iso = (_dt.utcnow() - _td(days=30)).isoformat()
+        cutoff_iso = (_dt.utcnow() - _td(days=_SIG_RECHECK_DAYS)).isoformat()
         eligible: list[tuple[str, list[dict]]] = []
         for addr, msgs in by_sender.items():
-            if len(msgs) < 3:
+            if len(msgs) < _SIG_MIN_MESSAGES_PER_SENDER:
                 continue
             if cached.get(addr, "") > cutoff_iso:
                 continue
@@ -1859,7 +1934,7 @@ async def action_learn_sender_signatures(owner: str, **kwargs) -> Tuple[str, boo
 
         analyzed = 0
         no_sig = 0
-        for addr, msgs in eligible[:20]:  # cost cap per run
+        for addr, msgs in eligible[:_SIG_MAX_SENDERS_PER_RUN]:  # cost cap per run
 
             def _fetch_bodies(_msgs):
                 bodies = []
@@ -1875,7 +1950,7 @@ async def action_learn_sender_signatures(owner: str, **kwargs) -> Tuple[str, boo
                             if not raw:
                                 continue
                             text = raw.decode("utf-8", errors="replace")
-                            bodies.append(text[:4000])
+                            bodies.append(text[:_SIG_BODY_MAX_CHARS])
                         except Exception:
                             continue
                 finally:
@@ -1888,7 +1963,7 @@ async def action_learn_sender_signatures(owner: str, **kwargs) -> Tuple[str, boo
             except Exception as e:
                 logger.warning(f"sig learner: fetch bodies failed for {addr}: {e}")
                 continue
-            if len(bodies) < 2:
+            if len(bodies) < _SIG_MIN_BODIES:
                 continue
 
             joined = "\n\n---NEXT EMAIL---\n\n".join(bodies[:5])
@@ -1913,8 +1988,8 @@ async def action_learn_sender_signatures(owner: str, **kwargs) -> Tuple[str, boo
                 raw = await llm_call_async_with_fallback(
                     candidates,
                     messages=[{"role": "user", "content": prompt}],
-                    temperature=0.0, max_tokens=600,
-                    timeout=60,
+                    temperature=0.0, max_tokens=_SIG_MAX_TOKENS,
+                    timeout=_SIG_TIMEOUT_SECONDS,
                 )
                 from src.text_helpers import strip_think as _st
                 sig = _st(raw or "", prose=False, prompt_echo=False).strip()
@@ -1931,8 +2006,8 @@ async def action_learn_sender_signatures(owner: str, **kwargs) -> Tuple[str, boo
             if (
                 not sig
                 or sig.upper().strip().strip(".") == "NONE"
-                or len(sig) < 15
-                or len(sig) > 3000
+                or len(sig) < _SIG_MIN_CHARS
+                or len(sig) > _SIG_MAX_CHARS
             ):
                 cached_sig: str | None = None
                 no_sig += 1
@@ -2053,7 +2128,7 @@ async def action_daily_brief(owner: str, **kwargs) -> Tuple[str, bool]:
                 uids = (data[0].split() if status == "OK" and data and data[0] else [])
                 unread_count = len(uids)
                 # Grab headers for the most recent 5 unread (UIDs increase with arrival)
-                for uid in uids[-5:][::-1]:
+                for uid in uids[-_UNREAD_HEADER_PREVIEW_COUNT:][::-1]:
                     try:
                         _, msg_data = conn.uid("FETCH", uid, "(BODY.PEEK[HEADER.FIELDS (FROM SUBJECT)])")
                         if not msg_data or not msg_data[0]:
@@ -2118,7 +2193,7 @@ async def action_daily_brief(owner: str, **kwargs) -> Tuple[str, bool]:
 
         if todo_lines:
             plain.append("Todos:")
-            for t in todo_lines[:10]:
+            for t in todo_lines[:_BRIEF_MAX_TODOS]:
                 plain.append(f"  · {t}")
         else:
             plain.append("Todos: none active.")
@@ -2300,16 +2375,16 @@ async def action_audit_skills(owner: str, **kwargs) -> Tuple[str, bool]:
             # A missing Utility/Default model is a temporary configuration
             # problem, not a completed audit. Let the scheduler retry without
             # consuming the daily run or advancing the normal schedule.
-            raise TaskDeferred(str(e), delay_seconds=20 * 60) from e
+            raise TaskDeferred(str(e), delay_seconds=_TASK_DEFER_SECONDS) from e
         try:
             from src.llm_core import seconds_since_model_activity
             recent = seconds_since_model_activity(url, model)
         except Exception:
             recent = None
-        if recent is not None and recent < (20 * 60):
+        if recent is not None and recent < _AUDIT_MODEL_QUIET_SECONDS:
             raise TaskDeferred(
                 f"audit model {model} was used {int(recent)}s ago; waiting for quiet window",
-                delay_seconds=20 * 60,
+                delay_seconds=_TASK_DEFER_SECONDS,
             )
 
         import time as _time
@@ -2326,7 +2401,7 @@ async def action_audit_skills(owner: str, **kwargs) -> Tuple[str, bool]:
         await _run_audit_all_job(key, sm, names, url, model, headers, teacher, owner, workload="background")
         job = _skill_audit_jobs.get(key, {})
         if job.get("unavailable"):
-            raise TaskDeferred("Skill audit model unavailable; retrying later", delay_seconds=20 * 60)
+            raise TaskDeferred("Skill audit model unavailable; retrying later", delay_seconds=_TASK_DEFER_SECONDS)
         counts = {}
         for r in job.get("results", []):
             k = r.get("result") or "unknown"
@@ -2485,8 +2560,8 @@ async def action_ping_notes(owner: str, **kwargs) -> Tuple[str, bool]:
 
             if not sent:
                 raise TaskNoop(f"scanned {len(notes)} note(s), no reminders delivered")
-            preview = "; ".join(sent[:3])
-            extra = f" (+{len(sent) - 3} more)" if len(sent) > 3 else ""
+            preview = "; ".join(sent[:_REMINDER_PREVIEW_COUNT])
+            extra = f" (+{len(sent) - _REMINDER_PREVIEW_COUNT} more)" if len(sent) > _REMINDER_PREVIEW_COUNT else ""
             return f"Pinged {len(sent)} note(s): {preview}{extra}", True
         finally:
             db.close()
@@ -2515,7 +2590,7 @@ async def _spec_triage_email_urgency(item: dict, *, triage_version: int) -> dict
         return None
     answers = await jeff_systemone(
         "triage",
-        {"channel": "email", "message": message[:8000]},
+        {"channel": "email", "message": message[:_TRIAGE_MESSAGE_MAX_CHARS]},
         {"urgency": {
             "type": "score",
             "instructions": "How urgently does this need a response?",
@@ -2582,8 +2657,8 @@ async def _spec_triage_email_urgency(item: dict, *, triage_version: int) -> dict
         "tags": tags[:4],
         "spam": False,
         "reason": reason,
-        "subject": (item.get("subject") or "")[:200],
-        "from": _from_short[:120],
+        "subject": (item.get("subject") or "")[:_VERDICT_SUBJECT_MAX_CHARS],
+        "from": _from_short[:_VERDICT_FROM_MAX_CHARS],
         "triage_version": triage_version,
         "message_id": (item.get("message_id") or "").strip(),
         "unread": bool(item.get("unread")),
@@ -2629,7 +2704,7 @@ async def action_check_email_urgency(owner: str, **kwargs) -> Tuple[str, bool]:
         CACHE_DIR = _P(EMAIL_URGENCY_CACHE_DIR)
         CACHE_DIR.mkdir(parents=True, exist_ok=True)
         STATE_PATH.parent.mkdir(parents=True, exist_ok=True)
-        AGE_CUTOFF = _dt.utcnow() - _td(days=7)
+        AGE_CUTOFF = _dt.utcnow() - _td(days=_URGENCY_MAX_AGE_DAYS)
         TRIAGE_VERSION = 11
         CATEGORY_TAGS = set(EMAIL_URGENCY_CATEGORY_TAGS)
         VISIBLE_EMAIL_TAGS = CATEGORY_TAGS | {"urgent", "reply-soon"}
@@ -2808,12 +2883,12 @@ async def action_check_email_urgency(owner: str, **kwargs) -> Tuple[str, bool]:
                     if not data or not data[0]:
                         return results, True
                     matching_uids = data[0].split()
-                    if len(matching_uids) > 30:
+                    if len(matching_uids) > _URGENCY_SCAN_MAX_MESSAGES:
                         # The scale guard deliberately processes only the most
                         # recent 30. That is a partial account snapshot, so it
                         # cannot justify pruning older checkpoint facts.
                         scan_complete = False
-                    uids = matching_uids[-30:]
+                    uids = matching_uids[-_URGENCY_SCAN_MAX_MESSAGES:]
                     for uid_b in uids:
                         uid = uid_b.decode() if isinstance(uid_b, bytes) else str(uid_b)
                         key = f"{account.id}:{uid}"
@@ -2911,10 +2986,10 @@ async def action_check_email_urgency(owner: str, **kwargs) -> Tuple[str, bool]:
                                 if msg.is_multipart():
                                     for part in msg.walk():
                                         if part.get_content_type() == "text/plain":
-                                            body_snippet = part.get_payload(decode=True).decode("utf-8", errors="ignore")[:1600]
+                                            body_snippet = part.get_payload(decode=True).decode("utf-8", errors="ignore")[:_URGENCY_BODY_SNIPPET_CHARS]
                                             break
                                 else:
-                                    body_snippet = (msg.get_payload(decode=True) or b"").decode("utf-8", errors="ignore")[:1600]
+                                    body_snippet = (msg.get_payload(decode=True) or b"").decode("utf-8", errors="ignore")[:_URGENCY_BODY_SNIPPET_CHARS]
                             except Exception:
                                 body_snippet = ""
                             results[-1].update({
@@ -3003,7 +3078,7 @@ async def action_check_email_urgency(owner: str, **kwargs) -> Tuple[str, bool]:
                     raw = await llm_call_async_with_fallback(
                         candidates,
                         [{"role": "user", "content": prompt}],
-                        temperature=0.1, max_tokens=220, timeout=30,
+                        temperature=_URGENCY_TEMPERATURE, max_tokens=_URGENCY_MAX_TOKENS, timeout=_URGENCY_TIMEOUT_SECONDS,
                     )
                     # Tolerant JSON-parse: strip code fences if present.
                     txt = (raw or "").strip()
@@ -3075,8 +3150,8 @@ async def action_check_email_urgency(owner: str, **kwargs) -> Tuple[str, bool]:
                         "tags": tags[:4],
                         "spam": spam,
                         "reason": reason,
-                        "subject": (item.get("subject") or "")[:200],
-                        "from": _from_short[:120],
+                        "subject": (item.get("subject") or "")[:_VERDICT_SUBJECT_MAX_CHARS],
+                        "from": _from_short[:_VERDICT_FROM_MAX_CHARS],
                         "triage_version": TRIAGE_VERSION,
                         # Cache the message_id too so re-scans of already-cached
                         # UIDs can still write the inbox tag without re-LLM'ing.
@@ -3221,7 +3296,7 @@ async def action_check_email_urgency(owner: str, **kwargs) -> Tuple[str, bool]:
                 ((key, per_uid_scores[key]) for key in reminder_keys),
                 key=lambda item: item[1].get("score", 0),
                 reverse=True,
-            )[:10]
+            )[:_URGENCY_REMINDER_MAX_ITEMS]
             _pub = (settings.get("app_public_url") or "").strip().rstrip("/")
             from urllib.parse import quote as _quote
             lines = [
@@ -3385,10 +3460,10 @@ async def action_check_email_urgency(owner: str, **kwargs) -> Tuple[str, bool]:
         if tag_write_details:
             lines.append("")
             lines.append(f"**Applied tags ({len(tag_write_details)}):**")
-            for v in tag_write_details[:16]:
+            for v in tag_write_details[:_URGENCY_TAG_DETAIL_ROWS]:
                 lines.append(_fmt_tag_write(v))
-            if len(tag_write_details) > 16:
-                lines.append(f"…and {len(tag_write_details) - 16} more")
+            if len(tag_write_details) > _URGENCY_TAG_DETAIL_ROWS:
+                lines.append(f"…and {len(tag_write_details) - _URGENCY_TAG_DETAIL_ROWS} more")
         tier_labels = {3: "Urgent", 2: "Reply soon", 1: "Informational", 0: "Trivial"}
         for tier in (3, 2, 1, 0):
             items_t = by_tier.get(tier, [])
@@ -3397,14 +3472,14 @@ async def action_check_email_urgency(owner: str, **kwargs) -> Tuple[str, bool]:
             lines.append("")
             lines.append(f"**{tier_labels[tier]} ({len(items_t)}):**")
             # Cap each tier at 8 rows to keep the activity entry readable.
-            for k, v in items_t[:8]:
+            for k, v in items_t[:_URGENCY_REPORT_SECTION_ROWS]:
                 lines.append(_fmt_one(v, newly_notified, notify_failed, k))
-            if len(items_t) > 8:
-                lines.append(f"…and {len(items_t) - 8} more")
+            if len(items_t) > _URGENCY_REPORT_SECTION_ROWS:
+                lines.append(f"…and {len(items_t) - _URGENCY_REPORT_SECTION_ROWS} more")
         if failed_classifications:
             lines.append("")
             lines.append(f"**Unclassified ({len(failed_classifications)}):**")
-            for v in failed_classifications[:8]:
+            for v in failed_classifications[:_URGENCY_REPORT_SECTION_ROWS]:
                 subj = (v.get("subject") or "(no subject)")[:80]
                 frm = v.get("from") or ""
                 why = v.get("reason") or ""
@@ -3412,8 +3487,8 @@ async def action_check_email_urgency(owner: str, **kwargs) -> Tuple[str, bool]:
                 if why:
                     line += f" — {why}"
                 lines.append(line)
-            if len(failed_classifications) > 8:
-                lines.append(f"…and {len(failed_classifications) - 8} more")
+            if len(failed_classifications) > _URGENCY_REPORT_SECTION_ROWS:
+                lines.append(f"…and {len(failed_classifications) - _URGENCY_REPORT_SECTION_ROWS} more")
         return "\n".join(lines), True
     except TaskNoop:
         raise
@@ -3540,7 +3615,7 @@ async def action_cookbook_serve(
     try:
         from src.agent_runtime.local_model_control import model_control_headers
         with model_control_headers("serve_model", command, owner, body, scheduled=True) as launch_headers:
-            async with httpx.AsyncClient(timeout=30) as client:
+            async with httpx.AsyncClient(timeout=_MODEL_SERVE_REQUEST_TIMEOUT_SECONDS) as client:
                 r = await client.post(f"{internal_api_base()}/api/model/serve",
                                       json=body, headers=launch_headers)
                 data = r.json() if r.content else {}
