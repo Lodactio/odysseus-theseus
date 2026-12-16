@@ -57,6 +57,12 @@ _SEEN_VERSIONS: "OrderedDict[tuple, str]" = OrderedDict()
 _SEEN_VERSIONS_MAX = 512
 
 
+# Same-title notes compared before creating a new note
+_DUPLICATE_NOTE_SCAN_LIMIT = 50
+# Existing reminder notes checked for a duplicate before creating one
+_REMINDER_DEDUP_SCAN_LIMIT = 25
+
+
 def _version(note) -> Optional[str]:
     return note.updated_at.isoformat() if getattr(note, "updated_at", None) else None
 
@@ -312,7 +318,7 @@ async def do_manage_notes(content: str, owner: Optional[str] = None) -> Dict:
         target_due = due_date or None
         target_color = color or None
         target_pinned = bool(pinned)
-        for existing in q.limit(50).all():
+        for existing in q.limit(_DUPLICATE_NOTE_SCAN_LIMIT).all():
             if _norm_note_title(existing.title or "") != target_title:
                 continue
             if (existing.note_type or "note") != (note_type or "note"):
@@ -510,7 +516,7 @@ async def do_manage_notes(content: str, owner: Optional[str] = None) -> Dict:
                 if owner is not None:
                     existing_q = existing_q.filter(Note.owner == owner)
                 target_title = _norm_note_title(title)
-                for existing in existing_q.limit(25).all():
+                for existing in existing_q.limit(_REMINDER_DEDUP_SCAN_LIMIT).all():
                     if _norm_note_title(existing.title or "") == target_title:
                         return {
                             "response": f"Reminder already exists: \"{existing.title or title}\" (id: {existing.id[:8]})",

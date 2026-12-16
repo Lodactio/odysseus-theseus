@@ -19,6 +19,18 @@ from core.notes_markdown import items_to_markdown
 logger = logging.getLogger(__name__)
 
 
+# Reminder lead time when the request asks for a reminder without a time
+_DEFAULT_REMINDER_MINUTES = 10
+# Existing reminder notes checked for a duplicate before creating one
+_REMINDER_DEDUP_SCAN_LIMIT = 25
+# list_events window when no end is given
+_DEFAULT_LIST_WINDOW_DAYS = 14
+# list_events window when the given end is not after the start
+_FALLBACK_LIST_WINDOW_DAYS = 1
+# Timed event length when neither dtend nor duration is given
+_DEFAULT_EVENT_DURATION_HOURS = 1
+
+
 def _normalize_local_event_times(args: dict) -> dict:
     args = dict(args)
     for field, target in (('local_start', 'dtstart'), ('local_end', 'dtend')):
@@ -268,7 +280,7 @@ async def do_manage_calendar(
         if raw in (None, "", False):
             return None
         if raw is True:
-            return 10
+            return _DEFAULT_REMINDER_MINUTES
         if isinstance(raw, (int, float)):
             return max(0, int(raw))
         text = str(raw).strip().lower()
@@ -355,7 +367,7 @@ async def do_manage_calendar(
         if owner is not None:
             existing_q = existing_q.filter(Note.owner == owner)
         target_title = re.sub(r"^\s*(?:calendar\s+)?reminder\s*:\s*", "", expected_title.strip().lower())
-        for existing in existing_q.limit(25).all():
+        for existing in existing_q.limit(_REMINDER_DEDUP_SCAN_LIMIT).all():
             existing_title = re.sub(r"^\s*(?:calendar\s+)?reminder\s*:\s*", "", (existing.title or "").strip().lower())
             if existing_title == target_title:
                 return existing.id, "duplicate reminder already exists"
@@ -414,12 +426,12 @@ async def do_manage_calendar(
                 if end_raw:
                     end_dt, _ = _parse_event_dt(end_raw)
                 else:
-                    end_dt = start_dt + timedelta(days=14)
+                    end_dt = start_dt + timedelta(days=_DEFAULT_LIST_WINDOW_DAYS)
             except ValueError as e:
                 return {"error": f"Invalid date format: {e}", "exit_code": 1}
 
             if end_dt <= start_dt:
-                end_dt = start_dt + timedelta(days=1)
+                end_dt = start_dt + timedelta(days=_FALLBACK_LIST_WINDOW_DAYS)
 
             q = _event_query().filter(
                 CalendarEvent.dtstart < end_dt,
@@ -545,7 +557,7 @@ async def do_manage_calendar(
                 elif all_day:
                     dtend = dtstart + timedelta(days=1)
                 else:
-                    dtend = dtstart + timedelta(hours=1)
+                    dtend = dtstart + timedelta(hours=_DEFAULT_EVENT_DURATION_HOURS)
 
             # Dedup: if a non-cancelled event with the same title + start time already
             # exists, return its UID instead of creating a fresh copy. Prevents the

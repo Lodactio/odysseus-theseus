@@ -10,9 +10,15 @@ from typing import Dict
 logger = logging.getLogger(__name__)
 
 
+_DEFAULT_SEARCH_LIMIT = 20
+# Leading-word prefixes retried when the full query misses
+_PREFIX_RETRY_WORD_COUNTS = (4, 3)
+_CONTEXT_SNIPPET_CHARS = 180
+
+
 async def do_search_chats(
     query: str,
-    limit: int = 20,
+    limit: int = _DEFAULT_SEARCH_LIMIT,
     owner: str | None = None,
     exclude_session_id: str | None = None,
 ) -> Dict:
@@ -42,7 +48,7 @@ async def do_search_chats(
         # chat retrieval useful without broadening into unrelated sessions.
         if not results:
             words = [word for word in query.split() if word]
-            for width in (4, 3):
+            for width in _PREFIX_RETRY_WORD_COUNTS:
                 if len(words) <= width:
                     continue
                 prefix = " ".join(words[:width])
@@ -67,10 +73,10 @@ async def do_search_chats(
             lines.append(f"  Match ({result.role}): {result.content_snippet}")
             if result.context_before:
                 before = result.context_before[-1]
-                lines.append(f"  Before ({before['role']}): {before['content'][:180]}")
+                lines.append(f"  Before ({before['role']}): {before['content'][:_CONTEXT_SNIPPET_CHARS]}")
             if result.context_after:
                 after = result.context_after[0]
-                lines.append(f"  After ({after['role']}): {after['content'][:180]}")
+                lines.append(f"  After ({after['role']}): {after['content'][:_CONTEXT_SNIPPET_CHARS]}")
             lines.append("")
 
         return {"results": "\n".join(lines)}

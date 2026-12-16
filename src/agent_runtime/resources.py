@@ -16,6 +16,10 @@ from src.agent_runtime.path_policy import _is_sensitive_path
 from src.path_confinement import canonical_root, confine
 
 
+# Wall-clock cap for a native bash/python launch scope
+MAX_LAUNCH_RUNTIME_SECONDS = 3600
+
+
 def _text(value, label, *, optional=False):
     if (not isinstance(value, str) or (not value and not optional)
             or any(c in value for c in ("\0", "\n", "\r"))):
@@ -499,7 +503,7 @@ class ProcessLaunchScope:
     required: frozenset[str]
     runtime_roots: tuple[PathObservation, ...] = ()
     network: str = "inherit"
-    max_runtime_s: int = 3600
+    max_runtime_s: int = MAX_LAUNCH_RUNTIME_SECONDS
 
     def __post_init__(self):
         if (not isinstance(self.backend, NativeBackendResource) or not isinstance(self.root, FilesystemRoot)

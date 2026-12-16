@@ -15,6 +15,10 @@ from src.agent_runtime.resources import (
 )
 
 
+# Percent-decoding passes before an internal path must be stable
+_MAX_PATH_UNQUOTE_PASSES = 4
+
+
 def _args(content):
     if not isinstance(json.loads(content or "{}"), dict):
         raise ResourceIdentityError("Owned resource arguments must be an object")
@@ -285,7 +289,7 @@ def needs_owned_binding(operation):
         path = args.get("path", "")
         if not isinstance(path, str):
             raise ResourceIdentityError("Malformed internal resource selector")
-        for _ in range(4):
+        for _ in range(_MAX_PATH_UNQUOTE_PASSES):
             decoded = unquote(path)
             if decoded == path:
                 break

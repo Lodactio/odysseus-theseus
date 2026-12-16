@@ -19,7 +19,7 @@ from uuid import uuid4
 from core.atomic_io import store_transaction
 
 from src.agent_runtime.resources import (
-    BackgroundJobResource, NativeBackendResource, ProcessLaunchResource,
+    BackgroundJobResource, MAX_LAUNCH_RUNTIME_SECONDS, NativeBackendResource, ProcessLaunchResource,
     ProcessLaunchScope, ProcessResource, ResourceIdentityError,
 )
 from src.constants import PROCESS_RESOURCES_DIR
@@ -58,7 +58,7 @@ def seal_launch_scope(backend, root, *, env=None):
     env = _agent_subprocess_env() if env is None else env
     extra = tuple(Path(p).resolve().as_posix() for p in str(env.get("ODYSSEUS_PYTHON_TOOL_SITE_PACKAGES", "")).split(os.pathsep)
                   if p and os.path.isabs(p)) if backend.tool_id == "python" else ()
-    spec = _owned_spec(root.path, env, 3600, extra)
+    spec = _owned_spec(root.path, env, MAX_LAUNCH_RUNTIME_SECONDS, extra)
     return ProcessLaunchScope(backend, root, spec.required,
         tuple(PathObservation(str(Path(p).resolve()), FileObjectIdentity.observe(Path(p).resolve())) for p in spec.readonly_extra),
         spec.network, spec.wall_clock_s)

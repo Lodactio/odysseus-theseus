@@ -17,6 +17,28 @@ _DOCUMENT_SEARCH_STOPWORDS = frozenset({
     'my', 'of', 'on', 'or', 'plans', 'the', 'to',
 })
 
+# Leading characters inspected when guessing a document language.
+_LANGUAGE_SNIFF_CHARS = 600
+# Failed FIND repair hints: anchors offered, longest anchor, and hint length.
+_FIND_CONTEXT_MAX_ANCHORS = 3
+_FIND_CONTEXT_MAX_CHARS = 1200
+_FIND_HINT_MAX_CHARS = 900
+# Close-match suggestions: longest source tag or passage considered, and difflib
+# result counts and cutoffs for tags, words and passages.
+_HINT_TAG_MAX_CHARS = 1000
+_HINT_PASSAGE_MAX_CHARS = 500
+_HINT_TAG_MATCHES = 2
+_HINT_TAG_CUTOFF = 0.7
+_HINT_WORD_MATCHES = 5
+_HINT_WORD_CUTOFF = 0.6
+_HINT_PASSAGE_MATCHES = 2
+_HINT_PASSAGE_CUTOFF = 0.4
+# Invalid edits listed in an error, and characters of each FIND echoed back.
+_INVALID_EDITS_SHOWN = 8
+_FIND_PREVIEW_CHARS = 100
+_DOCUMENT_LIST_DEFAULT_LIMIT = 50
+_DOCUMENT_LIST_MAX_LIMIT = 200
+
 
 def _document_search_tokens(value: str) -> list[str]:
     return [
@@ -162,7 +184,7 @@ def _sniff_doc_language(text: str) -> str:
     s = (text or "").strip()
     if not s:
         return "markdown"
-    head = s[:600]
+    head = s[:_LANGUAGE_SNIFF_CHARS]
     hl = head.lower()
     if _looks_like_email_document(s):
         return "email"
@@ -719,7 +741,7 @@ def _document_find_contexts(content, find):
     """Give a failed caller exact contextual anchors instead of a blind retry."""
     contexts = []
     for index, match in enumerate(re.finditer(re.escape(find), content)):
-        if index >= 3:
+        if index >= _FIND_CONTEXT_MAX_ANCHORS:
             break
         start = content.rfind('\n', 0, match.start()) + 1
         end = content.find('\n', match.end())
@@ -728,11 +750,11 @@ def _document_find_contexts(content, find):
         for tag in ('p', 'div'):
             paragraph = content.rfind(f'<{tag}', 0, match.start())
             close = content.find(f'</{tag}>', match.end())
-            if paragraph >= 0 and close >= 0 and close + len(tag) + 3 - paragraph <= 1200:
+            if paragraph >= 0 and close >= 0 and close + len(tag) + 3 - paragraph <= _FIND_CONTEXT_MAX_CHARS:
                 start, end = paragraph, close + len(tag) + 3
                 break
         context = content[start:end]
-        if len(context) <= 1200 and content.count(context) == 1:
+        if len(context) <= _FIND_CONTEXT_MAX_CHARS and content.count(context) == 1:
             contexts.append(context)
     return '\nExact unique anchors from the current document:\n' + '\n'.join(contexts) if contexts else ''
 
@@ -740,7 +762,7 @@ def _document_find_contexts(content, find):
 def _document_find_repair_hint(content, find, count):
     """Offer bounded exact source text for an unmatched or ambiguous edit."""
     if isinstance(count, int) and count > 1:
-        return _document_find_contexts(content, find)[:900]
+        return _document_find_contexts(content, find)[:_FIND_HINT_MAX_CHARS]
     if not isinstance(count, int) or count != 0:
         return ''
     # Minified markup may be one enormous line. Parse tag boundaries instead
@@ -756,7 +778,7 @@ def _document_find_repair_hint(content, find, count):
 
             def handle_starttag(self, tag, attrs):
                 raw = self.get_starttag_text()
-                if raw and len(raw) <= 1000:
+                if raw and len(raw) <= _HINT_TAG_MAX_CHARS:
                     self.tags.append(raw)
 
             def handle_startendtag(self, tag, attrs):
@@ -764,22 +786,22 @@ def _document_find_repair_hint(content, find, count):
 
         parser = SourceTags()
         parser.feed(content)
-        matches = difflib.get_close_matches(find, list(dict.fromkeys(parser.tags)), n=2, cutoff=0.7)
+        matches = difflib.get_close_matches(find, list(dict.fromkeys(parser.tags)), n=_HINT_TAG_MATCHES, cutoff=_HINT_TAG_CUTOFF)
         if matches:
             return 'Copy an exact source fragment into FIND (including its spacing and quotes): ' + ' | '.join(
                 repr(match) for match in matches)
     if re.fullmatch(r"[\w'-]{3,40}", find):
         words = re.findall(r"[\w'-]{3,40}", content)
         by_lower = {word.casefold(): word for word in words}
-        matches = difflib.get_close_matches(find.casefold(), by_lower, n=5, cutoff=0.6)
+        matches = difflib.get_close_matches(find.casefold(), by_lower, n=_HINT_WORD_MATCHES, cutoff=_HINT_WORD_CUTOFF)
         if matches:
             return 'Closest words actually in the document: ' + ', '.join(
                 repr(by_lower[word]) for word in matches)
     paragraphs = re.findall(r'<(?:p|div)\b[^>]*>.*?</(?:p|div)>', content, re.S | re.I)
     if not paragraphs:
         paragraphs = content.splitlines()
-    candidates = [p for p in paragraphs if len(p) <= 500]
-    matches = difflib.get_close_matches(find, candidates, n=2, cutoff=0.4)
+    candidates = [p for p in paragraphs if len(p) <= _HINT_PASSAGE_MAX_CHARS]
+    matches = difflib.get_close_matches(find, candidates, n=_HINT_PASSAGE_MATCHES, cutoff=_HINT_PASSAGE_CUTOFF)
     return 'Closest exact passages in the document: ' + ' | '.join(matches) if matches else ''
 
 
@@ -906,11 +928,11 @@ class EditDocumentTool:
             partial_edits = bool(invalid_edits and applied)
             if invalid_edits and not partial_edits:
                 details = '; '.join(
-                    f'#{number} ({reason} matches): {find[:100]!r}'
-                    if isinstance(reason, int) else f'#{number} ({reason}): {find[:100]!r}'
-                    for number, reason, find in invalid_edits[:8]
+                    f'#{number} ({reason} matches): {find[:_FIND_PREVIEW_CHARS]!r}'
+                    if isinstance(reason, int) else f'#{number} ({reason}): {find[:_FIND_PREVIEW_CHARS]!r}'
+                    for number, reason, find in invalid_edits[:_INVALID_EDITS_SHOWN]
                 )
-                extra = f'; and {len(invalid_edits) - 8} more' if len(invalid_edits) > 8 else ''
+                extra = f'; and {len(invalid_edits) - _INVALID_EDITS_SHOWN} more' if len(invalid_edits) > _INVALID_EDITS_SHOWN else ''
                 return {
                     'error': f'No edits applied. Invalid FIND entries: {details}{extra}. '
                              'Do not repeat the unchanged call. Copy FIND exactly from the current source or the hints below, '
@@ -974,7 +996,7 @@ class EditDocumentTool:
                     'partial': True,
                     'rejected': len(invalid_edits),
                     'invalid_edits': [
-                        {'number': number, 'matches': reason, 'find': find[:100],
+                        {'number': number, 'matches': reason, 'find': find[:_FIND_PREVIEW_CHARS],
                          'hint': _document_find_repair_hint(updated_content, find, reason)}
                         for number, reason, find in invalid_edits
                     ],
@@ -1023,16 +1045,16 @@ class SuggestDocumentTool:
                 if source_find is not None:
                     stored = doc.current_content or ''
                     if stored.count(source_find) != 1:
-                        invalid.append({'number': number, 'find': find_text[:100],
+                        invalid.append({'number': number, 'find': find_text[:_FIND_PREVIEW_CHARS],
                                         'reason': 'ambiguous',
-                                        'hint': _document_find_contexts(stored, source_find)[:900]})
+                                        'hint': _document_find_contexts(stored, source_find)[:_FIND_HINT_MAX_CHARS]})
                         continue
                     if re.fullmatch(r"[\w]+", source_find):
                         pos = stored.index(source_find)
                         before = stored[pos - 1:pos] if pos else ''
                         after = stored[pos + len(source_find):pos + len(source_find) + 1]
                         if (before and before.isalnum()) or (after and after.isalnum()):
-                            invalid.append({'number': number, 'find': find_text[:100],
+                            invalid.append({'number': number, 'find': find_text[:_FIND_PREVIEW_CHARS],
                                             'reason': 'part of a word', 'hint': ''})
                             continue
                     if source_find != find_text:
@@ -1041,9 +1063,9 @@ class SuggestDocumentTool:
                     s["id"] = _stable_suggestion_id(target_id, s)
                     valid.append(s)
                 else:
-                    invalid.append({'number': number, 'find': find_text[:100],
+                    invalid.append({'number': number, 'find': find_text[:_FIND_PREVIEW_CHARS],
                                     'reason': 'not found',
-                                    'hint': _document_find_repair_hint(doc.current_content or '', find_text, 0)[:900]})
+                                    'hint': _document_find_repair_hint(doc.current_content or '', find_text, 0)[:_FIND_HINT_MAX_CHARS]})
 
             if not valid:
                 details = '; '.join(f"#{item['number']} {item['reason']}: {item['find']!r} {item['hint']}"
@@ -1122,11 +1144,11 @@ class ManageDocumentTool:
                     ).strip()
                 if args.get("language"):
                     q = q.filter(Document.language == args["language"])
-                requested_limit = args.get("limit", 50)
+                requested_limit = args.get("limit", _DOCUMENT_LIST_DEFAULT_LIMIT)
                 try:
-                    requested_limit = max(1, min(int(requested_limit), 200))
+                    requested_limit = max(1, min(int(requested_limit), _DOCUMENT_LIST_MAX_LIMIT))
                 except (TypeError, ValueError):
-                    requested_limit = 50
+                    requested_limit = _DOCUMENT_LIST_DEFAULT_LIMIT
                 q = q.order_by(Document.updated_at.desc())
                 # A plain listing must not load the entire document library
                 # (including every document body) before applying its limit.

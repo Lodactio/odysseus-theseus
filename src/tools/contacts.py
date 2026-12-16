@@ -11,6 +11,11 @@ from typing import Dict, Optional
 from src.tools._common import _parse_tool_args
 
 
+_INTERNAL_REQUEST_TIMEOUT_SECONDS = 30
+# Contacts shown by list (search shows every match)
+_CONTACT_LIST_LIMIT = 20
+
+
 async def do_resolve_contact(content: str, owner: Optional[str] = None) -> Dict:
     """Look up a contact by name. Searches: CardDAV -> email history -> memory."""
     import httpx
@@ -53,7 +58,7 @@ async def do_resolve_contact(content: str, owner: Optional[str] = None) -> Dict:
     except Exception:
         pass
 
-    async with httpx.AsyncClient(timeout=30) as client:
+    async with httpx.AsyncClient(timeout=_INTERNAL_REQUEST_TIMEOUT_SECONDS) as client:
         # 2. Email history (sent/received)
         try:
             resp = await client.get(f"{_INTERNAL_BASE}/api/email/resolve-contact", params={"name": name})
@@ -108,7 +113,7 @@ async def do_manage_contact(content: str, owner: Optional[str] = None) -> Dict:
                 ]
             if not rows:
                 return {"output": "No contacts.", "exit_code": 0}
-            visible_rows = rows if action in ("search", "find") else rows[:20]
+            visible_rows = rows if action in ("search", "find") else rows[:_CONTACT_LIST_LIMIT]
             if len(visible_rows) < len(rows):
                 lines = [f"Showing {len(visible_rows)} of {len(rows)} contacts:"]
             else:

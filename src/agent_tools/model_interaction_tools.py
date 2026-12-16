@@ -16,6 +16,12 @@ from typing import Dict, Optional
 
 logger = logging.getLogger(__name__)
 
+# Model replies returned to the agent are cut to these lengths.
+_CHAT_RESPONSE_MAX_CHARS = 10000
+_TEACHER_RESPONSE_MAX_CHARS = 8000
+# Best-fitting local models requested from hwfit.
+_HWFIT_SUGGESTION_LIMIT = 5
+_MODEL_LIST_TIMEOUT_SECONDS = 5
 
 _TEACHER_SYSTEM_PROMPT = (
     "You are a senior AI mentor. A less capable model is stuck on a problem and asking for help. "
@@ -64,8 +70,8 @@ async def chat_with_model(content: str, session_id: Optional[str] = None, owner:
             timeout=AI_CHAT_TIMEOUT,
         )
         # Truncate very long responses
-        if len(response) > 10000:
-            response = response[:10000] + "\n... (truncated)"
+        if len(response) > _CHAT_RESPONSE_MAX_CHARS:
+            response = response[:_CHAT_RESPONSE_MAX_CHARS] + "\n... (truncated)"
         return {"model": model, "response": response}
     except Exception as e:
         logger.error(f"chat_with_model failed: {e}")
@@ -118,8 +124,8 @@ async def ask_teacher(content: str, session_id: Optional[str] = None, owner: Opt
             headers=headers,
             timeout=AI_CHAT_TIMEOUT,
         )
-        if len(response) > 8000:
-            response = response[:8000] + "\n... (truncated)"
+        if len(response) > _TEACHER_RESPONSE_MAX_CHARS:
+            response = response[:_TEACHER_RESPONSE_MAX_CHARS] + "\n... (truncated)"
         return {"model": model, "response": response, "teacher": True}
     except Exception as e:
         logger.error(f"ask_teacher failed: {e}")
@@ -163,7 +169,7 @@ async def list_models(content: str, session_id: Optional[str] = None, owner: Opt
             "action": "call",
             "method": "GET",
             "path": "/api/hwfit/models",
-            "query": {"fit_only": "true", "limit": 5, "sort": "fit"},
+            "query": {"fit_only": "true", "limit": _HWFIT_SUGGESTION_LIMIT, "sort": "fit"},
         }), owner=owner)
         payload = fit_result.get("json") if isinstance(fit_result, dict) else None
         system = payload.get("system") if isinstance(payload, dict) else None
@@ -232,7 +238,7 @@ async def list_models(content: str, session_id: Optional[str] = None, owner: Opt
                 try:
                     models_url = build_models_url(base)
                     if models_url:
-                        r = httpx.get(models_url, headers=headers, timeout=5)
+                        r = httpx.get(models_url, headers=headers, timeout=_MODEL_LIST_TIMEOUT_SECONDS)
                         r.raise_for_status()
                         data = r.json()
                         model_ids = [m.get("id") for m in (data.get("data") or []) if m.get("id")]

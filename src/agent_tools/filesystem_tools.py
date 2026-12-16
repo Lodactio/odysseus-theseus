@@ -21,6 +21,19 @@ _CODENAV_MAX_HITS = 200
 _CODENAV_MAX_LINE = 400
 _GREP_TIMEOUT_SECONDS = 20
 _GREP_STDERR_PREFIX = 20_000
+
+# Leading characters checked for an <svg> root after an XML declaration.
+_SVG_SNIFF_CHARS = 2000
+# Glob walk collects up to this many times _CODENAV_MAX_HITS matches.
+_GLOB_MATCH_CAP_FACTOR = 5
+# grep: files enumerated before the scan is refused as incomplete.
+_GREP_MAX_ENUMERATED = 100_000
+# grep: ripgrep targets per invocation, result-queue poll interval, and the
+# longest wait for a finished or terminated worker.
+_GREP_TARGET_BATCH = 128
+_GREP_QUEUE_POLL_SECONDS = 0.05
+_GREP_REAP_TIMEOUT_SECONDS = 1
+
 _STRUCTURED_DOCUMENT_SUFFIXES = frozenset({
     ".doc", ".docx", ".epub", ".pdf", ".pptx", ".xls", ".xlsx",
 })
@@ -437,7 +450,7 @@ class WriteFileTool:
         body_probe = body.lstrip().casefold()
         if os.path.splitext(path)[1].casefold() in image_suffixes and (
             body_probe.startswith("<svg")
-            or (body_probe.startswith("<?xml") and "<svg" in body_probe[:2000])
+            or (body_probe.startswith("<?xml") and "<svg" in body_probe[:_SVG_SNIFF_CHARS])
         ):
             return {
                 "error": (
@@ -897,7 +910,7 @@ class GlobTool:
             # Compile glob to regex: * stays within one segment, **/ spans dirs.
             regex = _glob_to_regex(norm_pat)
             matched = []
-            cap = _CODENAV_MAX_HITS * 5
+            cap = _CODENAV_MAX_HITS * _GLOB_MATCH_CAP_FACTOR
             try:
                 for dp, dns, fns in os.walk(base):
                     if not _can_traverse_tool_path(os.path.realpath(dp), snapshot=snapshot):
@@ -1032,7 +1045,7 @@ class GrepTool:
                         break
                     parent = os.path.dirname(parent)
                 files.append((canonical, (info.st_dev, info.st_ino), tuple(ancestors)))
-                if len(files) > 100_000:
+                if len(files) > _GREP_MAX_ENUMERATED:
                     raise ValueError("grep: enumeration limit exceeded; scan incomplete")
 
             try:
@@ -1052,7 +1065,7 @@ class GrepTool:
                             for entry in entries:
                                 check_deadline()
                                 enumerated += 1
-                                if enumerated > 100_000:
+                                if enumerated > _GREP_MAX_ENUMERATED:
                                     raise ValueError("grep: enumeration limit exceeded; scan incomplete")
                                 if entry.is_symlink():
                                     continue
@@ -1121,7 +1134,7 @@ class GrepTool:
                     # leave a producer blocked on its bounded queue afterward.
                     while not stop_reader.is_set():
                         try:
-                            output.put(value, timeout=0.05)
+                            output.put(value, timeout=_GREP_QUEUE_POLL_SECONDS)
                             return True
                         except queue.Full:
                             continue
@@ -1177,7 +1190,7 @@ class GrepTool:
                         process.terminate()
                     try:
                         remaining = max(0.01, deadline - time.monotonic())
-                        return_code = process.wait(timeout=min(1, remaining))
+                        return_code = process.wait(timeout=min(_GREP_REAP_TIMEOUT_SECONDS, remaining))
                     except subprocess.TimeoutExpired:
                         process.kill()
                         return_code = process.wait()
@@ -1210,7 +1223,7 @@ class GrepTool:
                     error = run_rg(cmd_probe)
                     return (None, error) if error else ([], None)
                 relative_targets = [os.path.relpath(target, base) for target in targets]
-                for offset in range(0, len(relative_targets), 128):
+                for offset in range(0, len(relative_targets), _GREP_TARGET_BATCH):
                     if len(lines) >= max_hits:
                         break
                     cmd = [
@@ -1227,9 +1240,9 @@ class GrepTool:
                         cmd += ["--iglob", f"!{sensitive_pattern}"]
                     for skipped_dir in _CODENAV_SKIP_DIRS:
                         cmd += ["--glob", f"!**/{skipped_dir}/**"]
-                    cmd += ["--regexp", pattern, "--", *relative_targets[offset:offset + 128]]
+                    cmd += ["--regexp", pattern, "--", *relative_targets[offset:offset + _GREP_TARGET_BATCH]]
                     try:
-                        for path in targets[offset:offset + 128]:
+                        for path in targets[offset:offset + _GREP_TARGET_BATCH]:
                             check_deadline()
                             _validate_grep_descriptor(descriptors[path])
                             if bound is not None:
@@ -1282,7 +1295,7 @@ class GrepTool:
                         # Keep queue waits short enough to observe a spawn
                         # worker that dies during bootstrap/import before it
                         # can enqueue either an error or the done sentinel.
-                        record = output_queue.get(timeout=min(0.05, remaining))
+                        record = output_queue.get(timeout=min(_GREP_QUEUE_POLL_SECONDS, remaining))
                     except queue.Empty:
                         if worker.is_alive():
                             continue
@@ -1293,7 +1306,7 @@ class GrepTool:
                             # that record precedence over the exit status.
                             remaining = deadline - time.monotonic()
                             record = output_queue.get(
-                                timeout=min(0.05, max(0, remaining))
+                                timeout=min(_GREP_QUEUE_POLL_SECONDS, max(0, remaining))
                             )
                         except queue.Empty:
                             error = f"grep: fallback worker exited {worker.exitcode}"
@@ -1321,10 +1334,10 @@ class GrepTool:
                         lines.append(rendered)
             finally:
                 if completed:
-                    worker.join(timeout=min(1, max(0.01, deadline - time.monotonic())))
+                    worker.join(timeout=min(_GREP_REAP_TIMEOUT_SECONDS, max(0.01, deadline - time.monotonic())))
                 if worker.is_alive():
                     worker.terminate()
-                    worker.join(timeout=1)
+                    worker.join(timeout=_GREP_REAP_TIMEOUT_SECONDS)
                 if worker.is_alive():
                     worker.kill()
                     worker.join()

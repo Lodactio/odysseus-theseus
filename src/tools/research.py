@@ -15,6 +15,17 @@ from src.constants import DEEP_RESEARCH_DIR
 from src.tools._common import _parse_tool_args
 
 
+# Sources listed under a report read
+_READ_MAX_SOURCES = 30
+_READ_MAX_OUTPUT_CHARS = 16000
+_LIBRARY_MAX_ITEMS = 50
+# Quick-research cap for jobs started from a chat
+_CHAT_RESEARCH_MAX_ROUNDS = 2
+_CHAT_RESEARCH_MAX_TIME_SECONDS = 120
+_START_TIMEOUT_SECONDS = 30
+_MAX_ERROR_CHARS = 200
+
+
 async def do_manage_research(content: str, owner: Optional[str] = None) -> Dict:
     """List, read/open, or delete saved deep-research results from the Library.
     Args (JSON): {"action": "list|read|delete", "id": "<id>", "search": "..."}.
@@ -58,9 +69,9 @@ async def do_manage_research(content: str, owner: Optional[str] = None) -> Dict:
         out = f"# {d.get('query', '(untitled)')}\n\n{summary}"
         if srcs:
             out += "\n\nSources:\n" + "\n".join(
-                f"- {s.get('title') or s.get('url', '')}: {s.get('url', '')}" for s in srcs[:30]
+                f"- {s.get('title') or s.get('url', '')}: {s.get('url', '')}" for s in srcs[:_READ_MAX_SOURCES]
             )
-        return {"output": out[:16000], "exit_code": 0}
+        return {"output": out[:_READ_MAX_OUTPUT_CHARS], "exit_code": 0}
 
     if action == "delete":
         if not rid:
@@ -101,7 +112,7 @@ async def do_manage_research(content: str, owner: Optional[str] = None) -> Dict:
 
     rows = "\n".join(
         f"- [{q or '(untitled)'}](#research-{sid}) — id: {sid} — completed {_completed_label(completed)} — {n} sources"
-        for completed, sid, q, n in items[:50]
+        for completed, sid, q, n in items[:_LIBRARY_MAX_ITEMS]
     )
     return {"output": f"Research library ({len(items)} item{'s' if len(items) != 1 else ''}):\n{rows}", "exit_code": 0}
 
@@ -123,12 +134,12 @@ async def do_trigger_research(content: str, owner: Optional[str] = None, *, chat
     payload: Dict[str, Any] = {"query": topic}
     if chat_session_id:
         # The dispatcher supplies the origin, never model-authored arguments.
-        payload.update(origin_chat_id=chat_session_id, max_rounds=2, max_time=120)
+        payload.update(origin_chat_id=chat_session_id, max_rounds=_CHAT_RESEARCH_MAX_ROUNDS, max_time=_CHAT_RESEARCH_MAX_TIME_SECONDS)
     # Optional knobs the research panel supports.
     if args.get("max_rounds") is not None:
         try: payload["max_rounds"] = int(args["max_rounds"])
         except (ValueError, TypeError): pass
-    if chat_session_id and payload.get('max_rounds') not in (1, 2):
+    if chat_session_id and payload.get('max_rounds') not in (1, _CHAT_RESEARCH_MAX_ROUNDS):
         # Explicit deeper/Auto requests also regain the panel's normal time
         # budget; do not promise more rounds while keeping the quick cap.
         payload.pop('max_time', None)
@@ -140,12 +151,12 @@ async def do_trigger_research(content: str, owner: Optional[str] = None, *, chat
     if args.get("search_provider"):
         payload["search_provider"] = args["search_provider"]
     try:
-        async with httpx.AsyncClient(timeout=30) as client:
+        async with httpx.AsyncClient(timeout=_START_TIMEOUT_SECONDS) as client:
             resp = await client.post(f"{_INTERNAL_BASE}/api/research/start",
                                      json=payload, headers=_internal_headers(owner))
         if resp.status_code >= 400:
             return {
-                "error": f"research/start returned HTTP {resp.status_code}: {resp.text[:200]}",
+                "error": f"research/start returned HTTP {resp.status_code}: {resp.text[:_MAX_ERROR_CHARS]}",
                 "exit_code": 1,
                 "untrusted_content": True,
             }

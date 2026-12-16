@@ -31,6 +31,20 @@ _HOST_SHELL_BRIDGE_HOSTS = {"127.0.0.1", "localhost", "::1", "host.docker.intern
 IS_WINDOWS = sys.platform.startswith("win")
 _HOST_SHELL_CANCEL_TASKS: set[asyncio.Task] = set()
 
+_FONT_MATCH_TIMEOUT_SECONDS = 2
+# Host-shell bridge cancel request: overall, and connect/write/pool timeouts.
+_BRIDGE_CANCEL_TIMEOUT_SECONDS = 5.0
+_BRIDGE_CANCEL_PHASE_TIMEOUT_SECONDS = 2.0
+# A command that sleeps at least this long is run detached on the host shell.
+_HOST_SHELL_DETACH_SLEEP_SECONDS = 20
+# host_shell: default and maximum timeout, extra HTTP time beyond the command
+# timeout, request id size, and auto-poll interval for implicitly detached jobs.
+_HOST_SHELL_DEFAULT_TIMEOUT_SECONDS = 30
+_HOST_SHELL_MAX_TIMEOUT_SECONDS = 120
+_HOST_SHELL_TRANSPORT_GRACE_SECONDS = 5
+_HOST_SHELL_REQUEST_ID_BYTES = 18
+_HOST_SHELL_POLL_SECONDS = 0.25
+
 
 def _ffmpeg_unicode_drawtext_needs_fontfile(command: str) -> bool:
     """Require a deliberate font for non-ASCII text rendered by ffmpeg.
@@ -61,7 +75,7 @@ def _resolve_fontfile_for_text(text: str) -> str:
             [matcher, "-f", "%{file}", f":charset={codepoint:04x}"],
             capture_output=True,
             text=True,
-            timeout=2,
+            timeout=_FONT_MATCH_TIMEOUT_SECONDS,
             check=False,
         )
     except (OSError, subprocess.SubprocessError):
@@ -80,7 +94,12 @@ async def _cancel_host_shell_bridge_request(
         return
     target = host_shell_bridge_endpoint_url(url, "/cancel")
     try:
-        timeout = httpx.Timeout(5.0, connect=2.0, write=2.0, pool=2.0)
+        timeout = httpx.Timeout(
+            _BRIDGE_CANCEL_TIMEOUT_SECONDS,
+            connect=_BRIDGE_CANCEL_PHASE_TIMEOUT_SECONDS,
+            write=_BRIDGE_CANCEL_PHASE_TIMEOUT_SECONDS,
+            pool=_BRIDGE_CANCEL_PHASE_TIMEOUT_SECONDS,
+        )
         async with httpx.AsyncClient(timeout=timeout, trust_env=False) as client:
             await client.post(
                 target,
@@ -146,7 +165,7 @@ def _host_shell_requires_detach(command: str) -> bool:
     match = re.search(r"\bsleep\s+(\d+(?:\.\d+)?)\b", text, re.IGNORECASE)
     if match:
         try:
-            return float(match.group(1)) >= 20
+            return float(match.group(1)) >= _HOST_SHELL_DETACH_SLEEP_SECONDS
         except ValueError:
             return False
     return False
@@ -697,10 +716,10 @@ class HostShellTool:
             return {"error": "host_shell: command or job_id required", "exit_code": 1}
 
         try:
-            requested_timeout = int(args.get("timeout") or 30)
+            requested_timeout = int(args.get("timeout") or _HOST_SHELL_DEFAULT_TIMEOUT_SECONDS)
         except Exception:
-            requested_timeout = 30
-        timeout = max(1, min(requested_timeout, 120))
+            requested_timeout = _HOST_SHELL_DEFAULT_TIMEOUT_SECONDS
+        timeout = max(1, min(requested_timeout, _HOST_SHELL_MAX_TIMEOUT_SECONDS))
 
         from src import containment
         from src.tool_execution import agent_cwd
@@ -721,11 +740,11 @@ class HostShellTool:
             if bool(args.get("detach")) or _host_shell_requires_detach(command):
                 request_body["detach"] = True
             else:
-                request_id = secrets.token_urlsafe(18)
+                request_id = secrets.token_urlsafe(_HOST_SHELL_REQUEST_ID_BYTES)
                 request_body["request_id"] = request_id
 
         try:
-            async with httpx.AsyncClient(timeout=timeout + 5, trust_env=False) as client:
+            async with httpx.AsyncClient(timeout=timeout + _HOST_SHELL_TRANSPORT_GRACE_SECONDS, trust_env=False) as client:
                 resp = await client.post(
                     run_url,
                     json=request_body,
@@ -753,7 +772,7 @@ class HostShellTool:
                     auto_job_id = str(data["job_id"])
                     deadline = time.monotonic() + timeout
                     while time.monotonic() < deadline:
-                        await asyncio.sleep(0.25)
+                        await asyncio.sleep(_HOST_SHELL_POLL_SECONDS)
                         poll = await client.post(
                             run_url,
                             json={"job_id": auto_job_id},

@@ -22,6 +22,10 @@ TUI_PYTHON_RUNNER_SETUP = (
 )
 
 
+# Largest declared output hashed for an artifact version
+_MAX_ARTIFACT_HASH_BYTES = 64 * 1024 * 1024
+
+
 def digest(value: object) -> str:
     return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False,
                                      separators=(",", ":"), default=str).encode()).hexdigest()
@@ -51,10 +55,10 @@ def artifact_version(value: str, workspace: str) -> str:
         descriptor = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
         with os.fdopen(descriptor, 'rb') as stream:
             info = os.fstat(stream.fileno())
-            if not stat.S_ISREG(info.st_mode) or info.st_size > 64 * 1024 * 1024:
+            if not stat.S_ISREG(info.st_mode) or info.st_size > _MAX_ARTIFACT_HASH_BYTES:
                 return 'unobserved'
             result = hashlib.sha256()
-            remaining = 64 * 1024 * 1024
+            remaining = _MAX_ARTIFACT_HASH_BYTES
             while block := stream.read(min(1024 * 1024, remaining + 1)):
                 remaining -= len(block)
                 if remaining < 0:

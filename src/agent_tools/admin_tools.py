@@ -20,6 +20,10 @@ from src.flag_values import TRUTHY_VALUES_WITH_ENABLE
 logger = logging.getLogger(__name__)
 
 
+_MCP_TOOL_DESCRIPTION_PREVIEW_CHARS = 100
+_API_TOKEN_BYTES = 32
+
+
 async def do_manage_endpoints(content: str, owner: Optional[str] = None) -> Dict:
     """Manage model endpoints: list, add, delete, enable, disable."""
     from core.database import SessionLocal, ModelEndpoint
@@ -374,7 +378,7 @@ async def do_manage_mcp(content: str, owner: Optional[str] = None) -> Dict:
             return {"response": "No MCP manager", "tools": [], "exit_code": 0}
         tools = mcp.get_all_tools()
         items = [{"name": t["name"], "server": t["server_name"],
-                  "description": t.get("description", "")[:100]} for t in tools]
+                  "description": t.get("description", "")[:_MCP_TOOL_DESCRIPTION_PREVIEW_CHARS]} for t in tools]
         return {"response": f"{len(items)} MCP tools available", "tools": items, "exit_code": 0}
 
     else:
@@ -478,7 +482,7 @@ async def do_manage_tokens(content: str, owner: Optional[str] = None) -> Dict:
             import uuid as _uuid, secrets, bcrypt
             from datetime import datetime
             name = args.get("name", "API Token")
-            raw_token = secrets.token_urlsafe(32)
+            raw_token = secrets.token_urlsafe(_API_TOKEN_BYTES)
             token_hash = bcrypt.hashpw(raw_token.encode(), bcrypt.gensalt()).decode()
             tid = str(_uuid.uuid4())[:8]
             t = ApiToken(id=tid, name=name, token_hash=token_hash,

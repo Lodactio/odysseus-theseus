@@ -18,6 +18,9 @@ _LIST_ACTIONS = {"list", "ls", "jobs"}
 _OUTPUT_ACTIONS = {"output", "get", "read", "tail", "status", "show"}
 _KILL_ACTIONS = {"kill", "stop", "cancel", "terminate"}
 
+# Characters of a job command shown in listings and kill confirmations.
+_COMMAND_PREVIEW_CHARS = 80
+
 
 def _age(rec: Dict[str, Any]) -> str:
     start = rec.get("started_at")
@@ -58,7 +61,7 @@ def job_lifecycle_facts(rec: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _row(rec: Dict[str, Any]) -> str:
-    cmd = (rec.get("command") or "").strip().splitlines()[0][:80]
+    cmd = (rec.get("command") or "").strip().splitlines()[0][:_COMMAND_PREVIEW_CHARS]
     return f"[{rec.get('id')}] {_status_label(rec)} | {_age(rec)} | {cmd}"
 
 
@@ -120,7 +123,7 @@ class ManageBgJobsTool:
                 if not killed or not killed.get("killed"):
                     return {"error": f"Could not verify termination of background job `{job_id}`.",
                             "exit_code": 1, "teardown": (killed or {}).get("teardown")}
-                return {"output": f"Killed background job `{job_id}` ({(killed or {}).get('command', '').splitlines()[0][:80]}).", "exit_code": 0,
+                return {"output": f"Killed background job `{job_id}` ({(killed or {}).get('command', '').splitlines()[0][:_COMMAND_PREVIEW_CHARS]}).", "exit_code": 0,
                         "job": job_lifecycle_facts(killed)}
 
             out = rec.get("output") or "(no output yet)"
