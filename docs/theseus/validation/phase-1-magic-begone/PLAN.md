@@ -62,3 +62,11 @@ Recorded per batch below as work lands: commit, files, before and after scanner 
 - `LLMConfig.DEFAULT_TEMPERATURE` and `DEFAULT_MAX_TOKENS` now read from `src.constants` (single owner). `routes/session_routes.py` falls back to `src.constants.REQUEST_TIMEOUT`. In `mcp_servers/email_server.py` the tool-schema defaults and `arguments.get` fallbacks now share the function defaults' constants.
 - Scanner, changed files only: non-FINE numeric candidates 564 → 485; default/fallback duplicates 22 → 0. The remaining one is in `src/agent_tools/web_tools_prewave3.py` (F8, handed off).
 - Verification: AST equivalence SAME for all 10 files; `py_compile` passes; pyflakes messages unchanged; each module imports in a venv built from `requirements.txt`. Tests not run (deferred).
+
+### MB2: non-authoritative LLM settings (F1)
+
+- `src/config.py`: comment only, pointing the unused LLM timeout, token, temperature and context fields to their live owners. AST SAME.
+
+### MB3: provider timeouts (N1)
+
+- `src/llm_core.py`: httpx write and pool timeouts, the managed-endpoint first-token watchdog, and the Kimi Code User-Agent probe timeout (two sites, one constant) are named at the top of the file. AST SAME, pyflakes unchanged, module imports.

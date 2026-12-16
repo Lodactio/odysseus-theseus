@@ -24,6 +24,18 @@ from urllib.parse import urlparse
 logger = logging.getLogger(__name__)
 
 
+# httpx write and pool timeouts for LLM requests. Connect comes from
+# LLMConfig.CONNECT_TIMEOUT and read from the caller.
+_CALL_WRITE_TIMEOUT_SECONDS = 10.0
+_STREAM_WRITE_TIMEOUT_SECONDS = 30.0
+_POOL_TIMEOUT_SECONDS = 5.0
+# First-event watchdog for managed local streaming endpoints when
+# ODYSSEUS_FIRST_TOKEN_TIMEOUT is unset (still capped by the stream timeout).
+_MANAGED_STREAM_FIRST_TOKEN_TIMEOUT_SECONDS = 60.0
+# Timeout for each Kimi Code User-Agent probe of the /models endpoint.
+_KIMI_CODE_UA_PROBE_TIMEOUT_SECONDS = 8
+
+
 def _is_managed_stream_endpoint(url: str) -> bool:
     """Whether a stream is served by a host we control closely enough to watchdog.
 
@@ -206,12 +218,12 @@ class _FallbackIneligibleHTTPException(HTTPException):
 
 def _call_timeout(read_timeout) -> httpx.Timeout:
     """Per-request timeout for non-streaming LLM calls (connect from config)."""
-    return httpx.Timeout(connect=LLMConfig.CONNECT_TIMEOUT, read=float(read_timeout), write=10.0, pool=5.0)
+    return httpx.Timeout(connect=LLMConfig.CONNECT_TIMEOUT, read=float(read_timeout), write=_CALL_WRITE_TIMEOUT_SECONDS, pool=_POOL_TIMEOUT_SECONDS)
 
 
 def _stream_timeout(read_timeout) -> httpx.Timeout:
     """Per-request timeout for streaming LLM calls (connect from config)."""
-    return httpx.Timeout(connect=LLMConfig.CONNECT_TIMEOUT, read=float(read_timeout), write=30.0, pool=5.0)
+    return httpx.Timeout(connect=LLMConfig.CONNECT_TIMEOUT, read=float(read_timeout), write=_STREAM_WRITE_TIMEOUT_SECONDS, pool=_POOL_TIMEOUT_SECONDS)
 
 
 def _first_token_timeout(url: str, stream_timeout: int) -> float:
@@ -231,7 +243,7 @@ def _first_token_timeout(url: str, stream_timeout: int) -> float:
             value = 0.0
         return max(0.0, min(value, float(stream_timeout)))
     if _is_managed_stream_endpoint(url):
-        return min(60.0, float(stream_timeout))
+        return min(_MANAGED_STREAM_FIRST_TOKEN_TIMEOUT_SECONDS, float(stream_timeout))
     return 0.0
 
 
@@ -1048,7 +1060,7 @@ def apply_kimi_code_headers(headers: Optional[Dict], url: str) -> Dict[str, str]
                 follow_redirects=False,
                 httpx_module=httpx,
                 headers=trial,
-                timeout=8,
+                timeout=_KIMI_CODE_UA_PROBE_TIMEOUT_SECONDS,
             )
         except Exception:
             continue
@@ -1079,7 +1091,7 @@ async def apply_kimi_code_headers_async(client, headers: Optional[Dict], url: st
         trial = dict(h)
         trial["User-Agent"] = ua
         try:
-            r = await client.get(models_url, headers=trial, timeout=8)
+            r = await client.get(models_url, headers=trial, timeout=_KIMI_CODE_UA_PROBE_TIMEOUT_SECONDS)
         except Exception:
             continue
         if _is_kimi_code_access_denied(r.status_code, r.content):
