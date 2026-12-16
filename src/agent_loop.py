@@ -21,6 +21,7 @@ import shlex
 import shutil
 import time
 import hashlib
+from src.llm_timeouts import background_llm_timeout
 from src.web_recovery import WebRecoveryBudget
 from itertools import count
 from datetime import date, datetime, timedelta
@@ -219,7 +220,6 @@ _EMAIL_EVIDENCE_EVENT_LOOKBACK = 8
 _EMAIL_EVIDENCE_MAX_CHARS = 24000
 # LLM call settings: agent defaults, side calls and synthesis fallbacks.
 _DEFAULT_AGENT_TEMPERATURE = 0.3
-_DEFAULT_AGENT_MAX_TOKENS = 4096
 _ODYSSEUS_QWEN_MAX_TEMPERATURE = 0.2
 _DIRECT_ANSWER_MAX_TOKENS = 128
 _VERIFIER_TEMPERATURE = 0.0
@@ -240,13 +240,11 @@ _EXHAUSTION_SYNTHESIS_MIN_TOKENS = 256
 _EXHAUSTION_SYNTHESIS_MAX_TOKENS = 2048
 _WEB_SUMMARY_SYNTHESIS_TEMPERATURE = 0.3
 _EMAIL_SYNTHESIS_TEMPERATURE = 0.1
-_EMAIL_SYNTHESIS_MAX_TOKENS = 1200
+# The email lookup answer is capped by the email_summary_max_tokens setting
+# (_email_synthesis_max_tokens), the same budget as an inbox summary.
 _ARTIFACT_CONVERGENCE_MAX_TOKENS = 2048
 _EMPTY_RESPONSE_RETRY_MAX_TOKENS = 1024
 # Route trimming budgets.
-_ROUTE_RESERVE_DEFAULT_TOKENS = 1024
-_ROUTE_RESERVE_MIN_TOKENS = 512
-_ROUTE_RESERVE_MAX_TOKENS = 2048
 _SMALL_CONTEXT_WINDOW_TOKENS = 8192
 _SMALL_CONTEXT_MIN_BUDGET_TOKENS = 1200
 _SMALL_CONTEXT_BUDGET_FRACTION = 0.40
@@ -293,6 +291,13 @@ _MAX_ARTIFACT_FAILED_MUTATION_ATTEMPTS = 3
 _MAX_ARTIFACT_FAILED_MUTATION_BATCHES = 6
 _MAX_ARTIFACT_FAILED_BATCH_REPAIRS = 3
 _MAX_UNCHANGED_TOOL_RESULT_ROUNDS = 2
+
+
+def _email_synthesis_max_tokens() -> int:
+    """Ceiling for the agent's email lookup answer: email_summary_max_tokens."""
+    from routes.email.email_helpers import email_summary_max_tokens
+
+    return email_summary_max_tokens()
 
 
 def _local_media_discovery_call_allowed(tool_name: str, command: str) -> bool:
@@ -17142,7 +17147,7 @@ async def _run_verifier_subagent(
         raw = await llm_call_async(
             url=endpoint_url, model=model,
             messages=[{"role": "user", "content": prompt}],
-            headers=headers, temperature=_VERIFIER_TEMPERATURE, max_tokens=_VERIFIER_MAX_TOKENS, timeout=_VERIFIER_TIMEOUT_SECONDS,
+            headers=headers, temperature=_VERIFIER_TEMPERATURE, max_tokens=_VERIFIER_MAX_TOKENS, timeout=background_llm_timeout(_VERIFIER_TIMEOUT_SECONDS, endpoint_url),
         )
     except Exception as e:
         logger.warning(f"[agent] verifier subagent failed: {e}")
@@ -21541,7 +21546,7 @@ async def stream_agent_loop(
     messages: List[Dict],
     headers: Optional[Dict] = None,
     temperature: float = _DEFAULT_AGENT_TEMPERATURE,
-    max_tokens: int = _DEFAULT_AGENT_MAX_TOKENS,
+    max_tokens: Optional[int] = None,
     prompt_type: Optional[str] = None,
     max_rounds: Optional[int] = MAX_AGENT_ROUNDS,
     max_tool_calls: int = 0,
@@ -21591,6 +21596,17 @@ async def stream_agent_loop(
       - data: {"type": "metrics", "data": {...}}            (final metrics)
       - data: [DONE]                                        (end)
     """
+
+    # A caller that sets no budget (scheduled tasks, background monitors,
+    # escalation) gets the model's maximum output; each round still fits it
+    # to the context window that remains.
+    if max_tokens is None:
+        try:
+            from src.model_output_limit import max_output_tokens as _model_max_output
+
+            max_tokens = _model_max_output(endpoint_url, model, headers)
+        except Exception:
+            max_tokens = DEFAULT_SETTINGS["default_max_output_tokens"]
 
     # Caller and credential denials remain absolute across contract routing.
     disabled_tools = set(disabled_tools or ())
@@ -24491,7 +24507,9 @@ async def stream_agent_loop(
             if soft_budget <= 0:
                 return _without_protection(route_messages)
             before_trim_tokens = estimate_tokens(route_messages)
-            reserve_tokens = min(max(max_tokens or _ROUTE_RESERVE_DEFAULT_TOKENS, _ROUTE_RESERVE_MIN_TOKENS), _ROUTE_RESERVE_MAX_TOKENS)
+            from src.reasoning_reserve import output_reserve_for_trim
+
+            reserve_tokens = output_reserve_for_trim(max_tokens, candidate_context or context_length)
             try:
                 hard_max = int(
                     get_setting("agent_input_token_hard_max", DEFAULT_HARD_MAX)
@@ -38259,7 +38277,7 @@ async def stream_agent_loop(
                     ],
                     headers=headers,
                     temperature=_EMAIL_SYNTHESIS_TEMPERATURE,
-                    max_tokens=min(max_tokens, _EMAIL_SYNTHESIS_MAX_TOKENS),
+                    max_tokens=min(max_tokens, _email_synthesis_max_tokens()),
                     timeout=_final_synthesis_timeout,
                 )
                 _email_synth = _strip_think_blocks(

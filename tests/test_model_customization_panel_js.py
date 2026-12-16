@@ -263,3 +263,19 @@ def test_reload_refetches_the_cascade():
     console.log(JSON.stringify({ calls }));
     """
     assert _run(body)["calls"] >= 1
+
+
+@needs_node
+def test_blank_context_window_placeholder_shows_auto_value_and_source():
+    body = """
+    console.log(JSON.stringify([
+      autoContextPlaceholder(null),
+      autoContextPlaceholder({ context_length: 131072, context_source: 'server' }),
+      autoContextPlaceholder({ context_length: 32768, context_source: 'unknown' }),
+    ]));
+    """
+    assert _run(body) == [
+        "Auto",
+        "Auto: 131,072 (reported by the server)",
+        "Auto: 32,768 (nothing reported; Context window when unknown)",
+    ]

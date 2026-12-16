@@ -448,8 +448,8 @@ VARIABLE_NOTES: dict[str, tuple[str, str, str]] = {
     "ODYSSEUS_FIRST_TOKEN_TIMEOUT": (
         "Model routing and providers", USER,
         "Seconds to wait for the first streamed token from a local endpoint before "
-        "failing. Unset keeps the generous read timeout, which makes a stalled "
-        "backend look like a hung agent.",
+        "failing. Overrides the first_token_timeout_seconds setting (Settings > "
+        "Agent Tools > Timeouts, default 60 s, scaled with the stream timeout).",
     ),
     "ODYSSEUS_MISTRAL_REASONING_EFFORT": (
         "Model routing and providers", USER,

@@ -13,6 +13,7 @@ from typing import Any, Optional
 from core.models import ChatMessage
 from core.database import SessionLocal
 from core.database import Session as DBSession, ModelEndpoint
+from src.llm_timeouts import quick_llm_timeout
 from src.llm_core import normalize_model_id
 from src.endpoint_resolver import normalize_base
 from src.context_compactor import maybe_compact, trim_for_context
@@ -636,7 +637,7 @@ async def auto_name_session(session_manager, sess):
                     temperature=_TITLE_TEMPERATURE,
                     max_tokens=_SPEC_TITLE_MAX_TOKENS,
                     headers=title_headers,
-                    timeout=_SPEC_TITLE_TIMEOUT_SECONDS,
+                    timeout=quick_llm_timeout(_SPEC_TITLE_TIMEOUT_SECONDS, title_url),
                     thinking_mode="off",
                 )
             except Exception as e:
@@ -727,7 +728,7 @@ async def auto_name_session(session_manager, sess):
                 temperature=_TITLE_TEMPERATURE,
                 max_tokens=_TITLE_MAX_TOKENS,
                 headers=t_headers,
-                timeout=_TITLE_TIMEOUT_SECONDS,
+                timeout=quick_llm_timeout(_TITLE_TIMEOUT_SECONDS, t_url),
                 reasoning_effort=title_effort,
                 thinking_mode=None if title_effort else "off",
             )

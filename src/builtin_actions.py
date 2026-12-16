@@ -13,6 +13,7 @@ import time
 from datetime import datetime, timezone
 from typing import Tuple
 
+from src.llm_timeouts import background_llm_timeout, first_candidate_url, quick_llm_timeout
 from src.auth_helpers import owner_filter
 from core.platform_compat import IS_WINDOWS, find_bash
 from core.constants import internal_api_base
@@ -816,7 +817,7 @@ async def action_consolidate_memory(owner: str, **kwargs) -> Tuple[str, bool]:
                     messages=[{"role": "user", "content": prompt}],
                     temperature=0.0,
                     max_tokens=_MEMORY_TIDY_MAX_TOKENS,
-                    timeout=_MEMORY_TIDY_TIMEOUT_SECONDS,
+                    timeout=background_llm_timeout(_MEMORY_TIDY_TIMEOUT_SECONDS, first_candidate_url(candidates)),
                 )
                 from src.text_helpers import strip_think
 
@@ -1403,7 +1404,7 @@ async def action_email_auto_translate(owner: str, **kwargs) -> Tuple[str, bool]:
                 override_model=kwargs.get("model"),
                 temperature=_TRANSLATE_TEMPERATURE,
                 max_tokens=_TRANSLATE_MAX_TOKENS,
-                timeout=_TRANSLATE_TIMEOUT_SECONDS,
+                timeout=background_llm_timeout(_TRANSLATE_TIMEOUT_SECONDS, kwargs.get("endpoint_url")),
             )
             content = (content or "").strip()
             if "<<<SAME_LANGUAGE>>>" in content:
@@ -1712,7 +1713,7 @@ async def action_classify_events(owner: str, **kwargs) -> Tuple[str, bool]:
                         llm_candidates,
                         messages=[{"role": "user", "content": prompt}],
                         temperature=_CALENDAR_CLASSIFY_TEMPERATURE, max_tokens=_CALENDAR_CLASSIFY_MAX_TOKENS,
-                        timeout=_CALENDAR_CLASSIFY_TIMEOUT_SECONDS,
+                        timeout=background_llm_timeout(_CALENDAR_CLASSIFY_TIMEOUT_SECONDS, first_candidate_url(llm_candidates)),
                     )
                     from src.text_helpers import strip_think as _st
                     raw = _st(raw or "", prose=False, prompt_echo=False)
@@ -1996,7 +1997,7 @@ async def action_learn_sender_signatures(owner: str, **kwargs) -> Tuple[str, boo
                     candidates,
                     messages=[{"role": "user", "content": prompt}],
                     temperature=0.0, max_tokens=_SIG_MAX_TOKENS,
-                    timeout=_SIG_TIMEOUT_SECONDS,
+                    timeout=background_llm_timeout(_SIG_TIMEOUT_SECONDS, first_candidate_url(candidates)),
                 )
                 from src.text_helpers import strip_think as _st
                 sig = _st(raw or "", prose=False, prompt_echo=False).strip()
@@ -3085,7 +3086,7 @@ async def action_check_email_urgency(owner: str, **kwargs) -> Tuple[str, bool]:
                     raw = await llm_call_async_with_fallback(
                         candidates,
                         [{"role": "user", "content": prompt}],
-                        temperature=_URGENCY_TEMPERATURE, max_tokens=_URGENCY_MAX_TOKENS, timeout=_URGENCY_TIMEOUT_SECONDS,
+                        temperature=_URGENCY_TEMPERATURE, max_tokens=_URGENCY_MAX_TOKENS, timeout=quick_llm_timeout(_URGENCY_TIMEOUT_SECONDS, first_candidate_url(candidates)),
                     )
                     # Tolerant JSON-parse: strip code fences if present.
                     txt = (raw or "").strip()

@@ -1,4 +1,5 @@
 """Semantic email-task scope; narrows capabilities, never grants permissions."""
+from src.llm_timeouts import quick_llm_timeout
 import json
 import time
 import copy
@@ -240,7 +241,7 @@ async def classify_email_task(client, *, endpoint_url, headers, model, history,
     if len(payload.encode('utf-8')) > CLASSIFIER_CONTEXT_BYTES:
         raise ValueError('Email task context exceeds classifier budget')
     started = time.monotonic()
-    response = await client.post(endpoint_url, headers=headers, timeout=_CLASSIFY_TIMEOUT_SECONDS, json={
+    response = await client.post(endpoint_url, headers=headers, timeout=quick_llm_timeout(_CLASSIFY_TIMEOUT_SECONDS, endpoint_url), json={
         'model': model, 'stream': False, 'temperature': 0, 'max_tokens': 500,
         'chat_template_kwargs': {'enable_thinking': False},
         'response_format': EMAIL_TASK_RESPONSE_FORMAT,

@@ -71,7 +71,7 @@ def _patch_common(monkeypatch, exec_calls):
     monkeypatch.setattr(
         mc,
         "_query_context_length",
-        lambda endpoint_url, model: (mc.DEFAULT_CONTEXT, False),
+        lambda endpoint_url, model: (mc.unknown_context_window(), False),
         raising=True,
     )
 

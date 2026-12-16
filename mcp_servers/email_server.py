@@ -34,6 +34,7 @@ from mcp.types import Tool, TextContent
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from src.llm_timeouts import background_llm_timeout, first_candidate_url
 from src.email_mime import decode_text_part as _decode_text_part
 from src.email_reply_stream import email_reply_temperature
 server = Server("email")
@@ -3198,7 +3199,7 @@ async def _ai_draft_reply_to_email(uid, folder="INBOX", reply_all=False, account
             ],
             temperature=email_reply_temperature(),
             max_tokens=_AI_REPLY_MAX_TOKENS,
-            timeout=_AI_REPLY_TIMEOUT_SECONDS,
+            timeout=background_llm_timeout(_AI_REPLY_TIMEOUT_SECONDS, first_candidate_url(candidates)),
         )
     except Exception as exc:
         return {"error": f"AI reply generation failed: {exc}"}

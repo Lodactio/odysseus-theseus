@@ -2581,7 +2581,7 @@
               </div>
               <div class="settings-row">
                 <label class="settings-label" for="adm-mc-num_ctx">Context window</label>
-                <input id="adm-mc-num_ctx" type="text" inputmode="numeric" placeholder="256 – 1048576" class="settings-select">
+                <input id="adm-mc-num_ctx" type="text" inputmode="numeric" placeholder="Auto" class="settings-select" title="Blank = Auto: the window the server, its catalog or the known-model table reports. Enter 256 – 1048576 to pin it.">
               </div>
               <div class="settings-row">
                 <label class="settings-label" for="adm-mc-thinking">Thinking</label>
@@ -2634,8 +2634,23 @@
                 <input id="set-agentArtifactNudges" type="text" inputmode="numeric" placeholder="3" class="settings-select" title="How many times the agent is told to finish a file it promised but has not written. 0 turns the nudges off.">
               </div>
               <div class="settings-row">
+                <label class="settings-label" for="set-defaultMaxOutputTokens">Max output when unreported (tokens)</label>
+                <input id="set-defaultMaxOutputTokens" type="text" inputmode="numeric" placeholder="32768" class="settings-select" title="Reply size when nothing else sets one and the model does not report its own maximum. A reported maximum always wins.">
+              </div>
+              <div class="settings-row">
+                <label class="settings-label" for="set-reasoningTokenReserve">Reasoning reserve (tokens)</label>
+                <input id="set-reasoningTokenReserve" type="text" inputmode="numeric" placeholder="8192" class="settings-select" title="Extra output room added to every budget so a reasoning model can think and still answer. 0 turns it off.">
+              </div>
+              <div class="settings-row">
                 <label class="settings-label" for="set-toolOutputMaxChars">Tool output limit (characters)</label>
                 <input id="set-toolOutputMaxChars" type="text" inputmode="numeric" placeholder="0 = scale with model" class="settings-select" title="Most characters of one tool result sent back to the model. 0 scales with the model's context window (2%, at least 10,000).">
+              </div>
+              <div class="settings-row">
+                <label class="settings-label" for="set-unknownContextWindowRange">Context window when unknown</label>
+                <span style="display:flex;align-items:center;gap:8px;flex:1;min-width:0" title="Context windows are Auto: the server, its model catalog or the known-model table decide. This is the window assumed only when none of them reports one. A per-model num_ctx pins a model's window.">
+                  <input type="range" id="set-unknownContextWindowRange" class="preset-range" min="11" max="21" step="1" value="15" style="flex:1;min-width:80px;margin:0" aria-label="Context window when unknown (tokens, powers of two)">
+                  <input id="set-unknownContextWindow" type="text" inputmode="numeric" placeholder="32768" class="settings-select" style="width:96px;flex:none;font-variant-numeric:tabular-nums" aria-label="Context window when unknown (tokens)">
+                </span>
               </div>
               <div class="settings-row">
                 <label class="settings-label">Tool approval</label>
@@ -2654,6 +2669,41 @@
               </div>
               <div id="set-toolApprovalEnvNote" class="admin-toggle-sub" style="margin-top:4px;display:none;color:var(--red);"></div>
               <div id="set-agentMsg" style="font-size:11px;color:color-mix(in srgb, var(--fg) 45%, transparent);"></div>
+            </div>
+          </div>
+          <div data-settings-section="timeouts" class="admin-card" style="margin-bottom:12px;">
+            <h2><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;margin-right:5px;opacity:0.6"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>Timeouts</h2>
+            <div class="admin-toggle-sub" style="margin-bottom:8px">How long to wait for models and commands, in seconds. Raise them for slow or local models.</div>
+            <div class="settings-col">
+              <div class="settings-row">
+                <label class="settings-label" for="set-requestTimeout">Request timeout</label>
+                <input id="set-requestTimeout" type="text" inputmode="numeric" placeholder="45" class="settings-select" title="Longest a normal (non-streaming) request may run. Requests that wait on a model get that model call's timeout instead. The REQUEST_HARD_TIMEOUT environment variable overrides this.">
+              </div>
+              <div class="settings-row">
+                <label class="settings-label" for="set-firstTokenTimeout">First token timeout</label>
+                <input id="set-firstTokenTimeout" type="text" inputmode="numeric" placeholder="60" class="settings-select" title="How long to wait for the first streamed token from a local model before failing. Grows with the stream timeout. 0 turns the check off. ODYSSEUS_FIRST_TOKEN_TIMEOUT overrides this.">
+              </div>
+              <div class="settings-row">
+                <label class="settings-label" for="set-streamTimeout">Stream timeout</label>
+                <input id="set-streamTimeout" type="text" inputmode="numeric" placeholder="300" class="settings-select" title="Longest wait between streamed chunks of an agent or email reply.">
+              </div>
+              <div class="settings-row">
+                <label class="settings-label" for="set-quickLlmTimeout">Quick model calls</label>
+                <input id="set-quickLlmTimeout" type="text" inputmode="numeric" placeholder="30" class="settings-select" title="Titles, classifiers and search queries. A call never gets less than it had before.">
+              </div>
+              <div class="settings-row">
+                <label class="settings-label" for="set-backgroundLlmTimeout">Background model calls</label>
+                <input id="set-backgroundLlmTimeout" type="text" inputmode="numeric" placeholder="180" class="settings-select" title="Summaries, drafts, merges, translations and other longer calls. A call never gets less than it had before.">
+              </div>
+              <div class="settings-row">
+                <label class="settings-label" for="set-localLlmMultiplier">Local model multiplier</label>
+                <input id="set-localLlmMultiplier" type="text" inputmode="decimal" placeholder="2" class="settings-select" title="Quick and background timeouts are multiplied by this for models on this machine or the local network (1 to 10).">
+              </div>
+              <div class="settings-row">
+                <label class="settings-label" for="set-agentCommandTimeout">Agent command timeout</label>
+                <input id="set-agentCommandTimeout" type="text" inputmode="numeric" placeholder="120" class="settings-select" title="Longest one agent bash command may run. Python runs keep at least one hour.">
+              </div>
+              <div id="set-timeoutsMsg" style="font-size:11px;color:color-mix(in srgb, var(--fg) 45%, transparent);"></div>
             </div>
           </div>
           <div data-settings-section="builtin-tools" class="admin-card" style="margin-bottom:12px;">

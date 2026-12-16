@@ -12,6 +12,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable, Dict, Tuple
 
 from core.auth import RESERVED_USERNAMES
+from src.llm_timeouts import background_llm_timeout, quick_llm_timeout
 from src.owner_identity import REQUEST_SENTINEL_OWNERS, auth_disabled
 from src.task_states import (
     TASK_RUN_STATUS_ABORTED, TASK_RUN_STATUS_ERROR, TASK_RUN_STATUS_QUEUED,
@@ -45,9 +46,6 @@ _LLM_TASK_TIMEOUT_SECONDS = 120
 _TASK_EMAIL_TIMEOUT_SECONDS = 30
 _AGENT_TASK_LLM_TIMEOUT_SECONDS = 30
 _SCHEDULED_RESEARCH_MAX_ROUNDS = 8
-# Scheduled research round budget; also never more than the round budget
-# the research_run_timeout_seconds setting leaves (see research_handler).
-_SCHEDULED_RESEARCH_MAX_SECONDS = 600  # 10 min
 _MAX_CHAIN_DEPTH = 10
 
 
@@ -1918,7 +1916,7 @@ class TaskScheduler:
                 fallback_url=endpoint_url,
                 fallback_model=model,
                 owner=task.owner,
-                timeout=_LLM_TASK_TIMEOUT_SECONDS,
+                timeout=background_llm_timeout(_LLM_TASK_TIMEOUT_SECONDS, endpoint_url),
             )
 
         # Strip the model's chain-of-thought before saving/delivering. Task
@@ -2300,7 +2298,7 @@ class TaskScheduler:
                     fallback_model=model,
                     fallback_headers=headers,
                     owner=task.owner or None,
-                    timeout=_AGENT_TASK_LLM_TIMEOUT_SECONDS,
+                    timeout=quick_llm_timeout(_AGENT_TASK_LLM_TIMEOUT_SECONDS, endpoint_url),
                 )
                 full_text = (full_text or "").strip()
             except Exception as e:
@@ -2395,7 +2393,7 @@ class TaskScheduler:
             llm_model=model,
             llm_headers=headers,
             max_rounds=_SCHEDULED_RESEARCH_MAX_ROUNDS,
-            max_time=min(_SCHEDULED_RESEARCH_MAX_SECONDS, default_max_time(run_timeout)),
+            max_time=default_max_time(run_timeout),
             hard_deadline=started_ts + run_timeout if run_timeout else None,
             **research_settings,
         )

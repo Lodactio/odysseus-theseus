@@ -7,12 +7,25 @@ import { byId as el } from './dom.js';
 import { postSettings as _postSettings } from './api.js';
 
 export async function initAgentSettings() {
+  initTimeoutSettings();
   var toolsInput = el('set-agentMaxTools');
   var roundsInput = el('set-agentMaxRounds');
   var supInput = el('set-agentSupervisorLadder');
   var approvalModeInput = el('set-toolApprovalMode');
   var nudgesInput = el('set-agentArtifactNudges');
+  var maxOutputInput = el('set-defaultMaxOutputTokens');
+  var reserveInput = el('set-reasoningTokenReserve');
   var toolOutputInput = el('set-toolOutputMaxChars');
+  var unknownCtxInput = el('set-unknownContextWindow');
+  // Slider in powers of two (2^11 = 2,048 to 2^21 = 2,097,152 tokens); the
+  // number box beside it holds the exact value.
+  var unknownCtxRange = el('set-unknownContextWindowRange');
+  function syncUnknownCtxRange() {
+    if (!unknownCtxRange || !unknownCtxInput) return;
+    var n = parseInt(unknownCtxInput.value || unknownCtxInput.placeholder, 10);
+    if (!(n > 0)) return;
+    unknownCtxRange.value = String(Math.round(Math.log2(n)));
+  }
   var msg = el('set-agentMsg');
   if (!toolsInput) return;
 
@@ -22,8 +35,12 @@ export async function initAgentSettings() {
     if (settings.agent_max_tool_calls) toolsInput.value = settings.agent_max_tool_calls;
     if (roundsInput && settings.agent_max_rounds) roundsInput.value = settings.agent_max_rounds;
     if (nudgesInput && settings.agent_artifact_completion_nudges != null) nudgesInput.value = settings.agent_artifact_completion_nudges;
+    if (maxOutputInput && settings.default_max_output_tokens != null) maxOutputInput.value = settings.default_max_output_tokens;
+    if (reserveInput && settings.reasoning_token_reserve != null) reserveInput.value = settings.reasoning_token_reserve;
     // 0 (scale with the model) shows as the placeholder.
     if (toolOutputInput && settings.tool_output_max_chars) toolOutputInput.value = settings.tool_output_max_chars;
+    if (unknownCtxInput && settings.unknown_context_window) unknownCtxInput.value = settings.unknown_context_window;
+    syncUnknownCtxRange();
     if (supInput) supInput.checked = !!settings.agent_supervisor_ladder;
     if (approvalModeInput) {
       approvalModeInput.value =
@@ -62,11 +79,28 @@ export async function initAgentSettings() {
       nudgesInput.value = nudges;
       payload.agent_artifact_completion_nudges = nudges;
     }
+    if (maxOutputInput) {
+      var maxOut = clampInt(maxOutputInput.value, 1, Number.MAX_SAFE_INTEGER, 32768);
+      maxOutputInput.value = maxOut;
+      payload.default_max_output_tokens = maxOut;
+    }
+    if (reserveInput) {
+      var reserve = clampInt(reserveInput.value, 0, Number.MAX_SAFE_INTEGER, 8192);
+      reserveInput.value = reserve;
+      payload.reasoning_token_reserve = reserve;
+    }
     if (toolOutputInput) {
       // 0 scales with the model; the server raises small explicit values to 1000.
       var outChars = clampInt(toolOutputInput.value, 0, Number.MAX_SAFE_INTEGER, 0);
       toolOutputInput.value = outChars;
       payload.tool_output_max_chars = outChars;
+    }
+    if (unknownCtxInput && unknownCtxInput.value.trim()) {
+      // Blank keeps the saved value; below 1024 is raised to 1024.
+      var unknownCtx = clampInt(unknownCtxInput.value, 1024, Number.MAX_SAFE_INTEGER, 32768);
+      unknownCtxInput.value = unknownCtx;
+      syncUnknownCtxRange();
+      payload.unknown_context_window = unknownCtx;
     }
     if (supInput) payload.agent_supervisor_ladder = !!supInput.checked;
     if (approvalModeInput) {
@@ -87,11 +121,74 @@ export async function initAgentSettings() {
   if (supInput) supInput.addEventListener('change', save);
   if (approvalModeInput) approvalModeInput.addEventListener('change', save);
   if (nudgesInput) nudgesInput.addEventListener('change', save);
+  if (maxOutputInput) maxOutputInput.addEventListener('change', save);
+  if (reserveInput) reserveInput.addEventListener('change', save);
   if (toolOutputInput) toolOutputInput.addEventListener('change', save);
+  if (unknownCtxInput) unknownCtxInput.addEventListener('change', save);
+  if (unknownCtxRange && unknownCtxInput) {
+    unknownCtxRange.addEventListener('input', function () {
+      unknownCtxInput.value = String(Math.pow(2, parseInt(unknownCtxRange.value, 10) || 15));
+    });
+    unknownCtxRange.addEventListener('change', save);
+  }
   var cur = parseInt(toolsInput.value, 10) || 0;
   var curR = roundsInput ? (parseInt(roundsInput.value, 10) || 20) : null;
   msg.textContent = (cur > 0 ? 'Limit: ' + cur + ' tool calls' : 'Unlimited tool calls') +
     (curR != null ? ' · ' + curR + ' steps/message' : '') +
     (supInput && supInput.checked ? ' · supervisor on' : '');
 
+}
+
+// Timeouts card (Agent Tools panel). Each field saves on change; a blank or
+// non-numeric value falls back to the default. Ranges mirror the server-side
+// validation in routes/auth_routes.py.
+var TIMEOUT_FIELDS = [
+  { id: 'set-requestTimeout', key: 'request_timeout_seconds', lo: 10, hi: 86400, dflt: 45 },
+  { id: 'set-firstTokenTimeout', key: 'first_token_timeout_seconds', lo: 0, hi: 86400, dflt: 60 },
+  { id: 'set-streamTimeout', key: 'agent_stream_timeout_seconds', lo: 5, hi: 86400, dflt: 300 },
+  { id: 'set-quickLlmTimeout', key: 'quick_llm_timeout_seconds', lo: 5, hi: 86400, dflt: 30 },
+  { id: 'set-backgroundLlmTimeout', key: 'background_llm_timeout_seconds', lo: 5, hi: 86400, dflt: 180 },
+  { id: 'set-localLlmMultiplier', key: 'local_llm_timeout_multiplier', lo: 1, hi: 10, dflt: 2, decimal: true },
+  { id: 'set-agentCommandTimeout', key: 'agent_command_timeout_seconds', lo: 5, hi: 86400, dflt: 120 },
+];
+
+export async function initTimeoutSettings() {
+  var msg = el('set-timeoutsMsg');
+  var fields = TIMEOUT_FIELDS.map(function (f) { return Object.assign({ input: el(f.id) }, f); })
+    .filter(function (f) { return !!f.input; });
+  if (!fields.length) return;
+
+  try {
+    var res = await fetch('/api/auth/settings', { credentials: 'same-origin' });
+    var settings = await res.json();
+    fields.forEach(function (f) {
+      if (settings[f.key] != null) f.input.value = settings[f.key];
+    });
+  } catch (e) {}
+
+  function clamp(f) {
+    var n = f.decimal ? parseFloat(f.input.value) : parseInt(f.input.value, 10);
+    if (isNaN(n)) n = f.dflt;
+    return Math.max(f.lo, Math.min(n, f.hi));
+  }
+
+  async function save(f) {
+    var value = clamp(f);
+    f.input.value = value;
+    var payload = {};
+    payload[f.key] = value;
+    try {
+      await _postSettings(payload);
+      if (msg) { msg.textContent = 'Saved'; msg.style.color = 'var(--fg)'; }
+    } catch (e) {
+      if (msg) {
+        msg.textContent = e.status === 403 ? 'Admin access is required to change these settings.' : 'Failed to save';
+        msg.style.color = 'var(--red)';
+      }
+    }
+  }
+
+  fields.forEach(function (f) {
+    f.input.addEventListener('change', function () { save(f); });
+  });
 }

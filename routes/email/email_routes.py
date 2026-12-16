@@ -42,6 +42,7 @@ from email.mime.multipart import MIMEMultipart
 from starlette.concurrency import run_in_threadpool
 from fastapi import APIRouter, Query, UploadFile, File, BackgroundTasks, HTTPException, Depends, Request, Response
 from fastapi.responses import FileResponse, StreamingResponse
+from src.llm_timeouts import background_llm_timeout, first_candidate_url
 from src.constants import DATA_DIR, DEFAULT_IMAP_PORT, DEFAULT_SMTP_PORT
 from src import shutdown as _shutdown
 from src.path_confinement import confine
@@ -153,6 +154,8 @@ _CONTACT_RESOLVE_MAX_MATCHES = 10
 _STYLE_MIN_BODY_CHARS = 20
 _STYLE_MIN_SAMPLES = 3
 _STYLE_MAX_TOKENS = 2048
+# Attachment text at a 128,000-token window; scales with the summary model's
+# window (src/context_share.py).
 _ATTACHMENT_TEXT_MAX_CHARS = 6000
 # Summary and translation calls.
 _SUMMARY_TIMEOUT_SECONDS = 180
@@ -6709,9 +6712,23 @@ def setup_email_routes():
                     "error_code": "email_summary_missing_body",
                 }
 
+            url, model, headers = resolve_endpoint("utility", owner=owner)
+            if not url:
+                url, model, headers = resolve_endpoint("default", owner=owner)
+            if not url or not model:
+                return {
+                    "success": False,
+                    "error": "No model configured for email summaries",
+                    "error_code": "email_summary_not_configured",
+                }
+
             # If we know which UID this is, fetch the raw message and pull
             # attachment text so the summary can reference invoice totals,
             # contract clauses, etc. — not just the body.
+            from src.context_share import model_context_tokens, scaled_chars
+            attachment_text_max_chars = scaled_chars(
+                model_context_tokens(url, model), _ATTACHMENT_TEXT_MAX_CHARS,
+            )
             att_text = ""
             if uid:
                 try:
@@ -6723,7 +6740,7 @@ def setup_email_routes():
                                 return ""
                             raw = msg_data[0][1]
                             msg_obj = email_mod.message_from_bytes(raw)
-                            return _extract_attachment_text(msg_obj, max_chars=_ATTACHMENT_TEXT_MAX_CHARS)
+                            return _extract_attachment_text(msg_obj, max_chars=attachment_text_max_chars)
                     att_text = await asyncio.to_thread(_fetch_atts)
                 except Exception as _ae:
                     logger.debug(f"on-demand summarize attachment fetch failed for uid={uid}: {_ae}")
@@ -6731,16 +6748,6 @@ def setup_email_routes():
             body_for_llm = body
             if att_text:
                 body_for_llm = body + "\n\n--- ATTACHMENTS ---\n\n" + att_text
-
-            url, model, headers = resolve_endpoint("utility", owner=owner)
-            if not url:
-                url, model, headers = resolve_endpoint("default", owner=owner)
-            if not url or not model:
-                return {
-                    "success": False,
-                    "error": "No model configured for email summaries",
-                    "error_code": "email_summary_not_configured",
-                }
 
             req_headers = {"Content-Type": "application/json"}
             if headers:
@@ -6912,7 +6919,7 @@ def setup_email_routes():
                 ],
                 temperature=_TRANSLATE_TEMPERATURE,
                 max_tokens=email_summary_max_tokens(),
-                timeout=_SUMMARY_TIMEOUT_SECONDS,
+                timeout=background_llm_timeout(_SUMMARY_TIMEOUT_SECONDS, first_candidate_url(candidates)),
                 candidate_request_factory=candidate_effort_factory(owner),
             )
             model = candidates[0][1] if candidates else ""
@@ -7209,7 +7216,7 @@ def setup_email_routes():
                         messages=_messages,
                         temperature=email_reply_temperature(),
                         max_tokens=_FAST_REPLY_MAX_TOKENS if fast_reply else _FULL_REPLY_MAX_TOKENS,
-                        timeout=_FAST_REPLY_TIMEOUT_SECONDS if fast_reply else _FULL_REPLY_TIMEOUT_SECONDS,
+                        timeout=background_llm_timeout(_FAST_REPLY_TIMEOUT_SECONDS if fast_reply else _FULL_REPLY_TIMEOUT_SECONDS, first_candidate_url(_candidates)),
                         thinking_mode='off',
                     )
             except Exception as e:
@@ -7243,7 +7250,7 @@ def setup_email_routes():
                             headers=cand_headers,
                             temperature=_RETRY_TEMPERATURE,
                             max_tokens=_FAST_RETRY_MAX_TOKENS if fast_reply else _FULL_RETRY_MAX_TOKENS,
-                            timeout=_FAST_RETRY_TIMEOUT_SECONDS if fast_reply else _FULL_RETRY_TIMEOUT_SECONDS,
+                            timeout=background_llm_timeout(_FAST_RETRY_TIMEOUT_SECONDS if fast_reply else _FULL_RETRY_TIMEOUT_SECONDS, cand_url),
                             max_retries=1,
                             thinking_mode='off',
                         )

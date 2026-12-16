@@ -37,6 +37,8 @@ YOUTUBE_AVAILABLE = False
 
 
 _TRANSCRIPT_MAX_RETRIES = 3
+# Character caps below are the defaults and the values for a 128,000-token
+# model; the chat path passes caps scaled to its model's window.
 _TRANSCRIPT_MAX_CHARS = 8000
 # Beyond this, the timestamped transcript is dropped for plain text.
 _TIMESTAMPED_CONTEXT_MAX_CHARS = 12000
@@ -115,7 +117,8 @@ def extract_youtube_id(url: str) -> Optional[str]:
 
 
 async def extract_transcript_async(
-    url: str, video_id: str, max_retries: int = _TRANSCRIPT_MAX_RETRIES
+    url: str, video_id: str, max_retries: int = _TRANSCRIPT_MAX_RETRIES,
+    max_chars: Optional[int] = None,
 ) -> Dict[str, Any]:
     """
     Async YouTube transcript extraction with retries.
@@ -124,6 +127,7 @@ async def extract_transcript_async(
         url: Full YouTube URL
         video_id: Extracted video ID
         max_retries: Number of attempts
+        max_chars: Cap on the plain transcript text (default _TRANSCRIPT_MAX_CHARS)
 
     Returns:
         Dict with success/error/transcript keys
@@ -151,7 +155,7 @@ async def extract_transcript_async(
                 })
 
             full_text = " ".join(e["text"] for e in formatted)
-            max_len = _TRANSCRIPT_MAX_CHARS
+            max_len = max_chars or _TRANSCRIPT_MAX_CHARS
             if len(full_text) > max_len:
                 full_text = full_text[:max_len] + "... [transcript truncated]"
 
@@ -173,7 +177,8 @@ async def extract_transcript_async(
 
 def format_transcript_for_context(
     transcript_data: Dict[str, Any], url: str,
-    title: str = "", channel: str = ""
+    title: str = "", channel: str = "",
+    max_chars: Optional[int] = None,
 ) -> str:
     """Format transcript data for inclusion in LLM context."""
     if not transcript_data.get("success"):
@@ -207,7 +212,7 @@ def format_transcript_for_context(
                 continue
             ctx += f"[{seg['timestamp']}] {seg['text']}\n"
         # Check length — fall back to plain text if too long
-        if len(ctx) > _TIMESTAMPED_CONTEXT_MAX_CHARS:
+        if len(ctx) > (max_chars or _TIMESTAMPED_CONTEXT_MAX_CHARS):
             ctx = ctx[:ctx.index("Timestamped Transcript:\n")]
             ctx += "Transcript:\n"
             ctx += transcript
@@ -292,7 +297,9 @@ async def fetch_youtube_comments(
         return {"success": False, "error": str(e), "comments": []}
 
 
-def format_comments_for_context(comments_data: Dict[str, Any], url: str) -> str:
+def format_comments_for_context(
+    comments_data: Dict[str, Any], url: str, max_chars: Optional[int] = None,
+) -> str:
     """Format YouTube comments for inclusion in LLM context."""
     if not comments_data.get("success") or not comments_data.get("comments"):
         return ""
@@ -308,8 +315,9 @@ def format_comments_for_context(comments_data: Dict[str, Any], url: str) -> str:
         likes_str = f" [{likes} likes]" if likes else ""
         ctx += f"{i}. @{c['author']}{likes_str}: {c['text']}\n\n"
 
-    if len(ctx) > _COMMENTS_CONTEXT_MAX_CHARS:
-        ctx = ctx[:_COMMENTS_CONTEXT_MAX_CHARS] + "\n[Comments truncated]\n"
+    limit = max_chars or _COMMENTS_CONTEXT_MAX_CHARS
+    if len(ctx) > limit:
+        ctx = ctx[:limit] + "\n[Comments truncated]\n"
 
     ctx += "[END COMMENTS]\n"
     return ctx

@@ -15,6 +15,7 @@ import urllib.parse
 from datetime import datetime
 from typing import Callable, Dict, List, Optional, Set
 
+from src.llm_timeouts import background_llm_timeout, quick_llm_timeout
 from src.research_utils import strip_thinking, is_low_quality
 from src.research_navigator import ResearchAction, ResearchNavigator, ResearchPage, assess_source, parse_research_actions
 
@@ -412,7 +413,7 @@ class DeepResearcher:
         max_rounds: int = DEFAULT_MAX_ROUNDS,
         max_time: int = DEFAULT_MAX_TIME_SECONDS,
         max_urls_per_round: int = DEFAULT_MAX_URLS_PER_ROUND,
-        max_content_chars: int = DEFAULT_MAX_CONTENT_CHARS,
+        max_content_chars: Optional[int] = None,
         max_report_tokens: int = DEFAULT_MAX_REPORT_TOKENS,
         extraction_timeout: int = DEFAULT_EXTRACTION_TIMEOUT_SECONDS,
         planning_timeout: int = DEFAULT_PLANNING_TIMEOUT_SECONDS,
@@ -440,6 +441,14 @@ class DeepResearcher:
         self.max_rounds = max_rounds
         self.max_time = max_time
         self.max_urls_per_round = max_urls_per_round
+        if not max_content_chars:
+            # Page text per source: DEFAULT_MAX_CONTENT_CHARS at a 128k window,
+            # more for a larger research model (src/context_share.py).
+            from src.context_share import model_context_tokens, scaled_chars
+
+            max_content_chars = scaled_chars(
+                model_context_tokens(llm_endpoint, llm_model), DEFAULT_MAX_CONTENT_CHARS,
+            )
         self.max_content_chars = max_content_chars
         self.max_report_tokens = max_report_tokens
         self.extraction_timeout = min(MAX_STAGE_TIMEOUT_SECONDS, max(MIN_STAGE_TIMEOUT_SECONDS, int(extraction_timeout or DEFAULT_EXTRACTION_TIMEOUT_SECONDS)))
@@ -691,11 +700,17 @@ class DeepResearcher:
     # LLM helper
     # ------------------------------------------------------------------
     async def _llm(self, messages: List[Dict], temperature: float = _LLM_DEFAULT_TEMPERATURE,
-                   max_tokens: int = _LLM_DEFAULT_MAX_TOKENS, timeout: int = _LLM_DEFAULT_TIMEOUT_SECONDS,
+                   max_tokens: int = _LLM_DEFAULT_MAX_TOKENS, timeout: Optional[float] = None,
                    thinking_mode: Optional[str] = None,
                    max_retries: Optional[int] = None) -> str:
-        """Call the LLM asynchronously and strip thinking tags."""
+        """Call the LLM asynchronously and strip thinking tags.
+
+        Without ``timeout`` the call gets background_llm_timeout_seconds (at
+        least the old 60 s); stage calls pass their own research timeouts.
+        """
         from src.llm_core import llm_call_async
+        if timeout is None:
+            timeout = background_llm_timeout(_LLM_DEFAULT_TIMEOUT_SECONDS, self.llm_endpoint)
         kwargs = {}
         if max_retries is not None:
             kwargs["max_retries"] = max_retries
@@ -790,7 +805,7 @@ class DeepResearcher:
         try:
             result = await self._llm(
                 [{"role": "user", "content": prompt}],
-                temperature=0, max_tokens=_CLASSIFY_MAX_TOKENS, timeout=_CLASSIFY_TIMEOUT_SECONDS, thinking_mode="off",
+                temperature=0, max_tokens=_CLASSIFY_MAX_TOKENS, timeout=quick_llm_timeout(_CLASSIFY_TIMEOUT_SECONDS, self.llm_endpoint), thinking_mode="off",
             )
             cat = (result or "").strip().lower()
             # Clean one-word answer first.

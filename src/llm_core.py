@@ -14,7 +14,7 @@ import ipaddress
 from contextlib import asynccontextmanager
 from fastapi import HTTPException
 from typing import Optional, Dict, List, Tuple
-from src.model_context import get_context_length, DEFAULT_CONTEXT, is_local_endpoint
+from src.model_context import get_context_length, UnknownContextWindow, is_local_endpoint
 from src.model_profiles import is_odysseus_merged_tools_model
 from src import model_customization
 from src.constants import DEFAULT_MAX_TOKENS as _DEFAULT_MAX_TOKENS
@@ -32,11 +32,11 @@ _CALL_WRITE_TIMEOUT_SECONDS = 10.0
 _STREAM_WRITE_TIMEOUT_SECONDS = 30.0
 _POOL_TIMEOUT_SECONDS = 5.0
 # First-event watchdog for managed local streaming endpoints when
-# ODYSSEUS_FIRST_TOKEN_TIMEOUT is unset (still capped by the stream timeout).
-# It is the value at the default agent stream timeout and scales up in
-# proportion when the caller's stream timeout is raised above that default.
-_MANAGED_STREAM_FIRST_TOKEN_TIMEOUT_SECONDS = 60.0
-# Default agent_stream_timeout_seconds; reference point for the scaling above.
+# ODYSSEUS_FIRST_TOKEN_TIMEOUT is unset (still capped by the stream timeout):
+# the first_token_timeout_seconds setting (src/llm_timeouts.py) applies at the
+# default agent stream timeout and scales up in proportion when the caller's
+# stream timeout is raised above that default.
+# Default agent_stream_timeout_seconds; reference point for that scaling.
 _DEFAULT_AGENT_STREAM_TIMEOUT_SECONDS = 300.0
 # Timeout for each Kimi Code User-Agent probe of the /models endpoint.
 _KIMI_CODE_UA_PROBE_TIMEOUT_SECONDS = 8
@@ -93,7 +93,8 @@ _MINIMAX_MLX_FALLBACK_MAX_TOKENS = 2048
 _PROVIDER_ERROR_DETAIL_CHARS = 240
 # First Opus (major, minor) version that rejects sampling parameters.
 _ANTHROPIC_NO_TEMPERATURE_MIN_OPUS = (4, 7)
-# Anthropic payload max_tokens when the caller gave none.
+# Anthropic payload max_tokens only when the model's maximum and the
+# default_max_output_tokens setting both fail to resolve (see _anthropic_max_tokens).
 _ANTHROPIC_FALLBACK_MAX_TOKENS = 4096
 # System prompts longer than this get a prompt-cache breakpoint (tool calls always do).
 _ANTHROPIC_PROMPT_CACHE_MIN_SYSTEM_CHARS = 4000
@@ -306,17 +307,18 @@ def _first_token_timeout(url: str, stream_timeout: int) -> float:
     watchdog local-only and configurable so hosted providers retain their
     existing behavior.
     """
-    raw = os.getenv("ODYSSEUS_FIRST_TOKEN_TIMEOUT", "").strip()
-    if raw:
-        try:
-            value = float(raw)
-        except ValueError:
-            value = 0.0
-        return max(0.0, min(value, float(stream_timeout)))
+    from src.llm_timeouts import first_token_setting_seconds, first_token_timeout_seconds
+
+    override = first_token_timeout_seconds()
+    if override is not None:
+        return max(0.0, min(override, float(stream_timeout)))
     if _is_managed_stream_endpoint(url):
+        base = first_token_setting_seconds()
+        if base <= 0:
+            return 0.0
         scaled = max(
-            _MANAGED_STREAM_FIRST_TOKEN_TIMEOUT_SECONDS,
-            _MANAGED_STREAM_FIRST_TOKEN_TIMEOUT_SECONDS * float(stream_timeout) / _DEFAULT_AGENT_STREAM_TIMEOUT_SECONDS,
+            base,
+            base * float(stream_timeout) / _DEFAULT_AGENT_STREAM_TIMEOUT_SECONDS,
         )
         return min(scaled, float(stream_timeout))
     return 0.0
@@ -996,7 +998,7 @@ def _build_ollama_payload(
     window is silently truncated there, and a model with a smaller one
     gets an oversized window it can't service. Pass the discovered
     context length through ``num_ctx``; this builder only emits it when
-    the value is trusted (not the ``DEFAULT_CONTEXT`` fallback), so we
+    the value is trusted (not the ``unknown_context_window`` fallback), so we
     don't guess for unknown models but do tell Ollama the real window
     when we know it — even if it's smaller than 2048.
     """
@@ -1010,7 +1012,7 @@ def _build_ollama_payload(
         options["temperature"] = temperature
     if max_tokens and max_tokens > 0:
         options["num_predict"] = max_tokens
-    if num_ctx is not None and num_ctx > 0 and num_ctx != DEFAULT_CONTEXT:
+    if num_ctx is not None and num_ctx > 0 and not isinstance(num_ctx, UnknownContextWindow):
         options["num_ctx"] = num_ctx
     if options:
         payload["options"] = options
@@ -2114,6 +2116,66 @@ def _build_anthropic_payload(model, messages, temperature, max_tokens, stream=Fa
             payload["tools"] = anthropic_tools
     return payload
 
+def _thinking_off_honoured(provider, url, model, thinking_mode) -> bool:
+    """True when thinking_mode="off" reaches a switch this provider obeys."""
+    if _normalize_thinking_mode(thinking_mode) != "off":
+        return False
+    model_id = str(model or "").lower()
+    if provider == "openrouter":
+        return not _openrouter_requires_reasoning(model_id)
+    if provider in {"moonshot", "kimi-code"} and "kimi" in model_id:
+        return True
+    return is_local_endpoint(url) and (
+        _supports_thinking(model) or _is_odysseus_qwen_tool_router_model(model)
+    )
+
+
+def _output_budget_with_reserve(provider, url, model, max_tokens, messages, thinking_mode):
+    """Add room for thinking to a positive budget, then fit it to the context
+    window that remains (src/reasoning_reserve.py)."""
+    if not max_tokens or max_tokens <= 0:
+        return max_tokens
+    try:
+        from src.reasoning_reserve import with_reasoning_reserve
+
+        widened = with_reasoning_reserve(
+            max_tokens,
+            thinking_off_honoured=_thinking_off_honoured(provider, url, model, thinking_mode),
+        )
+        if widened == max_tokens:
+            return max_tokens
+        from src.generation_budget import fit_output_token_budget
+
+        # Never fit below what the caller asked for: the reserve is extra.
+        return max(max_tokens, fit_output_token_budget(widened, get_context_length(url, model), messages))
+    except Exception:
+        return max_tokens
+
+
+def _bound_to_model_output(url, model, max_tokens, headers):
+    """Lower a positive budget to the model's reported maximum output."""
+    try:
+        from src.model_output_limit import bound_output_tokens
+
+        return bound_output_tokens(url, model, max_tokens, headers)
+    except Exception:
+        return max_tokens
+
+
+def _anthropic_max_tokens(url, model, max_tokens, headers):
+    """Anthropic requires max_tokens. "No limit" (0) means the model's own
+    maximum from its Models API entry, else the default_max_output_tokens
+    setting; a positive budget is lowered to the model's maximum."""
+    try:
+        from src.model_output_limit import bound_output_tokens, max_output_tokens
+
+        if not max_tokens or max_tokens <= 0:
+            return max_output_tokens(url, model, headers)
+        return bound_output_tokens(url, model, max_tokens, headers)
+    except Exception:
+        return max_tokens if max_tokens and max_tokens > 0 else _ANTHROPIC_FALLBACK_MAX_TOKENS
+
+
 def _build_anthropic_headers(headers):
     """Convert Bearer auth to x-api-key for Anthropic."""
     h = {"Content-Type": "application/json", "anthropic-version": "2023-06-01"}
@@ -2552,6 +2614,7 @@ def llm_call(url: str, model: str, messages: List[Dict], temperature: Optional[f
         messages_copy = non_sys
 
     provider = _detect_provider(url)
+    max_tokens = _output_budget_with_reserve(provider, url, model, max_tokens, messages_copy, thinking_mode)
     cache_key = _get_cache_key(
         url, model, messages_copy, temperature, max_tokens, headers=headers,
         thinking_mode=thinking_mode, reasoning_effort=reasoning_effort,
@@ -2565,6 +2628,7 @@ def llm_call(url: str, model: str, messages: List[Dict], temperature: Optional[f
     if provider == "anthropic":
         target_url = _normalize_anthropic_url(url)
         h = _build_anthropic_headers(headers)
+        max_tokens = _anthropic_max_tokens(url, model, max_tokens, h)
         payload = _build_anthropic_payload(model, messages_copy, temperature, max_tokens)
     elif provider == "ollama":
         target_url = _normalize_ollama_url(url)
@@ -2866,6 +2930,10 @@ async def llm_call_async(
     else:
         messages_copy = non_sys
 
+    max_tokens = _output_budget_with_reserve(
+        _detect_provider(url), url, model, max_tokens, messages_copy, thinking_mode,
+    )
+
     # Non-streaming background callers historically inherited the 32k global
     # default even when the selected local endpoint exposed a smaller context
     # window.  Streaming requests already apply this bound; enforce the same
@@ -2879,6 +2947,7 @@ async def llm_call_async(
                 get_context_length(url, model),
                 messages_copy,
             )
+            max_tokens = _bound_to_model_output(url, model, max_tokens, headers)
         except Exception:
             # Context discovery is best-effort. Preserve the established call
             # path when endpoint metadata is unavailable.
@@ -2963,6 +3032,7 @@ async def llm_call_async(
     if provider == "anthropic":
         target_url = _normalize_anthropic_url(url)
         h = _build_anthropic_headers(headers)
+        max_tokens = _anthropic_max_tokens(url, model, max_tokens, h)
         payload = _build_anthropic_payload(model, messages_copy, temperature, max_tokens)
     elif provider == "ollama":
         target_url = _normalize_ollama_url(url)
@@ -3220,9 +3290,17 @@ async def _stream_llm_inner(url: str, model: str, messages: List[Dict], temperat
     else:
         messages_copy = non_sys
 
+    # Room to think, then never more than the model reports it can write.
+    if max_tokens and max_tokens > 0:
+        max_tokens = _output_budget_with_reserve(
+            provider, url, model, max_tokens, messages_copy, thinking_mode,
+        )
+        max_tokens = _bound_to_model_output(url, model, max_tokens, headers)
+
     if provider == "anthropic":
         target_url = _normalize_anthropic_url(url)
         h = _build_anthropic_headers(headers)
+        max_tokens = _anthropic_max_tokens(url, model, max_tokens, h)
         payload = _build_anthropic_payload(model, messages_copy, temperature, max_tokens, stream=True, tools=tools)
     elif provider == "ollama":
         target_url = _normalize_ollama_url(url)

@@ -113,13 +113,14 @@ class ContextResolution:
         """Window for the legacy history compaction/trim helpers.
 
         Those helpers predate typed evidence and always size against some
-        window, using DEFAULT_CONTEXT when none is known. This only feeds them
-        a number; it never creates provenance for that number.
+        window, using the ``unknown_context_window`` setting when none is
+        known. This only feeds them a number; it never creates provenance for
+        that number.
         """
         if self.budget_limit:
             return self.budget_limit
-        from src.model_context import DEFAULT_CONTEXT
-        return DEFAULT_CONTEXT
+        from src.model_context import unknown_context_window
+        return unknown_context_window()
 
     def applies_to(self, endpoint_url: str, model: str) -> bool:
         """Whether this resolution may be reused for the given route."""

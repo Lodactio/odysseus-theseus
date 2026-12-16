@@ -34,6 +34,15 @@ _GREP_TARGET_BATCH = 128
 _GREP_QUEUE_POLL_SECONDS = 0.05
 _GREP_REAP_TIMEOUT_SECONDS = 1
 
+def read_file_chars() -> int:
+    """read_file's character cap: MAX_READ_CHARS while the run's tool output
+    limit is what a 128,000-token model gets, proportionally more above that
+    (src/context_share.py)."""
+    from src.context_share import tool_output_share_chars
+
+    return tool_output_share_chars(MAX_READ_CHARS)
+
+
 _STRUCTURED_DOCUMENT_SUFFIXES = frozenset({
     ".doc", ".docx", ".epub", ".pdf", ".pptx", ".xls", ".xlsx",
 })
@@ -310,6 +319,7 @@ class ReadFileTool:
             path = _resolve_tool_path(raw_path)
         except ValueError as e:
             return {"error": f"read_file: {e}", "exit_code": 1}
+        max_read_chars = read_file_chars()
         try:
             def _read():
                 if os.path.splitext(path)[1].lower() in _STRUCTURED_DOCUMENT_SUFFIXES:
@@ -324,11 +334,11 @@ class ReadFileTool:
                         lines = extracted.splitlines(keepends=True)
                         start = max(offset, 1) - 1
                         stop = start + limit if limit > 0 else None
-                        return "".join(lines[start:stop])[:MAX_READ_CHARS]
-                    return extracted[:MAX_READ_CHARS + 1]
+                        return "".join(lines[start:stop])[:max_read_chars]
+                    return extracted[:max_read_chars + 1]
                 if offset > 0 or limit > 0:
                     start = max(offset, 1)
-                    out, n, budget = [], 0, MAX_READ_CHARS
+                    out, n, budget = [], 0, max_read_chars
                     with open(path, "r", encoding="utf-8", errors="replace") as f:
                         for i, line in enumerate(f, 1):
                             if i < start:
@@ -339,11 +349,11 @@ class ReadFileTool:
                             n += 1
                             budget -= len(line)
                             if budget <= 0:
-                                out.append(f"\n... [truncated at {MAX_READ_CHARS} chars]")
+                                out.append(f"\n... [truncated at {max_read_chars} chars]")
                                 break
                     return "".join(out)
                 with open(path, "r", encoding="utf-8", errors="replace") as f:
-                    return f.read(MAX_READ_CHARS + 1)
+                    return f.read(max_read_chars + 1)
             data = await asyncio.to_thread(_read)
         except FileNotFoundError:
             return {"error": f"read_file: {path}: not found", "exit_code": 1}
@@ -353,8 +363,8 @@ class ReadFileTool:
             return {"error": f"read_file: {path}: is a directory (use ls)", "exit_code": 1}
         except OSError as e:
             return {"error": f"read_file: {path}: {e}", "exit_code": 1}
-        if not (offset > 0 or limit > 0) and len(data) > MAX_READ_CHARS:
-            data = data[:MAX_READ_CHARS] + f"\n... [truncated at {MAX_READ_CHARS} chars]"
+        if not (offset > 0 or limit > 0) and len(data) > max_read_chars:
+            data = data[:max_read_chars] + f"\n... [truncated at {max_read_chars} chars]"
         return {"output": data, "exit_code": 0}
 
 

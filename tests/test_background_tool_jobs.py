@@ -168,7 +168,7 @@ async def test_tool_cannot_spoof_origin_and_defaults_to_two_rounds(monkeypatch, 
         owner='alice', chat_session_id='origin')
     assert result['exit_code'] == 0
     expected = {'query': 'AI', 'origin_chat_id': 'origin', 'max_rounds': 2 if rounds is None else rounds}
-    if rounds is None: expected['max_time'] = 120
+    # No max_time: the research route derives it from research_run_timeout_seconds.
     assert posted[0] == expected
 
 

@@ -56,6 +56,8 @@ Security headers include HSTS and a restrictive `Permissions-Policy` that disabl
 
 `_TIMEOUT_EXEMPT_PREFIXES` owns hard-timeout bypass policy. It is prefix-based and currently exempts all subroutes under `/api/chat`, `/api/shell/stream`, `/api/research`, `/api/model/download`, `/api/model/probe`, `/api/model-endpoints`, `/api/cookbook/setup`, `/api/upload`, `/api/image`, and `/api/memory/audit`. Memory audit has its own longer inactivity timeout.
 
+Other routes get the `request_timeout_seconds` setting (default 45 s; the `REQUEST_HARD_TIMEOUT` environment variable overrides it). `_LONG_LLM_ROUTES` lists the non-streaming routes that wait on an LLM call (session compact, auto-sort, email summarize, translate and AI reply, task create and parse, calendar quick-parse, document AI tidy, note reminders, `/api/v1/chat`, memory import, writing-style extraction); each gets its LLM call's timeout times the local-endpoint multiplier plus a 30 s margin, from `src/llm_timeouts.py`.
+
 Generated-image serving validates filename syntax before identity and access checks, then resolves the confined path and verifies file existence. With auth enabled, missing identity returns 401; recent registration, gallery ownership, linked-session ownership or an owned-chat metadata reference supplies the implemented access criterion. Missing or mismatched access returns 404, and database verification failures return 503. Explicit disabled-auth mode skips ownership verification. See `gallery-editor-media.md` for branch ordering and registry lifetime, and `auth-security.md` for `LOCALHOST_BYPASS`, internal-tool loopback, proxy-header exclusion, and owner-impersonation policy.
 
 ## Runtime Behavior

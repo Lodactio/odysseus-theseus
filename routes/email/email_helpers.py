@@ -36,6 +36,7 @@ from fastapi import Query, HTTPException, Request
 from pydantic import BaseModel
 from typing import Optional, List
 
+from src.llm_timeouts import background_llm_timeout
 from src.email_mime import decode_text_part as _decode_text_part
 from src.auth_helpers import _auth_disabled, get_current_user
 from src.prompt_security import UNTRUSTED_CONTEXT_POLICY, untrusted_context_message
@@ -665,7 +666,7 @@ async def _generate_email_summary(
         temperature=_LLM_TEMPERATURE,
         max_tokens=max_tokens,
         headers=headers,
-        timeout=timeout,
+        timeout=background_llm_timeout(timeout, url),
         workload="foreground",
         reasoning_effort=effort_for_call(url, model, owner),
     )
@@ -695,7 +696,7 @@ async def _generate_scheduled_email_summary(
         owner=owner,
         temperature=_LLM_TEMPERATURE,
         max_tokens=max_tokens,
-        timeout=timeout,
+        timeout=background_llm_timeout(timeout, url),
     )
     return _normalize_email_summary(raw)
 

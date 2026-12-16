@@ -65,6 +65,7 @@ from core.notes_markdown import (
     toggle_task,
 )
 from core.middleware import INTERNAL_TOOL_USER
+from src.llm_timeouts import quick_llm_timeout
 from src.auth_helpers import require_privilege, require_user
 from src.constants import (
     DATA_DIR,
@@ -475,7 +476,7 @@ async def dispatch_reminder(
                         {"role": "system", "content": sys_prompt},
                         {"role": "user", "content": f"Title: {title}\n\n{note_body}".strip()},
                     ],
-                    temperature=_REMINDER_SYNTHESIS_TEMPERATURE, max_tokens=_REMINDER_SYNTHESIS_MAX_TOKENS, headers=headers, timeout=_REMINDER_SYNTHESIS_TIMEOUT_SECONDS,
+                    temperature=_REMINDER_SYNTHESIS_TEMPERATURE, max_tokens=_REMINDER_SYNTHESIS_MAX_TOKENS, headers=headers, timeout=quick_llm_timeout(_REMINDER_SYNTHESIS_TIMEOUT_SECONDS, url),
                 )
                 from src.text_helpers import strip_think as _strip_think
                 # prose=True strips untagged "The user wants me to…" chain-of-thought.

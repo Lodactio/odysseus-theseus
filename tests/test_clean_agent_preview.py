@@ -376,9 +376,15 @@ from src.tool_policy import ToolPolicy
 from src.turn_contract import resolve_full_inventory_contract
 
 
-def test_native_execution_limits_allow_multi_artifact_work_without_unbounded_rounds():
-    assert native_execution_limits(64) == (64, 32)
-    assert native_execution_limits(1000) == (64, 32)
+def test_native_execution_limits_follow_agent_round_and_tool_call_settings():
+    from src.clean_agent_preview import UNLIMITED_TOOL_CALL_LIMIT
+    assert native_execution_limits(64, 32) == (64, 32)
+    assert native_execution_limits(150, 40) == (150, 40)
+    # Rounds keep the 200 ceiling of agent_max_rounds.
+    assert native_execution_limits(1000, 5) == (200, 5)
+    # 0 tool calls means unlimited, as in the interactive preview.
+    assert native_execution_limits(20, 0) == (20, UNLIMITED_TOOL_CALL_LIMIT)
+    # Malformed values fall back to the old native budget.
     assert native_execution_limits("invalid") == (8, 32)
 
 
@@ -5406,7 +5412,6 @@ async def test_native_stream_synthesizes_after_first_post_budget_tool_call(monke
         executions.append(block)
         return "inspect_media", {"output": "visual evidence", "exit_code": 0}
 
-    monkeypatch.setattr(module, "NATIVE_TOOL_CALL_LIMIT", 1)
     monkeypatch.setattr(module.httpx, "AsyncClient", Client)
     monkeypatch.setattr(module, "execute_tool_block", execute)
     schema = next(
@@ -5423,7 +5428,7 @@ async def test_native_stream_synthesizes_after_first_post_budget_tool_call(monke
         client_runtime_context={
             "surface": "odysseus-native", "terminal_agent": True,
             "unattended_mode": True,
-        }, max_rounds=20,
+        }, max_rounds=20, max_tool_calls=1,
     )]
 
     events = [json.loads(chunk[6:]) for chunk in raw if "[DONE]" not in chunk]

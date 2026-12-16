@@ -6,6 +6,7 @@ When the agent takes >= 2 rounds or >= 2 tool calls to complete a task,
 we ask the LLM to distill the approach into a reusable skill.
 """
 
+from src.llm_timeouts import quick_llm_timeout
 import json
 import logging
 from typing import Optional
@@ -211,7 +212,7 @@ async def maybe_extract_skill(
                 {"role": "user", "content": f"Conversation:\n{conversation}"},
             ],
             headers=headers,
-            timeout=_EXTRACTION_TIMEOUT_SECONDS,
+            timeout=quick_llm_timeout(_EXTRACTION_TIMEOUT_SECONDS, endpoint_url),
             reasoning_effort=effort_for_call(endpoint_url, model, owner, session),
         )
         logger.debug(

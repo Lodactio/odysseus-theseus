@@ -10,6 +10,7 @@ Shared helpers that still live in ``src.ai_interaction`` and are used by tools
 not yet migrated (``_resolve_model``, ``AI_CHAT_TIMEOUT``) are imported lazily
 inside the functions to avoid an import cycle at module load.
 """
+from src.llm_timeouts import background_llm_timeout
 import asyncio
 import logging
 from typing import Dict, Optional
@@ -67,7 +68,7 @@ async def chat_with_model(content: str, session_id: Optional[str] = None, owner:
             url, model,
             [{"role": "user", "content": message}],
             headers=headers,
-            timeout=AI_CHAT_TIMEOUT,
+            timeout=background_llm_timeout(AI_CHAT_TIMEOUT, url),
         )
         # Truncate very long responses
         if len(response) > _CHAT_RESPONSE_MAX_CHARS:
@@ -122,7 +123,7 @@ async def ask_teacher(content: str, session_id: Optional[str] = None, owner: Opt
                 {"role": "user", "content": f"Problem:\n{problem}"},
             ],
             headers=headers,
-            timeout=AI_CHAT_TIMEOUT,
+            timeout=background_llm_timeout(AI_CHAT_TIMEOUT, url),
         )
         if len(response) > _TEACHER_RESPONSE_MAX_CHARS:
             response = response[:_TEACHER_RESPONSE_MAX_CHARS] + "\n... (truncated)"

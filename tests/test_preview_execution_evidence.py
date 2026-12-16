@@ -32,7 +32,8 @@ def test_failure_status_survives_observation_truncation():
     observed = preview_tool_result_text({'output': 'x' * 10000, 'exit_code': 9, 'error': 'Incomplete scan'}, 'grep', {})
     assert observed.startswith('{"exit_code": 9, "error": "Incomplete scan"')
     assert 'truncated' in observed
-    assert len(observed) < 8100
+    from src.tool_output_limit import tool_output_chars
+    assert len(observed) < tool_output_chars() + 100
 
 
 def test_successful_plain_output_keeps_existing_compact_representation():

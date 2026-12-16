@@ -101,7 +101,7 @@ async def test_chat_dispatches_research_and_streams_only_confirmed_job_link(monk
     events = [json.loads(chunk[6:]) for chunk in raw if '[DONE]' not in chunk]
     assert len(posted) == 1 and posted[0][0].endswith('/api/research/start')
     assert posted[0][1] == {'query': 'AI info', 'max_rounds': 1,
-        'origin_chat_id': 'fixture-chat', 'max_time': 120}
+        'origin_chat_id': 'fixture-chat'}
     tool = next(e for e in events if e.get('type') == 'tool_output')
     assert tool['execution_attempted'] and not tool['blocked']
     assert tool['error'] == (status != 200)

@@ -12,6 +12,7 @@ _DEFAULT_MAX_TOKENS = 1536
 EMAIL_REPLY_TEMPERATURE_SETTING = "email_reply_temperature"
 DEFAULT_EMAIL_REPLY_TEMPERATURE = DEFAULT_SETTINGS[EMAIL_REPLY_TEMPERATURE_SETTING]
 _MAX_TEMPERATURE = 2.0
+# Stream read timeout floor; agent_stream_timeout_seconds wins when longer.
 _REPLY_TIMEOUT_SECONDS = 120
 
 
@@ -44,6 +45,8 @@ def reply_body(raw, *, complete=False):
 
 async def stream_reply(candidates, messages, emit, *, max_tokens=_DEFAULT_MAX_TOKENS):
     from src.llm_core import stream_llm
+    from src.llm_timeouts import stream_read_timeout
+    read_timeout = stream_read_timeout(_REPLY_TIMEOUT_SECONDS)
     error = 'No usable reply returned'
     for url, model, headers in candidates:
         raw = ''
@@ -51,7 +54,7 @@ async def stream_reply(candidates, messages, emit, *, max_tokens=_DEFAULT_MAX_TO
         await emit({'type': 'reply', 'text': ''})
         try:
             async for chunk in stream_llm(url, model, messages, headers=headers,
-                    temperature=email_reply_temperature(), max_tokens=max_tokens, timeout=_REPLY_TIMEOUT_SECONDS, thinking_mode='off'):
+                    temperature=email_reply_temperature(), max_tokens=max_tokens, timeout=read_timeout, thinking_mode='off'):
                 for line in chunk.splitlines():
                     if not line.startswith('data: ') or line[6:] == '[DONE]':
                         continue

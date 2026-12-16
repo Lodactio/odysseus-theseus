@@ -4,6 +4,7 @@ import logging
 import re
 from typing import Optional
 
+from src.llm_timeouts import background_llm_timeout
 from src.text_helpers import strip_closed_think_blocks
 from src.utility_effort import effort_for_call
 
@@ -20,7 +21,9 @@ _VERDICT_PROSE_RE = re.compile(
 )
 
 
-# Judge input is clipped to this length, keeping head and tail.
+# Judge input is clipped to this length, keeping head and tail. This is the
+# value for a 128,000-token judge model; larger windows get proportionally
+# more (src/context_share.py).
 _TRANSCRIPT_CLIP_CHARS = 24000
 _JUDGE_ATTEMPTS = 2
 # LLM calls: judge, rubric, quick check (temperature, max tokens, timeout).
@@ -205,7 +208,11 @@ async def evaluate_run(skill_md: str, task: str, transcript: str,
     # (the final result lives at the end) plus a bit of the head — truncating to
     # a short prefix made the judge wrongly call complete runs "incomplete /
     # missing sections" because it never saw the end.
-    def _clip(t: str, limit: int = _TRANSCRIPT_CLIP_CHARS) -> str:
+    from src.context_share import model_context_tokens, scaled_chars
+
+    clip_chars = scaled_chars(model_context_tokens(url, model), _TRANSCRIPT_CLIP_CHARS)
+
+    def _clip(t: str, limit: int = clip_chars) -> str:
         t = (t or "").strip() or "(no output produced)"
         if len(t) <= limit:
             return t
@@ -245,7 +252,7 @@ async def evaluate_run(skill_md: str, task: str, transcript: str,
                 # room to emit the JSON afterwards (reasoning tokens come out of
                 # this same cap; the server clamps to its own max).
                 url, model, msgs,
-                temperature=_JUDGE_TEMPERATURE, max_tokens=_JUDGE_MAX_TOKENS, headers=headers, timeout=_JUDGE_TIMEOUT_SECONDS,
+                temperature=_JUDGE_TEMPERATURE, max_tokens=_JUDGE_MAX_TOKENS, headers=headers, timeout=background_llm_timeout(_JUDGE_TIMEOUT_SECONDS, url),
                 workload=workload,
                 reasoning_effort=_effort_for_call(url, model, owner),
             )
@@ -302,7 +309,7 @@ async def evaluate_necessity(skill_md: str, others: list, url: str, model: str,
         raw = await _llm_call(
             url, model,
             [{"role": "system", "content": sys_prompt}, {"role": "user", "content": user_msg}],
-            temperature=_JUDGE_TEMPERATURE, max_tokens=_RUBRIC_MAX_TOKENS, headers=headers, timeout=_RUBRIC_TIMEOUT_SECONDS,
+            temperature=_JUDGE_TEMPERATURE, max_tokens=_RUBRIC_MAX_TOKENS, headers=headers, timeout=background_llm_timeout(_RUBRIC_TIMEOUT_SECONDS, url),
             workload=workload,
             reasoning_effort=_effort_for_call(url, model, owner),
         )
@@ -397,7 +404,7 @@ async def evaluate_retrieval_precision(skill_md: str, others: list,
         raw = await _llm_call(
             url, model,
             [{"role": "system", "content": sys_prompt}, {"role": "user", "content": user_msg}],
-            temperature=_JUDGE_TEMPERATURE, max_tokens=_QUICK_CHECK_MAX_TOKENS, headers=headers, timeout=_QUICK_CHECK_TIMEOUT_SECONDS,
+            temperature=_JUDGE_TEMPERATURE, max_tokens=_QUICK_CHECK_MAX_TOKENS, headers=headers, timeout=background_llm_timeout(_QUICK_CHECK_TIMEOUT_SECONDS, url),
             workload=workload,
             reasoning_effort=_effort_for_call(url, model, owner),
         )
@@ -459,7 +466,7 @@ async def improve_markdown(skill_md: str, verdict: dict, transcript: str, url, m
         raw = await _llm_call(url, model,
                                    [{"role": "system", "content": sys_prompt},
                                     {"role": "user", "content": user_msg}],
-                                   temperature=_REVISION_TEMPERATURE, max_tokens=_REVISION_MAX_TOKENS, headers=headers, timeout=_JUDGE_TIMEOUT_SECONDS,
+                                   temperature=_REVISION_TEMPERATURE, max_tokens=_REVISION_MAX_TOKENS, headers=headers, timeout=background_llm_timeout(_JUDGE_TIMEOUT_SECONDS, url),
                                    workload=workload,
                                    reasoning_effort=_effort_for_call(url, model, owner))
     except Exception as e:

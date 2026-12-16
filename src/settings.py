@@ -11,7 +11,7 @@ import logging
 from typing import Any
 
 from src.agent_runtime.budgets import DEFAULT_AGENT_ROUNDS
-from src.constants import SETTINGS_FILE, FEATURES_FILE, MEMORY_RECALL_COUNT
+from src.constants import DEFAULT_MAX_TOKENS, SETTINGS_FILE, FEATURES_FILE, MEMORY_RECALL_COUNT
 
 logger = logging.getLogger(__name__)
 
@@ -144,6 +144,21 @@ DEFAULT_SETTINGS = {
     # `compute_input_token_budget`.
     "agent_input_token_hard_max": 200_000,
     "agent_stream_timeout_seconds": 300,
+    # Timeouts that depend on model and machine speed (src/llm_timeouts.py).
+    # Hard limit on one non-streaming request; REQUEST_HARD_TIMEOUT overrides.
+    # Routes that wait on a longer LLM call get that call's timeout instead.
+    "request_timeout_seconds": 45,
+    # Wait for the first streamed token from a local endpoint; 0 turns the
+    # watchdog off. ODYSSEUS_FIRST_TOKEN_TIMEOUT overrides.
+    "first_token_timeout_seconds": 60,
+    # Short LLM calls (titles, classifiers, queries) and longer ones
+    # (summaries, drafts, merges). A call never gets less than its old value.
+    "quick_llm_timeout_seconds": 30,
+    "background_llm_timeout_seconds": 180,
+    # Both LLM timeouts are multiplied by this for local endpoints.
+    "local_llm_timeout_multiplier": 2.0,
+    # Wall clock for one agent bash command (python keeps at least 1 hour).
+    "agent_command_timeout_seconds": 120,
     "auto_compact_threshold_percent": 85,
     # Extra directory roots that read_file / write_file may access, in
     # addition to the built-in project data/ and system temp dirs. Each
@@ -192,9 +207,20 @@ DEFAULT_SETTINGS = {
     "memory_recall_count": MEMORY_RECALL_COUNT,
     # Times the agent is told to finish a promised file it has not written.
     "agent_artifact_completion_nudges": 3,
+    # Reply size when nothing else sets one and the model doesn't report its
+    # own maximum output (src/model_output_limit.py). A reported maximum
+    # always wins and also lowers larger budgets.
+    "default_max_output_tokens": DEFAULT_MAX_TOKENS,
+    # Extra output tokens added to every positive budget so a reasoning model
+    # can think and still answer (src/reasoning_reserve.py). 0 turns it off.
+    "reasoning_token_reserve": 8192,
     # Characters of one tool result sent back to the model. 0 scales with the
     # model's context window (src/tool_output_limit.py).
     "tool_output_max_chars": 0,
+    # Context window (tokens) assumed for a model when neither its endpoint nor
+    # the known-model table reports one (src/model_context.py). Budgets built on
+    # it are marked "unknown"; a per-model num_ctx override beats it.
+    "unknown_context_window": 32768,
     # AI email replies (0..2) and inbox summaries (output tokens, at least 256).
     "email_reply_temperature": 0.7,
     "email_summary_max_tokens": 8192,

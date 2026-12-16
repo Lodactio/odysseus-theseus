@@ -25,8 +25,28 @@ logger = logging.getLogger(__name__)
 # better tool.  A one-hour default can pin an entire benchmark worker on an
 # accidental recursive scan, even though ordinary artifact commands complete
 # in seconds.  Long-running work belongs in manage_bg_jobs.
+# DEFAULT_BASH_TIMEOUT is the default of the agent_command_timeout_seconds
+# setting; bash_timeout_seconds() reads the setting. The python tool keeps its
+# one-hour floor and follows the setting only when it is set higher.
 DEFAULT_BASH_TIMEOUT = 120
 DEFAULT_PYTHON_TIMEOUT = 60 * 60
+
+
+def bash_timeout_seconds() -> int:
+    """Wall clock for one bash command (agent_command_timeout_seconds)."""
+    from src.llm_timeouts import agent_command_timeout_seconds
+
+    return int(agent_command_timeout_seconds())
+
+
+def python_timeout_seconds() -> int:
+    """Wall clock for one python tool call: one hour, or the setting if longer."""
+    return max(DEFAULT_PYTHON_TIMEOUT, bash_timeout_seconds())
+
+
+def host_shell_max_timeout_seconds() -> int:
+    """Longest host_shell timeout a model may request: 120 s, or the setting if longer."""
+    return max(_HOST_SHELL_MAX_TIMEOUT_SECONDS, bash_timeout_seconds())
 
 _HOST_SHELL_BRIDGE_HOSTS = {"127.0.0.1", "localhost", "::1", "host.docker.internal"}
 IS_WINDOWS = sys.platform.startswith("win")
@@ -680,7 +700,7 @@ class BashTool:
         if "/tmp/" in content:
             isolated_tmp = _isolated_tmp_dir(agent_cwd())
             content = content.replace("/tmp/", isolated_tmp.rstrip("/") + "/")
-        return await _run_owned_command(content, ctx, tool="bash", timeout=DEFAULT_BASH_TIMEOUT)
+        return await _run_owned_command(content, ctx, tool="bash", timeout=bash_timeout_seconds())
 
 class HostShellTool:
     async def execute(self, content: str, ctx: dict) -> dict:
@@ -720,7 +740,7 @@ class HostShellTool:
             requested_timeout = int(args.get("timeout") or _HOST_SHELL_DEFAULT_TIMEOUT_SECONDS)
         except Exception:
             requested_timeout = _HOST_SHELL_DEFAULT_TIMEOUT_SECONDS
-        timeout = max(1, min(requested_timeout, _HOST_SHELL_MAX_TIMEOUT_SECONDS))
+        timeout = max(1, min(requested_timeout, host_shell_max_timeout_seconds()))
 
         from src import containment
         from src.tool_execution import agent_cwd
@@ -967,5 +987,5 @@ class PythonTool:
         roots = tuple(path for path in raw_paths.split(os.pathsep) if path and os.path.isabs(path))
         return await _run_owned_command(
             [sys.executable or "python", "-I", "-c", content], ctx,
-            tool="python", timeout=DEFAULT_PYTHON_TIMEOUT, argv=True, readonly_extra=roots,
+            tool="python", timeout=python_timeout_seconds(), argv=True, readonly_extra=roots,
         )

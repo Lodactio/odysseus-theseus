@@ -22,6 +22,7 @@ from typing import Dict, Any
 
 from core import platform_compat
 from src import browser_lifecycle, process_lifecycle
+from src.context_share import tool_output_share_chars
 from src.tool_output_limit import tool_output_chars
 
 PDF_EXTRACT_MAX_BYTES = 80_000_000
@@ -49,10 +50,13 @@ _PASSAGE_LINES_BEFORE = 28
 _PASSAGE_LINES_AFTER = 15
 # Bounds for one focused passage, and how many hits per term are tried as window centers.
 _PASSAGE_CAP_MIN_CHARS = 2000
+# The upper bound is the value at a 128,000-token tool output limit; it grows
+# with tool_output_chars() (src/context_share.py).
 _PASSAGE_CAP_MAX_CHARS = 8000
 _PASSAGE_WINDOWS_PER_TERM = 8
 # web_fetch batch: per-URL output bounds and the share of MAX_OUTPUT_CHARS kept for framing.
 _BATCH_ITEM_MIN_CHARS = 800
+# Upper bound at a 128,000-token tool output limit; grows like the passage cap.
 _BATCH_ITEM_MAX_CHARS = 6000
 _BATCH_OUTPUT_RESERVE_CHARS = 1000
 # web_fetch: per-request timeout and overall wait.
@@ -584,7 +588,7 @@ class WebFetchTool:
             # PDF table extraction can collapse a full page into one enormous
             # line. Bound each candidate so an earlier broad table cannot
             # consume the entire result before the exact matching table.
-            passage_cap = max(_PASSAGE_CAP_MIN_CHARS, min(_PASSAGE_CAP_MAX_CHARS, max_chars // 3))
+            passage_cap = max(_PASSAGE_CAP_MIN_CHARS, min(tool_output_share_chars(_PASSAGE_CAP_MAX_CHARS), max_chars // 3))
             if len(passage) > passage_cap:
                 # HTML-to-text can collapse an entire arXiv page into one line.
                 # Choose the densest term/numeric window instead of blindly
@@ -688,7 +692,7 @@ class WebFetchTool:
                 return await self.execute(json.dumps(request), child_ctx)
 
         results = await asyncio.gather(*(fetch_one(request) for request in requests))
-        per_item_cap = max(_BATCH_ITEM_MIN_CHARS, min(_BATCH_ITEM_MAX_CHARS, (tool_output_chars() - _BATCH_OUTPUT_RESERVE_CHARS) // len(results)))
+        per_item_cap = max(_BATCH_ITEM_MIN_CHARS, min(tool_output_share_chars(_BATCH_ITEM_MAX_CHARS), (tool_output_chars() - _BATCH_OUTPUT_RESERVE_CHARS) // len(results)))
         sections: list[str] = []
         successful = 0
         summaries: list[dict[str, Any]] = []

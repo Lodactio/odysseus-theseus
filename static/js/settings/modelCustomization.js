@@ -42,6 +42,23 @@ export function fillControls(controls, stored) {
   }
 }
 
+// Where an Auto context window came from (src/model_context SOURCE_*).
+const CONTEXT_SOURCE_LABELS = {
+  server: 'reported by the server',
+  catalog: 'from the model catalog',
+  table: 'from the known-model table',
+  unknown: 'nothing reported; Context window when unknown',
+};
+
+// Placeholder for a blank num_ctx: blank means Auto, shown with the window
+// Auto resolves to and its source when known.
+export function autoContextPlaceholder(info) {
+  const n = info && Number(info.context_length);
+  if (!(n > 0)) return 'Auto';
+  const source = CONTEXT_SOURCE_LABELS[info.context_source];
+  return 'Auto: ' + n.toLocaleString('en-US') + (source ? ' (' + source + ')' : '');
+}
+
 export function saveErrorMessage(body) {
   const detail = body && body.detail;
   if (typeof detail === 'string' && detail) return detail;
@@ -84,9 +101,27 @@ function selectedModel() {
   return endpoint ? endpoint.models.find((m) => m.model === name) || null : null;
 }
 
+let contextRequest = 0;
+
+async function showAutoContext(endpoint, entry, control) {
+  const request = ++contextRequest;
+  control.placeholder = 'Auto';
+  control.title = 'Blank = Auto: the window the server, its catalog or the known-model table reports. Enter 256 – 1048576 to pin it.';
+  if (!endpoint || !entry) return;
+  try {
+    const query = new URLSearchParams({ endpoint_id: endpoint.id, model: entry.model });
+    const res = await fetch(API + '/context?' + query, { credentials: 'same-origin' });
+    const info = res.ok ? await res.json() : null;
+    if (request === contextRequest) control.placeholder = autoContextPlaceholder(info);
+  } catch (e) {
+    // Keep the plain "Auto" placeholder.
+  }
+}
+
 function renderModel() {
   const entry = selectedModel();
   const controls = panelControls();
+  if (controls.num_ctx) showAutoContext(selectedEndpoint(), entry, controls.num_ctx);
   showMessage('', false);
   fillControls(controls, entry ? entry.settings : {});
   applyReadOnly(controls, byId('adm-mcSaveBtn'), !entry || Boolean(selectedEndpoint()?.read_only));

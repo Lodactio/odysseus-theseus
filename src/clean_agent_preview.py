@@ -155,12 +155,11 @@ def _public_preview_tool_error(exc, *, execution_attempted=False):
     return _PUBLIC_PREVIEW_TOOL_ERRORS.get(detail, 'The tool call could not be validated. Check its arguments and retry.')
 
 
-# Native unattended workspaces routinely require several inspections followed
-# by several artifact writes.  The interactive preview keeps its six-call
-# limit below; this larger budget applies only after server-side validation of
-# a confined native workspace. Duplicate-call suppression still bounds loops.
+# Native unattended workspaces follow the agent_max_rounds and
+# agent_max_tool_calls settings like the interactive preview (0 tool calls =
+# unlimited). This budget applies only when the tool-call value is malformed.
+# Duplicate-call suppression still bounds loops.
 NATIVE_TOOL_CALL_LIMIT = 32
-NATIVE_ROUND_LIMIT = 64
 # Interactive turns still have duplicate-call and round guards, but legitimate
 # multi-step work should not be cut off after only a handful of executions.
 # Keep browser workflows proportionally larger because navigation, inspection,
@@ -172,14 +171,15 @@ INTERACTIVE_BROWSER_TOOL_CALL_LIMIT = 30
 UNLIMITED_TOOL_CALL_LIMIT = 1_000_000
 INTERACTIVE_ROUND_LIMIT = 8
 # Multi-record research tasks routinely need several search/fetch/inspection
-# pairs before an artifact can be grounded. Preserve twelve calls for writing,
-# verification, and final recovery within the bounded 32-call native budget.
+# pairs before an artifact can be grounded. Research stops after twenty calls
+# (or one below the tool-call budget) so writing, verification, and final
+# recovery still have calls left.
 NATIVE_ARTIFACT_RESEARCH_LIMIT = 20
 SAME_TARGET_WRITE_LIMIT = 3
 
-# Observation budgets and truncation lengths for tool results fed back to the model.
-_SEARCH_OBSERVATION_BUDGET_CHARS = 8000
-_TOOL_RESULT_MAX_CHARS = 8000
+# Observation budgets and truncation lengths for tool results fed back to the
+# model. Search observations and whole tool results follow tool_output_chars()
+# (the tool_output_max_chars setting, or scaled with the model).
 _EDITOR_SAVED_CONTENT_MAX_CHARS = 4000
 _SHELL_FAILURE_LINE_MAX_CHARS = 300
 _PRIOR_FAILURE_MAX_CHARS = 500
@@ -219,7 +219,8 @@ _BROAD_WEB_ANSWER_MIN_WORDS = 80
 _SUBSTANTIVE_FETCH_MIN_WORDS = 80
 # Minimum spec-router probability for answering directly (env ODYSSEUS_SPEC_DIRECT_MIN_P).
 _SPEC_DIRECT_MIN_P = 0.9
-# Provider HTTP timeouts.
+# Provider HTTP read timeouts: floors for the agent_stream_timeout_seconds
+# setting, which wins when it is longer.
 _NATIVE_READ_TIMEOUT_SECONDS = 600
 _INTERACTIVE_READ_TIMEOUT_SECONDS = 90
 _PREVIEW_CONNECT_TIMEOUT_SECONDS = 10
@@ -228,9 +229,11 @@ _TRANSPORT_RETRY_DELAY_SECONDS = 0.1
 _DEFAULT_MAX_ROUNDS = 8
 # Same ceiling as the agent_max_rounds setting.
 _MAX_INTERACTIVE_ROUNDS = 200
+# Output budget of an ordinary preview round when the caller sets none. An
+# explicit budget is used as given; llm_core lowers it to the model's reported
+# maximum. Editor, code and native rounds with no budget get the model's
+# maximum output (src/model_output_limit.py).
 _PREVIEW_DEFAULT_MAX_TOKENS = 768
-_MAX_OUTPUT_TOKENS_CAP = 8192
-_LARGE_OUTPUT_DEFAULT_MAX_TOKENS = 4096
 _NATIVE_MIN_MAX_TOKENS = 256
 # Accepted range for runner-declared native artifact timing.
 _MIN_AGENT_WALL_SECONDS = 60
@@ -465,8 +468,11 @@ def provider_compatible_tool_choice_request(request, model):
     return request
 
 
-def bounded_search_observation(output, budget=_SEARCH_OBSERVATION_BUDGET_CHARS):
+def bounded_search_observation(output, budget=None):
     from src.search_passages import bounded_search_observation as compact
+    if budget is None:
+        from src.tool_output_limit import tool_output_chars
+        budget = tool_output_chars()
     return compact(output, budget)
 
 
@@ -532,8 +538,10 @@ def preview_tool_result_text(result, tool, args):
     output = output if isinstance(output, str) else json.dumps(output, ensure_ascii=False)
     if canonical(tool) == 'web_search' and not result.get('error') and result.get('exit_code') in (None, 0):
         output = bounded_search_observation(output)
-    if len(output) > _TOOL_RESULT_MAX_CHARS:
-        output = output[:_TOOL_RESULT_MAX_CHARS] + '\n[Tool result truncated at 8000 characters.]'
+    from src.tool_output_limit import tool_output_chars
+    max_chars = tool_output_chars()
+    if len(output) > max_chars:
+        output = output[:max_chars] + f'\n[Tool result truncated at {max_chars} characters.]'
     return output
 
 
@@ -2244,7 +2252,9 @@ def document_suggestions_event(result, *, failed=False):
 
 def preview_http_timeout(*, native_workspace_enabled=False):
     """Allow long multimodal generations without weakening interactive turns."""
-    read_timeout = _NATIVE_READ_TIMEOUT_SECONDS if native_workspace_enabled else _INTERACTIVE_READ_TIMEOUT_SECONDS
+    from src.llm_timeouts import stream_read_timeout
+    floor = _NATIVE_READ_TIMEOUT_SECONDS if native_workspace_enabled else _INTERACTIVE_READ_TIMEOUT_SECONDS
+    read_timeout = stream_read_timeout(floor)
     return httpx.Timeout(read_timeout, connect=_PREVIEW_CONNECT_TIMEOUT_SECONDS)
 
 
@@ -2260,13 +2270,24 @@ def preview_http_limits():
     return httpx.Limits(max_keepalive_connections=0)
 
 
-def native_execution_limits(max_rounds):
-    """Return bounded limits for a validated unattended native workspace."""
+def native_execution_limits(max_rounds, max_tool_calls=None):
+    """Return limits for a validated unattended native workspace.
+
+    Rounds follow agent_max_rounds up to its 200 ceiling; tool calls follow
+    agent_max_tool_calls, where 0 means unlimited. A malformed value falls
+    back to the old native budget.
+    """
     try:
-        round_limit = max(1, min(int(max_rounds), NATIVE_ROUND_LIMIT))
+        round_limit = max(1, min(int(max_rounds), _MAX_INTERACTIVE_ROUNDS))
     except (TypeError, ValueError):
         round_limit = _DEFAULT_MAX_ROUNDS
-    return round_limit, NATIVE_TOOL_CALL_LIMIT
+    try:
+        budget = int(max_tool_calls)
+    except (TypeError, ValueError):
+        return round_limit, NATIVE_TOOL_CALL_LIMIT
+    if budget <= 0:
+        return round_limit, UNLIMITED_TOOL_CALL_LIMIT
+    return round_limit, budget
 
 
 def native_artifact_completion_timing(client_runtime_context):
@@ -6118,17 +6139,35 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
     has_real_usage = False
     first_request_tokens = last_request_tokens = 0
     rounds_used = 0
-    request_max_tokens = _PREVIEW_DEFAULT_MAX_TOKENS
+    from src.model_output_limit import max_output_tokens as _model_max_output
+
+    def _model_output_budget():
+        # The model's maximum output, fitted to what its context window leaves.
+        budget = _model_max_output(endpoint_url, model, headers)
+        try:
+            from src.generation_budget import fit_output_token_budget
+            from src.model_context import get_context_length
+
+            return fit_output_token_budget(budget, get_context_length(endpoint_url, model), messages)
+        except Exception:
+            return budget
+
+    def _large_output_budget():
+        if max_tokens and int(max_tokens) > 0:
+            return int(max_tokens)
+        return _model_output_budget()
+
+    request_max_tokens = int(max_tokens) if max_tokens and int(max_tokens) > 0 else _PREVIEW_DEFAULT_MAX_TOKENS
     if active_editor_target:
         # Editor payloads include exact source and replacement text. The chat
         # default truncated valid edits mid-JSON and caused repeated retries.
-        request_max_tokens = min(int(max_tokens), _MAX_OUTPUT_TOKENS_CAP) if max_tokens and int(max_tokens) > 0 else _LARGE_OUTPUT_DEFAULT_MAX_TOKENS
+        request_max_tokens = _large_output_budget()
     from src.turn_contract import standalone_code_request
     if standalone_code_request(direct_user_text) and any(
         canonical(s['function']['name']) == 'create_document' for s in offered
     ):
         # Code-bearing tool arguments need more room than short routing calls.
-        request_max_tokens = min(int(max_tokens), _MAX_OUTPUT_TOKENS_CAP) if max_tokens and int(max_tokens) > 0 else _LARGE_OUTPUT_DEFAULT_MAX_TOKENS
+        request_max_tokens = _large_output_budget()
     prior_summary_answer = (
         prior_short_answer_for_no_tool_summary(direct_user_text, history)
         or prior_collection_repeat_answer(direct_user_text, history)
@@ -6155,10 +6194,13 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
     )
     if native_workspace_enabled:
         try:
-            request_max_tokens = max(_NATIVE_MIN_MAX_TOKENS, min(int(max_tokens), _MAX_OUTPUT_TOKENS_CAP))
+            request_max_tokens = (
+                max(_NATIVE_MIN_MAX_TOKENS, int(max_tokens)) if max_tokens and int(max_tokens) > 0
+                else _model_output_budget()
+            )
         except (TypeError, ValueError):
             request_max_tokens = _PREVIEW_DEFAULT_MAX_TOKENS
-        round_limit, tool_call_limit = native_execution_limits(max_rounds)
+        round_limit, tool_call_limit = native_execution_limits(max_rounds, max_tool_calls)
     required_artifacts = runtime_required_artifacts(
         direct_user_text, client_runtime_context,
     ) if native_workspace_enabled else tuple()
