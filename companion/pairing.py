@@ -37,6 +37,13 @@ _COMPANION_IPV4_NETWORKS = tuple(
 _DNS_LABEL_RE = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\Z")
 
 
+# Used when APP_PORT is unset. Note: app.py and launcher.py bind 7011 by
+# default; see the Magic Begone inventory (F10) before changing either.
+_FALLBACK_APP_PORT = 7000
+# Random bytes in a companion pairing API token.
+_PAIRING_TOKEN_BYTES = 32
+
+
 def _valid_companion_client_host(host: str) -> bool:
     """Match the host forms supported by the current v1 Expo client."""
     if not host or len(host) > 253 or not host.isascii() or "%" in host:
@@ -123,9 +130,9 @@ def default_port() -> int:
     """Best guess at the port the server is reachable on. Callers that know the
     real request port should pass it explicitly."""
     try:
-        return int(os.environ.get("APP_PORT", "7000"))
+        return int(os.environ.get("APP_PORT", str(_FALLBACK_APP_PORT)))
     except ValueError:
-        return 7000
+        return _FALLBACK_APP_PORT
 
 
 def lan_ip_candidates() -> list[str]:
@@ -188,7 +195,7 @@ def mint_token(owner: str, name: str = "companion") -> tuple[str, str]:
     """
     from core.database import get_db_session, ApiToken
 
-    raw_token = "ody_" + secrets.token_urlsafe(32)
+    raw_token = "ody_" + secrets.token_urlsafe(_PAIRING_TOKEN_BYTES)
     token_hash = bcrypt.hashpw(raw_token.encode(), bcrypt.gensalt()).decode()
     token_id = str(uuid.uuid4())[:8]
 

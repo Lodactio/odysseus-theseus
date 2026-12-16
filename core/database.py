@@ -22,6 +22,21 @@ logger = logging.getLogger(__name__)
 Base = declarative_base()
 
 
+# SQLite lock wait. The PRAGMA busy_timeout=30000 (ms) statement below
+# encodes the same 30 seconds.
+_SQLITE_BUSY_TIMEOUT_SECONDS = 30.0
+# Default mail ports (IMAPS, SMTPS) for email accounts.
+_DEFAULT_IMAP_PORT = 993
+_DEFAULT_SMTP_PORT = 465
+# Rows streamed per batch while re-encrypting session headers.
+_MIGRATION_YIELD_PER = 1000
+_MIGRATION_BATCH_SIZE = 100
+_DEFAULT_SESSION_CLEANUP_DAYS = 30
+# Upcoming calendar events: look-ahead window and maximum returned.
+_UPCOMING_EVENTS_HORIZON_DAYS = 60
+_UPCOMING_EVENTS_LIMIT = 40
+
+
 def utcnow_naive() -> datetime:
     """Return naive UTC for existing DateTime columns."""
     return datetime.now(timezone.utc).replace(tzinfo=None)
@@ -85,7 +100,7 @@ DATABASE_URL = _normalize_database_url(os.getenv("DATABASE_URL", _default_databa
 # Create engine
 engine = create_engine(
     DATABASE_URL,
-    connect_args={"check_same_thread": False, "timeout": 30}
+    connect_args={"check_same_thread": False, "timeout": _SQLITE_BUSY_TIMEOUT_SECONDS}
     if make_url(DATABASE_URL).get_backend_name() == "sqlite" else {},
 )
 
@@ -498,14 +513,14 @@ class EmailAccount(TimestampMixin, Base):
 
     # IMAP (receiving)
     imap_host      = Column(String, default="")
-    imap_port      = Column(Integer, default=993)
+    imap_port      = Column(Integer, default=_DEFAULT_IMAP_PORT)
     imap_user      = Column(String, default="")
     imap_password  = Column(String, default="")
     imap_starttls  = Column(Boolean, default=True)
 
     # SMTP (sending)
     smtp_host      = Column(String, default="")
-    smtp_port      = Column(Integer, default=465)
+    smtp_port      = Column(Integer, default=_DEFAULT_SMTP_PORT)
     smtp_security  = Column(String, default="ssl")  # ssl | starttls | none
     smtp_user      = Column(String, default="")
     smtp_password  = Column(String, default="")
@@ -1584,7 +1599,7 @@ def _migrate_unify_notes():
     log = logging.getLogger(__name__)
     conn = None
     try:
-        conn = sqlite3.connect(db_path, timeout=30.0)
+        conn = sqlite3.connect(db_path, timeout=_SQLITE_BUSY_TIMEOUT_SECONDS)
         conn.isolation_level = None
         columns = [row[1] for row in conn.execute("PRAGMA table_info(notes)").fetchall()]
         if not columns or "items" not in columns:
@@ -1655,7 +1670,7 @@ def _migrate_fold_image_url():
     log = logging.getLogger(__name__)
     conn = None
     try:
-        conn = sqlite3.connect(db_path, timeout=30.0)
+        conn = sqlite3.connect(db_path, timeout=_SQLITE_BUSY_TIMEOUT_SECONDS)
         conn.isolation_level = None
         columns = [row[1] for row in conn.execute("PRAGMA table_info(notes)").fetchall()]
         if not columns or "image_url" not in columns:
@@ -2852,12 +2867,12 @@ def _migrate_seed_email_account():
             "is_default": True,
             "enabled": True,
             "imap_host": imap_host,
-            "imap_port": int(s.get("imap_port") or 993),
+            "imap_port": int(s.get("imap_port") or _DEFAULT_IMAP_PORT),
             "imap_user": s.get("imap_user") or "",
             "imap_password": s.get("imap_password") or "",
             "imap_starttls": bool(s.get("imap_starttls", True)),
             "smtp_host": smtp_host,
-            "smtp_port": int(s.get("smtp_port") or 465),
+            "smtp_port": int(s.get("smtp_port") or _DEFAULT_SMTP_PORT),
             "smtp_user": s.get("smtp_user") or "",
             "smtp_password": s.get("smtp_password") or "",
             "from_address": s.get("email_from") or "",
@@ -3441,7 +3456,7 @@ def _preflight_app_key_for_encrypted_rows(target_engine=None, *, file_paths=None
 
                 for sid, raw in conn.execute(text(
                     "SELECT id, headers_quarantine FROM sessions WHERE headers_quarantine IS NOT NULL"
-                ).execution_options(yield_per=1000)):
+                ).execution_options(yield_per=_MIGRATION_YIELD_PER)):
                     if _check_quarantine(raw, sid):
                         verified += 1
                 continue
@@ -3458,7 +3473,7 @@ def _preflight_app_key_for_encrypted_rows(target_engine=None, *, file_paths=None
                     f'SELECT CAST("{column}" AS TEXT) FROM "{table}" '
                     f'WHERE CAST("{column}" AS TEXT) LIKE :plain '
                     f'OR CAST("{column}" AS TEXT) LIKE :json'
-                ).execution_options(yield_per=1000),
+                ).execution_options(yield_per=_MIGRATION_YIELD_PER),
                 {"plain": plain_pattern, "json": json_pattern},
             )
             for (raw_value,) in rows:
@@ -3494,7 +3509,7 @@ def _preflight_app_key_for_encrypted_rows(target_engine=None, *, file_paths=None
 
 
 def _migrate_encrypt_session_headers(
-    target_engine=None, *, batch_size: int = 100, verified_key_digest: bytes | None = None
+    target_engine=None, *, batch_size: int = _MIGRATION_BATCH_SIZE, verified_key_digest: bytes | None = None
 ):
     """Encrypt any plaintext session headers in `sessions.headers`.
 
@@ -3836,7 +3851,7 @@ def bulk_insert_messages(session_id: str, messages: list):
             ]
         )
 
-def cleanup_old_sessions(days: int = 30):
+def cleanup_old_sessions(days: int = _DEFAULT_SESSION_CLEANUP_DAYS):
     """Remove sessions older than specified days"""
     from datetime import timedelta
     
@@ -3923,7 +3938,7 @@ def get_session_by_id(session_id: str):
     with get_db_session() as db:
         return db.query(Session).filter(Session.id == session_id).first()
 
-def get_upcoming_events(owner, horizon_days: int = 60, limit: int = 40):
+def get_upcoming_events(owner, horizon_days: int = _UPCOMING_EVENTS_HORIZON_DAYS, limit: int = _UPCOMING_EVENTS_LIMIT):
     """Upcoming, non-cancelled events as {uid, title, start} dicts, soonest first.
 
     owner=None means NO owner scoping (single-user / legacy). Multi-user callers

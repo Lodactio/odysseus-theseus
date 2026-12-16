@@ -82,3 +82,12 @@ Recorded per batch below as work lands: commit, files, before and after scanner 
 ### MB5: `os.name == "nt"` (F7), not done
 
 Replacing the runtime `os.name` check with `core.platform_compat.IS_WINDOWS` is not behavior-neutral under test: `IS_WINDOWS` is computed once at import and copied by `from … import`, while tests monkeypatch both `platform_compat.os.name` and `platform_compat.IS_WINDOWS` (`tests/test_platform_compat.py`). Importing `core` from modules that don't already do so also runs `core/__init__.py`, which imports `src.llm_core`. The expression is self-explanatory stdlib vocabulary, so F7 is reclassified FINE.
+
+### MB6: app.py, launcher.py, core, companion, integrations
+
+- 14 files. Named: log rotation, gzip, the 499 client-closed status, slow-request threshold, API token bounds, warmup/keepalive/sweep intervals, graceful shutdown, bcrypt's 72-byte limit (5 sites), TOTP backup codes, token sizes, SQLite busy timeout, default mail ports (Column default and fallback), migration batch sizes, cleanup windows, note reminder limits, CSP nonce size, Win32 error code, WSL PowerShell timeout, integration script defaults.
+- Env-var string defaults that restated a number (`"0.75"`, `"900"`, `"7000"`) now use `str(CONSTANT)`. The checker confirms `str()` reproduces the original spelling.
+- Left as FINE: launcher splash and tray-icon geometry, `/proc/net/route` parsing offsets, regex group numbers, argv indices, JSON indent, octal file modes, port range 1–65535.
+- **One intended AST difference:** `core/database.py` `connect_args={"timeout": 30}` now uses `_SQLITE_BUSY_TIMEOUT_SECONDS = 30.0`, shared with two `sqlite3.connect(timeout=30.0)` calls. `sqlite3.connect` converts the timeout to a double either way. With that one site reverted to `30`, the checker reports SAME.
+- New finding F10 (APP_PORT fallback 7000 vs 7011) recorded in the inventory. Values unchanged; needs the requester's decision.
+- Verification: checker SAME for 13 files (plus the one recorded difference); pyflakes unchanged; every module imports.

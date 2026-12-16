@@ -146,6 +146,21 @@ def _names_in(tree: ast.AST) -> set[str]:
     return names
 
 
+class _StrOfNumber(ast.NodeTransformer):
+    """`str(900)` written to keep an env-var default in step with a numeric
+    constant is the same string as the literal "900" it replaced, provided
+    str() reproduces the original spelling, which the comparison checks."""
+
+    def visit_Call(self, node: ast.Call):
+        self.generic_visit(node)
+        if (isinstance(node.func, ast.Name) and node.func.id == "str" and len(node.args) == 1
+                and not node.keywords and isinstance(node.args[0], ast.Constant)
+                and isinstance(node.args[0].value, (int, float))
+                and not isinstance(node.args[0].value, bool)):
+            return ast.Constant(value=str(node.args[0].value))
+        return node
+
+
 class _CanonicalMembership(ast.NodeTransformer):
     """`x in ("a", "b")`, `x in {"b", "a"}` and `x in frozenset({...})` test the
     same membership when x is a str, so compare them as one sorted set.
@@ -181,6 +196,7 @@ def normalized_pair(old_src: str, new_src: str) -> tuple[str, str]:
         values = {k: _Inline(values).visit(copy.deepcopy(v)) for k, v in values.items()}
     _strip_definitions(new_tree, set(values))
     new_tree = _Inline(values).visit(new_tree)
+    new_tree = _StrOfNumber().visit(new_tree)
     old_tree = _CanonicalMembership().visit(old_tree)
     new_tree = _CanonicalMembership().visit(new_tree)
     return ast.dump(old_tree), ast.dump(new_tree)

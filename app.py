@@ -11,6 +11,30 @@ from src.flag_values import FALSY_VALUES, TRUTHY_VALUES
 MIN_PYTHON_VERSION = (3, 11, 5)
 
 
+# Rotating app.log: size per file and number of rotated files kept.
+_LOG_FILE_MAX_BYTES = 5 * 1024 * 1024
+_LOG_FILE_BACKUP_COUNT = 3
+# Response compression: smallest body compressed and gzip level.
+_GZIP_MINIMUM_SIZE_BYTES = 1024
+_GZIP_COMPRESS_LEVEL = 6
+# Non-standard status (nginx convention) recorded when the client disconnects mid-stream.
+_CLIENT_CLOSED_REQUEST_STATUS = 499
+# Requests slower than this are logged; override with ODYSSEUS_SLOW_REQUEST_LOG_SECONDS.
+_DEFAULT_SLOW_REQUEST_LOG_SECONDS = 0.75
+# Sanity bounds on a bearer API token after the "Bearer " prefix.
+_API_TOKEN_MIN_CHARS = 12
+_API_TOKEN_MAX_CHARS = 100
+# Incognito sessions purged per startup pass.
+_STARTUP_INCOGNITO_PURGE_LIMIT = 500
+# Model endpoint warmup and keepalive.
+_WARMUP_REQUEST_TIMEOUT_SECONDS = 5.0
+_MODEL_KEEPALIVE_INTERVAL_SECONDS = 60
+# How often rows without an owner are reassigned to the admin.
+_NULL_OWNER_SWEEP_INTERVAL_SECONDS = 3600
+# Uvicorn graceful shutdown; override with ODYSSEUS_GRACEFUL_SHUTDOWN_TIMEOUT.
+_DEFAULT_GRACEFUL_SHUTDOWN_SECONDS = 900
+
+
 def check_python_version(version_info=None) -> None:
     """Fail fast on Python < 3.11.5 (required for patched soupsieve>=4.0.0)."""
     current = tuple((version_info or sys.version_info)[:3])
@@ -134,7 +158,7 @@ try:
     # Odysseus is single-process by convention, so this is acceptable, but be aware that
     # concurrent log rotation issues can arise if multiple workers are configured.
     _file_h = logging.handlers.RotatingFileHandler(
-        _log_file, maxBytes=5 * 1024 * 1024, backupCount=3, encoding="utf-8"
+        _log_file, maxBytes=_LOG_FILE_MAX_BYTES, backupCount=_LOG_FILE_BACKUP_COUNT, encoding="utf-8"
     )
     _file_h.setFormatter(_formatter)
     _root_logger.addHandler(_file_h)
@@ -183,7 +207,7 @@ app.add_middleware(
 # compressed or buffered; only complete bodies over minimum_size are. The
 # security-header middleware composes cleanly on top.
 if os.getenv("RESPONSE_COMPRESSION_ENABLED", "true").strip().lower() not in FALSY_VALUES:
-    app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=6)
+    app.add_middleware(GZipMiddleware, minimum_size=_GZIP_MINIMUM_SIZE_BYTES, compresslevel=_GZIP_COMPRESS_LEVEL)
 
 # ========= SECURITY HEADERS MIDDLEWARE =========
 app.add_middleware(SecurityHeadersMiddleware)
@@ -286,16 +310,16 @@ class _SlowRequestLogMiddleware(_BaseHTTPMiddleware):
             return response
         except _STREAM_CLIENT_EXC:
             # Client disconnected / SSE stream ended — not a server error.
-            status = 499
-            return _JSONResponse({"detail": "client disconnected"}, status_code=499)
+            status = _CLIENT_CLOSED_REQUEST_STATUS
+            return _JSONResponse({"detail": "client disconnected"}, status_code=_CLIENT_CLOSED_REQUEST_STATUS)
         finally:
             if heavy:
                 activity.end_image_op(path)
             elapsed = time.perf_counter() - start
             try:
-                threshold = float(os.getenv("ODYSSEUS_SLOW_REQUEST_LOG_SECONDS", "0.75") or "0.75")
+                threshold = float(os.getenv("ODYSSEUS_SLOW_REQUEST_LOG_SECONDS", str(_DEFAULT_SLOW_REQUEST_LOG_SECONDS)) or str(_DEFAULT_SLOW_REQUEST_LOG_SECONDS))
             except Exception:
-                threshold = 0.75
+                threshold = _DEFAULT_SLOW_REQUEST_LOG_SECONDS
             if elapsed >= threshold:
                 logging.getLogger("app.slow_request").warning(
                     "slow_request method=%s path=%s status=%s elapsed=%.3fs",
@@ -484,7 +508,7 @@ if AUTH_ENABLED:
             if auth_header.startswith("Bearer ody_"):
                 raw_token = auth_header[7:]
                 # Sanity check: tokens are "ody_" + 43 chars of base64
-                if len(raw_token) < 12 or len(raw_token) > 100:
+                if len(raw_token) < _API_TOKEN_MIN_CHARS or len(raw_token) > _API_TOKEN_MAX_CHARS:
                     return JSONResponse(status_code=401, content={"error": "Invalid API token"})
                 prefix = raw_token[:8]
                 try:
@@ -1286,7 +1310,7 @@ async def _startup_event():
         purge_incognito_sessions(
             startup_mode=True,
             session_manager=session_manager,
-            limit=500,
+            limit=_STARTUP_INCOGNITO_PURGE_LIMIT,
         )
     except Exception as e:
         logger.debug("Incognito purge skipped (%s)", type(e).__name__)
@@ -1366,7 +1390,7 @@ async def _startup_event():
                 )
                 for url in urls:
                     try:
-                        async with httpx.AsyncClient(timeout=5.0) as client:
+                        async with httpx.AsyncClient(timeout=_WARMUP_REQUEST_TIMEOUT_SECONDS) as client:
                             await client.get(url)
                         logger.info(f"Warmup ping OK: {url}")
                     except Exception as e:
@@ -1386,7 +1410,7 @@ async def _startup_event():
         async def _keepalive_loop():
             while True:
                 try:
-                    await asyncio.sleep(60)
+                    await asyncio.sleep(_MODEL_KEEPALIVE_INTERVAL_SECONDS)
                     await _warmup_endpoints()
                 except Exception as e:
                     logger.warning(f"Keepalive loop error: {e}")
@@ -1488,12 +1512,12 @@ async def _startup_event():
     async def _null_owner_sweep_loop():
         while True:
             try:
-                await asyncio.sleep(3600)
+                await asyncio.sleep(_NULL_OWNER_SWEEP_INTERVAL_SECONDS)
                 from core.database import _migrate_assign_legacy_owner
                 await asyncio.to_thread(_migrate_assign_legacy_owner)
             except Exception as e:
                 logger.debug(f"Null-owner sweep skipped: {e}")
-                await asyncio.sleep(3600)
+                await asyncio.sleep(_NULL_OWNER_SWEEP_INTERVAL_SECONDS)
 
     _startup_tasks.append(asyncio.create_task(_null_owner_sweep_loop()))
 
@@ -1592,7 +1616,7 @@ if __name__ == "__main__":
         host=bind_host,
         port=bind_port,
         log_level="info",
-        timeout_graceful_shutdown=int(os.getenv("ODYSSEUS_GRACEFUL_SHUTDOWN_TIMEOUT", "900") or 900),
+        timeout_graceful_shutdown=int(os.getenv("ODYSSEUS_GRACEFUL_SHUTDOWN_TIMEOUT", str(_DEFAULT_GRACEFUL_SHUTDOWN_SECONDS)) or _DEFAULT_GRACEFUL_SHUTDOWN_SECONDS),
     )
     server = uvicorn.Server(config)
 
