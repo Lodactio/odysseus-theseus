@@ -359,7 +359,7 @@ export const SETTINGS_PANELS = Object.freeze([
         id: 'agent-limits',
         label: 'Agent limits and approval',
         description: 'Tool call limit, steps per message, artifact nudges, tool output limit, unknown context window and tool approval.',
-        keywords: ['agent', 'tool call limit', 'max steps', 'rounds', 'approval', 'tool approval', 'permissions', 'yolo', 'nudges', 'tool output', 'output limit', 'context', 'context window', 'unknown context', 'num_ctx'],
+        keywords: ['agent', 'tool call limit', 'max steps', 'rounds', 'approval', 'tool approval', 'permissions', 'yolo', 'nudges', 'tool output', 'output limit', 'context', 'context window', 'unknown context', 'num_ctx', 'max output', 'reasoning', 'reserve', 'thinking'],
       },
       {
         id: 'timeouts',

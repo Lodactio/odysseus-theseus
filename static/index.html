@@ -2634,6 +2634,14 @@
                 <input id="set-agentArtifactNudges" type="text" inputmode="numeric" placeholder="3" class="settings-select" title="How many times the agent is told to finish a file it promised but has not written. 0 turns the nudges off.">
               </div>
               <div class="settings-row">
+                <label class="settings-label" for="set-defaultMaxOutputTokens">Max output when unreported (tokens)</label>
+                <input id="set-defaultMaxOutputTokens" type="text" inputmode="numeric" placeholder="32768" class="settings-select" title="Reply size when nothing else sets one and the model does not report its own maximum. A reported maximum always wins.">
+              </div>
+              <div class="settings-row">
+                <label class="settings-label" for="set-reasoningTokenReserve">Reasoning reserve (tokens)</label>
+                <input id="set-reasoningTokenReserve" type="text" inputmode="numeric" placeholder="8192" class="settings-select" title="Extra output room added to every budget so a reasoning model can think and still answer. 0 turns it off.">
+              </div>
+              <div class="settings-row">
                 <label class="settings-label" for="set-toolOutputMaxChars">Tool output limit (characters)</label>
                 <input id="set-toolOutputMaxChars" type="text" inputmode="numeric" placeholder="0 = scale with model" class="settings-select" title="Most characters of one tool result sent back to the model. 0 scales with the model's context window (2%, at least 10,000).">
               </div>

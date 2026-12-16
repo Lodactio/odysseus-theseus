@@ -2,6 +2,7 @@ from pathlib import Path
 
 from src import ai_interaction
 from src import document_processor as dp
+from src.llm_timeouts import background_llm_timeout
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -80,7 +81,9 @@ def test_vision_analysis_uses_owner_scoped_primary_and_fallback(monkeypatch, tmp
         "http://primary.test/chat/completions",
         "vision-primary",
         {"X-Test": "1"},
-        120,
+        # The 120 s vision timeout is now the floor of the background LLM
+        # timeout setting (180 s by default).
+        background_llm_timeout(120, "http://primary.test/chat/completions"),
     )
 
 

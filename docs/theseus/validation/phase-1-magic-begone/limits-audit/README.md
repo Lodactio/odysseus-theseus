@@ -1,6 +1,6 @@
 # Limits audit: which hardcoded limits depend on the model
 
-**Date:** 2026-12-16. **Status:** proposal for the owner's review. No code has changed yet.
+**Date:** 2026-12-16. **Status:** steps 1 to 6 implemented (the owner chose all six; unknown context defaults to 32,768 with an Auto slider). Step 7 is open.
 
 ## Why
 

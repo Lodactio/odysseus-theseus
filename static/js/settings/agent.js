@@ -13,6 +13,8 @@ export async function initAgentSettings() {
   var supInput = el('set-agentSupervisorLadder');
   var approvalModeInput = el('set-toolApprovalMode');
   var nudgesInput = el('set-agentArtifactNudges');
+  var maxOutputInput = el('set-defaultMaxOutputTokens');
+  var reserveInput = el('set-reasoningTokenReserve');
   var toolOutputInput = el('set-toolOutputMaxChars');
   var unknownCtxInput = el('set-unknownContextWindow');
   // Slider in powers of two (2^11 = 2,048 to 2^21 = 2,097,152 tokens); the
@@ -33,6 +35,8 @@ export async function initAgentSettings() {
     if (settings.agent_max_tool_calls) toolsInput.value = settings.agent_max_tool_calls;
     if (roundsInput && settings.agent_max_rounds) roundsInput.value = settings.agent_max_rounds;
     if (nudgesInput && settings.agent_artifact_completion_nudges != null) nudgesInput.value = settings.agent_artifact_completion_nudges;
+    if (maxOutputInput && settings.default_max_output_tokens != null) maxOutputInput.value = settings.default_max_output_tokens;
+    if (reserveInput && settings.reasoning_token_reserve != null) reserveInput.value = settings.reasoning_token_reserve;
     // 0 (scale with the model) shows as the placeholder.
     if (toolOutputInput && settings.tool_output_max_chars) toolOutputInput.value = settings.tool_output_max_chars;
     if (unknownCtxInput && settings.unknown_context_window) unknownCtxInput.value = settings.unknown_context_window;
@@ -75,6 +79,16 @@ export async function initAgentSettings() {
       nudgesInput.value = nudges;
       payload.agent_artifact_completion_nudges = nudges;
     }
+    if (maxOutputInput) {
+      var maxOut = clampInt(maxOutputInput.value, 1, Number.MAX_SAFE_INTEGER, 32768);
+      maxOutputInput.value = maxOut;
+      payload.default_max_output_tokens = maxOut;
+    }
+    if (reserveInput) {
+      var reserve = clampInt(reserveInput.value, 0, Number.MAX_SAFE_INTEGER, 8192);
+      reserveInput.value = reserve;
+      payload.reasoning_token_reserve = reserve;
+    }
     if (toolOutputInput) {
       // 0 scales with the model; the server raises small explicit values to 1000.
       var outChars = clampInt(toolOutputInput.value, 0, Number.MAX_SAFE_INTEGER, 0);
@@ -107,6 +121,8 @@ export async function initAgentSettings() {
   if (supInput) supInput.addEventListener('change', save);
   if (approvalModeInput) approvalModeInput.addEventListener('change', save);
   if (nudgesInput) nudgesInput.addEventListener('change', save);
+  if (maxOutputInput) maxOutputInput.addEventListener('change', save);
+  if (reserveInput) reserveInput.addEventListener('change', save);
   if (toolOutputInput) toolOutputInput.addEventListener('change', save);
   if (unknownCtxInput) unknownCtxInput.addEventListener('change', save);
   if (unknownCtxRange && unknownCtxInput) {
