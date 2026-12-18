@@ -49,3 +49,29 @@ Basis: user-supplied Agent Skill Evaluation Rubric (ten 0–10 criteria, equal w
 
 ## Not assessed at runtime
 Skill discovery, comparative output quality, tool permissions across hosts, token counts, and real-repository execution have not been measured. The acceptance cases are designed, not executed. No changes were made to Gameflix or the user's Library. The proposed names, decomposition and scores are author decisions; change them to suit the target harness. The source rubric is a qualitative assessment standard, not a published performance metric.
+
+## Version 1.1 addendum: Magic Begone
+
+An independent auditor applied the same ten-criterion Agent Skill Evaluation Rubric to the archived v1.0 Magic Begone and final v1.1 wording. The original table above is retained as historical evidence; its original Magic score (91) was a different static assessment. Compare the following paired judgments, not the earlier author's scores.
+
+| Criterion | v1.0 | v1.1 | Independent rationale |
+|---|---:|---:|---|
+| Metadata and packaging | 9 | 9 | Valid frontmatter; name and description within limits; installation untested. |
+| Discoverability | 8 | 9 | Adds hunt language and domain, operational and presentation scope; negative trigger for ordinary feature work. |
+| Scope | 9 | 9 | Scoped audit or authorized repair only. |
+| Domain value | 8 | 9 | Broad literal/contract taxonomy, semantic grouping and remedies beyond named constants. |
+| Operational clarity | 8 | 9 | Coverage accounting, trace process and explicit handling of unavailable evidence. |
+| Context economy | 9 | 9 | Final draft tightened to 648 whitespace-delimited words; added checklist earns the footprint. |
+| Calibrated freedom | 8 | 9 | Multiple remediation strategies; distinguish coincidental equality from semantic identity. |
+| Output contract | 8 | 9 | Grouped findings, ownership, coverage, redaction, evidence and priorities. |
+| Robustness and portability | 8 | 9 | Source authority, generated/vendor handling, independent deployments and compatibility. |
+| Validation and testability | 7 | 8 | Category gate, comparable scans and actual test reporting; limited runtime evidence. |
+| **Total** | **82** | **89** | Equal-weight qualitative judgments, not measured improvement. |
+
+Auditor recommendations were incorporated: explicitly account for unavailable evidence, and instruct the agent to run feasible behavior/contract tests and report commands/results or skipped checks. Rechecked final source: 648 words, 42 lines, 5,455 bytes, valid name/description (12/377 characters). v1.0: 414 words, 26 lines, 3,293 bytes. The other seven skills are unchanged.
+
+### Independent fixture exercise (executed)
+
+A separate agent was given the expanded draft and a six-file synthetic fixture (Python worker/settings, TypeScript client, CSS, JSON config and README) and asked for an audit-only hunt. It inspected all six files using Python AST, JSON parsing and source review, and returned grouped findings without modifying files. It identified three clear FIX groups: bypassed retry constant, likely status/event contract mismatch and repeated bypass of an existing CSS accent token. It also flagged mixed result types and undocumented sentinel, ambiguous positional Boolean flags, external queue/ID contracts, and a timeout with implicit units. It retained obvious zero, standard inch/mm conversion and named deployment settings, and declined to merge two independently owned timeouts merely because their durations matched. It noted missing tests, schema and send implementation.
+
+This was one explicit skill-use exercise on a small fixture, before final wording compression. It was not a real-repository repair, automatic discovery/negative-trigger test, installed-skill test, or controlled skill-enabled/disabled benchmark. The additional acceptance cases are designed, not independently executed.
