@@ -1460,12 +1460,22 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
             "tool_output_store_ttl_minutes": (5, 10080),
             "task_webhook_queue_max": (0, 100),
             "task_webhook_debounce_seconds": (0, 3600),
+            "task_webhook_payload_max_chars": (0, 1_048_576),
+            "task_precheck_timeout_seconds": (1, 3600),
+            "handoff_max_tokens": (1000, 1_000_000),
+            "savepoint_keep_per_session": (1, 10000),
+            "savepoint_git_timeout_seconds": (1, 3600),
+            "db_migration_backups_keep": (0, 100),
         }
         _FLOAT_RANGES = {
             "local_llm_timeout_multiplier": (1.0, 10.0),
             "llm_retry_base_delay_seconds": (0.0, 600.0),
             "llm_retry_max_delay_seconds": (0.0, 600.0),
             "llm_rate_limit_retry_delay_seconds": (0.0, 600.0),
+            "handoff_window_fraction": (0.05, 0.90),
+            "handoff_reserve_fraction": (0.0, 0.90),
+            "savepoint_max_file_mb": (0.01, 2048.0),
+            "savepoint_max_total_mb": (1.0, 102400.0),
         }
         _VALID_VALUES = {
             "tool_approval_mode": {"ask", "off"},

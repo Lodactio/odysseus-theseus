@@ -861,14 +861,21 @@ def _external_execution_bridge(
 
 
 async def _stream_agent_with_execution_bridge(bridge, *args, **kwargs):
-    with bind_turn_contract(kwargs.get("turn_contract")):
-        if bridge is None:
-            async for chunk in stream_agent_loop(*args, **kwargs):
-                yield chunk
-            return
-        with bind_execution_bridge(bridge):
-            async for chunk in stream_agent_loop(*args, **kwargs):
-                yield chunk
+    # Workspace savepoints (off by default): git snapshots at turn start/end on
+    # a private ref, so the turn's change set can be listed and undone.
+    from src.agent_runtime.savepoints import begin_agent_turn, end_agent_turn
+    savepoint = await begin_agent_turn(kwargs, bridged=bridge is not None)
+    try:
+        with bind_turn_contract(kwargs.get("turn_contract")):
+            if bridge is None:
+                async for chunk in stream_agent_loop(*args, **kwargs):
+                    yield chunk
+                return
+            with bind_execution_bridge(bridge):
+                async for chunk in stream_agent_loop(*args, **kwargs):
+                    yield chunk
+    finally:
+        end_agent_turn(savepoint)
 
 
 def _should_detach_chat_stream(

@@ -196,6 +196,8 @@ class TaskCreate(BaseModel):
     then_task_id: Optional[str] = None            # chain: run this task after success
     notifications_enabled: Optional[bool] = None  # None lets action-specific defaults apply
     character_id: Optional[str] = None             # built-in persona id (PERSONAS) — biases output voice
+    webhook_pass_payload: Optional[bool] = None    # pass the webhook body to the run as untrusted data
+    precheck_command: Optional[str] = None         # pre-run check (admin only): exit 0 runs, 2 skips
 
 
 class TaskUpdate(BaseModel):
@@ -217,6 +219,8 @@ class TaskUpdate(BaseModel):
     then_task_id: Optional[str] = None
     notifications_enabled: Optional[bool] = None
     character_id: Optional[str] = None
+    webhook_pass_payload: Optional[bool] = None
+    precheck_command: Optional[str] = None         # "" clears the check
 
 
 def _display_task_name(t: ScheduledTask) -> str:
@@ -256,6 +260,8 @@ def _task_to_dict(t: ScheduledTask, include_last_run_result: bool = False) -> di
         "then_task_id": t.then_task_id,
         "notifications_enabled": bool(getattr(t, "notifications_enabled", True)),
         "webhook_token": t.webhook_token if (t.trigger_type or "schedule") == "webhook" else None,
+        "webhook_pass_payload": bool(getattr(t, "webhook_pass_payload", False)),
+        "precheck_command": getattr(t, "precheck_command", None),
         "created_at": t.created_at.isoformat() + "Z" if t.created_at else None,
         "updated_at": t.updated_at.isoformat() + "Z" if t.updated_at else None,
     }
@@ -505,6 +511,25 @@ def setup_task_routes(task_scheduler) -> APIRouter:
         if is_admin_only_task_action(task_type, action) and not _is_admin(user):
             raise HTTPException(403, f"Action '{action}' requires admin privileges")
 
+    def _precheck_fields(request, user: str | None, command: Optional[str]) -> tuple:
+        """(command, sealed authority) for a pre-run check; (None, None) clears it."""
+        from src import task_precheck
+        try:
+            normalized = task_precheck.normalize_command(command)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+        if normalized is None:
+            return None, None
+        # Same policy as shell task actions: admins (or auth off) only.
+        if not _is_admin(user):
+            raise HTTPException(403, "Pre-run checks require admin privileges")
+        sealed = task_precheck.seal(
+            lambda prompt, task_type, action: _seal_request_task_authority(
+                request, prompt, task_type, action, user),
+            normalized,
+        )
+        return normalized, sealed
+
     def _validate_then_task_id(db, then_task_id: Optional[str], user: Optional[str], current_task_id: Optional[str] = None) -> Optional[str]:
         target_id = (then_task_id or "").strip()
         if not target_id:
@@ -532,6 +557,7 @@ def setup_task_routes(task_scheduler) -> APIRouter:
         # uses subprocess.run(shell=True) and ssh_command / run_script run
         # arbitrary commands.
         _require_admin_for_task_action(user, req.task_type, req.action)
+        precheck_command, precheck_authority = _precheck_fields(request, user, req.precheck_command)
         if req.model:
             from src.model_policy import require_model_allowed_for_owner
             require_model_allowed_for_owner(
@@ -634,6 +660,9 @@ def setup_task_routes(task_scheduler) -> APIRouter:
                 webhook_token=webhook_token,
                 notifications_enabled=notifications_enabled,
                 character_id=(req.character_id or None),
+                webhook_pass_payload=bool(req.webhook_pass_payload),
+                precheck_command=precheck_command,
+                precheck_authority_json=precheck_authority,
             )
             db.add(task)
             db.commit()
@@ -838,6 +867,11 @@ def setup_task_routes(task_scheduler) -> APIRouter:
             if any(value is not None for value in (req.prompt, req.task_type, req.action)):
                 task.request_authority_json = _seal_request_task_authority(
                     request, task.prompt, task.task_type, task.action, user)
+            if req.precheck_command is not None:
+                task.precheck_command, task.precheck_authority_json = _precheck_fields(
+                    request, user, req.precheck_command)
+            if req.webhook_pass_payload is not None:
+                task.webhook_pass_payload = bool(req.webhook_pass_payload)
             if req.output_target is not None:
                 task.output_target = req.output_target
             if req.model is not None:
@@ -1216,8 +1250,9 @@ def setup_task_routes(task_scheduler) -> APIRouter:
         the debounce window answers 200 {duplicate: true}. 409 remains only
         when queueing is turned off (task_webhook_queue_max = 0).
 
-        The body is read (size-capped) only to dedupe deliveries; tasks have
-        no trigger-input field, so it is not passed to the run."""
+        The body is read (size-capped) to dedupe deliveries. When the task
+        has webhook_pass_payload on, it is also passed to the run as
+        untrusted data (capped at task_webhook_payload_max_chars)."""
         db = SessionLocal()
         try:
             task = db.query(ScheduledTask).filter(
@@ -1227,6 +1262,7 @@ def setup_task_routes(task_scheduler) -> APIRouter:
             ).first()
             if not task:
                 raise HTTPException(404, "Not found")
+            pass_payload = bool(getattr(task, "webhook_pass_payload", False))
             if (
                 is_admin_only_task_action(task.task_type, task.action)
                 and not owner_has_admin_task_privileges(task.owner)
@@ -1245,8 +1281,13 @@ def setup_task_routes(task_scheduler) -> APIRouter:
             headers = request.headers
         else:  # direct calls (tests, internal callers)
             body, headers = b"", {}
-        offer = await task_scheduler.trigger_from_webhook(
-            task_id, wq.dedupe_key(headers, body))
+        payload = wq.payload_text(body) if pass_payload else None
+        if payload:
+            offer = await task_scheduler.trigger_from_webhook(
+                task_id, wq.dedupe_key(headers, body), payload=payload)
+        else:
+            offer = await task_scheduler.trigger_from_webhook(
+                task_id, wq.dedupe_key(headers, body))
         if offer.status == wq.BUSY:
             raise HTTPException(409, "Task is already running")
         if offer.status == wq.DUPLICATE:

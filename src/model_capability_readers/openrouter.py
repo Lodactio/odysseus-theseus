@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from dataclasses import replace
 from typing import Any
 
 from src import model_capabilities as mc
@@ -166,6 +167,14 @@ def record_from_model(
             endpoint_id=endpoint_id,
             base_url=base_url,
         )
+        # Keep the reported limits: an entry without modality data still
+        # states its context window and max output.
+        limits = _limits_from_model(raw)
+        if fallback is not None and limits:
+            fallback = replace(
+                fallback,
+                capability=replace(fallback.capability, limits=mc._normalize_limits(limits)),
+            )
         return fallback
 
     capability = build_capability(

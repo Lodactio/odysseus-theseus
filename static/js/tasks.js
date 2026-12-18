@@ -1355,6 +1355,9 @@ function _showForm(existing, initTaskType, initTriggerType) {
         <option value="">None</option>
       </select>
 
+      <label class="task-form-label">Pre-run check <span style="opacity:0.5;font-weight:normal;font-size:10px;">(optional, admin only — shell command; exit 0 runs, exit 2 skips)</span></label>
+      <input type="text" id="task-form-precheck" class="task-form-input" placeholder="e.g. ./has-new-items.sh" />
+
       <label class="task-form-notif-toggle">
         <input type="checkbox" id="task-form-notif" ${existing && existing.notifications_enabled === false ? '' : 'checked'}>
         <span class="task-form-notif-switch" aria-hidden="true"></span>
@@ -1371,6 +1374,10 @@ function _showForm(existing, initTaskType, initTriggerType) {
     </div>
     </div>
   `;
+
+  // Set as a property: shell commands often contain quotes.
+  const precheckInput = document.getElementById('task-form-precheck');
+  if (precheckInput) precheckInput.value = existing?.precheck_command || '';
 
   // --- Task type toggle ---
   let taskType = curTaskType;
@@ -1584,6 +1591,11 @@ function _showForm(existing, initTaskType, initTriggerType) {
         }
       });
     } else if (triggerType === 'webhook') {
+      const passPayloadHtml = `
+          <label style="display:flex;gap:6px;align-items:center;font-size:11px;margin-top:6px;">
+            <input type="checkbox" id="task-form-webhook-payload" ${existing?.webhook_pass_payload ? 'checked' : ''}>
+            Pass the request body to the task (as untrusted data)
+          </label>`;
       if (existing?.webhook_token) {
         const url = `${API_BASE}/api/tasks/${existing.id}/webhook/${existing.webhook_token}`;
         triggerOpts.innerHTML = `
@@ -1593,13 +1605,14 @@ function _showForm(existing, initTaskType, initTriggerType) {
             <button class="task-btn" id="task-form-webhook-copy" style="white-space:nowrap;">Copy</button>
           </div>
           <div style="font-size:10px;opacity:0.4;margin-top:4px;">POST this URL from any external service to trigger the task. No auth needed.</div>
+          ${passPayloadHtml}
         `;
         document.getElementById('task-form-webhook-copy')?.addEventListener('click', () => {
           navigator.clipboard.writeText(url);
           if (uiModule) uiModule.showToast('Copied');
         });
       } else {
-        triggerOpts.innerHTML = '<div style="font-size:11px;opacity:0.5;margin-top:4px;">Webhook URL will be generated when the task is saved.</div>';
+        triggerOpts.innerHTML = '<div style="font-size:11px;opacity:0.5;margin-top:4px;">Webhook URL will be generated when the task is saved.</div>' + passPayloadHtml;
       }
     }
   }
@@ -1799,6 +1812,13 @@ function _showForm(existing, initTaskType, initTriggerType) {
     // Notifications toggle — defaults to true if absent.
     const notifEl = document.getElementById('task-form-notif');
     if (notifEl) payload.notifications_enabled = !!notifEl.checked;
+
+    // Webhook body opt-in and pre-run check. The check is sent only when it
+    // changed, so saving other fields does not re-authorize it.
+    const payloadEl = document.getElementById('task-form-webhook-payload');
+    if (triggerType === 'webhook' && payloadEl) payload.webhook_pass_payload = !!payloadEl.checked;
+    const precheckVal = (document.getElementById('task-form-precheck')?.value || '').trim();
+    if (precheckVal !== (existing?.precheck_command || '')) payload.precheck_command = precheckVal;
 
     // Task type specifics
     if (taskType === 'llm' || taskType === 'research') {

@@ -26255,6 +26255,7 @@ async def stream_agent_loop(
             "action",
             "ui_event",
             "diff",
+            "mcp_ui",
         ):
             if key in approved_result:
                 approved_event[key] = approved_result[key]
@@ -31270,9 +31271,15 @@ async def stream_agent_loop(
                     and get_setting("agent_verifier_subagent", False)):
                 # Brief "working" indicator while the verifier runs.
                 yield f'data: {json.dumps({"type": "agent_step", "round": round_num})}\n\n'
+                # With workspace savepoints on, the verifier also sees what
+                # the turn changed on disk (start savepoint vs now), not only
+                # the tool record. "" when savepoints are off or unavailable.
+                from src.agent_runtime.savepoints import live_changeset_text_async
+                _verifier_changes = await live_changeset_text_async(session_id)
                 _vfail = await _run_verifier_subagent(
                     _verifier_instruction,
-                    _build_actions_snapshot(tool_events),
+                    (_verifier_changes + "\n\n" if _verifier_changes else "")
+                    + _build_actions_snapshot(tool_events),
                     endpoint_url=endpoint_url, model=model, headers=headers,
                 )
                 if _vfail:
@@ -34857,6 +34864,10 @@ async def stream_agent_loop(
             for k in ("image_url", "image_id", "image_prompt", "image_model", "image_size", "image_quality"):
                 if k in result:
                     tool_output_data[k] = result[k]
+            # MCP Apps view reference (ui:// uri, view resources, bounded
+            # structured content). Carried only; the frontend does not render it yet.
+            if isinstance(result.get("mcp_ui"), dict):
+                tool_output_data["mcp_ui"] = result["mcp_ui"]
             # Forward screenshots from browser tools (base64 images)
             if result.get("images"):
                 img = result["images"][0]
@@ -35735,6 +35746,8 @@ async def stream_agent_loop(
                 for ik in ("image_url", "image_prompt", "image_model", "image_size", "image_quality"):
                     if result.get(ik):
                         tool_event[ik] = result[ik]
+            if isinstance(result.get("mcp_ui"), dict):
+                tool_event["mcp_ui"] = result["mcp_ui"]
             if result.get("images"):
                 img = result["images"][0]
                 if isinstance(img, dict) and img.get("data") and img.get("mimeType"):

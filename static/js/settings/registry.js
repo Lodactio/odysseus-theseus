@@ -370,8 +370,8 @@ export const SETTINGS_PANELS = Object.freeze([
       {
         id: 'runtime',
         label: 'Runtime behaviour',
-        description: 'Live run replay buffer, kept tool output, webhook queueing, failover on invalid requests, prompt part size logging and per-turn context placement.',
-        keywords: ['replay', 'buffer', 'tool output', 'read_tool_output', 'webhook', 'queue', 'debounce', 'failover', 'fallback', 'prompt', 'cache', 'placement', 'memory', 'rag'],
+        description: 'Live run replay buffer, kept tool output, webhook queueing and payloads, pre-run checks, failover, prompt logging and placement, handoff sizing, model limit overrides, workspace savepoints and database backups.',
+        keywords: ['replay', 'buffer', 'tool output', 'read_tool_output', 'webhook', 'queue', 'debounce', 'payload', 'precheck', 'pre-run', 'failover', 'fallback', 'prompt', 'cache', 'placement', 'memory', 'rag', 'handoff', 'override', 'context window', 'unlock', 'savepoint', 'undo', 'git', 'backup', 'migration'],
       },
       {
         id: 'builtin-tools',

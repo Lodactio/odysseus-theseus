@@ -893,6 +893,13 @@ class ScheduledTask(TimestampMixin, Base):
     max_steps      = Column(Integer, nullable=True)       # max agent loop iterations (null=unlimited)
     email_results  = Column(Boolean, default=True)        # email results to character.email_to
     notifications_enabled = Column(Boolean, default=True) # per-task on/off for completion notifications
+    # Webhook trigger input: pass the (size-capped) request body to the run as
+    # untrusted data. Off by default so existing webhook tasks keep working.
+    webhook_pass_payload = Column(Boolean, default=False)
+    # Pre-run check: shell command run before the model; exit 0 runs, exit 2
+    # skips. Its sealed authority snapshot is kept apart from the prompt's.
+    precheck_command = Column(Text, nullable=True)
+    precheck_authority_json = Column(Text, nullable=True)
 
     session = relationship("Session", backref=backref("scheduled_tasks", cascade="save-update, merge"))
     then_task = relationship("ScheduledTask", remote_side=[id], foreign_keys=[then_task_id])
@@ -2534,6 +2541,20 @@ def _migrate_add_notifications_enabled():
             )
 
 
+def _migrate_add_task_trigger_input_and_precheck():
+    """Webhook payload opt-in and pre-run check columns on scheduled_tasks."""
+    with engine.begin() as conn:
+        added = _migration_add_columns(conn, "scheduled_tasks", {
+            "webhook_pass_payload": "BOOLEAN DEFAULT FALSE",
+            "precheck_command": "TEXT",
+            "precheck_authority_json": "TEXT",
+        })
+        if added:
+            logging.getLogger(__name__).info(
+                "Added trigger-input/pre-check columns to scheduled_tasks"
+            )
+
+
 def _migrate_add_crew_member_id():
     """Add crew_member_id column to sessions and scheduled_tasks tables if missing."""
     with engine.begin() as conn:
@@ -3102,6 +3123,7 @@ def init_db():
     _migrate_add_mcp_oauth_tokens_column()
     _migrate_add_task_v2_columns()
     _migrate_add_notifications_enabled()
+    _migrate_add_task_trigger_input_and_precheck()
     _migrate_drop_ping_notes_tasks()
     _migrate_add_crew_member_id()
     _migrate_add_assistant_columns()
@@ -3972,6 +3994,13 @@ def archive_session(session_id: str):
             db.commit()
             return True
     return False
+
+# Record migrations in a versioned ledger (schema_migrations), refuse to open
+# a database written by a newer build, back up before pending migrations and
+# stop startup on a failed one. Must run after every _migrate_* is defined.
+from core.migrations import install_ledger as _install_migration_ledger  # noqa: E402
+
+_install_migration_ledger(globals())
 
 # Initialize the database by creating all tables
 
