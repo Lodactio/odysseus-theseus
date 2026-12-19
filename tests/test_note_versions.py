@@ -518,16 +518,23 @@ def test_a_version_id_of_another_note_is_not_found(db, api):
 
 # --- versions go with the note ---
 
-def test_deleting_the_note_deletes_its_versions(db, api):
+def test_trashing_keeps_versions_until_the_note_is_purged(db, api):
     assert _plain_agent({"action": "update", "title": "Agent"})["exit_code"] == 0
     assert len(_versions(db)) == 1
     assert api("DELETE", f"/api/notes/{NOTE}").status_code == 200
+    # In the Trash, the history stays so a restore brings it back whole.
+    assert len(_versions(db)) == 1
+    assert api("DELETE", f"/api/notes/{NOTE}/purge").status_code == 200
     assert _versions(db) == []
 
 
-def test_the_agent_deleting_the_note_deletes_its_versions(db):
+def test_the_agent_deleting_the_note_keeps_versions_in_the_trash(db):
     assert _plain_agent({"action": "update", "title": "Agent"})["exit_code"] == 0
     assert _plain_agent({"action": "delete"})["exit_code"] == 0
+    assert len(_versions(db)) == 1
+    from core.note_trash import purge_expired
+    with db() as s:
+        assert purge_expired(s, settings={"note_trash_retention_days": 0}) == 1
     assert _versions(db) == []
 
 

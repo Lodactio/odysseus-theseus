@@ -1473,10 +1473,15 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
             "document_conversion_timeout_seconds": (5, 3600),
             "db_migration_backups_keep": (0, 100),
             "task_defer_minutes": (1, 1440),
+            "task_retry_max_attempts": (0, 10),  # 0 = no retries
+            "task_retry_base_seconds": (1, 86400),
+            "task_retry_max_seconds": (1, 86400),
+            "task_run_retention_days": (0, 36_500),  # 0 = keep forever
             "scheduled_research_max_rounds": (1, 20),
             "note_versions_max": (1, 10_000),
             "note_versions_max_chars": (1, 1_000_000_000),
             "note_version_max_age_days": (0, 36_500),  # 0 = no age limit
+            "note_trash_retention_days": (0, 36_500),  # 0 = delete at once
         }
         _FLOAT_RANGES = {
             "local_llm_timeout_multiplier": (1.0, 10.0),

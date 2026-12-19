@@ -439,9 +439,14 @@ async def test_removing_people_and_leaving_do_not_need_the_share_privilege(env):
     assert env.grants("n1") == []
 
 
-async def test_note_delete_removes_its_grants(env):
+async def test_note_delete_hides_the_note_and_purge_removes_its_grants(env):
     env.seed("n1", owner="alice", shares=[("bob", "edit")])
     assert (await env.call("DELETE", "/api/notes/n1", user="alice")).status_code == 200
+    # In the Trash the grants stay (a restore brings the note back shared),
+    # but the collaborator can no longer reach the note.
+    assert env.grants() == [("n1", "bob", "edit")]
+    assert (await env.call("GET", "/api/notes/n1", user="bob")).status_code == 404
+    assert (await env.call("DELETE", "/api/notes/n1/purge", user="alice")).status_code == 200
     assert env.grants() == []
 
 
@@ -1009,9 +1014,13 @@ def test_tool_prefix_prefers_own_note_over_a_shared_one(env):
     assert "mine" in env.tool("bob", action="get", id="abcd")["results"]
 
 
-def test_tool_delete_removes_grants(env):
+def test_tool_delete_trashes_and_purge_removes_grants(env):
     env.seed("n1", owner="alice", shares=[("bob", "view")])
-    assert "Deleted" in env.tool("alice", action="delete", id="n1")["response"]
+    assert "Trash" in env.tool("alice", action="delete", id="n1")["response"]
+    assert env.tool("bob", action="view", id="n1")["exit_code"] == 1
+    from core.note_trash import purge_expired
+    with env.factory() as db:
+        assert purge_expired(db, settings={"note_trash_retention_days": 0}) == 1
     assert env.grants() == []
 
 

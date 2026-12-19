@@ -1024,10 +1024,96 @@ def _parse_email_list_record(meta_b: bytes, raw_header: bytes | None) -> dict | 
             "is_flagged": "\\Flagged" in flags,
             "flags": flags,
             "has_attachments": has_attachments,
+            # Threading input for _email_index_upsert; popped before the
+            # list response by _email_attach_thread_fields.
+            "in_reply_to": str(msg.get("In-Reply-To", "") or ""),
+            "references": str(msg.get("References", "") or ""),
         }
     except Exception as e:
         logger.warning(f"Error parsing email index entry: {e}")
         return None
+
+
+def _email_thread_payload(owner: str, account_key: str, thread_id: str, message_id: str, limit: int) -> dict:
+    from src import email_threading as _et
+    rows: list = []
+    try:
+        conn = _sql3.connect(SCHEDULED_DB)
+        try:
+            if not thread_id:
+                thread_id = _et.thread_id_for(conn, owner or "", account_key, message_id) or ""
+            if thread_id:
+                rows = _et.thread_member_rows(conn, owner or "", account_key, thread_id, limit)
+        finally:
+            conn.close()
+    except Exception:
+        logger.debug("email thread read skipped", exc_info=True)
+    emails = []
+    for (uid, mid, subject, from_name, from_address, to_text, cc_text, date_iso, date_display,
+         date_epoch, size, flags, has_attachments, folder, in_reply_to) in rows:
+        flags = flags or ""
+        emails.append({
+            "uid": str(uid),
+            "message_id": (mid or "").strip(),
+            "in_reply_to": in_reply_to or "",
+            "subject": subject or "(no subject)",
+            "from_name": from_name or from_address or "",
+            "from_address": from_address or "",
+            "to": to_text or "",
+            "cc": cc_text or "",
+            "date": date_iso or "",
+            "date_display": date_display or "",
+            "date_epoch": float(date_epoch or 0),
+            "size": int(size or 0),
+            "is_read": "\\Seen" in flags,
+            "is_answered": "\\Answered" in flags,
+            "is_flagged": "\\Flagged" in flags,
+            "flags": flags,
+            "has_attachments": bool(has_attachments),
+            "folder": folder,
+            "thread_id": thread_id,
+        })
+    return {"thread_id": thread_id or None, "emails": emails, "total": len(emails)}
+
+
+def _email_thread_context_members(owner: str, account_id: str | None, message_id: str, limit: int) -> list[tuple[str, str]]:
+    """(folder, uid) of the other messages in ``message_id``'s thread, newest
+    first, one per Message-ID, for the AI reply context."""
+    mid = (message_id or "").strip()
+    if not mid or limit <= 0:
+        return []
+    payload = _email_thread_payload(owner, _account_cache_key(account_id, owner), "", mid, _MAX_PAGE_LIMIT)
+    out: list[tuple[str, str]] = []
+    seen = {mid}
+    for e in reversed(payload.get("emails") or []):
+        key = e.get("message_id") or f"{e.get('folder')}/{e.get('uid')}"
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append((e["folder"], e["uid"]))
+        if len(out) >= limit:
+            break
+    return out
+
+
+def _drop_unthreaded_index_rows(owner: str, account_id: str | None, rows: list) -> list:
+    """Leave out cached rows (``row[1]`` = Message-ID) that were indexed before
+    threading existed, so the caller refetches their headers once and links
+    them. Keeps every row if the thread table cannot be read."""
+    mids = [str(r[1] or "").strip() for r in rows if str(r[1] or "").strip()]
+    if not mids:
+        return rows
+    from src import email_threading as _et
+    try:
+        conn = _sql3.connect(SCHEDULED_DB)
+        try:
+            known = _et.linked_message_ids(conn, owner or "", _account_cache_key(account_id, owner), mids)
+        finally:
+            conn.close()
+    except Exception:
+        logger.debug("email thread backfill check skipped", exc_info=True)
+        return rows
+    return [r for r in rows if not str(r[1] or "").strip() or str(r[1]).strip() in known]
 
 
 def _email_index_rows(owner: str, account_id: str | None, folder: str, uids: list[str]) -> dict[str, dict]:
@@ -1051,6 +1137,7 @@ def _email_index_rows(owner: str, account_id: str | None, folder: str, uids: lis
     except Exception as e:
         logger.debug(f"email index read skipped: {e}")
         return {}
+    rows = _drop_unthreaded_index_rows(owner, account_id, rows)
     out: dict[str, dict] = {}
     for row in rows:
         uid, message_id, subject, from_name, from_address, to_text, cc_text, date_iso, date_display, date_epoch, size, flags, has_attachments = row
@@ -1149,6 +1236,7 @@ def _email_index_list(owner: str, account_id: str | None, folder: str, filter_: 
             "has_attachments": bool(has_attachments_raw),
             "folder": folder,
         })
+    _email_attach_thread_fields(owner, account_id, emails)
     return emails, total, (total_row or [None, None])[1]
 
 
@@ -1241,6 +1329,7 @@ def _email_index_search(owner: str, account_id: str | None, folder: str, query: 
             "has_attachments": bool(has_attachments),
             "folder": row_folder or folder,
         })
+    _email_attach_thread_fields(owner, account_id, emails)
     return emails, total, (total_row or [None, None])[1]
 
 
@@ -1387,10 +1476,64 @@ def _email_index_upsert(owner: str, account_id: str | None, folder: str, emails:
                 rows,
             )
             conn.commit()
+            _email_thread_link(conn, owner, account_id, emails)
         finally:
             conn.close()
     except Exception as e:
         logger.debug(f"email index write skipped: {e}")
+
+
+def _email_thread_settings() -> tuple[int, float]:
+    from src import email_threading as _et
+    try:
+        from src.settings import get_setting
+        max_refs = int(get_setting(_et.MAX_REFERENCES_SETTING, _et.DEFAULT_MAX_REFERENCES))
+        window = float(get_setting(_et.SUBJECT_WINDOW_DAYS_SETTING, _et.DEFAULT_SUBJECT_WINDOW_DAYS))
+    except Exception:
+        max_refs, window = _et.DEFAULT_MAX_REFERENCES, float(_et.DEFAULT_SUBJECT_WINDOW_DAYS)
+    return max(1, max_refs), max(0.0, window)
+
+
+def _email_thread_link(conn, owner: str, account_id: str | None, emails: list[dict]) -> None:
+    """Thread freshly indexed headers (src/email_threading.py). Best effort:
+    a failure never blocks the header index write."""
+    from src import email_threading as _et
+    try:
+        max_refs, window = _email_thread_settings()
+        _et.ensure_thread_ref_table(conn)
+        _et.link_messages(
+            conn, owner or "", _account_cache_key(account_id, owner), emails,
+            max_refs=max_refs, subject_window_days=window,
+        )
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        logger.debug("email thread link skipped", exc_info=True)
+
+
+def _email_attach_thread_fields(owner: str, account_id: str | None, emails: list[dict]) -> None:
+    """Add ``thread_id`` and ``thread_size`` to list rows (additive fields;
+    ``thread_id`` is None for a message with no Message-ID or not yet
+    threaded) and drop the raw threading headers from the response."""
+    for e in emails:
+        e.pop("in_reply_to", None)
+        e.pop("references", None)
+    ids = [(e.get("message_id") or "").strip() for e in emails if (e.get("message_id") or "").strip()]
+    info: dict = {}
+    if ids:
+        from src import email_threading as _et
+        try:
+            conn = _sql3.connect(SCHEDULED_DB)
+            try:
+                info = _et.thread_info(conn, owner or "", _account_cache_key(account_id, owner), ids)
+            finally:
+                conn.close()
+        except Exception:
+            logger.debug("email thread info skipped", exc_info=True)
+    for e in emails:
+        tid, size = info.get((e.get("message_id") or "").strip(), (None, 1))
+        e["thread_id"] = tid
+        e["thread_size"] = size
 
 
 def _email_index_update_flags(owner: str, account_id: str | None, folder: str, uid: str, flag: str, add: bool):
@@ -2959,6 +3102,7 @@ def setup_email_routes():
                 total = len(emails)
                 emails = emails[offset:offset + limit]
 
+            _email_attach_thread_fields(owner, account_id, emails)
             # Bulk-attach cached AI summaries by Message-ID so the frontend
             # can show them on hover (avoids a per-card round-trip).
             try:
@@ -3207,6 +3351,27 @@ def setup_email_routes():
                 len((result or {}).get("emails") or []), (result or {}).get("total"), elapsed_ms,
             )
         return result
+
+    @router.get("/thread")
+    def get_email_thread(
+        message_id: str | None = Query(None),
+        thread_id: str | None = Query(None),
+        account_id: str | None = Query(None),
+        limit: int = Query(_MAX_PAGE_LIMIT),
+        owner: str = Depends(require_email_read),
+    ):
+        """Every indexed message (headers only) of one conversation, across
+        folders, oldest first. Name it by ``thread_id`` (from /list) or by a
+        member's ``message_id``. Reads the local index only, no IMAP."""
+        if account_id:
+            _assert_owns_account(account_id, owner)
+        tid = (thread_id or "").strip()
+        mid = (message_id or "").strip()
+        if not tid and not mid:
+            raise HTTPException(400, "message_id or thread_id is required")
+        account_key = _account_cache_key(account_id, owner)
+        limit = max(1, min(int(limit or _MAX_PAGE_LIMIT), _MAX_PAGE_LIMIT))
+        return _email_thread_payload(owner, account_key, tid, mid, limit)
 
     @router.get("/unread-state")
     async def unread_state(
@@ -3886,6 +4051,7 @@ def setup_email_routes():
                 with _LIST_CACHE_LOCK:
                     if index_generation == _LIST_CACHE_GENERATION[0]:
                         _email_index_upsert(owner, account_id, effective_folder, fetched_emails)
+                _email_attach_thread_fields(owner, account_id, emails)
 
                 return {
                     "emails": emails,
@@ -7184,6 +7350,11 @@ def setup_email_routes():
             if not fast_reply:
                 try:
                     from_addr_for_ctx = email.utils.parseaddr(to or "")[1]
+                    # Conversation members from the thread index (any
+                    # folder, including the user's own Sent replies).
+                    thread_members = await asyncio.to_thread(
+                        _email_thread_context_members, owner, account_id, message_id, _REPLY_CONTEXT_LIMIT,
+                    )
                     referenced = await asyncio.to_thread(_fetch_sender_thread_context,
                         sender_addr=from_addr_for_ctx,
                         exclude_uid=source_uid,
@@ -7191,7 +7362,9 @@ def setup_email_routes():
                         limit=_REPLY_CONTEXT_LIMIT,
                         max_chars_per_email=email_input_chars(_CONTEXT_MAX_CHARS_PER_EMAIL, reply_context_tokens),
                         max_attachment_chars=email_input_chars(_CONTEXT_MAX_ATTACHMENT_CHARS, reply_context_tokens),
+                        account_id=account_id,
                         owner=owner,
+                        thread_members=thread_members,
                     )
                 except Exception as _e:
                     logger.warning(f"sender-thread-context failed: {_e}")

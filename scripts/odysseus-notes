@@ -62,7 +62,7 @@ def _serialize(n: "Note") -> dict:
 def cmd_list(args):
     db = SessionLocal()
     try:
-        q = db.query(Note)
+        q = db.query(Note).filter(Note.deleted_at.is_(None))
         if not args.archived:
             q = q.filter(Note.archived == False)  # noqa: E712
         q = filter_by_tag(q, Note.label, args.label)
@@ -78,7 +78,7 @@ def cmd_show(args):
     db = SessionLocal()
     try:
         n = db.get(Note, args.id)
-        if not n:
+        if not n or n.deleted_at is not None:
             fail(f"no note with id {args.id!r}")
         emit(_serialize(n), args)
     finally:
@@ -90,7 +90,8 @@ def cmd_search(args):
     try:
         like = f"%{args.query}%"
         rows = db.query(Note).filter(
-            (Note.title.ilike(like)) | (Note.content.ilike(like))
+            (Note.title.ilike(like)) | (Note.content.ilike(like)),
+            Note.deleted_at.is_(None),
         ).order_by(Note.updated_at.desc()).limit(args.limit).all()
         emit([_serialize(n) for n in rows], args)
     finally:
@@ -126,12 +127,13 @@ def cmd_delete(args):
     db = SessionLocal()
     try:
         n = db.get(Note, args.id)
-        if not n:
+        if not n or n.deleted_at is not None:
             fail(f"no note with id {args.id!r}")
         snap = _serialize(n)
-        db.delete(n)
+        from core.note_trash import trash_note
+        trashed = trash_note(db, n)  # to the Trash, or gone when retention is 0
         db.commit()
-        emit({"ok": True, "deleted": snap}, args)
+        emit({"ok": True, "deleted": snap, "trashed": trashed}, args)
     finally:
         db.close()
 

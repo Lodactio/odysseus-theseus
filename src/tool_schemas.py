@@ -1090,14 +1090,14 @@ FUNCTION_TOOL_SCHEMAS = [
         "type": "function",
         "function": {
             "name": "manage_notes",
-            "description": "Saved notes/checklists only; no tools for word definitions like musical note or pinned; tagged/archive lists use action=list+label/archived; archive uses update. Use get (alias view) only with an explicit note id when you need the full body; it lists checklist items as `[x] i: text` with the index toggle_item takes. Search is only for saved-note title/topic lookup. IMPORTANT: For to-do lists / checklists, set note_type='checklist' and pass the items as the `checklist_items` array — do NOT serialize them into `content` as plain text. For freeform notes, use note_type='note' and put the body in `content`. `due_date` accepts natural language like 'tomorrow at 9am' (parsed in the user's timezone) and fires a notification — do not also create a calendar event for the same reminder. Delete only when the user explicitly says delete.",
+            "description": "Saved notes/checklists only; no tools for word definitions like musical note or pinned; tagged/archive lists use action=list+label/archived; archive uses update. Use get (alias view) only with an explicit note id when you need the full body; it lists checklist items as `[x] i: text` with the index toggle_item takes. Search is only for saved-note title/topic lookup. IMPORTANT: For to-do lists / checklists, set note_type='checklist' and pass the items as the `checklist_items` array — do NOT serialize them into `content` as plain text. For freeform notes, use note_type='note' and put the body in `content`. `due_date` accepts natural language like 'tomorrow at 9am' (parsed in the user's timezone) and fires a notification — do not also create a calendar event for the same reminder. Delete only when the user explicitly says delete; delete moves the note to the Trash, and restore (with its id) brings it back.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "action": {"type": "string",
-                               "enum": ["list", "search", "view", "add", "update", "delete", "toggle_item", "get"],
+                               "enum": ["list", "search", "view", "add", "update", "delete", "restore", "toggle_item", "get"],
                                "description": "The action to perform. list and get show who a note is shared with; sharing itself is changed by the user in the Notes window, not by this tool"},
-                    "id": {"type": "string", "description": "Note id (for get/update/delete/toggle_item); 8-char prefix is fine"},
+                    "id": {"type": "string", "description": "Note id (for get/update/delete/restore/toggle_item); 8-char prefix is fine"},
                     "note_id": {"type": "string", "description": "Alias for id; accepted for view/update/delete/toggle_item when the model emits note_id"},
                     "query": {"type": "string", "description": "Search text for action='search'"},
                     "title": {"type": "string", "description": "Note title (for add/update, or exact-title delete when no id is available)"},

@@ -26,10 +26,11 @@ def _request(*, api_token=False, scopes=None, owner="alice", current_user=None):
     )
 
 
-# Exhaustive capability matrix for all 60 routes in routes/email/email_routes.py.
+# Exhaustive capability matrix for all 61 routes in routes/email/email_routes.py.
 # Any new or modified route not listed here causes test_all_60_email_routes_explicitly_bound to fail.
 EXPECTED_EMAIL_ROUTE_DEPS = {
     ("GET", "/api/email/list"): email_helpers.require_email_read,
+    ("GET", "/api/email/thread"): email_helpers.require_email_read,
     ("GET", "/api/email/unread-state"): email_helpers.require_email_read,
     ("POST", "/api/email/{uid}/unflag-spam"): email_helpers.require_email_browser_session,
     ("GET", "/api/email/unsubscribe/scan"): email_helpers.require_email_read,
@@ -116,7 +117,7 @@ def test_all_60_email_routes_explicitly_bound(monkeypatch):
                     break
             observed[(method, route.path)] = owner_dep
 
-    assert len(observed) == 60
+    assert len(observed) == 61
     assert set(observed.keys()) == set(EXPECTED_EMAIL_ROUTE_DEPS.keys())
     for key, expected in EXPECTED_EMAIL_ROUTE_DEPS.items():
         assert observed[key] is expected, f"Mismatch for {key}: got {observed[key]}, expected {expected}"

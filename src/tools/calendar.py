@@ -421,6 +421,7 @@ async def do_manage_calendar(
         existing_q = db.query(Note).filter(
             Note.archived == False,  # noqa: E712
             Note.due_date == due_date,
+            Note.deleted_at.is_(None),
         )
         if owner is not None:
             existing_q = existing_q.filter(Note.owner == owner)

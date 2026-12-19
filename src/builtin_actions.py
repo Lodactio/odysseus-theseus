@@ -2119,7 +2119,7 @@ async def action_daily_brief(owner: str, **kwargs) -> Tuple[str, bool]:
             events = ev_q.all()
             events.sort(key=_daily_brief_local_start)
             # ----- Notes: pinned + non-archived todos with at least one undone item -----
-            n_q = db.query(Note).filter(Note.archived == False)  # noqa: E712
+            n_q = db.query(Note).filter(Note.archived == False, Note.deleted_at.is_(None))  # noqa: E712
             if owner:
                 n_q = owner_filter(n_q, Note, owner, include_shared=_allow_null)
             notes = n_q.all()
@@ -2503,7 +2503,7 @@ async def action_ping_notes(owner: str, **kwargs) -> Tuple[str, bool]:
         # notes readable after it.
         db.expire_on_commit = False
         try:
-            q = db.query(_N).filter(_N.archived == False)  # noqa: E712
+            q = db.query(_N).filter(_N.archived == False, _N.deleted_at.is_(None))  # noqa: E712
             q = q.filter(_N.due_date.isnot(None), _N.due_date != "")
             if owner:
                 # Legacy null-owner notes are the single user's: they join

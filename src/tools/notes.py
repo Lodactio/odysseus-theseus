@@ -16,8 +16,10 @@ from src.tool_utils import get_upload_handler
 from src.upload_handler import reserve_upload_references
 from core import notes_sharing as sharing
 from core.note_agent_scope import OWN_NOTE_RESULT_KEY, current_note_edit_scope, record_agent_edit, snapshot as undo_snapshot
+from core.note_search import search_notes
 from core.note_tags import filter_by_tag, has_tag
-from core.note_versions import SOURCE_AGENT, agent_session_id, delete_note_versions, record_version
+from core import note_trash
+from core.note_versions import SOURCE_AGENT, agent_session_id, record_version
 from core.note_writes import (
     NOTE_BODY_CONFLICT,
     NoteChanged,
@@ -96,20 +98,6 @@ def _same_as_stored(note, field: str, value) -> bool:
     return type(value) is type(stored) and value == stored
 
 
-def _search_tokens(value: str) -> list[str]:
-    """Normalize lightweight singular/plural variants without fuzzy matching."""
-    tokens = []
-    for token in re.findall(r"[a-z0-9]+", str(value or "").lower()):
-        if token in {"the", "a", "an", "note", "notes", "checklist", "list", "todo", "todos"}:
-            continue
-        if len(token) > 4 and token.endswith("ies"):
-            token = token[:-3] + "y"
-        elif len(token) > 3 and token.endswith("s") and not token.endswith("ss"):
-            token = token[:-1]
-        tokens.append(token)
-    return tokens
-
-
 async def do_manage_notes(content: str, owner: Optional[str] = None) -> Dict:
     """Handle manage_notes tool calls: CRUD on notes and checklists."""
     import uuid as _uuid
@@ -130,6 +118,9 @@ async def do_manage_notes(content: str, owner: Optional[str] = None) -> Dict:
         "save": "add",
         "remind": "add",
         "remove": "delete",
+        "trash": "delete",
+        "undelete": "restore",
+        "untrash": "restore",
         "get": "view",
         "read": "view",
         "show": "view",
@@ -228,7 +219,7 @@ async def do_manage_notes(content: str, owner: Optional[str] = None) -> Dict:
         if not note_id or re.search(r"[\x00-\x1f\x7f-\x9f]", note_id):
             # No id holds a control character, and LIKE stops at a NUL.
             return None
-        q = sharing.readable_notes_query(db, owner) if owner else db.query(Note)
+        q = sharing.readable_notes_query(db, owner) if owner else db.query(Note).filter(note_trash.live_note())
         exact = q.filter(Note.id == note_id).first()
         if exact is not None or bound is not None:
             return exact
@@ -307,7 +298,7 @@ async def do_manage_notes(content: str, owner: Optional[str] = None) -> Dict:
         color,
         pinned,
     ):
-        q = db.query(Note).filter(Note.archived == False)  # noqa: E712
+        q = db.query(Note).filter(Note.archived == False, note_trash.live_note())  # noqa: E712
         if owner is not None:
             q = q.filter(Note.owner == owner)
         target_title = _norm_note_title(title)
@@ -337,7 +328,7 @@ async def do_manage_notes(content: str, owner: Optional[str] = None) -> Dict:
             return existing
         return None
 
-    def _format_note_list(notes, *, full_content: bool = False) -> str:
+    def _format_note_list(notes, *, full_content: bool = False, snippets=None) -> str:
         lines = []
         # Single-user mode has no accounts, so nothing is shared.
         grants_by_note = sharing.shares_by_note(db, [n.id for n in notes]) if owner else {}
@@ -349,6 +340,10 @@ async def do_manage_notes(content: str, owner: Optional[str] = None) -> Dict:
             title = n.title or "(untitled)"
             shared = _share_label(n, grants_by_note.get(n.id, []))
             lines.append(f"- [{n.id}] **{title}**{pin}{typ}{lbl}{shared}")
+            snippet = (snippets or {}).get(n.id)
+            if snippet and snippet != title:
+                # Where the search matched, as a locator; the body stays behind view.
+                lines.append(f"  match: {snippet}")
             # Search/list is a locator operation. Keep the body behind view so
             # a model cannot satisfy an explicit read request without the
             # required second call, and so large checklists do not flood the
@@ -371,7 +366,7 @@ async def do_manage_notes(content: str, owner: Optional[str] = None) -> Dict:
             show_archived = args.get("archived", False)
             # Shared notes join the active list; the archive is the owner's.
             if show_archived or not owner:
-                q = db.query(Note)
+                q = db.query(Note).filter(note_trash.live_note())
                 if owner is not None:
                     q = q.filter(Note.owner == owner)
             else:
@@ -380,7 +375,23 @@ async def do_manage_notes(content: str, owner: Optional[str] = None) -> Dict:
             if label_filter and label_filter.lower() != "default":
                 q = filter_by_tag(q, Note.label, label_filter)
             q = q.filter(Note.archived == show_archived)
-            notes = q.order_by(Note.pinned.desc(), Note.updated_at.desc()).all()
+            q = q.order_by(Note.pinned.desc(), Note.updated_at.desc())
+            snippets = {}
+            if action in ("search", "find"):
+                query = str(
+                    args.get("query")
+                    or args.get("text")
+                    or args.get("title")
+                    or args.get("content")
+                    or ""
+                ).strip()
+                # FTS5 with bm25 order and snippets, or a LIKE prefilter;
+                # either way only within the scoped query above.
+                found = search_notes(db, q, query)
+                notes = [n for n, _snippet in found]
+                snippets = {n.id: snip for n, snip in found if snip}
+            else:
+                notes = q.all()
             if bool(args.get("pinned")):
                 notes = [n for n in notes if bool(getattr(n, "pinned", False))]
             if bool(args.get("reminders") or args.get("due_only") or args.get("has_due_date")):
@@ -392,31 +403,9 @@ async def do_manage_notes(content: str, owner: Optional[str] = None) -> Dict:
             )
             if not include_calendar_reminders:
                 notes = [n for n in notes if not _is_calendar_reminder_note(n)]
-            if action in ("search", "find"):
-                query = str(
-                    args.get("query")
-                    or args.get("text")
-                    or args.get("title")
-                    or args.get("content")
-                    or ""
-                ).strip().lower()
-                if query:
-                    query_terms = _search_tokens(query)
-                    filtered = []
-                    for n in notes:
-                        haystack = " ".join(
-                            str(part or "")
-                            for part in (n.title, n.content, n.label, n.items)
-                        ).lower()
-                        haystack_terms = set(_search_tokens(haystack))
-                        if query in haystack or (
-                            query_terms and all(term in haystack_terms for term in query_terms)
-                        ):
-                            filtered.append(n)
-                    notes = filtered
             if not notes:
                 return {"response": "No notes found.", "exit_code": 0}
-            return {"results": _format_note_list(notes), "exit_code": 0}
+            return {"results": _format_note_list(notes, snippets=snippets), "exit_code": 0}
 
         elif action == "view":
             note_id = _note_id_arg()
@@ -513,6 +502,7 @@ async def do_manage_notes(content: str, owner: Optional[str] = None) -> Dict:
                 existing_q = db.query(Note).filter(
                     Note.archived == False,  # noqa: E712
                     Note.due_date == due_iso,
+                    note_trash.live_note(),
                 )
                 if owner is not None:
                     existing_q = existing_q.filter(Note.owner == owner)
@@ -617,7 +607,7 @@ async def do_manage_notes(content: str, owner: Optional[str] = None) -> Dict:
                     or ""
                 ).strip()
                 if title_query:
-                    q = db.query(Note)
+                    q = db.query(Note).filter(note_trash.live_note())
                     if owner:
                         q = q.filter(Note.owner == owner)
                     candidates = [
@@ -797,7 +787,7 @@ async def do_manage_notes(content: str, owner: Optional[str] = None) -> Dict:
                     or ""
                 ).strip()
                 if title_query:
-                    q = db.query(Note)
+                    q = db.query(Note).filter(note_trash.live_note())
                     if owner:
                         q = q.filter(Note.owner == owner)
                     candidates = [
@@ -825,16 +815,53 @@ async def do_manage_notes(content: str, owner: Optional[str] = None) -> Dict:
             refused = _lease(note.owner)
             if refused:
                 return refused
-            sharing.delete_note_shares(db, note.id)
-            delete_note_versions(db, [note.id])
-            db.delete(note)
+            note_id_full = note.id
+            trashed = note_trash.trash_note(db, note)
             try:
                 commit_note_transaction(db, actor=owner, owner=getattr(note, "owner", None),
                                         user_creation_stamps=_admitted_stamps())
             except NotePermissionRevoked as exc:
                 db.rollback()
                 return {"error": exc.message, "exit_code": 1}
-            return {"response": f"Deleted note: \"{title or '(untitled)'}\"", "exit_code": 0}
+            if not trashed:
+                return {"response": f"Deleted note: \"{title or '(untitled)'}\" (permanently; the Trash is off)",
+                        "exit_code": 0}
+            days = note_trash.retention_days()
+            return {"response": f"Moved note \"{title or '(untitled)'}\" [{note_id_full}] to the Trash. "
+                                f"It can be restored with action=\"restore\" and id=\"{note_id_full}\" "
+                                f"for {days} day{'s' if days != 1 else ''}, then it is deleted for good.",
+                    "trashed": True, "note_id": note_id_full, "exit_code": 0}
+
+        elif action == "restore":
+            note_id = _note_id_arg()
+            if not note_id or re.search(r"[\x00-\x1f\x7f-\x9f]", note_id):
+                return {"error": "restore needs the id of a note in the Trash.", "exit_code": 1}
+            # Only the caller's own trashed notes; an exact id wins over a prefix.
+            tq = db.query(Note).filter(Note.deleted_at.isnot(None))
+            if owner:
+                tq = tq.filter(Note.owner == owner)
+            note = tq.filter(Note.id == note_id).first()
+            if note is None and bound is None:
+                matches = tq.filter(Note.id.startswith(note_id, autoescape=True)).limit(2).all()
+                note = matches[0] if len(matches) == 1 else None
+            if note is None:
+                return {"error": f"No note '{note_id}' in the Trash", "exit_code": 1}
+            from src.tool_routing_experiment import note_fixture_scope
+            fixture_scope = note_fixture_scope.get()
+            if fixture_scope is not None and note.id not in fixture_scope:
+                return {"error": "Target is outside the disposable test fixtures; no change made.", "exit_code": 1}
+            refused = _lease(note.owner)
+            if refused:
+                return refused
+            note_trash.restore_note(note)
+            try:
+                commit_note_transaction(db, actor=owner, owner=getattr(note, "owner", None),
+                                        user_creation_stamps=_admitted_stamps())
+            except NotePermissionRevoked as exc:
+                db.rollback()
+                return {"error": exc.message, "exit_code": 1}
+            return {"response": f"Restored note \"{note.title or '(untitled)'}\" [{note.id}] from the Trash.",
+                    "note_id": note.id, "exit_code": 0}
 
         elif action == "toggle_item":
             note_id = _note_id_arg()
@@ -907,7 +934,7 @@ async def do_manage_notes(content: str, owner: Optional[str] = None) -> Dict:
             return _own({"response": f"Item '{item['text']}' marked {mark}", "exit_code": 0}, note)
 
         else:
-            return {"error": f"Unknown action: {action}. Use list/search/get/add/update/delete/toggle_item", "exit_code": 1}
+            return {"error": f"Unknown action: {action}. Use list/search/get/add/update/delete/restore/toggle_item", "exit_code": 1}
     except Exception as e:
         logger.error(f"manage_notes error: {e}")
         return {"error": str(e), "exit_code": 1}

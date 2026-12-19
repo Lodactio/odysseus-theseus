@@ -244,6 +244,16 @@ DEFAULT_SETTINGS = {
     # Minutes a due task is pushed back when foreground chat activity defers
     # it or its queued run is cancelled (src/task_scheduler.py).
     "task_defer_minutes": 15,
+    # Retries of a scheduled LLM or research task run that failed with a
+    # transient error (timeout, connection, 5xx, 429; src/task_retry.py):
+    # retries after the first attempt (0 = off), the first delay in seconds
+    # (doubling each retry, with jitter) and the cap on one delay.
+    "task_retry_max_attempts": 0,
+    "task_retry_base_seconds": 60,
+    "task_retry_max_seconds": 3600,
+    # Finished task runs older than this many days are deleted, except each
+    # task's latest run (0 = keep forever).
+    "task_run_retention_days": 90,
     # Research rounds of a scheduled research task (1 to 20).
     "scheduled_research_max_rounds": 8,
     # Note version history (core/note_versions.py): most versions and stored
@@ -251,6 +261,9 @@ DEFAULT_SETTINGS = {
     "note_versions_max": 50,
     "note_versions_max_chars": 10_000_000,
     "note_version_max_age_days": 0,
+    # Days a deleted note stays in the Trash before it is removed for good
+    # (core/note_trash.py); 0 deletes at once, as before the Trash.
+    "note_trash_retention_days": 30,
     # Extra directory roots that read_file / write_file may access, in
     # addition to the built-in project data/ and system temp dirs. Each
     # entry is an absolute path. Sensitive subpaths (.ssh, .gnupg, shell
@@ -318,6 +331,16 @@ DEFAULT_SETTINGS = {
     # Output tokens for an AI email reply draft (manual, automatic and agent).
     # Fast replies get a quarter of it. Lowered to the model's maximum output.
     "email_reply_max_tokens": 6144,
+    # Background mail triage: one model call returns classification and
+    # calendar labels together (routes/email/email_triage.py). False makes
+    # one call per feature.
+    "email_triage_combined": True,
+    # Conversation threading of the email header index (src/email_threading.py).
+    # Most References IDs read from one message; at least 1.
+    "email_thread_max_references": 50,
+    # Join a message with no References/In-Reply-To to a thread by subject
+    # within this many days. 0 (default) turns subject joining off.
+    "email_thread_subject_window_days": 0,
     # Reminders
     "reminder_channel": "browser",   # "browser" | "email" | "ntfy" | "webhook"
     "reminder_llm_synthesis": False,

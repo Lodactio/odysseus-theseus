@@ -516,6 +516,76 @@ def _next_run_after_run(task, scheduled_for: datetime | None, now: datetime) -> 
     return now
 
 
+# Task kinds whose failed scheduled runs may be retried (src/task_retry.py).
+# Actions are left out: most have side effects (sending mail, writing notes)
+# that a retry could repeat.
+_RETRYABLE_TASK_TYPES = frozenset({"llm", "research"})
+
+
+def _attempt_for_slot(db, task_id: str, slot: datetime) -> int:
+    """Attempt number of a new run of ``task_id`` claiming ``slot``.
+
+    The task's latest run continues: after a failure with a retry scheduled
+    the count goes up by one; after a deferral it stays. Any other latest run
+    (or a slot before the planned retry time) starts again at 1.
+    """
+    from core.database import TaskRun
+    prev = (db.query(TaskRun.status, TaskRun.attempt, TaskRun.retry_at)
+            .filter(TaskRun.task_id == task_id)
+            .order_by(TaskRun.started_at.desc())
+            .first())
+    if prev is None or prev[2] is None or slot is None or slot < prev[2]:
+        return 1
+    attempt = prev[1] or 1
+    return attempt + 1 if prev[0] == TASK_RUN_STATUS_ERROR else attempt
+
+
+# Run history retention: the `task_run_retention_days` setting, applied by the
+# scheduler loop at most once per interval.
+_RUN_RETENTION_KEY = "task_run_retention_days"
+_DEFAULT_RUN_RETENTION_DAYS = 90
+_MAX_RUN_RETENTION_DAYS = 36_500
+_RUN_PRUNE_INTERVAL_SECONDS = 3600
+
+
+def task_run_retention_days(settings: dict | None = None) -> int:
+    """The `task_run_retention_days` setting; 0 keeps runs forever."""
+    return _int_setting(_RUN_RETENTION_KEY, _DEFAULT_RUN_RETENTION_DAYS, 0,
+                        _MAX_RUN_RETENTION_DAYS, settings)
+
+
+def prune_task_runs(db, now: datetime, retention_days: int) -> int:
+    """Delete finished runs older than ``retention_days``; returns how many.
+
+    Never deletes a queued or running run, a run with a retry still ahead,
+    or the latest run of a task (the task list shows it as "last run").
+    """
+    if retention_days <= 0:
+        return 0
+    from sqlalchemy import func, or_
+    from core.database import TaskRun
+    cutoff = now - timedelta(days=retention_days)
+    latest = (db.query(TaskRun.task_id, func.max(TaskRun.started_at).label("latest"))
+              .group_by(TaskRun.task_id).subquery())
+    ended = func.coalesce(TaskRun.finished_at, TaskRun.started_at)
+    old_ids = [r[0] for r in (
+        db.query(TaskRun.id)
+        .join(latest, latest.c.task_id == TaskRun.task_id)
+        .filter(
+            ended < cutoff,
+            TaskRun.started_at < latest.c.latest,
+            or_(TaskRun.status.is_(None), TaskRun.status.notin_(tuple(TASK_RUN_ACTIVE_STATUSES))),
+            or_(TaskRun.retry_at.is_(None), TaskRun.retry_at < cutoff),
+        ).all()
+    )]
+    deleted = 0
+    for i in range(0, len(old_ids), 500):
+        chunk = old_ids[i:i + 500]
+        deleted += db.query(TaskRun).filter(TaskRun.id.in_(chunk)).delete(synchronize_session=False)
+    db.commit()
+    return deleted
+
+
 def _missed_run_note(plan: MisfirePlan, grace_seconds: int) -> str:
     def _fmt(dt):
         return dt.strftime("%Y-%m-%d %H:%M UTC") if dt else "?"
@@ -1035,6 +1105,7 @@ class TaskScheduler:
                 Note.due_date.isnot(None),
                 Note.due_date != "",
                 Note.archived == False,  # noqa: E712
+                Note.deleted_at.is_(None),
             ).distinct()
             for r in note_q.all():
                 if r[0] and not _is_sft_fixture_owner(r[0]):
@@ -1052,6 +1123,10 @@ class TaskScheduler:
                 await self._check_due_tasks()
             except Exception:
                 logger.exception("Error in task scheduler loop")
+            try:
+                self._maybe_prune_runs()
+            except Exception:
+                logger.warning("Task run pruning failed", exc_info=True)
             # Sleep until the next scheduled run, capped at 60s. A `* * * * *`
             # cron task previously fired up to ~60s late because we always
             # slept the full minute; now the loop wakes near the boundary.
@@ -1218,9 +1293,12 @@ class TaskScheduler:
             if matched != 1:
                 db.rollback()
                 return None
+            attempt = _attempt_for_slot(db, task.id, slot)
             db.add(TaskRun(
                 id=run_id, task_id=task.id, started_at=_utcnow(), status=TASK_RUN_STATUS_QUEUED,
-                scheduled_for=slot, result="Queued — waiting for a free slot…",
+                scheduled_for=slot, attempt=attempt,
+                result=(f"Queued — retrying (attempt {attempt})…" if attempt > 1
+                        else "Queued — waiting for a free slot…"),
             ))
             db.commit()
             return run_id
@@ -1465,7 +1543,8 @@ class TaskScheduler:
             if run:
                 run.status = TASK_RUN_STATUS_RUNNING
                 run.started_at = _utcnow()
-                run.result = "Starting…"
+                _attempt = getattr(run, "attempt", None) or 1
+                run.result = f"Retrying (attempt {_attempt})…" if _attempt > 1 else "Starting…"
                 db.commit()
             else:
                 # Defensive: row may have been wiped; recreate so the rest of
@@ -1552,9 +1631,15 @@ class TaskScheduler:
                     "Task '%s' deferred for %ss after %s quiet-window hit(s): %s",
                     task.name, delay_seconds, count, defer,
                 )
+                # Keep the run as a "skipped" row (it used to be deleted, so
+                # the deferral left no trace). retry_at carries the attempt
+                # count over to the run that serves the new time.
                 run_obj = db.query(TaskRun).filter(TaskRun.id == run_id).first()
                 if run_obj:
-                    db.delete(run_obj)
+                    run_obj.status = TASK_RUN_STATUS_SKIPPED
+                    run_obj.result = f"Deferred — {defer}"[:2000]
+                    run_obj.finished_at = _utcnow()
+                    run_obj.retry_at = when
                 task.next_run = when
                 db.commit()
                 return
@@ -1689,6 +1774,11 @@ class TaskScheduler:
                 db.rollback()
                 return
             logger.exception(f"Task {task_id} execution error")
+            retry_at = None
+            try:
+                retry_at = self._plan_retry(db, task_id, run_id, exec_exc)
+            except Exception:
+                logger.warning("Could not plan a retry of task %s", task_id, exc_info=True)
             # Fetch the task's owner so the error notification reaches
             # the same user the success notification would have.
             _owner = None
@@ -1707,7 +1797,8 @@ class TaskScheduler:
                 )
             except Exception:
                 _should_notify_error = False
-            if _should_notify_error:
+            if _should_notify_error and retry_at is None:
+                # A run that will be retried is not reported as failed yet.
                 self.add_notification(f"Task {task_id}", TASK_RUN_STATUS_ERROR, task_id, owner=_owner)
             try:
                 # Persist the actual exception message so the UI can show it
@@ -1717,6 +1808,13 @@ class TaskScheduler:
                     run_obj.status = TASK_RUN_STATUS_ERROR
                     run_obj.error = err_text[:2000]
                     run_obj.finished_at = _utcnow()
+                    if retry_at is not None:
+                        _next_attempt = (getattr(run_obj, "attempt", None) or 1) + 1
+                        run_obj.retry_at = retry_at
+                        run_obj.result = (
+                            f"Failed; retrying (attempt {_next_attempt}) at "
+                            f"{retry_at.strftime('%Y-%m-%d %H:%M:%S')} UTC — {err_text}"
+                        )[:2000]
                 # Advance next_run even on failure so a broken task doesn't
                 # busy-loop the scheduler every tick with a stale past date.
                 task_obj = db.query(ScheduledTask).filter(ScheduledTask.id == task_id).first()
@@ -1732,6 +1830,8 @@ class TaskScheduler:
                         )
                     except Exception:
                         pass
+                    if retry_at is not None:
+                        task_obj.next_run = retry_at
                 try:
                     db.commit()
                 except Exception as commit_err:
@@ -1776,6 +1876,67 @@ class TaskScheduler:
                     self._executing.discard(task_id)
 
 
+
+    def _plan_retry(self, db, task_id: str, run_id: str, error: BaseException,
+                    strategy=None) -> datetime | None:
+        """When to retry a failed scheduled run, or None to fail as before.
+
+        Only a scheduled run (one that claimed a slot) of an active,
+        schedule-triggered LLM or research task, failing with a transient
+        error while attempts are left (src/task_retry.py). The retry must
+        come before the task's next scheduled slot; otherwise that slot is
+        the retry.
+        """
+        from core.database import ScheduledTask, TaskRun
+        from src.task_retry import TaskRetryStrategy
+
+        strategy = strategy or TaskRetryStrategy.from_settings()
+        if strategy.max_attempts <= 0:
+            return None
+        run = db.query(TaskRun).filter(TaskRun.id == run_id).first()
+        task = db.query(ScheduledTask).filter(ScheduledTask.id == task_id).first()
+        if (run is None or task is None or run.status != TASK_RUN_STATUS_RUNNING
+                or getattr(run, "scheduled_for", None) is None
+                or task.status != TASK_STATUS_ACTIVE or not _is_schedule_triggered(task)
+                or (task.task_type or "llm") not in _RETRYABLE_TASK_TYPES):
+            return None
+        delay = strategy.retry_in(error, getattr(run, "attempt", None) or 1)
+        if delay is None:
+            return None
+        now = _utcnow()
+        retry_at = now + timedelta(seconds=delay)
+        next_slot = compute_next_run(
+            task.schedule, task.scheduled_time, task.scheduled_day, task.scheduled_date,
+            after=_next_run_after_run(task, run.scheduled_for, now),
+            cron_expression=task.cron_expression, tz_name=_resolve_task_timezone(db, task),
+        )
+        if next_slot is not None and retry_at >= next_slot:
+            return None
+        logger.info("Task '%s' failed with a transient error; retry %s at %s",
+                    task.name, (getattr(run, "attempt", None) or 1) + 1, retry_at)
+        return retry_at
+
+    def _maybe_prune_runs(self) -> None:
+        """Apply `task_run_retention_days`, at most once per interval."""
+        mono = time.monotonic()
+        last = getattr(self, "_last_run_prune", None)
+        if last is not None and mono - last < _RUN_PRUNE_INTERVAL_SECONDS:
+            return
+        self._last_run_prune = mono
+        days = task_run_retention_days()
+        if days <= 0:
+            return
+        from core.database import SessionLocal
+        db = SessionLocal()
+        try:
+            deleted = prune_task_runs(db, _utcnow(), days)
+            if deleted:
+                logger.info("Pruned %d task runs older than %d days", deleted, days)
+        except Exception:
+            db.rollback()
+            logger.warning("Could not prune old task runs", exc_info=True)
+        finally:
+            db.close()
 
     async def _run_precheck(self, db, task, run_id: str):
         """Run the task's pre-run check. Returns the outcome when the run may

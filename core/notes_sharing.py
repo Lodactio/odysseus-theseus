@@ -90,7 +90,13 @@ def is_owner(user: Optional[str], note: Note) -> bool:
 
 
 def note_access(user: Optional[str], note: Note, db) -> frozenset:
-    """Capabilities `user` has on `note`: a subset of read/write/manage/share."""
+    """Capabilities `user` has on `note`: a subset of read/write/manage/share.
+
+    Nobody has any on a note in the Trash (core/note_trash.py); only its
+    restore and purge routes reach it.
+    """
+    if getattr(note, "deleted_at", None) is not None:
+        return frozenset()
     u = normalize_user(user)
     if not u or normalize_user(note.owner) == u:
         return ACCESS_ALL
@@ -105,9 +111,9 @@ def note_access(user: Optional[str], note: Note, db) -> frozenset:
 
 
 def readable_notes_query(db, user: Optional[str]):
-    """Notes the user owns plus notes shared with them."""
+    """Notes the user owns plus notes shared with them (never trashed ones)."""
     u = normalize_user(user)
-    q = db.query(Note)
+    q = db.query(Note).filter(Note.deleted_at.is_(None))
     if not u:
         return q
     shared_ids = db.query(NoteShare.note_id).filter(NoteShare.shared_with == u)
@@ -117,7 +123,7 @@ def readable_notes_query(db, user: Optional[str]):
 def shared_with_me_query(db, user: Optional[str]):
     u = normalize_user(user)
     shared_ids = db.query(NoteShare.note_id).filter(NoteShare.shared_with == u)
-    return db.query(Note).filter(Note.id.in_(shared_ids), Note.owner != u)
+    return db.query(Note).filter(Note.id.in_(shared_ids), Note.owner != u, Note.deleted_at.is_(None))
 
 
 def shares_by_note(db, note_ids: Iterable[str]) -> Dict[str, List[NoteShare]]:

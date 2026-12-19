@@ -36,6 +36,13 @@ The full license texts are kept in [`licenses/`](licenses/).
   Deep Research feature (`services/research/`, `src/research_handler.py`,
   `routes/research_routes.py`, `services/search/`). Full text in
   [`licenses/DeepResearch-Apache-2.0.txt`](licenses/DeepResearch-Apache-2.0.txt).
+- **[Procrastinate](https://github.com/procrastinate-org/procrastinate)** —
+  PostgreSQL task queue for Python. Copyright © 2019-2021 PeopleDoc,
+  © 2021-2023 Joachim Jablon, Eric Lemoine, © 2024- Joachim Jablon, Kai
+  Schlamp. **MIT License.** Its `RetryStrategy.get_retry_decision`
+  (`procrastinate/retry.py`) was adapted as the scheduled-task retry policy in
+  `src/task_retry.py`. Full text in
+  [`licenses/procrastinate-MIT-LICENSE.txt`](licenses/procrastinate-MIT-LICENSE.txt).
 
 Under a copyleft license compatible with this project's AGPL-3.0:
 

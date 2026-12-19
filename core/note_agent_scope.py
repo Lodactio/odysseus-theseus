@@ -216,9 +216,9 @@ def unbind_note_edit_scope(token) -> None:
 
 
 def owned_note_query(db, owner: Optional[str]):
-    """The caller's own notes. Single-user mode has no username: its notes carry no owner."""
+    """The caller's own notes, not in the Trash. Single-user mode has no username: its notes carry no owner."""
     from core.database import Note
-    q = db.query(Note)
+    q = db.query(Note).filter(Note.deleted_at.is_(None))
     return q.filter(Note.owner == owner) if owner else q.filter(Note.owner.is_(None) | (Note.owner == ""))
 
 

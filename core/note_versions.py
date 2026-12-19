@@ -22,8 +22,8 @@ over and over cannot push the owner's text out. The cap and the budget are the
 `note_versions_max` and `note_versions_max_chars` settings (defaults
 `NOTE_VERSIONS_MAX`, `NOTE_VERSIONS_MAX_CHARS`); `note_version_max_age_days`,
 when not 0, also drops versions older than that many days, with the same
-exceptions. Its versions go with it when
-it is deleted. Only the owner lists, reads and restores
+exceptions. Its versions stay while it is in the Trash and go with it when
+it is purged (core/note_trash.py). Only the owner lists, reads and restores
 them; a collaborator's edits are versions in the owner's history.
 """
 

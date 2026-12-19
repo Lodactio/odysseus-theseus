@@ -126,6 +126,9 @@ Compaction is non-destructive in Theseus. It inserts a summary record at the bou
 | `email_reply_temperature` | 0.7 | Settings > Email > Email AI | Temperature for AI email replies (0 to 2). |
 | `email_summary_max_tokens` | 8192 | Settings > Email > Email AI | Output tokens for inbox summaries and email synthesis (at least 256). |
 | `email_reply_max_tokens` | 6144 | `data/settings.json` / `PUT /api/settings` | Output tokens for an AI email reply draft: manual, automatic and agent drafts (at least 256). Fast replies get a quarter of it. Every email budget is lowered to the model's reported maximum output. |
+| `email_triage_combined` | true | `data/settings.json` / `PUT /api/settings` | Background mail scans ask the model for classification (tags and spam) and calendar events in one call per message instead of one call each. A part the combined answer leaves out or garbles falls back to its own call. `false` restores separate calls. |
+| `email_thread_max_references` | 50 | `data/settings.json` / `PUT /api/settings` | Most `References` IDs read from one message when grouping mail into conversations (the nearest ancestors are kept; at least 1). Guards against huge or hostile headers. |
+| `email_thread_subject_window_days` | 0 | `data/settings.json` / `PUT /api/settings` | Join a message that has no `References`/`In-Reply-To` to a conversation by subject, within this many days. Only exact matches after stripping `Re:`/`Fwd:`-style prefixes, and only when one side has such a prefix. 0 turns subject joining off. |
 | `memory_recall_count` | 5 | Memory > Settings | Memories recalled into one chat turn. A user's own Memory-panel value overrides it. 0 recalls none. |
 
 Email text sent to a model (bodies, quoted threads, attachment excerpts, triage and translation input) is sized from the model's context window: the old fixed size at a 128,000-token window, more for a larger one, never less. Hidden HTML (preheaders, `display:none`, white-on-white text, zero-size fonts, comments, `<style>`/`<script>`) and invisible characters are removed first (`src/email_content_sanitizer.py`).
@@ -159,6 +162,12 @@ No Settings row yet: change it in `data/settings.json` or through `PUT /api/sett
 | --- | --- | --- |
 | `task_defer_minutes` | 15 | How many minutes a due task is pushed back when you are using chat at the time it is due, or when its queued run is cancelled (1 to 1440). It used to be a fixed 15 minutes. |
 | `scheduled_research_max_rounds` | 8 | Most research rounds a scheduled Deep Research task runs (1 to 20, the same limit as a research run started from the panel). It used to be a fixed 8. The run's time limit is still `research_run_timeout_seconds`. |
+| `task_retry_max_attempts` | 0 (off) | How many times a failed scheduled run of an LLM or research task is tried again (0 to 10). Only errors that are likely to pass are retried: a timeout or lost connection, a server error (HTTP 5xx) or a rate limit (HTTP 429). Quota, sign-in, permission and invalid-request errors fail at once. Action tasks, manual runs and event or webhook runs are never retried. Off by default because an LLM task can call tools (for example send an email) before the error, and a retry would do that again. The history shows the failed run as "retrying (attempt n)", and the error notification is only sent once no retry is left. |
+| `task_retry_base_seconds` | 60 | Wait before the first retry, in seconds (1 to 86400). Each further retry waits twice as long, give or take 25 % at random so many tasks do not retry at the same moment. A retry that would fall on or after the task's next scheduled time is not made: that time is the retry. |
+| `task_retry_max_seconds` | 3600 | Longest wait before one retry, in seconds (1 to 86400). |
+| `task_run_retention_days` | 90 | Finished task runs older than this many days are deleted from the history, checked once an hour (0 to 36500). Each task's latest run, and queued or running runs, are always kept. 0 keeps every run forever, as before this setting existed. |
+
+A run that is deferred (for example the skill audit when its model is busy) now stays in the history as a skipped "Deferred — …" entry instead of disappearing.
 
 ## Note version history
 
@@ -169,8 +178,11 @@ No Settings row yet: change it in `data/settings.json` or through `PUT /api/sett
 | `note_versions_max` | 50 | Most earlier versions one note keeps (1 to 10000). The oldest go first. |
 | `note_versions_max_chars` | 10000000 | Most characters of stored versions one note keeps (1 to 1000000000). The oldest go first. |
 | `note_version_max_age_days` | 0 | When not 0, versions older than this many days are dropped the next time the note keeps a new version (0 to 36500). 0 keeps versions however old they are, as before. |
+| `note_trash_retention_days` | 30 | Days a deleted note stays in the Trash, with its versions and shares, before it is removed for good (0 to 36500). The sweep runs at startup and every hour. 0 deletes a note at once, as before the Trash. |
 
 Whatever the limits, a note always keeps its newest version and, for each person who changed it, their latest save and the version that save left, so a collaborator cannot push the owner's text out of the history.
+
+Deleting a note (the Notes window, `DELETE /api/notes/{id}`, the CLI or the agent's `manage_notes delete`) moves it to the Trash, hidden from every list, search, share and reminder. The Notes window has no Trash view yet: `GET /api/notes/trash` lists it, `POST /api/notes/{id}/restore` brings a note back, `DELETE /api/notes/{id}/purge` removes it for good, and the agent can `restore` a note it deleted.
 
 ## Document conversion
 

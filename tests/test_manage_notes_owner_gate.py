@@ -107,7 +107,8 @@ def test_ablation_scope_allows_owned_fixture(notes):
     finally:
         note_fixture_scope.reset(token)
     assert result['exit_code'] == 0
-    assert row() is None
+    # Delete moves the note to the Trash (core/note_trash.py).
+    assert row().deleted_at is not None
 
 
 def test_update_allows_matching_owner(notes):
