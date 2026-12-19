@@ -5,8 +5,14 @@ Unlike ``tests.helpers.fake_imap`` (a scripted socket pair for one
 connect path runs unchanged: the policy socket, LOGIN or AUTHENTICATE
 XOAUTH2, then IMAPClient or ``imaplib`` commands. It keeps a small mailbox
 model and answers the subset of IMAP4rev1 the email code uses: CAPABILITY,
-LOGIN, AUTHENTICATE XOAUTH2, LIST, SELECT/EXAMINE, UID SEARCH, UID FETCH,
-UID STORE, UID COPY, UID MOVE, EXPUNGE, APPEND, NOOP, CLOSE and LOGOUT.
+LOGIN, AUTHENTICATE XOAUTH2, ENABLE, LIST, SELECT/EXAMINE, UID SEARCH, UID
+FETCH, UID STORE, UID COPY, UID MOVE, EXPUNGE, APPEND, NOOP, CLOSE and LOGOUT.
+
+With ``CONDSTORE`` in ``capabilities`` every change bumps a per-folder
+HIGHESTMODSEQ (RFC 7162): SELECT reports it once ``ENABLE CONDSTORE`` was
+sent (or always, with ``report_modseq="always"``), and ``UID FETCH ...
+(CHANGEDSINCE n)`` returns only messages changed after ``n``.
+``set_flags`` and ``expunge`` change the mailbox as another client would.
 
     server = FakeImapServer(capabilities=("IMAP4rev1", "MOVE"))
     server.add_folder("Sent", flags=("\\\\Sent",))
@@ -24,6 +30,7 @@ from __future__ import annotations
 
 import base64
 import email
+import email.utils
 import re
 import socket
 import threading
@@ -37,12 +44,13 @@ class FakeMessage:
     uid: int
     raw: bytes
     flags: set = field(default_factory=set)
+    modseq: int = 1
 
     def header_bytes(self) -> bytes:
         head, sep, _ = self.raw.partition(b"\r\n\r\n")
         if not sep:
             head, sep, _ = self.raw.partition(b"\n\n")
-        return head + (b"\r\n\r\n" if sep else b"")
+        return head + sep
 
 
 @dataclass
@@ -51,13 +59,126 @@ class FakeFolder:
     flags: tuple = ()
     uidvalidity: int = 1
     uidnext: int = 1
+    highestmodseq: int = 1
     messages: dict = field(default_factory=dict)
+
+    def touch(self, msg: "FakeMessage | None" = None) -> None:
+        self.highestmodseq += 1
+        if msg is not None:
+            msg.modseq = self.highestmodseq
 
     def uids(self) -> list[int]:
         return sorted(self.messages)
 
     def seq(self, uid: int) -> int:
         return self.uids().index(uid) + 1
+
+
+class _Entity:
+    """One MIME entity of a stored message, split on its own boundaries so a
+    section's bytes are exactly the bytes on the wire (RFC 3501 §6.4.5)."""
+
+    def __init__(self, raw: bytes, *, message: bool, default_type: str = "text/plain"):
+        if raw.startswith(b"\r\n") or raw.startswith(b"\n"):
+            # No header lines: the blank line opens the body.
+            blank = 2 if raw.startswith(b"\r\n") else 1
+            self.header, self.body = raw[:blank], raw[blank:]
+        else:
+            for sep in (b"\r\n\r\n", b"\n\n"):
+                head, found, body = raw.partition(sep)
+                if found:
+                    self.header, self.body = head + sep, body
+                    break
+            else:
+                self.header, self.body = raw, b""
+        self.message = message
+        self.parsed = email.message_from_bytes(self.header)
+        if "content-type" not in self.parsed:
+            self.parsed.set_default_type(default_type)
+        self.mime_type = self.parsed.get_content_type()
+        self.children: list[_Entity] = []
+        self.inner: _Entity | None = None
+        boundary = self.parsed.get_boundary()
+        if self.parsed.get_content_maintype() == "multipart" and boundary:
+            child_default = "message/rfc822" if self.mime_type == "multipart/digest" else "text/plain"
+            for chunk in _split_multipart(self.body, boundary.encode()):
+                self.children.append(_Entity(chunk, message=False, default_type=child_default))
+        elif self.mime_type == "message/rfc822":
+            self.inner = _Entity(self.body, message=True)
+
+    # ── sections ──
+    def numbered(self) -> list["_Entity"]:
+        """The entities numbered 1..n below this one."""
+        target = self.inner if self.inner is not None else self
+        if target.children:
+            return target.children
+        return [target] if target.message else []
+
+    def resolve(self, path: list[str]):
+        node = self
+        for number in path:
+            kids = node.numbered()
+            index = int(number) - 1
+            if index < 0 or index >= len(kids):
+                return None
+            node = kids[index]
+        return node
+
+    # ── BODYSTRUCTURE ──
+    def structure(self) -> bytes:
+        if self.children:
+            boundary = self.parsed.get_boundary()
+            subtype = self.mime_type.split("/", 1)[1]
+            return (
+                b"(" + b"".join(c.structure() for c in self.children)
+                + b" " + _q(subtype.upper()) + b" (" + _q("BOUNDARY") + b" " + _q(boundary) + b")"
+                + b" " + self._disposition() + b" NIL NIL)"
+            )
+        maintype, subtype = self.mime_type.split("/", 1)
+        params = [(k, v) for k, v in (self.parsed.get_params() or [])[1:]]
+        param_text = (
+            b"(" + b" ".join(_q(k.upper()) + b" " + _q(email.utils.collapse_rfc2231_value(v)) for k, v in params) + b")"
+            if params else b"NIL"
+        )
+        cid = self.parsed.get("Content-ID")
+        encoding = (self.parsed.get("Content-Transfer-Encoding") or "7bit").strip().upper()
+        out = (
+            b"(" + _q(maintype.upper()) + b" " + _q(subtype.upper()) + b" " + param_text
+            + b" " + (_q(cid) if cid else b"NIL") + b" NIL " + _q(encoding) + b" %d" % len(self.body)
+        )
+        if self.mime_type == "message/rfc822" and self.inner is not None:
+            out += b" (NIL NIL NIL NIL NIL NIL NIL NIL NIL NIL) " + self.inner.structure()
+            out += b" %d" % self.body.count(b"\n")
+        elif maintype == "text":
+            out += b" %d" % self.body.count(b"\n")
+        return out + b" NIL " + self._disposition() + b" NIL NIL)"
+
+    def _disposition(self) -> bytes:
+        value = self.parsed.get("Content-Disposition")
+        if not value:
+            return b"NIL"
+        kind = self.parsed.get_content_disposition() or "attachment"
+        filename = self.parsed.get_param("filename", header="content-disposition")
+        params = b"NIL"
+        if filename:
+            params = b"(" + _q("FILENAME") + b" " + _q(email.utils.collapse_rfc2231_value(filename)) + b")"
+        return b"(" + _q(kind.upper()) + b" " + params + b")"
+
+
+def _split_multipart(body: bytes, boundary: bytes) -> list[bytes]:
+    delimiter = re.compile(rb"(?:\A|\r?\n)--" + re.escape(boundary) + rb"(--)?[ \t]*(?:\r?\n|\Z)")
+    parts = []
+    matches = list(delimiter.finditer(body))
+    for this, nxt in zip(matches, matches[1:]):
+        if this.group(1):
+            break
+        parts.append(body[this.end():nxt.start()])
+    return parts
+
+
+def _q(value) -> bytes:
+    text = value if isinstance(value, str) else str(value)
+    return b'"' + text.encode("utf-8").replace(b"\\", b"\\\\").replace(b'"', b'\\"') + b'"'
 
 
 class _Literal(bytes):
@@ -137,6 +258,8 @@ class FakeImapServer:
         capabilities=("IMAP4rev1", "AUTH=XOAUTH2", "MOVE", "UIDPLUS", "IDLE"),
         refuse: dict | None = None,
         ignore_fetch_items=(),
+        report_modseq: str = "enabled",
+        refuse_fetch_items=(),
     ):
         self.user = user
         self.password = password
@@ -146,6 +269,10 @@ class FakeImapServer:
         self.refuse = dict(refuse or {})
         # Fetch items answered with nothing, as iCloud does for bare RFC822.
         self.ignore_fetch_items = {i.upper().encode() for i in ignore_fetch_items}
+        self.report_modseq = report_modseq
+        # Fetch items that make the whole UID FETCH fail (BAD), as some
+        # servers do for BODYSTRUCTURE.
+        self.refuse_fetch_items = {i.upper() for i in refuse_fetch_items}
         self.folders: dict[str, FakeFolder] = {}
         self.commands: list[bytes] = []
         self.logins: list[tuple[str, str]] = []
@@ -174,9 +301,26 @@ class FakeImapServer:
         with self._lock:
             box = self.folders[folder]
             uid = uid if uid is not None else box.uidnext
-            box.messages[uid] = FakeMessage(uid=uid, raw=raw, flags=set(flags))
+            msg = FakeMessage(uid=uid, raw=raw, flags=set(flags))
+            box.messages[uid] = msg
+            box.touch(msg)
             box.uidnext = max(box.uidnext, uid + 1)
             return uid
+
+    def set_flags(self, folder: str, uid: int, flags) -> None:
+        """Replace a message's flags as another mail client would."""
+        with self._lock:
+            box = self.folders[folder]
+            msg = box.messages[uid]
+            msg.flags = set(flags)
+            box.touch(msg)
+
+    def expunge(self, folder: str, uid: int) -> None:
+        """Remove a message as another mail client would."""
+        with self._lock:
+            box = self.folders[folder]
+            del box.messages[uid]
+            box.touch()
 
     def uids(self, folder: str) -> list[int]:
         with self._lock:
@@ -223,7 +367,7 @@ class FakeImapServer:
     # ── protocol ──
     def _serve(self, sock: socket.socket):
         rfile = sock.makefile("rb")
-        state = {"auth": False, "folder": None, "readonly": False}
+        state = {"auth": False, "folder": None, "readonly": False, "condstore": False}
 
         def send(data: bytes):
             sock.sendall(data)
@@ -299,6 +443,12 @@ class FakeImapServer:
                 send(tag + b" NO [AUTHENTICATIONFAILED] Invalid credentials (Failure)\r\n")
         elif not state["auth"]:
             send(tag + b" BAD not authenticated\r\n")
+        elif verb == b"ENABLE":
+            wanted = {bytes(a).upper() for a in args if isinstance(a, bytes)}
+            enabled = [c for c in (b"CONDSTORE",) if c in wanted and "CONDSTORE" in self.capabilities]
+            if enabled:
+                state["condstore"] = True
+            send(b"* ENABLED" + b"".join(b" " + c for c in enabled) + b"\r\n" + ok)
         elif verb == b"LIST":
             out = bytearray()
             with self._lock:
@@ -317,7 +467,11 @@ class FakeImapServer:
                 state["folder"] = name
                 state["readonly"] = verb == b"EXAMINE"
                 mode = b"READ-ONLY" if state["readonly"] else b"READ-WRITE"
+                modseq = b""
+                if "CONDSTORE" in self.capabilities and (state["condstore"] or self.report_modseq == "always"):
+                    modseq = f"* OK [HIGHESTMODSEQ {folder.highestmodseq}] Highest\r\n".encode()
                 send(
+                    modseq +
                     b"* FLAGS (\\Answered \\Flagged \\Deleted \\Seen \\Draft)\r\n"
                     + f"* {len(folder.messages)} EXISTS\r\n* 0 RECENT\r\n".encode()
                     + f"* OK [UIDVALIDITY {folder.uidvalidity}] UIDs valid\r\n".encode()
@@ -354,8 +508,20 @@ class FakeImapServer:
             send(b"* SEARCH" + b"".join(b" %d" % u for u in uids) + b"\r\n" + ok)
         elif verb == b"UID FETCH":
             items = args[1] if isinstance(args[1], list) else args[1:]
+            if any(isinstance(i, bytes) and i.upper().decode() in self.refuse_fetch_items for i in items):
+                send(tag + b" BAD fetch item refused\r\n")
+                return True
+            changedsince = None
+            if len(args) > 2 and isinstance(args[2], list) and args[2] and bytes(args[2][0]).upper() == b"CHANGEDSINCE":
+                if "CONDSTORE" not in self.capabilities:
+                    send(tag + b" BAD CHANGEDSINCE without CONDSTORE\r\n")
+                    return True
+                changedsince = int(args[2][1])
+                state["condstore"] = True
             out = bytearray()
             for uid in _uid_set(args[0], folder.uids()):
+                if changedsince is not None and folder.messages[uid].modseq <= changedsince:
+                    continue
                 out += self._fetch_line(folder, uid, items, state)
             send(bytes(out) + ok)
         elif verb == b"UID STORE":
@@ -364,12 +530,15 @@ class FakeImapServer:
             out = bytearray()
             for uid in _uid_set(args[0], folder.uids()):
                 msg = folder.messages[uid]
+                before = set(msg.flags)
                 if mode.startswith(b"+"):
                     msg.flags |= flags
                 elif mode.startswith(b"-"):
                     msg.flags -= flags
                 else:
                     msg.flags = set(flags)
+                if msg.flags != before:
+                    folder.touch(msg)
                 if not mode.endswith(b".SILENT"):
                     out += self._fetch_line(folder, uid, [b"UID", b"FLAGS"], state)
             send(bytes(out) + ok)
@@ -388,6 +557,7 @@ class FakeImapServer:
                 if verb == b"UID MOVE":
                     out += b"* %d EXPUNGE\r\n" % folder.seq(uid)
                     del folder.messages[uid]
+                    folder.touch()
             send(bytes(out) + ok)
         elif verb == b"EXPUNGE":
             out = bytearray()
@@ -395,6 +565,7 @@ class FakeImapServer:
                 if "\\Deleted" in folder.messages[uid].flags:
                     out += b"* %d EXPUNGE\r\n" % folder.seq(uid)
                     del folder.messages[uid]
+                    folder.touch()
             send(bytes(out) + ok)
         else:
             send(tag + b" BAD unsupported in fake\r\n")
@@ -409,6 +580,8 @@ class FakeImapServer:
                 continue
             if name == b"FLAGS":
                 parts.append(b"FLAGS (" + " ".join(sorted(msg.flags)).encode() + b")")
+                if state.get("condstore"):
+                    parts.append(b"MODSEQ (%d)" % msg.modseq)
             elif name == b"RFC822.SIZE":
                 parts.append(b"RFC822.SIZE %d" % len(msg.raw))
             elif name in (b"RFC822.HEADER", b"BODY.PEEK[HEADER]", b"BODY[HEADER]"):
@@ -432,6 +605,29 @@ class FakeImapServer:
                     body = body[start:start + count]
                     key += b"<%d>" % start
                 parts.append(key + b" {%d}\r\n" % len(body) + body)
+            elif name == b"BODYSTRUCTURE":
+                parts.append(b"BODYSTRUCTURE " + _Entity(msg.raw, message=True).structure())
+            elif re.match(rb"BODY(\.PEEK)?\[[0-9][0-9.]*(\.(MIME|HEADER|TEXT))?\](<\d+\.\d+>)?$", name):
+                spec = re.match(rb"BODY(?:\.PEEK)?\[([^\]]*)\]", name).group(1).decode()
+                path = spec.split(".")
+                suffix = path.pop() if path[-1] in ("MIME", "HEADER", "TEXT") else ""
+                node = _Entity(msg.raw, message=True).resolve(path)
+                if node is None:
+                    body = None
+                elif suffix == "MIME":
+                    body = node.header
+                elif suffix in ("HEADER", "TEXT"):
+                    inner = node.inner if node.inner is not None else node
+                    body = inner.header if suffix == "HEADER" else inner.body
+                else:
+                    body = node.body
+                key = b"BODY[" + spec.encode() + b"]"
+                partial = re.search(rb"<(\d+)\.(\d+)>$", name)
+                if body is not None and partial:
+                    start, count = int(partial.group(1)), int(partial.group(2))
+                    body = body[start:start + count]
+                    key += b"<%d>" % start
+                parts.append(key + (b" NIL" if body is None else b" {%d}\r\n" % len(body) + body))
             elif name in (b"RFC822", b"BODY[]", b"BODY.PEEK[]"):
                 key = b"RFC822" if name == b"RFC822" else b"BODY[]"
                 parts.append(key + b" {%d}\r\n" % len(msg.raw) + msg.raw)

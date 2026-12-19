@@ -375,8 +375,12 @@ async def test_sender_signature_read_lookup_is_owner_scoped(tmp_path, monkeypatc
         read_email = _route_endpoint(router, "/api/email/read/{uid}", "GET")
 
         result = await read_email("1", folder="INBOX", account_id=None, owner="bob", mark_seen=False)
-        # The reader's bounded preview fetch: header plus a capped text prefix.
-        assert any(c.startswith(b"UID FETCH 1 (BODY.PEEK[HEADER] BODY.PEEK[TEXT]<0.") for c in server.commands)
+        # The reader's bounded preview fetch: structure, header and a capped
+        # text prefix.
+        assert any(
+            c.startswith(b"UID FETCH 1 (BODYSTRUCTURE RFC822.SIZE BODY.PEEK[HEADER] BODY.PEEK[TEXT]<0.")
+            for c in server.commands
+        )
 
     assert result["sender_signature"] == "bob private sig"
 

@@ -85,8 +85,10 @@ from .email_helpers import (
     SendEmailRequest, ExtractStyleRequest,
     ATTACHMENTS_DIR, COMPOSE_UPLOADS_DIR, SCHEDULED_DB,
     attachment_extract_dir, _email_cache_owner_clause, email_translation_body_hash,
-    email_folder_uidvalidity_changed,
+    email_folder_uidvalidity_changed, email_folder_sync_state_get, email_folder_sync_state_put,
 )
+from src import email_folder_sync as _folder_sync
+from src import email_bodystructure as _bs
 from .email_pollers import _start_poller
 
 logger = logging.getLogger(__name__)
@@ -733,6 +735,84 @@ def _fetch_message_bytes(conn, uid, item: str = "RFC822") -> bytes | None:
     if not isinstance(raw, bytes):
         raise _MessageMissing(f"Email UID {uid} not in folder")
     return raw
+
+
+def _structure_tree(conn, uid, bodystructure=None, known_headers: dict | None = None):
+    """The bound part tree of one message (src/email_bodystructure.py):
+    ``BODYSTRUCTURE`` (unless given), then every part's MIME header in one
+    ``UID FETCH``. Raises ``Unsupported`` when it cannot be mapped or a fetch
+    is refused."""
+    if bodystructure is None:
+        found = conn.try_fetch([uid], ["BODYSTRUCTURE"])
+        bodystructure = _fetch_item((found or {}).get(_email_imap._uid_int(uid)), b"BODYSTRUCTURE")
+        if bodystructure is None:
+            raise _bs.Unsupported("no BODYSTRUCTURE")
+    root = _bs.parse_structure(bodystructure)
+    headers = {k.upper(): v for k, v in (known_headers or {}).items()}
+    missing = {ref: None for ref in dict.fromkeys(_bs.header_refs(root)) if ref.upper() not in headers}
+    if missing:
+        fetched = conn.fetch_sections(uid, missing)
+        if fetched is None:
+            raise _bs.Unsupported("MIME header fetch refused")
+        headers.update(fetched)
+    _bs.bind_headers(root, headers)
+    return root
+
+
+def _pruned_attachment_message(conn, uid, *, index: int | None = None, content_id: str | None = None) -> bytes | None:
+    """The message with real headers and boundaries but only the content of
+    the wanted attachment (by ``attachment_parts`` index, or the first one
+    with ``content_id``), so attachment routes do not download the rest.
+    Raises ``Unsupported`` when the caller must fetch the whole message."""
+    root = _structure_tree(conn, uid)
+    nodes = _bs.attachment_nodes(root)
+    if index is not None:
+        wanted = [nodes[index]] if isinstance(index, int) and 0 <= index < len(nodes) else []
+    else:
+        wanted = [n for n in nodes if _mime_attachment_content_id(n.parsed) == content_id][:1]
+    bodies: dict = {}
+    if wanted:
+        fetched = conn.fetch_sections(uid, {n.section: None for n in wanted})
+        if fetched is None or any(n.section.upper() not in fetched for n in wanted):
+            raise _bs.Unsupported("attachment section fetch failed")
+        bodies = {n.section: fetched[n.section.upper()] for n in wanted}
+    return _bs.assemble(root, bodies)
+
+
+def _message_for_attachment(conn, uid, *, index: int | None = None, content_id: str | None = None):
+    """Parsed message for an attachment route. Fetches only the wanted part
+    when the structure maps (attachment indexes are those of
+    ``src.email_mime.attachment_parts``), else the whole message as before.
+    None when the whole-message fetch is refused."""
+    try:
+        return email_mod.message_from_bytes(
+            _pruned_attachment_message(conn, uid, index=index, content_id=content_id)
+        )
+    except (imaplib.IMAP4.abort, OSError):
+        raise
+    except Exception as exc:  # Unsupported, a refused fetch, an odd server reply
+        logger.debug("attachment part fetch falls back to the whole message: %s", exc)
+    raw = _fetch_message_bytes(conn, uid)
+    return None if raw is None else email_mod.message_from_bytes(raw)
+
+
+def _reader_message_from_structure(conn, uid, bodystructure, header: bytes) -> tuple[bytes, bool]:
+    """Raw bytes for the reader holding every part the body is extracted
+    from (and nothing else), within the security size guard; and whether a
+    part had to be cut. Raises ``Unsupported`` to keep the preview."""
+    root = _structure_tree(conn, uid, bodystructure, {"HEADER": header})
+    plan, cut = _bs.body_fetch_plan(_bs.display_nodes(root))
+    bodies: dict = {}
+    if plan:
+        fetched = conn.fetch_sections(uid, plan)
+        if fetched is None:
+            raise _bs.Unsupported("body section fetch refused")
+        for section, limit in plan.items():
+            data = fetched.get(section.upper())
+            if data is None:
+                raise _bs.Unsupported(f"section {section} missing")
+            bodies[section] = _bs.trim_partial(data) if limit is not None else data
+    return _bs.assemble(root, bodies), cut
 
 
 def _try_expunge(conn) -> bool:
@@ -1573,6 +1653,87 @@ def _email_index_delete(owner: str, account_id: str | None, folder: str | None, 
         logger.debug("email index delete skipped", exc_info=True)
 
 
+# List filters answered by their own UID SEARCH (see _list_emails_sync).
+_SEARCH_FILTERS = frozenset({
+    "unread", "favorites", "unanswered", "undone", "reminders", "pending_30d", "stale_30d",
+})
+
+
+def _email_index_uids(owner: str, account_id: str | None, folder: str) -> list[int]:
+    """Every numeric UID the header index holds for a folder."""
+    try:
+        conn = _sql3.connect(SCHEDULED_DB)
+        try:
+            rows = conn.execute(
+                "SELECT uid FROM email_message_index WHERE owner=? AND account_key=? AND folder=?",
+                (owner or "", _account_cache_key(account_id, owner), folder),
+            ).fetchall()
+        finally:
+            conn.close()
+    except Exception:
+        logger.debug("email index uid read skipped", exc_info=True)
+        return []
+    return [int(r[0]) for r in rows if str(r[0] or "").isdigit()]
+
+
+def _email_index_order(owner: str, account_id: str | None, folder: str, uids: list[str]) -> list[str] | None:
+    """``uids`` newest first by the index's message date (UID breaks ties),
+    or None when the index does not hold every one of them yet (the caller
+    then keeps UID order)."""
+    if not uids:
+        return []
+    wanted = {str(u) for u in uids}
+    try:
+        conn = _sql3.connect(SCHEDULED_DB)
+        try:
+            rows = conn.execute(
+                "SELECT uid, date_epoch FROM email_message_index WHERE owner=? AND account_key=? AND folder=?",
+                (owner or "", _account_cache_key(account_id, owner), folder),
+            ).fetchall()
+        finally:
+            conn.close()
+    except Exception:
+        logger.debug("email index order skipped", exc_info=True)
+        return None
+    dates = {str(uid): float(epoch or 0) for uid, epoch in rows if str(uid) in wanted}
+    if len(dates) < len(wanted):
+        return None
+    return sorted(wanted, key=lambda u: (dates[u], int(u) if u.isdigit() else 0), reverse=True)
+
+
+def _email_index_apply_sync(owner: str, account_id: str | None, folder: str, flags: dict, vanished) -> None:
+    """Write an incremental sync's deltas to the index: new FLAGS for rows
+    it holds, and drop expunged UIDs."""
+    if not flags and not vanished:
+        return
+    key = (owner or "", _account_cache_key(account_id, owner), folder)
+    now = datetime.utcnow().isoformat() + "Z"
+    try:
+        conn = _sql3.connect(SCHEDULED_DB)
+        try:
+            conn.executemany(
+                "UPDATE email_message_index SET flags=?, updated_at=? "
+                "WHERE owner=? AND account_key=? AND folder=? AND uid=? AND COALESCE(flags, '')<>?",
+                [(text, now, *key, str(uid), text) for uid, text in (flags or {}).items()],
+            )
+            conn.executemany(
+                "DELETE FROM email_message_index WHERE owner=? AND account_key=? AND folder=? AND uid=?",
+                [(*key, str(uid)) for uid in (vanished or ())],
+            )
+            conn.commit()
+        finally:
+            conn.close()
+    except Exception:
+        logger.debug("email index sync write skipped", exc_info=True)
+
+
+def _apply_flags_to_row(row: dict, flags: str) -> None:
+    row["flags"] = flags
+    row["is_read"] = "\\Seen" in flags
+    row["is_answered"] = "\\Answered" in flags
+    row["is_flagged"] = "\\Flagged" in flags
+
+
 def _email_preview_cache_get(owner: str, account_id: str | None, folder: str, uid: str) -> dict | None:
     try:
         conn = _sql3.connect(SCHEDULED_DB)
@@ -2064,8 +2225,16 @@ def setup_email_routes():
                     except Exception: pass
                     del _IMAP_POOL[pool_key]
         # Fresh connection: a logged-in ImapSession (IMAPClient) on the
-        # policy socket.
-        return _imap_session(account_id, owner=owner), False
+        # policy socket. CONDSTORE is enabled while no folder is selected so
+        # every SELECT reports HIGHESTMODSEQ for the incremental list sync.
+        session = _imap_session(account_id, owner=owner)
+        enable = getattr(session, "enable_condstore", None)
+        if enable is not None:
+            try:
+                enable()
+            except Exception:
+                logger.debug("ENABLE CONDSTORE skipped", exc_info=True)
+        return session, False
 
     def _pooled_release(account_id, conn, ok=True, owner=""):
         # SECURITY: match the (account_id, owner) key used by _pooled_connect
@@ -2249,6 +2418,61 @@ def setup_email_routes():
                     if len(k) > 1 and k[0] == (account_id or "") and k[1] == folder:
                         _READ_CACHE.pop(k, None)
         return changed
+
+    _FOLDER_SYNC_LOCKS: dict = {}
+
+    def _sync_folder_index(conn, select_info, owner, account_id, folder, index_generation, *, need_uids):
+        """Incremental sync of the just-selected folder against its stored
+        state (src/email_folder_sync.py). Applies flag changes and expunges
+        to the header index and stores the new state, unless a cache
+        invalidation happened meanwhile (generation fence). Returns the
+        SyncResult, or None when the old path should run instead.
+
+        ``need_uids`` is True for a plain listing, which needs the folder's
+        UID list anyway; otherwise the sync only runs when it is cheap
+        (CONDSTORE and a stored UID list)."""
+        try:
+            if not isinstance(select_info, dict):
+                return None
+            current = _folder_sync.FolderState.from_select(select_info)
+            if current.uidvalidity is None:
+                return None
+            has_condstore = getattr(conn, "has_condstore", None)
+            condstore = current.highestmodseq is not None and bool(has_condstore and has_condstore())
+            account_key = _account_cache_key(account_id, owner)
+            lock_key = (owner or "", account_key, folder)
+            with _LIST_LOCK:
+                lock = _FOLDER_SYNC_LOCKS.setdefault(lock_key, _threading.Lock())
+            with lock:
+                stored = email_folder_sync_state_get(owner or "", account_key, folder)
+                valid = _folder_sync.can_sync(current, stored)
+                if not need_uids and not (condstore and valid):
+                    return None
+                if valid and (
+                    (stored.uidnext or 0) > (current.uidnext or 0)
+                    or (
+                        stored.highestmodseq is not None and current.highestmodseq is not None
+                        and stored.highestmodseq > current.highestmodseq
+                    )
+                ):
+                    # This SELECT is older than the stored state.
+                    return None
+                result = _folder_sync.synchronize(
+                    conn, current, stored, condstore=condstore,
+                    indexed_uids=lambda: _email_index_uids(owner, account_id, folder),
+                )
+                if result is None:
+                    return None
+                with _LIST_CACHE_LOCK:
+                    if index_generation != _LIST_CACHE_GENERATION[0]:
+                        result.flags_fresh = False
+                        return result
+                    _email_index_apply_sync(owner, account_id, folder, result.flags, result.vanished)
+                    email_folder_sync_state_put(owner or "", account_key, folder, result.state)
+                return result
+        except (_sql3.Error, ValueError, TypeError):
+            logger.debug("email folder sync skipped", exc_info=True)
+            return None
 
     def _index_update_flags(owner, account_id, folder, uid, flag, add):
         with _LIST_LOCK:
@@ -2670,6 +2894,31 @@ def setup_email_routes():
         # callers must fall through to the real mailbox operation.
         return None
 
+    def _refresh_cached_row_flags(conn, owner, account_id, folder, cached_rows, index_generation):
+        """``UID FETCH (FLAGS)`` for index rows about to be served; updates
+        them in place and in the index. A row the server no longer has was
+        expunged and is dropped. Keeps the rows as they are when the fetch
+        is refused. Returns the dropped UIDs."""
+        found = conn.flags_for(list(cached_rows))
+        if found is None:
+            return set()
+        changed: dict = {}
+        vanished = []
+        for uid in list(cached_rows):
+            uid_int = int(uid) if str(uid).isdigit() else None
+            if uid_int not in found:
+                vanished.append(uid)
+                cached_rows.pop(uid, None)
+                continue
+            text = _folder_sync.flags_text(found[uid_int])
+            if text != cached_rows[uid].get("flags", ""):
+                _apply_flags_to_row(cached_rows[uid], text)
+                changed[uid] = text
+        with _LIST_CACHE_LOCK:
+            if index_generation == _LIST_CACHE_GENERATION[0]:
+                _email_index_apply_sync(owner, account_id, folder, changed, vanished)
+        return set(vanished)
+
     def _list_emails_sync(folder, limit, offset, filter_, account_id, from_addr=None, has_attachments_only=False, owner="", refresh=False, date_from="", date_to=""):
         """Sync IMAP work — call from async handler via asyncio.to_thread so
         it doesn't block the event loop.
@@ -2703,6 +2952,14 @@ def setup_email_routes():
             if _note_folder_uidvalidity(select_info, owner, account_id, folder):
                 with _LIST_CACHE_LOCK:
                     index_generation = _LIST_CACHE_GENERATION[0]
+
+            # A plain listing needs the folder's whole UID list, which the
+            # incremental sync keeps; filtered listings still SEARCH but get
+            # the sync's flag deltas when CONDSTORE makes them cheap.
+            plain_listing = not from_addr and filter_ not in _SEARCH_FILTERS and not (filter_ or "").startswith("tag:")
+            folder_sync = _sync_folder_index(
+                conn, select_info, owner, account_id, folder, index_generation, need_uids=plain_listing,
+            )
 
             from_clause = ""
             if from_addr:
@@ -2841,6 +3098,8 @@ def setup_email_routes():
                 uids = sorted(_uids, key=lambda x: int(x) if x.isdigit() else 0)
             elif from_clause:
                 uids = _search_uids(conn, f"({from_clause.strip()})")
+            elif folder_sync is not None:
+                uids = [str(uid) for uid in folder_sync.uids]
             else:
                 uids = _search_uids(conn, "ALL")
 
@@ -2874,8 +3133,10 @@ def setup_email_routes():
 
             uid_list = list(uids)
             total = len(uid_list)
-            # Reverse for newest first, apply pagination
-            uid_list = list(reversed(uid_list))
+            # Newest first: by the index's message dates once it holds every
+            # UID, else by UID (arrival order). Then paginate.
+            index_order = _email_index_order(owner, account_id, folder, uid_list)
+            uid_list = index_order if index_order is not None else list(reversed(uid_list))
             if has_attachments_only:
                 # Can't filter via IMAP — widen the window so post-filter
                 # still yields enough rows to fill `limit` after dropping
@@ -2919,7 +3180,14 @@ def setup_email_routes():
             emails = []
             if uid_list:
                 uid_order = list(uid_list)
-                cached_rows = {} if refresh else _email_index_rows(owner, account_id, folder, uid_order)
+                cached_rows = _email_index_rows(owner, account_id, folder, uid_order)
+                if refresh and cached_rows and not (folder_sync is not None and folder_sync.flags_fresh):
+                    # Headers of a UID never change; only flags can. A refresh
+                    # re-reads just the FLAGS of the indexed rows (the
+                    # incremental sync already did when flags_fresh).
+                    gone = _refresh_cached_row_flags(conn, owner, account_id, folder, cached_rows, index_generation)
+                    if gone:
+                        uid_order = [u for u in uid_order if u not in gone]
                 missing_uids = [u for u in uid_order if u and u not in cached_rows]
                 fetched_emails = []
                 fetched: dict | None = {}
@@ -3118,6 +3386,7 @@ def setup_email_routes():
                     "source": "imap",
                     "indexed": len(cached_rows) if uid_list else 0,
                     "updated_at": datetime.utcnow().isoformat() + "Z",
+                    **({"mode": folder_sync.mode} if folder_sync is not None else {}),
                 },
             }
         except EmailNotConfiguredError:
@@ -4042,6 +4311,7 @@ def setup_email_routes():
         _t0 = _t.monotonic()
         raw = None
         preview_bytes = _PREVIEW_BYTES
+        body_truncated = False
         _t_select = 0.0
         _t_fetch = 0.0
         mark_seen_failed = False
@@ -4083,8 +4353,14 @@ def setup_email_routes():
                     mark_seen_failed = True
                 _note_folder_uidvalidity(select_info, owner, account_id, selected_folder)
                 _t_select = _t.monotonic() - _t0
-                fetch_items = ["BODY.PEEK[]"] if full else ["BODY.PEEK[HEADER]", f"BODY.PEEK[TEXT]<0.{preview_bytes}>"]
+                preview_items = ["BODY.PEEK[HEADER]", f"BODY.PEEK[TEXT]<0.{preview_bytes}>"]
+                # BODYSTRUCTURE and the size come with the preview, so a body
+                # the preview cuts short can be completed part by part.
+                fetch_items = ["BODY.PEEK[]"] if full else ["BODYSTRUCTURE", "RFC822.SIZE", *preview_items]
                 fetched = _fetch_uids(conn, [uid], fetch_items)
+                if fetched is None and not full:
+                    # A server that refuses BODYSTRUCTURE still gets the preview.
+                    fetched = _fetch_uids(conn, [uid], preview_items)
                 _t_fetch = _t.monotonic() - _t0
                 if fetched is None:
                     return {"error": f"Email UID {uid} not found"}
@@ -4107,6 +4383,24 @@ def setup_email_routes():
                         elif key_up.startswith(b"BODY[TEXT]"):
                             text_part = payload
                     raw = header_part + b"\r\n" + text_part
+                    total_size = _fetch_item(message_data, b"RFC822.SIZE")
+                    preview_cut = len(text_part) >= preview_bytes and not (
+                        isinstance(total_size, int) and len(header_part) + len(text_part) >= total_size
+                    )
+                    if preview_cut:
+                        # The preview stopped mid-message: fetch just the
+                        # parts the body is read from (BODY.PEEK[section]).
+                        body_truncated = True
+                        structure = _fetch_item(message_data, b"BODYSTRUCTURE")
+                        if structure is not None and header_part:
+                            try:
+                                raw, body_truncated = _reader_message_from_structure(
+                                    conn, uid, structure, header_part,
+                                )
+                            except (imaplib.IMAP4.abort, OSError):
+                                raise
+                            except Exception as exc:  # Unsupported or an odd reply
+                                logger.debug("reader part fetch skipped for uid=%s: %s", uid, exc)
 
                 # Parse the fetched payload before mutating provider state. If
                 # the message is malformed enough that the reader cannot build
@@ -4257,6 +4551,8 @@ def setup_email_routes():
                 "body_html": body_html,
                 "attachments": attachments,
                 "attachments_deferred": not full and not attachments,
+                # The body was cut at the reader's size guard.
+                "body_truncated": body_truncated,
                 "related_attachments": related_attachments,
                 "attachment_version": EMAIL_READ_ATTACHMENT_VERSION,
                 "cached_summary": cached_summary,
@@ -4445,10 +4741,9 @@ def setup_email_routes():
         try:
             with _imap(account_id, owner=owner) as conn:
                 conn.try_select(folder, readonly=True)
-                raw = _fetch_message_bytes(conn, uid)
-            if raw is None:
+                msg = _message_for_attachment(conn, uid, index=index)
+            if msg is None:
                 return {"error": "Email not found"}
-            msg = email_mod.message_from_bytes(raw)
 
             # Extract to a per-email folder
             target_dir = attachment_extract_dir(folder, uid, owner=owner, account_id=account_id)
@@ -5064,10 +5359,9 @@ def setup_email_routes():
         try:
             with _imap(account_id, owner=owner) as conn:
                 conn.try_select(folder, readonly=True)
-                raw = _fetch_message_bytes(conn, uid)
-            if raw is None:
+                msg = _message_for_attachment(conn, uid, content_id=want)
+            if msg is None:
                 raise HTTPException(status_code=404, detail="Email not found")
-            msg = email_mod.message_from_bytes(raw)
             for idx, part in enumerate(_mime_attachment_parts(msg)):
                 ct = part.get_content_type()
                 if _mime_attachment_content_id(part) != want:
@@ -5106,10 +5400,9 @@ def setup_email_routes():
         try:
             with _imap(account_id, owner=owner) as conn:
                 conn.try_select(folder, readonly=True)
-                raw = _fetch_message_bytes(conn, uid)
-            if raw is None:
+                msg = _message_for_attachment(conn, uid, index=index)
+            if msg is None:
                 return {"error": "Email not found"}
-            msg = email_mod.message_from_bytes(raw)
 
             target_dir = attachment_extract_dir(folder, uid, owner=owner, account_id=account_id)
             filepath = _extract_attachment_to_disk(msg, index, target_dir)
@@ -5452,10 +5745,9 @@ def setup_email_routes():
         try:
             with _imap(account_id, owner=owner) as conn:
                 conn.try_select(folder, readonly=True)
-                raw = _fetch_message_bytes(conn, uid)
-            if raw is None:
+                msg = _message_for_attachment(conn, uid, index=index)
+            if msg is None:
                 return {"error": "Email not found"}
-            msg = email_mod.message_from_bytes(raw)
 
             target_dir = attachment_extract_dir(folder, uid, owner=owner, account_id=account_id)
             filepath = _extract_attachment_to_disk(msg, index, target_dir)

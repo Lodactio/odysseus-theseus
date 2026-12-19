@@ -92,7 +92,9 @@ def test_swr_contract_is_wired_into_the_list_path():
     # The manual-refresh contract the UI relies on must stay intact.
     assert "manual_refresh = bool(refresh)" in SRC
     assert "_invalidate_list_cache(account_id, folder)" in SRC
-    assert "cached_rows = {} if refresh else _email_index_rows" in SRC
+    # A refresh re-reads flags of indexed rows (headers of a UID never
+    # change); see tests/test_email_incremental_sync.py for the behaviour.
+    assert "_refresh_cached_row_flags(" in SRC
 
 
 def test_frontend_email_library_recognizes_skip_fast_path():
@@ -131,8 +133,9 @@ def test_stale_index_is_scoped_to_authenticated_owner(monkeypatch):
 
 
 class _DelayedHeaderFetch(FakeImapServer):
-    """Builds its answer to the list's header FETCH at once (the flags as
-    they are then), but holds it back until ``release`` is set, so a mutation
+    """Builds its answer to the list's first FLAGS FETCH (a header fetch, or
+    the flags-only re-read of indexed rows) at once (the flags as they are
+    then), but holds it back until ``release`` is set, so a mutation
     can complete while the old snapshot is still in flight."""
 
     def __init__(self, *args, **kwargs):
@@ -144,7 +147,7 @@ class _DelayedHeaderFetch(FakeImapServer):
 
     def _handle(self, tag, rest, literals, state, send, rfile):
         upper = rest.upper()
-        if b"FETCH" in upper and b"RFC822.HEADER" in upper and not self.fetched.is_set():
+        if b"FETCH" in upper and b"FLAGS" in upper and not self.fetched.is_set():
             held = []
             keep_open = super()._handle(tag, rest, literals, state, held.append, rfile)
             self.fetched.set()

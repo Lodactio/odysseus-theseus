@@ -208,7 +208,7 @@ def test_email_refresh_uses_explicit_server_refresh_contract():
     assert "manual_refresh = bool(refresh)" in backend
     assert "_invalidate_list_cache(account_id, folder)" in backend
     assert "_invalidate_imap_pool(account_id, owner)" in backend
-    assert "cached_rows = {} if refresh else _email_index_rows" in backend
+    assert "_refresh_cached_row_flags(" in backend
 
 
 def test_fixture_email_requires_explicit_eval_flag():
