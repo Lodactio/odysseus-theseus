@@ -254,6 +254,16 @@ DEFAULT_SETTINGS = {
     # Finished task runs older than this many days are deleted, except each
     # task's latest run (0 = keep forever).
     "task_run_retention_days": 90,
+    # Outgoing webhooks (src/webhook_manager.py): seconds one delivery attempt
+    # may take, retries after the first attempt for a 5xx, 429, timeout or
+    # connection error (0 = off), the first retry delay in seconds (doubling
+    # each retry, with jitter), the cap on one delay, and how many delivery
+    # log rows each hook keeps (0 = no log).
+    "webhook_delivery_timeout_seconds": 10,
+    "webhook_retry_max_attempts": 3,
+    "webhook_retry_base_seconds": 5,
+    "webhook_retry_max_seconds": 300,
+    "webhook_delivery_log_max": 20,
     # Research rounds of a scheduled research task (1 to 20).
     "scheduled_research_max_rounds": 8,
     # Note version history (core/note_versions.py): most versions and stored
@@ -261,9 +271,22 @@ DEFAULT_SETTINGS = {
     "note_versions_max": 50,
     "note_versions_max_chars": 10_000_000,
     "note_version_max_age_days": 0,
+    # Finished rounds one repeat-from-completion note keeps in its completion
+    # history (core/note_completions.py); 0 keeps every round.
+    "note_completion_history_max": 100,
     # Days a deleted note stays in the Trash before it is removed for good
     # (core/note_trash.py); 0 deletes at once, as before the Trash.
     "note_trash_retention_days": 30,
+    # Calendar limits (src/calendar_limits.py): the CalDAV pull window in
+    # days, the most occurrences one recurring event expands to, the CalDAV
+    # connection-test timeout, and the quick-add parse call's timeout and
+    # answer budget (llm_core adds the reasoning reserve to the budget).
+    "caldav_sync_lookback_days": 90,
+    "caldav_sync_lookahead_days": 365,
+    "calendar_rrule_expansion_limit": 1000,
+    "caldav_timeout_seconds": 8,
+    "calendar_event_parse_timeout_seconds": 20,
+    "calendar_event_parse_max_tokens": 512,
     # Extra directory roots that read_file / write_file may access, in
     # addition to the built-in project data/ and system temp dirs. Each
     # entry is an absolute path. Sensitive subpaths (.ssh, .gnupg, shell
@@ -341,6 +364,23 @@ DEFAULT_SETTINGS = {
     # Join a message with no References/In-Reply-To to a thread by subject
     # within this many days. 0 (default) turns subject joining off.
     "email_thread_subject_window_days": 0,
+    # Contacts (routes/contacts/contacts_routes.py). CardDAV request and
+    # discovery timeouts (seconds); the address-book read uses its own read and
+    # connect timeouts so compose autocomplete never hangs on a slow server.
+    "carddav_timeout_seconds": 10,
+    "carddav_discovery_timeout_seconds": 15,
+    "carddav_read_timeout_seconds": 5.0,
+    "carddav_connect_timeout_seconds": 2.0,
+    # How long a fetched address book is served from memory, and how long a
+    # failed CardDAV fetch is not retried (seconds).
+    "contacts_cache_ttl_seconds": 60,
+    "contacts_failure_backoff_seconds": 120,
+    # Default number of compose autocomplete suggestions (a request may ask
+    # for fewer or more, up to 100).
+    "contacts_autocomplete_limit": 10,
+    # Let non-admin users see the shared (instance-wide) address book in
+    # compose autocomplete. Off: they see only addresses they sent mail to.
+    "contacts_shared_book_for_users": False,
     # Reminders
     "reminder_channel": "browser",   # "browser" | "email" | "ntfy" | "webhook"
     "reminder_llm_synthesis": False,

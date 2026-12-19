@@ -25,7 +25,7 @@ from fastapi import APIRouter, Query, Depends, Request, Response, HTTPException
 from typing import List, Dict, Optional
 
 from core.middleware import require_admin
-from src.auth_helpers import effective_user
+from src.auth_helpers import effective_user, require_user
 from src.url_safety import check_outbound_url
 
 logger = logging.getLogger(__name__)
@@ -36,9 +36,68 @@ SETTINGS_FILE = Path(_SETTINGS_FILE)
 LOCAL_CONTACTS_FILE = Path(_CONTACTS_FILE)
 
 
-# CardDAV/provider request timeouts.
-_CARDDAV_TIMEOUT_SECONDS = 10
-_CARDDAV_DISCOVERY_TIMEOUT_SECONDS = 15
+# CardDAV timeouts, cache lifetimes and the autocomplete size are settings
+# (src/settings.py, docs/theseus/CONFIGURATION.md). Each reader clamps the
+# stored value to the same range PUT /api/settings enforces and falls back to
+# the default when settings.json cannot be read.
+_AUTOCOMPLETE_LIMIT_MAX = 100
+
+
+def _contacts_setting_number(key: str, lo: float, hi: float, *, integer: bool = True):
+    from src.settings import DEFAULT_SETTINGS, get_setting
+    default = DEFAULT_SETTINGS[key]
+    try:
+        value = float(get_setting(key, default))
+    except Exception:
+        value = float(default)
+    if value != value:  # NaN
+        value = float(default)
+    value = max(lo, min(value, hi))
+    return int(value) if integer else value
+
+
+def _carddav_timeout_seconds() -> int:
+    return _contacts_setting_number("carddav_timeout_seconds", 1, 600)
+
+
+def _carddav_discovery_timeout_seconds() -> int:
+    return _contacts_setting_number("carddav_discovery_timeout_seconds", 1, 600)
+
+
+def _carddav_fetch_timeout() -> httpx.Timeout:
+    """Timeout for the address-book read that backs compose autocomplete."""
+    read = _contacts_setting_number("carddav_read_timeout_seconds", 0.5, 600.0, integer=False)
+    connect = _contacts_setting_number("carddav_connect_timeout_seconds", 0.5, 600.0, integer=False)
+    return httpx.Timeout(read, connect=connect)
+
+
+def _contact_cache_ttl_seconds() -> int:
+    return _contacts_setting_number("contacts_cache_ttl_seconds", 0, 86400)
+
+
+def _contact_failure_backoff_seconds() -> int:
+    return _contacts_setting_number("contacts_failure_backoff_seconds", 0, 86400)
+
+
+def _autocomplete_limit(requested: Optional[int] = None) -> int:
+    if requested is not None:
+        try:
+            return max(1, min(int(requested), _AUTOCOMPLETE_LIMIT_MAX))
+        except (TypeError, ValueError):
+            pass
+    return _contacts_setting_number("contacts_autocomplete_limit", 1, _AUTOCOMPLETE_LIMIT_MAX)
+
+
+def _shared_book_for_users() -> bool:
+    from src.flag_values import TRUTHY_VALUES
+    from src.settings import get_setting
+    try:
+        value = get_setting("contacts_shared_book_for_users", False)
+    except Exception:
+        return False
+    if isinstance(value, bool):
+        return value
+    return str(value or "").strip().lower() in TRUTHY_VALUES
 
 
 def _load_settings():
@@ -426,9 +485,6 @@ def _merge_vcard_edit(base: Optional[Dict], server_raw: str, local: Dict):
 
 # ── In-memory cache ──
 
-_CONTACT_CACHE_TTL_SECONDS = 60
-_CONTACT_FAILURE_BACKOFF_SECONDS = 120
-_CARDDAV_TIMEOUT = httpx.Timeout(5.0, connect=2.0)
 
 # CardDAV can be unavailable for a while. Keep the UI responsive by serving
 # the last known result (or an empty list on first use) while a single worker
@@ -472,7 +528,7 @@ def _contact_sync_status() -> Dict[str, str]:
     failed_at = _contact_cache.get("failed_at")
     if failed_at:
         age = (datetime.utcnow() - failed_at).total_seconds()
-        if age < _CONTACT_FAILURE_BACKOFF_SECONDS:
+        if age < _contact_failure_backoff_seconds():
             return {
                 "state": "unavailable",
                 "message": "Contacts sync is unavailable. Try again later.",
@@ -529,7 +585,7 @@ def _fetch_via_report(cfg, auth):
             content=_ADDRESSBOOK_QUERY.encode("utf-8"),
             headers={"Content-Type": "application/xml; charset=utf-8", "Depth": "1"},
             auth=auth,
-            timeout=_CARDDAV_TIMEOUT,
+            timeout=_carddav_fetch_timeout(),
         )
         if r.status_code not in (207, 200):
             return None
@@ -573,18 +629,18 @@ def _fetch_contacts(force=False, owner: Optional[str] = None):
         fetched_at = cached.get("fetched_at")
         if fetched_at:
             age = (datetime.utcnow() - fetched_at).total_seconds()
-            if age < _CONTACT_CACHE_TTL_SECONDS:
+            if age < _contact_cache_ttl_seconds():
                 return cached.get("contacts") or []
 
     if not owner_key and not force and _contact_cache["fetched_at"]:
         age = (datetime.utcnow() - _contact_cache["fetched_at"]).total_seconds()
-        if age < _CONTACT_CACHE_TTL_SECONDS:
+        if age < _contact_cache_ttl_seconds():
             return _contact_cache["contacts"]
 
     failed_at = _contact_cache.get("failed_at")
     if not force and failed_at:
         failure_age = (datetime.utcnow() - failed_at).total_seconds()
-        if failure_age < _CONTACT_FAILURE_BACKOFF_SECONDS:
+        if failure_age < _contact_failure_backoff_seconds():
             return _cached_contacts(owner_key)
 
     # SFT users must not see the operator's personal/CardDAV contact book.
@@ -626,7 +682,7 @@ def _fetch_contacts(force=False, owner: Optional[str] = None):
                 follow_redirects=False,
                 httpx_module=httpx,
                 auth=auth,
-                timeout=_CARDDAV_TIMEOUT,
+                timeout=_carddav_fetch_timeout(),
             )
             if r.status_code != 200:
                 logger.warning(f"CardDAV returned {r.status_code}")
@@ -713,7 +769,7 @@ def _create_contact(name: str, email: str = "", address: str = "", phones: Optio
             # A create must never replace an existing card.
             headers={"Content-Type": "text/vcard; charset=utf-8", "If-None-Match": "*"},
             auth=auth,
-            timeout=_CARDDAV_TIMEOUT_SECONDS,
+            timeout=_carddav_timeout_seconds(),
         )
         if r.status_code in (200, 201, 204):
             # Invalidate cache
@@ -818,7 +874,7 @@ def _import_vcards(text: str) -> Dict:
                 content=vcard.encode("utf-8"),
                 headers={"Content-Type": "text/vcard; charset=utf-8", "If-None-Match": "*"},
                 auth=auth,
-                timeout=_CARDDAV_DISCOVERY_TIMEOUT_SECONDS,
+                timeout=_carddav_discovery_timeout_seconds(),
             )
             if r.status_code in (200, 201, 204):
                 imported += 1
@@ -997,7 +1053,7 @@ def _update_contact(uid: str, name: str, emails: List[str], phones: List[str], a
         def _request(method, **kw):
             return safe_httpx_request(
                 method, url, block_private=_carddav_block_private(), follow_redirects=False,
-                httpx_module=httpx, auth=auth, timeout=_CARDDAV_TIMEOUT_SECONDS, **kw,
+                httpx_module=httpx, auth=auth, timeout=_carddav_timeout_seconds(), **kw,
             )
 
         for _attempt in range(2):
@@ -1072,7 +1128,7 @@ def _delete_contact(uid: str, owner: Optional[str] = None) -> bool:
             follow_redirects=False,
             httpx_module=httpx,
             auth=auth,
-            timeout=_CARDDAV_TIMEOUT_SECONDS,
+            timeout=_carddav_timeout_seconds(),
         )
         if r.status_code in (200, 204, 404):
             # Invalidate cache so the next fetch sees the server truth.
@@ -1102,6 +1158,30 @@ def _delete_contact(uid: str, owner: Optional[str] = None) -> bool:
 
 # ── Routes ──
 
+def _caller_is_admin(request: Request) -> bool:
+    try:
+        require_admin(request)
+        return True
+    except HTTPException:
+        return False
+
+
+def _autocomplete_book(user: Optional[str], shared: bool) -> List[Dict]:
+    """Address-book rows a caller may see in autocomplete.
+
+    Without the shared book only rows explicitly owned by the caller are
+    kept (for example seeded training contacts); CardDAV rows and ownerless
+    local rows are instance-wide and are left out.
+    """
+    owner = str(user or "").strip()
+    if not shared:
+        if not owner or (_carddav_configured() and not owner.startswith("sft_")):
+            return []
+        rows = _fetch_contacts(owner=owner)
+        return [c for c in rows if str(c.get("owner") or "").strip() == owner]
+    return _fetch_contacts(owner=user)
+
+
 def setup_contacts_routes():
     router = APIRouter(prefix="/api/contacts", tags=["contacts"])
 
@@ -1112,22 +1192,31 @@ def setup_contacts_routes():
         return {"contacts": contacts, "count": len(contacts), "sync": _contact_sync_status()}
 
     @router.get("/search")
-    async def search_contacts(request: Request, q: str = Query(""), _admin: str = Depends(require_admin)):
-        """Search contacts by name or email. Returns up to 10 matches."""
-        contacts = await asyncio.to_thread(_fetch_contacts, owner=effective_user(request))
-        if not q:
+    async def search_contacts(
+        request: Request,
+        q: str = Query(""),
+        limit: Optional[int] = Query(None),
+        _user: str = Depends(require_user),
+    ):
+        """Ranked compose autocomplete for any signed-in user.
+
+        Results are the caller's own collected recipients plus the address
+        book they may see: admins (and auth-off single-user mode) see the
+        shared book; other users see only book rows they own, unless
+        ``contacts_shared_book_for_users`` is on. Mutating and config routes
+        stay admin-only.
+        """
+        if not q or not q.strip():
             return {"results": [], "sync": _contact_sync_status()}
-        q_lower = q.lower()
-        results = []
-        for c in contacts:
-            if q_lower in c["name"].lower():
-                results.append(c)
-                continue
-            for em in c["emails"]:
-                if q_lower in em.lower():
-                    results.append(c)
-                    break
-        return {"results": results[:10], "sync": _contact_sync_status()}
+        user = effective_user(request)
+        is_admin = _caller_is_admin(request)
+        shared = is_admin or _shared_book_for_users()
+        book = await asyncio.to_thread(_autocomplete_book, user, shared)
+        from src.contact_usage import load_recipients, rank_suggestions
+        collected = await asyncio.to_thread(load_recipients, user)
+        results = rank_suggestions(q, book, collected, _autocomplete_limit(limit))
+        sync = _contact_sync_status() if shared else {"state": "ready", "message": ""}
+        return {"results": results, "sync": sync}
 
     @router.post("/add")
     async def add_contact(data: dict, request: Request, _admin: str = Depends(require_admin)):

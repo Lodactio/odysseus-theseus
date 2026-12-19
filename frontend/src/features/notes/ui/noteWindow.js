@@ -5,6 +5,15 @@ import { isOwnNote, canEditNote, isSharedNote, canRunNoteAgent, showsTaskAgent, 
 import { AGENT_ICON, AGENT_CHAT_ICON, TASK_AGENT_CLASS, decorateTaskRows, taskRowText } from './noteAgent.js';
 import { mountHistoryPanel } from './historyPanel.js';
 import { taskFlips } from '../application/noteSession.js';
+import { parseTaskLines } from '../domain/markdownTasks.js';
+
+/** Whether two copies of a note tick different tasks (same lines, other boxes). */
+function taskStatesDiffer(a, b) {
+  const left = parseTaskLines(a || '');
+  const right = parseTaskLines(b || '');
+  if (left.length !== right.length) return false;
+  return left.some((task, i) => !!task.done !== !!right[i].done && task.text === right[i].text);
+}
 
 const NOTE_WINDOW_ID = 'note-window-modal';
 const NOTE_ICON = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>';
@@ -459,7 +468,16 @@ export function createNoteWindow({
       readOnly: () => ctx.editable === false,
       effects: {
         // Tasks typed since the last render get their agent button now.
-        saved: saved => { mergeIntoState(ctx, saved); showMeta(ctx); relabel(ctx); synced(ctx); ctx.editor.decorate(); },
+        saved: saved => {
+          mergeIntoState(ctx, saved); showMeta(ctx); relabel(ctx); synced(ctx);
+          // The server can untick the tasks in the same save (a repeat-from-
+          // completion round closed): show that, or the next save would tick
+          // them again. Only when nothing was typed since.
+          if (!ctx.holding && !ctx.session.dirty && taskStatesDiffer(ctx.editor.getMarkdown(), ctx.session.saved.content)) {
+            ctx.editor.setContent(ctx.session.saved.content);
+          }
+          ctx.editor.decorate();
+        },
         created: created => {
           if (!stateNote(created.id)) app.prependNote(created);
           els.modal.dataset.noteId = created.id;

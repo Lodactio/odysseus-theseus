@@ -648,6 +648,28 @@ def lock_email_account_owner_mutations(db, *owners: str) -> None:
             )
 
 
+class ContactUsage(Base):
+    """Recipients an owner has sent mail to, for ranked compose autocomplete.
+
+    One row per (owner, address). ``address`` is the lowercased bare address;
+    ``display_name`` is the last non-empty name it was sent with. Rows are
+    written by the mail send paths (``src/contact_usage.py``) and are never
+    shared between owners.
+    """
+    __tablename__ = "contact_usage"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    owner = Column(String, nullable=False)
+    address = Column(String, nullable=False)
+    display_name = Column(String, nullable=False, default="")
+    send_count = Column(Integer, nullable=False, default=0)
+    last_used = Column(DateTime, nullable=False, default=utcnow_naive)
+
+    __table_args__ = (
+        Index("ux_contact_usage_owner_address", "owner", "address", unique=True),
+    )
+
+
 class ModelEndpoint(TimestampMixin, Base):
     """Admin-configured model endpoints. Models are auto-discovered via /v1/models."""
     __tablename__ = "model_endpoints"
@@ -796,6 +818,25 @@ class Webhook(TimestampMixin, Base):
     last_triggered_at = Column(DateTime, nullable=True)
     last_status_code = Column(Integer, nullable=True)
     last_error = Column(String, nullable=True)
+
+
+class WebhookDelivery(Base):
+    """One delivery attempt of an outgoing webhook (src/webhook_manager.py).
+
+    Only the newest ``webhook_delivery_log_max`` rows per hook are kept.
+    """
+    __tablename__ = "webhook_deliveries"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    webhook_id = Column(String, nullable=False, index=True)
+    message_id = Column(String, nullable=False)  # the webhook-id header
+    event = Column(String, nullable=False)
+    attempt = Column(Integer, nullable=False)  # 1 = first try
+    status_code = Column(Integer, nullable=True)
+    error = Column(String, nullable=True)  # sanitized, capped snippet
+    duration_ms = Column(Integer, nullable=True)
+    will_retry = Column(Boolean, default=False)
+    created_at = Column(DateTime, nullable=False)
 
 
 class UserTool(TimestampMixin, Base):
@@ -1601,6 +1642,8 @@ def _migrate_add_notes_sort_order():
             conn.execute("ALTER TABLE notes ADD COLUMN agent_undo TEXT")
         if columns and "due_tz" not in columns:
             conn.execute("ALTER TABLE notes ADD COLUMN due_tz TEXT")
+        if columns and "repeat_from" not in columns:
+            conn.execute("ALTER TABLE notes ADD COLUMN repeat_from TEXT")
         conn.commit()
     except Exception as e:
         logging.getLogger(__name__).warning(f"notes migration failed: {e}")
@@ -2699,6 +2742,10 @@ class Note(TimestampMixin, Base):
     image_url  = Column(String, nullable=True)      # uploaded image URL (relative path)
     gallery_id = Column(String, nullable=True, index=True)  # stable Gallery image for drawings
     repeat     = Column(String, default="none")     # none, daily, weekly, monthly, yearly
+    # What a repeating reminder steps on from: None/"due" (its due date, once
+    # delivered) or "completion" (when its tasks are all ticked); see
+    # core/note_reminders.py.
+    repeat_from = Column(String, nullable=True)
     # Auto-AI fields — populated by /api/notes/{id}/classify. The classification
     # JSON shape is { kind, solvable, confidence, task_prompt, tools, items?: [...] }.
     # Content hash gates re-classification (avoid LLM spend on every save).
@@ -2714,6 +2761,10 @@ class Note(TimestampMixin, Base):
     # When the note went to the Trash (core/note_trash.py); None for a live
     # note. Trashed notes are hidden everywhere until restored or purged.
     deleted_at        = Column(DateTime, nullable=True, index=True)
+    # The calendar event (CalendarEvent.uid) a calendar reminder note belongs
+    # to. NULL for other notes and for reminders made before the link; those
+    # are matched by title once and then linked (routes/calendar_routes.py).
+    event_uid         = Column(String, nullable=True, index=True)
 
 
 class NoteShare(TimestampMixin, Base):
@@ -2752,6 +2803,31 @@ class NoteVersion(Base):
     author     = Column(String, nullable=True)
     fields     = Column(Text, nullable=False)
     digest     = Column(String, nullable=False)
+
+
+class NoteCompletion(Base):
+    """One finished round of a repeat-from-completion note.
+
+    Ticking the last open task of such a note moves its reminder to the next
+    occurrence and unticks the checklist for the next round. This row keeps
+    what was finished: the occurrence's due date (`due_date`), the date the
+    reminder moved to (`next_due_date`), and the checklist as ticked
+    (`tasks`, JSON list of {text, done, indent}). `completed_by` is the
+    account that ticked the last task. Written in the same transaction as the
+    advance and the reset (core.note_completions), so all three land together
+    or not at all.
+    """
+    __tablename__ = "note_completions"
+
+    id            = Column(Integer, primary_key=True, autoincrement=True)
+    note_id       = Column(String, ForeignKey("notes.id", ondelete="CASCADE"), nullable=False, index=True)
+    owner         = Column(String, nullable=True, index=True)
+    completed_at  = Column(DateTime, default=utcnow_naive, nullable=False)
+    completed_by  = Column(String, nullable=True)
+    due_date      = Column(String, nullable=True)
+    next_due_date = Column(String, nullable=True)
+    due_tz        = Column(String, nullable=True)
+    tasks         = Column(Text, nullable=False, default="[]")
 
 
 class CalendarCal(TimestampMixin, Base):
@@ -2807,6 +2883,10 @@ class CalendarEvent(TimestampMixin, Base):
     # alarms, overrides, categories, TZID) survive an edit.
     ical_raw    = Column(Text, nullable=True)
     caldav_sync_pending = Column(String, nullable=True) # create | update | delete retry marker
+    # Minutes before the start the event's reminder fires; NULL = none set.
+    # Mirrors one VALARM of ical_raw (src/calendar_alarms.py) and is
+    # delivered as a linked Note reminder.
+    reminder_minutes = Column(Integer, nullable=True)
     # Provenance for events extracted from email. UID/folder form the frontend
     # deep link: #email=<folder>:<imap uid>.
     source_email_uid = Column(String, nullable=True, index=True)
@@ -3165,6 +3245,15 @@ def _migrate_add_task_run_retry_columns():
             conn.execute(text(f"ALTER TABLE task_runs ADD COLUMN retry_at {column_type}"))
 
 
+def _migrate_add_webhook_deliveries_table():
+    """Create the outgoing-webhook delivery log (and its index) if missing.
+
+    ``create_all`` normally makes it already; this keeps the step explicit and
+    idempotent for databases whose metadata pass was skipped or partial.
+    """
+    WebhookDelivery.__table__.create(bind=engine, checkfirst=True)
+
+
 def init_db():
     """
     Initialize the database by creating all tables.
@@ -3258,6 +3347,7 @@ def init_db():
     _migrate_add_task_timezone_column()
     _migrate_add_task_run_slot_column()
     _migrate_add_task_run_retry_columns()
+    _migrate_add_webhook_deliveries_table()
     _migrate_add_disabled_tools()
     _migrate_add_mcp_oauth_tokens_column()
     _migrate_add_task_v2_columns()
@@ -3278,7 +3368,9 @@ def init_db():
     _migrate_add_calendar_recurrence_exdates()
     _migrate_add_calendar_tzid()
     _migrate_add_note_gallery_id()
+    _migrate_add_contact_usage_table()
     _migrate_add_note_deleted_at()
+    _migrate_add_calendar_reminder_link()
     _migrate_chat_messages_fts()
     _migrate_notes_fts()
     _migrate_encrypt_email_passwords()
@@ -3419,6 +3511,32 @@ def _migrate_add_note_deleted_at():
                 conn.execute(text("CREATE INDEX IF NOT EXISTS ix_notes_deleted_at ON notes (deleted_at)"))
     except Exception as e:
         logging.getLogger(__name__).warning(f"notes deleted_at migration failed: {e}")
+
+
+def _migrate_add_calendar_reminder_link():
+    """Add notes.event_uid (a reminder note's event) and
+    calendar_events.reminder_minutes, and fill the new column from each
+    event's stored VALARM so a write-back before the next pull does not read
+    a missing value as a cleared reminder."""
+    try:
+        with engine.begin() as conn:
+            if _migration_add_columns(conn, "notes", {"event_uid": "TEXT"}):
+                conn.execute(text("CREATE INDEX IF NOT EXISTS ix_notes_event_uid ON notes (event_uid)"))
+            if not _migration_add_columns(conn, "calendar_events", {"reminder_minutes": "INTEGER"}):
+                return
+            from src.calendar_alarms import raw_reminder_minutes
+            rows = conn.execute(text(
+                "SELECT uid, ical_raw FROM calendar_events WHERE ical_raw IS NOT NULL AND ical_raw != ''"
+            )).fetchall()
+            for uid, raw in rows:
+                minutes = raw_reminder_minutes(raw, uid)
+                if minutes is not None:
+                    conn.execute(
+                        text("UPDATE calendar_events SET reminder_minutes = :m WHERE uid = :u"),
+                        {"m": minutes, "u": uid},
+                    )
+    except Exception as e:
+        logging.getLogger(__name__).warning(f"calendar reminder link migration failed: {e}")
 
 
 def _migrate_notes_fts():
@@ -3980,6 +4098,24 @@ def _migrate_add_calendar_tzid():
             conn.close()
         except Exception:
             pass
+
+def _migrate_add_contact_usage_table():
+    """Collected recipients for compose autocomplete (``ContactUsage``).
+
+    ``create_all`` makes the table on every start; this keeps the unique
+    (owner, address) index in place on a database where the table was made
+    without it, so the send-path upsert stays one row per address.
+    """
+    try:
+        ContactUsage.__table__.create(bind=engine, checkfirst=True)
+        with engine.begin() as conn:
+            conn.execute(text(
+                "CREATE UNIQUE INDEX IF NOT EXISTS ux_contact_usage_owner_address "
+                "ON contact_usage (owner, address)"
+            ))
+    except Exception as e:
+        logging.getLogger(__name__).warning(f"contact_usage migration failed: {e}")
+
 
 def _migrate_add_note_gallery_id():
     """Keep a drawn note linked to one Gallery image across edits."""

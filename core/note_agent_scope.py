@@ -44,7 +44,7 @@ from typing import Any, Optional
 
 # manage_notes actions a scoped run may perform on its note. Everything that
 # is not a read and not one of these (add, delete, unknown actions) is refused.
-SCOPED_WRITE_ACTIONS = frozenset({"update", "toggle_item"})
+SCOPED_WRITE_ACTIONS = frozenset({"update", "append", "replace_text", "section_edit", "toggle_item"})
 # manage_notes actions that read one note by id (`view` and the aliases the
 # tool maps to it). list, search and find are not among them.
 VIEW_ACTIONS = frozenset({"view", "get", "read", "show", "open"})

@@ -26,8 +26,6 @@ import logging
 import inspect
 from datetime import datetime
 
-from email.mime.text import MIMEText
-from email.mime.multipart import MIMEMultipart
 
 from src.llm_timeouts import background_llm_timeout
 from src.prompt_security import UNTRUSTED_CONTEXT_POLICY, untrusted_context_message
@@ -37,6 +35,8 @@ from src.email_calendar_settlement import CalendarSettlement, pending_messages
 from src.email_reply_stream import email_reply_temperature
 from src.email_content_sanitizer import sanitize_text_for_model
 from src.email_mime import build_outbound as _mime_build_outbound
+from src.email_mime import clean_header_value as _mime_clean_header_value
+from src.email_mime import message_id_for as _mime_message_id_for
 from .email_triage import (
     COMBINED_SETTING as TRIAGE_COMBINED_SETTING,
     build_combined_triage_messages, calendar_email_text, calendar_system_prompt,
@@ -620,20 +620,22 @@ def _send_away_reply(settings: dict, account_owner: str, account_id: str | None,
         if not reply_subject.lower().lstrip().startswith("re:"):
             reply_subject = f"Re: {reply_subject}" if reply_subject else "Re:"
 
-    outer = MIMEMultipart("alternative")
-    display = cfg.get("display_name") or ""
-    outer["From"] = email.utils.formataddr((display, from_addr)) if display else from_addr
-    outer["To"] = email.utils.formataddr((sender_name, sender_addr)) if sender_name else sender_addr
-    outer["Subject"] = reply_subject
-    outer["Date"] = email.utils.formatdate(localtime=False)
-    outer["Message-ID"] = email.utils.make_msgid()
+    # The subject and References come from the incoming message: the shared
+    # builder unfolds CR/LF so they cannot inject headers.
+    outer = _mime_build_outbound(
+        from_header=(cfg.get("display_name") or "", from_addr),
+        to=email.utils.formataddr((sender_name, sender_addr)) if sender_name else sender_addr,
+        subject=reply_subject,
+        date=email.utils.formatdate(localtime=False),
+        text=body,
+    )
+    outer["Message-ID"] = _mime_message_id_for(from_addr)
     outer["Auto-Submitted"] = "auto-replied"
     outer["X-Auto-Response-Suppress"] = "All"
     if message_id:
-        outer["In-Reply-To"] = message_id
-        refs = (msg.get("References") or "").strip()
-        outer["References"] = f"{refs} {message_id}".strip()
-    outer.attach(MIMEText(body, "plain", "utf-8"))
+        outer["In-Reply-To"] = _mime_clean_header_value(message_id)
+        refs = _mime_clean_header_value(msg.get("References") or "")
+        outer["References"] = f"{refs} {_mime_clean_header_value(message_id)}".strip()
 
     _send_smtp_message(cfg, from_addr, [sender_addr], outer.as_string())
     _record_away_reply(settings, account_owner, account_id, message_id, sender_addr, subject)
@@ -1536,15 +1538,17 @@ async def _auto_summarize_pass_single(days_back: int = 1, account_id: str | None
                                         + "</pre></div>"
                                     )
 
-                                    outer_alert = MIMEMultipart("alternative")
-                                    outer_alert["From"] = cfg["from_address"]
-                                    outer_alert["To"] = to_addr
-                                    outer_alert["Subject"] = alert_subject
-                                    outer_alert["Date"] = datetime.utcnow().strftime("%a, %d %b %Y %H:%M:%S +0000")
+                                    outer_alert = _mime_build_outbound(
+                                        from_header=cfg["from_address"],
+                                        to=to_addr,
+                                        subject=alert_subject,
+                                        date=datetime.utcnow().strftime("%a, %d %b %Y %H:%M:%S +0000"),
+                                        text=alert_body,
+                                        html_body=alert_html,
+                                    )
+                                    outer_alert["Message-ID"] = _mime_message_id_for(cfg["from_address"])
                                     outer_alert["X-Priority"] = "1"
                                     outer_alert["Importance"] = "high"
-                                    outer_alert.attach(MIMEText(alert_body, "plain", "utf-8"))
-                                    outer_alert.attach(MIMEText(alert_html, "html", "utf-8"))
                                     _send_smtp_message(cfg, cfg["from_address"], [to_addr], outer_alert.as_string())
                                     logger.info(f"[urgency] Sent {urgency} alert email for: {subject!r}")
                                 except Exception as alert_err:
@@ -1766,6 +1770,7 @@ def _scheduled_poll_once() -> dict:
                     html_body=f"<html><body>{html_body}</body></html>",
                     attachments=_compose_upload_attachments(attachments),
                 )
+                outer["Message-ID"] = _mime_message_id_for(cfg["from_address"])
                 outer["X-Odysseus-Origin"] = "odysseus-ui"
                 outer["X-Odysseus-Kind"] = re.sub(r"[^A-Za-z0-9_.-]", "-", odysseus_kind or "scheduled")[:64]
                 outer["X-Odysseus-Ref"] = sid
@@ -1783,6 +1788,11 @@ def _scheduled_poll_once() -> dict:
                 if not account_generation_is_current(row_owner, generation):
                     raise StaleSettlementOwner("Scheduled mail owner changed before SMTP delivery")
                 _send_smtp_message(cfg, cfg["from_address"], recipients, message)
+                try:
+                    from src.contact_usage import record_recipients
+                    record_recipients(row_owner, r[1] or "", r[2] or "", r[3] or "")
+                except Exception as e:
+                    logger.warning(f"Failed to record recipients of scheduled {sid}: {e}")
 
                 # Append to local Sent folder
                 try:

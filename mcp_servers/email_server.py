@@ -42,6 +42,7 @@ from src.email_mime import (
     list_attachments as _mime_list_attachments,
 )
 from src.email_mime import build_outbound as _mime_build_outbound
+from src.email_mime import message_id_for as _mime_message_id_for
 from src.email_mime import safe_attachment_name as _mime_safe_attachment_name
 from src import email_imap as _email_imap
 from src.email_reply_stream import email_reply_temperature
@@ -2666,7 +2667,7 @@ def _send_email(to, subject, body, in_reply_to=None, references=None, cc=None, b
     if "Date" not in msg:
         msg["Date"] = email.utils.formatdate(localtime=True)
     if "Message-ID" not in msg:
-        msg["Message-ID"] = email.utils.make_msgid()
+        msg["Message-ID"] = _mime_message_id_for(cfg["from_address"])
 
     recipients = []
     if isinstance(to, str):

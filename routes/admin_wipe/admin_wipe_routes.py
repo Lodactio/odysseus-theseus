@@ -23,6 +23,7 @@ from core.database import (
     Memory,
     Note,
     NoteVersion,
+    NoteCompletion,
     ScheduledTask,
     TaskRun,
     Document,
@@ -127,6 +128,7 @@ def setup_admin_wipe_routes(session_manager):
             if kind == "notes":
                 count = db.query(Note).count()
                 db.query(NoteVersion).delete()
+                db.query(NoteCompletion).delete()
                 db.query(Note).delete()
                 db.commit()
                 return {"status": "deleted", "kind": kind, "count": count}

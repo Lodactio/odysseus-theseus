@@ -179,6 +179,10 @@ Everything below is merged on `dev`. Upstream features are unchanged unless list
 - The agent's file tools cannot read or write cloud, container, package-registry and git credentials, or key and keystore files (`.pem`, `.key`, `.p12`, `.pfx`, `.kdbx`).
 - Logs redact JWTs, private-key blocks, secret-named fields and Authorization, Cookie and API-key headers.
 
+**Contacts autocomplete for every user**
+- Compose autocomplete works for non-admin users and suggests the people each user has sent mail to, ranked by how well the name or address matches and then by how often and how recently they were mailed. One user's sent-to addresses are never shown to another. The shared address book is shown to admins, and to other users only when `contacts_shared_book_for_users` is on. Editing contacts and the CardDAV settings stay admin only.
+- CardDAV timeouts, the contacts cache lifetime and retry backoff, and the number of suggestions are settings.
+
 **Built-in app fixes, batch 1** ([#13](https://github.com/lodactio/odysseus-theseus/pull/13))
 - The mail reader no longer loads remote content when a message opens. CSS backgrounds, `background=` attributes, video posters, image inputs and audio/video sources are blocked. Posters and image inputs become click-to-load images like other remote images; CSS background images are dropped.
 - When a mail server renumbers a folder (its UIDVALIDITY changes), that folder's cached headers and previews are discarded instead of showing other messages' subjects.
@@ -192,6 +196,7 @@ Everything below is merged on `dev`. Upstream features are unchanged unless list
 - Calendar events created in the app, by the assistant or from email invitations remember their time zone, so recurring events stay at the same local time after a daylight-saving change, and calendar export writes them in that zone.
 - Scheduled tasks remember the time zone they were created in, so a daily 09:00 task stays at 09:00 local time across daylight-saving changes and weekly tasks fire on the weekday you picked. Cron schedules created in the UI run in your time zone.
 - Note reminders sent by email, ntfy or webhook fire at the right local time, repeating reminders keep repeating with no browser tab open, and a reminder missed while the server was down is still sent once, up to `reminder_catchup_minutes` (default 60) late.
+- A repeating note reminder can repeat from completion (`repeat_from: completion` on the notes API and the agent's `manage_notes`; not in the web UI yet): it moves on when its last open task is ticked, counted from then, and in the same write the checklist is unticked for the next round and the finished round (the checklist as ticked, its due date and the next one) is kept in a completion history apart from the note (`GET /api/notes/{id}/completions`, `note_completion_history_max`). `GET /api/notes/export.ics` exports your own notes with a due date as read-only VTODO tasks (due time, alarm, status and, where exact, the repeat rule) for task apps.
 
 **Built-in app fixes, batch 3: saves no longer overwrite each other**
 - Document saves check which version they were based on. A late autosave can no longer silently overwrite a newer AI edit: your unsaved edits are saved as a new version on top of it with a notice, or the newer text loads if you had no unsaved edits. Each version number in a document's history is unique.
@@ -227,8 +232,23 @@ Everything below is merged on `dev`. Upstream features are unchanged unless list
 **Built-in app fixes, batch 6d: incremental mail sync**
 - Mail list refreshes are incremental. Using the folder's UIDNEXT, message count and, when the server supports it, CONDSTORE modification sequences, an unchanged folder refreshes without downloading anything, and flag changes and deletions made in other mail clients are picked up.
 - The reader fetches only the body parts it shows, and attachment downloads fetch only that attachment, so a body placed after a large attachment is no longer cut off.
+- Unsubscribe-by-mail, away replies, urgency alerts, scheduled sends, note reminders, task-output mail and the agent's send tool now give each message a Message-ID on the sender's own domain (some providers silently dropped the old `odysseus.local` IDs; scheduled sends had none) and build it with the same header-safe builder as normal sends. The compose HTML cleaner now runs on the nh3 library with the same allowlist; malformed HTML comes out well-formed.
+
+**Outgoing webhooks: signatures, retries and a delivery log**
+- Outgoing webhooks are signed per the Standard Webhooks spec (`webhook-id`, `webhook-timestamp`, `webhook-signature`), so receivers can reject replays and duplicates. The old `X-Odysseus-Signature` header is still sent but is deprecated.
+- Failed deliveries (server error, rate limit, timeout or lost connection) are retried in the background with a doubling, jittered delay (`webhook_retry_max_attempts`, default 3; 0 turns it off). The delivery timeout is `webhook_delivery_timeout_seconds`.
+- Each hook keeps its last 20 delivery attempts (`webhook_delivery_log_max`), readable by its owner at `GET /api/webhooks/{id}/deliveries`. There is no view for it in the app yet.
+
+**Agent note edits by anchor and section**
+- The agent's `manage_notes` tool can change part of a note without resending it: `append` adds text at the end, `replace_text` swaps an exact string that must match once (or every match with `replace_all`), and `section_edit` replaces, appends to or clears the body under a Markdown heading. `view` lists the note's headings with their levels and line numbers. These edits go through the same permission, note-chat scope, conflict, history and search-index checks as a full update, and leave existing checklist items as they are.
+- Reordering notes is one database update, capped at 5,000 ids per request.
+
+**Calendar: two-way reminders and calendar limits as settings**
+- Event reminders and iCalendar alarms map both ways. A CalDAV pull or ICS import turns the event's alarm into its reminder, and changing or clearing the reminder in Odysseus updates only that alarm on the server and in exports; the event's other alarms are kept. Reminder notes are linked to their event, so renaming an event no longer loses its reminder.
+- The CalDAV pull window (`caldav_sync_lookback_days`, `caldav_sync_lookahead_days`), the recurrence expansion cap (`calendar_rrule_expansion_limit`), the CalDAV connection-test timeout (`caldav_timeout_seconds`) and the quick-add parse call's timeout and answer budget (`calendar_event_parse_timeout_seconds`, `calendar_event_parse_max_tokens`) are settings; the defaults are the old fixed values.
 
 **Behaviour changes to know when switching from upstream**
+- A webhook delivery that gets a server error, rate limit or timeout is sent again up to three times by default, so a receiver can see one message more than once (with the same `webhook-id`). Set `webhook_retry_max_attempts` to 0 for the old single attempt.
 - The fallback context window for models that report none is 32,768 tokens instead of 128,000. Raise "Context window when unknown" in Settings if your unreported models are larger.
 - Short calls and agent runs get more output room than before.
 - The agent can no longer read `.pem`, `.key` (including Keynote files) or `.npmrc` files inside projects.
@@ -237,6 +257,7 @@ Everything below is merged on `dev`. Upstream features are unchanged unless list
 - A built-in scheduled task that you delete comes back at the next restart rather than on the next page load.
 - Multi-user installs whose non-admin users read mail through a mail server on the local network need `EMAIL_ALLOW_PRIVATE_IPS=true` for the agent's email tools, as the web app already required.
 - Deleted notes go to a Trash and are purged after 30 days rather than deleted at once. Set `note_trash_retention_days` to 0 for the old behaviour.
+- An API token with only `todos:read` can no longer restore or trash notes through `/api/codex/todos`; those actions, like the new body edits, need `todos:write`.
 - Existing weekly and daily scheduled tasks keep their old UTC timing until you edit and save them; after that they run in your browser's time zone, which can move their next run.
 
 > Maintainers: update this section in any PR that adds or changes user-facing behaviour, and list only what is merged.

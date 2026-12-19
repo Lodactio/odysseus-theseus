@@ -17,6 +17,7 @@ from core.atomic_io import atomic_write_json, atomic_write_text
 from core.auth import AuthManager, RESERVED_USERNAMES, SetAdminResult, TOKEN_TTL, username_error
 from src.llm_timeouts import background_llm_timeout
 from src.agent_runtime.budgets import MAX_CONFIGURABLE_AGENT_ROUNDS, MIN_AGENT_ROUNDS
+from src.calendar_limits import RANGES as CALENDAR_LIMIT_RANGES
 from src.constants import DEEP_RESEARCH_DIR, MEMORY_FILE, PASSWORD_MIN_LENGTH, SKILLS_DIR
 from src.auth_helpers import _auth_disabled, is_delegated_credential
 from src.rate_limiter import RateLimiter, extract_client_ip
@@ -1468,6 +1469,12 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
             # Email AI output budgets (routes/email/email_helpers.py).
             "email_summary_max_tokens": (256, 1_000_000),
             "email_reply_max_tokens": (256, 1_000_000),
+            # Contacts and CardDAV (routes/contacts/contacts_routes.py).
+            "carddav_timeout_seconds": (1, 600),
+            "carddav_discovery_timeout_seconds": (1, 600),
+            "contacts_cache_ttl_seconds": (0, 86400),
+            "contacts_failure_backoff_seconds": (0, 86400),
+            "contacts_autocomplete_limit": (1, 100),
             "savepoint_keep_per_session": (1, 10000),
             "savepoint_git_timeout_seconds": (1, 3600),
             "document_conversion_timeout_seconds": (5, 3600),
@@ -1477,11 +1484,19 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
             "task_retry_base_seconds": (1, 86400),
             "task_retry_max_seconds": (1, 86400),
             "task_run_retention_days": (0, 36_500),  # 0 = keep forever
+            "webhook_delivery_timeout_seconds": (1, 300),
+            "webhook_retry_max_attempts": (0, 10),  # 0 = no retries
+            "webhook_retry_base_seconds": (1, 3600),
+            "webhook_retry_max_seconds": (1, 86400),
+            "webhook_delivery_log_max": (0, 1000),  # 0 = no log
             "scheduled_research_max_rounds": (1, 20),
             "note_versions_max": (1, 10_000),
             "note_versions_max_chars": (1, 1_000_000_000),
             "note_version_max_age_days": (0, 36_500),  # 0 = no age limit
+            "note_completion_history_max": (0, 100_000),  # 0 = keep every round
             "note_trash_retention_days": (0, 36_500),  # 0 = delete at once
+            # Calendar limits share one table with their readers.
+            **CALENDAR_LIMIT_RANGES,
         }
         _FLOAT_RANGES = {
             "local_llm_timeout_multiplier": (1.0, 10.0),
@@ -1492,12 +1507,16 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
             "handoff_reserve_fraction": (0.0, 0.90),
             "savepoint_max_file_mb": (0.01, 2048.0),
             "savepoint_max_total_mb": (1.0, 102400.0),
+            "carddav_read_timeout_seconds": (0.5, 600.0),
+            "carddav_connect_timeout_seconds": (0.5, 600.0),
         }
         _VALID_VALUES = {
             "tool_approval_mode": {"ask", "off"},
             "volatile_context_placement": {"before_history", "before_latest_user"},
             "task_misfire_coalesce": {"latest", "all"},
         }
+        # Settings that must be a JSON boolean (a string "false" would be truthy).
+        _BOOL_KEYS = {"contacts_shared_book_for_users"}
         for key in DEFAULT_SETTINGS:
             if key in RETIRED_SETTING_KEYS:
                 continue
@@ -1520,6 +1539,9 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
                 if val != val:
                     raise HTTPException(400, f"{key} must be a number")
                 val = max(lo, min(val, hi))
+
+            if key in _BOOL_KEYS and not isinstance(val, bool):
+                raise HTTPException(400, f"{key} must be true or false")
 
             if key in _VALID_VALUES:
                 allowed = _VALID_VALUES[key]

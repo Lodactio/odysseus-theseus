@@ -18,6 +18,7 @@ from core.database import (  # explicit re-exports for IDE/type-checker visibili
     ApiToken,
     Signature,
     Webhook,
+    WebhookDelivery,
     UserTool,
     UserToolData,
     CrewMember,

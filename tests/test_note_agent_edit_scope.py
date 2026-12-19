@@ -485,7 +485,6 @@ _REFERENCES_THAT_NEVER_WRITE = {
     "other note": _update(id=OTHER),
     "UPDATE + zzzz + title": {"action": "UPDATE", "id": "zzzz", "title": "Trip", "content": "PWNED"},
     "action edit": {"action": "edit", "id": MINE, "content": "PWNED"},
-    "action append": {"action": "append", "id": MINE, "content": "PWNED"},
     "action check": {"action": "check", "id": MINE, "index": 0},
     "toggle zzzz + title": {"action": "toggle_item", "id": "zzzz", "title": "Trip", "index": 0},
     "toggle no id": {"action": "toggle_item", "index": 0},
@@ -517,6 +516,10 @@ _REFERENCES_THAT_REACH_THE_NOTE = {
     "id + CRLF": _update(id=MINE + "\r\n"),
     "tab + id": _update(id="\t" + MINE),
     "title + trailing newline": _update(title="Trip\n"),
+    # A body edit (core.note_sections) is a write like update, gated the same way.
+    "action append": {"action": "append", "id": MINE, "content": "PWNED"},
+    "action replace_text": {"action": "replace_text", "id": MINE[:8], "find": "Pack", "replace": "PWNED"},
+    "action replace_text, title only": {"action": "replace_text", "title": "Trip", "find": "light", "replace": "PWNED"},
 }
 # SQLite's LIKE stops at a NUL, so `<id>\x00junk` used to resolve to the note
 # while the gate judged a string that is not its id.

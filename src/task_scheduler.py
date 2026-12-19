@@ -2735,8 +2735,6 @@ class TaskScheduler:
         - email / email:self: send to the account's From address
         - email:name@example.com or raw name@example.com: send there
         """
-        from email.message import EmailMessage
-
         target = (output or "").strip()
         explicit = ""
         account_id = ""
@@ -2761,14 +2759,22 @@ class TaskScheduler:
                 raise RuntimeError("No email recipient resolved for task output")
 
             from_addr = cfg.get("from_address") or cfg.get("smtp_user") or to_addr
-            msg = EmailMessage()
-            msg["From"] = from_addr
-            msg["To"] = to_addr
-            msg["Subject"] = f"[Task] {task.name}"
+            from email.utils import formatdate
+            from src.email_mime import build_outbound, message_id_for
+
+            # Shared builder: structured addresses, a CR/LF-safe subject (the
+            # task name is user text) and a Message-ID on the sender's domain.
+            msg = build_outbound(
+                from_header=from_addr,
+                to=to_addr,
+                subject=f"[Task] {task.name}",
+                date=formatdate(localtime=False),
+                text=result or "",
+            )
+            msg["Message-ID"] = message_id_for(from_addr)
             msg["X-Odysseus-Origin"] = "odysseus-ui"
             msg["X-Odysseus-Kind"] = "task"
             msg["X-Odysseus-Ref"] = str(task.id)
-            msg.set_content(result or "")
             _send_smtp_message(cfg, from_addr, [to_addr], msg.as_string(), timeout=_TASK_EMAIL_TIMEOUT_SECONDS)
             logger.info("Task %s emailed result (recipient_set=%s, %sb)", task.id, bool(to_addr), len(result or ""))
         except Exception as e:

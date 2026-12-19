@@ -5064,7 +5064,8 @@ def _has_successful_notes_action_evidence(
 ) -> bool:
     expected = {str(a or "").strip().lower() for a in expected_actions if a}
     if not expected:
-        expected = {"list", "search", "find", "view", "add", "create", "update", "edit", "delete", "remove", "toggle_item"}
+        expected = {"list", "search", "find", "view", "add", "create", "update", "edit", "delete", "remove", "toggle_item",
+                    "append", "replace_text", "section_edit"}
     aliases = {
         "create": "add",
         "new": "add",
@@ -13888,7 +13889,8 @@ def _ody_qwen_terminal_tool_summary(tool_event: dict[str, Any], user_text: str =
         return output.removeprefix("AI: ").strip()
     if tool_name == "manage_notes" and action in {"list", "search", "find", "lis"}:
         return _note_list_summary_from_tool_output(output)
-    if tool_name == "manage_notes" and action in {"add", "create", "update", "edit", "delete", "remove", "toggle_item"}:
+    if tool_name == "manage_notes" and action in {"add", "create", "update", "edit", "delete", "remove", "toggle_item",
+                                                  "append", "replace_text", "section_edit"}:
         return output.removeprefix("AI: ").strip()
     if tool_name == "manage_calendar" and action in {"list", "list_events", "lis_events"}:
         return _calendar_list_summary_from_tool_output(output, user_text=user_text)
@@ -33291,7 +33293,7 @@ async def stream_agent_loop(
                                 "Normalized manage_notes list/search follow-up to update recent note by title",
                             )
                     elif (
-                        _note_action in {"update", "delete", "toggle_item"}
+                        _note_action in {"update", "delete", "toggle_item", "append", "replace_text", "section_edit"}
                         and _looks_like_recent_reference(_last_user, "note")
                         and not _user_named_explicit_title(_last_user)
                     ):
@@ -35276,7 +35278,7 @@ async def stream_agent_loop(
                         _notes_text = _note_list_summary_from_tool_output(
                             result.get("output") or result.get("results") or result.get("content") or ""
                         )
-                    elif _notes_action in {"add", "update", "delete", "toggle_item"}:
+                    elif _notes_action in {"add", "update", "delete", "toggle_item", "append", "replace_text", "section_edit"}:
                         _notes_text = str(
                             result.get("response")
                             or result.get("output")
@@ -35375,6 +35377,7 @@ async def stream_agent_loop(
                 _notes_mutation_terminal = _notes_terminal_action in {
                     "add", "create", "new", "save", "remind",
                     "update", "edit", "delete", "remove", "toggle_item",
+                    "append", "replace_text", "section_edit",
                 } and not _notes_read_this_turn
                 if (_notes_terminal_action in {"list", "search", "find", "view"}
                         and tool_result_is_successful(result)):
