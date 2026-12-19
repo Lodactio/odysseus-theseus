@@ -15,6 +15,7 @@ Every setting below is stored in `data/settings.json`, defaults to the value sho
 - [Utility model health](#utility-model-health)
 - [Conversation compaction](#conversation-compaction)
 - [Email and memory](#email-and-memory)
+- [Contacts and autocomplete](#contacts-and-autocomplete)
 - [Note reminders](#note-reminders)
 - [Scheduled task catch-up](#scheduled-task-catch-up)
 - [Scheduled task runs](#scheduled-task-runs)
@@ -133,6 +134,23 @@ Compaction is non-destructive in Theseus. It inserts a summary record at the bou
 | `memory_recall_count` | 5 | Memory > Settings | Memories recalled into one chat turn. A user's own Memory-panel value overrides it. 0 recalls none. |
 
 Email text sent to a model (bodies, quoted threads, attachment excerpts, triage and translation input) is sized from the model's context window: the old fixed size at a 128,000-token window, more for a larger one, never less. Hidden HTML (preheaders, `display:none`, white-on-white text, zero-size fonts, comments, `<style>`/`<script>`) and invisible characters are removed first (`src/email_content_sanitizer.py`).
+
+## Contacts and autocomplete
+
+No Settings row yet: change these in `data/settings.json` or through `PUT /api/settings` (admin only). Numbers outside the range are clamped.
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| `carddav_timeout_seconds` | 10 | Timeout for one CardDAV write, edit or delete request (1 to 600). |
+| `carddav_discovery_timeout_seconds` | 15 | Timeout for the CardDAV requests made while importing contacts (1 to 600). |
+| `carddav_read_timeout_seconds` | 5.0 | Read timeout for fetching the address book, which backs compose autocomplete (0.5 to 600). |
+| `carddav_connect_timeout_seconds` | 2.0 | Connect timeout for that fetch (0.5 to 600). |
+| `contacts_cache_ttl_seconds` | 60 | How long a fetched address book is served from memory before it is fetched again (0 to 86400). |
+| `contacts_failure_backoff_seconds` | 120 | After a failed CardDAV fetch, how long the last known contacts are served without retrying (0 to 86400). |
+| `contacts_autocomplete_limit` | 10 | Suggestions returned by compose autocomplete (`GET /api/contacts/search`) when the request has no `limit` (1 to 100). A request's `limit` is clamped to 1 to 100. |
+| `contacts_shared_book_for_users` | false | Let non-admin users see the shared address book in compose autocomplete. Off: they see only addresses they have sent mail to (and contacts that belong to them). Admins, and single-user mode with login off, always see the shared book. Must be `true` or `false`. |
+
+Compose autocomplete is available to every signed-in user. Each user's suggestions include the addresses they have sent mail to (from **Send** and scheduled or approved sends), which no other user can see. Results are ranked: an exact address first, then a match at the start of the name, a word of the name, or an address (or a word of its local part, such as `smith` in `john.smith@`), then a match anywhere. Within each group, addresses sent to often and recently come first. Accents and case are ignored. Adding, editing, deleting, importing, exporting and clearing contacts, and the CardDAV settings, stay admin only.
 
 ## Note reminders
 

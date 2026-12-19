@@ -179,6 +179,10 @@ Everything below is merged on `dev`. Upstream features are unchanged unless list
 - The agent's file tools cannot read or write cloud, container, package-registry and git credentials, or key and keystore files (`.pem`, `.key`, `.p12`, `.pfx`, `.kdbx`).
 - Logs redact JWTs, private-key blocks, secret-named fields and Authorization, Cookie and API-key headers.
 
+**Contacts autocomplete for every user**
+- Compose autocomplete works for non-admin users and suggests the people each user has sent mail to, ranked by how well the name or address matches and then by how often and how recently they were mailed. One user's sent-to addresses are never shown to another. The shared address book is shown to admins, and to other users only when `contacts_shared_book_for_users` is on. Editing contacts and the CardDAV settings stay admin only.
+- CardDAV timeouts, the contacts cache lifetime and retry backoff, and the number of suggestions are settings.
+
 **Built-in app fixes, batch 1** ([#13](https://github.com/lodactio/odysseus-theseus/pull/13))
 - The mail reader no longer loads remote content when a message opens. CSS backgrounds, `background=` attributes, video posters, image inputs and audio/video sources are blocked. Posters and image inputs become click-to-load images like other remote images; CSS background images are dropped.
 - When a mail server renumbers a folder (its UIDVALIDITY changes), that folder's cached headers and previews are discarded instead of showing other messages' subjects.

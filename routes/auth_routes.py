@@ -1468,6 +1468,12 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
             # Email AI output budgets (routes/email/email_helpers.py).
             "email_summary_max_tokens": (256, 1_000_000),
             "email_reply_max_tokens": (256, 1_000_000),
+            # Contacts and CardDAV (routes/contacts/contacts_routes.py).
+            "carddav_timeout_seconds": (1, 600),
+            "carddav_discovery_timeout_seconds": (1, 600),
+            "contacts_cache_ttl_seconds": (0, 86400),
+            "contacts_failure_backoff_seconds": (0, 86400),
+            "contacts_autocomplete_limit": (1, 100),
             "savepoint_keep_per_session": (1, 10000),
             "savepoint_git_timeout_seconds": (1, 3600),
             "document_conversion_timeout_seconds": (5, 3600),
@@ -1497,12 +1503,16 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
             "handoff_reserve_fraction": (0.0, 0.90),
             "savepoint_max_file_mb": (0.01, 2048.0),
             "savepoint_max_total_mb": (1.0, 102400.0),
+            "carddav_read_timeout_seconds": (0.5, 600.0),
+            "carddav_connect_timeout_seconds": (0.5, 600.0),
         }
         _VALID_VALUES = {
             "tool_approval_mode": {"ask", "off"},
             "volatile_context_placement": {"before_history", "before_latest_user"},
             "task_misfire_coalesce": {"latest", "all"},
         }
+        # Settings that must be a JSON boolean (a string "false" would be truthy).
+        _BOOL_KEYS = {"contacts_shared_book_for_users"}
         for key in DEFAULT_SETTINGS:
             if key in RETIRED_SETTING_KEYS:
                 continue
@@ -1525,6 +1535,9 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
                 if val != val:
                     raise HTTPException(400, f"{key} must be a number")
                 val = max(lo, min(val, hi))
+
+            if key in _BOOL_KEYS and not isinstance(val, bool):
+                raise HTTPException(400, f"{key} must be true or false")
 
             if key in _VALID_VALUES:
                 allowed = _VALID_VALUES[key]

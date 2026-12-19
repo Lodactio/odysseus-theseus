@@ -648,6 +648,28 @@ def lock_email_account_owner_mutations(db, *owners: str) -> None:
             )
 
 
+class ContactUsage(Base):
+    """Recipients an owner has sent mail to, for ranked compose autocomplete.
+
+    One row per (owner, address). ``address`` is the lowercased bare address;
+    ``display_name`` is the last non-empty name it was sent with. Rows are
+    written by the mail send paths (``src/contact_usage.py``) and are never
+    shared between owners.
+    """
+    __tablename__ = "contact_usage"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    owner = Column(String, nullable=False)
+    address = Column(String, nullable=False)
+    display_name = Column(String, nullable=False, default="")
+    send_count = Column(Integer, nullable=False, default=0)
+    last_used = Column(DateTime, nullable=False, default=utcnow_naive)
+
+    __table_args__ = (
+        Index("ux_contact_usage_owner_address", "owner", "address", unique=True),
+    )
+
+
 class ModelEndpoint(TimestampMixin, Base):
     """Admin-configured model endpoints. Models are auto-discovered via /v1/models."""
     __tablename__ = "model_endpoints"
@@ -3307,6 +3329,7 @@ def init_db():
     _migrate_add_calendar_recurrence_exdates()
     _migrate_add_calendar_tzid()
     _migrate_add_note_gallery_id()
+    _migrate_add_contact_usage_table()
     _migrate_add_note_deleted_at()
     _migrate_chat_messages_fts()
     _migrate_notes_fts()
@@ -4009,6 +4032,24 @@ def _migrate_add_calendar_tzid():
             conn.close()
         except Exception:
             pass
+
+def _migrate_add_contact_usage_table():
+    """Collected recipients for compose autocomplete (``ContactUsage``).
+
+    ``create_all`` makes the table on every start; this keeps the unique
+    (owner, address) index in place on a database where the table was made
+    without it, so the send-path upsert stays one row per address.
+    """
+    try:
+        ContactUsage.__table__.create(bind=engine, checkfirst=True)
+        with engine.begin() as conn:
+            conn.execute(text(
+                "CREATE UNIQUE INDEX IF NOT EXISTS ux_contact_usage_owner_address "
+                "ON contact_usage (owner, address)"
+            ))
+    except Exception as e:
+        logging.getLogger(__name__).warning(f"contact_usage migration failed: {e}")
+
 
 def _migrate_add_note_gallery_id():
     """Keep a drawn note linked to one Gallery image across edits."""

@@ -233,6 +233,13 @@ def clean_header_value(value) -> str:
     return re.sub(r"[\r\n]+[ \t]*", " ", str(value)).strip()
 
 
+def address_pairs(*fields: str) -> list[tuple[str, str]]:
+    """``(display name, address)`` pairs from To/Cc/Bcc strings, parsed with
+    the address grammar so a quoted ``"Smith, John"`` stays one entry."""
+    raw = [clean_header_value(f) for f in fields if f]
+    return [(name, addr) for name, addr in email.utils.getaddresses(raw) if addr]
+
+
 def address_header_value(value: str):
     """A To/Cc/Bcc string as ``Address`` objects, so a non-ASCII display name
     is encoded on its own and the address stays readable to servers. Input

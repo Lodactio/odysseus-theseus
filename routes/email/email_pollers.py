@@ -1783,6 +1783,11 @@ def _scheduled_poll_once() -> dict:
                 if not account_generation_is_current(row_owner, generation):
                     raise StaleSettlementOwner("Scheduled mail owner changed before SMTP delivery")
                 _send_smtp_message(cfg, cfg["from_address"], recipients, message)
+                try:
+                    from src.contact_usage import record_recipients
+                    record_recipients(row_owner, r[1] or "", r[2] or "", r[3] or "")
+                except Exception as e:
+                    logger.warning(f"Failed to record recipients of scheduled {sid}: {e}")
 
                 # Append to local Sent folder
                 try:

@@ -351,6 +351,23 @@ DEFAULT_SETTINGS = {
     # Join a message with no References/In-Reply-To to a thread by subject
     # within this many days. 0 (default) turns subject joining off.
     "email_thread_subject_window_days": 0,
+    # Contacts (routes/contacts/contacts_routes.py). CardDAV request and
+    # discovery timeouts (seconds); the address-book read uses its own read and
+    # connect timeouts so compose autocomplete never hangs on a slow server.
+    "carddav_timeout_seconds": 10,
+    "carddav_discovery_timeout_seconds": 15,
+    "carddav_read_timeout_seconds": 5.0,
+    "carddav_connect_timeout_seconds": 2.0,
+    # How long a fetched address book is served from memory, and how long a
+    # failed CardDAV fetch is not retried (seconds).
+    "contacts_cache_ttl_seconds": 60,
+    "contacts_failure_backoff_seconds": 120,
+    # Default number of compose autocomplete suggestions (a request may ask
+    # for fewer or more, up to 100).
+    "contacts_autocomplete_limit": 10,
+    # Let non-admin users see the shared (instance-wide) address book in
+    # compose autocomplete. Off: they see only addresses they sent mail to.
+    "contacts_shared_book_for_users": False,
     # Reminders
     "reminder_channel": "browser",   # "browser" | "email" | "ntfy" | "webhook"
     "reminder_llm_synthesis": False,

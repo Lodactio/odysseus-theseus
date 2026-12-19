@@ -1989,6 +1989,15 @@ def _normalize_addr_field(field: str) -> str:
     return ", ".join(parts)
 
 
+def _record_sent_recipients(owner: str, *fields: str) -> None:
+    """Remember who the owner mailed, for compose autocomplete. Never raises."""
+    try:
+        from src.contact_usage import record_recipients
+        record_recipients(owner, *fields)
+    except Exception as exc:
+        logger.warning("Recording sent recipients failed: %s", exc)
+
+
 def _envelope_recipients(*fields: str) -> list:
     """Extract bare SMTP envelope addresses from one or more To/Cc/Bcc header
     strings. A naive `field.split(",")` corrupts display names that contain a
@@ -6459,6 +6468,7 @@ def setup_email_routes():
         recipients = _envelope_recipients(to, cc, bcc)
 
         _send_smtp_message(cfg, cfg["from_address"], recipients, outer.as_string())
+        _record_sent_recipients(owner, to, cc, bcc)
 
         _cleanup_compose_uploads(attachments)
 
@@ -6767,6 +6777,8 @@ def setup_email_routes():
         _smtp_pw = cfg["smtp_password"]
         _recipients = list(recipients)
         _to_label = req.to
+        _cc_label = req.cc
+        _bcc_label = req.bcc
         _subject = req.subject
         _atts = list(req.attachments or [])
         _message_id = str(outer["Message-ID"])
@@ -6809,6 +6821,7 @@ def setup_email_routes():
                     _to_label,
                     _subject,
                 )
+                _record_sent_recipients(owner, _to_label, _cc_label, _bcc_label)
                 delivery_result = {
                     "success": True,
                     "account_id": cfg.get("account_id") or _account_id,
