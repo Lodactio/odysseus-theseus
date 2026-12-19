@@ -18,3 +18,9 @@ Retain dated, source-linked research on external harnesses, providers, integrati
 | 2026-12-16 | [Cindy orchestration and automation](2026-12-16-cindy-orchestration-and-automation.md) |
 | 2026-12-16 | [Cindy memory, prompts and sessions](2026-12-16-cindy-memory-prompts-and-sessions.md) |
 | 2026-12-16 | [Cindy engineering practices](2026-12-16-cindy-engineering-practices.md) |
+| 2026-12-19 | [Built-in apps: what to take from mature open source](2026-12-19-oss-built-in-apps-synthesis.md) (start here for email, documents, notes, calendar, tasks) |
+| 2026-12-19 | [Email clients and libraries](2026-12-19-oss-email.md) |
+| 2026-12-19 | [Documents editor](2026-12-19-oss-documents.md) |
+| 2026-12-19 | [Notes apps](2026-12-19-oss-notes.md) |
+| 2026-12-19 | [Calendar and contacts](2026-12-19-oss-calendar-contacts.md) |
+| 2026-12-19 | [Tasks and scheduled runs](2026-12-19-oss-tasks.md) |
