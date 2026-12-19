@@ -57,7 +57,7 @@ def test_header_only_related_message_is_not_marked_as_attached():
         b"Content-Type: multipart/related; boundary=abc\r\n"
         b"Subject: Signature only\r\nFrom: a@example.com\r\n\r\n"
     )
-    parsed = _parse_email_list_record(b"1 (UID 9 FLAGS () RFC822.SIZE 123)", raw)
+    parsed = _parse_email_list_record(9, {b"FLAGS": (), b"RFC822.SIZE": 123, b"RFC822.HEADER": raw})
     assert parsed["has_attachments"] is False
 
 

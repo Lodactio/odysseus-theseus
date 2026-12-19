@@ -5,6 +5,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from tests.helpers.fake_imap_server import FakeImapServer, session_factory
+
 
 def _route_endpoint(router, path: str, method: str):
     method = method.upper()
@@ -355,29 +357,26 @@ async def test_sender_signature_read_lookup_is_owner_scoped(tmp_path, monkeypatc
         b"Body"
     )
 
-    class FakeImap:
-        def select(self, *_args, **_kwargs):
-            return "OK", []
+    with FakeImapServer() as server:
+        server.add_message("INBOX", raw, uid=1)
+        connect = session_factory(server)
 
-        def uid(self, command, _uid, query):
-            assert command == "FETCH"
-            assert query.startswith("(BODY.PEEK[HEADER] BODY.PEEK[TEXT]<0.")
-            header, body = raw.split(b"\r\n\r\n", 1)
-            return "OK", [
-                (b"1 (UID 1 BODY[HEADER])", header + b"\r\n\r\n"),
-                (b"1 (UID 1 BODY[TEXT]<0>)", body),
-            ]
+        @contextmanager
+        def fake_imap(_account_id=None, owner=""):
+            assert owner == "bob"
+            conn = connect()
+            try:
+                yield conn
+            finally:
+                conn.logout()
 
-    @contextmanager
-    def fake_imap(_account_id=None, owner=""):
-        assert owner == "bob"
-        yield FakeImap()
+        monkeypatch.setattr(email_routes, "_imap", fake_imap)
+        router = email_routes.setup_email_routes()
+        read_email = _route_endpoint(router, "/api/email/read/{uid}", "GET")
 
-    monkeypatch.setattr(email_routes, "_imap", fake_imap)
-    router = email_routes.setup_email_routes()
-    read_email = _route_endpoint(router, "/api/email/read/{uid}", "GET")
-
-    result = await read_email("1", folder="INBOX", account_id=None, owner="bob", mark_seen=False)
+        result = await read_email("1", folder="INBOX", account_id=None, owner="bob", mark_seen=False)
+        # The reader's bounded preview fetch: header plus a capped text prefix.
+        assert any(c.startswith(b"UID FETCH 1 (BODY.PEEK[HEADER] BODY.PEEK[TEXT]<0.") for c in server.commands)
 
     assert result["sender_signature"] == "bob private sig"
 
@@ -588,7 +587,13 @@ async def test_pending_agent_draft_routes_block_cross_owner_actions(tmp_path, mo
     ]
 
 
-def test_scheduled_poller_resolves_config_with_row_owner(tmp_path, monkeypatch):
+@pytest.fixture
+def imap_server():
+    with FakeImapServer() as server:
+        yield server
+
+
+def test_scheduled_poller_resolves_config_with_row_owner(tmp_path, monkeypatch, imap_server):
     import routes.email_helpers as email_helpers
     import routes.email_pollers as email_pollers
 
@@ -630,23 +635,16 @@ def test_scheduled_poller_resolves_config_with_row_owner(tmp_path, monkeypatch):
             "smtp_password": "secret",
         }
 
-    class FakeImap:
-        def __init__(self, account_id=None, owner=""):
-            calls.append(("imap", account_id, owner))
+    imap_server.add_folder("Sent Items", flags=("\\Sent",))
+    open_session = session_factory(imap_server)
 
-        def __enter__(self):
-            return self
-
-        def __exit__(self, exc_type, exc, tb):
-            return False
-
-        def append(self, folder, flags, date_time, message):
-            calls.append(("append", folder))
+    def fake_imap_session(account_id=None, owner=""):
+        calls.append(("imap", account_id, owner))
+        return open_session()
 
     monkeypatch.setattr(email_pollers, "_get_email_config", fake_get_email_config)
     monkeypatch.setattr(email_pollers, "_send_smtp_message", lambda *args, **kwargs: calls.append(("send", args[1], args[2])))
-    monkeypatch.setattr(email_pollers, "_imap", FakeImap)
-    monkeypatch.setattr(email_pollers, "_detect_sent_folder", lambda imap: "Sent")
+    monkeypatch.setattr(email_pollers, "_imap_session", fake_imap_session)
     monkeypatch.setattr(email_pollers, "_cleanup_compose_uploads", lambda attachments: calls.append(("cleanup", attachments)))
 
     result = email_pollers._scheduled_poll_once()
@@ -654,3 +652,6 @@ def test_scheduled_poller_resolves_config_with_row_owner(tmp_path, monkeypatch):
     assert result == {"sent": ["sched-1"], "failed": []}
     assert ("config", "acct-alice", "alice") in calls
     assert ("imap", "acct-alice", "alice") in calls
+    # The delivered copy is filed in the account's \\Sent folder, marked read.
+    [sent_uid] = imap_server.uids("Sent Items")
+    assert imap_server.flags("Sent Items", sent_uid) == {"\\Seen"}

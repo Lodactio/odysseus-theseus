@@ -335,7 +335,7 @@ def test_scheduled_email_summary_enforces_owner_isolation_and_no_settings_write(
     settings_saved = []
     monkeypatch.setattr(email_pollers, "_save_settings", lambda s: settings_saved.append(s))
     imap_called = []
-    monkeypatch.setattr(email_pollers, "_imap_connect", lambda *a, **kw: imap_called.append((a, kw)))
+    monkeypatch.setattr(email_pollers, "_imap_session", lambda *a, **kw: imap_called.append((a, kw)))
 
     # Bob specifying Alice's account_id is rejected without connecting to IMAP or writing settings.json:
     out_targeted = asyncio.run(

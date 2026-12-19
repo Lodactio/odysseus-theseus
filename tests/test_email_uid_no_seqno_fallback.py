@@ -19,40 +19,15 @@ import pytest
 
 from routes import email_routes
 from routes.email_routes import _store_email_flag, _move_email_message
+from tests.helpers.fake_imap_server import FakeImapServer, session_factory, simple_message
+
+# Commands that address messages by sequence number. None may ever be sent
+# with a UID (STORE/COPY/MOVE without the UID prefix).
+_SEQNO_VERBS = (b"STORE", b"COPY", b"MOVE", b"FETCH")
 
 
-class _FakeConn:
-    """Records IMAP calls. `uid_present` controls the FETCH-UID probe result.
-
-    The sequence-number commands (store/copy/expunge) raise if ever called —
-    the whole point of the fix is that they must not be reached.
-    """
-    def __init__(self, uid_present, uid_move_ok=True):
-        self.uid_present = uid_present
-        self.uid_move_ok = uid_move_ok
-        self.uid_calls = []
-        self.seqno_calls = []
-
-    def uid(self, command, *args):
-        self.uid_calls.append((command.upper(), args))
-        cmd = command.upper()
-        if cmd == "FETCH":
-            return ("OK", [b"1 (UID 5031)"] if self.uid_present else [])
-        if cmd == "MOVE":
-            return ("OK" if self.uid_move_ok else "NO", [b""])
-        if cmd in ("COPY", "STORE"):
-            return ("OK", [b""])
-        return ("OK", [b""])
-
-    # Sequence-number APIs — must never be used with a UID.
-    def store(self, *a):
-        self.seqno_calls.append(("store", a)); return ("OK", [b""])
-
-    def copy(self, *a):
-        self.seqno_calls.append(("copy", a)); return ("OK", [b""])
-
-    def expunge(self, *a):
-        self.seqno_calls.append(("expunge", a)); return ("OK", [b""])
+def _seqno_commands(server):
+    return [cmd for cmd in server.commands if cmd.split(b" ")[0].upper() in _SEQNO_VERBS]
 
 
 @pytest.fixture(autouse=True)
@@ -62,27 +37,62 @@ def _no_folder_resolution(monkeypatch):
     monkeypatch.setattr(email_routes, "_resolve_mail_folder", lambda conn, dest, role="": dest)
 
 
-def test_store_flag_missing_uid_fails_safe():
-    conn = _FakeConn(uid_present=False)
+@pytest.fixture
+def mailbox():
+    """INBOX with one message at sequence 1 / UID 7 and folders to move to.
+    Asking for UID 5031 must never touch sequence number 5031 or UID 7."""
+    with FakeImapServer(capabilities=("IMAP4rev1", "MOVE")) as server:
+        for name in ("Trash", "Archive"):
+            server.add_folder(name)
+        server.add_message("INBOX", simple_message("unrelated"), uid=7)
+        conn = session_factory(server)()
+        conn.select("INBOX")
+        yield server, conn
+
+
+def test_store_flag_missing_uid_fails_safe(mailbox):
+    server, conn = mailbox
     assert _store_email_flag(conn, "5031", "\\Deleted", add=True) is False
-    assert conn.seqno_calls == []  # never touched a message by sequence number
+    assert _seqno_commands(server) == []  # never touched a message by sequence number
+    assert server.flags("INBOX", 7) == set()
 
 
-def test_move_missing_uid_fails_safe():
-    conn = _FakeConn(uid_present=False)
+def test_move_missing_uid_fails_safe(mailbox):
+    server, conn = mailbox
     assert _move_email_message(conn, "5031", "Trash", role="trash") is False
-    assert conn.seqno_calls == []  # no copy/store/expunge on a phantom seqno
+    assert _seqno_commands(server) == []  # no copy/store/expunge on a phantom seqno
+    assert server.uids("INBOX") == [7]
+    assert server.uids("Trash") == []
 
 
-def test_store_flag_present_uid_uses_uid_store():
-    conn = _FakeConn(uid_present=True)
-    assert _store_email_flag(conn, "5031", "\\Seen", add=True) is True
-    assert any(c[0] == "STORE" for c in conn.uid_calls)
-    assert conn.seqno_calls == []
+def test_store_flag_present_uid_uses_uid_store(mailbox):
+    server, conn = mailbox
+    uid = server.add_message("INBOX", simple_message("target"), uid=5031)
+    assert _store_email_flag(conn, str(uid), "\\Seen", add=True) is True
+    assert any(cmd.upper().startswith(b"UID STORE 5031") for cmd in server.commands)
+    assert _seqno_commands(server) == []
+    assert server.flags("INBOX", 5031) == {"\\Seen"}
+    assert server.flags("INBOX", 7) == set()
 
 
-def test_move_present_uid_uses_uid_move():
-    conn = _FakeConn(uid_present=True, uid_move_ok=True)
+def test_move_present_uid_uses_uid_move(mailbox):
+    server, conn = mailbox
+    server.add_message("INBOX", simple_message("target"), uid=5031)
     assert _move_email_message(conn, "5031", "Archive", role="archive") is True
-    assert any(c[0] == "MOVE" for c in conn.uid_calls)
-    assert conn.seqno_calls == []
+    assert any(cmd.upper().startswith(b"UID MOVE 5031") for cmd in server.commands)
+    assert _seqno_commands(server) == []
+    assert server.uids("INBOX") == [7]
+    assert len(server.uids("Archive")) == 1
+
+
+def test_move_without_move_capability_copies_then_expunges_by_uid():
+    with FakeImapServer(capabilities=("IMAP4rev1",)) as server:
+        server.add_folder("Archive")
+        server.add_message("INBOX", simple_message("unrelated"), uid=7)
+        server.add_message("INBOX", simple_message("target"), uid=5031)
+        conn = session_factory(server)()
+        conn.select("INBOX")
+        assert _move_email_message(conn, "5031", "Archive", role="archive") is True
+        assert server.uids("INBOX") == [7]
+        assert len(server.uids("Archive")) == 1
+        assert _seqno_commands(server) == []

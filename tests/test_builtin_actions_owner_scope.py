@@ -6,6 +6,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from tests.helpers.fake_imap_server import FakeImapServer, session_factory, simple_message
+
 
 class _Column:
     def __eq__(self, _other):
@@ -97,34 +99,39 @@ async def test_classify_events_resolves_llm_for_task_owner(monkeypatch):
     assert db.closed is True
 
 
+@pytest.fixture
+def imap_server():
+    with FakeImapServer() as server:
+        yield server
+
+
+def _serve_writer_mail(monkeypatch, server):
+    """Three signed mails from one writer; returns the owners IMAP opened for."""
+    from routes import email_helpers
+
+    for uid in (1, 2, 3):
+        server.add_message("INBOX", simple_message(
+            f"Update {uid}", sender="Writer <writer@example.com>",
+            body=f"Thanks for the update.\r\n\r\nRegards,\r\nWriter Example\r\nExample Co.\r\n{uid}",
+        ))
+    connect = session_factory(server)
+    owners = []
+
+    def fake_imap_session(_account_id=None, owner=""):
+        owners.append(owner)
+        return connect()
+
+    monkeypatch.setattr(email_helpers, "_imap_session", fake_imap_session)
+    return owners
+
+
 @pytest.mark.asyncio
-async def test_learn_sender_signatures_resolves_llm_for_task_owner(monkeypatch):
+async def test_learn_sender_signatures_resolves_llm_for_task_owner(monkeypatch, imap_server):
     from routes import email_helpers
     from src.builtin_actions import action_learn_sender_signatures
 
-    class FakeImap:
-        def __init__(self, owner=""):
-            self.owner = owner
-
-        def select(self, *_args, **_kwargs):
-            return "OK", []
-
-        def uid(self, command, *_args):
-            if command == "SEARCH":
-                return "OK", [b"1 2 3"]
-            return "OK", [(None, b"From: Writer <writer@example.com>\r\n\r\n")]
-
-        def logout(self):
-            return None
-
     calls = _resolver_spy(monkeypatch, candidates=[])
-    imap_owners = []
-
-    def fake_imap_connect(_account_id=None, owner=""):
-        imap_owners.append(owner)
-        return FakeImap(owner)
-
-    monkeypatch.setattr(email_helpers, "_imap_connect", fake_imap_connect)
+    imap_owners = _serve_writer_mail(monkeypatch, imap_server)
 
     message, ok = await action_learn_sender_signatures("alice")
 
@@ -135,7 +142,7 @@ async def test_learn_sender_signatures_resolves_llm_for_task_owner(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_learn_sender_signatures_writes_owner_scoped_cache(monkeypatch, tmp_path):
+async def test_learn_sender_signatures_writes_owner_scoped_cache(monkeypatch, tmp_path, imap_server):
     from routes import email_helpers
     from src import llm_core, task_endpoint
     from src.builtin_actions import action_learn_sender_signatures
@@ -166,38 +173,7 @@ async def test_learn_sender_signatures_writes_owner_scoped_cache(monkeypatch, tm
     finally:
         conn.close()
 
-    class FakeImap:
-        def select(self, *_args, **_kwargs):
-            return "OK", []
-
-        def uid(self, command, uid=None, query=None):
-            if command == "SEARCH":
-                return "OK", [b"1 2 3"]
-            if query and "HEADER.FIELDS" in query:
-                return "OK", [(None, b"From: Writer <writer@example.com>\r\n\r\n")]
-            return "OK", [
-                (
-                    None,
-                    (
-                        b"Thanks for the update.\r\n\r\n"
-                        b"Regards,\r\n"
-                        b"Writer Example\r\n"
-                        b"Example Co.\r\n"
-                        + str(uid).encode()
-                    ),
-                )
-            ]
-
-        def logout(self):
-            return None
-
-    imap_owners = []
-
-    def fake_imap_connect(_account_id=None, owner=""):
-        imap_owners.append(owner)
-        return FakeImap()
-
-    monkeypatch.setattr(email_helpers, "_imap_connect", fake_imap_connect)
+    imap_owners = _serve_writer_mail(monkeypatch, imap_server)
     monkeypatch.setattr(
         task_endpoint,
         "resolve_task_candidates",

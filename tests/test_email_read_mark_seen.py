@@ -3,6 +3,8 @@ from contextlib import contextmanager
 
 import pytest
 
+from tests.helpers.fake_imap_server import FakeImapServer, session_factory
+
 
 RAW_EMAIL = (
     b"From: Sender <sender@example.com>\r\n"
@@ -24,36 +26,40 @@ def _route_endpoint(router, path: str, method: str):
     raise AssertionError(f"route not found: {method} {path}")
 
 
-class FakeImap:
-    def __init__(self, store_status="OK", readonly_mailbox=False):
-        self.store_status = store_status
-        # Shared archives and some provider folders reject a read-write SELECT.
-        self.readonly_mailbox = readonly_mailbox
+class _ReadOnlyArchive(FakeImapServer):
+    """Answers a read-write SELECT of ``Archive`` as read-only, as shared
+    archives and some provider folders do (imaplib then refuses the
+    selection)."""
+
+    def _handle(self, tag, rest, literals, state, send, rfile):
+        if rest.upper().startswith(b"SELECT ") and b"ARCHIVE" in rest.upper():
+            rest = b"EXAMINE" + rest[len(b"SELECT"):]
+        return super()._handle(tag, rest, literals, state, send, rfile)
+
+
+class ConnectionLog:
+    """What one ``with _imap(...)`` block sent: selections and UID commands."""
+
+    def __init__(self, lines):
         self.selects = []
         self.commands = []
+        for line in lines:
+            words = line.split(b" ")
+            verb = words[0].upper()
+            if verb in (b"SELECT", b"EXAMINE"):
+                self.selects.append((words[1].strip(b'"').decode(), verb == b"EXAMINE"))
+            elif verb == b"UID" and words[1].upper() in (b"FETCH", b"STORE"):
+                self.commands.append((words[1].upper().decode(), words[2].decode(), b" ".join(words[3:]).decode()))
 
-    def select(self, mailbox, readonly=False):
-        self.selects.append((mailbox, readonly))
-        if self.readonly_mailbox and not readonly:
-            raise OSError("[READ-ONLY] Mailbox is read-only")
-        return "OK", [b"1"]
 
-    def uid(self, command, uid, *args):
-        self.commands.append((command, uid, *args))
-        if command == "FETCH":
-            header, body = RAW_EMAIL.split(b"\r\n\r\n", 1)
-            return "OK", [
-                (b"1 (UID 42 BODY[HEADER])", header + b"\r\n\r\n"),
-                (b"1 (UID 42 BODY[TEXT]<0>)", body),
-            ]
-        if command == "STORE":
-            # RFC 3501 STORE takes a parenthesized flag-list. GreenMail rejects
-            # the formerly emitted bare ``\Seen`` atom with BAD, so keep the
-            # fake strict enough to catch that provider-compatibility failure.
-            if args != ("+FLAGS", "(\\Seen)"):
-                return "BAD", [b"Expected:'(' found:'\\'"]
-            return self.store_status, []
-        raise AssertionError(f"unexpected IMAP command: {command}")
+_SERVERS = []
+
+
+@pytest.fixture(autouse=True)
+def _close_servers():
+    yield
+    while _SERVERS:
+        _SERVERS.pop().close()
 
 
 def _install_fakes(monkeypatch, tmp_path, *, store_status="OK", readonly_mailbox=False):
@@ -67,12 +73,24 @@ def _install_fakes(monkeypatch, tmp_path, *, store_status="OK", readonly_mailbox
 
     connections = []
     indexed_updates = []
+    refuse = {} if store_status == "OK" else {"UID STORE": f"{store_status} store refused"}
+    server = (_ReadOnlyArchive if readonly_mailbox else FakeImapServer)(refuse=refuse)
+    _SERVERS.append(server)
+    for folder in ("INBOX", "Archive"):
+        if folder not in server.folders:
+            server.add_folder(folder)
+        server.add_message(folder, RAW_EMAIL, uid=42)
+    connect = session_factory(server)
 
     @contextmanager
     def fake_imap(account_id=None, owner=""):
-        conn = FakeImap(store_status=store_status, readonly_mailbox=readonly_mailbox)
-        connections.append(conn)
-        yield conn
+        conn = connect()
+        start = len(server.commands)
+        try:
+            yield conn
+        finally:
+            connections.append(ConnectionLog(server.commands[start:]))
+            conn.logout()
 
     monkeypatch.setattr(email_routes, "_start_poller", lambda: None)
     monkeypatch.setattr(email_routes, "_imap", fake_imap)
@@ -113,7 +131,9 @@ async def test_read_email_seen_contract_uses_one_imap_connection(monkeypatch, tm
     )
     assert "BODY.PEEK[HEADER]" in conn.commands[0][2]
     if mark_seen:
-        assert conn.commands[1][2:] == ("+FLAGS", "(\\Seen)")
+        # RFC 3501 STORE takes a parenthesized flag-list (GreenMail rejects a
+        # bare ``\\Seen`` atom with BAD).
+        assert conn.commands[1][2] == "+FLAGS (\\Seen)"
         assert indexed_updates == [("alice", "acct-a", "INBOX", "42", "\\Seen", True)]
     else:
         assert indexed_updates == []
@@ -143,7 +163,7 @@ async def test_cached_read_awaits_one_seen_store_without_refetch(monkeypatch, tm
     assert len(connections) == 2
     assert [command[0] for command in connections[0].commands] == ["FETCH"]
     assert [command[0] for command in connections[1].commands] == ["STORE"]
-    assert connections[1].commands[0][2:] == ("+FLAGS", "(\\Seen)")
+    assert connections[1].commands[0][2] == "+FLAGS (\\Seen)"
     assert connections[1].selects[0][1] is False
     assert indexed_updates == [("alice", "acct-a", "INBOX", "42", "\\Seen", True)]
 

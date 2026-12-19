@@ -9,6 +9,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.helpers.fake_imap_server import FakeImapServer, session_factory
+
 
 _TMP_DATA = Path(tempfile.mkdtemp(prefix="odysseus-email-summary-"))
 os.environ.setdefault("DATA_DIR", str(_TMP_DATA))
@@ -369,8 +371,14 @@ async def test_manual_email_summary_never_exposes_provider_exception(
     assert f"type={'HTTPException' if exception_kind == 'http' else 'RuntimeError'}" in caplog.text
 
 
+@pytest.fixture
+def imap_server():
+    with FakeImapServer() as server:
+        yield server
+
+
 @pytest.mark.asyncio
-async def test_scheduled_email_summary_uses_shared_helper_and_caches(tmp_path, monkeypatch):
+async def test_scheduled_email_summary_uses_shared_helper_and_caches(imap_server, tmp_path, monkeypatch):
     import routes.email_helpers as email_helpers
     import routes.email_pollers as email_pollers
 
@@ -390,24 +398,7 @@ async def test_scheduled_email_summary_uses_shared_helper_and_caches(tmp_path, m
         + (b"Please review this scheduled summary email. " * 8)
     )
 
-    class FakeImap:
-        def __init__(self):
-            self.logout_calls = 0
-
-        def select(self, _folder, readonly=True):
-            return "OK", []
-
-        def uid(self, command, *args):
-            if command == "SEARCH":
-                return "OK", [b"1"]
-            if command == "FETCH":
-                return "OK", [(b"1 (RFC822)", raw_email)]
-            raise AssertionError(f"unexpected uid command: {command!r} {args!r}")
-
-        def logout(self):
-            self.logout_calls += 1
-
-    fake_conn = FakeImap()
+    imap_server.add_message("INBOX", raw_email)
 
     def fake_resolve_task_candidates(owner=None):
         assert owner == "alice"
@@ -425,7 +416,7 @@ async def test_scheduled_email_summary_uses_shared_helper_and_caches(tmp_path, m
 
     monkeypatch.setattr(email_pollers, "_load_settings", lambda: {"email_auto_summarize": True})
     monkeypatch.setattr(email_pollers, "_owner_for_email_account", lambda _account_id: "alice")
-    monkeypatch.setattr(email_pollers, "_imap_connect", lambda account_id=None, owner="": fake_conn)
+    monkeypatch.setattr(email_pollers, "_imap_session", session_factory(imap_server))
     monkeypatch.setattr(email_pollers, "_get_email_config", lambda account_id=None, owner="": {"from_address": "alice@example.com"})
     monkeypatch.setattr(email_pollers, "resolve_task_candidates", fake_resolve_task_candidates)
     monkeypatch.setattr(email_pollers, "_generate_scheduled_email_summary", fake_generate_email_summary)
@@ -439,7 +430,7 @@ async def test_scheduled_email_summary_uses_shared_helper_and_caches(tmp_path, m
     assert helper_calls["headers"]["Authorization"] == "Bearer test"
     assert helper_calls["headers"]["Content-Type"] == "application/json"
     assert helper_calls["owner"] == "alice"
-    assert fake_conn.logout_calls == 1
+    assert imap_server.commands.count(b"LOGOUT") == 1
 
     conn = sqlite3.connect(db_path)
     try:

@@ -20,8 +20,10 @@ import sqlite3
 import threading
 import time
 
+from tests.helpers.fake_imap_server import FakeImapServer, session_factory
 
-def test_concurrent_pollers_do_not_double_send(tmp_path, monkeypatch):
+
+def test_concurrent_pollers_do_not_double_send(tmp_path, monkeypatch, request):
     import routes.email_helpers as email_helpers
     import routes.email_pollers as email_pollers
 
@@ -72,23 +74,13 @@ def test_concurrent_pollers_do_not_double_send(tmp_path, monkeypatch):
         with send_lock:
             send_calls.append(threading.get_ident())
 
-    class FakeImap:
-        def __init__(self, account_id=None, owner=""):
-            pass
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, exc_type, exc, tb):
-            return False
-
-        def append(self, folder, flags, date_time, message):
-            pass
+    imap_server = FakeImapServer()
+    request.addfinalizer(imap_server.close)
+    imap_server.add_folder("Sent", flags=("\\Sent",))
 
     monkeypatch.setattr(email_pollers, "_get_email_config", fake_get_email_config)
     monkeypatch.setattr(email_pollers, "_send_smtp_message", fake_send_smtp_message)
-    monkeypatch.setattr(email_pollers, "_imap", FakeImap)
-    monkeypatch.setattr(email_pollers, "_detect_sent_folder", lambda imap: "Sent")
+    monkeypatch.setattr(email_pollers, "_imap_session", session_factory(imap_server))
     monkeypatch.setattr(email_pollers, "_cleanup_compose_uploads", lambda attachments: None)
 
     results = []
@@ -114,3 +106,4 @@ def test_concurrent_pollers_do_not_double_send(tmp_path, monkeypatch):
     ).fetchone()[0]
     conn.close()
     assert status == "sent"
+    assert len(imap_server.uids("Sent")) == 1, "one Sent copy for one delivery"

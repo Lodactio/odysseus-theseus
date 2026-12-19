@@ -7,7 +7,9 @@ re-select / EXAMINE) then reads those leftover bytes and fails with
 `_latest_inbox_fallback_uids` reconnects on a failed SEARCH ALL so the downstream
 command always runs on a clean socket. Tested with a fake IMAP connection — no
 live server needed; reconnecting is correct by construction (a fresh connection
-cannot carry the old one's leftover bytes).
+cannot carry the old one's leftover bytes). The fake stands in for an
+``ImapSession`` (src/email_imap.py): ``try_search`` returns UIDs, or None
+when the server refuses the search.
 """
 from routes import email_pollers as ep
 
@@ -24,25 +26,25 @@ class _FakeConn:
         self.selects.append(mailbox)
         return ("OK", [b""])
 
-    def uid(self, cmd, *args):
-        if cmd == "SEARCH":
-            if self._raise:
-                raise OSError("timed out")
-            return self._sr
-        return ("OK", [None])
+    def try_search(self, criteria):
+        assert criteria == "ALL"
+        if self._raise:
+            raise OSError("timed out")
+        return self._sr
 
     def logout(self):
         self.logged_out = True
 
 
 def test_fallback_success_keeps_conn_and_returns_latest_uids():
-    conn = _FakeConn(search_result=("OK", [b"1 2 3 4 5 6 7 8 9 10 11 12"]))
+    conn = _FakeConn(search_result=list(range(1, 13)))
     fresh = _FakeConn(name="fresh")
     uids, out = ep._latest_inbox_fallback_uids(conn, lambda: fresh)
     assert out is conn                       # no reconnect on success
     assert not conn.logged_out
     assert uids and all(f == "INBOX" for f, _ in uids)
     assert len(uids) <= 8                     # keeps only the latest few
+    assert uids[0] == ("INBOX", 12)           # newest first
 
 
 def test_fallback_reconnects_on_poisoned_socket():
@@ -63,7 +65,15 @@ def test_fallback_reconnects_on_poisoned_socket():
 
 
 def test_fallback_empty_search_returns_no_uids_same_conn():
-    conn = _FakeConn(search_result=("OK", [b""]))
+    conn = _FakeConn(search_result=[])
     uids, out = ep._latest_inbox_fallback_uids(conn, lambda: _FakeConn(name="fresh"))
     assert uids == []
     assert out is conn
+
+
+def test_fallback_refused_search_returns_no_uids_same_conn():
+    conn = _FakeConn(search_result=None)
+    uids, out = ep._latest_inbox_fallback_uids(conn, lambda: _FakeConn(name="fresh"))
+    assert uids == []
+    assert out is conn
+    assert not conn.logged_out

@@ -1846,7 +1846,7 @@ _POOL_HOOKS: dict = {"connect": None, "release": None}
 
 @contextmanager
 def _imap(account_id: str | None = None, owner: str = ""):
-    """IMAP connection scoped to a `with` block.
+    """A logged-in src.email_imap.ImapSession scoped to a `with` block.
 
     Uses the connection pool when available so we don't pay the
     TCP+TLS+LOGIN handshake (~30-100ms with Dovecot) on every request.
@@ -1883,7 +1883,7 @@ def _imap(account_id: str | None = None, owner: str = ""):
                 pass
         return
     # Fallback: plain connect+logout. Used pre-setup or in tests.
-    conn = _imap_connect(account_id, owner=owner)
+    conn = _imap_session(account_id, owner=owner)
     try:
         yield conn
     finally:
@@ -1920,6 +1920,57 @@ def _decode_header(raw):
         return "".join(decoded)
 
 
+_LIST_NAME_RE = re.compile(r'"([^"]*)"\s*$|(\S+)\s*$')
+_LIST_FLAGS_RE = re.compile(r"^\s*\(([^)]*)\)")
+
+
+def _list_folders(conn) -> list[tuple[tuple[str, ...], str]] | None:
+    """``[(flags, name)]`` from LIST, or None when LIST fails.
+
+    ``conn`` is an ``ImapSession`` (``conn.folders()``) or, for callers that
+    still pass a raw ``imaplib`` connection, one whose LIST lines are parsed
+    here."""
+    if isinstance(conn, _email_imap.ImapSession):
+        return conn.folders() or None
+    status, lines = conn.list()
+    if status != "OK" or not lines:
+        return None
+    out = []
+    for line in lines:
+        decoded = line.decode() if isinstance(line, bytes) else str(line)
+        m = _LIST_NAME_RE.search(decoded)
+        if not m:
+            continue
+        fm = _LIST_FLAGS_RE.search(decoded)
+        flags = tuple(fm.group(1).split()) if fm else ()
+        out.append((flags, m.group(1) or m.group(2)))
+    return out
+
+
+def _has_folder_flag(flags, *wanted: str) -> bool:
+    have = {str(f).lower() for f in flags}
+    return any(w.lower() in have for w in wanted)
+
+
+def _detect_folder(conn, flags: tuple[str, ...], candidates: tuple[str, ...], default: str) -> str:
+    """The folder carrying one of ``flags`` (RFC 6154), else the first
+    candidate name that exists, else ``default``."""
+    try:
+        folders = _list_folders(conn)
+        if not folders:
+            return default
+        for folder_flags, name in folders:
+            if _has_folder_flag(folder_flags, *flags):
+                return name
+        names = {name for _flags, name in folders}
+        for c in candidates:
+            if c in names:
+                return c
+    except Exception:
+        pass
+    return default
+
+
 def _detect_sent_folder(conn):
     """Find the server's Sent folder name. Returns 'Sent' if nothing matches.
 
@@ -1929,81 +1980,37 @@ def _detect_sent_folder(conn):
       Outlook/EWS:    "Sent Items"
       Some hosts:     "INBOX.Sent"
     """
-    candidates = ("Sent", "[Gmail]/Sent Mail", "Sent Mail", "Sent Items", "INBOX.Sent")
-    try:
-        status, folders = conn.list()
-        if status != "OK" or not folders:
-            return "Sent"
-        names = []
-        for f in folders:
-            decoded = f.decode() if isinstance(f, bytes) else str(f)
-            m = re.search(r'"([^"]*)"\s*$|(\S+)\s*$', decoded)
-            if m:
-                names.append(m.group(1) or m.group(2))
-        # Prefer \Sent flag in LIST response if present.
-        for f in folders:
-            decoded = f.decode() if isinstance(f, bytes) else str(f)
-            if r"\Sent" in decoded:
-                m = re.search(r'"([^"]*)"\s*$|(\S+)\s*$', decoded)
-                if m:
-                    return m.group(1) or m.group(2)
-        for c in candidates:
-            if c in names:
-                return c
-    except Exception:
-        pass
-    return "Sent"
+    return _detect_folder(
+        conn, ("\\Sent",),
+        ("Sent", "[Gmail]/Sent Mail", "Sent Mail", "Sent Items", "INBOX.Sent"),
+        "Sent",
+    )
 
 
 def _detect_drafts_folder(conn):
     """Find the server's Drafts folder name. Gmail usually exposes
     "[Gmail]/Drafts"; other servers often use "Drafts"."""
-    candidates = ("Drafts", "[Gmail]/Drafts", "Draft", "INBOX.Drafts")
-    try:
-        status, folders = conn.list()
-        if status != "OK" or not folders:
-            return "Drafts"
-        names = []
-        for f in folders:
-            decoded = f.decode() if isinstance(f, bytes) else str(f)
-            m = re.search(r'"([^"]*)"\s*$|(\S+)\s*$', decoded)
-            if m:
-                names.append(m.group(1) or m.group(2))
-        for f in folders:
-            decoded = f.decode() if isinstance(f, bytes) else str(f)
-            if r"\Drafts" in decoded or r"\Draft" in decoded:
-                m = re.search(r'"([^"]*)"\s*$|(\S+)\s*$', decoded)
-                if m:
-                    return m.group(1) or m.group(2)
-        for c in candidates:
-            if c in names:
-                return c
-    except Exception:
-        pass
-    return "Drafts"
+    return _detect_folder(
+        conn, ("\\Drafts", "\\Draft"),
+        ("Drafts", "[Gmail]/Drafts", "Draft", "INBOX.Drafts"),
+        "Drafts",
+    )
 
 
 def _detect_spam_folder(conn):
     """Find the server's Junk/Spam folder name, if any."""
     try:
-        status, folders = conn.list()
-        if status != "OK" or not folders:
+        folders = _list_folders(conn)
+        if not folders:
             return None
-        preferred = None
         fallback = None
-        for f in folders:
-            decoded = f.decode() if isinstance(f, bytes) else str(f)
-            m = re.search(r'"([^"]*)"\s*$|(\S+)\s*$', decoded)
-            if not m:
-                continue
-            name = m.group(1) or m.group(2)
-            if r"\Junk" in decoded:
-                preferred = name
-                break
+        for flags, name in folders:
+            if _has_folder_flag(flags, "\\Junk"):
+                return name
             low = name.lower()
             if low in ("junk", "spam", "junk mail", "junk e-mail") or low.endswith("/junk") or low.endswith("/spam"):
                 fallback = fallback or name
-        return preferred or fallback
+        return fallback
     except Exception:
         return None
 
@@ -2228,7 +2235,7 @@ def _fetch_sender_thread_context(sender_addr: str,
 
     conn = None
     try:
-        conn = _imap_connect(account_id, owner=owner)
+        conn = _imap_session(account_id, owner=owner)
         selected = None
         for folder, uid in thread_members or []:
             if len(blocks) >= limit:
@@ -2239,16 +2246,11 @@ def _fetch_sender_thread_context(sender_addr: str,
             seen_uids.add((folder, uid))
             try:
                 if folder != selected:
-                    st_sel, _ = conn.select(_q(folder), readonly=True)
-                    if st_sel != "OK":
+                    if conn.try_select(folder, readonly=True) is None:
                         selected = None
                         continue
                     selected = folder
-                st_f, msg_data = conn.uid("FETCH", uid, "(BODY.PEEK[])")
-                raw_bytes = next(
-                    (p[1] for p in (msg_data or []) if isinstance(p, tuple) and len(p) >= 2 and p[1]),
-                    None,
-                ) if st_f == "OK" else None
+                raw_bytes = conn.fetch_message(uid)
             except Exception as e:
                 logger.debug(f"thread-context fetch fail {folder} uid={uid}: {e}")
                 continue
@@ -2258,17 +2260,14 @@ def _fetch_sender_thread_context(sender_addr: str,
             if len(blocks) >= limit:
                 break
             try:
-                st_sel, _ = conn.select(_q(folder), readonly=True)
-                if st_sel != "OK":
+                if conn.try_select(folder, readonly=True) is None:
                     continue
             except Exception:
                 continue
             try:
-                addr_escaped = sender_addr.replace('"', '\\"')
-                status, sdata = conn.search(None, f'(FROM "{addr_escaped}")')
-                if status != "OK" or not sdata or not sdata[0]:
+                uids = conn.try_search(["FROM", sender_addr])
+                if not uids:
                     continue
-                uids = sdata[0].split()
                 # Most recent first.
                 uids = list(reversed(uids))
             except Exception:
@@ -2277,21 +2276,14 @@ def _fetch_sender_thread_context(sender_addr: str,
             for raw_uid in uids:
                 if len(blocks) >= limit:
                     break
-                uid = raw_uid.decode() if isinstance(raw_uid, bytes) else str(raw_uid)
+                uid = str(raw_uid)
                 key = (folder, uid)
                 if key in seen_uids:
                     continue
                 seen_uids.add(key)
 
                 try:
-                    st_f, msg_data = conn.fetch(raw_uid, "(RFC822)")
-                    if st_f != "OK" or not msg_data:
-                        continue
-                    raw_bytes = None
-                    for part in msg_data:
-                        if isinstance(part, tuple) and len(part) >= 2 and part[1]:
-                            raw_bytes = part[1]
-                            break
+                    raw_bytes = conn.fetch_message(raw_uid)
                     if not raw_bytes:
                         continue
                 except Exception as e:
@@ -2302,8 +2294,6 @@ def _fetch_sender_thread_context(sender_addr: str,
         logger.warning(f"sender-thread-context: imap failed: {e}")
     finally:
         if conn:
-            try: conn.close()
-            except Exception: pass
             try: conn.logout()
             except Exception: pass
 
@@ -2371,14 +2361,18 @@ def _pre_retrieve_context(
             except Exception:
                 pass
         if not is_known and sender_addr:
+            _ck = None
             try:
-                with _imap(account_id, owner=owner) as _ck:
-                    _ck.select("INBOX", readonly=True)
-                    st_known, dk = _ck.search(None, f'(FROM "{sender_addr}")')
-                    if st_known == "OK" and dk and dk[0]:
-                        is_known = True
+                _ck = _imap_session(account_id, owner=owner)
+                _ck.select("INBOX", readonly=True)
+                if _ck.try_search(["FROM", sender_addr]):
+                    is_known = True
             except Exception:
                 pass
+            finally:
+                if _ck:
+                    try: _ck.logout()
+                    except Exception: pass
         if not is_known:
             logger.info(f"Pre-retrieval skipped — unknown sender {sender_addr}")
             return [], []
@@ -2411,35 +2405,32 @@ def _pre_retrieve_context(
 
         ctx_conn = None
         try:
-            ctx_conn = _imap_connect(account_id, owner=owner)
+            ctx_conn = _imap_session(account_id, owner=owner)
             for folder in ["INBOX", "Sent", "Archive", "Drafts"]:
                 try:
-                    st_sel, _sd = ctx_conn.select(_q(folder), readonly=True)
-                    if st_sel != "OK":
+                    if ctx_conn.try_select(folder, readonly=True) is None:
                         continue
                 except Exception:
                     continue
                 for term in terms_list:
                     try:
                         safe_term = term.replace('"', '').replace('\\', '')
-                        if safe_term.isascii():
-                            st, data2 = ctx_conn.search(None, "TEXT", f'"{safe_term}"')
-                        else:
-                            # imaplib sends arguments as ASCII; a non-ASCII
-                            # term goes as a UTF-8 literal after CHARSET.
-                            ctx_conn.literal = safe_term.encode("utf-8")
-                            st, data2 = ctx_conn.search("UTF-8", "TEXT")
-                        if st != "OK" or not data2 or not data2[0]:
+                        # A non-ASCII term goes as a UTF-8 literal after
+                        # CHARSET (src/email_imap_search.py).
+                        all_hits = ctx_conn.search_terms(
+                            [safe_term], keys=["TEXT"],
+                            ascii_criteria=lambda ts: f'TEXT "{ts[0]}"',
+                        )
+                        if not all_hits:
                             continue
-                        all_hits = data2[0].split()
                         hit_uids = all_hits[-2:]
                         logger.info(f"  [{folder}] term={term!r} hits={len(all_hits)}")
                         for huid in hit_uids:
                             try:
-                                st2, hd = ctx_conn.fetch(huid, "(RFC822)")
-                                if st2 != "OK" or not hd or not hd[0]:
+                                raw = ctx_conn.fetch_message(huid)
+                                if not raw:
                                     continue
-                                hmsg = email_mod.message_from_bytes(hd[0][1])
+                                hmsg = email_mod.message_from_bytes(raw)
                                 hsubj = _decode_header(hmsg.get("Subject", ""))
                                 hfrom = _decode_header(hmsg.get("From", ""))
                                 hdate = hmsg.get("Date", "")

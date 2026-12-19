@@ -11,8 +11,10 @@ Protocol: the policy connection is an ``imaplib.IMAP4`` subclass, and
 :class:`ImapSession` wraps it in IMAPClient (BSD-3,
 https://github.com/mjs/imapclient), which parses FETCH, SELECT, LIST and
 SEARCH responses into Python types. IMAPClient keeps the ``imaplib`` object as
-``._imap``; :attr:`ImapSession.imap4` exposes it for call sites that still
-speak raw ``imaplib`` (the web routes, see ``routes/email``).
+``._imap``; :attr:`ImapSession.imap4` exposes it for the connection-test
+route, which only opens, authenticates and logs out. Every command site in
+the web routes, pollers, helpers and the MCP server goes through
+:class:`ImapSession`.
 
 Login and XOAUTH2 run on that ``imaplib`` object exactly as before (same wire
 framing, same error text), and a failed connect or login always closes the
@@ -352,6 +354,23 @@ class ImapSession(IMAPClient):
             return None
         raw = _item(data, b"BODY[]", b"RFC822")
         return raw if isinstance(raw, bytes) else None
+
+    def fetch_section(self, uid, item: str) -> bytes | None:
+        """One body section of one message, such as
+        ``BODY.PEEK[HEADER.FIELDS (FROM)]`` or ``BODY.PEEK[TEXT]<0.800>``;
+        None when the fetch is refused or the UID does not exist."""
+        return self.section_bytes(self.try_fetch([uid], [item]), uid)
+
+    @staticmethod
+    def section_bytes(found: dict | None, uid, prefix: bytes = b"BODY[") -> bytes | None:
+        """The first item of ``uid`` whose name starts with ``prefix`` (the
+        server answers ``BODY.PEEK[X]`` as ``BODY[X]``), out of a
+        ``try_fetch`` result."""
+        data = (found or {}).get(_uid_int(uid))
+        for key, value in (data or {}).items():
+            if isinstance(key, bytes) and key.upper().startswith(prefix) and isinstance(value, bytes):
+                return value
+        return None
 
     # Flags, copy, move
 

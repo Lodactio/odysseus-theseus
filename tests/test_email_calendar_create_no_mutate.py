@@ -15,11 +15,18 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 import core.database as cdb
+from tests.helpers.fake_imap_server import FakeImapServer, session_factory
 
 _EVENT_TITLE = "Board meeting"
 _EVENT_START = "2026-01-08T12:00:00"
 _EVENT_LOCATION = "Room 4, HQ"
 _SENDER_MEETING_URL = "https://evil.zoom.us/j/123"
+
+
+@pytest.fixture
+def imap_server():
+    with FakeImapServer() as server:
+        yield server
 
 
 @pytest.fixture
@@ -67,6 +74,7 @@ async def _create_user_event(owner="alice"):
 
 @pytest.mark.asyncio
 async def test_scheduled_calendar_create_matching_existing_event_leaves_it_unchanged(
+    imap_server,
     calendar_db, tmp_path, monkeypatch
 ):
     import routes.email.email_helpers as email_helpers
@@ -92,19 +100,7 @@ async def test_scheduled_calendar_create_matching_existing_event_leaves_it_uncha
         + b" This body is deliberately long enough for scheduled processing."
     )
 
-    class FakeImap:
-        def select(self, _folder, readonly=True):
-            return "OK", []
-
-        def uid(self, command, *args):
-            if command == "SEARCH":
-                return "OK", [b"1"]
-            if command == "FETCH":
-                return "OK", [(b"1 (RFC822)", raw_email)]
-            raise AssertionError(command)
-
-        def logout(self):
-            return None
+    imap_server.add_message("INBOX", raw_email)
 
     async def fake_task_llm(messages, **kwargs):
         return json.dumps(
@@ -120,7 +116,7 @@ async def test_scheduled_calendar_create_matching_existing_event_leaves_it_uncha
 
     monkeypatch.setattr(email_pollers, "_load_settings", lambda: {"email_auto_calendar": True})
     monkeypatch.setattr(email_pollers, "_owner_for_email_account", lambda _aid: "alice")
-    monkeypatch.setattr(email_pollers, "_imap_connect", lambda account_id=None, owner="": FakeImap())
+    monkeypatch.setattr(email_pollers, "_imap_session", session_factory(imap_server))
     monkeypatch.setattr(
         email_pollers,
         "_get_email_config",

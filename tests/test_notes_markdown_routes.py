@@ -536,7 +536,7 @@ def test_daily_brief_lists_open_tasks_from_any_note_with_task_lines(notes, monke
     def no_imap(*args, **kwargs):
         raise OSError("no mail in this test")
 
-    monkeypatch.setattr(email_helpers, "_imap_connect", no_imap)
+    monkeypatch.setattr(email_helpers, "_imap_session", no_imap)
     monkeypatch.setattr(auth_mod, "AuthManager", lambda: SimpleNamespace(is_configured=True))
     # It used to read only `items` JSON on `note_type == "checklist"`.
     notes.seed("mixed", title="Trip", content="Lisbon in May\n- [ ] book flights\n- [x] passport", note_type="note")

@@ -1,71 +1,79 @@
-"""Regression tests for _group_uid_fetch_records (Gmail FLAGS placement).
+"""Regression tests for Gmail FLAGS placement in list rows.
 
 imaplib hands back UID FETCH responses as an interleaved list of
 ``(meta, literal)`` tuples and bare ``bytes`` elements. Dovecot sends FLAGS
 before the RFC822.HEADER literal, so they sit inside the tuple meta; Gmail
 sends FLAGS *after* the literal, as a bare ``b' FLAGS (\\Seen))'`` element.
-The old grouping loop only looked at tuples, so on Gmail every message lost
+An old grouping loop only looked at tuples, so on Gmail every message lost
 its FLAGS and rendered as unread/unflagged in the email library.
+
+The routes now read FETCH responses through IMAPClient (ImapSession), whose
+parser is fed exactly these imaplib shapes; the list row must keep the
+flags, size and header of each message either way.
 """
 
-import re
+from imapclient.response_parser import parse_fetch_response
 
-from routes.email_routes import _group_uid_fetch_records, _uid_from_fetch_meta
+from routes.email_routes import _parse_email_list_record
 
 
-def _flags(meta_b: bytes) -> str:
-    m = re.search(rb"FLAGS \(([^)]*)\)", meta_b)
-    return m.group(1).decode() if m else ""
+def _literal(meta: bytes, body: bytes) -> tuple[bytes, bytes]:
+    return (meta + b" {%d}" % len(body), body)
 
 
 # Captured shape of a real Gmail response to
 # UID FETCH a,b (UID FLAGS RFC822.HEADER RFC822.SIZE):
 GMAIL_RESPONSE = [
-    (b"10779 (UID 18723 RFC822.SIZE 54308 RFC822.HEADER {24}", b"Subject: read one\r\n\r\n"),
+    _literal(b"10779 (UID 18723 RFC822.SIZE 54308 RFC822.HEADER", b"Subject: read one\r\n\r\n"),
     rb" FLAGS (\Seen))",
-    (b"10780 (UID 18724 RFC822.SIZE 124310 RFC822.HEADER {26}", b"Subject: unread one\r\n\r\n"),
+    _literal(b"10780 (UID 18724 RFC822.SIZE 124310 RFC822.HEADER", b"Subject: unread one\r\n\r\n"),
     rb" FLAGS ())",
 ]
 
 # Dovecot puts FLAGS before the literal and terminates with a bare b')'.
 DOVECOT_RESPONSE = [
-    (rb"1 (UID 5 FLAGS (\Seen) RFC822.SIZE 100 RFC822.HEADER {18}", b"Subject: hi\r\n\r\n"),
+    _literal(rb"1 (UID 5 FLAGS (\Seen) RFC822.SIZE 100 RFC822.HEADER", b"Subject: hi\r\n\r\n"),
     b")",
-    (b"2 (UID 6 FLAGS () RFC822.SIZE 90 RFC822.HEADER {19}", b"Subject: new\r\n\r\n"),
+    _literal(b"2 (UID 6 FLAGS () RFC822.SIZE 90 RFC822.HEADER", b"Subject: new\r\n\r\n"),
     b")",
 ]
 
 
+def _rows(response):
+    parsed = parse_fetch_response(response, uid_is_key=True)
+    return [_parse_email_list_record(uid, data) for uid, data in parsed.items()]
+
+
 def test_gmail_post_literal_flags_attach_to_their_own_message():
-    grouped = _group_uid_fetch_records(GMAIL_RESPONSE)
+    first, second = _rows(GMAIL_RESPONSE)
 
-    assert len(grouped) == 2
-    assert _uid_from_fetch_meta(grouped[0][0]) == "18723"
-    assert _flags(grouped[0][0]) == r"\Seen"
-    assert grouped[0][1] == b"Subject: read one\r\n\r\n"
+    assert first["uid"] == "18723"
+    assert first["flags"] == r"\Seen"
+    assert first["is_read"] is True
+    assert first["subject"] == "read one"
 
-    assert _uid_from_fetch_meta(grouped[1][0]) == "18724"
-    assert _flags(grouped[1][0]) == ""
-    assert grouped[1][1] == b"Subject: unread one\r\n\r\n"
+    assert second["uid"] == "18724"
+    assert second["flags"] == ""
+    assert second["is_read"] is False
+    assert second["subject"] == "unread one"
 
 
 def test_dovecot_pre_literal_flags_unchanged():
-    grouped = _group_uid_fetch_records(DOVECOT_RESPONSE)
+    first, second = _rows(DOVECOT_RESPONSE)
 
-    assert len(grouped) == 2
-    assert _flags(grouped[0][0]) == r"\Seen"
-    assert _flags(grouped[1][0]) == ""
-    assert grouped[1][1] == b"Subject: new\r\n\r\n"
-
-
-def test_size_and_uid_survive_grouping():
-    grouped = _group_uid_fetch_records(GMAIL_RESPONSE)
-    sizes = [re.search(rb"RFC822\.SIZE (\d+)", m).group(1) for m, _ in grouped]
-    assert sizes == [b"54308", b"124310"]
+    assert first["flags"] == r"\Seen"
+    assert second["flags"] == ""
+    assert second["subject"] == "new"
 
 
-def test_empty_and_none_inputs():
-    assert _group_uid_fetch_records(None) == []
-    assert _group_uid_fetch_records([]) == []
-    # A stray bare element before any tuple opens no record and must not crash.
-    assert _group_uid_fetch_records([rb" FLAGS (\Seen))"]) == []
+def test_size_and_uid_survive_parsing():
+    rows = _rows(GMAIL_RESPONSE)
+    assert [r["size"] for r in rows] == [54308, 124310]
+    assert [r["uid"] for r in rows] == ["18723", "18724"]
+
+
+def test_empty_and_headerless_inputs():
+    assert _parse_email_list_record("1", None) is None
+    assert _parse_email_list_record("1", {}) is None
+    # FLAGS without a header literal makes no row and must not crash.
+    assert _parse_email_list_record("1", {b"FLAGS": (b"\\Seen",)}) is None

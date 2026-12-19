@@ -94,7 +94,7 @@ def _tokenize(line: bytes, literals: list[bytes]):
             stack[-1].append(_Literal(next(lit_iter)))
             pos += 1
         else:
-            match = re.match(rb"[^ ()\x00]+(\[[^\]]*\](<[^>]*>)?)?", line[pos:])
+            match = re.match(rb"(?:[^ ()\x00\[]|\[[^\]]*\])+(<[^>]*>)?", line[pos:])
             token = match.group(0)
             stack[-1].append(token)
             pos += len(token)
@@ -414,6 +414,23 @@ class FakeImapServer:
             elif name in (b"RFC822.HEADER", b"BODY.PEEK[HEADER]", b"BODY[HEADER]"):
                 body = msg.header_bytes()
                 key = b"RFC822.HEADER" if name == b"RFC822.HEADER" else b"BODY[HEADER]"
+                parts.append(key + b" {%d}\r\n" % len(body) + body)
+            elif re.match(rb"BODY(\.PEEK)?\[HEADER\.FIELDS \(", name):
+                wanted = set(re.search(rb"\(([^)]*)\)", name).group(1).decode().split())
+                parsed = email.message_from_bytes(msg.header_bytes())
+                body = "".join(
+                    f"{h}: {v}\r\n" for h, v in parsed.items() if h.upper() in wanted
+                ).encode() + b"\r\n"
+                key = name.replace(b".PEEK", b"")
+                parts.append(key + b" {%d}\r\n" % len(body) + body)
+            elif re.match(rb"BODY(\.PEEK)?\[TEXT\]", name):
+                body = msg.raw[len(msg.header_bytes()):]
+                key = b"BODY[TEXT]"
+                partial = re.search(rb"<(\d+)\.(\d+)>$", name)
+                if partial:
+                    start, count = int(partial.group(1)), int(partial.group(2))
+                    body = body[start:start + count]
+                    key += b"<%d>" % start
                 parts.append(key + b" {%d}\r\n" % len(body) + body)
             elif name in (b"RFC822", b"BODY[]", b"BODY.PEEK[]"):
                 key = b"RFC822" if name == b"RFC822" else b"BODY[]"

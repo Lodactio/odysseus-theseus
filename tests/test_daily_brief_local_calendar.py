@@ -46,7 +46,7 @@ def test_daily_brief_selects_local_day_and_orders_mixed_storage(monkeypatch, zon
     def no_email(*args, owner=''):
         email_owners.append(owner)
         raise RuntimeError('No email account in this calendar-only test')
-    monkeypatch.setattr(email_helpers, '_imap_connect', no_email)
+    monkeypatch.setattr(email_helpers, '_imap_session', no_email)
     try:
         with system_timezone(zone):
             today = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)

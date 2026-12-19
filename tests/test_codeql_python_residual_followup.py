@@ -239,20 +239,28 @@ def test_two_users_same_folder_uid_cannot_overwrite_each_others_attachment(tmp_p
         "bob": _message_with_attachment(b"%PDF bob controlled content"),
     }
 
-    @contextlib.contextmanager
-    def _fake_imap(account_id=None, owner=""):
-        yield SimpleNamespace(owner=owner, select=lambda *a, **k: ("OK", [b"1"]))
+    from tests.helpers.fake_imap_server import FakeImapServer, session_factory
 
-    monkeypatch.setattr(email_routes, "_imap", _fake_imap)
-    monkeypatch.setattr(
-        email_routes, "_imap_uid_fetch",
-        lambda conn, uid, query: ("OK", [(b"42 (RFC822)", mailboxes[conn.owner])]),
-    )
-    router = email_routes.setup_email_routes()
-    endpoint = next(r.endpoint for r in router.routes if r.path == "/api/email/attachment-path/{uid}/{index}")
+    # Each principal's mailbox is its own IMAP server holding INBOX UID 42.
+    with FakeImapServer() as alice_server, FakeImapServer() as bob_server:
+        servers = {"alice": alice_server, "bob": bob_server}
+        for owner, server in servers.items():
+            server.add_message("INBOX", mailboxes[owner], uid=42)
 
-    alice = asyncio.run(endpoint(uid="42", index=0, folder="INBOX", account_id=None, owner="alice"))
-    bob = asyncio.run(endpoint(uid="42", index=0, folder="INBOX", account_id=None, owner="bob"))
+        @contextlib.contextmanager
+        def _fake_imap(account_id=None, owner=""):
+            conn = session_factory(servers[owner])()
+            try:
+                yield conn
+            finally:
+                conn.logout()
+
+        monkeypatch.setattr(email_routes, "_imap", _fake_imap)
+        router = email_routes.setup_email_routes()
+        endpoint = next(r.endpoint for r in router.routes if r.path == "/api/email/attachment-path/{uid}/{index}")
+
+        alice = asyncio.run(endpoint(uid="42", index=0, folder="INBOX", account_id=None, owner="alice"))
+        bob = asyncio.run(endpoint(uid="42", index=0, folder="INBOX", account_id=None, owner="bob"))
 
     assert alice["filename"] == bob["filename"] == "invoice.pdf"
     assert alice["path"] != bob["path"]

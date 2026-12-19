@@ -44,14 +44,21 @@ def test_plain_imaplib_cannot_send_a_non_ascii_search():
             conn.uid("SEARCH", None, _email_imap_search_criteria("Müller"))
 
 
+def _session(conn):
+    """The web routes search through ImapSession (IMAPClient) over the
+    same imaplib connection."""
+    from src.email_imap import ImapSession
+
+    return ImapSession(conn, timeout=5)
+
+
 def test_web_search_sends_non_ascii_terms_as_utf8_literals():
     from routes.email.email_routes import _EMAIL_IMAP_SEARCH_KEYS, _email_imap_search
 
     with fake_imap(utf8_server) as (conn, commands):
-        status, data = _email_imap_search(conn, "Müller")
+        uids = _email_imap_search(_session(conn), "Müller")
 
-    assert status == "OK"
-    assert data == [b"3 5"]
+    assert uids == ["3", "5"]
     assert {literal for _, literal in commands} == {"Müller".encode("utf-8")}
     assert [_key_of(c) for c, _ in commands] == list(_EMAIL_IMAP_SEARCH_KEYS)
 
@@ -60,12 +67,11 @@ def test_web_search_intersects_terms_and_keeps_ascii_terms_inline():
     from routes.email.email_routes import _email_imap_search
 
     with fake_imap(utf8_server) as (conn, commands):
-        status, data = _email_imap_search(conn, "Müller Grüße report")
+        uids = _email_imap_search(_session(conn), "Müller Grüße report")
 
     # Every term must match: only uid 5 has Müller, Grüße and "report".
     # The fake ignores inline criteria, so the ASCII term is checked on the wire.
-    assert status == "OK"
-    assert data == [b"5"]
+    assert uids == ["5"]
     assert all(b'"report"' in criteria for criteria, _ in commands)
 
 
@@ -73,9 +79,9 @@ def test_ascii_search_is_unchanged():
     from routes.email.email_routes import _email_imap_search, _email_imap_search_criteria
 
     with fake_imap(lambda c, l: [7]) as (conn, commands):
-        status, data = _email_imap_search(conn, "invoice")
+        uids = _email_imap_search(_session(conn), "invoice")
 
-    assert (status, data) == ("OK", [b"7"])
+    assert uids == ["7"]
     assert commands == [(b"UID SEARCH " + _email_imap_search_criteria("invoice").encode(), None)]
 
 
@@ -88,9 +94,9 @@ def test_badcharset_falls_back_to_us_ascii_criteria():
         return [3]
 
     with fake_imap(server) as (conn, commands):
-        status, data = _email_imap_search(conn, "Müller")
+        uids = _email_imap_search(_session(conn), "Müller")
 
-    assert (status, data) == ("OK", [b"3"])
+    assert uids == ["3"]
     last_criteria, last_literal = commands[-1]
     assert last_literal is None
     assert last_criteria == b"UID SEARCH " + _email_imap_search_criteria("Muller").encode()
@@ -100,9 +106,9 @@ def test_gmail_uses_one_x_gm_raw_search():
     from routes.email.email_routes import _email_imap_search
 
     with fake_imap(lambda c, l: [9, 2], capabilities=("IMAP4rev1", "X-GM-EXT-1")) as (conn, commands):
-        status, data = _email_imap_search(conn, "from:Müller Grüße")
+        uids = _email_imap_search(_session(conn), "from:Müller Grüße")
 
-    assert (status, data) == ("OK", [b"2 9"])
+    assert uids == ["2", "9"]
     assert commands == [(b"UID SEARCH CHARSET UTF-8 X-GM-RAW", "from:Müller Grüße".encode("utf-8"))]
 
 

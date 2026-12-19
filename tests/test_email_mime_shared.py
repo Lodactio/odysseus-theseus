@@ -87,13 +87,12 @@ def test_scheduled_delivery_sends_structured_recipients(tmp_path, monkeypatch):
 
     sent = []
 
-    class NoSentFolder:
-        def __init__(self, *a, **k):
-            raise OSError("no IMAP in this test")
+    def no_imap(*a, **k):
+        raise OSError("no IMAP in this test")
 
     monkeypatch.setattr(pollers, "_get_email_config", lambda *a, **k: {"from_address": "alice@example.com"})
     monkeypatch.setattr(pollers, "_send_smtp_message", lambda cfg, frm, rcpts, message: sent.append((rcpts, message)))
-    monkeypatch.setattr(pollers, "_imap", NoSentFolder)
+    monkeypatch.setattr(pollers, "_imap_session", no_imap)
     monkeypatch.setattr(pollers, "_cleanup_compose_uploads", lambda attachments: None)
 
     pollers._scheduled_poll_once()

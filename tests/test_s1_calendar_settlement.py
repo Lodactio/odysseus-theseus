@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 from tests.helpers.account_lifecycle import install_account_lifecycle
+from tests.helpers.fake_imap_server import FakeImapServer, session_factory
 
 
 @pytest.fixture(autouse=True)
@@ -22,8 +23,14 @@ def account_lifecycle(tmp_path, monkeypatch):
         yield env
 
 
+@pytest.fixture
+def imap_server():
+    with FakeImapServer() as server:
+        yield server
+
+
 @pytest.mark.asyncio
-async def test_partial_calendar_failure_does_not_repeat_inference(tmp_path, monkeypatch):
+async def test_partial_calendar_failure_does_not_repeat_inference(tmp_path, monkeypatch, imap_server):
     import routes.email.email_helpers as email_helpers
     import routes.email.email_pollers as email_pollers
     import src.tool_implementations as tool_implementations
@@ -42,21 +49,7 @@ async def test_partial_calendar_failure_does_not_repeat_inference(tmp_path, monk
         b"Please add a new appointment next Tuesday at noon. This message is long enough to process."
     )
 
-    mail_available = True
-
-    class FakeImap:
-        def select(self, _folder, readonly=True):
-            return "OK", []
-
-        def uid(self, command, *args):
-            if command == "SEARCH":
-                return "OK", [b"1" if mail_available else b""]
-            if command == "FETCH":
-                return "OK", [(b"1 (RFC822)", raw_email)]
-            raise AssertionError(command)
-
-        def logout(self):
-            return None
+    imap_server.add_message("INBOX", raw_email)
 
     import src.email_calendar_settlement as settlement
 
@@ -87,7 +80,7 @@ async def test_partial_calendar_failure_does_not_repeat_inference(tmp_path, monk
 
     monkeypatch.setattr(email_pollers, "_load_settings", lambda: {"email_auto_calendar": True})
     monkeypatch.setattr(email_pollers, "_owner_for_email_account", lambda _aid: "alice")
-    monkeypatch.setattr(email_pollers, "_imap_connect", lambda account_id=None, owner="": FakeImap())
+    monkeypatch.setattr(email_pollers, "_imap_session", session_factory(imap_server))
     monkeypatch.setattr(
         email_pollers,
         "_get_email_config",
@@ -108,7 +101,7 @@ async def test_partial_calendar_failure_does_not_repeat_inference(tmp_path, monk
     assert llm_calls == 1
     assert write_calls == 2  # retry backoff prevents immediate repeat
     clock[0] += settlement.RETRY_SECONDS
-    mail_available = False
+    imap_server.folders["INBOX"].messages.clear()
     monkeypatch.setattr(email_pollers, "_latest_inbox_fallback_uids", lambda conn, reconnect: ([], conn))
     monkeypatch.setattr(email_pollers, "resolve_task_candidates", lambda **kwargs: [])
     result = await email_pollers._auto_summarize_pass_single(account_id="acct-alice")

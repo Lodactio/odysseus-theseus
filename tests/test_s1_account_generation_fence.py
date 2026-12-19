@@ -20,10 +20,17 @@ from fastapi.testclient import TestClient
 
 from core.auth import AuthManager
 from tests.helpers.account_lifecycle import install_account_lifecycle
+from tests.helpers.fake_imap_server import FakeImapServer, session_factory
 
 
 def _payload(summary="Appointment"):
     return {"action": "create_event", "summary": summary, "dtstart": "2026-01-08T12:00:00"}
+
+
+@pytest.fixture
+def imap_server():
+    with FakeImapServer() as server:
+        yield server
 
 
 @pytest.fixture
@@ -354,7 +361,7 @@ async def test_settlement_stops_when_mailbox_owner_changes(env):
 
 
 @pytest.mark.asyncio
-async def test_paused_extraction_drains_deletion_and_leaves_nothing_for_recreated_user(env, monkeypatch):
+async def test_paused_extraction_drains_deletion_and_leaves_nothing_for_recreated_user(imap_server, env, monkeypatch):
     import routes.auth_routes as auth_routes
     import routes.email.email_pollers as email_pollers
     import src.tool_implementations as tool_implementations
@@ -371,19 +378,7 @@ async def test_paused_extraction_drains_deletion_and_leaves_nothing_for_recreate
         b"Please add a new appointment next Tuesday at noon. This message is long enough to process."
     )
 
-    class FakeImap:
-        def select(self, _folder, readonly=True):
-            return "OK", []
-
-        def uid(self, command, *args):
-            if command == "SEARCH":
-                return "OK", [b"1"]
-            if command == "FETCH":
-                return "OK", [(b"1 (RFC822)", raw_email)]
-            raise AssertionError(command)
-
-        def logout(self):
-            return None
+    imap_server.add_message("INBOX", raw_email)
 
     inference_started, release_inference = asyncio.Event(), asyncio.Event()
     created = []
@@ -398,7 +393,7 @@ async def test_paused_extraction_drains_deletion_and_leaves_nothing_for_recreate
         return {"exit_code": 0, "uid": settlement_event_uid}
 
     monkeypatch.setattr(email_pollers, "_load_settings", lambda: {"email_auto_calendar": True})
-    monkeypatch.setattr(email_pollers, "_imap_connect", lambda account_id=None, owner="": FakeImap())
+    monkeypatch.setattr(email_pollers, "_imap_session", session_factory(imap_server))
     monkeypatch.setattr(email_pollers, "_get_email_config",
                         lambda account_id=None, owner="": {"from_address": "alice@example.com"})
     monkeypatch.setattr(email_pollers, "resolve_task_candidates",
