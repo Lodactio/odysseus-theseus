@@ -14,6 +14,7 @@ from fastapi.responses import HTMLResponse
 from sqlalchemy import case, func, or_
 from core.database import SessionLocal, Document, DocumentVersion
 from core.database import Session as DbSession
+from src.document_versions import append_document_version
 from src.llm_timeouts import quick_llm_timeout
 from src.auth_helpers import get_current_user, _auth_disabled
 from src.constants import MAIL_ATTACHMENTS_DIR
@@ -176,18 +177,14 @@ def setup_document_routes(session_manager, upload_handler=None) -> APIRouter:
                             continue
                         merged = _coerce_email_document_content(existing.current_content or "", req.content)
                         if existing.current_content != merged:
-                            new_ver = (existing.version_count or 1) + 1
                             existing.current_content = merged
                             existing.title = req.title or existing.title
-                            existing.version_count = new_ver
-                            db.add(DocumentVersion(
-                                id=str(uuid.uuid4()),
-                                document_id=existing.id,
-                                version_number=new_ver,
+                            append_document_version(
+                                db, existing,
                                 content=merged,
                                 summary="Updated existing email draft",
                                 source="user",
-                            ))
+                            )
                             db.commit()
                             db.refresh(existing)
                         return _doc_to_dict(existing)
@@ -779,15 +776,12 @@ def setup_document_routes(session_manager, upload_handler=None) -> APIRouter:
             head_match = head_re.match(content)
             head = head_match.group(1) if head_match else (content.splitlines()[0] + "\n\n# " + (doc.title or "PDF") + "\n\n")
             doc.current_content = head + body_text.strip() + "\n"
-            doc.version_count = (doc.version_count or 1) + 1
-            db.add(DocumentVersion(
-                id=str(__import__("uuid").uuid4()),
-                document_id=doc_id,
-                version_number=doc.version_count,
+            append_document_version(
+                db, doc,
                 content=doc.current_content,
                 summary="PDF text re-extracted (OCR)",
                 source="ocr",
-            ))
+            )
             db.commit()
             return {"ok": True, "id": doc_id, "extracted": True, "chars": len(body_text)}
         finally:
@@ -897,6 +891,19 @@ def setup_document_routes(session_manager, upload_handler=None) -> APIRouter:
             if doc.current_content == incoming_content and not req.force_version:
                 return _doc_to_dict(doc)
 
+            # Optimistic concurrency (the prosemirror-collab version check):
+            # a client that says which version its edit is based on must not
+            # overwrite a newer one, such as an AI edit that landed after its
+            # autosave was scheduled. Clients that omit base_version keep the
+            # old last-write-wins behaviour.
+            if req.base_version is not None and req.base_version != (doc.version_count or 1):
+                raise HTTPException(409, {
+                    "error": "stale_base_version",
+                    "message": "The document changed since this edit was based on it",
+                    "base_version": req.base_version,
+                    "current": _doc_to_dict(doc),
+                })
+
             _reserve_document_uploads(db, user, incoming_content)
             _assert_pdf_marker_upload_owned(request, incoming_content, user, upload_handler)
 
@@ -925,20 +932,14 @@ def setup_document_routes(session_manager, upload_handler=None) -> APIRouter:
                         latest_ver.summary = req.summary
                     coalesced = True
 
+            doc.current_content = incoming_content
             if not coalesced:
-                new_ver = doc.version_count + 1
-                ver = DocumentVersion(
-                    id=str(uuid.uuid4()),
-                    document_id=doc_id,
-                    version_number=new_ver,
+                append_document_version(
+                    db, doc,
                     content=incoming_content,
                     summary=req.summary or AUTOSAVE_VERSION_SUMMARY,
                     source="user",
                 )
-                doc.version_count = new_ver
-                db.add(ver)
-
-            doc.current_content = incoming_content
             db.commit()
             db.refresh(doc)
             return _doc_to_dict(doc)
@@ -1126,18 +1127,13 @@ def setup_document_routes(session_manager, upload_handler=None) -> APIRouter:
             if not old_ver:
                 raise HTTPException(404, "Version not found")
 
-            new_ver_num = doc.version_count + 1
-            ver = DocumentVersion(
-                id=str(uuid.uuid4()),
-                document_id=doc_id,
-                version_number=new_ver_num,
+            doc.current_content = old_ver.content
+            append_document_version(
+                db, doc,
                 content=old_ver.content,
                 summary=f"Restored from v{num}",
                 source="user",
             )
-            doc.current_content = old_ver.content
-            doc.version_count = new_ver_num
-            db.add(ver)
             db.commit()
             db.refresh(doc)
             return _doc_to_dict(doc)

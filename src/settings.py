@@ -231,6 +231,13 @@ DEFAULT_SETTINGS = {
     # Database copies taken before a schema migration (core/migrations.py);
     # 0 turns backups off.
     "db_migration_backups_keep": 3,
+    # A scheduled task slot found more than this many seconds late (server
+    # down or asleep) is recorded as "missed" instead of run. 0 = no limit
+    # (always run late). A week keeps every daily/weekly catch-up of today.
+    "task_misfire_grace_seconds": 604800,
+    # Several slots missed while down: "latest" runs once, "all" runs each
+    # slot still within the grace time, oldest first (src/task_scheduler.py).
+    "task_misfire_coalesce": "latest",
     # Extra directory roots that read_file / write_file may access, in
     # addition to the built-in project data/ and system temp dirs. Each
     # entry is an absolute path. Sensitive subpaths (.ssh, .gnupg, shell

@@ -653,6 +653,7 @@ class UpdateDocumentTool:
         """Update an existing document. Content = full new document text."""
         import uuid
         from src.database import SessionLocal, Document, DocumentVersion
+        from src.document_versions import append_document_version
 
         target_id = ctx.get("doc_id", None) or _active_document_id
         owner = ctx.get("owner")
@@ -710,18 +711,13 @@ class UpdateDocumentTool:
                     summary=f"Created from PDF edit by {_active_model or 'AI'}",
                 )
 
-            new_ver = doc.version_count + 1
-            ver = DocumentVersion(
-                id=str(uuid.uuid4()),
-                document_id=target_id,
-                version_number=new_ver,
+            doc.current_content = new_content
+            new_ver = append_document_version(
+                db, doc,
                 content=new_content,
                 summary=f"Updated by {_active_model or 'AI'}",
                 source="ai",
-            )
-            doc.current_content = new_content
-            doc.version_count = new_ver
-            db.add(ver)
+            ).version_number
             db.commit()
 
             return {
@@ -811,6 +807,7 @@ class EditDocumentTool:
         """Apply targeted FIND/REPLACE edits to an existing document."""
         import uuid
         from src.database import SessionLocal, Document, DocumentVersion
+        from src.document_versions import append_document_version
 
         target_id = ctx.get("doc_id", None) or _active_document_id
         owner = ctx.get("owner")
@@ -864,18 +861,13 @@ class EditDocumentTool:
                             "error": f"Referenced upload is no longer available: {missing_id}",
                             "exit_code": 1,
                         }
-                    new_ver = doc.version_count + 1
-                    ver = DocumentVersion(
-                        id=str(uuid.uuid4()),
-                        document_id=target_id,
-                        version_number=new_ver,
+                    doc.current_content = updated_content
+                    new_ver = append_document_version(
+                        db, doc,
                         content=updated_content,
                         summary=f"Edited email body by {_active_model or 'AI'}",
                         source="ai",
-                    )
-                    doc.current_content = updated_content
-                    doc.version_count = new_ver
-                    db.add(ver)
+                    ).version_number
                     db.commit()
                     return {
                         "action": "edit",
@@ -968,18 +960,13 @@ class EditDocumentTool:
                     summary=f"Created from PDF edit by {_active_model or 'AI'} ({applied} edit(s))",
                 )
 
-            new_ver = doc.version_count + 1
-            ver = DocumentVersion(
-                id=str(uuid.uuid4()),
-                document_id=target_id,
-                version_number=new_ver,
+            doc.current_content = updated_content
+            new_ver = append_document_version(
+                db, doc,
                 content=updated_content,
                 summary=f"Edited by {_active_model or 'AI'} ({applied} edit(s))",
                 source="ai",
-            )
-            doc.current_content = updated_content
-            doc.version_count = new_ver
-            db.add(ver)
+            ).version_number
             db.commit()
 
             result = {

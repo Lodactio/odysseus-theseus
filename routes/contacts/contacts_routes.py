@@ -286,6 +286,144 @@ def _build_vcard(name: str, email: str, uid: Optional[str] = None,
     return "\r\n".join(lines) + "\r\n"
 
 
+# ── In-place vCard editing (khard pattern) ──
+#
+# An edit changes only FN/N, the EMAIL set, the TEL set and the ADR the
+# parser reports. Every other line (PHOTO, ORG, BDAY, NOTE, X- properties,
+# and the TYPE/PREF parameters of unchanged emails and phones) is kept
+# byte for byte, including its original line folding.
+
+_VCARD_MANAGED = ("FN", "N", "EMAIL", "TEL", "ADR")
+
+
+def _vcard_entries(raw: str) -> List[Dict]:
+    """Split a vCard into logical properties, keeping each one's physical text."""
+    entries: List[Dict] = []
+    for physical in re.split(r"\r\n|\n|\r", raw or ""):
+        if physical[:1] in (" ", "\t") and entries:
+            entries[-1]["text"] += "\r\n" + physical
+            entries[-1]["logical"] += physical[1:]
+            continue
+        if not physical.strip():
+            continue
+        entries.append({"text": physical, "logical": physical})
+    for entry in entries:
+        logical = entry["logical"]
+        quoted = False
+        split_at = -1
+        for i, ch in enumerate(logical):
+            if ch == '"':
+                quoted = not quoted
+            elif ch == ":" and not quoted:
+                split_at = i
+                break
+        head, value = (logical, "") if split_at < 0 else (logical[:split_at], logical[split_at + 1:])
+        name = head.split(";", 1)[0]
+        group, _, prop = name.rpartition(".")
+        entry.update(group=group.upper(), name=prop.upper(), value=value)
+    return entries
+
+
+def _vcard_fields(raw: str) -> Dict:
+    """The fields Theseus edits, as ``_parse_vcards`` reads them."""
+    parsed = _parse_vcards(raw)
+    c = parsed[0] if parsed else {}
+    return {
+        "name": c.get("name", ""),
+        "emails": list(c.get("emails") or []),
+        "phones": list(c.get("phones") or []),
+        "address": c.get("address", ""),
+    }
+
+
+def _adr_display(value: str) -> str:
+    parts = [_vunesc(p).strip() for p in value.split(";")]
+    return ", ".join(p for p in parts if p)
+
+
+def _patch_vcard(raw: str, fields: Dict, changed: set) -> str:
+    """Return ``raw`` with only the ``changed`` fields replaced by ``fields``."""
+    entries = _vcard_entries(raw)
+    version = next((e["value"].strip() for e in entries if e["name"] == "VERSION"), "")
+    dropped_groups: set = set()
+    keep: List[Dict] = []
+    present: Dict[str, set] = {"EMAIL": set(), "TEL": set()}
+    adr_index = max((i for i, e in enumerate(entries) if e["name"] == "ADR"), default=-1)
+    added: List[str] = []
+
+    def _drop(entry):
+        if entry["group"]:
+            dropped_groups.add(entry["group"])
+
+    for i, entry in enumerate(entries):
+        name = entry["name"]
+        if name in ("FN", "N") and "name" in changed:
+            _drop(entry)
+            continue
+        if name in ("EMAIL", "TEL"):
+            field = "emails" if name == "EMAIL" else "phones"
+            if field in changed:
+                value = _vunesc(entry["value"]).strip()
+                if value not in fields[field] or value in present[name]:
+                    _drop(entry)
+                    continue
+                present[name].add(value)
+        if name == "ADR" and "address" in changed and i == adr_index:
+            _drop(entry)
+            continue
+        keep.append(entry)
+
+    if "name" in changed:
+        name = fields["name"].strip()
+        parts = name.split()
+        first, last = (parts[0], " ".join(parts[1:])) if len(parts) >= 2 else (name, "")
+        added += [f"FN:{_vesc(name)}", f"N:{_vesc(last)};{_vesc(first)};;;"]
+    for prop, field in (("EMAIL", "emails"), ("TEL", "phones")):
+        if field not in changed:
+            continue
+        for value in fields[field]:
+            if value and value not in present[prop]:
+                pref = prop == "EMAIL" and not present[prop] and version.startswith("4") and value == fields[field][0]
+                added.append(f"{prop};PREF=1:{_vesc(value)}" if pref else f"{prop}:{_vesc(value)}")
+                present[prop].add(value)
+    if "address" in changed and fields["address"].strip():
+        added.append(f"ADR:;;{_vesc(fields['address'].strip())};;;;")
+
+    lines = []
+    for entry in keep:
+        # A removed grouped property (Apple "item1.EMAIL") takes its label along.
+        if entry["group"] and entry["group"] in dropped_groups and entry["name"] not in _VCARD_MANAGED:
+            continue
+        if entry["name"] == "END" and entry["value"].strip().upper() == "VCARD":
+            lines.extend(added)
+            added = []
+        lines.append(entry["text"])
+    lines.extend(added)
+    return "\r\n".join(lines) + "\r\n"
+
+
+def _merge_vcard_edit(base: Optional[Dict], server_raw: str, local: Dict):
+    """Three-way merge of a contact edit (vdirsyncer model).
+
+    ``base`` is the card as the user last saw it (None when unknown, which
+    makes every differing field an edit). A field only the user changed is
+    applied; a field the server changed too is a conflict and keeps the
+    server value. Returns ``(body or None, applied, conflicts)``.
+    """
+    server = _vcard_fields(server_raw)
+    changed, conflicts = set(), []
+    for field in ("name", "emails", "phones", "address"):
+        if local[field] == server[field]:
+            continue
+        if base is None or server[field] == base[field]:
+            changed.add(field)
+        elif local[field] != base[field]:
+            conflicts.append(field)
+    if not changed:
+        return None, [], conflicts
+    return _patch_vcard(server_raw, local, changed), sorted(changed), conflicts
+
+
 # ── In-memory cache ──
 
 _CONTACT_CACHE_TTL_SECONDS = 60
@@ -408,6 +546,10 @@ def _fetch_via_report(cfg, auth):
                 continue
             c = parsed[0]
             c["href"] = href_el.text.strip()
+            etag_el = resp.find(".//D:getetag", ns)
+            if etag_el is not None and (etag_el.text or "").strip():
+                # The version this list was read at: an edit merges against it.
+                c["etag"] = etag_el.text.strip()
             out.append(c)
         # If the REPORT parsed to ZERO contacts, don't trust it — some
         # CardDAV servers treat an empty <filter/> as "match nothing" and
@@ -568,7 +710,8 @@ def _create_contact(name: str, email: str = "", address: str = "", phones: Optio
             follow_redirects=False,
             httpx_module=httpx,
             content=vcard.encode("utf-8"),
-            headers={"Content-Type": "text/vcard; charset=utf-8"},
+            # A create must never replace an existing card.
+            headers={"Content-Type": "text/vcard; charset=utf-8", "If-None-Match": "*"},
             auth=auth,
             timeout=_CARDDAV_TIMEOUT_SECONDS,
         )
@@ -640,10 +783,20 @@ def _import_vcards(text: str) -> Dict:
         blocks.append("BEGIN:VCARD\n" + body)
     imported = 0
     failed = 0
+    skipped = 0
+    try:
+        known_uids = {c.get("uid") for c in _fetch_contacts() if c.get("uid")}
+    except Exception:
+        known_uids = set()
     for block in blocks:
         # Extract or assign a UID.
         m = re.search(r"^UID:(.+)$", block, re.MULTILINE)
         uid = (m.group(1).strip() if m else "") or str(uuid.uuid4())
+        if m and uid in known_uids:
+            # Never overwrite an existing card that shares the UID (its
+            # resource may live under another filename on the server).
+            skipped += 1
+            continue
         if not m:
             # Inject a UID right after the VERSION line (or after BEGIN).
             if re.search(r"^VERSION:", block, re.MULTILINE):
@@ -663,12 +816,14 @@ def _import_vcards(text: str) -> Dict:
                 follow_redirects=False,
                 httpx_module=httpx,
                 content=vcard.encode("utf-8"),
-                headers={"Content-Type": "text/vcard; charset=utf-8"},
+                headers={"Content-Type": "text/vcard; charset=utf-8", "If-None-Match": "*"},
                 auth=auth,
                 timeout=_CARDDAV_DISCOVERY_TIMEOUT_SECONDS,
             )
             if r.status_code in (200, 201, 204):
                 imported += 1
+            elif r.status_code == 412:
+                skipped += 1  # a card already exists at this URL
             else:
                 failed += 1
                 logger.warning(f"Import PUT {uid} returned {r.status_code}: {r.text[:120]}")
@@ -677,7 +832,7 @@ def _import_vcards(text: str) -> Dict:
             logger.error(f"Import PUT {uid} failed: {e}")
     if imported:
         _contact_cache["fetched_at"] = None
-    return {"imported": imported, "failed": failed, "total": len(blocks)}
+    return {"imported": imported, "failed": failed, "skipped": skipped, "total": len(blocks)}
 
 
 def _import_csv_contacts(text: str) -> Dict:
@@ -830,27 +985,62 @@ def _update_contact(uid: str, name: str, emails: List[str], phones: List[str], a
         _save_local_contacts(out)
         return True
 
-    vcard = _build_vcard(name, "", uid=uid, emails=emails, phones=phones, address=address)
-    # Use the real resource href (handles externally-created contacts whose
-    # filename != UID); falls back to the <uid>.vcf guess.
+    # Edit the server's own copy in place and PUT it back with If-Match, so
+    # PHOTO/ORG/BDAY/NOTE and anything else Theseus does not model survive.
     try:
         from src.url_safety import safe_httpx_request
         url = _resolve_resource_url(uid)
         auth = (cfg["username"], cfg["password"]) if cfg["username"] else None
-        r = safe_httpx_request(
-            "PUT",
-            url,
-            block_private=_carddav_block_private(),
-            follow_redirects=False,
-            httpx_module=httpx,
-            content=vcard.encode("utf-8"),
-            headers={"Content-Type": "text/vcard; charset=utf-8"},
-            auth=auth,
-            timeout=_CARDDAV_TIMEOUT_SECONDS,
-        )
-        if r.status_code in (200, 201, 204):
-            _contact_cache["fetched_at"] = None
-            return True
+        local = {"name": name, "emails": list(emails), "phones": list(phones), "address": address}
+        cached = next((c for c in _contact_cache.get("contacts", []) if c.get("uid") == uid), None)
+
+        def _request(method, **kw):
+            return safe_httpx_request(
+                method, url, block_private=_carddav_block_private(), follow_redirects=False,
+                httpx_module=httpx, auth=auth, timeout=_CARDDAV_TIMEOUT_SECONDS, **kw,
+            )
+
+        for _attempt in range(2):
+            current = _request("GET")
+            if current.status_code == 404:
+                # Gone on the server: recreate, but never over a new card.
+                body = _build_vcard(name, "", uid=uid, emails=emails, phones=phones, address=address)
+                headers = {"If-None-Match": "*"}
+            elif current.status_code == 200:
+                etag = current.headers.get("etag") or ""
+                base = None
+                # The card as the user last saw it, unless the server copy
+                # is still that version (then every difference is an edit).
+                if cached is not None and not (cached.get("etag") and cached.get("etag") == etag):
+                    base = {
+                        "name": cached.get("name", ""),
+                        "emails": list(cached.get("emails") or []),
+                        "phones": list(cached.get("phones") or []),
+                        "address": cached.get("address", ""),
+                    }
+                body, _applied, conflicts = _merge_vcard_edit(base, current.text, local)
+                if conflicts:
+                    logger.warning(
+                        "CardDAV edit conflict on %s: server copy kept for %s",
+                        uid, ", ".join(conflicts),
+                    )
+                if body is None:
+                    _contact_cache["fetched_at"] = None
+                    return True
+                headers = {"If-Match": etag} if etag else {}
+            else:
+                logger.warning(f"CardDAV GET before update returned {current.status_code}")
+                return False
+            r = _request(
+                "PUT", content=body.encode("utf-8"),
+                headers={"Content-Type": "text/vcard; charset=utf-8", **headers},
+            )
+            if r.status_code in (200, 201, 204):
+                _contact_cache["fetched_at"] = None
+                return True
+            if r.status_code != 412:
+                break
+            # Changed between our GET and PUT: re-read and merge once more.
         logger.warning(f"CardDAV update PUT returned {r.status_code}: {r.text[:200]}")
         return False
     except Exception as e:

@@ -823,4 +823,110 @@ describe('Document Persistence Engine', () => {
       assert.equal(fetchCalls[0].url, 'http://localhost:8000/api/document/doc-chat');
     });
   });
+
+  // -------------------------------------------------------------------------
+  // Stale-base conflicts: a late save must not clobber a newer server version
+  // -------------------------------------------------------------------------
+  describe('Save conflicts (409 stale base version)', () => {
+    function conflictThenOk(current, okVersion) {
+      globalThis.fetch = async (url, options) => {
+        const body = options?.body ? JSON.parse(options.body) : null;
+        fetchCalls.push({ url, options, body });
+        if (fetchCalls.length === 1) {
+          return { ok: false, status: 409, json: async () => ({ detail: { error: 'stale_base_version', current } }) };
+        }
+        return { ok: true, status: 200, json: async () => ({ id: 'doc-1', version_count: okVersion }) };
+      };
+    }
+
+    function rebindCommands(switchCalls) {
+      _resetDocumentCommandsForTesting();
+      bindDocumentCommands({
+        openPanel() {}, closePanel() {}, switchToDoc: (...args) => switchCalls.push(args),
+        saveCurrentToMap() {}, renderTabs() {}, _syncDocIndicator() {}, _syncHeaderActions() {},
+        showEmptyState() {}, _showLoadingOverlay() {}, _hideLoadingOverlay() {},
+        _minimizeNotesForDocumentOpen() {}, _ensureDocChipRegistered() {}
+      });
+    }
+
+    it('sends the version the draft is based on', async () => {
+      registerDocument({ id: 'doc-1', content: 'edit', version: 4, _editRevision: 1 });
+      await saveDocument({ silent: true, docId: 'doc-1' });
+      assert.equal(fetchCalls[0].body.base_version, 4);
+    });
+
+    it('keeps local edits and saves them on top of the newer version with a notice', async () => {
+      conflictThenOk({ id: 'doc-1', current_content: 'ai text', version_count: 3 }, 4);
+      const doc = { id: 'doc-1', content: 'my edits', _persistedContent: 'v1', version: 2, _editRevision: 1 };
+      registerDocument(doc);
+
+      const ok = await saveDocument({ silent: true, docId: 'doc-1' });
+
+      assert.equal(ok, true);
+      assert.equal(fetchCalls.length, 2);
+      assert.equal(fetchCalls[1].body.base_version, 3, 'retry is based on the server version');
+      assert.equal(fetchCalls[1].body.content, 'my edits');
+      assert.equal(doc.content, 'my edits');
+      assert.equal(doc.version, 4);
+      assert.equal(doc._saveState, 'saved');
+      assert.equal(mockUiModule.toasts.length, 1, 'even a silent autosave reports the conflict');
+      assert.match(mockUiModule.toasts[0], /changed elsewhere/);
+    });
+
+    it('adopts the server text when the draft has no unsaved changes', async () => {
+      const switchCalls = [];
+      rebindCommands(switchCalls);
+      conflictThenOk({ id: 'doc-1', current_content: 'ai text', version_count: 3 }, 4);
+      const doc = { id: 'doc-1', content: 'v1', _persistedContent: 'v1', version: 2, _editRevision: 0 };
+      registerDocument(doc);
+      setActiveDocId('doc-1');
+      setPanelOpen(true);
+
+      const ok = await saveDocument({ silent: true, forceVersion: true, docId: 'doc-1', skipPdfSync: true });
+
+      assert.equal(ok, true);
+      assert.equal(fetchCalls.length, 1, 'nothing local to keep, so no overwrite retry');
+      assert.equal(doc.content, 'ai text');
+      assert.equal(doc.version, 3);
+      assert.equal(doc._saveState, 'saved');
+      assert.deepEqual(switchCalls, [['doc-1', { captureCurrent: false, preserveHistory: true }]]);
+      assert.equal(mockUiModule.toasts.length, 0);
+    });
+
+    it('does not retry when the newer version already reached the editor', async () => {
+      conflictThenOk({ id: 'doc-1', current_content: 'ai text', version_count: 3 }, 4);
+      const doc = { id: 'doc-1', content: 'stale draft', _persistedContent: 'v1', version: 2, _editRevision: 1 };
+      registerDocument(doc);
+      const realFetch = globalThis.fetch;
+      globalThis.fetch = async (...args) => {
+        // A live AI update lands while the stale save is in flight.
+        doc.content = 'ai text';
+        doc._persistedContent = 'ai text';
+        return realFetch(...args);
+      };
+
+      const ok = await saveDocument({ silent: true, docId: 'doc-1' });
+
+      assert.equal(ok, true);
+      assert.equal(fetchCalls.length, 1);
+      assert.equal(doc.content, 'ai text');
+      assert.equal(doc.version, 3);
+    });
+
+    it('reports an error and keeps the draft when the retry conflicts again', async () => {
+      globalThis.fetch = async (url, options) => {
+        fetchCalls.push({ url, options, body: JSON.parse(options.body) });
+        return { ok: false, status: 409, json: async () => ({ detail: { current: { current_content: 'newer', version_count: 9 } } }) };
+      };
+      const doc = { id: 'doc-1', content: 'my edits', _persistedContent: 'v1', version: 2, _editRevision: 1 };
+      registerDocument(doc);
+
+      const ok = await saveDocument({ silent: true, docId: 'doc-1' });
+
+      assert.equal(ok, false);
+      assert.equal(fetchCalls.length, 2);
+      assert.equal(doc.content, 'my edits');
+      assert.equal(doc._saveState, 'error');
+    });
+  });
 });

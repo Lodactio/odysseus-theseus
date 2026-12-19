@@ -90,24 +90,44 @@ def test_find_remote_calendar_matches_by_hash():
     assert find_remote_calendar([FakeCalendar("https://nope/")], CAL_ID) is None
 
 
-def test_push_create_calls_save_event():
+class FakeClient:
+    """Records PUTs; answers GETs from what was put."""
+
+    def __init__(self):
+        self.objects = {}
+
+    def put(self, href, body, headers):
+        status = 412 if headers.get("If-None-Match") == "*" and href in self.objects else 201
+        if status == 201:
+            self.objects[href] = body
+        return types.SimpleNamespace(status=status, headers={"ETag": '"new"'})
+
+    def request(self, href, method="GET"):
+        body = self.objects.get(href)
+        return types.SimpleNamespace(status=200 if body else 404, headers={"ETag": '"new"'}, raw=body or "")
+
+
+def test_push_create_puts_with_if_none_match():
     cal = FakeCalendar(REMOTE_URL, existing=None)  # event_by_uid raises -> create
+    cal.client = FakeClient()
     res = push_event([cal], CAL_ID, _ev(), delete=False)
     assert res["ok"] and res.get("created")
-    assert cal.saved_ical and "UID:evt-1" in cal.saved_ical
+    href = REMOTE_URL + "evt-1.ics"
+    assert "UID:evt-1" in cal.client.objects[href]
     assert res["calendar_url"] == REMOTE_URL
-    assert res["remote_href"].endswith("/created.ics")
+    assert res["remote_href"] == href and res["remote_etag"] == '"new"'
 
 
-def test_push_update_overwrites_existing():
+def test_push_update_patches_existing_server_copy():
     existing = FakeEvent()
     cal = FakeCalendar(REMOTE_URL, existing=existing)
+    cal.client = FakeClient()
+    cal.client.objects[existing.url] = build_event_ical(_ev())
     res = push_event([cal], CAL_ID, _ev(summary="Moved"), delete=False)
     assert res["ok"] and res.get("updated")
-    assert existing.saved and "SUMMARY:Moved" in existing.data
+    assert "SUMMARY:Moved" in cal.client.objects[existing.url]
     assert cal.saved_ical is None  # used update path, not create
     assert res["remote_href"].endswith("evt-1.ics")
-    assert res["remote_etag"] == '"abc123"'
 
 
 def test_push_delete_removes_existing():

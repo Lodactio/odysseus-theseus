@@ -4,6 +4,7 @@
  */
 import { itemsToMarkdown, parseTaskLines, toggleTask as toggleTaskLine } from '../domain/markdownTasks.js';
 import { joinSegments, splitMarkdownBlocks } from '../domain/markdownSerializer.js';
+import { mergeText, mergeTitle } from '../domain/textMerge.js';
 
 export const AUTOSAVE_DELAY_MS = 600;
 // The first edit is backed up at once; the edits that follow within this
@@ -249,6 +250,10 @@ export function createNoteSession({
           dirty = true;
           return save(true);
         }
+        // Both sides changed the text: merge them line by line on the version
+        // this edit started from. A clean merge is saved on the newer copy;
+        // overlapping changes get the Reload / Keep mine choice as before.
+        if (!rebased && savedIsBase && autoMerge(server)) return save(true);
         conflict = { local: draft, server };
         effects.conflict?.(conflict);
         return;
@@ -261,6 +266,25 @@ export function createNoteSession({
       dirty = true;
       effects.failed?.(error);
     }
+  }
+
+  // The window shows the merge and the save that follows writes it, so the
+  // text read now (typed while the save was out included) is the local side.
+  // A held edit is not in the editor's text: no merge then.
+  function autoMerge(server) {
+    if (!server || typeof server.content !== 'string' || !server.updated_at || !effects.merged) return false;
+    const local = collect();
+    if (local.unsaved != null) return false;
+    const title = mergeTitle(saved.title, local.title, server.title ?? saved.title);
+    if (title === null) return false;
+    // Compared as the window shows them, so the blank lines the editor drops
+    // do not read as an edit that touches the other side's change.
+    const content = mergeText(asShown(saved.content), local.content, asShown(server.content));
+    if (content === null) return false;
+    adopt(server);
+    effects.merged({ title, content });
+    dirty = true;
+    return true;
   }
 
   function flush() {

@@ -619,3 +619,34 @@ test('Browser Scenario F: Focus on toolbar or modal elements defers sync and rec
     h.cleanup();
   }
 });
+
+test('A stale save with edits on different lines is merged into the window without the conflict banner', async () => {
+  const stored = { id: 'note-merge', title: 'Merge Note', content: 'one\ntwo\nthree\nfour', updated_at: 'u2', body_revision: 'r2' };
+  const sent = [];
+  const h = setupWindowTest({
+    note: { id: 'note-merge', title: 'Merge Note', content: 'one\ntwo\nthree', updated_at: 'u1', body_revision: 'r1' },
+    apiOverrides: {
+      patchNote: async (id, body) => {
+        sent.push(body);
+        if (body.base_updated_at !== stored.updated_at) {
+          throw Object.assign(new Error('conflict'), { status: 409, body: { detail: { note: { ...stored } } } });
+        }
+        Object.assign(stored, { content: body.content, updated_at: 'u3', body_revision: 'r3' });
+        return { ...stored };
+      },
+    },
+  });
+  try {
+    const session = h.getSession();
+    h.setEditorMarkdown('ONE\ntwo\nthree');
+    await session.flush();
+    for (let i = 0; i < 6; i++) await new Promise(setImmediate);
+    assert.equal(session.conflict, null);
+    assert.equal(h.getEditorMarkdown(), 'ONE\ntwo\nthree\nfour', 'the window shows both edits');
+    assert.equal(stored.content, 'ONE\ntwo\nthree\nfour');
+    assert.equal(sent[1].base_updated_at, 'u2');
+    assert.equal(session.revision, 'r3');
+  } finally {
+    h.cleanup();
+  }
+});
