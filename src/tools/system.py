@@ -362,7 +362,7 @@ async def do_manage_tasks(content: str, owner: Optional[str] = None) -> Dict:
     """Handle manage_tasks tool calls: CRUD on scheduled tasks."""
     import uuid as _uuid
     from core.database import SessionLocal, ScheduledTask
-    from src.task_scheduler import compute_next_run
+    from src.task_scheduler import compute_next_run, _resolve_task_timezone
 
     try:
         args = _parse_tool_args(content)
@@ -635,6 +635,11 @@ async def do_manage_tasks(content: str, owner: Optional[str] = None) -> Dict:
                 changed.append("scheduled_date")
                 schedule_changed = True
 
+            if schedule_changed and getattr(task, "timezone", None):
+                # This tool speaks UTC (scheduled_time "HH:MM UTC", UTC cron),
+                # so a rewritten schedule drops the task's own zone instead of
+                # reading the new UTC values as local wall clock.
+                task.timezone = None
             if schedule_changed and (task.trigger_type or "schedule") == "schedule":
                 if task.schedule == "once" and task.scheduled_date is None:
                     raise ValueError("scheduled_date is required for a one-off task")
@@ -642,6 +647,7 @@ async def do_manage_tasks(content: str, owner: Optional[str] = None) -> Dict:
                     task.schedule, task.scheduled_time, task.scheduled_day,
                     task.scheduled_date,
                     cron_expression=task.cron_expression,
+                    tz_name=_resolve_task_timezone(db, task),
                 )
                 if task.schedule == "once" and task.next_run is None:
                     raise ValueError("scheduled_date must be in the future")
@@ -681,6 +687,7 @@ async def do_manage_tasks(content: str, owner: Optional[str] = None) -> Dict:
                         task.schedule, task.scheduled_time, task.scheduled_day,
                         task.scheduled_date,
                         cron_expression=task.cron_expression,
+                        tz_name=_resolve_task_timezone(db, task),
                     )
                     if task.schedule == "once" and task.next_run is None:
                         raise ValueError("A future scheduled_date is required to resume this one-off task")

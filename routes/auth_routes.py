@@ -1460,6 +1460,7 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
             "tool_output_store_ttl_minutes": (5, 10080),
             "task_webhook_queue_max": (0, 100),
             "task_webhook_debounce_seconds": (0, 3600),
+            "reminder_catchup_minutes": (0, 10080),
             "task_webhook_payload_max_chars": (0, 1_048_576),
             "task_precheck_timeout_seconds": (1, 3600),
             "handoff_max_tokens": (1000, 1_000_000),

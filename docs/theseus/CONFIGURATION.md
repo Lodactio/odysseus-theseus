@@ -15,6 +15,7 @@ Every setting below is stored in `data/settings.json`, defaults to the value sho
 - [Utility model health](#utility-model-health)
 - [Conversation compaction](#conversation-compaction)
 - [Email and memory](#email-and-memory)
+- [Note reminders](#note-reminders)
 
 ## Model limits: output, reasoning and context
 
@@ -121,3 +122,13 @@ Compaction is non-destructive in Theseus. It inserts a summary record at the bou
 | `email_reply_temperature` | 0.7 | Settings > Email > Email AI | Temperature for AI email replies (0 to 2). |
 | `email_summary_max_tokens` | 8192 | Settings > Email > Email AI | Output tokens for inbox summaries and email synthesis (at least 256). |
 | `memory_recall_count` | 5 | Memory > Settings | Memories recalled into one chat turn. A user's own Memory-panel value overrides it. 0 recalls none. |
+
+## Note reminders
+
+No Settings row yet: change it in `data/settings.json` or through `PUT /api/settings`.
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| `reminder_catchup_minutes` | 60 | How many minutes late the server still sends a note reminder it missed, for example because it was down at the due time (0 to 10080). 0 keeps the old 90-second window. Each occurrence is sent once. A repeating reminder that is later than this skips to its next occurrence without being sent. |
+
+A reminder's time is read in the time zone of the browser that set it. Notes saved before this change use the owner's personal-assistant time zone if one is set, otherwise the server's zone as before. The server moves a repeating reminder to its next occurrence once it has sent it, so repeats keep going with no browser tab open.

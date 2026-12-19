@@ -65,6 +65,24 @@ def _source_tzid(dt) -> str | None:
     return name
 
 
+def _valid_tzid(name) -> str | None:
+    """Return ``name`` when it is a usable IANA zone id, else None.
+
+    UTC aliases map to None: a UTC-stored row with no tzid already expands in
+    UTC, so storing "UTC" would add nothing.
+    """
+    if not isinstance(name, str):
+        return None
+    name = name.strip()
+    if not name or len(name) > 80 or name.upper() in {"UTC", "ETC/UTC", "Z", "GMT"}:
+        return None
+    try:
+        ZoneInfo(name)
+    except Exception:
+        return None
+    return name
+
+
 def _ensure_positive_duration(start_dt, end_dt, all_day):
     """Clamp an imported event's end so it has a positive duration.
 
@@ -247,6 +265,9 @@ class EventCreate(BaseModel):
     rrule: Optional[str] = None
     color: Optional[str] = None  # per-event color override
     reminder_minutes: Optional[int] = None
+    # IANA zone the wall times were entered in (the browser's zone). Stored so
+    # recurring events keep their local hour across DST changes.
+    tzid: Optional[str] = None
 
 
 class EventUpdate(BaseModel):
@@ -259,6 +280,7 @@ class EventUpdate(BaseModel):
     rrule: Optional[str] = None
     color: Optional[str] = None
     reminder_minutes: Optional[int] = None
+    tzid: Optional[str] = None
 
 
 # ── Helpers ──
@@ -886,6 +908,29 @@ def _source_zone(ev: CalendarEvent):
     return zone
 
 
+def _export_zone(ev: CalendarEvent):
+    """Zone to write a timed UTC-stored event's DTSTART/DTEND in, or None."""
+    tzid = _valid_tzid(getattr(ev, "tzid", None))
+    if not tzid or ev.all_day or not getattr(ev, "is_utc", False):
+        return None
+    return ZoneInfo(tzid)
+
+
+def _vtimezone_lines(tzids) -> list[str]:
+    """VTIMEZONE components (RFC 5545 3.6.5) for each TZID used in an export."""
+    from icalendar import Timezone as _ICalTimezone
+
+    out = []
+    for tzid in sorted(tzids):
+        try:
+            text = _ICalTimezone.from_tzid(tzid).to_ical().decode()
+        except Exception as exc:
+            logger.warning("No VTIMEZONE for %s in ICS export: %s", tzid, exc)
+            continue
+        out.extend(line for line in text.split("\r\n") if line)
+    return out
+
+
 def _expand_rrule(
     ev: CalendarEvent, start: datetime, end: datetime, db=None, owner: str | None = None
 ) -> List[dict]:
@@ -1506,6 +1551,7 @@ def setup_calendar_routes(upload_handler=None) -> APIRouter:
                 dtend=dtend,
                 all_day=data.all_day,
                 is_utc=_is_utc and not data.all_day,
+                tzid=_valid_tzid(data.tzid) if _is_utc and not data.all_day else None,
                 rrule=data.rrule or "",
                 color=data.color or None,
                 caldav_sync_pending="create" if cal.source == "caldav" else None,
@@ -1578,6 +1624,9 @@ def setup_calendar_routes(upload_handler=None) -> APIRouter:
                     ev.is_utc = False  # all-day stays date-only
             if data.rrule is not None:
                 ev.rrule = data.rrule
+            if data.tzid is not None and ev.is_utc and not ev.all_day:
+                # An invalid or UTC zone clears the tzid (expand in UTC).
+                ev.tzid = _valid_tzid(data.tzid)
             if data.color is not None:
                 ev.color = data.color if data.color else None
             reminder = None
@@ -1879,6 +1928,8 @@ def setup_calendar_routes(upload_handler=None) -> APIRouter:
                 "PRODID:-//Odysseus//Calendar//EN",
                 f"X-WR-CALNAME:{_ics_escape(cal.name)}",
             ]
+            calendar_header_len = len(lines)
+            used_tzids = set()
             for ev in events:
                 lines.append("BEGIN:VEVENT")
                 lines.append(f"UID:{ev.uid}")
@@ -1886,6 +1937,14 @@ def setup_calendar_routes(upload_handler=None) -> APIRouter:
                 if ev.all_day:
                     lines.append(f"DTSTART;VALUE=DATE:{ev.dtstart.strftime('%Y%m%d')}")
                     lines.append(f"DTEND;VALUE=DATE:{ev.dtend.strftime('%Y%m%d')}")
+                elif _export_zone(ev) is not None:
+                    # Wall time plus TZID, so other clients keep the local
+                    # hour of a recurring event across DST changes.
+                    zone = _export_zone(ev)
+                    used_tzids.add(zone.key)
+                    for prop, value in (("DTSTART", ev.dtstart), ("DTEND", ev.dtend)):
+                        local = value.replace(tzinfo=timezone.utc).astimezone(zone)
+                        lines.append(f"{prop};TZID={zone.key}:{local.strftime('%Y%m%dT%H%M%S')}")
                 else:
                     _dt_suffix = "Z" if getattr(ev, "is_utc", False) else ""
                     lines.append(f"DTSTART:{ev.dtstart.strftime('%Y%m%dT%H%M%S')}{_dt_suffix}")
@@ -1897,6 +1956,7 @@ def setup_calendar_routes(upload_handler=None) -> APIRouter:
                 if ev.rrule:
                     lines.append(f"RRULE:{ev.rrule}")
                 lines.append("END:VEVENT")
+            lines[calendar_header_len:calendar_header_len] = _vtimezone_lines(used_tzids)
             lines.append("END:VCALENDAR")
 
             ics_data = "\r\n".join(lines)

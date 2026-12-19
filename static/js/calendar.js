@@ -16,7 +16,7 @@ import {
   _trashIcon, _moreIcon, _bellIcon,
   _isCalBgImage, _calBgImageUrl, _calBgCss, _cssUrlEscape,
   _calReadableTextColor,
-  _ds, _addDays, _shiftDT, _tzOffset, _localDateOf,
+  _ds, _addDays, _shiftDT, _localDateOf,
 } from './calendar/utils.js';
 
 const API_BASE = window.location.origin;
@@ -3758,11 +3758,16 @@ function _showEventForm(existing, defaultDate, defaultEndDate) {
     }
     const activeDot = document.querySelector('#cal-f-colors .note-color-dot.active');
     const colorVal = activeDot?.dataset.color || '';
-    // Append the user's current UTC offset so the backend stores events as
-    // proper UTC instants (is_utc=True). Without this, naive "10:00" gets
-    // re-interpreted as local elsewhere — the timezone-misfire bug.
-    const _tz = _tzOffset();
-    
+    // Append the user's UTC offset so the backend stores events as proper
+    // UTC instants (is_utc=True). Without this, naive "10:00" gets
+    // re-interpreted as local elsewhere — the timezone-misfire bug. Use the
+    // offset in force on the event's own date (not today's), so an event on
+    // the other side of a DST change keeps the hour that was typed.
+    const _startTz = isAD ? '' : _tzOffsetForDate(new Date(`${dv}T${document.getElementById('cal-f-start').value}:00`));
+    const _endTz = isAD ? '' : _tzOffsetForDate(new Date(`${dvEnd}T${document.getElementById('cal-f-end').value}:00`));
+    // The IANA zone lets the backend expand recurring events in local time.
+    const _tzid = Intl.DateTimeFormat().resolvedOptions().timeZone || '';
+
     if (!isAD) {
       const startVal = document.getElementById('cal-f-start').value;
       const endVal = document.getElementById('cal-f-end').value;
@@ -3778,8 +3783,8 @@ function _showEventForm(existing, defaultDate, defaultEndDate) {
 
     const payload = {
       summary,
-      dtstart: isAD ? dv : `${dv}T${document.getElementById('cal-f-start').value}:00${_tz}`,
-      dtend: isAD ? dvEnd : `${dvEnd}T${document.getElementById('cal-f-end').value}:00${_tz}`,
+      dtstart: isAD ? dv : `${dv}T${document.getElementById('cal-f-start').value}:00${_startTz}`,
+      dtend: isAD ? dvEnd : `${dvEnd}T${document.getElementById('cal-f-end').value}:00${_endTz}`,
       all_day: isAD,
       description: document.getElementById('cal-f-desc').value,
       location: document.getElementById('cal-f-loc').value,
@@ -3788,6 +3793,7 @@ function _showEventForm(existing, defaultDate, defaultEndDate) {
 	      color: colorVal || undefined,
 	      event_type: document.getElementById('cal-f-type')?.value || '',
 	    };
+    if (!isAD && _tzid) payload.tzid = _tzid;
     const remindVal = document.getElementById('cal-f-remind')?.value;
     if (remindVal && remindVal !== 'custom') {
       payload.reminder_minutes = parseInt(remindVal, 10);
