@@ -305,3 +305,21 @@ def build_outbound(
             filename=filename,
         )
     return msg
+
+
+def message_id_for(from_address) -> str:
+    """A Message-ID whose domain is the sender's own.
+
+    Some receiving providers accept SMTP delivery but silently discard mail
+    whose Message-ID carries a local-only domain (``odysseus.local``, or the
+    host name ``make_msgid()`` falls back to). Without a usable domain in the
+    address, the standard library default is used."""
+    addr = email.utils.parseaddr(clean_header_value(from_address))[1]
+    domain = addr.rsplit("@", 1)[-1].strip() if "@" in addr else ""
+    if domain and not re.fullmatch(r"[A-Za-z0-9.\-\[\]:]+", domain):
+        # Non-ASCII (IDN) or otherwise odd domains: punycode, or the default.
+        try:
+            domain = domain.encode("idna").decode("ascii")
+        except UnicodeError:
+            domain = ""
+    return email.utils.make_msgid(domain=domain or None)

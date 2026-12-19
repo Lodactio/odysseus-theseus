@@ -587,8 +587,7 @@ async def dispatch_reminder(
     if channel == "email":
         try:
             from routes.email_routes import _get_email_config, _smtp_ready
-            from email.mime.text import MIMEText
-            from email.mime.multipart import MIMEMultipart
+            from src.email_mime import build_outbound, message_id_for
             from datetime import datetime as _dt
             # `reminder_email_account_id` lets the user pick WHICH email
             # account to send reminders from (when they have several
@@ -644,16 +643,8 @@ async def dispatch_reminder(
                     note_id, cfg.get("account_name"), email_error,
                 )
             else:
-                msg = MIMEMultipart("alternative")
-                msg["From"] = from_addr
-                msg["To"] = recipient
                 _t = title or 'Note'
                 _t = _t[len('Reminder:'):].strip() if _t.lower().startswith('reminder:') else _t
-                msg["Subject"] = f"Reminder (Odysseus): {_t}"
-                msg["Date"] = _dt.utcnow().strftime("%a, %d %b %Y %H:%M:%S +0000")
-                msg["X-Odysseus-Origin"] = "odysseus-ui"
-                msg["X-Odysseus-Kind"] = "reminder"
-                msg["X-Odysseus-Ref"] = str(note_id)
                 # Body shape: synthesis (warm sentence) → blank line → bold
                 # title header → note details. The title was previously only
                 # in the subject line, so the email read like a faceless
@@ -666,7 +657,19 @@ async def dispatch_reminder(
                 if note_body:
                     _body_chunks.append(note_body)
                 plain = "\n\n".join(_body_chunks) if _body_chunks else title
-                msg.attach(MIMEText(plain, "plain", "utf-8"))
+                # Shared builder: structured addresses and a CR/LF-safe
+                # subject (the note title is user text).
+                msg = build_outbound(
+                    from_header=from_addr,
+                    to=recipient,
+                    subject=f"Reminder (Odysseus): {_t}",
+                    date=_dt.utcnow().strftime("%a, %d %b %Y %H:%M:%S +0000"),
+                    text=plain,
+                )
+                msg["Message-ID"] = message_id_for(from_addr)
+                msg["X-Odysseus-Origin"] = "odysseus-ui"
+                msg["X-Odysseus-Kind"] = "reminder"
+                msg["X-Odysseus-Ref"] = str(note_id)
 
                 def _smtp_send():
                     from routes.email_helpers import _send_smtp_message

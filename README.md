@@ -231,6 +231,7 @@ Everything below is merged on `dev`. Upstream features are unchanged unless list
 **Built-in app fixes, batch 6d: incremental mail sync**
 - Mail list refreshes are incremental. Using the folder's UIDNEXT, message count and, when the server supports it, CONDSTORE modification sequences, an unchanged folder refreshes without downloading anything, and flag changes and deletions made in other mail clients are picked up.
 - The reader fetches only the body parts it shows, and attachment downloads fetch only that attachment, so a body placed after a large attachment is no longer cut off.
+- Unsubscribe-by-mail, away replies, urgency alerts, scheduled sends, note reminders, task-output mail and the agent's send tool now give each message a Message-ID on the sender's own domain (some providers silently dropped the old `odysseus.local` IDs; scheduled sends had none) and build it with the same header-safe builder as normal sends. The compose HTML cleaner now runs on the nh3 library with the same allowlist; malformed HTML comes out well-formed.
 
 **Outgoing webhooks: signatures, retries and a delivery log**
 - Outgoing webhooks are signed per the Standard Webhooks spec (`webhook-id`, `webhook-timestamp`, `webhook-signature`), so receivers can reject replays and duplicates. The old `X-Odysseus-Signature` header is still sent but is deprecated.
