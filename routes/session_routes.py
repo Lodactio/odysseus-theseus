@@ -1786,13 +1786,20 @@ def setup_session_routes(
                 "tool_policy": _policy,
             }
         try:
-            from src.model_context import get_context_info as _model_context_info
-            ctx, ctx_source = _model_context_info(session.endpoint_url, session.model)
+            from src.model_context import resolve_context_window as _resolve_context_window
+            resolved = _resolve_context_window(session.endpoint_url, session.model)
             return {
-                "context_length": int(ctx),
-                # override | server | catalog | table | unknown (the
-                # unknown_context_window setting); shown next to the window.
-                "context_source": ctx_source,
+                "context_length": int(resolved.window.value),
+                # override | force_override | server | catalog | table |
+                # unknown (the unknown_context_window setting); shown next to
+                # the window.
+                "context_source": resolved.window.source,
+                "context_confidence": resolved.window.confidence,
+                # What the model supports, without the per-model value, and
+                # whether that value was lowered to it.
+                "context_ceiling": int(resolved.ceiling.value),
+                "context_ceiling_source": resolved.ceiling.source,
+                "context_clamped": resolved.clamped,
                 "model": session.model,
                 "skills": skills,
                 "tools": tools,
@@ -1809,5 +1816,81 @@ def setup_session_routes(
                 "workspace": _workspace,
                 "tool_policy": _policy,
             }
+
+    # ── Workspace savepoints and per-turn change sets ─────────────────────
+    # Savepoints read and restore files on the host, so these routes need the
+    # same privilege as the workspace file tools (admin or single-user) in
+    # addition to owning the session.
+    def _savepoint_workspace(request: Request, session_id: str, workspace: str | None) -> str:
+        _verify_session_owner(request, session_id)
+        from src.tool_security import owner_is_admin_or_single_user
+        if not owner_is_admin_or_single_user(effective_user(request)):
+            raise HTTPException(403, "Workspace savepoints need admin or single-user access")
+        from src.agent_runtime.savepoints import remembered_workspace
+        raw = str(workspace or "").strip()
+        if not raw:
+            raw = remembered_workspace(session_id) or ""
+        if not raw:
+            session = session_manager.get_session(session_id)
+            raw = str(getattr(session, "cwd", "") or "").strip() if session else ""
+        if not raw:
+            raise HTTPException(404, "No workspace is known for this session")
+        from src.workspace_paths import backend_workspace_path
+        from src.tool_execution import vet_workspace
+        vetted = vet_workspace(backend_workspace_path(raw) or raw) or ""
+        if not vetted:
+            raise HTTPException(400, "Workspace is not usable")
+        return vetted
+
+    async def _savepoint_call(fn, *args, **kwargs):
+        from starlette.concurrency import run_in_threadpool
+        from src.agent_runtime.savepoints import SavepointError
+        try:
+            return await run_in_threadpool(fn, *args, **kwargs)
+        except SavepointError as exc:
+            raise HTTPException(409, str(exc))
+
+    @router.get("/session/{session_id}/savepoints")
+    async def list_session_savepoints(request: Request, session_id: str,
+                                      workspace: str | None = Query(default=None)):
+        """Turns with savepoints for this session (oldest first)."""
+        ws = _savepoint_workspace(request, session_id, workspace)
+        from src.agent_runtime import savepoints as _sp
+        turns = await _savepoint_call(_sp.list_turns, ws, session_id)
+        active = _sp.active_turn(session_id)
+        return {"enabled": _sp.savepoints_enabled(), "turns": turns,
+                "active_turn": active.turn_id if active else None}
+
+    @router.get("/session/{session_id}/savepoints/{turn_id}/changes")
+    async def get_turn_change_set(request: Request, session_id: str, turn_id: str,
+                                  workspace: str | None = Query(default=None)):
+        """Files the turn added, modified and deleted (start vs end savepoint)."""
+        ws = _savepoint_workspace(request, session_id, workspace)
+        from src.agent_runtime import savepoints as _sp
+        active = _sp.active_turn(session_id)
+        live = bool(active and active.turn_id == turn_id)
+        return await _savepoint_call(_sp.changeset, ws, session_id, turn_id, live=live)
+
+    async def _restore_turn(request: Request, session_id: str, turn_id: str,
+                            workspace: str | None, direction: str):
+        ws = _savepoint_workspace(request, session_id, workspace)
+        from src import agent_runs
+        if agent_runs.is_active(session_id):
+            raise HTTPException(409, "Session has an active run; try again after it finishes")
+        from src.agent_runtime import savepoints as _sp
+        fn = _sp.undo_turn if direction == "undo" else _sp.reapply_turn
+        return await _savepoint_call(fn, ws, session_id, turn_id)
+
+    @router.post("/session/{session_id}/savepoints/{turn_id}/undo")
+    async def undo_turn_changes(request: Request, session_id: str, turn_id: str,
+                                workspace: str | None = Query(default=None)):
+        """Restore files the turn changed, skipping files changed since."""
+        return await _restore_turn(request, session_id, turn_id, workspace, "undo")
+
+    @router.post("/session/{session_id}/savepoints/{turn_id}/reapply")
+    async def reapply_turn_changes(request: Request, session_id: str, turn_id: str,
+                                   workspace: str | None = Query(default=None)):
+        """Re-apply an undone turn, skipping files changed since."""
+        return await _restore_turn(request, session_id, turn_id, workspace, "reapply")
 
     return router

@@ -156,7 +156,13 @@ These Odysseus claims were re-read by hand at `d43c267` before publishing:
 | Ranks 1-5, 9, 10 (harness contract, events, capabilities, interaction bridge, usage) | Contract modules in `src/harness/` and [decision 0001](../decisions/0001-harness-contract.md); the chat path is not yet routed through it |
 | Ranks 6, 7 (run status vocabulary, resumable run cursor, interrupted-turn recovery) | Implemented; auto-resume and the native-resume ladder remain |
 | Rank 19 (failover table), 24 (webhook queue only), 25 (tool output paging), 30 (prompt part sizes, cache-friendly placement option), 31 (overflow replay), 32 and 35 (rule checker, rules index) | Implemented |
-| Ranks 8, 11-18, 20-23, 26-28, 33, 34; rest of 24 (pre-run check, PR following, trigger input) | Open |
+| Ranks 11, 16 (handoff builder, transcript format; [decision 0002](../decisions/0002-transcript-and-handoff.md)) | Implemented as library code; not yet called by a harness switch |
+| Rank 14 (capability resolver layer order, per-model overrides, unlock) | Implemented; `src/agent_runtime/context_resolution.py` is still a separate resolver |
+| Ranks 20, 21 (per-turn git savepoints, change sets, undo/reapply) | Implemented, off by default |
+| Rank 24 (webhook body as untrusted task input, pre-run check) | Implemented; PR following is design only (no GitHub client) |
+| Rank 26 first part (MCP structured content, resources, `_meta`, `mcp_ui` on tool events) | Implemented; MCP Apps rendering open |
+| Rank 33 (versioned migration ledger, backups, downgrade refusal) | Implemented |
+| Ranks 8, 12, 13, 15, 17, 18, 22, 23, 27, 28, 34; MCP Apps UI (26) | Open |
 
 ## Suggested next steps
 

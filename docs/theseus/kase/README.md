@@ -1,6 +1,6 @@
 # KASE — Knowledge-Accumulating Software Engineering
 
-Version 1.0. A model-agnostic skill collection derived from the Gameflix maintenance and development workflow. The workflow is orchestration guidance, not an automatically invoked skill. Load only the task-specific skill(s) needed.
+Version 1.1. A model-agnostic skill collection derived from the Gameflix maintenance and development workflow. The workflow is orchestration guidance, not an automatically invoked skill. Load only the task-specific skill(s) needed.
 
 ## Installation
 Each named directory contains its own `SKILL.md`. Copy the individual directories to the target agent's supported skills location. The root README, audit and evaluation fixtures are companion documents, not runtime skills. No external tools or plugins are required by the text; actual repository access, test execution and external research depend on the host. Installation and runtime discovery have not been tested.
@@ -14,7 +14,7 @@ Each named directory contains its own `SKILL.md`. Copy the individual directorie
 | Build a slice | `feature-slice-implementation` | Patch, tests, updated knowledge |
 | Independent verification | `engineering-validation` | Evidence-based pass/fail and remaining risks |
 | Periodic reconciliation | `documentation-reconciliation` | Corrected claims and authoritative references |
-| Periodic value consolidation | `magic-begone` | Inventory, evaluated findings, authorized repairs |
+| Periodic magic-literal and contract consolidation | `magic-begone` | Inventory, evaluated findings, authorized repairs |
 | Periodic structural review | `architectural-conformance` | Conformance report and scoped remediation |
 | Before public exposure | `publication-readiness` | Redacted blockers, coverage and release recommendation |
 

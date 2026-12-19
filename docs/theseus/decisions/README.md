@@ -5,3 +5,4 @@ Retain Theseus-specific architecture decisions, rationale, alternatives, implica
 | # | Decision | Status | Date |
 | --- | --- | --- | --- |
 | [0001](0001-harness-contract.md) | Harness contract (phase 3): adapter and session protocols, closed kind registry, event envelope, capability records, interaction resolver, usage snapshot, wire-compatibility rule | Accepted for implementation | 2026-12-16 |
+| [0002](0002-transcript-and-handoff.md) | Harness-neutral transcript interchange format with converters from stored session messages; deterministic, budgeted handoff builder with a reason enum (summary presented, stored record kept) | Accepted for implementation | 2026-12-18 |

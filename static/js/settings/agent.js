@@ -177,6 +177,19 @@ var TIMEOUT_FIELDS = [
   { id: 'set-logPromptParts', key: 'log_prompt_part_sizes', kind: 'bool', dflt: false },
   { id: 'set-volatilePlacement', key: 'volatile_context_placement', kind: 'choice',
     choices: ['before_history', 'before_latest_user'], dflt: 'before_history' },
+  { id: 'set-webhookPayloadMax', key: 'task_webhook_payload_max_chars', lo: 0, hi: 1048576, dflt: 16000 },
+  { id: 'set-precheckTimeout', key: 'task_precheck_timeout_seconds', lo: 1, hi: 3600, dflt: 60 },
+  { id: 'set-handoffFraction', key: 'handoff_window_fraction', lo: 0.05, hi: 0.9, dflt: 0.3, decimal: true },
+  { id: 'set-handoffMax', key: 'handoff_max_tokens', lo: 1000, hi: 1000000, dflt: 100000 },
+  { id: 'set-handoffReserve', key: 'handoff_reserve_fraction', lo: 0, hi: 0.9, dflt: 0.35, decimal: true },
+  { id: 'set-modelLimitOverrides', key: 'model_limit_overrides', kind: 'json', dflt: {} },
+  { id: 'set-contextUnlocked', key: 'context_window_unlocked', kind: 'bool', dflt: false },
+  { id: 'set-savepointsEnabled', key: 'workspace_savepoints_enabled', kind: 'bool', dflt: false },
+  { id: 'set-savepointFileMb', key: 'savepoint_max_file_mb', lo: 0.01, hi: 2048, dflt: 5, decimal: true },
+  { id: 'set-savepointTotalMb', key: 'savepoint_max_total_mb', lo: 1, hi: 102400, dflt: 200, decimal: true },
+  { id: 'set-savepointKeep', key: 'savepoint_keep_per_session', lo: 1, hi: 10000, dflt: 50 },
+  { id: 'set-savepointGitTimeout', key: 'savepoint_git_timeout_seconds', lo: 1, hi: 3600, dflt: 30 },
+  { id: 'set-dbBackupsKeep', key: 'db_migration_backups_keep', lo: 0, hi: 100, dflt: 3 },
 ];
 
 export async function initTimeoutSettings() {
@@ -193,12 +206,21 @@ export async function initTimeoutSettings() {
     var settings = await res.json();
     fields.forEach(function (f) {
       if (settings[f.key] == null) return;
-      f.input.value = f.kind === 'bool' ? (settings[f.key] ? 'true' : 'false') : settings[f.key];
+      if (f.kind === 'bool') f.input.value = settings[f.key] ? 'true' : 'false';
+      else if (f.kind === 'json') f.input.value = JSON.stringify(settings[f.key]);
+      else f.input.value = settings[f.key];
     });
   } catch (e) {}
 
   function clamp(f) {
     if (f.kind === 'bool') return f.input.value === 'true';
+    if (f.kind === 'json') {
+      var raw = f.input.value.trim();
+      if (!raw) return {};
+      var parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('JSON object expected');
+      return parsed;
+    }
     if (f.kind === 'choice') return f.choices.indexOf(f.input.value) >= 0 ? f.input.value : f.dflt;
     var n = f.decimal ? parseFloat(f.input.value) : parseInt(f.input.value, 10);
     if (isNaN(n)) n = f.dflt;
@@ -206,8 +228,13 @@ export async function initTimeoutSettings() {
   }
 
   async function save(f) {
-    var value = clamp(f);
-    f.input.value = String(value);
+    var value;
+    try { value = clamp(f); } catch (err) {
+      var jm = (f.top && el('set-timeoutsMsgTop')) || msg;
+      if (jm) { jm.textContent = 'Not saved: enter a JSON object, for example {"model-id": {"context_window": 131072}}'; jm.style.color = 'var(--red)'; }
+      return;
+    }
+    f.input.value = f.kind === 'json' ? JSON.stringify(value) : String(value);
     var payload = {};
     payload[f.key] = value;
     try {

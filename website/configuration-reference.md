@@ -21,7 +21,7 @@ described as a switch that turns something off, the read rejects `0`, `false`,
 `no` and `off` and treats everything else as on. The `Default` column is the
 value the code falls back to when the variable is unset, quoted from the source.
 
-The source tree reads **166** `ODYSSEUS_*` variables: 104 an operator may want to set, and 62 that are internal - sentinels, fixture switches, capture hooks and development tooling. The internal ones are listed too, in their own section, so this page can be checked against the source mechanically.
+The source tree reads **168** `ODYSSEUS_*` variables: 106 an operator may want to set, and 62 that are internal - sentinels, fixture switches, capture hooks and development tooling. The internal ones are listed too, in their own section, so this page can be checked against the source mechanically.
 
 > This page is generated. Edit `scripts/generate_env_reference.py` and
 > re-run it; `tests/test_env_reference.py` enforces that the committed page
@@ -51,6 +51,8 @@ The source tree reads **166** `ODYSSEUS_*` variables: 104 an operator may want t
 
 | Variable | Default | Read in | What it does |
 |---|---|---|---|
+| `ODYSSEUS_ALLOW_DB_DOWNGRADE` | *unset* | `core/migrations.py` | Start even though the database records migrations or a schema version this build does not know (a newer build upgraded it). Set only to roll back deliberately, at your own risk; restore a pre-migration backup instead when you can. |
+| `ODYSSEUS_ALLOW_FAILED_MIGRATIONS` | *unset* | `core/migrations.py` | Carry on after a database migration fails, as older builds did, instead of stopping startup. The failed migration stays marked failed in the schema_migrations ledger. |
 | `ODYSSEUS_DATA_DIR` | `get_default_data_dir()` | `src/constants.py` (+1 more) | Root directory for every persisted file. Prefer this over the per-path overrides; the rest of `src/constants.py` derives from it. |
 | `ODYSSEUS_MAIL_ATTACHMENTS_DIR` | `os.path.join(DATA_DIR, 'mail-attachments')` | `src/constants.py` | Dedicated override for the mail attachment store, which otherwise lives under the data directory. |
 | `ODYSSEUS_REALESRGAN_CACHE_DIR` | `''` | `tests/test_realesrgan_wheel_security.py` | Override the cache directory used when building and storing patched BasicSR and Real-ESRGAN wheels. |
@@ -319,7 +321,7 @@ reads three ways, because no single pattern covers the codebase:
   lines, so one read lives inside a string literal.
 
 The three passes are not redundancy. A line-based grep for a direct
-`os.environ.get("ODYSSEUS_...` call finds 127 of the 166 variables on this
+`os.environ.get("ODYSSEUS_...` call finds 127 of the 168 variables on this
 page. What it misses is reads through an env-reader helper, reads whose call
 spans more than one line, reads whose variable name is held in a module
 constant, and reads through a mapping passed in as an argument - which is the
