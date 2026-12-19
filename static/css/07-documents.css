@@ -369,19 +369,26 @@
 #cookbook-modal .hwfit-cached-list.cookbook-serve-models-just-loaded > .doclib-card {
   animation: section-domino-in 0.36s cubic-bezier(0.22, 1.61, 0.36, 1) backwards;
 }
-#cookbook-modal .hwfit-cached-list.cookbook-serve-models-just-loaded > .doclib-card:nth-child(1)  { animation-delay: 0.04s; }
-#cookbook-modal .hwfit-cached-list.cookbook-serve-models-just-loaded > .doclib-card:nth-child(2)  { animation-delay: 0.08s; }
-#cookbook-modal .hwfit-cached-list.cookbook-serve-models-just-loaded > .doclib-card:nth-child(3)  { animation-delay: 0.12s; }
-#cookbook-modal .hwfit-cached-list.cookbook-serve-models-just-loaded > .doclib-card:nth-child(4)  { animation-delay: 0.16s; }
-#cookbook-modal .hwfit-cached-list.cookbook-serve-models-just-loaded > .doclib-card:nth-child(5)  { animation-delay: 0.20s; }
-#cookbook-modal .hwfit-cached-list.cookbook-serve-models-just-loaded > .doclib-card:nth-child(6)  { animation-delay: 0.24s; }
-#cookbook-modal .hwfit-cached-list.cookbook-serve-models-just-loaded > .doclib-card:nth-child(7)  { animation-delay: 0.28s; }
-#cookbook-modal .hwfit-cached-list.cookbook-serve-models-just-loaded > .doclib-card:nth-child(8)  { animation-delay: 0.32s; }
-#cookbook-modal .hwfit-cached-list.cookbook-serve-models-just-loaded > .doclib-card:nth-child(9)  { animation-delay: 0.36s; }
-#cookbook-modal .hwfit-cached-list.cookbook-serve-models-just-loaded > .doclib-card:nth-child(10) { animation-delay: 0.40s; }
-#cookbook-modal .hwfit-cached-list.cookbook-serve-models-just-loaded > .doclib-card:nth-child(11) { animation-delay: 0.44s; }
-#cookbook-modal .hwfit-cached-list.cookbook-serve-models-just-loaded > .doclib-card:nth-child(12) { animation-delay: 0.48s; }
-#cookbook-modal .hwfit-cached-list.cookbook-serve-models-just-loaded > .doclib-card:nth-child(n+13) { animation-delay: 0.48s; }
+@supports (animation-delay: calc(sibling-index() * 0.01s)) {
+  #cookbook-modal .hwfit-cached-list.cookbook-serve-models-just-loaded > .doclib-card {
+    animation-delay: min(calc(sibling-index() * 0.04s), 0.48s);
+  }
+}
+@supports not (animation-delay: calc(sibling-index() * 0.01s)) {
+  #cookbook-modal .hwfit-cached-list.cookbook-serve-models-just-loaded > .doclib-card:nth-child(1)  { animation-delay: 0.04s; }
+  #cookbook-modal .hwfit-cached-list.cookbook-serve-models-just-loaded > .doclib-card:nth-child(2)  { animation-delay: 0.08s; }
+  #cookbook-modal .hwfit-cached-list.cookbook-serve-models-just-loaded > .doclib-card:nth-child(3)  { animation-delay: 0.12s; }
+  #cookbook-modal .hwfit-cached-list.cookbook-serve-models-just-loaded > .doclib-card:nth-child(4)  { animation-delay: 0.16s; }
+  #cookbook-modal .hwfit-cached-list.cookbook-serve-models-just-loaded > .doclib-card:nth-child(5)  { animation-delay: 0.20s; }
+  #cookbook-modal .hwfit-cached-list.cookbook-serve-models-just-loaded > .doclib-card:nth-child(6)  { animation-delay: 0.24s; }
+  #cookbook-modal .hwfit-cached-list.cookbook-serve-models-just-loaded > .doclib-card:nth-child(7)  { animation-delay: 0.28s; }
+  #cookbook-modal .hwfit-cached-list.cookbook-serve-models-just-loaded > .doclib-card:nth-child(8)  { animation-delay: 0.32s; }
+  #cookbook-modal .hwfit-cached-list.cookbook-serve-models-just-loaded > .doclib-card:nth-child(9)  { animation-delay: 0.36s; }
+  #cookbook-modal .hwfit-cached-list.cookbook-serve-models-just-loaded > .doclib-card:nth-child(10) { animation-delay: 0.40s; }
+  #cookbook-modal .hwfit-cached-list.cookbook-serve-models-just-loaded > .doclib-card:nth-child(11) { animation-delay: 0.44s; }
+  #cookbook-modal .hwfit-cached-list.cookbook-serve-models-just-loaded > .doclib-card:nth-child(12) { animation-delay: 0.48s; }
+  #cookbook-modal .hwfit-cached-list.cookbook-serve-models-just-loaded > .doclib-card:nth-child(n+13) { animation-delay: 0.48s; }
+}
 @media (prefers-reduced-motion: reduce) {
   #cookbook-modal .hwfit-cached-list.cookbook-serve-models-just-loaded > .doclib-card {
     animation: none;
@@ -650,6 +657,15 @@ body:not(.email-doc-split-active) #email-lib-modal.email-lib-fullscreen:not(.mod
   cursor: pointer;
   transition: all 0.15s, opacity 0.3s, max-height 0.3s ease;
   position: relative;
+}
+.doclib-card:not(.doclib-card-expanded) {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 76px;
+}
+@supports not (content-visibility: auto) {
+  .doclib-card:not(.doclib-card-expanded) {
+    contain: layout style paint;
+  }
 }
 .doclib-card.doclib-card-deleting {
   opacity: 0;

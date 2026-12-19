@@ -428,7 +428,7 @@ export async function _sendEmail() {
       origBtnHtml = btn.innerHTML;
       sendSpinner = spinnerModule.createWhirlpool(14);
       sendSpinner.element.style.cssText = 'display:inline-block;vertical-align:-2px;margin-right:6px;width:14px;height:14px;';
-      btn.innerHTML = '';
+      btn.replaceChildren();
       btn.appendChild(sendSpinner.element);
       btn.appendChild(document.createTextNode('Sending'));
     }

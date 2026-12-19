@@ -105,7 +105,7 @@ export function createCardRendering({
   function _renderLoadingSkeleton() {
     const body = document.querySelector('#notes-pane .notes-pane-body');
     if (!body) return;
-    body.innerHTML = '';
+    body.replaceChildren();
     _renderLabelsInto(body);
     _renderQuickAdd(body);
     const skel = document.createElement('div');
@@ -243,7 +243,7 @@ export function createCardRendering({
     // as regular checkboxes). Tapping the title opens the goal note for full
     // editing.
     if (state.activeFilter === 'today') {
-      body.innerHTML = '';
+      body.replaceChildren();
       _renderLabelsInto(body);
       _renderQuickAdd(body);
       if (sorted.length === 0) {
@@ -284,7 +284,7 @@ export function createCardRendering({
     }
 
     // Quick-add always sits at the top.
-    body.innerHTML = '';
+    body.replaceChildren();
     _renderLabelsInto(body);
     _renderQuickAdd(body);
     if (sorted.length === 0) {

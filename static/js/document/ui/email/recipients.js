@@ -42,7 +42,7 @@ async function _searchContacts(input, sugg) {
           return (m ? m[1] : s).trim().toLowerCase();
         }).filter(Boolean)
       );
-      sugg.innerHTML = '';
+      sugg.replaceChildren();
       sugg.dataset.navStarted = '0';
       let count = 0;
       for (const c of data.results) {
@@ -76,7 +76,7 @@ async function _searchContacts(input, sugg) {
   }
 
 function _showContactSearchStatus(sugg, message, state = '') {
-    sugg.innerHTML = '';
+    sugg.replaceChildren();
     const notice = document.createElement('div');
     notice.className = `contact-suggestion-status${state ? ` is-${state}` : ''}`;
     notice.setAttribute('role', 'status');

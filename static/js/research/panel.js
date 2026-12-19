@@ -707,7 +707,7 @@ async function _handleStart() {
     if (busy) {
       startBtn.disabled = true;
       startBtn.dataset._origHTML = startBtn.dataset._origHTML || startBtn.innerHTML;
-      startBtn.innerHTML = '';
+      startBtn.replaceChildren();
       try {
         const _wp = spinnerModule.createWhirlpool(14);
         _wp.element.style.cssText += ';vertical-align:middle;margin-right:5px;position:relative;top:-1px;';
@@ -1019,8 +1019,8 @@ function _renderJobs() {
     overflow.querySelector('.research-job-more')?.click();
   });
 
-  activeList.innerHTML = '';
-  pastList.innerHTML = '';
+  activeList.replaceChildren();
+  pastList.replaceChildren();
 
   const statsEl = document.getElementById('research-stats');
   if (statsEl) {
@@ -1774,7 +1774,7 @@ async function _chatAboutResearch(researchId, btn) {
   if (btn) {
     btn.disabled = true;
     btn.setAttribute('aria-busy', 'true');
-    btn.innerHTML = '';
+    btn.replaceChildren();
     try {
       whirlpool = spinnerModule.createWhirlpool(13);
       whirlpool.element.style.cssText += ';margin:0;';

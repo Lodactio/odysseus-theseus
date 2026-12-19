@@ -362,6 +362,10 @@ export function applyColors(colors) {
   s.setProperty('--border', colors.border);
   if (colors.red) s.setProperty('--red', colors.red);
 
+  const [, , bgL] = hexToHSL(colors.bg);
+  const isDark = bgL < 50;
+  document.documentElement.style.colorScheme = isDark ? 'dark' : 'light';
+
   // Keep the mobile browser toolbar / status bar matched to the theme bg
   // (same as the early head-script does on first paint).
   const _mtc = document.querySelector('meta[name="theme-color"]');
@@ -1092,7 +1096,13 @@ export function initThemeUI() {
       }, 1200);
     };
     newGoBtn.addEventListener('click', doSave);
-    newNameInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') doSave(); });
+    newNameInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        if (e.isComposing || e.keyCode === 229) return;
+        e.preventDefault();
+        doSave();
+      }
+    });
   }
 
   // Reset button
@@ -2050,23 +2060,20 @@ function _initPerlinFlow() {
     if (particles.length === 0) for (let i = 0; i < 350; i++) particles.push({ x: Math.random() * W, y: Math.random() * H, life: Math.random() });
   }
   resize();
-  const _onResize = () => resize();
-  window.addEventListener('resize', _onResize);
   function getColor() { const s = getComputedStyle(document.documentElement); return s.getPropertyValue('--bg-effect-color').trim() || s.getPropertyValue('--fg').trim() || '#9cdef2'; }
   // Leave a small wake behind each particle, but clear it before the field
   // can build into a smoky layer.
   const trailLifetime = 400;
-  let trails = [], previousTime = performance.now();
-  function draw(now = performance.now()) {
-    if (!canvas.isConnected || !document.body.classList.contains('bg-pattern-perlin-flow')) { window.removeEventListener('resize', _onResize); canvas.remove(); return; }
-    requestAnimationFrame(draw);
-    const step = Math.min(3, Math.max(0, now - previousTime) / (1000 / 60)) * _getEffectSpeed();
-    previousTime = now;
-    // Redraw only living marks: alpha blending old pixels leaves permanent
-    // low-level residue on an 8-bit canvas, even after repeated fade passes.
-    ctx.clearRect(0, 0, W, H);
+  const FRAME_MS = 1000 / 60;
+  const SETTLE_FRAMES = 90;
+  const reduceMotion = typeof window.matchMedia === 'function'
+    ? window.matchMedia('(prefers-reduced-motion: reduce)') : null;
+  const reduced = () => !!(reduceMotion && reduceMotion.matches);
+  const isActive = () => canvas.isConnected && document.body.classList.contains('bg-pattern-perlin-flow');
+  let trails = [], previousTime = performance.now(), simNow = previousTime, rafId = 0;
+
+  function stepParticles(step, now) {
     trails = trails.filter(mark => now - mark.time < trailLifetime);
-    const c = getColor();
     particles.forEach(p => {
       const n = _bgSmoothNoise(p.x * 0.004 + t * 0.0008, p.y * 0.004 + 100);
       const angle = n * Math.PI * 6;
@@ -2075,16 +2082,82 @@ function _initPerlinFlow() {
       if (p.life <= 0 || p.x < 0 || p.x > W || p.y < 0 || p.y > H) { p.x = Math.random() * W; p.y = Math.random() * H; p.life = 1; }
       trails.push({ x: p.x, y: p.y, alpha: p.life * 0.15 * Math.min(step, 1), time: now });
     });
-    ctx.fillStyle = c;
+    t += step;
+  }
+
+  function paintTrails(now) {
+    // Redraw only living marks: alpha blending old pixels leaves permanent
+    // low-level residue on an 8-bit canvas, even after repeated fade passes.
+    ctx.clearRect(0, 0, W, H);
+    ctx.fillStyle = getColor();
     for (const mark of trails) {
       const remaining = 1 - (now - mark.time) / trailLifetime;
+      if (remaining <= 0) continue;
       ctx.globalAlpha = mark.alpha * remaining * remaining;
       ctx.beginPath(); ctx.arc(mark.x, mark.y, 1, 0, Math.PI * 2); ctx.fill();
     }
     ctx.globalAlpha = 1;
-    t += step;
   }
-  draw();
+
+  function renderSettledFrame() {
+    const speed = _getEffectSpeed();
+    for (let i = 0; i < SETTLE_FRAMES && isActive(); i++) {
+      simNow += FRAME_MS;
+      stepParticles(speed, simNow);
+    }
+    if (isActive()) paintTrails(simNow);
+  }
+
+  function cleanup() {
+    if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
+    window.removeEventListener('resize', _onResize);
+    if (reduceMotion && reduceMotion.removeEventListener) {
+      reduceMotion.removeEventListener('change', onMotionChange);
+    }
+    canvas.remove();
+  }
+
+  const _onResize = () => {
+    if (!isActive()) { cleanup(); return; }
+    resize();
+    if (reduced()) paintTrails(simNow);
+  };
+  window.addEventListener('resize', _onResize);
+
+  function draw(now = performance.now()) {
+    rafId = 0;
+    if (!isActive()) { cleanup(); return; }
+    if (reduced()) { renderSettledFrame(); return; }
+    const step = Math.min(3, Math.max(0, now - previousTime) / FRAME_MS) * _getEffectSpeed();
+    previousTime = now;
+    simNow = now;
+    stepParticles(step, now);
+    paintTrails(now);
+    rafId = requestAnimationFrame(draw);
+  }
+
+  function onMotionChange() {
+    if (!isActive()) { cleanup(); return; }
+    if (reduced()) {
+      if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
+      renderSettledFrame();
+    } else if (!rafId) {
+      previousTime = performance.now();
+      const offset = previousTime - simNow;
+      if (offset) trails.forEach(mark => { mark.time += offset; });
+      simNow = previousTime;
+      rafId = requestAnimationFrame(draw);
+    }
+  }
+
+  if (reduceMotion && reduceMotion.addEventListener) {
+    reduceMotion.addEventListener('change', onMotionChange);
+  }
+  if (reduced()) {
+    renderSettledFrame();
+  } else {
+    draw();
+  }
 }
 
 // ── Starfield Depth — falling particles with a short visible wake ──
@@ -2160,16 +2233,26 @@ function _initAsciiFireflies() {
     });
   };
   resize();
-  window.addEventListener('resize', resize);
-  const draw = now => {
-    if (!output.isConnected || !document.body.classList.contains('bg-pattern-ascii-fireflies')) {
-      window.removeEventListener('resize', resize); output.remove(); return;
+  const SETTLE_FRAMES = 90;
+  const reduceMotion = typeof window.matchMedia === 'function'
+    ? window.matchMedia('(prefers-reduced-motion: reduce)') : null;
+  const reduced = () => !!(reduceMotion && reduceMotion.matches);
+  const isActive = () => output.isConnected && document.body.classList.contains('bg-pattern-ascii-fireflies');
+  let rafId = 0;
+
+  const cleanup = () => {
+    if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
+    window.removeEventListener('resize', _onResize);
+    if (reduceMotion && reduceMotion.removeEventListener) {
+      reduceMotion.removeEventListener('change', onMotionChange);
     }
-    requestAnimationFrame(draw);
-    if (now - lastRender < 66) return;
-    lastRender = now; tick += _getEffectSpeed();
+    output.remove();
+  };
+
+  const stepFrame = (paint) => {
+    tick += _getEffectSpeed();
     const W = source.width, H = source.height;
-    ctx.fillStyle = 'rgb(2,8,4)'; ctx.fillRect(0, 0, W, H);
+    if (paint) { ctx.fillStyle = 'rgb(2,8,4)'; ctx.fillRect(0, 0, W, H); }
     const vortices = [
       { x: W * (0.3 + Math.sin(tick * 0.002) * 0.08), y: H * (0.42 + Math.cos(tick * 0.0017) * 0.08), dir: 1 },
       { x: W * (0.72 + Math.cos(tick * 0.0015) * 0.06), y: H * (0.62 + Math.sin(tick * 0.0022) * 0.07), dir: -1 },
@@ -2184,11 +2267,13 @@ function _initAsciiFireflies() {
         fly.x += -dy / distance * turn; fly.y += dx / distance * turn;
       }
       if (fly.x < 0 || fly.x >= W || fly.y < 0 || fly.y >= H) { fly.x = Math.random() * W; fly.y = Math.random() * H; }
+      if (!paint) continue;
       const pulse = (Math.sin(tick * (0.018 + fly.depth * 0.045) + fly.phase) + 1) / 2;
       const brightness = 45 + Math.round((75 + fly.depth * 135) * pulse);
       ctx.fillStyle = `rgb(${brightness},${brightness},${brightness})`;
       ctx.beginPath(); ctx.arc(fly.x, fly.y, fly.size * (0.7 + pulse * 0.8), 0, Math.PI * 2); ctx.fill();
     }
+    if (!paint) return;
     const pixels = ctx.getImageData(0, 0, W, H).data;
     const lines = [];
     for (let y = 0; y < rows; y++) {
@@ -2203,7 +2288,48 @@ function _initAsciiFireflies() {
     }
     output.textContent = lines.join('\n');
   };
-  requestAnimationFrame(draw);
+
+  const renderSettledFrame = () => {
+    for (let i = 1; i < SETTLE_FRAMES && isActive(); i++) stepFrame(false);
+    if (isActive()) stepFrame(true);
+  };
+
+  const _onResize = () => {
+    if (!isActive()) { cleanup(); return; }
+    resize();
+    if (reduced()) renderSettledFrame();
+  };
+  window.addEventListener('resize', _onResize);
+
+  const draw = now => {
+    rafId = 0;
+    if (!isActive()) { cleanup(); return; }
+    if (reduced()) { renderSettledFrame(); return; }
+    rafId = requestAnimationFrame(draw);
+    if (now - lastRender < 66) return;
+    lastRender = now;
+    stepFrame(true);
+  };
+
+  const onMotionChange = () => {
+    if (!isActive()) { cleanup(); return; }
+    if (reduced()) {
+      if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
+      renderSettledFrame();
+    } else if (!rafId) {
+      lastRender = 0;
+      rafId = requestAnimationFrame(draw);
+    }
+  };
+
+  if (reduceMotion && reduceMotion.addEventListener) {
+    reduceMotion.addEventListener('change', onMotionChange);
+  }
+  if (reduced()) {
+    renderSettledFrame();
+  } else {
+    rafId = requestAnimationFrame(draw);
+  }
 }
 
 // ── Petals — gentle falling flower petals ──

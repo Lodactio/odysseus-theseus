@@ -76,7 +76,7 @@ export function _showLoadingOverlay() {
       overlay.className = 'doc-loading-overlay';
       wrap.appendChild(overlay);
     }
-    overlay.innerHTML = '';
+    overlay.replaceChildren();
     overlay.style.display = '';
     _loadingSpinner = spinnerModule.create('', 'clean', 'whirlpool');
     const el = _loadingSpinner.createElement();

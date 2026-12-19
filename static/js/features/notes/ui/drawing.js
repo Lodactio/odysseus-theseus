@@ -1,4 +1,5 @@
 /** Canvas drawing tools, local drawing undo and PNG uploads. */
+import { isImeEvent } from '../../../shared/platform/ime.js';
 export function createDrawing({
   lifecycle,
   _safeImgSrc,
@@ -294,6 +295,7 @@ export function createDrawing({
       };
       input.addEventListener('blur', commit);
       input.addEventListener('keydown', (ev) => {
+        if (isImeEvent(ev)) return;
         if (ev.key === 'Enter') { ev.preventDefault(); input.blur(); }
         else if (ev.key === 'Escape') { input.value = ''; input.blur(); }
       });

@@ -1,5 +1,6 @@
 // ui/email/composerWiring.js
 
+import { isImeEvent } from '/static/js/shared/platform/ime.js';
 import { saveCurrentToMap, _syncHeaderActions } from '../../application/documentCommands.js';
 import { toggleMarkdownPreview } from '../previewModes.js';
 
@@ -136,7 +137,7 @@ if (!pageBindings.has('_docMdToggleBound')) {
 if (!pageBindings.has('_docStickyTypingBound')) {
       pageBindings.add('_docStickyTypingBound');
       window.addEventListener('keydown', (e) => {
-        if (!isOpen || e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return;
+        if (!isOpen || e.defaultPrevented || isImeEvent(e) || e.ctrlKey || e.metaKey || e.altKey) return;
         const textarea = document.getElementById('doc-editor-textarea');
         if (!textarea || textarea.disabled || textarea.readOnly || textarea.getClientRects().length === 0) return;
 

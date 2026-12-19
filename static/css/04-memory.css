@@ -948,6 +948,13 @@ textarea.memory-add-input {
   max-height: 200px;
   flex-shrink: 0;        /* memory-list is a flex column; without this, items get squeezed to fit */
   transition: all 0.15s;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 64px;
+}
+@supports not (content-visibility: auto) {
+  .memory-item {
+    contain: layout style paint;
+  }
 }
 
 .memory-item-title {
@@ -990,7 +997,8 @@ textarea.memory-add-input {
   );
   -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
   -webkit-mask-composite: xor;
-          mask-composite: exclude;
+  mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  mask-composite: exclude;
   animation: memory-synapse-sweep 6.2s linear infinite;
   animation-delay: 0.4s;
 }

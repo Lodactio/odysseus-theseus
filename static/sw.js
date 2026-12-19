@@ -195,6 +195,8 @@ const PRECACHE = [
   '/static/js/shared/platform/clipboard.js',
   '/static/js/shared/platform/debounce.js',
   '/static/js/shared/platform/downloads.js',
+  '/static/js/shared/platform/ime.js',
+  '/static/js/shared/platform/sanitize.js',
   '/static/js/settings/imageModels.js',
   '/static/js/settings/integrations/events.js',
   '/static/js/settings/integrations/forms/agent.js',

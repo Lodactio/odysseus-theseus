@@ -214,7 +214,7 @@ export function wireAIModelSelectors({ container, apiBase = '', openCookbookForI
       }
     } catch (_) {}
 
-    aiCommandAgentSelect.innerHTML = '';
+    aiCommandAgentSelect.replaceChildren();
     for (const opt of agentOptions) {
       const el = document.createElement('option');
       el.value = opt.value;

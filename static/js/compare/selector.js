@@ -519,7 +519,7 @@ async function showModelSelector() {
       document.body.appendChild(dropdown);
 
       function renderItems(query) {
-        dropdown.innerHTML = '';
+        dropdown.replaceChildren();
         const q = (query || '').toLowerCase();
         const matches = modelList.filter(m => {
           const label = buildOption(m).label.toLowerCase();
@@ -595,7 +595,7 @@ async function showModelSelector() {
         _placeDropdown();
       });
       input.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter') {
+        if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) {
           e.preventDefault();
           const first = dropdown.querySelector('div[style*="cursor:pointer"]');
           if (first) first.click();
@@ -630,7 +630,7 @@ async function showModelSelector() {
 
       // ── Search mode: show provider dropdowns ──
       if (state._compareMode === 'search') {
-        listContainer.innerHTML = '';
+        listContainer.replaceChildren();
         if (!state._cachedProviders) {
           listContainer.innerHTML = '<div style="color:color-mix(in srgb, var(--fg) 40%, transparent);font-size:0.85em;padding:12px 0;text-align:left;">Loading search providers\u2026</div>';
           fetch(`${state.API_BASE}/api/search/providers`).then(r => r.json()).then(providers => {
@@ -738,7 +738,7 @@ async function showModelSelector() {
 
       // ── Chat / Image / Agent / Research mode: show model dropdowns ──
       const filtered = filteredModels();
-      listContainer.innerHTML = '';
+      listContainer.replaceChildren();
 
       // Research mode needs search providers too — fetch if not cached
       const needsProviders = state._compareMode === 'research';

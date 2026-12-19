@@ -190,7 +190,11 @@ export function wireSliderUx({ registerDocClickAway, signal }) {
     };
     inp.addEventListener('blur', commit);
     inp.addEventListener('keydown', (ev) => {
-      if (ev.key === 'Enter') { ev.preventDefault(); commit(); }
+      if (ev.key === 'Enter') {
+        if (ev.isComposing || ev.keyCode === 229) return;
+        ev.preventDefault();
+        commit();
+      }
       if (ev.key === 'Escape') { ev.preventDefault(); cleanup(); }
     });
   });

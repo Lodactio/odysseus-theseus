@@ -185,14 +185,14 @@ export function createHistory({
           imageData,
           offset: { ...(state.layerOffsets.get(l.id) || { x: 0, y: 0 }) },
           adjustments: (() => {
-            try { return JSON.parse(JSON.stringify(l.adjustments || {})); }
+            try { return structuredClone(l.adjustments || {}); }
             catch (e) { console.error('[gallery] adjustments not serializable, dropping from snapshot:', e); return {}; }
           })(),
           // Deep-clone defensively — a non-serializable / circular value here
           // would throw out of the whole snapshot (and historically aborted
           // every mutating op). Fall back to [] rather than blow up.
           adjLayers: (() => {
-            try { return l.adjLayers ? JSON.parse(JSON.stringify(l.adjLayers)) : []; }
+            try { return l.adjLayers ? structuredClone(l.adjLayers) : []; }
             catch (e) { console.error('[gallery] adjLayers not serializable, dropping from snapshot:', e); return []; }
           })(),
           masks: (l.masks || []).map(m => {
@@ -311,7 +311,7 @@ export function createHistory({
       layer.adjustment = layer.kind === 'adjustment' ? _normalizeAdjustmentData(s.adjustment) : null;
       layer.placed = null;
       layer.adjustments = s.adjustments
-        ? JSON.parse(JSON.stringify(s.adjustments))
+        ? structuredClone(s.adjustments)
         : layer.adjustments;
       // Restore the retained FX list (and drop any live preview) so undoing an
       // "add effect" step actually removes it. The rebuild path used to leave
@@ -341,7 +341,7 @@ export function createHistory({
       }
       // Restore adjustment sub-layers + invalidate the composite cache
       // so the live render reflects the rolled-back FX state.
-      layer.adjLayers = s.adjLayers ? JSON.parse(JSON.stringify(s.adjLayers)) : [];
+      layer.adjLayers = s.adjLayers ? structuredClone(s.adjLayers) : [];
       if (s.isBase !== undefined) layer.isBase = s.isBase;
       // Restore mask sub-layers — rebuild each mask's canvas from the
       // snapshot's imageData. We don't reuse old mask canvases (snapshot

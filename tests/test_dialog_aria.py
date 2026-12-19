@@ -34,17 +34,27 @@ def test_no_modal_close_button_is_unlabeled():
 
 
 def test_styled_confirm_and_prompt_are_modal_dialogs():
-    # The JS-built confirm/prompt overlays ARE blocking modals, so they get
-    # role="dialog" + aria-modal="true" and are labelled by their title.
-    assert 'class="modal-content styled-confirm-box" role="dialog" aria-modal="true"' in _UI
-    assert 'aria-labelledby="styled-confirm-title"' in _UI
+    # The JS-built confirm/prompt overlays use native modal <dialog> via
+    # showModal() (top-layer + inert backdrop) with aria-labelledby /
+    # aria-describedby wiring, and retain role="dialog" + aria-modal="true"
+    # in the non-native fallback path.
+    assert _UI.count("document.createElement('dialog')") >= 2
+    assert _UI.count("overlay.showModal()") >= 2
+    assert _UI.count("overlay.setAttribute('closedby', 'any')") >= 2
+
+    assert "overlay.setAttribute('aria-labelledby', 'styled-confirm-title')" in _UI
+    assert "overlay.setAttribute('aria-describedby', 'styled-confirm-msg')" in _UI
     assert '<h4 id="styled-confirm-title">Confirm</h4>' in _UI
 
-    assert 'styled-prompt-box" role="dialog" aria-modal="true"' in _UI
-    assert 'aria-labelledby="styled-prompt-title"' in _UI
+    assert "overlay.setAttribute('aria-labelledby', 'styled-prompt-title')" in _UI
+    assert "overlay.setAttribute('aria-describedby', 'styled-prompt-msg')" in _UI
     # The label/description targets the styled-prompt dialog points at must exist.
     assert 'id="styled-prompt-title"' in _UI
     assert 'id="styled-prompt-msg"' in _UI
+
+    # Non-native fallback retains explicit ARIA modal attributes.
+    assert _UI.count("overlay.setAttribute('role', 'dialog')") >= 2
+    assert _UI.count("overlay.setAttribute('aria-modal', 'true')") >= 2
 
 
 def test_styled_confirm_cancel_or_close_label_is_shifted_without_moving_button():
@@ -92,9 +102,11 @@ def test_styled_confirm_buttons_grow_to_fit_wrapped_labels():
 
 def test_styled_dialogs_manage_focus():
     # A dialog is only really accessible if it restores focus to the trigger on
-    # close and traps Tab while open. Both styledConfirm and styledPrompt should
-    # capture the previously-focused element, restore it, and trap Tab.
-    assert _UI.count("const _prevFocus = document.activeElement;") == 2
+    # close and traps Tab while open. Native showModal() manages top-layer focus
+    # trapping and restoration, and the fallback branch captures the previous
+    # element, restores it, and traps Tab.
+    assert _UI.count("overlay.showModal()") >= 2
+    assert _UI.count("const _prevFocus = useNativeDialog ? null : document.activeElement;") == 2
     assert _UI.count("_prevFocus && _prevFocus.focus && _prevFocus.focus()") == 2
     assert _UI.count("e.key === 'Tab'") == 2
 

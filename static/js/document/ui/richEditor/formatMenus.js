@@ -499,6 +499,7 @@ export function _showMdDropdown(toggleBtn, focusIndex = null, activationToken = 
       };
       valueLabel.addEventListener('change', applyTypedSize);
       valueLabel.addEventListener('keydown', event => {
+        if (event.isComposing || event.keyCode === 229) return;
         if (event.key === 'Enter') {
           event.preventDefault();
           applyTypedSize();

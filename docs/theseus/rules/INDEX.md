@@ -11,6 +11,7 @@ is current. To find the rules for files you are about to change, run
 | --- | --- |
 | [Engineering guards (strict and ratchet rules)](engineering-guards.md) | Before adding or changing a test, a route handler, or the rule checker itself. |
 | [Rule documents and the rules index](rule-docs.md) | Before adding or changing a rule document, or the rules lookup script. |
+| [UI design language and frontend guardrails](ui-design-language.md) | Before adding or changing HTML templates, CSS stylesheets, or frontend UI modules. |
 
 ## Paths
 
@@ -19,9 +20,14 @@ is current. To find the rules for files you are about to change, run
 | `app.py` | [Engineering guards (strict and ratchet rules)](engineering-guards.md) |
 | `companion/**/*.py` | [Engineering guards (strict and ratchet rules)](engineering-guards.md) |
 | `docs/theseus/rules/**` | [Rule documents and the rules index](rule-docs.md) |
+| `frontend/src/**/*.js` | [UI design language and frontend guardrails](ui-design-language.md) |
 | `routes/**/*.py` | [Engineering guards (strict and ratchet rules)](engineering-guards.md) |
 | `scripts/check_rules.py` | [Engineering guards (strict and ratchet rules)](engineering-guards.md) |
 | `scripts/check_rules_baseline.json` | [Engineering guards (strict and ratchet rules)](engineering-guards.md) |
 | `scripts/check_rules_public_routes.json` | [Engineering guards (strict and ratchet rules)](engineering-guards.md) |
 | `scripts/rules_for.py` | [Rule documents and the rules index](rule-docs.md) |
+| `static/css/**/*.css` | [UI design language and frontend guardrails](ui-design-language.md) |
+| `static/index.html` | [UI design language and frontend guardrails](ui-design-language.md) |
+| `static/js/**/*.js` | [UI design language and frontend guardrails](ui-design-language.md) |
+| `static/login.html` | [UI design language and frontend guardrails](ui-design-language.md) |
 | `tests/**/*.py` | [Engineering guards (strict and ratchet rules)](engineering-guards.md) |

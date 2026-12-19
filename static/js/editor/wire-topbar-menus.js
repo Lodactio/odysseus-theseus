@@ -240,7 +240,7 @@ export function wireTopbarMenus({
     menu.querySelector('[data-selection-action="reselect"]')?.toggleAttribute('disabled', !state.lastSelection?.canvas);
     const list = document.getElementById('ge-saved-selection-list');
     if (!list) return;
-    list.innerHTML = '';
+    list.replaceChildren();
     for (const saved of state.savedSelections || []) {
       const row = document.createElement('div');
       row.className = 'ge-saved-selection-row';
@@ -316,6 +316,7 @@ export function wireTopbarMenus({
       });
       nameInput?.addEventListener('keydown', event => {
         if (event.key !== 'Enter') return;
+        if (event.isComposing || event.keyCode === 229) return;
         event.preventDefault();
         if (saveNamedSelection?.(nameInput.value)) {
           nameInput.value = '';

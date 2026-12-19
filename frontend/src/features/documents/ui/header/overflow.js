@@ -34,7 +34,7 @@ function initActionOverflow() {
 
     function syncOverflow() {
       allBtns.forEach(b => { b.classList.remove('doc-collapsed'); });
-      menu.innerHTML = '';
+      menu.replaceChildren();
 
       // Filter to currently visible buttons
       const available = allBtns.filter(b => b.style.display !== 'none');
@@ -52,7 +52,7 @@ function initActionOverflow() {
         if (mdBtn) pinned.push(mdBtn);
       }
 
-      const sorted = [...available].sort((a, b) => {
+      const sorted = available.toSorted((a, b) => {
         const ai = order.indexOf(a.id), bi = order.indexOf(b.id);
         if (ai >= 0 && bi >= 0) return ai - bi;
         if (ai >= 0) return -1;

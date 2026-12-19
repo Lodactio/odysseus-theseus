@@ -59,7 +59,7 @@ export async function showCardDavForm({ formEl, renderList, closeForm }) {
   } catch (_) {}
   el('uf-carddav-cancel').addEventListener('click', () => {
     if (typeof closeForm === 'function') closeForm();
-    else { formEl.style.display = 'none'; formEl.innerHTML = ''; }
+    else { formEl.style.display = 'none'; formEl.replaceChildren(); }
   });
   el('uf-carddav-save').addEventListener('click', async () => {
     const body = { carddav_url: el('uf-carddav-url').value, carddav_username: el('uf-carddav-user').value };

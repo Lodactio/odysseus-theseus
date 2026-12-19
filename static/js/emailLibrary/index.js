@@ -784,7 +784,7 @@ function _renderAccountsLoading() {
   const strip = document.getElementById('email-lib-accounts');
   if (!strip) return;
   strip.style.display = 'flex';
-  strip.innerHTML = '';
+  strip.replaceChildren();
   try {
     const wp = spinnerModule.createWhirlpool(14);
     wp.element.classList.add('email-accounts-loading-whirlpool');
@@ -1981,7 +1981,7 @@ function _scheduleEmailPrewarm(task, { delay = 0 } = {}) {
   if (typeof window.requestIdleCallback !== 'function') return Promise.resolve(false);
 
   const generation = ++_libPrewarmGeneration;
-  _libPrewarmPromise = new Promise(resolve => { _libPrewarmResolve = resolve; });
+  ({ promise: _libPrewarmPromise, resolve: _libPrewarmResolve } = Promise.withResolvers());
   const promise = _libPrewarmPromise;
   let attemptPending = false;
   let retryRequested = false;
@@ -3148,7 +3148,7 @@ export function _renderAccountsStrip() {
   let html = '';
   // Keep the server default first; unread status remains the only dot on a
   // mailbox chip, while the explicit default control lives in Settings.
-  const accounts = (state._libAccounts || []).slice().sort((a, b) => Number(!!b.is_default) - Number(!!a.is_default));
+  const accounts = (state._libAccounts || []).toSorted((a, b) => Number(!!b.is_default) - Number(!!a.is_default));
   const nameCounts = new Map();
   accounts.forEach(a => {
     const name = String(a.name || '').trim();
@@ -3296,7 +3296,7 @@ export async function mountEmailSettings(host) {
       const multipleAccounts = (state._libAccounts || []).filter(a => a && a.enabled !== false).length > 1;
       if (defaultCard) defaultCard.hidden = !multipleAccounts;
       if (defaultHost) defaultHost.innerHTML = multipleAccounts ? _emailSettingsAccountSelectHtml() : '';
-      head.innerHTML = '';
+      head.replaceChildren();
       const [cfg, writingStyle] = await Promise.all([
         _fetchEmailSettingsConfig(),
         _fetchEmailWritingStyle().catch(() => ''),
@@ -3530,7 +3530,7 @@ export async function _loadFolders({ resetMissing = false, live = false } = {}) 
       _syncUnreadWindowGlow();
       _syncReminderClearButton();
     }
-    sel.innerHTML = '';
+    sel.replaceChildren();
     const folderHeader = document.createElement('option');
     folderHeader.disabled = true;
     folderHeader.textContent = '─────────';
@@ -4214,7 +4214,7 @@ function _removeSearchPillAt(idx) {
 function _renderSearchSuggestions(items) {
   const menu = document.getElementById('email-lib-suggest');
   if (!menu) return;
-  if (!items.length) { menu.style.display = 'none'; menu.innerHTML = ''; return; }
+  if (!items.length) { menu.style.display = 'none'; menu.replaceChildren(); return; }
   const esc = s => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');
   menu.innerHTML = items.map((s, i) => {
     const highlight = i === _libSuggestionFocusIdx ? 'background:color-mix(in srgb, var(--fg) 8%, transparent);' : '';
@@ -4251,7 +4251,7 @@ function _renderSearchSuggestions(items) {
 
 function _hideSearchSuggestions() {
   const menu = document.getElementById('email-lib-suggest');
-  if (menu) { menu.style.display = 'none'; menu.innerHTML = ''; }
+  if (menu) { menu.style.display = 'none'; menu.replaceChildren(); }
   _libSuggestionFocusIdx = 0;
 }
 
@@ -4871,7 +4871,7 @@ function _initFilterPicker() {
 
 function _renderEmailLoading(grid) {
   if (!grid) return null;
-  grid.innerHTML = '';
+  grid.replaceChildren();
   const wrap = document.createElement('div');
   wrap.className = 'email-list-skeleton';
   wrap.setAttribute('aria-label', 'Loading emails');
@@ -5111,11 +5111,9 @@ export async function _loadEmails({ force = false, useCache = true, skipFastPath
       const attQS = hasAttachmentsAtStart ? '&has_attachments=1' : '';
       const dateQS = `${dateFromAtStart ? `&date_from=${encodeURIComponent(dateFromAtStart)}` : ''}${dateToAtStart ? `&date_to=${encodeURIComponent(dateToAtStart)}` : ''}`;
       if (!cached && cacheable && !force && !skipFastPath) {
-        const ctrl = new AbortController();
-        const timer = setTimeout(() => ctrl.abort(), 450);
         try {
           const fastRes = await fetch(`${API_BASE}/api/email/list?folder=${encodeURIComponent(folderAtStart)}${accountQS}&limit=${_LIB_INITIAL_PAGE_SIZE}&offset=${offsetAtStart}&filter=${filterAtStart}${attQS}&cached_only=1`, {
-            signal: ctrl.signal,
+            signal: AbortSignal.timeout(450),
           });
           const fastData = await fastRes.json().catch(() => null);
           if (seq === _libLoadSeq
@@ -5133,8 +5131,6 @@ export async function _loadEmails({ force = false, useCache = true, skipFastPath
           }
         } catch (_) {
           // Cold index miss/timeout: leave the spinner and continue to IMAP.
-        } finally {
-          clearTimeout(timer);
         }
       }
       // `refresh=1` is the explicit manual-refresh contract: the server
@@ -5176,7 +5172,7 @@ async function _loadScheduled(grid, sp) {
   const data = await res.json();
   if (sp) sp.destroy();
   const items = data.scheduled || [];
-  grid.innerHTML = '';
+  grid.replaceChildren();
   const stats = document.getElementById('email-lib-stats');
   if (stats) stats.textContent = `${items.length} scheduled`;
   _setEmailSyncStatus({
@@ -5326,7 +5322,7 @@ export function _renderGrid() {
     modal.classList.remove('email-reading');
     modal.style.removeProperty('--email-reading-modal-min-h');
   }
-  grid.innerHTML = '';
+  grid.replaceChildren();
 
   let filtered = state._libEmails;
   try { console.log('[email-search] _renderGrid: state._libEmails.length=', (state._libEmails || []).length, 'pills=', (state._libSearchPills || []).length, 'draft=', JSON.stringify(state._libSearchDraft || ''), 'libSearch=', JSON.stringify(state._libSearch || '')); } catch {}
@@ -6306,7 +6302,7 @@ export async function _translateEmail(reader, language, opts = {}) {
     });
     const result = await res.json().catch(() => ({}));
     sp.destroy();
-    content.innerHTML = '';
+    content.replaceChildren();
     if (res.ok && result.success && result.same_language) {
       panel.remove();
     } else if (res.ok && result.success && result.translation) {

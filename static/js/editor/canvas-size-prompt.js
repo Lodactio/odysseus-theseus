@@ -167,7 +167,11 @@ export function createCanvasSizePrompt({ uiModule }) {
       }
       function onBackdrop(e) { if (e.target === overlay) cleanup(null); }
       function onKey(e) {
-        if (e.key === 'Enter') { e.preventDefault(); onOk(); }
+        if (e.key === 'Enter') {
+          if (e.isComposing || e.keyCode === 229) return;
+          e.preventDefault();
+          onOk();
+        }
         if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); cleanup(null); }
       }
       okBtn.addEventListener('click', onOk);

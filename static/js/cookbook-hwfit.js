@@ -242,7 +242,7 @@ export function _renderGpuToggles(system) {
   const total = system.detected_gpu_count
     || (groups.length ? groups.reduce((s, g) => s + (g.count || 0), 0) : (system.gpu_count || 0));
   if (total <= 0 && !system.has_gpu) {
-    container.innerHTML = '';
+    container.replaceChildren();
     container._groups = null;
     _gpuToggleTotal = 0;
     return;
@@ -560,7 +560,7 @@ function _hwfitShowError(list, host, detail) {
     `<div style="color:var(--red);font-weight:600;">Couldn't scan ${where}</div>`
     + (detail ? `<div style="opacity:0.6;font-size:11px;max-width:340px;line-height:1.4;">${esc(detail)}</div>` : '')
     + `<button type="button" class="hwfit-gpu-btn" id="hwfit-retry" style="margin-top:2px;height:26px;">↻ Retry</button>`;
-  list.innerHTML = '';
+  list.replaceChildren();
   list.appendChild(div);
   const rb = div.querySelector('#hwfit-retry');
   if (rb) rb.addEventListener('click', () => { _resetGpuToggleState(); _hwfitFetch(true); });
@@ -753,7 +753,7 @@ export async function _hwfitFetch(fresh = false, opts = {}) {
       loadingLbl.style.cssText = 'font-size:11px;opacity:0.55;max-width:420px;line-height:1.4;';
       loadingDiv.appendChild(loadingTitle);
       loadingDiv.appendChild(loadingLbl);
-      list.innerHTML = '';
+      list.replaceChildren();
       list.appendChild(loadingDiv);
       setTimeout(() => {
         if (_tk === _hwfitFetchToken) {
@@ -780,7 +780,7 @@ export async function _hwfitFetch(fresh = false, opts = {}) {
       setTimeout(() => {
         if (loadingLbl.isConnected) loadingLbl.textContent = fresh ? 'Scanning hardware…' : 'Loading model list…';
       }, 2000);
-      list.innerHTML = '';
+      list.replaceChildren();
       list.appendChild(loadingDiv);
       _hwfitCache = null;   // no instant paint — clear until the fetch returns
     }
@@ -935,7 +935,7 @@ export async function _hwfitFetch(fresh = false, opts = {}) {
     if (data.error) {
       // Keep the instantly-painted cache if we had one — don't replace good data
       // with an error on a transient probe failure (stale-while-revalidate).
-      if (!_cached) { _hwfitShowError(list, remoteHost, data.error); if (hw) hw.innerHTML = ''; }
+      if (!_cached) { _hwfitShowError(list, remoteHost, data.error); if (hw) hw.replaceChildren(); }
       return;
     }
     // Merge Ollama library rows into the main list so they appear with the
@@ -2330,7 +2330,7 @@ export function _hwfitInit() {
       wp.element.style.marginRight = '4px';
       wp.element.style.position = 'relative';
       wp.element.style.top = '-2px';   // sit a touch higher, aligned with the label
-      rescan.innerHTML = '';
+      rescan.replaceChildren();
       rescan.appendChild(wp.element);
       rescan.appendChild(document.createTextNode('RESCAN'));
       // Reset toggle state (no flicker — buttons stay until the fresh scan swaps them).

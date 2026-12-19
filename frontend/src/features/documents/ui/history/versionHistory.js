@@ -210,8 +210,7 @@ async function restoreVersion(num) {
     const content = doc.content;
     _cancelAutoSave(state.docId);
     const previousSave = doc._saveQueueTail || Promise.resolve();
-    let release;
-    const turn = new Promise(resolve => { release = resolve; });
+    const { promise: turn, resolve: release } = Promise.withResolvers();
     doc._saveQueueTail = previousSave.catch(() => {}).then(() => turn);
     await previousSave.catch(() => {});
     try {

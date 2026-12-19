@@ -67,6 +67,55 @@ mark.doclib-search-hl {
   -webkit-mask-image: none;
           mask-image: none;
 }
+@supports (animation-timeline: scroll(self inline)) {
+  @property --doc-tab-fade-start {
+    syntax: "<length>";
+    inherits: false;
+    initial-value: 0px;
+  }
+  @property --doc-tab-fade-end {
+    syntax: "<length>";
+    inherits: false;
+    initial-value: 0px;
+  }
+  @keyframes doc-tab-scroll-fade {
+    0% {
+      --doc-tab-fade-start: 0px;
+      --doc-tab-fade-end: 18px;
+    }
+    5%, 95% {
+      --doc-tab-fade-start: 18px;
+      --doc-tab-fade-end: 18px;
+    }
+    100% {
+      --doc-tab-fade-start: 18px;
+      --doc-tab-fade-end: 0px;
+    }
+  }
+  .doc-tab-scroll,
+  .doc-tab-scroll.is-at-left,
+  .doc-tab-scroll.is-at-right,
+  .doc-tab-scroll.is-at-left.is-at-right {
+    --doc-tab-fade-start: 0px;
+    --doc-tab-fade-end: 0px;
+    -webkit-mask-image: linear-gradient(
+      to right,
+      transparent 0,
+      #000 var(--doc-tab-fade-start),
+      #000 calc(100% - var(--doc-tab-fade-end)),
+      transparent 100%
+    );
+    mask-image: linear-gradient(
+      to right,
+      transparent 0,
+      #000 var(--doc-tab-fade-start),
+      #000 calc(100% - var(--doc-tab-fade-end)),
+      transparent 100%
+    );
+    animation: doc-tab-scroll-fade linear both;
+    animation-timeline: scroll(self inline);
+  }
+}
 .doc-tab-scroll::-webkit-scrollbar { display: none; }
 #doc-tab-right,
 #doc-tab-left {

@@ -94,6 +94,7 @@ function _shouldQueueFromMobileEnter(e, input) {
     && !e.metaKey
     && !e.altKey
     && !e.isComposing
+    && e.keyCode !== 229
     && _isMobileChatInput()
     && _isForegroundChatBusy()
     && !!(input && input.value && input.value.trim());
@@ -658,7 +659,7 @@ function initializeEventListeners() {
       };
       input.addEventListener('blur', commit);
       input.addEventListener('keydown', (ev) => {
-        if (ev.key === 'Enter') { ev.preventDefault(); input.blur(); }
+        if (ev.key === 'Enter' && !ev.isComposing && ev.keyCode !== 229) { ev.preventDefault(); input.blur(); }
         if (ev.key === 'Escape') { input.removeEventListener('blur', commit); metaEl.textContent = origText; }
       });
     });
@@ -876,7 +877,7 @@ function initializeEventListeners() {
     }
     if (sessionModule) sessionModule.setCurrentSessionId(null);
     const box = el('chat-history');
-    if (box) box.innerHTML = '';
+    if (box) box.replaceChildren();
     if (chatModule && chatModule.showWelcomeScreen) {
       chatModule.showWelcomeScreen();
     }
@@ -1761,7 +1762,7 @@ function initializeEventListeners() {
     // fire for Enter everywhere, which left the Add Memory form with no
     // working submit path (#5828).
     newMemoryInput.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter' && !e.isComposing) {
+      if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) {
         e.preventDefault();
         memoryModule.addNewMemory();
       }
@@ -2675,7 +2676,7 @@ function initializeEventListeners() {
         try {
           if (sessionModule && sessionModule.setCurrentSessionId) sessionModule.setCurrentSessionId(null);
           const box = el('chat-history');
-          if (box) box.innerHTML = '';
+          if (box) box.replaceChildren();
         } catch (_) {}
         incognitoBtn.innerHTML = INCOGNITO_EYE_CLOSED + '<span class="incognito-label">Nobody</span>';
         if (welcomeName) {
@@ -3549,7 +3550,7 @@ function initializeEventListeners() {
     textarea.addEventListener('keydown', (e) => {
       const isMobile = _isMobileChatInput();
 
-      if (_shouldQueueFromMobileEnter(e, textarea) || (e.key === 'Enter' && !e.shiftKey && !e.isComposing && !isMobile)) {
+      if (_shouldQueueFromMobileEnter(e, textarea) || (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229 && !isMobile)) {
         // If ghost autocomplete is active, accept the suggestion instead of submitting
         if (window._ghostAutocomplete && window._ghostAutocomplete.isActive()) {
           e.preventDefault();
@@ -3622,7 +3623,7 @@ function initializeEventListeners() {
 
     function show(typed, suggestion) {
       active = true;
-      ghost.innerHTML = '';
+      ghost.replaceChildren();
       // Invisible portion matches what user typed (keeps alignment)
       const span1 = document.createElement('span');
       span1.style.visibility = 'hidden';
@@ -4187,7 +4188,7 @@ function startOdysseusApp() {
       if (e.defaultPrevented) return;
       const isMobile = _isMobileChatInput();
 
-      if (_shouldQueueFromMobileEnter(e, messageInput) || (e.key === 'Enter' && !e.shiftKey && !e.isComposing && !isMobile)) {
+      if (_shouldQueueFromMobileEnter(e, messageInput) || (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229 && !isMobile)) {
         e.preventDefault();
         // Flush the debounced icon update so dataset.mode reflects the current
         // text state. Without this, a fast type-and-Enter would still see the

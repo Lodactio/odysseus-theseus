@@ -362,7 +362,7 @@ async function _renderPdfPane(docId = _getActiveDocId(), options = {}) {
   _pdfPaneFieldsByDoc.delete(docId);
   _pdfPaneAnnotationsByDoc.delete(docId);
   const savedPill = document.getElementById('doc-pdf-save-pill');
-  pane.innerHTML = '';
+  pane.replaceChildren();
   const spinner = _getSpinnerModule();
   const pdfLoading = spinner?.createLoadingRow ? spinner.createLoadingRow('Loading PDF…', 26) : document.createElement('div');
   pdfLoading.classList.add('pdf-loading-state');
@@ -390,7 +390,7 @@ async function _renderPdfPane(docId = _getActiveDocId(), options = {}) {
   if (!isCurrentView()) return;
 
   pane.dataset.renderedDocId = docId;
-  pane.innerHTML = '';
+  pane.replaceChildren();
   if (savedPill) pane.appendChild(savedPill);
   const fieldRefs = [];
   const annotationRefs = [];
@@ -444,7 +444,7 @@ async function _renderPdfPane(docId = _getActiveDocId(), options = {}) {
         const initialSigId = (typeof f.value === 'string' && f.value.startsWith('signature:'))
           ? f.value.slice('signature:'.length).trim() : '';
         const renderSigUI = async (sigId) => {
-          el.innerHTML = '';
+          el.replaceChildren();
           if (sigId) {
             el.dataset.signatureId = sigId;
             const imgEl = document.createElement('img');
@@ -695,7 +695,7 @@ function _buildAnnotation(arg1, arg2, scale) {
     ref.value = '✓';
   } else if (kind === 'signature') {
     const _renderSig = async (sigId) => {
-      input.innerHTML = '';
+      input.replaceChildren();
       if (!sigId) {
         input.dataset.signatureId = '';
         input.style.background = 'color-mix(in srgb, var(--accent, var(--red)) 10%, transparent)';
@@ -1115,7 +1115,7 @@ function _hidePdfViewPane(pane = typeof document !== 'undefined' ? document.getE
   delete pane.dataset.renderedDocId;
   pane.style.display = 'none';
   const savedPill = document.getElementById('doc-pdf-save-pill');
-  pane.innerHTML = '';
+  pane.replaceChildren();
   if (savedPill) pane.appendChild(savedPill);
 }
 

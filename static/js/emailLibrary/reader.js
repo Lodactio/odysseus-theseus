@@ -24,6 +24,7 @@ import {
 import {
   _renderEmailBody,
   _safeRenderEmailBody,
+  _setTrustedEmailMarkup,
   _wireEmailInlineImages,
 } from './bodyRender.js';
 import {
@@ -155,7 +156,7 @@ export async function _openEmailAsTab(em, folder) {
   const modal = document.createElement('div');
   modal.className = 'modal email-reader-tab-modal';
   modal.id = modalId;
-  modal.innerHTML = `
+  _setTrustedEmailMarkup(modal, `
     <div class="modal-content doclib-modal-content email-reader-tab-content" style="background:var(--bg);width:min(720px, 92vw);display:flex;flex-direction:column;">
       <div class="modal-header">
         <h4 style="display:flex;align-items:center;gap:6px;min-width:0;flex:1;">
@@ -170,7 +171,7 @@ export async function _openEmailAsTab(em, folder) {
         </div>
       </div>
     </div>
-  `;
+  `);
   document.body.appendChild(modal);
   // Inherit display from .modal (flex-center). z-index above the library
   // (which uses default .modal z-index 250) so the new tab sits on top.
@@ -295,7 +296,7 @@ export async function _openEmailAsTab(em, folder) {
   if (loading) loading.remove();
   if (reader) {
     reader.classList.add('email-card-reader-loading');
-    reader.innerHTML = _emailReaderSkeletonHtml();
+    _setTrustedEmailMarkup(reader, _emailReaderSkeletonHtml());
   }
   try {
     const res = await fetch(`${API_BASE}/api/email/read/${em.uid}?folder=${encodeURIComponent(useFolder)}${_acct()}`);
@@ -320,7 +321,7 @@ export async function _openEmailAsTab(em, folder) {
     const fromChip = _recipientChipHtml(`${data.from_name || ''} <${data.from_address || ''}>`, data.from_name || data.from_address, 'from-chip');
     let attsHtml = '';
     try { attsHtml = _buildAttsHtmlFor(em.uid, data); } catch {}
-    reader.innerHTML = `
+    _setTrustedEmailMarkup(reader, `
       <div class="email-reader-header">
         <div class="email-reader-meta">
           <div class="email-reader-meta-row email-reader-meta-from">
@@ -344,7 +345,7 @@ export async function _openEmailAsTab(em, folder) {
       </div>
       ${attsHtml}
       <div class="email-reader-body${data.body_html ? ' html-body' : ''}">${_safeRenderEmailBody(data)}</div>
-    `;
+    `);
     _markEmailReaderActive(reader);
     reader.classList.remove('email-card-reader-loading');
     _wireRecipientChips(reader);
@@ -397,7 +398,7 @@ export async function _openEmailWindow(em, folder) {
   modal.className = 'modal email-window-modal';
   modal.id = winId;
   modal.style.cssText = 'pointer-events:none;background:transparent;';
-  modal.innerHTML = `
+  _setTrustedEmailMarkup(modal, `
     <div class="modal-content email-window-content" style="width:min(640px, 92vw);display:flex;flex-direction:column;background:var(--bg);">
       <div class="modal-header">
         <h4 style="display:flex;align-items:center;gap:6px;min-width:0;flex:1;">
@@ -410,7 +411,7 @@ export async function _openEmailWindow(em, folder) {
         <div class="email-window-loading" style="display:flex;justify-content:center;padding:24px;"></div>
       </div>
     </div>
-  `;
+  `);
   document.body.appendChild(modal);
   modal.style.display = 'block';
   const content = modal.querySelector('.modal-content');
@@ -444,12 +445,12 @@ export async function _openEmailWindow(em, folder) {
     if (bodyEl) {
       bodyEl.classList.add('email-card-reader', 'email-card-reader-loading');
       bodyEl.style.padding = '0';
-      bodyEl.innerHTML = _emailReaderSkeletonHtml();
+      _setTrustedEmailMarkup(bodyEl, _emailReaderSkeletonHtml());
     }
     const res = await fetch(`${API_BASE}/api/email/read/${em.uid}?folder=${encodeURIComponent(useFolder)}${_acct()}`);
     let data = await res.json();
     if (data.error) {
-      bodyEl.innerHTML = `<div style="color:var(--red,#e55);padding:16px;">${_esc(data.error)}</div>`;
+      _setTrustedEmailMarkup(bodyEl, `<div style="color:var(--red,#e55);padding:16px;">${_esc(data.error)}</div>`);
       return;
     }
     data = _normalizeEmailStateFlags({ ...em, ...data });
@@ -478,7 +479,7 @@ export async function _openEmailWindow(em, folder) {
     _stampReaderContext(bodyEl, { ...em, ...data }, useFolder, state._libAccountId);
     _markEmailReaderActive(bodyEl);
     bodyEl.style.padding = '0';
-    bodyEl.innerHTML = `
+    _setTrustedEmailMarkup(bodyEl, `
       <div class="email-reader-header">
         <div class="email-reader-meta">
           <div class="email-reader-meta-row email-reader-meta-from">
@@ -502,7 +503,7 @@ export async function _openEmailWindow(em, folder) {
       </div>
       ${attsHtml}
       <div class="email-reader-body${data.body_html ? ' html-body' : ''}">${_safeRenderEmailBody(data)}</div>
-    `;
+    `);
     _markEmailReaderActive(bodyEl);
     _wireRecipientChips(bodyEl);
     // Wire all the same action handlers the inline reader has.
@@ -540,7 +541,7 @@ export async function _openEmailWindow(em, folder) {
       try { _showReaderMoreMenu(em, modal, bodyEl, ev.currentTarget, data); } catch {}
     });
   } catch (err) {
-    bodyEl.innerHTML = `<div style="color:var(--red,#e55);padding:16px;">Failed to load: ${_esc(String(err))}</div>`;
+    _setTrustedEmailMarkup(bodyEl, `<div style="color:var(--red,#e55);padding:16px;">Failed to load: ${_esc(String(err))}</div>`);
   }
 }
 
@@ -573,12 +574,12 @@ export async function _summarizeEmail(reader, data, btn) {
   if (!data.cached_summary) {
     const prompt = document.createElement('div');
     prompt.className = 'email-summary-panel';
-    prompt.innerHTML = `
+    _setTrustedEmailMarkup(prompt, `
       <div class="email-summary-header">
         <svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor"><path d="M12 0L14.59 8.41L23 12L14.59 15.59L12 24L9.41 15.59L1 12L9.41 8.41Z"/></svg>
         <span>Summary</span>
       </div>
-      <div class="email-summary-content" style="white-space:normal;display:flex;align-items:center;flex-wrap:wrap;gap:6px;"><span style="opacity:0.65">No AI summary generated.</span><button class="memory-toolbar-btn" data-act="summary-generate" style="font-size:10px;margin-left:auto;">Generate now</button></div>`;
+      <div class="email-summary-content" style="white-space:normal;display:flex;align-items:center;flex-wrap:wrap;gap:6px;"><span style="opacity:0.65">No AI summary generated.</span><button class="memory-toolbar-btn" data-act="summary-generate" style="font-size:10px;margin-left:auto;">Generate now</button></div>`);
     body.insertBefore(prompt, body.firstChild);
     if (btn) {
       btn.classList.add('active');
@@ -605,13 +606,13 @@ async function _generateSummary(reader, data, btn) {
 
   const panel = document.createElement('div');
   panel.className = 'email-summary-panel';
-  panel.innerHTML =
+  _setTrustedEmailMarkup(panel,
     '<div class="email-summary-header email-summary-toggle" role="button" tabindex="0">'
     +   '<svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor"><path d="M12 0L14.59 8.41L23 12L14.59 15.59L12 24L9.41 15.59L1 12L9.41 8.41Z"/></svg>'
     +   '<span>Summary</span>'
     +   '<svg class="email-summary-chevron" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" style="margin-left:auto;transition:transform .15s ease;"><polyline points="6 9 12 15 18 9"/></svg>'
     + '</div>'
-    + '<div class="email-summary-content"></div>';
+    + '<div class="email-summary-content"></div>');
   if (_summaryCollapsedPref()) panel.classList.add('collapsed');
   body.insertBefore(panel, body.firstChild);
   const _genToggle = panel.querySelector('.email-summary-toggle');
@@ -649,7 +650,7 @@ async function _generateSummary(reader, data, btn) {
     });
     const result = await res.json();
     sp.destroy();
-    content.innerHTML = '';
+    content.replaceChildren();
     if (result.success && result.summary) {
       content.textContent = result.summary;
       if (btn) {

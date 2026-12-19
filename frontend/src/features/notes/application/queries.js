@@ -38,7 +38,7 @@ export function createQueries({
     }
     const terms = searchTerms(state.searchQuery);
     if (terms.length) filtered = filtered.filter(n => noteMatchesSearch(n, terms));
-    const sorted = [...filtered].sort((a, b) => {
+    const sorted = filtered.toSorted((a, b) => {
       // Notes shared with me follow mine, under their own header.
       const aOwn = isOwnNote(a);
       if (aOwn !== isOwnNote(b)) return aOwn ? -1 : 1;

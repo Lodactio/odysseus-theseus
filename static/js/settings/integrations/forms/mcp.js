@@ -114,7 +114,7 @@ export async function showMcpForm({ formEl, renderList, closeForm }, editId) {
       });
       el('uf-mcp-cancel').addEventListener('click', () => {
         if (typeof closeForm === 'function') closeForm();
-        else { formEl.style.display = 'none'; formEl.innerHTML = ''; }
+        else { formEl.style.display = 'none'; formEl.replaceChildren(); }
       });
       // Load tools list
       if (srv.status === 'connected' && srv.tool_count > 0) {
@@ -172,7 +172,7 @@ export async function showMcpForm({ formEl, renderList, closeForm }, editId) {
     });
     el('uf-mcp-cancel').addEventListener('click', () => {
       if (typeof closeForm === 'function') closeForm();
-      else { formEl.style.display = 'none'; formEl.innerHTML = ''; }
+      else { formEl.style.display = 'none'; formEl.replaceChildren(); }
     });
     el('uf-mcp-save').addEventListener('click', async () => {
       const transport = el('uf-mcp-transport').value;

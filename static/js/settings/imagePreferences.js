@@ -82,9 +82,8 @@ export function saveImagePreferences(patch) {
         if (typeof window !== 'undefined' && typeof CustomEvent !== 'undefined') {
           window.dispatchEvent(new CustomEvent('image-preferences-changed', { detail: patch }));
         }
-        const err = new Error(failure.error?.message || 'Could not clear personal preferences');
+        const err = new Error(failure.error?.message || 'Could not clear personal preferences', { cause: failure.error });
         err.status = failure.error?.status || 500;
-        err.cause = failure.error;
         err.globalSaved = true;
         err.phase = 'cleanup';
         throw err;

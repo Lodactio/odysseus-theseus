@@ -141,8 +141,12 @@ function initExpandButton() {
       const data = await res.json();
       if (data.success && data.prompt && promptInput) {
         promptInput.value = data.prompt;
-        promptInput.style.height = 'auto';
-        promptInput.style.height = promptInput.scrollHeight + 'px';
+        if (typeof CSS === 'undefined' || !CSS.supports('field-sizing', 'content')) {
+          promptInput.style.height = 'auto';
+          promptInput.style.height = promptInput.scrollHeight + 'px';
+        } else {
+          promptInput.style.height = '';
+        }
       } else if (data.message) {
         console.error('Expand error:', data.message);
       }

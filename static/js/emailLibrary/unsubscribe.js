@@ -43,7 +43,7 @@ function _setUnsubButtonBusy(btn, label) {
   btn.style.justifyContent = 'center';
   btn.style.gap = '5px';
   btn.style.whiteSpace = 'nowrap';
-  btn.innerHTML = '';
+  btn.replaceChildren();
   const sp = spinnerModule.createWhirlpool(14);
   sp.element.style.position = 'relative';
   sp.element.style.top = '-2px';
@@ -82,7 +82,7 @@ function _setUnsubStatusBusy(statusEl, label) {
   if (!statusEl) return null;
   statusEl.classList.remove('is-error');
   statusEl.classList.add('is-busy');
-  statusEl.innerHTML = '';
+  statusEl.replaceChildren();
   statusEl.style.display = 'inline-flex';
   statusEl.style.alignItems = 'center';
   statusEl.style.gap = '6px';

@@ -27,7 +27,7 @@ export async function loadPersonalDocs() {
   const box = document.getElementById('docs-view');
   if (!box) return;
 
-  box.innerHTML = '';
+  box.replaceChildren();
   const { element: wpEl } = spinnerModule.createWhirlpool(24);
   wpEl.title = 'Loading…';
   box.appendChild(wpEl);
@@ -37,7 +37,7 @@ export async function loadPersonalDocs() {
     const data = await res.json();
     const files = data.files || [];
 
-    box.innerHTML = '';
+    box.replaceChildren();
 
     if (files.length === 0) {
       const placeholder = document.createElement('div');
@@ -79,7 +79,7 @@ export async function loadPersonalDocs() {
     });
   } catch (e) {
     console.error(e);
-    box.innerHTML = '';
+    box.replaceChildren();
     const error = document.createElement('div');
     error.textContent = 'Failed to load files';
     error.style.color = 'var(--color-error)';

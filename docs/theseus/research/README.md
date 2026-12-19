@@ -40,3 +40,4 @@ Retain dated, source-linked research on external harnesses, providers, integrati
 | 2026-12-19 | [KnowNote: feature and engineering audit](2026-12-19-notebook-knownote.md) |
 | 2026-12-19 | [Open Notebook: feature and engineering audit](2026-12-19-notebook-open-notebook.md) |
 | 2026-12-19 | [Notebook references: independent coverage audit](2026-12-19-notebook-coverage-audit.md) |
+| 2026-12-19 | [Modern web standards evaluation and 3-tier modernization plan](2026-12-19-modern-web-standards-evaluation.md) |

@@ -1,4 +1,5 @@
 /** Card checklist editing and Today-step interactions. */
+import { isImeEvent } from '../../../shared/platform/ime.js';
 export function createCardChecklist({
   checklistOperations,
   _openNoteWindow,
@@ -81,6 +82,7 @@ export function createCardChecklist({
       };
 
       const onKeydown = (e) => {
+        if (isImeEvent(e)) return;
         if (e.key === 'Enter') {
           e.preventDefault();
           save();

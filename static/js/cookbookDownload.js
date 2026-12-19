@@ -35,9 +35,10 @@ const SERVE_STATE_KEY = 'cookbook-serve-state';
 const _downloadStartsInFlight = new Set();
 
 function _fetchDownloadControlWithTimeout(input, init = {}, timeoutMs = 20000) {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  return fetch(input, { ...init, signal: controller.signal }).finally(() => clearTimeout(timer));
+  const signal = init.signal
+    ? AbortSignal.any([init.signal, AbortSignal.timeout(timeoutMs)])
+    : AbortSignal.timeout(timeoutMs);
+  return fetch(input, { ...init, signal });
 }
 
 // ── Panel field helpers ──

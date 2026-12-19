@@ -191,7 +191,7 @@ export function _setMarkdownPreviewActive(active, { remember = true } = {}) {
     if (richMode && rich) rich.style.display = 'none';
   } else {
     preview.style.display = 'none';
-    preview.innerHTML = '';
+    preview.replaceChildren();
     preview.classList.remove('doc-rich-preview');
     const activeDoc = docMap && docId ? docMap.get(docId) : null;
     const isEmailDoc = activeDoc?.language === 'email';
@@ -439,6 +439,7 @@ export function toggleCsvPreview() {
         table.addEventListener('input', () => syncTableToTextarea(preview, textarea));
         // Prevent Enter from creating <br> inside cells
         table.addEventListener('keydown', (e) => {
+          if (e.isComposing || e.keyCode === 229) return;
           if (e.key === 'Enter' && !e.shiftKey) {
             e.preventDefault();
             // Move to next row, same column

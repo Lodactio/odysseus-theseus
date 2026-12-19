@@ -157,17 +157,10 @@ function _wireAttachmentHandlers(reader, folder) {
       openBtn.appendChild(wp.element);
       try {
         const folderQs = encodeURIComponent(sourceFolder);
-        const controller = new AbortController();
-        const timeout = setTimeout(() => controller.abort(), 55000);
-        let res;
-        try {
-          res = await fetch(
-            `${API_BASE}/api/email/attachment-as-doc/${encodeURIComponent(uid)}/${encodeURIComponent(index)}?folder=${folderQs}${_acct()}`,
-            { method: 'POST', credentials: 'same-origin', signal: controller.signal }
-          );
-        } finally {
-          clearTimeout(timeout);
-        }
+        const res = await fetch(
+          `${API_BASE}/api/email/attachment-as-doc/${encodeURIComponent(uid)}/${encodeURIComponent(index)}?folder=${folderQs}${_acct()}`,
+          { method: 'POST', credentials: 'same-origin', signal: AbortSignal.timeout(55000) }
+        );
         const json = await res.json().catch(() => ({}));
         if (!res.ok || !json.doc_id) {
           const msg = (json && json.error) || `HTTP ${res.status}`;
@@ -200,7 +193,7 @@ function _wireAttachmentHandlers(reader, folder) {
         }
       } catch (e) {
         console.error('attachment-as-doc error', e);
-        const msg = e && e.name === 'AbortError'
+        const msg = e && (e.name === 'AbortError' || e.name === 'TimeoutError')
           ? `Opening ${name} timed out. Try downloading it instead.`
           : `Couldn't open ${name}`;
         try { const { showError } = await import('../ui.js?v=20260916largetoolscroll1'); showError(msg); } catch (_) {}

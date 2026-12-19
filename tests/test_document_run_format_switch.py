@@ -12,4 +12,4 @@ def test_format_change_clears_stale_run_output() -> None:
 
     assert "document.getElementById('doc-run-output')" in handler
     assert "staleRunOutput.style.display = 'none'" in handler
-    assert "staleRunOutput.innerHTML = ''" in handler
+    assert "staleRunOutput.replaceChildren()" in handler

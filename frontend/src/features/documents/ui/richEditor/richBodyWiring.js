@@ -694,7 +694,7 @@ export function _showMarkdownVisualEditor(doc, { focus = false, targetBlockIndex
     if (rewriteReason) {
       doc._visualCompatReasons = [rewriteReason];
       _hideMarkdownVisualEditor();
-      rich.innerHTML = '';
+      rich.replaceChildren();
       renderMarkdownCompatBanner(doc._visualCompatReasons);
       return false;
     }

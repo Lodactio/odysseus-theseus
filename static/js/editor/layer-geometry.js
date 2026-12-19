@@ -238,7 +238,10 @@ export function createLayerGeometryController({ activeLayer, saveState, composit
       field.addEventListener('change', () => { applyFields(); fieldHistorySaved = false; });
       field.addEventListener('blur', () => { fieldHistorySaved = false; sync(); });
       field.addEventListener('keydown', (event) => {
-        if (event.key === 'Enter') field.blur();
+        if (event.key === 'Enter') {
+          if (event.isComposing || event.keyCode === 229) return;
+          field.blur();
+        }
         if (event.key === 'Escape') { event.preventDefault(); field.blur(); sync(); }
       });
     }

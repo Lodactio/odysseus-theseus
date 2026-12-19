@@ -3,6 +3,7 @@
  * Document tab bar, tab menu, and empty state.
  */
 
+import { isImeEvent } from '/static/js/shared/platform/ime.js';
 import { _hideLoadingOverlay, switchToDoc } from '../../application/documentCommands.js';
 import { _lastSessionId, activeDocId, clearDocuments, docs, isOpen, registerDocument, setActiveDocId } from '../../application/documentState.js';
 import { saveDocument } from '../../application/persistence.js';
@@ -301,6 +302,7 @@ function startTitleEdit(titleSpan, docId, doc) {
 
     input.addEventListener('blur', commitEdit);
     input.addEventListener('keydown', (e) => {
+      if (isImeEvent(e)) return;
       if (e.key === 'Enter') {
         e.preventDefault();
         input.removeEventListener('blur', commitEdit);

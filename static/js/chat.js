@@ -2507,7 +2507,9 @@ import { invalidateSettings } from './appConfig.js';
     if (navigator.locks) {
       navigator.locks.request('odysseus-stream-' + streamSessionId, { mode: 'exclusive', ifAvailable: true }, lock => {
         if (!lock) return; // Another stream already holds a lock — fine
-        return new Promise(resolve => { _webLockRelease = resolve; });
+        const { promise, resolve } = Promise.withResolvers();
+        _webLockRelease = resolve;
+        return promise;
       }).catch(e => console.warn('web lock acquire failed:', e)); // Ignore lock errors — best-effort
     }
 
@@ -6519,7 +6521,7 @@ import { invalidateSettings } from './appConfig.js';
     holder.style.display = '';
     const body = holder.querySelector('.body');
     if (body) {
-      body.innerHTML = '';
+      body.replaceChildren();
       const indicator = document.createElement('div');
       indicator.className = 'stopped-indicator';
       const label = document.createElement('span');
@@ -7332,7 +7334,7 @@ import { invalidateSettings } from './appConfig.js';
     btnRow.appendChild(cancelBtn);
 
     const originalHTML = bodyEl.innerHTML;
-    bodyEl.innerHTML = '';
+    bodyEl.replaceChildren();
     bodyEl.appendChild(editor);
     bodyEl.appendChild(btnRow);
     editor.focus();
@@ -7405,7 +7407,7 @@ import { invalidateSettings } from './appConfig.js';
     editor.addEventListener('keydown', (e) => {
       const isMobile = window.innerWidth <= 768
 
-      if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && !isMobile) {
+      if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229 && !isMobile) {
         e.preventDefault();
         saveBtn.click();
       }
@@ -8325,7 +8327,7 @@ import { invalidateSettings } from './appConfig.js';
     const bodyEl = aiMsgElement.querySelector('.body');
     let _rwSpin = null;
     if (bodyEl) {
-      bodyEl.innerHTML = '';
+      bodyEl.replaceChildren();
       _rwSpin = spinnerModule.createWhirlpool(18);
       _rwSpin.element.style.margin = '4px 0';
       bodyEl.appendChild(_rwSpin.element);

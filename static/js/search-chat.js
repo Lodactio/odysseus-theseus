@@ -49,14 +49,14 @@ export function openSearch() {
   }
   selectedIndex = -1;
   results = [];
-  el('search-results').innerHTML = '';
+  el('search-results').replaceChildren();
 }
 
 export function closeSearch() {
   const overlay = el('search-overlay');
   if (!overlay) return;
   overlay.classList.add('hidden');
-  el('search-results').innerHTML = '';
+  el('search-results').replaceChildren();
   selectedIndex = -1;
   results = [];
 }
@@ -171,7 +171,7 @@ function handleKeydown(e) {
     e.preventDefault();
     selectedIndex = Math.max(selectedIndex - 1, 0);
     updateSelection();
-  } else if (e.key === 'Enter') {
+  } else if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) {
     e.preventDefault();
     if (selectedIndex >= 0 && items[selectedIndex]) {
       const sid = items[selectedIndex].dataset.session;

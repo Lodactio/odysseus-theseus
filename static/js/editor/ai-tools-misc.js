@@ -110,7 +110,7 @@ export function wireAIToolsMisc({
     try {
       upWp = spinnerModule.createWhirlpool(14);
       upWp.element.style.cssText = 'display:inline-block;vertical-align:middle;position:relative;top:1px;margin-right:6px;width:14px;height:14px;';
-      btn.innerHTML = '';
+      btn.replaceChildren();
       btn.appendChild(upWp.element);
       const lbl = document.createElement('span');
       lbl.textContent = 'Upscaling…';

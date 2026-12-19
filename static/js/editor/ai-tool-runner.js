@@ -53,7 +53,7 @@ export function createApplyImageTool({
     // request runs. Falls back to deriving a busy label from
     // layerName when the caller didn't supply one.
     const busyLabel = (opts && opts.busyLabel) || deriveBusyLabel(layerName);
-    btn.innerHTML = '';
+    btn.replaceChildren();
     let btnSpinner = null;
     try {
       btnSpinner = spinnerModule.create('', 'clean', 'whirlpool');

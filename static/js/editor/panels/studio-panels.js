@@ -267,7 +267,7 @@ export function createStudioPanels({
   }
 
   function renderPaths() {
-    pathBody.innerHTML = '';
+    pathBody.replaceChildren();
     const shapeLayers = (state.layers || []).filter(layer => layer.kind === 'shape' && layer.shape);
     if (!shapeLayers.length) {
       pathBody.appendChild(el('p', 'ge-panel-empty', 'No vector shapes yet.'));

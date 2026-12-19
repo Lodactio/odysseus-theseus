@@ -77,7 +77,7 @@ async function loadUsers() {
     if (res.status === 401 || res.status === 403) { list.innerHTML = '<div class="admin-empty">Access denied</div>'; return; }
     const data = await res.json();
     if (!data.users || data.users.length === 0) { list.innerHTML = '<div class="admin-empty">No users found</div>'; return; }
-    list.innerHTML = '';
+    list.replaceChildren();
     data.users.forEach(u => {
       const row = document.createElement('div');
       row.className = 'admin-user-row';
@@ -830,7 +830,7 @@ function renderFeatherlessPanel(panel, ep, row) {
 
   const renderSearchResults = (items, append = false, hasMore = false) => {
     if (!append) {
-      resultsList.innerHTML = '';
+      resultsList.replaceChildren();
     }
     if (!items || items.length === 0) {
       if (!append) {
@@ -884,7 +884,7 @@ function renderFeatherlessPanel(panel, ep, row) {
 
   if (searchInput) {
     searchInput.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') {
+      if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) {
         e.preventDefault();
         e.stopPropagation();
       }
@@ -1121,7 +1121,7 @@ async function loadEndpoints() {
       const section = container.closest('.adm-ep-section');
       if (!indices.length) {
         if (section) section.style.display = 'none';
-        container.innerHTML = '';
+        container.replaceChildren();
         return;
       }
       if (section) section.style.display = '';
@@ -1350,7 +1350,7 @@ async function loadEndpoints() {
         };
         input.addEventListener('blur', commit);
         input.addEventListener('keydown', (ev) => {
-          if (ev.key === 'Enter') { ev.preventDefault(); input.blur(); }
+          if (ev.key === 'Enter' && !ev.isComposing && ev.keyCode !== 229) { ev.preventDefault(); input.blur(); }
           if (ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); done = true; restore(); }
         });
       });
@@ -1450,7 +1450,7 @@ async function loadEndpoints() {
             return;
           }
           // Our shared whirlpool spinner (consistent with the rest of the app).
-          panel.innerHTML = '';
+          panel.replaceChildren();
           let _modelsSpin = null;
           const _ld = document.createElement('span');
           _ld.style.cssText = 'opacity:0.55;font-size:11px;display:inline-flex;align-items:center;gap:8px;';
@@ -2382,13 +2382,10 @@ function initEndpointForm() {
   }
 
   const _fetchWithTimeout = async (url, opts = {}, timeoutMs = 25000) => {
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
-    try {
-      return await fetch(url, { ...opts, signal: ctrl.signal });
-    } finally {
-      clearTimeout(timer);
-    }
+    const signal = opts.signal
+      ? AbortSignal.any([opts.signal, AbortSignal.timeout(timeoutMs)])
+      : AbortSignal.timeout(timeoutMs);
+    return await fetch(url, { ...opts, signal });
   };
   const _collectAddedEndpointIds = async () => {
     const domIds = Array.from(document.querySelectorAll('[data-adm-ep-id]'))
@@ -2404,7 +2401,7 @@ function initEndpointForm() {
     }
   };
   const _setProbeAllButtonLabel = async (btn, text, whirlpoolRef) => {
-    btn.innerHTML = '';
+    btn.replaceChildren();
     if (whirlpoolRef && whirlpoolRef.element) btn.appendChild(whirlpoolRef.element);
     btn.appendChild(document.createTextNode(text));
   };
@@ -2631,7 +2628,7 @@ function initEndpointForm() {
       const msg = _endpointMsg('local');
       discoverBtn.disabled = true;
       msg.className = 'adm-ep-inline-msg';
-      msg.innerHTML = '';
+      msg.replaceChildren();
       try {
         const sp = window.spinnerModule || (await import('./spinner.js')).default;
         const wp = sp.createWhirlpool(20);
@@ -3175,7 +3172,7 @@ function initMcpForm() {
   let _activeOauth = null;     // preset OAuth flow config (provider, scopes, etc.)
 
   function _clearEnvFields() {
-    envFieldsWrap.innerHTML = '';
+    envFieldsWrap.replaceChildren();
     _envKeys = [];
     envRow.style.display = 'none';
     el('adm-mcpEnv').value = '';
@@ -3411,7 +3408,7 @@ async function loadRag() {
     }
   } catch (e) {
     el('adm-ragDirList').innerHTML = '<div class="admin-error">Failed to load</div>';
-    el('adm-ragFileList').innerHTML = '';
+    el('adm-ragFileList').replaceChildren();
   }
 }
 
@@ -3571,7 +3568,7 @@ async function loadTokens() {
         } catch (_) { input.value = original; }
       };
       input.addEventListener('blur', commit);
-      input.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); input.blur(); } });
+      input.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); input.blur(); } });
     });
     // Scope toggle change → PATCH the whole scopes array for this token.
     list.querySelectorAll('.adm-tok-scope').forEach(cb => {
@@ -3829,7 +3826,7 @@ function initBackup() {
       try {
         data = JSON.parse(text);
       } catch (e) {
-        throw new Error('Invalid backup file: ' + e.message);
+        throw new Error('Invalid backup file: ' + e.message, { cause: e });
       }
       const res = await fetch('/api/import', {
         method: 'POST', credentials: 'same-origin',
@@ -4007,7 +4004,7 @@ async function loadLogs(isAutoPoll = false) {
 
     if (!res.ok) {
       if (!isAutoPoll) {
-        consoleContainer.innerHTML = '';
+        consoleContainer.replaceChildren();
         const errDiv = document.createElement('div');
         errDiv.style.color = 'var(--red)';
         errDiv.style.fontWeight = '600';
@@ -4020,7 +4017,7 @@ async function loadLogs(isAutoPoll = false) {
     const data = await res.json();
     if (data.status !== 'success' || !data.logs) {
       if (!isAutoPoll) {
-        consoleContainer.innerHTML = '';
+        consoleContainer.replaceChildren();
         const errDiv = document.createElement('div');
         errDiv.style.color = 'var(--red)';
         errDiv.style.fontWeight = '600';
@@ -4037,7 +4034,7 @@ async function loadLogs(isAutoPoll = false) {
       return; // Silently ignore deliberate abort
     }
     if (!isAutoPoll) {
-      consoleContainer.innerHTML = '';
+      consoleContainer.replaceChildren();
       const errDiv = document.createElement('div');
       errDiv.style.color = 'var(--red)';
       errDiv.style.fontWeight = '600';
