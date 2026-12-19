@@ -34,3 +34,9 @@ Retain dated, source-linked research on external harnesses, providers, integrati
 | 2026-12-19 | [KoboldCpp inference and context engine](2026-12-19-koboldcpp-inference-and-context-engine.md) |
 | 2026-12-19 | [KoboldCpp multimodal and auxiliary engines](2026-12-19-koboldcpp-multimodal-and-auxiliary-engines.md) |
 | 2026-12-19 | [KoboldCpp HTTP APIs, router, and agent](2026-12-19-koboldcpp-apis-router-and-agent.md) |
+| 2026-12-19 | [Knowledge workspaces: what Theseus should take from four notebook references](2026-12-19-notebook-oss-synthesis.md) (start here) |
+| 2026-12-19 | [SurfSense: current desktop and legacy server source audit](2026-12-19-notebook-surfsense.md) |
+| 2026-12-19 | [Notex: feature and engineering audit](2026-12-19-notebook-notex.md) |
+| 2026-12-19 | [KnowNote: feature and engineering audit](2026-12-19-notebook-knownote.md) |
+| 2026-12-19 | [Open Notebook: feature and engineering audit](2026-12-19-notebook-open-notebook.md) |
+| 2026-12-19 | [Notebook references: independent coverage audit](2026-12-19-notebook-coverage-audit.md) |
