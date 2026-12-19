@@ -365,7 +365,7 @@ ALLOWED_EFFECTS = frozenset({
     ToolEffect.BROKERED_NETWORK_READ, ToolEffect.WRITE_PRIVATE,
 })
 SAFE_ACTIONS = {
-    'manage_notes': frozenset({'list', 'search', 'find', 'view', 'get', 'read', 'show', 'open', 'add', 'update', 'delete', 'toggle_item'}),
+    'manage_notes': frozenset({'list', 'search', 'find', 'view', 'get', 'read', 'show', 'open', 'add', 'update', 'append', 'replace_text', 'section_edit', 'delete', 'toggle_item'}),
     'manage_calendar': frozenset({'list_calendars', 'list_events', 'create_event', 'update_event', 'delete_event'}),
     'manage_memory': frozenset({'list', 'search', 'add', 'edit', 'delete'}),
     'manage_skills': frozenset({'list', 'index', 'view', 'view_ref', 'search', 'add', 'edit', 'patch', 'delete'}),
@@ -3915,7 +3915,8 @@ def _revision_call(name, args):
     if bare == 'manage_calendar':
         action = {'update': 'update_event'}.get(action, action)
     return (
-        action in {'update', 'update_event', 'edit', 'patch', 'toggle_item', 'pause', 'resume'}
+        action in {'update', 'update_event', 'edit', 'patch', 'toggle_item', 'append', 'replace_text',
+                   'section_edit', 'pause', 'resume'}
         or bare in {'edit_document', 'update_document', 'suggest_document'}
     )
 

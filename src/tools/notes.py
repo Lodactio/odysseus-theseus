@@ -18,6 +18,7 @@ from core import notes_sharing as sharing
 from core.note_agent_scope import OWN_NOTE_RESULT_KEY, current_note_edit_scope, record_agent_edit, snapshot as undo_snapshot
 from core.note_search import search_notes
 from core.note_tags import filter_by_tag, has_tag
+from core import note_sections
 from core import note_trash
 from core.note_versions import SOURCE_AGENT, agent_session_id, record_version
 from core.note_writes import (
@@ -89,6 +90,90 @@ def _seen_current(owner: Optional[str], note) -> bool:
     return seen is not None and seen == _version(note)
 
 
+# Actions that change part of the body; they share update's write path.
+BODY_EDIT_ACTIONS = frozenset({"append", "replace_text", "section_edit"})
+# Fields a body edit takes; anything else is a change for `update`.
+_BODY_EDIT_KEYS = frozenset({"content", "text", "find", "replace", "replace_all", "heading", "heading_level", "mode"})
+# Keys that name the note or the call rather than change it.
+_BODY_EDIT_PASSTHROUGH = frozenset({"action", "id", "note_id", "noteId", "title", "query", "body_revision",
+                                    "session_id"})
+
+
+def _body_edit_spec(action: str, args: Dict):
+    """Take a body edit's own fields out of `args`: (spec, None) or (None, error)."""
+    def refuse(message: str):
+        return None, {"error": f"{message} Nothing was saved.", "exit_code": 1}
+
+    other = sorted(key for key, value in args.items()
+                   if key not in _BODY_EDIT_KEYS and key not in _BODY_EDIT_PASSTHROUGH
+                   and value not in (None, "", False, []))
+    if other:
+        return refuse(f"{action} changes only the note body; send {', '.join(other)} with action=update.")
+    spec = {"action": action}
+    for key in [k for k in args if k not in _BODY_EDIT_PASSTHROUGH]:
+        value = args.pop(key)
+        if key in _BODY_EDIT_KEYS:
+            spec[key] = value
+    if spec.get("content") is None and spec.get("text") is not None:
+        spec["content"] = spec.pop("text")  # models often name the new text `text`
+    text = spec.get("content")
+    if text is not None and not isinstance(text, str):
+        return refuse("content must be a string.")
+    if action == "append":
+        if not text:
+            return refuse("append needs the text to add in content.")
+    elif action == "replace_text":
+        if not isinstance(spec.get("find"), str) or not spec["find"]:
+            return refuse("replace_text needs the exact text to change in find.")
+        if not isinstance(spec.get("replace"), str):
+            return refuse("replace_text needs the new text in replace (\"\" deletes the match).")
+        if not isinstance(spec.get("replace_all", False), bool):
+            return refuse("replace_all must be true or false.")
+    else:
+        if not isinstance(spec.get("heading"), str) or not spec["heading"].strip():
+            return refuse("section_edit needs the heading text of the section in heading.")
+        level = spec.get("heading_level")
+        if level is not None and (not isinstance(level, int) or isinstance(level, bool) or not 1 <= level <= 6):
+            return refuse("heading_level must be an integer from 1 to 6.")
+        spec.setdefault("mode", "replace")
+        if spec["mode"] not in note_sections.SECTION_MODES:
+            return refuse(f"mode must be one of: {', '.join(note_sections.SECTION_MODES)}.")
+        if spec["mode"] != "delete" and text is None:
+            return refuse(f"section_edit mode={spec['mode']} needs the section text in content.")
+    return spec, None
+
+
+def _apply_body_edit(spec: Dict, content: str):
+    """The edited body and a short summary, or raises NoteEditError."""
+    action = spec["action"]
+    if action == "append":
+        edited, summary = note_sections.append_text(content, spec["content"]), "appended text"
+    elif action == "replace_text":
+        edited, count = note_sections.replace_text(content, spec["find"], spec["replace"],
+                                                   bool(spec.get("replace_all")))
+        summary = f"replaced {count} match{'es' if count != 1 else ''}"
+    else:
+        edited = note_sections.section_edit(content, spec["heading"], spec["mode"], spec.get("content") or "",
+                                            spec.get("heading_level"))
+        verb = {"replace": "replaced", "append": "appended to", "delete": "cleared"}[spec["mode"]]
+        summary = f"{verb} section '{spec['heading'].strip()}'"
+    if not note_sections.task_lines_kept(content, edited):
+        raise note_sections.NoteEditError(
+            "This edit would change, tick, reorder or remove existing checklist items. Use toggle_item to tick "
+            "an item, or update with the complete checklist_items to change the list.")
+    return edited, summary
+
+
+def _add_outline(result: Dict, note) -> None:
+    """Add the heading outline to a view result, for notes that have headings."""
+    entries = note_sections.outline(effective_content(note.content, note.items, getattr(note, "image_url", None)))
+    if not entries:
+        return
+    result["outline"] = entries
+    result["results"] += ("\n  Outline (line numbers count every line of the stored body, task lines included; "
+                          "address a section by its heading with section_edit):\n" + note_sections.format_outline(entries))
+
+
 def _same_as_stored(note, field: str, value) -> bool:
     """Whether `value` is exactly what the note stores for `field` (same type too,
     so 1 is not True and "" is not null)."""
@@ -152,6 +237,11 @@ async def do_manage_notes(content: str, owner: Optional[str] = None) -> Dict:
             "error": "To remove a checklist item, use update with id and the complete remaining checklist_items, preserving their done states. No item was changed.",
             "exit_code": 1,
         }
+    body_edit = None
+    if action in BODY_EDIT_ACTIONS:
+        body_edit, refused = _body_edit_spec(action, args)
+        if refused:
+            return refused
     list_search_query = str(
         args.get("search")
         or args.get("query")
@@ -415,8 +505,10 @@ async def do_manage_notes(content: str, owner: Optional[str] = None) -> Dict:
             _remember_version(owner, note)
             if scope is not None:
                 scope.saw(note)
-            return _own({"results": _format_note_list([note], full_content=True),
-                         "body_revision": note_body_revision(note), "exit_code": 0}, note)
+            result = {"results": _format_note_list([note], full_content=True),
+                      "body_revision": note_body_revision(note), "exit_code": 0}
+            _add_outline(result, note)
+            return _own(result, note)
 
         elif action == "add":
             # Accept the various field names models emit: `text` is the most
@@ -596,7 +688,7 @@ async def do_manage_notes(content: str, owner: Optional[str] = None) -> Dict:
                 "exit_code": 0,
             }
 
-        elif action == "update":
+        elif action == "update" or body_edit is not None:
             note_id = _note_id_arg()
             note = _note_by_prefix(note_id)
             if not note and bound is None:
@@ -624,6 +716,9 @@ async def do_manage_notes(content: str, owner: Optional[str] = None) -> Dict:
             if not note:
                 target = note_id or args.get("title") or args.get("query") or args.get("text") or ""
                 return _not_found(target)
+            if body_edit is not None:
+                # The title only found the note; a body edit never renames it.
+                args.pop("title", None)
             denied = _denied(note, "write")
             if denied:
                 return denied
@@ -686,7 +781,8 @@ async def do_manage_notes(content: str, owner: Optional[str] = None) -> Dict:
             if revision is not None and revision != note_body_revision(note):
                 return _own(_body_conflict(), note)
             guarded = (args.get("content") is not None or new_items is not None
-                       or args.get("note_type") is not None or revision is not None)
+                       or args.get("note_type") is not None or revision is not None
+                       or body_edit is not None)
             # Before the version row, its pruning and the body guard: all write.
             refused = _lease(note.owner)
             if refused:
@@ -707,6 +803,15 @@ async def do_manage_notes(content: str, owner: Optional[str] = None) -> Dict:
                 note.content = keep_task_lines(previous_content, note.content)
             if args.get("content") is not None and note.image_url:
                 note.content = fold_image_url(note.content, note.image_url)
+            edit_summary = None
+            if body_edit is not None:
+                # Computed from the body as stored now, after the refresh above.
+                fold_legacy_columns(note)
+                try:
+                    note.content, edit_summary = _apply_body_edit(body_edit, note.content or "")
+                except note_sections.NoteEditError as exc:
+                    db.rollback()
+                    return _own({"error": f"{exc} Nothing was saved.", "exit_code": 1}, note)
             # Parse due_date the same way the `add` action does. The schema
             # advertises natural language ("tomorrow at 9am"), and naive ISO
             # strings need the user's tz offset attached so the frontend's
@@ -771,6 +876,9 @@ async def do_manage_notes(content: str, owner: Optional[str] = None) -> Dict:
             result = {"response": f"Note updated: \"{note.title or '(untitled)'}\"",
                       "note_id": note.id, "note_title": note.title or "",
                       "open_url": f"/#open=notes&note={note.id}", "exit_code": 0}
+            if edit_summary:
+                result["response"] += f" ({edit_summary})"
+                result["body_revision"] = note_body_revision(note)
             if scope is not None:
                 scope.saw(note)
                 result["agent_edit"] = True
@@ -934,7 +1042,8 @@ async def do_manage_notes(content: str, owner: Optional[str] = None) -> Dict:
             return _own({"response": f"Item '{item['text']}' marked {mark}", "exit_code": 0}, note)
 
         else:
-            return {"error": f"Unknown action: {action}. Use list/search/get/add/update/delete/restore/toggle_item", "exit_code": 1}
+            return {"error": f"Unknown action: {action}. Use list/search/get/add/update/append/replace_text/"
+                             "section_edit/delete/restore/toggle_item", "exit_code": 1}
     except Exception as e:
         logger.error(f"manage_notes error: {e}")
         return {"error": str(e), "exit_code": 1}

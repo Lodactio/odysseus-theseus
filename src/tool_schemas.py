@@ -1090,12 +1090,12 @@ FUNCTION_TOOL_SCHEMAS = [
         "type": "function",
         "function": {
             "name": "manage_notes",
-            "description": "Saved notes/checklists only; no tools for word definitions like musical note or pinned; tagged/archive lists use action=list+label/archived; archive uses update. Use get (alias view) only with an explicit note id when you need the full body; it lists checklist items as `[x] i: text` with the index toggle_item takes. Search is only for saved-note title/topic lookup. IMPORTANT: For to-do lists / checklists, set note_type='checklist' and pass the items as the `checklist_items` array — do NOT serialize them into `content` as plain text. For freeform notes, use note_type='note' and put the body in `content`. `due_date` accepts natural language like 'tomorrow at 9am' (parsed in the user's timezone) and fires a notification — do not also create a calendar event for the same reminder. Delete only when the user explicitly says delete; delete moves the note to the Trash, and restore (with its id) brings it back.",
+            "description": "Saved notes/checklists only; no tools for word definitions like musical note or pinned; tagged/archive lists use action=list+label/archived; archive uses update. Use get (alias view) only with an explicit note id when you need the full body; it lists checklist items as `[x] i: text` with the index toggle_item takes. Search is only for saved-note title/topic lookup. IMPORTANT: For to-do lists / checklists, set note_type='checklist' and pass the items as the `checklist_items` array — do NOT serialize them into `content` as plain text. For freeform notes, use note_type='note' and put the body in `content`. `due_date` accepts natural language like 'tomorrow at 9am' (parsed in the user's timezone) and fires a notification — do not also create a calendar event for the same reminder. Delete only when the user explicitly says delete; delete moves the note to the Trash, and restore (with its id) brings it back. To change part of a long note without resending it: append adds `content` at the end; replace_text swaps an exact `find` string (must match once) for `replace`; section_edit replaces, appends to or deletes (`mode`) the body under a Markdown `heading` from the outline get/view shows. These keep existing checklist items as they are.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "action": {"type": "string",
-                               "enum": ["list", "search", "view", "add", "update", "delete", "restore", "toggle_item", "get"],
+                               "enum": ["list", "search", "view", "add", "update", "append", "replace_text", "section_edit", "delete", "restore", "toggle_item", "get"],
                                "description": "The action to perform. list and get show who a note is shared with; sharing itself is changed by the user in the Notes window, not by this tool"},
                     "id": {"type": "string", "description": "Note id (for get/update/delete/restore/toggle_item); 8-char prefix is fine"},
                     "note_id": {"type": "string", "description": "Alias for id; accepted for view/update/delete/toggle_item when the model emits note_id"},
@@ -1119,7 +1119,13 @@ FUNCTION_TOOL_SCHEMAS = [
                     "due_date": {"type": "string", "description": "Reminder time. Accepts natural language ('tomorrow at 9am', '11pm today') or ISO 8601. Fires a notification at that time."},
                     "index": {"type": "integer", "description": "Required for toggle_item: 0-based checklist item index from get/view."},
                     "body_revision": {"type": "string", "description": "Required for toggle_item and recommended for update: copy the Body revision from get/view. On conflict, view again and verify the item before retrying."},
-                    "done": {"type": "boolean", "description": "For toggle_item: target checked state; omit to toggle."}
+                    "done": {"type": "boolean", "description": "For toggle_item: target checked state; omit to toggle."},
+                    "find": {"type": "string", "description": "For replace_text: the exact text to change, copied from the note body."},
+                    "replace": {"type": "string", "description": "For replace_text: the new text (\"\" deletes the match)."},
+                    "replace_all": {"type": "boolean", "description": "For replace_text: change every match instead of requiring exactly one."},
+                    "heading": {"type": "string", "description": "For section_edit: the section's heading text from the get/view outline. The section runs to the next heading of the same or higher level."},
+                    "heading_level": {"type": "integer", "description": "For section_edit: heading level 1-6, when several headings share the text."},
+                    "mode": {"type": "string", "enum": ["replace", "append", "delete"], "description": "For section_edit: replace the section body with content, append content to it, or delete its body (the heading stays). Default replace."}
                 },
                 "required": ["action"]
             }

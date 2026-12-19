@@ -13,10 +13,10 @@ from typing import Dict, Any, Optional, Sequence, Tuple
 
 from fastapi import APIRouter, Body, HTTPException, Request
 from fastapi.responses import Response
-from sqlalchemy import func
+from sqlalchemy import case, func, or_
 from pydantic import BaseModel
 
-from core.database import SessionLocal, Note, NoteShare, NoteVersion
+from core.database import SessionLocal, Note, NoteShare, NoteVersion, utcnow_naive
 from core.note_writes import (
     NOTE_BODY_CONFLICT,
     NOTE_WRITE_ATTEMPTS,
@@ -100,6 +100,8 @@ _REMINDER_SYNTHESIS_TEMPERATURE = 0.7
 _REMINDER_SYNTHESIS_MAX_TOKENS = 200
 _REMINDER_SYNTHESIS_TIMEOUT_SECONDS = 30
 _REQUEST_TIMEOUT_SECONDS = 10.0
+# Most note ids one reorder request may carry (a guard on request size).
+REORDER_MAX_IDS = 5000
 
 
 class NoteCreate(BaseModel):
@@ -1854,21 +1856,30 @@ def setup_note_routes(task_scheduler=None, upload_handler=None):
             _allow_null = not auth_mgr.is_configured
         except Exception:
             _allow_null = False
+        if len(ids) > REORDER_MAX_IDS:
+            raise HTTPException(400, f"At most {REORDER_MAX_IDS} note ids can be reordered at once")
+        # Position of each id; a repeated id takes its last position.
+        order = {nid: i for i, nid in enumerate(ids) if isinstance(nid, str)}
         db = SessionLocal()
         leases = contextlib.ExitStack()
         try:
-            # Each query below autoflushes the previous note's new order.
             _lease(leases, request, db, user)
-            for i, nid in enumerate(ids):
-                q = db.query(Note).filter(Note.id == nid, note_trash.live_note())
+            if order:
+                new_order = case(order, value=Note.id)
+                q = db.query(Note).filter(
+                    Note.id.in_(list(order)),
+                    note_trash.live_note(),
+                    # Only notes that move, so the others keep their updated_at.
+                    or_(Note.sort_order.is_(None), Note.sort_order != new_order),
+                )
                 if user is not None:
                     if _allow_null:
                         q = q.filter((Note.owner == user) | (Note.owner == None))  # noqa: E711
                     else:
                         q = q.filter(Note.owner == user)
-                note = q.first()
-                if note:
-                    note.sort_order = i
+                # One UPDATE; the new updated_at moves the list ETag for other tabs.
+                q.update({Note.sort_order: new_order, Note.updated_at: utcnow_naive()},
+                         synchronize_session=False)
             _check_active_user_pre_commit(request, user, db_session=db)
             return {"ok": True, "count": len(ids)}
         finally:

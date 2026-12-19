@@ -233,6 +233,10 @@ Everything below is merged on `dev`. Upstream features are unchanged unless list
 - Failed deliveries (server error, rate limit, timeout or lost connection) are retried in the background with a doubling, jittered delay (`webhook_retry_max_attempts`, default 3; 0 turns it off). The delivery timeout is `webhook_delivery_timeout_seconds`.
 - Each hook keeps its last 20 delivery attempts (`webhook_delivery_log_max`), readable by its owner at `GET /api/webhooks/{id}/deliveries`. There is no view for it in the app yet.
 
+**Agent note edits by anchor and section**
+- The agent's `manage_notes` tool can change part of a note without resending it: `append` adds text at the end, `replace_text` swaps an exact string that must match once (or every match with `replace_all`), and `section_edit` replaces, appends to or clears the body under a Markdown heading. `view` lists the note's headings with their levels and line numbers. These edits go through the same permission, note-chat scope, conflict, history and search-index checks as a full update, and leave existing checklist items as they are.
+- Reordering notes is one database update, capped at 5,000 ids per request.
+
 **Behaviour changes to know when switching from upstream**
 - A webhook delivery that gets a server error, rate limit or timeout is sent again up to three times by default, so a receiver can see one message more than once (with the same `webhook-id`). Set `webhook_retry_max_attempts` to 0 for the old single attempt.
 - The fallback context window for models that report none is 32,768 tokens instead of 128,000. Raise "Context window when unknown" in Settings if your unreported models are larger.
@@ -243,6 +247,7 @@ Everything below is merged on `dev`. Upstream features are unchanged unless list
 - A built-in scheduled task that you delete comes back at the next restart rather than on the next page load.
 - Multi-user installs whose non-admin users read mail through a mail server on the local network need `EMAIL_ALLOW_PRIVATE_IPS=true` for the agent's email tools, as the web app already required.
 - Deleted notes go to a Trash and are purged after 30 days rather than deleted at once. Set `note_trash_retention_days` to 0 for the old behaviour.
+- An API token with only `todos:read` can no longer restore or trash notes through `/api/codex/todos`; those actions, like the new body edits, need `todos:write`.
 - Existing weekly and daily scheduled tasks keep their old UTC timing until you edit and save them; after that they run in your browser's time zone, which can move their next run.
 
 > Maintainers: update this section in any PR that adds or changes user-facing behaviour, and list only what is merged.
