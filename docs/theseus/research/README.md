@@ -29,3 +29,8 @@ Retain dated, source-linked research on external harnesses, providers, integrati
 | 2026-12-19 | [Marinara Engine: feature and engineering audit](2026-12-19-roleplay-marinara-engine.md) |
 | 2026-12-19 | [Molfar Vertep: engine, Roleplay and Social](2026-12-19-roleplay-molfar-vertep.md) |
 | 2026-12-19 | [Roleplay references: independent coverage audit](2026-12-19-roleplay-coverage-audit.md) |
+| 2026-12-19 | [KoboldCpp patterns mapped to Theseus](2026-12-19-koboldcpp-patterns-for-theseus.md) (start here) |
+| 2026-12-19 | [KoboldCpp launcher, hardware, and deployment](2026-12-19-koboldcpp-launcher-hardware-and-deployment.md) |
+| 2026-12-19 | [KoboldCpp inference and context engine](2026-12-19-koboldcpp-inference-and-context-engine.md) |
+| 2026-12-19 | [KoboldCpp multimodal and auxiliary engines](2026-12-19-koboldcpp-multimodal-and-auxiliary-engines.md) |
+| 2026-12-19 | [KoboldCpp HTTP APIs, router, and agent](2026-12-19-koboldcpp-apis-router-and-agent.md) |
