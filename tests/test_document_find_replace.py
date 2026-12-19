@@ -192,6 +192,59 @@ def test_literal_replacement_accuracy_and_special_characters():
     assert data["res4"]["text"] == "hi [world] $1 .* and hi [world] again!"
 
 
+def test_case_insensitive_matches_keep_original_offsets_when_lowercasing_changes_length():
+    """'İ' lowercases to two code units; matches after it must not shift."""
+    script = r"""
+      import { _findLiteralMatches, _replaceAllLiteral } from './static/js/document/ui/findReplace.js';
+      console.log(JSON.stringify({
+        replaced: _replaceAllLiteral('İİ abc ABC end', 'abc', 'x'),
+        offsets: _findLiteralMatches('İstanbul Abc abc', 'ABC'),
+        astral: _findLiteralMatches('a😀b😀', '😀'),
+        partial: _findLiteralMatches('xİy', 'i'),
+        nonAsciiQuery: _replaceAllLiteral('Straße and STRASSE', 'STRAßE', 'road'),
+      }));
+    """
+    data = _run_node_script(script)
+    assert data["replaced"] == {"text": "İİ x x end", "count": 2}
+    assert data["offsets"] == [[9, 12], [13, 16]]
+    assert data["astral"] == [[1, 3], [4, 6]]
+    # A match never splits the folded expansion of one original character.
+    assert data["partial"] == []
+    assert data["nonAsciiQuery"] == {"text": "road and STRASSE", "count": 1}
+
+
+def test_textarea_find_selects_and_replaces_the_real_match_after_length_changing_characters():
+    """Selection and replace-current land on the match, not two characters beside it."""
+    script = r"""
+      const ta = {
+        value: 'İİ Alpha then alpha', selectionStart: 0, selectionEnd: 0, scrollTop: 0,
+        setSelectionRange(a, b) { this.selectionStart = a; this.selectionEnd = b; },
+        focus() {},
+      };
+      const els = {
+        'doc-find-input': { value: 'alpha', addEventListener() {} },
+        'doc-replace-input': { value: 'beta', focus() {}, addEventListener() {} },
+        'doc-find-count': { textContent: '' },
+      };
+      globalThis.document = { getElementById: id => els[id] || null };
+      globalThis.getComputedStyle = () => ({ lineHeight: '18px' });
+      const mod = await import('./static/js/document/ui/findReplace.js');
+      mod.initFindReplace({
+        getTextarea: () => ta,
+        isRichActive: () => null,
+        replaceRange: (el, from, to, text) => { el.value = el.value.slice(0, from) + text + el.value.slice(to); },
+      });
+      mod._doFind('first', false);
+      const selected = ta.value.slice(ta.selectionStart, ta.selectionEnd);
+      mod._replaceFindCurrent();
+      console.log(JSON.stringify({ selected, afterReplace: ta.value, count: els['doc-find-count'].textContent }));
+    """
+    data = _run_node_script(script)
+    assert data["selected"] == "Alpha"
+    assert data["afterReplace"] == "İİ beta then alpha"
+    assert data["count"] == "1 / 1"
+
+
 def test_inplace_rect_reuse_on_scroll_and_navigation():
     """Verify rect DOM nodes are reused in-place on scroll and navigation without thrashing DOM."""
     script = r"""

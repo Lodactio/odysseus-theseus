@@ -17,3 +17,12 @@ test('reminder text drops images and keeps link text', () => {
   assert.equal(reminderText('see ![x](/api/upload/a "w=33") [the map](https://example.org)'), 'see  the map');
   assert.equal(reminderText(null), '');
 });
+
+test('a calendar reminder note stays one when the user adds a tag', async () => {
+  const { _isCalendarReminderNote, _noteTags } = await import('../frontend/src/features/notes/domain/noteRules.js');
+  assert.equal(_isCalendarReminderNote({ source: 'calendar', label: 'calendar' }), true);
+  assert.equal(_isCalendarReminderNote({ source: 'calendar', label: 'health  #calendar' }), true);
+  assert.equal(_isCalendarReminderNote({ source: 'calendar', label: 'calendars' }), false);
+  assert.equal(_isCalendarReminderNote({ source: 'user', label: 'calendar' }), false);
+  assert.deepEqual(_noteTags({ label: ' #work  work urgent ' }), ['work', 'urgent']);
+});

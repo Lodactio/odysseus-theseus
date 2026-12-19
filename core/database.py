@@ -782,6 +782,9 @@ class Webhook(TimestampMixin, Base):
     secret = Column(String, nullable=True)  # HMAC-SHA256 signing secret
     events = Column(String, nullable=False)  # comma-separated event types
     is_active = Column(Boolean, default=True)
+    # The account whose events this hook receives. NULL = legacy row (the
+    # boot sweep assigns those to the admin); see WebhookManager.fire.
+    owner = Column(String, nullable=True, index=True)
     last_triggered_at = Column(DateTime, nullable=True)
     last_status_code = Column(Integer, nullable=True)
     last_error = Column(String, nullable=True)
@@ -2068,6 +2071,9 @@ def _migrate_add_multiuser_owner_columns():
     # documents derived ownership from their session join until this column
     # existed; the legacy-owner sweep (below) backfills it on the next boot.
     _migrate_add_owner_to_table("documents", "ix_documents_owner")
+    # Outgoing webhooks deliver only their owner's events; legacy rows are
+    # assigned to the admin by _migrate_assign_legacy_owner.
+    _migrate_add_owner_to_table("webhooks", "ix_webhooks_owner")
 
 
 def _migrate_add_gallery_caption_column():

@@ -64,6 +64,72 @@ function _replaceRange(ta, from, to, text) {
   }
 }
 
+// Case-insensitive literal search reporting [start, end) offsets in the
+// ORIGINAL string. Lowercasing can change length ('İ' becomes 'i' plus a
+// combining dot, two code units), so offsets found in a lowercased copy
+// cannot be applied to the original text directly. Like CodeMirror's
+// SearchCursor (MIT), fold case per character and keep a map from each
+// folded code unit back to the original character that produced it.
+const _NON_ASCII = /[^\x00-\x7f]/;
+
+function _foldWithMap(s) {
+  // owner[j] / ownerEnd[j]: original [start, end) of the character that
+  // produced folded code unit j.
+  const chunks = [];
+  const owner = [];
+  const ownerEnd = [];
+  for (let i = 0; i < s.length;) {
+    const cp = s.codePointAt(i);
+    const width = cp > 0xffff ? 2 : 1;
+    const folded = s.slice(i, i + width).toLowerCase();
+    chunks.push(folded);
+    for (let k = 0; k < folded.length; k++) {
+      owner.push(i);
+      ownerEnd.push(i + width);
+    }
+    i += width;
+  }
+  return { folded: chunks.join(''), owner, ownerEnd };
+}
+
+function _foldCase(s) {
+  return _NON_ASCII.test(s) ? _foldWithMap(s).folded : s.toLowerCase();
+}
+
+export function _findLiteralMatches(text, query) {
+  const matches = [];
+  if (!text || !query) return matches;
+  const needle = _foldCase(query);
+  const len = needle.length;
+  if (!len) return matches;
+  if (!_NON_ASCII.test(text)) {
+    // ASCII text folds one code unit to one code unit: offsets line up.
+    const hay = text.toLowerCase();
+    for (let hit = hay.indexOf(needle); hit >= 0; hit = hay.indexOf(needle, hit + len)) {
+      matches.push([hit, hit + len]);
+    }
+    return matches;
+  }
+  const { folded, owner, ownerEnd } = _foldWithMap(text);
+  let from = 0;
+  while (from <= folded.length - len) {
+    const hit = folded.indexOf(needle, from);
+    if (hit < 0) break;
+    const last = hit + len - 1;
+    // Only accept matches that cover whole original characters, so a
+    // replacement never splits a character's folded expansion.
+    const alignedStart = hit === 0 || owner[hit - 1] !== owner[hit];
+    const alignedEnd = last + 1 === folded.length || owner[last + 1] !== owner[last];
+    if (alignedStart && alignedEnd) {
+      matches.push([owner[hit], ownerEnd[last]]);
+      from = hit + len;
+    } else {
+      from = hit + 1;
+    }
+  }
+  return matches;
+}
+
 export function _clearRichFindHighlights() {
   try {
     CSS.highlights?.delete(_richFindAllName);
@@ -106,14 +172,8 @@ export function _buildRichFindRanges(rich, query) {
   }
   if (!query || !fullText) return [];
 
-  const lowerText = fullText.toLocaleLowerCase();
-  const lowerQuery = query.toLocaleLowerCase();
   const ranges = [];
-  let from = 0;
-  while (from <= lowerText.length - lowerQuery.length) {
-    const hit = lowerText.indexOf(lowerQuery, from);
-    if (hit < 0) break;
-    const end = hit + query.length;
+  for (const [hit, end] of _findLiteralMatches(fullText, query)) {
     const startPart = nodes.find(part => hit >= part.start && hit < part.end);
     const endPart = nodes.find(part => end > part.start && end <= part.end);
     if (startPart && endPart) {
@@ -122,7 +182,6 @@ export function _buildRichFindRanges(rich, query) {
       range.setEnd(endPart.node, end - endPart.start);
       ranges.push(range);
     }
-    from = hit + Math.max(1, query.length);
   }
   return ranges;
 }
@@ -230,16 +289,12 @@ export function _closeFindBar() {
 
 export function _replaceAllLiteral(text, query, replacement) {
   if (!query) return { text, count: 0 };
-  const lowerText = text.toLocaleLowerCase();
-  const lowerQuery = query.toLocaleLowerCase();
   const parts = [];
   let cursor = 0;
   let count = 0;
-  while (cursor <= text.length - query.length) {
-    const hit = lowerText.indexOf(lowerQuery, cursor);
-    if (hit < 0) break;
+  for (const [hit, end] of _findLiteralMatches(text, query)) {
     parts.push(text.slice(cursor, hit), replacement);
-    cursor = hit + query.length;
+    cursor = end;
     count += 1;
   }
   if (!count) return { text, count: 0 };
@@ -267,10 +322,10 @@ export function _replaceFindCurrent() {
     _syncEmailRichbody(rich);
     _scheduleEmailRichbodySave();
   } else if (ta) {
-    if (!_findMatches.length || _findIdx < 0) _doFind('first', false);
-    const match = _findMatches[_findIdx];
+    if (!_findMatchRanges.length || _findIdx < 0) _doFind('first', false);
+    const match = _findMatchRanges[_findIdx];
     if (match == null) return;
-    _replaceRange(ta, match, match + query.length, replacementInput.value);
+    _replaceRange(ta, match[0], match[1], replacementInput.value);
   }
   _doFind('refresh', false);
   replacementInput.focus();
@@ -355,16 +410,8 @@ export function _doFind(dir, focusTextarea) {
   }
   if (!ta) return;
   const text = ta.value;
-  const lq = q.toLowerCase();
-  const lt = text.toLowerCase();
-  _findMatches = [];
-  let pos = 0;
-  while (true) {
-    const i = lt.indexOf(lq, pos);
-    if (i < 0) break;
-    _findMatches.push(i);
-    pos = i + Math.max(1, q.length);
-  }
+  const textMatches = _findLiteralMatches(text, q);
+  _findMatches = textMatches.map(([start]) => start);
   if (_findMatches.length === 0) {
     _findMatchRanges = [];
     _findMatchQuery = q;
@@ -384,8 +431,8 @@ export function _doFind(dir, focusTextarea) {
     _findIdx = 0;
   }
   if (cnt) cnt.textContent = `${_findIdx + 1} / ${_findMatches.length}`;
-  const matchPos = _findMatches[_findIdx];
-  ta.setSelectionRange(matchPos, matchPos + q.length);
+  const [matchPos, matchEnd] = textMatches[_findIdx];
+  ta.setSelectionRange(matchPos, matchEnd);
   const linesBefore = text.slice(0, matchPos).split('\n').length;
   const lineH = parseFloat(getComputedStyle(ta).lineHeight) || 18;
   ta.scrollTop = Math.max(0, (linesBefore - 3) * lineH);
@@ -395,7 +442,7 @@ export function _doFind(dir, focusTextarea) {
     applyFindMarks(codeEl);
   }
   _findMatchQuery = q;
-  _findMatchRanges = _findMatches.map(s => [s, s + q.length]);
+  _findMatchRanges = textMatches;
   renderFindRects(_findMatchRanges, _findIdx);
   if (focusTextarea) ta.focus();
 }
@@ -414,7 +461,6 @@ export function applyFindMarks(codeEl) {
   const q = codeEl.dataset.findQuery || '';
   if (!q) return;
   const currentIdx = parseInt(codeEl.dataset.findCurrent || '-1', 10);
-  const lq = q.toLowerCase();
   let occurrence = 0;
   const walker = document.createTreeWalker(codeEl, NodeFilter.SHOW_TEXT, null);
   const nodes = [];
@@ -422,21 +468,20 @@ export function applyFindMarks(codeEl) {
   while ((n = walker.nextNode())) nodes.push(n);
   for (const node of nodes) {
     const val = node.nodeValue || '';
-    const lv = val.toLowerCase();
-    if (!lv.includes(lq)) continue;
+    const hits = _findLiteralMatches(val, q);
+    if (!hits.length) continue;
     const frag = document.createDocumentFragment();
     let i = 0;
-    while (i < val.length) {
-      const hit = lv.indexOf(lq, i);
-      if (hit < 0) { frag.appendChild(document.createTextNode(val.slice(i))); break; }
+    for (const [hit, end] of hits) {
       if (hit > i) frag.appendChild(document.createTextNode(val.slice(i, hit)));
       const mark = document.createElement('mark');
       mark.className = 'doc-find-mark' + (occurrence === currentIdx ? ' current' : '');
-      mark.textContent = val.slice(hit, hit + q.length);
+      mark.textContent = val.slice(hit, end);
       frag.appendChild(mark);
       occurrence++;
-      i = hit + q.length;
+      i = end;
     }
+    if (i < val.length) frag.appendChild(document.createTextNode(val.slice(i)));
     node.parentNode.replaceChild(frag, node);
   }
 }

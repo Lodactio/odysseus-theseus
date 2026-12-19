@@ -909,12 +909,12 @@ def add_user_message(
 
 def fire_message_event(request, webhook_manager, session_id: str, sess, message: str, compare_mode: bool = False):
     """Fire webhook and event_bus events for a new user message."""
+    user = effective_user(request)
     if webhook_manager and not compare_mode:
         webhook_manager.fire_and_forget("chat.message", {
             "session_id": session_id, "model": sess.model, "message": message[:2000],
-        })
+        }, owner=getattr(sess, "owner", None) or user)
     from src.event_bus import fire_event
-    user = effective_user(request)
     fire_event("message_sent", user)
 
 
@@ -2077,7 +2077,7 @@ def run_post_response_tasks(
         webhook_manager.fire_and_forget("chat.completed", {
             "session_id": session_id, "model": sess.model,
             "user_message": message, "response": full_response[:2000],
-        })
+        }, owner=getattr(sess, "owner", None) or owner)
 
     # Auto-name
     if needs_auto_name(sess.name):

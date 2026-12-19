@@ -181,12 +181,72 @@ export function _initials(s) {
 // `data:` URLs on every known URL attribute, scrubs inline colour/font/
 // position styles so the theme can take over, and wraps highlight-bearing
 // inline tags in <mark> so they render legibly across themes.
+//
+// Remote content: nothing in the returned HTML may make the browser fetch
+// anything on its own. The only element allowed to keep a remote URL is
+// <img>, which bodyRender.js#_prepareEmailInlineImages then swaps for a
+// click-to-load placeholder (the reader's "load remote images" consent).
+// Other image-bearing markup (checklist after Roundcube's rcube_washtml
+// is_image_attribute: background, poster, lowsrc/dynsrc, src on input/video/
+// audio/source/track, SVG href) is either turned into an <img> or stripped,
+// and any inline CSS declaration that can load a resource (url(),
+// image-set(), …) is dropped outright.
+const _CSS_FETCH_RE = /(?:url|image|image-set|cross-fade|element|src)\s*\(/;
+const _REMOTE_ATTRS_NON_IMG = ['src', 'srcset', 'lowsrc', 'dynsrc', 'poster', 'background', 'data', 'ping'];
+
+// Decode CSS escapes and drop comments so `u\72l(` or `ur/**/l(` can't hide
+// a fetching function from _CSS_FETCH_RE.
+function _cssDeclLoadsResource(decl) {
+  const decoded = String(decl || '')
+    .replace(/\/\*[\s\S]*?(?:\*\/|$)/g, '')
+    .replace(/\\([0-9a-f]{1,6})\s?/gi, (_, hex) => {
+      const cp = parseInt(hex, 16);
+      return cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : '';
+    })
+    .replace(/\\(.)/g, '$1');
+  return _CSS_FETCH_RE.test(compactUrlSchemeValue(decoded));
+}
+
+function _firstSrcsetUrl(srcset) {
+  const first = String(srcset || '').split(',')[0] || '';
+  return first.trim().split(/\s+/)[0] || '';
+}
+
+// Turn media that would fetch a picture by itself into a plain <img> so it
+// goes through the click-to-load placeholder; drop media that can't be.
+function _neutralizeRemoteMedia(doc) {
+  const toImg = (el, src, alt) => {
+    if (!src) { el.remove(); return; }
+    const img = doc.createElement('img');
+    img.setAttribute('src', src);
+    if (alt) img.setAttribute('alt', alt);
+    el.replaceWith(img);
+  };
+  doc.querySelectorAll('input').forEach(el => {
+    if ((el.getAttribute('type') || '').trim().toLowerCase() === 'image') {
+      toImg(el, (el.getAttribute('src') || '').trim(), el.getAttribute('alt') || '');
+    }
+  });
+  doc.querySelectorAll('video').forEach(el => {
+    toImg(el, (el.getAttribute('poster') || '').trim(), el.getAttribute('title') || 'Video');
+  });
+  doc.querySelectorAll('audio, source, track').forEach(el => el.remove());
+  doc.querySelectorAll('img').forEach(el => {
+    if (!(el.getAttribute('src') || '').trim()) {
+      const fromSet = _firstSrcsetUrl(el.getAttribute('srcset'));
+      if (fromSet) el.setAttribute('src', fromSet);
+    }
+    for (const name of ['srcset', 'lowsrc', 'dynsrc']) el.removeAttribute(name);
+  });
+}
+
 function _sanitizeHtmlOnce(html) {
   const doc = new DOMParser().parseFromString(html, 'text/html');
   doc.querySelectorAll(
     'script, iframe, object, embed, form, style, link, ' +
     'svg, math, base, meta, noscript, frame, frameset, applet, portal'
   ).forEach(el => el.remove());
+  _neutralizeRemoteMedia(doc);
 
   const URL_ATTRS = ['href', 'src', 'xlink:href', 'srcset', 'action', 'formaction', 'background', 'poster', 'data'];
 
@@ -207,6 +267,10 @@ function _sanitizeHtmlOnce(html) {
         el.removeAttribute(attr.name);
         continue;
       }
+      if (el.tagName !== 'IMG' && _REMOTE_ATTRS_NON_IMG.includes(name)) {
+        el.removeAttribute(attr.name);
+        continue;
+      }
     }
     el.removeAttribute('color');
     const bgcolor = el.getAttribute('bgcolor');
@@ -222,6 +286,7 @@ function _sanitizeHtmlOnce(html) {
         if (!decl) return false;
         const lower = compactUrlSchemeValue(decl);
         if (lower.includes('javascript:') || lower.includes('vbscript:') || lower.includes('data:') || lower.includes('expression(')) return false;
+        if (_cssDeclLoadsResource(decl)) return false;
         const prop = decl.split(':', 1)[0].trim().toLowerCase();
         return !STRIP_CSS_PROPS.includes(prop);
       });

@@ -35,6 +35,7 @@ from core.note_writes import (
 )
 from core import notes_sharing as sharing
 from core.note_agent_scope import UNDO_FIELDS, agent_edit_view, parse_undo, snapshot, undo_available
+from core.note_tags import filter_by_tag
 from core.note_versions import (
     SOURCE_RESTORE,
     SOURCE_USER,
@@ -1037,8 +1038,7 @@ def setup_note_routes(task_scheduler=None, upload_handler=None):
                 q = q.filter(Note.archived == archived)
             else:
                 q = q.filter(Note.archived == False)
-            if label:
-                q = q.filter(Note.label == label)
+            q = filter_by_tag(q, Note.label, label)
             # Archived view: most recently archived first. Active view: pin + manual order.
             if archived is True:
                 notes = q.order_by(Note.updated_at.desc()).all()
@@ -1048,8 +1048,7 @@ def setup_note_routes(task_scheduler=None, upload_handler=None):
             # is the owner's filing, not something a collaborator browses.
             if user is not None and archived is not True:
                 sq = sharing.shared_with_me_query(db, user).filter(Note.archived == False)  # noqa: E712
-                if label:
-                    sq = sq.filter(Note.label == label)
+                sq = filter_by_tag(sq, Note.label, label)
                 notes += sq.order_by(Note.updated_at.desc()).all()
             grants = sharing.shares_by_note(db, [n.id for n in notes])
             counts = version_counts(db, [n.id for n in notes])

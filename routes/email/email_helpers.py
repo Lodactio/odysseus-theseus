@@ -997,6 +997,16 @@ OWNER_SCOPED_SCHEDULED_TABLES = (
     "email_event_seen",
     "email_body_preview_cache",
     "email_attachment_metadata_cache",
+    "email_folder_state",
+)
+
+# Caches keyed by IMAP UID. A UID only names a message together with the
+# folder's UIDVALIDITY (RFC 3501 §2.3.1.1), so all of these are dropped for a
+# folder when its UIDVALIDITY changes.
+UID_KEYED_SCHEDULED_TABLES = (
+    "email_message_index",
+    "email_body_preview_cache",
+    "email_attachment_metadata_cache",
 )
 
 
@@ -1033,6 +1043,80 @@ def rename_scheduled_email_owner(old_owner: str, new_owner: str, db_path=None) -
     finally:
         conn.close()
     return moved
+
+
+def imap_selected_uidvalidity(conn) -> str | None:
+    """UIDVALIDITY reported by the most recent SELECT/EXAMINE on ``conn``.
+
+    imaplib clears its untagged responses at the start of each SELECT, so the
+    value read straight after a successful select belongs to that folder.
+    Reads without popping so other callers still see the response.
+    """
+    responses = getattr(conn, "untagged_responses", None)
+    if not isinstance(responses, dict):
+        return None
+    values = responses.get("UIDVALIDITY") or []
+    if not values:
+        return None
+    raw = values[-1]
+    if isinstance(raw, bytes):
+        raw = raw.decode("ascii", errors="ignore")
+    raw = str(raw or "").strip()
+    return raw if raw.isdigit() else None
+
+
+def email_folder_uidvalidity_changed(
+    owner: str, account_key: str, folder: str, uidvalidity: str | None, db_path=None,
+) -> bool:
+    """Record ``uidvalidity`` for the folder; on a change drop its UID caches.
+
+    Returns True when a different UIDVALIDITY was stored before, i.e. the
+    folder's cached UIDs (header index, body previews, attachment metadata)
+    now point at other messages and were deleted. The first sighting only
+    records the value: rows cached before this was tracked are kept.
+    """
+    import sqlite3
+
+    value = str(uidvalidity or "").strip()
+    if not value or not folder:
+        return False
+    owner = owner or ""
+    account_key = account_key or ""
+    path = Path(db_path) if db_path is not None else SCHEDULED_DB
+    from datetime import datetime, timezone
+
+    now = datetime.now(timezone.utc).isoformat()
+    conn = sqlite3.connect(path, timeout=_SQLITE_TIMEOUT_SECONDS)
+    try:
+        with conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT uidvalidity FROM email_folder_state WHERE owner=? AND account_key=? AND folder=?",
+                (owner, account_key, folder),
+            ).fetchone()
+            if row and row[0] == value:
+                return False
+            changed = bool(row)
+            if changed:
+                tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+                for table in UID_KEYED_SCHEDULED_TABLES:
+                    if table in tables:
+                        conn.execute(
+                            f"DELETE FROM {table} WHERE owner=? AND account_key=? AND folder=?",
+                            (owner, account_key, folder),
+                        )
+            conn.execute(
+                """
+                INSERT INTO email_folder_state (owner, account_key, folder, uidvalidity, updated_at)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(owner, account_key, folder) DO UPDATE SET
+                    uidvalidity=excluded.uidvalidity, updated_at=excluded.updated_at
+                """,
+                (owner, account_key, folder, value, now),
+            )
+            return changed
+    finally:
+        conn.close()
 
 
 def email_translation_body_hash(body: str) -> str:
@@ -1372,6 +1456,19 @@ def _init_scheduled_db():
     conn.execute("""
         CREATE INDEX IF NOT EXISTS ix_email_message_index_message_id
         ON email_message_index(owner, account_key, message_id)
+    """)
+    # Per-folder IMAP sync state. Only UIDVALIDITY today: when it changes the
+    # folder's UID-keyed cache rows describe other messages and are dropped
+    # (see email_folder_uidvalidity_changed).
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS email_folder_state (
+            owner TEXT NOT NULL DEFAULT '',
+            account_key TEXT NOT NULL DEFAULT '',
+            folder TEXT NOT NULL,
+            uidvalidity TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY (owner, account_key, folder)
+        )
     """)
     conn.execute("""
         CREATE TABLE IF NOT EXISTS email_body_preview_cache (

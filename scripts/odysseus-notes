@@ -24,6 +24,7 @@ from pathlib import Path
 
 try:
     from core.database import SessionLocal, Note
+    from core.note_tags import filter_by_tag
     from core.notes_markdown import derive_note_type, merge_items_into_content, effective_content, normalize_note_color, parse_task_lines
     quiet_logs()
 except ModuleNotFoundError as e:
@@ -64,8 +65,7 @@ def cmd_list(args):
         q = db.query(Note)
         if not args.archived:
             q = q.filter(Note.archived == False)  # noqa: E712
-        if args.label:
-            q = q.filter(Note.label == args.label)
+        q = filter_by_tag(q, Note.label, args.label)
         if args.pinned:
             q = q.filter(Note.pinned == True)  # noqa: E712
         q = q.order_by(Note.pinned.desc(), Note.sort_order.asc(), Note.updated_at.desc()).limit(args.limit)

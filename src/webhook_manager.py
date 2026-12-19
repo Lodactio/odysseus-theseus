@@ -330,6 +330,31 @@ def sanitize_error(error: str, max_len: int = _MAX_ERROR_CHARS) -> str:
     return cleaned[:max_len]
 
 
+def _primary_admin() -> Optional[str]:
+    """The account legacy (ownerless) hooks and events belong to."""
+    from src.event_bus import _resolve_event_owner
+    return _resolve_event_owner(None)
+
+
+def webhook_receives_event(hook_owner: Optional[str], event_owner: Optional[str],
+                           primary_admin: Optional[str]) -> bool:
+    """Whether a hook owned by *hook_owner* may receive an event about *event_owner*.
+
+    Event payloads carry chat text, so a hook only sees its own account's
+    events. Ownerless events and legacy ownerless hooks (the boot sweep
+    normally assigns one) both count as the primary admin's, matching how
+    ownerless automation events are routed. With login turned off there is a
+    single operator, so every hook receives every event.
+    """
+    from src.owner_identity import auth_disabled, is_request_sentinel_owner, normalize_owner
+    if auth_disabled():
+        return True
+    event_owner = normalize_owner(event_owner)
+    if event_owner and is_request_sentinel_owner(event_owner):
+        event_owner = None
+    return (normalize_owner(hook_owner) or primary_admin) == (event_owner or primary_admin)
+
+
 class WebhookManager:
     def __init__(self, api_key_manager=None):
         # No shared client: each delivery builds a short-lived client whose
@@ -367,28 +392,36 @@ class WebhookManager:
                 return encrypted
         return encrypted
 
-    def fire_and_forget(self, event: str, payload: dict):
-        """Schedule webhook fire from any context (sync or async). Never blocks."""
+    def fire_and_forget(self, event: str, payload: dict, owner: Optional[str] = None):
+        """Schedule webhook fire from any context (sync or async). Never blocks.
+
+        ``owner`` is the account whose data the event is about; only that
+        account's hooks receive it (see :func:`webhook_receives_event`).
+        """
         if event not in ALLOWED_EVENTS:
             return
         try:
             asyncio.get_running_loop()
-            self._spawn_tracked(self.fire(event, payload))
+            self._spawn_tracked(self.fire(event, payload, owner=owner))
         except RuntimeError:
             # Called from a sync thread (e.g. sync FastAPI route in threadpool)
             if self._loop and self._loop.is_running():
-                asyncio.run_coroutine_threadsafe(self.fire(event, payload), self._loop)
+                asyncio.run_coroutine_threadsafe(self.fire(event, payload, owner=owner), self._loop)
 
-    async def fire(self, event: str, payload: dict):
-        """Fire webhooks matching the given event."""
+    async def fire(self, event: str, payload: dict, owner: Optional[str] = None):
+        """Fire the active webhooks that subscribe to *event* and may see it."""
         if event not in ALLOWED_EVENTS:
             return
         db = SessionLocal()
         try:
             webhooks = db.query(Webhook).filter(Webhook.is_active == True).all()
-            matching = [w for w in webhooks if event in w.events.split(",")]
+            subscribed = [w for w in webhooks if event in w.events.split(",")]
         finally:
             db.close()
+        matching = []
+        if subscribed:
+            primary_admin = _primary_admin()
+            matching = [w for w in subscribed if webhook_receives_event(w.owner, owner, primary_admin)]
 
         for wh in matching:
             decrypted_secret = self._decrypt_secret(wh.secret)

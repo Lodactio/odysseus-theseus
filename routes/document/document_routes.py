@@ -865,6 +865,11 @@ def setup_document_routes(session_manager, upload_handler=None) -> APIRouter:
     # seconds, update it in-place (user is still actively editing).
     # Once the gap exceeds this, the next save creates a new version.
     VERSION_COALESCE_SECONDS = 60
+    # Summary stamped on versions created by a plain (autosave) PUT. Only
+    # those versions are coalesced into; explicit checkpoints ("Saved
+    # version"), restore snapshots ("Restored from vN") and anything else
+    # with its own summary are never rewritten in place.
+    AUTOSAVE_VERSION_SUMMARY = "Manual edit"
 
     @router.put("/api/document/{doc_id}")
     async def update_document(request: Request, doc_id: str, req: DocumentUpdate) -> Dict[str, Any]:
@@ -902,7 +907,12 @@ def setup_document_routes(session_manager, upload_handler=None) -> APIRouter:
 
             now = datetime.now(timezone.utc)
             coalesced = False
-            if latest_ver and latest_ver.source == "user" and not req.force_version:
+            if (
+                latest_ver
+                and latest_ver.source == "user"
+                and latest_ver.summary == AUTOSAVE_VERSION_SUMMARY
+                and not req.force_version
+            ):
                 ver_time = latest_ver.created_at
                 if ver_time.tzinfo is None:
                     ver_time = ver_time.replace(tzinfo=timezone.utc)
@@ -922,7 +932,7 @@ def setup_document_routes(session_manager, upload_handler=None) -> APIRouter:
                     document_id=doc_id,
                     version_number=new_ver,
                     content=incoming_content,
-                    summary=req.summary or "Manual edit",
+                    summary=req.summary or AUTOSAVE_VERSION_SUMMARY,
                     source="user",
                 )
                 doc.version_count = new_ver

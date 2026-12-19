@@ -15,6 +15,7 @@ from typing import Tuple
 
 from src.llm_timeouts import background_llm_timeout, first_candidate_url, quick_llm_timeout
 from src.auth_helpers import owner_filter
+from core.note_tags import has_tag
 from core.platform_compat import IS_WINDOWS, find_bash
 from core.constants import internal_api_base
 from src.constants import DATA_DIR, DEEP_RESEARCH_DIR, TIDY_CALENDAR_STATE_FILE, EMAIL_URGENCY_CACHE_DIR, COOKBOOK_STATE_FILE
@@ -2066,7 +2067,7 @@ def _daily_brief_local_start(event, tz=None):
 def _is_calendar_reminder_note(note) -> bool:
     """A note the calendar wrote as an event's reminder (src/tools/calendar.py, routes/calendar_routes.py)."""
     return getattr(note, "source", None) == "calendar" or (
-        getattr(note, "label", None) == "calendar" and getattr(note, "note_type", None) == "todo"
+        has_tag(getattr(note, "label", None), "calendar") and getattr(note, "note_type", None) == "todo"
     )
 
 
@@ -2492,8 +2493,17 @@ async def action_ping_notes(owner: str, **kwargs) -> Tuple[str, bool]:
             q = db.query(_N).filter(_N.archived == False)  # noqa: E712
             q = q.filter(_N.due_date.isnot(None), _N.due_date != "")
             if owner:
-                # Match owner OR legacy null-owner notes (single-user installs).
-                q = owner_filter(q, _N, owner)
+                # Legacy null-owner notes are the single user's: they join
+                # only when auth is off or not yet set up (as in the daily
+                # brief). With accounts, the Notes list hides them from
+                # everyone, so no account's email/ntfy channel may carry them.
+                try:
+                    from core.auth import AuthManager
+                    from src.owner_identity import auth_disabled
+                    _allow_null = auth_disabled() or not AuthManager().is_configured
+                except Exception:
+                    _allow_null = False
+                q = owner_filter(q, _N, owner, include_shared=_allow_null)
             notes = q.all()
             if not notes:
                 raise TaskNoop("no notes with due dates")
