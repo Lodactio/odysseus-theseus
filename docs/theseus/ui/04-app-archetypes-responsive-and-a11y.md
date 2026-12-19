@@ -1,6 +1,6 @@
 # 04 — Built-in App Archetypes, Responsive/PWA & Accessibility
 
-> Source anchors verified at `dev` (`a36dcc8`): `static/css/04-memory.css` through `cookbook-research-memory-settings.css`, `static/js/a11y.js`, `mobileBulkSelect.js`, `keyboard-shortcuts.js`, `platform.js`, `escMenuStack.js`, `ui.js`, `static/manifest.json`, `website/index.html`.
+> Source anchors verified at `dev` (`d704b94`): `static/css/04-memory.css` through `cookbook-research-memory-settings.css`, `static/js/a11y.js`, `mobileBulkSelect.js`, `keyboard-shortcuts.js`, `platform.js`, `escMenuStack.js`, `ui.js`, `static/manifest.json`, `website/index.html`.
 
 ---
 
@@ -82,7 +82,7 @@ Although 258 `@media` blocks exist across the legacy corpus (including scattered
 `static/js/a11y.js` retrofits legacy click-only `<div>` controls (injecting `tabindex="0"`, `role="button"`, Enter/Space activation, `.settings-label` pairing, and `role="dialog" aria-modal="true"` on `.modal-content`). **For all new UI:**
 - Use native `<button type="button">`, `<a href>`, `<label for="...">`, and `<input>` elements directly — never click-only `<div>`s.
 - Give every icon-only button an explicit `aria-label` (not just `title`) and mark decorative SVGs `aria-hidden="true"`.
-- Include `role="dialog" aria-modal="true" aria-labelledby="<header-id>"` directly on new modal templates, and manage keyboard focus cleanly (focus first interactive control or dialog heading on open, trap `Tab` inside blocking dialogs as `styledConfirm` does, and restore trigger focus on close — closing the existing focus-trap gap).
+- Include `role="dialog" aria-modal="true" aria-labelledby="<header-id>"` directly on new custom modal templates, or reuse `styledConfirm` / `styledPrompt` (which use native `<dialog>` with `showModal()` and `closedby="any"`), and manage keyboard focus cleanly (focus first interactive control or dialog heading on open, trap `Tab` inside blocking dialogs, and restore trigger focus on close).
 - Use `role="status" aria-live="polite"` for asynchronous status updates, and avoid nesting interactive controls inside clickable card wrappers (triggers axe `nested-interactive`).
 
 ### 3.2 Keyboard Arbitration, Shortcuts & AltGr Safety
@@ -102,4 +102,4 @@ Although 258 `@media` blocks exist across the legacy corpus (including scattered
 - **Focus Ring:** Inherit the global `:focus-visible { outline: 2px solid var(--red); outline-offset: 2px; }` (`01-agent-chat.css:6723`). Never suppress `:focus-visible`.
 - **Light Theme Contrast Hygiene:** Because `:root.light` is not toggled at runtime and light themes (`light`, `cute`, `porcelain`) run through `--bg`/`--fg`/`--panel`/`--border`/`--red`, avoid hardcoded `#fff` text over light accent fills and avoid secondary text below `opacity: 0.55` / `color-mix(in srgb, var(--fg) 55%, transparent)` for readable labels.
 - **OpenDyslexic Compatibility:** Never hardcode `font-family` on prose/form inputs inside chat/workspace unless intentionally monospace (code/diffs/logs) — inherit `--font-family` so `OpenDyslexic` applies cleanly.
-- **Known Repo-Wide Gaps to Keep in Mind:** No "Skip to main content" link exists yet in `index.html`; standard tool modals do not yet trap `Tab` focus; `0` `prefers-contrast` / `forced-colors` rules exist today. Do not worsen these gaps, and ensure new blocking dialogs implement focus trapping and restoration.
+- **Accessibility Baseline & Remaining Gaps:** `static/index.html` includes a `.skip-link` targeting `main#chat-container[tabindex="-1"]`, `00-tokens.css` defines `@media (forced-colors: active)` system-color token overrides (preserving `forced-color-adjust: none` only on color-picker swatches), and `styledConfirm`/`styledPrompt` use native `<dialog>` top-layer focus trapping and restoration. Remaining gaps are `Tab` focus trapping on legacy non-`<dialog>` custom overlays and `prefers-contrast` refinements; do not worsen them.

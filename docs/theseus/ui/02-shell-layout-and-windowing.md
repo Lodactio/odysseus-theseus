@@ -1,6 +1,6 @@
 # 02 — Application Shell, Templates, Layout, Windowing & Z-Index
 
-> Source anchors verified at `dev` (`a36dcc8`): `static/index.html`, `static/login.html`, `static/js/sidebar-layout.js`, `static/js/section-management.js`, `static/js/startupShell.js`, `static/js/init.js`, `static/js/modalManager.js`, `static/js/modalVisibility.js`, `static/js/tileManager.js`, `static/js/modalSnap.js`, `static/js/windowDrag.js`, `static/js/windowResize.js`, `static/js/toolWindowZOrder.js`, `static/js/ui_visibility.js`, `static/js/settings/*`, `static/app.js`.
+> Source anchors verified at `dev` (`d704b94`): `static/index.html`, `static/login.html`, `static/js/sidebar-layout.js`, `static/js/section-management.js`, `static/js/startupShell.js`, `static/js/init.js`, `static/js/modalManager.js`, `static/js/modalVisibility.js`, `static/js/tileManager.js`, `static/js/modalSnap.js`, `static/js/windowDrag.js`, `static/js/windowResize.js`, `static/js/toolWindowZOrder.js`, `static/js/ui_visibility.js`, `static/js/settings/*`, `static/app.js`.
 
 ---
 
@@ -11,8 +11,8 @@
 Served by `app.py:1101-1147` (`serve_html_with_nonce`, injecting `{{CSP_NONCE}}`) for `/` and 8 tool deep-link routes (`/notes`, `/calendar`, `/cookbook`, `/email`, `/memory`, `/gallery`, `/tasks`, `/library`).
 
 **`<head>` Boot Sequence (`index.html:3-284`):**
-1. **Viewport & PWA meta (`L4-16`):** `viewport-fit=cover, interactive-widget=resizes-content`, inline SVG boat favicon, `/static/manifest.json`, `theme-color=#282c34`, `format-detection` disabled.
-2. **Pre-Paint Anti-FOUC Script #1 (`L17-115`):** Synchronously reads `localStorage['odysseus-theme']` to paint core + derived syntax + advanced CSS variables, `<meta name="theme-color">`, tinted favicon, `--font-family`, `:root.density-*`, and `body.bg-pattern-*`. Also applies pre-paint sidebar state on `<html>` (`ody-sidebar-mini`, `ody-sidebar-off`, and on `<=768px` `ody-mobile-startup-sidebar-hidden`) so neither the sidebar nor icon rail flashes on boot.
+1. **Viewport & PWA meta (`L4-16`):** `viewport-fit=cover, interactive-widget=resizes-content`, `<meta name="color-scheme" content="dark light">`, inline SVG boat favicon, `/static/manifest.json`, `theme-color=#282c34`, `format-detection` disabled.
+2. **Pre-Paint Anti-FOUC Script #1 (`L17-115`):** Synchronously reads `localStorage['odysseus-theme']` to paint core + derived syntax + advanced CSS variables, sync `document.documentElement.style.colorScheme` (`'dark'`/`'light'` from `bgL < 50`), `<meta name="theme-color">`, tinted favicon, `--font-family`, `:root.density-*`, and `body.bg-pattern-*`. Also applies pre-paint sidebar state on `<html>` (`ody-sidebar-mini`, `ody-sidebar-off`, and on `<=768px` `ody-mobile-startup-sidebar-hidden`) so neither the sidebar nor icon rail flashes on boot.
 3. **Pre-Paint Per-Route Manifest Script #2 (`L119-212`):** Detects deep-link paths (`/calendar`, `/notes`, `/cookbook`, `/email`, `/memory`, `/gallery`, `/tasks`, `/library`) and swaps favicon, `apple-touch-icon`, `document.title`, and a Blob-URL PWA manifest so "Add to Home Screen" captures the tool's own icon and `start_url`.
 4. **Deferred Vendor Globals (`L213-217`):** `highlight.min.js`, `diff.min.js`, `papaparse.min.js` *(KaTeX and Mermaid lazy-load on demand in `markdown.js`)*.
 5. **Inline Critical `<style>` (`L219-239`):** Self-hosted `Inter` `@font-face` + mobile startup sidebar hide rules.
@@ -26,6 +26,7 @@ Served by `app.py:1101-1147` (`serve_html_with_nonce`, injecting `{{CSP_NONCE}}`
 ```text
 <body> (display: flex; height: var(--app-height); overflow: hidden)
 ├── #app-loader                 Fixed boot veil (z: 99999); inert after 2 rAFs, removed post-hydration
+├── a.skip-link                 Skip-to-chat keyboard link (.a11y-visually-hidden until focus, z: 100000)
 ├── Static Tool Modals          #memory-modal, #theme-modal, #rename-session-modal, #cookbook-modal, #settings-modal
 ├── Mobile Chrome               #mobile-backdrop, #mobile-menu-btn, #hamburger-btn (fixed, z: 210)
 ├── #icon-rail                  48px collapsed rail (#rail-resize-handle, actions, #rail-chats/documents, 12 tools, #rail-settings)
@@ -35,7 +36,7 @@ Served by `app.py:1101-1147` (`serve_html_with_nonce`, injecting `{{CSP_NONCE}}`
 │   ├── .sidebar-inner          #sidebar-new-chat-btn, #sidebar-search-btn, #sessions-section, #email-section, #tools-section
 │   └── #sidebar-user-bar       #user-bar-profile, #user-bar-settings
 ├── [Optional] #doc-divider + #doc-editor-pane   True body flex sibling (swaps left/right with sidebar)
-├── main#chat-container         flex: 1; min-width: 0; vertical flex column
+├── main#chat-container[tabindex="-1"]   flex: 1; min-width: 0; vertical flex column (skip-link target)
 │   ├── .chat-top-bar           #incognito-indicator, .chat-meta-overlay (meta, cost, context pill, export)
 │   ├── #welcome-screen         Odysseus boat + wordmark + tip + #incognito-btn
 │   ├── #chat-history           role="log" aria-live="polite" (--chat-max: 800px)
@@ -44,7 +45,7 @@ Served by `app.py:1101-1147` (`serve_html_with_nonce`, injecting `{{CSP_NONCE}}`
 │   └── #custom-preset-modal    Nested modal
 ├── #scroll-bottom-btn          Fixed, tracked to .chat-input-bar via ResizeObserver
 ├── #search-overlay             Ctrl+K conversation search (z: 300)
-├── #toast                      Global status notification (role="status", z: 10070)
+├── #toast                      Global status notification (role="status", progressive popover="manual" + ariaNotify, z: 10070)
 └── Dynamic Tool Overlays       Appended to <body> on demand (Notes, Research, Calendar, Gallery, Email, Tasks, Compare, #minimized-dock)
 ```
 
@@ -56,7 +57,7 @@ Served by `app.py:1101-1147` (`serve_html_with_nonce`, injecting `{{CSP_NONCE}}`
 
 ### 1.2 Standalone Auth Template (`static/login.html`, 660 lines)
 
-Served at `/login` (`app.py:1154-1158`). Self-contained `<style>` mirroring `:root` defaults, hydrating theme + 13 advanced vars from `localStorage['odysseus-theme']` before paint, and lazily importing `theme.js` to animate one of 7 random background patterns behind a centered `360px` `.card` (`border-radius: 12px`, `padding-top: 15vh`). Uses the same boat SVG + gradient `Fira Code` wordmark, a WCAG-darkened red CTA (`color-mix(in srgb, var(--red) 78%, #000)`), and `createWhirlpool(16)` on submit. On success, prefetches `/api/sessions`, `/api/auth/features`, and `/api/auth/settings` into `sessionStorage` (`ody-prefetch-*`) before navigating to `/`.
+Served at `/login` (`app.py:1154-1158`). Includes `<meta name="color-scheme" content="dark light">`, self-contained `<style>` mirroring `:root` defaults, hydrating theme + 13 advanced vars from `localStorage['odysseus-theme']` before paint, and lazily importing `theme.js` to animate one of 7 random background patterns behind a centered `360px` `.card` (`border-radius: 12px`, `padding-top: 15vh`). `setMode()` toggles `#password` `autocomplete` between `new-password` (`setup`/`signup`) and `current-password` (login). Uses the same boat SVG + gradient `Fira Code` wordmark, a WCAG-darkened red CTA (`color-mix(in srgb, var(--red) 78%, #000)`), and `createWhirlpool(16)` on submit. On success, prefetches `/api/sessions`, `/api/auth/features`, and `/api/auth/settings` into `sessionStorage` (`ody-prefetch-*`) before navigating to `/`.
 
 ---
 
@@ -139,8 +140,8 @@ Never invent ad-hoc `z-index` values for new floating elements. Fit every layer 
 | `9000` | `#tile-ghost`, `#dock-trash-zone`, `.slash-autocomplete-popup` | `01-agent-chat.css:850, 993`, `17-research.css:1585` |
 | `9998–10030` | Lightboxes (`9998`), dragged sidebar section (`9999`), `.tour-halo` / `.tour-hint` (`10000–10002`), mobile peeled dock chips (`10020` rest / `10030` drag) | `modalManager.js`, `01-agent-chat.css` |
 | `max(topToolWindowZ, 10030) + 1` | **Dynamic Body-Portaled Popovers (`topPortalZ()`, `toolWindowZOrder.js:35-46`)** — **mandatory** for any body-portaled dropdown/menu launched from inside a modal so it never sinks behind high-z windows. | `toolWindowZOrder.js:35-46` |
-| `10070` | Global `#toast` notification bar | `01-agent-chat.css:4857` |
-| `99999 !important` | `#app-loader`, `#styled-confirm-overlay`, `#styled-prompt-overlay`, critical attachment/delete confirmations | `index.html:287`, `01-agent-chat.css:6453` |
+| `10070` | Global `#toast` notification bar (progressive `popover="manual"` + `ariaNotify()` promotes into top layer when supported) | `01-agent-chat.css`, `ui.js` |
+| `99999 !important` | `#app-loader`, `.skip-link:focus` (`100000`), critical attachment/delete confirmations, and non-native fallback for `#styled-confirm-overlay` / `#styled-prompt-overlay` (native `<dialog>` uses browser top layer via `showModal()` and `closedby="any"`) | `index.html`, `00-tokens.css`, `01-agent-chat.css` |
 | `1000000+` | Celebratory `.confetti-piece` (`1000000`), Image Editor `.ge-brush-cursor` (`2147483647`) | `02-compare.css:1324`, `13-image-editor.css:6399` |
 
 ---

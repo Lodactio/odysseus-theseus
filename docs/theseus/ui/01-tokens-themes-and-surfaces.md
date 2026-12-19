@@ -1,6 +1,6 @@
 # 01 — Tokens, Themes, Typography & Surface Grammar
 
-> Source anchors verified at `dev` (`a36dcc8`): `static/css/00-tokens.css`, `static/js/theme.js`, `static/js/bgEffectClock.js`, `static/js/colorPicker.js`, `static/js/settings/appearance.js`, `static/index.html`, `static/login.html`, `src/theme_palette.py`.
+> Source anchors verified at `dev` (`d704b94`): `static/css/00-tokens.css`, `static/js/theme.js`, `static/js/bgEffectClock.js`, `static/js/colorPicker.js`, `static/js/settings/appearance.js`, `static/index.html`, `static/login.html`, `src/theme_palette.py`.
 
 ---
 

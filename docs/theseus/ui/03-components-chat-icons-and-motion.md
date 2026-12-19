@@ -1,6 +1,6 @@
 # 03 — Components, Chat/Agent UI, Iconography & Motion Language
 
-> Source anchors verified at `dev` (`a36dcc8`): `static/css/01-agent-chat.css`, `02-compare.css`, `03-agent-chat.css`, `06-admin-settings.css`, `11-tasks.css`, `17-research.css`, `static/js/ui.js`, `chatRenderer.js`, `streamingRenderer.js`, `streamingSegmenter.js`, `spinner.js`, `researchSynapse.js`, `modelPicker.js`, `slashAutocomplete.js`, `escMenuStack.js`, `langIcons.js`, `searchProviderIcons.js`, `providers.js`, `frontend/src/shared/actionMenuOrder.js`.
+> Source anchors verified at `dev` (`d704b94`): `static/css/01-agent-chat.css`, `02-compare.css`, `03-agent-chat.css`, `06-admin-settings.css`, `11-tasks.css`, `17-research.css`, `static/js/ui.js`, `chatRenderer.js`, `streamingRenderer.js`, `streamingSegmenter.js`, `spinner.js`, `researchSynapse.js`, `modelPicker.js`, `slashAutocomplete.js`, `escMenuStack.js`, `langIcons.js`, `searchProviderIcons.js`, `providers.js`, `frontend/src/shared/actionMenuOrder.js`.
 
 ---
 
@@ -146,7 +146,7 @@ Every new UI icon should follow these exact attributes (no external icon-font CD
 | **Disclosure / Sheet** | `250ms–300ms` | `ease` / `cubic-bezier(0.22, 1, 0.36, 1)` | Thinking accordion, message entrance (`msg-enter`), mobile bottom sheets (`cubic-bezier(0.2, 0.9, 0.3, 1.05)` snap-back) |
 | **Toast Slide** | `350ms` opacity / `450ms` transform | `cubic-bezier(0.22, 1, 0.36, 1)` | `#toast` asymmetric enter/exit |
 
-**Global `@keyframes` Rule:** All **168** `@keyframes` across the 21 CSS files share one flat global namespace, strictly enforced by `tests/test_stylesheet_keyframe_uniqueness.py`. Prefix every new keyframe with its feature slug (e.g., `harness-panel-in`).
+**Global `@keyframes` Rule:** All **169** `@keyframes` across the 21 CSS files share one flat global namespace, strictly enforced by `tests/test_stylesheet_keyframe_uniqueness.py`. Prefix every new keyframe with its feature slug (e.g., `harness-panel-in`).
 
 ### 4.2 Streaming Smoothness Pattern
 

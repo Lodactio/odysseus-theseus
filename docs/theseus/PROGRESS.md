@@ -38,3 +38,13 @@ See [EXECUTION_PLAN.md](EXECUTION_PLAN.md) for the milestone roadmap. Current ph
 - Audit-only inventory of the backend Python at `a4b92894dbdb516a2c84cb97a64c2e4883a10204`: [phase-1-magic-begone/INVENTORY.md](validation/phase-1-magic-begone/INVENTORY.md), reproducible with the read-only scanner beside it. Tests, frontend, scripts and vendored code are out of scope.
 - Highest-priority findings: two `LLMConfig` classes with conflicting defaults, duplicated default/fallback values, inconsistent truthy-flag parsing, and provider timeouts outside `LLMConfig`.
 - No application source changed. No tests run; Phase 0 parity qualification remains open.
+
+## 2026-12-19 — UI design language guide & modern web standards modernization
+
+- Merged [PR #28](https://github.com/Lodactio/odysseus-theseus/pull/28) (commit `d704b94`) onto `dev`.
+- Added source-verified UI design language documentation under [ui/](ui/README.md) (6 documents) and path-scoped guardrails in [rules/ui-design-language.md](rules/ui-design-language.md).
+- Implemented the 3-tier modern web standards pass evaluated in [research/2026-12-19-modern-web-standards-evaluation.md](research/2026-12-19-modern-web-standards-evaluation.md):
+  - Modern Web Guidance `legacy-scan` findings dropped from `411 → 30` (`−92.7%`) in `static/` and `63 → 7` (`−88.9%`) in `frontend/src/` (all 7 remaining in `frontend/src/` are imported `isImeEvent(e)` calls).
+  - Added and published shared platform helpers `frontend/src/shared/platform/ime.js` and `frontend/src/shared/platform/sanitize.js`; precached in `static/sw.js` (`odysseus-v1205-pr40-editor-precache`).
+  - Re-baselined `tests/css_snapshot/baseline.json` (`digest 8719a81307abb2b7`) after confirming all 10 moved elements match intended `color-scheme`, `contrast-color()`, and `field-sizing` changes (`test_css_computed_style_snapshot.py` `18/18` passed).
+- Scope note: Phase 0 backend parity qualification and multi-harness architecture phases remain governed by [EXECUTION_PLAN.md](EXECUTION_PLAN.md).

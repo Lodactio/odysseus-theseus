@@ -10,6 +10,7 @@ This directory contains fork-specific engineering knowledge. Inherited Odysseus 
 | [PROGRESS.md](PROGRESS.md) | Milestones, outstanding work and evidence |
 | [decisions/](decisions/) | Architectural decisions and their rationale |
 | [ui/](ui/) | UI design language, templates, components, and implementation playbook |
+| [rules/](rules/INDEX.md) | Path-scoped engineering and UI guardrails |
 | [research/](research/) | Integration and technical research |
 | [validation/](validation/) | Baselines, regression evidence and validation reports |
 | [kase/](kase/) | Original KASE v1.0 companion documents; runtime skills in [../../.agents/skills/](../../.agents/skills/) |

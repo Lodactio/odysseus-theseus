@@ -143,6 +143,7 @@ src/        llm_core, agent_loop, agent_tools, agent_runtime, chat_processor, se
 routes/     chat, session, document, memory, model … endpoints
 services/   docs, memory, search, hwfit (Cookbook) …
 static/     index.html, app.js and js/ modules (front end)
+frontend/   source modules for shared/ and features/ (published into static/js/)
 mcp_servers/, integrations/, companion/   built-in MCP servers and add-ons
 ```
 
@@ -247,7 +248,15 @@ Everything below is merged on `dev`. Upstream features are unchanged unless list
 - Event reminders and iCalendar alarms map both ways. A CalDAV pull or ICS import turns the event's alarm into its reminder, and changing or clearing the reminder in Odysseus updates only that alarm on the server and in exports; the event's other alarms are kept. Reminder notes are linked to their event, so renaming an event no longer loses its reminder.
 - The CalDAV pull window (`caldav_sync_lookback_days`, `caldav_sync_lookahead_days`), the recurrence expansion cap (`calendar_rrule_expansion_limit`), the CalDAV connection-test timeout (`caldav_timeout_seconds`) and the quick-add parse call's timeout and answer budget (`calendar_event_parse_timeout_seconds`, `calendar_event_parse_max_tokens`) are settings; the defaults are the old fixed values.
 
+**Frontend web standards, accessibility and UI modernization** ([#28](https://github.com/Lodactio/odysseus-theseus/pull/28))
+- IME-safe Enter handling (`isImeEvent`) across chat, documents, notes, image editor and email inputs stops CJK/IME composition commits from submitting prematurely in Safari, Chrome and Firefox.
+- Dynamic `color-scheme` synchronization keeps native scrollbars and form controls aligned with the active dark or light theme; `login.html` switches `#password` autocomplete to `new-password` in setup/signup mode.
+- Accessibility upgrades: a Skip-to-chat keyboard link, Windows High Contrast (`forced-colors`) system-color token overrides (preserving color-picker swatches), `prefers-reduced-motion` guards for `perlin-flow`/`ascii-fireflies` and compare/gallery/cookbook/calendar animations, `:user-invalid` styling and dynamic `contrast-color()` button legibility.
+- Confirm and prompt modals (`styledConfirm`, `styledPrompt`) use native top-layer `<dialog>` (`showModal()`, `closedby="any"` with pointer-bounds fallback), and `#toast` progressively uses `popover="manual"` with `ariaNotify()` and focus-paused auto-dismiss.
+- Progressive `field-sizing: content` auto-growing textareas, `content-visibility: auto` list rendering isolation, standard CSS `mask` support (fixes Firefox accent sweeps), `text-decoration` link underlines, `sibling-index()` domino staggers, `interpolate-size: allow-keywords` disclosures, scroll-driven `.doc-tab-scroll` fade masks, `@layer theseus-base/components/overrides`, and a shared Sanitizer API / Trusted Types bridge wired into the email reader.
+
 **Behaviour changes to know when switching from upstream**
+- Primary accent buttons (send, confirm, admin add) use CSS `contrast-color()` where supported, choosing black or white text automatically for higher legibility against the active theme accent.
 - A webhook delivery that gets a server error, rate limit or timeout is sent again up to three times by default, so a receiver can see one message more than once (with the same `webhook-id`). Set `webhook_retry_max_attempts` to 0 for the old single attempt.
 - The fallback context window for models that report none is 32,768 tokens instead of 128,000. Raise "Context window when unknown" in Settings if your unreported models are larger.
 - Short calls and agent runs get more output room than before.
