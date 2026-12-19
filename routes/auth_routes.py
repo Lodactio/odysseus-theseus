@@ -1463,6 +1463,11 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
             "task_webhook_debounce_seconds": (0, 3600),
             "task_misfire_grace_seconds": (0, 31_536_000),  # 0 = no limit
             "reminder_catchup_minutes": (0, 10080),
+            "reminder_scan_interval_seconds": (10, 3600),
+            "reminder_receipt_retention_days": (1, 36_500),
+            "reminder_claim_timeout_seconds": (30, 86_400),
+            "reminder_synthesis_max_tokens": (16, 1_000_000),
+            "reminder_request_timeout_seconds": (1, 600),
             "task_webhook_payload_max_chars": (0, 1_048_576),
             "task_precheck_timeout_seconds": (1, 3600),
             "handoff_max_tokens": (1000, 1_000_000),

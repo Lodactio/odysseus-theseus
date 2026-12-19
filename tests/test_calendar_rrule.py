@@ -61,41 +61,75 @@ async def test_create_event_with_rrule_persists_recurrence():
         db.close()
 
 
-def test_event_dict_exposes_note_backed_calendar_reminder():
+def _legacy_reminder_setup(db, owner, *, content="- [ ] Take out trash — Mon Aug 31 08:00", reminder_minutes=None):
+    cal = CalendarCal(id="cal-" + uuid.uuid4().hex[:6], owner=owner, name="Personal")
+    ev = CalendarEvent(
+        uid="event-" + uuid.uuid4().hex[:6],
+        calendar_id=cal.id,
+        summary="Take out trash",
+        dtstart=datetime(2026, 8, 31, 8, 0),
+        dtend=datetime(2026, 8, 31, 8, 30),
+        all_day=False,
+        is_utc=True,
+        reminder_minutes=reminder_minutes,
+    )
+    note = Note(
+        id="note-" + uuid.uuid4().hex[:6],
+        owner=owner,
+        title="Calendar reminder: Take out trash",
+        content=content,
+        note_type="todo",
+        label="calendar",
+        due_date="2026-08-31T07:45:00Z",
+        source="calendar",
+        archived=False,
+    )
+    db.add_all([cal, ev, note])
+    db.commit()
+    return ev.uid, note.id
+
+
+def test_untouched_legacy_reminder_note_moves_onto_its_event():
     from routes.calendar_routes import _event_to_dict
 
     owner = "tester-" + uuid.uuid4().hex[:6]
     db = _TS()
     try:
-        cal = CalendarCal(id="cal-" + uuid.uuid4().hex[:6], owner=owner, name="Personal")
-        ev = CalendarEvent(
-            uid="event-" + uuid.uuid4().hex[:6],
-            calendar_id=cal.id,
-            summary="Take out trash",
-            dtstart=datetime(2026, 8, 31, 8, 0),
-            dtend=datetime(2026, 8, 31, 8, 30),
-            all_day=False,
-        )
-        note = Note(
-            id="note-" + uuid.uuid4().hex[:6],
-            owner=owner,
-            title="Calendar reminder: Take out trash",
-            items=json.dumps([{"text": "Take out trash — Mon Aug 31 08:00", "done": False}]),
-            note_type="todo",
-            label="calendar",
-            due_date="2026-08-31T07:45:00Z",
-            source="calendar",
-            archived=False,
-        )
-        db.add_all([cal, ev, note])
-        db.commit()
-
+        uid, note_id = _legacy_reminder_setup(db, owner)
+    finally:
+        db.close()
+    cdb._migrate_calendar_reminder_notes()
+    db = _TS()
+    try:
+        assert db.get(Note, note_id) is None, "the generated note is gone"
+        ev = db.get(CalendarEvent, uid)
+        assert ev.reminder_minutes == 15, "its offset is the event's reminder now"
         out = _event_to_dict(ev, db=db, owner=owner)
-
         assert out["has_reminder"] is True
-        assert out["reminder_note_id"] == note.id
-        assert out["reminder_due_date"] == "2026-08-31T07:45:00Z"
         assert out["reminder_minutes"] == 15
+        assert out["reminder_note_id"] is None
+    finally:
+        db.close()
+    # Nothing is left to do on the next start.
+    cdb._migrate_calendar_reminder_notes()
+
+
+def test_hand_edited_legacy_reminder_note_is_kept_as_a_plain_note():
+    owner = "tester-" + uuid.uuid4().hex[:6]
+    db = _TS()
+    try:
+        uid, note_id = _legacy_reminder_setup(
+            db, owner, content="- [ ] Take out trash — Mon Aug 31 08:00\nAlso the recycling bin.")
+    finally:
+        db.close()
+    cdb._migrate_calendar_reminder_notes()
+    db = _TS()
+    try:
+        note = db.get(Note, note_id)
+        assert note is not None, "the owner's own text is kept"
+        assert note.source == "note" and note.event_uid is None
+        assert note.due_date == "2026-08-31T07:45:00Z", "it still reminds on its own date"
+        assert db.get(CalendarEvent, uid).reminder_minutes is None, "no second reminder on the event"
     finally:
         db.close()
 

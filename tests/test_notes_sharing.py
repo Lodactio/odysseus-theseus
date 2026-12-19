@@ -7,6 +7,7 @@ REST routes (the Notes window); the tool refuses it, so the tool cases below
 grant access over REST and then drive the tool as the collaborator. Routes are driven through
 httpx.ASGITransport for the reasons given in tests/test_notes_fail_closed_auth.py.
 """
+from src.reminders import delivery as reminder_delivery
 import asyncio
 import contextlib
 import json
@@ -485,7 +486,7 @@ async def test_fire_reminder_stays_owner_only(env, monkeypatch):
     async def _no_dispatch(**kw):
         return {"ok": True}
 
-    monkeypatch.setattr(nr, "dispatch_reminder", _no_dispatch)
+    monkeypatch.setattr(reminder_delivery, "dispatch_reminder", _no_dispatch)
     r = await env.call("POST", "/api/notes/fire-reminder", user="bob", json={"note_id": "n1"})
     assert r.status_code == 404
 

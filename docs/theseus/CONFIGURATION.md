@@ -160,6 +160,11 @@ No Settings row yet: change it in `data/settings.json` or through `PUT /api/sett
 | Setting | Default | What it does |
 | --- | --- | --- |
 | `reminder_catchup_minutes` | 60 | How many minutes late the server still sends a note reminder it missed, for example because it was down at the due time (0 to 10080). 0 keeps the old 90-second window. Each occurrence is sent once. A repeating reminder that is later than this skips to its next occurrence without being sent. |
+| `reminder_scan_interval_seconds` | 60 | How often the shared reminder service scans for due reminders: notes, calendar events and email reply reminders (10 to 3600). A reminder due between two scans goes out on the earlier one. |
+| `reminder_receipt_retention_days` | 30 | Days a delivered calendar or email reminder's receipt is kept (1 to 36500). A receipt is what stops the same occurrence going out twice. |
+| `reminder_claim_timeout_seconds` | 900 | How long a reminder that started sending but never confirmed (the server stopped mid-send) waits before another scan may send it (30 to 86400). |
+| `reminder_synthesis_max_tokens` | 200 | Output budget of the optional AI rewrite of a reminder (`reminder_llm_synthesis`), in tokens (16 to 1000000). Raise it for reasoning models that spend tokens before they answer. |
+| `reminder_request_timeout_seconds` | 10 | Timeout for sending a reminder to ntfy or a webhook (1 to 600). |
 
 A reminder's time is read in the time zone of the browser that set it. Notes saved before this change use the owner's personal-assistant time zone if one is set, otherwise the server's zone as before. The server moves a repeating reminder to its next occurrence once it has sent it, so repeats keep going with no browser tab open.
 

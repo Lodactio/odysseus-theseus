@@ -245,8 +245,13 @@ Everything below is merged on `dev`. Upstream features are unchanged unless list
 - Reordering notes is one database update, capped at 5,000 ids per request.
 
 **Calendar: two-way reminders and calendar limits as settings**
-- Event reminders and iCalendar alarms map both ways. A CalDAV pull or ICS import turns the event's alarm into its reminder, and changing or clearing the reminder in Odysseus updates only that alarm on the server and in exports; the event's other alarms are kept. Reminder notes are linked to their event, so renaming an event no longer loses its reminder.
+- Event reminders and iCalendar alarms map both ways. A CalDAV pull or ICS import turns the event's alarm into its reminder, and changing or clearing the reminder in Odysseus updates only that alarm on the server and in exports; the event's other alarms are kept.
 - The CalDAV pull window (`caldav_sync_lookback_days`, `caldav_sync_lookahead_days`), the recurrence expansion cap (`calendar_rrule_expansion_limit`), the CalDAV connection-test timeout (`caldav_timeout_seconds`) and the quick-add parse call's timeout and answer budget (`calendar_event_parse_timeout_seconds`, `calendar_event_parse_max_tokens`) are settings; the defaults are the old fixed values.
+
+**Shared reminders: calendar and email reminders without notes**
+- Calendar, email and notes remind through one shared reminder service (`src/reminders/`), and each app keeps its own data. A calendar reminder is the event's own reminder setting: no note is written, and every occurrence of a recurring event reminds, with only the next one scheduled. Email "remind me to reply" is stored on the message, goes out once, and is skipped if you have already answered; "make a task" turns a message into a todo note when you want one. Each reminder is claimed in a delivery receipt before it is sent, so it goes out once across scans and processes, and a failed send is retried.
+- `GET /api/reminders/upcoming` lists your calendar and email reminders for the next days. `GET`/`POST /api/email/reminders`, `DELETE /api/email/reminders/{id}` and `POST /api/email/task-from-message` manage reply reminders.
+- New settings: `reminder_scan_interval_seconds`, `reminder_receipt_retention_days`, `reminder_claim_timeout_seconds`, and the formerly fixed `reminder_synthesis_max_tokens` and `reminder_request_timeout_seconds`.
 
 **Frontend web standards, accessibility and UI modernization** ([#28](https://github.com/Lodactio/odysseus-theseus/pull/28))
 - IME-safe Enter handling (`isImeEvent`) across chat, documents, notes, image editor and email inputs stops CJK/IME composition commits from submitting prematurely in Safari, Chrome and Firefox.
@@ -256,6 +261,7 @@ Everything below is merged on `dev`. Upstream features are unchanged unless list
 - Progressive `field-sizing: content` auto-growing textareas, `content-visibility: auto` list rendering isolation, standard CSS `mask` support (fixes Firefox accent sweeps), `text-decoration` link underlines, `sibling-index()` domino staggers, `interpolate-size: allow-keywords` disclosures, scroll-driven `.doc-tab-scroll` fade masks, `@layer theseus-base/components/overrides`, and a shared Sanitizer API / Trusted Types bridge wired into the email reader.
 
 **Behaviour changes to know when switching from upstream**
+- On first start, calendar reminder notes the app made for you become the event's own reminder and the notes are deleted. A reminder note you edited by hand is kept as an ordinary note with its own due date.
 - Primary accent buttons (send, confirm, admin add) use CSS `contrast-color()` where supported, choosing black or white text automatically for higher legibility against the active theme accent.
 - A webhook delivery that gets a server error, rate limit or timeout is sent again up to three times by default, so a receiver can see one message more than once (with the same `webhook-id`). Set `webhook_retry_max_attempts` to 0 for the old single attempt.
 - The fallback context window for models that report none is 32,768 tokens instead of 128,000. Raise "Context window when unknown" in Settings if your unreported models are larger.

@@ -18,7 +18,8 @@ def scan(tmp_path, monkeypatch):
     import core.auth as auth_mod
     import src.owner_identity as owner_identity
     from core import database
-    from routes import note_routes
+    from routes import note_routes  # noqa: F401
+    from src.reminders import delivery as reminder_delivery
     from src import builtin_actions, settings
 
     mode = SimpleNamespace(configured=True, disabled=False)
@@ -35,7 +36,7 @@ def scan(tmp_path, monkeypatch):
 
     monkeypatch.setattr(auth_mod, "AuthManager", _Auth)
     monkeypatch.setattr(owner_identity, "auth_disabled", lambda: mode.disabled)
-    monkeypatch.setattr(note_routes, "dispatch_reminder", dispatch)
+    monkeypatch.setattr(reminder_delivery, "dispatch_reminder", dispatch)
     monkeypatch.setattr(settings, "load_settings", lambda: {"reminder_channel": "browser"})
     monkeypatch.setattr(builtin_actions, "DATA_DIR", str(tmp_path))
     due = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S") + "Z"

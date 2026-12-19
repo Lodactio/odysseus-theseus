@@ -7,6 +7,7 @@ and webhook reminders fired hours off; it only fired within ±90 s, so a
 reminder due while it was down was lost; and only the browser advanced a
 repeating reminder, so with no tab open it fired once and stopped.
 """
+from src.reminders import delivery as reminder_delivery
 import contextlib
 import datetime
 import time
@@ -94,8 +95,8 @@ def scan(tmp_path, monkeypatch, utc_server):
     # The real dispatcher, so its delivery receipts take part; the in-app
     # notification queue records what was sent.
     queue = SimpleNamespace(add_notification=lambda **kw: sent.append(kw["task_id"].removeprefix("reminder-")))
-    monkeypatch.setattr(note_routes, "_scheduler_ref", queue)
-    monkeypatch.setattr(note_routes, "DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(reminder_delivery, "_scheduler_ref", queue)
+    monkeypatch.setattr(reminder_delivery, "DATA_DIR", str(tmp_path))
     monkeypatch.setattr(settings, "load_settings", lambda: config)
     monkeypatch.setattr(builtin_actions, "DATA_DIR", str(tmp_path))
     monkeypatch.setattr(datetime, "datetime", Clock)
@@ -174,7 +175,7 @@ async def test_repeating_reminder_advances_on_the_server_after_delivery(scan):
 async def test_failed_delivery_does_not_advance(scan, monkeypatch):
     from routes import note_routes
 
-    monkeypatch.setattr(note_routes, "_scheduler_ref", None)  # nothing can deliver
+    monkeypatch.setattr(reminder_delivery, "_scheduler_ref", None)  # nothing can deliver
     scan.add("daily", "2026-10-07T09:00", due_tz="America/New_York", repeat="daily")
     await scan.run()
     assert scan.row("daily").due_date == "2026-10-07T09:00"

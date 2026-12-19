@@ -5,6 +5,7 @@ keeps the independent attachment contract for old writers.
 Driven through httpx.ASGITransport for the reasons given in
 tests/test_notes_fail_closed_auth.py.
 """
+from src.reminders import delivery as reminder_delivery
 import asyncio
 import datetime
 import json
@@ -422,7 +423,7 @@ async def test_ping_scanner_reminder_lists_pending_task_lines(notes, monkeypatch
 
     monkeypatch.setattr(settings, "load_settings", lambda: {"reminder_channel": "browser"})
     monkeypatch.setattr(builtin_actions, "DATA_DIR", str(tmp_path))
-    monkeypatch.setattr(nr, "dispatch_reminder", capture)
+    monkeypatch.setattr(reminder_delivery, "dispatch_reminder", capture)
     monkeypatch.setattr(datetime, "datetime", Clock)
     notes.seed("n", title="Groceries", due_date=instant.isoformat(),
                content="Before 6pm\n- [x] milk\n- [ ] eggs\n```\n- [ ] sample\n```")
@@ -453,7 +454,7 @@ async def test_ping_scanner_never_pings_a_collaborator(notes, monkeypatch, tmp_p
 
     monkeypatch.setattr(settings, "load_settings", lambda: {"reminder_channel": "browser"})
     monkeypatch.setattr(builtin_actions, "DATA_DIR", str(tmp_path))
-    monkeypatch.setattr(nr, "dispatch_reminder", capture)
+    monkeypatch.setattr(reminder_delivery, "dispatch_reminder", capture)
     monkeypatch.setattr(datetime, "datetime", Clock)
     notes.seed("n", owner="alice", title="Shared trip", due_date=instant.isoformat(), content="- [ ] tent")
     with notes.factory() as db:
@@ -496,36 +497,32 @@ def test_reminder_text_folds_unmigrated_columns():
     assert "Pack" in body and "- tent" in body
 
 
-def test_calendar_reminder_writer_uses_task_lines(notes):
+def test_calendar_reminders_write_no_notes(notes):
+    """An event reminder is the event's own (reminder_minutes), delivered by
+    the shared reminder service: neither the routes nor the agent tool write
+    a note for it."""
     from routes.calendar_routes import _create_calendar_reminder_for_event
+    from src.tools.calendar import do_manage_calendar
 
     ev = SimpleNamespace(
-        summary="Dentist", location="Main St", all_day=False, is_utc=False,
-        dtstart=datetime.datetime.now() + datetime.timedelta(days=2),
+        uid="ev-1", summary="Dentist", location="Main St", all_day=False, is_utc=False, rrule="",
+        dtstart=datetime.datetime.now() + datetime.timedelta(days=2), reminder_minutes=None,
     )
     with notes.factory() as db:
         out = _create_calendar_reminder_for_event(db, "alice", ev, 30)
         db.commit()
-    stored = notes.row(out["note_id"])
-    assert stored.items is None
-    assert stored.content.startswith("- [ ] Dentist @ Main St — ")
+    assert out == {"note_id": None, "minutes": 30, "skipped_reason": None}
+    assert ev.reminder_minutes == 30
 
-
-
-def test_calendar_tool_reminder_writer_uses_task_lines(notes):
-    from src.tools.calendar import do_manage_calendar
-
-    out = asyncio.run(do_manage_calendar(json.dumps({
+    made = asyncio.run(do_manage_calendar(json.dumps({
         "action": "create_event", "summary": "Dentist", "location": "Main St",
         "dtstart": "2030-01-01T10:00:00", "reminder_minutes": 30,
     }), owner="alice"))
-    assert out.get("exit_code") == 0, out
-    stored = notes.row(out["reminder_note_id"])
-    assert stored.items is None
-    assert stored.content.startswith("- [ ] Dentist @ Main St — ")
-    listed = asyncio.run(notes.call("GET", f"/api/notes/{stored.id}")).json()
-    assert [i["text"] for i in listed["items"]] == [stored.content[len("- [ ] "):]]
-    assert listed["note_type"] == "checklist"
+    assert made.get("exit_code") == 0, made
+    assert made["has_reminder"] and made["reminder_minutes"] == 30 and made["reminder_note_id"] is None
+    from core.database import Note
+    with notes.factory() as db:
+        assert db.query(Note).filter(Note.source == "calendar").count() == 0
 
 
 def test_daily_brief_lists_open_tasks_from_any_note_with_task_lines(notes, monkeypatch):

@@ -20,7 +20,7 @@ from tests.helpers.sqlite_db import make_temp_sqlite
 clear_fake_database_modules()
 
 import core.database as cdb
-from core.database import Note
+from core.database import CalendarEvent, Note
 
 _TS, _ENGINE, _TMPDB = make_temp_sqlite(cdb.Base.metadata)
 
@@ -61,18 +61,15 @@ async def test_reminder_minutes_accepts_abbreviations(reminder, expected):
     res = await _create_with_reminder(reminder, owner)
     assert res.get("exit_code") == 0, res
     assert f"reminder {expected} min before" in res.get("response", ""), res
-    assert res.get("reminder_note_id"), res
+    assert res.get("has_reminder"), res
     assert res.get("reminder_minutes") == expected, res
     assert res.get("dtstart") == "2030-01-01T10:00:00", res
 
     db = _TS()
     try:
-        note = (
-            db.query(Note)
-            .filter(Note.owner == owner, Note.title == "Calendar reminder: Dentist")
-            .first()
-        )
-        assert note is not None, "reminder note should have been created"
+        # The reminder is the event's own: no note is written for it.
+        assert db.get(CalendarEvent, res["uid"]).reminder_minutes == expected
+        assert db.query(Note).filter(Note.owner == owner).count() == 0
     finally:
         db.close()
 
@@ -109,18 +106,14 @@ async def test_update_event_can_add_reminder_after_creation():
     }), owner=owner)
     assert updated.get("exit_code") == 0, updated
     assert "reminder set 15 min before" in updated.get("response", ""), updated
-    assert updated.get("reminder_note_id")
+    assert updated.get("has_reminder")
     assert updated.get("reminder_minutes") == 15, updated
     assert updated.get("dtstart") == "2030-03-01T15:00:00", updated
 
     db = _TS()
     try:
-        note = (
-            db.query(Note)
-            .filter(Note.owner == owner, Note.title == "Calendar reminder: Kindergarten pickup")
-            .first()
-        )
-        assert note is not None, "update_event should create the reminder note"
+        assert db.get(CalendarEvent, created["uid"]).reminder_minutes == 15
+        assert db.query(Note).filter(Note.owner == owner).count() == 0, "no reminder note"
     finally:
         db.close()
 

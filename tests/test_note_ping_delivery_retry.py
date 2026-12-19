@@ -1,4 +1,5 @@
 """Background note reminders retry failed primary delivery without losing receipts."""
+from src.reminders import delivery as reminder_delivery
 import datetime
 import json
 from types import SimpleNamespace
@@ -34,8 +35,8 @@ def reminder_scan(tmp_path, monkeypatch):
     monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: real_client(**{**kw, "transport": httpx.MockTransport(deliver)}))
     monkeypatch.setattr(settings, "load_settings", lambda: channel)
     monkeypatch.setattr(integrations, "load_integrations", lambda: [{"id": "audit", "preset": "ntfy", "base_url": "https://reminder.example.test", "enabled": True}])
-    monkeypatch.setattr(note_routes, "_scheduler_ref", SimpleNamespace(add_notification=lambda **kw: notices.append(kw)))
-    monkeypatch.setattr(note_routes, "DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(reminder_delivery, "_scheduler_ref", SimpleNamespace(add_notification=lambda **kw: notices.append(kw)))
+    monkeypatch.setattr(reminder_delivery, "DATA_DIR", str(tmp_path))
     monkeypatch.setattr(builtin_actions, "DATA_DIR", str(tmp_path))
     monkeypatch.setattr(datetime, "datetime", Clock)
     monkeypatch.setattr("src.url_safety.check_outbound_url", lambda *a, **kw: (True, ""))
@@ -100,7 +101,7 @@ async def test_total_delivery_failure_does_not_checkpoint(reminder_scan, monkeyp
     from routes import note_routes
     from src.builtin_actions import TaskNoop
     scan = reminder_scan
-    monkeypatch.setattr(note_routes, "_scheduler_ref", None)
+    monkeypatch.setattr(reminder_delivery, "_scheduler_ref", None)
     with pytest.raises(TaskNoop):
         await scan.scan()
     assert "note-1" not in json.loads(scan.path.read_text())

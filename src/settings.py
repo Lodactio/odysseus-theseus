@@ -391,6 +391,14 @@ DEFAULT_SETTINGS = {
     # server was down or busy at the due time). 0 keeps the 90-second window.
     # Each occurrence is sent once (src/builtin_actions.action_ping_notes).
     "reminder_catchup_minutes": 60,
+    # The shared reminder service (src/reminders/): how often it scans, how
+    # long delivery receipts are kept, how long an unconfirmed claim blocks a
+    # retry, the AI rewrite's output budget, and the ntfy/webhook timeout.
+    "reminder_scan_interval_seconds": 60,
+    "reminder_receipt_retention_days": 30,
+    "reminder_claim_timeout_seconds": 900,
+    "reminder_synthesis_max_tokens": 200,
+    "reminder_request_timeout_seconds": 10,
     # Generic outbound webhook channel: pick any saved Integration as the
     # target and supply a JSON payload template. Use {{title}} and {{message}}
     # as placeholders — they are JSON-escaped before substitution, so the

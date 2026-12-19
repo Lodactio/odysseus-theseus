@@ -40,9 +40,8 @@ _MAX_PENDING_NOTIFICATIONS = 50
 # Background loops: startup delay and interval.
 _SCHEDULER_START_DELAY_SECONDS = 10
 _NOTE_PINGS_START_DELAY_SECONDS = 30
-_NOTE_PINGS_INTERVAL_SECONDS = 60  # 1 min
-_EVENT_PINGS_START_DELAY_SECONDS = 90
-_EVENT_PINGS_INTERVAL_SECONDS = 600  # 10 min
+# Housekeeping cadence for reminder receipts (retention is a setting).
+_REMINDER_PRUNE_INTERVAL_SECONDS = 3600
 # Background-means-background watcher while a task action runs.
 _FOREGROUND_GATE_GRACE_SECONDS = 0.1
 _FOREGROUND_POLL_SECONDS = 0.25
@@ -996,10 +995,9 @@ class TaskScheduler:
         # infra (no LLM), shouldn't clutter the Tasks UI, fires on its own
         # cadence inside the scheduler process.
         #
-        # Calendar event reminders are represented as Notes by the calendar UI,
-        # so the Notes scanner is the single reminder dispatch path. Running the
-        # old event scanner too caused duplicate emails/notifications for the
-        # same calendar event.
+        # One loop runs the shared reminder service (src/reminders/scheduler.py):
+        # the notes scanner, then every provider (calendar events, email reply
+        # reminders), each owner in turn.
         self._note_pings_task = asyncio.create_task(self._note_pings_loop())
         logger.info(f"Task scheduler started (concurrency cap: {self._concurrency_cap})")
         # Audit clusters: show any minute-of-day where >1 active scheduled
@@ -1038,7 +1036,7 @@ class TaskScheduler:
                 await self._task
             except asyncio.CancelledError:
                 pass
-        for attr in ("_note_pings_task", "_event_pings_task"):
+        for attr in ("_note_pings_task",):
             t = getattr(self, attr, None)
             if t:
                 t.cancel()
@@ -1047,52 +1045,34 @@ class TaskScheduler:
         logger.info("Task scheduler stopped")
 
     async def _note_pings_loop(self):
-        """Built-in note-due scanner — ticks every 60s inside the scheduler.
-        Pure infra (no LLM), doesn't surface in the Tasks UI. Iterates
-        per-owner so cache pruning in `action_ping_notes` (which removes
-        cache entries for notes not in the current scan's seen_ids) doesn't
-        cross-delete other users' entries (review C4).
+        """The shared reminder scan (src/reminders/scheduler.py), every
+        `reminder_scan_interval_seconds`. Pure infra (no LLM), not a user
+        task. Iterates per owner so each account's reminders go through its
+        own channel and the notes scanner's per-owner receipts are not
+        pruned across accounts (review C4). Receipts are pruned hourly.
         """
         await asyncio.sleep(_NOTE_PINGS_START_DELAY_SECONDS)
-        from src.builtin_actions import action_ping_notes, TaskNoop
+        from src.reminders import scheduler as reminder_scheduler
+        last_prune = 0.0
         while self._running:
             owners = self._known_task_owners()
             for ow in (owners or [""]):
                 try:
-                    await action_ping_notes(owner=ow)
-                except TaskNoop:
-                    pass
+                    await reminder_scheduler.run_scan(ow)
                 except Exception as e:
-                    logger.warning(f"ping_notes background scanner errored for owner={ow!r}: {e}")
-            await asyncio.sleep(_NOTE_PINGS_INTERVAL_SECONDS)
-
-    async def _event_pings_loop(self):
-        """Built-in calendar-event scanner — same recipe as note pings. Runs
-        every 10 min, fires reminders via dispatch_reminder. Not a user task.
-        Iterates per-owner so each user only gets their own calendar pings
-        (passing owner="" globally would email User B's events to User A's
-        configured SMTP "from" address — see review C3).
-        """
-        await asyncio.sleep(_EVENT_PINGS_START_DELAY_SECONDS)
-        from src.builtin_actions import action_ping_events, TaskNoop
-        while self._running:
-            owners = self._known_task_owners()
-            for ow in (owners or [""]):
-                try:
-                    await action_ping_events(owner=ow)
-                except TaskNoop:
-                    pass
-                except Exception as e:
-                    logger.warning(f"ping_events background scanner errored for owner={ow!r}: {e}")
-            await asyncio.sleep(_EVENT_PINGS_INTERVAL_SECONDS)
+                    logger.warning(f"reminder scan errored for owner={ow!r}: {e}")
+            now = time.monotonic()
+            if now - last_prune >= _REMINDER_PRUNE_INTERVAL_SECONDS:
+                last_prune = now
+                reminder_scheduler.prune_receipts()
+            await asyncio.sleep(reminder_scheduler.scan_interval_seconds())
 
     def _known_task_owners(self) -> list:
         """Distinct non-empty owners that background scanners should visit.
 
-        Scheduled tasks used to be the only owner source. Calendar reminders
-        are stored as Notes, though, so an account with due notes but no task
-        rows could get the browser reminder while the backend email/ntfy
-        scanner never ran for that owner.
+        Scheduled tasks used to be the only owner source. An account with
+        due notes, event reminders or email reply reminders but no task rows
+        must still be scanned, or its email/ntfy reminders would never go out.
         """
         from core.database import SessionLocal, ScheduledTask, Note
         db = SessionLocal()
@@ -1110,6 +1090,8 @@ class TaskScheduler:
             for r in note_q.all():
                 if r[0] and not _is_sft_fixture_owner(r[0]):
                     owners.add(r[0])
+            from src.reminders.scheduler import known_owners
+            owners.update(o for o in known_owners(db) if not _is_sft_fixture_owner(o))
             return sorted(owners)
         except Exception:
             return []

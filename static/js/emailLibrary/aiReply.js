@@ -392,10 +392,6 @@ function _promptEmailNote(em) {
 }
 
 async function _createEmailReplyReminder(em, dueDate, customText = '') {
-  const pad = n => String(n).padStart(2,'0');
-  const iso = dueDate
-    ? `${dueDate.getFullYear()}-${pad(dueDate.getMonth()+1)}-${pad(dueDate.getDate())}T${pad(dueDate.getHours())}:${pad(dueDate.getMinutes())}`
-    : null;
   const fullFrom = em.from || em.sender || '';
   // Extract just the first name from "First Last <email@x>" or fall back to email local part
   let from = 'someone';
@@ -409,21 +405,24 @@ async function _createEmailReplyReminder(em, dueDate, customText = '') {
   }
   const subject = em.subject || '(no subject)';
   const folder = state._libFolder || 'INBOX';
-  const deepLink = `${window.location.origin}/#email=${encodeURIComponent(folder)}:${em.uid}`;
-  const itemText = customText || `Reply to ${from}: ${subject}`;
-  const payload = {
-    title: `Reply: ${subject}`,
-    note_type: 'todo',
-    items: [
-      { text: itemText, checked: false },
-    ],
-    content: `Open email: ${deepLink}`,
-    label: 'email reminder',
-    source: 'email',
+  const accountId = em?.account_id || state._libAccountId || '';
+  const message = {
+    folder,
+    uid: em.uid != null ? String(em.uid) : null,
+    subject,
+    sender: fullFrom || from,
+    text: customText || `Reply to ${from}: ${subject}`,
+    account_id: accountId || null,
   };
-  if (iso) payload.due_date = iso;
+  const query = accountId ? `?account_id=${encodeURIComponent(accountId)}` : '';
+  // With a time, the reminder is stored on the message (no note). Without
+  // one, the user asked for a to-do to keep: make a task from the message.
+  const url = dueDate ? `${API_BASE}/api/email/reminders${query}` : `${API_BASE}/api/email/task-from-message${query}`;
+  const payload = dueDate
+    ? { ...message, remind_at: dueDate.toISOString(), message_id: em.message_id || em.messageId || null }
+    : message;
   try {
-    const res = await fetch(`${API_BASE}/api/notes`, {
+    const res = await fetch(url, {
       method: 'POST', credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
@@ -432,7 +431,7 @@ async function _createEmailReplyReminder(em, dueDate, customText = '') {
     const { showToast } = await import('../ui.js?v=20260916largetoolscroll1');
     if (dueDate) {
       const fmt = dueDate.toLocaleString([], { month:'short', day:'numeric', hour:'numeric', minute:'2-digit' });
-      showToast(`Todo reminder set for ${fmt}`);
+      showToast(`Reply reminder set for ${fmt}`);
     } else {
       showToast('Reply note saved');
     }

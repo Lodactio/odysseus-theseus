@@ -1768,11 +1768,6 @@ async def action_classify_events(owner: str, **kwargs) -> Tuple[str, bool]:
         return str(e), False
 
 
-async def action_ping_events(owner: str, **kwargs) -> Tuple[str, bool]:
-    """Calendar event reminders are now dispatched by Notes."""
-    raise TaskNoop("calendar event reminders are handled by Notes")
-
-
 async def action_extract_email_events(owner: str, **kwargs) -> Tuple[str, bool]:
     """Scan recent emails for booking confirmations / meetings / events
     and auto-add them to the calendar."""
@@ -2582,7 +2577,7 @@ async def action_ping_notes(owner: str, **kwargs) -> Tuple[str, bool]:
                 from core.notes_markdown import effective_content, reminder_body
                 body = reminder_body(effective_content(n.content, n.items, getattr(n, "image_url", None))) or title
                 try:
-                    from routes.note_routes import dispatch_reminder
+                    from src.reminders.delivery import dispatch_reminder
                     result = await dispatch_reminder(
                         title=title, note_body=body, note_id=n.id,
                         owner=n.owner or owner or "",
@@ -3369,7 +3364,7 @@ async def action_check_email_urgency(owner: str, **kwargs) -> Tuple[str, bool]:
         async def _dispatch_urgency_reminder(reminder_keys):
             # Call dispatch_reminder directly: a scheduler has no browser
             # session cookie with which to call the HTTP endpoint.
-            from routes.note_routes import dispatch_reminder
+            from src.reminders.delivery import dispatch_reminder
             title, body = _urgency_reminder_payload(reminder_keys)
             return await dispatch_reminder(
                 title=title,
@@ -3794,7 +3789,7 @@ BUILTIN_ACTIONS = {
     "extract_email_events": action_extract_email_events,
     "classify_events": action_classify_events,
     # ping_events removed from the user-facing registry. Calendar reminders
-    # are represented as Notes, so note pings are the single dispatch path.
+    # go through the shared reminder service (src/calendar_reminders.py).
     "daily_brief": action_daily_brief,
     "learn_sender_signatures": action_learn_sender_signatures,
     "ssh_command": action_ssh_command,

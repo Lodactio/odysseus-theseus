@@ -26,7 +26,8 @@ def _request(*, api_token=False, scopes=None, owner="alice", current_user=None):
     )
 
 
-# Exhaustive capability matrix for all 61 routes in routes/email/email_routes.py.
+# Exhaustive capability matrix for all 65 routes in routes/email/email_routes.py
+# (the 4 reply-reminder routes come from routes/email/email_reminder_routes.py).
 # Any new or modified route not listed here causes test_all_60_email_routes_explicitly_bound to fail.
 EXPECTED_EMAIL_ROUTE_DEPS = {
     ("GET", "/api/email/list"): email_helpers.require_email_read,
@@ -90,6 +91,10 @@ EXPECTED_EMAIL_ROUTE_DEPS = {
     ("POST", "/api/email/accounts/{account_id}/set-default"): email_helpers.require_email_browser_session,
     ("GET", "/api/email/oauth/google/authorize"): email_helpers.require_email_browser_session_owner,
     ("GET", "/api/email/oauth/google/callback"): None,  # HMAC state-verified redirect callback
+    ("POST", "/api/email/reminders"): email_helpers.require_email_browser_session_owner,
+    ("GET", "/api/email/reminders"): email_helpers.require_email_browser_session_owner,
+    ("DELETE", "/api/email/reminders/{reminder_id}"): email_helpers.require_email_browser_session_owner,
+    ("POST", "/api/email/task-from-message"): email_helpers.require_email_browser_session_owner,
 }
 
 
@@ -117,7 +122,7 @@ def test_all_60_email_routes_explicitly_bound(monkeypatch):
                     break
             observed[(method, route.path)] = owner_dep
 
-    assert len(observed) == 61
+    assert len(observed) == 65
     assert set(observed.keys()) == set(EXPECTED_EMAIL_ROUTE_DEPS.keys())
     for key, expected in EXPECTED_EMAIL_ROUTE_DEPS.items():
         assert observed[key] is expected, f"Mismatch for {key}: got {observed[key]}, expected {expected}"

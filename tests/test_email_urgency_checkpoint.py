@@ -1,3 +1,4 @@
+from src.reminders import delivery as reminder_delivery
 import asyncio
 import json
 import threading
@@ -492,7 +493,7 @@ async def test_action_dispatch_stays_on_app_loop_and_queues_browser_notification
         monkeypatch, tmp_path, ["acct-a"]
     )
     runtime["settings"]["reminder_llm_synthesis"] = True
-    monkeypatch.setattr(note_routes, "DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(reminder_delivery, "DATA_DIR", str(tmp_path))
     monkeypatch.setattr(
         endpoint_resolver,
         "resolve_endpoint",
@@ -543,7 +544,7 @@ async def test_action_dispatch_stays_on_app_loop_and_queues_browser_notification
         return original_add(*args, **kwargs)
 
     monkeypatch.setattr(scheduler, "add_notification", checked_add)
-    monkeypatch.setattr(note_routes, "_scheduler_ref", scheduler)
+    monkeypatch.setattr(reminder_delivery, "_scheduler_ref", scheduler)
 
     message, ok = await builtin_actions.action_check_email_urgency("alice")
 
@@ -590,7 +591,7 @@ async def test_action_cancellation_rolls_back_without_checkpoint(
             "webhook_sent": False,
         }
 
-    monkeypatch.setattr(note_routes, "dispatch_reminder", blocked_dispatch)
+    monkeypatch.setattr(reminder_delivery, "dispatch_reminder", blocked_dispatch)
     task = asyncio.create_task(
         builtin_actions.action_check_email_urgency("alice")
     )
@@ -640,7 +641,7 @@ async def test_first_scan_revalidates_account_deleted_before_registration(
             "webhook_sent": False,
         }
 
-    monkeypatch.setattr(note_routes, "dispatch_reminder", delivered)
+    monkeypatch.setattr(reminder_delivery, "dispatch_reminder", delivered)
     original_transaction = builtin_actions._run_email_urgency_state_transaction
 
     async def delete_before_registration(state_path, lock_db_path, operation):
@@ -693,7 +694,7 @@ async def test_first_scan_deleted_after_revalidation_is_fenced_by_cleanup_pass(
             "webhook_sent": False,
         }
 
-    monkeypatch.setattr(note_routes, "dispatch_reminder", delivered)
+    monkeypatch.setattr(reminder_delivery, "dispatch_reminder", delivered)
     original_transaction = builtin_actions._run_email_urgency_state_transaction
     scanned = asyncio.Event()
     release_scan = asyncio.Event()
@@ -770,7 +771,7 @@ def test_scan_keeps_registration_generation_when_cleanup_precedes_basis(
             "webhook_sent": False,
         }
 
-    monkeypatch.setattr(note_routes, "dispatch_reminder", delivered)
+    monkeypatch.setattr(reminder_delivery, "dispatch_reminder", delivered)
     verified_account_selected = threading.Event()
     release_verified_account = threading.Event()
     stale_query_count = 0
@@ -866,7 +867,7 @@ async def test_payload_empty_tombstone_fences_reenable_redelete_and_can_recover(
             "webhook_sent": False,
         }
 
-    monkeypatch.setattr(note_routes, "dispatch_reminder", delivered)
+    monkeypatch.setattr(reminder_delivery, "dispatch_reminder", delivered)
     await builtin_actions.action_check_email_urgency("alice")
     assert len(deliveries) == 1
 
@@ -987,7 +988,7 @@ async def test_stale_same_account_scan_cannot_override_newer_commit(
             "webhook_sent": False,
         }
 
-    monkeypatch.setattr(note_routes, "dispatch_reminder", delivered)
+    monkeypatch.setattr(reminder_delivery, "dispatch_reminder", delivered)
     original_transaction = builtin_actions._run_email_urgency_state_transaction
     stale_scan_ready = asyncio.Event()
     release_stale_scan = asyncio.Event()
@@ -1061,7 +1062,7 @@ async def test_mixed_stale_and_fresh_accounts_exclude_stale_rows_from_delivery(
             "webhook_sent": False,
         }
 
-    monkeypatch.setattr(note_routes, "dispatch_reminder", delivered)
+    monkeypatch.setattr(reminder_delivery, "dispatch_reminder", delivered)
     original_transaction = builtin_actions._run_email_urgency_state_transaction
     stale_scan_ready = asyncio.Event()
     release_stale_scan = asyncio.Event()
@@ -1131,7 +1132,7 @@ async def test_account_scoped_actions_merge_disjoint_checkpoints(
             "webhook_sent": False,
         }
 
-    monkeypatch.setattr(note_routes, "dispatch_reminder", delivered)
+    monkeypatch.setattr(reminder_delivery, "dispatch_reminder", delivered)
 
     await builtin_actions.action_check_email_urgency(
         "alice", prompt='{"account_id":"acct-a"}'
@@ -1176,7 +1177,7 @@ async def test_full_enumeration_retires_deleted_or_disabled_account(
             "webhook_sent": False,
         }
 
-    monkeypatch.setattr(note_routes, "dispatch_reminder", delivered)
+    monkeypatch.setattr(reminder_delivery, "dispatch_reminder", delivered)
     await builtin_actions.action_check_email_urgency("alice")
 
     # The production query returns only enabled, owner-visible accounts. A
@@ -1219,7 +1220,7 @@ async def test_zero_enabled_accounts_cleanup_precedes_model_resolution(
             "webhook_sent": False,
         }
 
-    monkeypatch.setattr(note_routes, "dispatch_reminder", delivered)
+    monkeypatch.setattr(reminder_delivery, "dispatch_reminder", delivered)
     await builtin_actions.action_check_email_urgency("alice")
     runtime["accounts"] = []
 
@@ -1271,7 +1272,7 @@ async def test_scoped_missing_account_retires_only_selected_payload(
             "webhook_sent": False,
         }
 
-    monkeypatch.setattr(note_routes, "dispatch_reminder", delivered)
+    monkeypatch.setattr(reminder_delivery, "dispatch_reminder", delivered)
     await builtin_actions.action_check_email_urgency("alice")
 
     # A production account-id filter returns no row when the selected account
@@ -1318,7 +1319,7 @@ async def test_failed_account_scan_preserves_checkpoint_until_recovery(
             "webhook_sent": False,
         }
 
-    monkeypatch.setattr(note_routes, "dispatch_reminder", delivered)
+    monkeypatch.setattr(reminder_delivery, "dispatch_reminder", delivered)
 
     await builtin_actions.action_check_email_urgency("alice")
     runtime["failures"] = {"acct-b"}
@@ -1364,7 +1365,7 @@ async def test_cached_flags_refresh_prunes_checkpoint_after_message_is_read(
             "webhook_sent": False,
         }
 
-    monkeypatch.setattr(note_routes, "dispatch_reminder", delivered)
+    monkeypatch.setattr(reminder_delivery, "dispatch_reminder", delivered)
     await builtin_actions.action_check_email_urgency("alice")
     runtime["seen_accounts"] = {"acct-a"}
     await builtin_actions.action_check_email_urgency("alice")
@@ -1395,7 +1396,7 @@ async def test_urgency_scan_connects_as_the_task_owner(monkeypatch, tmp_path):
     async def delivered(**_kwargs):
         return {"browser_sent": True, "email_sent": False, "ntfy_sent": False, "webhook_sent": False}
 
-    monkeypatch.setattr(note_routes, "dispatch_reminder", delivered)
+    monkeypatch.setattr(reminder_delivery, "dispatch_reminder", delivered)
     await builtin_actions.action_check_email_urgency("alice")
     assert owners == ["alice"]
 
@@ -1415,7 +1416,7 @@ async def test_urgency_scan_reads_flags_headers_and_body_over_imap(monkeypatch, 
         deliveries.append(kwargs["note_body"])
         return {"browser_sent": True, "email_sent": False, "ntfy_sent": False, "webhook_sent": False}
 
-    monkeypatch.setattr(note_routes, "dispatch_reminder", delivered)
+    monkeypatch.setattr(reminder_delivery, "dispatch_reminder", delivered)
     with FakeImapServer() as server:
         uid = server.add_message("INBOX", simple_message(
             "Server room flooding", sender="Facilities <ops@example.com>",

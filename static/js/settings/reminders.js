@@ -433,7 +433,7 @@ export async function initReminderSettings(modalEl, { canManage, restricted = ()
         // Persona picker is in a different scope (Reminders init), look it up
         // by id so we can pass whatever is currently selected on screen.
         const personaSel = el('set-reminder-llm-persona');
-        const res = await fetch('/api/notes/fire-reminder', {
+        const res = await fetch('/api/reminders/test', {
           method: 'POST',
           credentials: 'same-origin',
           headers: { 'Content-Type': 'application/json' },
