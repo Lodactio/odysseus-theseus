@@ -2434,7 +2434,8 @@ async def action_ping_notes(owner: str, **kwargs) -> Tuple[str, bool]:
     overdue, and whose occurrence hasn't been delivered through its configured
     channel yet. A naive `due_date` is read in the note's `due_tz` (else the
     owner's configured zone, else the server's). A repeating reminder moves to
-    its next occurrence here once delivered, or once it is too late to send.
+    its next occurrence here once delivered, or once it is too late to send,
+    unless it repeats from completion (then ticking its tasks moves it).
 
     Per-owner state: {note_id: {at, channel}}, with legacy timestamp support. Pruned
     on each run by dropping entries for notes that are gone/archived/replied.
@@ -2445,7 +2446,7 @@ async def action_ping_notes(owner: str, **kwargs) -> Tuple[str, bool]:
         from datetime import datetime as _dt, timezone as _tz, timedelta as _td
         from pathlib import Path as _P
         from core.database import SessionLocal as _SL, Note as _N
-        from core.note_reminders import advance_due, owner_zone, parse_due
+        from core.note_reminders import advance_due, owner_zone, parse_due, repeats_from_completion
         from src.settings import load_settings
 
         _settings = load_settings()
@@ -2521,7 +2522,11 @@ async def action_ping_notes(owner: str, **kwargs) -> Tuple[str, bool]:
 
             def _advance(n, zone):
                 """Move a repeating reminder on; a compare-and-swap on due_date,
-                so a browser advancing the same occurrence can't double-step."""
+                so a browser advancing the same occurrence can't double-step.
+                One that repeats from completion waits for its tasks instead
+                (core.note_reminders.complete_repeat)."""
+                if repeats_from_completion(n):
+                    return
                 nxt = advance_due(n.due_date, n.repeat, zone, now)
                 if not nxt:
                     return

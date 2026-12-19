@@ -198,3 +198,126 @@ def advance_due(value: Optional[str], repeat: Optional[str], zone_name: Optional
             return d.strftime(_DUE_FORMAT)
         d = _step(d, norm, hh, mm)
     return None
+
+
+# ---------------------------------------------------------------------------
+# Repeat from completion
+# ---------------------------------------------------------------------------
+
+# `Note.repeat_from`: `due` (or None, the default) steps a repeating reminder
+# on from its due date once it is delivered; `completion` waits until the
+# note's tasks are all ticked and steps on from that moment instead.
+REPEAT_FROM_DUE = "due"
+REPEAT_FROM_COMPLETION = "completion"
+REPEAT_FROM_VALUES = (REPEAT_FROM_DUE, REPEAT_FROM_COMPLETION)
+
+
+def normalize_repeat_from(value) -> Optional[str]:
+    """A stored ``repeat_from``: None for empty, else one of REPEAT_FROM_VALUES.
+
+    Raises ValueError for anything else, so a writer learns the value was
+    refused instead of it being stored and ignored.
+    """
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ValueError("repeat_from must be 'due' or 'completion'")
+    text = value.strip().lower()
+    if not text:
+        return None
+    if text not in REPEAT_FROM_VALUES:
+        raise ValueError("repeat_from must be 'due' or 'completion'")
+    return text
+
+
+def repeats_from_completion(note) -> bool:
+    """Whether a note's repeating reminder waits for completion."""
+    repeat = getattr(note, "repeat", None)
+    return (getattr(note, "repeat_from", None) == REPEAT_FROM_COMPLETION
+            and bool(repeat) and repeat != "none")
+
+
+def _read_wall(value: str, zone: Optional[tzinfo]) -> Optional[datetime]:
+    try:
+        text = value[:-1] + "+00:00" if value.endswith("Z") else value
+        wall = datetime.fromisoformat(text)
+    except (TypeError, ValueError):
+        return None
+    if wall.tzinfo is not None:
+        wall = wall.astimezone(zone) if zone is not None else wall.astimezone()
+        wall = wall.replace(tzinfo=None)
+    return wall
+
+
+def advance_from_completion(value: Optional[str], repeat: Optional[str], zone_name: Optional[str],
+                            completed: datetime) -> Optional[str]:
+    """Next due date of a repeat-from-completion reminder completed at ``completed``.
+
+    One step of the rule from the completion day (in ``zone_name``) at the
+    reminder's own time of day: daily is the next day, weekly the next such
+    weekday after the completion day, monthly the rule's day in the following
+    month, yearly a year on. Always after ``completed``. A date-only due stays
+    date-only; otherwise the result is '%Y-%m-%dT%H:%M' wall-clock text.
+    """
+    if not value or not repeat or repeat == "none":
+        return None
+    zone = _zone(zone_name)
+    wall = _read_wall(value, zone)
+    if wall is None:
+        return None
+    norm = normalize_repeat(repeat, wall)
+    if norm == "none":
+        return None
+    if completed.tzinfo is None:
+        completed = completed.replace(tzinfo=timezone.utc)
+    local = completed.astimezone(zone) if zone is not None else completed.astimezone()
+    hh, mm = wall.hour, wall.minute
+    d = _step(datetime(local.year, local.month, local.day, hh, mm), norm, hh, mm)
+    for _ in range(_ADVANCE_STEP_LIMIT):
+        if d is None:
+            return None
+        if _localize(d, zone) > completed:
+            return d.strftime("%Y-%m-%d" if "T" not in value else _DUE_FORMAT)
+        d = _step(d, norm, hh, mm)
+    return None
+
+
+def _all_done(content: Optional[str]) -> Optional[bool]:
+    """True when every task line is ticked, False with one open, None with no tasks."""
+    from core.notes_markdown import parse_task_lines
+    tasks = parse_task_lines(content)
+    if not tasks:
+        return None
+    return all(t["done"] for t in tasks)
+
+
+def tasks_open(note) -> bool:
+    """Whether the note, as loaded, has at least one open task (legacy items folded in)."""
+    from core.notes_markdown import effective_content
+    content = effective_content(getattr(note, "content", None), getattr(note, "items", None),
+                                getattr(note, "image_url", None))
+    return _all_done(content) is False
+
+
+def complete_repeat(db, note, was_open: bool, now: Optional[datetime] = None) -> Optional[str]:
+    """Advance a repeat-from-completion reminder whose last open task was just ticked.
+
+    ``was_open`` is :func:`tasks_open` read before the write. Sets
+    ``note.due_date`` (and ``due_tz``) on the loaded row, so the change is
+    committed by the caller's own compare-and-swap together with the tick:
+    a write that lost a race re-applies both or neither. The tasks stay as
+    ticked, as they do when any repeating reminder moves on. Returns the new
+    due date, or None when nothing moved.
+    """
+    if not was_open or not repeats_from_completion(note) or not note.due_date:
+        return None
+    if _all_done(note.content) is not True:
+        return None
+    zone_name = valid_zone(getattr(note, "due_tz", None)) or owner_zone(db, getattr(note, "owner", None))
+    nxt = advance_from_completion(note.due_date, note.repeat, zone_name,
+                                  now or datetime.now(timezone.utc))
+    if not nxt:
+        return None
+    note.due_date = nxt
+    note.due_tz = zone_name
+    return nxt

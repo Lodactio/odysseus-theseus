@@ -1117,6 +1117,7 @@ FUNCTION_TOOL_SCHEMAS = [
                     "pinned": {"type": "boolean", "description": "Pin the note to the top"},
                     "archived": {"type": "boolean", "description": "For update: archive/unarchive. For list: show archived notes when true."},
                     "due_date": {"type": "string", "description": "Reminder time. Accepts natural language ('tomorrow at 9am', '11pm today') or ISO 8601. Fires a notification at that time."},
+                    "repeat_from": {"type": "string", "enum": ["due", "completion"], "description": "Optional, for a repeating reminder: 'due' (default) moves it on from its due date once it fires; 'completion' waits until every checklist item is ticked and moves it on from then."},
                     "index": {"type": "integer", "description": "Required for toggle_item: 0-based checklist item index from get/view."},
                     "body_revision": {"type": "string", "description": "Required for toggle_item and recommended for update: copy the Body revision from get/view. On conflict, view again and verify the item before retrying."},
                     "done": {"type": "boolean", "description": "For toggle_item: target checked state; omit to toggle."},

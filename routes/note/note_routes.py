@@ -38,7 +38,13 @@ from core import notes_sharing as sharing
 from core.note_agent_scope import UNDO_FIELDS, agent_edit_view, parse_undo, snapshot, undo_available
 from core.note_tags import filter_by_tag
 from core import note_trash
-from core.note_reminders import valid_zone
+from core.note_reminders import (
+    complete_repeat,
+    normalize_repeat_from,
+    repeats_from_completion,
+    tasks_open,
+    valid_zone,
+)
 from core.note_versions import (
     SOURCE_RESTORE,
     SOURCE_USER,
@@ -120,6 +126,8 @@ class NoteCreate(BaseModel):
     image_url: Optional[str] = None
     gallery_id: Optional[str] = None
     repeat: Optional[str] = "none"
+    # "due" (default) or "completion": see core/note_reminders.py.
+    repeat_from: Optional[str] = None
     sort_order: Optional[int] = None
 
 
@@ -141,6 +149,7 @@ class NoteUpdate(BaseModel):
     image_url: Optional[str] = None
     gallery_id: Optional[str] = None
     repeat: Optional[str] = None
+    repeat_from: Optional[str] = None
     sort_order: Optional[int] = None
     agent_session_id: Optional[str] = None
     # Concurrency tokens; a body write must carry one (see update_note).
@@ -332,6 +341,7 @@ def _note_to_dict(note: Note, user: Optional[str] = None, shares=None, version_c
         "body_revision": note_body_revision(note),
         "gallery_id": getattr(note, "gallery_id", None),
         "repeat": note.repeat or "none",
+        "repeat_from": getattr(note, "repeat_from", None) or "due",
         "ai_classification": ai_cls,
         "ai_content_hash": getattr(note, "ai_content_hash", None),
         "agent_session_id": getattr(note, "agent_session_id", None),
@@ -982,6 +992,12 @@ def setup_note_routes(task_scheduler=None, upload_handler=None):
         except ValueError as exc:
             raise HTTPException(400, str(exc))
 
+    def _checked_repeat_from(value):
+        try:
+            return normalize_repeat_from(value)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc))
+
     def _is_admin_or_single_user(request: Request, user: str | None) -> bool:
         if user == INTERNAL_TOOL_USER:
             return True
@@ -1108,6 +1124,7 @@ def setup_note_routes(task_scheduler=None, upload_handler=None):
     def create_note(request: Request, body: NoteCreate):
         user = _owner(request)
         body.color = _checked_color(body.color)
+        repeat_from = _checked_repeat_from(body.repeat_from)
         # Checklist items and the legacy single image are written into the
         # markdown content. Keep the identity of a legacy attachment.
         content = body.content
@@ -1140,6 +1157,7 @@ def setup_note_routes(task_scheduler=None, upload_handler=None):
                 image_url=body.image_url if (body.image_url or "").strip() else None,
                 gallery_id=body.gallery_id,
                 repeat=body.repeat or "none",
+                repeat_from=repeat_from,
                 sort_order=body.sort_order if body.sort_order is not None else 0,
             )
             _reserve_new_note_uploads(db, user, set(), note)
@@ -1190,6 +1208,45 @@ def setup_note_routes(task_scheduler=None, upload_handler=None):
         finally:
             db.close()
 
+    # --- VTODO EXPORT (read-only) ---
+    # Declared before GET /{note_id} so the literal path is not taken as an id.
+    @router.get("/export.ics")
+    def export_notes_ics(request: Request):
+        """The caller's own live, unarchived notes with a due date, as VTODOs."""
+        from core.note_reminders import owner_zone
+        from core.note_vtodo import notes_calendar_text
+
+        user = _owner(request)
+        db = SessionLocal()
+        try:
+            q = db.query(Note).filter(note_trash.live_note(), Note.archived == False)  # noqa: E712
+            q = q.filter(Note.due_date.isnot(None), Note.due_date != "")
+            if user is not None:
+                q = q.filter(Note.owner == user)
+            notes = q.order_by(Note.created_at.asc()).all()
+            zones: Dict[str, Optional[str]] = {}
+
+            def zone_for(note):
+                if valid_zone(note.due_tz):
+                    return note.due_tz
+                key = note.owner or ""
+                if key not in zones:
+                    zones[key] = owner_zone(db, note.owner)
+                return zones[key]
+
+            text = notes_calendar_text(notes, zone_for)
+        finally:
+            db.close()
+        return Response(
+            content=text,
+            media_type="text/calendar",
+            headers={
+                "Content-Disposition": 'attachment; filename="notes.ics"',
+                "Cache-Control": "private, no-cache",
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
+
     @router.get("/{note_id}")
     def get_note(request: Request, note_id: str):
         user = _owner(request)
@@ -1224,6 +1281,8 @@ def setup_note_routes(task_scheduler=None, upload_handler=None):
         # owner-only check below goes by the fields a request names.
         if "color" in supplied:
             body.color = _checked_color(body.color)
+        if "repeat_from" in supplied:
+            body.repeat_from = _checked_repeat_from(body.repeat_from)
         # A write that lost a race is re-applied to the newer row when it has
         # no base: one with `body_revision` re-checks that the body is still
         # the one it saw. One with `base_updated_at` asked for exactly that
@@ -1286,6 +1345,7 @@ def setup_note_routes(task_scheduler=None, upload_handler=None):
             refs_before = _note_upload_refs(note)
             before = snapshot(note)
             sizes_before = sized_fields(note)
+            was_open = tasks_open(note)
             if body.title is not None:
                 note.title = body.title
             # Omitted fields preserve their values; explicit null clears the
@@ -1329,8 +1389,15 @@ def setup_note_routes(task_scheduler=None, upload_handler=None):
                 note.pinned = body.pinned
             if body.archived is not None:
                 note.archived = body.archived
-            if "due_date" in supplied and (
-                "base_due_date" not in supplied or (note.due_date or None) == (body.base_due_date or None)
+            if "repeat_from" in supplied:
+                note.repeat_from = body.repeat_from
+            # A browser advancing a reminder it fired names the date it
+            # steps from. One that waits for completion only moves when its
+            # tasks are done (below), so that advance is not applied; the
+            # answer carries the stored date for the browser to take.
+            browser_advance = "base_due_date" in supplied
+            if "due_date" in supplied and not (browser_advance and repeats_from_completion(note)) and (
+                not browser_advance or (note.due_date or None) == (body.base_due_date or None)
             ):
                 # The zone describes this due_date: a writer that names none
                 # (an API client) leaves the server's fallback to decide.
@@ -1344,6 +1411,10 @@ def setup_note_routes(task_scheduler=None, upload_handler=None):
                 note.sort_order = body.sort_order
             if "agent_session_id" in supplied:
                 note.agent_session_id = body.agent_session_id
+            if body_write and "due_date" not in supplied:
+                # Ticking the last open task of a repeat-from-completion note
+                # moves its reminder on, in this write's compare-and-swap.
+                complete_repeat(db, note, was_open)
 
             _refuse_oversize(sized_fields(note), sizes_before)
             _reserve_new_note_uploads(db, user, refs_before, note)
@@ -1584,6 +1655,7 @@ def setup_note_routes(task_scheduler=None, upload_handler=None):
                                      body.body_revision if body else None, True):
                     raise _note_conflict(db, note, user)
                 before = snapshot(note)
+                was_open = tasks_open(note)
                 _fold_legacy_columns(note)
                 if not parse_task_lines(note.content):
                     raise HTTPException(400, "Note has no checklist items")
@@ -1594,6 +1666,7 @@ def setup_note_routes(task_scheduler=None, upload_handler=None):
                     note.content, item = toggle_task(note.content, target, body.done if body else None)
                 except IndexError:
                     raise HTTPException(400, f"Item index {index} out of range")
+                complete_repeat(db, note, was_open)
                 record_version(db, note, before, SOURCE_USER, author=user)
                 return item
 

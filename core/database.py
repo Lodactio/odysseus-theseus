@@ -1642,6 +1642,8 @@ def _migrate_add_notes_sort_order():
             conn.execute("ALTER TABLE notes ADD COLUMN agent_undo TEXT")
         if columns and "due_tz" not in columns:
             conn.execute("ALTER TABLE notes ADD COLUMN due_tz TEXT")
+        if columns and "repeat_from" not in columns:
+            conn.execute("ALTER TABLE notes ADD COLUMN repeat_from TEXT")
         conn.commit()
     except Exception as e:
         logging.getLogger(__name__).warning(f"notes migration failed: {e}")
@@ -2740,6 +2742,10 @@ class Note(TimestampMixin, Base):
     image_url  = Column(String, nullable=True)      # uploaded image URL (relative path)
     gallery_id = Column(String, nullable=True, index=True)  # stable Gallery image for drawings
     repeat     = Column(String, default="none")     # none, daily, weekly, monthly, yearly
+    # What a repeating reminder steps on from: None/"due" (its due date, once
+    # delivered) or "completion" (when its tasks are all ticked); see
+    # core/note_reminders.py.
+    repeat_from = Column(String, nullable=True)
     # Auto-AI fields — populated by /api/notes/{id}/classify. The classification
     # JSON shape is { kind, solvable, confidence, task_prompt, tools, items?: [...] }.
     # Content hash gates re-classification (avoid LLM spend on every save).

@@ -220,6 +220,12 @@ async def do_manage_notes(content: str, owner: Optional[str] = None) -> Dict:
             args["color"] = normalize_note_color(args["color"])
         except ValueError as exc:
             return {"error": f"{exc}. Nothing was saved.", "exit_code": 1}
+    if action in ("add", "update") and args.get("repeat_from") is not None:
+        from core.note_reminders import normalize_repeat_from
+        try:
+            args["repeat_from"] = normalize_repeat_from(args["repeat_from"])
+        except ValueError as exc:
+            return {"error": f"{exc}. Nothing was saved.", "exit_code": 1}
     if action == "update":
         refused = null_folded_field_error(args)
         if refused:
@@ -662,6 +668,7 @@ async def do_manage_notes(content: str, owner: Optional[str] = None) -> Dict:
                 label=args.get("label"),
                 pinned=args.get("pinned", False),
                 due_date=due_iso,
+                repeat_from=args.get("repeat_from"),
                 source="agent",
                 session_id=args.get("session_id"),
             )
@@ -791,6 +798,8 @@ async def do_manage_notes(content: str, owner: Optional[str] = None) -> Dict:
             before = undo_snapshot(note)
             sizes_before = sized_fields(note)
             present = _stored_upload_refs()
+            from core.note_reminders import complete_repeat, tasks_open
+            was_open = tasks_open(note)
             if args.get("content") is not None or new_items is not None:
                 fold_legacy_columns(note)
             previous_content = note.content
@@ -836,6 +845,12 @@ async def do_manage_notes(content: str, owner: Optional[str] = None) -> Dict:
                 note.pinned = args["pinned"]
             if "archived" in args:
                 note.archived = args["archived"]
+            if args.get("repeat_from") is not None:
+                note.repeat_from = args["repeat_from"]
+            if args.get("due_date") is None:
+                # Ticking the last open task of a repeat-from-completion note
+                # moves its reminder on, in this write's compare-and-swap.
+                complete_repeat(db, note, was_open)
             too_big = size_refusal(sized_fields(note), sizes_before)
             if too_big:
                 db.rollback()
@@ -1015,8 +1030,11 @@ async def do_manage_notes(content: str, owner: Optional[str] = None) -> Dict:
                 return _own({"error": f"Item index {index} out of range (0-{len(tasks)-1})", "exit_code": 1}, note)
             item = tasks[index]
             if "done" not in args or args["done"] != item["done"]:
+                from core.note_reminders import complete_repeat, tasks_open
+                was_open = tasks_open(note)
                 content, item = toggle_task(content, index)
                 note.content = content
+                complete_repeat(db, note, was_open)
                 if scope is not None:
                     record_agent_edit(note, before, scope.session_id)
                 record_version(db, note, before, SOURCE_AGENT, author=owner, session_id=agent_session_id())

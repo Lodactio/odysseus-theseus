@@ -66,6 +66,7 @@ OWNER_ONLY_FIELDS = (
     "due_date",
     "due_tz",
     "repeat",
+    "repeat_from",
     "note_type",
     "gallery_id",
 )
