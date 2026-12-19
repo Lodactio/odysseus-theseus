@@ -1,33 +1,35 @@
 # Email And Contacts
 
-Last updated: dev@c74f475 | 2026-10-15
+Last updated: dev@a3d3b7e | 2026-12-19
 
 ## Scope
 
 This spec covers mail and contacts in:
 
 - app wiring in `app.py`;
-- `core.database.EmailAccount`;
-- canonical `routes/email/email_routes.py`, `routes/email/email_helpers.py`, and
-  `routes/email/email_pollers.py`, plus their shims at the old flat paths;
+- `core.database.EmailAccount` and `core.database.EmailReplyReminder`;
+- canonical `routes/email/email_routes.py`, `routes/email/email_helpers.py`,
+  `routes/email/email_pollers.py`, and `routes/email/email_reminder_routes.py`,
+  plus shims at the old flat paths;
+- shared IMAP layer in `src/email_imap.py` and `src/email_imap_search.py`;
 - email threading in `src/email_thread_parser.py`;
 - email MCP tools in `mcp_servers/email_server.py`;
 - canonical contact/CardDAV routes in `routes/contacts/contacts_routes.py`,
   with `routes/contacts_routes.py` as a compatibility shim;
 - Codex email bridge in `routes/codex_routes.py`;
 - document signed-reply flows in canonical `routes/document/document_routes.py` and document `source_email_*` fields;
-- reminder/task email senders in `routes/note_routes.py` and `src/task_scheduler.py`;
+- reminder/task delivery in `src/reminders/delivery.py` (re-exported by `routes/note/note_routes.py`), `src/email_reply_reminders.py`, and `src/task_scheduler.py`;
 - email/contact agent surfaces in `src/tool_implementations.py`, `src/tool_schemas.py`, `src/tool_index.py`, and `src/agent_loop.py`;
 - CLI wrappers `scripts/odysseus-mail` and `scripts/odysseus-contacts`;
 - frontend modules `static/js/emailInbox.js`, `static/js/emailLibrary.js`, `static/js/emailLibrary/*`, `static/js/emailShared.js`, `static/js/chatStream.js`, `static/js/document.js`, and `static/js/settings.js`;
-- tests under `tests/test_email_*`, `tests/test_contacts_*`, `tests/test_mail_cli_*`, `tests/test_mcp_email_*`, `tests/test_schedule_email_*`, email/contact JS tests, and email security regressions.
+- tests under `tests/test_email_*`, `tests/test_contacts_*`, `tests/test_mail_cli_*`, `tests/test_mcp_email_*`, `tests/test_schedule_email_*`, `tests/test_shared_reminders.py`, email/contact JS tests, and email security regressions.
 
 ## Current Call Sites Include
 
 - browser email inbox/library, compose, schedule, account, and attachment actions;
 - document-editor compose, recipient autocomplete, compose uploads, and signed-reply handoff;
 - Codex email read/draft/send routes using API-token scopes;
-- note reminder and task-output email delivery;
+- shared reminder delivery (`src/reminders/delivery.py`), message-owned email reply reminders (`GET`/`POST /api/email/reminders`, `DELETE /api/email/reminders/{id}`, `POST /api/email/task-from-message`), and task-output email delivery;
 - built-in email summary/reply/calendar/urgency actions;
 - scheduled email pollers and CLI one-shot pollers;
 - MCP email tools;
@@ -211,7 +213,7 @@ Composer sends first save a recovery mailbox draft, then use `wait_for_delivery`
 
 Unsubscribe scanning inspects at most the newest 500 candidates and deduplicates senders; bulk operations are bounded and can partially fail. A sent mailto attempt can move its source to Trash, while pending confirmation leaves it untouched; successful send-attempt bookkeeping is not confirmation that a remote subscription ended. Blocked-sender JSON is owner-keyed but not transactionally coupled to mailbox changes. Bulk attachment ZIP is capped at 250 messages in batches of twenty, skips failed messages, uses safe names and assembles in memory.
 
-Reader HTML snapshots use inert parsing/sanitization and sandbox/CSP constraints; blocked network in browser tests is a test condition rather than universal runtime network isolation. Attachment-only/media-only bodies remain meaningful; a thumbnail `img.src` is not itself a URL sanitizer. Local reminder metadata can identify folder/UID without an account and is a narrower compatibility path than canonical mailbox identity. Contact cache success/failure windows and shared refresh locking do not turn a CardDAV outage into local-write success.
+Reader HTML snapshots use inert parsing/sanitization and sandbox/CSP constraints; blocked network in browser tests is a test condition rather than universal runtime network isolation. Attachment-only/media-only bodies remain meaningful; a thumbnail `img.src` is not itself a URL sanitizer. Email reply reminders live in `email_reply_reminders` (not notes), fire once through the shared reminder service (`src/reminders/`), and are skipped when the mail index shows `\Answered`; turning a message into a todo note happens only via `POST /api/email/task-from-message`. Contact cache success/failure windows and shared refresh locking do not turn a CardDAV outage into local-write success.
 
 ## Current Gaps
 

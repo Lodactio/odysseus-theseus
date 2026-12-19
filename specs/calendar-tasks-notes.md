@@ -1,6 +1,6 @@
 # Calendar, Tasks, And Notes
 
-Last updated: dev@c74f475 | 2026-10-15
+Last updated: dev@a3d3b7e | 2026-12-19
 
 ## Scope
 
@@ -8,7 +8,8 @@ This spec covers calendar, reminders, tasks, assistant runs, and notes in:
 
 - app route wiring, auth exemptions, and scheduler startup in `app.py`;
 - canonical database models in `core/database.py`, with `src/database.py` as a compatibility re-export;
-- `routes/calendar_routes.py`, `src/caldav_sync.py`, and `src/caldav_writeback.py`;
+- `routes/calendar_routes.py`, `src/caldav_sync.py`, `src/caldav_writeback.py`, `src/calendar_ical.py`, `src/calendar_alarms.py`, and `src/calendar_reminders.py`;
+- shared reminder service in `src/reminders/{delivery,receipts,scheduler}.py` and routes in `routes/reminder_routes.py`;
 - canonical `routes/task/task_routes.py`, compatibility shim `routes/task_routes.py`, `src/task_scheduler.py`, `src/task_endpoint.py`, `src/event_bus.py`, and `src/interactive_gate.py`;
 - shared privileged task-action policy in `src/task_action_policy.py`;
 - `routes/assistant_routes.py`;
@@ -18,10 +19,10 @@ This spec covers calendar, reminders, tasks, assistant runs, and notes in:
 - per-note sharing in `core/notes_sharing.py` and the `NoteShare` model;
 - agent/tool call sites in `src/tool_index.py` and `src/tool_implementations.py`;
 - scoped Codex wrappers in `routes/codex_routes.py`;
-- database models `CalendarCal`, `CalendarEvent`, `ScheduledTask`, `TaskRun`, `Note`, `NoteShare`, and `CrewMember`;
+- database models `CalendarCal`, `CalendarEvent`, `ReminderDelivery`, `EmailReplyReminder`, `ScheduledTask`, `TaskRun`, `Note`, `NoteShare`, and `CrewMember`;
 - direct DB CLIs `scripts/odysseus-calendar`, `scripts/odysseus-notes`, and `scripts/odysseus-tasks`;
 - frontend modules `static/js/calendar.js`, `static/js/calendar/*`, `static/js/tasks.js`, the `static/js/notes.js` compatibility facade and maintained `frontend/src/features/notes/` graph deployed under `static/js/features/notes/`, and `static/js/assistant.js`;
-- tests covering calendar routes/utilities, CalDAV, recurrence, timezone handling, scheduler behavior, task webhooks, notes CLI/tool behavior, and task CLI behavior.
+- tests covering calendar routes/utilities, CalDAV, recurrence, timezone handling, shared reminders (`tests/test_shared_reminders.py`), scheduler behavior, task webhooks, notes CLI/tool behavior, and task CLI behavior.
 
 ## Calendar
 
@@ -219,18 +220,19 @@ Note cards and the note window render content with `mdToHtml(content, {tasks: 'i
 Reminder policy:
 
 - "remind me at 5pm" should become a todo/note with a due date;
-- calendar event alarm/reminder UI writes reminder Notes;
+- calendar event alarm/reminder UI sets `CalendarEvent.reminder_minutes` (no reminder Note is written);
 - calendar events are for scheduled time blocks, meetings, appointments, or explicit calendar requests;
 - creating a calendar event named "Reminder" does not create notification behavior.
 
 Built-in reminder/persona prompt text is mirrored server-side for reminder synthesis and scheduled task execution; frontend persona selectors are UI over that server-owned id map, not the authority.
 
-Reminder dispatch is Note-owned:
+Reminder dispatch is owned by the shared reminder service (`src/reminders/`):
 
-- `dispatch_reminder()` owns browser, email, ntfy, generic webhook, in-app notification, optional LLM reminder text, and dedupe behavior;
-- the scheduler note scanner calls note-ping actions for backend due-note delivery with per-owner notification state, and calendar-event reminders are treated as Note-owned reminders rather than separate scheduler event pings;
+- `src/reminders/delivery.py:dispatch_reminder()` (re-exported by `routes/note/note_routes.py`) owns browser, email, ntfy, generic webhook, in-app notification, optional LLM reminder text, and dedupe behavior;
+- `src/reminders/scheduler.py` scans registered providers (notes via `action_ping_notes()`, calendar events via `src/calendar_reminders.py`, and email reply reminders via `src/email_reply_reminders.py`) and records per-occurrence claim/confirm/release receipts in `reminder_deliveries` (`src/reminders/receipts.py`). `_event_pings_loop` and `action_ping_events` have been removed;
+- `routes/reminder_routes.py` serves `GET /api/reminders/upcoming` and `POST /api/reminders/test` (admin or single-user mode);
 - the notes frontend has a browser-tab fallback for visible sessions;
-- calendar frontend reminder UI stores reminder records as Notes, not calendar-event notification jobs.
+- calendar frontend reminder UI writes `reminder_minutes` on the event rather than creating reminder Notes.
 
 Reminder text comes from one builder, `core.notes_markdown.reminder_body()`, shared by `/api/notes/fire-reminder` and the scheduler's `action_ping_notes()`: the note's prose with task lines removed (first 400 characters), then `Pending (N):` and up to eight open tasks as `- text` lines, with `...and K more` past that. A note with tasks but none open gets its prose, or `N items`; a note with no task lines gets its first 400 characters. The text is plain words (`reminder_text()`): image markdown is dropped, a link becomes its text, heading and quote markers go, fenced code stays as written, and a task that is only an image is not listed. The browser's local notification follows the same rules (`reminderBody` in `domain/noteRules.js`), and both are pinned by `tests/fixtures/notes_reminder_vectors.json`. The synthesis filter that drops an echoed "Pending" line matches `Pending (N):`. The daily brief (`action_daily_brief()`) lists up to three open tasks from any note with task lines, not only `note_type == "checklist"`, and skips the calendar's own reminder notes, which its Calendar section already covers.
 
@@ -324,7 +326,7 @@ Route-level coverage is thinner for full calendar route behavior, task CRUD/secu
 
 ## Calendar Reminder And Invitation State
 
-Calendar event responses now include reminder note id, due time, minutes-before, and source-email provenance. Create/update accept `reminder_minutes`; an explicitly supplied null clears the reminder, while omission preserves it. Reminders are owner-scoped `Note` todos with calendar label/source. Passed events skip creation, and a reminder whose intended time passed is clamped to now. Legacy matching uses generated title plus due time rather than an event UID; deleting reminders uses the title/source/owner match, so similarly named events remain a compatibility-sensitive boundary. `GET /api/calendar/events/{uid}` resolves recurring occurrence IDs back to the owner-visible base event.
+Calendar event responses include `has_reminder`, `reminder_minutes`, and source-email provenance; `reminder_note_id` and `reminder_due_date` remain `None` for compatibility with older clients. Create/update accept `reminder_minutes` (clamped non-negative); an explicitly supplied null clears the reminder, while omission preserves it. Reminders are event-owned (synced with `VALARM` via `src/calendar_alarms.py`) and delivered by the shared reminder service (`src/reminders/` + `src/calendar_reminders.py`) with no reminder `Note` created. Recurring events are expanded over the scan window so each occurrence reminds and only the next upcoming one is pending; floating and all-day events are read in the owner's time zone (their assistant's time zone, else the server's zone). On startup, `core.database._migrate_calendar_reminder_notes()` moves app-generated calendar reminder notes onto their event and deletes them; hand-edited notes (extra text, version history, or shares) are kept as ordinary notes with their own due date. `GET /api/calendar/events/{uid}` resolves recurring occurrence IDs back to the owner-visible base event.
 
 Recurring series expand with `recurring-ical-events` (`src/calendar_ical.py`): the master comes from the row columns, and `EXDATE`/`RDATE` and `RECURRENCE-ID` overrides come from the stored iCalendar (`ical_raw`), which the CalDAV pull and ICS import keep as one row per UID. Occurrence uids are keyed on `RECURRENCE-ID`. `PUT /api/calendar/events/{uid}::{key}` with `scope=occurrence` (sent by drag and resize) writes an override into `ical_raw`, marked `X-ODYSSEUS-LOCAL-EDIT` on CalDAV calendars until write-back pushes it; without a scope, an edit through an occurrence uid shifts the series by the same delta.
 
@@ -338,7 +340,7 @@ Scheduler `_cached` requests share one pending future per key with a TTL. Waiter
 
 Task/assistant endpoint updates accept registered owner-visible routes, canonicalize empty values to no override and reject invalid routes. Local shell/script/Cookbook scheduled actions require their sealed native backend capability; missing capabilities fail closed and raw external/SSH execution cannot borrow it. Headless task/background continuations close their streams in the originating task, preserve authority, honor replacement final responses and distinguish provider failure from successful completion.
 
-`NotificationLog` GET is owner-scoped and non-consuming, defaults to 200 rows and clamps to 1000. Notification insert title/body limits are 200/2000 characters; notification text does not grant task authority. Calendar reminder matching is legacy title/source/owner-based rather than UID-linked: nearest eligible due time within zero to seven days of the base event start can match, while deletion removes all same-title matches rather than discriminating by exact alarm time. Negative offsets clamp to zero, passed events do not create reminders, passed alarm time clamps to now, explicit null clears and omission preserves.
+`NotificationLog` GET is owner-scoped and non-consuming, defaults to 200 rows and clamps to 1000. Notification insert title/body limits are 200/2000 characters; notification text does not grant task authority. Calendar and email reminder occurrences are deduplicated in `reminder_deliveries` (`src/reminders/receipts.py`) using unique-per-occurrence claim/confirm/release receipts with stale-claim takeover (`reminder_claim_timeout_seconds`) and retention pruning (`reminder_receipt_retention_days`).
 
 ## Notes Frontend State And Lifetimes
 
