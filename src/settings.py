@@ -274,6 +274,16 @@ DEFAULT_SETTINGS = {
     # Days a deleted note stays in the Trash before it is removed for good
     # (core/note_trash.py); 0 deletes at once, as before the Trash.
     "note_trash_retention_days": 30,
+    # Calendar limits (src/calendar_limits.py): the CalDAV pull window in
+    # days, the most occurrences one recurring event expands to, the CalDAV
+    # connection-test timeout, and the quick-add parse call's timeout and
+    # answer budget (llm_core adds the reasoning reserve to the budget).
+    "caldav_sync_lookback_days": 90,
+    "caldav_sync_lookahead_days": 365,
+    "calendar_rrule_expansion_limit": 1000,
+    "caldav_timeout_seconds": 8,
+    "calendar_event_parse_timeout_seconds": 20,
+    "calendar_event_parse_max_tokens": 512,
     # Extra directory roots that read_file / write_file may access, in
     # addition to the built-in project data/ and system temp dirs. Each
     # entry is an absolute path. Sensitive subpaths (.ssh, .gnupg, shell

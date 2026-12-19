@@ -17,6 +17,7 @@ from core.atomic_io import atomic_write_json, atomic_write_text
 from core.auth import AuthManager, RESERVED_USERNAMES, SetAdminResult, TOKEN_TTL, username_error
 from src.llm_timeouts import background_llm_timeout
 from src.agent_runtime.budgets import MAX_CONFIGURABLE_AGENT_ROUNDS, MIN_AGENT_ROUNDS
+from src.calendar_limits import RANGES as CALENDAR_LIMIT_RANGES
 from src.constants import DEEP_RESEARCH_DIR, MEMORY_FILE, PASSWORD_MIN_LENGTH, SKILLS_DIR
 from src.auth_helpers import _auth_disabled, is_delegated_credential
 from src.rate_limiter import RateLimiter, extract_client_ip
@@ -1493,6 +1494,8 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
             "note_versions_max_chars": (1, 1_000_000_000),
             "note_version_max_age_days": (0, 36_500),  # 0 = no age limit
             "note_trash_retention_days": (0, 36_500),  # 0 = delete at once
+            # Calendar limits share one table with their readers.
+            **CALENDAR_LIMIT_RANGES,
         }
         _FLOAT_RANGES = {
             "local_llm_timeout_multiplier": (1.0, 10.0),

@@ -23,15 +23,14 @@ from src.llm_timeouts import quick_llm_timeout
 from src.auth_helpers import effective_user, require_user
 from src.upload_limits import read_upload_limited, ICS_MAX_BYTES
 from src.upload_handler import reserve_upload_references
-from src import calendar_ical
+from src import calendar_alarms, calendar_ical, calendar_limits
 
 logger = logging.getLogger(__name__)
 
 
-# CalDAV requests and natural-language event parsing.
-_CALDAV_TIMEOUT_SECONDS = 8.0
-_EVENT_PARSE_MAX_TOKENS = 512
-_EVENT_PARSE_TIMEOUT_SECONDS = 20
+# The CalDAV test timeout, the quick-add parse call's timeout and answer
+# budget, and the recurrence expansion cap are settings
+# (src/calendar_limits.py).
 _DEFAULT_EVENT_MINUTES = 60
 _DEFAULT_PARSE_CONFIDENCE = 0.7
 
@@ -721,34 +720,65 @@ def _note_due_datetime(value: str | None) -> datetime | None:
         return None
 
 
+def _reminder_titles(summary: str) -> list[str]:
+    return [f"Calendar reminder: {summary}", f"Reminder: {summary}"]
+
+
+def _calendar_reminder_notes(db, owner: str, ev: CalendarEvent, *, summary: str | None = None,
+                             include_trashed: bool = False, by_title: bool = True) -> list:
+    """Reminder notes of ``ev``: those linked by ``Note.event_uid``, plus
+    legacy unlinked notes whose generated title names the event.
+
+    The title fallback only reads notes without a link, so a reminder linked
+    to another event of the same title is never taken. Pass ``summary`` to
+    match the title the event had before a rename."""
+    base = db.query(Note).filter(
+        Note.owner == owner,
+        Note.archived == False,  # noqa: E712
+        label_has_tag(Note.label, "calendar"),
+        Note.source == "calendar",
+        Note.due_date.isnot(None),
+    )
+    if not include_trashed:
+        base = base.filter(Note.deleted_at.is_(None))
+    uid = getattr(ev, "uid", None)
+    notes = list(base.filter(Note.event_uid == uid).all()) if uid else []
+    title = (getattr(ev, "summary", "") if summary is None else summary) or ""
+    title = title.strip()
+    if title and by_title:
+        notes.extend(
+            base.filter(Note.event_uid.is_(None), Note.title.in_(_reminder_titles(title))).all()
+        )
+    return notes
+
+
+def _link_legacy_reminder(db, note, ev: CalendarEvent) -> None:
+    """Backfill ``event_uid`` on a title-matched reminder note. Committed only
+    when the session holds no other change, so a read path never commits a
+    caller's unfinished work; otherwise the caller's commit carries it."""
+    if getattr(note, "event_uid", None) or not getattr(ev, "uid", None):
+        return
+    clean = not (db.new or db.dirty or db.deleted)
+    note.event_uid = ev.uid
+    if not clean:
+        return
+    try:
+        db.commit()
+    except Exception:
+        db.rollback()
+        logger.debug("Calendar reminder link backfill failed", exc_info=True)
+
+
 def _calendar_reminder_for_event(db, owner: str, ev: CalendarEvent) -> dict | None:
     """Return the closest Notes reminder that belongs to this calendar event.
 
-    Calendar alarms are currently stored as Notes rows. Older rows do not carry
-    an event UID, so match conservatively by the generated title plus due_date
-    before the event start. This keeps existing reminder notes visible on the
-    calendar without a schema migration.
+    Calendar alarms are delivered as Notes rows linked by ``Note.event_uid``.
+    Older rows carry no link and are matched by the generated title plus a
+    due_date before the event start; the match is then linked.
     """
     if not db or not owner or not ev or not ev.dtstart:
         return None
-    summary = (ev.summary or "").strip()
-    if not summary:
-        return None
-
-    titles = [f"Calendar reminder: {summary}", f"Reminder: {summary}"]
-    notes = (
-        db.query(Note)
-        .filter(
-            Note.owner == owner,
-            Note.archived == False,  # noqa: E712
-            label_has_tag(Note.label, "calendar"),
-            Note.source == "calendar",
-            Note.title.in_(titles),
-            Note.due_date.isnot(None),
-            Note.deleted_at.is_(None),
-        )
-        .all()
-    )
+    notes = _calendar_reminder_notes(db, owner, ev)
     if not notes:
         return None
 
@@ -769,6 +799,7 @@ def _calendar_reminder_for_event(db, owner: str, ev: CalendarEvent) -> dict | No
             best_minutes = minutes
     if best is None:
         return None
+    _link_legacy_reminder(db, best, ev)
     return {
         "note_id": best.id,
         "due_date": best.due_date,
@@ -776,25 +807,14 @@ def _calendar_reminder_for_event(db, owner: str, ev: CalendarEvent) -> dict | No
     }
 
 
-def _delete_calendar_reminders_for_event(db, owner: str, ev: CalendarEvent) -> int:
+def _delete_calendar_reminders_for_event(db, owner: str, ev: CalendarEvent, *,
+                                         summary: str | None = None, by_title: bool = True) -> int:
+    """Delete the event's reminder notes; ``by_title=False`` deletes only
+    linked ones (legacy title matches may belong to a same-titled event)."""
     if not db or not owner or not ev:
         return 0
-    summary = (ev.summary or "").strip()
-    if not summary:
-        return 0
-    titles = [f"Calendar reminder: {summary}", f"Reminder: {summary}"]
-    notes = (
-        db.query(Note)
-        .filter(
-            Note.owner == owner,
-            Note.archived == False,  # noqa: E712
-            label_has_tag(Note.label, "calendar"),
-            Note.source == "calendar",
-            Note.title.in_(titles),
-            Note.due_date.isnot(None),
-        )
-        .all()
-    )
+    notes = _calendar_reminder_notes(db, owner, ev, summary=summary, include_trashed=True,
+                                     by_title=by_title)
     for note in notes:
         delete_note_shares(db, note.id)
         delete_note_versions(db, [note.id])
@@ -830,9 +850,19 @@ def _create_calendar_reminder_for_event(db, owner: str, ev: CalendarEvent, minut
         label="calendar",
         due_date=due_date,
         source="calendar",
+        event_uid=getattr(ev, "uid", None),
     )
     db.add(note)
     return {"note_id": note.id, "due_date": due_date, "minutes": minutes_before, "skipped_reason": None}
+
+
+def _sync_calendar_reminder_note(db, owner: str, ev: CalendarEvent, *, summary: str | None = None) -> None:
+    """Replace the event's reminder notes with one for ``ev.reminder_minutes``
+    (none when it is NULL). ``summary`` is the title before a rename, for
+    legacy notes matched by title."""
+    _delete_calendar_reminders_for_event(db, owner, ev, summary=summary)
+    if ev.reminder_minutes is not None:
+        _create_calendar_reminder_for_event(db, owner, ev, ev.reminder_minutes)
 
 
 def _event_to_dict(ev: CalendarEvent, db=None, owner: str | None = None) -> dict:
@@ -852,6 +882,7 @@ def _event_to_dict(ev: CalendarEvent, db=None, owner: str | None = None) -> dict
         start_str = ev.dtstart.isoformat() + suffix
         end_str = ev.dtend.isoformat() + suffix
     reminder = _calendar_reminder_for_event(db, owner, ev) if db and owner else None
+    stored_minutes = getattr(ev, "reminder_minutes", None)
     return {
         "uid": ev.uid,
         "summary": ev.summary or "",
@@ -868,10 +899,12 @@ def _event_to_dict(ev: CalendarEvent, db=None, owner: str | None = None) -> dict
         "color": ev.color or (ev.calendar.color if ev.calendar else ""),
         "event_type": getattr(ev, "event_type", None),
         "importance": getattr(ev, "importance", None) or "normal",
-        "has_reminder": bool(reminder),
+        "has_reminder": bool(reminder) or stored_minutes is not None,
         "reminder_note_id": reminder["note_id"] if reminder else None,
         "reminder_due_date": reminder["due_date"] if reminder else None,
-        "reminder_minutes": reminder["minutes"] if reminder else None,
+        # The event's own value (a VALARM or the form); notes-only legacy
+        # reminders fall back to the note's offset.
+        "reminder_minutes": stored_minutes if stored_minutes is not None else (reminder["minutes"] if reminder else None),
         "source_email_uid": getattr(ev, "source_email_uid", None),
         "source_email_folder": getattr(ev, "source_email_folder", None),
         "source_email_account_id": getattr(ev, "source_email_account_id", None),
@@ -880,8 +913,6 @@ def _event_to_dict(ev: CalendarEvent, db=None, owner: str | None = None) -> dict
 
 
 # ── Recurrence expansion ──
-
-_RRULE_EXPANSION_LIMIT = 1000
 
 
 def _recurrence_exdates(ev: CalendarEvent) -> list[str]:
@@ -956,7 +987,8 @@ def _expand_rrule(
     fields = _series_fields(ev)
     try:
         occurrences, truncated = calendar_ical.expand(
-            fields, getattr(ev, "ical_raw", None), start, end, _RRULE_EXPANSION_LIMIT
+            fields, getattr(ev, "ical_raw", None), start, end,
+            calendar_limits.rrule_expansion_limit(),
         )
     except Exception as ex:
         logger.warning(
@@ -1083,14 +1115,19 @@ def _export_vevent(ev: CalendarEvent, db=None, owner: str | None = None):
     if getattr(ev, "event_type", None):
         ve.add("categories", [ev.event_type])
     raw = getattr(ev, "ical_raw", None)
-    if ev.rrule and raw:
-        # EXDATE/RDATE the source carried (the columns do not model them).
-        stored = calendar_ical.parse(raw)
-        master = calendar_ical.master_vevent(calendar_ical.uid_vevents(stored, ev.uid)) if stored else None
-        if master is not None and master.get("recurrence-id") is None:
+    stored = calendar_ical.parse(raw) if raw else None
+    master = calendar_ical.master_vevent(calendar_ical.uid_vevents(stored, ev.uid)) if stored else None
+    if master is not None and master.get("recurrence-id") is None:
+        if ev.rrule:
+            # EXDATE/RDATE the source carried (the columns do not model them).
             for name in ("EXDATE", "RDATE"):
                 if name in master:
                     ve[name] = master[name]
+        # Every alarm the source carried; the reminder below updates only
+        # the one that maps to reminder_minutes (src/calendar_alarms.py).
+        from icalendar import Alarm
+        for alarm in master.walk("VALARM"):
+            ve.add_component(Alarm.from_ical(alarm.to_ical()))
     if ev.rrule:
         from src.caldav_writeback import _exdate_value
         start_value = ve["DTSTART"].dt
@@ -1099,14 +1136,12 @@ def _export_vevent(ev: CalendarEvent, db=None, owner: str | None = None):
                 ve.add("exdate", _exdate_value(fields, key, start_value))
             except Exception:
                 logger.debug("ICS export: skipping unparseable exdate %r", key)
-    reminder = _calendar_reminder_for_event(db, owner, ev) if db and owner else None
-    if reminder and reminder.get("minutes") is not None:
-        from icalendar import Alarm
-        alarm = Alarm()
-        alarm.add("action", "DISPLAY")
-        alarm.add("description", ev.summary or "Reminder")
-        alarm.add("trigger", -timedelta(minutes=int(reminder["minutes"])))
-        ve.add_component(alarm)
+    minutes = getattr(ev, "reminder_minutes", None)
+    if minutes is None:
+        reminder = _calendar_reminder_for_event(db, owner, ev) if db and owner else None
+        minutes = reminder.get("minutes") if reminder else None
+    # No reminder: the stored alarm that mapped to it was cleared here.
+    calendar_alarms.set_reminder(ve, minutes, ev.summary or "Reminder")
     return ve
 
 
@@ -1420,7 +1455,7 @@ def setup_calendar_routes(upload_handler=None) -> APIRouter:
                 _allow_private_caldav = False
             _caldav_transport = SafeAsyncTransport(block_private=not _allow_private_caldav, verify=_ssl_ctx)
             async with httpx.AsyncClient(
-                timeout=_CALDAV_TIMEOUT_SECONDS,
+                timeout=float(calendar_limits.caldav_timeout_seconds()),
                 follow_redirects=False, trust_env=False,
                 verify=_ssl_ctx,
                 transport=_caldav_transport,
@@ -1631,6 +1666,7 @@ def setup_calendar_routes(upload_handler=None) -> APIRouter:
                 tzid=_valid_tzid(data.tzid) if _is_utc and not data.all_day else None,
                 rrule=data.rrule or "",
                 color=data.color or None,
+                reminder_minutes=max(0, int(data.reminder_minutes)) if data.reminder_minutes is not None else None,
                 caldav_sync_pending="create" if cal.source == "caldav" else None,
             )
             db.add(ev)
@@ -1685,6 +1721,7 @@ def setup_calendar_routes(upload_handler=None) -> APIRouter:
             if scope != "series" and occurrence_key:
                 return await _update_occurrence(db, owner, ev, occurrence_key, data)
             # Without an occurrence (a non-recurring event) the scope is moot.
+            previous_summary = ev.summary
             if data.summary is not None:
                 ev.summary = data.summary
             if data.description is not None:
@@ -1741,7 +1778,10 @@ def setup_calendar_routes(upload_handler=None) -> APIRouter:
             reminder = None
             reminder_fields = getattr(data, "model_fields_set", getattr(data, "__fields_set__", set()))
             if "reminder_minutes" in reminder_fields:
-                _delete_calendar_reminders_for_event(db, owner, ev)
+                _delete_calendar_reminders_for_event(db, owner, ev, summary=previous_summary)
+                ev.reminder_minutes = (
+                    max(0, int(data.reminder_minutes)) if data.reminder_minutes is not None else None
+                )
                 if data.reminder_minutes is not None:
                     reminder = _create_calendar_reminder_for_event(db, owner, ev, data.reminder_minutes)
             is_caldav = ev.calendar and ev.calendar.source == "caldav"
@@ -1997,8 +2037,13 @@ def setup_calendar_routes(upload_handler=None) -> APIRouter:
                     rrule=(comp.get("rrule").to_ical().decode() if comp.get("rrule") else ""),
                     tzid=None if all_day else _source_tzid(dt_val),
                     ical_raw=calendar_ical.series_text(uid_val, comp, overrides, timezones),
+                    reminder_minutes=calendar_alarms.reminder_minutes(comp),
                 )
                 db.add(ev)
+                if ev.reminder_minutes is not None:
+                    # Delivered like a reminder set in the form; past
+                    # events get none.
+                    _create_calendar_reminder_for_event(db, owner, ev, ev.reminder_minutes)
                 event_uids.append(uid_val)
                 imported += 1
 
@@ -2132,8 +2177,8 @@ def setup_calendar_routes(upload_handler=None) -> APIRouter:
                 ],
                 headers=headers,
                 temperature=0.0,
-                max_tokens=_EVENT_PARSE_MAX_TOKENS,
-                timeout=quick_llm_timeout(_EVENT_PARSE_TIMEOUT_SECONDS, url),
+                max_tokens=calendar_limits.event_parse_max_tokens(),
+                timeout=quick_llm_timeout(calendar_limits.event_parse_timeout_seconds(), url),
             )
         except Exception as e:
             from core.log_safety import safe_error_message

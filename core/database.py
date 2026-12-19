@@ -2755,6 +2755,10 @@ class Note(TimestampMixin, Base):
     # When the note went to the Trash (core/note_trash.py); None for a live
     # note. Trashed notes are hidden everywhere until restored or purged.
     deleted_at        = Column(DateTime, nullable=True, index=True)
+    # The calendar event (CalendarEvent.uid) a calendar reminder note belongs
+    # to. NULL for other notes and for reminders made before the link; those
+    # are matched by title once and then linked (routes/calendar_routes.py).
+    event_uid         = Column(String, nullable=True, index=True)
 
 
 class NoteShare(TimestampMixin, Base):
@@ -2848,6 +2852,10 @@ class CalendarEvent(TimestampMixin, Base):
     # alarms, overrides, categories, TZID) survive an edit.
     ical_raw    = Column(Text, nullable=True)
     caldav_sync_pending = Column(String, nullable=True) # create | update | delete retry marker
+    # Minutes before the start the event's reminder fires; NULL = none set.
+    # Mirrors one VALARM of ical_raw (src/calendar_alarms.py) and is
+    # delivered as a linked Note reminder.
+    reminder_minutes = Column(Integer, nullable=True)
     # Provenance for events extracted from email. UID/folder form the frontend
     # deep link: #email=<folder>:<imap uid>.
     source_email_uid = Column(String, nullable=True, index=True)
@@ -3331,6 +3339,7 @@ def init_db():
     _migrate_add_note_gallery_id()
     _migrate_add_contact_usage_table()
     _migrate_add_note_deleted_at()
+    _migrate_add_calendar_reminder_link()
     _migrate_chat_messages_fts()
     _migrate_notes_fts()
     _migrate_encrypt_email_passwords()
@@ -3471,6 +3480,32 @@ def _migrate_add_note_deleted_at():
                 conn.execute(text("CREATE INDEX IF NOT EXISTS ix_notes_deleted_at ON notes (deleted_at)"))
     except Exception as e:
         logging.getLogger(__name__).warning(f"notes deleted_at migration failed: {e}")
+
+
+def _migrate_add_calendar_reminder_link():
+    """Add notes.event_uid (a reminder note's event) and
+    calendar_events.reminder_minutes, and fill the new column from each
+    event's stored VALARM so a write-back before the next pull does not read
+    a missing value as a cleared reminder."""
+    try:
+        with engine.begin() as conn:
+            if _migration_add_columns(conn, "notes", {"event_uid": "TEXT"}):
+                conn.execute(text("CREATE INDEX IF NOT EXISTS ix_notes_event_uid ON notes (event_uid)"))
+            if not _migration_add_columns(conn, "calendar_events", {"reminder_minutes": "INTEGER"}):
+                return
+            from src.calendar_alarms import raw_reminder_minutes
+            rows = conn.execute(text(
+                "SELECT uid, ical_raw FROM calendar_events WHERE ical_raw IS NOT NULL AND ical_raw != ''"
+            )).fetchall()
+            for uid, raw in rows:
+                minutes = raw_reminder_minutes(raw, uid)
+                if minutes is not None:
+                    conn.execute(
+                        text("UPDATE calendar_events SET reminder_minutes = :m WHERE uid = :u"),
+                        {"m": minutes, "u": uid},
+                    )
+    except Exception as e:
+        logging.getLogger(__name__).warning(f"calendar reminder link migration failed: {e}")
 
 
 def _migrate_notes_fts():

@@ -383,6 +383,6 @@ def test_expand_daily_rrule_large_window_is_capped_and_marked_truncated():
 
     results = cal._expand_rrule(ev, datetime(2020, 1, 1), datetime(2030, 1, 1))
 
-    assert len(results) == cal._RRULE_EXPANSION_LIMIT
+    assert len(results) == cal.calendar_limits.rrule_expansion_limit() == 1000
     assert results[-1]["uid"] == "evt-daily-cap::2022-09-26T09:00"
     assert all(r["truncated"] is True for r in results)

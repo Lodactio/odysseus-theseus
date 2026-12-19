@@ -241,6 +241,10 @@ Everything below is merged on `dev`. Upstream features are unchanged unless list
 - The agent's `manage_notes` tool can change part of a note without resending it: `append` adds text at the end, `replace_text` swaps an exact string that must match once (or every match with `replace_all`), and `section_edit` replaces, appends to or clears the body under a Markdown heading. `view` lists the note's headings with their levels and line numbers. These edits go through the same permission, note-chat scope, conflict, history and search-index checks as a full update, and leave existing checklist items as they are.
 - Reordering notes is one database update, capped at 5,000 ids per request.
 
+**Calendar: two-way reminders and calendar limits as settings**
+- Event reminders and iCalendar alarms map both ways. A CalDAV pull or ICS import turns the event's alarm into its reminder, and changing or clearing the reminder in Odysseus updates only that alarm on the server and in exports; the event's other alarms are kept. Reminder notes are linked to their event, so renaming an event no longer loses its reminder.
+- The CalDAV pull window (`caldav_sync_lookback_days`, `caldav_sync_lookahead_days`), the recurrence expansion cap (`calendar_rrule_expansion_limit`), the CalDAV connection-test timeout (`caldav_timeout_seconds`) and the quick-add parse call's timeout and answer budget (`calendar_event_parse_timeout_seconds`, `calendar_event_parse_max_tokens`) are settings; the defaults are the old fixed values.
+
 **Behaviour changes to know when switching from upstream**
 - A webhook delivery that gets a server error, rate limit or timeout is sent again up to three times by default, so a receiver can see one message more than once (with the same `webhook-id`). Set `webhook_retry_max_attempts` to 0 for the old single attempt.
 - The fallback context window for models that report none is 32,768 tokens instead of 128,000. Raise "Context window when unknown" in Settings if your unreported models are larger.

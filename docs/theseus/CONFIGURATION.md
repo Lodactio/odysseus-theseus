@@ -22,6 +22,7 @@ Every setting below is stored in `data/settings.json`, defaults to the value sho
 - [Outgoing webhooks](#outgoing-webhooks)
 - [Note version history](#note-version-history)
 - [Document conversion](#document-conversion)
+- [Calendar](#calendar)
 
 ## Model limits: output, reasoning and context
 
@@ -224,3 +225,20 @@ No Settings row yet: change it in `data/settings.json` or through `PUT /api/sett
 | Setting | Default | What it does |
 | --- | --- | --- |
 | `document_conversion_timeout_seconds` | 120 | How long LibreOffice may take to convert a document's preserved original upload (DOCX to PDF, PDF to DOCX) before the request fails with a timeout (5 to 3600). It used to be a fixed 120 seconds; slow hosts and large files may need more. |
+
+## Calendar
+
+No Settings row yet: change it in `data/settings.json` or through `PUT /api/settings`. Each used to be a fixed value equal to its default.
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| `caldav_sync_lookback_days` | 90 | How many days before today a CalDAV pull asks the server for (0 to 3650). Pulled events older than the window are kept, not pruned. |
+| `caldav_sync_lookahead_days` | 365 | How many days after today a CalDAV pull asks the server for (1 to 3650). |
+| `calendar_rrule_expansion_limit` | 1000 | Most occurrences one recurring event expands to in one listed range (1 to 100000). Occurrences past it are marked `truncated`. |
+| `caldav_timeout_seconds` | 8 | Timeout of the request that tests a CalDAV connection in Settings (1 to 300). |
+| `calendar_event_parse_timeout_seconds` | 20 | Timeout of the model call that turns quick-add text into an event (1 to 3600), scaled for local models like other quick calls. |
+| `calendar_event_parse_max_tokens` | 512 | Answer budget of that call (64 to 1000000). As for every model call, it is lowered to the model's reported maximum output and the reasoning reserve (`reasoning_token_reserve`) is added on top. |
+
+Event reminders map to iCalendar alarms both ways. A CalDAV pull or ICS import reads one `VALARM` of the event into its reminder: the alarm Odysseus wrote (marked `X-ODYSSEUS-REMINDER`) if there is one, otherwise the earliest display or sound alarm set relative to the start. Alarms at a fixed time, alarms relative to the end and email alarms are kept but not shown. Changing or clearing the reminder in Odysseus updates, adds or removes only that one alarm when the event is written back to the server or exported; every other alarm stays. If you clear a reminder on an event that has several alarms, the next one becomes the reminder after the next pull. A reminder changed on the server while the same event has an unpushed edit here follows the usual conflict rule: the server copy wins.
+
+Reminders are still delivered as Notes reminders. They are now linked to their event, so renaming an event keeps its reminder. Reminder notes from before the link are found by their title once and then linked.

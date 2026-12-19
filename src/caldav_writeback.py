@@ -87,7 +87,8 @@ def build_event_ical(ev: dict) -> str:
 
     ``ev`` keys: uid, summary, description, location, dtstart (datetime),
     dtend (datetime), all_day (bool), is_utc (bool), tzid (str), rrule (str),
-    recurrence_exdates (list[str]).
+    recurrence_exdates (list[str]), reminder_minutes (int or None; written
+    as one VALARM).
     Mirrors how the pull path interprets is_utc/all_day so a round-trip is stable.
     """
     from icalendar import Calendar, Event as iEvent
@@ -121,6 +122,10 @@ def build_event_ical(ev: dict) -> str:
         except Exception:
             logger.debug("CalDAV write-back: skipping unparseable exdate %r", exdate)
 
+    if _local_reminder(ev) is not None:
+        from src.calendar_alarms import set_reminder
+        set_reminder(ve, _local_reminder(ev), ev.get("summary") or "")
+
     cal.add_component(ve)
     if _local_tz(ev) is not None:
         cal.add_missing_timezones()
@@ -143,8 +148,14 @@ def build_event_ical(ev: dict) -> str:
 #   * a field both sides changed differently is a conflict. Policy: the
 #     server wins and the conflict is logged and returned, so server data is
 #     never silently destroyed.
+# The reminder is one such field: only the VALARM that maps to
+# ``reminder_minutes`` is updated, added or removed (src/calendar_alarms.py);
+# every other alarm stays as the server has it.
 
-_MERGE_FIELDS = ("summary", "description", "location", "time", "rrule")
+_MERGE_FIELDS = ("summary", "description", "location", "time", "rrule", "reminder")
+# Merged only when the local event carries it (``reminder_minutes`` in ``ev``):
+# callers that do not model the reminder leave every alarm as it is.
+_OPTIONAL_FIELDS = {"reminder": "reminder_minutes"}
 
 
 def _norm_rrule(value) -> str:
@@ -196,12 +207,14 @@ def _component_fields(comp) -> dict:
             end = start + timedelta(hours=1)
         time = (start, _ensure_positive_duration(start, end, all_day), bool(all_day))
     rrule = comp.get("rrule")
+    from src.calendar_alarms import reminder_minutes
     return {
         "summary": str(comp.get("summary", "")),
         "description": str(comp.get("description", "")),
         "location": str(comp.get("location", "")),
         "time": time,
         "rrule": _norm_rrule(rrule) if rrule is not None else "",
+        "reminder": reminder_minutes(comp),
     }
 
 
@@ -212,7 +225,18 @@ def _local_fields(ev: dict) -> dict:
         "location": ev.get("location") or "",
         "time": (ev["dtstart"], ev["dtend"], bool(ev.get("all_day"))),
         "rrule": _norm_rrule(ev.get("rrule") or ""),
+        "reminder": _local_reminder(ev),
     }
+
+
+def _local_reminder(ev: dict):
+    value = ev.get("reminder_minutes")
+    if value is None:
+        return None
+    try:
+        return max(0, int(value))
+    except (TypeError, ValueError):
+        return None
 
 
 def _set_text(comp, name: str, value: str, *, keep_empty: bool = False) -> None:
@@ -237,6 +261,9 @@ def _apply_field(cal, comp, field: str, ev: dict) -> None:
         comp.pop("rrule", None)
         if ev.get("rrule"):
             comp.add("rrule", vRecur.from_ical(ev["rrule"]))
+    elif field == "reminder":
+        from src.calendar_alarms import set_reminder
+        set_reminder(comp, _local_reminder(ev), ev.get("summary") or "")
 
 
 def _exdate_keys(comp) -> set:
@@ -301,6 +328,8 @@ def merge_event_ical(base_raw, target_raw: str, ev: dict):
 
     applied, conflicts = [], []
     for field in _MERGE_FIELDS:
+        if field in _OPTIONAL_FIELDS and _OPTIONAL_FIELDS[field] not in ev:
+            continue
         if local[field] == server[field]:
             continue
         if base is not None and local[field] == base[field]:
