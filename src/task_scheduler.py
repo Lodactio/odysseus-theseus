@@ -31,8 +31,10 @@ logger = logging.getLogger(__name__)
 
 
 # How far a due task is pushed back when foreground activity defers it or a
-# queued run is cancelled.
-_DEFER_MINUTES = 15
+# queued run is cancelled: the `task_defer_minutes` setting (task_defer_minutes()).
+_DEFER_MINUTES_KEY = "task_defer_minutes"
+_DEFAULT_DEFER_MINUTES = 15
+_MAX_DEFER_MINUTES = 24 * 60
 _STALL_RECOVERY_MINUTES = 5
 _MAX_PENDING_NOTIFICATIONS = 50
 # Background loops: startup delay and interval.
@@ -48,7 +50,12 @@ _MINIFLUX_TIMEOUT_SECONDS = 10
 _LLM_TASK_TIMEOUT_SECONDS = 120
 _TASK_EMAIL_TIMEOUT_SECONDS = 30
 _AGENT_TASK_LLM_TIMEOUT_SECONDS = 30
-_SCHEDULED_RESEARCH_MAX_ROUNDS = 8
+# Research rounds of a scheduled research task: the
+# `scheduled_research_max_rounds` setting (scheduled_research_max_rounds()),
+# bounded like a panel research run.
+_SCHEDULED_RESEARCH_ROUNDS_KEY = "scheduled_research_max_rounds"
+_DEFAULT_SCHEDULED_RESEARCH_ROUNDS = 8
+_MAX_SCHEDULED_RESEARCH_ROUNDS = 20
 _MAX_CHAIN_DEPTH = 10
 
 
@@ -396,6 +403,31 @@ def task_misfire_grace_seconds(settings: dict | None = None) -> int:
     return max(0, min(value, _MAX_MISFIRE_GRACE_SECONDS))
 
 
+def _int_setting(key: str, default: int, lo: int, hi: int, settings: dict | None = None) -> int:
+    """An integer setting clamped to ``lo..hi``; the default when unreadable."""
+    try:
+        if settings is None:
+            from src.settings import load_settings
+            settings = load_settings()
+        value = int(settings.get(key, default))
+    except Exception:
+        value = default
+    return max(lo, min(value, hi))
+
+
+def task_defer_minutes(settings: dict | None = None) -> int:
+    """The `task_defer_minutes` setting: how far a deferred due task moves."""
+    return _int_setting(_DEFER_MINUTES_KEY, _DEFAULT_DEFER_MINUTES, 1, _MAX_DEFER_MINUTES, settings)
+
+
+def scheduled_research_max_rounds(settings: dict | None = None) -> int:
+    """The `scheduled_research_max_rounds` setting: research rounds of a scheduled run."""
+    return _int_setting(
+        _SCHEDULED_RESEARCH_ROUNDS_KEY, _DEFAULT_SCHEDULED_RESEARCH_ROUNDS,
+        1, _MAX_SCHEDULED_RESEARCH_ROUNDS, settings,
+    )
+
+
 def task_misfire_coalesce(settings: dict | None = None) -> str:
     """The `task_misfire_coalesce` setting: "latest" (default) or "all"."""
     try:
@@ -698,7 +730,7 @@ class TaskScheduler:
             if task:
                 task.last_run = _utcnow()
                 if foreground:
-                    task.next_run = _utcnow() + timedelta(minutes=_DEFER_MINUTES)
+                    task.next_run = _utcnow() + timedelta(minutes=task_defer_minutes())
                 elif (task.trigger_type or 'schedule') == 'schedule':
                     task.next_run = compute_next_run(
                         task.schedule, task.scheduled_time, task.scheduled_day,
@@ -1088,9 +1120,10 @@ class TaskScheduler:
                 # Written after the loop: an unflushed change on this session
                 # would hold SQLite's write lock while the claims above use
                 # their own sessions.
-                for task in deferred:
-                    task.next_run = now + timedelta(minutes=_DEFER_MINUTES)
                 if deferred:
+                    defer_by = timedelta(minutes=task_defer_minutes())
+                    for task in deferred:
+                        task.next_run = now + defer_by
                     db.commit()
             for task_id, run_id in to_dispatch:
                 asyncio.create_task(self._execute_task(task_id, run_id=run_id))
@@ -1295,7 +1328,7 @@ class TaskScheduler:
             # _execute_task_locked never runs and cannot update the Activity row.
             await asyncio.to_thread(self._mark_run_aborted, task_id, run_id)
             await asyncio.to_thread(
-                self._defer_immediately_due_task, task_id, delay=timedelta(minutes=_DEFER_MINUTES),
+                self._defer_immediately_due_task, task_id, delay=timedelta(minutes=task_defer_minutes()),
             )
             raise
         finally:
@@ -2862,7 +2895,7 @@ class TaskScheduler:
             llm_endpoint=endpoint_url,
             llm_model=model,
             llm_headers=headers,
-            max_rounds=_SCHEDULED_RESEARCH_MAX_ROUNDS,
+            max_rounds=scheduled_research_max_rounds(),
             max_time=default_max_time(run_timeout),
             hard_deadline=started_ts + run_timeout if run_timeout else None,
             **research_settings,

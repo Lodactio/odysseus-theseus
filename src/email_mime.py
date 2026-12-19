@@ -12,7 +12,6 @@ from __future__ import annotations
 import email
 import email.header
 import email.utils
-import html
 import re
 from email import policy as _policy
 from email.headerregistry import Address
@@ -98,9 +97,12 @@ def _body_text_parts(msg, subtype: str, *, into_attached_messages: bool):
 
 
 def _html_to_text(raw_html: str) -> str:
-    text = re.sub(r"<br\s*/?>", "\n", raw_html, flags=re.I)
-    text = re.sub(r"<[^>]+>", "", text)
-    return html.unescape(text)
+    # Hidden content (preheaders, display:none, white-on-white, comments,
+    # <style>/<script>) is dropped: the reader never sees it and a model must
+    # not either (src/email_content_sanitizer.py).
+    from src.email_content_sanitizer import html_to_text
+
+    return html_to_text(raw_html)
 
 
 def extract_html(msg) -> Optional[str]:
@@ -134,12 +136,7 @@ def extract_text(msg) -> str:
     if not msg.is_multipart():
         text = decode_text_part(msg)
         if text and msg.get_content_type() == "text/html":
-            text = re.sub(r"<br\s*/?>", "\n", text, flags=re.I)
-            text = re.sub(r"</(?:p|div|li|tr|h[1-6])\s*>", "\n", text, flags=re.I)
-            text = re.sub(r"<[^>]+>", "", text)
-            text = html.unescape(text)
-            text = re.sub(r"[ \t]+\n", "\n", text)
-            text = re.sub(r"\n{3,}", "\n\n", text)
+            text = _html_to_text(text)
         return (text or "").strip()
     into = not _has_own_body(msg)
     text_parts = [t for t in (decode_text_part(p) for p in _body_text_parts(msg, "plain", into_attached_messages=into)) if t]

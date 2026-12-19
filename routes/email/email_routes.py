@@ -76,7 +76,8 @@ from .email_helpers import (
     _extract_attachment_to_disk, _extract_html, _extract_text,
     _fetch_sender_thread_context, _pre_retrieve_context,
     _EMAIL_REPLY_SYS_PROMPT_BASE, _build_email_reply_messages, _POOL_HOOKS,
-    email_summary_max_tokens,
+    email_summary_max_tokens, email_reply_max_tokens, email_context_tokens, email_input_chars,
+    _CONTEXT_MAX_CHARS_PER_EMAIL, _CONTEXT_MAX_ATTACHMENT_CHARS,
     _friendly_email_auth_error, _email_summary_failure_log_detail,
     _mail_connection_test_error, _mail_private_blocked, _PolicySMTP, _PolicySMTP_SSL,
     _generate_email_summary, EMAIL_SUMMARY_ERROR_CODE, EMAIL_SUMMARY_ERROR_MESSAGE,
@@ -141,11 +142,13 @@ _UNSUBSCRIBE_FETCH_BATCH = 100
 _UNSUBSCRIBE_UID_BATCH = 200
 _CONTACTS_PAGE_SIZE = 20
 _MIN_SEARCH_CHARS = 2
+# Security guard: bytes fetched from IMAP for a preview, independent of the model.
 _PREVIEW_BYTES = 384 * 1024
 _SLOW_READ_LOG_SECONDS = 2.0
 _WARM_FIRST_DELAY_SECONDS = 0.25
 _WARM_NEXT_DELAY_SECONDS = 0.35
-# Bulk downloads: batch sizes and byte limits.
+# Bulk downloads: batch sizes and byte limits (security guards against
+# memory and disk exhaustion, independent of the model).
 _BULK_ATTACHMENT_BATCH = 20
 _BULK_MAX_TOTAL_BYTES = 512 * 1024 * 1024
 _BULK_MAX_MESSAGE_BYTES = 64 * 1024 * 1024
@@ -172,20 +175,41 @@ _MIN_REPLY_WORDS = 4
 _SHORT_ORIGINAL_MAX_WORDS = 3
 _REPLY_CONTEXT_ATTEMPTS = 3
 _REPLY_CONTEXT_LIMIT = 3
+# Body characters at a 128,000-token window; scaled to the reply model.
 _REPLY_BODY_LIMIT = 6000
-# AI reply generation (fast and full) and its retry.
-_FAST_REPLY_MAX_TOKENS = 1536
-_FULL_REPLY_MAX_TOKENS = 6144
+# Translation input at a 128,000-token window; scaled to the first candidate.
+_TRANSLATE_BODY_MAX_CHARS = 16000
+# AI reply generation (fast and full) and its retry. Output budgets come from
+# the email_reply_max_tokens setting (email_helpers.email_reply_max_tokens).
 _FAST_REPLY_TIMEOUT_SECONDS = 120
 _FULL_REPLY_TIMEOUT_SECONDS = 180
 _RETRY_TEMPERATURE = 0.3
-_FAST_RETRY_MAX_TOKENS = 2048
-_FULL_RETRY_MAX_TOKENS = 4096
+# A fast retry gets a third of the full budget (2048 at the default), never
+# less than the first attempt; a full retry gets the full budget.
+_FAST_RETRY_SHARE = 3
 _FAST_RETRY_TIMEOUT_SECONDS = 90
 _FULL_RETRY_TIMEOUT_SECONDS = 120
 _MAIL_TEST_TIMEOUT_SECONDS = 10
 _OAUTH_TIMEOUT_SECONDS = 10
 _DEFAULT_TOKEN_LIFETIME_SECONDS = 3600
+
+
+def _translate_body(body: str, candidates) -> str:
+    """Email body for translation: hidden content stripped, sized to the
+    first candidate model's context window."""
+    from src.email_content_sanitizer import sanitize_text_for_model
+
+    url, model = (candidates[0][0], candidates[0][1]) if candidates else (None, None)
+    limit = email_input_chars(_TRANSLATE_BODY_MAX_CHARS, email_context_tokens(url, model))
+    return sanitize_text_for_model(body)[:limit]
+
+
+def _retry_reply_max_tokens(fast_reply: bool) -> int:
+    """Output budget for the AI reply retry: never smaller than the first try."""
+    full = email_reply_max_tokens()
+    if not fast_reply:
+        return full
+    return max(email_reply_max_tokens(fast=True), full // _FAST_RETRY_SHARE)
 
 
 def _check_mail_host(host, owner: str, label: str) -> str | None:
@@ -6912,7 +6936,8 @@ def setup_email_routes():
                     },
                     untrusted_context_message(
                         "email to translate",
-                        f"From: {sender}\nSubject: {subject}\n\n{body[:16000]}",
+                        f"From: {sender}\nSubject: {subject}\n\n"
+                        f"{_translate_body(body, candidates)}",
                         provenance_origin="email_message",
                     ),
                     {
@@ -7136,6 +7161,8 @@ def setup_email_routes():
                 logger.warning(f"AI reply model resolve failed: {_e}")
 
             logger.info(f"AI reply using model={model} url={url}")
+            # Email text sent to the model scales with its context window.
+            reply_context_tokens = email_context_tokens(url, model)
 
             # Manual AI Reply should feel immediate. The heavier context mining
             # can involve multiple IMAP folder searches and attachment parsing;
@@ -7143,7 +7170,10 @@ def setup_email_routes():
             # Owner-scoped so pre-retrieval never crosses tenants.
             context_snippets, _terms = ([], [])
             if not fast_reply:
-                context_snippets, _terms = await asyncio.to_thread(_pre_retrieve_context, original_body, to, owner=owner)
+                context_snippets, _terms = await asyncio.to_thread(
+                    _pre_retrieve_context, original_body, to, owner=owner,
+                    context_tokens=reply_context_tokens,
+                )
 
             # NEW: also pull the last few emails from the original sender +
             # their attachments. The "to" field on this endpoint is the
@@ -7159,6 +7189,8 @@ def setup_email_routes():
                         exclude_uid=source_uid,
                         exclude_folder=source_folder,
                         limit=_REPLY_CONTEXT_LIMIT,
+                        max_chars_per_email=email_input_chars(_CONTEXT_MAX_CHARS_PER_EMAIL, reply_context_tokens),
+                        max_attachment_chars=email_input_chars(_CONTEXT_MAX_ATTACHMENT_CHARS, reply_context_tokens),
                         owner=owner,
                     )
                 except Exception as _e:
@@ -7178,6 +7210,7 @@ def setup_email_routes():
                 "referenced": referenced,
                 "user_hint": user_hint,
                 "body_limit": _REPLY_BODY_LIMIT,
+                "context_tokens": reply_context_tokens,
             }
             _messages = _build_email_reply_messages(**reply_prompt_kwargs, retry=False)
 
@@ -7219,13 +7252,13 @@ def setup_email_routes():
             try:
                 if callable(data.get('_emit')):
                     from src.email_reply_stream import stream_reply
-                    reply_raw, model = await stream_reply(_candidates, _messages, data['_emit'], max_tokens=_FAST_REPLY_MAX_TOKENS)
+                    reply_raw, model = await stream_reply(_candidates, _messages, data['_emit'], max_tokens=email_reply_max_tokens(fast=fast_reply))
                 else:
                     reply_raw = await llm_call_async_with_fallback(
                         _candidates,
                         messages=_messages,
                         temperature=email_reply_temperature(),
-                        max_tokens=_FAST_REPLY_MAX_TOKENS if fast_reply else _FULL_REPLY_MAX_TOKENS,
+                        max_tokens=email_reply_max_tokens(fast=fast_reply),
                         timeout=background_llm_timeout(_FAST_REPLY_TIMEOUT_SECONDS if fast_reply else _FULL_REPLY_TIMEOUT_SECONDS, first_candidate_url(_candidates)),
                         thinking_mode='off',
                         health_owner=owner,
@@ -7260,7 +7293,7 @@ def setup_email_routes():
                             retry_messages,
                             headers=cand_headers,
                             temperature=_RETRY_TEMPERATURE,
-                            max_tokens=_FAST_RETRY_MAX_TOKENS if fast_reply else _FULL_RETRY_MAX_TOKENS,
+                            max_tokens=_retry_reply_max_tokens(fast_reply),
                             timeout=background_llm_timeout(_FAST_RETRY_TIMEOUT_SECONDS if fast_reply else _FULL_RETRY_TIMEOUT_SECONDS, cand_url),
                             max_retries=1,
                             thinking_mode='off',

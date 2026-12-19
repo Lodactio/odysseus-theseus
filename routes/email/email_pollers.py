@@ -35,6 +35,7 @@ from src.task_endpoint import resolve_task_candidates, task_llm_call_async
 
 from src.email_calendar_settlement import CalendarSettlement, pending_messages
 from src.email_reply_stream import email_reply_temperature
+from src.email_content_sanitizer import sanitize_text_for_model
 from src.email_mime import build_outbound as _mime_build_outbound
 from .email_helpers import (
     _strip_think, _extract_reply, _apply_email_style_mechanics, _load_settings, _save_settings, _get_email_config,
@@ -48,6 +49,7 @@ from .email_helpers import (
     SCHEDULED_DB, _EMAIL_REPLY_SYS_PROMPT_BASE, _build_email_reply_messages, _email_cache_owner_clause,
     _generate_scheduled_email_summary, _email_summary_failure_log_detail,
     _DEFAULT_BODY_LIMIT, email_summary_max_tokens,
+    email_reply_max_tokens, email_context_tokens, email_input_chars,
 )
 
 logger = logging.getLogger(__name__)
@@ -76,10 +78,11 @@ _ATTACHMENT_TEXT_MAX_CHARS = 6000
 # Scheduled summary, auto-reply draft, calendar extraction, urgency, spam.
 _SUMMARY_TIMEOUT_SECONDS = 240
 # Auto-reply drafts send the model email_helpers._DEFAULT_BODY_LIMIT characters
-# of the body, the same as the other reply paths.
-_REPLY_MAX_TOKENS = 1024
+# of the body (scaled to the model), the same as the other reply paths, and
+# use the email_reply_max_tokens output budget.
 _REPLY_TIMEOUT_SECONDS = 90
 _CALENDAR_TEMPERATURE = 0.1
+# Lowered to the model's maximum output by llm_core.
 _CALENDAR_MAX_TOKENS = 16384
 _CALENDAR_TIMEOUT_SECONDS = 75
 _URGENCY_MAX_TOKENS = 200
@@ -88,6 +91,11 @@ _NOTIFY_BODY_PREVIEW_CHARS = 800
 _SPAM_TEMPERATURE = 0.1
 _SPAM_MAX_TOKENS = 512
 _SPAM_TIMEOUT_SECONDS = 120
+# Body characters for calendar extraction, urgency and spam triage at a
+# 128,000-token window; each scales with the task model's window.
+_CALENDAR_BODY_MAX_CHARS = 4000
+_URGENCY_BODY_MAX_CHARS = 3000
+_SPAM_BODY_MAX_CHARS = 4000
 # Mail poll interval with auto-reply on and off.
 _AUTO_REPLY_POLL_SECONDS = 60
 _POLL_SECONDS = 1800
@@ -905,10 +913,12 @@ async def _auto_summarize_pass_single(days_back: int = 1, account_id: str | None
         else:
             url, model, headers = None, "", None
 
-        from src.context_share import model_context_tokens, scaled_chars
-        attachment_text_max_chars = scaled_chars(
-            model_context_tokens(url, model), _ATTACHMENT_TEXT_MAX_CHARS,
-        )
+        # Email text sent to the task model scales with its context window.
+        context_tokens = email_context_tokens(url, model)
+        attachment_text_max_chars = email_input_chars(_ATTACHMENT_TEXT_MAX_CHARS, context_tokens)
+        calendar_body_chars = email_input_chars(_CALENDAR_BODY_MAX_CHARS, context_tokens)
+        urgency_body_chars = email_input_chars(_URGENCY_BODY_MAX_CHARS, context_tokens)
+        spam_body_chars = email_input_chars(_SPAM_BODY_MAX_CHARS, context_tokens)
 
         from src.document_writing_style import email_style_for_owner
         writing_style = email_style_for_owner(settings, account_id, account_owner)
@@ -1026,7 +1036,8 @@ async def _auto_summarize_pass_single(days_back: int = 1, account_id: str | None
                         _uid_text = uid.decode() if isinstance(uid, bytes) else str(uid)
                         _detail_lines.append(f"away reply failed · {_folder}#{_uid_text} · {subject or '(no subject)'}")
                         logger.warning(f"Away reply {uid} failed: {e}")
-                body = _extract_text(msg)
+                # Hidden HTML is already gone; drop invisible characters too.
+                body = sanitize_text_for_model(_extract_text(msg))
                 # Pull text out of any PDFs / text attachments and append to
                 # the body so summaries / replies can actually reason about
                 # the contents (e.g. "your invoice arrived" produces a
@@ -1158,13 +1169,14 @@ async def _auto_summarize_pass_single(days_back: int = 1, account_id: str | None
                         context_snippets=context_snippets,
                         has_attachments=bool(att_text),
                         body_limit=_DEFAULT_BODY_LIMIT,
+                        context_tokens=context_tokens,
                     )
                     try:
                         reply = await task_llm_call_async(
                             messages=reply_messages,
                             fallback_url=url, fallback_model=model, fallback_headers=headers,
                             owner=account_owner or None,
-                            temperature=email_reply_temperature(), max_tokens=_REPLY_MAX_TOKENS, timeout=background_llm_timeout(_REPLY_TIMEOUT_SECONDS, url),
+                            temperature=email_reply_temperature(), max_tokens=email_reply_max_tokens(), timeout=background_llm_timeout(_REPLY_TIMEOUT_SECONDS, url),
                             reasoning_effort="",
                         )
                         require_current_owner()
@@ -1244,7 +1256,7 @@ async def _auto_summarize_pass_single(days_back: int = 1, account_id: str | None
                                         (
                                             f"EMAIL_FOLDER: {_folder} ({'sent by user' if is_sent else 'received'})\n"
                                             f"From: {sender}\nSubject: {subject}\nDate: {msg.get('Date','')}\n\n"
-                                            f"{body[:4000]}"
+                                            f"{body[:calendar_body_chars]}"
                                         ),
                                         provenance_origin="email_message",
                                     ),
@@ -1402,7 +1414,7 @@ async def _auto_summarize_pass_single(days_back: int = 1, account_id: str | None
                                     "email for urgency triage",
                                     (
                                         f"From: {sender}\nSubject: {subject}\nDate: {msg.get('Date','')}\n\n"
-                                        f"{body[:3000]}"
+                                        f"{body[:urgency_body_chars]}"
                                     ),
                                     provenance_origin="email_message",
                                 ),
@@ -1554,7 +1566,7 @@ async def _auto_summarize_pass_single(days_back: int = 1, account_id: str | None
                                 {"role": "system", "content": class_sys},
                                 untrusted_context_message(
                                     "email for classification",
-                                    f"From: {sender}\nSubject: {subject}\n\n{body[:4000]}",
+                                    f"From: {sender}\nSubject: {subject}\n\n{body[:spam_body_chars]}",
                                     provenance_origin="email_message",
                                 ),
                                 {

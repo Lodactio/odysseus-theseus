@@ -241,6 +241,16 @@ DEFAULT_SETTINGS = {
     # Several slots missed while down: "latest" runs once, "all" runs each
     # slot still within the grace time, oldest first (src/task_scheduler.py).
     "task_misfire_coalesce": "latest",
+    # Minutes a due task is pushed back when foreground chat activity defers
+    # it or its queued run is cancelled (src/task_scheduler.py).
+    "task_defer_minutes": 15,
+    # Research rounds of a scheduled research task (1 to 20).
+    "scheduled_research_max_rounds": 8,
+    # Note version history (core/note_versions.py): most versions and stored
+    # characters per note, and the oldest age in days (0 = no age limit).
+    "note_versions_max": 50,
+    "note_versions_max_chars": 10_000_000,
+    "note_version_max_age_days": 0,
     # Extra directory roots that read_file / write_file may access, in
     # addition to the built-in project data/ and system temp dirs. Each
     # entry is an absolute path. Sensitive subpaths (.ssh, .gnupg, shell
@@ -305,6 +315,9 @@ DEFAULT_SETTINGS = {
     # AI email replies (0..2) and inbox summaries (output tokens, at least 256).
     "email_reply_temperature": 0.7,
     "email_summary_max_tokens": 8192,
+    # Output tokens for an AI email reply draft (manual, automatic and agent).
+    # Fast replies get a quarter of it. Lowered to the model's maximum output.
+    "email_reply_max_tokens": 6144,
     # Reminders
     "reminder_channel": "browser",   # "browser" | "email" | "ntfy" | "webhook"
     "reminder_llm_synthesis": False,

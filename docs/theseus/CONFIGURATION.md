@@ -17,6 +17,8 @@ Every setting below is stored in `data/settings.json`, defaults to the value sho
 - [Email and memory](#email-and-memory)
 - [Note reminders](#note-reminders)
 - [Scheduled task catch-up](#scheduled-task-catch-up)
+- [Scheduled task runs](#scheduled-task-runs)
+- [Note version history](#note-version-history)
 - [Document conversion](#document-conversion)
 
 ## Model limits: output, reasoning and context
@@ -123,7 +125,10 @@ Compaction is non-destructive in Theseus. It inserts a summary record at the bou
 | --- | --- | --- | --- |
 | `email_reply_temperature` | 0.7 | Settings > Email > Email AI | Temperature for AI email replies (0 to 2). |
 | `email_summary_max_tokens` | 8192 | Settings > Email > Email AI | Output tokens for inbox summaries and email synthesis (at least 256). |
+| `email_reply_max_tokens` | 6144 | `data/settings.json` / `PUT /api/settings` | Output tokens for an AI email reply draft: manual, automatic and agent drafts (at least 256). Fast replies get a quarter of it. Every email budget is lowered to the model's reported maximum output. |
 | `memory_recall_count` | 5 | Memory > Settings | Memories recalled into one chat turn. A user's own Memory-panel value overrides it. 0 recalls none. |
+
+Email text sent to a model (bodies, quoted threads, attachment excerpts, triage and translation input) is sized from the model's context window: the old fixed size at a 128,000-token window, more for a larger one, never less. Hidden HTML (preheaders, `display:none`, white-on-white text, zero-size fonts, comments, `<style>`/`<script>`) and invisible characters are removed first (`src/email_content_sanitizer.py`).
 
 ## Note reminders
 
@@ -145,6 +150,27 @@ No Settings row yet: change it in `data/settings.json` or through `PUT /api/sett
 | `task_misfire_coalesce` | `latest` | What to do when several slots of a recurring task were missed. `latest` runs the task once to catch up, as before. `all` runs each slot that is still within the grace time, oldest first, one after another; older slots are recorded as missed. |
 
 The default grace time of one week keeps the old catch-up behaviour for every task that repeats at least weekly, because its newest missed slot is always less than a week old. It stops monthly tasks and one-off tasks that are more than a week overdue from running out of context. Each scheduled run also records the slot it served, and the database allows one run per task and slot, so two Odysseus processes sharing a database cannot run the same slot twice.
+
+## Scheduled task runs
+
+No Settings row yet: change it in `data/settings.json` or through `PUT /api/settings`.
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| `task_defer_minutes` | 15 | How many minutes a due task is pushed back when you are using chat at the time it is due, or when its queued run is cancelled (1 to 1440). It used to be a fixed 15 minutes. |
+| `scheduled_research_max_rounds` | 8 | Most research rounds a scheduled Deep Research task runs (1 to 20, the same limit as a research run started from the panel). It used to be a fixed 8. The run's time limit is still `research_run_timeout_seconds`. |
+
+## Note version history
+
+No Settings row yet: change it in `data/settings.json` or through `PUT /api/settings`.
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| `note_versions_max` | 50 | Most earlier versions one note keeps (1 to 10000). The oldest go first. |
+| `note_versions_max_chars` | 10000000 | Most characters of stored versions one note keeps (1 to 1000000000). The oldest go first. |
+| `note_version_max_age_days` | 0 | When not 0, versions older than this many days are dropped the next time the note keeps a new version (0 to 36500). 0 keeps versions however old they are, as before. |
+
+Whatever the limits, a note always keeps its newest version and, for each person who changed it, their latest save and the version that save left, so a collaborator cannot push the owner's text out of the history.
 
 ## Document conversion
 

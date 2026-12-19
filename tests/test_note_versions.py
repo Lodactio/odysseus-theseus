@@ -260,8 +260,13 @@ def test_a_save_that_changes_nothing_versioned_keeps_nothing(db, api):
     assert _versions(db) == []
 
 
+def _limits(monkeypatch, **settings):
+    """Run with these note-history settings (the rest at their defaults)."""
+    monkeypatch.setattr(versions_mod, "_version_settings", lambda: dict(settings))
+
+
 def test_the_cap_drops_the_oldest(db, monkeypatch):
-    monkeypatch.setattr(versions_mod, "NOTE_VERSIONS_MAX", 3)
+    _limits(monkeypatch, note_versions_max=3)
     for i in range(5):
         assert _plain_agent({"action": "update", "title": f"T{i}"})["exit_code"] == 0
     assert [_fields(v)["title"] for v in _versions(db)] == ["T1", "T2", "T3"]
@@ -279,21 +284,23 @@ def test_the_size_budget_drops_the_oldest_and_keeps_the_newest(db, monkeypatch):
         assert _plain_agent({"action": "update", "content": f"{i} {big}"})["exit_code"] == 0
     sizes = [len(v.fields) for v in _versions(db)]
     # Room for three of the 1 KB versions, not four.
-    monkeypatch.setattr(versions_mod, "NOTE_VERSIONS_MAX_CHARS", 3 * max(sizes) + 10)
+    budget = 3 * max(sizes) + 10
+    _limits(monkeypatch, note_versions_max_chars=budget)
     assert _plain_agent({"action": "update", "content": f"6 {big}"})["exit_code"] == 0
     vs = _versions(db)
-    assert sum(len(v.fields) for v in vs) <= versions_mod.NOTE_VERSIONS_MAX_CHARS
+    assert sum(len(v.fields) for v in vs) <= budget
     assert [_fields(v)["content"].split(" ")[0] for v in vs] == ["3", "4", "5"]
     # A version bigger than the whole budget is still kept: the newest always is.
-    monkeypatch.setattr(versions_mod, "NOTE_VERSIONS_MAX_CHARS", 10)
+    _limits(monkeypatch, note_versions_max_chars=10)
     assert _plain_agent({"action": "update", "content": "7"})["exit_code"] == 0
     [v] = _versions(db)
     assert _fields(v)["content"].startswith("6 ")
 
 
 def test_fifty_one_collaborator_saves_keep_the_owners_last_version(db, api, monkeypatch):
-    # Every save keeps a version (no typing gap), at the real cap.
+    # Every save keeps a version (no typing gap), at the default cap.
     monkeypatch.setattr(versions_mod, "NOTE_VERSION_USER_GAP_SECONDS", -1)
+    _limits(monkeypatch)
     _share_with_bob(db)
     assert api("PUT", f"/api/notes/{NOTE}", json={"content": "alice's last text"}).status_code == 200
     for i in range(versions_mod.NOTE_VERSIONS_MAX + 1):
@@ -313,7 +320,7 @@ def test_fifty_one_collaborator_saves_keep_the_owners_last_version(db, api, monk
 
 
 def test_the_note_as_created_is_the_owners_until_they_edit_it(db, api, monkeypatch):
-    monkeypatch.setattr(versions_mod, "NOTE_VERSIONS_MAX", 3)
+    _limits(monkeypatch, note_versions_max=3)
     monkeypatch.setattr(versions_mod, "NOTE_VERSION_USER_GAP_SECONDS", -1)
     _share_with_bob(db)
     for i in range(5):
@@ -332,7 +339,7 @@ def test_each_author_keeps_their_last_version_under_the_budget(db, api, monkeypa
     assert api("PUT", f"/api/notes/{NOTE}", user="carol", json={"content": "carol text"}).status_code == 200
     for i in range(4):
         assert api("PUT", f"/api/notes/{NOTE}", user="bob", json={"content": f"bob {i}"}).status_code == 200
-    monkeypatch.setattr(versions_mod, "NOTE_VERSIONS_MAX_CHARS", 1)
+    _limits(monkeypatch, note_versions_max_chars=1)
     assert api("PUT", f"/api/notes/{NOTE}", user="bob", json={"content": "bob 4"}).status_code == 200
     vs = _versions(db)
     contents = [_fields(v)["content"].split("\n")[0] for v in vs]
@@ -342,7 +349,7 @@ def test_each_author_keeps_their_last_version_under_the_budget(db, api, monkeypa
 
 
 def test_undo_and_restore_still_work_once_the_history_is_pruned(db, api, monkeypatch):
-    monkeypatch.setattr(versions_mod, "NOTE_VERSIONS_MAX", 3)
+    _limits(monkeypatch, note_versions_max=3)
     for i in range(5):
         assert _agent(db, {"action": "update", "content": f"agent {i}"})["exit_code"] == 0
     assert len(_versions(db)) == 3
@@ -354,6 +361,29 @@ def test_undo_and_restore_still_work_once_the_history_is_pruned(db, api, monkeyp
     oldest = _versions(db)[0]
     assert api("POST", f"/api/notes/{NOTE}/versions/{oldest.id}/restore").status_code == 200
     assert _row(db).content == _fields(oldest)["content"]
+
+
+def test_the_cap_and_budget_settings_are_read_and_clamped(monkeypatch):
+    _limits(monkeypatch)
+    assert versions_mod.version_limits() == (versions_mod.NOTE_VERSIONS_MAX, versions_mod.NOTE_VERSIONS_MAX_CHARS, 0)
+    _limits(monkeypatch, note_versions_max=0, note_versions_max_chars="lots", note_version_max_age_days=-3)
+    assert versions_mod.version_limits() == (1, versions_mod.NOTE_VERSIONS_MAX_CHARS, 0)
+
+
+def test_versions_older_than_the_age_limit_are_dropped(db, monkeypatch):
+    for i in range(3):
+        assert _plain_agent({"action": "update", "title": f"Old{i}"})["exit_code"] == 0
+    _age_versions(db, 40 * 86400)
+    assert _plain_agent({"action": "update", "title": "Recent0"})["exit_code"] == 0
+    # No age limit (the default): everything stays.
+    _limits(monkeypatch)
+    assert _plain_agent({"action": "update", "title": "Recent1"})["exit_code"] == 0
+    assert [_fields(v)["title"] for v in _versions(db)] == ["Trip", "Old0", "Old1", "Old2", "Recent0"]
+    _limits(monkeypatch, note_version_max_age_days=30)
+    assert _plain_agent({"action": "update", "title": "Recent2"})["exit_code"] == 0
+    # The three versions kept 40 days ago go; "Old2" was kept with the
+    # first recent change, so it stays.
+    assert [_fields(v)["title"] for v in _versions(db)] == ["Old2", "Recent0", "Recent1"]
 
 
 # --- the owner's API ---
