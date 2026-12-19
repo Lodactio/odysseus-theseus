@@ -3869,10 +3869,10 @@ function _canBackgroundPoll() {
 // unreachable. Bound each background request so one socket cannot hold the
 // monitor's in-flight lock forever.
 function _fetchWithTimeout(input, init = {}, timeoutMs = 15000) {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  return fetch(input, { ...init, signal: controller.signal })
-    .finally(() => clearTimeout(timer));
+  const signal = init.signal
+    ? AbortSignal.any([init.signal, AbortSignal.timeout(timeoutMs)])
+    : AbortSignal.timeout(timeoutMs);
+  return fetch(input, { ...init, signal });
 }
 
 // Reachability check for running serve tasks. The tmux pane can stay alive
@@ -4011,9 +4011,8 @@ function _syncSettingsServerDots(byKey) {
 function _refreshServerDots() {
   let tasks;
   try { tasks = _loadTasks(); } catch { return; }
-  const byKey = {};
   const _taskServerKeyForDot = (task) => task?.remoteServerKey || task?.remoteHost || '';
-  for (const t of tasks) { (byKey[_taskServerKeyForDot(t)] = byKey[_taskServerKeyForDot(t)] || []).push(t); }
+  const byKey = Object.groupBy(tasks, _taskServerKeyForDot);
   document.querySelectorAll('.cookbook-section-header').forEach(header => {
     const dot = header.querySelector('.cookbook-srv-status');
     if (!dot) return;

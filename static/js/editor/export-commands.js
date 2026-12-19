@@ -78,7 +78,7 @@ export function createExportCommands({
     const origWidth = btn.offsetWidth;
     btn.disabled = true;
     btn.style.minWidth = origWidth + 'px';
-    btn.innerHTML = '';
+    btn.replaceChildren();
     let sp = null;
     try {
       sp = spinnerModule.create('', 'clean', 'whirlpool');

@@ -60,7 +60,7 @@ function _pickerModelKey(m) {
 // ── Shared keyboard nav for model pickers ──
 function _handlePickerKeydown(e, listEl, itemSelector, closeFn) {
   if (e.key === 'Escape') { closeFn(); return; }
-  if (e.key === 'Enter') {
+  if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) {
     e.preventDefault();
     const active = listEl.querySelector(itemSelector + '.kb-active') || listEl.querySelector(itemSelector);
     if (active) active.click();
@@ -335,7 +335,7 @@ function _initModelPickerDropdown() {
   }
 
   function _renderLoading(text = 'Loading models…') {
-    listEl.innerHTML = '';
+    listEl.replaceChildren();
     listEl.classList.remove('is-empty');
     listEl.classList.add('is-loading');
     menu.classList.remove('no-models');
@@ -438,7 +438,7 @@ function _initModelPickerDropdown() {
   let _justExpandedProvider = null;
 
   function _populate(filter) {
-    listEl.innerHTML = '';
+    listEl.replaceChildren();
     listEl.classList.remove('is-loading');
     const all = _getAllModels();
     const q = (filter || '').trim().toLowerCase();
@@ -673,8 +673,7 @@ async function _pick(m) {
         session_id: _deps.getCurrentSessionId() || null,
       };
     } catch (_) {}
-    let switchDone = null;
-    const switchPromise = new Promise(resolve => { switchDone = resolve; });
+    const { promise: switchPromise, resolve: switchDone } = Promise.withResolvers();
     try { window.__odysseusModelSwitchPromise = switchPromise; } catch (_) {}
     const finishSwitch = () => {
       try {
@@ -1112,7 +1111,7 @@ async function _updateReasoningEffortUI(modelId, s, latestPending, selectedEndpo
   currentSpan.textContent = activeLevel === 'default' ? 'Default' : (activeLevel.charAt(0).toUpperCase() + activeLevel.slice(1));
   btn.title = 'Reasoning effort';
 
-  menu.innerHTML = '';
+  menu.replaceChildren();
   const options = [{ effort: 'default', label: 'Default', desc: `Model default (${metadata.default_reasoning_level || 'standard'})` }];
   for (const l of levels) {
     const eff = (typeof l === 'string' ? l : l.effort).toLowerCase();

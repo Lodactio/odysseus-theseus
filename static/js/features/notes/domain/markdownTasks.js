@@ -178,7 +178,7 @@ export function appendTaskLine(content, text, indent = 0) {
   const level = coerceIndent(indent);
   const updated = insertTaskLines(content || '', [taskLine(clean, false, level)]);
   const tasks = parseTaskLines(updated);
-  const item = [...tasks].reverse().find(t => t.text === clean && !t.done && t.indent === level) || tasks[tasks.length - 1];
+  const item = tasks.findLast(t => t.text === clean && !t.done && t.indent === level) || tasks[tasks.length - 1];
   return { content: updated, item };
 }
 

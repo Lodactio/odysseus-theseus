@@ -175,7 +175,7 @@ export async function showEmailForm({ formEl, renderList, setNotice, closeForm }
   }
   const _renderProviderNote = (key) => {
     const n = PROVIDER_NOTES[key];
-    if (!n) { noteEl.style.display = 'none'; noteEl.innerHTML = ''; return; }
+    if (!n) { noteEl.style.display = 'none'; noteEl.replaceChildren(); return; }
     noteEl.style.display = '';
     noteEl.innerHTML = `
         <div style="font-weight:600;margin-bottom:3px;">${esc(n.title)}</div>
@@ -328,7 +328,7 @@ export async function showEmailForm({ formEl, renderList, setNotice, closeForm }
   }
   el('uf-email-cancel').addEventListener('click', () => {
     if (typeof closeForm === 'function') closeForm();
-    else { formEl.style.display = 'none'; formEl.innerHTML = ''; }
+    else { formEl.style.display = 'none'; formEl.replaceChildren(); }
   });
 
   // Reset the Test button to neutral when the user edits any field
@@ -405,7 +405,7 @@ export async function showEmailForm({ formEl, renderList, setNotice, closeForm }
       const sp = window.spinnerModule || (await import('../../../spinner.js')).default;
       const wp = sp.createWhirlpool(11);
       wp.element.style.cssText = 'display:inline-flex;width:11px;height:11px;position:relative;top:-2px;';
-      ico.innerHTML = '';
+      ico.replaceChildren();
       ico.appendChild(wp.element);
     } catch (_) { ico.innerHTML = _spinner; }
     msg.textContent = '';

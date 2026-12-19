@@ -168,7 +168,7 @@ export async function showApiForm({ formEl, renderList, closeForm }, editId) {
   _applyPreset();
   el('uf-api-cancel').addEventListener('click', () => {
     if (typeof closeForm === 'function') closeForm();
-    else { formEl.style.display = 'none'; formEl.innerHTML = ''; }
+    else { formEl.style.display = 'none'; formEl.replaceChildren(); }
   });
   el('uf-api-save').addEventListener('click', async () => {
     const presetKey = preset.value || undefined;

@@ -59,7 +59,7 @@ export function switchToDoc(docId, { captureCurrent = true, preserveHistory = fa
     const staleRunOutput = document.getElementById('doc-run-output');
     if (staleRunOutput) {
       staleRunOutput.style.display = 'none';
-      staleRunOutput.innerHTML = '';
+      staleRunOutput.replaceChildren();
     }
     const staleHtmlPreview = document.getElementById('doc-html-preview');
     if (staleHtmlPreview) {

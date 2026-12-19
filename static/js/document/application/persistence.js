@@ -269,8 +269,7 @@ export async function saveDocument({ silent = false, forceVersion = false, docId
   if (localDoc) localDoc._saveRequest = saveRequest;
   if (!localDoc._visualSyncBlocked) _setDocumentSaveState('saving', savingDocId);
   const previousSave = localDoc?._saveQueueTail || Promise.resolve();
-  let releaseSaveTurn = () => {};
-  const saveTurn = new Promise(resolve => { releaseSaveTurn = resolve; });
+  const { promise: saveTurn, resolve: releaseSaveTurn } = Promise.withResolvers();
   if (localDoc) {
     localDoc._saveQueueTail = previousSave.catch(() => {}).then(() => saveTurn);
   }
@@ -412,8 +411,7 @@ export async function runSerializedWrite(docId, task) {
     return task ? task() : Promise.resolve();
   }
   const previousSave = doc._saveQueueTail || Promise.resolve();
-  let release;
-  const turn = new Promise(resolve => { release = resolve; });
+  const { promise: turn, resolve: release } = Promise.withResolvers();
   doc._saveQueueTail = previousSave.catch(() => {}).then(() => turn);
   await previousSave.catch(() => {});
   try {

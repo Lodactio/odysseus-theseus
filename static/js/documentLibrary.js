@@ -565,7 +565,7 @@ function _setLibraryCountChipContent(chip, label, count) {
     // clearing the grid would orphan it; dismiss it first so its listener +
     // Escape-stack entry go too.
     document.querySelectorAll('.doclib-card-dropdown').forEach(dismissOrRemove);
-    grid.innerHTML = '';
+    grid.replaceChildren();
     // Drop any previous inline load-more — regenerated below alongside the list.
     if (grid.parentElement) grid.parentElement.querySelectorAll(':scope > .doclib-inline-load-more').forEach(b => b.remove());
 
@@ -2021,7 +2021,7 @@ function _setLibraryCountChipContent(chip, label, count) {
     function _renderLibChats() {
       const grid = document.getElementById('doclib-chats-grid');
       if (!grid) return;
-      grid.innerHTML = '';
+      grid.replaceChildren();
       grid.appendChild(spinnerModule.createLoadingRow('Loading…'));
       fetch(API_BASE + '/api/sessions', { credentials: 'same-origin' }).then(r => r.json()).then(data => {
         const raw = Array.isArray(data) ? data : (data.sessions || []);
@@ -2046,7 +2046,7 @@ function _setLibraryCountChipContent(chip, label, count) {
             unbindExpandedCardDismiss(c);
             c.classList.remove('doclib-card-expanded');
             const p = c.querySelector('.doclib-chat-preview');
-            if (p) { p.style.display = 'none'; p.innerHTML = ''; }
+            if (p) { p.style.display = 'none'; p.replaceChildren(); }
           }
         });
       }
@@ -2054,7 +2054,7 @@ function _setLibraryCountChipContent(chip, label, count) {
         unbindExpandedCardDismiss(card);
         card.classList.remove('doclib-card-expanded');
         preview.style.display = 'none';
-        preview.innerHTML = '';
+        preview.replaceChildren();
         return;
       }
       card.classList.add('doclib-card-expanded');
@@ -2062,7 +2062,7 @@ function _setLibraryCountChipContent(chip, label, count) {
         unbindExpandedCardDismiss(card);
         card.classList.remove('doclib-card-expanded');
         preview.style.display = 'none';
-        preview.innerHTML = '';
+        preview.replaceChildren();
       });
       preview.style.display = 'block';
       preview.innerHTML = '<div style="opacity:0.4;font-size:11px;padding:8px 4px;">Loading…</div>';
@@ -2218,7 +2218,7 @@ function _setLibraryCountChipContent(chip, label, count) {
       }
       const total = filtered.length;
       const visible = filtered.slice(0, _chatsVisibleLimit);
-      grid.innerHTML = '';
+      grid.replaceChildren();
       _maybeCascadeGrid(grid, 'chats');
       for (const s of visible) {
         const card = document.createElement('div');
@@ -2288,8 +2288,8 @@ function _setLibraryCountChipContent(chip, label, count) {
       const counts = {};
       _chatsSessions.forEach(s => { const f = s.folder; if (f) counts[f] = (counts[f] || 0) + 1; });
       const folders = Object.keys(counts).sort();
-      if (folders.length < 1) { el.innerHTML = ''; return; }
-      el.innerHTML = '';
+      if (folders.length < 1) { el.replaceChildren(); return; }
+      el.replaceChildren();
       const mk = (label, val, count) => { const c = document.createElement('button'); c.className = 'skills-summary-chip' + (_chatsModelFilter === val ? ' active' : ''); _setLibraryCountChipContent(c, label, count); c.addEventListener('click', () => { _chatsModelFilter = _chatsModelFilter === val ? '' : val; _renderChatsGrid(); _renderChatsChips(); }); el.appendChild(c); };
       mk('All', '', _chatsSessions.length);
       folders.forEach(f => mk(f, f, counts[f]));
@@ -2454,7 +2454,7 @@ function _setLibraryCountChipContent(chip, label, count) {
     function _renderLibArchive() {
       const grid = document.getElementById('doclib-arc-grid');
       if (!grid) return;
-      grid.innerHTML = '';
+      grid.replaceChildren();
       grid.appendChild(spinnerModule.createLoadingRow('Loading…'));
       // Archive tab is the home for ALL archived items — chats, documents, and
       // research — each rendered with its own icon. Load the three in parallel.
@@ -2486,14 +2486,14 @@ function _setLibraryCountChipContent(chip, label, count) {
             unbindExpandedCardDismiss(c);
             c.classList.remove('doclib-card-expanded');
             const p = c.querySelector('.doclib-chat-preview');
-            if (p) { p.style.display = 'none'; p.innerHTML = ''; }
+            if (p) { p.style.display = 'none'; p.replaceChildren(); }
           }
         });
       }
       if (card.classList.contains('doclib-card-expanded')) {
         unbindExpandedCardDismiss(card);
         card.classList.remove('doclib-card-expanded');
-        preview.style.display = 'none'; preview.innerHTML = '';
+        preview.style.display = 'none'; preview.replaceChildren();
         return;
       }
       card.classList.add('doclib-card-expanded');
@@ -2501,7 +2501,7 @@ function _setLibraryCountChipContent(chip, label, count) {
         unbindExpandedCardDismiss(card);
         card.classList.remove('doclib-card-expanded');
         preview.style.display = 'none';
-        preview.innerHTML = '';
+        preview.replaceChildren();
       });
       preview.style.display = 'block';
       preview.innerHTML = '<div style="opacity:0.4;font-size:11px;padding:8px 4px;">Loading…</div>';
@@ -2513,7 +2513,7 @@ function _setLibraryCountChipContent(chip, label, count) {
         const pre = document.createElement('pre');
         pre.style.cssText = 'white-space:pre-wrap;word-break:break-word;font-size:11px;margin:6px 4px;max-height:50vh;overflow:auto;';
         pre.textContent = content || '(empty document)';
-        preview.innerHTML = '';
+        preview.replaceChildren();
         preview.appendChild(pre);
 
         // Footer — uses the same visible .doclib-chat-preview-actions style as
@@ -2589,7 +2589,7 @@ function _setLibraryCountChipContent(chip, label, count) {
       }
       const total = filtered.length;
       const visible = filtered.slice(0, _arcVisibleLimit);
-      grid.innerHTML = '';
+      grid.replaceChildren();
       _maybeCascadeGrid(grid, 'archive');
       for (const s of visible) {
         const card = document.createElement('div');
@@ -2724,7 +2724,7 @@ function _setLibraryCountChipContent(chip, label, count) {
       const el = document.getElementById('doclib-arc-chips');
       if (!el) return;
       // Type filters: All / Chats / Documents / Research (only the ones present).
-      el.innerHTML = '';
+      el.replaceChildren();
       const mk = (label, val, count) => {
         const c = document.createElement('button');
         c.className = 'skills-summary-chip' + (_arcTypeFilter === val ? ' active' : '');
@@ -2824,7 +2824,7 @@ function _setLibraryCountChipContent(chip, label, count) {
       const stats = document.getElementById('doclib-research-stats');
       if (!grid) return;
       // Show our whirlpool spinner instead of the plain "Loading..." text.
-      grid.innerHTML = '';
+      grid.replaceChildren();
       try {
         const _spm = (await import('./spinner.js')).default;
         const _sp = _spm.createWhirlpool(22);
@@ -2857,7 +2857,7 @@ function _setLibraryCountChipContent(chip, label, count) {
             unbindExpandedCardDismiss(c);
             c.classList.remove('doclib-card-expanded');
             const p = c.querySelector('.doclib-chat-preview');
-            if (p) { p.style.display = 'none'; p.innerHTML = ''; }
+            if (p) { p.style.display = 'none'; p.replaceChildren(); }
           }
         });
       }
@@ -2865,7 +2865,7 @@ function _setLibraryCountChipContent(chip, label, count) {
         unbindExpandedCardDismiss(card);
         card.classList.remove('doclib-card-expanded');
         preview.style.display = 'none';
-        preview.innerHTML = '';
+        preview.replaceChildren();
         return;
       }
       card.classList.add('doclib-card-expanded');
@@ -2873,7 +2873,7 @@ function _setLibraryCountChipContent(chip, label, count) {
         unbindExpandedCardDismiss(card);
         card.classList.remove('doclib-card-expanded');
         preview.style.display = 'none';
-        preview.innerHTML = '';
+        preview.replaceChildren();
       });
       preview.style.display = 'block';
       preview.innerHTML = '<div style="opacity:0.4;font-size:11px;padding:8px 4px;">Loading…</div>';
@@ -3349,7 +3349,7 @@ function _setLibraryCountChipContent(chip, label, count) {
         try {
           _sp = spinnerModule.createWhirlpool(12);
           _sp.element.style.cssText = 'width:12px;height:12px;margin:0 4px 0 0;display:inline-block;vertical-align:middle;position:relative;top:-2px;';
-          importFileBtn.innerHTML = '';
+          importFileBtn.replaceChildren();
           importFileBtn.appendChild(_sp.element);
           importFileBtn.appendChild(document.createTextNode('Import'));
         } catch {}

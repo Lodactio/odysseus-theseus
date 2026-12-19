@@ -93,7 +93,7 @@ export function createActionsPanel({ showToast = () => {}, getLayers = null, sel
   body.append(nameRow, addRow, controls, batchRow, list, savedList);
 
   function renderList() {
-    list.innerHTML = '';
+    list.replaceChildren();
     if (!steps.length) {
       list.appendChild(el('p', 'ge-panel-empty', 'No steps. Add commands or record.'));
       return;
@@ -114,7 +114,7 @@ export function createActionsPanel({ showToast = () => {}, getLayers = null, sel
   }
 
   function renderSaved() {
-    savedList.innerHTML = '';
+    savedList.replaceChildren();
     syncBatchSelect();
     const names = Object.keys(saved);
     if (!names.length) return;
@@ -139,7 +139,7 @@ export function createActionsPanel({ showToast = () => {}, getLayers = null, sel
   function syncBatchSelect() {
     const names = Object.keys(saved);
     const previous = batchSelect.value;
-    batchSelect.innerHTML = '';
+    batchSelect.replaceChildren();
     if (!names.length) {
       batchSelect.appendChild(new Option('No saved actions', ''));
       batchButton.disabled = true;

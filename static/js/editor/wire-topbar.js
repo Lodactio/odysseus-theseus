@@ -193,6 +193,7 @@ export function wireTopbar(deps) {
       });
       document.getElementById('ge-edge-width')?.addEventListener('keydown', (e) => {
         if (e.key === 'Enter') {
+          if (e.isComposing || e.keyCode === 229) return;
           menu.hidden = true;
           applyEdgeAction(false);
         }

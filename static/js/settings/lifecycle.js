@@ -137,7 +137,7 @@ export function bindSettingsClose(modalEl, options = {}) {
       event.preventDefault();
       event.stopPropagation();
       innerForm.style.display = 'none';
-      innerForm.innerHTML = '';
+      innerForm.replaceChildren();
       return;
     }
 

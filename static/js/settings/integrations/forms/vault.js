@@ -56,7 +56,7 @@ export async function showVaultForm({ formEl, renderList, closeForm }) {
 
   el('uf-vault-cancel').addEventListener('click', () => {
     if (typeof closeForm === 'function') closeForm();
-    else { formEl.style.display = 'none'; formEl.innerHTML = ''; }
+    else { formEl.style.display = 'none'; formEl.replaceChildren(); }
   });
 
   el('uf-vault-save').addEventListener('click', async () => {

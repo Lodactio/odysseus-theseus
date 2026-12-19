@@ -22,7 +22,7 @@ export function createCommandPalette({ commands = [], onRun = null } = {}) {
   function render() {
     const query = input.value.trim().toLowerCase();
     filtered = commands.filter(cmd => !query || String(cmd.label).toLowerCase().includes(query));
-    list.innerHTML = '';
+    list.replaceChildren();
     if (!filtered.length) {
       const empty = document.createElement('p');
       empty.className = 'ge-command-empty';
@@ -66,7 +66,11 @@ export function createCommandPalette({ commands = [], onRun = null } = {}) {
     if (event.key === 'Escape') { event.preventDefault(); close(); }
     else if (event.key === 'ArrowDown') { event.preventDefault(); activeIndex = Math.min(activeIndex + 1, filtered.length - 1); render(); }
     else if (event.key === 'ArrowUp') { event.preventDefault(); activeIndex = Math.max(activeIndex - 1, 0); render(); }
-    else if (event.key === 'Enter') { event.preventDefault(); if (filtered[activeIndex]) run(filtered[activeIndex]); }
+    else if (event.key === 'Enter') {
+      if (event.isComposing || event.keyCode === 229) return;
+      event.preventDefault();
+      if (filtered[activeIndex]) run(filtered[activeIndex]);
+    }
   });
   overlay.addEventListener('pointerdown', (event) => { if (event.target === overlay) close(); });
 

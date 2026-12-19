@@ -111,6 +111,7 @@ export function createFilterPrompt({
         e.stopImmediatePropagation();
         if (e.key === 'Escape') { e.preventDefault(); cleanup(null); }
         else if (e.key === 'Enter') {
+          if (e.isComposing || e.keyCode === 229) return;
           e.preventDefault();
           cleanup(e.target?.dataset.action === 'cancel' ? null : values);
         } else if (e.key === 'Tab') {

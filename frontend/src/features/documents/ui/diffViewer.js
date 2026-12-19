@@ -234,7 +234,7 @@ function _renderDiffOverlay(entries) {
   const gutter = _getGutter();
   if (!codeEl) return;
 
-  codeEl.innerHTML = '';
+  codeEl.replaceChildren();
   let gutterHtml = '';
   let oldNum = 0, newNum = 0;
 

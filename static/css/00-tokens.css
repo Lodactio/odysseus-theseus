@@ -35,7 +35,12 @@
  *             --color-accent, --color-muted, --color-muted-alt
  */
 
+@layer theseus-base, theseus-components, theseus-overrides;
+
 :root {
+  color-scheme: dark light;
+  interpolate-size: allow-keywords;
+
   /* Core palette */
   --bg: #282c34;
   --fg: #9cdef2;
@@ -194,7 +199,7 @@ pre, code, .hljs {
 }
 
 /* Scrollbar styling */
-@supports selector(::-webkit-scrollbar) {
+@supports not (scrollbar-color: auto) {
   ::-webkit-scrollbar {
     width: 8px;
     height: 8px;
@@ -230,3 +235,54 @@ html {
 :root.density-spacious .msg { padding: 14px 18px; margin-bottom: 12px; }
 :root.density-spacious .list-item { padding: 8px 12px; }
 :root.density-spacious .sidebar .section { padding: 0; }
+
+@layer theseus-base {
+  @media (forced-colors: active) {
+    :root {
+      --bg: Canvas !important;
+      --fg: CanvasText !important;
+      --panel: Canvas !important;
+      --border: ButtonBorder !important;
+      --red: Highlight !important;
+      --accent: Highlight !important;
+      --accent-primary: Highlight !important;
+      --color-link-hover: LinkText !important;
+    }
+    .ge-swatch,
+    .ge-swatch input.cp-swatch-input,
+    .cp-swatch-input,
+    .ge-inline-swatch,
+    .ge-eyedropper-live-swatch {
+      forced-color-adjust: none;
+    }
+  }
+  :is(input, textarea, select):user-invalid {
+    border-color: var(--color-error, #ff4444);
+    outline-color: var(--color-error, #ff4444);
+  }
+}
+
+@layer theseus-components {
+  .skip-link:focus,
+  .skip-link:focus-visible {
+    position: fixed !important;
+    top: calc(8px + var(--safe-top));
+    left: calc(8px + var(--safe-left));
+    width: auto !important;
+    height: auto !important;
+    margin: 0 !important;
+    clip: auto !important;
+    clip-path: none;
+    overflow: visible !important;
+    white-space: normal !important;
+    padding: 8px 14px !important;
+    background: var(--panel);
+    color: var(--fg);
+    border: 2px solid var(--accent-primary, var(--red)) !important;
+    border-radius: 6px;
+    font-size: 13px;
+    font-weight: 600;
+    text-decoration: none;
+    z-index: 100000;
+  }
+}

@@ -20,7 +20,7 @@ export const EFFECT_PRESETS = {
 };
 
 function clone(value) {
-  return JSON.parse(JSON.stringify(value));
+  return structuredClone(value);
 }
 
 function normalizeEffectMask(mask) {

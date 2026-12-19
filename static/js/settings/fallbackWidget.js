@@ -170,7 +170,7 @@ export function bindFallbackWidget(opts) {
         maxItems === null ? MAX_FOREGROUND_FALLBACKS : maxItems
       );
     }
-    fbContainer.innerHTML = '';
+    fbContainer.replaceChildren();
     current.forEach(function(fb, idx) {
       var row = document.createElement('div');
       row.className = 'settings-fallback-row';

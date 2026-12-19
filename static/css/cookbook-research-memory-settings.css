@@ -240,6 +240,22 @@
   margin-bottom: 0;
   pointer-events: none;
 }
+@supports (interpolate-size: allow-keywords) {
+  #cookbook-dl-tab-fold-body {
+    max-height: none;
+    block-size: auto;
+    transition: block-size 0.28s ease, opacity 0.18s ease, margin 0.28s ease;
+  }
+  #cookbook-dl-tab-fold-body.is-folded {
+    max-height: none;
+    block-size: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  #cookbook-dl-tab-fold-body {
+    transition: none;
+  }
+}
 .cookbook-dep-installed-btn .cookbook-dep-installed-label { padding: 0 8px; }
 .cookbook-dep-installed-btn:hover { filter: brightness(1.15); }
 .hwfit-serve-topline .hwfit-serve-runtime-note {
@@ -460,7 +476,8 @@
   );
   -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
   -webkit-mask-composite: xor;
-          mask-composite: exclude;
+  mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  mask-composite: exclude;
   animation: memory-synapse-sweep 6.2s linear infinite;
   animation-delay: 0.4s;
 }

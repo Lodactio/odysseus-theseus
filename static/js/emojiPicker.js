@@ -225,7 +225,7 @@ function _buildPicker() {
   el.appendChild(groupsContainer);
 
   function render(filter = '') {
-    groupsContainer.innerHTML = '';
+    groupsContainer.replaceChildren();
     const f = filter.toLowerCase();
     for (const group of EMOJI_GROUPS) {
       const filtered = f

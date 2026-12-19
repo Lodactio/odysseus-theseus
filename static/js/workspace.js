@@ -188,7 +188,7 @@ function _getModal() {
   }, true);
   // Editable path bar: Enter navigates to a typed/pasted folder.
   _modal.querySelector('#workspace-cur-path').addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') {
+    if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) {
       e.preventDefault();
       const v = e.target.value.trim();
       if (v) _navigate(v);

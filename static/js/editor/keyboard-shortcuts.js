@@ -161,6 +161,7 @@ export function wireKeyboardShortcuts(deps) {
       return;
     }
     if (e.key === 'Enter' && state.transformActive) {
+      if (e.isComposing || e.keyCode === 229) return;
       e.preventDefault();
       confirmTransform();
       return;

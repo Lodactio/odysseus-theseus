@@ -304,7 +304,7 @@ async function _runSynthForPane(modelToUse, synthPrompt, synthBody, spinner, his
     });
 
     if (spinner) spinner.stop();
-    synthBody.innerHTML = '';
+    synthBody.replaceChildren();
     const reader = streamRes.body.getReader();
     const decoder = new TextDecoder();
     let synthText = '';
@@ -509,7 +509,7 @@ async function streamToPane(paneIdx, sessionId, message, aiMsgEl, opts) {
               box.innerHTML = '<span class="sources-label">' + sources.length + ' ' + label + ' sources</span>';
               box.title = sources.map(s => s.title || s.url).join('\n');
               // Replace spinner with sources + new spinner
-              aiBody.innerHTML = '';
+              aiBody.replaceChildren();
               aiBody.appendChild(box);
               if (spinnerModule) {
                 const newSpinner = spinnerModule.create('Generating response...', 'right');
@@ -573,7 +573,7 @@ async function streamToPane(paneIdx, sessionId, message, aiMsgEl, opts) {
             const cmd = json.command || '';
             // Image generation: show ASCII spinner instead of compact tool block
             if (toolName === 'generate_image' && spinnerModule) {
-              aiBody.innerHTML = '';
+              aiBody.replaceChildren();
               const imgSpinner = spinnerModule.create('Generating image...', 'right');
               aiBody.appendChild(imgSpinner.createElement());
               imgSpinner.start();
@@ -606,7 +606,7 @@ async function streamToPane(paneIdx, sessionId, message, aiMsgEl, opts) {
               // Stop image spinner and render generated image in pane
               if (aiMsgEl._imgSpinner) { aiMsgEl._imgSpinner.destroy(); aiMsgEl._imgSpinner = null; }
               const safeImageUrl = safeDisplayImageSrc(json.image_url);
-              aiBody.innerHTML = '';
+              aiBody.replaceChildren();
               if (!safeImageUrl) {
                 aiBody.textContent = '[Image unavailable]';
               } else {
@@ -666,7 +666,7 @@ async function streamToPane(paneIdx, sessionId, message, aiMsgEl, opts) {
               aiMsgEl._spinner = null;
               // Keep sources box if present, clear everything else
               const srcBox = aiBody.querySelector('.compare-sources-box');
-              aiBody.innerHTML = '';
+              aiBody.replaceChildren();
               if (srcBox) aiBody.appendChild(srcBox);
               // Add text container
               const textEl = document.createElement('div');

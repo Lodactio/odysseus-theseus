@@ -62,7 +62,7 @@ function _initGroupTab() {
   }
 
   function _render() {
-    participantsEl.innerHTML = '';
+    participantsEl.replaceChildren();
     _groupParticipants.forEach((p, idx) => {
       const row = document.createElement('div');
       row.style.cssText = 'display:flex;align-items:center;gap:6px;padding:4px 6px;background:color-mix(in srgb, var(--fg) 3%, transparent);border-radius:6px;';
@@ -162,7 +162,7 @@ function _initGroupTab() {
     if (window._syncGroupIndicator) window._syncGroupIndicator(true);
     if (window.sessionModule) window.sessionModule.setCurrentSessionId(null);
     const box = document.getElementById('chat-history');
-    if (box) box.innerHTML = '';
+    if (box) box.replaceChildren();
 
     await startGroup(picked, 'group-' + Date.now());
 
@@ -275,7 +275,7 @@ function _initGroupTab() {
         presetsDiv.style.cssText = 'display:flex;flex-wrap:wrap;gap:4px;margin-bottom:8px;';
         participantsEl.parentNode.insertBefore(presetsDiv, participantsEl);
       }
-      presetsDiv.innerHTML = '';
+      presetsDiv.replaceChildren();
       if (groups.length === 0) return;
       groups.forEach((g, idx) => {
         const chip = document.createElement('button');
@@ -526,7 +526,7 @@ export async function showModelPicker() {
       const picked = all.filter(m => selected.has(m.mid));
 
       // Step 2: Character assignment
-      body.innerHTML = '';
+      body.replaceChildren();
       const stepTitle = document.createElement('div');
       stepTitle.style.cssText = 'font-size:12px;opacity:0.5;margin-bottom:8px;';
       stepTitle.textContent = 'Assign characters (optional)';
@@ -881,7 +881,7 @@ async function _streamToHolder(modelIdx, sessionId, msg, holderEl, abortCtrl) {
 
           // Text delta (OpenAI format)
           if (json.choices?.[0]?.delta?.content) {
-            if (_firstToken) { _firstToken = false; if (holderEl._spinner) { holderEl._spinner.destroy(); delete holderEl._spinner; } bodyEl.innerHTML = ''; }
+            if (_firstToken) { _firstToken = false; if (holderEl._spinner) { holderEl._spinner.destroy(); delete holderEl._spinner; } bodyEl.replaceChildren(); }
             accumulated += json.choices[0].delta.content;
             bodyEl.innerHTML = markdownModule.processWithThinking(
               markdownModule.squashOutsideCode(accumulated)
@@ -890,7 +890,7 @@ async function _streamToHolder(modelIdx, sessionId, msg, holderEl, abortCtrl) {
           }
           // Text delta (Odysseus format)
           else if (json.delta !== undefined) {
-            if (_firstToken) { _firstToken = false; if (holderEl._spinner) { holderEl._spinner.destroy(); delete holderEl._spinner; } bodyEl.innerHTML = ''; }
+            if (_firstToken) { _firstToken = false; if (holderEl._spinner) { holderEl._spinner.destroy(); delete holderEl._spinner; } bodyEl.replaceChildren(); }
             // Handle thinking tags from vLLM
             let _d = json.delta;
             if (json.thinking) {

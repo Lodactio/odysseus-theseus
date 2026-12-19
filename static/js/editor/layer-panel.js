@@ -839,7 +839,12 @@ export function createLayerPanelRenderer(deps) {
         render();
       };
       input.addEventListener('blur', finish, { once: true });
-      input.addEventListener('keydown', event => { if (event.key === 'Enter') input.blur(); });
+      input.addEventListener('keydown', event => {
+        if (event.key === 'Enter') {
+          if (event.isComposing || event.keyCode === 229) return;
+          input.blur();
+        }
+      });
     });
 
     const opacity = document.createElement('input');
@@ -1231,7 +1236,7 @@ export function createLayerPanelRenderer(deps) {
         panel.style.setProperty('--peek-height', `${headerH + blendH + rows * rowH + footerH + 6}px`);
       });
     }
-    list.innerHTML = '';
+    list.replaceChildren();
     const groups = normalizeLayerGroups(state);
     const groupByLayer = new Map();
     const topIndexByGroup = new Map();
@@ -1423,7 +1428,11 @@ export function createLayerPanelRenderer(deps) {
         };
         input.addEventListener('blur', () => finish(!cancelRename && input.dataset.cancelRename !== 'true'));
         input.addEventListener('keydown', (ev) => {
-          if (ev.key === 'Enter') { ev.preventDefault(); finish(true); }
+          if (ev.key === 'Enter') {
+            if (ev.isComposing || ev.keyCode === 229) return;
+            ev.preventDefault();
+            finish(true);
+          }
           if (ev.key === 'Escape') {
             ev.preventDefault();
             ev.stopPropagation();
@@ -1571,18 +1580,18 @@ export function createLayerPanelRenderer(deps) {
         copy.clipped = !!layer.clipped;
         copy.blendMode = layer.blendMode || 'source-over';
         copy.kind = layer.kind || 'raster';
-        copy.text = layer.text ? JSON.parse(JSON.stringify(layer.text)) : null;
-        copy.shape = layer.shape ? JSON.parse(JSON.stringify(layer.shape)) : null;
-        copy.adjustment = layer.adjustment ? JSON.parse(JSON.stringify(layer.adjustment)) : null;
+        copy.text = layer.text ? structuredClone(layer.text) : null;
+        copy.shape = layer.shape ? structuredClone(layer.shape) : null;
+        copy.adjustment = layer.adjustment ? structuredClone(layer.adjustment) : null;
         // Give duplicated placed layers their own immutable source surface.
         // This keeps future source replacement/editing isolated between the
         // original and its copy instead of relying on reference sharing.
         copy.placed = layer.kind === 'placed' ? clonePlacedData(layer.placed, { copySource: true }) : null;
-        copy.adjustments = JSON.parse(JSON.stringify(layer.adjustments || {}));
+        copy.adjustments = structuredClone(layer.adjustments || {});
         copy.effects = (layer.effects || []).map(effect => ({
           ...normalizeEffect(effect),
           id: 'effect-' + Math.random().toString(36).slice(2, 9),
-          params: JSON.parse(JSON.stringify(effect.params || {})),
+          params: structuredClone(effect.params || {}),
         }));
         const srcOff = state.layerOffsets.get(layer.id) || { x: 0, y: 0 };
         state.layerOffsets.set(copy.id, { x: srcOff.x, y: srcOff.y });
@@ -1613,7 +1622,7 @@ export function createLayerPanelRenderer(deps) {
             name: a.name,
             visible: a.visible !== false,
             opacity: a.opacity != null ? a.opacity : 1,
-            params: JSON.parse(JSON.stringify(a.params || {})),
+            params: structuredClone(a.params || {}),
           }));
         }
         const idx = state.layers.findIndex(l => l.id === layer.id);

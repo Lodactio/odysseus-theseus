@@ -177,7 +177,7 @@ export async function refreshModels(force = false, opts = {}) {
   const needsFetch = !(cacheOnly && hasCache) && (force || _cachedItems.length === 0 || (now - _lastFetchTime) >= _FETCH_CACHE_TTL);
 
   const hadRenderedRows = !!(box && box.children && box.children.length);
-  if (box && (!needsFetch || !hadRenderedRows)) box.innerHTML = '';
+  if (box && (!needsFetch || !hadRenderedRows)) box.replaceChildren();
   if (needsFetch) {
     let _loadingSpinner = null;
     if (box) {
@@ -221,7 +221,7 @@ export async function refreshModels(force = false, opts = {}) {
     } finally {
       try { _loadingSpinner && _loadingSpinner.stop && _loadingSpinner.stop(); } catch (_) {}
       if (box) box.classList.remove('models-refreshing');
-      if (box) box.innerHTML = '';
+      if (box) box.replaceChildren();
     }
   }
   if (!box) return;
@@ -542,7 +542,7 @@ export async function refreshModels(force = false, opts = {}) {
         if (!q) {
           // Clear search: hide results, restore normal groups
           searchResults.style.display = 'none';
-          searchResults.innerHTML = '';
+          searchResults.replaceChildren();
           for (const ch of box.children) {
             if (ch !== searchBox && ch !== searchResults) ch.style.display = '';
           }
@@ -552,7 +552,7 @@ export async function refreshModels(force = false, opts = {}) {
         for (const ch of box.children) {
           if (ch !== searchBox && ch !== searchResults) ch.style.display = 'none';
         }
-        searchResults.innerHTML = '';
+        searchResults.replaceChildren();
         searchResults.style.display = '';
         // Build flat results from all cached models
         (_cachedItems || []).forEach(item => {
@@ -616,7 +616,7 @@ export async function refreshProviders() {
     const data = await res.json();
     const openai = (data.providers || []).find(p => p.provider === 'openai');
 
-    sel.innerHTML = '';
+    sel.replaceChildren();
 
     if (openai) {
       const models = (openai.items?.[0]?.models) || [];

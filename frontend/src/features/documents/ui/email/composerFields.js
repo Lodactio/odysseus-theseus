@@ -173,7 +173,7 @@ export function _showEmailFields(doc, { applyLocalDraft = true, forceHeaderField
     // Render attachment chips
     const attDiv = document.getElementById('doc-email-attachments');
     if (attDiv) {
-      attDiv.innerHTML = '';
+      attDiv.replaceChildren();
       if (fields.attachments && fields.attachments.length > 0 && fields.sourceUid) {
         attDiv.style.display = '';
         for (const att of fields.attachments) {
@@ -185,7 +185,7 @@ export function _showEmailFields(doc, { applyLocalDraft = true, forceHeaderField
             if (chip.dataset.loading === '1') return;
             chip.dataset.loading = '1';
             const orig = chip.innerHTML;
-            chip.innerHTML = '';
+            chip.replaceChildren();
             const sp = spinnerModule.createWhirlpool(14);
             sp.style.marginRight = '6px';
             chip.appendChild(sp);

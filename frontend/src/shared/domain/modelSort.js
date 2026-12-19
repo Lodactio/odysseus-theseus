@@ -19,7 +19,7 @@ function _arrayOrEmpty(models) {
 }
 
 export function sortModelIds(models) {
-  return _arrayOrEmpty(models).slice().sort(_compareText);
+  return _arrayOrEmpty(models).toSorted(_compareText);
 }
 
 export function compareModelObjects(a, b) {
@@ -29,5 +29,5 @@ export function compareModelObjects(a, b) {
 }
 
 export function sortModelObjects(models) {
-  return _arrayOrEmpty(models).slice().sort(compareModelObjects);
+  return _arrayOrEmpty(models).toSorted(compareModelObjects);
 }

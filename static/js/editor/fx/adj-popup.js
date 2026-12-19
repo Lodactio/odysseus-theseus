@@ -317,7 +317,7 @@ export function createAdjPopupSystem({ composite, saveState, renderLayerPanel, g
     const editing = !!existingAdj;
     const presetOptions = adjustmentPresetOptions(type);
     const startParams = editing
-      ? JSON.parse(JSON.stringify(existingAdj.params))
+      ? structuredClone(existingAdj.params)
       : defaultAdjParams(type);
     layer._stagedAdj = { type, params: startParams };
     layer._adjPreview = true;
@@ -454,7 +454,7 @@ export function createAdjPopupSystem({ composite, saveState, renderLayerPanel, g
       layer._stagedAdj.params = defaultAdjParams(type);
       const presetSelect = pop.querySelector('.ge-adj-preset-select');
       if (presetSelect) presetSelect.value = 'Default';
-      body.innerHTML = '';
+      body.replaceChildren();
       buildAdjBody(layer, type, body, pop);
       scheduleAdjRefresh(layer);
     });
@@ -464,7 +464,7 @@ export function createAdjPopupSystem({ composite, saveState, renderLayerPanel, g
       const preset = e.currentTarget.value;
       layer._stagedAdj.params = adjustmentPresetParams(type, preset);
       layer._adjFinalKey = null;
-      body.innerHTML = '';
+      body.replaceChildren();
       buildAdjBody(layer, type, body, pop);
       scheduleAdjRefresh(layer);
     });
@@ -737,7 +737,7 @@ export function createAdjPopupSystem({ composite, saveState, renderLayerPanel, g
     `;
       body.querySelector('.ge-adj-cb-tone-select')?.addEventListener('change', (e) => {
         popEl._cbTone = allowedTones.find(t => t === e.target.value) || 'shadows';
-        body.innerHTML = '';
+        body.replaceChildren();
         buildAdjBody(layer, type, body, popEl);
       });
     } else if (type === 'selective-color') {
@@ -841,7 +841,7 @@ export function createAdjPopupSystem({ composite, saveState, renderLayerPanel, g
       `;
       body.querySelector('.ge-adj-cm-channel-select')?.addEventListener('change', event => {
         popEl._cmMixChannel = event.target.value;
-        body.innerHTML = '';
+        body.replaceChildren();
         buildAdjBody(layer, type, body, popEl);
       });
       body.querySelector('[data-cm-monochrome]')?.addEventListener('change', event => {
@@ -926,7 +926,7 @@ export function createAdjPopupSystem({ composite, saveState, renderLayerPanel, g
         const key = btn.dataset.revertKey;
         revertAdjKey(layer, type, key);
         // Rebuild body so values + histogram refresh.
-        body.innerHTML = '';
+        body.replaceChildren();
         buildAdjBody(layer, type, body, popEl);
       });
     });

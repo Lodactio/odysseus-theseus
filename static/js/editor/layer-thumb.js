@@ -37,7 +37,7 @@ export function createLayerThumb({ _renderLayerOutput }) {
       ctx.fillRect(x, y, tile, tile);
     }
     ctx.drawImage(preview, 0, 0, tw, th);
-    state.layerThumbEl.innerHTML = '';
+    state.layerThumbEl.replaceChildren();
     state.layerThumbEl.appendChild(c);
     // Position to the LEFT of the row so it doesn't cover other layers.
     const r = rowEl.getBoundingClientRect();

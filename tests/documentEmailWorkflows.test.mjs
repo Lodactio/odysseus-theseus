@@ -192,6 +192,18 @@ class MockElement {
     if (idx >= 0) this.children.splice(idx, 1);
     return child;
   }
+  replaceChildren(...nodes) {
+    this._innerHTML = '';
+    this._textContent = '';
+    this.children = [];
+    for (const node of nodes) {
+      if (typeof node === 'string') {
+        this.appendChild({ textContent: node, innerHTML: node });
+      } else if (node != null) {
+        this.appendChild(node);
+      }
+    }
+  }
   querySelector(selector) {
     return new MockElement('span');
   }

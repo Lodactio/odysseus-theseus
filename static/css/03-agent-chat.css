@@ -218,17 +218,37 @@ button.hamburger {
 /* Links */
 .msg a {
   color: var(--md-link, var(--hl-function, #5b8def));
-  text-decoration: none;
-  border-bottom: 1px solid color-mix(in srgb, var(--md-link-underline, #5b8def) 30%, transparent);
-  transition: border-color 0.15s;
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 2px;
+  text-decoration-color: color-mix(in srgb, var(--md-link-underline, #5b8def) 30%, transparent);
+  transition: text-decoration-color 0.15s;
 }
 .msg a:hover {
-  border-bottom-color: var(--md-link, var(--hl-function, #5b8def));
+  text-decoration-color: var(--md-link, var(--hl-function, #5b8def));
 }
 .msg a.is-loading {
   opacity: 0.65;
-  border-bottom-color: var(--accent, #bd93f9);
+  text-decoration-color: var(--accent, #bd93f9);
   cursor: progress;
+}
+
+/* Balanced headings, pretty body text, and optical pill trim */
+.msg h1, .msg h2, .msg h3, .msg h4,
+.modal-header h4,
+.admin-card h2 {
+  text-wrap: balance;
+}
+.msg p {
+  text-wrap: pretty;
+}
+@supports (text-box: trim-both cap alphabetic) {
+  .admin-badge,
+  .doclib-chip,
+  .user-mode-pill,
+  .queued-pill {
+    text-box: trim-both cap alphabetic;
+  }
 }
 
 /* Tables */
@@ -1202,6 +1222,22 @@ body.fullwidth-chat .chat-history {
 .sources-content.expanded {
   max-height: 3000px;
   padding: 8px 10px;
+}
+@supports (interpolate-size: allow-keywords) {
+  .sources-content {
+    max-height: none;
+    block-size: 0;
+    transition: block-size 0.3s ease, padding 0.3s ease;
+  }
+  .sources-content.expanded {
+    max-height: none;
+    block-size: auto;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sources-content {
+    transition: none;
+  }
 }
 .sources-content-inner {
   display: flex;

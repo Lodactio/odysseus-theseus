@@ -351,7 +351,7 @@ export function _replaceFindAll() {
       // block's formatting (for example a heading) into every following block;
       // per-match insertion keeps every block intact and stays on the native
       // undo stack (one step per replacement).
-      [...ranges].reverse().forEach(range => {
+      ranges.toReversed().forEach(range => {
         selection.removeAllRanges();
         selection.addRange(range);
         document.execCommand('insertText', false, replacement);
@@ -723,10 +723,12 @@ export function initFindReplace(options = {}) {
   document.getElementById('doc-replace-all')?.addEventListener('click', _replaceFindAll);
   document.getElementById('doc-find-input')?.addEventListener('input', () => _doFind('first', false));
   document.getElementById('doc-find-input')?.addEventListener('keydown', (e) => {
+    if (e.isComposing || e.keyCode === 229) return;
     if (e.key === 'Escape') { e.preventDefault(); _closeFindBar(); }
     else if (e.key === 'Enter') { e.preventDefault(); _doFind(e.shiftKey ? 'prev' : 'next', false); }
   });
   document.getElementById('doc-replace-input')?.addEventListener('keydown', (e) => {
+    if (e.isComposing || e.keyCode === 229) return;
     if (e.key === 'Escape') { e.preventDefault(); _closeFindBar(); }
     else if (e.key === 'Enter') { e.preventDefault(); e.shiftKey ? _replaceFindAll() : _replaceFindCurrent(); }
   });

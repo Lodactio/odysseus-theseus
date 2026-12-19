@@ -27,7 +27,7 @@ export function runDocument() {
       if (editorWrap) editorWrap.after(outputPanel);
     }
     outputPanel.style.display = 'block';
-    outputPanel.innerHTML = '';
+    outputPanel.replaceChildren();
 
     if (!code.trim()) {
       outputPanel.innerHTML = '<pre class="doc-run-error">Nothing to run. Add some code first.</pre>';
@@ -110,7 +110,7 @@ export async function updateTitle(overrideDocId, overrideTitle, options = {}) {
     const previousWrite = writes?.tail;
     if (writes) {
       writes.pending++;
-      writes.tail = new Promise(resolve => { release = resolve; });
+      ({ promise: writes.tail, resolve: release } = Promise.withResolvers());
     }
     const controller = new AbortController();
     doc._titleAbortController = controller;

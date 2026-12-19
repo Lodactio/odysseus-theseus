@@ -228,7 +228,7 @@ export async function showAgentForm({ formEl, renderList, closeForm }, kind, edi
         } catch (_) { renameInput.value = original; }
       };
       renameInput.addEventListener('blur', commit);
-      renameInput.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); renameInput.blur(); } });
+      renameInput.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); renameInput.blur(); } });
     }
     formEl.querySelectorAll('.uf-codex-scope').forEach(cb => {
       cb.addEventListener('change', async () => {
@@ -256,7 +256,7 @@ export async function showAgentForm({ formEl, renderList, closeForm }, kind, edi
 
   el('uf-codex-cancel')?.addEventListener('click', () => {
     if (typeof closeForm === 'function') closeForm();
-    else { formEl.style.display = 'none'; formEl.innerHTML = ''; }
+    else { formEl.style.display = 'none'; formEl.replaceChildren(); }
   });
 
   // Configure access — collapsed by default so the reveal panel doesn't
@@ -327,7 +327,7 @@ export async function showAgentForm({ formEl, renderList, closeForm }, kind, edi
     // Whirlpool spinner while the POST is in flight.
     let _wp = null;
     if (pending) {
-      pending.innerHTML = '';
+      pending.replaceChildren();
       pending.style.display = 'flex';
       try {
         const sp = window.spinnerModule || (await import('../../../spinner.js')).default;

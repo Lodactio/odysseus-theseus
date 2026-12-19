@@ -251,7 +251,7 @@ export async function initSearchSettings() {
   function _renderFallbackChain() {
     if (!fbWrap) return;
     var chain = (_settings.search_fallback_chain || []).slice();
-    fbWrap.innerHTML = '';
+    fbWrap.replaceChildren();
     chain.forEach(function(p, idx) {
       var row = document.createElement('div');
       row.className = 'settings-fallback-row';
@@ -355,7 +355,7 @@ export async function initSearchSettings() {
         var sp = window.spinnerModule || (await import('../spinner.js')).default;
         wp = sp.createWhirlpool(11);
         wp.element.style.cssText = 'display:inline-flex;width:11px;height:11px;margin:0 4px 0 0;';
-        testBtn.innerHTML = '';
+        testBtn.replaceChildren();
         testBtn.appendChild(wp.element);
         testBtn.appendChild(document.createTextNode('Testing'));
       } catch (_) {

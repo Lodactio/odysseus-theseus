@@ -46,9 +46,10 @@ let _dependenciesRequestController = null;
 let _dependenciesModelHint = '';
 
 function _fetchCookbookUiWithTimeout(input, init = {}, timeoutMs = 20000) {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  return fetch(input, { ...init, signal: controller.signal }).finally(() => clearTimeout(timer));
+  const signal = init.signal
+    ? AbortSignal.any([init.signal, AbortSignal.timeout(timeoutMs)])
+    : AbortSignal.timeout(timeoutMs);
+  return fetch(input, { ...init, signal });
 }
 
 // Radio-style check marking which model directory is a server's download target.
@@ -1313,7 +1314,7 @@ async function _fetchDependencies() {
     };
     const _sortDeps = (items, category) => {
       const order = _pkgOrder[category] || [];
-      return [...items].sort((a, b) => {
+      return items.toSorted((a, b) => {
         const ai = order.indexOf(a.name);
         const bi = order.indexOf(b.name);
         const ar = ai === -1 ? 999 : ai;
@@ -1965,7 +1966,7 @@ async function _refreshScanDownloadTarget() {
     btn.style.opacity = '0.55';
     btn.style.cursor = 'wait';
     const wp = spinnerModule.createWhirlpool(13);
-    btn.innerHTML = '';
+    btn.replaceChildren();
     btn.appendChild(wp.element);
   }
   try {
@@ -2179,7 +2180,7 @@ function _wireTabEvents(body) {
       scanBtn.disabled = true;
       scanBtn.classList.add('spinning');
       const wp = spinnerModule.createWhirlpool(13);
-      scanBtn.innerHTML = '';
+      scanBtn.replaceChildren();
       scanBtn.appendChild(wp.element);
       try {
         await _fetchCachedModels(true);
@@ -2460,7 +2461,7 @@ function _wireTabEvents(body) {
     function _hideGgufPicker(message = '') {
       if (dlGgufRow) dlGgufRow.style.display = 'none';
       if (dlGgufQuant) {
-        dlGgufQuant.innerHTML = '';
+        dlGgufQuant.replaceChildren();
         dlGgufQuant.dataset.repo = '';
       }
       if (dlGgufNote) dlGgufNote.textContent = message;
@@ -2639,7 +2640,7 @@ function _wireTabEvents(body) {
     };
     dlBtn.addEventListener('click', triggerDownload);
     dlInput.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') triggerDownload();
+      if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) triggerDownload();
     });
     let _ggufScanTimer = null;
     const _scheduleGgufScan = () => {
@@ -2785,7 +2786,7 @@ function _wireTabEvents(body) {
       if (latestTitle) latestTitle.textContent = `Trending · ${useCaseLabel}`;
       // Match the Dependencies loader: whirlpool spinner + text label so the
       // user gets immediate feedback while the scan runs.
-      hfList.innerHTML = '';
+      hfList.replaceChildren();
       try {
         const sp = (await import('./spinner.js')).default;
         const _spin = sp.createWhirlpool(22);

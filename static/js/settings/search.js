@@ -215,7 +215,7 @@ export function bindSettingsSearch(modalEl, options = {}) {
       return;
     }
 
-    if (event.key === 'Enter') {
+    if (event.key === 'Enter' && !event.isComposing && event.keyCode !== 229) {
       const target = buttons[activeIndex >= 0 ? activeIndex : 0];
       if (!target) return;
       event.preventDefault();

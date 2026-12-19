@@ -1097,6 +1097,17 @@
   transition: max-height 240ms ease, opacity 180ms ease, margin 220ms ease;
   margin-top: 0;
 }
+@supports (interpolate-size: allow-keywords) {
+  .cal-form-bespoke .cal-form-details {
+    max-height: none;
+    block-size: 0;
+    transition: block-size 240ms ease, opacity 180ms ease, margin 220ms ease;
+  }
+  .cal-form-bespoke.is-expanded .cal-form-details {
+    max-height: none;
+    block-size: auto;
+  }
+}
 /* The detail children themselves keep the existing flex/gap rules from
    the regular .cal-form, so we don't restyle inputs/rows here. */
 .cal-form-bespoke .cal-form-details > * + * { margin-top: 8px; }
@@ -1173,3 +1184,16 @@
 .cal-input-time { width:auto; flex:1; }
 .cal-form-row { display:flex; gap:8px; align-items:center; }
 .cal-form-actions { display:flex; gap:8px; justify-content:flex-end; margin-top:4px; }
+
+@media (prefers-reduced-motion: reduce) {
+  .cal-event-row,
+  .cal-wk-block,
+  .cal-agenda-event,
+  .cal-wk-block.cal-wk-block-crowded:hover .cal-wk-block-label,
+  .cal-wk-block.cal-wk-mobile-expanded .cal-wk-block-label {
+    animation: none;
+  }
+  .cal-form-bespoke .cal-form-details {
+    transition: none;
+  }
+}

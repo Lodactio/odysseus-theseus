@@ -16,7 +16,7 @@ export function createFilters({
     const bar = root.querySelector?.('.notes-labels-bar') || document.querySelector('.notes-labels-bar');
     if (!bar) return;
     if (state.labelsCollapsed) {
-      bar.innerHTML = '';
+      bar.replaceChildren();
       bar.style.display = 'none';
       return;
     }
@@ -38,7 +38,7 @@ export function createFilters({
     if (!hasUsefulFilters && !hasActiveFilter) {
       // Notes shared with me keep the strip up for their chip.
       if (!sharedCount) {
-        bar.innerHTML = '';
+        bar.replaceChildren();
         bar.style.display = 'none';
         return;
       }

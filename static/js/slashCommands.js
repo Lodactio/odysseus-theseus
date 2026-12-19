@@ -689,10 +689,7 @@ async function connectDetectedSetupEndpoint(detected) {
     if (detected.name) fd.append('name', detected.name);
     fd.append('require_models', 'true');
     if (!isLocal) fd.append('skip_probe', 'true');
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 30000);
-    const res = await fetch(`${API_BASE}/api/model-endpoints`, { method: 'POST', body: fd, credentials: 'same-origin', signal: controller.signal });
-    clearTimeout(timer);
+    const res = await fetch(`${API_BASE}/api/model-endpoints`, { method: 'POST', body: fd, credentials: 'same-origin', signal: AbortSignal.timeout(30000) });
     const data = await res.json();
 
     if (!res.ok) {
@@ -1192,7 +1189,7 @@ Created: ${s.created_at || '?'}</pre>`);
 }
 
 async function _cmdSessionClear(args, ctx) {
-  document.getElementById('chat-history').innerHTML = '';
+  document.getElementById('chat-history').replaceChildren();
   slashReply('Chat display cleared');
   return true;
 }
@@ -2273,7 +2270,7 @@ async function _cmdDemo(args, ctx) {
   // boundaries instantly so <b>, <i> etc stay intact. Returns a handle so we
   // can cancel if the step ends before the stream finishes.
   function streamHTML(el, html, speedMs = 14) {
-    el.innerHTML = '';
+    el.replaceChildren();
     let i = 0, out = '';
     let timer = setInterval(() => {
       if (i >= html.length) { clearInterval(timer); timer = null; return; }
@@ -2407,7 +2404,7 @@ async function _cmdDemo(args, ctx) {
       // (and the input cleared) the moment the user finishes the tour.
       const onMessageInput = (e) => {
         if (e.type !== 'keydown') return;
-        if (e.key !== 'Enter' || e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return;
+        if (e.key !== 'Enter' || e.shiftKey || e.ctrlKey || e.metaKey || e.altKey || e.isComposing || e.keyCode === 229) return;
         const ta = document.getElementById('message');
         if (!ta || !ta.value.trim()) return;
         // Snapshot what the user typed. If anything async clears the

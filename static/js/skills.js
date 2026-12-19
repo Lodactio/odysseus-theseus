@@ -220,7 +220,7 @@ function _renderSkillsSummary() {
   if (!el) return;
   const userSkills = skills.filter(sk => sk?.source !== 'builtin');
   if (!skills.length) {
-    el.innerHTML = '';
+    el.replaceChildren();
     el.classList.add('hidden');
     return;
   }
@@ -400,7 +400,7 @@ function _duplicateMeta(list) {
   let idx = 1;
   for (const group of groups.values()) {
     if (group.length < 2) continue;
-    const sorted = group.slice().sort((a, b) => _scoreDuplicateKeeper(b) - _scoreDuplicateKeeper(a));
+    const sorted = group.toSorted((a, b) => _scoreDuplicateKeeper(b) - _scoreDuplicateKeeper(a));
     const keep = sorted[0].name || sorted[0].id;
     const groupNames = sorted.map(s => s.name || s.id).filter(Boolean);
     for (const sk of sorted) {
@@ -1066,7 +1066,7 @@ function renderSkillsList() {
 
     cards.push(card);
   }
-  container.innerHTML = '';
+  container.replaceChildren();
 
   // Two collapsible sections — "Your skills" and "Built-in". Headers and
   // cards are all DIRECT children of the grid (cards tagged with
@@ -1389,7 +1389,7 @@ async function _fetchTestStatus(name) {
 
 function _renderTestLog(logEl, verdictEl, job, card, name) {
   if (!logEl) return;
-  logEl.innerHTML = '';
+  logEl.replaceChildren();
   const add = (txt, cls) => { const d = document.createElement('div'); if (cls) d.className = cls; d.textContent = txt; logEl.appendChild(d); };
   for (const ev of (job.log || [])) {
     if (ev.type === 'skill_test_start') { add('Task: ' + ev.task, 'skill-test-task'); add('Model: ' + ev.model, 'skill-test-meta'); }
@@ -1460,7 +1460,7 @@ function _renderTestLog(logEl, verdictEl, job, card, name) {
   if (job.status === 'running') add('…running (you can close this — it keeps going)', 'skill-test-meta');
   logEl.scrollTop = logEl.scrollHeight;
   if (job.status === 'done' && job.verdict) _renderTestVerdict(verdictEl, job.verdict, card, name);
-  else if (verdictEl) verdictEl.innerHTML = '';
+  else if (verdictEl) verdictEl.replaceChildren();
 }
 
 // `force` = start a fresh run even if a finished result already exists (Retry).
@@ -1915,7 +1915,7 @@ async function _fetchAuditStatus() {
 }
 
 function _renderAuditPanel(panel, st) {
-  if (st.status === 'none') { panel.classList.add('hidden'); panel.innerHTML = ''; return; }
+  if (st.status === 'none') { panel.classList.add('hidden'); panel.replaceChildren(); return; }
   const done = st.done || 0, total = st.total || 0;
   const pct = total ? Math.round((done / total) * 100) : 0;
   const counts = {};
@@ -1965,7 +1965,7 @@ function _renderAuditPanel(panel, st) {
     }
   });
   const close = panel.querySelector('[data-act="audit-close"]');
-  if (close) close.addEventListener('click', () => { panel.classList.add('hidden'); panel.innerHTML = ''; });
+  if (close) close.addEventListener('click', () => { panel.classList.add('hidden'); panel.replaceChildren(); });
   const logEl = panel.querySelector('.skills-audit-log');
   if (logEl) logEl.scrollTop = logEl.scrollHeight;
 }
@@ -2293,7 +2293,7 @@ async function addSkill() {
 document.addEventListener('DOMContentLoaded', () => {
   document.getElementById('skill-import-url-btn')?.addEventListener('click', importSkillFromUrl);
   document.getElementById('skill-import-url')?.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') importSkillFromUrl();
+    if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) importSkillFromUrl();
   });
   document.getElementById('add-skill-btn')?.addEventListener('click', addSkill);
   document.getElementById('skills-search')?.addEventListener('input', renderSkillsList);
@@ -2341,10 +2341,10 @@ document.addEventListener('DOMContentLoaded', () => {
   document.getElementById('skills-bulk-delete-nonpassing')?.addEventListener('click', _bulkDeleteNonPassing);
   document.getElementById('skills-bulk-publish')?.addEventListener('click', _bulkApprove);
   document.getElementById('new-skill-title')?.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') addSkill();
+    if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) addSkill();
   });
   document.getElementById('new-skill-name')?.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') addSkill();
+    if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) addSkill();
   });
 });
 

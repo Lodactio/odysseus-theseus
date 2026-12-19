@@ -219,7 +219,7 @@ function _isCodeDoc() {
   }
 
 export function _measurePos(mirror, text, pos) {
-    mirror.innerHTML = '';
+    mirror.replaceChildren();
     if (pos > 0) mirror.appendChild(document.createTextNode(text.substring(0, pos)));
     const marker = document.createElement('span');
     marker.textContent = '​';
@@ -407,7 +407,7 @@ function renderAllSelectionHighlights() {
         // multi-line selections.
         const startPos = _measurePos(mirror, text, sel.start);
         const endPos = _measurePos(mirror, text, sel.end);
-        mirror.innerHTML = '';
+        mirror.replaceChildren();
 
         const addRect = (top, left, width, height, withClear = false) => {
           const overlay = document.createElement('div');

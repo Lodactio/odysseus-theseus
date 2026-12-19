@@ -289,7 +289,7 @@ function wireHandlers(p) {
     }
   });
   hex.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') { commitCurrent(); close(); }
+    if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) { commitCurrent(); close(); }
     if (e.key === 'Escape') { close(); }
   });
 

@@ -531,7 +531,7 @@ function _taskAiMark(task) {
 function _buildTimePicker(containerId, hour, minute) {
   const wrap = document.getElementById(containerId);
   if (!wrap) return;
-  wrap.innerHTML = '';
+  wrap.replaceChildren();
 
   const hourSel = document.createElement('select');
   hourSel.className = 'task-form-input task-time-select';
@@ -573,7 +573,7 @@ function _getTimePickerValue(containerId) {
 function _buildDatePicker(containerId, initialDate) {
   const wrap = document.getElementById(containerId);
   if (!wrap) return;
-  wrap.innerHTML = '';
+  wrap.replaceChildren();
 
   const now = initialDate || new Date();
   const year = now.getFullYear();
@@ -614,7 +614,7 @@ function _buildDatePicker(containerId, initialDate) {
     const m = parseInt(monthSel.value, 10);
     const daysInMonth = new Date(y, m + 1, 0).getDate();
     const cur = parseInt(daySel.value, 10) || day;
-    daySel.innerHTML = '';
+    daySel.replaceChildren();
     for (let d = 1; d <= daysInMonth; d++) {
       const opt = document.createElement('option');
       opt.value = d;
@@ -814,7 +814,7 @@ function _renderTaskChips() {
   });
   if (_taskFilter && !counts[_taskFilter]) _taskFilter = null;
   if (_taskStatusFilter && !({ active: activeCount, paused: pausedCount })[_taskStatusFilter]) _taskStatusFilter = null;
-  bar.innerHTML = '';
+  bar.replaceChildren();
   bar.style.display = _tasks.length ? 'flex' : 'none';
   // Exact library style: .memory-cat-chip, an "all (N)" chip, then one per
   // category with its count. Clicking "all" clears the filter.
@@ -847,7 +847,7 @@ function _renderCompletedTaskStatusShortcuts() {
   const activeCount = _tasks.filter(t => statusOf(t) === 'active').length;
   const pausedCount = _tasks.filter(t => statusOf(t) === 'paused').length;
   if (!_tasks.length) {
-    bar.innerHTML = '';
+    bar.replaceChildren();
     bar.style.display = 'none';
     return;
   }
@@ -862,7 +862,7 @@ function _renderCompletedTaskStatusShortcuts() {
     });
     bar.appendChild(b);
   };
-  bar.innerHTML = '';
+  bar.replaceChildren();
   mkShortcut(`active (${activeCount})`, 'active');
   mkShortcut(`paused (${pausedCount})`, 'paused');
 }
@@ -883,7 +883,7 @@ function _taskClearCacheLabel(taskOrEntry) {
 function _renderList() {
   const list = document.getElementById('tasks-list');
   if (!list) return;
-  list.innerHTML = '';
+  list.replaceChildren();
   // Sync the count badges (tab + header).
   const _tabCount = document.getElementById('tasks-tab-count');
   if (_tabCount) _tabCount.textContent = _tasks.length;
@@ -1318,7 +1318,7 @@ function _showPresetPicker() {
   const aiInput = document.getElementById('task-ai-input');
   const aiBtn = document.getElementById('task-ai-btn');
   if (aiBtn && aiInput) {
-    aiInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); aiBtn.click(); } });
+    aiInput.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); aiBtn.click(); } });
     aiBtn.addEventListener('click', () => _aiDraftTask(aiInput, aiBtn));
   }
 }
@@ -1408,7 +1408,7 @@ function _showForm(existing, initTaskType, initTriggerType) {
   const typeOpts = document.getElementById('task-form-type-opts');
 
   function renderTypeOpts() {
-    typeOpts.innerHTML = '';
+    typeOpts.replaceChildren();
     if (taskType === 'llm' || taskType === 'research') {
       const placeholder = taskType === 'research' ? 'What should be researched?' : 'What should the AI do?';
       const _personaOpts = [
@@ -1443,10 +1443,10 @@ function _showForm(existing, initTaskType, initTriggerType) {
         if (!sel || !extra) return;
         const action = sel.value;
         if (!_EMAIL_ACCOUNT_ACTIONS.has(action)) {
-          extra.innerHTML = '';
+          extra.replaceChildren();
           return;
         }
-        extra.innerHTML = '';
+        extra.replaceChildren();
         await _renderEmailActionOptions(action, existing, extra);
         if (action === 'check_email_urgency') {
           extra.insertAdjacentHTML('beforeend', `
@@ -1467,7 +1467,7 @@ function _showForm(existing, initTaskType, initTriggerType) {
       _fetchActions().then(actions => {
         const sel = document.getElementById('task-form-action');
         if (!sel) return;
-        sel.innerHTML = '';
+        sel.replaceChildren();
         for (const a of actions) {
           const opt = document.createElement('option');
           opt.value = a.name;
@@ -1496,7 +1496,7 @@ function _showForm(existing, initTaskType, initTriggerType) {
   const triggerOpts = document.getElementById('task-form-trigger-opts');
 
   function renderTriggerOpts() {
-    triggerOpts.innerHTML = '';
+    triggerOpts.replaceChildren();
     if (triggerType === 'schedule') {
       triggerOpts.innerHTML = `
         <label class="task-form-label">Frequency</label>
@@ -1535,7 +1535,7 @@ function _showForm(existing, initTaskType, initTriggerType) {
       const schedOpts = document.getElementById('task-form-schedule-opts');
 
       function updateScheduleOpts() {
-        schedOpts.innerHTML = '';
+        schedOpts.replaceChildren();
         const sched = schedSelect.value;
         const timeSection = document.getElementById('task-form-time-section');
         if (timeSection) timeSection.style.display = sched === 'cron' ? 'none' : '';
@@ -1610,7 +1610,7 @@ function _showForm(existing, initTaskType, initTriggerType) {
       _fetchEvents().then(events => {
         const sel = document.getElementById('task-form-event');
         if (!sel) return;
-        sel.innerHTML = '';
+        sel.replaceChildren();
         for (const ev of events) {
           const opt = document.createElement('option');
           opt.value = ev.name;
@@ -1662,7 +1662,7 @@ function _showForm(existing, initTaskType, initTriggerType) {
     if (!outputSel || !extra) return;
     const currentTo = document.getElementById('task-form-output-email-to')?.value;
     const currentAccountId = document.getElementById('task-form-output-email-account')?.value;
-    extra.innerHTML = '';
+    extra.replaceChildren();
     if (outputSel.value !== 'email') return;
     const parsed = _parseTaskEmailOutputTarget(existing?.output_target || '');
     if (currentTo != null) parsed.to = currentTo;
@@ -1695,7 +1695,7 @@ function _showForm(existing, initTaskType, initTriggerType) {
   _fetchOutputTargets().then(targets => {
     const outputSel = document.getElementById('task-form-output');
     if (!outputSel || targets.length <= 1) return;
-    outputSel.innerHTML = '';
+    outputSel.replaceChildren();
     const existingEmailOutput = _parseTaskEmailOutputTarget(existing?.output_target || '');
     let matchedOutput = false;
     for (const t of targets) {
@@ -1956,7 +1956,7 @@ async function _showRunHistory(taskId, taskName) {
   const body = modal.querySelector('.modal-body');
   if (!body) return;
 
-  body.innerHTML = '';
+  body.replaceChildren();
   body.appendChild(spinnerModule.createLoadingRow('Loading…'));
 
   const runs = await _fetchRuns(taskId);

@@ -199,7 +199,7 @@ function _mergeCellRightInPlace(cell) {
   const right = cell.nextElementSibling;
   const leftHasContent = _richTableCellHasContent(cell);
   const rightHasContent = _richTableCellHasContent(right);
-  if (!leftHasContent) cell.innerHTML = '';
+  if (!leftHasContent) cell.replaceChildren();
   if (leftHasContent && rightHasContent) cell.appendChild(document.createElement('br'));
   if (rightHasContent) cell.append(...Array.from(right.childNodes));
   if (!leftHasContent && !rightHasContent) cell.innerHTML = '<br>';
@@ -258,7 +258,7 @@ function _mergeCellDownInPlace(cell) {
 
   const topHasContent = _richTableCellHasContent(cell);
   const bottomHasContent = _richTableCellHasContent(belowCell);
-  if (!topHasContent) cell.innerHTML = '';
+  if (!topHasContent) cell.replaceChildren();
   if (topHasContent && bottomHasContent) cell.appendChild(document.createElement('br'));
   if (bottomHasContent) cell.append(...Array.from(belowCell.childNodes));
   if (!topHasContent && !bottomHasContent) cell.innerHTML = '<br>';
@@ -311,7 +311,7 @@ function _splitCellInPlace(cell) {
     const tagName = cell.tagName.toLowerCase();
     const rowSpan = cell.rowSpan;
     cell.colSpan = 1;
-    cell.innerHTML = '';
+    cell.replaceChildren();
     cell.appendChild(segments[0]);
     if (!_richTableCellHasContent(cell)) cell.innerHTML = '<br>';
     let previous = cell;

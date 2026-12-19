@@ -721,7 +721,7 @@ export function createQuickEdit({
       suggestionIndex = 0;
       if (suggestions) {
         suggestions.hidden = true;
-        suggestions.innerHTML = '';
+        suggestions.replaceChildren();
       }
     };
     const renderSuggestions = () => {
@@ -833,6 +833,7 @@ export function createQuickEdit({
         return;
       }
       if (open && e.key === 'Enter') {
+        if (e.isComposing || e.keyCode === 229) return;
         e.preventDefault();
         pickSuggestion(suggestionIndex, true);
         return;
@@ -2468,7 +2469,7 @@ export function createQuickEdit({
       if (!stackEl) return;
       if (!jobs.length) {
         stackEl.hidden = true;
-        stackEl.innerHTML = '';
+        stackEl.replaceChildren();
         wrap.classList.remove('ge-ai-command-busy');
         return;
       }

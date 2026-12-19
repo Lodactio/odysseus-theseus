@@ -168,7 +168,7 @@ function buildCategoryChips() {
 
   // Hide the chip row entirely when there are no memories — no point showing
   // an "all" chip with nothing to filter.
-  if (!memories.length) { container.innerHTML = ''; return; }
+  if (!memories.length) { container.replaceChildren(); return; }
 
   const sorted = ['all', ...Array.from(cats).sort()];
   const counts = memories.reduce((result, memory) => {
@@ -177,7 +177,7 @@ function buildCategoryChips() {
     return result;
   }, {});
 
-  container.innerHTML = '';
+  container.replaceChildren();
   sorted.forEach(cat => {
     const btn = document.createElement('button');
     btn.className = 'skills-summary-chip memory-filter-chip' + (cat === activeCategory ? ' active' : '');
@@ -801,7 +801,7 @@ export function renderMemoryList() {
   }
 
   const filtered = getFilteredMemories();
-  memoryList.innerHTML = '';
+  memoryList.replaceChildren();
 
   if (filtered.length === 0) {
     const selectBtn = document.getElementById('memory-select-btn');
@@ -1127,7 +1127,7 @@ export function renderMemoryList() {
 // ---- Inline edit with category picker ----
 
 function startInlineEdit(item, memory) {
-  item.innerHTML = '';
+  item.replaceChildren();
   item.className = 'memory-item memory-item-editing';
 
   const editRow = document.createElement('div');
@@ -1175,7 +1175,7 @@ function startInlineEdit(item, memory) {
   input.select();
 
   input.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') saveInlineEdit(memory.id, input.value, catSelect.value);
+    if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) saveInlineEdit(memory.id, input.value, catSelect.value);
     if (e.key === 'Escape') {
       e.stopPropagation();
       e.stopImmediatePropagation();
@@ -1353,7 +1353,7 @@ export async function extractMemory(sessionId) {
     return;
   }
 
-  body.innerHTML = '';
+  body.replaceChildren();
   body.classList.remove('hidden');
 
   const memList = document.getElementById('memory-list');
@@ -1370,7 +1370,7 @@ export async function extractMemory(sessionId) {
     backBtn.textContent = 'back';
     backBtn.addEventListener('click', () => {
       body.classList.add('hidden');
-      body.innerHTML = '';
+      body.replaceChildren();
       if (memList) memList.classList.remove('hidden');
     });
     header.appendChild(backBtn);
@@ -1440,7 +1440,7 @@ async function handleImportFile(file) {
   let importSpin = null;
   if (importBtn) {
     importBtn.disabled = true;
-    importBtn.innerHTML = '';
+    importBtn.replaceChildren();
     importSpin = spinnerModule.createWhirlpool(12);
     importSpin.element.style.cssText = 'width:12px;height:12px;margin:0 5px 0 0;display:inline-flex;vertical-align:-2px;transform:translateY(-1px);';
     importBtn.appendChild(importSpin.element);
@@ -1472,7 +1472,7 @@ async function handleImportFile(file) {
     const body = document.getElementById('memory-suggestions-body');
     if (!body) return;
 
-    body.innerHTML = '';
+    body.replaceChildren();
     body.classList.remove('hidden');
 
     const memList = document.getElementById('memory-list');
@@ -1503,7 +1503,7 @@ async function handleImportFile(file) {
       backBtn.textContent = 'back';
       backBtn.addEventListener('click', () => {
         body.classList.add('hidden');
-        body.innerHTML = '';
+        body.replaceChildren();
         if (memList) memList.classList.remove('hidden');
       });
       const saveAllBtn = document.createElement('button');
@@ -1523,7 +1523,7 @@ async function handleImportFile(file) {
           } catch (e) { /* skip */ }
         }
         body.classList.add('hidden');
-        body.innerHTML = '';
+        body.replaceChildren();
         if (memList) memList.classList.remove('hidden');
         await loadMemories();
         document.querySelector('.memory-tab[data-memory-tab="browse"]')?.click();

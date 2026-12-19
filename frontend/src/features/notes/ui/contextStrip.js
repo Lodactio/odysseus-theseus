@@ -60,7 +60,7 @@ export function createContextStrip({
   function hide() {
     if (!strip) return;
     strip.hidden = true;
-    strip.innerHTML = '';
+    strip.replaceChildren();
   }
 
   function cardHtml({ id, removable }) {

@@ -45,7 +45,7 @@ function buildVoteBar(n) {
   if (!bar) return;
   bar.classList.remove('hidden');
 
-  bar.innerHTML = '';
+  bar.replaceChildren();
   // Vote buttons are disabled until a prompt has been sent.
   const noPrompt = !state._lastPrompt;
 

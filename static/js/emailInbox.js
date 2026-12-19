@@ -404,7 +404,7 @@ export async function loadEmails(append = false) {
   if (!list) { _loading = false; return; }
 
   if (!append) {
-    list.innerHTML = '';
+    list.replaceChildren();
     // Show whirlpool spinner
     if (_listSpinner) { _listSpinner.destroy(); _listSpinner = null; }
     const sp = spinnerModule.createWhirlpool(20);
@@ -504,7 +504,7 @@ export function folderDisplayName(folder) {
 }
 
 function _populateFolderSelect(select, folders) {
-  select.innerHTML = '';
+  select.replaceChildren();
   const { priority, others } = sortedFolders(folders);
 
   for (const folder of priority) {
@@ -534,7 +534,7 @@ function _populateFolderSelect(select, folders) {
 function _renderList() {
   const list = document.getElementById('email-list');
   if (!list) return;
-  list.innerHTML = '';
+  list.replaceChildren();
 
   if (_senderFilter) {
     const chip = document.createElement('div');
@@ -1192,7 +1192,7 @@ function _showEmailMenu(em, anchor, itemEl) {
 
 function _showRemindSubmenu(em, parentDropdown) {
   // Replace content of parent dropdown with time presets
-  parentDropdown.innerHTML = '';
+  parentDropdown.replaceChildren();
   const header = document.createElement('div');
   header.className = 'dropdown-item-compact';
   header.style.cssText = 'opacity:0.5;font-size:10px;pointer-events:none;text-transform:uppercase;letter-spacing:0.5px;padding-top:6px;';

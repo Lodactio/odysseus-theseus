@@ -290,7 +290,7 @@ async function _streamEmailBodyText(textarea, value) {
     const chunk = Math.max(8, Math.ceil(finalText.length / maxFrames));
     textarea.value = '';
     const rich = _emailRichbodyActive();
-    if (rich) rich.innerHTML = '';
+    if (rich) rich.replaceChildren();
     for (let i = 0; i < finalText.length; i += chunk) {
       const next = finalText.slice(0, i + chunk);
       textarea.value = next;

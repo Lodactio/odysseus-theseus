@@ -492,7 +492,7 @@ function _renderTags(tags) {
   // tapping a tag on a photo (→ a removable pill in the header) or via search.
   const container = document.getElementById('gallery-tag-chips');
   if (!container) return;
-  container.innerHTML = '';
+  container.replaceChildren();
   container.style.display = 'none';
 }
 
@@ -596,7 +596,7 @@ function _renderAlbums() {
     });
   }
   // The above-search row is no longer used — all filter chips live below now.
-  if (container) container.innerHTML = '';
+  if (container) container.replaceChildren();
 }
 
 // Albums tab — renders the album list as a grid of cover-thumbnailed cards.
@@ -1055,7 +1055,7 @@ async function _renderEditorDrafts() {
   _draftsHideLoading(section);
   if (!_draftsCache.length) {
     section.hidden = true;
-    grid.innerHTML = '';
+    grid.replaceChildren();
     _draftsSelected.clear();
     _draftsSelectMode = false;
     _draftsSyncBulkBar();
@@ -2143,7 +2143,7 @@ function _openDetail(img) {
       }
     };
     _nameInput.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') { e.preventDefault(); _saveName(); _nameInput.blur(); }
+      if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); _saveName(); _nameInput.blur(); }
     });
     _nameInput.addEventListener('blur', _saveName);
   }
@@ -2204,7 +2204,7 @@ function _openDetail(img) {
       }
     };
     _tagInput.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') { e.preventDefault(); _addTags(); }
+      if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); _addTags(); }
     });
     // Tap-away on mobile still adds whatever's typed.
     _tagInput.addEventListener('blur', () => { if (_tagInput.value.trim()) _addTags(); });
@@ -2486,7 +2486,7 @@ export function openGallery() {
       };
       input.addEventListener('blur', () => finish(true));
       input.addEventListener('keydown', (ev) => {
-        if (ev.key === 'Enter') { ev.preventDefault(); input.blur(); }
+        if (ev.key === 'Enter' && !ev.isComposing && ev.keyCode !== 229) { ev.preventDefault(); input.blur(); }
         if (ev.key === 'Escape') { ev.preventDefault(); finish(false); }
       });
     });
@@ -2532,7 +2532,7 @@ export function openGallery() {
   // re-fetches. Lets the user keep narrowing by tag without having to
   // click chips.
   searchInput.addEventListener('keydown', (e) => {
-    if (e.key !== 'Enter') return;
+    if (e.key !== 'Enter' || e.isComposing || e.keyCode === 229) return;
     e.preventDefault();
     const raw = searchInput.value.trim().replace(/^#/, '');
     if (!raw) return;
@@ -2653,7 +2653,7 @@ export function openGallery() {
         const models = (data && Array.isArray(data.models)) ? data.models : [];
         const rawSaved = localStorage.getItem(_GE_MODEL_KEY) || '';
         let saved = rawSaved;
-        imageModelSelect.innerHTML = '';
+        imageModelSelect.replaceChildren();
         const def = document.createElement('option');
         def.value = '';
         def.textContent = 'Default (configured provider)';

@@ -261,7 +261,7 @@ export async function initUnifiedIntegrations({ openSettings, restricted = () =>
 
   function closeForm() {
     formEl.style.display = 'none';
-    formEl.innerHTML = '';
+    formEl.replaceChildren();
     listEl.querySelectorAll('.intg-card.intg-card-active').forEach(c => c.classList.remove('intg-card-active'));
     if (addBtn && addBtn.parentElement && addBtn.parentElement.style.display !== 'none') {
       addBtn.focus();

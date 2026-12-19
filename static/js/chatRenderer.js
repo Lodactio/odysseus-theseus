@@ -2411,7 +2411,7 @@ export function createMsgFooter(msgElement, { animate = false } = {}) {
   const recent = _getRecentActions();
   const defaults = ['copy', 'delete', 'fork'];
   const order = recent.length > 0 ? recent : defaults;
-  const sorted = [...availableActions].sort((a, b) => {
+  const sorted = availableActions.toSorted((a, b) => {
     const ai = order.indexOf(a.id), bi = order.indexOf(b.id);
     if (ai >= 0 && bi >= 0) return ai - bi;
     if (ai >= 0) return -1;
@@ -2612,7 +2612,7 @@ export function createUserMsgFooter(msgElement) {
   const recent = _getUserRecentActions();
   const defaults = ['edit', 'delete', 'copy'];
   const order = recent.length > 0 ? recent : defaults;
-  const sorted = [...allActions].sort((a, b) => {
+  const sorted = allActions.toSorted((a, b) => {
     const ai = order.indexOf(a.id), bi = order.indexOf(b.id);
     if (ai >= 0 && bi >= 0) return ai - bi;
     if (ai >= 0) return -1;
@@ -3243,7 +3243,7 @@ export function renderAskUserCard(payload, options) {
   };
   otherSend.addEventListener('click', submit);
   otherInput.addEventListener('keydown', (event) => {
-    if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+    if (event.key === 'Enter' && !event.shiftKey && !event.isComposing && event.keyCode !== 229) {
       event.preventDefault();
       submit();
     }
@@ -3345,13 +3345,8 @@ export function addMessage(role, content, modelName, metadata) {
       let firstMsgAi = null;
       let lastMsgAi = null;
 
-      const toolsByRound = {};
+      const toolsByRound = Object.groupBy(toolEvents, ev => ev.round ?? 1);
       let lastPrivateBrowserUrl = '';
-      for (const ev of toolEvents) {
-        const r = ev.round ?? 1;
-        if (!toolsByRound[r]) toolsByRound[r] = [];
-        toolsByRound[r].push(ev);
-      }
 
       const toolRounds = Object.keys(toolsByRound).map(Number);
       const maxRound = Math.max(toolRounds.length ? Math.max(...toolRounds) : 0, roundTexts.length);

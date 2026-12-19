@@ -290,7 +290,7 @@ if (!window.__galleryEditEscHardGuardInstalled) {
       filterPrompt.handleKey(e);
       return;
     }
-    if (_isRasterizePromptPending() && (e.key === 'Escape' || e.key === 'Enter')) {
+    if (_isRasterizePromptPending() && (e.key === 'Escape' || (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229))) {
       e.preventDefault();
       e.stopImmediatePropagation();
       const target = e.key === 'Escape' ? 'styled-confirm-cancel'
@@ -1529,7 +1529,7 @@ const _resetSelectionNudge = _quickMask.resetSelectionNudge;
 function _buildEditor(container) {
   const signal = _editorSessionSignal();
   document.querySelectorAll('body > #ge-save-menu').forEach(el => el.remove());
-  container.innerHTML = '';
+  container.replaceChildren();
   container.className = 'gallery-editor';
   // Mark the page while the editor is open so shared overlays (e.g. toasts)
   // can avoid the editor's own top rows on small screens.
@@ -1986,7 +1986,7 @@ function _buildEditor(container) {
         };
         customRatioInput.addEventListener('change', applyCustomRatio);
         customRatioInput.addEventListener('keydown', (e) => {
-          if (e.key === 'Enter') { e.preventDefault(); applyCustomRatio(); }
+          if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); applyCustomRatio(); }
         });
       }
     }
@@ -2844,7 +2844,7 @@ function _buildEditor(container) {
   });
   document.getElementById('ge-sam-find')?.addEventListener('click', () => _runSamTextSelection());
   document.getElementById('ge-sam-query')?.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') {
+    if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) {
       e.preventDefault();
       _runSamTextSelection();
     }
@@ -2902,7 +2902,7 @@ function _buildEditor(container) {
     // Enter accepts an active crop (same as the Apply button). Skip when
     // typing in a field — the crop W/H inputs handle their own Enter, and
     // we don't want to hijack Enter elsewhere.
-    if (e.key === 'Enter' && state.cropRect && !state.cropping && !state.cropMoving) {
+    if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229 && state.cropRect && !state.cropping && !state.cropMoving) {
       const t = e.target;
       if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;
       e.preventDefault();
@@ -3505,7 +3505,7 @@ export function closeEditor(options = {}) {
   // Tear down the gallery multi-document tab strip.
   try {
     const _extraTabs = document.getElementById('gallery-editor-tabs-extra');
-    if (_extraTabs) _extraTabs.innerHTML = '';
+    if (_extraTabs) _extraTabs.replaceChildren();
     _openDocuments.length = 0;
   } catch (_) {}
   _renderSavedSelectionsMenu = null;
@@ -3580,7 +3580,7 @@ export function closeEditor(options = {}) {
   } catch {}
   if (state.container) {
     state.container.style.display = 'none';
-    state.container.innerHTML = '';
+    state.container.replaceChildren();
   }
   state.layers = [];
   state.selectedLayerIds = [];
