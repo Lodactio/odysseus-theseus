@@ -313,17 +313,36 @@ class ImapSession(IMAPClient):
 
     # Fetch
 
-    def try_fetch(self, uids, items: Iterable[str]) -> dict | None:
-        """``UID FETCH``; ``{uid: {item: value}}`` or None when refused."""
+    def try_fetch(self, uids, items: Iterable[str], modifiers=None) -> dict | None:
+        """``UID FETCH``; ``{uid: {item: value}}`` or None when refused.
+        ``modifiers`` are RFC 4466 fetch modifiers such as
+        ``["CHANGEDSINCE 42"]``."""
         uids = _uid_list(uids)
         if not uids:
             return {}
         try:
-            return self.fetch(uids, list(items))
+            return self.fetch(uids, list(items), modifiers=list(modifiers) if modifiers else None)
         except IMAPClientError as exc:
             if isinstance(exc, imaplib.IMAP4.abort):
                 raise
             return None
+
+    def flags_for(self, uids) -> dict[int, tuple] | None:
+        """``{uid: flags}`` for ``uids`` (sent as one compact UID set)."""
+        from src.email_folder_sync import encode_uid_set
+
+        uid_set = encode_uid_set(_uid_int(u) for u in _uid_list(uids) if _uid_int(u) is not None)
+        if not uid_set:
+            return {}
+        found = self.try_fetch([uid_set], ["UID", "FLAGS"])
+        return None if found is None else _flags_by_uid(found)
+
+    def flags_changed_since(self, modseq: int, uid_set: str = "1:*") -> dict[int, tuple] | None:
+        """``UID FETCH <uid_set> (FLAGS) (CHANGEDSINCE modseq)`` (RFC 7162):
+        ``{uid: flags}`` of the messages whose flags changed after
+        ``modseq``; None when the server refuses it."""
+        found = self.try_fetch([uid_set], ["UID", "FLAGS"], modifiers=[f"CHANGEDSINCE {int(modseq)}"])
+        return None if found is None else _flags_by_uid(found)
 
     def existing_uids(self, uids) -> set[int] | None:
         """Which of ``uids`` exist in the selected folder."""
@@ -371,6 +390,30 @@ class ImapSession(IMAPClient):
             if isinstance(key, bytes) and key.upper().startswith(prefix) and isinstance(value, bytes):
                 return value
         return None
+
+    def fetch_sections(self, uid, sections: dict) -> dict[str, bytes] | None:
+        """``BODY.PEEK[<section>]`` for each of ``sections`` (``{section:
+        None}`` for the whole section, ``{section: n}`` for its first ``n``
+        bytes) of one message, in one ``UID FETCH``. Returns ``{SECTION:
+        bytes}`` keyed by the upper-cased section; a section the server sent
+        as NIL is left out. None when the fetch is refused."""
+        from src.email_bodystructure import section_key
+
+        items = [
+            f"BODY.PEEK[{section}]" if limit is None else f"BODY.PEEK[{section}]<0.{int(limit)}>"
+            for section, limit in sections.items()
+        ]
+        if not items:
+            return {}
+        found = self.try_fetch([uid], items)
+        if found is None:
+            return None
+        out: dict[str, bytes] = {}
+        for key, value in (found.get(_uid_int(uid)) or {}).items():
+            section = section_key(key)
+            if section is not None and isinstance(value, bytes):
+                out[section] = value
+        return out
 
     # Flags, copy, move
 
@@ -425,6 +468,29 @@ class ImapSession(IMAPClient):
         return match.group(1).decode("ascii") if match else None
 
     # Capabilities
+
+    def has_condstore(self) -> bool:
+        """Whether the server advertises CONDSTORE (RFC 7162)."""
+        try:
+            return self.has_capability("CONDSTORE")
+        except IMAPClientError:
+            return False
+
+    def enable_condstore(self) -> bool:
+        """``ENABLE CONDSTORE`` (RFC 5161) so every later SELECT reports
+        HIGHESTMODSEQ (Dovecot only does after an enabling command). Only
+        legal before a folder is selected; best effort, False when the
+        server lacks CONDSTORE or ENABLE or refuses it."""
+        try:
+            if not (self.has_capability("CONDSTORE") and self.has_capability("ENABLE")):
+                return False
+            if self._imap.state != "AUTH":
+                return False
+            return b"CONDSTORE" in [c.upper() for c in self.enable("CONDSTORE")]
+        except IMAPClientError as exc:
+            if isinstance(exc, imaplib.IMAP4.abort):
+                raise
+            return False
 
     def supports_idle(self) -> bool:
         """Whether the server advertises IDLE (RFC 2177). IDLE itself is not
@@ -488,6 +554,14 @@ def _uid_list(uids) -> list:
         number = _uid_int(uid)
         out.append(number if number is not None else _text(uid))
     return out
+
+
+def _flags_by_uid(found: dict) -> dict[int, tuple]:
+    return {
+        uid: tuple(data.get(b"FLAGS") or ())
+        for uid, data in found.items()
+        if isinstance(uid, int) and isinstance(data, dict) and b"FLAGS" in data
+    }
 
 
 def _uids_from_search_data(data) -> list[int]:

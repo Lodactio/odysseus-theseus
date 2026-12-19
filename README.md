@@ -223,6 +223,10 @@ Everything below is merged on `dev`. Upstream features are unchanged unless list
 - Every mail command in the web app, background pollers and daily brief now goes through the shared IMAP layer and uses UIDs rather than sequence numbers. AI reply context no longer quotes back the email being answered, and signing a PDF that came from an email fills in the reply headers from the right message in multi-user setups.
 - Saving a sent message or draft works with Sent/Drafts folders whose names contain spaces (such as Outlook's "Sent Items"), and bulk delete on servers without IMAP MOVE copies to Trash instead of failing.
 
+**Built-in app fixes, batch 6d: incremental mail sync**
+- Mail list refreshes are incremental. Using the folder's UIDNEXT, message count and, when the server supports it, CONDSTORE modification sequences, an unchanged folder refreshes without downloading anything, and flag changes and deletions made in other mail clients are picked up.
+- The reader fetches only the body parts it shows, and attachment downloads fetch only that attachment, so a body placed after a large attachment is no longer cut off.
+
 **Behaviour changes to know when switching from upstream**
 - The fallback context window for models that report none is 32,768 tokens instead of 128,000. Raise "Context window when unknown" in Settings if your unreported models are larger.
 - Short calls and agent runs get more output room than before.
