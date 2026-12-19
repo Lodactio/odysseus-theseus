@@ -217,7 +217,7 @@ export function openPicker() {
 export function renderAttachStrip() {
   const strip = document.getElementById('attach-strip');
 
-  while (strip.firstChild) strip.removeChild(strip.firstChild);
+  strip.replaceChildren();
   if (pendingFiles.length === 0) {
     _expanded = false;
     if (window._updateSendBtnIcon) window._updateSendBtnIcon();

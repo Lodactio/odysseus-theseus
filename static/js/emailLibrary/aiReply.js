@@ -39,7 +39,7 @@ async function _runAiReplyFromButton(btn, em, data, mode, noteHint = '') {
   try {
     wp = spinnerModule.createWhirlpool(14);
     wp.element.style.cssText = 'width:14px;height:14px;display:inline-block;vertical-align:middle;position:relative;top:-2px;';
-    btn.innerHTML = '';
+    btn.replaceChildren();
     btn.appendChild(wp.element);
   } catch (_) {}
   try {
@@ -232,7 +232,7 @@ export function _hasMultipleRecipients(data) {
 // _esc lives in ./emailLibrary/utils.js
 
 export function _showEmailTranslateSubmenu(reader, parentDropdown) {
-  parentDropdown.innerHTML = '';
+  parentDropdown.replaceChildren();
   const header = document.createElement('div');
   header.className = 'dropdown-item-compact';
   header.style.cssText = 'opacity:0.5;font-size:10px;pointer-events:none;text-transform:uppercase;letter-spacing:0.5px;padding-top:6px;';
@@ -265,6 +265,7 @@ export function _showEmailTranslateSubmenu(reader, parentDropdown) {
   });
   input?.addEventListener('keydown', async e => {
     if (e.key === 'Enter') {
+      if (e.isComposing || e.keyCode === 229) return;
       e.preventDefault();
       e.stopPropagation();
       await runCustom();
@@ -290,7 +291,7 @@ export function _showEmailTranslateSubmenu(reader, parentDropdown) {
 
 // ---- Reminder submenu (used by both email menus) ----
 export function _showLibRemindSubmenu(em, parentDropdown) {
-  parentDropdown.innerHTML = '';
+  parentDropdown.replaceChildren();
   const header = document.createElement('div');
   header.className = 'dropdown-item-compact';
   header.style.cssText = 'opacity:0.5;font-size:10px;pointer-events:none;text-transform:uppercase;letter-spacing:0.5px;padding-top:6px;';

@@ -925,7 +925,7 @@ export function _showDiagnosis(panel, diagnosis, sourceText) {
     else panel.appendChild(diag);
   }
   diag.classList.remove('hidden');
-  diag.innerHTML = '';
+  diag.replaceChildren();
   const taskEl = panel?.closest?.('.cookbook-task');
   const task = taskEl ? _loadTasks().find(t => t.sessionId === taskEl.dataset.taskId) : null;
   const fixes = [...(diagnosis.fixes || [])];
@@ -1051,7 +1051,7 @@ export function _showDiagnosis(panel, diagnosis, sourceText) {
 export function _clearDiagnosis(panel) {
   panel._lastDiagMsg = null;
   const diag = panel.querySelector('.cookbook-diagnosis');
-  if (diag) { diag.innerHTML = ''; diag.classList.add('hidden'); }
+  if (diag) { diag.replaceChildren(); diag.classList.add('hidden'); }
 }
 
 // ── Quick command ──

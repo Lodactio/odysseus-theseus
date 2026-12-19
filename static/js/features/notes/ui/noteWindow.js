@@ -5,6 +5,7 @@ import { isOwnNote, canEditNote, isSharedNote, canRunNoteAgent, showsTaskAgent, 
 import { AGENT_ICON, AGENT_CHAT_ICON, TASK_AGENT_CLASS, decorateTaskRows, taskRowText } from './noteAgent.js';
 import { mountHistoryPanel } from './historyPanel.js';
 import { taskFlips } from '../application/noteSession.js';
+import { isImeEvent } from '../../../shared/platform/ime.js';
 import { parseTaskLines } from '../domain/markdownTasks.js';
 
 /** Whether two copies of a note tick different tasks (same lines, other boxes). */
@@ -602,6 +603,7 @@ export function createNoteWindow({
     els.title.addEventListener('input', () => ctx.session.markDirty());
     els.title.addEventListener('keydown', event => {
       event.stopPropagation();
+      if (isImeEvent(event)) return;
       if (event.key === 'Enter') { event.preventDefault(); ctx.editor.focusEnd(); }
       else if (event.key === 'Escape') { event.preventDefault(); close(); }
     });

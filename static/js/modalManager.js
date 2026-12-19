@@ -325,7 +325,7 @@ function _renderDock() {
     _saveDockState();
   }
   if (!renderIds.length) {
-    dock.innerHTML = '';
+    dock.replaceChildren();
     // Scrub ALL drag/animation inline styles, then re-apply display:none so
     // the empty dock stays hidden until new chips arrive.
     dock.style.cssText = '';
@@ -344,7 +344,7 @@ function _renderDock() {
   // styles, so without this the dock would snap back to its CSS default the
   // first time it re-populates after every chip was restored.
   _applyDockPos(dock);
-  dock.innerHTML = '';
+  dock.replaceChildren();
   for (const id of renderIds) {
     const meta = _LABELS[id] || { label: id, icon: '' };
     const chip = document.createElement('button');

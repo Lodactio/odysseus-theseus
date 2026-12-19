@@ -346,7 +346,7 @@ export function createColorPanels({
   const channelList = el('div', 'ge-channel-list');
   const channels = panel('channels', 'CHANNELS', channelList);
   const renderChannels = () => {
-    channelList.innerHTML = '';
+    channelList.replaceChildren();
     const layers = Array.isArray(state.layers) ? state.layers : [];
     if (!layers.length) {
       channelList.appendChild(el('p', 'ge-panel-empty', 'No layers yet.'));

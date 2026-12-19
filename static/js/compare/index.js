@@ -514,7 +514,7 @@ async function _buildCompareUI() {
 
   const closeBtn = document.createElement('button');
   closeBtn.className = 'close-btn compare-close-btn';
-  closeBtn.innerHTML = '';
+  closeBtn.replaceChildren();
   closeBtn.title = 'Close compare mode';
   closeBtn.addEventListener('click', () => deactivate(true));
   headerActions.appendChild(closeBtn);
@@ -790,7 +790,7 @@ async function _executeCompare(message) {
 
       // Clear previous vote buttons on follow-up
       const voteBar = document.getElementById('compare-vote-bar');
-      if (voteBar) voteBar.innerHTML = '';
+      if (voteBar) voteBar.replaceChildren();
 
       // Add user query + spinner to each pane
       for (let i = 0; i < n; i++) {
@@ -853,7 +853,7 @@ async function _executeCompare(message) {
             const aiMsg = hist.querySelector('.msg-ai:last-child');
             if (aiMsg) {
               const aiBody = aiMsg.querySelector('.body');
-              aiBody.innerHTML = '';
+              aiBody.replaceChildren();
               if (data.error) {
                 aiBody.innerHTML = '<div style="color:var(--color-error);font-size:0.85em;">Error: ' + escapeHtml(data.error) + '</div>';
               } else if (!data.results || data.results.length === 0) {
@@ -904,7 +904,7 @@ async function _executeCompare(message) {
         const aiMsg = hist.querySelector('.msg-ai:last-child');
         if (!aiMsg) continue;
         const aiBody = aiMsg.querySelector('.body');
-        aiBody.innerHTML = '';
+        aiBody.replaceChildren();
 
         if (data.error) {
           aiBody.innerHTML = '<div style="color:var(--color-error);font-size:0.85em;">Error: ' + escapeHtml(data.error) + '</div>';
@@ -1005,7 +1005,7 @@ async function _executeCompare(message) {
     if (isFollowUp) {
       const voteBar = document.getElementById('compare-vote-bar');
       if (voteBar) {
-        voteBar.innerHTML = '';
+        voteBar.replaceChildren();
         voteBar.classList.add('hidden');
       }
     }

@@ -1328,18 +1328,25 @@ body.bg-pattern-ascii-fireflies {
     .section.section-just-expanded :is(.list-item, .models-row, .date-section-header) {
       animation: section-domino-in 0.36s cubic-bezier(0.22, 1.61, 0.36, 1) backwards;
     }
-    .section.section-just-expanded :is(.list-item, .models-row, .date-section-header):nth-child(1)  { animation-delay: 0.04s; }
-    .section.section-just-expanded :is(.list-item, .models-row, .date-section-header):nth-child(2)  { animation-delay: 0.08s; }
-    .section.section-just-expanded :is(.list-item, .models-row, .date-section-header):nth-child(3)  { animation-delay: 0.12s; }
-    .section.section-just-expanded :is(.list-item, .models-row, .date-section-header):nth-child(4)  { animation-delay: 0.16s; }
-    .section.section-just-expanded :is(.list-item, .models-row, .date-section-header):nth-child(5)  { animation-delay: 0.20s; }
-    .section.section-just-expanded :is(.list-item, .models-row, .date-section-header):nth-child(6)  { animation-delay: 0.24s; }
-    .section.section-just-expanded :is(.list-item, .models-row, .date-section-header):nth-child(7)  { animation-delay: 0.28s; }
-    .section.section-just-expanded :is(.list-item, .models-row, .date-section-header):nth-child(8)  { animation-delay: 0.32s; }
-    .section.section-just-expanded :is(.list-item, .models-row, .date-section-header):nth-child(9)  { animation-delay: 0.36s; }
-    .section.section-just-expanded :is(.list-item, .models-row, .date-section-header):nth-child(10) { animation-delay: 0.40s; }
-    .section.section-just-expanded :is(.list-item, .models-row, .date-section-header):nth-child(11) { animation-delay: 0.44s; }
-    .section.section-just-expanded :is(.list-item, .models-row, .date-section-header):nth-child(12) { animation-delay: 0.48s; }
+    @supports (animation-delay: calc(sibling-index() * 0.01s)) {
+      .section.section-just-expanded :is(.list-item, .models-row, .date-section-header) {
+        animation-delay: min(calc(sibling-index() * 0.04s), 0.48s);
+      }
+    }
+    @supports not (animation-delay: calc(sibling-index() * 0.01s)) {
+      .section.section-just-expanded :is(.list-item, .models-row, .date-section-header):nth-child(1)  { animation-delay: 0.04s; }
+      .section.section-just-expanded :is(.list-item, .models-row, .date-section-header):nth-child(2)  { animation-delay: 0.08s; }
+      .section.section-just-expanded :is(.list-item, .models-row, .date-section-header):nth-child(3)  { animation-delay: 0.12s; }
+      .section.section-just-expanded :is(.list-item, .models-row, .date-section-header):nth-child(4)  { animation-delay: 0.16s; }
+      .section.section-just-expanded :is(.list-item, .models-row, .date-section-header):nth-child(5)  { animation-delay: 0.20s; }
+      .section.section-just-expanded :is(.list-item, .models-row, .date-section-header):nth-child(6)  { animation-delay: 0.24s; }
+      .section.section-just-expanded :is(.list-item, .models-row, .date-section-header):nth-child(7)  { animation-delay: 0.28s; }
+      .section.section-just-expanded :is(.list-item, .models-row, .date-section-header):nth-child(8)  { animation-delay: 0.32s; }
+      .section.section-just-expanded :is(.list-item, .models-row, .date-section-header):nth-child(9)  { animation-delay: 0.36s; }
+      .section.section-just-expanded :is(.list-item, .models-row, .date-section-header):nth-child(10) { animation-delay: 0.40s; }
+      .section.section-just-expanded :is(.list-item, .models-row, .date-section-header):nth-child(11) { animation-delay: 0.44s; }
+      .section.section-just-expanded :is(.list-item, .models-row, .date-section-header):nth-child(12) { animation-delay: 0.48s; }
+    }
     @keyframes section-domino-in {
       0%   { opacity: 0; transform: translateY(8px) translateX(-4px) scale(0.92); }
       60%  { opacity: 1; }
@@ -2608,6 +2615,19 @@ body.bg-pattern-ascii-fireflies {
       font-family: inherit;
       transition: height 0.12s ease-out;
     }
+    @supports (field-sizing: content) {
+      .chat-input-bar textarea#message {
+        field-sizing: content;
+        height: auto;
+        min-block-size: 24px;
+        max-block-size: 8lh;
+      }
+      @media (max-width: 768px) {
+        .chat-input-bar textarea#message {
+          max-block-size: 150px;
+        }
+      }
+    }
     .chat-input-bar textarea#message::placeholder {
       color: color-mix(in srgb, var(--fg) 35%, transparent);
     }
@@ -3034,6 +3054,11 @@ body.bg-pattern-ascii-fireflies {
       flex-shrink: 0;
       overflow: hidden;
     }
+    @supports (color: contrast-color(red)) {
+      .send-btn {
+        color: contrast-color(var(--send-btn-bg, var(--red)));
+      }
+    }
     /* Instant feedback while the send handler is spinning up before streaming begins */
     .send-btn.send-pending {
       opacity: 0.55;
@@ -3096,6 +3121,11 @@ body.bg-pattern-ascii-fireflies {
     .send-btn:hover {
       background: var(--send-btn-hover, color-mix(in srgb, var(--red) 80%, white));
       color: #fff;
+    }
+    @supports (color: contrast-color(red)) {
+      .send-btn:hover {
+        color: contrast-color(var(--send-btn-hover, color-mix(in srgb, var(--red) 80%, white)));
+      }
     }
     .send-btn.mic-mode,
     .send-btn.newchat-mode {
@@ -3826,16 +3856,23 @@ body.bg-pattern-ascii-fireflies {
     .mp-provider-group.mp-just-expanded .model-switch-item {
       animation: mp-domino-in 0.31s cubic-bezier(0.22, 1.61, 0.36, 1) backwards;
     }
-    .mp-provider-group.mp-just-expanded .model-switch-item:nth-child(1)  { animation-delay: 0.035s; }
-    .mp-provider-group.mp-just-expanded .model-switch-item:nth-child(2)  { animation-delay: 0.07s; }
-    .mp-provider-group.mp-just-expanded .model-switch-item:nth-child(3)  { animation-delay: 0.105s; }
-    .mp-provider-group.mp-just-expanded .model-switch-item:nth-child(4)  { animation-delay: 0.14s; }
-    .mp-provider-group.mp-just-expanded .model-switch-item:nth-child(5)  { animation-delay: 0.175s; }
-    .mp-provider-group.mp-just-expanded .model-switch-item:nth-child(6)  { animation-delay: 0.21s; }
-    .mp-provider-group.mp-just-expanded .model-switch-item:nth-child(7)  { animation-delay: 0.245s; }
-    .mp-provider-group.mp-just-expanded .model-switch-item:nth-child(8)  { animation-delay: 0.28s; }
-    .mp-provider-group.mp-just-expanded .model-switch-item:nth-child(9)  { animation-delay: 0.315s; }
-    .mp-provider-group.mp-just-expanded .model-switch-item:nth-child(10) { animation-delay: 0.35s; }
+    @supports (animation-delay: calc(sibling-index() * 0.01s)) {
+      .mp-provider-group.mp-just-expanded .model-switch-item {
+        animation-delay: min(calc(sibling-index() * 0.035s), 0.35s);
+      }
+    }
+    @supports not (animation-delay: calc(sibling-index() * 0.01s)) {
+      .mp-provider-group.mp-just-expanded .model-switch-item:nth-child(1)  { animation-delay: 0.035s; }
+      .mp-provider-group.mp-just-expanded .model-switch-item:nth-child(2)  { animation-delay: 0.07s; }
+      .mp-provider-group.mp-just-expanded .model-switch-item:nth-child(3)  { animation-delay: 0.105s; }
+      .mp-provider-group.mp-just-expanded .model-switch-item:nth-child(4)  { animation-delay: 0.14s; }
+      .mp-provider-group.mp-just-expanded .model-switch-item:nth-child(5)  { animation-delay: 0.175s; }
+      .mp-provider-group.mp-just-expanded .model-switch-item:nth-child(6)  { animation-delay: 0.21s; }
+      .mp-provider-group.mp-just-expanded .model-switch-item:nth-child(7)  { animation-delay: 0.245s; }
+      .mp-provider-group.mp-just-expanded .model-switch-item:nth-child(8)  { animation-delay: 0.28s; }
+      .mp-provider-group.mp-just-expanded .model-switch-item:nth-child(9)  { animation-delay: 0.315s; }
+      .mp-provider-group.mp-just-expanded .model-switch-item:nth-child(10) { animation-delay: 0.35s; }
+    }
     @keyframes mp-domino-in {
       0%   { opacity: 0; transform: translateY(6px) scale(0.94); }
       60%  { opacity: 1; }
@@ -3950,16 +3987,23 @@ body.bg-pattern-ascii-fireflies {
       animation: overflow-item-out 0.06s ease-in forwards;
       animation-delay: 0s !important;
     }
-    .overflow-menu.closing .overflow-menu-item:nth-child(1)  { animation-delay: 0.00s; }
-    .overflow-menu.closing .overflow-menu-item:nth-child(2)  { animation-delay: 0.02s; }
-    .overflow-menu.closing .overflow-menu-item:nth-child(3)  { animation-delay: 0.04s; }
-    .overflow-menu.closing .overflow-menu-item:nth-child(4)  { animation-delay: 0.06s; }
-    .overflow-menu.closing .overflow-menu-item:nth-child(5)  { animation-delay: 0.08s; }
-    .overflow-menu.closing .overflow-menu-item:nth-child(6)  { animation-delay: 0.10s; }
-    .overflow-menu.closing .overflow-menu-item:nth-child(7)  { animation-delay: 0.12s; }
-    .overflow-menu.closing .overflow-menu-item:nth-child(8)  { animation-delay: 0.14s; }
-    .overflow-menu.closing .overflow-menu-item:nth-child(9)  { animation-delay: 0.16s; }
-    .overflow-menu.closing .overflow-menu-item:nth-child(10) { animation-delay: 0.18s; }
+    @supports (animation-delay: calc(sibling-index() * 0.01s)) {
+      .overflow-menu.closing .overflow-menu-item {
+        animation-delay: min(calc((sibling-index() - 1) * 0.02s), 0.18s);
+      }
+    }
+    @supports not (animation-delay: calc(sibling-index() * 0.01s)) {
+      .overflow-menu.closing .overflow-menu-item:nth-child(1)  { animation-delay: 0.00s; }
+      .overflow-menu.closing .overflow-menu-item:nth-child(2)  { animation-delay: 0.02s; }
+      .overflow-menu.closing .overflow-menu-item:nth-child(3)  { animation-delay: 0.04s; }
+      .overflow-menu.closing .overflow-menu-item:nth-child(4)  { animation-delay: 0.06s; }
+      .overflow-menu.closing .overflow-menu-item:nth-child(5)  { animation-delay: 0.08s; }
+      .overflow-menu.closing .overflow-menu-item:nth-child(6)  { animation-delay: 0.10s; }
+      .overflow-menu.closing .overflow-menu-item:nth-child(7)  { animation-delay: 0.12s; }
+      .overflow-menu.closing .overflow-menu-item:nth-child(8)  { animation-delay: 0.14s; }
+      .overflow-menu.closing .overflow-menu-item:nth-child(9)  { animation-delay: 0.16s; }
+      .overflow-menu.closing .overflow-menu-item:nth-child(10) { animation-delay: 0.18s; }
+    }
     @keyframes overflow-item-out {
       0%   { opacity: 1; transform: translateY(0)   translateX(0)    scale(1); }
       100% { opacity: 0; transform: translateY(6px) translateX(-3px) scale(0.92); }
@@ -4874,6 +4918,18 @@ body.bg-pattern-ascii-fireflies {
       box-sizing: border-box;
     }
     .toast.show { opacity:1; transform: translateX(0); }
+    .toast[popover] {
+      margin: 0;
+      inset: auto;
+      top: calc(16px + var(--safe-top));
+      right: calc(16px + var(--safe-right));
+      overflow: visible;
+      transition-behavior: allow-discrete;
+    }
+    .toast[popover]:not(:popover-open) { display: none; }
+    @starting-style {
+      .toast[popover]:popover-open.show { opacity: 0; transform: translateX(120%); }
+    }
     .toast:not(:has(.toast-checkmark, .toast-whirlpool, .toast-error-icon)) {
       grid-template-columns: minmax(0, 1fr) auto;
     }
@@ -6153,9 +6209,19 @@ body.bg-pattern-ascii-fireflies {
       background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--fg) 14%, transparent), transparent);
       animation: session-skeleton-shimmer 1.25s ease-in-out infinite;
     }
-    .session-skeleton-bubble:nth-child(2) .session-skeleton-line::after { animation-delay: 0.12s; }
-    .session-skeleton-bubble:nth-child(3) .session-skeleton-line::after { animation-delay: 0.24s; }
-    .session-skeleton-bubble:nth-child(4) .session-skeleton-line::after { animation-delay: 0.36s; }
+    @supports (animation-delay: calc(sibling-index() * 0.01s)) {
+      .session-skeleton-bubble {
+        --_skel-delay: calc((sibling-index() - 1) * 0.12s);
+      }
+      .session-skeleton-bubble .session-skeleton-line::after {
+        animation-delay: var(--_skel-delay, 0s);
+      }
+    }
+    @supports not (animation-delay: calc(sibling-index() * 0.01s)) {
+      .session-skeleton-bubble:nth-child(2) .session-skeleton-line::after { animation-delay: 0.12s; }
+      .session-skeleton-bubble:nth-child(3) .session-skeleton-line::after { animation-delay: 0.24s; }
+      .session-skeleton-bubble:nth-child(4) .session-skeleton-line::after { animation-delay: 0.36s; }
+    }
     @keyframes session-skeleton-shimmer {
       100% { transform: translateX(120%); }
     }
@@ -6532,6 +6598,11 @@ body.bg-pattern-ascii-fireflies {
       top:2px;
     }
     .confirm-btn-primary { background:var(--accent-primary, var(--red, #4a9eff)); color:#fff; border-color:transparent; }
+    @supports (color: contrast-color(red)) {
+      .confirm-btn-primary {
+        color: contrast-color(var(--accent-primary, var(--red, #4a9eff)));
+      }
+    }
     .confirm-btn-primary:hover { filter:brightness(1.15); }
     .confirm-btn-danger { background:var(--color-danger); color:#fff; border-color:transparent; }
     .confirm-btn-danger:hover { background:var(--color-error); }
@@ -6617,6 +6688,30 @@ body.bg-pattern-ascii-fireflies {
     #styled-prompt-overlay .modal-content {
       position: relative;
       z-index: 10001;
+    }
+    dialog.styled-dialog-native:not([open]):not(.styled-dialog-fallback-open) {
+      display: none !important;
+    }
+    #styled-confirm-overlay.styled-dialog-native:modal,
+    #styled-prompt-overlay.styled-dialog-native:modal {
+      width: fit-content !important;
+      height: fit-content !important;
+      max-width: 92vw;
+      max-height: 92vh;
+      inset: 0 !important;
+      margin: auto;
+      padding: 0;
+      border: 0;
+      background: transparent;
+      backdrop-filter: none;
+      color: inherit;
+      overflow: visible;
+      overscroll-behavior: contain;
+    }
+    dialog.styled-dialog-native::backdrop {
+      background: rgba(0, 0, 0, 0.5);
+      backdrop-filter: blur(4px);
+      overscroll-behavior: contain;
     }
     .styled-prompt-box { width: min(400px, 92vw); max-width: 100%; box-sizing: border-box; }
     .styled-prompt-box .modal-body { padding-top: 4px; }
@@ -6937,6 +7032,14 @@ body.bg-pattern-ascii-fireflies {
     }
     #custom-preset-modal .modal-body textarea {
       resize: vertical;
+    }
+    @supports (field-sizing: content) {
+      #custom-system-prompt {
+        field-sizing: content;
+        height: auto;
+        min-block-size: 4lh;
+        max-block-size: 16lh;
+      }
     }
     #custom-preset-modal .modal-body textarea:focus,
     #custom-preset-modal .modal-body input[type="text"]:focus {

@@ -117,7 +117,7 @@ async function _loadOdysseusAttachItems(menu, kind) {
         _syncOdysseusAttachSelection(menu);
         return;
       }
-      list.innerHTML = '';
+      list.replaceChildren();
       for (const item of items) {
         const label = _odysseusAttachLabel(item, kind);
         const row = document.createElement('button');
@@ -194,11 +194,11 @@ export function _renderComposeAttachments() {
     const atts = doc?._composeAtts || [];
     if (atts.length === 0) {
       container.style.display = 'none';
-      container.innerHTML = '';
+      container.replaceChildren();
       return;
     }
     container.style.display = '';
-    container.innerHTML = '';
+    container.replaceChildren();
     for (const att of atts) {
       const chip = document.createElement('span');
       chip.className = 'email-compose-chip';

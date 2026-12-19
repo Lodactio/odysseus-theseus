@@ -7,7 +7,7 @@
 //   - Other static assets (images/fonts/libs): cache-first with bg refresh.
 //   - API / non-GET: never cached.
 // Bump CACHE_NAME when the precache list, precached assets or SW logic changes.
-const CACHE_NAME = 'odysseus-v1204-pr40-editor-precache';
+const CACHE_NAME = 'odysseus-v1205-pr40-editor-precache';
 
 // KaTeX resolves these from its own stylesheet, so caching the CSS without them
 // gives offline math fallback glyphs instead of proper typesetting.
@@ -195,6 +195,8 @@ const PRECACHE = [
   '/static/js/shared/platform/clipboard.js',
   '/static/js/shared/platform/debounce.js',
   '/static/js/shared/platform/downloads.js',
+  '/static/js/shared/platform/ime.js',
+  '/static/js/shared/platform/sanitize.js',
   '/static/js/settings/imageModels.js',
   '/static/js/settings/integrations/events.js',
   '/static/js/settings/integrations/forms/agent.js',

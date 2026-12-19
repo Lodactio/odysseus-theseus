@@ -211,7 +211,7 @@ export function initKeyboardShortcuts(modules) {
             await sessionModule.selectSession(nextSession.id);
           } else {
             sessionModule.setCurrentSessionId(null);
-            el('chat-history').innerHTML = '';
+            el('chat-history').replaceChildren();
             el('current-meta').textContent = 'Odysseus Chat';
             Storage.remove('lastSessionId');
             if (chatModule && chatModule.showWelcomeScreen) chatModule.showWelcomeScreen();

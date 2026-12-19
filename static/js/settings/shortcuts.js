@@ -150,7 +150,7 @@ export async function initShortcuts() {
   }
 
   function render() {
-    listEl.innerHTML = '';
+    listEl.replaceChildren();
     const conflicts = _findConflicts();
 
     for (const cat of SHORTCUT_CATEGORIES) {

@@ -232,7 +232,7 @@ export async function initEmailAccountsSettings({ openSettings }) {
       if (!eafNoteEl || !n) {
         if (eafNoteEl) {
           eafNoteEl.style.display = 'none';
-          eafNoteEl.innerHTML = '';
+          eafNoteEl.replaceChildren();
         }
         return;
       }
@@ -474,7 +474,7 @@ export async function initEmailSettings({ restricted = () => false } = {}) {
     let wp = null;
     if (msg) {
       msg.className = '';
-      msg.innerHTML = '';
+      msg.replaceChildren();
       try {
         const sp = window.spinnerModule || (await import('../spinner.js')).default;
         wp = sp.createWhirlpool(16);

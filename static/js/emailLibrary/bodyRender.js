@@ -36,8 +36,28 @@ import {
   _senderColor,
 } from './utils.js';
 import { _disableInlineImages } from './settingsPage.js';
+import { createTrustedHtmlPolicy } from '../shared/platform/sanitize.js';
 
 const API_BASE = window.location.origin;
+
+const _emailSanitizePolicy = createTrustedHtmlPolicy(
+  'odysseus-email-sanitize',
+  (html) => _sanitizeHtml(html),
+);
+const _emailBodyMarkupPolicy = createTrustedHtmlPolicy(
+  'odysseus-email-reader',
+  (html) => String(html ?? ''),
+);
+
+export function _setSanitizedEmailHtml(el, rawHtml) {
+  if (!el) return;
+  el.innerHTML = _emailSanitizePolicy.createHTML(rawHtml);
+}
+
+export function _setTrustedEmailMarkup(el, html) {
+  if (!el) return;
+  el.innerHTML = _emailBodyMarkupPolicy.createHTML(html);
+}
 
 /**
  * Wrap a probable signature block in a collapsed <details> so it stops
@@ -213,7 +233,7 @@ function _prepareEmailInlineImages(html) {
     ph.setAttribute('aria-label', label);
     if (src) ph.dataset.emailImgSrc = src;
     if (cid) ph.dataset.emailImgCid = cid;
-    ph.innerHTML = `
+    _setTrustedEmailMarkup(ph, `
       <span class="email-inline-image-skeleton">
         <span class="email-inline-image-icon">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-5-5L5 21"/></svg>
@@ -227,7 +247,7 @@ function _prepareEmailInlineImages(html) {
         ${isHttp ? `<a class="email-inline-image-btn email-inline-image-download-btn" href="${_esc(src)}" target="_blank" rel="noopener noreferrer" download title="Download" aria-label="Download"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg></a>` : ''}
         ${isCid ? `<button type="button" class="email-inline-image-btn email-inline-image-download-btn" data-email-img-download="${idx}" title="Download" aria-label="Download"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg></button>` : ''}
       </span>
-    `;
+    `);
     img.replaceWith(ph);
   });
   return root.innerHTML;
@@ -371,11 +391,11 @@ export function _wireEmailInlineImages(reader) {
     const label = autoLoadInlineImages
       ? `${manualPlaceholders.length} external image${manualPlaceholders.length === 1 ? '' : 's'} blocked`
       : `${manualPlaceholders.length} hidden inline image${manualPlaceholders.length === 1 ? '' : 's'}`;
-    bar.innerHTML = `
+    _setTrustedEmailMarkup(bar, `
       <span>${label}</span>
       <button type="button" data-email-img-dismiss-all>Dismiss</button>
       <button type="button" data-email-img-load-all>Load all</button>
-    `;
+    `);
     bar.querySelector('[data-email-img-load-all]')?.addEventListener('click', ev => {
       ev.preventDefault();
       ev.stopPropagation();
@@ -832,7 +852,7 @@ function _foldQuotedReplies(html) {
           det.className = 'email-quote-fold';
           // Build the summary as raw HTML — easier than building DOM by hand.
           const summary = _foldSummary('Earlier thread', _QUOTE_ICON, _extractQuoteMeta(bq.innerHTML));
-          det.innerHTML = summary;
+          _setTrustedEmailMarkup(det, summary);
           bq.parentNode.insertBefore(det, bq);
           det.appendChild(bq); // move the original blockquote (and any nested ones) into the details
         }

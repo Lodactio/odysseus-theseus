@@ -447,7 +447,7 @@ async function rerollPane(paneIdx, overrideTimeout) {
   if (!firstUserText) return;
 
   // Clear all messages and start fresh
-  hist.innerHTML = '';
+  hist.replaceChildren();
   const userMsg = document.createElement('div');
   userMsg.className = 'msg msg-user';
   userMsg.innerHTML = '<div class="role">You</div><div class="body">' + escapeHtml(firstUserText) + '</div>';
@@ -487,7 +487,7 @@ async function rerollPane(paneIdx, overrideTimeout) {
       const res = await fetch(`${state.API_BASE}/api/search/query`, { method: 'POST', body: fd, signal: ac.signal });
       const data = await res.json();
       const elapsed = ((performance.now() - t0) / 1000).toFixed(2);
-      aiBody.innerHTML = '';
+      aiBody.replaceChildren();
       if (data.error) {
         aiBody.innerHTML = '<div style="color:var(--color-error);font-size:0.85em;">Error: ' + escapeHtml(data.error) + '</div>';
       } else if (!data.results || data.results.length === 0) {
@@ -665,7 +665,7 @@ async function _addPane(anchorBtn) {
     });
     searchInput.addEventListener('click', (e) => e.stopPropagation());
     searchInput.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') {
+      if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) {
         e.preventDefault();
         const first = dropdown.querySelector('.pane-model-item:not([style*="display: none"])');
         if (first) first.click();
@@ -986,7 +986,7 @@ function _showModelSwapDropdown(paneIdx, titleBtn) {
 
       // Clear pane history for fresh start
       const hist = document.getElementById('cmp-history-' + paneIdx);
-      if (hist) { hist.innerHTML = ''; hist.style.display = ''; }
+      if (hist) { hist.replaceChildren(); hist.style.display = ''; }
       const iframe = document.getElementById('cmp-iframe-' + paneIdx);
       if (iframe) { iframe.srcdoc = ''; iframe.style.display = 'none'; iframe._htmlCode = null; }
       const previewBtn = document.getElementById('cmp-preview-' + paneIdx);
@@ -1175,7 +1175,7 @@ function resetCompare() {
 
     // Clear all messages from pane history
     const hist = document.getElementById('cmp-history-' + i);
-    if (hist) { hist.innerHTML = ''; hist.style.display = ''; }
+    if (hist) { hist.replaceChildren(); hist.style.display = ''; }
 
     // Reset iframe preview
     const iframe = document.getElementById('cmp-iframe-' + i);

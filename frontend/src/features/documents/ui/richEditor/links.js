@@ -63,8 +63,8 @@ function _promptLink({ text = '', url = '', editing = false } = {}) {
       overlay.querySelector('#doc-link-remove')?.addEventListener('click', () => done({ action: 'remove' }));
       overlay.addEventListener('click', (e) => { if (e.target === overlay) done(null); });
       urlEl.addEventListener('input', () => urlEl.removeAttribute('aria-invalid'));
-      urlEl.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); submit(); } });
-      textEl.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); urlEl.focus(); } });
+      urlEl.addEventListener('keydown', (e) => { if (e.isComposing || e.keyCode === 229) return; if (e.key === 'Enter') { e.preventDefault(); submit(); } });
+      textEl.addEventListener('keydown', (e) => { if (e.isComposing || e.keyCode === 229) return; if (e.key === 'Enter') { e.preventDefault(); urlEl.focus(); } });
       document.addEventListener('keydown', onKey, true);
       requestAnimationFrame(() => {
         const target = editing || text ? urlEl : textEl;
@@ -106,7 +106,7 @@ function _promptImageField({ overlayId, title, inputId, placeholder, cancelId, o
       overlay.querySelector(`#${okId}`).addEventListener('click', submit);
       overlay.querySelector(`#${cancelId}`).addEventListener('click', () => done(null));
       overlay.addEventListener('click', (e) => { if (e.target === overlay) done(null); });
-      input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); submit(); } });
+      input.addEventListener('keydown', (e) => { if (e.isComposing || e.keyCode === 229) return; if (e.key === 'Enter') { e.preventDefault(); submit(); } });
       document.addEventListener('keydown', onKey, true);
       requestAnimationFrame(() => { input.focus(); input.select(); });
     });

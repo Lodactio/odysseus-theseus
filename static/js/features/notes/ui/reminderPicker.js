@@ -23,7 +23,7 @@ export function createReminderPicker({
       if (!tagsEl) return;
       const v = dueInput.value;
       const rep = repeatInput.value || 'none';
-      if (!v) { tagsEl.innerHTML = ''; return; }
+      if (!v) { tagsEl.replaceChildren(); return; }
       const label = _formatReminderTag(v);
       const repLabel = rep !== 'none' ? ` · ${_formatRepeatLabel(rep, new Date(v))}` : '';
       tagsEl.innerHTML = `<button class="note-reminder-tag" type="button" title="Edit reminder">

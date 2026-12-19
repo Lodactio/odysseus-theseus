@@ -8248,7 +8248,8 @@ input.ge-ctl-check:focus-visible {
     transparent 92%);
   -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
   -webkit-mask-composite: xor;
-          mask-composite: exclude;
+  mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  mask-composite: exclude;
   opacity: 0.8;
   pointer-events: none;
   animation: ge-qe-arc 7s linear infinite;

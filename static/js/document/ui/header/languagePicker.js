@@ -74,7 +74,7 @@ let _syncLangPicker = () => {};
       // Build the menu rows from the <select>'s real <option>s — single
       // source of truth, future additions to the select auto-propagate.
       const _buildMenu = () => {
-        menu.innerHTML = '';
+        menu.replaceChildren();
         const options = Array.from(ls.options);
         const byValue = new Map(options.map(opt => [opt.value, opt]));
         const groups = [
@@ -214,7 +214,7 @@ document.getElementById('doc-language-select').addEventListener('change', () => 
       const staleRunOutput = document.getElementById('doc-run-output');
       if (staleRunOutput) {
         staleRunOutput.style.display = 'none';
-        staleRunOutput.innerHTML = '';
+        staleRunOutput.replaceChildren();
       }
       const changingDoc = activeDocId && docs.get(activeDocId);
       const previousLanguage = changingDoc?.language || '';

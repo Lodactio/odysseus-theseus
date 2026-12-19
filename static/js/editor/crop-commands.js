@@ -110,7 +110,12 @@ export function createCropCommands({
     });
     // Enter in either field triggers apply.
     [wInput, hInput].forEach(inp => {
-      inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') _applyCrop(); });
+      inp.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          if (e.isComposing || e.keyCode === 229) return;
+          _applyCrop();
+        }
+      });
     });
 
     // Position the panel just outside the bottom-right corner of the

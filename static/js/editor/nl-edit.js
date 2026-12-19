@@ -176,7 +176,7 @@ function _matchGuideIntent(prompt) {
     for (const kw of kws) {
       let hit = false;
       try { hit = kw instanceof RegExp ? kw.test(p) : (kw && p.includes(String(kw).toLowerCase())); } catch (_) { hit = false; }
-      if (hit) return { reply: intent.reply || '', steps: JSON.parse(JSON.stringify(intent.steps || [])), planner: 'local', matched: intent.id };
+      if (hit) return { reply: intent.reply || '', steps: structuredClone(intent.steps || []), planner: 'local', matched: intent.id };
     }
   }
   return null;

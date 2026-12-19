@@ -34,7 +34,7 @@ export function wireDocumentTabs({
       }
       const extra = document.getElementById('gallery-editor-tabs-extra');
       if (!extra) return;
-      extra.innerHTML = '';
+      extra.replaceChildren();
       const makeTab = (doc) => {
         const b = document.createElement('button');
         b.type = 'button';

@@ -2576,7 +2576,7 @@ function _wireAll(body) {
       }
     };
     _qaInput.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') { e.preventDefault(); _submitQA(); }
+      if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); _submitQA(); }
       else if (e.key === 'Escape') { _qaInput.value = ''; _qaInput.blur(); }
     });
     // Flush any render we deferred while the field was focused.
@@ -3561,7 +3561,7 @@ function _showEventForm(existing, defaultDate, defaultEndDate) {
   if (_formCard) {
     _formCard.querySelectorAll('input[type="text"]').forEach(inp => {
       inp.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter') { e.preventDefault(); inp.blur(); }
+        if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); inp.blur(); }
       });
     });
   }

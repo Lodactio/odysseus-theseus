@@ -1790,6 +1790,14 @@
   min-height: 112px;
   overflow: auto;
 }
+@supports (field-sizing: content) {
+  .hwfit-serve-cmd {
+    field-sizing: content;
+    height: auto;
+    min-block-size: 3lh;
+    max-block-size: 18lh;
+  }
+}
 .hwfit-serve-actions {
   display: flex;
   gap: 6px;
@@ -3954,6 +3962,13 @@
   display: flex; align-items: center; gap: 6px; padding: 5px 8px;
   border-radius: 6px; cursor: pointer; font-size: 11px;
   transition: background 0.1s;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 34px;
+}
+@supports not (content-visibility: auto) {
+  .hwfit-row {
+    contain: layout style paint;
+  }
 }
 .hwfit-row:hover { background: color-mix(in srgb, var(--fg) 6%, transparent); }
 /* Scan/Download model rows enter like the other library lists. Keep the
@@ -3962,19 +3977,26 @@
 .hwfit-list.cookbook-hwfit-models-just-loaded > .hwfit-row:not(.hwfit-header) {
   animation: section-domino-in 0.36s cubic-bezier(0.22, 1.61, 0.36, 1) backwards;
 }
-.hwfit-list.cookbook-hwfit-models-just-loaded > .hwfit-row:nth-child(2)  { animation-delay: 0.04s; }
-.hwfit-list.cookbook-hwfit-models-just-loaded > .hwfit-row:nth-child(3)  { animation-delay: 0.08s; }
-.hwfit-list.cookbook-hwfit-models-just-loaded > .hwfit-row:nth-child(4)  { animation-delay: 0.12s; }
-.hwfit-list.cookbook-hwfit-models-just-loaded > .hwfit-row:nth-child(5)  { animation-delay: 0.16s; }
-.hwfit-list.cookbook-hwfit-models-just-loaded > .hwfit-row:nth-child(6)  { animation-delay: 0.20s; }
-.hwfit-list.cookbook-hwfit-models-just-loaded > .hwfit-row:nth-child(7)  { animation-delay: 0.24s; }
-.hwfit-list.cookbook-hwfit-models-just-loaded > .hwfit-row:nth-child(8)  { animation-delay: 0.28s; }
-.hwfit-list.cookbook-hwfit-models-just-loaded > .hwfit-row:nth-child(9)  { animation-delay: 0.32s; }
-.hwfit-list.cookbook-hwfit-models-just-loaded > .hwfit-row:nth-child(10) { animation-delay: 0.36s; }
-.hwfit-list.cookbook-hwfit-models-just-loaded > .hwfit-row:nth-child(11) { animation-delay: 0.40s; }
-.hwfit-list.cookbook-hwfit-models-just-loaded > .hwfit-row:nth-child(12) { animation-delay: 0.44s; }
-.hwfit-list.cookbook-hwfit-models-just-loaded > .hwfit-row:nth-child(13) { animation-delay: 0.48s; }
-.hwfit-list.cookbook-hwfit-models-just-loaded > .hwfit-row:nth-child(n+14) { animation-delay: 0.48s; }
+@supports (animation-delay: calc(sibling-index() * 0.01s)) {
+  .hwfit-list.cookbook-hwfit-models-just-loaded > .hwfit-row:nth-child(n+2) {
+    animation-delay: min(calc((sibling-index() - 1) * 0.04s), 0.48s);
+  }
+}
+@supports not (animation-delay: calc(sibling-index() * 0.01s)) {
+  .hwfit-list.cookbook-hwfit-models-just-loaded > .hwfit-row:nth-child(2)  { animation-delay: 0.04s; }
+  .hwfit-list.cookbook-hwfit-models-just-loaded > .hwfit-row:nth-child(3)  { animation-delay: 0.08s; }
+  .hwfit-list.cookbook-hwfit-models-just-loaded > .hwfit-row:nth-child(4)  { animation-delay: 0.12s; }
+  .hwfit-list.cookbook-hwfit-models-just-loaded > .hwfit-row:nth-child(5)  { animation-delay: 0.16s; }
+  .hwfit-list.cookbook-hwfit-models-just-loaded > .hwfit-row:nth-child(6)  { animation-delay: 0.20s; }
+  .hwfit-list.cookbook-hwfit-models-just-loaded > .hwfit-row:nth-child(7)  { animation-delay: 0.24s; }
+  .hwfit-list.cookbook-hwfit-models-just-loaded > .hwfit-row:nth-child(8)  { animation-delay: 0.28s; }
+  .hwfit-list.cookbook-hwfit-models-just-loaded > .hwfit-row:nth-child(9)  { animation-delay: 0.32s; }
+  .hwfit-list.cookbook-hwfit-models-just-loaded > .hwfit-row:nth-child(10) { animation-delay: 0.36s; }
+  .hwfit-list.cookbook-hwfit-models-just-loaded > .hwfit-row:nth-child(11) { animation-delay: 0.40s; }
+  .hwfit-list.cookbook-hwfit-models-just-loaded > .hwfit-row:nth-child(12) { animation-delay: 0.44s; }
+  .hwfit-list.cookbook-hwfit-models-just-loaded > .hwfit-row:nth-child(13) { animation-delay: 0.48s; }
+  .hwfit-list.cookbook-hwfit-models-just-loaded > .hwfit-row:nth-child(n+14) { animation-delay: 0.48s; }
+}
 /* Already-downloaded rows: dim slightly so attention falls on undownloaded
    options. The green dot stays bright as the "this is local" cue. */
 .hwfit-row:has(.hwfit-dl-dot) { opacity: 0.55; }
@@ -4320,5 +4342,18 @@
   .settings-nav-item {
     padding: 6px 10px;
     font-size: 11px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cookbook-notif-dot,
+  .cookbook-tab-error-dot,
+  .cookbook-task-wave,
+  .cookbook-srv-status.testing,
+  .cookbook-srv-status.ok,
+  .hwfit-action-panel,
+  .shortcut-key.listening,
+  .hwfit-list.cookbook-hwfit-models-just-loaded > .hwfit-row {
+    animation: none;
   }
 }

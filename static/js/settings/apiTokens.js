@@ -155,7 +155,7 @@ export function initSelfApiTokens(isAdmin) {
 
   // Allow Enter key in name input to create
   nameInput.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') {
+    if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) {
       e.preventDefault();
       createBtn.click();
     }

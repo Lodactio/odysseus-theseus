@@ -1,4 +1,5 @@
 /** The owner's share popover: View / Edit for the ones the note is shared with, and a switch per account. An admin gets every other account; anyone else types an exact username to add someone. Each change is saved at once; the new roster goes back through onChange. */
+import { isImeEvent } from '../../../shared/platform/ime.js';
 const SHARE_MENU_CLASS = 'note-share-menu';
 // The server's answer to a name with no account (core/notes_sharing.py).
 const NO_SUCH_ACCOUNT = 'No account with that name';
@@ -120,6 +121,7 @@ export function createSharePopover({ api, esc, bindMenuDismiss, dismissOrRemove,
         if (addError) { addError = ''; menu.querySelector('.note-share-status[role="alert"]')?.remove(); }
       });
       nameInput?.addEventListener('keydown', event => {
+        if (isImeEvent(event)) return;
         if (event.key === 'Enter') { event.preventDefault(); add(); }
       });
       addButton?.addEventListener('click', add);

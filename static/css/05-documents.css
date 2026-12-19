@@ -70,6 +70,21 @@
   overflow: hidden;
   transition: opacity 0.3s, max-height 0.4s 0.1s, padding 0.4s 0.1s, border-color 0.3s;
 }
+@supports (interpolate-size: allow-keywords) {
+  .memory-item {
+    block-size: auto;
+  }
+  .memory-tidy-removing {
+    max-height: none;
+    block-size: 0;
+    transition: opacity 0.3s, block-size 0.4s 0.1s, padding 0.4s 0.1s, border-color 0.3s;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .memory-tidy-removing {
+    transition: none;
+  }
+}
 
 /* ===== DOCUMENT EDITOR (ARTIFACTS) PANEL ===== */
 
@@ -223,7 +238,7 @@
   height: 100%;
   position: relative;
   z-index: 1;
-  color-scheme: dark;
+  color-scheme: inherit;
   /* Desktop entrance is driven by openPanel() so the pane has one transform
      owner. The mobile sheet has its own animation below. */
   animation: none;
@@ -694,7 +709,7 @@
   background-repeat: no-repeat;
   background-position: right 4px center;
   color: var(--fg);
-  color-scheme: dark;
+  color-scheme: inherit;
   border: 1px solid var(--border);
   border-radius: 5px;
   position: relative;
@@ -1861,7 +1876,7 @@ mark.doc-find-mark.current {
   z-index: 1;
   background: var(--bg) !important;
   color: transparent !important;
-  color-scheme: dark;
+  color-scheme: inherit;
   caret-color: var(--fg);
   border: none;
   outline: none;

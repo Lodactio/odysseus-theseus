@@ -1,5 +1,6 @@
 /** Agent affordances in Notes, all owner-only: a button on each checklist row, the card's Agent tag, and the "Ask about this note" popover (which also starts the whole-note run). A row's button opens the same popover about its item: no run starts on one tap. */
 import { NOTE_ASK_PRESETS, canRunNoteAgent, showsTaskAgent } from '../domain/noteRules.js';
+import { isImeEvent } from '../../../shared/platform/ime.js';
 
 export const TASK_AGENT_CLASS = 'note-task-agent';
 export const AGENT_ICON = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 8V4H8"/><rect x="4" y="8" width="16" height="12" rx="2"/><path d="M2 14h2M20 14h2M15 13v2M9 13v2"/></svg>';
@@ -131,6 +132,7 @@ export function createNoteAgentUi({ state, actions, esc, bindMenuDismiss, dismis
     menu.querySelector('[data-act="ask"]').addEventListener('click', submit);
     input.addEventListener('keydown', event => {
       event.stopPropagation();
+      if (isImeEvent(event)) return;
       if (event.key === 'Enter') { event.preventDefault(); submit(); }
     });
     requestAnimationFrame(() => input.focus());

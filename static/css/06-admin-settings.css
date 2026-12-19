@@ -105,6 +105,22 @@
   margin-top: 0 !important;
   border-top: none !important;
 }
+@supports (interpolate-size: allow-keywords) {
+  .admin-priv-panel {
+    max-height: none;
+    block-size: auto;
+    transition: block-size 0.3s ease, opacity 0.2s ease, padding 0.2s ease;
+  }
+  .admin-priv-panel.hidden {
+    max-height: none !important;
+    block-size: 0 !important;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .admin-priv-panel {
+    transition: none;
+  }
+}
 /* Privilege toggle rows */
 .admin-priv-panel [data-priv] {
   accent-color: var(--accent, var(--red));
@@ -187,6 +203,22 @@
   padding-top: 0 !important;
   padding-bottom: 0 !important;
   margin-top: 0 !important;
+}
+@supports (interpolate-size: allow-keywords) {
+  .mcp-tools-panel {
+    max-height: none;
+    block-size: auto;
+    transition: block-size 0.3s ease, opacity 0.2s ease, padding 0.2s ease;
+  }
+  .mcp-tools-panel.hidden {
+    max-height: none !important;
+    block-size: 0 !important;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .mcp-tools-panel {
+    transition: none;
+  }
 }
 .mcp-tools-panel .mcp-tools-header {
   display: flex;
@@ -643,6 +675,11 @@ span[id$="-logo"] svg:not([width]) {
   box-sizing: border-box;
   transition: opacity 0.15s, background 0.15s, border-color 0.15s;
 }
+@supports (color: contrast-color(red)) {
+  .admin-btn-add {
+    color: contrast-color(var(--accent, var(--red)));
+  }
+}
 .admin-btn-add:hover {
   background: var(--accent, var(--red));
   border-color: var(--accent, var(--red));
@@ -1076,27 +1113,34 @@ span[id$="-logo"] svg:not([width]) {
 .gallery-just-opened > .gallery-card {
   animation: section-domino-in 0.36s cubic-bezier(0.22, 1.61, 0.36, 1) backwards;
 }
-.gallery-just-opened > :nth-child(1)  { animation-delay: 0.02s; }
-.gallery-just-opened > :nth-child(2)  { animation-delay: 0.04s; }
-.gallery-just-opened > :nth-child(3)  { animation-delay: 0.06s; }
-.gallery-just-opened > :nth-child(4)  { animation-delay: 0.08s; }
-.gallery-just-opened > :nth-child(5)  { animation-delay: 0.10s; }
-.gallery-just-opened > :nth-child(6)  { animation-delay: 0.12s; }
-.gallery-just-opened > :nth-child(7)  { animation-delay: 0.14s; }
-.gallery-just-opened > :nth-child(8)  { animation-delay: 0.16s; }
-.gallery-just-opened > :nth-child(9)  { animation-delay: 0.18s; }
-.gallery-just-opened > :nth-child(10) { animation-delay: 0.20s; }
-.gallery-just-opened > :nth-child(11) { animation-delay: 0.22s; }
-.gallery-just-opened > :nth-child(12) { animation-delay: 0.24s; }
-.gallery-just-opened > :nth-child(13) { animation-delay: 0.26s; }
-.gallery-just-opened > :nth-child(14) { animation-delay: 0.28s; }
-.gallery-just-opened > :nth-child(15) { animation-delay: 0.30s; }
-.gallery-just-opened > :nth-child(16) { animation-delay: 0.32s; }
-.gallery-just-opened > :nth-child(17) { animation-delay: 0.34s; }
-.gallery-just-opened > :nth-child(18) { animation-delay: 0.36s; }
-.gallery-just-opened > :nth-child(19) { animation-delay: 0.38s; }
-.gallery-just-opened > :nth-child(20) { animation-delay: 0.40s; }
-.gallery-just-opened > :nth-child(n+21) { animation-delay: 0.42s; }
+@supports (animation-delay: calc(sibling-index() * 0.01s)) {
+  .gallery-just-opened > * {
+    animation-delay: min(calc(sibling-index() * 0.02s), 0.42s);
+  }
+}
+@supports not (animation-delay: calc(sibling-index() * 0.01s)) {
+  .gallery-just-opened > :nth-child(1)  { animation-delay: 0.02s; }
+  .gallery-just-opened > :nth-child(2)  { animation-delay: 0.04s; }
+  .gallery-just-opened > :nth-child(3)  { animation-delay: 0.06s; }
+  .gallery-just-opened > :nth-child(4)  { animation-delay: 0.08s; }
+  .gallery-just-opened > :nth-child(5)  { animation-delay: 0.10s; }
+  .gallery-just-opened > :nth-child(6)  { animation-delay: 0.12s; }
+  .gallery-just-opened > :nth-child(7)  { animation-delay: 0.14s; }
+  .gallery-just-opened > :nth-child(8)  { animation-delay: 0.16s; }
+  .gallery-just-opened > :nth-child(9)  { animation-delay: 0.18s; }
+  .gallery-just-opened > :nth-child(10) { animation-delay: 0.20s; }
+  .gallery-just-opened > :nth-child(11) { animation-delay: 0.22s; }
+  .gallery-just-opened > :nth-child(12) { animation-delay: 0.24s; }
+  .gallery-just-opened > :nth-child(13) { animation-delay: 0.26s; }
+  .gallery-just-opened > :nth-child(14) { animation-delay: 0.28s; }
+  .gallery-just-opened > :nth-child(15) { animation-delay: 0.30s; }
+  .gallery-just-opened > :nth-child(16) { animation-delay: 0.32s; }
+  .gallery-just-opened > :nth-child(17) { animation-delay: 0.34s; }
+  .gallery-just-opened > :nth-child(18) { animation-delay: 0.36s; }
+  .gallery-just-opened > :nth-child(19) { animation-delay: 0.38s; }
+  .gallery-just-opened > :nth-child(20) { animation-delay: 0.40s; }
+  .gallery-just-opened > :nth-child(n+21) { animation-delay: 0.42s; }
+}
 
 /* Tasks list domino-in cascade on open — mirrors gallery / doclib. Applied to
    #tasks-list in tasks.js on the first render after each open, removed after
@@ -1104,27 +1148,34 @@ span[id$="-logo"] svg:not([width]) {
 .tasks-just-opened > .task-card {
   animation: section-domino-in 0.36s cubic-bezier(0.22, 1.61, 0.36, 1) backwards;
 }
-.tasks-just-opened > :nth-child(1)  { animation-delay: 0.02s; }
-.tasks-just-opened > :nth-child(2)  { animation-delay: 0.04s; }
-.tasks-just-opened > :nth-child(3)  { animation-delay: 0.06s; }
-.tasks-just-opened > :nth-child(4)  { animation-delay: 0.08s; }
-.tasks-just-opened > :nth-child(5)  { animation-delay: 0.10s; }
-.tasks-just-opened > :nth-child(6)  { animation-delay: 0.12s; }
-.tasks-just-opened > :nth-child(7)  { animation-delay: 0.14s; }
-.tasks-just-opened > :nth-child(8)  { animation-delay: 0.16s; }
-.tasks-just-opened > :nth-child(9)  { animation-delay: 0.18s; }
-.tasks-just-opened > :nth-child(10) { animation-delay: 0.20s; }
-.tasks-just-opened > :nth-child(11) { animation-delay: 0.22s; }
-.tasks-just-opened > :nth-child(12) { animation-delay: 0.24s; }
-.tasks-just-opened > :nth-child(13) { animation-delay: 0.26s; }
-.tasks-just-opened > :nth-child(14) { animation-delay: 0.28s; }
-.tasks-just-opened > :nth-child(15) { animation-delay: 0.30s; }
-.tasks-just-opened > :nth-child(16) { animation-delay: 0.32s; }
-.tasks-just-opened > :nth-child(17) { animation-delay: 0.34s; }
-.tasks-just-opened > :nth-child(18) { animation-delay: 0.36s; }
-.tasks-just-opened > :nth-child(19) { animation-delay: 0.38s; }
-.tasks-just-opened > :nth-child(20) { animation-delay: 0.40s; }
-.tasks-just-opened > :nth-child(n+21) { animation-delay: 0.42s; }
+@supports (animation-delay: calc(sibling-index() * 0.01s)) {
+  .tasks-just-opened > * {
+    animation-delay: min(calc(sibling-index() * 0.02s), 0.42s);
+  }
+}
+@supports not (animation-delay: calc(sibling-index() * 0.01s)) {
+  .tasks-just-opened > :nth-child(1)  { animation-delay: 0.02s; }
+  .tasks-just-opened > :nth-child(2)  { animation-delay: 0.04s; }
+  .tasks-just-opened > :nth-child(3)  { animation-delay: 0.06s; }
+  .tasks-just-opened > :nth-child(4)  { animation-delay: 0.08s; }
+  .tasks-just-opened > :nth-child(5)  { animation-delay: 0.10s; }
+  .tasks-just-opened > :nth-child(6)  { animation-delay: 0.12s; }
+  .tasks-just-opened > :nth-child(7)  { animation-delay: 0.14s; }
+  .tasks-just-opened > :nth-child(8)  { animation-delay: 0.16s; }
+  .tasks-just-opened > :nth-child(9)  { animation-delay: 0.18s; }
+  .tasks-just-opened > :nth-child(10) { animation-delay: 0.20s; }
+  .tasks-just-opened > :nth-child(11) { animation-delay: 0.22s; }
+  .tasks-just-opened > :nth-child(12) { animation-delay: 0.24s; }
+  .tasks-just-opened > :nth-child(13) { animation-delay: 0.26s; }
+  .tasks-just-opened > :nth-child(14) { animation-delay: 0.28s; }
+  .tasks-just-opened > :nth-child(15) { animation-delay: 0.30s; }
+  .tasks-just-opened > :nth-child(16) { animation-delay: 0.32s; }
+  .tasks-just-opened > :nth-child(17) { animation-delay: 0.34s; }
+  .tasks-just-opened > :nth-child(18) { animation-delay: 0.36s; }
+  .tasks-just-opened > :nth-child(19) { animation-delay: 0.38s; }
+  .tasks-just-opened > :nth-child(20) { animation-delay: 0.40s; }
+  .tasks-just-opened > :nth-child(n+21) { animation-delay: 0.42s; }
+}
 
 /* Document library cascade — same recipe as email library, applied per-tab
    the first time content loads (chats / archive / research / documents).
@@ -1134,27 +1185,34 @@ span[id$="-logo"] svg:not([width]) {
 .doclib-just-opened > .doclib-card {
   animation: section-domino-in 0.36s cubic-bezier(0.22, 1.61, 0.36, 1) backwards;
 }
-.doclib-just-opened > :nth-child(1)  { animation-delay: 0.02s; }
-.doclib-just-opened > :nth-child(2)  { animation-delay: 0.04s; }
-.doclib-just-opened > :nth-child(3)  { animation-delay: 0.06s; }
-.doclib-just-opened > :nth-child(4)  { animation-delay: 0.08s; }
-.doclib-just-opened > :nth-child(5)  { animation-delay: 0.10s; }
-.doclib-just-opened > :nth-child(6)  { animation-delay: 0.12s; }
-.doclib-just-opened > :nth-child(7)  { animation-delay: 0.14s; }
-.doclib-just-opened > :nth-child(8)  { animation-delay: 0.16s; }
-.doclib-just-opened > :nth-child(9)  { animation-delay: 0.18s; }
-.doclib-just-opened > :nth-child(10) { animation-delay: 0.20s; }
-.doclib-just-opened > :nth-child(11) { animation-delay: 0.22s; }
-.doclib-just-opened > :nth-child(12) { animation-delay: 0.24s; }
-.doclib-just-opened > :nth-child(13) { animation-delay: 0.26s; }
-.doclib-just-opened > :nth-child(14) { animation-delay: 0.28s; }
-.doclib-just-opened > :nth-child(15) { animation-delay: 0.30s; }
-.doclib-just-opened > :nth-child(16) { animation-delay: 0.32s; }
-.doclib-just-opened > :nth-child(17) { animation-delay: 0.34s; }
-.doclib-just-opened > :nth-child(18) { animation-delay: 0.36s; }
-.doclib-just-opened > :nth-child(19) { animation-delay: 0.38s; }
-.doclib-just-opened > :nth-child(20) { animation-delay: 0.40s; }
-.doclib-just-opened > :nth-child(n+21) { animation-delay: 0.42s; }
+@supports (animation-delay: calc(sibling-index() * 0.01s)) {
+  .doclib-just-opened > * {
+    animation-delay: min(calc(sibling-index() * 0.02s), 0.42s);
+  }
+}
+@supports not (animation-delay: calc(sibling-index() * 0.01s)) {
+  .doclib-just-opened > :nth-child(1)  { animation-delay: 0.02s; }
+  .doclib-just-opened > :nth-child(2)  { animation-delay: 0.04s; }
+  .doclib-just-opened > :nth-child(3)  { animation-delay: 0.06s; }
+  .doclib-just-opened > :nth-child(4)  { animation-delay: 0.08s; }
+  .doclib-just-opened > :nth-child(5)  { animation-delay: 0.10s; }
+  .doclib-just-opened > :nth-child(6)  { animation-delay: 0.12s; }
+  .doclib-just-opened > :nth-child(7)  { animation-delay: 0.14s; }
+  .doclib-just-opened > :nth-child(8)  { animation-delay: 0.16s; }
+  .doclib-just-opened > :nth-child(9)  { animation-delay: 0.18s; }
+  .doclib-just-opened > :nth-child(10) { animation-delay: 0.20s; }
+  .doclib-just-opened > :nth-child(11) { animation-delay: 0.22s; }
+  .doclib-just-opened > :nth-child(12) { animation-delay: 0.24s; }
+  .doclib-just-opened > :nth-child(13) { animation-delay: 0.26s; }
+  .doclib-just-opened > :nth-child(14) { animation-delay: 0.28s; }
+  .doclib-just-opened > :nth-child(15) { animation-delay: 0.30s; }
+  .doclib-just-opened > :nth-child(16) { animation-delay: 0.32s; }
+  .doclib-just-opened > :nth-child(17) { animation-delay: 0.34s; }
+  .doclib-just-opened > :nth-child(18) { animation-delay: 0.36s; }
+  .doclib-just-opened > :nth-child(19) { animation-delay: 0.38s; }
+  .doclib-just-opened > :nth-child(20) { animation-delay: 0.40s; }
+  .doclib-just-opened > :nth-child(n+21) { animation-delay: 0.42s; }
+}
 
 /* Domino cascade on first open of the email library — mirrors the sidebar
    .section-just-expanded recipe so list items spring in staggered. Class
@@ -1163,29 +1221,36 @@ span[id$="-logo"] svg:not([width]) {
 .email-lib-just-opened :is(.doclib-card, .date-section-header) {
   animation: section-domino-in 0.36s cubic-bezier(0.22, 1.61, 0.36, 1) backwards;
 }
-.email-lib-just-opened :is(.doclib-card, .date-section-header):nth-child(1)  { animation-delay: 0.02s; }
-.email-lib-just-opened :is(.doclib-card, .date-section-header):nth-child(2)  { animation-delay: 0.04s; }
-.email-lib-just-opened :is(.doclib-card, .date-section-header):nth-child(3)  { animation-delay: 0.06s; }
-.email-lib-just-opened :is(.doclib-card, .date-section-header):nth-child(4)  { animation-delay: 0.08s; }
-.email-lib-just-opened :is(.doclib-card, .date-section-header):nth-child(5)  { animation-delay: 0.10s; }
-.email-lib-just-opened :is(.doclib-card, .date-section-header):nth-child(6)  { animation-delay: 0.12s; }
-.email-lib-just-opened :is(.doclib-card, .date-section-header):nth-child(7)  { animation-delay: 0.14s; }
-.email-lib-just-opened :is(.doclib-card, .date-section-header):nth-child(8)  { animation-delay: 0.16s; }
-.email-lib-just-opened :is(.doclib-card, .date-section-header):nth-child(9)  { animation-delay: 0.18s; }
-.email-lib-just-opened :is(.doclib-card, .date-section-header):nth-child(10) { animation-delay: 0.20s; }
-.email-lib-just-opened :is(.doclib-card, .date-section-header):nth-child(11) { animation-delay: 0.22s; }
-.email-lib-just-opened :is(.doclib-card, .date-section-header):nth-child(12) { animation-delay: 0.24s; }
-.email-lib-just-opened :is(.doclib-card, .date-section-header):nth-child(13) { animation-delay: 0.26s; }
-.email-lib-just-opened :is(.doclib-card, .date-section-header):nth-child(14) { animation-delay: 0.28s; }
-.email-lib-just-opened :is(.doclib-card, .date-section-header):nth-child(15) { animation-delay: 0.30s; }
-.email-lib-just-opened :is(.doclib-card, .date-section-header):nth-child(16) { animation-delay: 0.32s; }
-.email-lib-just-opened :is(.doclib-card, .date-section-header):nth-child(17) { animation-delay: 0.34s; }
-.email-lib-just-opened :is(.doclib-card, .date-section-header):nth-child(18) { animation-delay: 0.36s; }
-.email-lib-just-opened :is(.doclib-card, .date-section-header):nth-child(19) { animation-delay: 0.38s; }
-.email-lib-just-opened :is(.doclib-card, .date-section-header):nth-child(20) { animation-delay: 0.40s; }
-/* Cap the cascade at 20 — beyond that they animate together so opening a
-   long inbox doesn't take forever to settle. */
-.email-lib-just-opened :is(.doclib-card, .date-section-header):nth-child(n+21) { animation-delay: 0.42s; }
+@supports (animation-delay: calc(sibling-index() * 0.01s)) {
+  .email-lib-just-opened :is(.doclib-card, .date-section-header) {
+    animation-delay: min(calc(sibling-index() * 0.02s), 0.42s);
+  }
+}
+@supports not (animation-delay: calc(sibling-index() * 0.01s)) {
+  .email-lib-just-opened :is(.doclib-card, .date-section-header):nth-child(1)  { animation-delay: 0.02s; }
+  .email-lib-just-opened :is(.doclib-card, .date-section-header):nth-child(2)  { animation-delay: 0.04s; }
+  .email-lib-just-opened :is(.doclib-card, .date-section-header):nth-child(3)  { animation-delay: 0.06s; }
+  .email-lib-just-opened :is(.doclib-card, .date-section-header):nth-child(4)  { animation-delay: 0.08s; }
+  .email-lib-just-opened :is(.doclib-card, .date-section-header):nth-child(5)  { animation-delay: 0.10s; }
+  .email-lib-just-opened :is(.doclib-card, .date-section-header):nth-child(6)  { animation-delay: 0.12s; }
+  .email-lib-just-opened :is(.doclib-card, .date-section-header):nth-child(7)  { animation-delay: 0.14s; }
+  .email-lib-just-opened :is(.doclib-card, .date-section-header):nth-child(8)  { animation-delay: 0.16s; }
+  .email-lib-just-opened :is(.doclib-card, .date-section-header):nth-child(9)  { animation-delay: 0.18s; }
+  .email-lib-just-opened :is(.doclib-card, .date-section-header):nth-child(10) { animation-delay: 0.20s; }
+  .email-lib-just-opened :is(.doclib-card, .date-section-header):nth-child(11) { animation-delay: 0.22s; }
+  .email-lib-just-opened :is(.doclib-card, .date-section-header):nth-child(12) { animation-delay: 0.24s; }
+  .email-lib-just-opened :is(.doclib-card, .date-section-header):nth-child(13) { animation-delay: 0.26s; }
+  .email-lib-just-opened :is(.doclib-card, .date-section-header):nth-child(14) { animation-delay: 0.28s; }
+  .email-lib-just-opened :is(.doclib-card, .date-section-header):nth-child(15) { animation-delay: 0.30s; }
+  .email-lib-just-opened :is(.doclib-card, .date-section-header):nth-child(16) { animation-delay: 0.32s; }
+  .email-lib-just-opened :is(.doclib-card, .date-section-header):nth-child(17) { animation-delay: 0.34s; }
+  .email-lib-just-opened :is(.doclib-card, .date-section-header):nth-child(18) { animation-delay: 0.36s; }
+  .email-lib-just-opened :is(.doclib-card, .date-section-header):nth-child(19) { animation-delay: 0.38s; }
+  .email-lib-just-opened :is(.doclib-card, .date-section-header):nth-child(20) { animation-delay: 0.40s; }
+  /* Cap the cascade at 20 — beyond that they animate together so opening a
+     long inbox doesn't take forever to settle. */
+  .email-lib-just-opened :is(.doclib-card, .date-section-header):nth-child(n+21) { animation-delay: 0.42s; }
+}
 
 /* Inside the email library modal, the grid needs to grow with the modal —
    but `flex: 1 1 0` collapses to 0 when the parent isn't height-constrained

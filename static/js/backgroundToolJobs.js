@@ -49,7 +49,7 @@ export function renderResearchCards(box, jobs) {
   // Keep the live rail immediately after the AI's synthesized response that
   // contains the matching research link. Appending it to the chat history
   // root can place it above the user's next prompt as the conversation grows.
-  const origin = [...visible].reverse().map(job => {
+  const origin = visible.toReversed().map(job => {
     const href = `#research-${job.id}`;
     return [...box.querySelectorAll('.msg-ai')]
       .find(message => [...message.querySelectorAll('a[href]')].some(candidate => candidate.getAttribute('href') === href));

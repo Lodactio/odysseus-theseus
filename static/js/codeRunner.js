@@ -16,7 +16,7 @@ const pyodideQueue = [];
 function getOrCreatePanel(pre) {
   let panel = pre.nextElementSibling;
   if (panel && panel.classList.contains('code-runner-output')) {
-    panel.innerHTML = '';
+    panel.replaceChildren();
     panel.style.display = 'block';
     return panel;
   }
@@ -45,7 +45,7 @@ function showOutput(panel, text, isError) {
   const el = document.createElement('pre');
   el.className = isError ? 'code-runner-pre code-runner-error' : 'code-runner-pre';
   el.textContent = text;
-  panel.innerHTML = '';
+  panel.replaceChildren();
   panel.appendChild(el);
   // Copy button — visible labeled pill at the top-right of the panel
   // itself (no separate footer / divider, no tiny icon corner).
@@ -181,7 +181,7 @@ finally:
     const stderr = result.toJs ? result.toJs()[1] : (result[1] || '');
     if (result.destroy) result.destroy();
 
-    panel.innerHTML = '';
+    panel.replaceChildren();
     if (stderr) {
       showOutput(panel, stderr, true);
     } else if (stdout) {
@@ -226,7 +226,7 @@ export function runJavaScript(code, panel) {
     window.removeEventListener('message', onMessage);
 
     const data = e.data;
-    panel.innerHTML = '';
+    panel.replaceChildren();
     if (data.error) {
       showOutput(panel, data.error, true);
     } else if (data.logs && data.logs.length > 0) {
@@ -282,7 +282,7 @@ export async function runServer(code, panel, lang) {
       body: JSON.stringify({ command: command }),
     });
     var data = await res.json();
-    panel.innerHTML = '';
+    panel.replaceChildren();
     if (data.stderr && data.stderr.trim()) {
       showOutput(panel, data.stderr, true);
       if (data.stdout && data.stdout.trim()) {
@@ -311,7 +311,7 @@ export async function runServer(code, panel, lang) {
  * Run HTML code in its own popup window
  */
 export function runHTML(code, panel) {
-  panel.innerHTML = '';
+  panel.replaceChildren();
 
   const win = window.open('', '_blank', 'width=800,height=600,menubar=no,toolbar=no,location=no,status=no');
   if (!win) {

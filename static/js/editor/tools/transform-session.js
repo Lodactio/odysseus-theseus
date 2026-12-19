@@ -242,7 +242,7 @@ export function createTransformSession({
     if (state.transformPopup) {
       try {
         state.transformPopup.closest('.ge-controls')?.classList.remove('ge-transform-active');
-        state.transformPopup.innerHTML = '';
+        state.transformPopup.replaceChildren();
         state.transformPopup.style.display = 'none';
       } catch {}
       state.transformPopup = null;

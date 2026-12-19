@@ -25,7 +25,7 @@ async function _checkUnprobed() {
     _btn.style.opacity = '0.7';
     try {
       _wp = spinnerModule.createWhirlpool(14);
-      _btn.innerHTML = '';
+      _btn.replaceChildren();
       _btn.appendChild(_wp.element);
     } catch (_) { /* spinner best-effort */ }
   }

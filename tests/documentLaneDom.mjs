@@ -57,6 +57,21 @@ export function createElement(tag) {
       }
       this.parentElement = null;
     },
+    replaceChildren(...nodes) {
+      for (const child of this.children) {
+        if (child && typeof child === 'object') child.parentElement = null;
+      }
+      this.children = [];
+      this.innerHTML = '';
+      this.textContent = '';
+      for (const node of nodes) {
+        if (typeof node === 'string') {
+          this.textContent += node;
+        } else if (node != null) {
+          this.appendChild(node);
+        }
+      }
+    },
     after(sibling) {
       const parent = this.parentElement;
       if (!parent) return;

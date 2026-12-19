@@ -427,8 +427,7 @@ export function _emailSettingsAccountSelectHtml() {
   const accounts = Array.isArray(state._libAccounts)
     ? state._libAccounts
       .filter(a => a && a.enabled !== false)
-      .slice()
-      .sort((a, b) => Number(!!b.is_default) - Number(!!a.is_default))
+      .toSorted((a, b) => Number(!!b.is_default) - Number(!!a.is_default))
     : [];
   if (!accounts.length) return '';
   const nameCounts = new Map();
@@ -831,7 +830,7 @@ export function _bindEmailSettingsPageControls(page) {
     if (saveBtn) saveBtn.disabled = true;
     let wp = null;
     if (status) {
-      status.innerHTML = '';
+      status.replaceChildren();
       try {
         wp = spinnerModule.createWhirlpool(14);
         wp.element.style.cssText = 'display:inline-block;vertical-align:-3px;margin-right:6px;';

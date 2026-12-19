@@ -501,7 +501,7 @@ const _positionCard = (card, sugg = _activeSuggestions[0]) => {
     const addPart = replaceText.substring(cPre, replaceText.length - cSuf);
 
     // Replace codeEl content with diff-marked version
-    codeEl.innerHTML = '';
+    codeEl.replaceChildren();
     codeEl.appendChild(document.createTextNode(before));
     if (commonBefore) codeEl.appendChild(document.createTextNode(commonBefore));
 
@@ -678,7 +678,7 @@ const _positionCard = (card, sugg = _activeSuggestions[0]) => {
       const old = document.getElementById('doc-suggestion-active');
       if (old) { if (old._cleanup) old._cleanup(); old.remove(); }
       const container = document.getElementById('doc-suggestions-container');
-      if (container) { container.innerHTML = ''; container.style.display = 'none'; }
+      if (container) { container.replaceChildren(); container.style.display = 'none'; }
     }
     // Restore line numbers
     const ta = _getTextarea();
@@ -720,7 +720,7 @@ const _positionCard = (card, sugg = _activeSuggestions[0]) => {
 
     const startPos = _measurePos(mirror, text, idx);
     const endPos = _measurePos(mirror, text, idx + findText.length);
-    mirror.innerHTML = '';
+    mirror.replaceChildren();
 
     const addRect = (top, left, width, height) => {
       const highlight = document.createElement('div');
@@ -759,7 +759,7 @@ const _positionCard = (card, sugg = _activeSuggestions[0]) => {
       return _deps.measurePos(mirror, text, pos);
     }
     if (!mirror || typeof document === 'undefined') return { x: 0, y: 0 };
-    mirror.innerHTML = '';
+    mirror.replaceChildren();
     if (pos > 0) mirror.appendChild(document.createTextNode(text.substring(0, pos)));
     const marker = document.createElement('span');
     marker.textContent = '\u200b';

@@ -1959,7 +1959,8 @@ function _rerenderCachedModels() {
         panel._visionMissingProjector = missingVisionProjector;
         const _visionWarn = panel.querySelector('.hwfit-serve-vision-warn');
         if (_visionWarn) _visionWarn.style.display = missingVisionProjector ? 'flex' : 'none';
-        const _ce2 = panel.querySelector('.hwfit-serve-cmd'); _ce2.value = _formatServeCmdPreview(cmd); _ce2.style.height = 'auto'; _ce2.style.height = _ce2.scrollHeight + 'px';
+        const _ce2 = panel.querySelector('.hwfit-serve-cmd'); _ce2.value = _formatServeCmdPreview(cmd);
+        if (typeof CSS === 'undefined' || !CSS.supports('field-sizing', 'content')) { _ce2.style.height = 'auto'; _ce2.style.height = _ce2.scrollHeight + 'px'; } else { _ce2.style.height = ''; }
         panel._cmd = cmd;
         panel._host = f.host || '';
         return cmd;
@@ -3318,8 +3319,12 @@ function _rerenderCachedModels() {
       if (_cmdTextarea && _savedManualCmd) {
         panel._cmd = _savedManualCmd;
         _cmdTextarea.value = _formatServeCmdPreview(_savedManualCmd);
-        _cmdTextarea.style.height = 'auto';
-        _cmdTextarea.style.height = _cmdTextarea.scrollHeight + 'px';
+        if (typeof CSS === 'undefined' || !CSS.supports('field-sizing', 'content')) {
+          _cmdTextarea.style.height = 'auto';
+          _cmdTextarea.style.height = _cmdTextarea.scrollHeight + 'px';
+        } else {
+          _cmdTextarea.style.height = '';
+        }
         _cmdManuallyEdited = true;
       }
       if (_cmdTextarea) _cmdTextarea.addEventListener('input', () => { _cmdManuallyEdited = true; });
@@ -3397,7 +3402,7 @@ function _rerenderCachedModels() {
           _launchBtn.disabled = _origBtnDisabled;
         };
         _launchBtn.disabled = true;
-        _launchBtn.innerHTML = '';
+        _launchBtn.replaceChildren();
         const _launchingWrap = document.createElement('span');
         _launchingWrap.className = 'hwfit-serve-launching';
         _launchingWrap.style.cssText = 'display:inline-flex;align-items:center;gap:6px;';
@@ -4172,7 +4177,7 @@ function _renderCachedModelsData(list, data, host) {
       });
     }
     const tagContainer = document.getElementById('serve-tags');
-    if (tagContainer) tagContainer.innerHTML = '';
+    if (tagContainer) tagContainer.replaceChildren();
     return;
   }
 
@@ -4310,7 +4315,7 @@ async function _fetchCachedModelsImpl(fresh = false, opts = {}) {
     scanSig = params || 'local';
     const hasModelRows = !!list.querySelector('.memory-item[data-repo]');
     preserveRows = hasModelRows && list.dataset.cookbookScanSig === scanSig;
-    if (!preserveRows) list.innerHTML = '';
+    if (!preserveRows) list.replaceChildren();
     else list.querySelector('.cookbook-cached-scan-loading')?.remove();
     _dlWrap.classList.toggle('cookbook-cached-scan-loading-inline', preserveRows);
     if (preserveRows) {
@@ -4346,7 +4351,7 @@ async function _fetchCachedModelsImpl(fresh = false, opts = {}) {
         if (fetchId === _cachedModelsFetchId && list.querySelector('.serve-empty-auto-scan')) _fetchCachedModels(true);
       }, 60);
       const tagContainer = document.getElementById('serve-tags');
-      if (tagContainer) tagContainer.innerHTML = '';
+      if (tagContainer) tagContainer.replaceChildren();
       return;
     }
     const res = await _fetchCookbookWithTimeout(`/api/model/cached${params}`, { credentials: 'same-origin', signal: _requestController.signal }, 30000);

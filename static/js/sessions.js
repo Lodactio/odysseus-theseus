@@ -197,7 +197,7 @@ function _paintSessionLoading(chatHistory, label = 'Loading chat') {
   chatHistory.style.transition = '';
   chatHistory.style.opacity = '1';
   chatHistory.classList.add('no-animate');
-  chatHistory.innerHTML = '';
+  chatHistory.replaceChildren();
 
   const wrap = document.createElement('div');
   wrap.className = 'session-loading-state session-loading-skeleton';
@@ -501,7 +501,7 @@ function _deselectCurrentSession(sid) {
   window.dispatchEvent(new CustomEvent('odysseus:session-changed', {
     detail: { sessionId: null },
   }));
-  uiModule.el('chat-history').innerHTML = '';
+  uiModule.el('chat-history').replaceChildren();
   uiModule.el('current-meta').textContent = 'Odysseus Chat';
   Storage.remove('lastSessionId');
   _writeChatHash(null);
@@ -874,7 +874,7 @@ function createSessionItem(s) {
       };
       input.addEventListener('blur', commit);
       input.addEventListener('keydown', (ev) => {
-        if (ev.key === 'Enter') { ev.preventDefault(); input.blur(); }
+        if (ev.key === 'Enter' && !ev.isComposing && ev.keyCode !== 229) { ev.preventDefault(); input.blur(); }
         if (ev.key === 'Escape') { input.removeEventListener('blur', commit); _forceSidebarOpen(); renderSessionList(); _stopGuard(); }
       });
     });
@@ -1224,7 +1224,7 @@ function createSessionItem(s) {
     };
     input.addEventListener('blur', commit);
     input.addEventListener('keydown', (ev) => {
-      if (ev.key === 'Enter') { ev.preventDefault(); input.blur(); }
+      if (ev.key === 'Enter' && !ev.isComposing && ev.keyCode !== 229) { ev.preventDefault(); input.blur(); }
       if (ev.key === 'Escape') { input.removeEventListener('blur', commit); _forceSidebarOpen(); renderSessionList(); _stopGuard(); }
     });
   });
@@ -1526,7 +1526,7 @@ function _renderSessionListImpl() {
       _frag.appendChild(toggleBtn);
     }
 
-    list.innerHTML = '';
+    list.replaceChildren();
     list.appendChild(_frag);
     _postRenderSessionList(list);
     return;
@@ -1772,7 +1772,7 @@ function _renderSessionListImpl() {
   }
 
   // Flush all built elements into the list in one operation
-  list.innerHTML = '';
+  list.replaceChildren();
   list.appendChild(_frag);
 
   _postRenderSessionList(list);
@@ -2395,7 +2395,7 @@ export async function selectSession(id, { keepSidebar = false, showLoading = tru
       _updateSessionLoading(chatHistory, msgHistory.length ? 'Rendering chat' : 'Opening chat');
       await _nextPaint();
       if (navToken !== _sessionNavToken || currentSessionId !== id) return;
-      chatHistory.innerHTML = '';
+      chatHistory.replaceChildren();
     }
 
     // Fade out old content, swap, fade in. When we already painted a loading
@@ -2406,7 +2406,7 @@ export async function selectSession(id, { keepSidebar = false, showLoading = tru
       chatHistory.style.opacity = '0';
       await new Promise(r => setTimeout(r, 120));
       if (navToken !== _sessionNavToken || currentSessionId !== id) return;
-      chatHistory.innerHTML = '';
+      chatHistory.replaceChildren();
     }
 
     // Suppress per-message entrance animations during bulk history render
@@ -2512,7 +2512,7 @@ export async function selectSession(id, { keepSidebar = false, showLoading = tru
     console.error('Error in selectSession:', error);
     const chatHistory = uiModule.el('chat-history');
     if (chatHistory?.querySelector('.session-loading-state')) {
-      chatHistory.innerHTML = '';
+      chatHistory.replaceChildren();
       chatHistory.style.opacity = '1';
       chatHistory.classList.remove('no-animate');
       const msg = document.createElement('div');
@@ -2635,7 +2635,7 @@ export function createDirectChat(url, modelId, endpointId, opts = {}) {
 
   // Clear chat area and show welcome
   const box = document.getElementById('chat-history');
-  if (box) box.innerHTML = '';
+  if (box) box.replaceChildren();
   if (window.chatModule && window.chatModule.showWelcomeScreen) {
     window.chatModule.showWelcomeScreen();
   }
@@ -3370,7 +3370,7 @@ async function _arcPeekOpen(sid) {
 
     // Render the chat history
     const chatBox = document.getElementById('chat-history');
-    if (chatBox) chatBox.innerHTML = '';
+    if (chatBox) chatBox.replaceChildren();
     if (window.chatModule && window.chatModule.hideWelcomeScreen) window.chatModule.hideWelcomeScreen();
 
     const addMsg = window.chatModule && window.chatModule.addMessage;
@@ -3531,8 +3531,8 @@ function _arcRenderChips() {
   if (!cached) return;
   const modelCounts = cached.counts;
   const models = Object.keys(modelCounts).sort();
-  if (models.length < 2) { el.innerHTML = ''; return; }
-  el.innerHTML = '';
+  if (models.length < 2) { el.replaceChildren(); return; }
+  el.replaceChildren();
   const mkChip = (label, value, count) => {
     const chip = document.createElement('button');
     chip.className = 'doclib-chip' + (_arc.model === value ? ' active' : '');
@@ -3611,7 +3611,7 @@ function _arcRenderGrid() {
     grid.innerHTML = '<div class="doclib-empty">No archived sessions</div>';
     return;
   }
-  grid.innerHTML = '';
+  grid.replaceChildren();
   for (const s of _arc.data) grid.appendChild(_arcRenderCard(s));
 }
 
@@ -3815,7 +3815,7 @@ function _renderLibChats(grid) {
   if (stats) stats.textContent = `(${filtered.length})`;
 
   if (!filtered.length) { grid.innerHTML = '<div class="doclib-empty">No chats found</div>'; return; }
-  grid.innerHTML = '';
+  grid.replaceChildren();
   for (const s of filtered) {
     const card = _buildLibCard(s.id, s.name || 'Untitled', s.message_count || 0, (s.model || '').split('/').pop(), s.updated_at, s.id === currentSessionId);
     card.addEventListener('click', (e) => {
@@ -3836,7 +3836,7 @@ function _renderLibChats(grid) {
 }
 
 async function _renderLibArchive(grid) {
-  grid.innerHTML = '';
+  grid.replaceChildren();
   grid.appendChild(spinnerModule.createLoadingRow('Loading…'));
   try {
     const params = new URLSearchParams({ limit: '50', sort: _lib.sort === 'most-messages' ? 'messages' : _lib.sort });
@@ -3847,7 +3847,7 @@ async function _renderLibArchive(grid) {
     const stats = document.getElementById('lib-stats');
     if (stats) stats.textContent = `(${data.total || items.length})`;
     if (!items.length) { grid.innerHTML = '<div class="doclib-empty">No archived sessions</div>'; return; }
-    grid.innerHTML = '';
+    grid.replaceChildren();
     for (const s of items) {
       const card = _buildLibCard(s.id, s.name || 'Untitled', s.message_count || 0, (s.model || '').split('/').pop(), s.updated_at);
       card.addEventListener('click', (e) => {
@@ -3867,7 +3867,7 @@ async function _renderLibArchive(grid) {
 }
 
 async function _renderLibDocuments(grid) {
-  grid.innerHTML = '';
+  grid.replaceChildren();
   grid.appendChild(spinnerModule.createLoadingRow('Loading…'));
   try {
     const params = new URLSearchParams({ limit: '50', sort: _lib.sort });
@@ -3878,7 +3878,7 @@ async function _renderLibDocuments(grid) {
     const stats = document.getElementById('lib-stats');
     if (stats) stats.textContent = `(${data.total || docs.length})`;
     if (!docs.length) { grid.innerHTML = '<div class="doclib-empty">No documents found</div>'; return; }
-    grid.innerHTML = '';
+    grid.replaceChildren();
     for (const d of docs) {
       const card = _buildLibCard(d.id, d.title || 'Untitled', d.version_count || 1, d.language || 'text', d.updated_at, false, true);
       card.dataset.docId = d.id;
@@ -3905,7 +3905,7 @@ async function _renderLibDocuments(grid) {
 }
 
 async function _renderLibResearch(grid) {
-  grid.innerHTML = '';
+  grid.replaceChildren();
   grid.appendChild(spinnerModule.createLoadingRow('Loading research…'));
   try {
     const params = new URLSearchParams({ limit: '50', sort: _lib.sort });
@@ -3916,7 +3916,7 @@ async function _renderLibResearch(grid) {
     const items = data.research || [];
     const statsEl = document.getElementById('lib-stats');
     if (statsEl) statsEl.textContent = `${data.total || 0} research`;
-    grid.innerHTML = '';
+    grid.replaceChildren();
     if (!items.length) {
       grid.innerHTML = '<div class="doclib-empty">No research found</div>';
       return;

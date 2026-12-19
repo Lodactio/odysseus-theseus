@@ -268,7 +268,7 @@ export function initSlashAutocomplete(textarea) {
   textarea.addEventListener('blur', () => { setTimeout(hide, 120); });  // delay so click works
 
   textarea.addEventListener('keydown', (e) => {
-    if (!visible || !items.length) return;
+    if (!visible || !items.length || e.isComposing || e.keyCode === 229) return;
     if (e.key === 'ArrowDown') {
       e.preventDefault();
       selectedIdx = stepWrappedOption(selectedIdx, items.length, 1);
