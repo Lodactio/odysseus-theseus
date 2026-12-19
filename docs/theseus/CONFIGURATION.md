@@ -15,11 +15,14 @@ Every setting below is stored in `data/settings.json`, defaults to the value sho
 - [Utility model health](#utility-model-health)
 - [Conversation compaction](#conversation-compaction)
 - [Email and memory](#email-and-memory)
+- [Contacts and autocomplete](#contacts-and-autocomplete)
 - [Note reminders](#note-reminders)
 - [Scheduled task catch-up](#scheduled-task-catch-up)
 - [Scheduled task runs](#scheduled-task-runs)
+- [Outgoing webhooks](#outgoing-webhooks)
 - [Note version history](#note-version-history)
 - [Document conversion](#document-conversion)
+- [Calendar](#calendar)
 
 ## Model limits: output, reasoning and context
 
@@ -133,6 +136,23 @@ Compaction is non-destructive in Theseus. It inserts a summary record at the bou
 
 Email text sent to a model (bodies, quoted threads, attachment excerpts, triage and translation input) is sized from the model's context window: the old fixed size at a 128,000-token window, more for a larger one, never less. Hidden HTML (preheaders, `display:none`, white-on-white text, zero-size fonts, comments, `<style>`/`<script>`) and invisible characters are removed first (`src/email_content_sanitizer.py`).
 
+## Contacts and autocomplete
+
+No Settings row yet: change these in `data/settings.json` or through `PUT /api/settings` (admin only). Numbers outside the range are clamped.
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| `carddav_timeout_seconds` | 10 | Timeout for one CardDAV write, edit or delete request (1 to 600). |
+| `carddav_discovery_timeout_seconds` | 15 | Timeout for the CardDAV requests made while importing contacts (1 to 600). |
+| `carddav_read_timeout_seconds` | 5.0 | Read timeout for fetching the address book, which backs compose autocomplete (0.5 to 600). |
+| `carddav_connect_timeout_seconds` | 2.0 | Connect timeout for that fetch (0.5 to 600). |
+| `contacts_cache_ttl_seconds` | 60 | How long a fetched address book is served from memory before it is fetched again (0 to 86400). |
+| `contacts_failure_backoff_seconds` | 120 | After a failed CardDAV fetch, how long the last known contacts are served without retrying (0 to 86400). |
+| `contacts_autocomplete_limit` | 10 | Suggestions returned by compose autocomplete (`GET /api/contacts/search`) when the request has no `limit` (1 to 100). A request's `limit` is clamped to 1 to 100. |
+| `contacts_shared_book_for_users` | false | Let non-admin users see the shared address book in compose autocomplete. Off: they see only addresses they have sent mail to (and contacts that belong to them). Admins, and single-user mode with login off, always see the shared book. Must be `true` or `false`. |
+
+Compose autocomplete is available to every signed-in user. Each user's suggestions include the addresses they have sent mail to (from **Send** and scheduled or approved sends), which no other user can see. Results are ranked: an exact address first, then a match at the start of the name, a word of the name, or an address (or a word of its local part, such as `smith` in `john.smith@`), then a match anywhere. Within each group, addresses sent to often and recently come first. Accents and case are ignored. Adding, editing, deleting, importing, exporting and clearing contacts, and the CardDAV settings, stay admin only.
+
 ## Note reminders
 
 No Settings row yet: change it in `data/settings.json` or through `PUT /api/settings`.
@@ -169,6 +189,20 @@ No Settings row yet: change it in `data/settings.json` or through `PUT /api/sett
 
 A run that is deferred (for example the skill audit when its model is busy) now stays in the history as a skipped "Deferred — …" entry instead of disappearing.
 
+## Outgoing webhooks
+
+No Settings row yet: change it in `data/settings.json` or through `PUT /api/settings`. Settings are read when a message is first sent, so a change applies to the next event.
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| `webhook_delivery_timeout_seconds` | 10 | How long one delivery attempt may take, in seconds (1 to 300). It used to be a fixed 10 seconds. |
+| `webhook_retry_max_attempts` | 3 | How many times a failed delivery is tried again after the first attempt (0 to 10; 0 turns retries off, as before this setting existed). Only a server error (HTTP 5xx), a rate limit (HTTP 429), a timeout or a refused or dropped connection is retried; any other 4xx and a URL that fails the private-address check are final. Retries wait in the background, so the chat or task that sent the event is never held up. They stop if the hook is turned off or deleted. Test pings from the webhook settings are never retried. |
+| `webhook_retry_base_seconds` | 5 | Wait before the first retry, in seconds (1 to 3600). Each further retry waits twice as long, give or take 25 % at random. A numeric `Retry-After` header on a 429 or 5xx response is honoured when it is longer, up to `webhook_retry_max_seconds`. |
+| `webhook_retry_max_seconds` | 300 | Longest wait before one retry, in seconds (1 to 86400). |
+| `webhook_delivery_log_max` | 20 | How many delivery attempts each hook keeps in its log (0 to 1000; 0 keeps none). `GET /api/webhooks/{id}/deliveries` lists them newest first: status code, attempt, error snippet, duration, time and `webhook-id`. Only an admin who owns the hook can read it. |
+
+Every delivery is signed the [Standard Webhooks](https://www.standardwebhooks.com/) way when the hook has a secret: `webhook-id` (the same on every retry of one message, so receivers can drop duplicates), `webhook-timestamp` (the attempt's unix time) and `webhook-signature: v1,<base64 HMAC-SHA256 of "{id}.{timestamp}.{body}">`. Receivers should reject timestamps more than five minutes from their clock. A secret that starts with `whsec_` is base64 after the prefix and the decoded bytes are the key, as in the specification. Any other secret, including every secret created before this change, is used as its UTF-8 bytes: with the `standardwebhooks` library, pass `secret.encode()` (bytes), not the string, because the library base64-decodes a string. The old `X-Odysseus-Signature` header (hex HMAC-SHA256 of the body alone, which can be replayed) is still sent unchanged but is deprecated; switch receivers to `webhook-signature`.
+
 ## Note version history
 
 No Settings row yet: change it in `data/settings.json` or through `PUT /api/settings`.
@@ -178,6 +212,7 @@ No Settings row yet: change it in `data/settings.json` or through `PUT /api/sett
 | `note_versions_max` | 50 | Most earlier versions one note keeps (1 to 10000). The oldest go first. |
 | `note_versions_max_chars` | 10000000 | Most characters of stored versions one note keeps (1 to 1000000000). The oldest go first. |
 | `note_version_max_age_days` | 0 | When not 0, versions older than this many days are dropped the next time the note keeps a new version (0 to 36500). 0 keeps versions however old they are, as before. |
+| `note_completion_history_max` | 100 | Finished rounds one repeat-from-completion note keeps in its completion history (0 to 100000). The oldest go first; 0 keeps every round. Read it with `GET /api/notes/{id}/completions`. |
 | `note_trash_retention_days` | 30 | Days a deleted note stays in the Trash, with its versions and shares, before it is removed for good (0 to 36500). The sweep runs at startup and every hour. 0 deletes a note at once, as before the Trash. |
 
 Whatever the limits, a note always keeps its newest version and, for each person who changed it, their latest save and the version that save left, so a collaborator cannot push the owner's text out of the history.
@@ -191,3 +226,20 @@ No Settings row yet: change it in `data/settings.json` or through `PUT /api/sett
 | Setting | Default | What it does |
 | --- | --- | --- |
 | `document_conversion_timeout_seconds` | 120 | How long LibreOffice may take to convert a document's preserved original upload (DOCX to PDF, PDF to DOCX) before the request fails with a timeout (5 to 3600). It used to be a fixed 120 seconds; slow hosts and large files may need more. |
+
+## Calendar
+
+No Settings row yet: change it in `data/settings.json` or through `PUT /api/settings`. Each used to be a fixed value equal to its default.
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| `caldav_sync_lookback_days` | 90 | How many days before today a CalDAV pull asks the server for (0 to 3650). Pulled events older than the window are kept, not pruned. |
+| `caldav_sync_lookahead_days` | 365 | How many days after today a CalDAV pull asks the server for (1 to 3650). |
+| `calendar_rrule_expansion_limit` | 1000 | Most occurrences one recurring event expands to in one listed range (1 to 100000). Occurrences past it are marked `truncated`. |
+| `caldav_timeout_seconds` | 8 | Timeout of the request that tests a CalDAV connection in Settings (1 to 300). |
+| `calendar_event_parse_timeout_seconds` | 20 | Timeout of the model call that turns quick-add text into an event (1 to 3600), scaled for local models like other quick calls. |
+| `calendar_event_parse_max_tokens` | 512 | Answer budget of that call (64 to 1000000). As for every model call, it is lowered to the model's reported maximum output and the reasoning reserve (`reasoning_token_reserve`) is added on top. |
+
+Event reminders map to iCalendar alarms both ways. A CalDAV pull or ICS import reads one `VALARM` of the event into its reminder: the alarm Odysseus wrote (marked `X-ODYSSEUS-REMINDER`) if there is one, otherwise the earliest display or sound alarm set relative to the start. Alarms at a fixed time, alarms relative to the end and email alarms are kept but not shown. Changing or clearing the reminder in Odysseus updates, adds or removes only that one alarm when the event is written back to the server or exported; every other alarm stays. If you clear a reminder on an event that has several alarms, the next one becomes the reminder after the next pull. A reminder changed on the server while the same event has an unpushed edit here follows the usual conflict rule: the server copy wins.
+
+Reminders are still delivered as Notes reminders. They are now linked to their event, so renaming an event keeps its reminder. Reminder notes from before the link are found by their title once and then linked.

@@ -29,15 +29,13 @@ import io
 import tempfile
 import zipfile
 from urllib.parse import parse_qs, quote, unquote, urlparse
-from html.parser import HTMLParser as _HTMLParser
+import nh3
 import logging
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from email.message import EmailMessage
 from email import policy as email_policy
-
-from email.mime.text import MIMEText
 
 from starlette.concurrency import run_in_threadpool
 from fastapi import APIRouter, Query, UploadFile, File, BackgroundTasks, HTTPException, Depends, Request, Response
@@ -55,6 +53,7 @@ from src.email_mime import (
     attachment_parts as _mime_attachment_parts,
     attachment_payload as _mime_attachment_payload,
     build_outbound as _mime_build_outbound,
+    message_id_for as _mime_message_id_for,
 )
 from src import email_imap as _email_imap
 from src.upload_limits import read_upload_limited, EMAIL_COMPOSE_UPLOAD_MAX_BYTES
@@ -1989,6 +1988,15 @@ def _normalize_addr_field(field: str) -> str:
     return ", ".join(parts)
 
 
+def _record_sent_recipients(owner: str, *fields: str) -> None:
+    """Remember who the owner mailed, for compose autocomplete. Never raises."""
+    try:
+        from src.contact_usage import record_recipients
+        record_recipients(owner, *fields)
+    except Exception as exc:
+        logger.warning("Recording sent recipients failed: %s", exc)
+
+
 def _envelope_recipients(*fields: str) -> list:
     """Extract bare SMTP envelope addresses from one or more To/Cc/Bcc header
     strings. A naive `field.split(",")` corrupts display names that contain a
@@ -2087,73 +2095,54 @@ def _md_to_email_html(text: str) -> str:
     return "<html><body>" + "\n".join(parts) + "</body></html>"
 
 
-# Tags the WYSIWYG email composer may legitimately produce.
+# Tags the WYSIWYG email composer may legitimately produce. Every other tag is
+# removed (its text kept); <script>/<style> are removed with their content.
 _EMAIL_ALLOWED_TAGS = {
     "b", "strong", "i", "em", "u", "s", "strike", "del", "a", "br", "p", "div",
     "ul", "ol", "li", "blockquote", "span", "h1", "h2", "h3", "code", "pre",
 }
+# The only attribute kept anywhere is a safe absolute href on <a>.
+_EMAIL_ALLOWED_ATTRIBUTES = {"a": {"href"}}
+_EMAIL_URL_SCHEMES = {"http", "https", "mailto"}
+_EMAIL_HREF_RE = re.compile(r"^(https?:|mailto:)", re.I)
+_EMAIL_SAFE_LINK_RE = re.compile(r'<a href="([^"]*)">')
 
 
-class _EmailHtmlSanitizer(_HTMLParser):
-    """Allowlist sanitizer for WYSIWYG-composed email HTML. Emits only known
-    formatting tags (all attributes dropped except a safe href on <a>), escapes
-    all text, and discards <script>/<style> content entirely — so client-sent
-    HTML can never carry live script/handlers into the recipient's client."""
-
-    def __init__(self):
-        super().__init__(convert_charrefs=True)
-        self.out = []
-        self._skip = 0  # depth inside <script>/<style>
-
-    def handle_starttag(self, tag, attrs):
-        if tag in ("script", "style"):
-            self._skip += 1
-            return
-        if tag == "br":
-            self.out.append("<br>")
-            return
-        if tag not in _EMAIL_ALLOWED_TAGS:
-            return
-        if tag == "a":
-            href = ""
-            for k, v in attrs:
-                if k.lower() == "href" and v and re.match(r"^(https?:|mailto:)", v.strip(), re.I):
-                    href = v.strip()
-            self.out.append(
-                f'<a href="{html.escape(href, quote=True)}" target="_blank" rel="noopener noreferrer">'
-                if href else "<a>")
-        else:
-            self.out.append(f"<{tag}>")
-
-    def handle_startendtag(self, tag, attrs):
-        if tag == "br":
-            self.out.append("<br>")
-
-    def handle_endtag(self, tag):
-        if tag in ("script", "style"):
-            if self._skip:
-                self._skip -= 1
-            return
-        if tag == "br" or tag not in _EMAIL_ALLOWED_TAGS:
-            return
-        self.out.append(f"</{tag}>")
-
-    def handle_data(self, data):
-        if self._skip:
-            return
-        self.out.append(html.escape(data))
+def _email_href_filter(tag, attr, value):
+    # Absolute http(s)/mailto only: relative and protocol-relative links are
+    # dropped, as are other schemes (nh3's url_schemes is a second check).
+    if tag == "a" and attr == "href":
+        value = (value or "").strip()
+        return value if _EMAIL_HREF_RE.match(value) else None
+    return None
 
 
 def _sanitize_email_html(raw: str) -> str:
     """Return a safe <html><body>…</body></html> from client-supplied compose
-    HTML, or None if it can't be parsed."""
-    p = _EmailHtmlSanitizer()
+    HTML, or None if nothing is left.
+
+    nh3 (html5ever + ammonia) parses like a browser, so the output is
+    well-formed: unclosed tags are closed and stray end tags dropped."""
     try:
-        p.feed(raw or "")
-        p.close()
+        inner = nh3.clean(
+            raw or "",
+            tags=_EMAIL_ALLOWED_TAGS,
+            clean_content_tags={"script", "style"},
+            attributes=_EMAIL_ALLOWED_ATTRIBUTES,
+            attribute_filter=_email_href_filter,
+            url_schemes=_EMAIL_URL_SCHEMES,
+            url_relative="deny",
+            strip_comments=True,
+            link_rel=None,
+        )
     except Exception:
         return None
-    inner = "".join(p.out).strip()
+    # Links with a kept href open in a new tab without an opener. nh3 emits a
+    # kept <a> as exactly ``<a href="...">`` (text is escaped, so this cannot
+    # match inside text), and a bare <a> stays bare as before.
+    inner = _EMAIL_SAFE_LINK_RE.sub(
+        r'<a href="\1" target="_blank" rel="noopener noreferrer">', inner
+    ).strip()
     if not inner:
         return None
     return f"<html><body>{inner}</body></html>"
@@ -3938,11 +3927,16 @@ def setup_email_routes():
             cfg = _resolve_send_config(account_id, owner=owner)
             subject = str(method.get("subject") or "unsubscribe")[:200]
             body = str(method.get("body") or "unsubscribe")[:1000]
-            msg_out = MIMEText(body or "unsubscribe", "plain", "utf-8")
-            msg_out["From"] = email.utils.formataddr((cfg.get("display_name") or "", cfg["from_address"]))
-            msg_out["To"] = target
-            msg_out["Subject"] = subject
-            msg_out["Message-ID"] = email.utils.make_msgid(domain="odysseus.local")
+            # Same builder and Message-ID domain as /send: structured address
+            # headers, a CR/LF-safe subject, and the sender's own domain.
+            msg_out = _mime_build_outbound(
+                from_header=(cfg.get("display_name") or "", cfg["from_address"]),
+                to=target,
+                subject=subject,
+                date=email.utils.formatdate(localtime=False),
+                text=body or "unsubscribe",
+            )
+            msg_out["Message-ID"] = _mime_message_id_for(cfg["from_address"])
             _apply_odysseus_headers(msg_out, "unsubscribe", uid)
             _send_smtp_message(cfg, cfg["from_address"], [target], msg_out.as_string())
             moved = False
@@ -6459,6 +6453,7 @@ def setup_email_routes():
         recipients = _envelope_recipients(to, cc, bcc)
 
         _send_smtp_message(cfg, cfg["from_address"], recipients, outer.as_string())
+        _record_sent_recipients(owner, to, cc, bcc)
 
         _cleanup_compose_uploads(attachments)
 
@@ -6739,11 +6734,9 @@ def setup_email_routes():
             html_body=_html_part,
             attachments=_compose_upload_attachments(req.attachments) if has_attachments else (),
         )
-        # Use a real domain in the Message-ID.  Some receiving providers accept
-        # SMTP delivery but silently discard messages carrying the local-only
-        # ``odysseus.local`` domain.
-        from_domain = (cfg.get("from_address") or "").rsplit("@", 1)[-1].strip()
-        outer["Message-ID"] = email.utils.make_msgid(domain=from_domain or None)
+        # Use a real domain in the Message-ID: some receiving providers accept
+        # SMTP delivery but silently discard local-only domains.
+        outer["Message-ID"] = _mime_message_id_for(cfg.get("from_address") or "")
 
         if req.in_reply_to:
             outer["In-Reply-To"] = req.in_reply_to
@@ -6767,6 +6760,8 @@ def setup_email_routes():
         _smtp_pw = cfg["smtp_password"]
         _recipients = list(recipients)
         _to_label = req.to
+        _cc_label = req.cc
+        _bcc_label = req.bcc
         _subject = req.subject
         _atts = list(req.attachments or [])
         _message_id = str(outer["Message-ID"])
@@ -6809,6 +6804,7 @@ def setup_email_routes():
                     _to_label,
                     _subject,
                 )
+                _record_sent_recipients(owner, _to_label, _cc_label, _bcc_label)
                 delivery_result = {
                     "success": True,
                     "account_id": cfg.get("account_id") or _account_id,

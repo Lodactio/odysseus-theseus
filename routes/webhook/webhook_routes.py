@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field
 from core.database import SessionLocal, Webhook, ModelEndpoint
 from core.models import compaction_view
 from src.llm_timeouts import background_llm_timeout
-from src.auth_helpers import get_current_user, owner_filter
+from src.auth_helpers import effective_user, get_current_user, owner_filter
 from src.owner_identity import effective_storage_owner
 from src.url_security import validate_public_http_url
 from src.webhook_manager import WebhookManager, validate_webhook_url, validate_events
@@ -176,12 +176,53 @@ def setup_webhook_routes(
         finally:
             db.close()
 
+    @router.get("/webhooks/{webhook_id}/deliveries")
+    def list_webhook_deliveries(request: Request, webhook_id: str):
+        """The hook's most recent delivery attempts, newest first.
+
+        Admin-only like every webhook route, and owner-scoped: a hook owned by
+        another account answers 404, as if it did not exist.
+        """
+        _require_admin(request)
+        from core.database import WebhookDelivery
+        from src.webhook_manager import caller_may_view_hook
+        # A bearer token's caller is the account that minted it.
+        caller = effective_user(request)
+        db = SessionLocal()
+        try:
+            wh = db.query(Webhook).filter(Webhook.id == webhook_id).first()
+            if not wh or not caller_may_view_hook(wh.owner, caller):
+                raise HTTPException(404, "Webhook not found")
+            rows = (
+                db.query(WebhookDelivery)
+                .filter(WebhookDelivery.webhook_id == webhook_id)
+                .order_by(WebhookDelivery.id.desc())
+                .all()
+            )
+            return [
+                {
+                    "message_id": d.message_id,
+                    "event": d.event,
+                    "attempt": d.attempt,
+                    "status_code": d.status_code,
+                    "error": d.error,
+                    "duration_ms": d.duration_ms,
+                    "will_retry": bool(d.will_retry),
+                    "created_at": d.created_at.isoformat() if d.created_at else None,
+                }
+                for d in rows
+            ]
+        finally:
+            db.close()
+
     @router.delete("/webhooks/{webhook_id}")
     def delete_webhook(request: Request, webhook_id: str):
         _require_admin(request)
         db = SessionLocal()
         try:
             deleted = db.query(Webhook).filter(Webhook.id == webhook_id).delete()
+            from core.database import WebhookDelivery
+            db.query(WebhookDelivery).filter(WebhookDelivery.webhook_id == webhook_id).delete()
             db.commit()
             if not deleted:
                 raise HTTPException(404, "Webhook not found")

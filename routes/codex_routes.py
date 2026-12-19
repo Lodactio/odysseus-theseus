@@ -41,7 +41,8 @@ CALENDAR_WRITE_SCOPES = {"calendar:write"}
 DOCS_READ_SCOPES = {"documents:read", "documents:write"}
 DOCS_WRITE_SCOPES = {"documents:write"}
 CHAT_READ_SCOPES = {"chat"}
-WRITE_ACTIONS = {"add", "create", "new", "save", "remind", "update", "delete", "toggle_item", "remove", "remove_item"}
+WRITE_ACTIONS = {"add", "create", "new", "save", "remind", "update", "append", "replace_text", "section_edit",
+                 "delete", "trash", "restore", "undelete", "untrash", "toggle_item", "remove", "remove_item"}
 
 
 # Email listing page size: default and maximum.

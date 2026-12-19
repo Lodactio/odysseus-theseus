@@ -527,7 +527,9 @@ _PRIVATE_ACTION_WRITES: Mapping[str, frozenset[str]] = MappingProxyType(
         "manage_contact": frozenset({"add", "update", "edit", "delete"}),
         "manage_documents": frozenset({"delete", "tidy"}),
         "manage_memory": frozenset({"add", "edit", "delete"}),
-        "manage_notes": frozenset({"add", "update", "delete", "toggle_item"}),
+        "manage_notes": frozenset(
+            {"add", "update", "append", "replace_text", "section_edit", "delete", "toggle_item"}
+        ),
         "manage_research": frozenset({"delete"}),
         "manage_session": frozenset(
             {

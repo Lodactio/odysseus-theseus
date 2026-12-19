@@ -403,7 +403,8 @@ async def do_manage_calendar(
 
     def _create_calendar_reminder(summary: str, location: str, dtstart: datetime,
                                   all_day: bool, minutes_before: int,
-                                  is_utc: bool = False) -> tuple[Optional[str], Optional[str]]:
+                                  is_utc: bool = False,
+                                  event_uid: Optional[str] = None) -> tuple[Optional[str], Optional[str]]:
         remind_at = dtstart - timedelta(minutes=minutes_before)
         now = datetime.utcnow() if is_utc else datetime.now()
         if dtstart <= now:
@@ -429,6 +430,8 @@ async def do_manage_calendar(
         for existing in existing_q.limit(_REMINDER_DEDUP_SCAN_LIMIT).all():
             existing_title = re.sub(r"^\s*(?:calendar\s+)?reminder\s*:\s*", "", (existing.title or "").strip().lower())
             if existing_title == target_title:
+                if event_uid and not getattr(existing, "event_uid", None):
+                    existing.event_uid = event_uid
                 return existing.id, "duplicate reminder already exists"
         note = Note(
             id=str(_uuid.uuid4()),
@@ -439,6 +442,7 @@ async def do_manage_calendar(
             label="calendar",
             due_date=due_date,
             source="calendar",
+            event_uid=event_uid,
         )
         db.add(note)
         return note.id, None
@@ -677,6 +681,7 @@ async def do_manage_calendar(
                         existing.all_day,
                         minutes_before,
                         bool(existing.is_utc),
+                        event_uid=existing.uid,
                     )
                     if reminder_note_id:
                         db.commit()
@@ -749,7 +754,9 @@ async def do_manage_calendar(
                     all_day,
                     minutes_before,
                     dtstart_is_utc and not all_day,
+                    event_uid=uid,
                 )
+                ev.reminder_minutes = max(0, int(minutes_before))
             commit_attempted = True
             db.commit()
             if cal.source == "caldav":
@@ -885,6 +892,7 @@ async def do_manage_calendar(
             if _has_reminder_request(args):
                 _delete_calendar_reminders_for_event(db, owner, ev)
                 minutes_before = _reminder_minutes(args)
+                ev.reminder_minutes = max(0, int(minutes_before)) if minutes_before is not None else None
                 if minutes_before is None:
                     reminder_text = "; reminder removed"
                 else:
@@ -895,6 +903,7 @@ async def do_manage_calendar(
                         bool(ev.all_day),
                         minutes_before,
                         bool(ev.is_utc),
+                        event_uid=ev.uid,
                     )
                     if reminder_note_id:
                         reminder_text = f"; reminder set {minutes_before} min before"

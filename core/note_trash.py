@@ -57,6 +57,8 @@ def purge_note(db, note) -> None:
     from core.notes_sharing import delete_note_shares
     delete_note_shares(db, note.id)
     delete_note_versions(db, [note.id])
+    from core.note_completions import delete_note_completions
+    delete_note_completions(db, [note.id])
     db.delete(note)
 
 

@@ -71,8 +71,9 @@ async def test_write_scope_still_writes(monkeypatch):
     assert calls == ["alice"], "write-scoped calls run as the token owner"
 
 
-async def test_read_scope_cannot_write(monkeypatch):
-    r, calls = await _post(monkeypatch, ["todos:read"], {"action": "add", "title": "x"})
+@pytest.mark.parametrize("action", ["add", "append", "replace_text", "section_edit", "restore", "trash"])
+async def test_read_scope_cannot_write(monkeypatch, action):
+    r, calls = await _post(monkeypatch, ["todos:read"], {"action": action, "title": "x"})
     assert r.status_code == 403
     assert calls == []
 

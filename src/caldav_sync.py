@@ -36,11 +36,10 @@ from src.flag_values import TRUTHY_VALUES_WITHOUT_ON
 
 logger = logging.getLogger(__name__)
 
-# Pull window: 90 days back, 1 year forward. Keeps the REPORT cheap and
-# matches what the calendar UI typically renders. Far-future recurring
-# events still come through via RRULE expansion on the frontend.
-_LOOKBACK_DAYS = 90
-_LOOKAHEAD_DAYS = 365
+# The pull window (days back and ahead) comes from the
+# caldav_sync_lookback_days / caldav_sync_lookahead_days settings
+# (src/calendar_limits.py). Far-future recurring events still come through
+# via RRULE expansion.
 _BLOCKED_HOSTS = {
     "localhost",
     "localhost.",
@@ -407,6 +406,7 @@ def _sync_blocking(owner: str, url: str, username: str, password: str, account_i
     from caldav.lib.error import AuthorizationError, NotFoundError
     from core.database import CalendarCal, CalendarEvent, SessionLocal
     from routes.calendar_routes import _ensure_positive_duration, _source_tzid
+    from src.calendar_alarms import reminder_minutes
 
     result = {"calendars": 0, "events": 0, "deleted": 0, "errors": []}
 
@@ -437,8 +437,10 @@ def _sync_blocking(owner: str, url: str, username: str, password: str, account_i
                 result["errors"].append(f"No calendars and URL fallback failed: {e}")
                 return result      # outer finally will call client.close()
 
-        start = datetime.utcnow() - timedelta(days=_LOOKBACK_DAYS)
-        end = datetime.utcnow() + timedelta(days=_LOOKAHEAD_DAYS)
+        from src.calendar_limits import caldav_sync_window_days
+        lookback_days, lookahead_days = caldav_sync_window_days()
+        start = datetime.utcnow() - timedelta(days=lookback_days)
+        end = datetime.utcnow() + timedelta(days=lookahead_days)
 
         db = SessionLocal()        # if this raises, outer finally still calls client.close()
         try:
@@ -556,6 +558,7 @@ def _sync_blocking(owner: str, url: str, username: str, password: str, account_i
                                 if existing.caldav_sync_pending in {"create", "update"}:
                                     result["events"] += 1
                                     continue
+                                previous = (existing.summary, existing.dtstart, existing.reminder_minutes)
                                 existing.calendar_id = local_cal.id
                                 existing.summary = summary
                                 existing.description = description
@@ -571,6 +574,15 @@ def _sync_blocking(owner: str, url: str, username: str, password: str, account_i
                                 existing.remote_etag = _event_etag(obj) or None
                                 existing.ical_raw = _object_text(obj)
                                 existing.caldav_sync_pending = None
+                                # The server's alarm is the reminder now (no
+                                # local change is pending). The note follows
+                                # when the alarm or the start moved.
+                                existing.reminder_minutes = reminder_minutes(comp)
+                                if existing.reminder_minutes != previous[2] or (
+                                    existing.reminder_minutes is not None and start_dt != previous[1]
+                                ):
+                                    from routes.calendar_routes import _sync_calendar_reminder_note
+                                    _sync_calendar_reminder_note(db, owner, existing, summary=previous[0])
                             else:
                                 new_ev = CalendarEvent(
                                     uid=uid_val,
@@ -588,9 +600,15 @@ def _sync_blocking(owner: str, url: str, username: str, password: str, account_i
                                     remote_href=str(getattr(obj, "url", "") or "") or None,
                                     remote_etag=_event_etag(obj) or None,
                                     ical_raw=_object_text(obj),
+                                    reminder_minutes=reminder_minutes(comp),
                                 )
                                 db.add(new_ev)
                                 pending[uid_val] = new_ev
+                                if new_ev.reminder_minutes is not None:
+                                    from routes.calendar_routes import _create_calendar_reminder_for_event
+                                    _create_calendar_reminder_for_event(
+                                        db, owner, new_ev, new_ev.reminder_minutes
+                                    )
                             result["events"] += 1
                     db.commit()
 
@@ -616,7 +634,10 @@ def _sync_blocking(owner: str, url: str, username: str, password: str, account_i
                             CalendarEvent.caldav_sync_pending.is_(None),
                             ~CalendarEvent.uid.in_(seen_uids) if seen_uids else CalendarEvent.uid.isnot(None),
                         ).all()
+                        if stale:
+                            from routes.calendar_routes import _delete_calendar_reminders_for_event
                         for ev in stale:
+                            _delete_calendar_reminders_for_event(db, owner, ev, by_title=False)
                             db.delete(ev)
                         result["deleted"] += len(stale)
                         db.commit()
@@ -654,6 +675,8 @@ def _event_payload(ev) -> dict:
         "rrule": ev.rrule or "",
         "recurrence_exdates": json.loads(ev.recurrence_exdates or "[]") if getattr(ev, "recurrence_exdates", "") else [],
         "tzid": getattr(ev, "tzid", None),
+        # Merged as the "reminder" field: one VALARM (src/calendar_alarms.py).
+        "reminder_minutes": getattr(ev, "reminder_minutes", None),
         # Write-back patches the last-seen server copy and sends If-Match.
         "remote_href": getattr(ev, "remote_href", None),
         "remote_etag": getattr(ev, "remote_etag", None),

@@ -154,8 +154,13 @@ def group_vevents(cal) -> list:
 
 def series_text(uid: str, master, overrides, timezones=()) -> str | None:
     """iCalendar text to store for an imported series, or None when the
-    columns already say everything (no overrides, EXDATE or RDATE)."""
-    if not overrides and not any(master.get(p) is not None for p in _STORED_MASTER_PROPS):
+    columns already say everything (no overrides, EXDATE, RDATE or VALARM;
+    alarms other than the reminder exist only here)."""
+    if (
+        not overrides
+        and not any(master.get(p) is not None for p in _STORED_MASTER_PROPS)
+        and not master.walk("VALARM")
+    ):
         return None
     from icalendar import Calendar, Event
     from icalendar.prop import vText
