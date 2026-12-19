@@ -212,6 +212,7 @@ No Settings row yet: change it in `data/settings.json` or through `PUT /api/sett
 | `note_versions_max` | 50 | Most earlier versions one note keeps (1 to 10000). The oldest go first. |
 | `note_versions_max_chars` | 10000000 | Most characters of stored versions one note keeps (1 to 1000000000). The oldest go first. |
 | `note_version_max_age_days` | 0 | When not 0, versions older than this many days are dropped the next time the note keeps a new version (0 to 36500). 0 keeps versions however old they are, as before. |
+| `note_completion_history_max` | 100 | Finished rounds one repeat-from-completion note keeps in its completion history (0 to 100000). The oldest go first; 0 keeps every round. Read it with `GET /api/notes/{id}/completions`. |
 | `note_trash_retention_days` | 30 | Days a deleted note stays in the Trash, with its versions and shares, before it is removed for good (0 to 36500). The sweep runs at startup and every hour. 0 deletes a note at once, as before the Trash. |
 
 Whatever the limits, a note always keeps its newest version and, for each person who changed it, their latest save and the version that save left, so a collaborator cannot push the owner's text out of the history.

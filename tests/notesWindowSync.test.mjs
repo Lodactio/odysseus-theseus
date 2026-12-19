@@ -650,3 +650,40 @@ test('A stale save with edits on different lines is merged into the window witho
     h.cleanup();
   }
 });
+
+test('A save the server answers with an unticked checklist (a repeat round closed) redraws the window', async () => {
+  const h = setupWindowTest({
+    note: { id: 'note-round', title: 'Chores', content: '- [x] a\n- [ ] b', body_revision: 'r1' },
+    apiOverrides: {
+      // The last open task ticked by typing: the server closes the round and
+      // unticks the list for the next one.
+      patchNote: async (id, body) => ({ id, ...body, content: '- [ ] a\n- [ ] b', body_revision: 'r2' }),
+    },
+  });
+  try {
+    const session = h.getSession();
+    h.setEditorMarkdown('- [x] a\n- [x] b');
+    session.markDirty();
+    await session.flush();
+    assert.equal(session.saved.content, '- [ ] a\n- [ ] b');
+    assert.equal(h.getEditorMarkdown(), '- [ ] a\n- [ ] b', 'the window shows the reset list, so the next save cannot tick it again');
+  } finally {
+    h.cleanup();
+  }
+});
+
+test('A save answered with the same ticks leaves the editor as typed', async () => {
+  const h = setupWindowTest({
+    note: { id: 'note-same', title: 'Plain', content: '- [ ] a', body_revision: 'r1' },
+    apiOverrides: { patchNote: async (id, body) => ({ id, ...body, body_revision: 'r2' }) },
+  });
+  try {
+    const session = h.getSession();
+    h.setEditorMarkdown('- [ ] a edited');
+    session.markDirty();
+    await session.flush();
+    assert.equal(h.getEditorMarkdown(), '- [ ] a edited');
+  } finally {
+    h.cleanup();
+  }
+});

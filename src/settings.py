@@ -271,6 +271,9 @@ DEFAULT_SETTINGS = {
     "note_versions_max": 50,
     "note_versions_max_chars": 10_000_000,
     "note_version_max_age_days": 0,
+    # Finished rounds one repeat-from-completion note keeps in its completion
+    # history (core/note_completions.py); 0 keeps every round.
+    "note_completion_history_max": 100,
     # Days a deleted note stays in the Trash before it is removed for good
     # (core/note_trash.py); 0 deletes at once, as before the Trash.
     "note_trash_retention_days": 30,

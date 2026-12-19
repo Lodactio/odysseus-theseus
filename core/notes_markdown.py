@@ -382,6 +382,21 @@ def toggle_task(content: Optional[str], index: int, done: Optional[bool] = None)
     raise IndexError(f"no task line at index {index}")
 
 
+def reset_tasks(content: Optional[str]) -> str:
+    """Untick every task line, leaving indent, bullet, text and fenced code as they were."""
+    text = content or ""
+    lines = _split_lines(text)
+    changed = False
+    for lineno, m in _iter_task_matches(text):
+        if m.group(3).lower() != "x":
+            continue
+        raw = lines[lineno]
+        box_at = raw.index("[", len(m.group(1)) + 1)
+        lines[lineno] = raw[:box_at] + "[ ]" + raw[box_at + 3:]
+        changed = True
+    return _join(lines, text) if changed else text
+
+
 def items_to_markdown(items: Optional[Iterable[Dict]]) -> str:
     """Render legacy structured items ([{text, done, indent}]) as task lines."""
     return "\n".join(

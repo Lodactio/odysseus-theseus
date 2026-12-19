@@ -299,25 +299,42 @@ def tasks_open(note) -> bool:
     return _all_done(content) is False
 
 
-def complete_repeat(db, note, was_open: bool, now: Optional[datetime] = None) -> Optional[str]:
-    """Advance a repeat-from-completion reminder whose last open task was just ticked.
+def complete_repeat(db, note, was_open: bool, now: Optional[datetime] = None,
+                    by: Optional[str] = None, settings: Optional[dict] = None) -> Optional[str]:
+    """Close one round of a repeat-from-completion note whose last open task was just ticked.
 
-    ``was_open`` is :func:`tasks_open` read before the write. Sets
-    ``note.due_date`` (and ``due_tz``) on the loaded row, so the change is
-    committed by the caller's own compare-and-swap together with the tick:
-    a write that lost a race re-applies both or neither. The tasks stay as
-    ticked, as they do when any repeating reminder moves on. Returns the new
-    due date, or None when nothing moved.
+    ``was_open`` is :func:`tasks_open` read before the write. On the loaded
+    row this sets ``note.due_date`` (and ``due_tz``) to the next occurrence
+    and unticks every task for the next round, and it adds the finished round
+    (the checklist as ticked, the occurrence's due date and the next one) to
+    the note's completion history (core.note_completions). All of it is
+    committed by the caller's own compare-and-swap together with the tick: a
+    write that lost a race re-applies everything or nothing. ``by`` is the
+    account that ticked. Returns the new due date, or None when nothing moved.
     """
     if not was_open or not repeats_from_completion(note) or not note.due_date:
         return None
     if _all_done(note.content) is not True:
         return None
     zone_name = valid_zone(getattr(note, "due_tz", None)) or owner_zone(db, getattr(note, "owner", None))
-    nxt = advance_from_completion(note.due_date, note.repeat, zone_name,
-                                  now or datetime.now(timezone.utc))
+    moment = now or datetime.now(timezone.utc)
+    nxt = advance_from_completion(note.due_date, note.repeat, zone_name, moment)
     if not nxt:
         return None
+    from core.note_completions import record_completion
+    from core.notes_markdown import parse_task_lines, reset_tasks
+    finished_due = note.due_date
+    record_completion(
+        db, note,
+        tasks=parse_task_lines(note.content),
+        due_date=finished_due,
+        next_due_date=nxt,
+        due_tz=zone_name,
+        completed_by=by,
+        now=moment.astimezone(timezone.utc).replace(tzinfo=None),
+        settings=settings,
+    )
+    note.content = reset_tasks(note.content)
     note.due_date = nxt
     note.due_tz = zone_name
     return nxt

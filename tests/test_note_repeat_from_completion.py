@@ -91,11 +91,105 @@ async def test_ticking_the_last_task_advances_from_completion(api):
     note = await _tick(api, note, 1)
     assert note["due_date"] > "2026-01-01", "stepped on from now, not from 2020"
     assert note["due_tz"] == NY
-    assert all(item["done"] for item in note["items"]), "tasks stay ticked, as on any repeat"
+    assert not any(item["done"] for item in note["items"]), "the next round starts unticked"
     moved = note["due_date"]
-    # Setting a ticked task to ticked again is not a new completion.
+    # Ticking one task of the new round is not a completion.
     note = await _tick(api, note, 1, done=True)
     assert note["due_date"] == moved
+
+
+async def _completions(api, note):
+    r = await api.call("GET", f"/api/notes/{note['id']}/completions")
+    assert r.status_code == 200, r.text
+    return r.json()["completions"]
+
+
+@pytest.mark.asyncio
+async def test_completion_resets_the_checklist_and_keeps_the_round_in_history(api):
+    note = await _checklist(api, repeat_from="completion")
+    assert await _completions(api, note) == []
+    note = await _tick(api, note, 0)
+    note = await _tick(api, note, 1)
+    first_next = note["due_date"]
+    assert [item["done"] for item in note["items"]] == [False, False]
+    assert "[x]" not in api.row(note["id"]).content, "the stored checklist is reset"
+    rounds = await _completions(api, note)
+    assert len(rounds) == 1
+    assert rounds[0]["due_date"] == "2020-01-01T09:00"
+    assert rounds[0]["next_due_date"] == first_next
+    assert rounds[0]["due_tz"] == NY
+    assert rounds[0]["completed_by"] == "alice"
+    assert [(t["text"], t["done"]) for t in rounds[0]["tasks"]] == [("a", True), ("b", True)]
+
+    # A second round works the same way, on the reset checklist.
+    note = await _tick(api, note, 1)
+    assert note["due_date"] == first_next, "one task still open"
+    note = await _tick(api, note, 0)
+    assert [item["done"] for item in note["items"]] == [False, False]
+    rounds = await _completions(api, note)
+    assert len(rounds) == 2
+    assert rounds[0]["due_date"] == first_next, "newest first; it closed the occurrence round one moved to"
+    assert all(t["done"] for t in rounds[0]["tasks"])
+
+
+@pytest.mark.asyncio
+async def test_a_lost_race_records_the_round_once(api, monkeypatch):
+    import core.note_writes as writes
+    from core.note_writes import NoteChanged
+
+    real = writes.commit_if_unchanged
+    calls = []
+
+    def flaky(db, note, stamp, user=None):
+        calls.append(1)
+        if len(calls) == 1:
+            # The first attempt loses its compare-and-swap: nothing it staged
+            # (tick, reset, advance, history row) may survive.
+            db.rollback()
+            raise NoteChanged(note.id)
+        return real(db, note, stamp, user=user)
+
+    note = await _checklist(api, repeat_from="completion")
+    note = await _tick(api, note, 0)
+    monkeypatch.setattr(writes, "commit_if_unchanged", flaky)
+    note = await _tick(api, note, 1)
+    assert len(calls) == 2, "the toggle retried once"
+    assert note["due_date"] > "2026-01-01"
+    assert [item["done"] for item in note["items"]] == [False, False]
+    assert len(await _completions(api, note)) == 1
+
+
+@pytest.mark.asyncio
+async def test_completion_history_is_bounded_by_the_setting(api, monkeypatch):
+    import core.note_completions as completions
+
+    monkeypatch.setattr(completions, "history_max", lambda settings=None: 2)
+    note = await _checklist(api, repeat_from="completion")
+    for _ in range(3):
+        note = await _tick(api, note, 0)
+        note = await _tick(api, note, 1)
+    assert len(await _completions(api, note)) == 2
+
+
+@pytest.mark.asyncio
+async def test_purging_a_note_removes_its_completion_history(api):
+    from core.database import NoteCompletion, SessionLocal
+
+    note = await _checklist(api, repeat_from="completion")
+    note = await _tick(api, note, 0)
+    note = await _tick(api, note, 1)
+    assert (await api.call("DELETE", f"/api/notes/{note['id']}")).status_code == 200
+    assert (await api.call("DELETE", f"/api/notes/{note['id']}/purge")).status_code == 200
+    with SessionLocal() as db:
+        assert db.query(NoteCompletion).filter(NoteCompletion.note_id == note["id"]).count() == 0
+
+
+def test_reset_tasks_unticks_only_task_lines_outside_code():
+    from core.notes_markdown import reset_tasks
+
+    text = "intro [x] stays\n- [x] a\n  * [X] b\n```\n- [x] code\n```\n- [ ] c\n"
+    assert reset_tasks(text) == "intro [x] stays\n- [ ] a\n  * [ ] b\n```\n- [x] code\n```\n- [ ] c\n"
+    assert reset_tasks("no tasks") == "no tasks"
 
 
 @pytest.mark.asyncio
@@ -227,8 +321,10 @@ async def test_export_renders_the_owners_due_notes_as_vtodo(api):
     await api.call("PUT", f"/api/notes/{note['id']}", json={"content": "Body; with, specials\n" + "x" * 9000,
                                                              "replace_content": True,
                                                              "body_revision": note["body_revision"]})
-    done = await _checklist(api, repeat_from="completion")
+    done = await _checklist(api)
     await _tick(api, await _tick(api, done, 0), 1)
+    rounds = await _checklist(api, repeat_from="completion")
+    await _tick(api, await _tick(api, rounds, 0), 1)
     await api.call("POST", "/api/notes", json={"title": "no date"})
     gone = await _checklist(api)
     await api.call("DELETE", f"/api/notes/{gone['id']}")
@@ -243,7 +339,8 @@ async def test_export_renders_the_owners_due_notes_as_vtodo(api):
     assert r.headers["content-type"].startswith("text/calendar")
     cal = Calendar.from_ical(r.text)
     todos = {str(t["UID"]): t for t in cal.walk("VTODO")}
-    assert set(todos) == {f"{note['id']}@notes.odysseus", f"{done['id']}@notes.odysseus"}
+    assert set(todos) == {f"{note['id']}@notes.odysseus", f"{done['id']}@notes.odysseus",
+                          f"{rounds['id']}@notes.odysseus"}
     first = todos[f"{note['id']}@notes.odysseus"]
     assert str(first["SUMMARY"]) == "chores"
     assert first["DUE"].params["TZID"] == NY
@@ -256,7 +353,9 @@ async def test_export_renders_the_owners_due_notes_as_vtodo(api):
     assert alarm["TRIGGER"].params["RELATED"] == "END"
     second = todos[f"{done['id']}@notes.odysseus"]
     assert str(second["STATUS"]) == "COMPLETED"
-    assert "RRULE" not in second, "repeat from completion has no RRULE form"
+    third = todos[f"{rounds['id']}@notes.odysseus"]
+    assert str(third["STATUS"]) == "NEEDS-ACTION", "the finished round reset the checklist"
+    assert "RRULE" not in third, "repeat from completion has no RRULE form"
     assert [str(tz["TZID"]) for tz in cal.walk("VTIMEZONE")] == [NY]
 
 

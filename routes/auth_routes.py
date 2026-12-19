@@ -1493,6 +1493,7 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
             "note_versions_max": (1, 10_000),
             "note_versions_max_chars": (1, 1_000_000_000),
             "note_version_max_age_days": (0, 36_500),  # 0 = no age limit
+            "note_completion_history_max": (0, 100_000),  # 0 = keep every round
             "note_trash_retention_days": (0, 36_500),  # 0 = delete at once
             # Calendar limits share one table with their readers.
             **CALENDAR_LIMIT_RANGES,

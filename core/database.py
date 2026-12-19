@@ -2805,6 +2805,31 @@ class NoteVersion(Base):
     digest     = Column(String, nullable=False)
 
 
+class NoteCompletion(Base):
+    """One finished round of a repeat-from-completion note.
+
+    Ticking the last open task of such a note moves its reminder to the next
+    occurrence and unticks the checklist for the next round. This row keeps
+    what was finished: the occurrence's due date (`due_date`), the date the
+    reminder moved to (`next_due_date`), and the checklist as ticked
+    (`tasks`, JSON list of {text, done, indent}). `completed_by` is the
+    account that ticked the last task. Written in the same transaction as the
+    advance and the reset (core.note_completions), so all three land together
+    or not at all.
+    """
+    __tablename__ = "note_completions"
+
+    id            = Column(Integer, primary_key=True, autoincrement=True)
+    note_id       = Column(String, ForeignKey("notes.id", ondelete="CASCADE"), nullable=False, index=True)
+    owner         = Column(String, nullable=True, index=True)
+    completed_at  = Column(DateTime, default=utcnow_naive, nullable=False)
+    completed_by  = Column(String, nullable=True)
+    due_date      = Column(String, nullable=True)
+    next_due_date = Column(String, nullable=True)
+    due_tz        = Column(String, nullable=True)
+    tasks         = Column(Text, nullable=False, default="[]")
+
+
 class CalendarCal(TimestampMixin, Base):
     """A calendar (e.g. 'Personal', 'TimeTree')."""
     __tablename__ = "calendars"

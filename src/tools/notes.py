@@ -850,7 +850,7 @@ async def do_manage_notes(content: str, owner: Optional[str] = None) -> Dict:
             if args.get("due_date") is None:
                 # Ticking the last open task of a repeat-from-completion note
                 # moves its reminder on, in this write's compare-and-swap.
-                complete_repeat(db, note, was_open)
+                complete_repeat(db, note, was_open, by=owner)
             too_big = size_refusal(sized_fields(note), sizes_before)
             if too_big:
                 db.rollback()
@@ -1034,7 +1034,7 @@ async def do_manage_notes(content: str, owner: Optional[str] = None) -> Dict:
                 was_open = tasks_open(note)
                 content, item = toggle_task(content, index)
                 note.content = content
-                complete_repeat(db, note, was_open)
+                next_round = complete_repeat(db, note, was_open, by=owner)
                 if scope is not None:
                     record_agent_edit(note, before, scope.session_id)
                 record_version(db, note, before, SOURCE_AGENT, author=owner, session_id=agent_session_id())
@@ -1051,11 +1051,16 @@ async def do_manage_notes(content: str, owner: Optional[str] = None) -> Dict:
                     return _own({"error": exc.message, "exit_code": 1}, note)
                 db.refresh(note)
                 _remember_version(owner, note)
+                round_text = (f". Every task was done, so this round was saved to the note's completion "
+                              f"history, the checklist was reset and the reminder moved to {next_round}."
+                              if next_round else "")
                 if scope is not None:
                     scope.saw(note)
                     mark = "done" if item["done"] else "undone"
-                    return _own({"response": f"Item '{item['text']}' marked {mark}", "note_id": note.id,
+                    return _own({"response": f"Item '{item['text']}' marked {mark}{round_text}", "note_id": note.id,
                                  "agent_edit": True, "exit_code": 0}, note)
+                mark = "done" if item["done"] else "undone"
+                return _own({"response": f"Item '{item['text']}' marked {mark}{round_text}", "exit_code": 0}, note)
             mark = "done" if item["done"] else "undone"
             return _own({"response": f"Item '{item['text']}' marked {mark}", "exit_code": 0}, note)
 

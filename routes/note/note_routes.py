@@ -11,7 +11,7 @@ import threading
 from collections import OrderedDict
 from typing import Dict, Any, Optional, Sequence, Tuple
 
-from fastapi import APIRouter, Body, HTTPException, Request
+from fastapi import APIRouter, Body, HTTPException, Query, Request
 from fastapi.responses import Response
 from sqlalchemy import case, func, or_
 from pydantic import BaseModel
@@ -1414,7 +1414,7 @@ def setup_note_routes(task_scheduler=None, upload_handler=None):
             if body_write and "due_date" not in supplied:
                 # Ticking the last open task of a repeat-from-completion note
                 # moves its reminder on, in this write's compare-and-swap.
-                complete_repeat(db, note, was_open)
+                complete_repeat(db, note, was_open, by=user)
 
             _refuse_oversize(sized_fields(note), sizes_before)
             _reserve_new_note_uploads(db, user, refs_before, note)
@@ -1485,6 +1485,23 @@ def setup_note_routes(task_scheduler=None, upload_handler=None):
         try:
             note, _caps = _load_note(db, note_id, user, "manage")
             return {"versions": history_views(db, note, user)}
+        finally:
+            db.close()
+
+    @router.get("/{note_id}/completions")
+    def list_note_completions(request: Request, note_id: str, limit: int = Query(50, ge=1, le=1000)):
+        """Finished rounds of a repeat-from-completion note, newest first.
+
+        Each round holds the checklist as it was ticked, the occurrence's due
+        date and the date the reminder moved to (core/note_completions.py).
+        Anyone who can read the note can read its rounds.
+        """
+        user = _owner(request)
+        db = SessionLocal()
+        try:
+            note, _caps = _load_note(db, note_id, user, "read")
+            from core.note_completions import list_completions
+            return {"completions": list_completions(db, note.id, limit=limit)}
         finally:
             db.close()
 
@@ -1666,7 +1683,7 @@ def setup_note_routes(task_scheduler=None, upload_handler=None):
                     note.content, item = toggle_task(note.content, target, body.done if body else None)
                 except IndexError:
                     raise HTTPException(400, f"Item index {index} out of range")
-                complete_repeat(db, note, was_open)
+                complete_repeat(db, note, was_open, by=user)
                 record_version(db, note, before, SOURCE_USER, author=user)
                 return item
 

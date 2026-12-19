@@ -293,6 +293,8 @@ def _purge_notes_owned_by(db, name: str) -> Dict[str, int]:
         )
         from core.note_versions import delete_note_versions
         delete_note_versions(db, owned_ids)
+        from core.note_completions import delete_note_completions
+        delete_note_completions(db, owned_ids)
         # Raw table written by the boot migrations, not an ORM model, and
         # absent on a database that never ran them.
         if inspect(db.connection()).has_table("note_legacy_fields"):
