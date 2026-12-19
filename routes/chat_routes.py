@@ -2906,7 +2906,7 @@ def setup_chat_routes(
                     owned = (Note.owner == owner) if owner else (Note.owner.is_(None) | (Note.owner == ""))
                     by_id = {
                         n.id: n for n in notes_db.query(Note)
-                        .filter(Note.id.in_(context_note_ids), owned)
+                        .filter(Note.id.in_(context_note_ids), owned, Note.deleted_at.is_(None))
                         .all()
                     }
                     selected_notes = [by_id[i] for i in context_note_ids if i in by_id]

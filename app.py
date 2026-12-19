@@ -32,6 +32,7 @@ _WARMUP_REQUEST_TIMEOUT_SECONDS = 5.0
 _MODEL_KEEPALIVE_INTERVAL_SECONDS = 60
 # How often rows without an owner are reassigned to the admin.
 _NULL_OWNER_SWEEP_INTERVAL_SECONDS = 3600
+_NOTE_TRASH_PURGE_INTERVAL_SECONDS = 3600
 # Uvicorn graceful shutdown; override with ODYSSEUS_GRACEFUL_SHUTDOWN_TIMEOUT.
 _DEFAULT_GRACEFUL_SHUTDOWN_SECONDS = 900
 
@@ -1567,6 +1568,19 @@ async def _startup_event():
                 await asyncio.sleep(_NULL_OWNER_SWEEP_INTERVAL_SECONDS)
 
     _startup_tasks.append(asyncio.create_task(_null_owner_sweep_loop()))
+
+    # Notes Trash: remove notes trashed longer than note_trash_retention_days
+    # (core/note_trash.py), at startup and then hourly.
+    async def _note_trash_purge_loop():
+        from core.note_trash import purge_expired
+        while True:
+            try:
+                await asyncio.to_thread(purge_expired)
+            except Exception as e:
+                logger.warning("Notes Trash purge skipped: %s", e)
+            await asyncio.sleep(_NOTE_TRASH_PURGE_INTERVAL_SECONDS)
+
+    _startup_tasks.append(asyncio.create_task(_note_trash_purge_loop()))
 
     # Skills Audit is scheduled per owner by TaskScheduler. Do not also start
     # an ownerless audit here: its sidecar results cannot be read back through

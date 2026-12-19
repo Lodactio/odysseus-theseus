@@ -745,6 +745,7 @@ def _calendar_reminder_for_event(db, owner: str, ev: CalendarEvent) -> dict | No
             Note.source == "calendar",
             Note.title.in_(titles),
             Note.due_date.isnot(None),
+            Note.deleted_at.is_(None),
         )
         .all()
     )

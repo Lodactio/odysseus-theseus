@@ -1067,6 +1067,9 @@ OWNER_SCOPED_SCHEDULED_TABLES = (
     "email_body_preview_cache",
     "email_attachment_metadata_cache",
     "email_folder_state",
+    # Message-ID -> conversation links. Keyed by Message-ID, not UID, so a
+    # UIDVALIDITY change keeps them: re-indexed messages rejoin their thread.
+    "email_thread_ref",
 )
 
 # Caches keyed by IMAP UID. A UID only names a message together with the
@@ -1526,6 +1529,8 @@ def _init_scheduled_db():
         CREATE INDEX IF NOT EXISTS ix_email_message_index_message_id
         ON email_message_index(owner, account_key, message_id)
     """)
+    from src.email_threading import ensure_thread_ref_table
+    ensure_thread_ref_table(conn)
     # Per-folder IMAP sync state. Only UIDVALIDITY today: when it changes the
     # folder's UID-keyed cache rows describe other messages and are dropped
     # (see email_folder_uidvalidity_changed).
@@ -2245,7 +2250,8 @@ def _fetch_sender_thread_context(sender_addr: str,
                                  max_chars_per_email: int = _CONTEXT_MAX_CHARS_PER_EMAIL,
                                  max_attachment_chars: int = _CONTEXT_MAX_ATTACHMENT_CHARS,
                                  account_id: str | None = None,
-                                 owner: str = "") -> str:
+                                 owner: str = "",
+                                 thread_members: list[tuple[str, str]] | None = None) -> str:
     """Pull the last N emails from `sender_addr` (across common folders),
     extract their body snippets + attachment text, and return one formatted
     block for inclusion in an untrusted reference-data message.
@@ -2254,22 +2260,77 @@ def _fetch_sender_thread_context(sender_addr: str,
 
     Used by the AI reply path so a follow-up like "regarding question 3 of the
     document you sent" can actually quote that document instead of pretending.
+
+    ``thread_members`` are (folder, IMAP UID) pairs of the conversation from
+    the thread index, newest first. They are read first, so the user's own
+    replies in Sent are included; the sender history fills what is left.
     """
-    if not sender_addr:
-        return ""
-    sender_addr = sender_addr.strip().lower()
-    if not sender_addr:
+    sender_addr = (sender_addr or "").strip().lower()
+    if not sender_addr and not thread_members:
         return ""
 
     blocks: list[str] = []
     seen_uids: set[tuple[str, str]] = set()  # (folder, uid)
+    seen_mids: set[str] = set()
     if exclude_uid:
         seen_uids.add((exclude_folder or "INBOX", str(exclude_uid)))
+
+    def _add_block(folder: str, uid: str, raw_bytes: bytes) -> None:
+        try:
+            msg = email_mod.message_from_bytes(raw_bytes)
+            mid = (msg.get("Message-ID") or "").strip()
+            if mid and mid in seen_mids:
+                return
+            subj = _decode_header(msg.get("Subject", "(no subject)"))
+            date_hdr = msg.get("Date", "")
+            body_text = (_extract_text(msg) or "").strip()
+            body_text = re.sub(r"\n{3,}", "\n\n", body_text)
+            if len(body_text) > max_chars_per_email:
+                body_text = body_text[:max_chars_per_email].rstrip() + "…"
+            atts_text = _extract_attachment_text(msg, max_chars=max_attachment_chars)
+        except Exception as e:
+            logger.debug(f"sender-thread-context parse fail uid={uid}: {e}")
+            return
+        if not body_text and not atts_text:
+            return
+        if mid:
+            seen_mids.add(mid)
+        lines = [f"— {folder} · {date_hdr} · Subject: {subj}"]
+        if body_text:
+            lines.append(body_text)
+        if atts_text:
+            lines.append(atts_text)
+        blocks.append("\n".join(lines))
 
     conn = None
     try:
         conn = _imap_connect(account_id, owner=owner)
-        for folder in ["INBOX", "Sent", "Archive", "Drafts"]:
+        selected = None
+        for folder, uid in thread_members or []:
+            if len(blocks) >= limit:
+                break
+            uid = str(uid)
+            if (folder, uid) in seen_uids:
+                continue
+            seen_uids.add((folder, uid))
+            try:
+                if folder != selected:
+                    st_sel, _ = conn.select(_q(folder), readonly=True)
+                    if st_sel != "OK":
+                        selected = None
+                        continue
+                    selected = folder
+                st_f, msg_data = conn.uid("FETCH", uid, "(BODY.PEEK[])")
+                raw_bytes = next(
+                    (p[1] for p in (msg_data or []) if isinstance(p, tuple) and len(p) >= 2 and p[1]),
+                    None,
+                ) if st_f == "OK" else None
+            except Exception as e:
+                logger.debug(f"thread-context fetch fail {folder} uid={uid}: {e}")
+                continue
+            if raw_bytes:
+                _add_block(folder, uid, raw_bytes)
+        for folder in (["INBOX", "Sent", "Archive", "Drafts"] if sender_addr else []):
             if len(blocks) >= limit:
                 break
             try:
@@ -2309,32 +2370,10 @@ def _fetch_sender_thread_context(sender_addr: str,
                             break
                     if not raw_bytes:
                         continue
-                    msg = email_mod.message_from_bytes(raw_bytes)
                 except Exception as e:
                     logger.debug(f"sender-thread-context fetch fail uid={uid}: {e}")
                     continue
-
-                try:
-                    subj = _decode_header(msg.get("Subject", "(no subject)"))
-                    date_hdr = msg.get("Date", "")
-                    body_text = (_extract_text(msg) or "").strip()
-                    body_text = re.sub(r"\n{3,}", "\n\n", body_text)
-                    if len(body_text) > max_chars_per_email:
-                        body_text = body_text[:max_chars_per_email].rstrip() + "…"
-                    atts_text = _extract_attachment_text(msg, max_chars=max_attachment_chars)
-                except Exception as e:
-                    logger.debug(f"sender-thread-context parse fail uid={uid}: {e}")
-                    continue
-
-                if not body_text and not atts_text:
-                    continue
-
-                lines = [f"— {folder} · {date_hdr} · Subject: {subj}"]
-                if body_text:
-                    lines.append(body_text)
-                if atts_text:
-                    lines.append(atts_text)
-                blocks.append("\n".join(lines))
+                _add_block(folder, uid, raw_bytes)
     except Exception as e:
         logger.warning(f"sender-thread-context: imap failed: {e}")
     finally:

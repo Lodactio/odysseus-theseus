@@ -209,6 +209,13 @@ Everything below is merged on `dev`. Upstream features are unchanged unless list
 - Email AI (summaries, reply drafts, triage, translation and the agent's email tools) no longer reads hidden email content such as preheaders, invisible or white-on-white text and zero-width characters. How much email text it reads grows with the model's context window. Reply drafts get a configurable `email_reply_max_tokens` budget (default 6144), and a retry is no longer smaller than the first attempt.
 - Scheduled tasks and note history are configurable: how long a task waits while you are chatting (`task_defer_minutes`), how many rounds a scheduled research task runs (`scheduled_research_max_rounds`), and how many versions, characters and days of history a note keeps (`note_versions_max`, `note_versions_max_chars`, `note_version_max_age_days`).
 
+**Built-in app fixes, batch 6a: search, trash, retries, triage and threads**
+- Deleting a note moves it to a Trash for 30 days (`note_trash_retention_days`; 0 deletes at once) with its history and shares kept, and the agent or the API can restore it. There is no Trash view in the Notes window yet.
+- Note search uses a full-text index with relevance ranking and match snippets, and the Notes list poll answers "not modified" without reading every note.
+- Scheduled LLM and research tasks can retry runs that fail with a temporary error (timeout, server error, rate limit) with a doubling delay (`task_retry_max_attempts`, off by default). Deferred runs stay in the history, and run history older than 90 days is pruned (`task_run_retention_days`; 0 keeps everything).
+- Background email scans get tags, spam and calendar events from one model call per message, falling back to separate calls if the answer is incomplete (`email_triage_combined`). Your own messages and saved contacts are never moved to Junk.
+- Mail is grouped into conversations by Message-ID, References and In-Reply-To across folders, so replies in Sent join their thread. The mail list API reports `thread_id` and `thread_size`, `GET /api/email/thread` returns a whole conversation, and AI reply drafts read the conversation's earlier messages. There is no threaded list view yet.
+
 **Behaviour changes to know when switching from upstream**
 - The fallback context window for models that report none is 32,768 tokens instead of 128,000. Raise "Context window when unknown" in Settings if your unreported models are larger.
 - Short calls and agent runs get more output room than before.
@@ -216,6 +223,7 @@ Everything below is merged on `dev`. Upstream features are unchanged unless list
 - `api_call` and `app_api` count as admin calls, so after untrusted content they ask for approval on every call, including reads.
 - Note tag filters ignore ASCII case on SQLite, so `label=Work` also matches `work`.
 - A built-in scheduled task that you delete comes back at the next restart rather than on the next page load.
+- Deleted notes go to a Trash and are purged after 30 days rather than deleted at once. Set `note_trash_retention_days` to 0 for the old behaviour.
 - Existing weekly and daily scheduled tasks keep their old UTC timing until you edit and save them; after that they run in your browser's time zone, which can move their next run.
 
 > Maintainers: update this section in any PR that adds or changes user-facing behaviour, and list only what is merged.

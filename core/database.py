@@ -975,6 +975,13 @@ class TaskRun(Base):
     # webhook, event and chained runs. Unique per task, so two scheduler
     # processes cannot both run (or both mark missed) the same slot.
     scheduled_for = Column(DateTime, nullable=True)
+    # Which try of the same slot this run is, from 1 (src/task_retry.py).
+    # NULL on rows written before the column existed: read as 1.
+    attempt = Column(Integer, nullable=True, default=1)
+    # Set when this run will be tried again (a transient failure with retries
+    # left, or a deferral): the time of that next try. The next claimed run of
+    # the task continues the attempt count from here.
+    retry_at = Column(DateTime, nullable=True)
 
     task = relationship("ScheduledTask", backref=backref("runs", cascade="all, delete-orphan",
                         order_by="TaskRun.started_at.desc()"))
@@ -2704,6 +2711,9 @@ class Note(TimestampMixin, Base):
     # items as stored, plus a digest of what the agent wrote), so the owner
     # can undo it while nobody has changed the note since.
     agent_undo        = Column(Text, nullable=True)
+    # When the note went to the Trash (core/note_trash.py); None for a live
+    # note. Trashed notes are hidden everywhere until restored or purged.
+    deleted_at        = Column(DateTime, nullable=True, index=True)
 
 
 class NoteShare(TimestampMixin, Base):
@@ -3143,6 +3153,18 @@ def _migrate_add_task_run_slot_column():
         ))
 
 
+def _migrate_add_task_run_retry_columns():
+    """Add TaskRun.attempt and TaskRun.retry_at. Existing rows stay NULL."""
+    from sqlalchemy import inspect
+    with engine.begin() as conn:
+        columns = {column["name"] for column in inspect(conn).get_columns("task_runs")}
+        if "attempt" not in columns:
+            conn.execute(text("ALTER TABLE task_runs ADD COLUMN attempt INTEGER"))
+        if "retry_at" not in columns:
+            column_type = "TIMESTAMP" if conn.dialect.name == "postgresql" else "DATETIME"
+            conn.execute(text(f"ALTER TABLE task_runs ADD COLUMN retry_at {column_type}"))
+
+
 def init_db():
     """
     Initialize the database by creating all tables.
@@ -3235,6 +3257,7 @@ def init_db():
     _migrate_add_task_authority_column()
     _migrate_add_task_timezone_column()
     _migrate_add_task_run_slot_column()
+    _migrate_add_task_run_retry_columns()
     _migrate_add_disabled_tools()
     _migrate_add_mcp_oauth_tokens_column()
     _migrate_add_task_v2_columns()
@@ -3255,7 +3278,9 @@ def init_db():
     _migrate_add_calendar_recurrence_exdates()
     _migrate_add_calendar_tzid()
     _migrate_add_note_gallery_id()
+    _migrate_add_note_deleted_at()
     _migrate_chat_messages_fts()
+    _migrate_notes_fts()
     _migrate_encrypt_email_passwords()
     _migrate_encrypt_signatures()
     _migrate_encrypt_endpoint_keys()
@@ -3384,6 +3409,36 @@ def _migrate_chat_messages_fts():
             conn.close()
         except Exception:
             pass
+
+
+def _migrate_add_note_deleted_at():
+    """Add notes.deleted_at, the Trash marker (core/note_trash.py)."""
+    try:
+        with engine.begin() as conn:
+            if _migration_add_columns(conn, "notes", {"deleted_at": "TIMESTAMP"}):
+                conn.execute(text("CREATE INDEX IF NOT EXISTS ix_notes_deleted_at ON notes (deleted_at)"))
+    except Exception as e:
+        logging.getLogger(__name__).warning(f"notes deleted_at migration failed: {e}")
+
+
+def _migrate_notes_fts():
+    """Create and backfill the notes full-text index for SQLite (core/note_search.py)."""
+    if not DATABASE_URL.startswith("sqlite"):
+        return
+    db_path = DATABASE_URL.replace("sqlite:///", "")
+    if db_path == ":memory:" or not os.path.exists(db_path):
+        return
+    conn = None
+    try:
+        from core.note_search import install_notes_fts
+        conn = sqlite3.connect(db_path)
+        if install_notes_fts(conn):
+            conn.commit()
+    except Exception as e:
+        logging.getLogger(__name__).warning(f"notes FTS migration failed: {e}")
+    finally:
+        if conn is not None:
+            conn.close()
 
 
 def _scrub_legacy_chat_message_fts_media(conn) -> None:

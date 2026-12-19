@@ -13,9 +13,10 @@ from typing import Dict, Any, Optional, Sequence, Tuple
 
 from fastapi import APIRouter, Body, HTTPException, Request
 from fastapi.responses import Response
+from sqlalchemy import func
 from pydantic import BaseModel
 
-from core.database import SessionLocal, Note
+from core.database import SessionLocal, Note, NoteShare, NoteVersion
 from core.note_writes import (
     NOTE_BODY_CONFLICT,
     NOTE_WRITE_ATTEMPTS,
@@ -36,12 +37,12 @@ from core.note_writes import (
 from core import notes_sharing as sharing
 from core.note_agent_scope import UNDO_FIELDS, agent_edit_view, parse_undo, snapshot, undo_available
 from core.note_tags import filter_by_tag
+from core import note_trash
 from core.note_reminders import valid_zone
 from core.note_versions import (
     SOURCE_RESTORE,
     SOURCE_USER,
     apply_version,
-    delete_note_versions,
     get_version,
     history_views,
     record_version,
@@ -355,21 +356,40 @@ def _note_conflict(db, note: Note, user: Optional[str], message: str = NOTE_BODY
     return HTTPException(409, detail={"message": message, "note": _note_dict_for(db, note, user)})
 
 
-def _conditional_json(request: Request, payload: Dict[str, Any]) -> Response:
-    """A JSON response with a strong ETag over its exact body.
+# Changes on every restart, so a client never keeps a list cached across an
+# upgrade that changed the payload's shape.
+_LIST_TAG_BOOT = uuid.uuid4().hex
 
-    The Notes panel re-reads the list every few seconds; when nothing it
-    would see has changed, it gets a 304 with no body instead of the list.
-    The tag is computed from the bytes sent, so any change a reader would
-    see (an edit, a deleted note, a share added or removed) changes it.
+
+def _list_tag(db, user: Optional[str], queries: Sequence[Any], params: Sequence[Any]) -> str:
+    """An ETag for the notes list, from aggregates alone (no note is loaded).
+
+    Every change a reader of the list could see moves one of them: an edit,
+    pin, archive, reorder, trash or restore moves the note's `updated_at`
+    (the column's onupdate); a note leaving the list lowers the count; a
+    share added, changed or removed moves the shares' count or newest
+    `updated_at`; a new version moves the versions' count or newest id.
     """
-    body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-    etag = '"' + hashlib.sha256(body).hexdigest()[:32] + '"'
-    headers = {"ETag": etag, "Cache-Control": "private, no-cache"}
+    parts: list = [_LIST_TAG_BOOT, user or "", *params]
+    id_queries = []
+    for q in queries:
+        count, newest = q.with_entities(func.count(Note.id), func.max(Note.updated_at)).order_by(None).one()
+        parts += [count, newest.isoformat() if newest else None]
+        id_queries.append(q.with_entities(Note.id).order_by(None))
+    ids = id_queries[0].union(*id_queries[1:]) if len(id_queries) > 1 else id_queries[0]
+    ids = ids.subquery()
+    share_count, share_newest = (db.query(func.count(NoteShare.id), func.max(NoteShare.updated_at))
+                                 .filter(NoteShare.note_id.in_(db.query(ids.c[0]))).one())
+    version_count, version_newest = (db.query(func.count(NoteVersion.id), func.max(NoteVersion.id))
+                                     .filter(NoteVersion.note_id.in_(db.query(ids.c[0]))).one())
+    parts += [share_count, share_newest.isoformat() if share_newest else None, version_count, version_newest]
+    digest = hashlib.sha256(json.dumps(parts, default=str).encode("utf-8")).hexdigest()[:32]
+    return '"' + digest + '"'
+
+
+def _tag_matches(request: Request, etag: str) -> bool:
     sent = request.headers.get("if-none-match", "")
-    if etag in [tag.strip().removeprefix("W/") for tag in sent.split(",")]:
-        return Response(status_code=304, headers=headers)
-    return Response(content=body, media_type="application/json", headers=headers)
+    return etag in [tag.strip().removeprefix("W/") for tag in sent.split(",")]
 
 
 def _fold_legacy_columns(note: Note) -> None:
@@ -1040,7 +1060,7 @@ def setup_note_routes(task_scheduler=None, upload_handler=None):
         user = _owner(request)
         db = SessionLocal()
         try:
-            q = db.query(Note)
+            q = db.query(Note).filter(note_trash.live_note())
             if user is not None:
                 q = q.filter(Note.owner == user)
             if archived is not None:
@@ -1048,16 +1068,24 @@ def setup_note_routes(task_scheduler=None, upload_handler=None):
             else:
                 q = q.filter(Note.archived == False)
             q = filter_by_tag(q, Note.label, label)
+            # Notes shared with me follow, in the active view only: archiving
+            # is the owner's filing, not something a collaborator browses.
+            sq = None
+            if user is not None and archived is not True:
+                sq = sharing.shared_with_me_query(db, user).filter(Note.archived == False)  # noqa: E712
+                sq = filter_by_tag(sq, Note.label, label)
+            # The poll re-reads this every few seconds: answer 304 from
+            # aggregates before loading any note when nothing changed.
+            etag = _list_tag(db, user, [q] if sq is None else [q, sq], [archived, label])
+            headers = {"ETag": etag, "Cache-Control": "private, no-cache"}
+            if _tag_matches(request, etag):
+                return Response(status_code=304, headers=headers)
             # Archived view: most recently archived first. Active view: pin + manual order.
             if archived is True:
                 notes = q.order_by(Note.updated_at.desc()).all()
             else:
                 notes = q.order_by(Note.pinned.desc(), Note.sort_order.asc(), Note.updated_at.desc()).all()
-            # Notes shared with me follow, in the active view only: archiving
-            # is the owner's filing, not something a collaborator browses.
-            if user is not None and archived is not True:
-                sq = sharing.shared_with_me_query(db, user).filter(Note.archived == False)  # noqa: E712
-                sq = filter_by_tag(sq, Note.label, label)
+            if sq is not None:
                 notes += sq.order_by(Note.updated_at.desc()).all()
             grants = sharing.shares_by_note(db, [n.id for n in notes])
             counts = version_counts(db, [n.id for n in notes])
@@ -1067,7 +1095,8 @@ def setup_note_routes(task_scheduler=None, upload_handler=None):
             }
         finally:
             db.close()
-        return _conditional_json(request, payload)
+        body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        return Response(content=body, media_type="application/json", headers=headers)
 
     # --- CREATE ---
     @router.post("")
@@ -1135,6 +1164,27 @@ def setup_note_routes(task_scheduler=None, upload_handler=None):
         return {"users": [{"username": n} for n in sorted(names) if n != user], "directory": True}
 
     # --- GET ONE ---
+    # --- TRASH ---
+    @router.get("/trash")
+    def list_trash(request: Request):
+        """The caller's trashed notes, most recently trashed first."""
+        user = _owner(request)
+        db = SessionLocal()
+        try:
+            q = db.query(Note).filter(Note.deleted_at.isnot(None))
+            if user is not None:
+                q = q.filter(Note.owner == user)
+            notes = q.order_by(Note.deleted_at.desc()).all()
+            grants = sharing.shares_by_note(db, [n.id for n in notes])
+            out = []
+            for n in notes:
+                data = _note_to_dict(n, user, grants.get(n.id))
+                data["deleted_at"] = n.deleted_at.isoformat() if n.deleted_at else None
+                out.append(data)
+            return {"notes": out, "retention_days": note_trash.retention_days(), "me": user}
+        finally:
+            db.close()
+
     @router.get("/{note_id}")
     def get_note(request: Request, note_id: str):
         user = _owner(request)
@@ -1429,9 +1479,48 @@ def setup_note_routes(task_scheduler=None, upload_handler=None):
             # Owner only. A collaborator leaves through DELETE /{id}/share/{me}.
             note, _caps = _load_note(db, note_id, user, "manage")
             _lease(leases, request, db, user, owner_name=note.owner)
-            sharing.delete_note_shares(db, note.id)
-            delete_note_versions(db, [note.id])
-            db.delete(note)
+            # To the Trash, or gone at once when the retention is 0.
+            trashed = note_trash.trash_note(db, note)
+            _check_active_user_pre_commit(request, user, db_session=db, owner_name=getattr(note, "owner", None))
+            return {"ok": True, "trashed": trashed}
+        finally:
+            leases.close()
+            db.close()
+
+    def _load_trashed(db, note_id: str, user: Optional[str]) -> Note:
+        """A note in the caller's Trash; 404 for anything else (only the owner sees it)."""
+        note = db.query(Note).filter(Note.id == note_id, Note.deleted_at.isnot(None)).first()
+        if note is None or not sharing.is_owner(user, note):
+            raise HTTPException(404, "Note not found in the Trash")
+        return note
+
+    # --- RESTORE FROM THE TRASH ---
+    @router.post("/{note_id}/restore")
+    def restore_trashed_note(request: Request, note_id: str):
+        user = _owner(request)
+        db = SessionLocal()
+        leases = contextlib.ExitStack()
+        try:
+            note = _load_trashed(db, note_id, user)
+            _lease(leases, request, db, user, owner_name=note.owner)
+            note_trash.restore_note(note)
+            _check_active_user_pre_commit(request, user, db_session=db, owner_name=getattr(note, "owner", None))
+            db.refresh(note)
+            return _note_dict_for(db, note, user)
+        finally:
+            leases.close()
+            db.close()
+
+    # --- DELETE FOR GOOD (from the Trash) ---
+    @router.delete("/{note_id}/purge")
+    def purge_trashed_note(request: Request, note_id: str):
+        user = _owner(request)
+        db = SessionLocal()
+        leases = contextlib.ExitStack()
+        try:
+            note = _load_trashed(db, note_id, user)
+            _lease(leases, request, db, user, owner_name=note.owner)
+            note_trash.purge_note(db, note)
             _check_active_user_pre_commit(request, user, db_session=db, owner_name=getattr(note, "owner", None))
             return {"ok": True}
         finally:
@@ -1728,7 +1817,7 @@ def setup_note_routes(task_scheduler=None, upload_handler=None):
         else:
             db = SessionLocal()
             try:
-                note = db.query(Note).filter(Note.id == note_id).first()
+                note = db.query(Note).filter(Note.id == note_id, note_trash.live_note()).first()
                 if not note:
                     raise HTTPException(404, "Note not found")
                 if caller is not None and note.owner != caller:
@@ -1771,7 +1860,7 @@ def setup_note_routes(task_scheduler=None, upload_handler=None):
             # Each query below autoflushes the previous note's new order.
             _lease(leases, request, db, user)
             for i, nid in enumerate(ids):
-                q = db.query(Note).filter(Note.id == nid)
+                q = db.query(Note).filter(Note.id == nid, note_trash.live_note())
                 if user is not None:
                     if _allow_null:
                         q = q.filter((Note.owner == user) | (Note.owner == None))  # noqa: E711
