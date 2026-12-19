@@ -63,7 +63,7 @@ import { autoTitleFromContent } from '../documentActions.js';
 let _animationCancel = null;
 
 function lineDiff(oldText, newText) {
-    const raw = diffLines(oldText, newText, { maxCells: 500000 });
+    const raw = diffLines(oldText, newText);
     if (!raw) return null;
     return raw.map(e => ({
       type: e.type === 'equal' ? 'same' : (e.type === 'insert' ? 'add' : 'del'),

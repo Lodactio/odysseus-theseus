@@ -64,6 +64,8 @@ Vendored in `static/lib/` and served directly:
 | [KaTeX](https://github.com/KaTeX/KaTeX) v0.16.22 (`katex/katex.min.{js,css}` + `katex/fonts/*.woff2`) | Math typesetting | MIT ([`licenses/KaTeX-MIT-LICENSE.txt`](licenses/KaTeX-MIT-LICENSE.txt)) |
 | [Mermaid](https://github.com/mermaid-js/mermaid) v11.16.1 (`mermaid.min.js`) | Diagrams from text | MIT ([`licenses/Mermaid-MIT-LICENSE.txt`](licenses/Mermaid-MIT-LICENSE.txt)) |
 | [DOMPurify](https://github.com/cure53/DOMPurify) v3.5.1 (`dompurify/purify.es.mjs`) | HTML sanitization | Apache-2.0 OR MPL-2.0 (used under Apache-2.0; [`licenses/DOMPurify-Apache-2.0.txt`](licenses/DOMPurify-Apache-2.0.txt)) |
+| [jsdiff](https://github.com/kpdecker/jsdiff) v9.0.0 (`diff.min.js`) | Document diff review and version summaries | BSD-3-Clause ([`licenses/jsdiff-BSD-3-Clause.txt`](licenses/jsdiff-BSD-3-Clause.txt)) |
+| [Papa Parse](https://github.com/mholt/PapaParse) v5.7.2 (`papaparse.min.js`) | CSV table view parsing | MIT ([`licenses/PapaParse-MIT-LICENSE.txt`](licenses/PapaParse-MIT-LICENSE.txt)) |
 
 KaTeX and Mermaid are loaded on first use by `static/js/markdown.js` rather than
 from `index.html`, so a session that renders no math and no diagram never fetches
@@ -122,6 +124,7 @@ Core (`requirements.txt`) and optional (`requirements-optional.txt`):
 | markdown | BSD-3-Clause |
 | icalendar | BSD-2-Clause |
 | caldav | GPL-3.0-or-later OR Apache-2.0 (dual; used under Apache-2.0) |
+| recurring-ical-events | LGPL-3.0-or-later (unmodified library) |
 | cryptography | Apache-2.0 / BSD-3-Clause |
 | bcrypt | Apache-2.0 |
 | MCP (Model Context Protocol SDK) | MIT |
@@ -131,6 +134,7 @@ Core (`requirements.txt`) and optional (`requirements-optional.txt`):
 | pytest / pytest-asyncio | MIT / Apache-2.0 |
 | duckduckgo-search (optional) | MIT |
 | markitdown (optional — Office/EPUB text extraction) | MIT |
+| python-mammoth (optional — Word import with images) | BSD-2-Clause |
 | **PyMuPDF** *(optional — form-filling only)* | **AGPL-3.0** — see note below |
 
 ## Companion services (interoperated with, not bundled)
@@ -165,6 +169,9 @@ concerns from earlier are resolved:
   deployment (Artifex also sells a commercial PyMuPDF license that lifts this).
 - **`caldav`** (Python lib) is **dual-licensed GPL-3.0-or-later OR Apache-2.0**.
   Odysseus uses it under **Apache-2.0**, which is permissive and MIT-compatible.
+- **`recurring-ical-events`** is **LGPL-3.0-or-later**. Odysseus imports it
+  unmodified as a separately installed library (it is also a dependency of
+  `caldav`), which the LGPL permits without relicensing the core.
 - **`dompurify`** (vendored frontend library) is **dual-licensed MPL-2.0 OR Apache-2.0**.
   Odysseus uses it under **Apache-2.0**, which is permissive and MIT-compatible.
 - **`markitdown`** (Microsoft) is **MIT** and used only as an *optional* dependency for Office/EPUB text

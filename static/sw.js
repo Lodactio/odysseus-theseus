@@ -7,7 +7,7 @@
 //   - Other static assets (images/fonts/libs): cache-first with bg refresh.
 //   - API / non-GET: never cached.
 // Bump CACHE_NAME when the precache list, precached assets or SW logic changes.
-const CACHE_NAME = 'odysseus-v1202-pr40-editor-precache';
+const CACHE_NAME = 'odysseus-v1203-pr40-editor-precache';
 
 // KaTeX resolves these from its own stylesheet, so caching the CSS without them
 // gives offline math fallback glyphs instead of proper typesetting.
@@ -96,6 +96,9 @@ const PRECACHE = [
   '/static/js/document/application/persistence.js',
   '/static/js/document/application/documentSession.js',
   '/static/js/document/domain/documentKinds.js',
+  '/static/js/document/domain/textDiff.js',
+  '/static/js/document/domain/csvDocument.js',
+  '/static/js/document/ui/vendorLibraries.js',
   '/static/js/document/domain/emailMessage.js',
   '/static/js/document/domain/richTextRules.js',
   '/static/js/document/domain/markdownVisualCodec.js',
@@ -319,6 +322,8 @@ const PRECACHE = [
   '/static/js/section-management.js',
   '/static/lib/dompurify/purify.es.mjs',
   '/static/lib/highlight.min.js',
+  '/static/lib/diff.min.js',
+  '/static/lib/papaparse.min.js',
   // Math turns up in ordinary answers and KaTeX is small, so precaching it and
   // its fonts keeps formulas typeset offline. Mermaid is deliberately NOT
   // precached: at 3.5 MB it would re-download on every CACHE_NAME bump, a poor

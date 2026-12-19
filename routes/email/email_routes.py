@@ -37,7 +37,6 @@ from email.message import EmailMessage
 from email import policy as email_policy
 
 from email.mime.text import MIMEText
-from email.mime.multipart import MIMEMultipart
 
 from starlette.concurrency import run_in_threadpool
 from fastapi import APIRouter, Query, UploadFile, File, BackgroundTasks, HTTPException, Depends, Request, Response
@@ -50,6 +49,13 @@ from src.path_confinement import confine
 from src.llm_core import llm_call_async
 from src.prompt_security import UNTRUSTED_CONTEXT_POLICY, untrusted_context_message
 from src.email_reply_stream import email_reply_temperature
+from src.email_mime import (
+    attachment_content_id as _mime_attachment_content_id,
+    attachment_parts as _mime_attachment_parts,
+    attachment_payload as _mime_attachment_payload,
+    build_outbound as _mime_build_outbound,
+)
+from src.email_imap_search import search_terms as _imap_search_terms
 from src.upload_limits import read_upload_limited, EMAIL_COMPOSE_UPLOAD_MAX_BYTES
 
 from .email_helpers import (
@@ -58,7 +64,7 @@ from .email_helpers import (
     require_email_read, require_email_draft, require_email_send,
     _assert_owns_account,
     _account_visible_to_owner,
-    _q, _confine_compose_upload_path, _attach_compose_uploads, _cleanup_compose_uploads,
+    _q, _confine_compose_upload_path, _compose_upload_attachments, _cleanup_compose_uploads,
     _load_settings, _save_settings, _get_email_config,
     _send_smtp_message, _smtp_security_mode,
     _IMAP_TIMEOUT_SECONDS, _open_imap_connection,
@@ -1258,21 +1264,45 @@ def _imap_or_many(keys: list[str]) -> str:
     return expr
 
 
-def _email_imap_search_criteria(query: str) -> str:
-    terms = _email_search_terms(query)
+# Search both sides of the conversation, plus subject and body. The older
+# route only searched FROM/SUBJECT/TEXT, so recipient searches and many
+# sent-message searches felt broken. Some providers do not include MIME part
+# headers in TEXT searches. Explicitly search both standard filename-bearing
+# MIME headers so attachment-name lookup works even when the body does not
+# mention it.
+_EMAIL_IMAP_SEARCH_KEYS = (
+    "FROM", "TO", "CC", "SUBJECT", "TEXT",
+    "HEADER Content-Disposition", "HEADER Content-Type",
+)
+
+
+def _email_imap_criteria_for_terms(terms: list[str]) -> str:
     if not terms:
         return "ALL"
     term_exprs = []
     for term in terms:
         q = _imap_search_quote(term)
-        # Search both sides of the conversation, plus subject and body. The
-        # older route only searched FROM/SUBJECT/TEXT, so recipient searches
-        # and many sent-message searches felt broken.
-        # Some providers do not include MIME part headers in TEXT searches.
-        # Explicitly search both standard filename-bearing MIME headers so
-        # attachment-name lookup works even when the body does not mention it.
-        term_exprs.append(f"({_imap_or_many([f'FROM {q}', f'TO {q}', f'CC {q}', f'SUBJECT {q}', f'TEXT {q}', f'HEADER Content-Disposition {q}', f'HEADER Content-Type {q}'])})")
+        term_exprs.append(f"({_imap_or_many([f'{key} {q}' for key in _EMAIL_IMAP_SEARCH_KEYS])})")
     return "(" + " ".join(term_exprs) + ")"
+
+
+def _email_imap_search_criteria(query: str) -> str:
+    return _email_imap_criteria_for_terms(_email_search_terms(query))
+
+
+def _email_imap_search(conn, query: str):
+    """UID SEARCH for the reader's search box. Non-ASCII terms are sent as
+    UTF-8 literals (Gmail: one X-GM-RAW search); ASCII queries are unchanged."""
+    terms = _email_search_terms(query)
+    if not terms:
+        return _imap_uid_search(conn, "ALL")
+    return _imap_search_terms(
+        conn,
+        terms,
+        keys=_EMAIL_IMAP_SEARCH_KEYS,
+        ascii_criteria=_email_imap_criteria_for_terms,
+        gmail_raw=query,
+    )
 
 
 def _email_index_upsert(owner: str, account_id: str | None, folder: str, emails: list[dict]):
@@ -3762,9 +3792,7 @@ def setup_email_routes():
                     with _LIST_CACHE_LOCK:
                         index_generation = _LIST_CACHE_GENERATION[0]
 
-                search_cmd = _email_imap_search_criteria(q)
-
-                status, data = _imap_uid_search(conn, search_cmd)
+                status, data = _email_imap_search(conn, q)
                 if status != "OK" or not data[0]:
                     if indexed_response and indexed_response.get("emails"):
                         indexed_response["fallback"] = True
@@ -4920,18 +4948,9 @@ def setup_email_routes():
                 raise HTTPException(status_code=404, detail="Email not found")
             raw = msg_data[0][1]
             msg = email_mod.message_from_bytes(raw)
-            idx = 0
-            for part in msg.walk():
-                cd = part.get_content_disposition()
+            for idx, part in enumerate(_mime_attachment_parts(msg)):
                 ct = part.get_content_type()
-                is_attached_email = ct == "message/rfc822" and (cd == "attachment" or part.get_filename())
-                if part.is_multipart() and not is_attached_email:
-                    continue
-                if ct in ("text/plain", "text/html") and cd != "attachment":
-                    continue
-                content_id = (part.get("Content-ID") or "").strip().strip("<>")
-                if content_id != want:
-                    idx += 1
+                if _mime_attachment_content_id(part) != want:
                     continue
                 if not ct.lower().startswith("image/"):
                     raise HTTPException(status_code=415, detail="Content-ID is not an image")
@@ -5244,27 +5263,10 @@ def setup_email_routes():
             # ── Attached email (.eml / message/rfc822) ────────────────
             if ext == ".eml":
                 def _attachment_bytes_from_msg():
-                    if not msg.is_multipart():
+                    parts = _mime_attachment_parts(msg)
+                    if not 0 <= index < len(parts):
                         return b""
-                    idx = 0
-                    for part in msg.walk():
-                        cd = part.get_content_disposition()
-                        ct = part.get_content_type()
-                        is_attached_email = ct == "message/rfc822" and (cd == "attachment" or part.get_filename())
-                        if part.is_multipart() and not is_attached_email:
-                            continue
-                        if ct in ("text/plain", "text/html") and cd != "attachment":
-                            continue
-                        if idx == index:
-                            payload = part.get_payload(decode=True)
-                            if payload is None and ct == "message/rfc822":
-                                try:
-                                    payload = part.as_bytes()
-                                except Exception:
-                                    payload = b""
-                            return payload or b""
-                        idx += 1
-                    return b""
+                    return _mime_attachment_payload(parts[index]) or b""
 
                 try:
                     content = _attached_email_markdown(_attachment_bytes_from_msg())
@@ -6034,35 +6036,24 @@ def setup_email_routes():
         someone else's SMTP creds + From-address.
         """
         cfg = _resolve_send_config(account_id, owner=owner)
-        has_atts = bool(attachments)
-        if has_atts:
-            outer = MIMEMultipart("mixed")
-            body_container = MIMEMultipart("alternative")
-        else:
-            outer = MIMEMultipart("alternative")
-            body_container = outer
-
         to = _normalize_addr_field(to or "")
         cc = _normalize_addr_field(cc or "")
         bcc = _normalize_addr_field(bcc or "")
-        outer["From"] = email.utils.formataddr((cfg.get("display_name") or "", cfg["from_address"]))
-        outer["To"] = to
-        if cc:
-            outer["Cc"] = cc
-        outer["Subject"] = subject or ""
-        outer["Date"] = datetime.utcnow().strftime("%a, %d %b %Y %H:%M:%S +0000")
+        outer = _mime_build_outbound(
+            from_header=(cfg.get("display_name") or "", cfg["from_address"]),
+            to=to,
+            cc=cc,
+            subject=subject or "",
+            date=datetime.utcnow().strftime("%a, %d %b %Y %H:%M:%S +0000"),
+            text=body or "",
+            html_body=_md_to_email_html(body or ""),
+            attachments=_compose_upload_attachments(attachments),
+        )
         _apply_odysseus_headers(outer, odysseus_kind or "scheduled", odysseus_ref)
         if in_reply_to:
             outer["In-Reply-To"] = in_reply_to
         if references:
             outer["References"] = references
-
-        body_container.attach(MIMEText(body or "", "plain", "utf-8"))
-        body_container.attach(MIMEText(_md_to_email_html(body or ""), "html", "utf-8"))
-
-        if has_atts:
-            outer.attach(body_container)
-            _attach_compose_uploads(outer, attachments)
 
         recipients = _envelope_recipients(to, cc, bcc)
 
@@ -6321,22 +6312,27 @@ def setup_email_routes():
             req.subject,
             req.attachments,
         )
-        if has_attachments:
-            outer = MIMEMultipart("mixed")
-            body_container = MIMEMultipart("alternative")
-        else:
-            outer = MIMEMultipart("alternative")
-            body_container = outer
-
         req.to = _normalize_addr_field(req.to or "")
         req.cc = _normalize_addr_field(req.cc or "")
         req.bcc = _normalize_addr_field(req.bcc or "")
-        outer["From"] = email.utils.formataddr((cfg.get("display_name") or "", cfg["from_address"]))
-        outer["To"] = req.to
-        if req.cc:
-            outer["Cc"] = req.cc
-        outer["Subject"] = req.subject
-        outer["Date"] = datetime.utcnow().strftime("%a, %d %b %Y %H:%M:%S +0000")
+        # Plain + HTML body. Escape user content so a `<script>` or
+        # `<img onerror=...>` paste in compose doesn't end up as live HTML
+        # in the recipient's MUA. HTML part: prefer the WYSIWYG composer's
+        # HTML (sanitized via allowlist); otherwise render the markdown body.
+        # Both routes escape untrusted text, so neither can introduce live
+        # script/handlers.
+        _html_part = (_sanitize_email_html(req.body_html) if req.body_html else None) \
+            or _md_to_email_html(req.body)
+        outer = _mime_build_outbound(
+            from_header=(cfg.get("display_name") or "", cfg["from_address"]),
+            to=req.to,
+            cc=req.cc,
+            subject=req.subject,
+            date=datetime.utcnow().strftime("%a, %d %b %Y %H:%M:%S +0000"),
+            text=req.body,
+            html_body=_html_part,
+            attachments=_compose_upload_attachments(req.attachments) if has_attachments else (),
+        )
         # Use a real domain in the Message-ID.  Some receiving providers accept
         # SMTP delivery but silently discard messages carrying the local-only
         # ``odysseus.local`` domain.
@@ -6349,21 +6345,6 @@ def setup_email_routes():
             outer["References"] = req.references
         if req.odysseus_kind:
             _apply_odysseus_headers(outer, req.odysseus_kind)
-
-        # Plain + HTML body. Escape user content so a `<script>` or
-        # `<img onerror=...>` paste in compose doesn't end up as live HTML
-        # in the recipient's MUA.
-        body_container.attach(MIMEText(req.body, "plain", "utf-8"))
-        # HTML part: prefer the WYSIWYG composer's HTML (sanitized via allowlist);
-        # otherwise render the markdown body. Both routes escape untrusted text,
-        # so neither can introduce live script/handlers.
-        _html_part = (_sanitize_email_html(req.body_html) if req.body_html else None) \
-            or _md_to_email_html(req.body)
-        body_container.attach(MIMEText(_html_part, "html", "utf-8"))
-
-        if has_attachments:
-            outer.attach(body_container)
-            _attach_compose_uploads(outer, req.attachments)
 
         # Build recipient list (parse the address grammar so display names with
         # commas don't get split into broken envelope addresses)
@@ -6382,7 +6363,7 @@ def setup_email_routes():
         _to_label = req.to
         _subject = req.subject
         _atts = list(req.attachments or [])
-        _message_id = outer["Message-ID"]
+        _message_id = str(outer["Message-ID"])
 
         _account_id = cfg.get("account_id") or req.account_id  # capture for the IMAP append in the closure
         _in_reply_to = (req.in_reply_to or "").strip()
@@ -6544,29 +6525,21 @@ def setup_email_routes():
         cfg = _get_email_config(req.account_id, owner=owner)
 
         # Multipart plain+HTML when the WYSIWYG composer supplied HTML, so a
-        # reopened draft keeps its formatting; plain MIMEText otherwise.
+        # reopened draft keeps its formatting; plain text otherwise.
         # Wrap that alternative part in mixed when staged attachments are
         # present so recovery does not silently lose the files.
         _draft_html = _sanitize_email_html(req.body_html) if req.body_html else None
-        _draft_has_attachments = bool(req.attachments)
-        if _draft_html:
-            body_container = MIMEMultipart("alternative")
-            body_container.attach(MIMEText(req.body, "plain", "utf-8"))
-            body_container.attach(MIMEText(_draft_html, "html", "utf-8"))
-        else:
-            body_container = MIMEText(req.body, "plain", "utf-8")
-        msg = MIMEMultipart("mixed") if _draft_has_attachments else body_container
-        if _draft_has_attachments:
-            msg.attach(body_container)
-            _attach_compose_uploads(msg, req.attachments)
-        msg["From"] = email.utils.formataddr((cfg.get("display_name") or "", cfg["from_address"]))
-        msg["To"] = req.to
-        if req.cc:
-            msg["Cc"] = req.cc
-        if req.bcc:
-            msg["Bcc"] = req.bcc
-        msg["Subject"] = req.subject
-        msg["Date"] = datetime.utcnow().strftime("%a, %d %b %Y %H:%M:%S +0000")
+        msg = _mime_build_outbound(
+            from_header=(cfg.get("display_name") or "", cfg["from_address"]),
+            to=req.to,
+            cc=req.cc,
+            bcc=req.bcc,
+            subject=req.subject,
+            date=datetime.utcnow().strftime("%a, %d %b %Y %H:%M:%S +0000"),
+            text=req.body,
+            html_body=_draft_html or None,
+            attachments=_compose_upload_attachments(req.attachments) if req.attachments else (),
+        )
 
         if req.in_reply_to:
             msg["In-Reply-To"] = req.in_reply_to

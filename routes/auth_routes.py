@@ -1467,6 +1467,7 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
             "handoff_max_tokens": (1000, 1_000_000),
             "savepoint_keep_per_session": (1, 10000),
             "savepoint_git_timeout_seconds": (1, 3600),
+            "document_conversion_timeout_seconds": (5, 3600),
             "db_migration_backups_keep": (0, 100),
         }
         _FLOAT_RANGES = {

@@ -31,6 +31,7 @@
     "tests/notesSharing.test.mjs",
     "tests/notesWindowRoute.test.mjs",
     "tests/notesWindowSync.test.mjs",
+    "tests/notesAutoMerge.test.mjs",
     "tests/researchMobileButtons.test.mjs",
     "tests/schemaThinkingProbe.test.mjs",
     "tests/sidebarNewChat.test.mjs",
@@ -60,6 +61,7 @@
     "tests/documentUpdate.test.mjs",
     "tests/documentVersionHistory.test.mjs",
     "tests/domainModules.test.mjs",
+    "tests/documentTextDiffCsv.test.mjs",
     "tests/markdownImages.test.mjs",
     "tests/selectionHighlights.test.mjs"
   ],

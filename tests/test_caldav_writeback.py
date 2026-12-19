@@ -43,7 +43,7 @@ class FakeCalendar:
         self.saved_ical = None
         self.created = FakeEvent(str(url).rstrip("/") + "/created.ics")
 
-    def event_by_uid(self, uid):
+    def get_event_by_uid(self, uid):
         if self._existing is None:
             raise Exception("not found")
         return self._existing
@@ -108,7 +108,7 @@ class FakeClient:
 
 
 def test_push_create_puts_with_if_none_match():
-    cal = FakeCalendar(REMOTE_URL, existing=None)  # event_by_uid raises -> create
+    cal = FakeCalendar(REMOTE_URL, existing=None)  # get_event_by_uid raises -> create
     cal.client = FakeClient()
     res = push_event([cal], CAL_ID, _ev(), delete=False)
     assert res["ok"] and res.get("created")

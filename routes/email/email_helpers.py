@@ -26,9 +26,6 @@ import json
 import re
 import html
 import logging
-from email.mime.multipart import MIMEMultipart
-from email.mime.base import MIMEBase
-from email import encoders
 import mimetypes
 from pathlib import Path
 
@@ -38,6 +35,15 @@ from typing import Optional, List
 
 from src.llm_timeouts import background_llm_timeout
 from src.email_mime import decode_text_part as _decode_text_part
+from src.email_mime import (
+    attachment_filename as _mime_attachment_filename,
+    attachment_parts as _mime_attachment_parts,
+    attachment_payload as _mime_attachment_payload,
+    extract_html as _mime_extract_html,
+    extract_text as _mime_extract_text,
+    list_attachments as _mime_list_attachments,
+    safe_attachment_name as _mime_safe_attachment_name,
+)
 from src.auth_helpers import _auth_disabled, get_current_user
 from src.prompt_security import UNTRUSTED_CONTEXT_POLICY, untrusted_context_message
 from src.secret_storage import decrypt as _decrypt
@@ -912,13 +918,13 @@ def _confine_compose_upload_path(token: str) -> Optional[Path]:
         return None
 
 
-def _attach_compose_uploads(outer: MIMEMultipart, tokens) -> None:
-    """Read each staged upload token, build a MIMEBase part, and attach to
-    `outer`. Tokens are confined inside COMPOSE_UPLOADS_DIR to prevent traversal.
-    Missing files are skipped silently. Used by /send, scheduled delivery,
-    and the agent send pipeline."""
+def _compose_upload_attachments(tokens) -> list[tuple[str, bytes, str]]:
+    """Read each staged upload token as ``(filename, data, mime type)``.
+    Tokens are confined inside COMPOSE_UPLOADS_DIR to prevent traversal.
+    Missing files are skipped silently."""
+    out: list[tuple[str, bytes, str]] = []
     if not tokens:
-        return
+        return out
     for token in tokens:
         path = _confine_compose_upload_path(token)
         if path is None:
@@ -931,15 +937,12 @@ def _attach_compose_uploads(outer: MIMEMultipart, tokens) -> None:
         ctype, encoding = mimetypes.guess_type(str(path))
         if ctype is None or encoding is not None:
             ctype = "application/octet-stream"
-        maintype, subtype = ctype.split("/", 1)
         with open(path, "rb") as f:
-            part = MIMEBase(maintype, subtype)
-            part.set_payload(f.read())
-        encoders.encode_base64(part)
+            data = f.read()
         # Token format: "<uuid>_<original_name>"
         original_name = safe_token.split("_", 1)[1] if "_" in safe_token else safe_token
-        part.add_header("Content-Disposition", "attachment", filename=original_name)
-        outer.attach(part)
+        out.append((original_name, data, ctype))
+    return out
 
 
 def _cleanup_compose_uploads(tokens) -> None:
@@ -2115,47 +2118,11 @@ def _extract_attachment_text(msg, max_chars: int = _ATTACHMENT_TEXT_MAX_CHARS) -
 
 
 def _list_attachments_from_msg(msg):
-    """Return a list of attachment metadata from an email message."""
-    attachments = []
-    if not msg.is_multipart():
-        return attachments
-    idx = 0
-    for part in msg.walk():
-        cd = part.get_content_disposition()
-        ct = part.get_content_type()
-        is_attached_email = ct == "message/rfc822" and (cd == "attachment" or part.get_filename())
-        if part.is_multipart() and not is_attached_email:
-            continue
-        # Skip text/html body parts (only consider real attachments)
-        if ct in ("text/plain", "text/html") and cd != "attachment":
-            continue
-        filename = part.get_filename()
-        if filename:
-            filename = _decode_header(filename)
-            if ct == "message/rfc822" and not re.search(r"\.[A-Za-z0-9]{1,8}$", filename):
-                filename = f"{filename}.eml"
-        else:
-            # Inline images, etc. - generate a name
-            ext = "eml" if ct == "message/rfc822" else (ct.split("/")[-1] if "/" in ct else "bin")
-            filename = f"attachment_{idx}.{ext}"
-        payload = part.get_payload(decode=True)
-        if payload is None and ct == "message/rfc822":
-            try:
-                payload = part.as_bytes()
-            except Exception:
-                payload = b""
-        size = len(payload) if payload is not None else 0
-        content_id = (part.get("Content-ID") or "").strip().strip("<>")
-        attachments.append({
-            "index": idx,
-            "filename": filename,
-            "content_type": ct,
-            "size": size,
-            "is_inline": cd == "inline",
-            "content_id": content_id,
-        })
-        idx += 1
-    return attachments
+    """Return a list of attachment metadata from an email message.
+
+    Indexes follow ``src.email_mime.attachment_parts``, the contract the
+    download routes and the frontend address attachments by."""
+    return _mime_list_attachments(msg)
 
 
 def _is_likely_signature_image_attachment(att: dict) -> bool:
@@ -2181,93 +2148,28 @@ def _has_visible_attachments(msg) -> bool:
 
 def _extract_attachment_to_disk(msg, index, target_dir):
     """Extract a specific attachment to disk and return the file path."""
-    if not msg.is_multipart():
+    parts = _mime_attachment_parts(msg)
+    if not isinstance(index, int) or index < 0 or index >= len(parts):
         return None
-    idx = 0
-    for part in msg.walk():
-        cd = part.get_content_disposition()
-        ct = part.get_content_type()
-        is_attached_email = ct == "message/rfc822" and (cd == "attachment" or part.get_filename())
-        if part.is_multipart() and not is_attached_email:
-            continue
-        if ct in ("text/plain", "text/html") and cd != "attachment":
-            continue
-        if idx == index:
-            filename = part.get_filename()
-            if filename:
-                filename = _decode_header(filename)
-                if ct == "message/rfc822" and not re.search(r"\.[A-Za-z0-9]{1,8}$", filename):
-                    filename = f"{filename}.eml"
-            else:
-                ext = "eml" if ct == "message/rfc822" else (ct.split("/")[-1] if "/" in ct else "bin")
-                filename = f"attachment_{idx}.{ext}"
-            # Sanitize
-            safe_name = re.sub(r"[^\w\s\-.]", "_", filename).strip()
-            payload = part.get_payload(decode=True)
-            if payload is None and ct == "message/rfc822":
-                try:
-                    payload = part.as_bytes()
-                except Exception:
-                    payload = b""
-            if payload is None:
-                return None
-            target_dir.mkdir(parents=True, exist_ok=True)
-            filepath = target_dir / safe_name
-            with open(filepath, "wb") as f:
-                f.write(payload)
-            return filepath
-        idx += 1
-    return None
+    part = parts[index]
+    safe_name = _mime_safe_attachment_name(_mime_attachment_filename(part, index))
+    payload = _mime_attachment_payload(part)
+    if payload is None:
+        return None
+    target_dir.mkdir(parents=True, exist_ok=True)
+    filepath = target_dir / safe_name
+    with open(filepath, "wb") as f:
+        f.write(payload)
+    return filepath
 
 
 def _extract_html(msg):
     """Extract raw HTML body from an email message, if present."""
-    if msg.is_multipart():
-        for part in msg.walk():
-            ct = part.get_content_type()
-            cd = part.get_content_disposition()
-            if ct == "text/html" and cd != "attachment":
-                text = _decode_text_part(part)
-                if text:
-                    return text
-    elif msg.get_content_type() == "text/html":
-        text = _decode_text_part(msg)
-        if text:
-            return text
-    return None
+    return _mime_extract_html(msg)
 
 
 def _extract_text(msg):
-    if msg.is_multipart():
-        text_parts = []
-        html_parts = []
-        for part in msg.walk():
-            ct = part.get_content_type()
-            cd = part.get_content_disposition()
-            if ct == "text/plain" and cd != "attachment":
-                text = _decode_text_part(part)
-                if text:
-                    text_parts.append(text)
-            elif ct == "text/html" and not html_parts and cd != "attachment":
-                raw_html = _decode_text_part(part)
-                if raw_html:
-                    text = re.sub(r"<br\s*/?>", "\n", raw_html, flags=re.I)
-                    text = re.sub(r"<[^>]+>", "", text)
-                    text = html.unescape(text)
-                    html_parts.append(text.strip())
-        return "\n".join(text_parts or html_parts)
-    else:
-        text = _decode_text_part(msg)
-        if text:
-            if msg.get_content_type() == "text/html":
-                text = re.sub(r"<br\s*/?>", "\n", text, flags=re.I)
-                text = re.sub(r"</(?:p|div|li|tr|h[1-6])\s*>", "\n", text, flags=re.I)
-                text = re.sub(r"<[^>]+>", "", text)
-                text = html.unescape(text)
-                text = re.sub(r"[ \t]+\n", "\n", text)
-                text = re.sub(r"\n{3,}", "\n\n", text)
-            return text.strip()
-    return ""
+    return _mime_extract_text(msg)
 
 
 def _fetch_sender_thread_context(sender_addr: str,
@@ -2490,7 +2392,13 @@ def _pre_retrieve_context(
                 for term in terms_list:
                     try:
                         safe_term = term.replace('"', '').replace('\\', '')
-                        st, data2 = ctx_conn.search(None, "TEXT", f'"{safe_term}"')
+                        if safe_term.isascii():
+                            st, data2 = ctx_conn.search(None, "TEXT", f'"{safe_term}"')
+                        else:
+                            # imaplib sends arguments as ASCII; a non-ASCII
+                            # term goes as a UTF-8 literal after CHARSET.
+                            ctx_conn.literal = safe_term.encode("utf-8")
+                            st, data2 = ctx_conn.search("UTF-8", "TEXT")
                         if st != "OK" or not data2 or not data2[0]:
                             continue
                         all_hits = data2[0].split()

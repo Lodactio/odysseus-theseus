@@ -45,10 +45,16 @@ icalendar
 # Imported directly as dateutil.rrule — make it explicit even though caldav
 # pulls it in transitively.
 python-dateutil
+# Recurrence expansion from stored iCalendar (src/calendar_ical.py) so
+# EXDATE, RDATE and RECURRENCE-ID overrides are honoured. LGPL-3.0-or-later,
+# used unmodified as a library.
+recurring-ical-events>=3.0,<4
 # CalDAV sync (src/caldav_sync.py). Handles PROPFIND discovery + REPORT
 # fetch across Radicale, Nextcloud, Apple, Fastmail; we'd be reinventing
-# the protocol without it.
-caldav
+# the protocol without it. Pinned below 4.0 until it is reviewed; Theseus
+# uses search() and get_event_by_uid(), not date_search()/event_by_uid(),
+# which 3.x deprecates and 4.0 removes.
+caldav>=3.5,<4
 cryptography
 bcrypt
 # Built-in servers use the v1 low-level Server decorator API. MCP SDK v2 is a

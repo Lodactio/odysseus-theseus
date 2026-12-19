@@ -15,7 +15,6 @@ import email.header
 import email.utils
 from email.message import EmailMessage
 import re
-import html
 import json
 import sqlite3
 import sys
@@ -36,6 +35,16 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from src.llm_timeouts import background_llm_timeout, first_candidate_url
 from src.email_mime import decode_text_part as _decode_text_part
+from src.email_mime import (
+    attachment_filename as _mime_attachment_filename,
+    attachment_parts as _mime_attachment_parts,
+    attachment_payload as _mime_attachment_payload,
+    extract_text as _mime_extract_text,
+    list_attachments as _mime_list_attachments,
+)
+from src.email_mime import build_outbound as _mime_build_outbound
+from src.email_mime import safe_attachment_name as _mime_safe_attachment_name
+from src.email_imap_search import search_terms as _imap_search_terms
 from src.email_reply_stream import email_reply_temperature
 server = Server("email")
 EMAIL_SOCKET_TIMEOUT = float(os.environ.get("EMAIL_SOCKET_TIMEOUT", "20"))
@@ -1014,37 +1023,8 @@ def _unsubscribe_email(uid, folder="INBOX", account=None, method_index=0, allow_
 
 
 def _extract_text(msg):
-    """Extract plain text body from email message."""
-    if msg.is_multipart():
-        text_parts = []
-        html_parts = []
-        for part in msg.walk():
-            ct = part.get_content_type()
-            cd = part.get_content_disposition()
-            if ct == "text/plain" and cd != "attachment":
-                text = _decode_text_part(part)
-                if text:
-                    text_parts.append(text)
-            elif ct == "text/html" and not html_parts and cd != "attachment":
-                raw_html = _decode_text_part(part)
-                if raw_html:
-                    text = re.sub(r"<br\s*/?>", "\n", raw_html, flags=re.I)
-                    text = re.sub(r"<[^>]+>", "", text)
-                    text = html.unescape(text)
-                    html_parts.append(text.strip())
-        return "\n".join(text_parts or html_parts)
-    else:
-        text = _decode_text_part(msg)
-        if text:
-            if msg.get_content_type() == "text/html":
-                text = re.sub(r"<br\s*/?>", "\n", text, flags=re.I)
-                text = re.sub(r"</(?:p|div|li|tr|h[1-6])\s*>", "\n", text, flags=re.I)
-                text = re.sub(r"<[^>]+>", "", text)
-                text = html.unescape(text)
-                text = re.sub(r"[ \t]+\n", "\n", text)
-                text = re.sub(r"\n{3,}", "\n\n", text)
-            return text.strip()
-    return ""
+    """Extract plain text body from email message (not attached messages)."""
+    return _mime_extract_text(msg)
 
 
 def _get_cached_summaries():
@@ -2338,6 +2318,11 @@ def _indexed_search_emails(query, folders=None, max_results=_DEFAULT_MAX_RESULTS
     return out
 
 
+_MCP_IMAP_SEARCH_KEYS = (
+    "FROM", "SUBJECT", "TEXT", "HEADER Content-Disposition", "HEADER Content-Type",
+)
+
+
 def _search_emails(query, folders=None, max_results=_DEFAULT_MAX_RESULTS, account=None,
                    date_from=None, date_to=None):
     """IMAP-search emails by free-text query. Matches FROM, SUBJECT, and
@@ -2362,15 +2347,18 @@ def _search_emails(query, folders=None, max_results=_DEFAULT_MAX_RESULTS, accoun
                                      account=account, date_from=date_from, date_to=date_to)
     if indexed:
         return indexed
-    q = str(query).replace("\\", "\\\\").replace('"', '\\"')
-    # MIME filenames live in Content-Disposition or Content-Type parameters.
-    # Several providers omit those part headers from TEXT searches, so include
-    # both explicitly. IMAP OR is binary, hence the nested expression.
-    search_cmd = (
-        f'(OR (OR (OR FROM "{q}" SUBJECT "{q}") TEXT "{q}") '
-        f'(OR HEADER Content-Disposition "{q}" HEADER Content-Type "{q}"))'
-    )
-    search_cmd += _imap_sent_date_criteria(start, end)
+    date_criteria = _imap_sent_date_criteria(start, end)
+
+    def _ascii_search_cmd(terms):
+        q = " ".join(terms).replace("\\", "\\\\").replace('"', '\\"')
+        # MIME filenames live in Content-Disposition or Content-Type parameters.
+        # Several providers omit those part headers from TEXT searches, so include
+        # both explicitly. IMAP OR is binary, hence the nested expression.
+        return (
+            f'(OR (OR (OR FROM "{q}" SUBJECT "{q}") TEXT "{q}") '
+            f'(OR HEADER Content-Disposition "{q}" HEADER Content-Type "{q}"))'
+        ) + date_criteria
+
     if folders is None:
         folders = ["INBOX", "Sent", "Archive"]
     cache = _get_cached_summaries()
@@ -2383,7 +2371,15 @@ def _search_emails(query, folders=None, max_results=_DEFAULT_MAX_RESULTS, accoun
                 status, _ = conn.select(_q(folder), readonly=True)
                 if status != "OK":
                     continue
-                status, data = conn.uid("SEARCH", None, search_cmd)
+                # Non-ASCII queries go as UTF-8 literals (Gmail: X-GM-RAW).
+                status, data = _imap_search_terms(
+                    conn,
+                    [str(query)],
+                    keys=_MCP_IMAP_SEARCH_KEYS,
+                    ascii_criteria=_ascii_search_cmd,
+                    extra_criteria=date_criteria.split(),
+                    gmail_raw=str(query),
+                )
                 if status != "OK" or not data or not data[0]:
                     continue
                 uid_list = list(reversed(data[0].split()))
@@ -2440,64 +2436,29 @@ def _search_emails(query, folders=None, max_results=_DEFAULT_MAX_RESULTS, accoun
 
 
 def _list_attachments_from_msg(msg):
-    """Return attachment metadata."""
-    if not msg.is_multipart():
-        return []
-    attachments = []
-    idx = 0
-    for part in msg.walk():
-        if part.is_multipart():
-            continue
-        cd = part.get_content_disposition()
-        ct = part.get_content_type()
-        if ct in ("text/plain", "text/html") and cd != "attachment":
-            continue
-        filename = part.get_filename()
-        if filename:
-            filename = _decode_header(filename)
-        else:
-            filename = f"attachment_{idx}"
-        payload = part.get_payload(decode=True)
-        size = len(payload) if payload else 0
-        attachments.append({
-            "index": idx,
-            "filename": filename,
-            "content_type": ct,
-            "size": size,
-        })
-        idx += 1
-    return attachments
+    """Return attachment metadata. Indexes match the web reader's, so an
+    index the user sees in the UI names the same file here."""
+    return [
+        {key: att[key] for key in ("index", "filename", "content_type", "size")}
+        for att in _mime_list_attachments(msg)
+    ]
 
 
 def _extract_attachment_to_disk(msg, index, target_dir):
     """Extract a specific attachment to disk."""
-    if not msg.is_multipart():
+    parts = _mime_attachment_parts(msg)
+    if not isinstance(index, int) or not 0 <= index < len(parts):
         return None
-    idx = 0
-    for part in msg.walk():
-        if part.is_multipart():
-            continue
-        cd = part.get_content_disposition()
-        ct = part.get_content_type()
-        if ct in ("text/plain", "text/html") and cd != "attachment":
-            continue
-        if idx == index:
-            filename = part.get_filename()
-            if filename:
-                filename = _decode_header(filename)
-            else:
-                filename = f"attachment_{idx}"
-            safe_name = re.sub(r"[^\w\s\-.]", "_", filename).strip()
-            payload = part.get_payload(decode=True)
-            if not payload:
-                return None
-            os.makedirs(target_dir, exist_ok=True)
-            filepath = os.path.join(target_dir, safe_name)
-            with open(filepath, "wb") as f:
-                f.write(payload)
-            return filepath
-        idx += 1
-    return None
+    part = parts[index]
+    payload = _mime_attachment_payload(part)
+    if not payload:
+        return None
+    safe_name = _mime_safe_attachment_name(_mime_attachment_filename(part, index))
+    os.makedirs(target_dir, exist_ok=True)
+    filepath = os.path.join(target_dir, safe_name)
+    with open(filepath, "wb") as f:
+        f.write(payload)
+    return filepath
 
 
 def _read_email(uid=None, message_id=None, folder="INBOX", account=None):
@@ -2774,12 +2735,15 @@ def _send_email(to, subject, body, in_reply_to=None, references=None, cc=None, b
             cc=cc, bcc=bcc, account=cfg.get("account_id") or account,
         )
     send_account, cfg = _resolve_send_config(account)
-    msg = EmailMessage()
-    msg["From"] = _clean_header_value(cfg["from_address"])
-    msg["To"] = _clean_header_value(to if isinstance(to, str) else ", ".join(to))
-    msg["Subject"] = _clean_header_value(subject)
-    if cc:
-        msg["Cc"] = _clean_header_value(cc if isinstance(cc, str) else ", ".join(cc))
+    # Shared builder: To/Cc become structured addresses, so a non-ASCII
+    # display name is encoded on its own and the address stays readable.
+    msg = _mime_build_outbound(
+        from_header=_clean_header_value(cfg["from_address"]),
+        to=to if isinstance(to, str) else ", ".join(to),
+        cc=(cc if isinstance(cc, str) else ", ".join(cc)) if cc else "",
+        subject=subject,
+        text=body,
+    )
     if in_reply_to:
         msg["In-Reply-To"] = _clean_header_value(in_reply_to)
     if references:
@@ -2788,7 +2752,6 @@ def _send_email(to, subject, body, in_reply_to=None, references=None, cc=None, b
         msg["Date"] = email.utils.formatdate(localtime=True)
     if "Message-ID" not in msg:
         msg["Message-ID"] = email.utils.make_msgid()
-    msg.set_content(body)
 
     recipients = []
     if isinstance(to, str):

@@ -12,27 +12,34 @@ downstream consumer contracts, and HTML escaping deduplication across:
 
 import json
 import subprocess
+from pathlib import Path
+
 from tests.helpers.document_source import function_body
+
+ROOT = Path(__file__).resolve().parents[1]
 
 
 def _eval_js(expr: str):
-    """Execute a JavaScript expression with extracted diff functions."""
-    fn_code = "\n".join([
-        function_body("diffLines"),
-        function_body("_computeLineDiff"),
-        function_body("lineDiff"),
-        function_body("_buildDiffSummary"),
-        function_body("_buildDiffChunks"),
-        function_body("_escHtml"),
-        function_body("_esc"),
-    ])
+    """Evaluate a JavaScript expression against the real diff modules.
+
+    The modules run as the browser loads them, with the vendored jsdiff build
+    installed the way static/index.html installs it. ``lineDiff`` is private to
+    documentUpdate.js, whose imports need the full app, so its body is lifted
+    in on top of the real ``diffLines``.
+    """
     script = f"""
-    {fn_code}
+    import './tests/helpers/vendoredBrowserLibs.mjs';
+    import {{ diffLines, _computeLineDiff, _buildDiffChunks }} from './static/js/document/ui/diffViewer.js';
+    import * as kinds from './static/js/document/domain/documentKinds.js';
+    const {{ _escHtml, _esc }} = kinds;
+    const _buildDiffSummary = (a, b, options = {{}}) => kinds._buildDiffSummary(a, b, {{ jsdiff: globalThis.Diff, ...options }});
+    {function_body("lineDiff")}
     const evaluated = ({expr});
     console.log(JSON.stringify(evaluated));
     """
     res = subprocess.run(
-        ["node", "-e", script],
+        ["node", "--input-type=module", "-e", script],
+        cwd=ROOT,
         check=True,
         capture_output=True,
         text=True,
@@ -117,15 +124,16 @@ def test_diff_repeated_line_behavior():
         })"""
     )
 
+    # jsdiff matches repeated lines from the start, so the surplus copy is the last one
     assert result["delRepeated"] == [
+        {"type": "equal", "line": "A"},
+        {"type": "equal", "line": "A"},
         {"type": "delete", "line": "A"},
-        {"type": "equal", "line": "A"},
-        {"type": "equal", "line": "A"},
     ]
     assert result["addRepeated"] == [
+        {"type": "equal", "line": "A"},
+        {"type": "equal", "line": "A"},
         {"type": "insert", "line": "A"},
-        {"type": "equal", "line": "A"},
-        {"type": "equal", "line": "A"},
     ]
     assert result["interleaved"] == [
         {"type": "equal", "line": "A"},
@@ -135,20 +143,26 @@ def test_diff_repeated_line_behavior():
 
 
 def test_diff_large_input_handling_and_size_guard():
-    """Verify that inputs exceeding 500,000 cells are protected against UI freeze."""
+    """A wholesale rewrite is diffed with correct counts; a diff over its budget degrades."""
     result = _eval_js(
         """({
-            lineDiffOverLimit: lineDiff("x\\n".repeat(800), "y\\n".repeat(800)),
-            computeDiffOverLimit: _computeLineDiff("x\\n".repeat(800), "y\\n".repeat(800)),
+            lineDiffRewrite: lineDiff("x\\n".repeat(800), "y\\n".repeat(800)),
+            lineDiffOverBudget: diffLines("x\\n".repeat(800), "y\\n".repeat(800), { maxEditLength: 10 }),
+            computeDiffOverBudget: _computeLineDiff("x\\n".repeat(800), "y\\n".repeat(800), { maxEditLength: 10 }),
         })"""
     )
 
-    # 801 * 801 = 641,601 cells > 500,000 maxCells
-    # lineDiff must return null so streaming animation gracefully skips
-    assert result["lineDiffOverLimit"] is None
+    # The old 500,000-cell cap refused this 801x801-line diff outright; jsdiff
+    # finishes it well inside the time budget.
+    rewrite = result["lineDiffRewrite"]
+    assert sum(e["type"] == "del" for e in rewrite) == 800
+    assert sum(e["type"] == "add" for e in rewrite) == 800
+    assert sum(e["type"] == "same" for e in rewrite) == 1
 
-    # _computeLineDiff must return fallback delete+insert without freezing
-    compute_entries = result["computeDiffOverLimit"]
+    # Over budget (time or edit length): diffLines returns null so streaming
+    # animation skips, and diff review falls back to delete-all + insert-all.
+    assert result["lineDiffOverBudget"] is None
+    compute_entries = result["computeDiffOverBudget"]
     assert len(compute_entries) == 1602
     assert all(e["type"] == "delete" for e in compute_entries[:801])
     assert all(e["type"] == "insert" for e in compute_entries[801:])

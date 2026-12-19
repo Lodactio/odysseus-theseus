@@ -461,3 +461,97 @@ def test_docx_inline_and_richtext_export_rejects_unsafe_links_and_fails_closed()
     assert res["links"] == ["https://example.com/ok", "mailto:team@example.com"]
     assert res["texts"] == ["Bad JS", "Bad Tab JS", "Malformed Empty Host"]
     assert res["emptyNoParser"] == []
+
+
+def test_markdown_word_export_keeps_lists_tables_links_code_quotes_and_images():
+    """Markdown → DOCX goes through the Preview renderer and the rich HTML walker.
+
+    The old exporter split Markdown into lines and only knew `#` headings,
+    bold and italic, so lists, tables, links, code and quotes came out as
+    plain paragraphs of Markdown punctuation.
+    """
+    script = r"""
+      import { loadMarkdown } from './tests/streaming/markdownHarness.mjs';
+      import { MiniDOMParser, parseHtml } from './tests/helpers/miniDom.mjs';
+      const markdown = await loadMarkdown();
+      // The renderer shows images only on an https origin.
+      globalThis.window.location.origin = 'https://localhost';
+      const { _markdownToDocxChildren, initExportDocx } = await import('./static/js/document/ui/exportDocx.js');
+
+      // The walker reads a little more DOM than miniDom provides.
+      const proto = Object.getPrototypeOf(parseHtml('<p></p>').childNodes[0]);
+      const matches = (node, sel) => sel.split(',').map(s => s.trim()).some(s => {
+        const [tag, cls] = s.split('.');
+        return node.nodeType === 1 && (!tag || node.tagName === tag.toUpperCase())
+          && (!cls || node.classList.contains(cls));
+      });
+      Object.defineProperties(proto, {
+        children: { get() { return this.childNodes.filter(n => n.nodeType === 1); } },
+        parentElement: { get() { return this.parentNode || null; } },
+        classList: { get() { const c = (this.getAttribute('class') || '').split(/\s+/); return { contains: x => c.includes(x) }; } },
+        style: { get() { return {}; } },
+        dataset: { get() { return { checked: this.getAttribute('data-checked') || undefined }; } },
+      });
+      proto.querySelectorAll = function (sel) {
+        const out = [];
+        const walk = n => n.childNodes.forEach(c => { if (c.nodeType === 1) { if (matches(c, sel)) out.push(c); walk(c); } });
+        walk(this);
+        return out;
+      };
+      proto.querySelector = function (sel) { return this.querySelectorAll(sel.replace(/:scope >\s*/g, ''))[0] || null; };
+      globalThis.DOMParser = MiniDOMParser;
+      globalThis.Node = { ELEMENT_NODE: 1, TEXT_NODE: 3 };
+      globalThis.fetch = async () => { throw new Error('offline'); };
+      console.warn = () => {};
+
+      const make = kind => class { constructor(opts = {}) { this.kind = kind; Object.assign(this, typeof opts === 'string' ? { text: opts } : opts); } };
+      const docx = {
+        Paragraph: make('Paragraph'), TextRun: make('TextRun'), ExternalHyperlink: make('Link'),
+        Table: make('Table'), TableRow: make('Row'), TableCell: make('Cell'), ImageRun: make('Image'),
+        PageBreak: make('PageBreak'),
+        HeadingLevel: { HEADING_1: 'h1', HEADING_2: 'h2', HEADING_3: 'h3', HEADING_4: 'h4', HEADING_5: 'h5', HEADING_6: 'h6' },
+        AlignmentType: { LEFT: 'left', CENTER: 'center', RIGHT: 'right', JUSTIFIED: 'justify', START: 'start' },
+        ShadingType: { CLEAR: 'clear' }, UnderlineType: { SINGLE: 'single' }, WidthType: { PERCENTAGE: 'pct' },
+        VerticalAlign: {},
+      };
+      initExportDocx({ getMarkdownModule: () => markdown });
+
+      const src = [
+        '# Title', '', 'See [the site](https://example.com) and `code`.', '',
+        '- apple', '- pear', '', '- [ ] todo', '- [x] done', '', '1. first', '2. second', '',
+        '| A | B |', '|---|---|', '| 1 | 2 |', '', '> quoted words', '>', '> second quote paragraph', '',
+        '```python', 'print(1)', 'x = 2', '```', '', '![A chart](/api/upload/chart.png)',
+      ].join('\n');
+      const blocks = await _markdownToDocxChildren(src, docx);
+      const runs = node => (node.children || []).flatMap(c => c.kind === 'Link' ? runs(c) : [c]);
+      const text = node => runs(node).map(r => r.text || '').join('');
+      const paragraphs = blocks.filter(b => b.kind === 'Paragraph');
+      const table = blocks.find(b => b.kind === 'Table');
+      const code = paragraphs.find(p => runs(p).some(r => r.font === 'Consolas' && /print\(1\)/.test(r.text)));
+      console.log(JSON.stringify({
+        heading: paragraphs.filter(p => p.heading).map(p => [p.heading, text(p)]),
+        bullets: paragraphs.filter(p => p.bullet).map(text),
+        tasks: paragraphs.filter(p => p.indent?.hanging).map(text),
+        numbered: paragraphs.filter(p => p.numbering).map(text),
+        links: paragraphs.flatMap(p => (p.children || []).filter(c => c.kind === 'Link').map(c => c.link)),
+        inlineCode: paragraphs.some(p => runs(p).some(r => r.text === 'code' && r.font === 'Consolas')),
+        tableCells: table ? table.rows.map(r => r.children.map(c => text(c.children[0]))) : null,
+        quote: paragraphs.filter(p => p.indent?.left === 720 && !p.indent.hanging).map(text),
+        codeLines: code ? runs(code).filter(r => r.font === 'Consolas').map(r => r.text) : null,
+        image: paragraphs.some(p => runs(p).some(r => r.text === '[Image: A chart]')),
+        leakedMarkup: paragraphs.some(p => /^(- |\| |> |```|1\. )/.test(text(p))),
+      }));
+    """
+    res = _run_node_module(script)
+
+    assert res["heading"] == [["h1", "Title"]]
+    assert res["bullets"] == ["apple", "pear"]
+    assert res["tasks"] == ["[ ] todo", "[x] done"]
+    assert res["numbered"] == ["first", "second"]
+    assert res["links"] == ["https://example.com/"]
+    assert res["inlineCode"] is True
+    assert res["tableCells"] == [["A", "B"], ["1", "2"]]
+    assert res["quote"] == ["quoted words", "second quote paragraph"]
+    assert res["codeLines"] == ["print(1)", "x = 2"]
+    assert res["image"] is True
+    assert res["leakedMarkup"] is False

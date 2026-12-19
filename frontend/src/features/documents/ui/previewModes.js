@@ -18,6 +18,9 @@
  * 4. HTML sandbox preview: _themedRenderSrcdoc, toggleHtmlPreview, exitHtmlPreview
  */
 
+import { applyCsvRowEdits, csvTableRecords, parseCsvDocument } from '../domain/csvDocument.js';
+import { papaParseLibrary } from './vendorLibraries.js';
+
 let _deps = {};
 
 export function initPreviewModes(options = {}) {
@@ -339,32 +342,16 @@ export function toggleRichTextPreview() {
 // 3. CSV table view
 // ---------------------------------------------------------------------------
 
-  /** Parse CSV text into a 2D array (handles quoted fields) */
+// The table edits records of the parsed document; keeping the parse (with
+// each record's source span) lets an edit rewrite only the cells that changed.
+let _csvModel = null;
+
+/**
+ * Parse CSV text into a 2D array of the records the table shows (blank lines
+ * left out). Papa Parse does the parsing, with the delimiter detected.
+ */
 export function parseCSV(text) {
-  const rows = [];
-  let row = [];
-  let field = '';
-  let inQuotes = false;
-  for (let i = 0; i < text.length; i++) {
-    const ch = text[i];
-    if (inQuotes) {
-      if (ch === '"' && text[i + 1] === '"') { field += '"'; i++; }
-      else if (ch === '"') { inQuotes = false; }
-      else { field += ch; }
-    } else {
-      if (ch === '"') { inQuotes = true; }
-      else if (ch === ',') { row.push(field); field = ''; }
-      else if (ch === '\n' || (ch === '\r' && text[i + 1] === '\n')) {
-        if (ch === '\r') i++;
-        row.push(field); field = '';
-        if (row.some(c => c.trim())) rows.push(row);
-        row = [];
-      } else { field += ch; }
-    }
-  }
-  row.push(field);
-  if (row.some(c => c.trim())) rows.push(row);
-  return rows;
+  return csvTableRecords(parseCsvDocument(text || '', { papa: papaParseLibrary() })).map(record => record.fields);
 }
 
 /** Escape a CSV field (quote if it contains comma, quote, or newline) */
@@ -376,20 +363,25 @@ export function csvEscapeField(val) {
   return str;
 }
 
-/** Rebuild CSV text from the live table DOM */
-export function syncTableToTextarea(preview, textarea) {
+/**
+ * Write the live table back to the document text. Only records whose cells
+ * changed are re-serialized; blank lines, newline style, the delimiter and the
+ * quoting of untouched fields keep their exact source text.
+ */
+export function syncTableToTextarea(preview, textarea, model = _csvModel) {
   const table = preview?.querySelector?.('.csv-table');
   if (!table || !textarea) return;
-  const lines = [];
-  // Header
+  const rows = [];
   const ths = table.querySelectorAll('thead th');
-  if (ths.length) lines.push([...ths].map(th => csvEscapeField(th.textContent)).join(','));
-  // Body
+  if (ths.length) rows.push([...ths].map(th => th.textContent));
   table.querySelectorAll('tbody tr').forEach(tr => {
-    const cells = [...tr.querySelectorAll('td')].map(td => csvEscapeField(td.textContent));
-    lines.push(cells.join(','));
+    rows.push([...tr.querySelectorAll('td')].map(td => td.textContent));
   });
-  textarea.value = lines.join('\n') + '\n';
+  const papa = papaParseLibrary();
+  const base = model || parseCsvDocument('', { papa });
+  const next = applyCsvRowEdits(base, rows, { papa });
+  if (next === textarea.value) return;
+  textarea.value = next;
   if (typeof textarea.dispatchEvent === 'function') {
     textarea.dispatchEvent(new Event('input', { bubbles: true }));
   }
@@ -403,7 +395,8 @@ export function toggleCsvPreview() {
   if (!preview || !wrap || !textarea) return;
 
   if (preview.style.display === 'none') {
-    const rows = parseCSV(textarea.value || '');
+    _csvModel = parseCsvDocument(textarea.value || '', { papa: papaParseLibrary() });
+    const rows = csvTableRecords(_csvModel).map(record => record.fields);
     if (rows.length === 0) {
       // Re-route the "no data" message to the shared run-output block so
       // every doc type surfaces errors/empty-state in the same place

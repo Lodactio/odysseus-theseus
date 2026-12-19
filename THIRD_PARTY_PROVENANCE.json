@@ -1047,6 +1047,98 @@
       ],
       "notice": "licenses/Inter-OFL-1.1.txt",
       "notice_sha256": "262481e844521b326f5ecd053e59b98c8b2da78c8ee1bdbb6e8174305e54935a"
+    },
+    {
+      "action_id": "THESEUS-DOC-JSDIFF",
+      "identity": "jsdiff (npm package diff) official UMD minified browser build",
+      "version": "9.0.0",
+      "identity_proof": "Byte-identical to official npm diff-9.0.0.tgz package/dist/diff.min.js, 37162 bytes. Registry dist.integrity sha512-svtcdpS8CgJyqAjEQIXdb3OjhFVVYjzGAPO8WGCmRbrml64SPw/jJD4GoE98aR7r25A0XcgrK3F02yw9R/vhQw== matched the downloaded archive; registry gitHead db0b12ace208da7fd741cf96d97f009347a9eaa8.",
+      "upstream_urls": [
+        "https://registry.npmjs.org/diff/-/diff-9.0.0.tgz",
+        "https://github.com/kpdecker/jsdiff"
+      ],
+      "license_basis": "Exact package LICENSE (package/LICENSE) is BSD-3-Clause, Copyright 2009-2015 Kevin Decker; package.json declares BSD-3-Clause. The minified build carries no banner, so the notice file supplies the attribution.",
+      "bundled_components": "jsdiff only. The 9.0.0 package declares no runtime dependencies; dist/diff.min.js is the package's own rollup output.",
+      "artifacts": [
+        {
+          "path": "static/lib/diff.min.js",
+          "sha256": "b51a9d2885f2c090dc97b981027395f7e7e6558a46c75ae3747db267913a89ab",
+          "oid": "1dae944f891aa873848530ac66ace03743faf88b",
+          "size_bytes": 37162,
+          "archive_member": "package/dist/diff.min.js"
+        }
+      ],
+      "modified": false,
+      "source_records": [
+        {
+          "package": "diff",
+          "version": "9.0.0",
+          "url": "https://registry.npmjs.org/diff/-/diff-9.0.0.tgz",
+          "archive_sha256": "b898bf23c95594607576e25ddd4013f1d51ed0e862aaf0732815830c87b3b58f",
+          "files": [
+            {
+              "member": "package/dist/diff.min.js",
+              "size": 37162,
+              "equal": true,
+              "sha256": "b51a9d2885f2c090dc97b981027395f7e7e6558a46c75ae3747db267913a89ab"
+            },
+            {
+              "member": "package/LICENSE",
+              "size": 1546,
+              "equal": true,
+              "sha256": "eda81a415869e67809f6a9f3fd6056062cb83a462118e07eec5e92b2e0c40ce9"
+            }
+          ]
+        }
+      ],
+      "notice": "licenses/jsdiff-BSD-3-Clause.txt",
+      "notice_sha256": "eda81a415869e67809f6a9f3fd6056062cb83a462118e07eec5e92b2e0c40ce9"
+    },
+    {
+      "action_id": "THESEUS-DOC-PAPAPARSE",
+      "identity": "Papa Parse official minified browser build",
+      "version": "5.7.2",
+      "identity_proof": "Byte-identical to official npm papaparse-5.7.2.tgz package/papaparse.min.js, 19025 bytes; embedded banner reads v5.7.2. Registry dist.integrity sha512-yRPSoKeuvndaxIyK7YYBQ0ZA9OvF7DkDIH4PYB5Ro7lUi3nB8hQhqELHlJ1DwyrTa25jORyhyiG0OsN1RbBdhA== matched the downloaded archive; registry gitHead 7fe53c8c46cf00f7b59db403af4f2a91eaa54dc4.",
+      "upstream_urls": [
+        "https://registry.npmjs.org/papaparse/-/papaparse-5.7.2.tgz",
+        "https://github.com/mholt/PapaParse"
+      ],
+      "license_basis": "Exact package LICENSE (package/LICENSE) is MIT, Copyright 2015 Matthew Holt; package.json declares MIT and the minified banner names the MIT license.",
+      "bundled_components": "Papa Parse only. The 5.7.2 package declares no runtime dependencies.",
+      "artifacts": [
+        {
+          "path": "static/lib/papaparse.min.js",
+          "sha256": "d2009fd09efaec312e3174c4b6c91ea9b6bf7896cab171de79794d535cb1910a",
+          "oid": "19e95b2ed289b6a95a9970bb4f59b10dc74f0d54",
+          "size_bytes": 19025,
+          "archive_member": "package/papaparse.min.js"
+        }
+      ],
+      "modified": false,
+      "source_records": [
+        {
+          "package": "papaparse",
+          "version": "5.7.2",
+          "url": "https://registry.npmjs.org/papaparse/-/papaparse-5.7.2.tgz",
+          "archive_sha256": "06fa9b00eee7d9f606dcf1e2c1b3b3def321688f590191323b7fb96e7170241f",
+          "files": [
+            {
+              "member": "package/papaparse.min.js",
+              "size": 19025,
+              "equal": true,
+              "sha256": "d2009fd09efaec312e3174c4b6c91ea9b6bf7896cab171de79794d535cb1910a"
+            },
+            {
+              "member": "package/LICENSE",
+              "size": 1079,
+              "equal": true,
+              "sha256": "99aa68e4b42758b09828a46515f70369e5463458ab7a990189f641af2b8d9b4e"
+            }
+          ]
+        }
+      ],
+      "notice": "licenses/PapaParse-MIT-LICENSE.txt",
+      "notice_sha256": "99aa68e4b42758b09828a46515f70369e5463458ab7a990189f641af2b8d9b4e"
     }
   ]
 }
