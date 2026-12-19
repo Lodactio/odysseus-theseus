@@ -1,12 +1,12 @@
 # 05 — Implementation Playbook, Cascade Rules & Guardrails
 
-> Source anchors verified at `dev` (`a36dcc8`): `static/css/00-tokens.css`, `static/index.html`, `static/sw.js`, `frontend/modules.json`, `scripts/build_frontend.py`, `scripts/check_frontend.mjs`, `tests/test_static_stylesheet_manifest.py`, `tests/test_css_computed_style_snapshot.py`, `tests/test_stylesheet_keyframe_uniqueness.py`, `tests/test_stylesheet_test_hygiene.py`.
+> Source anchors verified at `dev` (`d704b94`): `static/css/00-tokens.css`, `static/index.html`, `static/sw.js`, `frontend/modules.json`, `scripts/build_frontend.py`, `scripts/check_frontend.mjs`, `tests/test_static_stylesheet_manifest.py`, `tests/test_css_computed_style_snapshot.py`, `tests/test_stylesheet_keyframe_uniqueness.py`, `tests/test_stylesheet_test_hygiene.py`.
 
 ---
 
 ## 1. The 21-File Stylesheet Cascade & CI Guardrails
 
-The legacy monolithic `static/style.css` (deleted) was mechanically split verbatim into 18 numbered files (`00`–`17`) followed by 3 pre-existing domain tail files — **21 eagerly loaded stylesheets totaling 57,550 lines (1.80 MB), 2,063 `!important` declarations, 2,268 `color-mix()` calls, and 168 `@keyframes`**. Because rules were not regrouped during the split, **file load order IS the cascade**.
+The legacy monolithic `static/style.css` (deleted) was mechanically split verbatim into 18 numbered files (`00`–`17`) followed by 3 pre-existing domain tail files — **21 eagerly loaded stylesheets totaling 58,020 lines (1.80 MB), 2,063 `!important` declarations, 2,268 `color-mix()` calls, and 169 `@keyframes`**. Because rules were not regrouped during the split, **file load order IS the cascade**.
 
 | Order | Stylesheet | Role / Owning Area(s) |
 | ---: | --- | --- |
@@ -44,7 +44,7 @@ The legacy monolithic `static/style.css` (deleted) was mechanically split verbat
 
 ## 2. Modern Frontend JS Architecture (`frontend/src/` vs. `static/js/`)
 
-Odysseus-Theseus is migrating from monolithic `static/js/*.js` files to a **CI-enforced clean-architecture tree under `frontend/src/`** (already covering `shared/` utilities, `notes`, and `documents` — 96+ modules in `frontend/modules.json`).
+Odysseus-Theseus is migrating from monolithic `static/js/*.js` files to a **CI-enforced clean-architecture tree under `frontend/src/`** (already covering `shared/` utilities, `notes`, and `documents` — 145 maintained modules checked by `scripts/check_frontend.mjs`).
 
 ```text
 frontend/src/
@@ -141,7 +141,7 @@ frontend/src/
 
 ### Recipe 5: Dialogs, Confirmations & Context Menus
 
-- **Confirm / Prompt:** Call `uiModule.styledConfirm(msg, { title, confirmText, cancelText, danger })` or `uiModule.styledPrompt(msg, opts)`. Never use `window.confirm()` / `window.prompt()`.
+- **Confirm / Prompt:** Call `uiModule.styledConfirm(msg, { title, confirmText, cancelText, danger })` or `uiModule.styledPrompt(msg, opts)` (native `<dialog closedby="any">` with `showModal()` and pointer-bounds fallback). Never use `window.confirm()` / `window.prompt()`.
 - **Custom Blocking Dialog:** Mount `<div id="<id>" class="modal hidden" data-no-minimize="true">` with `.modal-content[role="dialog"][aria-modal="true"]`, open/close via `showModal`/`hideModal`, trap `Tab` focus, and include `.close-btn` inside `.modal-header` for Escape integration.
 - **Context / Kebab Menu:** Sort items with `orderActionMenuItems()` (`frontend/src/shared/actionMenuOrder.js`), position on `document.body` with `z-index: String(topPortalZ())`, bind Escape/outside-click via `bindMenuDismiss(menu, onClose)` (`escMenuStack.js`), and remove via `dismissOrRemove(menu)`.
 
@@ -171,7 +171,7 @@ When adding UI for external harnesses, capability pickers, prompt/context inspec
 | **Micro-breakpoints & `< 768` drift** | 18 ad-hoc breakpoints (`340px`–`640px`); `sidebar-layout.js` uses `< 768` | Standardize on `@media (max-width: 768px)` / `innerWidth <= 768` plus `@container` queries |
 | **Sub-44px mobile touch targets & `<16px` iOS inputs** | `6×6px` checkboxes, `24–32px` mobile icon buttons | Enforce `>= 44×44px` under `(pointer: coarse)` and `16px` on iOS touch text inputs |
 | **Raw `el.remove()` on popups** | Leaves stale entries on `escMenuStack` | Always pair `bindMenuDismiss()` with `dismissOrRemove(el)` |
-| **Unprotected animations / JS loops** | 5 stylesheets + `spinner.js` + `perlin-flow` omit `prefers-reduced-motion` | Pair every animation with `@media (prefers-reduced-motion: reduce)` and use `runBgEffect()` / `matchMedia` in JS |
+| **Unprotected animations / JS loops** | `spinner.js` and `researchSynapse.js` still omit `prefers-reduced-motion` (`02`/`09`/`10`/`16` and `perlin-flow`/`ascii-fireflies` are now guarded) | Pair every animation with `@media (prefers-reduced-motion: reduce)` and use `runBgEffect()` / `matchMedia` in JS |
 | **Editing published `static/js/` copies** | Diverges from `frontend/src/` and fails `check_frontend.mjs` | Edit `frontend/src/` and run `python scripts/build_frontend.py` |
 
 ---
@@ -181,7 +181,7 @@ When adding UI for external harnesses, capability pickers, prompt/context inspec
 - [ ] **Tokens & Themes:** Verified on dark (`original`), light (`light` / `porcelain`), high-contrast dark (`terminal` / `arcade`), and **Frosted mode** (`body.theme-frosted`) — zero broken `var(--accent)` / `var(--fg-muted)` or hardcoded hexes.
 - [ ] **Layout & Windowing:** Tested with sidebar expanded, icon rail collapsed, **sidebar flipped right**, half-screen tiled (`tileManager`), minimized to `#minimized-dock`, and restored.
 - [ ] **Mobile & PWA (`390×844`):** Tested bottom/full-screen sheet height (`var(--app-height)`, `--sheet-top`, `--safe-bottom`), virtual keyboard open (`:root.keyboard-open`), `>= 44×44px` touch targets, and `16px` iOS text inputs.
-- [ ] **Keyboard & A11y:** Native `<button>`/`<label>`, visible `:focus-visible` ring, single-layer LIFO `Escape` (`escMenuStack`), `orderActionMenuItems()` on context menus, `topPortalZ()` on portaled popups, `prefers-reduced-motion` respected, `isAltGrEvent()` guarded on any `Ctrl+Alt` shortcut.
+- [ ] **Keyboard, A11y & DOM Safety:** Native `<button>`/`<label>`, visible `:focus-visible` ring, single-layer LIFO `Escape` (`escMenuStack`), `orderActionMenuItems()` on context menus, `topPortalZ()` on portaled popups, `prefers-reduced-motion` respected, `isAltGrEvent()` guarded on any `Ctrl+Alt` shortcut, `isImeEvent()` on `Enter` handlers, `replaceChildren()` instead of `innerHTML = ''`, and `safeSetHTML()`/`createTrustedHtmlPolicy()` on HTML sinks.
 - [ ] **Automated Checks Passing:**
   - `pytest tests/test_static_stylesheet_manifest.py tests/test_stylesheet_keyframe_uniqueness.py`
   - `pytest tests/test_css_computed_style_snapshot.py` *(or `python scripts/css_snapshot.py --write-baseline` if a snapshotted selector intentionally changed)*
