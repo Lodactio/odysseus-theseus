@@ -381,7 +381,7 @@ def test_mcp_smtp_connect_closes_on_login_failure(monkeypatch):
     conn.login = MagicMock(side_effect=Exception("SMTP auth failed"))
     monkeypatch.setattr(srv, "_load_config", lambda *a, **kw: _cfg_smtp("ssl"))
     monkeypatch.setattr(srv, "_smtp_ready", lambda cfg: True)
-    monkeypatch.setattr(srv.smtplib, "SMTP_SSL", lambda *a, **kw: conn)
+    monkeypatch.setattr(srv._email_imap, "PolicySMTP_SSL", lambda *a, **kw: conn)
 
     raised = False
     try:
@@ -403,7 +403,7 @@ def test_mcp_smtp_connect_closes_on_starttls_failure(monkeypatch):
     conn.starttls = MagicMock(side_effect=Exception("STARTTLS rejected"))
     monkeypatch.setattr(srv, "_load_config", lambda *a, **kw: _cfg_smtp("starttls"))
     monkeypatch.setattr(srv, "_smtp_ready", lambda cfg: True)
-    monkeypatch.setattr(srv.smtplib, "SMTP", lambda *a, **kw: conn)
+    monkeypatch.setattr(srv._email_imap, "PolicySMTP", lambda *a, **kw: conn)
 
     raised = False
     try:

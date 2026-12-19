@@ -390,7 +390,7 @@ def test_tls_sni_preserved_during_safe_connection():
 
     mock_smtp_sock = mock.MagicMock()
     mock_ctx.wrap_socket.return_value = mock_smtp_sock
-    with mock.patch("routes.email_helpers.connect_outbound_tcp", return_value=mock_sock):
+    with mock.patch("src.email_imap.connect_outbound_tcp", return_value=mock_sock):
         smtp = email_helpers._PolicySMTP_SSL.__new__(email_helpers._PolicySMTP_SSL)
         smtp._block_private = False
         smtp._host = "smtp.secure.example.com"

@@ -281,39 +281,8 @@ _PolicyIMAP4 = _email_imap.PolicyIMAP4
 _PolicyIMAP4_SSL = _email_imap.PolicyIMAP4_SSL
 
 
-class _PolicySMTP(smtplib.SMTP):
-    """SMTP whose socket comes from connect_outbound_tcp (see _PolicyIMAP4)."""
-
-    def __init__(self, host="", port=0, *, block_private: bool, **kwargs):
-        self._block_private = block_private
-        super().__init__(host, port, **kwargs)
-
-    def _get_socket(self, host, port, timeout):
-        if timeout is not None and not timeout:
-            raise ValueError("Non-blocking socket (timeout=0) is not supported")
-        return connect_outbound_tcp(
-            host, port, timeout=timeout, block_private=self._block_private,
-            source_address=self.source_address,
-        )
-
-    def starttls(self, *, context=None):
-        if context is None:
-            context = _default_mail_ssl_context()
-        return super().starttls(context=context)
-
-
-class _PolicySMTP_SSL(smtplib.SMTP_SSL):
-    """SMTP_SSL over a policy-checked socket; TLS SNI/verification use the hostname."""
-
-    def __init__(self, host="", port=0, *, block_private: bool, **kwargs):
-        self._block_private = block_private
-        if kwargs.get("context") is None:
-            kwargs["context"] = _default_mail_ssl_context()
-        super().__init__(host, port, **kwargs)
-
-    def _get_socket(self, host, port, timeout):
-        sock = _PolicySMTP._get_socket(self, host, port, timeout)
-        return self.context.wrap_socket(sock, server_hostname=self._host)
+_PolicySMTP = _email_imap.PolicySMTP
+_PolicySMTP_SSL = _email_imap.PolicySMTP_SSL
 
 
 def _send_smtp_message(cfg: dict, from_addr: str, recipients: list[str], message: str | bytes, timeout: int = _SMTP_TIMEOUT_SECONDS) -> None:

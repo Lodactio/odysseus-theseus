@@ -415,6 +415,7 @@ def _load_config(account: str | None = None) -> dict:
         ),
         "account_id": None,
         "account_name": None,
+        "owner": _current_owner() or None,
     }
 
     raw_rows = _read_accounts_from_db()
@@ -440,6 +441,7 @@ def _load_config(account: str | None = None) -> dict:
             cfg["smtp_port"] = DEFAULT_SMTP_PORT
         cfg["account_id"] = row["id"]
         cfg["account_name"] = row["name"]
+        cfg["owner"] = (row.get("owner") if hasattr(row, "get") else None) or cfg["owner"]
         cfg["imap_host"] = row["imap_host"] or cfg["imap_host"]
         cfg["imap_port"] = int(row["imap_port"] or cfg["imap_port"])
         cfg["imap_user"] = row["imap_user"] or cfg["imap_user"]
@@ -492,9 +494,10 @@ def _imap_connect(account: str | None = None) -> _email_imap.ImapSession:
 
     Shares the web app's transport (src/email_imap.py): a policy-checked
     socket that dials only the addresses it resolved and vetted, and a
-    verifying TLS context. Private and loopback hosts stay reachable here
-    (local Dovecot is the legacy default); the always-denied ranges, such as
-    cloud metadata, are refused."""
+    verifying TLS context. Private and loopback hosts follow the web app's
+    rule (``mail_private_blocked``): allowed for an admin or a single-user
+    install, refused for other owners unless EMAIL_ALLOW_PRIVATE_IPS=true.
+    The always-denied ranges, such as cloud metadata, are refused for all."""
     cfg = _load_config(account)
     security = _email_imap.security_mode(
         cfg["imap_port"],
@@ -508,7 +511,7 @@ def _imap_connect(account: str | None = None) -> _email_imap.ImapSession:
         user=cfg["imap_user"],
         password=cfg["imap_password"],
         timeout=EMAIL_SOCKET_TIMEOUT,
-        block_private=False,
+        block_private=_email_imap.mail_private_blocked(cfg.get("owner")),
     )
 
 
@@ -2490,11 +2493,15 @@ def _smtp_connect(account=None, cfg=None):
     security = str(cfg.get("smtp_security") or "").strip().lower()
     if security not in {"ssl", "starttls", "none"}:
         security = "starttls" if port == _SMTP_STARTTLS_PORT else "ssl"
+    # Same transport policy as the web app: a policy-checked socket, with
+    # private destinations allowed only where mail_private_blocked allows them.
+    block_private = _email_imap.mail_private_blocked(cfg.get("owner"))
     if security == "starttls":
-        conn = smtplib.SMTP(
+        conn = _email_imap.PolicySMTP(
             cfg["smtp_host"],
             port,
             timeout=EMAIL_SOCKET_TIMEOUT,
+            block_private=block_private,
         )
         try:
             conn.starttls(context=ssl.create_default_context())
@@ -2507,17 +2514,19 @@ def _smtp_connect(account=None, cfg=None):
                 pass
             raise
     elif security == "ssl":
-        conn = smtplib.SMTP_SSL(
+        conn = _email_imap.PolicySMTP_SSL(
             cfg["smtp_host"],
             port,
             context=ssl.create_default_context(),
             timeout=EMAIL_SOCKET_TIMEOUT,
+            block_private=block_private,
         )
     else:
-        conn = smtplib.SMTP(
+        conn = _email_imap.PolicySMTP(
             cfg["smtp_host"],
             port,
             timeout=EMAIL_SOCKET_TIMEOUT,
+            block_private=block_private,
         )
     if cfg["smtp_user"] and cfg["smtp_password"]:
         try:
