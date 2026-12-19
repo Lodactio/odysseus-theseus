@@ -91,6 +91,32 @@ async def test_scheduled_local_runner_uses_exact_launch_ceiling(workspace):
         assert not success and "external backend" in output
 
 
+async def test_directly_saved_shell_task_seals_its_launch_scope(workspace, monkeypatch):
+    """A task saved from the admin UI (no active parent) can run its command."""
+    from src import builtin_actions
+    from src.agent_runtime.authority import seal_task_authority, restore_task_authority
+    monkeypatch.setattr(tool_execution, "default_agent_workspace", lambda: str(workspace))
+    for action, kwargs in (("run_local", {"script": "printf saved"}),
+                           ("run_script", {"script": "printf saved"})):
+        snapshot = seal_task_authority("printf saved", "action", action, owner="alice")
+        restored = restore_task_authority(snapshot, "printf saved", "action", action, owner="alice")
+        assert any(scope.backend.tool_id == "bash" for scope in restored.launch_scopes)
+        with bind_request_authority(restored):
+            output, success = await getattr(builtin_actions, "action_" + action)("alice", **kwargs)
+            assert success and output == "saved", output
+            output, success = await builtin_actions.action_run_local("alice", script="printf changed")
+            assert not success and "sealed operation" in output
+    snapshot = seal_task_authority("printf saved", "action", "ssh_command", owner="alice")
+    restored = restore_task_authority(snapshot, "printf saved", "action", "ssh_command", owner="alice")
+    with bind_request_authority(restored):
+        output, success = await builtin_actions.action_ssh_command("alice", command="printf saved", host="remote.example")
+        assert not success and "external backend" in output
+    # A model-created task stays capped by its parent: no parent, no launch.
+    snapshot = seal_task_authority("printf saved", "action", "run_local", owner="alice", parent_authority=None)
+    restored = restore_task_authority(snapshot, "printf saved", "action", "run_local", owner="alice")
+    assert not restored.launch_scopes
+
+
 async def test_attachment_failure_after_execution_does_not_claim_no_execution(workspace, monkeypatch):
     def failure(*args):
         raise OSError("attachment publication failed")

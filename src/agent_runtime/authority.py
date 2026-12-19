@@ -7,6 +7,7 @@ from dataclasses import dataclass, replace
 from functools import wraps
 from inspect import signature
 import json
+import logging
 import os
 from pathlib import Path
 import re
@@ -671,6 +672,23 @@ def task_operation(task_type, action, prompt):
     return None
 
 
+def _with_bash_launch(authority):
+    backend = NativeBackendResource("bash")
+    authority = replace(authority, backend_resources=tuple(dict.fromkeys(
+        (*authority.backend_resources, backend))))
+    if not authority.resource_roots:
+        return authority
+    try:
+        from src.agent_runtime.process_resources import seal_launch_scopes
+        scopes = tuple(scope for scope in seal_launch_scopes(authority) if scope.backend == backend)
+    except (OSError, ValueError, RuntimeError) as exc:
+        logging.getLogger(__name__).warning("Could not seal a launch scope for a scheduled shell task: %s", exc)
+        return authority
+    existing = {(scope.backend, scope.root) for scope in authority.launch_scopes}
+    return replace(authority, launch_scopes=(*authority.launch_scopes,
+        *(scope for scope in scopes if (scope.backend, scope.root) not in existing)))
+
+
 def seal_task_authority(prompt, task_type, action, *, owner=None, parent_authority=MISSING_AUTHORITY):
     """Only direct ingress grants; a model-created task is capped by its parent."""
     operation = task_operation(task_type, action, prompt)
@@ -685,6 +703,13 @@ def seal_task_authority(prompt, task_type, action, *, owner=None, parent_authori
             backend = NativeBackendResource("serve_model")
             authority = replace(authority, backend_resources=tuple(dict.fromkeys(
                 (*authority.backend_resources, backend))))
+        elif task_type == "action" and operation.tool == "bash":
+            # Shell actions run through the native bash producer, which needs
+            # the bash backend and a sealed launch scope per workspace root.
+            # create_request_authority sealed these only for its intent tools,
+            # so replacing the grants above left them missing. A model-created
+            # task still intersects with its parent's ceiling below.
+            authority = _with_bash_launch(authority)
     parent = active_request_authority() if parent_authority is MISSING_AUTHORITY else parent_authority
     if parent_authority is None:
         parent = RequestAuthority.admitted_empty(owner=owner)
