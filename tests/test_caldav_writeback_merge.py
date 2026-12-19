@@ -30,8 +30,8 @@ SERVER_ICS = (
     "BEGIN:DAYLIGHT\r\nDTSTART:19700329T020000\r\nTZOFFSETFROM:+0100\r\n"
     "TZOFFSETTO:+0200\r\nRRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=-1SU\r\nEND:DAYLIGHT\r\n"
     "END:VTIMEZONE\r\n"
-    # The override comes first: the pull copies the last VEVENT of a UID into
-    # the local row, so here the row reflects the master.
+    # The override comes first; the pull stores the master in the row
+    # wherever it sits (calendar_ical.master_vevent).
     "BEGIN:VEVENT\r\nUID:standup\r\nDTSTAMP:20260101T000000Z\r\nSUMMARY:Standup\r\n"
     "RECURRENCE-ID;TZID=Europe/Berlin:20260617T090000\r\n"
     "DTSTART;TZID=Europe/Berlin:20260617T100000\r\n"
@@ -85,7 +85,7 @@ class FakeCalendar:
         self.url = CAL_URL
         self.client = dav
 
-    def event_by_uid(self, uid):
+    def get_event_by_uid(self, uid):
         for href, (body, _) in self.client.objects.items():
             if f"UID:{uid}\r\n" in body:
                 return SimpleNamespace(url=href)
@@ -246,7 +246,7 @@ def test_pull_then_edit_round_trip_keeps_server_data(tmp_path, monkeypatch):
     class PullCalendar(FakeCalendar):
         name = "Home"
 
-        def date_search(self, **_kw):
+        def search(self, **_kw):
             return [PulledObject()]
 
     client = SimpleNamespace(

@@ -199,6 +199,12 @@ Everything below is merged on `dev`. Upstream features are unchanged unless list
 - When a note was edited elsewhere while you were typing, changes to different lines (including different checklist items) merge automatically with a "Merged with changes made elsewhere" toast. The Reload / Keep mine choice appears only when both sides changed the same lines.
 - After downtime, a scheduled task slot more than `task_misfire_grace_seconds` late (default one week) is shown as "missed" instead of firing, so a weeks-old one-off no longer runs out of context. `task_misfire_coalesce` chooses whether a backlog runs once or slot by slot. Two processes sharing a database can no longer run the same scheduled slot twice.
 
+**Built-in app fixes, batch 4: mature libraries instead of hand-rolled formats**
+- Mail sends recipients with non-ASCII names (such as "Jörg Müller") as readable addresses, no longer shows a forwarded message's text as the main body, and can search for non-ASCII words, falling back for servers that refuse UTF-8 and using Gmail's native search. The email agent numbers attachments the same way the mail reader does.
+- Recurring events keep their exceptions: skipped dates and individually moved or cancelled occurrences from CalDAV or an imported .ics are shown, and import no longer duplicates them. Dragging or resizing one occurrence moves only that occurrence (and syncs it to CalDAV), and editing a series from one occurrence no longer moves the series start. Calendar export includes exceptions, alarms and categories.
+- Document diff review and version summaries use jsdiff: changed words are highlighted inside changed lines, and an inserted line counts as one change. Editing a CSV in the table view keeps its delimiter, line endings, blank lines and untouched quoting.
+- Exporting a Markdown or imported Word document to Word keeps lists, checklists, tables, links, code blocks, quotes and images. Importing a Word file keeps its embedded pictures and maps Title, Subtitle and Quote styles. The LibreOffice conversion time limit is the `document_conversion_timeout_seconds` setting (default 120 s).
+
 **Behaviour changes to know when switching from upstream**
 - The fallback context window for models that report none is 32,768 tokens instead of 128,000. Raise "Context window when unknown" in Settings if your unreported models are larger.
 - Short calls and agent runs get more output room than before.

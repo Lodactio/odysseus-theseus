@@ -352,6 +352,10 @@
       "deployment": "js/document/ui/previewModes.js"
     },
     {
+      "source": "features/documents/ui/vendorLibraries.js",
+      "deployment": "js/document/ui/vendorLibraries.js"
+    },
+    {
       "source": "features/documents/ui/pdf/annotations.js",
       "deployment": "js/document/ui/pdf/annotations.js"
     },
@@ -462,6 +466,14 @@
     {
       "source": "features/documents/domain/documentKinds.js",
       "deployment": "js/document/domain/documentKinds.js"
+    },
+    {
+      "source": "features/documents/domain/textDiff.js",
+      "deployment": "js/document/domain/textDiff.js"
+    },
+    {
+      "source": "features/documents/domain/csvDocument.js",
+      "deployment": "js/document/domain/csvDocument.js"
     },
     {
       "source": "features/documents/domain/emailMessage.js",

@@ -1,3 +1,5 @@
+import { diffTextLines } from './textDiff.js';
+
 export const AUTO_DETECT_DELAY = 500;
 export const AUTO_DETECT_MIN_CHARS = 30;
 export const AUTO_DETECT_MIN_RELEVANCE = 8;
@@ -32,18 +34,21 @@ export function _esc(s) {
   return _escHtml(s);
 }
 
-export function _buildDiffSummary(oldText, newText) {
+/**
+ * Short HTML summary of what changed between two versions: up to two removed
+ * and two added lines, then a count of the rest. Lines are aligned with a real
+ * diff, so one inserted line counts as one change rather than shifting every
+ * line after it. `options.jsdiff` is the jsdiff library; `options.timeout`
+ * bounds the diff (see DIFF_TIME_BUDGET_MS).
+ */
+export function _buildDiffSummary(oldText, newText, options = {}) {
   if (!oldText && !newText) return '';
-  const oldLines = (oldText || '').split('\n');
-  const newLines = (newText || '').split('\n');
+  const entries = diffTextLines(oldText || '', newText || '', options);
+  if (!entries) return '<span>Too many changes to summarize</span>';
   const added = [], removed = [];
-  // Simple line diff - collect changed lines
-  const maxCheck = Math.max(oldLines.length, newLines.length);
-  for (let i = 0; i < maxCheck; i++) {
-    const ol = oldLines[i], nl = newLines[i];
-    if (ol === nl) continue;
-    if (ol !== undefined && (nl === undefined || ol !== nl)) removed.push(ol.trim());
-    if (nl !== undefined && (ol === undefined || ol !== nl)) added.push(nl.trim());
+  for (const entry of entries) {
+    if (entry.type === 'delete') removed.push(entry.text.trim());
+    else if (entry.type === 'insert') added.push(entry.text.trim());
   }
   // Show up to 3 changes
   const parts = [];

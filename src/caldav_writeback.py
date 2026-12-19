@@ -124,6 +124,9 @@ def build_event_ical(ev: dict) -> str:
     cal.add_component(ve)
     if _local_tz(ev) is not None:
         cal.add_missing_timezones()
+    # Occurrences moved here before the event first reached the server.
+    from src.calendar_ical import apply_local_overrides
+    apply_local_overrides(cal, ev["uid"], ev.get("local_overrides"))
     return cal.to_ical().decode("utf-8")
 
 
@@ -157,25 +160,21 @@ def _norm_rrule(value) -> str:
 
 
 def _uid_components(cal, uid: str) -> list:
-    comps = [c for c in cal.walk() if c.name == "VEVENT"]
-    same = [c for c in comps if str(c.get("uid", "")) == uid]
-    return same or comps
+    from src.calendar_ical import uid_vevents
+    return uid_vevents(cal, uid)
 
 
 def _row_component(cal, uid: str):
-    """The VEVENT whose values the pull copied into the local row: the last
-    one for this UID, in walk order (see ``_sync_blocking``). Keep this in
-    step with the pull: change detection compares the row against it."""
-    comps = _uid_components(cal, uid)
-    return comps[-1] if comps else None
+    """The VEVENT whose values the pull copied into the local row: the series
+    master, else the last VEVENT for this UID (``calendar_ical.row_vevents``,
+    used by ``_sync_blocking``). Change detection compares the row against
+    it, so both sides share ``calendar_ical.master_vevent``."""
+    from src.calendar_ical import master_vevent
+    return master_vevent(_uid_components(cal, uid))
 
 
 def _master_component(cal, uid: str):
-    comps = _uid_components(cal, uid)
-    for comp in comps:
-        if comp.get("recurrence-id") is None:
-            return comp
-    return comps[-1] if comps else None
+    return _row_component(cal, uid)
 
 
 def _component_fields(comp) -> dict:
@@ -313,6 +312,9 @@ def merge_event_ical(base_raw, target_raw: str, ev: dict):
             conflicts.append(field)
     if _add_exdates(master, ev):
         applied.append("exdates")
+    from src.calendar_ical import apply_local_overrides
+    if apply_local_overrides(target, uid, ev.get("local_overrides")):
+        applied.append("overrides")
     if not applied:
         return None, applied, conflicts
 
@@ -411,7 +413,7 @@ def _fetch_server_copy(remote, href, uid):
             raise RuntimeError(f"CalDAV GET returned {status}")
     from caldav.lib.error import NotFoundError
     try:
-        existing = remote.event_by_uid(uid)
+        existing = remote.get_event_by_uid(uid)
     except NotFoundError:
         return None
     except Exception:
@@ -553,7 +555,7 @@ def push_event(calendars, local_cal_id: str, ev: dict, *, delete: bool = False,
         # A transport/authentication failure does not prove absence. The
         # pending local event is retried by UID, not by a fresh model call.
         try:
-            existing = remote.event_by_uid(uid)
+            existing = remote.get_event_by_uid(uid)
         except NotFoundError:
             existing = None
         else:
@@ -578,7 +580,7 @@ def push_event(calendars, local_cal_id: str, ev: dict, *, delete: bool = False,
 
     if delete:
         try:
-            existing = remote.event_by_uid(uid)
+            existing = remote.get_event_by_uid(uid)
         except Exception:
             existing = None
         if existing is None:
@@ -625,7 +627,8 @@ def _writeback_blocking(local_cal_id, ev, delete, url, username, password,
         client.close()
 
 
-def _persist_writeback_result(owner: str, calendar_id: str, uid: str, result: dict, *, delete: bool) -> None:
+def _persist_writeback_result(owner: str, calendar_id: str, uid: str, result: dict, *, delete: bool,
+                              pushed_overrides=()) -> None:
     from core.database import CalendarCal, CalendarDeletedEvent, CalendarEvent, SessionLocal
 
     if not uid or not isinstance(result, dict):
@@ -660,16 +663,22 @@ def _persist_writeback_result(owner: str, calendar_id: str, uid: str, result: di
             .first()
         )
         if event and result.get("ok"):
+            unpushed = False
             if result.get("remote_href"):
                 event.remote_href = result.get("remote_href")
             if "ical_raw" in result:
                 # The written object is the base for the next edit; an
-                # unknown ETag is cleared rather than left stale.
-                event.ical_raw = result.get("ical_raw")
+                # unknown ETag is cleared rather than left stale. An
+                # occurrence moved while this push was in flight stays
+                # marked and pending.
+                from src.calendar_ical import keep_unpushed_edits
+                event.ical_raw, unpushed = keep_unpushed_edits(
+                    event.ical_raw, result.get("ical_raw"), pushed_overrides, uid
+                )
                 event.remote_etag = result.get("remote_etag") or None
             elif result.get("remote_etag"):
                 event.remote_etag = result.get("remote_etag")
-            event.caldav_sync_pending = None
+            event.caldav_sync_pending = "update" if unpushed else None
         db.commit()
     except Exception:
         db.rollback()
@@ -728,7 +737,8 @@ async def writeback_event(owner: str, calendar_source: str, calendar_id: str,
         result = await asyncio.to_thread(
             _writeback_blocking, calendar_id, ev, delete, url, user, pw, owner, acc_id
         )
-        _persist_writeback_result(owner, calendar_id, (ev or {}).get("uid", ""), result, delete=delete)
+        _persist_writeback_result(owner, calendar_id, (ev or {}).get("uid", ""), result, delete=delete,
+                                  pushed_overrides=(ev or {}).get("local_overrides") or ())
         if not result.get("ok"):
             logger.warning("CalDAV write-back did not apply: %s", result.get("error") or result)
         return result

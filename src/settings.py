@@ -228,6 +228,9 @@ DEFAULT_SETTINGS = {
     "savepoint_max_total_mb": 200,
     "savepoint_keep_per_session": 50,
     "savepoint_git_timeout_seconds": 30,
+    # LibreOffice DOCX<->PDF conversion of a preserved original upload
+    # (routes/document/document_routes.py); slow hosts need longer.
+    "document_conversion_timeout_seconds": 120,
     # Database copies taken before a schema migration (core/migrations.py);
     # 0 turns backups off.
     "db_migration_backups_keep": 3,

@@ -286,6 +286,11 @@ async function _createEvent(data) {
   return { uid: tempUid };
 }
 
+// Drag and resize act on the occurrence under the pointer. The server
+// ignores the scope for non-recurring events; the event form leaves it out
+// and edits the series.
+const _DRAG_SCOPE = Object.freeze({ scope: 'occurrence' });
+
 async function _updateEvent(uid, data) {
   const merged = { ...(_allEvents[uid] || {}), ...data };
   const _preMergeBackup = _allEvents[uid];
@@ -1839,11 +1844,11 @@ async function _renderWeek() {
         const newDtstart = `${nextDs}T${hh}:${mm}:00${_tz}`;
         const newDtend = _addMinutesToLocalIso(newDtstart, durationMin);
         try {
-          await _updateEvent(uid, { dtstart: newDtstart, dtend: newDtend });
+          await _updateEvent(uid, { dtstart: newDtstart, dtend: newDtend, ..._DRAG_SCOPE });
           _render();
           _showCalUndoToast('Moved event', async () => {
             try {
-              await _updateEvent(uid, { dtstart: prevDtstart, dtend: prevDtend });
+              await _updateEvent(uid, { dtstart: prevDtstart, dtend: prevDtend, ..._DRAG_SCOPE });
               _render();
             } catch (err) { console.error('Undo failed:', err); }
           });
@@ -1897,11 +1902,11 @@ async function _renderWeek() {
         const durationMin = newEndMin - startMin;
         const newDtend = _addMinutesToLocalIso(ev.dtstart, durationMin);
         try {
-          await _updateEvent(uid, { dtend: newDtend });
+          await _updateEvent(uid, { dtend: newDtend, ..._DRAG_SCOPE });
           _render();
           _showCalUndoToast('Resized event', async () => {
             try {
-              await _updateEvent(uid, { dtend: prevDtend });
+              await _updateEvent(uid, { dtend: prevDtend, ..._DRAG_SCOPE });
               _render();
             } catch (err) { console.error('Undo failed:', err); }
           });
@@ -2990,8 +2995,8 @@ function _wireAll(body) {
       const diff = Math.round((new Date(nd + 'T00:00:00') - new Date(od + 'T00:00:00')) / 86400000);
       // Snapshot the original times for undo BEFORE we mutate.
       const undoSnap = { uid: ev.uid, dtstart: ev.dtstart, dtend: ev.dtend };
-      _pushCalUndo({ label: 'move', run: () => _updateEvent(undoSnap.uid, { dtstart: undoSnap.dtstart, dtend: undoSnap.dtend || undefined }).then(_render) });
-      await _updateEvent(ev.uid, { dtstart: _shiftDT(ev.dtstart, diff), dtend: ev.dtend ? _shiftDT(ev.dtend, diff) : undefined });
+      _pushCalUndo({ label: 'move', run: () => _updateEvent(undoSnap.uid, { dtstart: undoSnap.dtstart, dtend: undoSnap.dtend || undefined, ..._DRAG_SCOPE }).then(_render) });
+      await _updateEvent(ev.uid, { dtstart: _shiftDT(ev.dtstart, diff), dtend: ev.dtend ? _shiftDT(ev.dtend, diff) : undefined, ..._DRAG_SCOPE });
       _render();
       uiModule.showToast?.('Moved', { duration: 4000, action: 'Undo', actionHint: 'Ctrl+Z', onAction: _popAndRunCalUndo });
     });

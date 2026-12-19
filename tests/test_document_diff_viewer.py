@@ -32,6 +32,7 @@ def _run_node_script(script: str) -> dict:
 def test_diff_lines_boundary_conditions_and_whitespace():
     """Verify diffLines boundary conditions: empty, identical, distinct, whitespace."""
     script = r"""
+      import './tests/helpers/vendoredBrowserLibs.mjs';
       import { diffLines, _computeLineDiff, _buildDiffChunks } from './static/js/document/ui/diffViewer.js';
 
       const results = {};
@@ -49,9 +50,9 @@ def test_diff_lines_boundary_conditions_and_whitespace():
       results.indentationDifference = diffLines('  func()', '    func()');
       results.blankLines = diffLines('a\n\nb', 'a\nb');
 
-      // 500,000 cell guard
-      results.cellGuardTriggered = diffLines('x\n'.repeat(800), 'y\n'.repeat(800));
-      const fallbackCompute = _computeLineDiff('x\n'.repeat(800), 'y\n'.repeat(800));
+      // Budget guard (a tiny maxEditLength stands in for running out of time)
+      results.budgetGuardTriggered = diffLines('x\n'.repeat(800), 'y\n'.repeat(800), { maxEditLength: 10 });
+      const fallbackCompute = _computeLineDiff('x\n'.repeat(800), 'y\n'.repeat(800), { maxEditLength: 10 });
       results.fallbackDeleteCount = fallbackCompute.filter(e => e.type === 'delete').length;
       results.fallbackInsertCount = fallbackCompute.filter(e => e.type === 'insert').length;
 
@@ -92,7 +93,7 @@ def test_diff_lines_boundary_conditions_and_whitespace():
     ]
 
     # Guard and fallback
-    assert data["cellGuardTriggered"] is None
+    assert data["budgetGuardTriggered"] is None
     assert data["fallbackDeleteCount"] == 801
     assert data["fallbackInsertCount"] == 801
 
@@ -100,6 +101,7 @@ def test_diff_lines_boundary_conditions_and_whitespace():
 def test_chunk_grouping_structure():
     """Verify _buildDiffChunks groups contiguous change blocks correctly."""
     script = r"""
+      import './tests/helpers/vendoredBrowserLibs.mjs';
       import { _computeLineDiff, _buildDiffChunks } from './static/js/document/ui/diffViewer.js';
 
       const oldText = 'line1\noldA\nline3\noldB1\noldB2\nline6';

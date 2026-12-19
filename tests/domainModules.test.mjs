@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import './helpers/vendoredBrowserLibs.mjs';
 
 import { escapeHtml, escapeHtmlString, escapeHtmlText, escapeHtmlDoubleQuoted } from '../frontend/src/shared/domain/html.js';
 import { compactUrlSchemeValue } from '../frontend/src/shared/domain/urlSchemes.js';
@@ -247,20 +248,21 @@ test('_looksLikeMarkdown detects markdown elements with score threshold', () => 
 });
 
 test('_buildDiffSummary formats line changes and limits display to top changes', () => {
-  assert.equal(_buildDiffSummary('', ''), '');
-  assert.equal(_buildDiffSummary(null, null), '');
-  assert.equal(_buildDiffSummary('same\nlines', 'same\nlines'), '');
+  const withDiff = { jsdiff: globalThis.Diff };
+  assert.equal(_buildDiffSummary('', '', withDiff), '');
+  assert.equal(_buildDiffSummary(null, null, withDiff), '');
+  assert.equal(_buildDiffSummary('same\nlines', 'same\nlines', withDiff), '');
 
   // Line addition
-  const addSummary = _buildDiffSummary('line 1\n', 'line 1\nline 2\n');
+  const addSummary = _buildDiffSummary('line 1\n', 'line 1\nline 2\n', withDiff);
   assert.ok(addSummary.includes('<span class="diff-add">line 2</span>'));
 
   // Line removal
-  const delSummary = _buildDiffSummary('line 1\nline 2\n', 'line 1\n');
+  const delSummary = _buildDiffSummary('line 1\nline 2\n', 'line 1\n', withDiff);
   assert.ok(delSummary.includes('<span class="diff-del">line 2</span>'));
 
   // HTML escaping in diff
-  const xssSummary = _buildDiffSummary('old <script>', 'new <b>tag</b>');
+  const xssSummary = _buildDiffSummary('old <script>', 'new <b>tag</b>', withDiff);
   assert.ok(xssSummary.includes('&lt;script&gt;'));
   assert.ok(xssSummary.includes('&lt;b&gt;tag&lt;/b&gt;'));
   assert.ok(!xssSummary.includes('<script>'));
@@ -268,8 +270,20 @@ test('_buildDiffSummary formats line changes and limits display to top changes',
   // Truncation when more than 2 additions or deletions occur
   const oldMany = 'r1\nr2\nr3\nr4\nr5';
   const newMany = 'a1\na2\na3\na4\na5';
-  const manySummary = _buildDiffSummary(oldMany, newMany);
+  const manySummary = _buildDiffSummary(oldMany, newMany, withDiff);
   assert.ok(manySummary.includes('+6 more changes'));
+});
+
+test('_buildDiffSummary aligns lines, so one inserted line is one change', () => {
+  const withDiff = { jsdiff: globalThis.Diff };
+  const before = 'alpha\nbeta\ngamma\ndelta';
+  const summary = _buildDiffSummary(before, 'intro\n' + before, withDiff);
+  // Positional comparison reported every shifted line as removed and added.
+  assert.equal(summary, '<span class="diff-add">intro</span>');
+  assert.equal(
+    _buildDiffSummary('x\n'.repeat(400), 'y\n'.repeat(400), { ...withDiff, maxEditLength: 5 }),
+    '<span>Too many changes to summarize</span>',
+  );
 });
 
 test('_htmlToPlainText and _hasRichHtmlElement convert untrusted HTML safely without DOMParser', () => {

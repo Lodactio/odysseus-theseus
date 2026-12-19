@@ -25,7 +25,9 @@ logger = logging.getLogger(__name__)
 
 
 _RECENT_DOCUMENTS_LIMIT = 25
-_CONVERSION_TIMEOUT_SECONDS = 120
+# Fallback when the document_conversion_timeout_seconds setting is unreadable.
+_DEFAULT_CONVERSION_TIMEOUT_SECONDS = 120
+_CONVERSION_TIMEOUT_RANGE = (5, 3600)
 # Documents created within 15 minutes (or 30 for the wider check) count as recent.
 _RECENT_EDIT_WINDOW_SECONDS = 900
 _RECENT_EDIT_WIDE_WINDOW_SECONDS = 1800
@@ -34,6 +36,18 @@ _CLASSIFY_TEMPERATURE = 0.1
 _JUNK_CLASSIFY_MAX_TOKENS = 200
 _JUNK_CLASSIFY_TIMEOUT_SECONDS = 30
 _FIELD_DETECTION_MAX_TOKENS = 2000
+
+
+def _conversion_timeout_seconds() -> int:
+    """LibreOffice conversion wall clock, from settings (slow hosts need more)."""
+    from src.settings import get_setting
+
+    try:
+        value = int(get_setting("document_conversion_timeout_seconds", _DEFAULT_CONVERSION_TIMEOUT_SECONDS))
+    except (TypeError, ValueError):
+        return _DEFAULT_CONVERSION_TIMEOUT_SECONDS
+    lo, hi = _CONVERSION_TIMEOUT_RANGE
+    return max(lo, min(value, hi))
 
 
 def _get_session_or_404(db, session_id: str, user: Optional[str]):
@@ -359,7 +373,7 @@ def setup_document_routes(session_manager, upload_handler=None) -> APIRouter:
 
     def _import_docx_sync(request, file, session_id, user):
         from src.markitdown_runtime import convert_to_markdown
-        from src.office_doc import create_office_document
+        from src.office_doc import create_office_document, docx_to_markdown
 
         if session_id:
             db = SessionLocal()
@@ -383,11 +397,27 @@ def setup_document_routes(session_manager, upload_handler=None) -> APIRouter:
         path = _locate_current_user_upload(request, upload_id, user)
         if not path:
             raise HTTPException(500, "Saved DOCX could not be located")
-        try:
-            extracted = convert_to_markdown(path) or ""
-        except Exception as exc:
-            logger.warning("DOCX text extraction failed for %s: %s", path, exc)
-            extracted = ""
+
+        def save_image(data: bytes, filename: str) -> Optional[str]:
+            from io import BytesIO
+            from starlette.datastructures import UploadFile as StarletteUpload
+
+            try:
+                saved = upload_handler.save_upload(StarletteUpload(BytesIO(data), filename=filename), client_ip, owner=user)
+            except HTTPException as exc:  # rate limit, size or type: keep the alt text
+                logger.info("DOCX image %s not stored: %s", filename, exc.detail)
+                return None
+            return saved.get("id")
+
+        # Mammoth keeps images, lists and tables; MarkItDown and the native
+        # extractor stay as fallbacks when it is missing or fails.
+        extracted = docx_to_markdown(path, save_image=save_image) or ""
+        if not extracted.strip():
+            try:
+                extracted = convert_to_markdown(path) or ""
+            except Exception as exc:
+                logger.warning("DOCX text extraction failed for %s: %s", path, exc)
+                extracted = ""
         if not extracted.strip():
             raise HTTPException(422, "Could not extract readable text from this DOCX")
 
@@ -437,7 +467,8 @@ def setup_document_routes(session_manager, upload_handler=None) -> APIRouter:
                 raise HTTPException(404, "Original DOCX upload is no longer available")
             try:
                 import mammoth
-                result = await asyncio.to_thread(mammoth.convert_to_html, str(path))
+                from src.office_doc import DOCX_IMPORT_STYLE_MAP
+                result = await asyncio.to_thread(mammoth.convert_to_html, str(path), style_map=DOCX_IMPORT_STYLE_MAP)
             except ImportError as exc:
                 raise HTTPException(503, "DOCX preview needs the Mammoth document dependency") from exc
             except Exception as exc:
@@ -499,6 +530,8 @@ def setup_document_routes(session_manager, upload_handler=None) -> APIRouter:
         if not soffice:
             raise HTTPException(503, "Direct conversion requires LibreOffice/soffice on the Odysseus host")
 
+        timeout_seconds = _conversion_timeout_seconds()
+
         def convert():
             # Keep cleanup in the worker too: request cancellation must not
             # delete files while LibreOffice is still writing them.
@@ -509,7 +542,7 @@ def setup_document_routes(session_manager, upload_handler=None) -> APIRouter:
                         [soffice, f"-env:UserInstallation={(tmp_dir / 'profile').as_uri()}",
                          "--headless", "--convert-to", target, "--outdir", str(tmp_dir), str(source)],
                         stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                        text=True, timeout=_CONVERSION_TIMEOUT_SECONDS, check=False,
+                        text=True, timeout=timeout_seconds, check=False,
                     )
                 except subprocess.TimeoutExpired as exc:
                     raise HTTPException(504, "Document conversion timed out") from exc

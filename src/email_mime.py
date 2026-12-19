@@ -1,4 +1,35 @@
-"""Shared MIME text decoding for the web email helpers and MCP server."""
+"""Shared MIME parsing and building for the web email routes and MCP server.
+
+One home for the rules that decide which part of a message is its body, which
+parts are attachments (and their indexes), and how an outgoing message is
+built. Readers accept messages parsed with either the legacy ``compat32``
+policy or ``email.policy.default``; outgoing messages are built with the
+standard library's ``EmailMessage`` API so address headers are structured.
+"""
+
+from __future__ import annotations
+
+import email
+import email.header
+import email.utils
+import html
+import re
+from email import policy as _policy
+from email.headerregistry import Address
+from email.message import EmailMessage
+from typing import Iterable, Optional
+
+# 7bit keeps every body base64/quoted-printable, so the serialized message is
+# pure ASCII: ``smtplib.sendmail`` with a ``str`` and servers without 8BITMIME
+# both accept it. Header values are RFC 2047 encoded on output.
+OUTBOUND_POLICY = _policy.default.clone(cte_type="7bit")
+
+_FILE_EXT_RE = re.compile(r"\.[A-Za-z0-9]{1,8}$")
+
+
+def parse(raw: bytes) -> EmailMessage:
+    """Parse raw RFC 5322 bytes into a modern ``EmailMessage``."""
+    return email.message_from_bytes(raw or b"", policy=_policy.default)
 
 
 def decode_text_part(part) -> str:
@@ -11,3 +42,262 @@ def decode_text_part(part) -> str:
     except (LookupError, ValueError):
         # Broken senders can label valid UTF-8 with an unsupported codec.
         return payload.decode("utf-8", errors="replace")
+
+
+def decode_header(raw) -> str:
+    """Decode an RFC 2047 header value to text."""
+    if not raw:
+        return ""
+    try:
+        # make_header concatenates per RFC 2047: no spurious space between an
+        # encoded-word and adjacent plain text, and the whitespace between two
+        # adjacent encoded-words is dropped.
+        return str(email.header.make_header(email.header.decode_header(str(raw))))
+    except Exception:
+        # Malformed header or unknown charset: lossy per-part decode.
+        decoded = []
+        for data, charset in email.header.decode_header(str(raw)):
+            if isinstance(data, bytes):
+                try:
+                    decoded.append(data.decode(charset or "utf-8", errors="replace"))
+                except (LookupError, ValueError):
+                    decoded.append(data.decode("utf-8", errors="replace"))
+            else:
+                decoded.append(data)
+        return "".join(decoded)
+
+
+# ── Body selection ──────────────────────────────────────────────────────────
+
+
+def _body_leaves(msg, *, into_attached_messages: bool):
+    """Leaf parts in document order. Attached messages (``message/*``) are
+    their own documents: their parts are not the outer message's body."""
+    stack = [msg]
+    while stack:
+        part = stack.pop()
+        maintype = part.get_content_maintype()
+        if part.is_multipart():
+            if maintype == "message" and part is not msg and not into_attached_messages:
+                continue
+            children = part.get_payload() or []
+            stack.extend(reversed(children))
+            continue
+        yield part
+
+
+def _is_attachment(part) -> bool:
+    return part.get_content_disposition() == "attachment"
+
+
+def _body_text_parts(msg, subtype: str, *, into_attached_messages: bool):
+    want = f"text/{subtype}"
+    for part in _body_leaves(msg, into_attached_messages=into_attached_messages):
+        if part.get_content_type() == want and not _is_attachment(part):
+            yield part
+
+
+def _html_to_text(raw_html: str) -> str:
+    text = re.sub(r"<br\s*/?>", "\n", raw_html, flags=re.I)
+    text = re.sub(r"<[^>]+>", "", text)
+    return html.unescape(text)
+
+
+def extract_html(msg) -> Optional[str]:
+    """Raw HTML body of ``msg``, ignoring the bodies of attached messages."""
+    if not msg.is_multipart():
+        if msg.get_content_type() == "text/html":
+            return decode_text_part(msg) or None
+        return None
+    for into in (False, True):
+        # Only a message whose sole content is an attached message falls back
+        # to that message's HTML, so the reader is not blank.
+        for part in _body_text_parts(msg, "html", into_attached_messages=into):
+            text = decode_text_part(part)
+            if text:
+                return text
+        if _has_own_body(msg):
+            return None
+    return None
+
+
+def _has_own_body(msg) -> bool:
+    return any(
+        part.get_content_maintype() == "text" and not _is_attachment(part)
+        for part in _body_leaves(msg, into_attached_messages=False)
+    )
+
+
+def extract_text(msg) -> str:
+    """Plain-text body of ``msg``: every inline text/plain part joined, or the
+    first HTML part as text. Attached (forwarded) messages are not the body."""
+    if not msg.is_multipart():
+        text = decode_text_part(msg)
+        if text and msg.get_content_type() == "text/html":
+            text = re.sub(r"<br\s*/?>", "\n", text, flags=re.I)
+            text = re.sub(r"</(?:p|div|li|tr|h[1-6])\s*>", "\n", text, flags=re.I)
+            text = re.sub(r"<[^>]+>", "", text)
+            text = html.unescape(text)
+            text = re.sub(r"[ \t]+\n", "\n", text)
+            text = re.sub(r"\n{3,}", "\n\n", text)
+        return (text or "").strip()
+    into = not _has_own_body(msg)
+    text_parts = [t for t in (decode_text_part(p) for p in _body_text_parts(msg, "plain", into_attached_messages=into)) if t]
+    if text_parts:
+        return "\n".join(text_parts)
+    for part in _body_text_parts(msg, "html", into_attached_messages=into):
+        raw_html = decode_text_part(part)
+        if raw_html:
+            return _html_to_text(raw_html).strip()
+    return ""
+
+
+# ── Attachments ─────────────────────────────────────────────────────────────
+#
+# COMPATIBILITY CONTRACT: the reader, the download/preview/import routes and
+# the frontend address attachments by the position returned here, and the
+# position is cached in ``email_attachment_metadata_cache``. The order is a
+# depth-first walk that lists an attached message (``message/rfc822`` with a
+# filename or ``attachment`` disposition) as one file and still lists the
+# attachments inside it afterwards. Do not change it without a cache-version
+# bump and a frontend migration.
+
+
+def attachment_parts(msg) -> list:
+    """Attachment parts of ``msg``; a part's list position is its index."""
+    if not msg.is_multipart():
+        return []
+    out = []
+    for part in msg.walk():
+        cd = part.get_content_disposition()
+        ct = part.get_content_type()
+        is_attached_email = ct == "message/rfc822" and (cd == "attachment" or part.get_filename())
+        if part.is_multipart() and not is_attached_email:
+            continue
+        if ct in ("text/plain", "text/html") and cd != "attachment":
+            continue
+        out.append(part)
+    return out
+
+
+def attachment_filename(part, index: int) -> str:
+    ct = part.get_content_type()
+    filename = part.get_filename()
+    if filename:
+        filename = decode_header(filename)
+        if ct == "message/rfc822" and not _FILE_EXT_RE.search(filename):
+            filename = f"{filename}.eml"
+        return filename
+    ext = "eml" if ct == "message/rfc822" else (ct.split("/")[-1] if "/" in ct else "bin")
+    return f"attachment_{index}.{ext}"
+
+
+def attachment_payload(part) -> Optional[bytes]:
+    payload = part.get_payload(decode=True)
+    if payload is None and part.get_content_type() == "message/rfc822":
+        try:
+            payload = part.as_bytes()
+        except Exception:
+            payload = b""
+    return payload
+
+
+def attachment_content_id(part) -> str:
+    return str(part.get("Content-ID") or "").strip().strip("<>")
+
+
+def list_attachments(msg) -> list[dict]:
+    out = []
+    for idx, part in enumerate(attachment_parts(msg)):
+        payload = attachment_payload(part)
+        out.append({
+            "index": idx,
+            "filename": attachment_filename(part, idx),
+            "content_type": part.get_content_type(),
+            "size": len(payload) if payload is not None else 0,
+            "is_inline": part.get_content_disposition() == "inline",
+            "content_id": attachment_content_id(part),
+        })
+    return out
+
+
+def safe_attachment_name(filename: str) -> str:
+    return re.sub(r"[^\w\s\-.]", "_", filename).strip()
+
+
+# ── Outgoing messages ───────────────────────────────────────────────────────
+
+
+def clean_header_value(value) -> str:
+    """Header text with CR/LF unfolded: the modern API refuses line breaks in
+    an assigned value (they would inject headers)."""
+    if value is None:
+        return ""
+    return re.sub(r"[\r\n]+[ \t]*", " ", str(value)).strip()
+
+
+def address_header_value(value: str):
+    """A To/Cc/Bcc string as ``Address`` objects, so a non-ASCII display name
+    is encoded on its own and the address stays readable to servers. Input
+    the parser cannot turn into addresses is returned unchanged."""
+    raw = clean_header_value(value)
+    pairs = email.utils.getaddresses([raw])
+    addrs = []
+    for name, addr in pairs:
+        if not addr:
+            continue
+        try:
+            addrs.append(Address(display_name=name or "", addr_spec=addr))
+        except (ValueError, IndexError, TypeError):
+            return raw
+    return addrs or raw
+
+
+def build_outbound(
+    *,
+    from_header,
+    to: str = "",
+    cc: str = "",
+    bcc: str = "",
+    subject: str = "",
+    date: str | None = None,
+    text: str = "",
+    html_body: str | None = None,
+    attachments: Iterable[tuple[str, bytes, str]] = (),
+) -> EmailMessage:
+    """Build an outgoing message.
+
+    ``text`` becomes text/plain; with ``html_body`` the body is
+    multipart/alternative. ``attachments`` are ``(filename, data, mime type)``
+    and wrap the body in multipart/mixed. ``from_header`` is a header string or
+    an ``(display name, address)`` pair."""
+    msg = EmailMessage(policy=OUTBOUND_POLICY)
+    if isinstance(from_header, tuple):
+        name, addr = (clean_header_value(v) for v in from_header)
+        try:
+            msg["From"] = Address(display_name=name, addr_spec=addr) if name else addr
+        except (ValueError, IndexError, TypeError):
+            msg["From"] = addr
+    else:
+        msg["From"] = address_header_value(from_header)
+    if to:
+        msg["To"] = address_header_value(to)
+    if cc:
+        msg["Cc"] = address_header_value(cc)
+    if bcc:
+        msg["Bcc"] = address_header_value(bcc)
+    msg["Subject"] = clean_header_value(subject)
+    if date:
+        msg["Date"] = date
+    msg.set_content(text or "", subtype="plain", charset="utf-8")
+    if html_body is not None:
+        msg.add_alternative(html_body, subtype="html", charset="utf-8")
+    for filename, data, ctype in attachments or ():
+        maintype, _, subtype = (ctype or "application/octet-stream").partition("/")
+        msg.add_attachment(
+            data,
+            maintype=maintype or "application",
+            subtype=subtype or "octet-stream",
+            filename=filename,
+        )
+    return msg

@@ -480,10 +480,11 @@ def _sync_blocking(owner: str, url: str, username: str, password: str, account_i
                             db.commit()
                     result["calendars"] += 1
 
-                    # Fetch events in window. `date_search` returns CalendarObject
-                    # resources; each may contain one VEVENT (most servers) or
-                    # several (rare).
+                    # Fetch events in window. `search` returns CalendarObject
+                    # resources; each holds one VEVENT, or a master with its
+                    # RECURRENCE-ID overrides.
                     from icalendar import Calendar as iCal
+                    from src.calendar_ical import row_vevents
 
                     seen_uids = set()
                     # Track events added to the session but not yet committed so
@@ -492,9 +493,10 @@ def _sync_blocking(owner: str, url: str, username: str, password: str, account_i
                     pending: dict = {}
                     parse_failed = False
                     try:
-                        objs = remote_cal.date_search(start=start, end=end, expand=False)
+                        # `date_search` is deprecated and goes in caldav 4.0.
+                        objs = remote_cal.search(start=start, end=end, event=True, expand=False)
                     except Exception as e:
-                        result["errors"].append(f"{display_name}: date_search failed ({e})")
+                        result["errors"].append(f"{display_name}: search failed ({e})")
                         continue
 
                     for obj in objs:
@@ -505,9 +507,11 @@ def _sync_blocking(owner: str, url: str, username: str, password: str, account_i
                             parse_failed = True
                             continue
 
-                        for comp in ical.walk():
-                            if comp.name != "VEVENT":
-                                continue
+                        # One row per UID: the series master. RECURRENCE-ID
+                        # overrides stay in ical_raw and are applied when the
+                        # series is expanded; storing each as the row would
+                        # erase the master's RRULE (the last VEVENT used to win).
+                        for comp in row_vevents(ical):
                             uid_val = str(comp.get("uid", "")) or str(uuid.uuid4())
                             seen_uids.add(uid_val)
 
@@ -630,7 +634,11 @@ def _sync_blocking(owner: str, url: str, username: str, password: str, account_i
 
 def _event_payload(ev) -> dict:
     from src.email_calendar_settlement import EMAIL_EVENT_UID_PREFIX
+    from src.calendar_ical import split_local_edits
 
+    # Occurrence overrides edited here travel separately from the server
+    # copy, so the merge pushes them instead of treating them as base data.
+    base_raw, local_overrides = split_local_edits(getattr(ev, "ical_raw", None), ev.uid)
     return {
         "uid": ev.uid,
         "_create_only": (
@@ -649,7 +657,8 @@ def _event_payload(ev) -> dict:
         # Write-back patches the last-seen server copy and sends If-Match.
         "remote_href": getattr(ev, "remote_href", None),
         "remote_etag": getattr(ev, "remote_etag", None),
-        "ical_raw": getattr(ev, "ical_raw", None),
+        "ical_raw": base_raw,
+        "local_overrides": local_overrides,
     }
 
 

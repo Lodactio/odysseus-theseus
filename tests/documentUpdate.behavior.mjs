@@ -13,11 +13,16 @@ import path from 'node:path';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { SourceTextModule, SyntheticModule } from 'node:vm';
 
+import './helpers/vendoredBrowserLibs.mjs';
 import { diffLines as realDiffLines } from '../frontend/src/features/documents/ui/diffViewer.js';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const featuresDir = path.join(repoRoot, 'frontend/src/features/documents');
 const entryPath = path.join(featuresDir, 'ui/aiUpdates/documentUpdate.js');
+
+// Extra jsdiff options for the real diffLines; a tiny maxEditLength stands in
+// for a diff that runs over its time budget.
+let diffBudgetOverride = null;
 
 const MOCK_FILES = new Set([
   'host.js',
@@ -213,7 +218,7 @@ function mockEvaluate(fileName, module) {
     return;
   }
   if (fileName === 'diffViewer.js') {
-    set('diffLines', (...args) => realDiffLines(...args));
+    set('diffLines', (oldText, newText, options = {}) => realDiffLines(oldText, newText, { ...options, ...diffBudgetOverride }));
     set('exitDiffMode', (...args) => { calls.exitDiff.push(args); });
     set('_diffModeActive', calls.diffModeActive);
     return;
@@ -333,7 +338,9 @@ async function loadDocumentUpdate() {
       initializeImportMeta(meta) { meta.url = url; },
     });
     cache.set(url, mod);
-    await mod.link(linker);
+    // No nested link() here: the entry's link() links the whole graph. Linking
+    // from inside the linker races when a module that is still linking is
+    // requested again from another branch of the graph.
     return mod;
   }
 
@@ -413,7 +420,7 @@ describe('documentUpdate', () => {
     globalThis.requestAnimationFrame = (cb) => { cb(); return 1; };
   });
 
-  it('maps diffLines entries and refuses diffs over the cell limit', () => {
+  it('maps diffLines entries and refuses diffs over their budget', () => {
     assert.deepEqual(env.api.lineDiff('alpha\nbeta', 'alpha\ngamma'), [
       { type: 'same', text: 'alpha' },
       { type: 'del', text: 'beta' },
@@ -422,7 +429,15 @@ describe('documentUpdate', () => {
     assert.deepEqual(env.api.lineDiff('only', 'only'), [
       { type: 'same', text: 'only' },
     ]);
-    assert.equal(env.api.lineDiff(`${'x\n'.repeat(800)}`, `${'y\n'.repeat(800)}`), null);
+    const big = env.api.lineDiff(`${'x\n'.repeat(800)}`, `${'y\n'.repeat(800)}`);
+    assert.equal(big.filter(e => e.type === 'del').length, 800);
+    assert.equal(big.filter(e => e.type === 'add').length, 800);
+    diffBudgetOverride = { maxEditLength: 10 };
+    try {
+      assert.equal(env.api.lineDiff(`${'x\n'.repeat(800)}`, `${'y\n'.repeat(800)}`), null);
+    } finally {
+      diffBudgetOverride = null;
+    }
   });
 
   it('skips animation when the textarea is missing, the text is unchanged, or the diff is too large', async () => {
@@ -434,7 +449,12 @@ describe('documentUpdate', () => {
     assert.equal(dom.textarea.value, '');
     assert.equal(calls.syncHl, 0);
 
-    assert.equal(await env.api.animateDocChange(`${'x\n'.repeat(800)}`, `${'y\n'.repeat(800)}`), false);
+    diffBudgetOverride = { maxEditLength: 10 };
+    try {
+      assert.equal(await env.api.animateDocChange(`${'x\n'.repeat(800)}`, `${'y\n'.repeat(800)}`), false);
+    } finally {
+      diffBudgetOverride = null;
+    }
     assert.equal(dom.textarea.readOnly, false);
   });
 

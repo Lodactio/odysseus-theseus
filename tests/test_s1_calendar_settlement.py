@@ -401,7 +401,7 @@ def test_caldav_create_timeout_reconciles_without_update_or_duplicate():
         creates = 0
         lookup_failure = False
 
-        def event_by_uid(self, uid):
+        def get_event_by_uid(self, uid):
             if self.lookup_failure:
                 raise TimeoutError("lookup unavailable")
             if self.existing is None:

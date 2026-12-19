@@ -39,6 +39,8 @@ EXPECTED_MUTATION_FUNCTIONS = {
     # Session adoption restores a valid local Markdown recovery draft before the
     # server document is rendered, preserving the draft's content as the owner.
     "recoverMarkdownDraft": 1,
+    # A stale-base 409 with no local edits adopts the server's newer text.
+    "_adoptServerDocument": 1,
 }
 
 
@@ -100,7 +102,7 @@ def test_document_content_mutation_sites():
     assert result.returncode == 0, result.stderr
     sites = json.loads(result.stdout)
 
-    assert len(sites) == 25, f"Expected exactly 25 content mutation sites across editor modules, got {len(sites)}"
+    assert len(sites) == 26, f"Expected exactly 26 content mutation sites across editor modules, got {len(sites)}"
 
     counts = {}
     for site in sites:

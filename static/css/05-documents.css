@@ -2329,6 +2329,15 @@ mark.doc-find-mark.current {
   padding-left: 4px;
   margin-left: -7px;
 }
+/* Word-level emphasis inside a changed line of diff review */
+.diff-word-del {
+  background: color-mix(in srgb, #f2cc60 42%, transparent);
+  border-radius: 2px;
+}
+.diff-word-add {
+  background: color-mix(in srgb, #58a6ff 42%, transparent);
+  border-radius: 2px;
+}
 /* Inline diff summary (version history cards) */
 .diff-del {
   color: #f2cc60;

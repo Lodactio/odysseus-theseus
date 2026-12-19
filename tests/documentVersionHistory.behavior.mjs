@@ -11,6 +11,8 @@ import path from 'node:path';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { SourceTextModule, SyntheticModule } from 'node:vm';
 
+import './helpers/vendoredBrowserLibs.mjs';
+
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const featuresDir = path.join(repoRoot, 'frontend/src/features/documents');
 const entryPath = path.join(featuresDir, 'ui/history/versionHistory.js');

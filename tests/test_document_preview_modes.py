@@ -31,6 +31,7 @@ def _run_node_script(script: str) -> dict:
 def test_csv_parse_and_escape():
     """Verify parseCSV and csvEscapeField handle edge cases, quotes, newlines, and escaping."""
     script = r"""
+      import './tests/helpers/vendoredBrowserLibs.mjs';
       import { parseCSV, csvEscapeField } from './static/js/document/ui/previewModes.js';
 
       const results = {};
@@ -182,7 +183,9 @@ def test_csv_table_preview_and_bidirectional_sync():
     assert data["thCount"] == 3
     assert data["trCount"] == 2
     assert data["inputEventDispatched"] is True
-    assert data["syncedValue"] == 'Item,Price,Notes\nWidget,24.99,"Updated, urgent"\nGadget,49.99,Special\n'
+    # Only the edited record is rewritten: the untouched row keeps its quotes and
+    # no trailing newline is invented.
+    assert data["syncedValue"] == 'Item,Price,Notes\nWidget,24.99,"Updated, urgent"\nGadget,49.99,"Special"'
     assert data["wrapRestored"] is True
     assert data["previewHidden"] is True
     assert data["headerSynced"] is True
@@ -193,6 +196,7 @@ def test_csv_table_preview_and_bidirectional_sync():
 def test_themed_render_srcdoc_generation():
     """Verify _themedRenderSrcdoc produces sandboxed HTML with injected theme variables."""
     script = r"""
+      import './tests/helpers/vendoredBrowserLibs.mjs';
       import { _themedRenderSrcdoc } from './static/js/document/ui/previewModes.js';
 
       const results = {};

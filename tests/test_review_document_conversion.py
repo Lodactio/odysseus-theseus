@@ -98,7 +98,8 @@ async def test_docx_preview_runs_off_loop_and_checks_owner(monkeypatch, conversi
     _, request, doc, handler = conversion
     main_thread = threading.get_ident()
     rendered = []
-    def render(path):
+    def render(path, **kwargs):
+        assert kwargs.get("style_map")  # Title/Quote/Code styles are mapped
         assert threading.get_ident() != main_thread
         rendered.append(path)
         return SimpleNamespace(value="<p>Preview</p>", messages=[])

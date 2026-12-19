@@ -17,6 +17,7 @@ Every setting below is stored in `data/settings.json`, defaults to the value sho
 - [Email and memory](#email-and-memory)
 - [Note reminders](#note-reminders)
 - [Scheduled task catch-up](#scheduled-task-catch-up)
+- [Document conversion](#document-conversion)
 
 ## Model limits: output, reasoning and context
 
@@ -144,3 +145,11 @@ No Settings row yet: change it in `data/settings.json` or through `PUT /api/sett
 | `task_misfire_coalesce` | `latest` | What to do when several slots of a recurring task were missed. `latest` runs the task once to catch up, as before. `all` runs each slot that is still within the grace time, oldest first, one after another; older slots are recorded as missed. |
 
 The default grace time of one week keeps the old catch-up behaviour for every task that repeats at least weekly, because its newest missed slot is always less than a week old. It stops monthly tasks and one-off tasks that are more than a week overdue from running out of context. Each scheduled run also records the slot it served, and the database allows one run per task and slot, so two Odysseus processes sharing a database cannot run the same slot twice.
+
+## Document conversion
+
+No Settings row yet: change it in `data/settings.json` or through `PUT /api/settings`.
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| `document_conversion_timeout_seconds` | 120 | How long LibreOffice may take to convert a document's preserved original upload (DOCX to PDF, PDF to DOCX) before the request fails with a timeout (5 to 3600). It used to be a fixed 120 seconds; slow hosts and large files may need more. |

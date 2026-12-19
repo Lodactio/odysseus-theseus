@@ -67,7 +67,7 @@ class _FakeCalendar:
         self.url = url
         self.name = "Primary"
 
-    def date_search(self, start, end, expand=False):
+    def search(self, start=None, end=None, event=False, expand=False):
         # Google's /user principal holds no events; the /events collection does.
         if str(self.url).rstrip("/").endswith("/events"):
             return [_FakeObj(_ics_one_event())]

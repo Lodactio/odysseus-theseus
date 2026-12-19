@@ -35,6 +35,7 @@ from src.task_endpoint import resolve_task_candidates, task_llm_call_async
 
 from src.email_calendar_settlement import CalendarSettlement, pending_messages
 from src.email_reply_stream import email_reply_temperature
+from src.email_mime import build_outbound as _mime_build_outbound
 from .email_helpers import (
     _strip_think, _extract_reply, _apply_email_style_mechanics, _load_settings, _save_settings, _get_email_config,
     _account_visible_to_owner,
@@ -43,7 +44,7 @@ from .email_helpers import (
     _detect_sent_folder, _detect_spam_folder, _imap_move,
     _extract_attachment_text, _extract_text,
     _pre_retrieve_context,
-    _attach_compose_uploads, _cleanup_compose_uploads, _q,
+    _compose_upload_attachments, _cleanup_compose_uploads, _q,
     SCHEDULED_DB, _EMAIL_REPLY_SYS_PROMPT_BASE, _build_email_reply_messages, _email_cache_owner_clause,
     _generate_scheduled_email_summary, _email_summary_failure_log_detail,
     _DEFAULT_BODY_LIMIT, email_summary_max_tokens,
@@ -1750,19 +1751,17 @@ def _scheduled_poll_once() -> dict:
                     raise StaleSettlementOwner("Scheduled mail owner changed since admission")
                 attachments = json.loads(r[8] or "[]")
                 cfg = _get_email_config(row_account_id, owner=row_owner)
-                has_atts = bool(attachments)
-                if has_atts:
-                    outer = MIMEMultipart("mixed")
-                    body_container = MIMEMultipart("alternative")
-                else:
-                    outer = MIMEMultipart("alternative")
-                    body_container = outer
-                outer["From"] = cfg["from_address"]
-                outer["To"] = r[1]
-                if r[2]:
-                    outer["Cc"] = r[2]
-                outer["Subject"] = r[4] or ""
-                outer["Date"] = datetime.utcnow().strftime("%a, %d %b %Y %H:%M:%S +0000")
+                html_body = html.escape(r[5] or "").replace("\n", "<br>\n")
+                outer = _mime_build_outbound(
+                    from_header=cfg["from_address"],
+                    to=r[1] or "",
+                    cc=r[2] or "",
+                    subject=r[4] or "",
+                    date=datetime.utcnow().strftime("%a, %d %b %Y %H:%M:%S +0000"),
+                    text=r[5] or "",
+                    html_body=f"<html><body>{html_body}</body></html>",
+                    attachments=_compose_upload_attachments(attachments),
+                )
                 outer["X-Odysseus-Origin"] = "odysseus-ui"
                 outer["X-Odysseus-Kind"] = re.sub(r"[^A-Za-z0-9_.-]", "-", odysseus_kind or "scheduled")[:64]
                 outer["X-Odysseus-Ref"] = sid
@@ -1770,12 +1769,6 @@ def _scheduled_poll_once() -> dict:
                     outer["In-Reply-To"] = r[6]
                 if r[7]:
                     outer["References"] = r[7]
-                body_container.attach(MIMEText(r[5] or "", "plain", "utf-8"))
-                html_body = html.escape(r[5] or "").replace("\n", "<br>\n")
-                body_container.attach(MIMEText(f"<html><body>{html_body}</body></html>", "html", "utf-8"))
-                if has_atts:
-                    outer.attach(body_container)
-                    _attach_compose_uploads(outer, attachments)
                 recipients = [a.strip() for a in (r[1] or "").split(",") if a.strip()]
                 if r[2]:
                     recipients.extend([a.strip() for a in r[2].split(",") if a.strip()])

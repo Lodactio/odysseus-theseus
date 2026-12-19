@@ -917,7 +917,8 @@ export function _docxParagraphOptions(element, docx) {
 export function _docxParagraphFromElement(element, docx, extra = {}, preparedImages = new Map()) {
   let children;
   if (element.tagName === 'PRE') {
-    children = _docxTextRuns(element.textContent || '', { font: 'Consolas', size: 20 }, docx);
+    // A browser shows no extra line for the newline that ends a <pre>.
+    children = _docxTextRuns((element.textContent || '').replace(/\n$/, ''), { font: 'Consolas', size: 20 }, docx);
   } else if (element.tagName === 'IMG') {
     children = _docxInlineChildren([element], docx, {}, preparedImages);
   } else {
@@ -1018,7 +1019,7 @@ export function _docxFigureBlocks(figure, docx, preparedImages = new Map()) {
   return blocks;
 }
 
-export function _docxBlocksFromNodes(nodes, docx, preparedImages = new Map()) {
+export function _docxBlocksFromNodes(nodes, docx, preparedImages = new Map(), extra = {}) {
   const blocks = [];
   Array.from(nodes || []).forEach(node => {
     if (node.nodeType === Node.TEXT_NODE) {
@@ -1038,12 +1039,25 @@ export function _docxBlocksFromNodes(nodes, docx, preparedImages = new Map()) {
       blocks.push(node.classList.contains('richtext-page-break')
         ? new docx.Paragraph({ children: [new docx.PageBreak()] })
         : new docx.Paragraph({ thematicBreak: true }));
-    } else if (node.tagName === 'DIV' && Array.from(node.children).some(child => {
+    } else if ((node.tagName === 'DIV' && Array.from(node.children).some(child => {
       return /^(P|DIV|H[1-6]|UL|OL|BLOCKQUOTE|PRE|TABLE|HR)$/.test(child.tagName);
+    })) || (node.tagName === 'P' && Array.from(node.children).some(child => {
+      // The Markdown renderer wraps tables in <p>; a quirks-mode parse keeps them there.
+      return /^(UL|OL|BLOCKQUOTE|PRE|TABLE)$/.test(child.tagName);
+    }))) {
+      blocks.push(..._docxBlocksFromNodes(node.childNodes, docx, preparedImages, extra));
+    } else if (node.tagName === 'BLOCKQUOTE' && Array.from(node.children).some(child => {
+      return /^(P|DIV|H[1-6]|BLOCKQUOTE|PRE)$/.test(child.tagName);
     })) {
-      blocks.push(..._docxBlocksFromNodes(node.childNodes, docx, preparedImages));
+      // A quote that holds paragraphs (as rendered Markdown does) keeps each
+      // one as its own indented paragraph instead of running them together.
+      const left = (extra.indent?.left || 0) + 720;
+      blocks.push(..._docxBlocksFromNodes(node.childNodes, docx, preparedImages, { ...extra, indent: { left } }));
     } else {
-      blocks.push(_docxParagraphFromElement(node, docx, {}, preparedImages));
+      const ownExtra = node.tagName === 'BLOCKQUOTE' && extra.indent
+        ? { ...extra, indent: { left: extra.indent.left + 720 } }
+        : extra;
+      blocks.push(_docxParagraphFromElement(node, docx, ownExtra, preparedImages));
     }
   });
   return blocks;
@@ -1059,28 +1073,42 @@ export async function _richTextToDocxChildren(html, docx) {
   return _docxBlocksFromNodes(parsed.childNodes, docx, preparedImages);
 }
 
-export function _markdownToDocxChildren(text, docx) {
-  return String(text || '').split('\n').map(line => {
-    const heading = line.match(/^(#{1,6})\s+(.+)/);
-    if (heading) {
-      return new docx.Paragraph({
-        text: heading[2],
-        heading: docx.HeadingLevel[`HEADING_${heading[1].length}`],
-      });
+// Markdown (and the Markdown text extracted from an imported Word file) goes
+// through the same renderer as the Preview pane, then the rich-text walker
+// above, so lists, tables, links, images, code blocks and quotes survive.
+const _markdownToDocxHtml = (text) => {
+  const md = _getMarkdownModule();
+  if (typeof md?.mdToHtml !== 'function') return '';
+  try {
+    const rendered = md.mdToHtml(String(text || ''), MARKDOWN_DOCUMENT_RENDER_OPTIONS);
+    return typeof rendered === 'string' ? rendered : '';
+  } catch (_) {
+    return '';
+  }
+};
+
+export function _plainTextToDocxChildren(text, docx) {
+  return String(text || '').split('\n').map(line => new docx.Paragraph({ children: _docxTextRuns(line, {}, docx) }));
+}
+
+export async function _markdownToDocxChildren(text, docx) {
+  const html = _markdownToDocxHtml(text);
+  const parsed = html && typeof DOMParser !== 'undefined'
+    ? new DOMParser().parseFromString(html, 'text/html').body
+    : null;
+  if (!parsed) return _plainTextToDocxChildren(text, docx);
+  // The Preview's code-block controls (copy/run/edit) are not content.
+  Array.from(parsed.querySelectorAll('button')).forEach(button => button.remove());
+  // Task lists export like the rich editor's checklists ("[ ]" / "[x]").
+  Array.from(parsed.querySelectorAll('li.task-item')).forEach(item => {
+    const list = item.parentElement;
+    if (list?.tagName === 'UL' && !list.classList.contains('rich-checklist')) {
+      list.setAttribute('class', `${list.getAttribute('class') || ''} rich-checklist`.trim());
     }
-    const runs = [];
-    const parts = line.split(/(\*\*[^*]+\*\*|\*[^*]+\*)/);
-    for (const part of parts) {
-      if (part.startsWith('**') && part.endsWith('**')) {
-        runs.push(new docx.TextRun({ text: part.slice(2, -2), bold: true }));
-      } else if (part.startsWith('*') && part.endsWith('*')) {
-        runs.push(new docx.TextRun({ text: part.slice(1, -1), italics: true }));
-      } else {
-        runs.push(new docx.TextRun(part));
-      }
-    }
-    return new docx.Paragraph({ children: runs });
+    item.setAttribute('data-checked', item.classList.contains('task-done') ? 'true' : 'false');
   });
+  const preparedImages = await _docxPrepareImages(parsed, docx);
+  return _docxBlocksFromNodes(parsed.childNodes, docx, preparedImages);
 }
 
 export function _richDocxNumbering(docx) {
@@ -1119,9 +1147,14 @@ export async function exportAsDocx(doc) {
     .replace(/^\s*<!--\s*(?:pdf|pdf_form|docx)_source\s+upload_id="[^"]+"\s*-->\s*/i, '')
     .replace(/^\s*<!--\s*docx_source\s+upload_id="[^"]+"\s*-->\s*/i, '');
   const lang = (targetDoc && targetDoc.language) || _getLanguage();
-  const children = _isRichTextLang(lang)
-    ? await _richTextToDocxChildren(text, window.docx)
-    : _markdownToDocxChildren(text, window.docx);
+  let children;
+  if (_isRichTextLang(lang)) {
+    children = await _richTextToDocxChildren(text, window.docx);
+  } else if (lang === 'markdown' || _isDocxLang(lang)) {
+    children = await _markdownToDocxChildren(text, window.docx);
+  } else {
+    children = _plainTextToDocxChildren(text, window.docx);
+  }
   const wordDoc = new window.docx.Document({
     numbering: _richDocxNumbering(window.docx),
     sections: [{ children }],

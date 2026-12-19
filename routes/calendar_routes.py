@@ -23,6 +23,7 @@ from src.llm_timeouts import quick_llm_timeout
 from src.auth_helpers import effective_user, require_user
 from src.upload_limits import read_upload_limited, ICS_MAX_BYTES
 from src.upload_handler import reserve_upload_references
+from src import calendar_ical
 
 logger = logging.getLogger(__name__)
 
@@ -281,6 +282,15 @@ class EventUpdate(BaseModel):
     color: Optional[str] = None
     reminder_minutes: Optional[int] = None
     tzid: Optional[str] = None
+    # For a recurring occurrence uid ({uid}::{key}): "occurrence" moves only
+    # that occurrence (an override in the stored iCalendar); "series" (the
+    # default) shifts the whole series by the same amount. Ignored for
+    # non-recurring events.
+    scope: Optional[str] = None
+
+
+# Fields that only make sense for a whole series.
+_SERIES_ONLY_FIELDS = {"rrule", "all_day", "color", "reminder_minutes", "tzid"}
 
 
 # ── Helpers ──
@@ -916,21 +926,6 @@ def _export_zone(ev: CalendarEvent):
     return ZoneInfo(tzid)
 
 
-def _vtimezone_lines(tzids) -> list[str]:
-    """VTIMEZONE components (RFC 5545 3.6.5) for each TZID used in an export."""
-    from icalendar import Timezone as _ICalTimezone
-
-    out = []
-    for tzid in sorted(tzids):
-        try:
-            text = _ICalTimezone.from_tzid(tzid).to_ical().decode()
-        except Exception as exc:
-            logger.warning("No VTIMEZONE for %s in ICS export: %s", tzid, exc)
-            continue
-        out.extend(line for line in text.split("\r\n") if line)
-    return out
-
-
 def _expand_rrule(
     ev: CalendarEvent, start: datetime, end: datetime, db=None, owner: str | None = None
 ) -> List[dict]:
@@ -944,8 +939,6 @@ def _expand_rrule(
     Non-recurring events (empty rrule) are returned as a single-item
     list — the caller doesn't need to branch.
     """
-    duration = ev.dtend - ev.dtstart
-
     if not ev.rrule or not ev.rrule.strip():
         # Non-recurring — return the base event as-is. list_events
         # already filters non-recurring rows with the overlap check
@@ -956,27 +949,14 @@ def _expand_rrule(
         d["truncated"] = False
         return [d]
 
-    # Parse the rrule, applying it to the base dtstart.
-    source_zone = _source_zone(ev)
-    dtstart = (
-        ev.dtstart.replace(tzinfo=timezone.utc).astimezone(source_zone)
-        if source_zone else ev.dtstart
-    )
-    rrule_str = ev.rrule
-    if dtstart is not None and getattr(dtstart, "tzinfo", None) is None:
-        # Events are stored with a naive (UTC) dtstart, but standard .ics
-        # exporters (Google/Apple/Outlook/Fastmail) write the bound as an
-        # absolute UTC value, e.g. UNTIL=20240105T090000Z. dateutil refuses to
-        # mix a tz-aware UNTIL with a naive DTSTART ("RRULE UNTIL values must be
-        # specified in UTC when DTSTART is timezone-aware"), so the except branch
-        # below would silently collapse the whole series to a single event.
-        # Drop the trailing Z so UNTIL matches the naive DTSTART.
-        import re as _re
-        rrule_str = _re.sub(
-            r"(UNTIL=\d{8}(?:T\d{6})?)Z", r"\1", rrule_str, flags=_re.IGNORECASE
-        )
+    # Expand from the stored iCalendar with recurring-ical-events, so
+    # EXDATE, RDATE and RECURRENCE-ID overrides from the source (or from an
+    # occurrence drag) are honoured. The master comes from the columns.
+    fields = _series_fields(ev)
     try:
-        rule = rrulestr(rrule_str, dtstart=dtstart)
+        occurrences, truncated = calendar_ical.expand(
+            fields, getattr(ev, "ical_raw", None), start, end, _RRULE_EXPANSION_LIMIT
+        )
     except Exception as ex:
         logger.warning(
             "Failed to parse rrule=%r for event %s: %s", ev.rrule, ev.uid, ex
@@ -992,68 +972,164 @@ def _expand_rrule(
             return [d]
         return []
 
-    # Expand from start - duration so multi-day / overnight occurrences
-    # that start before the window but end inside it are captured
-    # (matching non-recurring overlap semantics: dtstart < end AND
-    # dtend > start).
-    expand_start = start - duration
-    results = []
-    truncated = False
     base = _event_to_dict(ev, db=db, owner=owner)
     exdates = set(_recurrence_exdates(ev))
-
-    xafter_start = expand_start.replace(tzinfo=timezone.utc) if source_zone else expand_start
-    for occ_start in rule.xafter(xafter_start, inc=True):
-        if source_zone:
-            occ_start = occ_start.astimezone(timezone.utc).replace(tzinfo=None)
-        if occ_start >= end:
-            break
-
-        occ_end = occ_start + duration
-
-        # Overlap filter: occurrence must intersect [start, end).
-        # This enforces exclusive-end semantics (occ_start >= end is
-        # excluded) and includes multi-day crossings (occ_end > start).
-        if occ_end <= start:
+    results = []
+    for occ in occurrences:
+        if occ.key in exdates:
             continue
-
-        if len(results) >= _RRULE_EXPANSION_LIMIT:
-            truncated = True
-            break
-
-        # Build the compound uid: {base_uid}::{date} or ::{datetime}
-        if ev.all_day:
-            occ_uid = f"{ev.uid}::{occ_start.strftime('%Y-%m-%d')}"
-            exdate_key = occ_start.strftime("%Y-%m-%d")
-        else:
-            occ_uid = f"{ev.uid}::{occ_start.strftime('%Y-%m-%dT%H:%M')}"
-            exdate_key = occ_start.strftime("%Y-%m-%dT%H:%M")
-
-        if exdate_key in exdates:
-            continue
-
-        d = dict(base)
-        d["uid"] = occ_uid
-        d["series_uid"] = ev.uid
-        d["is_recurrence"] = True
-        d["truncated"] = False
-
-        if ev.all_day:
-            d["dtstart"] = occ_start.strftime("%Y-%m-%d")
-            d["dtend"] = occ_end.strftime("%Y-%m-%d")
-        else:
-            suffix = "Z" if getattr(ev, "is_utc", False) else ""
-            d["dtstart"] = occ_start.isoformat() + suffix
-            d["dtend"] = occ_end.isoformat() + suffix
-            d["is_utc"] = bool(getattr(ev, "is_utc", False))
-
-        results.append(d)
-
-    if truncated:
-        for d in results:
-            d["truncated"] = True
-
+        results.append(_occurrence_dict(ev, base, occ, truncated))
     return results
+
+
+def _series_fields(ev: CalendarEvent) -> dict:
+    """Row columns for expansion; an unusable tzid expands in UTC."""
+    fields = calendar_ical.row_fields(ev)
+    zone = _source_zone(ev)
+    fields["tzid"] = zone.key if zone else None
+    return fields
+
+
+def _occurrence_dict(ev: CalendarEvent, base: dict, occ, truncated: bool) -> dict:
+    """One occurrence as list_events returns it. The compound uid is keyed on
+    RECURRENCE-ID, so a moved occurrence keeps its uid."""
+    d = dict(base)
+    d["uid"] = f"{ev.uid}::{occ.key}"
+    d["series_uid"] = ev.uid
+    d["is_recurrence"] = True
+    d["truncated"] = truncated
+    if ev.all_day:
+        d["dtstart"] = occ.start.strftime("%Y-%m-%d")
+        d["dtend"] = occ.end.strftime("%Y-%m-%d")
+    else:
+        is_utc = bool(getattr(ev, "is_utc", False)) or occ.aware
+        suffix = "Z" if is_utc else ""
+        d["dtstart"] = occ.start.isoformat() + suffix
+        d["dtend"] = occ.end.isoformat() + suffix
+        d["is_utc"] = is_utc
+    if occ.override is not None:
+        for name in ("summary", "description", "location"):
+            if occ.override.get(name) is not None:
+                d[name] = str(occ.override.get(name))
+    return d
+
+
+async def _update_occurrence(db, owner: str, ev: CalendarEvent, key: str, data: EventUpdate) -> dict:
+    """Move, resize or retitle one occurrence of a recurring series.
+
+    The change is stored as a RECURRENCE-ID override in the row's iCalendar
+    (``ical_raw``); the series row itself is untouched. On a CalDAV calendar
+    the override is marked as a local edit and pushed by write-back."""
+    fields_set = getattr(data, "model_fields_set", getattr(data, "__fields_set__", set()))
+    series_only = sorted(f for f in _SERIES_ONLY_FIELDS & set(fields_set) if getattr(data, f) is not None)
+    if series_only:
+        raise HTTPException(400, f"Cannot change {', '.join(series_only)} for one occurrence")
+    fields = _series_fields(ev)
+    raw = getattr(ev, "ical_raw", None)
+    occ = calendar_ical.find_occurrence(fields, raw, key)
+    if occ is None:
+        raise HTTPException(404, "Occurrence not found")
+    new_start, new_end, utc = occ.start, occ.end, occ.aware
+    given_utc = []
+    if data.dtstart is not None:
+        new_start, s_utc = _parse_dt_pair(data.dtstart)
+        given_utc.append(s_utc)
+    if data.dtend is not None:
+        new_end, e_utc = _parse_dt_pair(data.dtend)
+        given_utc.append(e_utc)
+    elif data.dtstart is not None:
+        new_end = new_start + (occ.end - occ.start)
+    if given_utc and not ev.all_day:
+        utc = any(given_utc)
+    new_end = _ensure_positive_duration(new_start, new_end, bool(ev.all_day))
+    is_caldav = bool(ev.calendar and ev.calendar.source == "caldav")
+    ev.ical_raw = calendar_ical.upsert_override(
+        raw, fields, occ, dtstart=new_start, dtend=new_end, is_utc=utc,
+        text={"summary": data.summary, "description": data.description, "location": data.location},
+        mark=is_caldav,
+    )
+    if is_caldav:
+        ev.caldav_sync_pending = "update"
+    db.commit()
+    db.refresh(ev)
+    moved = calendar_ical.find_occurrence(_series_fields(ev), ev.ical_raw, key)
+    event = _occurrence_dict(ev, _event_to_dict(ev, db=db, owner=owner), moved, False) if moved else None
+    if is_caldav:
+        await _push_caldav_event_after_commit(owner, ev.uid, "update")
+    return {"ok": True, "scope": "occurrence", "event": event, "reminder": None}
+
+
+def _export_vevent(ev: CalendarEvent, db=None, owner: str | None = None):
+    """The master VEVENT of a row for ICS export, built on icalendar so
+    escaping, folding, TZID and VTIMEZONE follow RFC 5545."""
+    from icalendar.prop import vRecur
+
+    fields = calendar_ical.row_fields(ev)
+    zone = _export_zone(ev)
+    fields["tzid"] = zone.key if zone else None
+    ve = calendar_ical.master_component(fields, with_rrule=False)
+    ve.add("dtstamp", datetime.now(timezone.utc))
+    ve.add("summary", ev.summary or "")
+    if ev.description:
+        ve.add("description", ev.description)
+    if ev.location:
+        ve.add("location", ev.location)
+    if ev.rrule:
+        try:
+            ve.add("rrule", vRecur.from_ical(ev.rrule))
+        except Exception:
+            logger.warning("ICS export: skipping unparseable rrule of %s", ev.uid)
+    if getattr(ev, "event_type", None):
+        ve.add("categories", [ev.event_type])
+    raw = getattr(ev, "ical_raw", None)
+    if ev.rrule and raw:
+        # EXDATE/RDATE the source carried (the columns do not model them).
+        stored = calendar_ical.parse(raw)
+        master = calendar_ical.master_vevent(calendar_ical.uid_vevents(stored, ev.uid)) if stored else None
+        if master is not None and master.get("recurrence-id") is None:
+            for name in ("EXDATE", "RDATE"):
+                if name in master:
+                    ve[name] = master[name]
+    if ev.rrule:
+        from src.caldav_writeback import _exdate_value
+        start_value = ve["DTSTART"].dt
+        for key in _recurrence_exdates(ev):
+            try:
+                ve.add("exdate", _exdate_value(fields, key, start_value))
+            except Exception:
+                logger.debug("ICS export: skipping unparseable exdate %r", key)
+    reminder = _calendar_reminder_for_event(db, owner, ev) if db and owner else None
+    if reminder and reminder.get("minutes") is not None:
+        from icalendar import Alarm
+        alarm = Alarm()
+        alarm.add("action", "DISPLAY")
+        alarm.add("description", ev.summary or "Reminder")
+        alarm.add("trigger", -timedelta(minutes=int(reminder["minutes"])))
+        ve.add_component(alarm)
+    return ve
+
+
+def _export_calendar_text(cal: CalendarCal, events, db=None, owner: str | None = None) -> str:
+    from icalendar import Calendar, Event
+    from icalendar.prop import vText
+
+    out = Calendar()
+    out.add("prodid", calendar_ical.PRODID)
+    out.add("version", "2.0")
+    out.add("x-wr-calname", vText(cal.name or ""))
+    for ev in events:
+        out.add_component(_export_vevent(ev, db=db, owner=owner))
+        if not ev.rrule:
+            continue
+        for override in calendar_ical.stored_overrides(getattr(ev, "ical_raw", None), ev.uid):
+            copy = Event.from_ical(override.to_ical())
+            calendar_ical.strip_local_marks(copy)
+            out.add_component(copy)
+    try:
+        out.add_missing_timezones()
+    except Exception as exc:
+        logger.warning("ICS export: could not add VTIMEZONE: %s", exc)
+    return out.to_ical().decode("utf-8")
 
 
 # ── Routes ──
@@ -1601,23 +1677,55 @@ def setup_calendar_routes(upload_handler=None) -> APIRouter:
         try:
             _reserve_calendar_uploads(db, request, data.color, data.description, data.location)
             ev = _get_or_404_event(db, base_uid, owner)
+            scope = (data.scope or "series").strip().lower()
+            if scope not in {"series", "occurrence", "instance"}:
+                raise HTTPException(400, "scope must be 'series' or 'occurrence'")
+            occurrence_key = _occurrence_exdate_key(uid, ev) if ev.rrule else ""
+            if scope != "series" and occurrence_key:
+                return await _update_occurrence(db, owner, ev, occurrence_key, data)
+            # Without an occurrence (a non-recurring event) the scope is moot.
             if data.summary is not None:
                 ev.summary = data.summary
             if data.description is not None:
                 ev.description = data.description
             if data.location is not None:
                 ev.location = data.location
+            new_start = new_end = None
+            _s_utc = _e_utc = False
             if data.dtstart is not None:
-                ev.dtstart, _s_utc = _parse_dt_pair(data.dtstart)
-                # When the incoming payload carries tz info, mark the row as
-                # UTC-stored so the serializer adds Z. Don't flip the flag
-                # off if start arrives naive but end was UTC — only escalate.
-                if _s_utc:
-                    ev.is_utc = True
+                new_start, _s_utc = _parse_dt_pair(data.dtstart)
             if data.dtend is not None:
-                ev.dtend, _e_utc = _parse_dt_pair(data.dtend)
-                if _e_utc:
-                    ev.is_utc = True
+                new_end, _e_utc = _parse_dt_pair(data.dtend)
+            occ = None
+            if occurrence_key and (new_start is not None or new_end is not None):
+                occ = calendar_ical.find_occurrence(
+                    _series_fields(ev), getattr(ev, "ical_raw", None), occurrence_key
+                )
+                if occ is not None and (
+                    occ.aware != (_s_utc or _e_utc)
+                    or (data.all_day is not None and bool(data.all_day) != bool(ev.all_day))
+                ):
+                    occ = None  # times in another form: keep the absolute edit
+            if occ is not None:
+                # A series edit made from one occurrence (the event form)
+                # moves the series by the same amount instead of moving its
+                # first occurrence onto the edited one.
+                shifted = ev.dtstart + (new_start - occ.start) if new_start is not None else ev.dtstart
+                if new_end is not None:
+                    ev.dtend = shifted + (new_end - (new_start if new_start is not None else occ.start))
+                else:
+                    ev.dtend = shifted + (ev.dtend - ev.dtstart)
+                ev.dtstart = shifted
+            else:
+                if new_start is not None:
+                    ev.dtstart = new_start
+                if new_end is not None:
+                    ev.dtend = new_end
+            # When the incoming payload carries tz info, mark the row as
+            # UTC-stored so the serializer adds Z. Don't flip the flag off if
+            # start arrives naive but end was UTC — only escalate.
+            if _s_utc or _e_utc:
+                ev.is_utc = True
             if data.all_day is not None:
                 ev.all_day = data.all_day
                 if data.all_day:
@@ -1789,9 +1897,12 @@ def setup_calendar_routes(upload_handler=None) -> APIRouter:
 
             imported = skipped = repaired = 0
             event_uids = []
-            for comp in cal_data.walk():
-                if comp.name != "VEVENT":
-                    continue
+            timezones = [c for c in cal_data.walk() if c.name == "VTIMEZONE"]
+            # A recurring master and its RECURRENCE-ID overrides import as
+            # one row; the overrides are kept in its stored iCalendar and
+            # applied at expansion (they used to become extra rows that
+            # duplicated the occurrences they replace).
+            for comp, overrides in calendar_ical.group_vevents(cal_data):
                 # Generate a fresh uid for each import. The old code reused
                 # the VEVENT uid from the file, which leaked across users:
                 # a uid present on ANY user's calendar caused this user's
@@ -1884,6 +1995,7 @@ def setup_calendar_routes(upload_handler=None) -> APIRouter:
                     is_utc=row_is_utc,
                     rrule=(comp.get("rrule").to_ical().decode() if comp.get("rrule") else ""),
                     tzid=None if all_day else _source_tzid(dt_val),
+                    ical_raw=calendar_ical.series_text(uid_val, comp, overrides, timezones),
                 )
                 db.add(ev)
                 event_uids.append(uid_val)
@@ -1922,44 +2034,7 @@ def setup_calendar_routes(upload_handler=None) -> APIRouter:
                 CalendarEvent.status != "cancelled",
             ).all()
 
-            lines = [
-                "BEGIN:VCALENDAR",
-                "VERSION:2.0",
-                "PRODID:-//Odysseus//Calendar//EN",
-                f"X-WR-CALNAME:{_ics_escape(cal.name)}",
-            ]
-            calendar_header_len = len(lines)
-            used_tzids = set()
-            for ev in events:
-                lines.append("BEGIN:VEVENT")
-                lines.append(f"UID:{ev.uid}")
-                lines.append(f"SUMMARY:{_ics_escape(ev.summary or '')}")
-                if ev.all_day:
-                    lines.append(f"DTSTART;VALUE=DATE:{ev.dtstart.strftime('%Y%m%d')}")
-                    lines.append(f"DTEND;VALUE=DATE:{ev.dtend.strftime('%Y%m%d')}")
-                elif _export_zone(ev) is not None:
-                    # Wall time plus TZID, so other clients keep the local
-                    # hour of a recurring event across DST changes.
-                    zone = _export_zone(ev)
-                    used_tzids.add(zone.key)
-                    for prop, value in (("DTSTART", ev.dtstart), ("DTEND", ev.dtend)):
-                        local = value.replace(tzinfo=timezone.utc).astimezone(zone)
-                        lines.append(f"{prop};TZID={zone.key}:{local.strftime('%Y%m%dT%H%M%S')}")
-                else:
-                    _dt_suffix = "Z" if getattr(ev, "is_utc", False) else ""
-                    lines.append(f"DTSTART:{ev.dtstart.strftime('%Y%m%dT%H%M%S')}{_dt_suffix}")
-                    lines.append(f"DTEND:{ev.dtend.strftime('%Y%m%dT%H%M%S')}{_dt_suffix}")
-                if ev.description:
-                    lines.append(f"DESCRIPTION:{_ics_escape(ev.description)}")
-                if ev.location:
-                    lines.append(f"LOCATION:{_ics_escape(ev.location)}")
-                if ev.rrule:
-                    lines.append(f"RRULE:{ev.rrule}")
-                lines.append("END:VEVENT")
-            lines[calendar_header_len:calendar_header_len] = _vtimezone_lines(used_tzids)
-            lines.append("END:VCALENDAR")
-
-            ics_data = "\r\n".join(lines)
+            ics_data = _export_calendar_text(cal, events, db=db, owner=owner)
             download_name = _safe_ics_filename(cal.name)
             return Response(
                 content=ics_data,

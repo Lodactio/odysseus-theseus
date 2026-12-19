@@ -8,6 +8,8 @@ import { saveCurrentToMap, switchToDoc } from '../../application/documentCommand
 import { persistMarkdownDraft } from '../../application/documentSession.js';
 import { _cancelAutoSave, _scheduleAutoSave, _setDocumentSaveState } from '../../application/persistence.js';
 import { _buildDiffSummary, _escHtml } from '../../domain/documentKinds.js';
+import { DIFF_TIME_BUDGET_MS } from '../../domain/textDiff.js';
+import { jsdiffLibrary } from '../vendorLibraries.js';
 import { syncHighlighting } from '../editor/sourceEditor.js';
 import { exitDiffMode, _diffModeActive } from '../diffViewer.js';
 import { _releasePdfPane } from '../pdfTools.js';
@@ -103,10 +105,15 @@ async function loadVersionHistory(state = _versionHistory) {
       if (!_historyOwnsView(state)) return;
 
       // Build diff summaries between consecutive versions
+      // One diff time budget for the whole list, so a long history of large
+      // versions cannot stall the panel; summaries past it say so instead.
       const diffs = [];
+      const jsdiff = jsdiffLibrary();
+      const diffDeadline = Date.now() + DIFF_TIME_BUDGET_MS;
       for (let i = 0; i < versions.length; i++) {
         if (i < versions.length - 1) {
-          diffs.push(_buildDiffSummary(versions[i + 1].content, versions[i].content));
+          const timeout = Math.max(0, diffDeadline - Date.now());
+          diffs.push(_buildDiffSummary(versions[i + 1].content, versions[i].content, { jsdiff, timeout }));
         } else {
           diffs.push('');
         }

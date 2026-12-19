@@ -8,6 +8,9 @@
  * Extracted from document.js for modularity, testability, and clean separation.
  */
 
+import { DIFF_TIME_BUDGET_MS, diffTextLines, diffLineWords } from '../domain/textDiff.js';
+import { jsdiffLibrary } from './vendorLibraries.js';
+
 const DIFF_MODE_THRESHOLD = 3; // min changed lines to trigger diff mode
 
 // Diff mode state
@@ -69,85 +72,26 @@ let updateLineNumbers = (text) => {
 };
 
 /**
- * Pure LCS line-diff algorithm with prefix and suffix preservation.
- * Compares oldText and newText line by line.
- * Returns array of { type: 'equal'|'insert'|'delete', text: string } or null when over maxCells.
+ * Line diff (jsdiff's Myers diff over `split('\n')` lines).
+ * Returns array of { type: 'equal'|'insert'|'delete', text: string }, or null
+ * when the diff runs over its time budget (`options.timeout`, default
+ * DIFF_TIME_BUDGET_MS) or `options.maxEditLength`.
  */
-function diffLines(oldText, newText, { maxCells = 500000 } = {}) {
-  const oldLines = (oldText || '').split('\n');
-  const newLines = (newText || '').split('\n');
-  const m = oldLines.length, n = newLines.length;
-
-  let suffix = 0;
-  while (suffix < m && suffix < n && oldLines[m - 1 - suffix] === newLines[n - 1 - suffix]) {
-    suffix++;
-  }
-
-  let prefix = 0;
-  while (prefix < (m - suffix) && prefix < (n - suffix) && oldLines[prefix] === newLines[prefix]) {
-    prefix++;
-  }
-
-  const mMid = m - prefix - suffix;
-  const nMid = n - prefix - suffix;
-
-  // Guard against massive inputs that could freeze the UI thread
-  if (mMid * nMid > maxCells) return null;
-
-  const entries = [];
-  for (let k = 0; k < prefix; k++) {
-    entries.push({ type: 'equal', text: oldLines[k] });
-  }
-
-  if (mMid > 0 || nMid > 0) {
-    const oldMid = oldLines.slice(prefix, m - suffix);
-    const newMid = newLines.slice(prefix, n - suffix);
-    const dp = Array.from({ length: mMid + 1 }, () => new Uint16Array(nMid + 1));
-    for (let i = 1; i <= mMid; i++) {
-      for (let j = 1; j <= nMid; j++) {
-        dp[i][j] = oldMid[i - 1] === newMid[j - 1]
-          ? dp[i - 1][j - 1] + 1
-          : Math.max(dp[i - 1][j], dp[i][j - 1]);
-      }
-    }
-
-    const midEntries = [];
-    let i = mMid, j = nMid;
-    while (i > 0 || j > 0) {
-      if (i > 0 && j > 0 && oldMid[i - 1] === newMid[j - 1]) {
-        midEntries.push({ type: 'equal', text: oldMid[i - 1] });
-        i--; j--;
-      } else if (j > 0 && (i === 0 || dp[i][j - 1] >= dp[i - 1][j])) {
-        midEntries.push({ type: 'insert', text: newMid[j - 1] });
-        j--;
-      } else {
-        midEntries.push({ type: 'delete', text: oldMid[i - 1] });
-        i--;
-      }
-    }
-    midEntries.reverse();
-    for (let k = 0; k < midEntries.length; k++) {
-      entries.push(midEntries[k]);
-    }
-  }
-
-  for (let k = m - suffix; k < m; k++) {
-    entries.push({ type: 'equal', text: oldLines[k] });
-  }
-
-  return entries;
+function diffLines(oldText, newText, options = {}) {
+  return diffTextLines(oldText, newText, { jsdiff: jsdiffLibrary(), ...options });
 }
 
-/** Line-level LCS diff algorithm used by diff review mode */
-function _computeLineDiff(oldText, newText) {
-  const raw = diffLines(oldText, newText);
+/** Line-level diff used by diff review mode (`options` as for diffLines) */
+function _computeLineDiff(oldText, newText, options = {}) {
+  const raw = diffLines(oldText, newText, options);
   if (!raw) {
-    // Fallback for very large diffs to avoid freezing the UI: treat old as deleted, new as inserted
+    // Over the diff budget: rather than freeze the UI, show old as deleted and new as inserted
     const oldLines = (oldText || '').split('\n');
     const newLines = (newText || '').split('\n');
     const entries = [];
     for (const line of oldLines) entries.push({ type: 'delete', line });
     for (const line of newLines) entries.push({ type: 'insert', line });
+    entries.overBudget = true;
     return entries;
   }
   return raw.map(e => ({ type: e.type, line: e.text }));
@@ -231,6 +175,59 @@ function enterDiffMode(oldContent, newContent, options = {}) {
   if (diffBtn) diffBtn.classList.add('active');
 }
 
+/**
+ * Word-level pieces for the changed lines of each change block: the k-th
+ * deleted line is paired with the k-th inserted line. Returns a Map from entry
+ * index to [{ type, text }]; lines with nothing in common keep whole-line
+ * highlighting only.
+ */
+function _wordPiecesForChanges(entries, { timeout = DIFF_TIME_BUDGET_MS } = {}) {
+  const pieces = new Map();
+  // The line diff already gave up: pairing its whole-document delete/insert
+  // fallback word by word would cost far more than the budget it ran out of.
+  if (entries.overBudget) return pieces;
+  const jsdiff = jsdiffLibrary();
+  // One budget for the whole overlay, not one per line.
+  const deadline = Date.now() + timeout;
+  let i = 0;
+  while (i < entries.length) {
+    if (entries[i].type === 'equal') { i++; continue; }
+    const dels = [], ins = [];
+    while (i < entries.length && entries[i].type !== 'equal') {
+      (entries[i].type === 'delete' ? dels : ins).push(i);
+      i++;
+    }
+    const pairs = Math.min(dels.length, ins.length);
+    for (let k = 0; k < pairs; k++) {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) return pieces;
+      const words = diffLineWords(entries[dels[k]].line, entries[ins[k]].line, { jsdiff, timeout: remaining });
+      if (!words || !words.some(w => w.type === 'equal' && w.text.trim())) continue;
+      pieces.set(dels[k], words.filter(w => w.type !== 'insert'));
+      pieces.set(ins[k], words.filter(w => w.type !== 'delete'));
+    }
+  }
+  return pieces;
+}
+
+function _fillDiffLine(el, line, pieces, changedClass) {
+  if (!pieces) {
+    el.textContent = line + '\n';
+    return;
+  }
+  for (const piece of pieces) {
+    if (piece.type === 'equal') {
+      el.appendChild(document.createTextNode(piece.text));
+    } else {
+      const word = document.createElement('span');
+      word.className = changedClass;
+      word.textContent = piece.text;
+      el.appendChild(word);
+    }
+  }
+  el.appendChild(document.createTextNode('\n'));
+}
+
 /** Render the line-level diff into the code highlight element */
 function _renderDiffOverlay(entries) {
   const codeEl = _getCodeEl();
@@ -259,6 +256,7 @@ function _renderDiffOverlay(entries) {
     }
   }
 
+  const wordPieces = _wordPiecesForChanges(entries);
   for (let i = 0; i < entries.length; i++) {
     const e = entries[i];
     if (e.type === 'equal') {
@@ -273,7 +271,7 @@ function _renderDiffOverlay(entries) {
       const el = document.createElement('span');
       el.className = 'diff-line-del';
       if (entryChunkMap[i] >= 0) el.dataset.chunkId = entryChunkMap[i];
-      el.textContent = e.line + '\n';
+      _fillDiffLine(el, e.line, wordPieces.get(i), 'diff-word-del');
       codeEl.appendChild(el);
       gutterHtml += '−\n';
     } else {
@@ -281,7 +279,7 @@ function _renderDiffOverlay(entries) {
       const el = document.createElement('span');
       el.className = 'diff-line-add';
       if (entryChunkMap[i] >= 0) el.dataset.chunkId = entryChunkMap[i];
-      el.textContent = e.line + '\n';
+      _fillDiffLine(el, e.line, wordPieces.get(i), 'diff-word-add');
       codeEl.appendChild(el);
       gutterHtml += '+\n';
     }
@@ -680,6 +678,7 @@ export {
   diffLines,
   _computeLineDiff,
   _buildDiffChunks,
+  _wordPiecesForChanges,
   enterDiffMode,
   exitDiffMode,
   isDiffModeActive,

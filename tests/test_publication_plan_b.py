@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def test_retained_artifacts_match_distributed_provenance_and_notices():
     ledger = json.loads((ROOT / 'THIRD_PARTY_PROVENANCE.json').read_text())
-    assert len(ledger['retained']) == 6
+    assert len(ledger['retained']) == 8
     for entry in ledger['retained']:
         assert entry['source_records']
         assert hashlib.sha256((ROOT / entry['notice']).read_bytes()).hexdigest() == entry['notice_sha256']

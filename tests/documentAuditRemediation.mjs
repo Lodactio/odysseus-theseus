@@ -996,6 +996,10 @@ test('facade: importing and running document module publishes only the documente
   await page.route('**/api/**', route => route.fulfill({ json: { version_count: 1 } }));
   await page.goto(`${process.env.ODYSSEUS_TEST_STATIC_ORIGIN}/static/js/documentStats.js`);
   await page.setContent(`<meta name="viewport" content="width=device-width,initial-scale=1">${styles}<div id="toast"></div><aside id="sidebar"></aside><main id="chat-container"><textarea id="message"></textarea></main>`);
+  // index.html loads these vendored classic scripts (window.Diff, window.Papa)
+  // before any module, so they are page globals, not ones the module publishes.
+  await page.addScriptTag({ url: `${process.env.ODYSSEUS_TEST_STATIC_ORIGIN}/static/lib/diff.min.js` });
+  await page.addScriptTag({ url: `${process.env.ODYSSEUS_TEST_STATIC_ORIGIN}/static/lib/papaparse.min.js` });
   const result = await page.evaluate(async () => {
     await import('/static/js/ui.js?v=20260916largetoolscroll1');
     await import('/static/js/sessions.js');
