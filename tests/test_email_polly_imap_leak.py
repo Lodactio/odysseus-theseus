@@ -3,7 +3,7 @@
 `_auto_summarize_pass_single` in `routes/email_pollers.py` is invoked on a
 30-minute background cadence (via `_auto_summarize_poller`) and on-demand
 for one-shot scheduled tasks. It opens a long-lived IMAP connection at
-line 171 (`conn = _imap_connect(...)`) and then performs ~700 lines of
+line 171 (`conn = _imap_session(...)`) and then performs ~700 lines of
 work — IMAP `select`/`FETCH`/`SEARCH`, network POSTs to the LLM endpoint,
 SQLite writes, and per-uid awaits.
 
@@ -24,7 +24,7 @@ careful reviewer would ask "did we get all of them?".
 
 The fix is the same try/finally pattern from #1330:
   1. initialize `conn = None` before the try
-  2. let the try-block assign `conn = _imap_connect(...)`
+  2. let the try-block assign `conn = _imap_session(...)`
   3. drop the three explicit `conn.logout()` calls on safe paths
   4. add a `finally:` block that calls `conn.logout()` if `conn` was set
 
@@ -58,7 +58,7 @@ if str(PROJECT_ROOT) not in sys.path:
 
 
 async def test_auto_summarize_pass_logs_out_imap_on_select_failure(monkeypatch):
-    """An exception after `conn = _imap_connect(...)` must still call
+    """An exception after `conn = _imap_session(...)` must still call
     `conn.logout()`. Pre-fix, the outer `except` returned without
     logging out, leaking the IMAP socket. The `select` call on the
     post-connect path is the first un-guarded IMAP call, so forcing
@@ -76,7 +76,7 @@ async def test_auto_summarize_pass_logs_out_imap_on_select_failure(monkeypatch):
         def logout(self):
             captured["logout_calls"] = captured.get("logout_calls", 0) + 1
 
-    def fake_imap_connect(account_id=None, owner=""):
+    def fake_imap_session(account_id=None, owner=""):
         captured["connect_called"] = True
         return _Conn()
 
@@ -89,7 +89,7 @@ async def test_auto_summarize_pass_logs_out_imap_on_select_failure(monkeypatch):
         # `conn` is created and so is not relevant to the leak).
         return {"email_auto_summarize": True}
 
-    monkeypatch.setattr(email_pollers, "_imap_connect", fake_imap_connect)
+    monkeypatch.setattr(email_pollers, "_imap_session", fake_imap_session)
     monkeypatch.setattr(email_pollers, "_owner_for_email_account", fake_owner_for)
     monkeypatch.setattr(email_pollers, "_load_settings", fake_load_settings)
 
@@ -98,7 +98,7 @@ async def test_auto_summarize_pass_logs_out_imap_on_select_failure(monkeypatch):
     )
 
     assert captured.get("connect_called") is True, (
-        "test setup: _imap_connect must be reached for the leak to apply"
+        "test setup: _imap_session must be reached for the leak to apply"
     )
     assert captured.get("logout_calls", 0) >= 1, (
         f"conn.logout() must be called at least once on the error path "

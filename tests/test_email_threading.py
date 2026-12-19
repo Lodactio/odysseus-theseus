@@ -11,6 +11,7 @@ import pytest
 
 from routes.email import email_helpers
 from routes.email import email_routes as er
+from tests.helpers.fake_imap_server import FakeImapServer, session_factory, simple_message
 
 
 @pytest.fixture
@@ -181,43 +182,22 @@ def test_rows_indexed_before_threading_are_refetched_once(scheduled_db):
     assert set(er._email_index_rows("alice", "acct", "INBOX", ["9", "10"])) == {"9", "10"}
 
 
-class FakeMailbox:
-    def __init__(self, headers):
-        self.headers = headers  # uid -> raw header bytes
-        self.untagged_responses = {}
-
-    def select(self, folder, readonly=False):
-        self.untagged_responses = {"EXISTS": [str(len(self.headers)).encode()], "UIDVALIDITY": [b"1"]}
-        return "OK", [str(len(self.headers)).encode()]
-
-    def uid(self, command, *args):
-        if command == "SEARCH":
-            return "OK", [" ".join(self.headers).encode()]
-        if command == "FETCH":
-            uid_set = args[0].decode() if isinstance(args[0], bytes) else str(args[0])
-            out = []
-            for seq, uid in enumerate(uid_set.split(","), start=1):
-                header = self.headers[uid]
-                out.append((f"{seq} (UID {uid} FLAGS () RFC822.SIZE 100 RFC822.HEADER {{{len(header)}}}".encode(), header))
-                out.append(b")")
-            return "OK", out
-        raise AssertionError(command)
-
-    def noop(self):
-        return "OK", []
-
-    def logout(self):
-        pass
+@pytest.fixture
+def imap_server():
+    with FakeImapServer() as server:
+        yield server
 
 
-def test_imap_list_response_carries_thread_fields_not_raw_references(scheduled_db, monkeypatch):
+def test_imap_list_response_carries_thread_fields_not_raw_references(scheduled_db, monkeypatch, imap_server):
     _index("Sent", _msg(5, "<a@x>", date=100))
     parent_thread = _threads("Sent")["<a@x>"][0]
-    mailbox = FakeMailbox({
-        "1": b"Subject: Re: Plan\r\nMessage-ID: <b@x>\r\nIn-Reply-To: <a@x>\r\nReferences: <a@x>\r\n\r\n",
-    })
+    imap_server.add_message(
+        "INBOX",
+        b"Subject: Re: Plan\r\nMessage-ID: <b@x>\r\nIn-Reply-To: <a@x>\r\nReferences: <a@x>\r\n\r\nbody\r\n",
+        uid=1,
+    )
     monkeypatch.setattr(er, "_start_poller", lambda: None)
-    monkeypatch.setattr(er, "_imap_connect", lambda *a, **k: mailbox)
+    monkeypatch.setattr(er, "_imap_session", session_factory(imap_server))
     monkeypatch.setattr(er, "_email_index_list", lambda *a, **k: ([], 0, None))
     router = er.setup_email_routes()
     endpoint = next(r.endpoint for r in router.routes if getattr(r, "name", "") == "list_emails")
@@ -232,44 +212,32 @@ def test_imap_list_response_carries_thread_fields_not_raw_references(scheduled_d
     assert "references" not in row and "in_reply_to" not in row
 
 
-class FakeContextImap:
-    """Serves full messages by folder + UID; sender search finds nothing."""
-
-    def __init__(self, messages):
-        self.messages = messages  # (folder, uid) -> raw bytes
-        self.folder = None
-        self.fetched = []
-
-    def select(self, folder, readonly=False):
-        self.folder = folder.strip('"')
-        return "OK", [b"1"]
-
-    def uid(self, command, uid, query):
-        assert command == "FETCH"
-        self.fetched.append((self.folder, uid))
-        raw = self.messages.get((self.folder, uid))
-        return ("OK", [(b"1 (UID " + uid.encode() + b" BODY[] {1}", raw), b")"]) if raw else ("OK", [None])
-
-    def search(self, charset, criteria):
-        return "OK", [b""]
-
-    def close(self):
-        pass
-
-    def logout(self):
-        pass
-
-
-def test_reply_context_reads_thread_members_including_own_sent_reply(monkeypatch):
+def test_reply_context_reads_thread_members_including_own_sent_reply(monkeypatch, imap_server):
     sent = b"Subject: Re: Plan\r\nMessage-ID: <b@x>\r\nDate: Mon, 1 Jan 2026 10:00:00 +0000\r\n\r\nI can do Tuesday.\r\n"
-    imap = FakeContextImap({("Sent", "7"): sent, ("INBOX", "1"): sent})
-    monkeypatch.setattr(email_helpers, "_imap_connect", lambda *a, **k: imap)
+    imap_server.add_folder("Sent")
+    imap_server.add_message("Sent", sent, uid=7)
+    imap_server.add_message("INBOX", sent, uid=1)
+    monkeypatch.setattr(email_helpers, "_imap_session", session_factory(imap_server))
     text = email_helpers._fetch_sender_thread_context(
         "", thread_members=[("Sent", "7"), ("INBOX", "1")], owner="alice",
     )
     assert "I can do Tuesday." in text
     assert text.count("I can do Tuesday.") == 1  # same Message-ID in two folders
-    assert ("Sent", "7") in imap.fetched
+    assert b"UID FETCH 7 (BODY.PEEK[])" in imap_server.commands
+
+
+def test_reply_context_sender_history_is_found_by_uid_and_skips_the_answered_mail(monkeypatch, imap_server):
+    for uid, sender, body in ((3, "Carol <carol@x>", "Unrelated."),
+                              (5, "Bob <bob@x>", "Earlier note from Bob."),
+                              (9, "Bob <bob@x>", "The mail being answered.")):
+        imap_server.add_message("INBOX", simple_message(f"m{uid}", sender=sender, body=body), uid=uid)
+    monkeypatch.setattr(email_helpers, "_imap_session", session_factory(imap_server))
+    text = email_helpers._fetch_sender_thread_context("bob@x", exclude_uid="9", owner="alice")
+    assert "Earlier note from Bob." in text
+    assert "The mail being answered." not in text
+    assert "Unrelated." not in text
+    # Read-only and \\Seen untouched.
+    assert all(not imap_server.flags("INBOX", uid) for uid in (3, 5, 9))
 
 
 def test_thread_context_members_exclude_the_message_being_answered(scheduled_db):

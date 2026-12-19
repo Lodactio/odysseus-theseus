@@ -47,11 +47,11 @@ from .email_helpers import (
     _strip_think, _extract_reply, _apply_email_style_mechanics, _load_settings, _save_settings, _get_email_config,
     _account_visible_to_owner,
     _send_smtp_message,
-    _imap_connect, _imap, _decode_header,
+    _imap_session, _decode_header,
     _detect_sent_folder, _detect_spam_folder, _imap_move,
     _extract_attachment_text, _extract_text,
     _pre_retrieve_context,
-    _compose_upload_attachments, _cleanup_compose_uploads, _q,
+    _compose_upload_attachments, _cleanup_compose_uploads,
     SCHEDULED_DB, _EMAIL_REPLY_SYS_PROMPT_BASE, _build_email_reply_messages, _email_cache_owner_clause,
     _generate_scheduled_email_summary, _email_summary_failure_log_detail,
     _DEFAULT_BODY_LIMIT, email_summary_max_tokens,
@@ -703,10 +703,10 @@ def _latest_inbox_fallback_uids(conn, reconnect):
     """
     try:
         conn.select("INBOX", readonly=True)
-        status, data = conn.uid("SEARCH", None, "ALL")
+        found = conn.try_search("ALL")
         uids = []
-        if status == "OK" and data and data[0]:
-            for u in reversed(data[0].split()[-_AWAY_RECENT_UIDS:]):
+        if found:
+            for u in reversed(found[-_AWAY_RECENT_UIDS:]):
                 uids.append(("INBOX", u))
             logger.info("Email task SINCE scan found no messages; fell back to latest INBOX messages")
         return uids, conn
@@ -899,7 +899,7 @@ async def _auto_summarize_pass_single(days_back: int = 1, account_id: str | None
     try:
         await _emit_progress(progress_cb, "Connecting to mail…")
         require_current_owner()
-        conn = _imap_connect(account_id, owner=account_owner)
+        conn = _imap_session(account_id, owner=account_owner)
         # Resume durable work without fetching the original email or another
         # inference call. Keep the existing enabled-account/IMAP authority gate.
         if auto_cal:
@@ -921,18 +921,17 @@ async def _auto_summarize_pass_single(days_back: int = 1, account_id: str | None
         if auto_cal:
             for sent_name in ("Sent", "INBOX/Sent", "Sent Items", "[Gmail]/Sent Mail"):
                 try:
-                    st, _ = conn.select(_q(sent_name), readonly=True)
-                    if st == "OK":
+                    if conn.try_select(sent_name, readonly=True) is not None:
                         folders_to_scan.append(sent_name)
                         break
                 except Exception:
                     continue
         for folder in folders_to_scan:
             try:
-                conn.select(_q(folder), readonly=True)
-                status, data = conn.uid("SEARCH", None, f'(SINCE {since})')
-                if status == "OK" and data[0]:
-                    for u in reversed(data[0].split()[-_RECENT_UIDS:]):
+                conn.select(folder, readonly=True)
+                found = conn.try_search(f'(SINCE {since})')
+                if found:
+                    for u in reversed(found[-_RECENT_UIDS:]):
                         uid_list.append((folder, u))
             except Exception as _e:
                 logger.warning(f"Folder {folder} scan failed: {_e}")
@@ -943,7 +942,7 @@ async def _auto_summarize_pass_single(days_back: int = 1, account_id: str | None
         # actually repopulate AI reply/summary/tag caches.
         if not uid_list:
             _fb_uids, conn = _latest_inbox_fallback_uids(
-                conn, lambda: _imap_connect(account_id, owner=account_owner)
+                conn, lambda: _imap_session(account_id, owner=account_owner)
             )
             uid_list.extend(_fb_uids)
         # Re-select INBOX as default for downstream code (on a clean socket even
@@ -1066,14 +1065,16 @@ async def _auto_summarize_pass_single(days_back: int = 1, account_id: str | None
                 _folder, uid = "INBOX", _entry
             try:
                 if _folder != _current_folder:
-                    conn.select(_q(_folder), readonly=True)
+                    conn.select(_folder, readonly=True)
                     _current_folder = _folder
                 require_current_owner()
-                st, msg_data = conn.uid("FETCH", uid if isinstance(uid, bytes) else str(uid).encode(), "(RFC822)")
-                if st != "OK":
+                found = conn.try_fetch([uid], ["RFC822"])
+                if found is None:
                     continue
                 examined += 1
-                raw = msg_data[0][1]
+                raw = conn.message_bytes(found, uid)
+                if raw is None:
+                    raise LookupError("message not found")
                 msg = email_mod.message_from_bytes(raw)
                 message_id = msg.get("Message-ID", "").strip()
                 if not message_id:
@@ -1786,9 +1787,15 @@ def _scheduled_poll_once() -> dict:
                 # Append to local Sent folder
                 try:
                     if account_generation_is_current(row_owner, generation):
-                        with _imap(row_account_id, owner=row_owner) as imap:
+                        imap = _imap_session(row_account_id, owner=row_owner)
+                        try:
                             sent_folder = _detect_sent_folder(imap)
-                            imap.append(_q(sent_folder), "\\Seen", None, outer.as_bytes())
+                            imap.append_message(sent_folder, outer.as_bytes(), flags=("\\Seen",))
+                        finally:
+                            try:
+                                imap.logout()
+                            except Exception:
+                                pass
                 except Exception as e:
                     logger.warning(f"Failed to append scheduled {sid} to Sent: {e}")
 

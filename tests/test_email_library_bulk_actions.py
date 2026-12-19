@@ -64,7 +64,7 @@ def test_email_bulk_exports_messages_and_attachments_from_selected_context():
     assert "_is_likely_signature_image_attachment(att)" in backend
 
     assert '@router.post("/messages-download-bulk")' in backend
-    assert '"(UID RFC822)"' in backend
+    assert '["UID", "RFC822"]' in backend
     assert "msg.as_bytes(policy=email_policy.SMTP)" in backend
     assert 'media_type="message/rfc822"' in backend
     assert '"X-Exported-Emails"' in backend
@@ -263,6 +263,32 @@ def test_email_compose_can_attach_gallery_images():
     assert "_stage_compose_file" in backend
 
 
+class _ImaplibShapedSession:
+    """The ImapSession surface the export routes use, over a mock that
+    answers like ``imaplib`` (``select`` / ``uid("FETCH", ...)`` returning
+    ``(status, data)``). FETCH data goes through IMAPClient's own response
+    parser, as it does in production, so case, ordering, duplicate records
+    and malformed sizes are handled by the real code path."""
+
+    def __init__(self, mock):
+        self.mock = mock
+
+    def try_select(self, folder, readonly=False):
+        status, _ = self.mock.select(folder, readonly=readonly)
+        return {b"UIDVALIDITY": 1} if status == "OK" else None
+
+    def try_fetch(self, uids, items):
+        if hasattr(self.mock, "try_fetch"):
+            return self.mock.try_fetch(uids, items)
+        from imapclient.response_parser import parse_fetch_response
+
+        uid_set = ",".join(str(u) for u in uids).encode()
+        status, data = self.mock.uid("FETCH", uid_set, "(" + " ".join(items) + ")")
+        if status != "OK":
+            return None
+        return parse_fetch_response(data, uid_is_key=True)
+
+
 class _MockImapConn:
     def __init__(self, messages_by_uid: dict[str, bytes] | None = None, fetch_exc: Exception | None = None, fetch_cb=None):
         self.messages = messages_by_uid or {}
@@ -310,7 +336,7 @@ def _create_test_app(monkeypatch, mailbox: _MockImapConn | None = None, assert_o
 
     @contextmanager
     def mock_imap(account_id=None, owner=""):
-        yield conn
+        yield _ImaplibShapedSession(conn)
 
     monkeypatch.setattr(routes, "_start_poller", lambda: None)
     monkeypatch.setattr(routes, "_POOL_HOOKS", {})
@@ -450,6 +476,23 @@ def test_messages_download_bulk_mid_batch_failure_accounting(monkeypatch):
             records.append((b"5 (UID 5 RFC822 {10}", BadRecord()))
             return "OK", records
 
+        def try_fetch(self, uids, items):
+            # Parsed form of the scripted answer above: messages 1-4 parse,
+            # message 5's payload blows up when the route reads it.
+            if "RFC822.SIZE" in items:
+                return {i: {b"RFC822.SIZE": 100} for i in range(1, 11)}
+
+            class BadRecord:
+                def __bool__(self):
+                    return True
+
+                def __bytes__(self):
+                    raise RuntimeError("Corrupt memory buffer")
+
+            found = {i: {b"RFC822": f"Subject: Msg {i}\r\n\r\nBody {i}".encode()} for i in range(1, 5)}
+            found[5] = {b"RFC822": BadRecord()}
+            return found
+
     from contextlib import contextmanager
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
@@ -457,7 +500,7 @@ def test_messages_download_bulk_mid_batch_failure_accounting(monkeypatch):
 
     @contextmanager
     def mock_imap(account_id=None, owner=""):
-        yield MidBatchFailImap()
+        yield _ImaplibShapedSession(MidBatchFailImap())
 
     monkeypatch.setattr(routes, "_start_poller", lambda: None)
     monkeypatch.setattr(routes, "_POOL_HOOKS", {})
@@ -509,7 +552,7 @@ def test_messages_download_bulk_size_cap_413_boundary(monkeypatch):
 
     @contextmanager
     def mock_imap(account_id=None, owner=""):
-        yield LargeMessageImap()
+        yield _ImaplibShapedSession(LargeMessageImap())
 
     monkeypatch.setattr(routes, "_start_poller", lambda: None)
     monkeypatch.setattr(routes, "_POOL_HOOKS", {})
@@ -548,7 +591,7 @@ def test_messages_download_bulk_per_message_limit_413(monkeypatch):
 
     @contextmanager
     def mock_imap(account_id=None, owner=""):
-        yield HugeSingleMsgImap()
+        yield _ImaplibShapedSession(HugeSingleMsgImap())
 
     monkeypatch.setattr(routes, "_start_poller", lambda: None)
     monkeypatch.setattr(routes, "_POOL_HOOKS", {})
@@ -693,9 +736,9 @@ def test_messages_download_bulk_duplicate_imap_records_rejected(monkeypatch):
             return "OK", [b"1 (UID 101 RFC822.SIZE 100)", b"2 (UID 102 RFC822.SIZE 100)"]
         # In body fetch, server sends duplicate records for 101, and nothing for 102
         records = [
-            (b"1 (UID 101 RFC822 {50}", msg1),
+            (b"1 (UID 101 RFC822 {%d}" % len(msg1), msg1),
             b")",
-            (b"1 (UID 101 RFC822 {50}", msg1),  # DUPLICATE RECORD
+            (b"1 (UID 101 RFC822 {%d}" % len(msg1), msg1),  # DUPLICATE RECORD
             b")",
         ]
         return "OK", records
@@ -777,22 +820,22 @@ def test_messages_download_bulk_spooled_stream_lifecycle():
     assert f2.closed
 
 
-def test_uid_and_size_from_fetch_meta_case_insensitivity_and_validation():
-    """Unit test: _uid_from_fetch_meta and _size_from_fetch_meta case insensitivity and boundary validation."""
-    from routes.email.email_routes import _uid_from_fetch_meta, _size_from_fetch_meta
+def test_fetch_uid_and_size_parsing_case_insensitivity_and_validation():
+    """UID/RFC822.SIZE come from IMAPClient's FETCH parser: atoms are matched
+    case-insensitively and whole-word, and a size that is not a number is
+    reported as missing (the export then fails safe)."""
+    from imapclient.response_parser import parse_fetch_response
+    from routes.email.email_routes import _fetch_item
 
-    # 1. Standard uppercase UID and RFC822.SIZE
-    meta_upper = b"1 (UID 101 RFC822.SIZE 1234)"
-    assert _uid_from_fetch_meta(meta_upper) == "101"
-    assert _size_from_fetch_meta(meta_upper) == 1234
+    def parsed(meta: bytes) -> tuple[str, int | None]:
+        (uid, data), = parse_fetch_response([meta], uid_is_key=True).items()
+        size = _fetch_item(data, b"RFC822.SIZE")
+        return str(uid), size if isinstance(size, int) else None
 
-    # 2. Lowercase uid and rfc822.size
-    meta_lower = b"1 (uid 202 rfc822.size 5678)"
-    assert _uid_from_fetch_meta(meta_lower) == "202"
-    assert _size_from_fetch_meta(meta_lower) == 5678
-
-    # 3. Mixed-case combinations
+    # 1-3. Upper, lower and mixed case.
     combos = [
+        (b"1 (UID 101 RFC822.SIZE 1234)", "101", 1234),
+        (b"1 (uid 202 rfc822.size 5678)", "202", 5678),
         (b"1 (Uid 303 Rfc822.Size 1000)", "303", 1000),
         (b"1 (uID 404 RFC822.size 2000)", "404", 2000),
         (b"1 (UID 505 rfc822.size 3000)", "505", 3000),
@@ -801,23 +844,16 @@ def test_uid_and_size_from_fetch_meta_case_insensitivity_and_validation():
         (b"1 (FLAGS (\\Seen) uid 808 rfc822.Size 6000)", "808", 6000),
     ]
     for meta_bytes, exp_uid, exp_sz in combos:
-        assert _uid_from_fetch_meta(meta_bytes) == exp_uid
-        assert _size_from_fetch_meta(meta_bytes) == exp_sz
+        assert parsed(meta_bytes) == (exp_uid, exp_sz)
 
-    # 4. Malformed metadata cases
-    assert _uid_from_fetch_meta(b"1 (rfc822.size 1234)") == ""
-    assert _size_from_fetch_meta(b"1 (uid 101 flags (\\seen))") is None
-    assert _uid_from_fetch_meta(b"1 (uid abc rfc822.size 1234)") == ""
-    assert _size_from_fetch_meta(b"1 (uid 101 rfc822.size invalid)") is None
-    assert _size_from_fetch_meta(b"1 (uid 101 rfc822.size -50)") is None
+    # 4. Malformed sizes are not sizes.
+    assert parsed(b"1 (uid 101 flags (\\seen))") == ("101", None)
+    assert parsed(b"1 (uid 101 rfc822.size invalid)") == ("101", None)
+    assert parsed(b"1 (uid 101 rfc822.size -50)") == ("101", None)
 
-    # 5. Boundary integrity (must not match substrings like UUID, GUID, NOT_RFC822.SIZE)
-    assert _uid_from_fetch_meta(b"1 (UUID 101 GUID 202 NOT_RFC822.SIZE 1234)") == ""
-    assert _size_from_fetch_meta(b"1 (UUID 101 GUID 202 NOT_RFC822.SIZE 1234)") is None
-    assert _uid_from_fetch_meta(b"1 (uid101 rfc822.size1234)") == ""
-    assert _size_from_fetch_meta(b"1 (uid101 rfc822.size1234)") is None
-    assert _uid_from_fetch_meta(b"") == ""
-    assert _size_from_fetch_meta(b"") is None
+    # 5. Whole-word atoms: UUID / GUID / NOT_RFC822.SIZE are not UID / size.
+    uid, size = parsed(b"1 (UUID 101 GUID 202 NOT_RFC822.SIZE 1234)")
+    assert uid != "101" and size is None
 
 
 def test_messages_download_bulk_case_insensitive_imap_atoms(monkeypatch):
@@ -839,9 +875,9 @@ def test_messages_download_bulk_case_insensitive_imap_atoms(monkeypatch):
             ]
         # In body fetch, server returns mixed-case atoms
         return "OK", [
-            (b"1 (uid 101 rfc822 {" + str(len(msg101)).encode(), msg101),
+            (b"1 (uid 101 rfc822 {" + str(len(msg101)).encode() + b"}", msg101),
             b")",
-            (b"2 (Uid 102 RFC822 {" + str(len(msg102)).encode(), msg102),
+            (b"2 (Uid 102 RFC822 {" + str(len(msg102)).encode() + b"}", msg102),
             b")",
         ]
 
@@ -922,7 +958,7 @@ def test_messages_download_bulk_multi_group_preflight_failure_propagates_502(mon
             # Body fetch
             if "folder-fail" in self.current_folder:
                 return "NO", []
-            return "OK", [(f"1 (UID {uid_set} RFC822 {{100}}".encode(), msg101), b")"]
+            return "OK", [(f"1 (UID {uid_set} RFC822 {{{len(msg101)}}}".encode(), msg101), b")"]
 
     # 1. Successful group followed by failed preflight
     conn1 = MultiMailboxConn()

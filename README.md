@@ -219,6 +219,10 @@ Everything below is merged on `dev`. Upstream features are unchanged unless list
 **Built-in app fixes, batch 6b: shared IMAP layer**
 - Mail connections go through one shared module built on the IMAPClient library. The agent's email tools now connect through the same address-checked, certificate-verified connection as the web app, and fall back to copy-and-delete on servers without MOVE.
 
+**Built-in app fixes, batch 6c: all mail code on the shared IMAP layer**
+- Every mail command in the web app, background pollers and daily brief now goes through the shared IMAP layer and uses UIDs rather than sequence numbers. AI reply context no longer quotes back the email being answered, and signing a PDF that came from an email fills in the reply headers from the right message in multi-user setups.
+- Saving a sent message or draft works with Sent/Drafts folders whose names contain spaces (such as Outlook's "Sent Items"), and bulk delete on servers without IMAP MOVE copies to Trash instead of failing.
+
 **Behaviour changes to know when switching from upstream**
 - The fallback context window for models that report none is 32,768 tokens instead of 128,000. Raise "Context window when unknown" in Settings if your unreported models are larger.
 - Short calls and agent runs get more output room than before.

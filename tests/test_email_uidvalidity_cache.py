@@ -11,6 +11,7 @@ import pytest
 
 from routes.email import email_helpers
 from routes.email import email_routes as er
+from tests.helpers.fake_imap_server import FakeImapServer, fetch_uid_sets, session_factory
 
 
 @pytest.fixture
@@ -20,6 +21,27 @@ def scheduled_db(monkeypatch, tmp_path):
     monkeypatch.setattr(er, "SCHEDULED_DB", database)
     email_helpers._init_scheduled_db()
     return database
+
+
+@pytest.fixture
+def server():
+    with FakeImapServer() as srv:
+        yield srv
+
+
+def _mailbox(server, uidvalidity, messages):
+    """INBOX on the in-memory IMAP server with the given UIDVALIDITY and
+    ``{uid: subject}`` messages."""
+    inbox = server.folders["INBOX"]
+    inbox.uidvalidity = uidvalidity
+    for uid, subject in messages.items():
+        header = f"Subject: {subject}\r\nMessage-ID: <{uid}-{uidvalidity}@x>\r\n\r\n".encode()
+        server.add_message("INBOX", header + b"body\r\n", uid=int(uid))
+    return server
+
+
+def _fetched(server):
+    return [str(uid) for uids in fetch_uid_sets(server) for uid in uids]
 
 
 class FakeMailbox:
@@ -61,7 +83,7 @@ class FakeMailbox:
 
 def _list(monkeypatch, mailbox, owner="alice", account_id="acct"):
     monkeypatch.setattr(er, "_start_poller", lambda: None)
-    monkeypatch.setattr(er, "_imap_connect", lambda *a, **k: mailbox)
+    monkeypatch.setattr(er, "_imap_session", session_factory(mailbox))
     # Force the blocking IMAP path (no stale-while-revalidate snapshot).
     monkeypatch.setattr(er, "_email_index_list", lambda *a, **k: ([], 0, None))
     router = er.setup_email_routes()
@@ -98,14 +120,14 @@ def _count(database, table, folder):
         conn.close()
 
 
-def test_renumbered_folder_shows_the_servers_messages_not_cached_subjects(monkeypatch, scheduled_db):
+def test_renumbered_folder_shows_the_servers_messages_not_cached_subjects(monkeypatch, scheduled_db, server):
     _seed_old_folder(scheduled_db)
-    mailbox = FakeMailbox(uidvalidity=200, messages={"1": "New message"})
+    mailbox = _mailbox(server, uidvalidity=200, messages={"1": "New message"})
 
     result = _list(monkeypatch, mailbox)
 
     assert [e["subject"] for e in result["emails"]] == ["New message"]
-    assert mailbox.fetched == ["1"]
+    assert _fetched(server) == ["1"]
     # The renumbered folder's preview cache is gone; other folders are untouched.
     assert _count(scheduled_db, "email_body_preview_cache", "INBOX") == 0
     assert _count(scheduled_db, "email_body_preview_cache", "Archive") == 1
@@ -115,14 +137,14 @@ def test_renumbered_folder_shows_the_servers_messages_not_cached_subjects(monkey
     assert rows["1"]["subject"] == "New message"
 
 
-def test_unchanged_uidvalidity_keeps_serving_indexed_headers(monkeypatch, scheduled_db):
+def test_unchanged_uidvalidity_keeps_serving_indexed_headers(monkeypatch, scheduled_db, server):
     _seed_old_folder(scheduled_db)
-    mailbox = FakeMailbox(uidvalidity=100, messages={"1": "Server copy"})
+    mailbox = _mailbox(server, uidvalidity=100, messages={"1": "Server copy"})
 
     result = _list(monkeypatch, mailbox)
 
     assert [e["subject"] for e in result["emails"]] == ["Old message"]
-    assert mailbox.fetched == []
+    assert _fetched(server) == []
     assert _count(scheduled_db, "email_body_preview_cache", "INBOX") == 1
 
 
@@ -147,3 +169,16 @@ def test_selected_uidvalidity_reads_imaplib_untagged_responses():
     # Reading does not consume the response for other callers.
     assert email_helpers.imap_selected_uidvalidity(mailbox) == "4242"
     assert email_helpers.imap_selected_uidvalidity(object()) is None
+
+
+def test_session_select_reports_the_folders_uidvalidity(server):
+    """The routes read UIDVALIDITY from ImapSession's parsed SELECT answer."""
+    from src.email_imap import ImapSession
+
+    _mailbox(server, uidvalidity=4242, messages={})
+    conn = session_factory(server)()
+    try:
+        assert ImapSession.uidvalidity(conn.try_select("INBOX", readonly=True)) == "4242"
+        assert ImapSession.uidvalidity(None) is None
+    finally:
+        conn.logout()

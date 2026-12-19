@@ -18,6 +18,7 @@ from sqlalchemy.orm import sessionmaker
 
 import core.database as cdb
 from routes.email import email_triage
+from tests.helpers.fake_imap_server import FakeImapServer, session_factory
 
 _URL = "https://utility.example.invalid/v1/chat/completions"
 
@@ -64,24 +65,6 @@ PROMO = {
 }
 
 
-class FakeImap:
-    def __init__(self, raw):
-        self.raw = raw
-
-    def select(self, folder, readonly=True):
-        return ("OK", []) if folder == "INBOX" else ("NO", [])
-
-    def uid(self, command, *args):
-        if command == "SEARCH":
-            return "OK", [b"1"]
-        if command == "FETCH":
-            return "OK", [(b"1 (RFC822)", self.raw)]
-        raise AssertionError(command)
-
-    def logout(self):
-        return None
-
-
 class FakeLLM:
     """Answers each prompt kind from the message's labels and counts calls."""
 
@@ -113,7 +96,13 @@ class FakeLLM:
 
 
 @pytest.fixture
-def poll_env(tmp_path, monkeypatch):
+def imap_server():
+    with FakeImapServer() as server:
+        yield server
+
+
+@pytest.fixture
+def poll_env(tmp_path, monkeypatch, imap_server):
     import routes.calendar_routes as calendar_routes
     import routes.email.email_helpers as email_helpers
     import routes.email.email_pollers as email_pollers
@@ -168,8 +157,9 @@ def poll_env(tmp_path, monkeypatch):
         if known is not None:
             monkeypatch.setattr(email_pollers, "known_contact_addresses", lambda owner: set(known))
         monkeypatch.setattr(email_pollers, "_load_settings", lambda: dict(settings))
-        monkeypatch.setattr(email_pollers, "_imap_connect",
-                            lambda account_id=None, owner="": FakeImap(message["raw"]))
+        imap_server.folders["INBOX"].messages.clear()
+        imap_server.add_message("INBOX", message["raw"])
+        monkeypatch.setattr(email_pollers, "_imap_session", session_factory(imap_server))
         monkeypatch.setattr(email_pollers, "task_llm_call_async", llm)
         result = await email_pollers._auto_summarize_pass_single(account_id="acct-alice")
         assert not result.startswith(("Error", "Email account")), result

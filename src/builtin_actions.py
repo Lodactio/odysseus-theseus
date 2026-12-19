@@ -1302,7 +1302,7 @@ async def action_email_auto_translate(owner: str, **kwargs) -> Tuple[str, bool]:
             _email_cache_owner_clause,
             _extract_reply,
             _extract_text,
-            _imap_connect,
+            _imap_session,
             email_translation_body_hash,
         )
         from src.settings import load_settings
@@ -1449,24 +1449,17 @@ async def action_email_auto_translate(owner: str, **kwargs) -> Tuple[str, bool]:
                 break
             imap = None
             try:
-                imap = _imap_connect(acct.id, owner=owner)
+                imap = _imap_session(acct.id, owner=owner)
                 imap.select("INBOX", readonly=True)
-                status, data = imap.uid("SEARCH", None, f'(SINCE {since})')
-                if status != "OK" or not data or not data[0]:
+                found = imap.try_search(f'(SINCE {since})')
+                if not found:
                     continue
-                uids = list(reversed(data[0].split()))[:_TRANSLATE_SCAN_MAX_MESSAGES]
-                for uid_b in uids:
+                uids = list(reversed(found))[:_TRANSLATE_SCAN_MAX_MESSAGES]
+                for uid_n in uids:
                     if processed >= max_process:
                         break
-                    uid = uid_b.decode("utf-8", errors="ignore") if isinstance(uid_b, bytes) else str(uid_b)
-                    status, msg_data = imap.uid("FETCH", uid, "(RFC822)")
-                    if status != "OK" or not msg_data:
-                        continue
-                    raw = None
-                    for part in msg_data:
-                        if isinstance(part, tuple) and len(part) > 1:
-                            raw = part[1]
-                            break
+                    uid = str(uid_n)
+                    raw = imap.message_bytes(imap.try_fetch([uid_n], ["RFC822"]), uid_n)
                     if not raw:
                         continue
                     msg = _email_mod.message_from_bytes(raw)
@@ -1852,27 +1845,22 @@ async def action_learn_sender_signatures(owner: str, **kwargs) -> Tuple[str, boo
         import email as _email_mod
         import asyncio as _aio
         from datetime import datetime as _dt, timedelta as _td
-        from routes.email_helpers import _email_cache_owner_clause, _imap_connect, SCHEDULED_DB
+        from routes.email_helpers import _email_cache_owner_clause, _imap_session, SCHEDULED_DB
         from src.llm_core import llm_call_async_with_fallback
 
         # 1. Pull recent UIDs + From headers cheaply (header-only fetch).
         def _pull_headers():
             results = []
-            conn = _imap_connect(None, owner=owner)
+            conn = _imap_session(None, owner=owner)
             try:
                 conn.select("INBOX", readonly=True)
-                status, data = conn.uid("SEARCH", None, "ALL")
-                if status != "OK" or not data or not data[0]:
+                found = conn.try_search("ALL")
+                if not found:
                     return results
-                uids = data[0].split()[-_SIG_SCAN_MAX_MESSAGES:][::-1]  # newest 300
+                uids = found[-_SIG_SCAN_MAX_MESSAGES:][::-1]  # newest 300
                 for uid in uids:
                     try:
-                        st, msg_data = conn.uid(
-                            "FETCH", uid, "(BODY.PEEK[HEADER.FIELDS (FROM)])"
-                        )
-                        if st != "OK" or not msg_data or not msg_data[0]:
-                            continue
-                        raw = msg_data[0][1] if isinstance(msg_data[0], tuple) else None
+                        raw = conn.fetch_section(uid, "BODY.PEEK[HEADER.FIELDS (FROM)]")
                         if not raw:
                             continue
                         msg = _email_mod.message_from_bytes(raw)
@@ -1881,7 +1869,7 @@ async def action_learn_sender_signatures(owner: str, **kwargs) -> Tuple[str, boo
                         if not from_addr or "@" not in from_addr:
                             continue
                         results.append({
-                            "uid": uid.decode() if isinstance(uid, bytes) else str(uid),
+                            "uid": str(uid),
                             "from_address": from_addr,
                         })
                     except Exception:
@@ -1949,15 +1937,12 @@ async def action_learn_sender_signatures(owner: str, **kwargs) -> Tuple[str, boo
 
             def _fetch_bodies(_msgs):
                 bodies = []
-                conn2 = _imap_connect(None, owner=owner)
+                conn2 = _imap_session(None, owner=owner)
                 try:
                     conn2.select("INBOX", readonly=True)
                     for mm in _msgs:
                         try:
-                            st, data = conn2.uid("FETCH", mm["uid"], "(BODY.PEEK[TEXT])")
-                            if st != "OK" or not data or not data[0]:
-                                continue
-                            raw = data[0][1] if isinstance(data[0], tuple) else None
+                            raw = conn2.fetch_section(mm["uid"], "BODY.PEEK[TEXT]")
                             if not raw:
                                 continue
                             text = raw.decode("utf-8", errors="replace")
@@ -2079,7 +2064,7 @@ async def action_daily_brief(owner: str, **kwargs) -> Tuple[str, bool]:
         import json as _json
 
         from core.database import SessionLocal, CalendarEvent, CalendarCal, Note
-        from routes.email_helpers import _imap_connect, _decode_header
+        from routes.email_helpers import _imap_session, _decode_header
         from sqlalchemy import and_, or_
 
         # ----- Calendar: today's events -----
@@ -2133,19 +2118,17 @@ async def action_daily_brief(owner: str, **kwargs) -> Tuple[str, bool]:
         recent_subjects: list[tuple[str, str]] = []
         try:
             import email as _email
-            conn = _imap_connect(None, owner=owner)
+            conn = _imap_session(None, owner=owner)
             try:
                 conn.select("INBOX", readonly=True)
-                status, data = conn.uid("SEARCH", None, "UNSEEN")
-                uids = (data[0].split() if status == "OK" and data and data[0] else [])
+                uids = conn.try_search("UNSEEN") or []
                 unread_count = len(uids)
                 # Grab headers for the most recent 5 unread (UIDs increase with arrival)
                 for uid in uids[-_UNREAD_HEADER_PREVIEW_COUNT:][::-1]:
                     try:
-                        _, msg_data = conn.uid("FETCH", uid, "(BODY.PEEK[HEADER.FIELDS (FROM SUBJECT)])")
-                        if not msg_data or not msg_data[0]:
+                        hdr = conn.fetch_section(uid, "BODY.PEEK[HEADER.FIELDS (FROM SUBJECT)]")
+                        if not hdr:
                             continue
-                        hdr = msg_data[0][1] if isinstance(msg_data[0], tuple) else msg_data[0]
                         parsed = _email.message_from_bytes(hdr)
                         subject = _decode_header(parsed.get("Subject") or "") or "(no subject)"
                         from_raw = _decode_header(parsed.get("From") or "") or "?"
@@ -2759,7 +2742,7 @@ async def action_check_email_urgency(owner: str, **kwargs) -> Tuple[str, bool]:
         from datetime import datetime as _dt, timedelta as _td
         from pathlib import Path as _P
         from core.database import SessionLocal as _SL, EmailAccount as _EA
-        from routes.email_helpers import _imap_connect, _decode_header
+        from routes.email_helpers import _imap_session, _decode_header
         from src.llm_core import llm_call_async_with_fallback
 
         # Per-owner state file so multi-user runs don't clobber each other's
@@ -2936,28 +2919,26 @@ async def action_check_email_urgency(owner: str, **kwargs) -> Tuple[str, bool]:
                 """Sync IMAP work runs in a thread."""
                 results = []
                 scan_complete = True
-                conn = _imap_connect(account.id, owner=owner)
+                conn = _imap_session(account.id, owner=owner)
                 try:
-                    select_status, _select_data = conn.select("INBOX", readonly=True)
-                    if select_status != "OK":
+                    if conn.try_select("INBOX", readonly=True) is None:
                         return results, False
                     # Tag recent inbox mail, not only unread mail. Urgency
                     # reminders below still only notify for unread messages.
                     since_str = AGE_CUTOFF.strftime("%d-%b-%Y")
-                    status, data = conn.uid("SEARCH", None, f'(SINCE {since_str})')
-                    if status != "OK":
+                    matching_uids = conn.try_search(f'(SINCE {since_str})')
+                    if matching_uids is None:
                         return results, False
-                    if not data or not data[0]:
+                    if not matching_uids:
                         return results, True
-                    matching_uids = data[0].split()
                     if len(matching_uids) > _URGENCY_SCAN_MAX_MESSAGES:
                         # The scale guard deliberately processes only the most
                         # recent 30. That is a partial account snapshot, so it
                         # cannot justify pruning older checkpoint facts.
                         scan_complete = False
                     uids = matching_uids[-_URGENCY_SCAN_MAX_MESSAGES:]
-                    for uid_b in uids:
-                        uid = uid_b.decode() if isinstance(uid_b, bytes) else str(uid_b)
+                    for uid_n in uids:
+                        uid = str(uid_n)
                         key = f"{account.id}:{uid}"
                         cached = cache_uids.get(uid)
                         cached_ok = isinstance(cached, dict) and cached.get("triage_version") == TRIAGE_VERSION
@@ -2968,23 +2949,12 @@ async def action_check_email_urgency(owner: str, **kwargs) -> Tuple[str, bool]:
                             # read and its successful notification checkpoint
                             # is pruned on the next pass.
                             try:
-                                st, flag_data = conn.uid("FETCH", uid_b, "(UID FLAGS)")
-                                if st != "OK" or not flag_data:
+                                flag_data = (conn.try_fetch([uid_n], ["FLAGS"]) or {}).get(uid_n)
+                                if not flag_data or b"FLAGS" not in flag_data:
                                     scan_complete = False
                                     results.pop()
                                     continue
-                                flag_parts = []
-                                for part in flag_data:
-                                    if isinstance(part, (bytes, bytearray)):
-                                        flag_parts.append(bytes(part))
-                                    elif (
-                                        isinstance(part, tuple)
-                                        and part
-                                        and isinstance(part[0], (bytes, bytearray))
-                                    ):
-                                        flag_parts.append(bytes(part[0]))
-                                flags_blob = b" ".join(flag_parts)
-                                results[-1]["unread"] = b"\\Seen" not in flags_blob
+                                results[-1]["unread"] = b"\\Seen" not in tuple(flag_data[b"FLAGS"])
                             except Exception as _fe:
                                 scan_complete = False
                                 results.pop()
@@ -2994,22 +2964,22 @@ async def action_check_email_urgency(owner: str, **kwargs) -> Tuple[str, bool]:
                             continue
                         # Pull headers + first ~800 chars of plaintext body.
                         try:
-                            st, msg_data = conn.uid("FETCH", uid_b, "(UID FLAGS RFC822.HEADER BODY.PEEK[TEXT]<0.800>)")
-                            if st != "OK" or not msg_data:
+                            found = conn.try_fetch([uid_n], ["FLAGS", "RFC822.HEADER", "BODY.PEEK[TEXT]<0.800>"])
+                            msg_data = (found or {}).get(uid_n)
+                            if not msg_data:
                                 scan_complete = False
                                 results.pop()
                                 continue
-                            flags_blob = b" ".join(
-                                part[0] for part in msg_data
-                                if isinstance(part, tuple) and part and isinstance(part[0], (bytes, bytearray))
-                            )
-                            is_unread = b"\\Seen" not in flags_blob
-                            # Headers + body land in different tuples in the
-                            # response — concatenate the bytes for parsing.
+                            is_unread = b"\\Seen" not in tuple(msg_data.get(b"FLAGS") or ())
+                            # Headers + body come back as separate items —
+                            # concatenate the bytes for parsing.
                             raw = b""
-                            for part in msg_data:
-                                if isinstance(part, tuple) and part[1]:
-                                    raw += part[1] + b"\n\n"
+                            for part in (
+                                msg_data.get(b"RFC822.HEADER"),
+                                conn.section_bytes(found, uid_n, b"BODY[TEXT]"),
+                            ):
+                                if part:
+                                    raw += part + b"\n\n"
                             if not raw:
                                 scan_complete = False
                                 results.pop()

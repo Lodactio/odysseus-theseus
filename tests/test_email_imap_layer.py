@@ -149,3 +149,24 @@ def test_security_mode_matches_the_account_settings():
     assert email_imap.security_mode(31143, starttls=False) == "plain"
     assert email_imap.security_mode(1993, starttls=False, implicit_tls=True) == "ssl"
     assert email_imap.security_mode(993, starttls=False, implicit_tls=False) == "plain"
+
+
+def test_fetch_section_returns_header_fields_and_partial_text(server):
+    uid = server.add_message("INBOX", simple_message("Plans", body="0123456789" * 20))
+
+    session = email_imap.connect(
+        "127.0.0.1", server.port, security="plain", user=server.user,
+        password=server.password, timeout=5, block_private=False,
+    )
+    try:
+        session.select("INBOX", readonly=True)
+        header = session.fetch_section(uid, "BODY.PEEK[HEADER.FIELDS (FROM SUBJECT)]")
+        text = session.fetch_section(uid, "BODY.PEEK[TEXT]<0.15>")
+        missing = session.fetch_section(uid + 50, "BODY.PEEK[TEXT]")
+    finally:
+        session.logout()
+    assert b"Subject: Plans" in header and b"From: Bob" in header
+    assert b"To:" not in header
+    assert text == b"012345678901234"
+    assert missing is None
+    assert server.flags("INBOX", uid) == set(), "a PEEK fetch must leave \\Seen alone"

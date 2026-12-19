@@ -9,6 +9,7 @@ import asyncio
 import pathlib
 
 from routes.email import email_routes as er
+from tests.helpers.fake_imap_server import FakeImapServer, session_factory, simple_message
 
 SRC = pathlib.Path(er.__file__).read_text(encoding="utf-8")
 
@@ -41,7 +42,7 @@ def test_list_returns_index_snapshot_with_a_stale_marker_without_blocking_on_ima
     )
     # The synchronous path must never open IMAP; if it did the request would
     # raise instead of returning the index snapshot immediately.
-    monkeypatch.setattr(er, "_imap_connect", lambda *a, **k: (_ for _ in ()).throw(
+    monkeypatch.setattr(er, "_imap_session", lambda *a, **k: (_ for _ in ()).throw(
         AssertionError("SWR must not open IMAP when an index snapshot exists")))
 
     result = _call(endpoint, cache_bust="123")
@@ -56,31 +57,25 @@ def test_cold_start_with_no_snapshot_and_no_index_is_not_marked_stale(monkeypatc
     # falls through to the real (blocking) path, so the response is not a
     # stale-marked snapshot.
     endpoint = _list_endpoint()
-    calls = []
-
-    class EmptyMailbox:
-        def select(self, folder, readonly=False):
-            calls.append(("select", folder, readonly))
-            return "OK", [b"0"]
-
-        def uid(self, command, *args):
-            assert command == "SEARCH"
-            calls.append(("search", args))
-            return "OK", [b""]
-
-        def logout(self):
-            pass
-
-    def connect(*args, **kwargs):
-        calls.append(("connect", args, kwargs))
-        return EmptyMailbox()
+    connects = []
 
     monkeypatch.setattr(er, "_start_poller", lambda: None)
     monkeypatch.setattr(er, "_email_index_list", lambda *a, **k: ([], 0, None))
-    monkeypatch.setattr(er, "_imap_connect", connect)
-    result = _call(endpoint)
-    assert [call[0] for call in calls] == ["connect", "select", "search"]
-    assert calls[1][2] is True
+    with FakeImapServer() as server:
+        factory = session_factory(server)
+
+        def connect(*args, **kwargs):
+            connects.append((args, kwargs))
+            return factory()
+
+        monkeypatch.setattr(er, "_imap_session", connect)
+        result = _call(endpoint)
+        commands = [c.split(b" ")[0].upper() for c in server.commands
+                    if c.split(b" ")[0].upper() not in (b"CAPABILITY", b"LOGIN", b"NOOP")]
+    assert len(connects) == 1
+    # Read-only EXAMINE, then one UID SEARCH; nothing to fetch in an empty folder.
+    assert commands[:2] == [b"EXAMINE", b"UID"]
+    assert b"UID SEARCH" in [b" ".join(c.split(b" ")[:2]).upper() for c in server.commands]
     assert isinstance(result, dict)
     assert result["emails"] == []
     assert result["total"] == 0
@@ -109,22 +104,14 @@ def test_frontend_email_library_recognizes_skip_fast_path():
 
 
 def test_manual_refresh_fetches_mailbox_instead_of_returning_stale_index(monkeypatch):
-    class EmptyMailbox:
-        def select(self, folder, readonly=False):
-            return 'OK', [b'0']
-        def uid(self, command, *args):
-            assert command == 'SEARCH'
-            return 'OK', [b'']
-        def logout(self):
-            pass
-
     endpoint = _list_endpoint()
     monkeypatch.setattr(er, '_start_poller', lambda: None)
-    monkeypatch.setattr(er, '_imap_connect', lambda *a, **k: EmptyMailbox())
     monkeypatch.setattr(er, '_email_index_list', lambda *a, **k: (
         [{'uid': 'old', 'subject': 'Old'}], 1, 'yesterday'))
 
-    result = _call(endpoint, refresh=1)
+    with FakeImapServer() as server:  # an empty INBOX
+        monkeypatch.setattr(er, '_imap_session', session_factory(server))
+        result = _call(endpoint, refresh=1)
     assert result['emails'] == []
     assert result['total'] == 0
     assert not result.get('sync', {}).get('stale')
@@ -135,7 +122,7 @@ def test_stale_index_is_scoped_to_authenticated_owner(monkeypatch):
     monkeypatch.setattr(er, '_start_poller', lambda: None)
     monkeypatch.setattr(er, '_email_index_list', lambda owner, *a: (
         [{'uid': owner, 'subject': owner}], 1, 'yesterday'))
-    monkeypatch.setattr(er, '_imap_connect', lambda *a, **k: (_ for _ in ()).throw(RuntimeError('offline')))
+    monkeypatch.setattr(er, '_imap_session', lambda *a, **k: (_ for _ in ()).throw(RuntimeError('offline')))
 
     alice = _call(endpoint, owner='alice')
     bob = _call(endpoint, owner='bob')
@@ -143,10 +130,34 @@ def test_stale_index_is_scoped_to_authenticated_owner(monkeypatch):
     assert [mail['uid'] for mail in bob['emails']] == ['bob']
 
 
+class _DelayedHeaderFetch(FakeImapServer):
+    """Builds its answer to the list's header FETCH at once (the flags as
+    they are then), but holds it back until ``release`` is set, so a mutation
+    can complete while the old snapshot is still in flight."""
+
+    def __init__(self, *args, **kwargs):
+        import threading
+
+        super().__init__(*args, **kwargs)
+        self.fetched = threading.Event()
+        self.release = threading.Event()
+
+    def _handle(self, tag, rest, literals, state, send, rfile):
+        upper = rest.upper()
+        if b"FETCH" in upper and b"RFC822.HEADER" in upper and not self.fetched.is_set():
+            held = []
+            keep_open = super()._handle(tag, rest, literals, state, held.append, rfile)
+            self.fetched.set()
+            assert self.release.wait(5)
+            for chunk in held:
+                send(chunk)
+            return keep_open
+        return super()._handle(tag, rest, literals, state, send, rfile)
+
+
 def test_inflight_refresh_cannot_restore_old_index_flags_after_mark_read(monkeypatch, tmp_path):
     """A delayed mailbox snapshot must not undo a completed owner mutation."""
     import threading
-    from contextlib import contextmanager
     from routes.email import email_helpers
 
     database = tmp_path / 'email.db'
@@ -156,58 +167,37 @@ def test_inflight_refresh_cannot_restore_old_index_flags_after_mark_read(monkeyp
     er._email_index_upsert('alice', 'acct', 'INBOX', [{
         'uid': '42', 'subject': 'Example', 'flags': '', 'date_epoch': 1,
     }])
-    fetched = threading.Event()
-    release = threading.Event()
     threads = []
 
-    class Mailbox:
-        def __init__(self, mutation=False):
-            self.mutation = mutation
-        def select(self, *args, **kwargs):
-            return 'OK', [b'1']
-        def uid(self, command, *args):
-            if command == 'SEARCH':
-                return 'OK', [b'42']
-            if command == 'FETCH':
-                if self.mutation:
-                    return 'OK', [b'1 (UID 42)']
-                threads.append(threading.current_thread())
-                fetched.set()
-                assert release.wait(5)
-                return 'OK', [(b'1 (UID 42 FLAGS () RFC822.SIZE 100 RFC822.HEADER {20}',
-                               b'Subject: Example\r\n\r\n')]
-            if command == 'STORE':
-                return 'OK', []
-            raise AssertionError(command)
-        def logout(self):
-            pass
+    with _DelayedHeaderFetch() as server:
+        server.add_message('INBOX', simple_message('Example'), uid=42)
+        factory = session_factory(server)
 
-    @contextmanager
-    def mailbox(*args, **kwargs):
-        yield Mailbox(mutation=True)
+        def connect(*args, **kwargs):
+            threads.append(threading.current_thread())
+            return factory()
 
-    monkeypatch.setattr(er, '_start_poller', lambda: None)
-    monkeypatch.setattr(er, '_imap_connect', lambda *a, **kw: Mailbox())
-    monkeypatch.setattr(er, '_imap', mailbox)
-    router = er.setup_email_routes()
-    listing = next(r.endpoint for r in router.routes if getattr(r, 'name', '') == 'list_emails')
-    mark_read = next(r.endpoint for r in router.routes if getattr(r, 'name', '') == 'mark_read')
-    try:
-        assert _call(listing, owner='alice', account_id='acct')['emails'][0]['is_read'] is False
-        assert fetched.wait(5)
-        refresh_thread = threads[0]
-        result = asyncio.run(mark_read('42', folder='INBOX', account_id='acct', owner='alice'))
-        assert result['success'] is True
-    finally:
-        release.set()
-    refresh_thread.join(timeout=5)
-    assert not refresh_thread.is_alive()
+        monkeypatch.setattr(er, '_start_poller', lambda: None)
+        monkeypatch.setattr(er, '_imap_session', connect)
+        router = er.setup_email_routes()
+        listing = next(r.endpoint for r in router.routes if getattr(r, 'name', '') == 'list_emails')
+        mark_read = next(r.endpoint for r in router.routes if getattr(r, 'name', '') == 'mark_read')
+        try:
+            assert _call(listing, owner='alice', account_id='acct')['emails'][0]['is_read'] is False
+            assert server.fetched.wait(5)
+            refresh_thread = threads[0]
+            result = asyncio.run(mark_read('42', folder='INBOX', account_id='acct', owner='alice'))
+            assert result['success'] is True
+            assert server.flags('INBOX', 42) == {'\\Seen'}
+        finally:
+            server.release.set()
+        refresh_thread.join(timeout=5)
+        assert not refresh_thread.is_alive()
     rows, _, _ = er._email_index_list('alice', 'acct', 'INBOX', 'all', 50, 0)
     assert rows[0]['is_read'] is True
 
 
 def test_mark_read_keeps_other_owners_default_mailbox_unread(monkeypatch, tmp_path):
-    from contextlib import contextmanager
     from routes.email import email_helpers
 
     database = tmp_path / 'email.db'
@@ -219,28 +209,23 @@ def test_mark_read_keeps_other_owners_default_mailbox_unread(monkeypatch, tmp_pa
             'uid': '42', 'subject': owner, 'flags': '', 'date_epoch': 1,
         }])
 
-    class Mailbox:
-        def select(self, *args, **kwargs):
-            return 'OK', [b'1']
-        def uid(self, command, *args):
-            if command == 'FETCH':
-                return 'OK', [b'1 (UID 42)']
-            if command == 'STORE':
-                return 'OK', []
-            raise AssertionError(command)
+    with FakeImapServer() as server:  # alice's default mailbox; bob's is offline
+        server.add_message('INBOX', simple_message('alice'), uid=42)
+        factory = session_factory(server)
 
-    @contextmanager
-    def mailbox(*args, **kwargs):
-        yield Mailbox()
+        def connect(account_id=None, owner=''):
+            if owner != 'alice':
+                raise RuntimeError('offline')
+            return factory()
 
-    monkeypatch.setattr(er, '_start_poller', lambda: None)
-    monkeypatch.setattr(er, '_imap', mailbox)
-    monkeypatch.setattr(er, '_imap_connect', lambda *a, **kw: (_ for _ in ()).throw(RuntimeError('offline')))
-    router = er.setup_email_routes()
-    listing = next(r.endpoint for r in router.routes if getattr(r, 'name', '') == 'list_emails')
-    mark_read = next(r.endpoint for r in router.routes if getattr(r, 'name', '') == 'mark_read')
-    assert _call(listing, owner='bob')['emails'][0]['is_read'] is False
-    assert asyncio.run(mark_read('42', folder='INBOX', account_id=None, owner='alice'))['success'] is True
-    assert _call(listing, owner='bob')['emails'][0]['is_read'] is False
+        monkeypatch.setattr(er, '_start_poller', lambda: None)
+        monkeypatch.setattr(er, '_imap_session', connect)
+        router = er.setup_email_routes()
+        listing = next(r.endpoint for r in router.routes if getattr(r, 'name', '') == 'list_emails')
+        mark_read = next(r.endpoint for r in router.routes if getattr(r, 'name', '') == 'mark_read')
+        assert _call(listing, owner='bob')['emails'][0]['is_read'] is False
+        assert asyncio.run(mark_read('42', folder='INBOX', account_id=None, owner='alice'))['success'] is True
+        assert server.flags('INBOX', 42) == {'\\Seen'}
+        assert _call(listing, owner='bob')['emails'][0]['is_read'] is False
     rows, _, _ = er._email_index_list('alice', None, 'INBOX', 'all', 50, 0)
     assert rows[0]['is_read'] is True

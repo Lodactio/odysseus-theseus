@@ -1,85 +1,60 @@
-"""Regression: IMAP calls must use uid() not search()/fetch().
+"""Regression: the sig-learner and daily-brief IMAP reads address messages by
+UID, not by sequence number.
 
-conn.search() / conn.fetch() operate on volatile positional sequence
-numbers that shift whenever messages are deleted or expunged. The
-sig-learner and daily-brief actions must use conn.uid("SEARCH", ...)
-and conn.uid("FETCH", ...) which address messages by their persistent
-RFC 3501 UID (§2.3.1.1, §6.4.8).
+Sequence numbers shift whenever messages are expunged; UIDs are persistent
+(RFC 3501 §2.3.1.1, §6.4.8). Both actions read through
+src/email_imap.ImapSession against an in-memory IMAP server whose UIDs differ
+from the sequence numbers, and every SEARCH/FETCH on the wire must be a UID
+command.
 """
 import pytest
 
+from tests.helpers.fake_imap_server import FakeImapServer, session_factory, simple_message
 
-class _SpyImap:
-    """IMAP stub that records uid() calls and raises on search()/fetch()."""
 
-    def __init__(self, uid_list=b"1 2 3"):
-        self._uid_list = uid_list
-        self.uid_calls: list[tuple] = []
+@pytest.fixture
+def imap_server(monkeypatch):
+    from routes import email_helpers
 
-    def select(self, *args, **kwargs):
-        return "OK", []
+    with FakeImapServer() as server:
+        for uid in (10, 20, 30):
+            server.add_message("INBOX", simple_message(
+                f"Hello {uid}", sender="Writer <writer@example.com>",
+                body="Body text\r\n\r\nRegards,\r\nThe Writer",
+            ), uid=uid)
+        monkeypatch.setattr(email_helpers, "_imap_session", session_factory(server))
+        yield server
 
-    def uid(self, command, *args):
-        self.uid_calls.append((command,) + args)
-        if command == "SEARCH":
-            return "OK", [self._uid_list]
-        if command == "FETCH":
-            query = args[1] if len(args) > 1 else ""
-            if "HEADER.FIELDS" in query:
-                return "OK", [(None, b"From: Writer <writer@example.com>\r\n"
-                                     b"Subject: Hello\r\n\r\n")]
-            return "OK", [(None, b"Body text\r\n\r\nRegards,\r\nThe Writer\r\n")]
-        return "OK", []
 
-    def search(self, *args):
-        raise AssertionError("conn.search() called — must use conn.uid('SEARCH', ...) instead")
-
-    def fetch(self, *args):
-        raise AssertionError("conn.fetch() called — must use conn.uid('FETCH', ...) instead")
-
-    def logout(self):
-        pass
+def _search_and_fetch(server):
+    verbs = [cmd.split(b" ")[0:2] for cmd in server.commands]
+    assert [b"SEARCH"] not in [v[:1] for v in verbs], "plain SEARCH uses sequence numbers"
+    assert [b"FETCH"] not in [v[:1] for v in verbs], "plain FETCH uses sequence numbers"
+    return [cmd for cmd in server.commands if cmd.startswith((b"UID SEARCH", b"UID FETCH"))]
 
 
 @pytest.mark.asyncio
-async def test_sig_learner_uses_uid_search(monkeypatch):
-    """_pull_headers must call conn.uid('SEARCH', ...) not conn.search()."""
-    from routes import email_helpers
+async def test_sig_learner_reads_sender_headers_by_uid(imap_server, monkeypatch):
     from src import task_endpoint
     from src.builtin_actions import action_learn_sender_signatures
 
-    spy = _SpyImap()
-    monkeypatch.setattr(email_helpers, "_imap_connect", lambda *a, **kw: spy)
     monkeypatch.setattr(task_endpoint, "resolve_task_candidates", lambda *a, **kw: [])
 
     message, ok = await action_learn_sender_signatures("alice")
 
     assert ok is False  # no LLM candidates — stops before LLM, after IMAP
-    assert any(c[0] == "SEARCH" for c in spy.uid_calls), "uid('SEARCH', ...) was not called"
+    assert message == "No LLM endpoint available"
+    commands = _search_and_fetch(imap_server)
+    assert b"UID SEARCH ALL" in commands
+    assert {c for c in commands if c.startswith(b"UID FETCH")} == {
+        f"UID FETCH {uid} (BODY.PEEK[HEADER.FIELDS (FROM)])".encode() for uid in (10, 20, 30)
+    }
 
 
 @pytest.mark.asyncio
-async def test_sig_learner_uses_uid_fetch(monkeypatch):
-    """_pull_headers must call conn.uid('FETCH', ...) not conn.fetch()."""
-    from routes import email_helpers
-    from src import task_endpoint
-    from src.builtin_actions import action_learn_sender_signatures
-
-    spy = _SpyImap()
-    monkeypatch.setattr(email_helpers, "_imap_connect", lambda *a, **kw: spy)
-    monkeypatch.setattr(task_endpoint, "resolve_task_candidates", lambda *a, **kw: [])
-
-    await action_learn_sender_signatures("alice")
-
-    assert any(c[0] == "FETCH" for c in spy.uid_calls), "uid('FETCH', ...) was not called"
-
-
-@pytest.mark.asyncio
-async def test_daily_brief_uses_uid_commands(monkeypatch):
-    """action_daily_brief email section must use uid() not search()/fetch()."""
+async def test_daily_brief_lists_unread_by_uid(imap_server, monkeypatch):
     from core import database
     from core import auth as _auth_mod
-    from routes import email_helpers
     from src.builtin_actions import action_daily_brief
 
     class _Q:
@@ -97,12 +72,14 @@ async def test_daily_brief_uses_uid_commands(monkeypatch):
 
     monkeypatch.setattr(database, "SessionLocal", _Db)
     monkeypatch.setattr(_auth_mod, "AuthManager", lambda: _FakeAuth())
-
-    spy = _SpyImap(uid_list=b"10 20 30")
-    monkeypatch.setattr(email_helpers, "_imap_connect", lambda *a, **kw: spy)
+    imap_server.folders["INBOX"].messages[20].flags.add("\\Seen")
 
     message, ok = await action_daily_brief("")
 
     assert ok is True
-    assert any(c[0] == "SEARCH" for c in spy.uid_calls), "uid('SEARCH', ...) was not called"
-    assert any(c[0] == "FETCH" for c in spy.uid_calls), "uid('FETCH', ...) was not called"
+    assert "Email: 2 unread" in message
+    assert "Hello 30" in message and "Hello 10" in message
+    assert "Hello 20" not in message
+    commands = _search_and_fetch(imap_server)
+    assert b"UID SEARCH UNSEEN" in commands
+    assert imap_server.flags("INBOX", 10) == set(), "the brief must not mark mail read"

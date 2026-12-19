@@ -24,6 +24,7 @@ import ssl
 import json
 import re
 import html
+import imaplib
 import io
 import tempfile
 import zipfile
@@ -55,7 +56,6 @@ from src.email_mime import (
     attachment_payload as _mime_attachment_payload,
     build_outbound as _mime_build_outbound,
 )
-from src.email_imap_search import search_terms as _imap_search_terms
 from src import email_imap as _email_imap
 from src.upload_limits import read_upload_limited, EMAIL_COMPOSE_UPLOAD_MAX_BYTES
 
@@ -65,14 +65,14 @@ from .email_helpers import (
     require_email_read, require_email_draft, require_email_send,
     _assert_owns_account,
     _account_visible_to_owner,
-    _q, _confine_compose_upload_path, _compose_upload_attachments, _cleanup_compose_uploads,
+    _confine_compose_upload_path, _compose_upload_attachments, _cleanup_compose_uploads,
     _load_settings, _save_settings, _get_email_config,
     _send_smtp_message, _smtp_security_mode,
     _IMAP_TIMEOUT_SECONDS, _open_imap_connection,
     _get_valid_google_token, _xoauth2_raw,
     make_oauth_state, verify_oauth_state,
     EmailNotConfiguredError,
-    _imap_connect, _imap, _decode_header, _detect_sent_folder, _detect_drafts_folder,
+    _imap_session, _imap, _decode_header, _detect_sent_folder, _detect_drafts_folder,
     _extract_attachment_text, _list_attachments_from_msg, _has_visible_attachments, _is_likely_signature_image_attachment,
     _extract_attachment_to_disk, _extract_html, _extract_text,
     _fetch_sender_thread_context, _pre_retrieve_context,
@@ -85,7 +85,7 @@ from .email_helpers import (
     SendEmailRequest, ExtractStyleRequest,
     ATTACHMENTS_DIR, COMPOSE_UPLOADS_DIR, SCHEDULED_DB,
     attachment_extract_dir, _email_cache_owner_clause, email_translation_body_hash,
-    imap_selected_uidvalidity, email_folder_uidvalidity_changed,
+    email_folder_uidvalidity_changed,
 )
 from .email_pollers import _start_poller
 
@@ -613,23 +613,13 @@ def _record_email_received_events(owner: str, account_id: str | None, folder: st
         logger.debug("email_received event detection skipped", exc_info=True)
 
 
-def _folder_name_from_list_line(line) -> str | None:
-    decoded = line.decode() if isinstance(line, bytes) else str(line)
-    match = re.search(r'"([^"]*)"\s*$|(\S+)\s*$', decoded)
-    if not match:
-        return None
-    return match.group(1) or match.group(2)
-
-
 def _list_imap_folders(conn) -> tuple[list, list[str]]:
+    """``([(flags, name)], [name])`` from LIST; empty when LIST fails."""
     try:
-        status, folders = conn.list()
-        if status != "OK" or not folders:
-            return [], []
-        names = [name for name in (_folder_name_from_list_line(f) for f in folders) if name]
-        return folders, names
+        folders = conn.folders()
     except Exception:
         return [], []
+    return folders, [name for _flags, name in folders if name]
 
 
 def _resolve_mail_folder(conn, preferred: str, role: str = "") -> str:
@@ -645,12 +635,10 @@ def _resolve_mail_folder(conn, preferred: str, role: str = "") -> str:
         "drafts": ("\\Drafts",),
         "starred": ("\\Flagged",),
     }.get(role, ())
-    for f in folders:
-        decoded = f.decode() if isinstance(f, bytes) else str(f)
-        if any(flag in decoded for flag in role_flags):
-            name = _folder_name_from_list_line(f)
-            if name:
-                return name
+    for flags, name in folders:
+        flag_text = " ".join(flags)
+        if name and any(flag in flag_text for flag in role_flags):
+            return name
     candidates = {
         "trash": ("Trash", "[Gmail]/Trash", "[Google Mail]/Trash", "Bin", "[Gmail]/Bin", "Deleted Messages", "Deleted Items"),
         "archive": ("Archive", "Archives", "[Gmail]/All Mail", "[Google Mail]/All Mail", "All Mail"),
@@ -695,25 +683,83 @@ def _folder_role_from_name(name: str) -> str:
     return ""
 
 
-def _uid_bytes(uid: str | bytes) -> bytes:
-    return uid if isinstance(uid, bytes) else str(uid).encode()
+class _MessageMissing(LookupError):
+    """``UID FETCH`` succeeded but the message was not in the answer (the
+    UID does not exist in the selected folder). Route handlers treat it like
+    any other failed mail operation, as they did before the IMAPClient
+    migration."""
+
+
+def _uid_key(uid) -> str:
+    """A UID as the text the routes use (``b"12"`` / ``12`` → ``"12"``)."""
+    return uid.decode(errors="ignore") if isinstance(uid, (bytes, bytearray)) else str(uid)
+
+
+def _search_uids(conn, criteria) -> list[str] | None:
+    """``UID SEARCH`` on an ImapSession; UIDs as text in server order, or
+    None when the server refuses the search."""
+    found = conn.try_search(criteria)
+    return None if found is None else [str(uid) for uid in found]
+
+
+def _fetch_uids(conn, uids, items) -> dict[str, dict] | None:
+    """``UID FETCH`` on an ImapSession: ``{uid_text: {item: value}}`` in the
+    server's response order, or None when the server refuses the fetch."""
+    found = conn.try_fetch(uids, list(items))
+    return None if found is None else {str(uid): data for uid, data in found.items()}
+
+
+def _fetch_item(data: dict | None, *keys: bytes):
+    """The first of ``keys`` present in one message's fetch data."""
+    for key in keys:
+        if data and key in data:
+            return data[key]
+    return None
+
+
+def _fetch_flags_text(data: dict | None) -> str:
+    """FLAGS as the space-separated text the index and list rows store."""
+    flags = _fetch_item(data, b"FLAGS") or ()
+    return " ".join(f.decode(errors="replace") if isinstance(f, bytes) else str(f) for f in flags)
+
+
+def _fetch_message_bytes(conn, uid, item: str = "RFC822") -> bytes | None:
+    """Fetch one whole message. None when the server refuses the fetch;
+    raises _MessageMissing when the UID is not in the folder."""
+    found = _fetch_uids(conn, [uid], [item])
+    if found is None:
+        return None
+    raw = _fetch_item(found.get(_uid_key(uid)), b"RFC822", b"BODY[]")
+    if not isinstance(raw, bytes):
+        raise _MessageMissing(f"Email UID {uid} not in folder")
+    return raw
+
+
+def _try_expunge(conn) -> bool:
+    """Mailbox-wide EXPUNGE; False (not an exception) when the server
+    refuses it, as imaplib's status return did. A dropped connection still
+    raises."""
+    try:
+        conn.expunge()
+        return True
+    except _email_imap.IMAPClientError as exc:
+        if isinstance(exc, imaplib.IMAP4.abort):
+            raise
+        return False
 
 
 def _uid_exists(conn, uid: str, *, strict: bool = False) -> bool:
     try:
-        status, data = conn.uid("FETCH", _uid_bytes(uid), "(UID)")
-        if status == "OK":
-            for part in data or []:
-                meta = part[0] if isinstance(part, tuple) else part
-                meta_b = meta if isinstance(meta, bytes) else str(meta).encode()
-                if re.search(rb"\bUID\s+\d+\b", meta_b):
-                    return True
+        key = _uid_key(uid)
+        found = conn.existing_uids([uid])
+        if found and key.isdigit() and int(key) in found:
+            return True
         # A few IMAP servers do not return UID metadata for a FETCH probe,
         # while their UID SEARCH implementation is reliable.
-        status, data = conn.uid("SEARCH", None, f"UID {uid}")
-        if strict and status != "OK":
+        matches = _search_uids(conn, f"UID {uid}")
+        if strict and matches is None:
             raise RuntimeError("Email UID lookup failed")
-        return status == "OK" and bool(data and data[0] and _uid_bytes(uid) in data[0].split())
+        return matches is not None and _uid_key(uid) in matches
     except Exception:
         if strict:
             raise
@@ -723,15 +769,10 @@ def _uid_exists(conn, uid: str, *, strict: bool = False) -> bool:
 def _uid_has_deleted_flag(conn, uid: str) -> bool:
     r"""Return True if message already carries \Deleted flag."""
     try:
-        status, data = conn.uid("FETCH", _uid_bytes(uid), "(FLAGS)")
-        if status == "OK" and data:
-            for part in data:
-                if not part:
-                    continue
-                meta = part[0] if isinstance(part, tuple) else part
-                meta_b = meta if isinstance(meta, bytes) else str(meta).encode()
-                if rb"\Deleted" in meta_b:
-                    return True
+        found = _fetch_uids(conn, [uid], ["FLAGS"])
+        for data in (found or {}).values():
+            if "\\Deleted" in _fetch_flags_text(data).split():
+                return True
     except Exception:
         pass
     return False
@@ -746,25 +787,15 @@ def _resolve_current_email_uid(conn, uid: str, message_id: str | None = None) ->
     if not message_id:
         return ""
     try:
-        status, data = _imap_uid_search(conn, f"(HEADER Message-ID {_imap_search_quote(message_id)})")
-        if status != "OK":
+        matches = _search_uids(conn, f"(HEADER Message-ID {_imap_search_quote(message_id)})")
+        if matches is None:
             raise RuntimeError("Email Message-ID lookup failed")
-        if status == "OK" and data and data[0]:
-            matches = data[0].split()
-            if matches:
-                return matches[-1].decode(errors="ignore") if isinstance(matches[-1], bytes) else str(matches[-1])
+        if matches:
+            return matches[-1]
     except Exception:
         logger.debug("Could not resolve stale email UID by Message-ID", exc_info=True)
         raise
     return ""
-
-
-def _imap_uid_search(conn, criteria: str):
-    return conn.uid("SEARCH", None, criteria)
-
-
-def _imap_uid_fetch(conn, uid_set: str | bytes, query: str):
-    return conn.uid("FETCH", _uid_bytes(uid_set), query)
 
 
 def _imap_search_quote(value: str) -> str:
@@ -780,16 +811,6 @@ def _message_id_chain(*values: str) -> list[str]:
                 seen.add(mid)
                 out.append(mid)
     return out
-
-
-def _uid_from_fetch_meta(meta_b: bytes) -> str:
-    m = re.search(rb"\bUID\s+(\d+)\b", meta_b, re.IGNORECASE)
-    return m.group(1).decode() if m else ""
-
-
-def _size_from_fetch_meta(meta_b: bytes) -> int | None:
-    m = re.search(rb"\bRFC822\.SIZE\s+(\d+)\b", meta_b, re.IGNORECASE)
-    return int(m.group(1)) if m else None
 
 
 def _parse_list_unsubscribe_header(value: str | None) -> list[dict]:
@@ -939,55 +960,22 @@ def _dedupe_unsubscribe_candidates(candidates: list[dict]) -> list[dict]:
     return list(deduped.values())
 
 
-_FETCH_SEQ_RE = re.compile(rb"^(\d+)\s+\(")
-
-
-def _group_uid_fetch_records(msg_data) -> list:
-    """Group an imaplib UID FETCH response into per-message (meta, payload).
-
-    imaplib yields an interleaved list: ``(meta, literal)`` tuples for
-    attributes that carry a literal (``RFC822.HEADER {n}`` etc.) plus bare
-    ``bytes`` elements for everything the server sends outside a literal.
-    Where each attribute lands is server-specific: Dovecot sends FLAGS
-    *before* the header literal (so it ends up inside the tuple meta), while
-    Gmail sends FLAGS *after* it, arriving as a bare ``b' FLAGS (\\Seen))'``
-    element. Dropping bare elements therefore silently loses FLAGS on Gmail
-    and every message renders as unread/unflagged.
-
-    A tuple whose meta starts with a sequence number opens a new record;
-    every other part — continuation tuple or bare bytes — is folded into the
-    current record's meta so attribute regexes see the full meta text.
-    Plain ``b')'`` terminators get folded in too, which is harmless.
-    """
-    grouped: list = []  # list of (meta_bytes, payload_bytes_or_None)
-    for part in (msg_data or []):
-        if isinstance(part, tuple):
-            meta_b = part[0] if isinstance(part[0], (bytes, bytearray)) else str(part[0]).encode()
-            if _FETCH_SEQ_RE.match(meta_b):
-                grouped.append((meta_b, part[1]))
-            elif grouped:
-                cur_meta, cur_payload = grouped[-1]
-                grouped[-1] = (cur_meta + b" " + meta_b, cur_payload or part[1])
-        elif isinstance(part, (bytes, bytearray)) and grouped:
-            cur_meta, cur_payload = grouped[-1]
-            grouped[-1] = (cur_meta + b" " + bytes(part), cur_payload)
-    return grouped
-
-
 def _account_cache_key(account_id: str | None, owner: str = "") -> str:
     return (account_id or "default").strip() or f"default:{owner or ''}"
 
 
-def _parse_email_list_record(meta_b: bytes, raw_header: bytes | None) -> dict | None:
+def _parse_email_list_record(uid, data: dict | None) -> dict | None:
+    """A list/index row from one message's ``UID FETCH (UID FLAGS
+    RFC822.HEADER RFC822.SIZE)`` data (IMAPClient's parsed form, which keeps
+    FLAGS wherever the server put it relative to the header literal)."""
     try:
-        meta = meta_b.decode(errors="replace")
-        uid_num = _uid_from_fetch_meta(meta_b)
+        uid_num = _uid_key(uid) if uid is not None else ""
+        raw_header = _fetch_item(data, b"RFC822.HEADER", b"BODY[HEADER]")
         if not uid_num or not raw_header:
             return None
-        flag_m = re.search(r'FLAGS \(([^)]*)\)', meta)
-        flags = flag_m.group(1) if flag_m else ""
-        size_m = re.search(r'RFC822\.SIZE (\d+)', meta)
-        size = int(size_m.group(1)) if size_m else 0
+        flags = _fetch_flags_text(data)
+        size_value = _fetch_item(data, b"RFC822.SIZE")
+        size = int(size_value) if isinstance(size_value, int) else 0
         msg = email_mod.message_from_bytes(raw_header)
         subject = _decode_header(msg.get("Subject", "(no subject)"))
         sender = _decode_header(msg.get("From", "unknown"))
@@ -1404,19 +1392,20 @@ def _email_imap_search_criteria(query: str) -> str:
     return _email_imap_criteria_for_terms(_email_search_terms(query))
 
 
-def _email_imap_search(conn, query: str):
-    """UID SEARCH for the reader's search box. Non-ASCII terms are sent as
+def _email_imap_search(conn, query: str) -> list[str] | None:
+    """UID SEARCH for the reader's search box on an ImapSession; UIDs as text,
+    or None when the server refuses the search. Non-ASCII terms are sent as
     UTF-8 literals (Gmail: one X-GM-RAW search); ASCII queries are unchanged."""
     terms = _email_search_terms(query)
     if not terms:
-        return _imap_uid_search(conn, "ALL")
-    return _imap_search_terms(
-        conn,
+        return _search_uids(conn, "ALL")
+    found = conn.search_terms(
         terms,
         keys=_EMAIL_IMAP_SEARCH_KEYS,
         ascii_criteria=_email_imap_criteria_for_terms,
         gmail_raw=query,
     )
+    return None if found is None else [str(uid) for uid in found]
 
 
 def _email_index_upsert(owner: str, account_id: str | None, folder: str, emails: list[dict]):
@@ -1778,36 +1767,35 @@ def _resolve_send_config(account_id: str | None = None, owner: str = "") -> dict
 
 
 def _store_email_flag(conn, uid: str, flag: str, add: bool = True) -> bool:
-    # imaplib's plain store() takes a message SEQUENCE NUMBER, not a UID, so the
-    # old `else` fallback flagged whichever message happened to occupy sequence
-    # position == the UID value. When the UID isn't present, fail safe (callers
+    # Flags are always set by UID (UID STORE). The old sequence-number
+    # fallback flagged whichever message happened to occupy sequence position
+    # == the UID value. When the UID isn't present, fail safe (callers
     # surface "Email not found") rather than touch an unrelated message.
     if not _uid_exists(conn, uid):
         return False
-    op = "+FLAGS" if add else "-FLAGS"
-    status, _ = conn.uid("STORE", _uid_bytes(uid), op, flag)
-    return status == "OK"
+    return conn.try_store([uid], [flag], add=add) is not None
 
 
 def _move_email_message(conn, uid: str, dest: str, role: str = "") -> bool:
     dest = _resolve_mail_folder(conn, dest, role or _folder_role_from_name(dest))
-    # copy()/store() are SEQUENCE-NUMBER commands; using them with a UID (the old
-    # `else` branch) copied + \Deleted-flagged the wrong message and then
-    # expunge() permanently removed it. There is no valid case where treating a
-    # UID as a sequence number is correct, so fail safe when the UID is absent.
+    # Treating a UID as a sequence number (the old COPY/STORE fallback)
+    # copied + \Deleted-flagged the wrong message and then EXPUNGE removed
+    # it. Fail safe when the UID is absent.
     if not _uid_exists(conn, uid):
         return False
-    status, _ = conn.uid("MOVE", _uid_bytes(uid), _q(dest))
-    if status == "OK":
+    # UID MOVE when the server offers it, else UID COPY + \Deleted + EXPUNGE.
+    if conn.try_move([uid], dest):
         return True
-    status, _ = conn.uid("COPY", _uid_bytes(uid), _q(dest))
-    if status != "OK":
+    return _copy_and_flag_deleted(conn, uid, dest)
+
+
+def _copy_and_flag_deleted(conn, uid: str, dest: str) -> bool:
+    if not conn.try_copy([uid], dest):
         return False
-    status, _ = conn.uid("STORE", _uid_bytes(uid), "+FLAGS", "\\Deleted")
-    if status == "OK":
-        conn.expunge()
-        return True
-    return False
+    if conn.try_store([uid], ["\\Deleted"], add=True) is None:
+        return False
+    _try_expunge(conn)
+    return True
 
 
 def _copy_and_delete_email_message(conn, uid: str, dest: str, role: str = "") -> bool:
@@ -1815,14 +1803,7 @@ def _copy_and_delete_email_message(conn, uid: str, dest: str, role: str = "") ->
     dest = _resolve_mail_folder(conn, dest, role or _folder_role_from_name(dest))
     if not _uid_exists(conn, uid):
         return False
-    status, _ = conn.uid("COPY", _uid_bytes(uid), _q(dest))
-    if status != "OK":
-        return False
-    status, _ = conn.uid("STORE", _uid_bytes(uid), "+FLAGS", "\\Deleted")
-    if status == "OK":
-        conn.expunge()
-        return True
-    return False
+    return _copy_and_flag_deleted(conn, uid, dest)
 
 
 def _apply_odysseus_headers(msg, kind: str | None = None, ref_id: str | None = None):
@@ -2043,7 +2024,7 @@ def setup_email_routes():
     _FOLDER_TTL = 5 * 60.0
     _READ_CACHE = {}  # key → (expires_at, response_dict)
     _READ_TTL = 30 * 60.0
-    _IMAP_POOL = {}   # account_id → (conn, last_used_at)
+    _IMAP_POOL = {}   # (account_id, owner) → (ImapSession, last_used_at)
     _IMAP_IDLE_MAX = 60.0
     _WARMING_READS = set()
     _WARM_READ_LIMIT = 6
@@ -2057,7 +2038,7 @@ def setup_email_routes():
         via _pooled_release after use (not strictly required — the pool
         holds the same conn handle, and we lock to serialize access).
 
-        SECURITY: `owner` is forwarded to `_imap_connect` so the fallback
+        SECURITY: `owner` is forwarded to `_imap_session` so the fallback
         config lookup (when `account_id` is None) is scoped to this user's
         accounts only. The pool key is (account_id, owner) so two users
         with `account_id=None` don't share a pooled connection.
@@ -2082,8 +2063,9 @@ def setup_email_routes():
                     try: conn.logout()
                     except Exception: pass
                     del _IMAP_POOL[pool_key]
-        # Fresh connection
-        return _imap_connect(account_id, owner=owner), False
+        # Fresh connection: a logged-in ImapSession (IMAPClient) on the
+        # policy socket.
+        return _imap_session(account_id, owner=owner), False
 
     def _pooled_release(account_id, conn, ok=True, owner=""):
         # SECURITY: match the (account_id, owner) key used by _pooled_connect
@@ -2242,8 +2224,9 @@ def setup_email_routes():
                        (folder is None or k_folder == folder):
                         cache.pop(k, None)
 
-    def _note_folder_uidvalidity(conn, owner, account_id, folder):
-        """Check the just-selected folder's UIDVALIDITY against the stored one.
+    def _note_folder_uidvalidity(select_info, owner, account_id, folder):
+        """Check the just-selected folder's UIDVALIDITY (from the SELECT
+        response ``select_info``) against the stored one.
 
         On a change the folder's UID-keyed caches (durable index, previews,
         attachment metadata, list and read caches) describe other messages,
@@ -2253,7 +2236,7 @@ def setup_email_routes():
         try:
             changed = email_folder_uidvalidity_changed(
                 owner or "", _account_cache_key(account_id, owner), folder,
-                imap_selected_uidvalidity(conn),
+                _email_imap.ImapSession.uidvalidity(select_info),
             )
         except Exception:
             logger.debug("email folder UIDVALIDITY check skipped", exc_info=True)
@@ -2707,17 +2690,17 @@ def setup_email_routes():
         try:
             conn, _reused_conn = _pooled_connect(account_id, owner=owner)
             conn_ok = True
-            select_status, _ = conn.select(_q(folder), readonly=True)
-            if select_status != "OK":
+            select_info = conn.try_select(folder, readonly=True)
+            if select_info is None:
                 resolved_folder = _resolve_mail_folder(conn, folder, role=_mail_folder_role_hint(folder))
                 if resolved_folder != folder:
-                    retry_status, _ = conn.select(_q(resolved_folder), readonly=True)
-                    if retry_status == "OK":
+                    retry_info = conn.try_select(resolved_folder, readonly=True)
+                    if retry_info is not None:
                         folder = resolved_folder
-                        select_status = retry_status
-            if select_status != "OK":
+                        select_info = retry_info
+            if select_info is None:
                 return {"emails": [], "total": 0, "folder": folder, "error": f"Folder not found: {folder}"}
-            if _note_folder_uidvalidity(conn, owner, account_id, folder):
+            if _note_folder_uidvalidity(select_info, owner, account_id, folder):
                 with _LIST_CACHE_LOCK:
                     index_generation = _LIST_CACHE_GENERATION[0]
 
@@ -2728,20 +2711,20 @@ def setup_email_routes():
                 from_clause = f' FROM "{_safe}"'
 
             if filter_ == "unread":
-                status, data = _imap_uid_search(conn, f"(UNSEEN{from_clause})")
+                uids = _search_uids(conn, f"(UNSEEN{from_clause})")
             elif filter_ == "favorites":
                 # Flagged/favorited emails (the star toggle sets the \Flagged flag).
-                status, data = _imap_uid_search(conn, f"(FLAGGED{from_clause})")
+                uids = _search_uids(conn, f"(FLAGGED{from_clause})")
             elif filter_ == "unanswered":
-                status, data = _imap_uid_search(conn, f"(UNSEEN UNANSWERED{from_clause})")
+                uids = _search_uids(conn, f"(UNSEEN UNANSWERED{from_clause})")
             elif filter_ == "undone":
                 # All emails NOT marked as answered/done (read or unread).
-                status, data = _imap_uid_search(conn, f"(UNANSWERED{from_clause})")
+                uids = _search_uids(conn, f"(UNANSWERED{from_clause})")
             elif filter_ == "reminders":
                 # Prefer the Odysseus marker header, but include the subject
                 # fallback too. The fallback uses a distinct Odysseus prefix
                 # so ordinary emails containing "Reminder" don't get mixed in.
-                status, data = _imap_uid_search(
+                uids = _search_uids(
                     conn,
                     f'(OR HEADER X-Odysseus-Kind "reminder" SUBJECT "Reminder (Odysseus):"{from_clause})',
                 )
@@ -2750,13 +2733,13 @@ def setup_email_routes():
                 # within the last 30 days. SINCE takes a DD-Mon-YYYY date.
                 from datetime import datetime as _dt, timedelta as _td
                 _since = (_dt.utcnow() - _td(days=_FALLBACK_SEARCH_DAYS)).strftime("%d-%b-%Y")
-                status, data = _imap_uid_search(conn, f'(UNANSWERED SINCE "{_since}"{from_clause})')
+                uids = _search_uids(conn, f'(UNANSWERED SINCE "{_since}"{from_clause})')
             elif filter_ == "stale_30d":
                 # "What's been sitting too long" — UNANSWERED + delivered
                 # MORE than 30 days ago. BEFORE excludes the cutoff date itself.
                 from datetime import datetime as _dt, timedelta as _td
                 _before = (_dt.utcnow() - _td(days=_FALLBACK_SEARCH_DAYS)).strftime("%d-%b-%Y")
-                status, data = _imap_uid_search(conn, f'(UNANSWERED BEFORE "{_before}"{from_clause})')
+                uids = _search_uids(conn, f'(UNANSWERED BEFORE "{_before}"{from_clause})')
             elif filter_ and filter_.startswith("tag:"):
                 # Tag-based filter — resolve UIDs from email_tags first, then
                 # ask IMAP for those messages by Message-ID. `tag:spam` reads
@@ -2847,26 +2830,25 @@ def setup_email_routes():
                 for _mid in dict.fromkeys(_tag_message_ids):
                     if not _mid:
                         continue
-                    st_m, data_m = _imap_uid_search(conn, f'(HEADER Message-ID {_imap_search_quote(_mid)}{from_clause})')
-                    if st_m == "OK" and data_m and data_m[0]:
-                        _uids.update(data_m[0].split())
+                    _mid_uids = _search_uids(conn, f'(HEADER Message-ID {_imap_search_quote(_mid)}{from_clause})')
+                    if _mid_uids:
+                        _uids.update(_mid_uids)
                 for _uid in _tag_seq_fallback:
                     if _uid:
-                        _uids.add(str(_uid).encode())
+                        _uids.add(str(_uid))
                 if not _uids:
                     return {"emails": [], "total": 0, "folder": folder}
-                data = [b" ".join(sorted(_uids, key=lambda x: int(x) if str(x, "ascii", "ignore").isdigit() else 0))]
-                status = "OK"
+                uids = sorted(_uids, key=lambda x: int(x) if x.isdigit() else 0)
             elif from_clause:
-                status, data = _imap_uid_search(conn, f"({from_clause.strip()})")
+                uids = _search_uids(conn, f"({from_clause.strip()})")
             else:
-                status, data = _imap_uid_search(conn, "ALL")
+                uids = _search_uids(conn, "ALL")
 
             # Intersect the selected filter with an IMAP-native date range.
             # Search dates separately rather than sending the entire mailbox's
             # UID set back to IMAP (large Gmail inboxes can exceed command limits).
-            if status == "OK" and data and data[0] and (date_from or date_to):
-                current_uids = set(data[0].split())
+            if uids and (date_from or date_to):
+                current_uids = set(uids)
                 for value, keyword, add_day in ((date_from, "SINCE", False), (date_to, "BEFORE", True)):
                     if not value:
                         continue
@@ -2875,23 +2857,22 @@ def setup_email_routes():
                         if add_day:
                             from datetime import timedelta as _date_delta
                             parsed_date += _date_delta(days=1)
-                        date_status, date_data = _imap_uid_search(
+                        dated_uids = _search_uids(
                             conn, f'{keyword} {parsed_date.strftime("%d-%b-%Y")}'
                         )
-                        if date_status != "OK":
-                            status, data = date_status, date_data
+                        if dated_uids is None:
+                            uids = None
                             break
-                        dated_uids = set(date_data[0].split()) if date_data and date_data[0] else set()
-                        current_uids &= dated_uids
+                        current_uids &= set(dated_uids)
                     except ValueError:
                         continue
-                if status == "OK":
-                    data = [b" ".join(sorted(current_uids, key=lambda value: int(value)))]
+                if uids is not None:
+                    uids = sorted(current_uids, key=lambda value: int(value))
 
-            if status != "OK" or not data[0]:
+            if not uids:
                 return {"emails": [], "total": 0, "folder": folder}
 
-            uid_list = data[0].split()
+            uid_list = list(uids)
             total = len(uid_list)
             # Reverse for newest first, apply pagination
             uid_list = list(reversed(uid_list))
@@ -2909,7 +2890,7 @@ def setup_email_routes():
             try:
                 import sqlite3 as _sql3
                 _c = _sql3.connect(SCHEDULED_DB)
-                _uid_strs = [u.decode() for u in uid_list]
+                _uid_strs = list(uid_list)
                 if _uid_strs:
                     placeholders = ",".join("?" * len(_uid_strs))
                     _owner_clause, _owner_params = _email_tag_owner_clause(account_id, owner)
@@ -2937,31 +2918,32 @@ def setup_email_routes():
             # batched form trades a slightly bigger response for one round-trip.
             emails = []
             if uid_list:
-                uid_order = [u.decode(errors="ignore") if isinstance(u, bytes) else str(u) for u in uid_list]
+                uid_order = list(uid_list)
                 cached_rows = {} if refresh else _email_index_rows(owner, account_id, folder, uid_order)
                 missing_uids = [u for u in uid_order if u and u not in cached_rows]
                 fetched_emails = []
-                status, msg_data = "OK", []
+                fetched: dict | None = {}
                 if missing_uids:
-                    fetch_set = ",".join(missing_uids).encode()
                     try:
-                        status, msg_data = _imap_uid_fetch(conn, fetch_set, "(UID FLAGS RFC822.HEADER RFC822.SIZE)")
+                        fetched = _fetch_uids(conn, missing_uids, ["UID", "FLAGS", "RFC822.HEADER", "RFC822.SIZE"])
                     except Exception as e:
                         logger.warning(f"Batch fetch failed, falling back to per-UID: {e}")
-                        status, msg_data = "NO", []
-                # Group the batched response into per-message (meta, payload)
-                # records. Bare bytes parts must be kept: Gmail returns FLAGS
-                # after the header literal as a bare element, and dropping it
-                # rendered every Gmail message as unread/unflagged.
-                grouped = _group_uid_fetch_records(msg_data)
+                        fetched = None
+                # IMAPClient parses each message's items into one dict, so
+                # FLAGS is kept whether the server sends it before (Dovecot)
+                # or after (Gmail) the header literal.
+                grouped = [
+                    (uid_key, data, _fetch_item(data, b"RFC822.HEADER", b"BODY[HEADER]"))
+                    for uid_key, data in (fetched or {}).items()
+                ]
 
-                if status != "OK" and not grouped:
+                if fetched is None:
                     return {"emails": [], "total": total, "folder": folder, "offset": offset}
 
                 _tag_by_message_id = {}
                 try:
                     header_ids = []
-                    for _, raw_header in grouped:
+                    for _uid_key_h, _data_h, raw_header in grouped:
                         if not raw_header:
                             continue
                         mid = (email_mod.message_from_bytes(raw_header).get("Message-ID", "") or "").strip()
@@ -2994,8 +2976,8 @@ def setup_email_routes():
                 except Exception as e:
                     logger.warning(f"Message-ID tag preload failed: {e}")
 
-                for meta_b, raw_header in grouped:
-                    parsed = _parse_email_list_record(meta_b, raw_header)
+                for uid_key, data, _raw_header in grouped:
+                    parsed = _parse_email_list_record(uid_key, data)
                     if parsed:
                         fetched_emails.append(parsed)
                         cached_rows[parsed["uid"]] = parsed
@@ -3172,23 +3154,22 @@ def setup_email_routes():
         related: list[dict] = []
         try:
             with _imap(account_id, owner=owner) as conn:
-                conn.select(_q(folder), readonly=True)
+                conn.try_select(folder, readonly=True)
                 # Search newest referenced messages first; cap work so opening
                 # a long thread stays bounded.
                 for mid in reversed(wanted_ids[-_RELATED_THREAD_IDS_CHECKED:]):
                     if len(related) >= limit:
                         break
-                    status, data = _imap_uid_search(conn, f'(HEADER Message-ID {_imap_search_quote(mid)})')
-                    if status != "OK" or not data or not data[0]:
+                    matches = _search_uids(conn, f'(HEADER Message-ID {_imap_search_quote(mid)})')
+                    if not matches:
                         continue
-                    for uid_b in reversed(data[0].split()[-_RELATED_UIDS_PER_ID:]):
-                        source_uid = uid_b.decode(errors="ignore")
+                    for source_uid in reversed(matches[-_RELATED_UIDS_PER_ID:]):
                         if not source_uid or source_uid == str(current_uid):
                             continue
-                        st2, msg_data = _imap_uid_fetch(conn, source_uid, "(BODY.PEEK[])")
-                        if st2 != "OK" or not msg_data or not isinstance(msg_data[0], tuple):
+                        raw_source = conn.fetch_message(source_uid)
+                        if not raw_source:
                             continue
-                        msg = email_mod.message_from_bytes(msg_data[0][1])
+                        msg = email_mod.message_from_bytes(raw_source)
                         source_from = _decode_header(msg.get("From", ""))
                         source_subject = _decode_header(msg.get("Subject", ""))
                         source_date = msg.get("Date", "")
@@ -3502,16 +3483,15 @@ def setup_email_routes():
         spam_cache = _unsubscribe_spam_cache(owner, account_id, folder)
         candidates: list[dict] = []
         with _imap(account_id, owner=owner) as conn:
-            st, _ = conn.select(_q(folder), readonly=True)
-            if st != "OK":
+            if conn.try_select(folder, readonly=True) is None:
                 return {"success": False, "error": f"Folder not found: {folder}", "candidates": []}
-            st, data = _imap_uid_search(conn, "ALL")
-            if st != "OK":
+            all_uids = _search_uids(conn, "ALL")
+            if all_uids is None:
                 return {"success": False, "error": "Failed to search email headers", "candidates": []}
-            if not data or not data[0]:
+            if not all_uids:
                 return {"success": True, "candidates": [], "total": 0, "scanned": 0, "folder": folder}
             uids = []
-            for raw_uid in data[0].split():
+            for raw_uid in all_uids:
                 try:
                     uids.append(int(raw_uid))
                 except Exception:
@@ -3521,35 +3501,32 @@ def setup_email_routes():
                 uids = uids[:max_scan]
             if not uids:
                 return {"success": True, "candidates": [], "total": 0, "scanned": 0, "folder": folder}
-            msg_data = []
+            fetch_records: list[tuple[str, bytes | None]] = []
             fetched_any = False
             for start in range(0, len(uids), 100):
                 batch_uids = uids[start:start + _UNSUBSCRIBE_FETCH_BATCH]
-                fetch_set = ",".join(str(u) for u in batch_uids)
                 try:
-                    st, batch = _imap_uid_fetch(conn, fetch_set, "(UID RFC822.HEADER)")
+                    batch = _fetch_uids(conn, batch_uids, ["UID", "RFC822.HEADER"])
                 except Exception:
-                    st, batch = "NO", []
-                if st == "OK":
+                    batch = None
+                if batch is not None:
                     fetched_any = True
-                    msg_data.extend(batch or [])
+                    fetch_records.extend((u, _fetch_item(d, b"RFC822.HEADER")) for u, d in batch.items())
                     continue
                 # Some providers reject multi-UID FETCH even though a
                 # single-UID FETCH works. Keep the bounded scan useful instead
                 # of turning that provider quirk into a total error.
                 for uid in batch_uids:
                     try:
-                        single_status, single = _imap_uid_fetch(conn, str(uid), "(UID RFC822.HEADER)")
+                        single = _fetch_uids(conn, [uid], ["UID", "RFC822.HEADER"])
                     except Exception:
-                        single_status, single = "NO", []
-                    if single_status == "OK":
+                        single = None
+                    if single is not None:
                         fetched_any = True
-                        msg_data.extend(single or [])
+                        fetch_records.extend((u, _fetch_item(d, b"RFC822.HEADER")) for u, d in single.items())
             if not fetched_any:
                 return {"success": False, "error": "Failed to fetch email headers", "candidates": []}
-        fetch_records = _group_uid_fetch_records(msg_data)
-        for meta_b, raw_header in fetch_records:
-            uid = _uid_from_fetch_meta(meta_b)
+        for uid, raw_header in fetch_records:
             if not uid:
                 continue
             try:
@@ -3599,17 +3576,16 @@ def setup_email_routes():
             return []
         found: list[str] = []
         with _imap(account_id, owner=owner) as conn:
-            st, _ = conn.select(_q(folder), readonly=True)
-            if st != "OK":
+            if conn.try_select(folder, readonly=True) is None:
                 return []
             # Restrict the server-side search to this sender before fetching
             # headers. Searching ALL and then fetching the whole mailbox made
             # sender cleanup unnecessarily slow for large inboxes.
-            st, data = _imap_uid_search(conn, f'FROM {_imap_search_quote(sender_key)}')
-            if st != "OK" or not data or not data[0]:
+            sender_uids = _search_uids(conn, f'FROM {_imap_search_quote(sender_key)}')
+            if not sender_uids:
                 return []
             raw_uids = []
-            for raw_uid in data[0].split():
+            for raw_uid in sender_uids:
                 try:
                     raw_uids.append(int(raw_uid))
                 except Exception:
@@ -3617,12 +3593,11 @@ def setup_email_routes():
             # Keep each FETCH reasonably sized for IMAP servers with strict
             # command-line limits while still scanning the whole folder.
             for start in range(0, len(raw_uids), 200):
-                fetch_set = ",".join(str(uid) for uid in raw_uids[start:start + _UNSUBSCRIBE_UID_BATCH])
-                st, msg_data = _imap_uid_fetch(conn, fetch_set, "(UID RFC822.HEADER)")
-                if st != "OK":
+                batch = _fetch_uids(conn, raw_uids[start:start + _UNSUBSCRIBE_UID_BATCH], ["UID", "RFC822.HEADER"])
+                if batch is None:
                     continue
-                for meta_b, raw_header in _group_uid_fetch_records(msg_data):
-                    uid = _uid_from_fetch_meta(meta_b)
+                for uid, data in batch.items():
+                    raw_header = _fetch_item(data, b"RFC822.HEADER")
                     if not uid or not raw_header:
                         continue
                     try:
@@ -3671,17 +3646,15 @@ def setup_email_routes():
             _assert_owns_account(account_id, owner)
         try:
             with _imap(account_id, owner=owner) as conn:
-                st, _ = conn.select(_q(folder), readonly=True)
-                if st != "OK":
+                if conn.try_select(folder, readonly=True) is None:
                     return {"success": False, "error": f"Folder not found: {folder}"}
-                st, msg_data = _imap_uid_fetch(conn, uid, "(UID RFC822.HEADER)")
-            if st != "OK" or not msg_data:
+                header_data = _fetch_uids(conn, [uid], ["UID", "RFC822.HEADER"])
+            if not header_data:
                 return {"success": False, "error": "Email not found"}
             raw_header = b""
-            for item in msg_data or []:
-                if isinstance(item, tuple) and len(item) >= 2:
-                    raw_header = item[1] or b""
-                    break
+            for data in header_data.values():
+                raw_header = _fetch_item(data, b"RFC822.HEADER") or b""
+                break
             msg = email_mod.message_from_bytes(raw_header)
             candidate = _email_unsubscribe_candidate_from_msg(msg, uid, folder)
             if not candidate:
@@ -3709,7 +3682,7 @@ def setup_email_routes():
             if move_to_spam:
                 try:
                     with _imap(account_id, owner=owner) as conn:
-                        conn.select(_q(folder))
+                        conn.try_select(folder)
                         moved = _move_email_message(conn, uid, "Junk", role="junk")
                     if moved:
                         _index_delete(owner, account_id, folder, uid)
@@ -3722,12 +3695,12 @@ def setup_email_routes():
                 # same permanent-delete fallback used by the normal delete API.
                 try:
                     with _imap(account_id, owner=owner) as conn:
-                        conn.select(_q(folder))
+                        conn.try_select(folder)
                         deleted = _move_email_message(conn, uid, "Trash", role="trash")
                         if not deleted:
                             deleted = _store_email_flag(conn, uid, "\\Deleted", add=True)
                             if deleted:
-                                conn.expunge()
+                                _try_expunge(conn)
                     if deleted:
                         _index_delete(owner, account_id, folder, uid)
                         _invalidate_list_cache(account_id)
@@ -3803,7 +3776,7 @@ def setup_email_routes():
         cleaned_uids: list[str] = []
         try:
             with _imap(account_id, owner=owner) as conn:
-                conn.select(_q(folder))
+                conn.try_select(folder)
                 for uid in uids:
                     try:
                         moved = (
@@ -3953,43 +3926,35 @@ def setup_email_routes():
                 effective_folder = folder
                 if global_search and (folder or "").upper() == "INBOX":
                     try:
-                        status, folder_lines = conn.list()
-                        if status == "OK" and folder_lines:
-                            for raw in folder_lines:
-                                if isinstance(raw, bytes):
-                                    raw = raw.decode("utf-8", errors="replace")
-                                m = re.match(r"\((?P<flags>[^)]*)\)\s+\"[^\"]*\"\s+(?P<name>.+)", raw)
-                                if not m:
-                                    continue
-                                flags = (m.group("flags") or "").lower()
-                                name = m.group("name").strip().strip('"')
-                                if "\\all" in flags or "all mail" in name.lower():
-                                    effective_folder = name
-                                    break
+                        for flags, name in conn.folders():
+                            flag_text = " ".join(flags).lower()
+                            if "\\all" in flag_text or "all mail" in name.lower():
+                                effective_folder = name
+                                break
                     except Exception:
                         pass
-                select_status, _ = conn.select(_q(effective_folder), readonly=True)
-                if select_status != "OK":
+                select_info = conn.try_select(effective_folder, readonly=True)
+                if select_info is None:
                     resolved_folder = _resolve_mail_folder(conn, effective_folder, role=_mail_folder_role_hint(effective_folder))
                     if resolved_folder != effective_folder:
-                        retry_status, _ = conn.select(_q(resolved_folder), readonly=True)
-                        if retry_status == "OK":
+                        retry_info = conn.try_select(resolved_folder, readonly=True)
+                        if retry_info is not None:
                             effective_folder = resolved_folder
-                            select_status = retry_status
-                if select_status != "OK":
+                            select_info = retry_info
+                if select_info is None:
                     return {"emails": [], "total": 0, "query": q, "folder": effective_folder, "error": f"Folder not found: {effective_folder}"}
-                if _note_folder_uidvalidity(conn, owner, account_id, effective_folder):
+                if _note_folder_uidvalidity(select_info, owner, account_id, effective_folder):
                     with _LIST_CACHE_LOCK:
                         index_generation = _LIST_CACHE_GENERATION[0]
 
-                status, data = _email_imap_search(conn, q)
-                if status != "OK" or not data[0]:
+                found_uids = _email_imap_search(conn, q)
+                if not found_uids:
                     if indexed_response and indexed_response.get("emails"):
                         indexed_response["fallback"] = True
                         indexed_response["source"] = "index"
                         indexed_response["sync"] = {
                             **(indexed_response.get("sync") or {}),
-                            "fallback_reason": "imap_empty" if status == "OK" else "imap_search_failed",
+                            "fallback_reason": "imap_empty" if found_uids is not None else "imap_search_failed",
                         }
                         return indexed_response
                     return {
@@ -4004,11 +3969,8 @@ def setup_email_routes():
                         },
                     }
 
-                uid_list = data[0].split()
-                total = len(uid_list)
-                uid_list = list(reversed(uid_list))[:limit]
-
-                uid_order = [uid.decode(errors="ignore") if isinstance(uid, bytes) else str(uid) for uid in uid_list]
+                total = len(found_uids)
+                uid_order = list(reversed(found_uids))[:limit]
                 cached_rows = _email_index_rows(owner, account_id, effective_folder, uid_order)
                 emails = []
                 fetched_emails = []
@@ -4020,25 +3982,12 @@ def setup_email_routes():
                         emails.append(item)
                         continue
                     try:
-                        status, msg_data = _imap_uid_fetch(conn, uid, "(UID FLAGS RFC822.HEADER)")
-                        if status != "OK":
-                            continue
-                        raw_header = None
-                        flags = ""
-                        # Same Gmail caveat as the list route: FLAGS may
-                        # arrive after the header literal, so group bare
-                        # parts back into the message meta before scanning.
-                        for meta_b, payload in _group_uid_fetch_records(msg_data):
-                            if payload and b"RFC822.HEADER" in meta_b:
-                                raw_header = payload
-                            flag_match = re.search(rb'FLAGS \(([^)]*)\)', meta_b)
-                            if flag_match:
-                                flags = flag_match.group(1).decode(errors="replace")
-                        if not raw_header:
+                        fetched = _fetch_uids(conn, [uid], ["UID", "FLAGS", "RFC822.HEADER"])
+                        if fetched is None:
                             continue
                         parsed = None
-                        for meta_b, payload in _group_uid_fetch_records(msg_data):
-                            parsed = _parse_email_list_record(meta_b, payload)
+                        for uid_key, data in fetched.items():
+                            parsed = _parse_email_list_record(uid_key, data)
                             if parsed:
                                 break
                         if not parsed:
@@ -4105,17 +4054,17 @@ def setup_email_routes():
                 # read-only mailbox selection.
                 selected_folder = folder
                 try:
-                    select_status, _ = conn.select(_q(folder), readonly=not mark_seen)
-                    if select_status != "OK":
+                    select_info = conn.try_select(folder, readonly=not mark_seen)
+                    if select_info is None:
                         resolved_folder = _resolve_mail_folder(
                             conn, folder, role=_mail_folder_role_hint(folder)
                         )
                         if resolved_folder != folder:
                             selected_folder = resolved_folder
-                            select_status, _ = conn.select(
-                                _q(resolved_folder), readonly=not mark_seen
+                            select_info = conn.try_select(
+                                resolved_folder, readonly=not mark_seen
                             )
-                        if select_status != "OK":
+                        if select_info is None:
                             return {"error": f"Could not open email folder: {folder}"}
                 except Exception as select_exc:
                     if not mark_seen:
@@ -4127,35 +4076,36 @@ def setup_email_routes():
                         f"read-write SELECT rejected for {folder!r}; "
                         f"serving read-only without \\Seen: {select_exc}"
                     )
-                    select_status, _ = conn.select(_q(folder), readonly=True)
-                    if select_status != "OK":
+                    select_info = conn.try_select(folder, readonly=True)
+                    if select_info is None:
                         return {"error": f"Could not open email folder: {folder}"}
                     selected_folder = folder
                     mark_seen_failed = True
-                _note_folder_uidvalidity(conn, owner, account_id, selected_folder)
+                _note_folder_uidvalidity(select_info, owner, account_id, selected_folder)
                 _t_select = _t.monotonic() - _t0
-                fetch_query = "(BODY.PEEK[])" if full else f"(BODY.PEEK[HEADER] BODY.PEEK[TEXT]<0.{preview_bytes}>)"
-                status, msg_data = _imap_uid_fetch(conn, uid, fetch_query)
+                fetch_items = ["BODY.PEEK[]"] if full else ["BODY.PEEK[HEADER]", f"BODY.PEEK[TEXT]<0.{preview_bytes}>"]
+                fetched = _fetch_uids(conn, [uid], fetch_items)
                 _t_fetch = _t.monotonic() - _t0
-                if status != "OK":
+                if fetched is None:
                     return {"error": f"Email UID {uid} not found"}
+                message_data = fetched.get(_uid_key(uid))
+                if message_data is None:
+                    raise _MessageMissing(f"Email UID {uid} not in folder")
                 if full:
-                    raw = msg_data[0][1]
+                    raw = _fetch_item(message_data, b"BODY[]")
+                    if not isinstance(raw, bytes):
+                        raise _MessageMissing(f"Email UID {uid} has no body")
                 else:
                     header_part = b""
                     text_part = b""
-                    for item in msg_data or []:
-                        if not isinstance(item, tuple) or len(item) < 2:
+                    for key, payload in message_data.items():
+                        key_up = key.upper() if isinstance(key, bytes) else b""
+                        if not isinstance(payload, bytes):
                             continue
-                        meta_b = item[0] if isinstance(item[0], bytes) else str(item[0]).encode()
-                        payload = item[1] or b""
-                        meta_up = meta_b.upper()
-                        if b"BODY[HEADER]" in meta_up:
+                        if key_up.startswith(b"BODY[HEADER]"):
                             header_part = payload
-                        elif b"BODY[TEXT]" in meta_up:
+                        elif key_up.startswith(b"BODY[TEXT]"):
                             text_part = payload
-                    if not header_part and msg_data and isinstance(msg_data[0], tuple):
-                        header_part = msg_data[0][1] or b""
                     raw = header_part + b"\r\n" + text_part
 
                 # Parse the fetched payload before mutating provider state. If
@@ -4180,12 +4130,11 @@ def setup_email_routes():
                 attachments = _list_attachments_from_msg(msg) if full else (_email_attachment_meta_cache_get(owner, account_id, folder, uid) or [])
 
                 if mark_seen and not mark_seen_failed:
-                    seen_status, _ = conn.uid("STORE", _uid_bytes(uid), "+FLAGS", "(\\Seen)")
-                    if seen_status != "OK":
+                    if conn.try_store([uid], ["\\Seen"], add=True) is None:
                         # Report, don't raise. The parsed body below is still a
                         # valid response; only the flag claim is untrue.
                         logger.warning(
-                            f"IMAP STORE \\Seen failed for UID {uid} in {folder!r}: {seen_status}"
+                            f"IMAP STORE \\Seen failed for UID {uid} in {folder!r}: NO"
                         )
                         mark_seen_failed = True
 
@@ -4328,9 +4277,8 @@ def setup_email_routes():
         """Synchronously mark a cached email seen and report success."""
         try:
             with _imap(account_id, owner=owner) as conn:
-                conn.select(_q(folder), readonly=False)
-                status, _ = conn.uid("STORE", _uid_bytes(uid), "+FLAGS", "(\\Seen)")
-                if status != "OK":
+                conn.try_select(folder, readonly=False)
+                if conn.try_store([uid], ["\\Seen"], add=True) is None:
                     return False
             _index_update_flags(owner, account_id, folder, uid, "\\Seen", True)
             return True
@@ -4462,11 +4410,10 @@ def setup_email_routes():
             return {"attachments": cached, "uid": uid, "sync": {"source": "attachment_metadata_cache"}}
         try:
             with _imap(account_id, owner=owner) as conn:
-                conn.select(_q(folder), readonly=True)
-                status, msg_data = _imap_uid_fetch(conn, uid, "(RFC822)")
-            if status != "OK":
+                conn.try_select(folder, readonly=True)
+                raw = _fetch_message_bytes(conn, uid)
+            if raw is None:
                 return {"attachments": [], "error": "Email not found"}
-            raw = msg_data[0][1]
             msg = email_mod.message_from_bytes(raw)
             attachments = _list_attachments_from_msg(msg)
             _email_attachment_meta_cache_put(owner, account_id, folder, uid, msg.get("Message-ID", ""), attachments)
@@ -4497,11 +4444,10 @@ def setup_email_routes():
             )
         try:
             with _imap(account_id, owner=owner) as conn:
-                conn.select(_q(folder), readonly=True)
-                status, msg_data = _imap_uid_fetch(conn, uid, "(RFC822)")
-            if status != "OK":
+                conn.try_select(folder, readonly=True)
+                raw = _fetch_message_bytes(conn, uid)
+            if raw is None:
                 return {"error": "Email not found"}
-            raw = msg_data[0][1]
             msg = email_mod.message_from_bytes(raw)
 
             # Extract to a per-email folder
@@ -4524,11 +4470,10 @@ def setup_email_routes():
         """Download all visible attachments for an email as a zip archive."""
         try:
             with _imap(account_id, owner=owner) as conn:
-                conn.select(_q(folder), readonly=True)
-                status, msg_data = _imap_uid_fetch(conn, uid, "(RFC822)")
-            if status != "OK":
+                conn.try_select(folder, readonly=True)
+                raw = _fetch_message_bytes(conn, uid)
+            if raw is None:
                 raise HTTPException(status_code=404, detail="Email not found")
-            raw = msg_data[0][1]
             msg = email_mod.message_from_bytes(raw)
             attachments = [
                 att for att in _list_attachments_from_msg(msg)
@@ -4660,18 +4605,17 @@ def setup_email_routes():
             for (acct, folder), rows in remote_groups.items():
                 try:
                     with _imap(acct, owner=owner) as conn:
-                        conn.select(_q(folder), readonly=True)
+                        conn.try_select(folder, readonly=True)
                         for batch_start in range(0, len(rows), _BULK_ATTACHMENT_BATCH):
                             batch = rows[batch_start:batch_start + _BULK_ATTACHMENT_BATCH]
                             names_by_uid = {uid: folder_name for uid, folder_name in batch}
-                            uid_set = ",".join(uid for uid, _ in batch).encode()
-                            status, msg_data = _imap_uid_fetch(conn, uid_set, "(UID RFC822)")
-                            if status != "OK" or not msg_data:
+                            fetched = _fetch_uids(conn, [uid for uid, _ in batch], ["UID", "RFC822"])
+                            if not fetched:
                                 skipped += len(batch)
                                 continue
                             seen_uids = set()
-                            for meta_b, raw_msg in _group_uid_fetch_records(msg_data):
-                                uid_num = _uid_from_fetch_meta(meta_b)
+                            for uid_num, data in fetched.items():
+                                raw_msg = _fetch_item(data, b"RFC822")
                                 if not uid_num or not raw_msg:
                                     continue
                                 uid = str(uid_num)
@@ -4828,30 +4772,23 @@ def setup_email_routes():
             elif re.fullmatch(r"\d+", uid):
                 try:
                     with _imap(account_id, owner=owner) as conn:
-                        conn.select(_q(folder), readonly=True)
-                        uid_b = uid.encode()
-                        st_sz, sz_data = None, None
+                        conn.try_select(folder, readonly=True)
+                        sz_data = None
                         try:
-                            st_sz, sz_data = _imap_uid_fetch(conn, uid_b, "(UID RFC822.SIZE)")
+                            sz_data = _fetch_uids(conn, [uid], ["UID", "RFC822.SIZE"])
                         except Exception as sz_err:
                             logger.warning("Single message size preflight query error for uid=%s: %s", uid, sz_err)
 
-                        if st_sz != "OK":
-                            logger.warning("Single message size preflight status=%s for uid=%s", st_sz, uid)
+                        if sz_data is None:
+                            logger.warning("Single message size preflight status=%s for uid=%s", "NO", uid)
                             raise HTTPException(status_code=502, detail="Unable to verify email size safety")
 
                         if not sz_data:
                             # Message does not exist in mailbox (missing mail)
                             raise HTTPException(status_code=404, detail="No selected emails could be exported")
 
-                        sz: int | None = None
-                        for item in sz_data:
-                            meta = item[0] if isinstance(item, tuple) else item
-                            if isinstance(meta, bytes):
-                                u = _uid_from_fetch_meta(meta)
-                                if u == uid:
-                                    sz = _size_from_fetch_meta(meta)
-                                    break
+                        sz_value = _fetch_item(sz_data.get(uid), b"RFC822.SIZE")
+                        sz: int | None = sz_value if isinstance(sz_value, int) else None
 
                         if sz is None or sz < 0:
                             logger.warning("Single message size preflight returned invalid/malformed size for uid=%s", uid)
@@ -4861,12 +4798,10 @@ def setup_email_routes():
                             raise HTTPException(status_code=413, detail="Export too large")
 
                         # Preflight size safety established; perform RFC822 fetch.
-                        st, msg_data = _imap_uid_fetch(conn, uid_b, "(UID RFC822)")
-                        if st == "OK" and msg_data:
-                            for meta, raw in _group_uid_fetch_records(msg_data):
-                                if _uid_from_fetch_meta(meta) == uid and raw:
-                                    message_bytes = bytes(raw)
-                                    break
+                        msg_data = _fetch_uids(conn, [uid], ["UID", "RFC822"])
+                        raw = _fetch_item((msg_data or {}).get(uid), b"RFC822")
+                        if raw:
+                            message_bytes = bytes(raw)
                 except HTTPException:
                     raise
                 except Exception as exc:
@@ -4955,18 +4890,17 @@ def setup_email_routes():
                     remaining_rows = len(rows)
                     try:
                         with _imap(account_id, owner=owner) as conn:
-                            conn.select(_q(folder), readonly=True)
+                            conn.try_select(folder, readonly=True)
 
                             # Size preflight query to catch oversized exports early and bound batch sizes.
-                            uid_set_all = ",".join(uid for uid, _ in rows).encode()
-                            st_sz, sz_data = None, None
+                            sz_data = None
                             try:
-                                st_sz, sz_data = _imap_uid_fetch(conn, uid_set_all, "(UID RFC822.SIZE)")
+                                sz_data = _fetch_uids(conn, [uid for uid, _ in rows], ["UID", "RFC822.SIZE"])
                             except Exception as sz_err:
                                 logger.warning("IMAP size preflight query failed for folder=%s: %s", folder, sz_err)
 
-                            if st_sz != "OK":
-                                logger.warning("IMAP size preflight status=%s for folder=%s account=%s", st_sz, folder, account_id)
+                            if sz_data is None:
+                                logger.warning("IMAP size preflight status=%s for folder=%s account=%s", "NO", folder, account_id)
                                 preflight_error = HTTPException(status_code=502, detail="Unable to verify email size safety")
                                 skipped += remaining_rows
                                 remaining_rows = 0
@@ -4979,12 +4913,9 @@ def setup_email_routes():
                                 continue
 
                             reported_sizes: dict[str, int | None] = {}
-                            for item in sz_data:
-                                meta = item[0] if isinstance(item, tuple) else item
-                                if isinstance(meta, bytes):
-                                    u = _uid_from_fetch_meta(meta)
-                                    if u:
-                                        reported_sizes[u] = _size_from_fetch_meta(meta)
+                            for u, data in sz_data.items():
+                                size_value = _fetch_item(data, b"RFC822.SIZE")
+                                reported_sizes[u] = size_value if isinstance(size_value, int) else None
 
                             # Categorize requested UIDs
                             malformed_uids = [
@@ -5040,15 +4971,14 @@ def setup_email_routes():
 
                             for batch in batches:
                                 wanted = {uid: filename for uid, (filename, _row) in batch}
-                                uid_set = ",".join(wanted).encode()
-                                status, msg_data = _imap_uid_fetch(conn, uid_set, "(UID RFC822)")
-                                if status != "OK" or not msg_data:
+                                msg_data = _fetch_uids(conn, list(wanted), ["UID", "RFC822"])
+                                if not msg_data:
                                     skipped += len(batch)
                                     remaining_rows -= len(batch)
                                     continue
                                 found: set[str] = set()
-                                for meta, raw_message in _group_uid_fetch_records(msg_data):
-                                    uid = _uid_from_fetch_meta(meta)
+                                for uid, data in msg_data.items():
+                                    raw_message = _fetch_item(data, b"RFC822")
                                     if not uid or uid not in wanted or not raw_message:
                                         continue
                                     if uid in found:
@@ -5133,11 +5063,10 @@ def setup_email_routes():
             raise HTTPException(status_code=400, detail="Missing image Content-ID")
         try:
             with _imap(account_id, owner=owner) as conn:
-                conn.select(_q(folder), readonly=True)
-                status, msg_data = _imap_uid_fetch(conn, uid, "(RFC822)")
-            if status != "OK":
+                conn.try_select(folder, readonly=True)
+                raw = _fetch_message_bytes(conn, uid)
+            if raw is None:
                 raise HTTPException(status_code=404, detail="Email not found")
-            raw = msg_data[0][1]
             msg = email_mod.message_from_bytes(raw)
             for idx, part in enumerate(_mime_attachment_parts(msg)):
                 ct = part.get_content_type()
@@ -5176,11 +5105,10 @@ def setup_email_routes():
         """
         try:
             with _imap(account_id, owner=owner) as conn:
-                conn.select(_q(folder), readonly=True)
-                status, msg_data = _imap_uid_fetch(conn, uid, "(RFC822)")
-            if status != "OK":
+                conn.try_select(folder, readonly=True)
+                raw = _fetch_message_bytes(conn, uid)
+            if raw is None:
                 return {"error": "Email not found"}
-            raw = msg_data[0][1]
             msg = email_mod.message_from_bytes(raw)
 
             target_dir = attachment_extract_dir(folder, uid, owner=owner, account_id=account_id)
@@ -5523,11 +5451,10 @@ def setup_email_routes():
             return {"path": str(filepath), "filename": filepath.name, "size": filepath.stat().st_size}
         try:
             with _imap(account_id, owner=owner) as conn:
-                conn.select(_q(folder), readonly=True)
-                status, msg_data = _imap_uid_fetch(conn, uid, "(RFC822)")
-            if status != "OK":
+                conn.try_select(folder, readonly=True)
+                raw = _fetch_message_bytes(conn, uid)
+            if raw is None:
                 return {"error": "Email not found"}
-            raw = msg_data[0][1]
             msg = email_mod.message_from_bytes(raw)
 
             target_dir = attachment_extract_dir(folder, uid, owner=owner, account_id=account_id)
@@ -5545,7 +5472,7 @@ def setup_email_routes():
         """Mark an email as unread (clear \\Seen flag)."""
         try:
             with _imap(account_id, owner=owner) as conn:
-                conn.select(_q(folder))
+                conn.try_select(folder)
                 if not _store_email_flag(conn, uid, "\\Seen", add=False):
                     return {"success": False, "error": "Email not found"}
             _index_update_flags(owner, account_id, folder, uid, "\\Seen", False)
@@ -5565,7 +5492,7 @@ def setup_email_routes():
             return {"success": bool(fixture_ok), "flagged": bool(on), **({} if fixture_ok else {"error": "Email not found"})}
         try:
             with _imap(account_id, owner=owner) as conn:
-                conn.select(_q(folder))
+                conn.try_select(folder)
                 if not _store_email_flag(conn, uid, "\\Flagged", add=bool(on)):
                     return {"success": False, "error": "Email not found"}
             _index_update_flags(owner, account_id, folder, uid, "\\Flagged", bool(on))
@@ -5583,7 +5510,7 @@ def setup_email_routes():
             return {"success": bool(fixture_ok), **({} if fixture_ok else {"error": "Email not found"})}
         try:
             with _imap(account_id, owner=owner) as conn:
-                conn.select(_q(folder))
+                conn.try_select(folder)
                 if not _store_email_flag(conn, uid, "\\Seen", add=True):
                     return {"success": False, "error": "Email not found"}
             _index_update_flags(owner, account_id, folder, uid, "\\Seen", True)
@@ -5603,7 +5530,7 @@ def setup_email_routes():
             return {"success": bool(fixture_ok), **({} if fixture_ok else {"error": "Email not found"})}
         try:
             with _imap(account_id, owner=owner) as conn:
-                conn.select(_q(folder))
+                conn.try_select(folder)
                 if not _move_email_message(conn, uid, "Archive", role="archive"):
                     return {"success": False, "error": "Email not found"}
             _index_delete(owner, account_id, folder, uid)
@@ -5626,8 +5553,7 @@ def setup_email_routes():
             return {"success": bool(fixture_ok), **({} if fixture_ok else {"error": "Email not found"})}
         try:
             with _imap(account_id, owner=owner) as conn:
-                select_status, _ = conn.select(_q(folder), readonly=False)
-                if select_status != "OK":
+                if conn.try_select(folder, readonly=False) is None:
                     return {"success": False, "error": "Could not open email folder"}
                 resolved_uid = _resolve_current_email_uid(conn, uid, message_id)
                 if not resolved_uid:
@@ -5648,8 +5574,8 @@ def setup_email_routes():
                 _, folder_names = _list_imap_folders(conn)
                 if trash_folder not in folder_names:
                     try:
-                        if conn.create(_q("Trash"))[0] == "OK":
-                            trash_folder = "Trash"
+                        conn.create_folder("Trash")
+                        trash_folder = "Trash"
                     except Exception:
                         pass
                 if not _move_email_message(conn, resolved_uid, trash_folder, role="trash"):
@@ -5669,10 +5595,10 @@ def setup_email_routes():
         """Permanently delete an email (no Trash)."""
         try:
             with _imap(account_id, owner=owner) as conn:
-                conn.select(_q(folder))
+                conn.try_select(folder)
                 if not _store_email_flag(conn, uid, "\\Deleted", add=True):
                     return {"success": False, "error": "Email not found"}
-                conn.expunge()
+                _try_expunge(conn)
             _index_delete(owner, account_id, folder, uid)
             _invalidate_list_cache(account_id, folder)
             return {"success": True}
@@ -5702,8 +5628,7 @@ def setup_email_routes():
         trash_folder = None
         try:
             with _imap(account_id, owner=owner) as conn:
-                select_status, _ = conn.select(_q(folder), readonly=False)
-                if select_status != "OK":
+                if conn.try_select(folder, readonly=False) is None:
                     return {"success": False, "error": "Could not open email folder", "deleted_uids": [], "failed_uids": uids}
                 trash_folder = _resolve_mail_folder(conn, "Trash", "trash")
                 # Some accounts have no special-use Trash mailbox. Create a
@@ -5711,8 +5636,8 @@ def setup_email_routes():
                 _, folder_names = _list_imap_folders(conn)
                 if trash_folder not in folder_names:
                     try:
-                        if conn.create(_q("Trash"))[0] == "OK":
-                            trash_folder = "Trash"
+                        conn.create_folder("Trash")
+                        trash_folder = "Trash"
                     except Exception:
                         pass
                 pending_expunge = []
@@ -5722,18 +5647,15 @@ def setup_email_routes():
                         if not _uid_exists(conn, uid):
                             failed_uids.append(uid)
                             continue
-                        status, _ = conn.uid("MOVE", _uid_bytes(uid), _q(trash_folder))
-                        if status != "OK":
-                            copy_status, _ = conn.uid("COPY", _uid_bytes(uid), _q(trash_folder))
-                            if copy_status != "OK":
+                        if not conn.try_move([uid], trash_folder):
+                            if not conn.try_copy([uid], trash_folder):
                                 # Bulk Delete means move to Trash. Never remove
                                 # the original without a recoverable Trash copy.
                                 failed_uids.append(uid)
                                 continue
                             if _uid_has_deleted_flag(conn, uid):
                                 preexisting_deleted.add(uid)
-                            store_status, _ = conn.uid("STORE", _uid_bytes(uid), "+FLAGS", "\\Deleted")
-                            if store_status != "OK":
+                            if conn.try_store([uid], ["\\Deleted"], add=True) is None:
                                 failed_uids.append(uid)
                                 continue
                             # Keep the local index until the server confirms
@@ -5752,10 +5674,8 @@ def setup_email_routes():
                     # Mailbox-wide EXPUNGE is strictly avoided to eliminate TOCTOU races
                     # where concurrent clients mark unrelated messages \Deleted.
                     try:
-                        uid_set_bytes = _uid_bytes(",".join(pending_expunge))
-                        uid_exp_status, _ = conn.uid("EXPUNGE", uid_set_bytes)
-                        if uid_exp_status == "OK":
-                            expunge_ok = True
+                        conn.expunge(pending_expunge)
+                        expunge_ok = True
                     except Exception:
                         logger.debug("Selective UID EXPUNGE failed", exc_info=True)
                         expunge_ok = False
@@ -5771,7 +5691,7 @@ def setup_email_routes():
                         for uid in pending_expunge:
                             if uid not in preexisting_deleted:
                                 try:
-                                    conn.uid("STORE", _uid_bytes(uid), "-FLAGS", "\\Deleted")
+                                    conn.try_store([uid], ["\\Deleted"], add=False)
                                 except Exception:
                                     pass
                         failed_uids.extend(pending_expunge)
@@ -5819,9 +5739,8 @@ def setup_email_routes():
             def _search_quote(value: str) -> str:
                 return '"' + (value or "").replace("\\", "\\\\").replace('"', '\\"') + '"'
 
-            def _search_uids(conn, criteria: str):
-                st, data = conn.uid("SEARCH", None, criteria)
-                return set(data[0].split()) if st == "OK" and data and data[0] else set()
+            def _reminder_uids(conn, criteria: str) -> set[str]:
+                return set(_search_uids(conn, criteria) or [])
 
             with _imap(account_id, owner=owner) as conn:
                 sent_folder = _detect_sent_folder(conn)
@@ -5832,37 +5751,33 @@ def setup_email_routes():
                         continue
                     seen.add(folder_name)
                     try:
-                        st, _ = conn.select(_q(folder_name))
-                        if st != "OK":
+                        if conn.try_select(folder_name) is None:
                             continue
                         folders_checked.append(folder_name)
                         uids = set()
                         # Match the Reminders filter: new messages have the
                         # explicit kind header, and subject fallback catches
                         # clients/providers that stripped custom headers.
-                        uids.update(_search_uids(conn, f'(HEADER X-Odysseus-Kind {_search_quote("reminder")})'))
-                        uids.update(_search_uids(conn, f'(SUBJECT {_search_quote("Reminder (Odysseus):")})'))
+                        uids.update(_reminder_uids(conn, f'(HEADER X-Odysseus-Kind {_search_quote("reminder")})'))
+                        uids.update(_reminder_uids(conn, f'(SUBJECT {_search_quote("Reminder (Odysseus):")})'))
                         for addr in own_addrs:
                             addr_q = _search_quote(addr)
-                            uids.update(_search_uids(conn, f'(FROM {addr_q} SUBJECT {_search_quote("Reminder (Odysseus):")})'))
+                            uids.update(_reminder_uids(conn, f'(FROM {addr_q} SUBJECT {_search_quote("Reminder (Odysseus):")})'))
                             # Legacy reminders created before the Odysseus
                             # prefix still came from this mailbox as
                             # "Reminder: ..."; include them in Clear without
                             # sweeping unrelated external reminder emails.
-                            uids.update(_search_uids(conn, f'(FROM {addr_q} SUBJECT {_search_quote("Reminder:")})'))
+                            uids.update(_reminder_uids(conn, f'(FROM {addr_q} SUBJECT {_search_quote("Reminder:")})'))
                         if not uids:
                             continue
                         for uid in sorted(uids, key=lambda b: int(b)):
-                            if permanent:
-                                conn.uid("STORE", uid, "+FLAGS", "\\Deleted")
-                            else:
-                                copy_st, _ = conn.uid("COPY", uid, _q("Trash"))
-                                if copy_st == "OK":
-                                    conn.uid("STORE", uid, "+FLAGS", "\\Deleted")
-                                else:
-                                    conn.uid("STORE", uid, "+FLAGS", "\\Deleted")
+                            if not permanent:
+                                # Keep a Trash copy when the server allows it;
+                                # the original is removed either way, as before.
+                                conn.try_copy([uid], "Trash")
+                            conn.try_store([uid], ["\\Deleted"], add=True)
                             deleted += 1
-                        conn.expunge()
+                        _try_expunge(conn)
                     except Exception as e:
                         logger.warning(f"Skipped reminder cleanup in {folder_name!r}: {e}")
             _invalidate_list_cache(account_id)
@@ -5879,7 +5794,7 @@ def setup_email_routes():
             return {"success": bool(fixture_ok), **({} if fixture_ok else {"error": f"Failed to move to {dest}"})}
         try:
             with _imap(account_id, owner=owner) as conn:
-                conn.select(_q(folder))
+                conn.try_select(folder)
                 if not _move_email_message(conn, uid, dest):
                     return {"success": False, "error": f"Failed to move to {dest}"}
             _index_delete(owner, account_id, folder, uid)
@@ -5919,21 +5834,25 @@ def setup_email_routes():
             }
 
         def _list_folders_sync():
+            status = "OK"
             with _imap(account_id, owner=owner) as conn:
-                status, folders = conn.list()
+                try:
+                    listing = conn.list_folders()
+                except _email_imap.IMAPClientError as exc:
+                    if isinstance(exc, imaplib.IMAP4.abort):
+                        raise
+                    listing, status = [], "NO"
             result = []
-            for f in folders or []:
-                decoded = f.decode() if isinstance(f, bytes) else f
-                match = re.search(r'"([^"]*)"$|(\S+)$', decoded)
-                if match:
-                    name = match.group(1) or match.group(2)
+            for _flags, _delimiter, name in listing:
+                name = name.decode("utf-8", "replace") if isinstance(name, bytes) else str(name)
+                if name:
                     result.append(name)
             return {
                 "folders": result,
                 "sync": {
                     "source": "imap",
                     "updated_at": datetime.utcnow().isoformat() + "Z",
-                    "status": status.decode() if isinstance(status, bytes) else status,
+                    "status": status,
                 },
             }
 
@@ -5965,7 +5884,7 @@ def setup_email_routes():
         """Mark an email as answered (set \\Answered flag)."""
         try:
             with _imap(account_id, owner=owner) as conn:
-                conn.select(_q(folder))
+                conn.try_select(folder)
                 if not _store_email_flag(conn, uid, "\\Answered", add=True):
                     return {"success": False, "error": "Email not found"}
             _index_update_flags(owner, account_id, folder, uid, "\\Answered", True)
@@ -5981,7 +5900,7 @@ def setup_email_routes():
         """Clear the \\Answered flag from an email."""
         try:
             with _imap(account_id, owner=owner) as conn:
-                conn.select(_q(folder))
+                conn.try_select(folder)
                 if not _store_email_flag(conn, uid, "\\Answered", add=False):
                     return {"success": False, "error": "Email not found"}
             _index_update_flags(owner, account_id, folder, uid, "\\Answered", False)
@@ -6178,11 +6097,10 @@ def setup_email_routes():
         """
         try:
             with _imap(account_id, owner=owner) as conn:
-                conn.select(_q(folder), readonly=True)
-                status, msg_data = _imap_uid_fetch(conn, uid, "(RFC822)")
-            if status != "OK":
+                conn.try_select(folder, readonly=True)
+                raw = _fetch_message_bytes(conn, uid)
+            if raw is None:
                 return {"success": False, "error": "Email not found"}
-            raw = msg_data[0][1]
             msg = email_mod.message_from_bytes(raw)
             target_dir = attachment_extract_dir(folder, uid, owner=owner, account_id=account_id)
             filepath = _extract_attachment_to_disk(msg, index, target_dir)
@@ -6437,19 +6355,24 @@ def setup_email_routes():
                 matches = {}
                 for folder in ["Sent", "INBOX", "Drafts"]:
                     try:
-                        st, _ = conn.select(_q(folder), readonly=True)
-                        if st != "OK":
+                        if conn.try_select(folder, readonly=True) is None:
                             continue
-                        st, data = conn.search(None, "ALL")
-                        if st != "OK" or not data[0]:
+                        all_uids = _search_uids(conn, "ALL")
+                        if not all_uids:
                             continue
-                        uids = data[0].split()[-_CONTACT_RESOLVE_SCAN:]
+                        uids = all_uids[-_CONTACT_RESOLVE_SCAN:]
                         for uid in reversed(uids):
                             try:
-                                st2, msg_data = conn.fetch(uid, "(BODY.PEEK[HEADER.FIELDS (FROM TO CC)])")
-                                if st2 != "OK":
+                                fetched = _fetch_uids(conn, [uid], ["BODY.PEEK[HEADER.FIELDS (FROM TO CC)]"])
+                                if fetched is None:
                                     continue
-                                raw = msg_data[0][1] if msg_data[0] and len(msg_data[0]) > 1 else b""
+                                # Servers echo the section in their own spelling
+                                # (Gmail quotes the field names); take the literal.
+                                raw = next(
+                                    (v for k, v in (fetched.get(uid) or {}).items()
+                                     if isinstance(k, bytes) and k.upper().startswith(b"BODY[") and isinstance(v, bytes)),
+                                    b"",
+                                )
                                 hdr = email_mod.message_from_bytes(raw)
                                 for field in ["From", "To", "Cc"]:
                                     val = _decode_header(hdr.get(field, ""))
@@ -6606,28 +6529,28 @@ def setup_email_routes():
                         sent_folder = _detect_sent_folder(imap)
                         sent_uid = None
                         sent_append_ok = False
-                        append_st, append_data = imap.append(sent_folder, "\\Seen", None, outer_bytes)
-                        sent_append_ok = append_st == "OK"
-                        if append_st == "OK" and append_data:
-                            m = re.search(rb"APPENDUID\s+\d+\s+(\d+)", append_data[0] or b"")
-                            if m:
-                                sent_uid = m.group(1).decode("ascii", errors="ignore")
+                        try:
+                            sent_uid = imap.append_message(sent_folder, outer_bytes, flags=("\\Seen",))
+                            sent_append_ok = True
+                        except _email_imap.IMAPClientError as append_exc:
+                            if isinstance(append_exc, imaplib.IMAP4.abort):
+                                raise
+                            logger.warning(f"IMAP APPEND to {sent_folder!r} refused: {append_exc}")
                         if not sent_uid:
                             try:
-                                st_sel, _ = imap.select(_q(sent_folder), readonly=True)
-                                if st_sel == "OK":
+                                if imap.try_select(sent_folder, readonly=True) is not None:
                                     mid = (_message_id or "").strip().lstrip("<").rstrip(">").replace('"', '\\"')
-                                    st_uid, uid_data = imap.uid("SEARCH", None, f'HEADER Message-ID "{mid}"')
-                                    if st_uid == "OK" and uid_data and uid_data[0]:
-                                        sent_uid = uid_data[0].split()[-1].decode("ascii", errors="ignore")
+                                    sent_matches = _search_uids(imap, f'HEADER Message-ID "{mid}"')
+                                    if sent_matches:
+                                        sent_uid = sent_matches[-1]
                             except Exception:
                                 pass
                         # Auto-mark the source email as Answered/done so it
                         # disappears from "undone" filters.
                         if _source_uid:
                             try:
-                                st, _sel = imap.select(_q(_source_folder), readonly=False)
-                                if st == "OK" and _store_email_flag(imap, _source_uid, "\\Answered", add=True):
+                                source_selected = imap.try_select(_source_folder, readonly=False) is not None
+                                if source_selected and _store_email_flag(imap, _source_uid, "\\Answered", add=True):
                                     _index_update_flags(owner, _account_id, _source_folder, _source_uid, "\\Answered", True)
                                     _clear_done_response_tags(owner, _account_id, _source_folder, _source_uid)
                                     _invalidate_list_cache(_account_id, _source_folder)
@@ -6652,13 +6575,11 @@ def setup_email_routes():
                                 )
                                 for folder_name in dict.fromkeys(folder_candidates):
                                     try:
-                                        st, _sel = imap.select(_q(folder_name), readonly=False)
-                                        if st != "OK":
+                                        if imap.try_select(folder_name, readonly=False) is None:
                                             continue
-                                        st2, sd = imap.search(None, f'HEADER Message-ID "{mid}"')
-                                        if st2 == "OK" and sd and sd[0]:
-                                            for u in sd[0].split():
-                                                imap.store(u, "+FLAGS", "\\Answered")
+                                        source_matches = _search_uids(imap, f'HEADER Message-ID "{mid}"')
+                                        if source_matches:
+                                            imap.try_store(source_matches, ["\\Answered"], add=True)
                                             logger.info(f"Marked source {mid[:60]!r} as \\Answered in {folder_name}")
                                             break
                                     except Exception:
@@ -6667,9 +6588,9 @@ def setup_email_routes():
                                 logger.warning(f"Failed to auto-mark source as answered: {e}")
                         if _draft_uid and _draft_folder and sent_append_ok:
                             try:
-                                st_draft, _ = imap.select(_q(_draft_folder), readonly=False)
-                                if st_draft == "OK" and _store_email_flag(imap, _draft_uid, "\\Deleted", add=True):
-                                    imap.expunge()
+                                draft_selected = imap.try_select(_draft_folder, readonly=False) is not None
+                                if draft_selected and _store_email_flag(imap, _draft_uid, "\\Deleted", add=True):
+                                    _try_expunge(imap)
                                     logger.info(f"Removed sent draft UID {_draft_uid} from {_draft_folder}")
                                 else:
                                     logger.warning(f"Failed to remove sent draft UID {_draft_uid} from {_draft_folder}")
@@ -6743,14 +6664,12 @@ def setup_email_routes():
             try:
                 with _imap(_draft_acct, owner=owner) as imap:
                     drafts_folder = _detect_drafts_folder(imap)
-                    append_st, append_data = imap.append(drafts_folder, "\\Draft", None, msg.as_bytes())
-                    if append_st != "OK":
-                        return (f"IMAP APPEND failed: {append_st}", None, None)
-                    draft_uid = None
-                    if append_data:
-                        m = re.search(rb"APPENDUID\s+\d+\s+(\d+)", append_data[0] or b"")
-                        if m:
-                            draft_uid = m.group(1).decode("ascii", errors="ignore")
+                    try:
+                        draft_uid = imap.append_message(drafts_folder, msg.as_bytes(), flags=("\\Draft",))
+                    except _email_imap.IMAPClientError as append_exc:
+                        if isinstance(append_exc, imaplib.IMAP4.abort):
+                            raise
+                        return ("IMAP APPEND failed: NO", None, None)
                     # Resaving an already-open draft creates a new IMAP
                     # message. Remove the previous copy only after the new
                     # append succeeded, so a transient IMAP failure cannot
@@ -6759,9 +6678,9 @@ def setup_email_routes():
                     old_folder = (req.draft_folder or "").strip()
                     if old_uid and old_folder and old_uid != (draft_uid or ""):
                         try:
-                            st_old, _ = imap.select(_q(old_folder), readonly=False)
-                            if st_old == "OK" and _store_email_flag(imap, old_uid, "\\Deleted", add=True):
-                                imap.expunge()
+                            old_selected = imap.try_select(old_folder, readonly=False) is not None
+                            if old_selected and _store_email_flag(imap, old_uid, "\\Deleted", add=True):
+                                _try_expunge(imap)
                             else:
                                 logger.warning(f"Failed to replace previous draft UID {old_uid} in {old_folder}")
                         except Exception as e:
@@ -6794,19 +6713,18 @@ def setup_email_routes():
         def _gather_samples() -> tuple[list[str], str | None]:
             try:
                 with _imap(account_id, owner=owner) as imap:
-                    imap.select(_q(_detect_sent_folder(imap)), readonly=True)
-                    status, data = imap.search(None, "ALL")
-                    if status != "OK" or not data[0]:
+                    imap.try_select(_detect_sent_folder(imap), readonly=True)
+                    sent_uids = _search_uids(imap, "ALL")
+                    if not sent_uids:
                         return [], "No sent emails found"
-                    uid_list = data[0].split()[-req.sample_count:]
+                    uid_list = sent_uids[-req.sample_count:]
 
                     out = []
                     for uid in uid_list:
                         try:
-                            status, msg_data = imap.fetch(uid, "(RFC822)")
-                            if status != "OK":
+                            raw = _fetch_message_bytes(imap, uid)
+                            if raw is None:
                                 continue
-                            raw = msg_data[0][1]
                             msg = email_mod.message_from_bytes(raw)
                             body = ""
                             if msg.is_multipart():
@@ -6934,11 +6852,10 @@ def setup_email_routes():
                 try:
                     def _fetch_atts():
                         with _imap(account_id, owner=owner) as conn:
-                            conn.select(_q(folder), readonly=True)
-                            status, msg_data = _imap_uid_fetch(conn, str(uid), "(BODY.PEEK[])")
-                            if status != "OK" or not msg_data or not msg_data[0]:
+                            conn.try_select(folder, readonly=True)
+                            raw = conn.fetch_message(str(uid))
+                            if not raw:
                                 return ""
-                            raw = msg_data[0][1]
                             msg_obj = email_mod.message_from_bytes(raw)
                             return _extract_attachment_text(msg_obj, max_chars=attachment_text_max_chars)
                     att_text = await asyncio.to_thread(_fetch_atts)

@@ -5,6 +5,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from src.email_imap import ImapSession
+
 
 class _Column:
     def __eq__(self, _other):
@@ -45,37 +47,46 @@ class _EmailAccount:
 
 
 class _FakeImap:
+    """Stands in for src.email_imap.ImapSession (the urgency scan reads
+    through it): per-account failures, \\Seen state and UID lists come from
+    the test's runtime dict, so a test can change them between passes."""
+
+    section_bytes = staticmethod(ImapSession.section_bytes)
+
     def __init__(self, account_id, failures, seen_accounts, search_uids):
         self.account_id = account_id
         self.failures = failures
         self.seen_accounts = seen_accounts
         self.search_uids = tuple(search_uids.get(account_id, ("1",)))
 
-    def select(self, *_args, **_kwargs):
+    def _check(self):
         if self.account_id in self.failures:
             raise RuntimeError(f"{self.account_id} unavailable")
-        return "OK", []
 
-    def uid(self, command, *_args):
-        if self.account_id in self.failures:
-            raise RuntimeError(f"{self.account_id} unavailable")
-        if command == "SEARCH":
-            return "OK", [" ".join(self.search_uids).encode()]
-        uid = _args[0]
-        uid = uid.decode() if isinstance(uid, bytes) else str(uid)
-        query = str(_args[-1]) if _args else ""
-        seen = "\\Seen" if self.account_id in self.seen_accounts else ""
-        flags = f"{uid} (UID {uid} FLAGS ({seen}))".encode()
-        if query == "(UID FLAGS)":
-            return "OK", [flags]
-        raw = (
-            f"From: Sender {self.account_id} <sender-{self.account_id}@example.com>\r\n"
-            f"Subject: Urgent request for {self.account_id} uid {uid}\r\n"
-            f"Message-ID: <{self.account_id}-{uid}@example.com>\r\n"
-            "\r\n"
-            "Please reply immediately."
-        ).encode()
-        return "OK", [(flags, raw)]
+    def try_select(self, folder, readonly=False):
+        self._check()
+        return {b"EXISTS": len(self.search_uids)}
+
+    def try_search(self, criteria):
+        self._check()
+        return [int(uid) for uid in self.search_uids]
+
+    def try_fetch(self, uids, items):
+        self._check()
+        seen = (b"\\Seen",) if self.account_id in self.seen_accounts else ()
+        out = {}
+        for uid in uids:
+            data = {b"SEQ": 1, b"FLAGS": seen}
+            if "RFC822.HEADER" in items:
+                data[b"RFC822.HEADER"] = (
+                    f"From: Sender {self.account_id} <sender-{self.account_id}@example.com>\r\n"
+                    f"Subject: Urgent request for {self.account_id} uid {uid}\r\n"
+                    f"Message-ID: <{self.account_id}-{uid}@example.com>\r\n"
+                    "\r\n"
+                ).encode()
+                data[b"BODY[TEXT]<0>"] = b"Please reply immediately."
+            out[int(uid)] = data
+        return out
 
     def logout(self):
         return None
@@ -138,7 +149,7 @@ def _configure_action(monkeypatch, tmp_path, account_ids):
     )
     monkeypatch.setattr(
         email_helpers,
-        "_imap_connect",
+        "_imap_session",
         lambda account_id=None, **_kwargs: _FakeImap(
             str(account_id),
             runtime["failures"],
@@ -1372,14 +1383,14 @@ async def test_urgency_scan_connects_as_the_task_owner(monkeypatch, tmp_path):
     from routes import email_helpers
 
     builtin_actions, runtime = _configure_action(monkeypatch, tmp_path, ["acct-a"])
-    opened = email_helpers._imap_connect
+    opened = email_helpers._imap_session
     owners = []
 
     def connect(account_id=None, owner="", **kwargs):
         owners.append(owner)
         return opened(account_id, **kwargs)
 
-    monkeypatch.setattr(email_helpers, "_imap_connect", connect)
+    monkeypatch.setattr(email_helpers, "_imap_session", connect)
 
     async def delivered(**_kwargs):
         return {"browser_sent": True, "email_sent": False, "ntfy_sent": False, "webhook_sent": False}
@@ -1387,3 +1398,39 @@ async def test_urgency_scan_connects_as_the_task_owner(monkeypatch, tmp_path):
     monkeypatch.setattr(note_routes, "dispatch_reminder", delivered)
     await builtin_actions.action_check_email_urgency("alice")
     assert owners == ["alice"]
+
+
+@pytest.mark.asyncio
+async def test_urgency_scan_reads_flags_headers_and_body_over_imap(monkeypatch, tmp_path):
+    """The scan's FLAGS / RFC822.HEADER / BODY.PEEK[TEXT]<0.800> fetches and
+    the cached-verdict FLAGS refresh, against an in-memory IMAP server."""
+    import routes.note_routes as note_routes
+    from routes import email_helpers
+    from tests.helpers.fake_imap_server import FakeImapServer, session_factory, simple_message
+
+    builtin_actions, _runtime = _configure_action(monkeypatch, tmp_path, ["acct-a"])
+    deliveries = []
+
+    async def delivered(**kwargs):
+        deliveries.append(kwargs["note_body"])
+        return {"browser_sent": True, "email_sent": False, "ntfy_sent": False, "webhook_sent": False}
+
+    monkeypatch.setattr(note_routes, "dispatch_reminder", delivered)
+    with FakeImapServer() as server:
+        uid = server.add_message("INBOX", simple_message(
+            "Server room flooding", sender="Facilities <ops@example.com>",
+            message_id="<flood@example.com>", body="Please reply immediately.",
+        ), uid=42)
+        monkeypatch.setattr(email_helpers, "_imap_session", session_factory(server))
+
+        await builtin_actions.action_check_email_urgency("alice")
+        server.folders["INBOX"].messages[uid].flags.add("\\Seen")
+        await builtin_actions.action_check_email_urgency("alice")
+
+    assert len(deliveries) == 1 and "Server room flooding" in deliveries[0]
+    assert b"UID FETCH 42 (FLAGS RFC822.HEADER BODY.PEEK[TEXT]<0.800>)" in server.commands
+    assert b"UID FETCH 42 (FLAGS)" in server.commands
+    assert server.flags("INBOX", uid) == {"\\Seen"}
+    state = json.loads((tmp_path / "email_urgency_state_alice.json").read_text(encoding="utf-8"))
+    assert state["per_uid"]["acct-a:42"]["unread"] is False
+    assert state["total_unread"] == 0

@@ -1,5 +1,7 @@
 """Bulk Delete must retain messages that could not be moved to Trash."""
 
+import imaplib
+import re
 from contextlib import contextmanager
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -76,7 +78,7 @@ class Mailbox:
             return status, []
         raise AssertionError(f"Unexpected IMAP command: {command}")
 
-    def expunge(self):
+    def _mailbox_expunge(self):
         self.calls.append(("EXPUNGE", None))
         if isinstance(self.expunge_status, Exception):
             raise self.expunge_status
@@ -84,6 +86,61 @@ class Mailbox:
             self.inbox.difference_update(self.deleted)
             self.deleted.clear()
         return self.expunge_status, []
+
+    # ── The ImapSession surface the route uses, over the model above ──
+    # (src/email_imap.ImapSession: ``try_*`` return None/False where the
+    # server refuses; disconnects raise.) Statuses and injected exceptions
+    # set on the model keep their meaning.
+
+    def _ask(self, command, uids, *args):
+        uid_set = ",".join(str(u) for u in uids).encode()
+        status, data = self.uid(command, uid_set, *args)
+        return status == "OK", data
+
+    def try_select(self, folder, readonly=False):
+        return {b"UIDVALIDITY": 1} if self.select_status == "OK" else None
+
+    def existing_uids(self, uids):
+        ok, data = self._ask("FETCH", uids, "(UID)")
+        if not ok:
+            return None
+        return {int(u) for u in uids if any(f"UID {u}".encode() in (d or b"") for d in data)}
+
+    def try_search(self, criteria):
+        status, data = self.uid("SEARCH", None, criteria)
+        if status != "OK":
+            return None
+        return [int(u) for u in (data[0] or b"").split()]
+
+    def try_fetch(self, uids, items):
+        ok, data = self._ask("FETCH", uids, "(FLAGS)")
+        if not ok:
+            return None
+        found = {}
+        for line in data:
+            uid = int(re.search(rb"UID (\d+)", line).group(1))
+            flags = re.search(rb"FLAGS \(([^)]*)\)", line).group(1).split()
+            found[uid] = {b"FLAGS": tuple(flags)}
+        return found
+
+    def try_move(self, uids, folder):
+        return self._ask("MOVE", uids, folder)[0]
+
+    def try_copy(self, uids, folder):
+        return self._ask("COPY", uids, folder)[0]
+
+    def try_store(self, uids, flags, *, add):
+        ok, _ = self._ask("STORE", uids, "+FLAGS" if add else "-FLAGS", " ".join(flags))
+        return {} if ok else None
+
+    def expunge(self, messages=None):
+        if not messages:
+            status, _ = self._mailbox_expunge()
+        else:
+            status, _ = self._ask("EXPUNGE", messages)
+            status = "OK" if status else "NO"
+        if status != "OK":
+            raise imaplib.IMAP4.error(f"EXPUNGE failed: {status}")
 
 
 @pytest.fixture

@@ -1,6 +1,6 @@
 """Regression tests for IMAP connection leak fixes.
 
-Each test forces an exception after _imap_connect() succeeds and asserts
+Each test forces an exception after the connect succeeds and asserts
 that conn.logout() is still called exactly once (guaranteed by try/finally).
 
 Functions covered:
@@ -41,12 +41,27 @@ def _make_failing_conn(captured, *, raises_on="select"):
 
 # ── email_helpers ──────────────────────────────────────────────────────────────
 
+def _fake_session(captured, key="logout_calls", **behaviour):
+    """A stand-in for src.email_imap.ImapSession that counts logouts."""
+    from src.email_imap import ImapSession
+
+    conn = MagicMock(spec=ImapSession)
+    conn.logout.side_effect = lambda: captured.__setitem__(key, captured.get(key, 0) + 1)
+    for name, effect in behaviour.items():
+        getattr(conn, name).side_effect = effect
+    return conn
+
+
+def _boom(*a, **kw):
+    raise RuntimeError("simulated IMAP failure")
+
+
 def test_fetch_sender_thread_context_logs_out_on_select_failure(monkeypatch):
     import routes.email_helpers as helpers
 
     captured = {}
-    conn = _make_failing_conn(captured, raises_on="select")
-    monkeypatch.setattr(helpers, "_imap_connect", lambda *a, **kw: conn)
+    conn = _fake_session(captured, try_select=_boom)
+    monkeypatch.setattr(helpers, "_imap_session", lambda *a, **kw: conn)
 
     result = helpers._fetch_sender_thread_context("user@example.com")
 
@@ -58,13 +73,13 @@ def test_fetch_sender_thread_context_logs_out_on_select_failure(monkeypatch):
 
 
 def test_fetch_sender_thread_context_logs_out_on_connect_failure(monkeypatch):
-    """If _imap_connect itself raises, conn is None — no logout, no crash."""
+    """If the connect itself raises, conn is None — no logout, no crash."""
     import routes.email_helpers as helpers
 
     def _fail(*a, **kw):
         raise ConnectionRefusedError("cannot connect")
 
-    monkeypatch.setattr(helpers, "_imap_connect", _fail)
+    monkeypatch.setattr(helpers, "_imap_session", _fail)
     result = helpers._fetch_sender_thread_context("user@example.com")
     assert result == "", "Should return empty string when connect fails"
 
@@ -73,25 +88,12 @@ def test_pre_retrieve_context_logs_out_on_search_failure(monkeypatch):
     import routes.email_helpers as helpers
 
     captured = {}
-    conn = MagicMock()
-    conn.select.return_value = ("OK", [])
-    conn.logout = MagicMock(side_effect=lambda: captured.__setitem__(
-        "logout_calls", captured.get("logout_calls", 0) + 1
-    ))
-    conn.search.side_effect = RuntimeError("simulated search failure")
-
-    monkeypatch.setattr(helpers, "_imap_connect", lambda *a, **kw: conn)
-
-    # Bypass the known-sender check and term extraction so we reach the IMAP block
-    monkeypatch.setattr(helpers, "_imap", MagicMock(
-        return_value=MagicMock(
-            __enter__=MagicMock(return_value=MagicMock(
-                select=MagicMock(return_value=("OK", [])),
-                search=MagicMock(return_value=("OK", [b"1"])),
-            )),
-            __exit__=MagicMock(return_value=False),
-        )
-    ))
+    # First session: the known-sender check finds earlier mail from the sender.
+    known_check = _fake_session(captured, key="known_logouts", try_search=lambda criteria: [1])
+    # Second session: the context search raises.
+    context = _fake_session(captured, search_terms=RuntimeError("simulated search failure"))
+    sessions = iter([known_check, context])
+    monkeypatch.setattr(helpers, "_imap_session", lambda *a, **kw: next(sessions))
 
     # Provide a body with a capitalised term so terms_list is non-empty
     snippets, terms = helpers._pre_retrieve_context(
@@ -99,7 +101,10 @@ def test_pre_retrieve_context_logs_out_on_search_failure(monkeypatch):
         sender="Known Sender <known@example.com>",
     )
 
-    # The function is best-effort and never raises; logout must have been called
+    assert terms == ["Project Alpha"]
+    assert snippets == []
+    # The function is best-effort and never raises; both sessions are closed.
+    assert captured.get("known_logouts", 0) == 1
     assert captured.get("logout_calls", 0) == 1, (
         f"ctx_conn.logout() must be called even when search raises. "
         f"Got logout_calls={captured.get('logout_calls')}"
@@ -232,7 +237,7 @@ def test_mcp_download_attachment_logs_out_on_select_failure(monkeypatch):
 
 
 # ── connect-time leak: _imap_connect / _open_imap_connection (#3174) ──────────
-# The cases above all monkeypatch _imap_connect to *succeed*; these cover the
+# The cases above all fake a connect that *succeeds*; these cover the
 # gap where the connect itself fails (bad/expired app password, rejected
 # STARTTLS) and the already-open socket would otherwise be orphaned.
 
