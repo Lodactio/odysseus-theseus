@@ -133,7 +133,7 @@ def _setup_ai_reply_env(tmp_path: Path, monkeypatch):
             from fastapi import HTTPException
             raise HTTPException(status_code=403, detail="Access denied")
 
-    def fake_pre_retrieve(body, to, owner=""):
+    def fake_pre_retrieve(body, to, owner="", context_tokens=0):
         owner_calls.append(("pre_retrieve", owner))
         return (
             [

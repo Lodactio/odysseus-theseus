@@ -37,6 +37,15 @@ The full license texts are kept in [`licenses/`](licenses/).
   `routes/research_routes.py`, `services/search/`). Full text in
   [`licenses/DeepResearch-Apache-2.0.txt`](licenses/DeepResearch-Apache-2.0.txt).
 
+Under a copyleft license compatible with this project's AGPL-3.0:
+
+- **[Inbox Zero](https://github.com/elie222/inbox-zero)** — open-source email
+  assistant. Copyright © the Inbox Zero authors. **AGPL-3.0** (root of the
+  repository; nothing from its `apps/web/ee/` directory is used). Its AI
+  content sanitizer (`apps/web/utils/ai/content-sanitizer.ts`) was adapted in
+  Python as `src/email_content_sanitizer.py`, which strips hidden HTML and
+  invisible characters from email before it reaches a model.
+
 ---
 
 ## Bundled via Docker Compose

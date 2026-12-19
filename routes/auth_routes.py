@@ -1465,10 +1465,18 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
             "task_webhook_payload_max_chars": (0, 1_048_576),
             "task_precheck_timeout_seconds": (1, 3600),
             "handoff_max_tokens": (1000, 1_000_000),
+            # Email AI output budgets (routes/email/email_helpers.py).
+            "email_summary_max_tokens": (256, 1_000_000),
+            "email_reply_max_tokens": (256, 1_000_000),
             "savepoint_keep_per_session": (1, 10000),
             "savepoint_git_timeout_seconds": (1, 3600),
             "document_conversion_timeout_seconds": (5, 3600),
             "db_migration_backups_keep": (0, 100),
+            "task_defer_minutes": (1, 1440),
+            "scheduled_research_max_rounds": (1, 20),
+            "note_versions_max": (1, 10_000),
+            "note_versions_max_chars": (1, 1_000_000_000),
+            "note_version_max_age_days": (0, 36_500),  # 0 = no age limit
         }
         _FLOAT_RANGES = {
             "local_llm_timeout_multiplier": (1.0, 10.0),

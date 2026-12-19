@@ -205,6 +205,10 @@ Everything below is merged on `dev`. Upstream features are unchanged unless list
 - Document diff review and version summaries use jsdiff: changed words are highlighted inside changed lines, and an inserted line counts as one change. Editing a CSV in the table view keeps its delimiter, line endings, blank lines and untouched quoting.
 - Exporting a Markdown or imported Word document to Word keeps lists, checklists, tables, links, code blocks, quotes and images. Importing a Word file keeps its embedded pictures and maps Title, Subtitle and Quote styles. The LibreOffice conversion time limit is the `document_conversion_timeout_seconds` setting (default 120 s).
 
+**Built-in app fixes, batch 5: limits and hidden mail content**
+- Email AI (summaries, reply drafts, triage, translation and the agent's email tools) no longer reads hidden email content such as preheaders, invisible or white-on-white text and zero-width characters. How much email text it reads grows with the model's context window. Reply drafts get a configurable `email_reply_max_tokens` budget (default 6144), and a retry is no longer smaller than the first attempt.
+- Scheduled tasks and note history are configurable: how long a task waits while you are chatting (`task_defer_minutes`), how many rounds a scheduled research task runs (`scheduled_research_max_rounds`), and how many versions, characters and days of history a note keeps (`note_versions_max`, `note_versions_max_chars`, `note_version_max_age_days`).
+
 **Behaviour changes to know when switching from upstream**
 - The fallback context window for models that report none is 32,768 tokens instead of 128,000. Raise "Context window when unknown" in Settings if your unreported models are larger.
 - Short calls and agent runs get more output room than before.

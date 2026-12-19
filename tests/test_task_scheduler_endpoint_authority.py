@@ -244,3 +244,23 @@ async def test_ownerless_task_works_in_explicit_single_user_mode(execution, monk
         db.commit()
     captured = await run(kind, 'http://localhost:1234/v1', owner=None)
     assert captured['endpoint_url'] == 'http://localhost:1234/v1/chat/completions'
+
+
+@pytest.mark.parametrize("configured, expected", [(None, 8), (12, 12)])
+async def test_scheduled_research_runs_the_configured_number_of_rounds(execution, monkeypatch, configured, expected):
+    factory, run = execution
+    with factory() as db:
+        db.add(database.ModelEndpoint(id="endpoint", name="Endpoint", owner="alice",
+                                     base_url="https://api.openai.com", api_key="key", is_enabled=True))
+        db.commit()
+    settings = {} if configured is None else {"scheduled_research_max_rounds": configured}
+    monkeypatch.setattr("src.settings.load_settings", lambda: settings)
+    rounds = {}
+
+    def research(**kwargs):
+        rounds["max_rounds"] = kwargs["max_rounds"]
+        return SimpleNamespace(research=AsyncMock(return_value="Complete"), get_stats=lambda: {}, findings=[])
+
+    monkeypatch.setattr("src.deep_research.DeepResearcher", research)
+    await run("research", "https://api.openai.com")
+    assert rounds == {"max_rounds": expected}

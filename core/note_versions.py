@@ -18,7 +18,11 @@ at most `NOTE_VERSIONS_MAX` versions and `NOTE_VERSIONS_MAX_CHARS` characters
 of them, the oldest go first, except the newest and, for each person who
 changed the note, their latest save and what it left (for the owner, before
 they first change it, the note as it was created), so a collaborator saving
-over and over cannot push the owner's text out. Its versions go with it when
+over and over cannot push the owner's text out. The cap and the budget are the
+`note_versions_max` and `note_versions_max_chars` settings (defaults
+`NOTE_VERSIONS_MAX`, `NOTE_VERSIONS_MAX_CHARS`); `note_version_max_age_days`,
+when not 0, also drops versions older than that many days, with the same
+exceptions. Its versions go with it when
 it is deleted. Only the owner lists, reads and restores
 them; a collaborator's edits are versions in the owner's history.
 """
@@ -46,6 +50,41 @@ from src.constants import (
 SOURCE_AGENT = "agent"
 SOURCE_USER = "user"
 SOURCE_RESTORE = "restore"
+
+# Settings that bound a note's history (src/settings.py). Values outside the
+# ranges are clamped; the upper bounds only stop typos.
+_MAX_KEY = "note_versions_max"
+_MAX_CHARS_KEY = "note_versions_max_chars"
+_MAX_AGE_KEY = "note_version_max_age_days"
+_MAX_RANGE = (1, 10_000)
+_MAX_CHARS_RANGE = (1, 1_000_000_000)
+_MAX_AGE_RANGE = (0, 36_500)
+
+
+def _version_settings() -> dict:
+    from src.settings import load_settings
+    return load_settings()
+
+
+def _bounded(settings: dict, key: str, default: int, bounds) -> int:
+    try:
+        value = int(settings.get(key, default))
+    except (TypeError, ValueError):
+        value = default
+    return max(bounds[0], min(value, bounds[1]))
+
+
+def version_limits() -> tuple:
+    """(most versions, most characters, oldest age in days or 0) a note keeps."""
+    try:
+        settings = _version_settings() or {}
+    except Exception:
+        settings = {}
+    return (
+        _bounded(settings, _MAX_KEY, NOTE_VERSIONS_MAX, _MAX_RANGE),
+        _bounded(settings, _MAX_CHARS_KEY, NOTE_VERSIONS_MAX_CHARS, _MAX_CHARS_RANGE),
+        _bounded(settings, _MAX_AGE_KEY, 0, _MAX_AGE_RANGE),
+    )
 
 
 def latest_version(db, note_id: str) -> Optional[NoteVersion]:
@@ -90,16 +129,22 @@ def record_version(db, note, before: dict, source: str, *, author: Optional[str]
 def _prune(db, note, pending: NoteVersion) -> None:
     """Drop the oldest stored versions until, with `pending`, the note is within the cap and the budget.
 
-    Never dropped: `pending` (the newest), and for each author their newest
-    version (the save) and the one after it (the note as that save left it).
-    The note as created counts as the owner's until the owner has a save of
-    their own. Those can take the note past the cap or the budget, by at
-    most two versions per author.
+    Versions older than the age limit (when set) go too. Never dropped:
+    `pending` (the newest), and for each author their newest version (the
+    save) and the one after it (the note as that save left it). The note as
+    created counts as the owner's until the owner has a save of their own.
+    Those can take the note past the cap or the budget, by at most two
+    versions per author.
     """
+    max_versions, max_chars, max_age_days = version_limits()
+    cutoff = utcnow_naive() - timedelta(days=max_age_days) if max_age_days else None
     with db.no_autoflush:
-        stored = (db.query(NoteVersion.id, NoteVersion.author, func.length(NoteVersion.fields))
+        stored = (db.query(NoteVersion.id, NoteVersion.author, func.length(NoteVersion.fields),
+                           NoteVersion.created_at)
                   .filter(NoteVersion.note_id == note.id).order_by(NoteVersion.id.asc()).all())
-    rows = [(vid, author or None, size or 0) for vid, author, size in stored]
+    rows = [(vid, author or None, size or 0) for vid, author, size, _created in stored]
+    expired = {index for index, (_vid, _a, _s, created) in enumerate(stored)
+               if cutoff is not None and created is not None and created < cutoff}
     rows.append((None, pending.author or None, len(pending.fields or "")))
     newest = {}
     for index, (_vid, author, _size) in enumerate(rows):
@@ -112,7 +157,7 @@ def _prune(db, note, pending: NoteVersion) -> None:
     count, total = len(rows), sum(size for _vid, _author, size in rows)
     drop = []
     for index, (vid, _author, size) in enumerate(rows):
-        if count <= NOTE_VERSIONS_MAX and total <= NOTE_VERSIONS_MAX_CHARS:
+        if count <= max_versions and total <= max_chars and index not in expired:
             break
         if index in kept:
             continue

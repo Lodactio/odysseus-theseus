@@ -280,7 +280,9 @@ def test_converted_sites_use_shared_helper():
         (email_routes, "_ATTACHMENT_TEXT_MAX_CHARS"),
     ):
         source = inspect.getsource(module)
-        assert f"scaled_chars(" in source and name in source, module.__name__
+        # email_input_chars is the email wrapper around scaled_chars.
+        uses_helper = "scaled_chars(" in source or "email_input_chars(" in source
+        assert uses_helper and name in source, module.__name__
 
 
 def test_deep_research_content_budget_scales(monkeypatch):

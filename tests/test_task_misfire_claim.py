@@ -273,3 +273,32 @@ def test_migration_adds_slot_column_and_unique_index_idempotently(monkeypatch, t
     assert tuple(row) == ("success", None)
     assert indexes["uq_task_runs_task_slot"]["unique"]
     engine.dispose()
+
+
+# ---- task_defer_minutes / scheduled_research_max_rounds -----------------------
+
+@pytest.mark.parametrize("configured, expected", [(None, 15), (40, 40)])
+def test_a_due_task_deferred_by_chat_activity_moves_by_the_setting(monkeypatch, task_db, configured, expected):
+    factory, settings = task_db
+    if configured is not None:
+        settings["task_defer_minutes"] = configured
+    monkeypatch.setattr("src.interactive_gate.has_foreground_activity", lambda: True)
+    slot = ts._utcnow().replace(microsecond=0) - timedelta(minutes=1)
+    _add_task(factory, next_run=slot)
+
+    before = ts._utcnow()
+    assert _poll(monkeypatch, _scheduler()) == []
+
+    with factory() as db:
+        moved = db.get(cdb.ScheduledTask, "t1").next_run
+    assert before + timedelta(minutes=expected - 1) < moved <= ts._utcnow() + timedelta(minutes=expected)
+    assert _runs(factory) == []
+
+
+def test_defer_and_research_round_settings_are_clamped():
+    assert ts.task_defer_minutes({}) == 15
+    assert ts.task_defer_minutes({"task_defer_minutes": 0}) == 1
+    assert ts.task_defer_minutes({"task_defer_minutes": "soon"}) == 15
+    assert ts.scheduled_research_max_rounds({}) == 8
+    assert ts.scheduled_research_max_rounds({"scheduled_research_max_rounds": 99}) == 20
+    assert ts.scheduled_research_max_rounds({"scheduled_research_max_rounds": 3}) == 3

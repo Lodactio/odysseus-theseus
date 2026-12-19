@@ -47,6 +47,7 @@ from src.email_mime import (
 from src.auth_helpers import _auth_disabled, get_current_user
 from src.prompt_security import UNTRUSTED_CONTEXT_POLICY, untrusted_context_message
 from src.secret_storage import decrypt as _decrypt
+from src.email_content_sanitizer import sanitize_text_for_model
 from src.settings import DEFAULT_SETTINGS
 from src.url_safety import OutboundAddressBlocked, connect_outbound_tcp
 
@@ -57,15 +58,26 @@ _CSP_NONCE_BYTES = 16
 _OAUTH_TIMEOUT_SECONDS = 10
 _DEFAULT_TOKEN_LIFETIME_SECONDS = 3600
 _SMTP_TIMEOUT_SECONDS = 30
+# Characters of model input at a 128,000-token window. Each scales with the
+# model's context window and never drops below this value
+# (src/context_share.py, email_input_chars below).
 _DEFAULT_BODY_LIMIT = 6000
+_SUMMARY_BODY_MAX_CHARS = 12000
+_REPLY_REFERENCED_MAX_CHARS = 18000
 # Output budget for an email-inbox summary, manual or scheduled (same prompt).
 # The email_summary_max_tokens setting overrides it.
 EMAIL_SUMMARY_MAX_TOKENS_SETTING = "email_summary_max_tokens"
 DEFAULT_EMAIL_SUMMARY_MAX_TOKENS = DEFAULT_SETTINGS[EMAIL_SUMMARY_MAX_TOKENS_SETTING]
 _MIN_EMAIL_SUMMARY_MAX_TOKENS = 256
+# Output budget for an AI reply draft. The email_reply_max_tokens setting
+# overrides it; fast replies get a quarter. llm_core lowers every budget to
+# the model's reported maximum output and adds the reasoning reserve.
+EMAIL_REPLY_MAX_TOKENS_SETTING = "email_reply_max_tokens"
+DEFAULT_EMAIL_REPLY_MAX_TOKENS = DEFAULT_SETTINGS[EMAIL_REPLY_MAX_TOKENS_SETTING]
+_MIN_EMAIL_REPLY_MAX_TOKENS = 256
+_FAST_REPLY_SHARE = 4
 # Shared summary/draft LLM calls.
 _LLM_TEMPERATURE = 0.3
-_LLM_MAX_TOKENS = 8192
 _LLM_TIMEOUT_SECONDS = 180
 _SQLITE_TIMEOUT_SECONDS = 10.0
 _IMAPS_PORT = 993
@@ -74,14 +86,20 @@ _DEFAULT_IMAP_TIMEOUT_SECONDS = 30
 _MIN_IMAP_TIMEOUT_SECONDS = 5
 _MAX_IMAP_TIMEOUT_SECONDS = 300
 # Raised imaplib line limit so large mailboxes' responses are not rejected.
+# Security guard: bounds memory per IMAP response, independent of the model.
 _IMAP_MAX_LINE_BYTES = 50_000_000
+# Attachment text at a 128,000-token window; callers scale it to the model.
 _ATTACHMENT_TEXT_MAX_CHARS = 6000
+# Security guards: largest attachment payload parsed for text and largest
+# inline image embedded, independent of the model.
 _MAX_ATTACHMENT_PAYLOAD_BYTES = 2_000_000
 _INLINE_IMAGE_MAX_BYTES = 30 * 1024
 # Related emails pulled into reply context, and their size caps.
 _CONTEXT_EMAIL_LIMIT = 3
+# Character caps are at a 128,000-token window and scale with the model's.
 _CONTEXT_MAX_CHARS_PER_EMAIL = 1500
 _CONTEXT_MAX_ATTACHMENT_CHARS = 4000
+_CONTEXT_SNIPPET_MAX_CHARS = 600
 _MIN_CONTEXT_TERM_CHARS = 5
 _STYLE_SAMPLE_COUNT = 20
 
@@ -106,6 +124,38 @@ def email_summary_max_tokens() -> int:
     except Exception:
         return DEFAULT_EMAIL_SUMMARY_MAX_TOKENS
     return max(_MIN_EMAIL_SUMMARY_MAX_TOKENS, value)
+
+def email_reply_max_tokens(*, fast: bool = False) -> int:
+    """Output token budget for an AI reply draft, from settings."""
+    try:
+        from src.settings import get_setting
+
+        value = int(get_setting(EMAIL_REPLY_MAX_TOKENS_SETTING, DEFAULT_EMAIL_REPLY_MAX_TOKENS))
+    except Exception:
+        value = DEFAULT_EMAIL_REPLY_MAX_TOKENS
+    value = max(_MIN_EMAIL_REPLY_MAX_TOKENS, value)
+    if fast:
+        return max(_MIN_EMAIL_REPLY_MAX_TOKENS, value // _FAST_REPLY_SHARE)
+    return value
+
+
+def email_context_tokens(url: str | None, model: str | None) -> int:
+    """The model's reported context window, or 0 when it is unknown."""
+    from src.context_share import model_context_tokens
+
+    return model_context_tokens(url, model)
+
+
+def email_input_chars(reference_chars: int, context_tokens: int = 0) -> int:
+    """Characters of email text for a model with ``context_tokens`` of context.
+
+    ``reference_chars`` at a 128,000-token window, proportionally more for a
+    larger one, never less (an unknown window gives ``reference_chars``).
+    """
+    from src.context_share import scaled_chars
+
+    return scaled_chars(context_tokens, reference_chars)
+
 
 def _xoauth2_raw(user: str, access_token: str) -> str:
     """The SASL XOAUTH2 initial-response string (unencoded).
@@ -477,8 +527,12 @@ def _extract_reply(text: str) -> str:
     return _strip_think(t).strip()
 
 
-def _build_email_summary_messages(sender: str, subject: str, body_for_llm: str) -> list[dict]:
-    email_block = f"From: {sender}\nSubject: {subject}\n\n{body_for_llm[:12000]}"
+def _build_email_summary_messages(
+    sender: str, subject: str, body_for_llm: str, *, context_tokens: int = 0,
+) -> list[dict]:
+    body = sanitize_text_for_model(body_for_llm)
+    body = body[:email_input_chars(_SUMMARY_BODY_MAX_CHARS, context_tokens)]
+    email_block = f"From: {sender}\nSubject: {subject}\n\n{body}"
     return [
         {
             "role": "system",
@@ -532,13 +586,21 @@ def _build_email_reply_messages(
     user_hint: str = "",
     body_limit: int = _DEFAULT_BODY_LIMIT,
     retry: bool = False,
+    context_tokens: int = 0,
 ) -> list[dict]:
     """Build LLM messages for email reply drafting with strict trust separation.
 
     Retrieved email/contact context, referenced correspondence, attachment text,
     and incoming email headers/body are never placed in the system role and are
     framed separately from explicit user guidance.
+
+    ``body_limit`` is the body size at a 128,000-token window; it and the
+    referenced-correspondence cap scale with ``context_tokens``. Hidden
+    content and invisible characters are stripped from every email part.
     """
+    original_body = sanitize_text_for_model(original_body or "")
+    referenced = sanitize_text_for_model(referenced or "")
+    context_snippets = [sanitize_text_for_model(s) for s in (context_snippets or [])]
     system_prompt = _EMAIL_REPLY_SYS_PROMPT_BASE
     clean_mailbox = " ".join(str(mailbox or "").splitlines()).strip()
     if clean_mailbox:
@@ -602,7 +664,7 @@ def _build_email_reply_messages(
         messages.append(
             untrusted_context_message(
                 "referenced sender correspondence and attachments",
-                referenced[:18000],
+                referenced[:email_input_chars(_REPLY_REFERENCED_MAX_CHARS, context_tokens)],
                 provenance_origin="email_thread_reference",
             )
         )
@@ -615,7 +677,7 @@ def _build_email_reply_messages(
         f"{header_line}\n"
         f"Subject: {subject}\n\n"
         f"Received email and quoted conversation (not your draft):\n"
-        f"{(original_body or '')[:body_limit]}"
+        f"{original_body[:email_input_chars(body_limit, context_tokens)]}"
     )
     messages.append(
         untrusted_context_message(
@@ -657,7 +719,7 @@ async def _generate_email_summary(
     body_for_llm: str,
     *,
     headers: dict | None = None,
-    max_tokens: int = _LLM_MAX_TOKENS,
+    max_tokens: int | None = None,
     timeout: int = _LLM_TIMEOUT_SECONDS,
     owner: str | None = None,
 ) -> str:
@@ -668,9 +730,11 @@ async def _generate_email_summary(
     raw = await llm_call_async(
         url=url,
         model=model,
-        messages=_build_email_summary_messages(sender, subject, body_for_llm),
+        messages=_build_email_summary_messages(
+            sender, subject, body_for_llm, context_tokens=email_context_tokens(url, model),
+        ),
         temperature=_LLM_TEMPERATURE,
-        max_tokens=max_tokens,
+        max_tokens=max_tokens or email_summary_max_tokens(),
         headers=headers,
         timeout=background_llm_timeout(timeout, url),
         workload="foreground",
@@ -688,20 +752,22 @@ async def _generate_scheduled_email_summary(
     *,
     headers: dict | None = None,
     owner: str | None = None,
-    max_tokens: int = _LLM_MAX_TOKENS,
+    max_tokens: int | None = None,
     timeout: int = _LLM_TIMEOUT_SECONDS,
 ) -> str:
     """Generate a scheduled summary through the background task candidate chain."""
     from src.task_endpoint import task_llm_call_async
 
     raw = await task_llm_call_async(
-        messages=_build_email_summary_messages(sender, subject, body_for_llm),
+        messages=_build_email_summary_messages(
+            sender, subject, body_for_llm, context_tokens=email_context_tokens(url, model),
+        ),
         fallback_url=url,
         fallback_model=model,
         fallback_headers=headers,
         owner=owner,
         temperature=_LLM_TEMPERATURE,
-        max_tokens=max_tokens,
+        max_tokens=max_tokens or email_summary_max_tokens(),
         timeout=background_llm_timeout(timeout, url),
     )
     return _normalize_email_summary(raw)
@@ -2288,6 +2354,7 @@ def _pre_retrieve_context(
     sender: str,
     account_id: str | None = None,
     owner: str = "",
+    context_tokens: int = 0,
 ) -> tuple:
     """Extract key terms from an incoming email and search past emails + contacts.
 
@@ -2413,7 +2480,9 @@ def _pre_retrieve_context(
                                 hsubj = _decode_header(hmsg.get("Subject", ""))
                                 hfrom = _decode_header(hmsg.get("From", ""))
                                 hdate = hmsg.get("Date", "")
-                                hbody = _extract_text(hmsg)[:600]
+                                hbody = _extract_text(hmsg)[:email_input_chars(
+                                    _CONTEXT_SNIPPET_MAX_CHARS, context_tokens,
+                                )]
                                 context_snippets.append(
                                     f"[{folder} match for \"{term}\"]\nFrom: {hfrom}\nDate: {hdate}\nSubject: {hsubj}\n{hbody}"
                                 )
