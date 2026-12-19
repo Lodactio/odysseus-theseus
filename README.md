@@ -30,7 +30,7 @@ Odysseus is a self-hosted workspace that puts chat, tool-using agents, deep rese
 Theseus is a fork of Odysseus. It keeps every upstream feature and focuses on two things:
 
 - **Today:** making Odysseus behave well across very different models and hardware. Limits that used to be hardcoded (output caps, context sizes, timeouts) now come from the model or from settings you control, and the agent is safer around retries, tools and credentials. See [Differences from upstream Odysseus](#differences-from-upstream-odysseus).
-- **Next:** turning Odysseus into a multi-harness environment, where the native agent is one execution engine among several. That work is planned, not shipped. See [Development roadmap](#development-roadmap).
+- **Next:** turning Odysseus into a multi-harness environment, where the native agent is one execution engine among several. Foundational harness contract, transcript, and handoff modules exist in `src/harness/`, while external harnesses are not yet wired into the workspace. See [Development roadmap](#development-roadmap).
 
 ## Table of Contents
 
@@ -139,7 +139,7 @@ All user data lives in `data/` (gitignored).
 ```
 app.py      FastAPI entry point
 core/       auth, database, middleware, constants
-src/        llm_core, agent_loop, agent_tools, agent_runtime, chat_processor, search/
+src/        llm_core, agent_loop, agent_tools, agent_runtime, harness/, reminders/, search/
 routes/     chat, session, document, memory, model … endpoints
 services/   docs, memory, search, hwfit (Cookbook) …
 static/     index.html, app.js and js/ modules (front end)
@@ -180,7 +180,17 @@ Everything below is merged on `dev`. Upstream features are unchanged unless list
 - The agent's file tools cannot read or write cloud, container, package-registry and git credentials, or key and keystore files (`.pem`, `.key`, `.p12`, `.pfx`, `.kdbx`).
 - Logs redact JWTs, private-key blocks, secret-named fields and Authorization, Cookie and API-key headers.
 
-**Contacts autocomplete for every user**
+**Runtime reliability, savepoints and migrations** ([#10](https://github.com/lodactio/odysseus-theseus/pull/10), [#11](https://github.com/lodactio/odysseus-theseus/pull/11))
+- Live chat turns buffer stream events for reconnecting-tab replay and Resume after restart (`agent_run_event_buffer_max`).
+- Truncated tool output is stored on disk so the agent can page through the full result with `read_tool_output` (`tool_output_store_max_mb`, `tool_output_store_ttl_minutes`).
+- Failover skips fallback models on plain HTTP 400/422, context-overflow and content-filter errors unless `failover_on_invalid_request` is enabled.
+- Scheduled tasks accept queued webhook triggers (`202`, `task_webhook_queue_max`) with duplicate debouncing (`task_webhook_debounce_seconds`), optional untrusted webhook payloads (`task_webhook_payload_max_chars`) and admin pre-run checks (`task_precheck_timeout_seconds`).
+- Model limits resolve in fixed layers with `model_limit_overrides` and clamp per-model `num_ctx` to reported ceilings unless `context_window_unlocked` is enabled.
+- Opt-in per-turn git workspace savepoints (`workspace_savepoints_enabled`, off by default) record private refs under `refs/odysseus/savepoints/...` with guarded undo/reapply.
+- MCP tool results preserve `structuredContent`, resource links, embedded resource metadata and `_meta`.
+- Schema migrations record into `schema_migrations` (`core/migrations.py`) and keep pre-migration `.pre-migration-*.bak` backups (`db_migration_backups_keep`).
+
+**Contacts autocomplete for every user** ([#26](https://github.com/lodactio/odysseus-theseus/pull/26))
 - Compose autocomplete works for non-admin users and suggests the people each user has sent mail to, ranked by how well the name or address matches and then by how often and how recently they were mailed. One user's sent-to addresses are never shown to another. The shared address book is shown to admins, and to other users only when `contacts_shared_book_for_users` is on. Editing contacts and the CardDAV settings stay admin only.
 - CardDAV timeouts, the contacts cache lifetime and retry backoff, and the number of suggestions are settings.
 
@@ -188,72 +198,72 @@ Everything below is merged on `dev`. Upstream features are unchanged unless list
 - The mail reader no longer loads remote content when a message opens. CSS backgrounds, `background=` attributes, video posters, image inputs and audio/video sources are blocked. Posters and image inputs become click-to-load images like other remote images; CSS background images are dropped.
 - When a mail server renumbers a folder (its UIDVALIDITY changes), that folder's cached headers and previews are discarded instead of showing other messages' subjects.
 - Document find/replace matches correctly next to characters whose lowercase form is longer, such as Turkish "İ". An autosave no longer overwrites a "Save version" checkpoint or a "Restored from vN" snapshot made seconds earlier.
-- Note tag filters (the notes API, the agent's `manage_notes` list and `odysseus-notes list --label`) match a single tag, so a note tagged `work urgent` is found by `work`, and a calendar reminder note stays one after you add your own tags.
+- Note tag filters (the notes API, the agent's `manage_notes` list and `odysseus-notes list --label`) match a single tag, so a note tagged `work urgent` is found by `work`, and a calendar reminder note stays one after you add your own tags *(calendar reminders later moved off notes onto the shared reminder service in [#27](https://github.com/lodactio/odysseus-theseus/pull/27))*.
 - Background note reminders no longer send ownerless legacy notes to every account once accounts are set up.
 - Outgoing webhooks only receive events from their owner's own sessions. Existing hooks are assigned to the admin; with login off every hook still gets everything.
 - Scheduled runs record the right model when several run at once, and event-triggered task counters no longer lose counts under concurrent events.
 
-**Built-in app fixes, batch 2: time zones**
+**Built-in app fixes, batch 2: time zones** ([#16](https://github.com/lodactio/odysseus-theseus/pull/16), [#26](https://github.com/lodactio/odysseus-theseus/pull/26))
 - Calendar events created in the app, by the assistant or from email invitations remember their time zone, so recurring events stay at the same local time after a daylight-saving change, and calendar export writes them in that zone.
 - Scheduled tasks remember the time zone they were created in, so a daily 09:00 task stays at 09:00 local time across daylight-saving changes and weekly tasks fire on the weekday you picked. Cron schedules created in the UI run in your time zone.
 - Note reminders sent by email, ntfy or webhook fire at the right local time, repeating reminders keep repeating with no browser tab open, and a reminder missed while the server was down is still sent once, up to `reminder_catchup_minutes` (default 60) late.
 - A repeating note reminder can repeat from completion (`repeat_from: completion` on the notes API and the agent's `manage_notes`; not in the web UI yet): it moves on when its last open task is ticked, counted from then, and in the same write the checklist is unticked for the next round and the finished round (the checklist as ticked, its due date and the next one) is kept in a completion history apart from the note (`GET /api/notes/{id}/completions`, `note_completion_history_max`). `GET /api/notes/export.ics` exports your own notes with a due date as read-only VTODO tasks (due time, alarm, status and, where exact, the repeat rule) for task apps.
 
-**Built-in app fixes, batch 3: saves no longer overwrite each other**
+**Built-in app fixes, batch 3: saves no longer overwrite each other** ([#17](https://github.com/lodactio/odysseus-theseus/pull/17))
 - Document saves check which version they were based on. A late autosave can no longer silently overwrite a newer AI edit: your unsaved edits are saved as a new version on top of it with a notice, or the newer text loads if you had no unsaved edits. Each version number in a document's history is unique.
 - Editing a synced calendar event or CardDAV contact changes only the edited fields on the server copy, keeping attendees, alarms, exceptions, photos, organisations and the event's time zone. Saves are conditional, so a change made on another device is merged instead of overwritten; if both sides changed the same field, the server's version is kept and the conflict is logged. Contact import never replaces an existing card.
 - When a note was edited elsewhere while you were typing, changes to different lines (including different checklist items) merge automatically with a "Merged with changes made elsewhere" toast. The Reload / Keep mine choice appears only when both sides changed the same lines.
 - After downtime, a scheduled task slot more than `task_misfire_grace_seconds` late (default one week) is shown as "missed" instead of firing, so a weeks-old one-off no longer runs out of context. `task_misfire_coalesce` chooses whether a backlog runs once or slot by slot. Two processes sharing a database can no longer run the same scheduled slot twice.
 
-**Built-in app fixes, batch 4: mature libraries instead of hand-rolled formats**
+**Built-in app fixes, batch 4: mature libraries instead of hand-rolled formats** ([#18](https://github.com/lodactio/odysseus-theseus/pull/18))
 - Mail sends recipients with non-ASCII names (such as "Jörg Müller") as readable addresses, no longer shows a forwarded message's text as the main body, and can search for non-ASCII words, falling back for servers that refuse UTF-8 and using Gmail's native search. The email agent numbers attachments the same way the mail reader does.
 - Recurring events keep their exceptions: skipped dates and individually moved or cancelled occurrences from CalDAV or an imported .ics are shown, and import no longer duplicates them. Dragging or resizing one occurrence moves only that occurrence (and syncs it to CalDAV), and editing a series from one occurrence no longer moves the series start. Calendar export includes exceptions, alarms and categories.
 - Document diff review and version summaries use jsdiff: changed words are highlighted inside changed lines, and an inserted line counts as one change. Editing a CSV in the table view keeps its delimiter, line endings, blank lines and untouched quoting.
 - Exporting a Markdown or imported Word document to Word keeps lists, checklists, tables, links, code blocks, quotes and images. Importing a Word file keeps its embedded pictures and maps Title, Subtitle and Quote styles. The LibreOffice conversion time limit is the `document_conversion_timeout_seconds` setting (default 120 s).
 
-**Built-in app fixes, batch 5: limits and hidden mail content**
+**Built-in app fixes, batch 5: limits and hidden mail content** ([#19](https://github.com/lodactio/odysseus-theseus/pull/19))
 - Email AI (summaries, reply drafts, triage, translation and the agent's email tools) no longer reads hidden email content such as preheaders, invisible or white-on-white text and zero-width characters. How much email text it reads grows with the model's context window. Reply drafts get a configurable `email_reply_max_tokens` budget (default 6144), and a retry is no longer smaller than the first attempt.
 - Scheduled tasks and note history are configurable: how long a task waits while you are chatting (`task_defer_minutes`), how many rounds a scheduled research task runs (`scheduled_research_max_rounds`), and how many versions, characters and days of history a note keeps (`note_versions_max`, `note_versions_max_chars`, `note_version_max_age_days`).
 
-**Built-in app fixes, batch 6a: search, trash, retries, triage and threads**
+**Built-in app fixes, batch 6a: search, trash, retries, triage and threads** ([#20](https://github.com/lodactio/odysseus-theseus/pull/20))
 - Deleting a note moves it to a Trash for 30 days (`note_trash_retention_days`; 0 deletes at once) with its history and shares kept, and the agent or the API can restore it. There is no Trash view in the Notes window yet.
 - Note search uses a full-text index with relevance ranking and match snippets, and the Notes list poll answers "not modified" without reading every note.
 - Scheduled LLM and research tasks can retry runs that fail with a temporary error (timeout, server error, rate limit) with a doubling delay (`task_retry_max_attempts`, off by default). Deferred runs stay in the history, and run history older than 90 days is pruned (`task_run_retention_days`; 0 keeps everything).
 - Background email scans get tags, spam and calendar events from one model call per message, falling back to separate calls if the answer is incomplete (`email_triage_combined`). Your own messages and saved contacts are never moved to Junk.
 - Mail is grouped into conversations by Message-ID, References and In-Reply-To across folders, so replies in Sent join their thread. The mail list API reports `thread_id` and `thread_size`, `GET /api/email/thread` returns a whole conversation, and AI reply drafts read the conversation's earlier messages. There is no threaded list view yet.
 
-**Built-in app fixes, batch 6b: shared IMAP layer**
+**Built-in app fixes, batch 6b: shared IMAP layer** ([#21](https://github.com/lodactio/odysseus-theseus/pull/21), [#25](https://github.com/lodactio/odysseus-theseus/pull/25))
 - Mail connections go through one shared module built on the IMAPClient library. The agent's email tools now connect through the same address-checked, certificate-verified connection as the web app, and fall back to copy-and-delete on servers without MOVE.
 - The agent's email tools follow the web app's private-address rule for reading and sending: in a multi-user install, only admins can point them at private or local mail servers unless `EMAIL_ALLOW_PRIVATE_IPS=true` is set.
 
-**Built-in app fixes, batch 6c: all mail code on the shared IMAP layer**
+**Built-in app fixes, batch 6c: all mail code on the shared IMAP layer** ([#22](https://github.com/lodactio/odysseus-theseus/pull/22))
 - Every mail command in the web app, background pollers and daily brief now goes through the shared IMAP layer and uses UIDs rather than sequence numbers. AI reply context no longer quotes back the email being answered, and signing a PDF that came from an email fills in the reply headers from the right message in multi-user setups.
 - Saving a sent message or draft works with Sent/Drafts folders whose names contain spaces (such as Outlook's "Sent Items"), and bulk delete on servers without IMAP MOVE copies to Trash instead of failing.
 
-**Built-in app fixes, batch 6d: incremental mail sync**
+**Built-in app fixes, batch 6d: incremental mail sync** ([#23](https://github.com/lodactio/odysseus-theseus/pull/23), [#26](https://github.com/lodactio/odysseus-theseus/pull/26))
 - Mail list refreshes are incremental. Using the folder's UIDNEXT, message count and, when the server supports it, CONDSTORE modification sequences, an unchanged folder refreshes without downloading anything, and flag changes and deletions made in other mail clients are picked up.
 - The reader fetches only the body parts it shows, and attachment downloads fetch only that attachment, so a body placed after a large attachment is no longer cut off.
 - Unsubscribe-by-mail, away replies, urgency alerts, scheduled sends, note reminders, task-output mail and the agent's send tool now give each message a Message-ID on the sender's own domain (some providers silently dropped the old `odysseus.local` IDs; scheduled sends had none) and build it with the same header-safe builder as normal sends. The compose HTML cleaner now runs on the nh3 library with the same allowlist; malformed HTML comes out well-formed.
 
-**Outgoing webhooks: signatures, retries and a delivery log**
+**Outgoing webhooks: signatures, retries and a delivery log** ([#26](https://github.com/lodactio/odysseus-theseus/pull/26))
 - Outgoing webhooks are signed per the Standard Webhooks spec (`webhook-id`, `webhook-timestamp`, `webhook-signature`), so receivers can reject replays and duplicates. The old `X-Odysseus-Signature` header is still sent but is deprecated.
 - Failed deliveries (server error, rate limit, timeout or lost connection) are retried in the background with a doubling, jittered delay (`webhook_retry_max_attempts`, default 3; 0 turns it off). The delivery timeout is `webhook_delivery_timeout_seconds`.
 - Each hook keeps its last 20 delivery attempts (`webhook_delivery_log_max`), readable by its owner at `GET /api/webhooks/{id}/deliveries`. There is no view for it in the app yet.
 
-**Agent note edits by anchor and section**
+**Agent note edits by anchor and section** ([#26](https://github.com/lodactio/odysseus-theseus/pull/26))
 - The agent's `manage_notes` tool can change part of a note without resending it: `append` adds text at the end, `replace_text` swaps an exact string that must match once (or every match with `replace_all`), and `section_edit` replaces, appends to or clears the body under a Markdown heading. `view` lists the note's headings with their levels and line numbers. These edits go through the same permission, note-chat scope, conflict, history and search-index checks as a full update, and leave existing checklist items as they are.
 - Reordering notes is one database update, capped at 5,000 ids per request.
 
-**Calendar: two-way reminders and calendar limits as settings**
+**Calendar: two-way reminders and calendar limits as settings** ([#26](https://github.com/lodactio/odysseus-theseus/pull/26))
 - Event reminders and iCalendar alarms map both ways. A CalDAV pull or ICS import turns the event's alarm into its reminder, and changing or clearing the reminder in Odysseus updates only that alarm on the server and in exports; the event's other alarms are kept.
 - The CalDAV pull window (`caldav_sync_lookback_days`, `caldav_sync_lookahead_days`), the recurrence expansion cap (`calendar_rrule_expansion_limit`), the CalDAV connection-test timeout (`caldav_timeout_seconds`) and the quick-add parse call's timeout and answer budget (`calendar_event_parse_timeout_seconds`, `calendar_event_parse_max_tokens`) are settings; the defaults are the old fixed values.
 
-**Shared reminders: calendar and email reminders without notes**
+**Shared reminders: calendar and email reminders without notes** ([#27](https://github.com/lodactio/odysseus-theseus/pull/27))
 - Calendar, email and notes remind through one shared reminder service (`src/reminders/`), and each app keeps its own data. A calendar reminder is the event's own reminder setting: no note is written, and every occurrence of a recurring event reminds, with only the next one scheduled. Email "remind me to reply" is stored on the message, goes out once, and is skipped if you have already answered; "make a task" turns a message into a todo note when you want one. Each reminder is claimed in a delivery receipt before it is sent, so it goes out once across scans and processes, and a failed send is retried.
 - `GET /api/reminders/upcoming` lists your calendar and email reminders for the next days. `GET`/`POST /api/email/reminders`, `DELETE /api/email/reminders/{id}` and `POST /api/email/task-from-message` manage reply reminders.
 - New settings: `reminder_scan_interval_seconds`, `reminder_receipt_retention_days`, `reminder_claim_timeout_seconds`, and the formerly fixed `reminder_synthesis_max_tokens` and `reminder_request_timeout_seconds`.
 
-**Frontend web standards, accessibility and UI modernization** ([#28](https://github.com/Lodactio/odysseus-theseus/pull/28))
+**Frontend web standards, accessibility and UI modernization** ([#28](https://github.com/lodactio/odysseus-theseus/pull/28))
 - IME-safe Enter handling (`isImeEvent`) across chat, documents, notes, image editor and email inputs stops CJK/IME composition commits from submitting prematurely in Safari, Chrome and Firefox.
 - Dynamic `color-scheme` synchronization keeps native scrollbars and form controls aligned with the active dark or light theme; `login.html` switches `#password` autocomplete to `new-password` in setup/signup mode.
 - Accessibility upgrades: a Skip-to-chat keyboard link, Windows High Contrast (`forced-colors`) system-color token overrides (preserving color-picker swatches), `prefers-reduced-motion` guards for `perlin-flow`/`ascii-fireflies` and compare/gallery/cookbook/calendar animations, `:user-invalid` styling and dynamic `contrast-color()` button legibility.
@@ -263,6 +273,9 @@ Everything below is merged on `dev`. Upstream features are unchanged unless list
 **Behaviour changes to know when switching from upstream**
 - On first start, calendar reminder notes the app made for you become the event's own reminder and the notes are deleted. A reminder note you edited by hand is kept as an ordinary note with its own due date.
 - Primary accent buttons (send, confirm, admin add) use CSS `contrast-color()` where supported, choosing black or white text automatically for higher legibility against the active theme accent.
+- A failed non-optional schema migration now stops startup unless `ODYSSEUS_ALLOW_FAILED_MIGRATIONS` is set, and downgrading across a newer schema is refused unless `ODYSSEUS_ALLOW_DB_DOWNGRADE` is set.
+- Plain HTTP 400/422 errors, context-overflow errors and content-filter refusals no longer try fallback models unless `failover_on_invalid_request` is enabled (for 400/422).
+- A per-model `num_ctx` above a reported server/catalog ceiling is clamped to that ceiling unless `context_window_unlocked` is enabled.
 - A webhook delivery that gets a server error, rate limit or timeout is sent again up to three times by default, so a receiver can see one message more than once (with the same `webhook-id`). Set `webhook_retry_max_attempts` to 0 for the old single attempt.
 - The fallback context window for models that report none is 32,768 tokens instead of 128,000. Raise "Context window when unknown" in Settings if your unreported models are larger.
 - Short calls and agent runs get more output room than before.
@@ -294,7 +307,7 @@ Everything below is merged on `dev`. Upstream features are unchanged unless list
 
 Theseus is moving Odysseus toward a multi-harness AI environment: the workspace hosts interchangeable models and interchangeable execution engines. The phases, from reconnaissance and technical-debt cleanup through a harness contract, shared infrastructure, external harness integration and harness evaluation, are in the [execution plan](docs/theseus/EXECUTION_PLAN.md). What has actually landed is recorded in [PROGRESS.md](docs/theseus/PROGRESS.md).
 
-None of the multi-harness work is shipped yet. Upstream's own direction is in [ROADMAP.md](ROADMAP.md).
+Foundational harness contract, capability, transcript, registry and handoff modules exist in `src/harness/`, but external harnesses are not yet wired into the workspace. Upstream's own direction is in [ROADMAP.md](ROADMAP.md).
 
 ## Contributing
 

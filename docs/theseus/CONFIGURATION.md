@@ -16,13 +16,14 @@ Every setting below is stored in `data/settings.json`, defaults to the value sho
 - [Conversation compaction](#conversation-compaction)
 - [Email and memory](#email-and-memory)
 - [Contacts and autocomplete](#contacts-and-autocomplete)
-- [Note reminders](#note-reminders)
+- [Reminders](#reminders)
 - [Scheduled task catch-up](#scheduled-task-catch-up)
 - [Scheduled task runs](#scheduled-task-runs)
 - [Outgoing webhooks](#outgoing-webhooks)
 - [Note version history](#note-version-history)
 - [Document conversion](#document-conversion)
 - [Calendar](#calendar)
+- [Runtime behaviour](#runtime-behaviour)
 
 ## Model limits: output, reasoning and context
 
@@ -153,9 +154,9 @@ No Settings row yet: change these in `data/settings.json` or through `PUT /api/s
 
 Compose autocomplete is available to every signed-in user. Each user's suggestions include the addresses they have sent mail to (from **Send** and scheduled or approved sends), which no other user can see. Results are ranked: an exact address first, then a match at the start of the name, a word of the name, or an address (or a word of its local part, such as `smith` in `john.smith@`), then a match anywhere. Within each group, addresses sent to often and recently come first. Accents and case are ignored. Adding, editing, deleting, importing, exporting and clearing contacts, and the CardDAV settings, stay admin only.
 
-## Note reminders
+## Reminders
 
-No Settings row yet: change it in `data/settings.json` or through `PUT /api/settings`.
+No Settings row yet: change these in `data/settings.json` or through `PUT /api/settings`.
 
 | Setting | Default | What it does |
 | --- | --- | --- |
@@ -166,7 +167,11 @@ No Settings row yet: change it in `data/settings.json` or through `PUT /api/sett
 | `reminder_synthesis_max_tokens` | 200 | Output budget of the optional AI rewrite of a reminder (`reminder_llm_synthesis`), in tokens (16 to 1000000). Raise it for reasoning models that spend tokens before they answer. |
 | `reminder_request_timeout_seconds` | 10 | Timeout for sending a reminder to ntfy or a webhook (1 to 600). |
 
-A reminder's time is read in the time zone of the browser that set it. Notes saved before this change use the owner's personal-assistant time zone if one is set, otherwise the server's zone as before. The server moves a repeating reminder to its next occurrence once it has sent it, so repeats keep going with no browser tab open.
+`reminder_catchup_minutes` applies to note reminders (`action_ping_notes()`). The remaining five settings govern the shared reminder service (`src/reminders/`), which scans and delivers reminders for notes, calendar events and email reply reminders through `dispatch_reminder()` (`src/reminders/delivery.py`).
+
+- A note reminder's time is read in the time zone of the browser that set it. Notes saved before this change use the owner's personal-assistant time zone if one is set, otherwise the server's zone as before. The server moves a repeating reminder to its next occurrence once it has sent it, so repeats keep going with no browser tab open.
+- Upcoming calendar and email reminders are listed by `GET /api/reminders/upcoming`. `POST /api/reminders/test` (admin or single-user mode) sends a test reminder with on-screen overrides.
+- Email reply reminders live in `email_reply_reminders` (not notes) and are managed via `GET`/`POST /api/email/reminders` and `DELETE /api/email/reminders/{id}`; they fire once and are skipped if the mail index shows `\Answered`. Turning a message into a todo note happens only via `POST /api/email/task-from-message`.
 
 ## Scheduled task catch-up
 
@@ -247,4 +252,32 @@ No Settings row yet: change it in `data/settings.json` or through `PUT /api/sett
 
 Event reminders map to iCalendar alarms both ways. A CalDAV pull or ICS import reads one `VALARM` of the event into its reminder: the alarm Odysseus wrote (marked `X-ODYSSEUS-REMINDER`) if there is one, otherwise the earliest display or sound alarm set relative to the start. Alarms at a fixed time, alarms relative to the end and email alarms are kept but not shown. Changing or clearing the reminder in Odysseus updates, adds or removes only that one alarm when the event is written back to the server or exported; every other alarm stays. If you clear a reminder on an event that has several alarms, the next one becomes the reminder after the next pull. A reminder changed on the server while the same event has an unpushed edit here follows the usual conflict rule: the server copy wins.
 
-Reminders are still delivered as Notes reminders. They are now linked to their event, so renaming an event keeps its reminder. Reminder notes from before the link are found by their title once and then linked.
+Calendar reminders are delivered by the shared reminder service (`src/reminders/` and `src/calendar_reminders.py`) directly from each event's `reminder_minutes` column, with no note created. Recurring events are expanded over the scan window so each occurrence reminds and only the next upcoming one is pending; floating and all-day events are read in the owner's time zone (their assistant's time zone, falling back to the server's zone). On startup, `_migrate_calendar_reminder_notes()` moves app-generated calendar reminder notes onto their event and deletes them; hand-edited notes (extra text, version history, or shares) are kept as ordinary notes with their own due date.
+
+## Runtime behaviour
+
+Settings live in **Settings > Agent Tools > Runtime behaviour** (`data/settings.json` or `PUT /api/settings`, admin only). Numbers outside the documented range are clamped. Startup migration guards (`ODYSSEUS_ALLOW_DB_DOWNGRADE`, `ODYSSEUS_ALLOW_FAILED_MIGRATIONS`) are environment variables documented in [website/configuration-reference.md](../../website/configuration-reference.md).
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| `agent_run_event_buffer_max` | 200000 | Stream events kept per running chat turn for reconnecting-tab replay (0 to 10000000; 0 = unlimited). Older events are dropped and replay is flagged as incomplete. |
+| `tool_output_store_max_mb` | 256 | Disk space for full text of truncated tool results readable via `read_tool_output` (0 to 8192; 0 = off). Oldest removed first. |
+| `tool_output_store_ttl_minutes` | 1440 | Minutes full text of a truncated tool result is kept after it was last read (5 to 10080). |
+| `failover_on_invalid_request` | false | On HTTP 400/422 errors that are not auth, missing-model, or unsupported-parameter errors, try the next fallback model instead of surfacing the error. |
+| `log_prompt_part_sizes` | false | Log byte and estimated-token sizes of each request part at INFO (never logs text). Off: DEBUG only. |
+| `volatile_context_placement` | `before_history` | Where recalled memory, retrieved documents, web results and notes are placed. Choices: `before_history` (before conversation; invalidates cached history prefix on change), `before_latest_user` (keeps prefix stable for prompt caching). |
+| `task_webhook_queue_max` | 10 | Webhook triggers queued per task while it is running (0 to 100; 0 = refuse with HTTP 409). Oldest is dropped when full. |
+| `task_webhook_debounce_seconds` | 30 | Window in seconds during which repeat webhook deliveries with the same delivery ID or identical body are ignored (0 to 3600; 0 = off). |
+| `task_webhook_payload_max_chars` | 16000 | Longest webhook request body passed to a task that opted in (0 to 1048576; 0 = off). Longer bodies are truncated. |
+| `task_precheck_timeout_seconds` | 60 | Time limit for a task pre-run check before the run is recorded as an error (1 to 3600). |
+| `handoff_window_fraction` | 0.30 | Largest share of the target model's context window a handoff note between harnesses may use (0.05 to 0.90). |
+| `handoff_max_tokens` | 100000 | Hard cap on the size of a handoff note, in tokens (1000 to 1000000). |
+| `handoff_reserve_fraction` | 0.35 | Share of the context window kept free for the next message and reply when sizing a handoff note (0.0 to 0.90). |
+| `model_limit_overrides` | `{}` | JSON map of model ID to fixed context window or max output (for example `{"model-id": {"context_window": 131072}}`; a bare number means context window), overriding what the provider reports. |
+| `context_window_unlocked` | false | Allow a per-model context window to exceed the ceiling reported by the provider or catalog. |
+| `workspace_savepoints_enabled` | false | Snapshot the workspace git repository at each agent turn start and end as private refs (including non-ignored untracked files) so turn changes can be reviewed and undone. |
+| `savepoint_max_file_mb` | 5 | Largest file included in a savepoint (0.01 to 2048 MB). Larger files are skipped and reported. |
+| `savepoint_max_total_mb` | 200 | Maximum total size of a savepoint (1 to 102400 MB). Capture stops here and the savepoint is marked incomplete. |
+| `savepoint_keep_per_session` | 50 | Number of turn savepoints kept per session (1 to 10000). Older refs are deleted. |
+| `savepoint_git_timeout_seconds` | 30 | Time limit for each git command run by a savepoint (1 to 3600 seconds). |
+| `db_migration_backups_keep` | 3 | Copies of the database kept before schema migrations run (0 to 100; 0 = off). Older copies are deleted. |

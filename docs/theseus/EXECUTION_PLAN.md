@@ -35,6 +35,8 @@ Source: [frontend responsibility audit](research/2026-12-16-frontend-responsibil
 
 Items that change user-visible results (H2 bug fixes, H4 mode decision, per-user state) need the owner's confirmation of the intended behaviour before implementation.
 
+**Status note (`dev` at `a3d3b7e`, 2026-12-19):** Partial H2 progress has merged — [PR #16](https://github.com/Lodactio/odysseus-theseus/pull/16) implemented server-side recurrence for note reminders and IANA time zones for scheduled tasks, and [PR #27](https://github.com/Lodactio/odysseus-theseus/pull/27) moved calendar and email reminders off notes onto the shared reminder service (`src/reminders/`). `static/js/calendar/reminders.js` is still present and precached in `static/sw.js`, and the remaining H1–H5 items stay open unless separately marked in [PROGRESS.md](PROGRESS.md).
+
 ## Architecture direction
 
 Workspace → application orchestration → harness contract → native and external harness implementations. Shared services are available through defined interfaces; external harnesses may retain independent execution and infrastructure where necessary. The interface should support conversational, coding, simulation, research and asynchronous workflow execution rather than imposing one chat loop.
