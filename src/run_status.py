@@ -9,7 +9,7 @@ Source                      Wire values (stored and/or sent to the browser)
 ``src/agent_runs.py``       running, done, error, stopped
 ``src/bg_jobs.py``          running, done, failed
 ``src/background_tool_jobs``running, ready, delivered, discarded
-``src/task_states.py``      queued, running, success, error, skipped, aborted
+``src/task_states.py``      queued, running, success, error, skipped, aborted, missed
 ==========================  ==============================================
 
 Those values are wire values (database columns, JSON records, SSE payloads,
@@ -112,6 +112,7 @@ _TASK_RUN_MAP = {
     "error": RunPhase.FAILED,
     "skipped": RunPhase.SKIPPED,
     "aborted": RunPhase.CANCELLED,
+    "missed": RunPhase.SKIPPED,
 }
 # task_scheduler writes this error prefix when it aborts runs left over from a
 # previous server process; those are interruptions, not user cancellations.

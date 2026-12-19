@@ -474,6 +474,13 @@ export function createNoteWindow({
           { label: 'Reload', run: () => ctx.session.resolveConflict('reload') },
           { label: 'Keep mine', run: () => { banner(ctx, null); ctx.session.resolveConflict('keep'); } },
         ]),
+        // A stale save merged cleanly with the newer copy: show the merge
+        // (the save that follows writes it) and say so without asking.
+        merged: ({ title: mergedTitle, content: mergedContent }) => {
+          if (els.title.value !== mergedTitle) { els.title.value = mergedTitle; relabel(ctx); }
+          if (ctx.editor.read().content !== mergedContent) ctx.editor.setContent(mergedContent);
+          effects.showToast?.('Merged with changes made elsewhere');
+        },
         reloaded: server => {
           banner(ctx, null);
           if (!server) return;

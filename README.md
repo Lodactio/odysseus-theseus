@@ -193,6 +193,12 @@ Everything below is merged on `dev`. Upstream features are unchanged unless list
 - Scheduled tasks remember the time zone they were created in, so a daily 09:00 task stays at 09:00 local time across daylight-saving changes and weekly tasks fire on the weekday you picked. Cron schedules created in the UI run in your time zone.
 - Note reminders sent by email, ntfy or webhook fire at the right local time, repeating reminders keep repeating with no browser tab open, and a reminder missed while the server was down is still sent once, up to `reminder_catchup_minutes` (default 60) late.
 
+**Built-in app fixes, batch 3: saves no longer overwrite each other**
+- Document saves check which version they were based on. A late autosave can no longer silently overwrite a newer AI edit: your unsaved edits are saved as a new version on top of it with a notice, or the newer text loads if you had no unsaved edits. Each version number in a document's history is unique.
+- Editing a synced calendar event or CardDAV contact changes only the edited fields on the server copy, keeping attendees, alarms, exceptions, photos, organisations and the event's time zone. Saves are conditional, so a change made on another device is merged instead of overwritten; if both sides changed the same field, the server's version is kept and the conflict is logged. Contact import never replaces an existing card.
+- When a note was edited elsewhere while you were typing, changes to different lines (including different checklist items) merge automatically with a "Merged with changes made elsewhere" toast. The Reload / Keep mine choice appears only when both sides changed the same lines.
+- After downtime, a scheduled task slot more than `task_misfire_grace_seconds` late (default one week) is shown as "missed" instead of firing, so a weeks-old one-off no longer runs out of context. `task_misfire_coalesce` chooses whether a backlog runs once or slot by slot. Two processes sharing a database can no longer run the same scheduled slot twice.
+
 **Behaviour changes to know when switching from upstream**
 - The fallback context window for models that report none is 32,768 tokens instead of 128,000. Raise "Context window when unknown" in Settings if your unreported models are larger.
 - Short calls and agent runs get more output room than before.

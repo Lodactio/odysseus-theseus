@@ -435,6 +435,14 @@ class DocumentVersion(Base):
 
     document = relationship("Document", back_populates="versions")
 
+    # One row per number per document. Writers allocate numbers through
+    # src.document_versions.append_document_version, which retries on a
+    # collision; _migrate_document_version_number_unique adds this index to
+    # existing databases after renumbering legacy duplicates.
+    __table_args__ = (
+        Index("ux_document_versions_document_number", "document_id", "version_number", unique=True),
+    )
+
 
 class GalleryAlbum(TimestampMixin, Base):
     """A photo album/folder."""
@@ -963,12 +971,17 @@ class TaskRun(Base):
     tokens_used = Column(Integer, nullable=True)
     steps       = Column(Text, nullable=True)             # JSON log of agent tool calls
     model       = Column(String, nullable=True)           # model that actually ran (resolved at execution)
+    # The due slot (the task's next_run) this run claimed; NULL for manual,
+    # webhook, event and chained runs. Unique per task, so two scheduler
+    # processes cannot both run (or both mark missed) the same slot.
+    scheduled_for = Column(DateTime, nullable=True)
 
     task = relationship("ScheduledTask", backref=backref("runs", cascade="all, delete-orphan",
                         order_by="TaskRun.started_at.desc()"))
 
     __table_args__ = (
         Index('ix_task_runs_task', 'task_id', 'started_at'),
+        Index('uq_task_runs_task_slot', 'task_id', 'scheduled_for', unique=True),
     )
 
 
@@ -1183,6 +1196,61 @@ def _migrate_add_document_archived_column():
             conn.close()
         except Exception:
             pass
+
+
+_DOCUMENT_VERSION_NUMBER_INDEX = "ux_document_versions_document_number"
+
+
+def _migrate_document_version_number_unique():
+    """Install the unique (document_id, version_number) index on old databases.
+
+    Older writers computed ``version_count + 1`` without a guard, so some
+    databases hold duplicate numbers. Those are renumbered first, in place and
+    in order: within a document, rows sorted by (number, created_at, id) keep
+    their number unless it collides with the row before, in which case they
+    move to the next free number. Unaffected documents are untouched, and
+    ``version_count`` is raised to the new highest number when needed.
+    Idempotent: skipped once the index exists.
+    """
+    log = logging.getLogger(__name__)
+    try:
+        insp = inspect(engine)
+        if not insp.has_table("document_versions"):
+            return
+        if any(ix.get("name") == _DOCUMENT_VERSION_NUMBER_INDEX for ix in insp.get_indexes("document_versions")):
+            return
+        with engine.begin() as conn:
+            dup_docs = sorted({
+                row[0] for row in conn.execute(text(
+                    "SELECT document_id FROM document_versions "
+                    "GROUP BY document_id, version_number HAVING COUNT(*) > 1"
+                ))
+            })
+            for doc_id in dup_docs:
+                rows = conn.execute(text(
+                    "SELECT id, version_number FROM document_versions WHERE document_id = :d "
+                    "ORDER BY version_number, created_at, id"
+                ), {"d": doc_id}).fetchall()
+                last = 0
+                for ver_id, number in rows:
+                    target = max(int(number or 0), last + 1)
+                    if target != number:
+                        conn.execute(text(
+                            "UPDATE document_versions SET version_number = :n WHERE id = :i"
+                        ), {"n": target, "i": ver_id})
+                    last = target
+                conn.execute(text(
+                    "UPDATE documents SET version_count = :n "
+                    "WHERE id = :d AND (version_count IS NULL OR version_count < :n)"
+                ), {"n": last, "d": doc_id})
+            if dup_docs:
+                log.warning("Renumbered duplicate version numbers in %d document(s)", len(dup_docs))
+            conn.execute(text(
+                f"CREATE UNIQUE INDEX IF NOT EXISTS {_DOCUMENT_VERSION_NUMBER_INDEX} "
+                "ON document_versions (document_id, version_number)"
+            ))
+    except Exception as e:
+        log.warning(f"document_versions unique index migration failed: {e}")
 
 
 def _migrate_add_owner_column():
@@ -2724,6 +2792,10 @@ class CalendarEvent(TimestampMixin, Base):
     origin      = Column(String, nullable=True, index=True)
     remote_href = Column(String, nullable=True)        # CalDAV object URL for updates/deletes
     remote_etag = Column(String, nullable=True)        # Last seen CalDAV ETag, when available
+    # Full iCalendar text of the remote object as last pulled/pushed. Write-back
+    # patches this in place so properties Theseus does not model (attendees,
+    # alarms, overrides, categories, TZID) survive an edit.
+    ical_raw    = Column(Text, nullable=True)
     caldav_sync_pending = Column(String, nullable=True) # create | update | delete retry marker
     # Provenance for events extracted from email. UID/folder form the frontend
     # deep link: #email=<folder>:<imap uid>.
@@ -3053,6 +3125,24 @@ def _migrate_add_task_timezone_column():
             conn.execute(text("ALTER TABLE scheduled_tasks ADD COLUMN timezone VARCHAR"))
 
 
+def _migrate_add_task_run_slot_column():
+    """Add TaskRun.scheduled_for and its unique (task_id, scheduled_for) index.
+
+    Existing rows stay NULL; NULLs never collide in a unique index on SQLite
+    or Postgres, so the index only constrains new scheduled runs.
+    """
+    from sqlalchemy import inspect
+    with engine.begin() as conn:
+        columns = {column["name"] for column in inspect(conn).get_columns("task_runs")}
+        if "scheduled_for" not in columns:
+            column_type = "TIMESTAMP" if conn.dialect.name == "postgresql" else "DATETIME"
+            conn.execute(text(f"ALTER TABLE task_runs ADD COLUMN scheduled_for {column_type}"))
+        conn.execute(text(
+            "CREATE UNIQUE INDEX IF NOT EXISTS uq_task_runs_task_slot "
+            "ON task_runs (task_id, scheduled_for)"
+        ))
+
+
 def init_db():
     """
     Initialize the database by creating all tables.
@@ -3118,6 +3208,7 @@ def init_db():
     _migrate_add_task_run_model_column()
     _migrate_add_owner_column()
     _migrate_add_document_archived_column()
+    _migrate_document_version_number_unique()
     _migrate_add_last_message_at_column()
     _migrate_add_memory_extraction_enabled_column()
     _migrate_add_memory_injection_enabled_column()
@@ -3143,6 +3234,7 @@ def init_db():
     _migrate_add_task_automation_columns()
     _migrate_add_task_authority_column()
     _migrate_add_task_timezone_column()
+    _migrate_add_task_run_slot_column()
     _migrate_add_disabled_tools()
     _migrate_add_mcp_oauth_tokens_column()
     _migrate_add_task_v2_columns()
@@ -3753,6 +3845,8 @@ def _migrate_add_caldav_sync_columns():
             conn.execute("ALTER TABLE calendar_events ADD COLUMN remote_etag TEXT")
         if ev_columns and "caldav_sync_pending" not in ev_columns:
             conn.execute("ALTER TABLE calendar_events ADD COLUMN caldav_sync_pending TEXT")
+        if ev_columns and "ical_raw" not in ev_columns:
+            conn.execute("ALTER TABLE calendar_events ADD COLUMN ical_raw TEXT")
 
         cal_columns = [row[1] for row in conn.execute("PRAGMA table_info(calendars)").fetchall()]
         if cal_columns and "caldav_base_url" not in cal_columns:

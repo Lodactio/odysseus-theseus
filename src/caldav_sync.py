@@ -142,6 +142,15 @@ def _event_etag(obj) -> str:
         return ""
 
 
+def _object_text(obj) -> str | None:
+    """The raw iCalendar text of a pulled resource, kept so write-back can
+    patch it in place instead of rebuilding the event from a few columns."""
+    data = getattr(obj, "data", None)
+    if isinstance(data, bytes):
+        data = data.decode("utf-8", errors="replace")
+    return data if isinstance(data, str) and data.strip() else None
+
+
 def _stable_cal_id(remote_url: str, owner: str = "", account_id: str = "") -> str:
     """Deterministic local id for a remote CalDAV calendar, scoped to owner
     and account so two users — or one user with two accounts — pointing at
@@ -556,6 +565,7 @@ def _sync_blocking(owner: str, url: str, username: str, password: str, account_i
                                 existing.origin = "caldav"
                                 existing.remote_href = str(getattr(obj, "url", "") or "") or None
                                 existing.remote_etag = _event_etag(obj) or None
+                                existing.ical_raw = _object_text(obj)
                                 existing.caldav_sync_pending = None
                             else:
                                 new_ev = CalendarEvent(
@@ -573,6 +583,7 @@ def _sync_blocking(owner: str, url: str, username: str, password: str, account_i
                                     origin="caldav",
                                     remote_href=str(getattr(obj, "url", "") or "") or None,
                                     remote_etag=_event_etag(obj) or None,
+                                    ical_raw=_object_text(obj),
                                 )
                                 db.add(new_ev)
                                 pending[uid_val] = new_ev
@@ -634,6 +645,11 @@ def _event_payload(ev) -> dict:
         "is_utc": ev.is_utc,
         "rrule": ev.rrule or "",
         "recurrence_exdates": json.loads(ev.recurrence_exdates or "[]") if getattr(ev, "recurrence_exdates", "") else [],
+        "tzid": getattr(ev, "tzid", None),
+        # Write-back patches the last-seen server copy and sends If-Match.
+        "remote_href": getattr(ev, "remote_href", None),
+        "remote_etag": getattr(ev, "remote_etag", None),
+        "ical_raw": getattr(ev, "ical_raw", None),
     }
 
 

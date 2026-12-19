@@ -20,6 +20,7 @@ import {
 import {
   saveCurrentToMap,
   renderTabs,
+  switchToDoc,
   _syncDocIndicator
 } from './documentCommands.js';
 
@@ -212,6 +213,40 @@ export function _markDocumentDirty(docId = activeDocId) {
   persistMarkdownDraft(doc);
 }
 
+const _SAVE_CONFLICT_TOAST = 'This document changed elsewhere. Your edits were saved as a new version; the other change is in version history.';
+
+async function _readConflictCurrent(res) {
+  try {
+    const body = await res.json();
+    const current = body?.detail?.current;
+    return current && typeof current === 'object' ? current : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+// The server rejected a save because the document gained a newer version
+// (usually an AI edit) after this draft was based on it. Adopt the server row
+// when the draft holds nothing the server lacks; the caller rebases otherwise.
+function _adoptServerDocument(docId, localDoc, current, { reloadEditor, saveRequest }) {
+  const serverContent = current.current_content ?? '';
+  localDoc.version = current.version_count || localDoc.version || 1;
+  localDoc._persistedContent = serverContent;
+  if (reloadEditor) {
+    localDoc.content = serverContent;
+    if (isOpen && activeDocId === docId && docs.get(docId) === localDoc) {
+      switchToDoc(docId, { captureCurrent: false, preserveHistory: true });
+    }
+  }
+  persistMarkdownDraft(localDoc);
+  _ports._renderVersionBadge(docId, localDoc.version);
+  if (localDoc._saveRequest === saveRequest) {
+    _setDocumentSaveState(localDoc._visualSyncBlocked ? 'blocked' : 'saved', docId);
+  }
+  renderTabs();
+  _syncDocIndicator();
+}
+
 /** Save manual edits */
 export async function saveDocument({ silent = false, forceVersion = false, docId = null, keepalive = false, skipPdfSync = false } = {}) {
   const savingDocId = docId || _ports.getChatDocumentId();
@@ -254,24 +289,58 @@ export async function saveDocument({ silent = false, forceVersion = false, docId
     releaseSaveTurn();
     return false;
   }
-  const contentToSave = localDoc.content ?? '';
-  const saveRevision = localDoc._editRevision || 0;
+  let contentToSave = localDoc.content ?? '';
+  let saveRevision = localDoc._editRevision || 0;
+  const persistedAtSave = localDoc._persistedContent;
   if (localDoc._saveRequest === saveRequest) _setDocumentSaveState('saving', savingDocId);
 
+  // base_version lets the server refuse this write with 409 when a newer
+  // version (for example an AI edit) landed after the draft was based on it.
+  const putDocument = baseVersion => fetch(`${API_BASE}/api/document/${savingDocId}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    credentials: 'same-origin',
+    keepalive: !!keepalive,
+    body: JSON.stringify({
+      content: contentToSave,
+      force_version: !!forceVersion,
+      summary: forceVersion ? 'Saved version' : undefined,
+      base_version: Number.isInteger(baseVersion) ? baseVersion : undefined,
+    }),
+  });
+
   try {
-    const res = await fetch(`${API_BASE}/api/document/${savingDocId}`, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      credentials: 'same-origin',
-      keepalive: !!keepalive,
-      body: JSON.stringify({
-        content: contentToSave,
-        force_version: !!forceVersion,
-        summary: forceVersion ? 'Saved version' : undefined,
-      }),
-    });
+    let res = await putDocument(localDoc.version);
     if (_deletedDocIds.has(savingDocId)) {
       return false;
+    }
+    let rebasedOverConflict = false;
+    if (res.status === 409) {
+      const current = await _readConflictCurrent(res);
+      if (_deletedDocIds.has(savingDocId)) return false;
+      if (!current) throw new Error('Document save failed: HTTP 409');
+      const serverContent = current.current_content ?? '';
+      const unchangedSinceSnapshot = (localDoc._editRevision || 0) === saveRevision
+        && localDoc.content === contentToSave;
+      if (localDoc.content === serverContent) {
+        // The newer version already reached this editor (live AI update).
+        _adoptServerDocument(savingDocId, localDoc, current, { reloadEditor: false, saveRequest });
+        return true;
+      }
+      if (unchangedSinceSnapshot && contentToSave === persistedAtSave) {
+        // Nothing local to keep: show the newer server text instead.
+        _adoptServerDocument(savingDocId, localDoc, current, { reloadEditor: true, saveRequest });
+        return true;
+      }
+      // Local edits exist: keep them and save on top of the newer version,
+      // which stays in version history.
+      if (isOpen && activeDocId === savingDocId && !skipPdfSync) saveCurrentToMap();
+      contentToSave = localDoc.content ?? '';
+      saveRevision = localDoc._editRevision || 0;
+      localDoc.version = current.version_count || localDoc.version || 1;
+      res = await putDocument(localDoc.version);
+      if (_deletedDocIds.has(savingDocId)) return false;
+      rebasedOverConflict = true;
     }
     if (res.status === 404 && silent && localDoc.language === 'email') {
       _setDocumentSaveState('error', savingDocId);
@@ -305,7 +374,8 @@ export async function saveDocument({ silent = false, forceVersion = false, docId
     }
     if (versionChanged) renderTabs();
     _syncDocIndicator();
-    if (!silent && uiModule && targetDoc?._saveState === 'saved') uiModule.showToast(forceVersion ? 'New version saved' : 'Document saved');
+    if (rebasedOverConflict && uiModule) uiModule.showToast(_SAVE_CONFLICT_TOAST);
+    else if (!silent && uiModule && targetDoc?._saveState === 'saved') uiModule.showToast(forceVersion ? 'New version saved' : 'Document saved');
     return true;
   } catch (e) {
     if (_deletedDocIds.has(savingDocId)) {

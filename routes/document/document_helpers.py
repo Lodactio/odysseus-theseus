@@ -36,6 +36,9 @@ class DocumentUpdate(BaseModel):
     content: str
     summary: Optional[str] = None
     force_version: bool = False
+    # Version the client's edit is based on (its last known version_count).
+    # When given and stale, PUT returns 409 with the current document.
+    base_version: Optional[int] = None
 
 class DocumentPatch(BaseModel):
     title: Optional[str] = None

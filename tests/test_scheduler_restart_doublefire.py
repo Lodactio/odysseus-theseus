@@ -62,6 +62,8 @@ def _setup_isolated_db(monkeypatch):
         finished_at = Column(DateTime)
         status = Column(String, default="queued")
         error = Column(Text)
+        result = Column(Text)
+        scheduled_for = Column(DateTime)
 
     eng = create_engine("sqlite:///:memory:")
     B.metadata.create_all(eng)

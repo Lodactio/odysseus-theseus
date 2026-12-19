@@ -2944,16 +2944,14 @@ def _create_email_draft_document(
                 existing.current_content = _merge_email_reply_body(existing.current_content, body or "")
                 if session_id:
                     existing.session_id = session_id
-                existing.version_count = (existing.version_count or 0) + 1
-                ver = DocumentVersion(
-                    id=ver_id,
-                    document_id=existing.id,
-                    version_number=existing.version_count,
+                from src.document_versions import append_document_version
+                append_document_version(
+                    db, existing,
                     content=existing.current_content,
                     summary="Updated by email MCP draft tool",
                     source="ai",
+                    version_id=ver_id,
                 )
-                db.add(ver)
                 db.commit()
                 try:
                     from src.agent_tools.document_tools import set_active_document

@@ -214,6 +214,10 @@
       "deployment": "js/features/notes/domain/markdownTasks.js"
     },
     {
+      "source": "features/notes/domain/textMerge.js",
+      "deployment": "js/features/notes/domain/textMerge.js"
+    },
+    {
       "source": "features/notes/domain/markdownSerializer.js",
       "deployment": "js/features/notes/domain/markdownSerializer.js"
     },

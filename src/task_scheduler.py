@@ -16,8 +16,10 @@ from core.auth import RESERVED_USERNAMES
 from src.llm_timeouts import background_llm_timeout, quick_llm_timeout
 from src.owner_identity import REQUEST_SENTINEL_OWNERS, auth_disabled
 from src.task_states import (
-    TASK_RUN_STATUS_ABORTED, TASK_RUN_STATUS_ERROR, TASK_RUN_STATUS_QUEUED,
-    TASK_RUN_STATUS_RUNNING, TASK_RUN_STATUS_SKIPPED, TASK_RUN_STATUS_SUCCESS,
+    TASK_MISFIRE_COALESCE_ALL, TASK_MISFIRE_COALESCE_LATEST, TASK_MISFIRE_COALESCE_POLICIES,
+    TASK_RUN_ACTIVE_STATUSES, TASK_RUN_STATUS_ABORTED, TASK_RUN_STATUS_ERROR,
+    TASK_RUN_STATUS_MISSED, TASK_RUN_STATUS_QUEUED, TASK_RUN_STATUS_RUNNING,
+    TASK_RUN_STATUS_SKIPPED, TASK_RUN_STATUS_SUCCESS,
     TASK_STATUS_ACTIVE, TASK_STATUS_COMPLETED, TASK_STATUS_PAUSED,
 )
 from src.task_action_policy import (
@@ -368,6 +370,133 @@ def _resolve_task_timezone(db, task) -> str | None:
     return None
 
 
+# Misfire handling, after APScheduler 4's schedule loop (MIT,
+# apscheduler/_schedulers/async_.py:966-1045 and its start-deadline check):
+# compute the slots a task missed, drop the ones older than the grace time as
+# "missed", and coalesce the rest. Idea ported, no code copied.
+_MISFIRE_GRACE_KEY = "task_misfire_grace_seconds"
+_MISFIRE_COALESCE_KEY = "task_misfire_coalesce"
+_DEFAULT_MISFIRE_GRACE_SECONDS = 7 * 24 * 3600
+_MAX_MISFIRE_GRACE_SECONDS = 365 * 24 * 3600
+# Bound on counting missed slots for the "missed N runs" note (a `* * * * *`
+# task down for a month has 43k), so the scan cannot run away. Not a limit on
+# what runs.
+_MISFIRE_COUNT_LIMIT = 1000
+
+
+def task_misfire_grace_seconds(settings: dict | None = None) -> int:
+    """The `task_misfire_grace_seconds` setting; 0 means no limit."""
+    try:
+        if settings is None:
+            from src.settings import load_settings
+            settings = load_settings()
+        value = int(settings.get(_MISFIRE_GRACE_KEY, _DEFAULT_MISFIRE_GRACE_SECONDS))
+    except Exception:
+        value = _DEFAULT_MISFIRE_GRACE_SECONDS
+    return max(0, min(value, _MAX_MISFIRE_GRACE_SECONDS))
+
+
+def task_misfire_coalesce(settings: dict | None = None) -> str:
+    """The `task_misfire_coalesce` setting: "latest" (default) or "all"."""
+    try:
+        if settings is None:
+            from src.settings import load_settings
+            settings = load_settings()
+        value = str(settings.get(_MISFIRE_COALESCE_KEY) or TASK_MISFIRE_COALESCE_LATEST).strip().lower()
+    except Exception:
+        value = TASK_MISFIRE_COALESCE_LATEST
+    return value if value in TASK_MISFIRE_COALESCE_POLICIES else TASK_MISFIRE_COALESCE_LATEST
+
+
+class MisfirePlan:
+    """What to do with a task whose next_run is due.
+
+    ``run_slot``: the slot to claim and run now, or None.
+    ``missed_count`` / ``missed_first`` / ``missed_last``: slots dropped
+    because they were later than the grace time (0 when none).
+    ``next_run``: the task's new next_run when slots were missed.
+    """
+
+    __slots__ = ("run_slot", "missed_count", "missed_first", "missed_last", "next_run")
+
+    def __init__(self, run_slot, missed_count=0, missed_first=None, missed_last=None, next_run=None):
+        self.run_slot = run_slot
+        self.missed_count = missed_count
+        self.missed_first = missed_first
+        self.missed_last = missed_last
+        self.next_run = next_run
+
+
+def _is_schedule_triggered(task) -> bool:
+    return (getattr(task, "trigger_type", None) or "schedule") == "schedule"
+
+
+def _task_slot_after(task, after: datetime, tz_name: str | None) -> datetime | None:
+    """The task's first schedule slot strictly after ``after``."""
+    return compute_next_run(
+        getattr(task, "schedule", None), getattr(task, "scheduled_time", None),
+        getattr(task, "scheduled_day", None), getattr(task, "scheduled_date", None),
+        after=after, cron_expression=getattr(task, "cron_expression", None), tz_name=tz_name,
+    )
+
+
+def plan_misfire(slot: datetime | None, now: datetime, *, grace_seconds: int, coalesce: str,
+                 slot_after: Callable[[datetime], datetime | None],
+                 schedule_triggered: bool = True) -> MisfirePlan:
+    """Decide how to dispatch a due task whose next_run is ``slot``.
+
+    ``slot_after(t)`` returns the task's first schedule slot after ``t``.
+    Event and webhook tasks (deferred next_run, not a schedule slot), a
+    grace of 0 and a slot within the grace time all just run ``slot``.
+    """
+    if (slot is None or slot > now or not schedule_triggered or grace_seconds <= 0):
+        return MisfirePlan(slot)
+    deadline = now - timedelta(seconds=grace_seconds)
+    if slot >= deadline:
+        return MisfirePlan(slot)
+    # Newest slot still within the grace time, if any (``slot_after`` is
+    # strict, so step back a microsecond to include a slot on the deadline).
+    first_ok = slot_after(deadline - timedelta(microseconds=1))
+    within = first_ok is not None and first_ok <= now
+    if within and coalesce != TASK_MISFIRE_COALESCE_ALL:
+        # One catch-up run stands in for every missed slot, as before.
+        return MisfirePlan(slot)
+    count, last = 1, slot
+    nxt = slot_after(slot)
+    while nxt is not None and nxt < deadline and count < _MISFIRE_COUNT_LIMIT:
+        count, last = count + 1, nxt
+        nxt = slot_after(nxt)
+    if within:
+        return MisfirePlan(first_ok, count, slot, last, next_run=first_ok)
+    return MisfirePlan(None, count, slot, last, next_run=slot_after(now))
+
+
+def _next_run_after_run(task, scheduled_for: datetime | None, now: datetime) -> datetime:
+    """``after`` for the next_run computed when a run ends.
+
+    With coalesce "all", a run that served a past slot moves on to the slot
+    right after it, so the backlog within the grace time runs one by one.
+    Otherwise the next slot after now, as before.
+    """
+    if (scheduled_for is not None and scheduled_for < now
+            and task_misfire_coalesce() == TASK_MISFIRE_COALESCE_ALL):
+        return scheduled_for
+    return now
+
+
+def _missed_run_note(plan: MisfirePlan, grace_seconds: int) -> str:
+    def _fmt(dt):
+        return dt.strftime("%Y-%m-%d %H:%M UTC") if dt else "?"
+    count = f"{plan.missed_count}+" if plan.missed_count >= _MISFIRE_COUNT_LIMIT else str(plan.missed_count)
+    when = (_fmt(plan.missed_first) if plan.missed_count == 1
+            else f"{_fmt(plan.missed_first)} to {_fmt(plan.missed_last)}")
+    noun = "run" if plan.missed_count == 1 else "runs"
+    hours = grace_seconds / 3600
+    limit = f"{hours:g} h" if hours < 48 else f"{hours / 24:g} days"
+    return (f"Missed {count} scheduled {noun} ({when}): more than {limit} late, "
+            "probably because the server was down or asleep.")
+
+
 # Built-in "housekeeping" tasks seeded for every owner, keyed by action.
 # These are the canonical defaults — used both to seed and to revert a
 # built-in task the user has altered. schedule "daily" uses scheduled_time;
@@ -676,10 +805,10 @@ class TaskScheduler:
         except Exception as e:
             logger.warning(f"Could not clear stale task_runs on startup: {e}")
 
-        # Advance next_run for active tasks whose next_run is already in the
-        # past. Without this, a restart hits _check_due_tasks() with an empty
-        # in-process _executing set, and the same overdue task fires once per
-        # poll until it completes.
+        # Overdue active tasks after downtime: record slots later than the
+        # misfire grace time as "missed" and move those tasks on; push the
+        # rest to now + 60s so each fires once shortly after startup (with
+        # coalesce "all" they keep their slot so the backlog runs in order).
         try:
             from core.database import SessionLocal as _SL, ScheduledTask as _ST
             db = _SL()
@@ -691,13 +820,29 @@ class TaskScheduler:
                     _ST.next_run < now,
                     _background_owner_filter(_ST.owner),
                 ).all()
-                if overdue:
-                    for t in overdue:
-                        t.next_run = now + timedelta(seconds=60)
+                grace = task_misfire_grace_seconds()
+                coalesce = task_misfire_coalesce()
+                to_push = []
+                missed = 0
+                for t in overdue:
+                    plan = self._plan_due_task(db, t, now, grace, coalesce)
+                    if plan.missed_count:
+                        if self._record_missed_slots(t.id, t.next_run, plan, grace):
+                            missed += 1
+                        continue
+                    if coalesce == TASK_MISFIRE_COALESCE_ALL and _is_schedule_triggered(t):
+                        continue
+                    to_push.append(t)
+                # After the loop, so no unflushed write holds SQLite's lock
+                # while _record_missed_slots uses its own session.
+                for t in to_push:
+                    t.next_run = now + timedelta(seconds=60)
+                if to_push:
                     db.commit()
+                if to_push or missed:
                     logger.info(
-                        "Pushed next_run forward by 60s for %d overdue active tasks on startup",
-                        len(overdue),
+                        "Startup: pushed %d overdue active tasks forward by 60s; "
+                        "recorded missed runs for %d", len(to_push), missed,
                     )
             finally:
                 db.close()
@@ -919,47 +1064,209 @@ class TaskScheduler:
                     ScheduledTask.id.notin_(executing_snapshot) if executing_snapshot else True,
                 ).all()
                 to_dispatch = []
+                grace = task_misfire_grace_seconds() if due else 0
+                coalesce = task_misfire_coalesce() if due else TASK_MISFIRE_COALESCE_LATEST
+                deferred = []
                 for task in due:
                     if task.id in self._executing:
                         continue
+                    seen_next_run = task.next_run
+                    plan = self._plan_due_task(db, task, now, grace, coalesce)
+                    if plan.missed_count and not self._record_missed_slots(
+                            task.id, seen_next_run, plan, grace):
+                        continue
+                    if plan.run_slot is None:
+                        continue
                     if foreground_active:
-                        task.next_run = now + timedelta(minutes=_DEFER_MINUTES)
+                        deferred.append(task)
+                        continue
+                    run_id = self._claim_slot(task, plan.run_slot, coalesce)
+                    if run_id is None:
                         continue
                     self._executing.add(task.id)
-                    to_dispatch.append(task.id)
-                if foreground_active and due:
+                    to_dispatch.append((task.id, run_id))
+                # Written after the loop: an unflushed change on this session
+                # would hold SQLite's write lock while the claims above use
+                # their own sessions.
+                for task in deferred:
+                    task.next_run = now + timedelta(minutes=_DEFER_MINUTES)
+                if deferred:
                     db.commit()
-            for task_id in to_dispatch:
-                asyncio.create_task(self._execute_task(task_id))
+            for task_id, run_id in to_dispatch:
+                asyncio.create_task(self._execute_task(task_id, run_id=run_id))
         finally:
             db.close()
 
-    async def _execute_task(self, task_id: str, *, bypass_model_slot: bool = False, release_executing: bool = True,
+    def _plan_due_task(self, db, task, now: datetime, grace: int, coalesce: str) -> MisfirePlan:
+        """Misfire plan for one due task (see plan_misfire)."""
+        tz_cache = []
+
+        def _slot_after(after):
+            if not tz_cache:
+                tz_cache.append(_resolve_task_timezone(db, task))
+            return _task_slot_after(task, after, tz_cache[0])
+
+        return plan_misfire(
+            task.next_run, now, grace_seconds=grace, coalesce=coalesce,
+            slot_after=_slot_after, schedule_triggered=_is_schedule_triggered(task),
+        )
+
+    def _record_missed_slots(self, task_id: str, seen_next_run: datetime, plan: MisfirePlan,
+                             grace: int) -> bool:
+        """Write one "missed" run for the dropped slots and move next_run on.
+
+        Compare-and-set on next_run plus the unique (task_id, scheduled_for)
+        index: when another process already handled this slot, nothing is
+        written and False is returned.
+        """
+        from sqlalchemy import update
+        from sqlalchemy.exc import IntegrityError
+        from core.database import SessionLocal, ScheduledTask, TaskRun
+
+        now = _utcnow()
+        values = {"next_run": plan.next_run}
+        if plan.next_run is None:
+            # A one-off task (or a schedule with no future slot) is done.
+            values["status"] = TASK_STATUS_COMPLETED
+        db = SessionLocal()
+        try:
+            claimed = db.execute(
+                update(ScheduledTask)
+                .where(ScheduledTask.id == task_id, ScheduledTask.next_run == seen_next_run,
+                       ScheduledTask.status == TASK_STATUS_ACTIVE)
+                .values(**values)
+                .execution_options(synchronize_session=False)
+            ).rowcount
+            if claimed != 1:
+                db.rollback()
+                return False
+            db.add(TaskRun(
+                id=str(uuid.uuid4()), task_id=task_id, started_at=now, finished_at=now,
+                status=TASK_RUN_STATUS_MISSED, scheduled_for=seen_next_run,
+                result=_missed_run_note(plan, grace),
+            ))
+            db.commit()
+        except IntegrityError:
+            db.rollback()
+            logger.info("Missed slot %s of task %s already recorded elsewhere", seen_next_run, task_id)
+            return False
+        except Exception:
+            db.rollback()
+            logger.warning("Could not record missed runs for task %s", task_id, exc_info=True)
+            return False
+        finally:
+            db.close()
+        logger.info("Task %s: %s", task_id, _missed_run_note(plan, grace))
+        return True
+
+    def _claim_slot(self, task, slot: datetime, coalesce: str) -> str | None:
+        """Claim ``slot`` of ``task`` for this process; returns the queued run id.
+
+        Atomic on SQLite and Postgres: a compare-and-set UPDATE that only
+        matches while next_run still equals the slot, then the queued run
+        insert, whose unique (task_id, scheduled_for) index rejects a second
+        claim of the same slot. Idea from APScheduler's job leases and
+        Procrastinate's unique periodic-defer constraint.
+        """
+        from sqlalchemy import update
+        from sqlalchemy.exc import IntegrityError
+        from core.database import SessionLocal, ScheduledTask, TaskRun
+
+        run_id = str(uuid.uuid4())
+        db = SessionLocal()
+        try:
+            matched = db.execute(
+                update(ScheduledTask)
+                .where(ScheduledTask.id == task.id, ScheduledTask.next_run == slot,
+                       ScheduledTask.status == TASK_STATUS_ACTIVE)
+                .values(next_run=slot)
+                .execution_options(synchronize_session=False)
+            ).rowcount
+            if matched != 1:
+                db.rollback()
+                return None
+            db.add(TaskRun(
+                id=run_id, task_id=task.id, started_at=_utcnow(), status=TASK_RUN_STATUS_QUEUED,
+                scheduled_for=slot, result="Queued — waiting for a free slot…",
+            ))
+            db.commit()
+            return run_id
+        except IntegrityError:
+            db.rollback()
+        except Exception:
+            db.rollback()
+            logger.warning("Could not claim slot %s of task %s", slot, task.id, exc_info=True)
+            return None
+        finally:
+            db.close()
+        self._release_finished_slot(task, slot, coalesce)
+        return None
+
+    def _release_finished_slot(self, task, slot: datetime, coalesce: str) -> None:
+        """The slot already has a run. A live one belongs to another worker;
+        a finished one (for example aborted by a restart) is done, so move
+        next_run past it instead of retrying the claim every poll."""
+        from sqlalchemy import update
+        from core.database import SessionLocal, ScheduledTask, TaskRun
+
+        db = SessionLocal()
+        try:
+            existing = db.query(TaskRun.status).filter(
+                TaskRun.task_id == task.id, TaskRun.scheduled_for == slot,
+            ).first()
+            if existing is None or existing[0] in TASK_RUN_ACTIVE_STATUSES:
+                logger.info("Slot %s of task %s is already claimed", slot, task.id)
+                return
+            now = _utcnow()
+            after = slot if (coalesce == TASK_MISFIRE_COALESCE_ALL and _is_schedule_triggered(task)) else now
+            nxt = (_task_slot_after(task, after, _resolve_task_timezone(db, task))
+                   if _is_schedule_triggered(task) else None)
+            values = {"next_run": nxt}
+            if nxt is None and _is_schedule_triggered(task) and getattr(task, "schedule", None) == "once":
+                values["status"] = TASK_STATUS_COMPLETED
+            db.execute(
+                update(ScheduledTask)
+                .where(ScheduledTask.id == task.id, ScheduledTask.next_run == slot)
+                .values(**values)
+                .execution_options(synchronize_session=False)
+            )
+            db.commit()
+            logger.info("Slot %s of task %s already ran (%s); next run %s", slot, task.id, existing[0], nxt)
+        except Exception:
+            db.rollback()
+            logger.debug("Could not move task %s past finished slot %s", task.id, slot, exc_info=True)
+        finally:
+            db.close()
+
+    async def _execute_task(self, task_id: str, *, bypass_model_slot: bool = False,
+                            release_executing: bool = True, run_id: str | None = None,
                             trigger_input: str | None = None):
         # Create the run record with status="queued" BEFORE waiting on the
         # semaphore so the UI can show that a manually-triggered task is in
         # line behind another. Once we acquire the slot, flip to "running"
-        # and hand off to _execute_task_locked.
+        # and hand off to _execute_task_locked. Scheduled runs arrive with
+        # the queued row already written by _claim_slot.
         from core.database import SessionLocal, TaskRun
         current = asyncio.current_task()
         if current:
             self._task_handles[task_id] = current
-        run_id = str(uuid.uuid4())
-        _q_db = SessionLocal()
-        try:
-            run = TaskRun(
-                id=run_id,
-                task_id=task_id,
-                started_at=_utcnow(),
-                status=TASK_RUN_STATUS_QUEUED,
-                result="Queued — waiting for a free slot…",
-            )
-            _q_db.add(run)
-            _q_db.commit()
-        except Exception:
-            logger.exception(f"Failed to create queued run row for task {task_id}")
-        finally:
-            _q_db.close()
+        if run_id is None:
+            run_id = str(uuid.uuid4())
+            _q_db = SessionLocal()
+            try:
+                run = TaskRun(
+                    id=run_id,
+                    task_id=task_id,
+                    started_at=_utcnow(),
+                    status=TASK_RUN_STATUS_QUEUED,
+                    result="Queued — waiting for a free slot…",
+                )
+                _q_db.add(run)
+                _q_db.commit()
+            except Exception:
+                logger.exception(f"Failed to create queued run row for task {task_id}")
+            finally:
+                _q_db.close()
 
         # Only pass trigger input when there is some, so callers and test
         # doubles with the older signature keep working.
@@ -1251,7 +1558,7 @@ class TaskScheduler:
                     task.next_run = compute_next_run(
                         task.schedule, task.scheduled_time,
                         task.scheduled_day, task.scheduled_date,
-                        after=_utcnow(),
+                        after=_next_run_after_run(task, getattr(run, "scheduled_for", None), _utcnow()),
                         cron_expression=task.cron_expression,
                         tz_name=_resolve_task_timezone(db, task),
                     )
@@ -1283,7 +1590,7 @@ class TaskScheduler:
                 task.next_run = compute_next_run(
                     task.schedule, task.scheduled_time,
                     task.scheduled_day, task.scheduled_date,
-                    after=_utcnow(),
+                    after=_next_run_after_run(task, getattr(run, "scheduled_for", None), _utcnow()),
                     cron_expression=task.cron_expression,
                     tz_name=_resolve_task_timezone(db, task),
                 )
@@ -1386,7 +1693,7 @@ class TaskScheduler:
                         task_obj.next_run = compute_next_run(
                             task_obj.schedule, task_obj.scheduled_time,
                             task_obj.scheduled_day, task_obj.scheduled_date,
-                            after=_utcnow(),
+                            after=_next_run_after_run(task_obj, getattr(run_obj, "scheduled_for", None), _utcnow()),
                             cron_expression=task_obj.cron_expression,
                             tz_name=_resolve_task_timezone(db, task_obj),
                         )

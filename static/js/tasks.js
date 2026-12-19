@@ -1067,12 +1067,13 @@ function _renderList() {
     }
     if (task.last_run_status) {
       const isErr = task.last_run_status === 'error' || task.last_run_status === 'failed';
-      const color = isErr ? 'var(--red,#e06c75)' : 'var(--green,#50fa7b)';
+      const isMissed = task.last_run_status === 'missed';
+      const color = isErr ? 'var(--red,#e06c75)' : isMissed ? 'var(--fg)' : 'var(--green,#50fa7b)';
       const result = (task.last_run_result || '').trim();
       const prev = result.length > 200 ? result.slice(0, 200) + '…' : result;
       const lr = document.createElement('div');
       lr.style.cssText = `font-size:11px;margin-bottom:6px;padding:4px 8px;border-left:2px solid ${color};background:color-mix(in srgb, ${color} 8%, transparent);border-radius:2px;line-height:1.4;cursor:pointer;`;
-      lr.innerHTML = `<span style="font-weight:600;color:${color};">${isErr ? '✗' : '✓'}</span> <span style="opacity:0.9;">${_esc(prev) || (isErr ? 'Failed (no detail)' : 'Success (no output)')}</span>`;
+      lr.innerHTML = `<span style="font-weight:600;color:${color};">${isErr ? '✗' : isMissed ? '–' : '✓'}</span> <span style="opacity:0.9;">${_esc(prev) || (isErr ? 'Failed (no detail)' : 'Success (no output)')}</span>`;
       lr.title = 'Open full history';
       lr.addEventListener('click', (e) => { e.stopPropagation(); _showRunHistory(task.id, task.name); });
       detail.appendChild(lr);
@@ -2196,7 +2197,7 @@ function _runToActivityEntry(r) {
 }
 
 function _isFinishedRun(entry) {
-  return !['queued', 'running', 'skipped'].includes(entry.status || '');
+  return !['queued', 'running', 'skipped', 'missed'].includes(entry.status || '');
 }
 
 function _isChatResultRun(entry) {
@@ -2852,6 +2853,9 @@ function _renderActivityEntry(entry, opts = {}) {
   let status;
   if (entry.status === 'queued' || entry.status === 'running' || entry.status === 'skipped' || entry.status === 'aborted') {
     status = entry.status;
+  } else if (entry.status === 'missed') {
+    // A slot dropped by the misfire grace time: styled like a skipped row.
+    status = 'skipped';
   } else if (entry.status === 'error' || entry.status === 'failed') {
     status = 'error';
   } else if (entry.status === 'success') {
@@ -2868,7 +2872,7 @@ function _renderActivityEntry(entry, opts = {}) {
   const _isRunning = entry.status === 'running' || entry.status === 'queued';
   // Skipped (noop) rows: render as a slim, dimmed one-liner — no body, no
   // actions, just `· name · skipped — reason · time`. CSS via .is-skipped.
-  const _isSkipped = entry.status === 'skipped';
+  const _isSkipped = entry.status === 'skipped' || entry.status === 'missed';
   if (_isRunning && !(entry.result || '').trim()) {
     resultHtml = '';
   } else {
@@ -2985,7 +2989,7 @@ function _renderActivityEntry(entry, opts = {}) {
           <span class="task-log-task-icon">${_taskIcon({ action: entry.action, task_type: entry.kind })}</span>
           <span class="task-log-name">${_escHtml(entry.taskName)}</span>${_taskAiMark(entry)}
           ${repeatBadge}
-          <span class="task-log-skipped-reason">skipped${reason ? ' — ' + _escHtml(reason) : ''}</span>
+          <span class="task-log-skipped-reason">${entry.status === 'missed' ? 'missed' : 'skipped'}${reason ? ' — ' + _escHtml(reason) : ''}</span>
           <span class="task-log-time" title="${_escHtml(tsAbs)}">${_escHtml(tsLabel)}</span>
         </div>
       </div>

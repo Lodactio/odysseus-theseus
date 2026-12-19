@@ -16,6 +16,7 @@ Every setting below is stored in `data/settings.json`, defaults to the value sho
 - [Conversation compaction](#conversation-compaction)
 - [Email and memory](#email-and-memory)
 - [Note reminders](#note-reminders)
+- [Scheduled task catch-up](#scheduled-task-catch-up)
 
 ## Model limits: output, reasoning and context
 
@@ -132,3 +133,14 @@ No Settings row yet: change it in `data/settings.json` or through `PUT /api/sett
 | `reminder_catchup_minutes` | 60 | How many minutes late the server still sends a note reminder it missed, for example because it was down at the due time (0 to 10080). 0 keeps the old 90-second window. Each occurrence is sent once. A repeating reminder that is later than this skips to its next occurrence without being sent. |
 
 A reminder's time is read in the time zone of the browser that set it. Notes saved before this change use the owner's personal-assistant time zone if one is set, otherwise the server's zone as before. The server moves a repeating reminder to its next occurrence once it has sent it, so repeats keep going with no browser tab open.
+
+## Scheduled task catch-up
+
+No Settings row yet: change it in `data/settings.json` or through `PUT /api/settings`. Both settings apply to time-scheduled tasks only; event, webhook and manual runs always run.
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| `task_misfire_grace_seconds` | 604800 (one week) | How late a scheduled run may start, for example after the server was down or asleep (0 to 31536000). A slot that is later than this is not run: the task's history shows a **missed** entry and the task moves on to its next time. A one-off task that is missed this way is marked completed. 0 means no limit: every overdue task still runs once, as before this setting existed. |
+| `task_misfire_coalesce` | `latest` | What to do when several slots of a recurring task were missed. `latest` runs the task once to catch up, as before. `all` runs each slot that is still within the grace time, oldest first, one after another; older slots are recorded as missed. |
+
+The default grace time of one week keeps the old catch-up behaviour for every task that repeats at least weekly, because its newest missed slot is always less than a week old. It stops monthly tasks and one-off tasks that are more than a week overdue from running out of context. Each scheduled run also records the slot it served, and the database allows one run per task and slot, so two Odysseus processes sharing a database cannot run the same slot twice.

@@ -304,6 +304,7 @@ def _run_to_dict(r: TaskRun) -> dict:
         "error": r.error,
         "tokens_used": r.tokens_used,
         "model": r.model,
+        "scheduled_for": (r.scheduled_for.isoformat() + "Z") if getattr(r, "scheduled_for", None) else None,
     }
 
 
