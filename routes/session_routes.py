@@ -708,7 +708,7 @@ def setup_session_routes(
         if webhook_manager:
             webhook_manager.fire_and_forget("session.created", {
                 "session_id": sid, "name": session.name, "model": model_to_use,
-            })
+            }, owner=getattr(session, "owner", None) or user)
         # Fire event for automation tasks
         from src.event_bus import fire_event
         fire_event("session_created", user)

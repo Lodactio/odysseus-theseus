@@ -8,8 +8,13 @@ export function sizeRefusal(error) {
   return typeof message === 'string' && message ? message : 'This note is too long to save.';
 }
 
+/** A reminder the calendar wrote for an event: calendar source, and `calendar` among its tags (the user may add others). */
 export function _isCalendarReminderNote(n) {
-  return n && n.source === 'calendar' && n.label === 'calendar';
+  return !!n && n.source === 'calendar' && _labelTags(n.label).includes('calendar');
+}
+
+function _labelTags(label) {
+  return String(label || '').trim().split(/\s+/).map(t => t.replace(/^#+/, '')).filter(Boolean);
 }
 
 /** A past reminder on one of my notes. A note shared with me carries its owner's reminder, which is not mine. */
@@ -47,7 +52,7 @@ export function _nextGoalStep(note) {
 
 export function _noteTags(n) {
   const tags = [];
-  if (n?.label) tags.push(...n.label.trim().split(/\s+/).filter(Boolean));
+  tags.push(..._labelTags(n?.label));
   if (n?.due_date && _hasTimeComponent(n.due_date)) tags.push('reminder');
   return [...new Set(tags.map(t => t.replace(/^#+/, '').trim()).filter(Boolean))];
 }

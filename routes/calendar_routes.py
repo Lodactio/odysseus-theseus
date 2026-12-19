@@ -16,6 +16,7 @@ from dateutil.rrule import rrulestr
 
 from core.database import SessionLocal, CalendarCal, CalendarDeletedEvent, CalendarEvent, Note
 from core.notes_markdown import items_to_markdown
+from core.note_tags import label_has_tag
 from core.notes_sharing import delete_note_shares
 from core.note_versions import delete_note_versions
 from src.llm_timeouts import quick_llm_timeout
@@ -708,7 +709,7 @@ def _calendar_reminder_for_event(db, owner: str, ev: CalendarEvent) -> dict | No
         .filter(
             Note.owner == owner,
             Note.archived == False,  # noqa: E712
-            Note.label == "calendar",
+            label_has_tag(Note.label, "calendar"),
             Note.source == "calendar",
             Note.title.in_(titles),
             Note.due_date.isnot(None),
@@ -754,7 +755,7 @@ def _delete_calendar_reminders_for_event(db, owner: str, ev: CalendarEvent) -> i
         .filter(
             Note.owner == owner,
             Note.archived == False,  # noqa: E712
-            Note.label == "calendar",
+            label_has_tag(Note.label, "calendar"),
             Note.source == "calendar",
             Note.title.in_(titles),
             Note.due_date.isnot(None),

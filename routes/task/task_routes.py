@@ -413,26 +413,26 @@ def setup_task_routes(task_scheduler) -> APIRouter:
             first = prompt.split('\n')[0].split('.')[0].strip()
             return first[:50] if first else "Untitled Task"
 
+    def _has_builtin_tasks(owner: str) -> bool:
+        db = SessionLocal()
+        try:
+            return db.query(ScheduledTask.id).filter(
+                ScheduledTask.owner == owner,
+                ScheduledTask.task_type == "action",
+                ScheduledTask.action.in_(list(HOUSEKEEPING_DEFAULTS.keys())),
+            ).first() is not None
+        finally:
+            db.close()
+
     @router.get("")
     async def list_tasks(request: Request, status: Optional[str] = None,
                          include_last_run: bool = False):
         user = _owner(request)
-        if user:
+        if user and not _has_builtin_tasks(user):
+            # First visit by an account created since startup. Startup
+            # reconciles every known owner; a read only fills in the defaults
+            # a brand-new account has never had.
             await task_scheduler.ensure_defaults(user)
-        else:
-            db_seed = SessionLocal()
-            try:
-                owners = {
-                    row[0] for row in db_seed.query(ScheduledTask.owner)
-                    .filter(ScheduledTask.task_type == "action")
-                    .filter(ScheduledTask.action.in_(list(HOUSEKEEPING_DEFAULTS.keys())))
-                    .all()
-                    if row[0]
-                }
-            finally:
-                db_seed.close()
-            for owner in owners:
-                await task_scheduler.ensure_defaults(owner)
         db = SessionLocal()
         try:
             q = db.query(ScheduledTask)

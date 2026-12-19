@@ -216,10 +216,10 @@ class _Request:
 
 
 class _WebhookManager:
-    async def fire(self, event, payload):
+    async def fire(self, event, payload, owner=None):
         return None
 
-    def fire_and_forget(self, event, payload):
+    def fire_and_forget(self, event, payload, owner=None):
         return None
 
 

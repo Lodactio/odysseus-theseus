@@ -77,6 +77,7 @@ from .email_helpers import (
     SendEmailRequest, ExtractStyleRequest,
     ATTACHMENTS_DIR, COMPOSE_UPLOADS_DIR, SCHEDULED_DB,
     attachment_extract_dir, _email_cache_owner_clause, email_translation_body_hash,
+    imap_selected_uidvalidity, email_folder_uidvalidity_changed,
 )
 from .email_pollers import _start_poller
 
@@ -2043,6 +2044,31 @@ def setup_email_routes():
                        (folder is None or k_folder == folder):
                         cache.pop(k, None)
 
+    def _note_folder_uidvalidity(conn, owner, account_id, folder):
+        """Check the just-selected folder's UIDVALIDITY against the stored one.
+
+        On a change the folder's UID-keyed caches (durable index, previews,
+        attachment metadata, list and read caches) describe other messages,
+        so they are dropped before anything is served from them. Returns
+        True when that happened.
+        """
+        try:
+            changed = email_folder_uidvalidity_changed(
+                owner or "", _account_cache_key(account_id, owner), folder,
+                imap_selected_uidvalidity(conn),
+            )
+        except Exception:
+            logger.debug("email folder UIDVALIDITY check skipped", exc_info=True)
+            return False
+        if changed:
+            logger.info("UIDVALIDITY changed for account=%s folder=%s; dropped cached UIDs", account_id or "", folder)
+            with _LIST_LOCK:
+                _invalidate_list_cache(account_id, folder)
+                for k in list(_READ_CACHE.keys()):
+                    if len(k) > 1 and k[0] == (account_id or "") and k[1] == folder:
+                        _READ_CACHE.pop(k, None)
+        return changed
+
     def _index_update_flags(owner, account_id, folder, uid, flag, add):
         with _LIST_LOCK:
             _email_index_update_flags(owner, account_id, folder, uid, flag, add)
@@ -2493,6 +2519,9 @@ def setup_email_routes():
                         select_status = retry_status
             if select_status != "OK":
                 return {"emails": [], "total": 0, "folder": folder, "error": f"Folder not found: {folder}"}
+            if _note_folder_uidvalidity(conn, owner, account_id, folder):
+                with _LIST_CACHE_LOCK:
+                    index_generation = _LIST_CACHE_GENERATION[0]
 
             from_clause = ""
             if from_addr:
@@ -3729,6 +3758,9 @@ def setup_email_routes():
                             select_status = retry_status
                 if select_status != "OK":
                     return {"emails": [], "total": 0, "query": q, "folder": effective_folder, "error": f"Folder not found: {effective_folder}"}
+                if _note_folder_uidvalidity(conn, owner, account_id, effective_folder):
+                    with _LIST_CACHE_LOCK:
+                        index_generation = _LIST_CACHE_GENERATION[0]
 
                 search_cmd = _email_imap_search_criteria(q)
 
@@ -3852,6 +3884,7 @@ def setup_email_routes():
                 # route never schedules a second connection that can race the
                 # response. Prefetch/read-only callers retain BODY.PEEK and a
                 # read-only mailbox selection.
+                selected_folder = folder
                 try:
                     select_status, _ = conn.select(_q(folder), readonly=not mark_seen)
                     if select_status != "OK":
@@ -3859,6 +3892,7 @@ def setup_email_routes():
                             conn, folder, role=_mail_folder_role_hint(folder)
                         )
                         if resolved_folder != folder:
+                            selected_folder = resolved_folder
                             select_status, _ = conn.select(
                                 _q(resolved_folder), readonly=not mark_seen
                             )
@@ -3877,7 +3911,9 @@ def setup_email_routes():
                     select_status, _ = conn.select(_q(folder), readonly=True)
                     if select_status != "OK":
                         return {"error": f"Could not open email folder: {folder}"}
+                    selected_folder = folder
                     mark_seen_failed = True
+                _note_folder_uidvalidity(conn, owner, account_id, selected_folder)
                 _t_select = _t.monotonic() - _t0
                 fetch_query = "(BODY.PEEK[])" if full else f"(BODY.PEEK[HEADER] BODY.PEEK[TEXT]<0.{preview_bytes}>)"
                 status, msg_data = _imap_uid_fetch(conn, uid, fetch_query)

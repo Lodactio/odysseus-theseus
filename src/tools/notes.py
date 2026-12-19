@@ -16,6 +16,7 @@ from src.tool_utils import get_upload_handler
 from src.upload_handler import reserve_upload_references
 from core import notes_sharing as sharing
 from core.note_agent_scope import OWN_NOTE_RESULT_KEY, current_note_edit_scope, record_agent_edit, snapshot as undo_snapshot
+from core.note_tags import filter_by_tag, has_tag
 from core.note_versions import SOURCE_AGENT, agent_session_id, delete_note_versions, record_version
 from core.note_writes import (
     NOTE_BODY_CONFLICT,
@@ -217,7 +218,7 @@ async def do_manage_notes(content: str, owner: Optional[str] = None) -> Dict:
         return re.sub(r"\s+", " ", text)
 
     def _is_calendar_reminder_note(note) -> bool:
-        return getattr(note, "source", None) == "calendar" and getattr(note, "label", None) == "calendar"
+        return getattr(note, "source", None) == "calendar" and has_tag(getattr(note, "label", None), "calendar")
 
     def _note_by_prefix(note_id: str):
         # Resolve only among notes the caller can read (owned or shared with
@@ -377,7 +378,7 @@ async def do_manage_notes(content: str, owner: Optional[str] = None) -> Dict:
                 q = sharing.readable_notes_query(db, owner)
             label_filter = str(args.get("label") or "").strip()
             if label_filter and label_filter.lower() != "default":
-                q = q.filter(Note.label == label_filter)
+                q = filter_by_tag(q, Note.label, label_filter)
             q = q.filter(Note.archived == show_archived)
             notes = q.order_by(Note.pinned.desc(), Note.updated_at.desc()).all()
             if bool(args.get("pinned")):

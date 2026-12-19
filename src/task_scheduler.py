@@ -2,6 +2,7 @@
 
 import asyncio
 import contextlib
+import contextvars
 import json
 import logging
 import re
@@ -47,6 +48,33 @@ _TASK_EMAIL_TIMEOUT_SECONDS = 30
 _AGENT_TASK_LLM_TIMEOUT_SECONDS = 30
 _SCHEDULED_RESEARCH_MAX_ROUNDS = 8
 _MAX_CHAIN_DEPTH = 10
+
+
+class _RunContext:
+    """Per-run mutable state shared between _execute_task_locked and its executors.
+
+    Stored in a context variable rather than on the scheduler, because runs can
+    overlap (housekeeping actions and forced runs skip the semaphore). Child
+    asyncio tasks copy the context, so they see the same object and their
+    writes reach the run that owns it.
+    """
+
+    __slots__ = ("model",)
+
+    def __init__(self) -> None:
+        self.model: str | None = None
+
+
+_current_run: contextvars.ContextVar[_RunContext | None] = contextvars.ContextVar(
+    "task_scheduler_current_run", default=None
+)
+
+
+def _record_run_model(model: str | None) -> None:
+    """Record the resolved model on the current run, if one is active."""
+    run_ctx = _current_run.get()
+    if run_ctx is not None:
+        run_ctx.model = model
 
 
 class TaskEndpointAuthorityError(RuntimeError):
@@ -1090,10 +1118,11 @@ class TaskScheduler:
 
             from src.builtin_actions import TaskDeferred, TaskNoop
 
-            # Cleared each run so an action task (no model) doesn't inherit a
-            # previous llm/research run's model. The executors set it once the
-            # model is resolved.
-            self._last_run_model = None
+            # A fresh per-run context, so an action task (no model) doesn't
+            # inherit another run's model, even when runs overlap. The
+            # executors record the model once it is resolved.
+            run_ctx = _RunContext()
+            run_ctx_token = _current_run.set(run_ctx)
             foreground_cancel = {"hit": False}
             foreground_monitor = None
             if gate_foreground:
@@ -1139,10 +1168,10 @@ class TaskScheduler:
                 if not authority.owner_is_current():
                     db.rollback()
                     return
-                if getattr(self, "_last_run_model", None):
-                    run.model = self._last_run_model
+                if run_ctx.model:
+                    run.model = run_ctx.model
                 if run.status == TASK_RUN_STATUS_SUCCESS:
-                    await self._deliver_task_result(task, result, db, model=getattr(self, "_last_run_model", None))
+                    await self._deliver_task_result(task, result, db, model=run_ctx.model)
             except TaskDeferred as defer:
                 if not authority.owner_is_current():
                     db.rollback()
@@ -1205,6 +1234,7 @@ class TaskScheduler:
                 db.commit()
                 return
             finally:
+                _current_run.reset(run_ctx_token)
                 if foreground_monitor and not foreground_monitor.done():
                     foreground_monitor.cancel()
                     try:
@@ -1542,7 +1572,7 @@ class TaskScheduler:
             with bind_request_authority(authority):
                 result, success = await action_fn(**kwargs)
             if getattr(task, "model", None):
-                self._last_run_model = task.model
+                _record_run_model(task.model)
             return result, success
         except TaskNoop:
             # Bubble up so _execute_task_locked can drop the run row silently.
@@ -1878,7 +1908,7 @@ class TaskScheduler:
         # Record the resolved model so _execute_task_locked can persist it on
         # the run (tasks rarely pin a model, so this is the only record of
         # which model actually produced the output).
-        self._last_run_model = model
+        _record_run_model(model)
 
         # Ensure a session exists for output
         session_id = task.session_id
@@ -2469,7 +2499,7 @@ class TaskScheduler:
         from src.model_policy import require_model_allowed_for_owner
         require_model_allowed_for_owner(task.owner, model)
         # Record the resolved model for the run record (see _execute_task_locked).
-        self._last_run_model = model
+        _record_run_model(model)
 
         # Authorize the selected URL before normalization can collapse service paths.
         try:

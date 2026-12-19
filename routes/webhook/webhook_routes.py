@@ -11,7 +11,8 @@ from pydantic import BaseModel, Field
 from core.database import SessionLocal, Webhook, ModelEndpoint
 from core.models import compaction_view
 from src.llm_timeouts import background_llm_timeout
-from src.auth_helpers import owner_filter
+from src.auth_helpers import get_current_user, owner_filter
+from src.owner_identity import effective_storage_owner
 from src.url_security import validate_public_http_url
 from src.webhook_manager import WebhookManager, validate_webhook_url, validate_events
 
@@ -138,6 +139,7 @@ def setup_webhook_routes(
                 secret=encrypted_secret,
                 events=events,
                 is_active=True,
+                owner=effective_storage_owner(get_current_user(request)),
             ))
             db.commit()
         finally:
@@ -395,7 +397,7 @@ def setup_webhook_routes(
         webhook_manager.fire_and_forget("chat.completed", {
             "session_id": session_id, "model": sess.model,
             "user_message": message[:2000], "response": reply[:2000],
-        })
+        }, owner=getattr(sess, "owner", None) or token_owner)
 
         return {"response": reply, "session_id": session_id, "model": sess.model}
 

@@ -410,6 +410,7 @@ async def do_manage_webhooks(content: str, owner: Optional[str] = None) -> Dict:
             import uuid as _uuid
             from datetime import datetime
             from src.webhook_manager import validate_events, validate_webhook_url
+            from src.owner_identity import effective_storage_owner
             name = args.get("name", "")
             url = args.get("url", "")
             events = args.get("events", "chat.completed")
@@ -423,6 +424,7 @@ async def do_manage_webhooks(content: str, owner: Optional[str] = None) -> Dict:
             wid = str(_uuid.uuid4())[:8]
             hook = Webhook(id=wid, name=name or url, url=url,
                            events=events, is_active=True,
+                           owner=effective_storage_owner(owner),
                            created_at=datetime.utcnow(), updated_at=datetime.utcnow())
             db.add(hook)
             db.commit()

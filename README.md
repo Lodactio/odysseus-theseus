@@ -179,11 +179,22 @@ Everything below is merged on `dev`. Upstream features are unchanged unless list
 - The agent's file tools cannot read or write cloud, container, package-registry and git credentials, or key and keystore files (`.pem`, `.key`, `.p12`, `.pfx`, `.kdbx`).
 - Logs redact JWTs, private-key blocks, secret-named fields and Authorization, Cookie and API-key headers.
 
+**Built-in app fixes, batch 1** ([#13](https://github.com/lodactio/odysseus-theseus/pull/13))
+- The mail reader no longer loads remote content when a message opens. CSS backgrounds, `background=` attributes, video posters, image inputs and audio/video sources are blocked. Posters and image inputs become click-to-load images like other remote images; CSS background images are dropped.
+- When a mail server renumbers a folder (its UIDVALIDITY changes), that folder's cached headers and previews are discarded instead of showing other messages' subjects.
+- Document find/replace matches correctly next to characters whose lowercase form is longer, such as Turkish "İ". An autosave no longer overwrites a "Save version" checkpoint or a "Restored from vN" snapshot made seconds earlier.
+- Note tag filters (the notes API, the agent's `manage_notes` list and `odysseus-notes list --label`) match a single tag, so a note tagged `work urgent` is found by `work`, and a calendar reminder note stays one after you add your own tags.
+- Background note reminders no longer send ownerless legacy notes to every account once accounts are set up.
+- Outgoing webhooks only receive events from their owner's own sessions. Existing hooks are assigned to the admin; with login off every hook still gets everything.
+- Scheduled runs record the right model when several run at once, and event-triggered task counters no longer lose counts under concurrent events.
+
 **Behaviour changes to know when switching from upstream**
 - The fallback context window for models that report none is 32,768 tokens instead of 128,000. Raise "Context window when unknown" in Settings if your unreported models are larger.
 - Short calls and agent runs get more output room than before.
 - The agent can no longer read `.pem`, `.key` (including Keynote files) or `.npmrc` files inside projects.
 - `api_call` and `app_api` count as admin calls, so after untrusted content they ask for approval on every call, including reads.
+- Note tag filters ignore ASCII case on SQLite, so `label=Work` also matches `work`.
+- A built-in scheduled task that you delete comes back at the next restart rather than on the next page load.
 
 > Maintainers: update this section in any PR that adds or changes user-facing behaviour, and list only what is merged.
 
