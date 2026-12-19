@@ -21,7 +21,10 @@ from src.task_action_policy import (
     is_admin_only_task_action,
     owner_has_admin_task_privileges,
 )
-from src.task_scheduler import compute_next_run, is_valid_cron, HOUSEKEEPING_DEFAULTS
+from src.task_scheduler import (
+    compute_next_run, is_valid_cron, HOUSEKEEPING_DEFAULTS,
+    normalize_task_timezone, _resolve_task_timezone,
+)
 from src.task_states import (
     TASK_RUN_STATUS_ERROR, TASK_RUN_STATUS_SUCCESS, TASK_STATUS_ACTIVE, TASK_STATUS_COMPLETED,
     TASK_STATUS_PAUSED,
@@ -187,6 +190,9 @@ class TaskCreate(BaseModel):
     scheduled_day: Optional[int] = None           # day-of-week (0=Mon) or day-of-month
     scheduled_date: Optional[str] = None          # ISO datetime for "once"
     cron_expression: Optional[str] = None         # cron string e.g. "*/5 * * * *"
+    # IANA zone the time/day/cron are written in. Omitted = legacy: the
+    # time is a UTC wall clock and cron is evaluated in UTC.
+    timezone: Optional[str] = None
     trigger_type: str = "schedule"                # "schedule" | "event" | "webhook"
     trigger_event: Optional[str] = None           # e.g. "session_created"
     trigger_count: Optional[int] = None           # fire every N events
@@ -208,6 +214,7 @@ class TaskUpdate(BaseModel):
     scheduled_day: Optional[int] = None
     scheduled_date: Optional[str] = None
     cron_expression: Optional[str] = None
+    timezone: Optional[str] = None                # "" clears (back to legacy UTC)
     trigger_type: Optional[str] = None
     trigger_event: Optional[str] = None
     trigger_count: Optional[int] = None
@@ -239,6 +246,7 @@ def _task_to_dict(t: ScheduledTask, include_last_run_result: bool = False) -> di
         "scheduled_day": t.scheduled_day,
         "scheduled_date": t.scheduled_date.isoformat() + "Z" if t.scheduled_date else None,
         "cron_expression": t.cron_expression,
+        "timezone": getattr(t, "timezone", None),
         "trigger_type": t.trigger_type or "schedule",
         "trigger_event": t.trigger_event,
         "trigger_count": t.trigger_count,
@@ -485,6 +493,7 @@ def setup_task_routes(task_scheduler) -> APIRouter:
                             task.scheduled_day,
                             task.scheduled_date,
                             cron_expression=task.cron_expression,
+                            tz_name=_resolve_task_timezone(db, task),
                         )
                     resumed += 1
                 db.commit()
@@ -551,6 +560,10 @@ def setup_task_routes(task_scheduler) -> APIRouter:
             raise HTTPException(400, "Event name is required for event-triggered tasks")
         if req.trigger_type == "event" and not req.trigger_count:
             raise HTTPException(400, "Trigger count is required for event-triggered tasks")
+        try:
+            task_tz = normalize_task_timezone(req.timezone)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
 
         # Auto-generate name
         name = req.name
@@ -576,6 +589,7 @@ def setup_task_routes(task_scheduler) -> APIRouter:
                 req.schedule, req.scheduled_time,
                 req.scheduled_day, sched_date,
                 cron_expression=req.cron_expression,
+                tz_name=task_tz,
             )
 
         # Generate webhook token if needed
@@ -621,6 +635,7 @@ def setup_task_routes(task_scheduler) -> APIRouter:
                 scheduled_day=req.scheduled_day,
                 scheduled_date=sched_date,
                 cron_expression=req.cron_expression,
+                timezone=task_tz,
                 trigger_type=req.trigger_type,
                 trigger_event=req.trigger_event,
                 trigger_count=req.trigger_count,
@@ -903,12 +918,21 @@ def setup_task_routes(task_scheduler) -> APIRouter:
 
             if req.cron_expression is not None:
                 schedule_changed = True
+            # Omitting timezone keeps the task's current zone (NULL stays
+            # legacy UTC); sending it, even as "", replaces it.
+            if "timezone" in req.model_fields_set:
+                try:
+                    task.timezone = normalize_task_timezone(req.timezone)
+                except ValueError as exc:
+                    raise HTTPException(400, str(exc)) from exc
+                schedule_changed = True
 
             if schedule_changed and task.status == TASK_STATUS_ACTIVE and (task.trigger_type or "schedule") == "schedule":
                 task.next_run = compute_next_run(
                     task.schedule, task.scheduled_time,
                     task.scheduled_day, task.scheduled_date,
                     cron_expression=task.cron_expression,
+                    tz_name=_resolve_task_timezone(db, task),
                 )
 
             db.commit()
@@ -972,6 +996,7 @@ def setup_task_routes(task_scheduler) -> APIRouter:
                     task.schedule, task.scheduled_time,
                     task.scheduled_day, task.scheduled_date,
                     cron_expression=task.cron_expression,
+                    tz_name=_resolve_task_timezone(db, task),
                 )
             db.commit()
             return {"ok": True, "status": TASK_STATUS_ACTIVE, "next_run": task.next_run.isoformat() + "Z" if task.next_run else None}
@@ -998,6 +1023,7 @@ def setup_task_routes(task_scheduler) -> APIRouter:
             task.scheduled_day = None
             task.scheduled_date = None
             task.cron_expression = defs["cron_expression"]
+            task.timezone = None  # built-in defaults are UTC
             task.trigger_type = defs.get("trigger_type", "schedule")
             task.trigger_event = defs.get("trigger_event")
             task.trigger_count = defs.get("trigger_count")

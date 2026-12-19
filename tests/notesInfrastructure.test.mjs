@@ -163,3 +163,19 @@ test('a save or an added task refused as too long keeps the 413 and the server\'
     await assert.rejects(api[name](...args), error => error.status === 413 && error.body === tooLong, name);
   }
 });
+
+test('a reminder write carries the browser time zone its wall-clock due date was written in', async () => {
+  const { calls, api } = fakeServer([]);
+  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  await api.patchNote('n1', { due_date: '2026-10-07T09:00', repeat: 'daily' });
+  await api.saveNote({ title: 'New', due_date: '2026-10-07T09:00' });
+  await api.patchNote('n1', { due_date: '2026-10-07T09:00', due_tz: 'Asia/Tokyo' });
+  await api.patchNote('n1', { due_date: null });
+  await api.patchNote('n1', { color: 'red' });
+  const bodies = calls.map(([, , body]) => JSON.parse(body));
+  assert.equal(bodies[0].due_tz, zone);
+  assert.equal(bodies[1].due_tz, zone);
+  assert.equal(bodies[2].due_tz, 'Asia/Tokyo', 'an explicit zone is kept');
+  assert.equal('due_tz' in bodies[3], false, 'clearing the reminder names no zone');
+  assert.equal('due_tz' in bodies[4], false);
+});

@@ -76,6 +76,32 @@ test('fresh reminders dispatch once, stale reminders mark silently, recurring re
   assert.equal(h.shown[0][1], 'Synthesis');
 });
 
+test('a recurring advance names the date it advances from and adopts a server advance', async () => {
+  const now = Date.parse('2024-03-10T09:00');
+  const local = value => { const d = new Date(value); return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}T${String(d.getHours()).padStart(2,'0')}:${String(d.getMinutes()).padStart(2,'0')}`; };
+  const due = local(now - 30000);
+  const h = harness([{ id: 'daily', due_date: due, repeat: 'daily' }]);
+  const server = { due_date: '2024-03-12T08:59', due_tz: 'Europe/Paris' };
+  h.reminders._checkReminders();
+  // The harness records the patch; answer it as a server that had already advanced.
+  const [id, patch] = h.patches[0];
+  assert.equal(id, 'daily');
+  assert.equal(patch.base_due_date, due, 'the server applies the advance only from this date');
+  assert.equal(h.app.state.notes[0].due_date, '2024-03-11T08:59');
+  const h2 = harness([{ id: 'daily', due_date: due, repeat: 'daily' }]);
+  h2.reminders.dispose();
+  const reminders = createNotesReminders({
+    app: h2.app, clock: { now: () => now }, scheduler: { setTimeout: () => 0, clearTimeout: () => {}, setInterval: () => 0, clearInterval: () => {} },
+    persistence: h2.persistence, dismissedKey: REMINDER_DISMISSED_AT_KEY, notifications: { show: () => {} }, fetchNotes: async () => {},
+    isNoteFullyDone: () => false, effects: { badge: () => {}, highlight: () => {} },
+    api: { listNotes: async () => ({ ok: true, json: async () => ({ notes: [] }) }), patchNote: async () => server, fireReminder: () => Promise.reject(Error('offline')) },
+  });
+  reminders._checkReminders();
+  await new Promise(setImmediate);
+  assert.equal(h2.app.state.notes[0].due_date, '2024-03-12T08:59', 'the server\'s date wins over the local guess');
+  assert.equal(h2.app.state.notes[0].due_tz, 'Europe/Paris');
+});
+
 test('slow synthesis and rejected dispatch use the local fallback exactly once', async () => {
   const h = harness();
   let resolve;

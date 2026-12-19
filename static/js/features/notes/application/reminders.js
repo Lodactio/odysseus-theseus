@@ -42,8 +42,7 @@ export function createNotesReminders({
         if (note.repeat && note.repeat !== 'none') {
           const next = _advanceRecurring(note.due_date, note.repeat, clock);
           if (next) {
-            app.mergeNote(note, { due_date: next });
-            _patchNote(note.id, { due_date: next }).catch(() => {});
+            _advance(note, next);
             // Don't add to fired : new due_date is in the future
             continue;
           }
@@ -55,8 +54,7 @@ export function createNotesReminders({
         if (note.repeat && note.repeat !== 'none') {
           const next = _advanceRecurring(note.due_date, note.repeat, clock);
           if (next) {
-            app.mergeNote(note, { due_date: next });
-            _patchNote(note.id, { due_date: next }).catch(() => {});
+            _advance(note, next);
             continue;
           }
         }
@@ -67,6 +65,21 @@ export function createNotesReminders({
     if (changed) _saveFiredReminders(fired);
     // Always refresh badge : fired state may have changed visually without note mutation
     _updateRailBadge();
+  }
+
+  // The server also advances a repeating reminder once it has sent it. The
+  // write names the due_date it advances from, so only one of the two moves
+  // an occurrence on; when the server got there first, take its date.
+  function _advance(note, next) {
+    const from = note.due_date;
+    app.mergeNote(note, { due_date: next });
+    Promise.resolve(_patchNote(note.id, { due_date: next, base_due_date: from }))
+      .then(saved => {
+        if (saved && typeof saved === 'object' && saved.due_date && saved.due_date !== next) {
+          app.mergeNote(note, { due_date: saved.due_date, due_tz: saved.due_tz ?? null });
+        }
+      })
+      .catch(() => {});
   }
 
   function _fireReminder(note) {

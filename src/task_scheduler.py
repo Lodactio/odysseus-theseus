@@ -328,8 +328,34 @@ def compute_next_run(schedule: str, scheduled_time: str,
     return None
 
 
+def normalize_task_timezone(value) -> str | None:
+    """Validate a client-supplied IANA zone name for ScheduledTask.timezone.
+
+    Empty/None means "no task zone" (legacy UTC wall clock). Raises
+    ValueError for a name zoneinfo does not know.
+    """
+    if value is None:
+        return None
+    name = str(value).strip()
+    if not name:
+        return None
+    from zoneinfo import ZoneInfo
+    try:
+        ZoneInfo(name)
+    except Exception as exc:
+        raise ValueError(f"Unknown timezone '{name}'") from exc
+    return name
+
+
 def _resolve_task_timezone(db, task) -> str | None:
-    """Look up the IANA timezone name for a task via its linked CrewMember, if any."""
+    """IANA zone a task's schedule is written in.
+
+    The task's own ``timezone`` wins; otherwise fall back to the linked
+    CrewMember's zone; otherwise None (legacy: scheduled_time is UTC).
+    """
+    own = getattr(task, "timezone", None)
+    if own:
+        return own
     if not getattr(task, "crew_member_id", None):
         return None
     try:

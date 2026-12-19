@@ -2427,10 +2427,31 @@ async def action_audit_skills(owner: str, **kwargs) -> Tuple[str, bool]:
         return str(e), False
 
 
+# How late a missed note reminder may still be sent (setting
+# `reminder_catchup_minutes`). The cap is a sanity bound, not a model limit.
+_REMINDER_CATCHUP_DEFAULT_MINUTES = 60
+_REMINDER_CATCHUP_MAX_MINUTES = 7 * 24 * 60
+
+
+def reminder_catchup_minutes(settings: dict | None = None) -> int:
+    """The `reminder_catchup_minutes` setting, within 0..one week."""
+    if settings is None:
+        from src.settings import load_settings
+        settings = load_settings()
+    try:
+        value = int(settings.get("reminder_catchup_minutes", _REMINDER_CATCHUP_DEFAULT_MINUTES))
+    except (TypeError, ValueError):
+        return _REMINDER_CATCHUP_DEFAULT_MINUTES
+    return max(0, min(value, _REMINDER_CATCHUP_MAX_MINUTES))
+
+
 async def action_ping_notes(owner: str, **kwargs) -> Tuple[str, bool]:
     """Background note-due scanner. Fires a reminder for any note whose
-    `due_date` falls in the current ±90-second window and hasn't been delivered
-    through its configured channel in the last 25 minutes.
+    `due_date` is at most 90 seconds away or at most `reminder_catchup_minutes`
+    overdue, and whose occurrence hasn't been delivered through its configured
+    channel yet. A naive `due_date` is read in the note's `due_tz` (else the
+    owner's configured zone, else the server's). A repeating reminder moves to
+    its next occurrence here once delivered, or once it is too late to send.
 
     Per-owner state: {note_id: {at, channel}}, with legacy timestamp support. Pruned
     on each run by dropping entries for notes that are gone/archived/replied.
@@ -2441,9 +2462,11 @@ async def action_ping_notes(owner: str, **kwargs) -> Tuple[str, bool]:
         from datetime import datetime as _dt, timezone as _tz, timedelta as _td
         from pathlib import Path as _P
         from core.database import SessionLocal as _SL, Note as _N
+        from core.note_reminders import advance_due, owner_zone, parse_due
         from src.settings import load_settings
 
-        channel = load_settings().get("reminder_channel", "browser")
+        _settings = load_settings()
+        channel = _settings.get("reminder_channel", "browser")
         external_channel = channel in ("email", "ntfy", "webhook")
         delivery_key = f"{channel}_sent" if external_channel else "browser_sent"
 
@@ -2463,25 +2486,12 @@ async def action_ping_notes(owner: str, **kwargs) -> Tuple[str, bool]:
             except Exception:
                 pass
         # Scanner ticks every 60s in _note_pings_loop. 90s window guarantees
-        # every note's due time lands inside at least one tick's window.
+        # every note's due time lands inside at least one tick's window; the
+        # catch-up setting extends how late an occurrence may still be sent
+        # (a server that was down or busy at the due time).
         WINDOW_SEC = 90
         REPING_MIN = 25     # don't re-ping same note more often than this
-
-        def _parse_due(s: str):
-            """Accept '2026-05-29T16:31' (local) or '...Z' (UTC). Returns UTC datetime."""
-            if not s:
-                return None
-            try:
-                # Handle the JS-style 'Z' suffix.
-                if s.endswith("Z"):
-                    return _dt.fromisoformat(s[:-1]).replace(tzinfo=_tz.utc)
-                # Naive → assume local server time.
-                d = _dt.fromisoformat(s)
-                if d.tzinfo is None:
-                    d = d.astimezone().astimezone(_tz.utc)
-                return d.astimezone(_tz.utc)
-            except Exception:
-                return None
+        late_sec = max(WINDOW_SEC, reminder_catchup_minutes(_settings) * 60)
 
         try:
             cache = _json.loads(STATE.read_text(encoding="utf-8")) if STATE.exists() else {}
@@ -2489,6 +2499,9 @@ async def action_ping_notes(owner: str, **kwargs) -> Tuple[str, bool]:
             cache = {}
 
         db = _SL()
+        # Advancing a repeating reminder commits mid-scan; keep the loaded
+        # notes readable after it.
+        db.expire_on_commit = False
         try:
             q = db.query(_N).filter(_N.archived == False)  # noqa: E712
             q = q.filter(_N.due_date.isnot(None), _N.due_date != "")
@@ -2513,16 +2526,46 @@ async def action_ping_notes(owner: str, **kwargs) -> Tuple[str, bool]:
             reping_cutoff = now - _td(minutes=REPING_MIN)
             seen_ids = set()
             sent = []
+            zones = {}
+
+            def _zone_for(n):
+                if n.due_tz:
+                    return n.due_tz
+                key = n.owner or ""
+                if key not in zones:
+                    zones[key] = owner_zone(db, n.owner)
+                return zones[key]
+
+            def _advance(n, zone):
+                """Move a repeating reminder on; a compare-and-swap on due_date,
+                so a browser advancing the same occurrence can't double-step."""
+                nxt = advance_due(n.due_date, n.repeat, zone, now)
+                if not nxt:
+                    return
+                try:
+                    db.query(_N).filter(_N.id == n.id, _N.due_date == n.due_date).update(
+                        {_N.due_date: nxt, _N.due_tz: zone}, synchronize_session=False)
+                    db.commit()
+                except Exception as e:
+                    db.rollback()
+                    logger.warning("ping_notes: advancing %s failed: %s", n.id, e)
 
             for n in notes:
                 seen_ids.add(n.id)
-                due = _parse_due(n.due_date)
+                zone = _zone_for(n)
+                due = parse_due(n.due_date, zone)
                 if not due:
                     continue
-                # Inside the due window?
-                if abs((due - now).total_seconds()) > window.total_seconds():
+                lateness = (now - due).total_seconds()
+                if lateness > late_sec:
+                    # Too late to send: a repeating reminder skips ahead, as
+                    # the browser does for one it never saw.
+                    _advance(n, zone)
                     continue
-                # Recently pinged? Skip.
+                if lateness < -window.total_seconds():
+                    continue
+                # Already delivered for this occurrence (a receipt from the
+                # early window on) or recently pinged? Skip.
                 last = cache.get(n.id)
                 browser_recent = False
                 if last:
@@ -2534,8 +2577,10 @@ async def action_ping_notes(owner: str, **kwargs) -> Tuple[str, bool]:
                         last_dt = _dt.fromisoformat(str(last))
                         if last_dt.tzinfo is None:
                             last_dt = last_dt.replace(tzinfo=_tz.utc)
-                        if last_dt >= reping_cutoff:
+                        if last_dt >= reping_cutoff or last_dt >= due - window:
                             if not external_channel or last_channel == channel:
+                                if last_dt >= due - window:
+                                    _advance(n, zone)
                                 continue
                             # Browser-only receipts do not prove external
                             # delivery, but the fallback must not be queued twice.
@@ -2559,6 +2604,7 @@ async def action_ping_notes(owner: str, **kwargs) -> Tuple[str, bool]:
                         continue
                     if result.get(delivery_key):
                         sent.append(title)
+                        _advance(n, zone)
                     else:
                         logger.warning("ping_notes: %s delivery failed for %s", channel, n.id)
                 except Exception as e:

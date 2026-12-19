@@ -105,6 +105,64 @@ def _explicit_calendar_time(raw: str, zone_name: str) -> tuple[datetime, bool]:
     return candidates.pop().replace(tzinfo=None), True
 
 
+def _server_tzid() -> Optional[str]:
+    """IANA name of the server's local zone, when the host exposes one."""
+    import os
+    from routes.calendar_routes import _valid_tzid
+
+    name = _valid_tzid(os.environ.get('TZ', '').lstrip(':'))
+    if name:
+        return name
+    try:
+        target = os.path.realpath('/etc/localtime')
+    except OSError:
+        return None
+    marker = '/zoneinfo/'
+    return _valid_tzid(target.split(marker, 1)[1]) if marker in target else None
+
+
+def _owner_tzid(db, owner: Optional[str]) -> Optional[str]:
+    """Zone to expand an agent-created recurring event in.
+
+    The browser zone of the current chat request wins; then the owner's
+    configured personal-assistant zone; then the server's zone.
+    """
+    from routes.calendar_routes import _valid_tzid
+    from src.user_time import get_user_tz_name
+
+    name = _valid_tzid(get_user_tz_name())
+    if name:
+        return name
+    if owner:
+        try:
+            from core.database import CrewMember
+            row = (db.query(CrewMember.timezone)
+                   .filter(CrewMember.owner == owner,
+                           CrewMember.is_default_assistant == True,  # noqa: E712
+                           CrewMember.timezone.isnot(None))
+                   .first())
+            name = _valid_tzid(row[0]) if row else None
+        except Exception as exc:
+            logger.debug('Could not read the owner time zone: %s', exc)
+            name = None
+        if name:
+            return name
+    return _server_tzid()
+
+
+def _event_tzid(args: dict, db, owner: Optional[str]) -> Optional[str]:
+    """IANA tzid to store with an agent- or invite-created timed event.
+
+    An explicit IANA ``timezone`` argument is used as is. An explicit fixed
+    offset or UTC has no DST rules, so the event keeps UTC expansion (None).
+    """
+    from routes.calendar_routes import _valid_tzid
+
+    if args.get('timezone'):
+        return _valid_tzid(str(args['timezone']))
+    return _owner_tzid(db, owner)
+
+
 async def do_manage_calendar(
     content: str,
     owner: Optional[str] = None,
@@ -669,6 +727,7 @@ async def do_manage_calendar(
                 location=event_location,
                 dtstart=dtstart, dtend=dtend, all_day=all_day,
                 is_utc=dtstart_is_utc and not all_day,
+                tzid=_event_tzid(args, db, owner) if dtstart_is_utc and not all_day else None,
                 rrule=args.get("rrule", "") or "",
                 event_type=event_type,
                 importance=importance,
@@ -811,6 +870,12 @@ async def do_manage_calendar(
                 ev.rrule = args.get("rrule") or ""
             elif str(args.get("repeat") or "").strip().lower() in {"none", "no", "off", "false", "single"}:
                 ev.rrule = ""
+            # Keep a zone the event already has (an imported or synced event
+            # stays in its source zone) unless the caller names another IANA
+            # zone; a row with no zone gains one only when its times change.
+            times_changed = args.get("dtstart") is not None or args.get("dtend") is not None
+            if ev.is_utc and not ev.all_day and (args.get("timezone") or (times_changed and not ev.tzid)):
+                ev.tzid = _event_tzid(args, db, owner) or ev.tzid
 
             reminder_text = ""
             reminder_note_id = None

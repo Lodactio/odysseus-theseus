@@ -169,6 +169,13 @@ async def _import_calendar_attachments(msg, *, owner, sender, subject,
             dtstart = start_value.isoformat() if hasattr(start_value, "isoformat") else None
             end = component.get("dtend")
             end_value = end.dt if end and getattr(end, "dt", None) else None
+            # Keep the invite's IANA zone so a recurring meeting stays at its
+            # local hour across DST. DTEND is restated in the same zone.
+            from routes.calendar_routes import _source_tzid
+            tzid = None if all_day else _source_tzid(start_value)
+            if tzid and isinstance(end_value, datetime) and end_value.tzinfo is not None:
+                from zoneinfo import ZoneInfo as _ZoneInfo
+                end_value = end_value.astimezone(_ZoneInfo(tzid))
             dtend = end_value.isoformat() if end_value and hasattr(end_value, "isoformat") else None
             summary = str(component.get("summary") or subject or "Calendar event").strip()
             description = str(component.get("description") or "").strip()
@@ -188,6 +195,8 @@ async def _import_calendar_attachments(msg, *, owner, sender, subject,
             }
             if dtend:
                 args["dtend"] = dtend
+            if tzid:
+                args["timezone"] = tzid
             if component.get("rrule"):
                 args["rrule"] = component.get("rrule").to_ical().decode()
             result = await apply_invitation(

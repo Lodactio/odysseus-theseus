@@ -886,6 +886,10 @@ class ScheduledTask(TimestampMixin, Base):
     run_count      = Column(Integer, default=0)
 
     cron_expression = Column(String, nullable=True)           # cron string e.g. "*/5 * * * *"
+    # IANA zone (e.g. "Europe/Berlin"). When set, scheduled_time/scheduled_day
+    # and cron_expression are wall-clock in this zone; NULL keeps the legacy
+    # behaviour (scheduled_time is a UTC wall clock, cron evaluated in UTC).
+    timezone       = Column(String, nullable=True)
     then_task_id   = Column(String, ForeignKey("scheduled_tasks.id", ondelete="SET NULL"), nullable=True)
     webhook_token  = Column(String, nullable=True, unique=True)
     crew_member_id = Column(String, nullable=True)     # optional link to crew_members.id
@@ -1513,6 +1517,8 @@ def _migrate_add_notes_sort_order():
             conn.execute("ALTER TABLE notes ADD COLUMN agent_session_id TEXT")
         if columns and "agent_undo" not in columns:
             conn.execute("ALTER TABLE notes ADD COLUMN agent_undo TEXT")
+        if columns and "due_tz" not in columns:
+            conn.execute("ALTER TABLE notes ADD COLUMN due_tz TEXT")
         conn.commit()
     except Exception as e:
         logging.getLogger(__name__).warning(f"notes migration failed: {e}")
@@ -2589,6 +2595,8 @@ class Note(TimestampMixin, Base):
     pinned     = Column(Boolean, default=False)
     archived   = Column(Boolean, default=False)
     due_date   = Column(String, nullable=True)
+    # IANA zone the wall-clock due_date was written in (core/note_reminders.py).
+    due_tz     = Column(String, nullable=True)
     source     = Column(String, default="user")     # "user" or "agent"
     session_id = Column(String, nullable=True)
     sort_order = Column(Integer, default=0)
@@ -3015,6 +3023,15 @@ def _migrate_add_task_authority_column():
             conn.execute(text("ALTER TABLE scheduled_tasks ADD COLUMN request_authority_json TEXT"))
 
 
+def _migrate_add_task_timezone_column():
+    """Add the nullable per-task IANA timezone. Existing rows stay NULL (legacy UTC)."""
+    from sqlalchemy import inspect
+    with engine.begin() as conn:
+        columns = {column["name"] for column in inspect(conn).get_columns("scheduled_tasks")}
+        if "timezone" not in columns:
+            conn.execute(text("ALTER TABLE scheduled_tasks ADD COLUMN timezone VARCHAR"))
+
+
 def init_db():
     """
     Initialize the database by creating all tables.
@@ -3104,6 +3121,7 @@ def init_db():
     _migrate_add_email_oauth_columns()
     _migrate_add_task_automation_columns()
     _migrate_add_task_authority_column()
+    _migrate_add_task_timezone_column()
     _migrate_add_disabled_tools()
     _migrate_add_mcp_oauth_tokens_column()
     _migrate_add_task_v2_columns()

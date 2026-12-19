@@ -276,6 +276,10 @@ DEFAULT_SETTINGS = {
     "reminder_llm_persona": "",
     "reminder_ntfy_topic": "Reminders",
     "reminder_email_to": "",
+    # How many minutes late a missed note reminder may still be sent (the
+    # server was down or busy at the due time). 0 keeps the 90-second window.
+    # Each occurrence is sent once (src/builtin_actions.action_ping_notes).
+    "reminder_catchup_minutes": 60,
     # Generic outbound webhook channel: pick any saved Integration as the
     # target and supply a JSON payload template. Use {{title}} and {{message}}
     # as placeholders — they are JSON-escaped before substitution, so the

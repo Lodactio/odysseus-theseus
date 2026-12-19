@@ -13,12 +13,21 @@ export function createNotesApi({ origin, request }) {
     if (!response.ok) throw await failure(response, message);
     return await response.json();
   }
+  // A reminder's due_date is this browser's wall-clock time: send the zone it
+  // was written in so the server's email/ntfy/webhook reminder fires at the
+  // same moment the browser would.
+  function withZone(body) {
+    if (!body || !body.due_date || body.due_tz) return body;
+    let zone = null;
+    try { zone = Intl.DateTimeFormat().resolvedOptions().timeZone || null; } catch {}
+    return zone ? { ...body, due_tz: zone } : body;
+  }
   async function saveNote(note) {
-    const response = await request(note.id ? `${origin}/api/notes/${note.id}` : `${origin}/api/notes`, json(note.id ? 'PUT' : 'POST', note));
+    const response = await request(note.id ? `${origin}/api/notes/${note.id}` : `${origin}/api/notes`, json(note.id ? 'PUT' : 'POST', withZone(note)));
     return readNoteResponse(response, 'Failed to save note');
   }
   async function patchNote(id, patch) {
-    const response = await request(`${origin}/api/notes/${id}`, json('PUT', patch));
+    const response = await request(`${origin}/api/notes/${id}`, json('PUT', withZone(patch)));
     return readNoteResponse(response, 'Failed to update note');
   }
   // `text` is the task as this view shows it, so a line added or removed

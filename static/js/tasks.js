@@ -362,7 +362,7 @@ function _scheduleLabel(task) {
   }
   if (tt === 'webhook') return 'Webhook';
   const t = task.scheduled_time || '00:00';
-  if (task.schedule === 'cron') return `Cron: ${task.cron_expression || '?'}`;
+  if (task.schedule === 'cron') return `Cron: ${task.cron_expression || '?'}${_zoneSuffix(task, true)}`;
   if (task.schedule === 'once') {
     if (task.scheduled_date) {
       const d = new Date(task.scheduled_date);
@@ -370,7 +370,7 @@ function _scheduleLabel(task) {
     }
     return 'Once';
   }
-  const localTime = _utcTimeToLocal(t);
+  const localTime = _taskTimeLabel(task, t);
   if (task.schedule === 'daily') return `Daily at ${localTime}`;
   if (task.schedule === 'weekly') {
     const day = DAYS_OF_WEEK[task.scheduled_day ?? 0];
@@ -382,6 +382,28 @@ function _scheduleLabel(task) {
     return `Monthly on ${d}${suffix} at ${localTime}`;
   }
   return task.schedule || '—';
+}
+
+// The browser's IANA zone, sent with every schedule so the server keeps the
+// wall-clock time (and weekday) across DST changes.
+function _browserTimeZone() {
+  try { return Intl.DateTimeFormat().resolvedOptions().timeZone || null; } catch (_) { return null; }
+}
+
+// Tasks with a timezone store wall-clock time in that zone; legacy tasks
+// (timezone null) store a UTC wall clock.
+function _taskTimeLabel(task, hhmm) {
+  if (!task.timezone) return _utcTimeToLocal(hhmm);
+  const [h, m] = hhmm.split(':').map(Number);
+  const d = new Date();
+  d.setHours(h, m, 0, 0);
+  return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) + _zoneSuffix(task, false);
+}
+
+// Name the zone only when it differs from the viewer's (cron: legacy is UTC).
+function _zoneSuffix(task, isCron) {
+  if (task.timezone) return task.timezone === _browserTimeZone() ? '' : ` (${task.timezone})`;
+  return isCron ? ' (UTC)' : '';
 }
 
 function _utcTimeToLocal(hhmm) {
@@ -1488,10 +1510,16 @@ function _showForm(existing, initTaskType, initTriggerType) {
       let initH = 9, initM = 0;
       if (existing && existing.scheduled_time) {
         const [uh, um] = existing.scheduled_time.split(':').map(Number);
-        const d = new Date();
-        d.setUTCHours(uh, um, 0, 0);
-        initH = d.getHours();
-        initM = d.getMinutes();
+        if (existing.timezone) {
+          // Already wall clock in the task's zone.
+          initH = uh;
+          initM = um;
+        } else {
+          const d = new Date();
+          d.setUTCHours(uh, um, 0, 0);
+          initH = d.getHours();
+          initM = d.getMinutes();
+        }
       }
       _buildTimePicker('task-form-time-wrap', initH, initM);
 
@@ -1846,9 +1874,17 @@ function _showForm(existing, initTaskType, initTriggerType) {
           return;
         }
         payload.cron_expression = cronVal;
+        // Legacy cron tasks (no zone) keep running in UTC so an edit does not
+        // silently shift them; new and zoned cron tasks use the task zone.
+        const cronTz = existing?.id ? existing.timezone : (existing?.timezone || _browserTimeZone());
+        if (cronTz) payload.timezone = cronTz;
       } else {
         const timeVal = _getTimePickerValue('task-form-time-wrap');
-        payload.scheduled_time = _localTimeToUtc(timeVal);
+        // Keep an existing task's zone (the picker shows its wall clock);
+        // otherwise the picker showed local time, so use the browser zone.
+        const tz = existing?.timezone || _browserTimeZone();
+        payload.scheduled_time = tz ? timeVal : _localTimeToUtc(timeVal);
+        if (tz) payload.timezone = tz;
 
         const dayInput = document.getElementById('task-form-day');
         if (dayInput) payload.scheduled_day = parseInt(dayInput.value, 10);
@@ -2991,10 +3027,12 @@ async function _aiDraftTask(inputEl, btnEl) {
       return;
     }
     const draft = data.draft;
-    // The form treats scheduled_time as UTC (it converts UTC→local for the
-    // picker). The AI returns LOCAL time, so convert local→UTC here for the
-    // round-trip to land on the intended local time.
-    if (draft.scheduled_time) {
+    // The AI returns LOCAL wall-clock time: tag the draft with the browser
+    // zone so the form keeps it as-is (fallback: legacy UTC conversion).
+    const draftTz = _browserTimeZone();
+    if (draftTz) {
+      draft.timezone = draftTz;
+    } else if (draft.scheduled_time) {
       try { draft.scheduled_time = _localTimeToUtc(draft.scheduled_time); } catch (_) {}
     }
     // Pass the draft as a synthetic "existing" (no id) → form pre-fills every

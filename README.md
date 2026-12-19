@@ -188,6 +188,11 @@ Everything below is merged on `dev`. Upstream features are unchanged unless list
 - Outgoing webhooks only receive events from their owner's own sessions. Existing hooks are assigned to the admin; with login off every hook still gets everything.
 - Scheduled runs record the right model when several run at once, and event-triggered task counters no longer lose counts under concurrent events.
 
+**Built-in app fixes, batch 2: time zones**
+- Calendar events created in the app, by the assistant or from email invitations remember their time zone, so recurring events stay at the same local time after a daylight-saving change, and calendar export writes them in that zone.
+- Scheduled tasks remember the time zone they were created in, so a daily 09:00 task stays at 09:00 local time across daylight-saving changes and weekly tasks fire on the weekday you picked. Cron schedules created in the UI run in your time zone.
+- Note reminders sent by email, ntfy or webhook fire at the right local time, repeating reminders keep repeating with no browser tab open, and a reminder missed while the server was down is still sent once, up to `reminder_catchup_minutes` (default 60) late.
+
 **Behaviour changes to know when switching from upstream**
 - The fallback context window for models that report none is 32,768 tokens instead of 128,000. Raise "Context window when unknown" in Settings if your unreported models are larger.
 - Short calls and agent runs get more output room than before.
@@ -195,6 +200,7 @@ Everything below is merged on `dev`. Upstream features are unchanged unless list
 - `api_call` and `app_api` count as admin calls, so after untrusted content they ask for approval on every call, including reads.
 - Note tag filters ignore ASCII case on SQLite, so `label=Work` also matches `work`.
 - A built-in scheduled task that you delete comes back at the next restart rather than on the next page load.
+- Existing weekly and daily scheduled tasks keep their old UTC timing until you edit and save them; after that they run in your browser's time zone, which can move their next run.
 
 > Maintainers: update this section in any PR that adds or changes user-facing behaviour, and list only what is merged.
 

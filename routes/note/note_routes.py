@@ -36,6 +36,7 @@ from core.note_writes import (
 from core import notes_sharing as sharing
 from core.note_agent_scope import UNDO_FIELDS, agent_edit_view, parse_undo, snapshot, undo_available
 from core.note_tags import filter_by_tag
+from core.note_reminders import valid_zone
 from core.note_versions import (
     SOURCE_RESTORE,
     SOURCE_USER,
@@ -109,6 +110,8 @@ class NoteCreate(BaseModel):
     label: Optional[str] = None
     pinned: bool = False
     due_date: Optional[str] = None
+    # IANA zone the wall-clock due_date was written in (the browser's own).
+    due_tz: Optional[str] = None
     source: str = "user"
     session_id: Optional[str] = None
     image_url: Optional[str] = None
@@ -127,6 +130,11 @@ class NoteUpdate(BaseModel):
     pinned: Optional[bool] = None
     archived: Optional[bool] = None
     due_date: Optional[str] = None
+    due_tz: Optional[str] = None
+    # Compare-and-swap for the reminder: when given, due_date/due_tz change
+    # only if the note still has this due_date. A repeating reminder's
+    # advance from the browser then can't step past one the server advanced.
+    base_due_date: Optional[str] = None
     image_url: Optional[str] = None
     gallery_id: Optional[str] = None
     repeat: Optional[str] = None
@@ -313,6 +321,7 @@ def _note_to_dict(note: Note, user: Optional[str] = None, shares=None, version_c
         "pinned": note.pinned,
         "archived": note.archived,
         "due_date": note.due_date,
+        "due_tz": getattr(note, "due_tz", None),
         "source": note.source,
         "session_id": note.session_id,
         "sort_order": note.sort_order or 0,
@@ -1091,6 +1100,7 @@ def setup_note_routes(task_scheduler=None, upload_handler=None):
                 label=body.label,
                 pinned=body.pinned,
                 due_date=body.due_date,
+                due_tz=valid_zone(body.due_tz) if body.due_date else None,
                 source=body.source,
                 session_id=body.session_id,
                 image_url=body.image_url if (body.image_url or "").strip() else None,
@@ -1264,7 +1274,12 @@ def setup_note_routes(task_scheduler=None, upload_handler=None):
                 note.pinned = body.pinned
             if body.archived is not None:
                 note.archived = body.archived
-            if "due_date" in supplied:
+            if "due_date" in supplied and (
+                "base_due_date" not in supplied or (note.due_date or None) == (body.base_due_date or None)
+            ):
+                # The zone describes this due_date: a writer that names none
+                # (an API client) leaves the server's fallback to decide.
+                note.due_tz = valid_zone(body.due_tz) if body.due_date else None
                 note.due_date = body.due_date
             if "gallery_id" in supplied:
                 note.gallery_id = body.gallery_id
