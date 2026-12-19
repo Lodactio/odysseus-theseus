@@ -2791,6 +2791,64 @@
                   <option value="before_latest_user">Before latest message</option>
                 </select>
               </div>
+              <div class="settings-row">
+                <label class="settings-label" for="set-webhookPayloadMax">Webhook payload limit (characters)</label>
+                <input id="set-webhookPayloadMax" type="text" inputmode="numeric" placeholder="16000" class="settings-select" title="Longest webhook request body passed to a task that opted in; longer bodies are truncated. 0 turns it off.">
+              </div>
+              <div class="settings-row">
+                <label class="settings-label" for="set-precheckTimeout">Pre-run check timeout (seconds)</label>
+                <input id="set-precheckTimeout" type="text" inputmode="numeric" placeholder="60" class="settings-select" title="How long a task pre-run check may run before the run is recorded as an error.">
+              </div>
+              <div class="settings-row">
+                <label class="settings-label" for="set-handoffFraction">Handoff share of context window</label>
+                <input id="set-handoffFraction" type="text" inputmode="decimal" placeholder="0.3" class="settings-select" title="Largest share of the target model context window a handoff note between harnesses may use (0.05 to 0.9).">
+              </div>
+              <div class="settings-row">
+                <label class="settings-label" for="set-handoffMax">Handoff token cap</label>
+                <input id="set-handoffMax" type="text" inputmode="numeric" placeholder="100000" class="settings-select" title="Hard cap on the size of a handoff note, in tokens.">
+              </div>
+              <div class="settings-row">
+                <label class="settings-label" for="set-handoffReserve">Handoff window reserve</label>
+                <input id="set-handoffReserve" type="text" inputmode="decimal" placeholder="0.35" class="settings-select" title="Share of the window kept free for the next message and the reply when a handoff note is sized (0 to 0.9).">
+              </div>
+              <div class="settings-row">
+                <label class="settings-label" for="set-modelLimitOverrides">Model limit overrides</label>
+                <input id="set-modelLimitOverrides" type="text" placeholder='{"model-id": {"context_window": 131072}}' class="settings-select" title="Fixed context window or max output per model id, used instead of what the provider reports. For providers known to report wrong limits. A bare number means the context window.">
+              </div>
+              <div class="settings-row">
+                <label class="settings-label" for="set-contextUnlocked">Allow context above model limit</label>
+                <select id="set-contextUnlocked" class="settings-select" title="Let a per-model context window exceed the limit the provider reports.">
+                  <option value="false">Off</option>
+                  <option value="true">On</option>
+                </select>
+              </div>
+              <div class="settings-row">
+                <label class="settings-label" for="set-savepointsEnabled">Workspace savepoints</label>
+                <select id="set-savepointsEnabled" class="settings-select" title="Snapshot the workspace git repository at each agent turn start and end so the turn changes can be reviewed and undone. The snapshots are private refs inside your repository, including untracked files that are not ignored.">
+                  <option value="false">Off</option>
+                  <option value="true">On</option>
+                </select>
+              </div>
+              <div class="settings-row">
+                <label class="settings-label" for="set-savepointFileMb">Savepoint max file size (MB)</label>
+                <input id="set-savepointFileMb" type="text" inputmode="decimal" placeholder="5" class="settings-select" title="Larger files are skipped and reported.">
+              </div>
+              <div class="settings-row">
+                <label class="settings-label" for="set-savepointTotalMb">Savepoint max total size (MB)</label>
+                <input id="set-savepointTotalMb" type="text" inputmode="decimal" placeholder="200" class="settings-select" title="Capture stops at this size and the savepoint is marked incomplete.">
+              </div>
+              <div class="settings-row">
+                <label class="settings-label" for="set-savepointKeep">Savepoints kept per session</label>
+                <input id="set-savepointKeep" type="text" inputmode="numeric" placeholder="50" class="settings-select" title="Older turns refs are deleted.">
+              </div>
+              <div class="settings-row">
+                <label class="settings-label" for="set-savepointGitTimeout">Savepoint git timeout (seconds)</label>
+                <input id="set-savepointGitTimeout" type="text" inputmode="numeric" placeholder="30" class="settings-select" title="Time limit for each git command a savepoint runs.">
+              </div>
+              <div class="settings-row">
+                <label class="settings-label" for="set-dbBackupsKeep">Pre-migration backups to keep</label>
+                <input id="set-dbBackupsKeep" type="text" inputmode="numeric" placeholder="3" class="settings-select" title="Copies of the database taken before a schema migration runs; older copies are deleted. 0 turns backups off.">
+              </div>
               <div id="set-timeoutsMsg" style="font-size:11px;color:color-mix(in srgb, var(--fg) 45%, transparent);"></div>
             </div>
           </div>

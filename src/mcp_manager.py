@@ -15,6 +15,7 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 from src.database import McpServer, SessionLocal
 
 from src.runtime_paths import get_app_root
+from src.mcp_result import normalize_call_result, tool_ui_resource_uri
 
 logger = logging.getLogger(__name__)
 
@@ -293,6 +294,8 @@ class McpManager:
                         # plan-mode read-only gating. Absent on many servers, so we
                         # fall back to a name heuristic in mcp_tool_is_readonly().
                         "annotations": getattr(tool, "annotations", None),
+                        # MCP Apps view (``_meta.ui.resourceUri``), carried to tool events.
+                        "ui_resource_uri": tool_ui_resource_uri(tool),
                     })
 
                 # Extract identity hints from env vars (e.g. email address, API name)
@@ -366,6 +369,7 @@ class McpManager:
                         # plan-mode read-only gating. Absent on many servers, so we
                         # fall back to a name heuristic in mcp_tool_is_readonly().
                         "annotations": getattr(tool, 'annotations', None),
+                        "ui_resource_uri": tool_ui_resource_uri(tool),
                     })
 
                 self._sessions[server_id] = session
@@ -459,6 +463,7 @@ class McpManager:
                     "name": tool.name,
                     "description": tool.description or "",
                     "input_schema": tool.inputSchema if hasattr(tool, "inputSchema") else {},
+                    "ui_resource_uri": tool_ui_resource_uri(tool),
                 })
 
             self._sessions[server_id] = session
@@ -699,6 +704,7 @@ class McpManager:
             return {"error": "MCP resource binding changed", "exit_code": 1,
                     "failure_kind": "resource_identity_denied"}
 
+        ui_uri = self._tool_ui_resource_uri(server_id, tool_name)
         general_limit = mcp_call_timeout()
         try:
             if server_id == BROWSER_MCP_SERVER_ID:
@@ -709,7 +715,7 @@ class McpManager:
                     limit = min(limit, general_limit)
                 try:
                     return await asyncio.wait_for(
-                        self._do_call(session, tool_name, arguments), timeout=limit
+                        self._do_call(session, tool_name, arguments, ui_uri), timeout=limit
                     )
                 except asyncio.TimeoutError:
                     logger.warning("Browser MCP call %s timed out after %ss", tool_name, limit)
@@ -722,11 +728,11 @@ class McpManager:
                         "exit_code": 1,
                     }
             if general_limit is None:
-                result = await self._do_call(session, tool_name, arguments)
+                result = await self._do_call(session, tool_name, arguments, ui_uri)
             else:
                 try:
                     result = await asyncio.wait_for(
-                        self._do_call(session, tool_name, arguments), timeout=general_limit
+                        self._do_call(session, tool_name, arguments, ui_uri), timeout=general_limit
                     )
                 except asyncio.TimeoutError:
                     # Abandoned, never repeated: the server may have acted.
@@ -769,35 +775,21 @@ class McpManager:
 
         return result
 
-    async def _do_call(self, session, tool_name: str, arguments: Dict) -> Dict:
-        """Execute a single MCP tool call and return result dict."""
+    def _tool_ui_resource_uri(self, server_id: str, tool_name: str) -> Optional[str]:
+        for row in self._tools.get(server_id, []):
+            if isinstance(row, dict) and row.get("name") == tool_name:
+                return row.get("ui_resource_uri")
+        return None
+
+    async def _do_call(self, session, tool_name: str, arguments: Dict,
+                       ui_uri: Optional[str] = None) -> Dict:
+        """Execute a single MCP tool call and return the normalised result dict.
+
+        See ``src/mcp_result.py``: text for the model, plus structured content,
+        resource metadata, root ``_meta`` and the MCP Apps view reference.
+        """
         result = await session.call_tool(tool_name, arguments)
-        output_parts = []
-        images = []
-        for content in result.content:
-            if hasattr(content, 'text'):
-                output_parts.append(content.text)
-            elif getattr(content, 'type', '') == 'image' and hasattr(content, 'data'):
-                # Image content (e.g. Playwright screenshots)
-                mime = getattr(content, 'mimeType', 'image/png')
-                images.append({"data": content.data, "mimeType": mime})
-                output_parts.append(f"[Screenshot captured ({mime})]")
-            elif hasattr(content, 'data'):
-                output_parts.append(str(content.data))
-
-        output = "\n".join(output_parts)
-        is_error = getattr(result, 'isError', False)
-
-        result_dict = {
-            "stdout": output if not is_error else "",
-            "stderr": output if is_error else "",
-            "exit_code": 1 if is_error else 0,
-        }
-        if is_error and output:
-            result_dict["untrusted_content"] = True
-        if images:
-            result_dict["images"] = images
-        return result_dict
+        return normalize_call_result(result, tool_ui_uri=ui_uri)
 
     async def _reconnect_builtin(self, server_id: str) -> bool:
         """Tear down and reconnect a crashed builtin MCP server."""

@@ -934,7 +934,8 @@ class TaskScheduler:
         finally:
             db.close()
 
-    async def _execute_task(self, task_id: str, *, bypass_model_slot: bool = False, release_executing: bool = True):
+    async def _execute_task(self, task_id: str, *, bypass_model_slot: bool = False, release_executing: bool = True,
+                            trigger_input: str | None = None):
         # Create the run record with status="queued" BEFORE waiting on the
         # semaphore so the UI can show that a manually-triggered task is in
         # line behind another. Once we acquire the slot, flip to "running"
@@ -960,6 +961,9 @@ class TaskScheduler:
         finally:
             _q_db.close()
 
+        # Only pass trigger input when there is some, so callers and test
+        # doubles with the older signature keep working.
+        extra = {"trigger_input": trigger_input} if trigger_input else {}
         try:
             if bypass_model_slot or not self._task_needs_model_slot(task_id):
                 await self._execute_task_locked(
@@ -967,6 +971,7 @@ class TaskScheduler:
                     run_id,
                     release_executing=release_executing,
                     gate_foreground=not bypass_model_slot,
+                    **extra,
                 )
                 return
 
@@ -976,6 +981,7 @@ class TaskScheduler:
                     run_id,
                     release_executing=release_executing,
                     gate_foreground=True,
+                    **extra,
                 )
         except asyncio.CancelledError:
             # If cancellation happens while queued behind the semaphore,
@@ -1000,7 +1006,9 @@ class TaskScheduler:
                             self._executing.add(task_id)
                 if next_trigger is not None:
                     logger.info("Starting queued webhook trigger for task %s", task_id)
-                    asyncio.create_task(self._execute_task(task_id))
+                    payload = getattr(next_trigger, "payload", None)
+                    asyncio.create_task(self._execute_task(
+                        task_id, **({"trigger_input": payload} if payload else {})))
 
     def _defer_immediately_due_task(self, task_id: str, *, delay: timedelta):
         """A queued task can be cancelled before _execute_task_locked gets a DB
@@ -1031,6 +1039,7 @@ class TaskScheduler:
         *,
         release_executing: bool = True,
         gate_foreground: bool = True,
+        trigger_input: str | None = None,
     ):
         from core.database import SessionLocal, ScheduledTask, TaskRun
 
@@ -1099,6 +1108,16 @@ class TaskScheduler:
             if not authority.owner_is_current():
                 return
 
+            # Pre-run check (O25): runs before the run is marked running and
+            # before any model call. Exit 2 skips this run; other failures
+            # record an error for this run without pausing the task.
+            precheck_next = None
+            if (getattr(task, "precheck_command", None) or "").strip():
+                passed = await self._run_precheck(db, task, run_id)
+                if passed is None:
+                    return
+                precheck_next = passed.next_check
+
             # Flip the run from queued → running. Reset started_at to the
             # actual execution start so queue wait time is visible from
             # created_at vs started_at if we ever surface that.
@@ -1166,7 +1185,10 @@ class TaskScheduler:
                     run.status = TASK_RUN_STATUS_SUCCESS
                     run.result = result
                 else:
-                    result = await self._execute_llm_task(task, db)
+                    if trigger_input:
+                        result = await self._execute_llm_task(task, db, trigger_input=trigger_input)
+                    else:
+                        result = await self._execute_llm_task(task, db)
                     run.status = TASK_RUN_STATUS_SUCCESS
                     run.result = result
                 if not authority.owner_is_current():
@@ -1269,6 +1291,8 @@ class TaskScheduler:
                     task.status = TASK_STATUS_COMPLETED
             else:
                 task.next_run = None
+            if precheck_next is not None and task.status == TASK_STATUS_ACTIVE:
+                task.next_run = precheck_next
 
             db.commit()
             logger.info(f"Task '{task.name}' completed (run {run_id})")
@@ -1412,6 +1436,59 @@ class TaskScheduler:
                     self._executing.discard(task_id)
 
 
+
+    async def _run_precheck(self, db, task, run_id: str):
+        """Run the task's pre-run check. Returns the outcome when the run may
+        go ahead; records the skip or error and returns None otherwise."""
+        from core.database import TaskRun
+        from src import task_precheck
+
+        try:
+            outcome = await task_precheck.run_precheck(task, now=_utcnow())
+        except Exception as exc:  # the run row must not stay "queued"
+            logger.exception("Pre-run check for task %s failed", task.id)
+            outcome = task_precheck.PrecheckOutcome(
+                task_precheck.ERROR, None, f"{type(exc).__name__}: {exc}")
+        if outcome.decision == task_precheck.RUN:
+            return outcome
+        now = _utcnow()
+        run = db.query(TaskRun).filter(TaskRun.id == run_id).first()
+        summary = outcome.summary()
+        if run is not None:
+            run.status = (
+                TASK_RUN_STATUS_SKIPPED if outcome.decision == task_precheck.SKIP
+                else TASK_RUN_STATUS_ERROR
+            )
+            run.result = summary
+            if outcome.decision != task_precheck.SKIP:
+                run.error = summary
+            run.finished_at = now
+        task.last_run = now
+        if outcome.pause:
+            task.status = TASK_STATUS_PAUSED
+            task.next_run = None
+            logger.warning("Paused task %s: %s", task.id, summary)
+        elif outcome.next_check is not None:
+            task.next_run = outcome.next_check
+        elif (task.trigger_type or "schedule") == "schedule":
+            task.next_run = compute_next_run(
+                task.schedule, task.scheduled_time,
+                task.scheduled_day, task.scheduled_date,
+                after=now,
+                cron_expression=task.cron_expression,
+                tz_name=_resolve_task_timezone(db, task),
+            )
+            if task.next_run is None and task.schedule == "once":
+                task.status = TASK_STATUS_COMPLETED
+        else:
+            task.next_run = None
+        db.commit()
+        if outcome.decision == task_precheck.SKIP:
+            logger.info("Task '%s' skipped by pre-run check", task.name)
+        elif getattr(task, "notifications_enabled", True):
+            self.add_notification(
+                task.name, TASK_RUN_STATUS_ERROR, task.id, owner=task.owner, body=summary)
+        return None
 
     # Built-in housekeeping actions whose output is pure infra (no user-facing
     # content) — don't pollute the assistant chat session with their summaries.
@@ -1819,7 +1896,7 @@ class TaskScheduler:
             block_all_tools=True,
         )
 
-    async def _execute_llm_task(self, task, db) -> str:
+    async def _execute_llm_task(self, task, db, trigger_input: str | None = None) -> str:
         """Execute an LLM task with full tool access via the agent loop."""
         from core.database import Session as DbSession, ChatMessage, CrewMember
         _require_task_owner(task.owner)
@@ -1963,6 +2040,19 @@ class TaskScheduler:
         except Exception as e:
             logger.warning(f"[assistant] RAG tool selection failed, using all: {e}")
 
+        # Webhook trigger input (O26): the body goes in as an untrusted-data
+        # message, which arms the tool approval gate like web or email
+        # content; the trusted prompt gets a short note pointing at it.
+        trigger_msg = None
+        trusted_prompt = None
+        if trigger_input:
+            from src.task_webhook_queue import TRIGGER_INPUT_NOTE, trigger_input_message
+            trigger_msg = trigger_input_message(trigger_input)
+            trusted_prompt = f"{task.prompt or ''}\n\n{TRIGGER_INPUT_NOTE}".strip()
+        agent_extra = {}
+        if trigger_msg is not None:
+            agent_extra = {"untrusted_data_message": trigger_msg, "override_user_message": trusted_prompt}
+
         # Try using the agent loop for full tool access
         try:
             result = await self._run_agent_loop(
@@ -1970,6 +2060,7 @@ class TaskScheduler:
                 system_prompt=system_prompt, disabled_tools=disabled_tools or None,
                 relevant_tools=relevant_tools,
                 datetime_context_msg=_dt_msg,
+                **agent_extra,
             )
         except TaskEndpointAuthorityError:
             raise
@@ -1979,7 +2070,10 @@ class TaskScheduler:
             messages: list = [{"role": "system", "content": system_prompt}]
             if _dt_msg:
                 messages.append(_dt_msg)
-            messages.append({"role": "user", "content": task.prompt})
+            if trigger_msg is not None:
+                # No tools on this path; keep the delimited data block.
+                messages.append({"role": "user", "content": trigger_msg["content"]})
+            messages.append({"role": "user", "content": trusted_prompt or task.prompt})
             result = await task_llm_call_async(
                 messages,
                 fallback_url=endpoint_url,
@@ -2668,18 +2762,24 @@ class TaskScheduler:
         asyncio.create_task(self._execute_task(task_id))
         return True
 
-    async def trigger_from_webhook(self, task_id: str, dedupe_key: str):
+    async def trigger_from_webhook(self, task_id: str, dedupe_key: str, payload: str | None = None):
         """Start a task for an inbound webhook, or queue the trigger while the
         task runs. Returns a ``WebhookOffer`` (status started, queued,
-        duplicate, or busy when queueing is turned off)."""
+        duplicate, or busy when queueing is turned off). ``payload`` is the
+        capped body text for tasks that opted in; it travels with its own
+        trigger to the run as untrusted data."""
         from src.task_webhook_queue import STARTED
         async with self._executing_guard():
             busy = task_id in self._executing
-            offer = self._webhook_queue.offer(task_id, dedupe_key, busy=busy)
+            if payload:
+                offer = self._webhook_queue.offer(task_id, dedupe_key, busy=busy, payload=payload)
+            else:
+                offer = self._webhook_queue.offer(task_id, dedupe_key, busy=busy)
             if offer.status == STARTED:
                 self._executing.add(task_id)
         if offer.status == STARTED:
-            asyncio.create_task(self._execute_task(task_id))
+            asyncio.create_task(self._execute_task(
+                task_id, **({"trigger_input": payload} if payload else {})))
         return offer
 
     async def stop_task(self, task_id: str) -> bool:

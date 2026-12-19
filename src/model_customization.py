@@ -120,11 +120,40 @@ _RANGES = {
 THINKING_VALUES = ("on", "off")
 
 
+# Suffixes accepted in a typed token count ("128k", "1m", "1.5M").
+_TOKEN_SUFFIXES = {"k": 1_000, "m": 1_000_000}
+
+
+def parse_token_count(value: Any) -> Any:
+    """``value`` as a token count when it is text such as ``"32768"``, ``"128k"``
+    or ``"1m"`` (decimal: k = 1000, m = 1000000); any other value is returned
+    unchanged so the range check reports it. Unparseable text raises ValueError.
+    """
+    if not isinstance(value, str):
+        return value
+    text = value.strip().lower().replace(",", "").replace("_", "")
+    if text.endswith("tokens"):
+        text = text[: -len("tokens")].strip()
+    factor = 1
+    if text and text[-1] in _TOKEN_SUFFIXES:
+        factor = _TOKEN_SUFFIXES[text[-1]]
+        text = text[:-1].strip()
+    try:
+        number = float(text)
+    except ValueError:
+        raise ValueError(f"{value!r} is not a token count (examples: 32768, 128k, 1m)") from None
+    if not math.isfinite(number):
+        raise ValueError(f"{value!r} is not a token count")
+    return int(round(number * factor))
+
+
 def _check_value(name: str, value: Any) -> Any:
     if name == "thinking":
         if value not in THINKING_VALUES:
             raise ValueError(f"{name} must be 'on' or 'off'")
         return value
+    if name == "num_ctx":
+        value = parse_token_count(value)
     kind, low, high, low_exclusive = _RANGES[name]
     is_number = isinstance(value, (int, float)) and not isinstance(value, bool)
     if not is_number:
@@ -504,12 +533,12 @@ def cascade() -> list:
 def detected_context(endpoint_id: str, model: str) -> Optional[dict]:
     """The context window ``model`` gets on ``endpoint_id`` when num_ctx is blank.
 
-    ``{"context_length": int, "context_source": str}`` (source as in
-    ``src.model_context.auto_context_info``), or None when the endpoint is not
-    registered or the lookup fails.
+    ``{"context_length": int, "context_source": str, "context_confidence": str}``
+    (source as in ``src.model_context.auto_context_info``), or None when the
+    endpoint is not registered or the lookup fails.
     """
     from core.database import ModelEndpoint
-    from src.model_context import auto_context_info
+    from src.model_context import confidence_for_source, auto_context_info
 
     if not isinstance(model, str) or not model.strip():
         return None
@@ -520,7 +549,8 @@ def detected_context(endpoint_id: str, model: str) -> Optional[dict]:
         if not base_url:
             return None
         ctx, source = auto_context_info(_endpoint_chat_url(base_url), model)
-        return {"context_length": int(ctx), "context_source": source}
+        return {"context_length": int(ctx), "context_source": source,
+                "context_confidence": confidence_for_source(source)}
     except Exception:
         return None
 

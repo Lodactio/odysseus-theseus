@@ -8,6 +8,11 @@ Anthropic ``max_tokens``, Google ``outputTokenLimit`` and the common
 ``default_max_output_tokens`` setting when nothing is reported.
 
 Nothing here guesses from a model name: an unreported limit stays unknown.
+
+Layers, highest first (``resolve_max_output_tokens``): the curated
+``model_limit_overrides`` overlay (see ``src.model_context.force_override``),
+the endpoint's report (read through the vendor capability reader, then the
+common fields), the ``default_max_output_tokens`` setting.
 """
 from __future__ import annotations
 
@@ -20,6 +25,11 @@ import httpx
 logger = logging.getLogger(__name__)
 
 DEFAULT_MAX_OUTPUT_SETTING = "default_max_output_tokens"
+
+# Where a resolved max output came from.
+SOURCE_FORCE_OVERRIDE = "force_override"
+SOURCE_CATALOG = "catalog"
+SOURCE_DEFAULT = "default"
 # Catalog fetch timeout, and how long a failed or empty catalog is remembered
 # before it is fetched again.
 _CATALOG_TIMEOUT_SECONDS = 5
@@ -73,6 +83,25 @@ def _catalog_headers(endpoint_url: str, headers: Optional[Mapping]) -> Dict[str,
     return out
 
 
+def _reader_max_outputs(payload, endpoint_url: str) -> Dict[str, int]:
+    """``{model_id: max output}`` that the vendor's capability reader reports."""
+    if not isinstance(payload, Mapping):
+        return {}
+    try:
+        from src.model_capability_readers import limits_by_model
+
+        limits = limits_by_model(payload, base_url=endpoint_url)
+    except Exception as exc:
+        logger.debug("Capability reader failed for %s: %s", endpoint_url, exc)
+        return {}
+    out: Dict[str, int] = {}
+    for model_id, values in limits.items():
+        found = _positive_int(values.get("output_tokens"))
+        if found:
+            out[model_id] = found
+    return out
+
+
 def _fetch_catalog(endpoint_url: str, headers: Optional[Mapping]) -> Dict[str, int]:
     from src.endpoint_resolver import build_models_url
 
@@ -84,10 +113,14 @@ def _fetch_catalog(endpoint_url: str, headers: Optional[Mapping]) -> Dict[str, i
             timeout=_CATALOG_TIMEOUT_SECONDS,
         )
         if response.is_success:
-            for entry in (response.json().get("data") or []):
+            payload = response.json()
+            found.update(_reader_max_outputs(payload, endpoint_url))
+            for entry in ((payload.get("data") if isinstance(payload, Mapping) else None) or []):
                 model_id = entry.get("id") if isinstance(entry, Mapping) else None
-                limit = max_output_from_entry(entry) if model_id else None
-                if model_id and limit:
+                if not model_id or model_id in found:
+                    continue
+                limit = max_output_from_entry(entry)
+                if limit:
                     found[model_id] = limit
     except Exception as exc:  # discovery is best effort
         logger.debug("Max output lookup failed for %s: %s", endpoint_url, exc)
@@ -131,16 +164,47 @@ def default_max_output_tokens() -> int:
     return value if value > 0 else fallback
 
 
+def _forced_max_output(model: str) -> Optional[int]:
+    try:
+        from src.model_context import force_override
+
+        return force_override(model, "max_output_tokens")
+    except Exception:
+        return None
+
+
+def resolve_max_output_tokens(endpoint_url: str, model: str, headers: Optional[Mapping] = None):
+    """The model's maximum output as a ``src.model_capabilities.ResolvedLimit``.
+
+    Layers: the curated overlay, the endpoint's report, the default setting.
+    """
+    from src import model_capabilities as mc
+
+    forced = _forced_max_output(model)
+    if forced:
+        return mc.ResolvedLimit(forced, SOURCE_FORCE_OVERRIDE, mc.CONFIDENCE_EXPLICIT)
+    reported = reported_max_output_tokens(endpoint_url, model, headers)
+    if reported:
+        return mc.ResolvedLimit(reported, SOURCE_CATALOG, mc.CONFIDENCE_PROVIDER_REPORTED)
+    return mc.ResolvedLimit(default_max_output_tokens(), SOURCE_DEFAULT, mc.CONFIDENCE_UNKNOWN)
+
+
+def _known_max_output(endpoint_url: str, model: str, headers: Optional[Mapping]) -> Optional[int]:
+    """Curated overlay, else the endpoint's report, else None."""
+    return _forced_max_output(model) or reported_max_output_tokens(endpoint_url, model, headers)
+
+
 def max_output_tokens(endpoint_url: str, model: str, headers: Optional[Mapping] = None) -> int:
-    """The model's reported maximum output, else the default setting."""
-    return reported_max_output_tokens(endpoint_url, model, headers) or default_max_output_tokens()
+    """The model's maximum output (curated or reported), else the default setting."""
+    return resolve_max_output_tokens(endpoint_url, model, headers).value
 
 
 def bound_output_tokens(endpoint_url: str, model: str, requested: int, headers: Optional[Mapping] = None) -> int:
-    """Lower a positive budget to the model's reported maximum output.
+    """Lower a positive budget to the model's maximum output (curated overlay,
+    else reported).
 
-    A non-positive budget (provider default) and an unreported maximum leave
-    the request as it is.
+    A non-positive budget (provider default) and an unknown maximum leave the
+    request as it is.
     """
     try:
         requested = int(requested or 0)
@@ -148,5 +212,5 @@ def bound_output_tokens(endpoint_url: str, model: str, requested: int, headers: 
         return requested
     if requested <= 0:
         return requested
-    reported = reported_max_output_tokens(endpoint_url, model, headers)
-    return min(requested, reported) if reported else requested
+    known = _known_max_output(endpoint_url, model, headers)
+    return min(requested, known) if known else requested

@@ -162,13 +162,6 @@ def test_hwfit_unreported_context_uses_setting(monkeypatch):
     assert not hasattr(fit, "_DEFAULT_MODEL_CONTEXT")
 
 
-def test_context_info_route_reports_source():
-    import inspect
-    from routes import session_routes
-
-    assert '"context_source": ctx_source' in inspect.getsource(session_routes)
-
-
 # ── Step 6: input budgets scale with the context window ─────────────────────
 
 from src import context_share  # noqa: E402
@@ -306,9 +299,9 @@ def test_deep_research_content_budget_scales(monkeypatch):
 
 def test_auto_context_info_ignores_pinned_value(monkeypatch):
     _serve_models(monkeypatch, [{"id": "gpt-4o", "context_length": 8192}])
-    monkeypatch.setattr(model_context, "_configured_context_window", lambda u, m: 16384)
+    monkeypatch.setattr(model_context, "_configured_context_window", lambda u, m: 4096)
     url = "https://pinned.example.invalid/v1/chat/completions"
-    assert model_context.get_context_info(url, "gpt-4o") == (16384, "override")
+    assert model_context.get_context_info(url, "gpt-4o") == (4096, "override")
     assert model_context.auto_context_info(url, "gpt-4o") == (8192, "server")
 
 

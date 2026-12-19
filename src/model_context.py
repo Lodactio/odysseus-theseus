@@ -118,6 +118,23 @@ SOURCE_SERVER = "server"       # the serving endpoint reported it
 SOURCE_CATALOG = "catalog"     # an api/proxy /models catalog listed it
 SOURCE_TABLE = "table"         # KNOWN_CONTEXT_WINDOWS name match
 SOURCE_UNKNOWN = "unknown"     # nothing reported: the unknown_context_window setting
+SOURCE_FORCE_OVERRIDE = "force_override"  # curated overlay (model_limit_overrides)
+
+# Sources a per-model user value is clamped to: values something actually
+# reported or an admin curated. The name table and the unknown setting are
+# guesses, so a user value is never lowered to them.
+_CEILING_SOURCES = frozenset({SOURCE_SERVER, SOURCE_CATALOG, SOURCE_FORCE_OVERRIDE})
+
+# Setting: curated per-model limits that beat what a provider reports, for
+# known-wrong reports. ``{"<model id>": {"context_window": int,
+# "max_output_tokens": int}}``; empty by default.
+FORCE_OVERRIDES_SETTING_KEY = "model_limit_overrides"
+DEFAULT_FORCE_OVERRIDES: Dict[str, dict] = {}
+# Setting: let a per-model context window exceed the reported ceiling.
+CONTEXT_UNLOCK_SETTING_KEY = "context_window_unlocked"
+DEFAULT_CONTEXT_UNLOCKED = False
+# Smallest value the overlay accepts (matches the num_ctx floor).
+MIN_FORCE_OVERRIDE_TOKENS = 256
 
 
 class UnknownContextWindow(int):
@@ -324,57 +341,185 @@ def _configured_context_window(endpoint_url: str, model: str) -> Optional[int]:
     return context_window_override(endpoint_url, model)
 
 
-def get_context_length(endpoint_url: str, model: str) -> int:
-    """Get the context window size for a model.
+def _setting(key: str, default):
+    try:
+        from src.settings import get_setting
 
-    Queries /v1/models on the endpoint and looks for context_length
-    or context_window fields. Caches result per (endpoint, model).
-    Falls back to the ``unknown_context_window`` setting if unavailable.
+        return get_setting(key, default)
+    except Exception:
+        return default
+
+
+def context_window_unlocked() -> bool:
+    """The ``context_window_unlocked`` setting: a per-model context window may
+    exceed the reported ceiling."""
+    value = _setting(CONTEXT_UNLOCK_SETTING_KEY, DEFAULT_CONTEXT_UNLOCKED)
+    if isinstance(value, str):
+        return value.strip().lower() in ("1", "true", "yes", "on")
+    return bool(value)
+
+
+def _force_override_entries() -> Dict[str, dict]:
+    """The ``model_limit_overrides`` overlay, keyed by lower-cased model id.
+
+    Accepts a dict or its JSON text. Entries that are not objects are dropped;
+    an entry may also be a bare number, read as ``context_window``.
     """
-    override = _configured_context_window(endpoint_url, model)
-    if override:
-        return override
-    return _get_context_length_cached(endpoint_url, model)[0]
+    raw = _setting(FORCE_OVERRIDES_SETTING_KEY, DEFAULT_FORCE_OVERRIDES)
+    if isinstance(raw, str):
+        import json
+
+        try:
+            raw = json.loads(raw) if raw.strip() else {}
+        except ValueError:
+            logger.warning(f"{FORCE_OVERRIDES_SETTING_KEY} is not valid JSON; ignoring it")
+            return {}
+    if not isinstance(raw, dict):
+        return {}
+    out: Dict[str, dict] = {}
+    for key, entry in raw.items():
+        if not isinstance(key, str) or not key.strip():
+            continue
+        if isinstance(entry, (int, float)) and not isinstance(entry, bool):
+            entry = {"context_window": entry}
+        if isinstance(entry, dict):
+            out[key.strip().lower()] = entry
+    return out
+
+
+def force_override(model: str, field: str) -> Optional[int]:
+    """A curated value for ``field`` (``context_window`` or ``max_output_tokens``)
+    from the ``model_limit_overrides`` overlay, or None.
+
+    The model id matches a key exactly (case-insensitive), else by its trailing
+    path segment, so ``openai/gpt-4o`` and ``gpt-4o`` share an entry. Values
+    below ``MIN_FORCE_OVERRIDE_TOKENS`` are ignored.
+    """
+    if not model:
+        return None
+    entries = _force_override_entries()
+    if not entries:
+        return None
+    name = model.strip().lower()
+    entry = entries.get(name)
+    if entry is None:
+        base = name.split("/")[-1]
+        entry = entries.get(base)
+        if entry is None:
+            entry = next((e for k, e in entries.items() if k.split("/")[-1] == base), None)
+    if not entry:
+        return None
+    value = entry.get(field)
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    value = int(value)
+    return value if value >= MIN_FORCE_OVERRIDE_TOKENS else None
+
+
+def confidence_for_source(source: str) -> str:
+    from src import model_capabilities as mc
+
+    return {
+        SOURCE_OVERRIDE: mc.CONFIDENCE_EXPLICIT,
+        SOURCE_FORCE_OVERRIDE: mc.CONFIDENCE_EXPLICIT,
+        SOURCE_SERVER: mc.CONFIDENCE_PROVIDER_REPORTED,
+        SOURCE_CATALOG: mc.CONFIDENCE_PROVIDER_REPORTED,
+        SOURCE_TABLE: mc.CONFIDENCE_REGISTRY,
+    }.get(source, mc.CONFIDENCE_UNKNOWN)
+
+
+def _resolve_ceiling(endpoint_url: str, model: str):
+    """The window the model supports, without the per-model user value.
+
+    Layers, highest first: the curated overlay, live discovery (server, then
+    catalog), the known-model table, the ``unknown_context_window`` setting.
+    The table never beats a reported value.
+    """
+    from src.model_capabilities import ResolvedLimit
+
+    forced = force_override(model, "context_window")
+    if forced:
+        return ResolvedLimit(forced, SOURCE_FORCE_OVERRIDE, confidence_for_source(SOURCE_FORCE_OVERRIDE))
+    ctx, known = _get_context_length_cached(endpoint_url, model)
+    source = _context_source.get((endpoint_url, model), SOURCE_SERVER) if known else SOURCE_UNKNOWN
+    return ResolvedLimit(ctx, source, confidence_for_source(source))
+
+
+def resolve_context_window(endpoint_url: str, model: str):
+    """Resolve the context window through the fixed layers.
+
+    Returns a ``src.model_capabilities.ContextWindowResolution``: the working
+    window (what requests are budgeted for) and the ceiling (what the model
+    supports). The per-model user value (``num_ctx``, Settings -> Added Models)
+    is the working window, lowered to the ceiling when the ceiling was reported
+    by the provider or set in the curated overlay, unless the
+    ``context_window_unlocked`` setting is on. A ceiling from the name table or
+    the unknown setting never lowers a user value.
+    """
+    from src.model_capabilities import ContextWindowResolution, ResolvedLimit
+
+    ceiling = _resolve_ceiling(endpoint_url, model)
+    requested = _configured_context_window(endpoint_url, model)
+    if not requested:
+        return ContextWindowResolution(window=ceiling, ceiling=ceiling)
+    requested = int(requested)
+    if (
+        ceiling.source in _CEILING_SOURCES
+        and requested > ceiling.value
+        and not context_window_unlocked()
+    ):
+        logger.info(
+            f"Context window for {model}: per-model value {requested} is above the "
+            f"{ceiling.source} ceiling {ceiling.value}; using {ceiling.value}"
+        )
+        return ContextWindowResolution(window=ceiling, ceiling=ceiling, requested=requested, clamped=True)
+    window = ResolvedLimit(requested, SOURCE_OVERRIDE, confidence_for_source(SOURCE_OVERRIDE))
+    return ContextWindowResolution(window=window, ceiling=ceiling, requested=requested)
+
+
+def get_context_length(endpoint_url: str, model: str) -> int:
+    """Get the context window size for a model (the resolved working window).
+
+    See ``resolve_context_window`` for the layer order. Falls back to the
+    ``unknown_context_window`` setting if nothing reports a window.
+    """
+    return resolve_context_window(endpoint_url, model).window.value
 
 
 def get_context_length_known(endpoint_url: str, model: str) -> Tuple[int, bool]:
     """Like ``get_context_length`` but also returns whether the window was actually
-    discovered (endpoint-reported or in the known-models table) rather than the
-    ``unknown_context_window`` fallback. Callers that *scale* a budget off the window must not
-    trust an unknown value — a fallback 128K isn't proof the model holds 128K
-    (review on #4122)."""
-    override = _configured_context_window(endpoint_url, model)
-    if override:
-        return override, True
-    return _get_context_length_cached(endpoint_url, model)
+    discovered (endpoint-reported, curated, user-set or in the known-models table)
+    rather than the ``unknown_context_window`` fallback. Callers that *scale* a
+    budget off the window must not trust an unknown value — a fallback 128K isn't
+    proof the model holds 128K (review on #4122)."""
+    window = resolve_context_window(endpoint_url, model).window
+    if window.source == SOURCE_UNKNOWN:
+        return window.value, False
+    return window.value, True
 
 
 def get_context_info(endpoint_url: str, model: str) -> Tuple[int, str]:
     """Context window and where it came from.
 
-    The source is one of ``override``, ``server``, ``catalog``, ``table`` or
-    ``unknown`` (the ``unknown_context_window`` setting).
+    The source is one of ``override``, ``force_override``, ``server``,
+    ``catalog``, ``table`` or ``unknown`` (the ``unknown_context_window``
+    setting). A per-model value lowered to a reported ceiling carries the
+    ceiling's source.
     """
-    override = _configured_context_window(endpoint_url, model)
-    if override:
-        return override, SOURCE_OVERRIDE
-    ctx, known = _get_context_length_cached(endpoint_url, model)
-    if not known:
-        return ctx, SOURCE_UNKNOWN
-    return ctx, _context_source.get((endpoint_url, model), SOURCE_SERVER)
+    window = resolve_context_window(endpoint_url, model).window
+    return window.value, window.source
 
 
 def auto_context_info(endpoint_url: str, model: str) -> Tuple[int, str]:
     """The window the model gets when no per-model value is pinned ("Auto").
 
-    Like ``get_context_info`` but ignores the per-model override, so a settings
-    panel can show what Auto would use next to the pinned value. The source is
-    ``server``, ``catalog``, ``table`` or ``unknown``.
+    The ceiling from ``resolve_context_window``: like ``get_context_info`` but
+    ignoring the per-model value, so a settings panel can show what Auto would
+    use next to the pinned value. The source is ``force_override``, ``server``,
+    ``catalog``, ``table`` or ``unknown``.
     """
-    ctx, known = _get_context_length_cached(endpoint_url, model)
-    if not known:
-        return ctx, SOURCE_UNKNOWN
-    return ctx, _context_source.get((endpoint_url, model), SOURCE_SERVER)
+    ceiling = _resolve_ceiling(endpoint_url, model)
+    return ceiling.value, ceiling.source
 
 
 def budget_context_for_model(endpoint_url: str, model: str, *, fallback: int = 0) -> int:
@@ -444,6 +589,46 @@ def _model_ctx_from_entry(m: dict) -> Optional[int]:
     return None
 
 
+def _catalog_context_map(payload: object, endpoint_url: str) -> Dict[str, int]:
+    """``{model_id: context window}`` from a fetched ``/models`` payload.
+
+    The vendor's capability reader (``src.model_capability_readers``) is asked
+    first; entries it reports no window for fall back to the common fields in
+    ``_model_ctx_from_entry``.
+    """
+    if not isinstance(payload, dict):
+        return {}
+    out: Dict[str, int] = {}
+    try:
+        from src.model_capability_readers import limits_by_model
+
+        for mid, limits in limits_by_model(payload, base_url=endpoint_url).items():
+            ctx = limits.get("context_tokens") or limits.get("input_tokens")
+            if isinstance(ctx, int) and not isinstance(ctx, bool) and ctx > 0:
+                out[mid] = ctx
+    except Exception as e:
+        logger.debug(f"Capability reader failed for {endpoint_url}: {e}")
+    for m in (payload.get("data") or []):
+        mid = m.get("id") if isinstance(m, dict) else None
+        if not mid or mid in out:
+            continue
+        ctx = _model_ctx_from_entry(m)
+        if ctx:
+            out[mid] = ctx
+    return out
+
+
+def _match_model(catalog: Dict[str, int], model: str) -> Optional[int]:
+    """Exact id first, then the trailing path segment (``openai/gpt-4o`` vs ``gpt-4o``)."""
+    if model in catalog:
+        return catalog[model]
+    base = model.split("/")[-1]
+    for mid, value in catalog.items():
+        if mid.split("/")[-1] == base:
+            return value
+    return None
+
+
 # Per-endpoint cache of the {model_id: context_length} map parsed from a
 # proxy/api catalog. api/proxy endpoints skip the /models download on every
 # lookup because a large catalog is expensive; caching the whole map lets us
@@ -470,27 +655,16 @@ def _proxy_catalog_context(endpoint_url: str, model: str) -> Optional[int]:
             return None
         if not r.is_success:
             return None
-        cat = {}
         try:
-            for m in (r.json().get("data") or []):
-                mid = m.get("id") if isinstance(m, dict) else None
-                ctx = _model_ctx_from_entry(m) if mid else None
-                if mid and ctx:
-                    cat[mid] = ctx
+            cat = _catalog_context_map(r.json(), endpoint_url)
         except Exception as e:
             logger.debug(f"Failed to parse proxy catalog for context length: {e}")
             return None
         _catalog_ctx_cache[endpoint_url] = cat
 
-    if model in cat:
-        return cat[model]
     # Catalog ids may carry a provider prefix (e.g. "openai/gpt-4o") while the
     # session stores the bare id; match on the trailing segment as a fallback.
-    base = model.split("/")[-1]
-    for mid, ctx in cat.items():
-        if mid.split("/")[-1] == base:
-            return ctx
-    return None
+    return _match_model(cat, model)
 
 
 def _query_context_length(endpoint_url: str, model: str) -> Tuple[int, bool]:
@@ -509,29 +683,28 @@ def _query_context_info(endpoint_url: str, model: str) -> Tuple[int, str]:
     report, then the /models entry, then KNOWN_CONTEXT_WINDOWS. A reported
     window always beats the name table, larger or smaller.
 
-    Exception: an endpoint configured as api/proxy uses the table without
-    downloading its (possibly huge) catalog; the catalog is read only for
-    models the table does not cover.
+    An endpoint configured as api/proxy reads its catalog once per endpoint
+    (cached as a whole) rather than once per model, since aggregator catalogs
+    are large; the table applies only to models the catalog does not report.
     """
     known = _lookup_known(model)
     api_ctx = None
     configured_kind = _configured_endpoint_kind(endpoint_url)
 
-    # Large OpenAI-compatible proxies can make /models expensive. If the
-    # endpoint is explicitly configured as API/proxy, prefer known context
-    # metadata (or the default) over downloading the full catalog.
     if configured_kind in ("api", "proxy"):
+        # The catalog first, then the table: a provider that reports a smaller
+        # window than the table (a capped deployment, a provider limit below the
+        # model's native one) gets its reported value. Models missing from the
+        # catalog still use the table, and only unreported, unlisted models get
+        # the unknown setting (issue #4886).
+        api_ctx = _proxy_catalog_context(endpoint_url, model)
+        if api_ctx:
+            if known and api_ctx != known:
+                logger.info(f"Catalog reports {api_ctx} for {model} (table: {known}); using the reported value")
+            return api_ctx, SOURCE_CATALOG
         if known:
             logger.info(f"Using known context window for {model}: {known}")
             return known, SOURCE_TABLE
-        # Not in the known table: read the real window from the catalog (cached
-        # once per endpoint) instead of capping every unknown model at the
-        # default — that under-reported large windows on aggregators like
-        # OpenRouter (issue #4886).
-        api_ctx = _proxy_catalog_context(endpoint_url, model)
-        if api_ctx:
-            logger.info(f"Proxy catalog reports context window for {model}: {api_ctx}")
-            return api_ctx, SOURCE_CATALOG
         return 0, SOURCE_UNKNOWN
 
     # Try llama.cpp /slots endpoint first — reports actual serving context
@@ -580,14 +753,7 @@ def _query_context_info(endpoint_url: str, model: str) -> Tuple[int, str]:
     try:
         r = httpx.get(models_url, timeout=REQUEST_TIMEOUT)
         if r.is_success:
-            data = r.json()
-            models_list = data.get("data") or []
-
-            for m in models_list:
-                mid = m.get("id", "")
-                if mid == model or mid.split("/")[-1] == model.split("/")[-1]:
-                    api_ctx = _model_ctx_from_entry(m)
-                    break
+            api_ctx = _match_model(_catalog_context_map(r.json(), endpoint_url), model)
     except Exception as e:
         logger.debug(f"Failed to query context length for {model}: {e}")
 

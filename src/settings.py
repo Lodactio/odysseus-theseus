@@ -206,6 +206,31 @@ DEFAULT_SETTINGS = {
     # Repeat deliveries (same delivery id or identical body) within this many
     # seconds are ignored. 0 = off.
     "task_webhook_debounce_seconds": 30,
+    # Longest webhook body passed to a task that opted in (characters); 0 off.
+    "task_webhook_payload_max_chars": 16000,
+    # How long a task's pre-run check may run (src/task_precheck.py).
+    "task_precheck_timeout_seconds": 60,
+    # Handoff notes between harnesses (src/harness/handoff.py): share of the
+    # target window, hard token cap, and share kept free for the next turn.
+    "handoff_window_fraction": 0.30,
+    "handoff_max_tokens": 100000,
+    "handoff_reserve_fraction": 0.35,
+    # Fixed limits per model id, used instead of what the provider reports:
+    # {"model": {"context_window": int, "max_output_tokens": int}} or a bare
+    # number for the context window (src/model_context.py).
+    "model_limit_overrides": {},
+    # Let a per-model context window exceed the limit the provider reports.
+    "context_window_unlocked": False,
+    # Per-turn git savepoints of the agent workspace (src/agent_runtime/
+    # savepoints.py). Off by default: the refs live in the user's repository.
+    "workspace_savepoints_enabled": False,
+    "savepoint_max_file_mb": 5,
+    "savepoint_max_total_mb": 200,
+    "savepoint_keep_per_session": 50,
+    "savepoint_git_timeout_seconds": 30,
+    # Database copies taken before a schema migration (core/migrations.py);
+    # 0 turns backups off.
+    "db_migration_backups_keep": 3,
     # Extra directory roots that read_file / write_file may access, in
     # addition to the built-in project data/ and system temp dirs. Each
     # entry is an absolute path. Sensitive subpaths (.ssh, .gnupg, shell

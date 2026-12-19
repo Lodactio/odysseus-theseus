@@ -2568,6 +2568,9 @@ _FORMATTER_HANDLED_KEYS = {
     "response", "results", "session_id", "name", "model", "session_name",
     "success", "path", "action", "title", "doc_id", "version", "applied",
     "error", "output", "images",
+    # MCP result parts for the host and UI (src/mcp_result.py). The model
+    # already gets their text rendering in stdout; ``meta`` is never shown.
+    "structured_content", "resources", "meta", "mcp_ui",
 }
 
 

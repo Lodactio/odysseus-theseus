@@ -932,3 +932,50 @@ def capability_from_endpoint_type(model_type: Any) -> ModelCapability:
             confidence=CONFIDENCE_EXPLICIT,
         )
     return unknown_capability(source=SOURCE_ENDPOINT_CONFIG)
+
+
+# ---------------------------------------------------------------------------
+# Resolved limits (context window, max output)
+# ---------------------------------------------------------------------------
+# A limit is resolved through fixed layers, highest first: the per-model user
+# value, the curated force-override overlay, live discovery (the serving
+# endpoint or its /models catalog, read through the capability readers), the
+# known-model table, and finally the "unknown" setting. The resolver lives in
+# ``src.model_context`` (window) and ``src.model_output_limit`` (max output);
+# these types are the shape it returns.
+
+
+@dataclass(frozen=True)
+class ResolvedLimit:
+    """One resolved number and where it came from."""
+
+    value: int
+    source: str
+    confidence: str = CONFIDENCE_UNKNOWN
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"value": int(self.value), "source": self.source, "confidence": self.confidence}
+
+
+@dataclass(frozen=True)
+class ContextWindowResolution:
+    """The working window (what a request is budgeted for) and the ceiling
+    (what the model supports, without the per-model user value).
+
+    ``requested`` is the per-model user value when one is set. ``clamped`` is
+    True when that value was above a reported or curated ceiling and was lowered
+    to it; the window then carries the ceiling's source.
+    """
+
+    window: ResolvedLimit
+    ceiling: ResolvedLimit
+    requested: int | None = None
+    clamped: bool = False
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "window": self.window.to_dict(),
+            "ceiling": self.ceiling.to_dict(),
+            "requested": self.requested,
+            "clamped": self.clamped,
+        }

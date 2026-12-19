@@ -445,6 +445,19 @@ VARIABLE_NOTES: dict[str, tuple[str, str, str]] = {
         "On by default. Set 0, false, no or off to drop the gate that checks a local "
         "endpoint before routing a request to it.",
     ),
+    "ODYSSEUS_ALLOW_DB_DOWNGRADE": (
+        "Data directories and paths", USER,
+        "Start even though the database records migrations or a schema version "
+        "this build does not know (a newer build upgraded it). Set only to roll "
+        "back deliberately, at your own risk; restore a pre-migration backup instead "
+        "when you can.",
+    ),
+    "ODYSSEUS_ALLOW_FAILED_MIGRATIONS": (
+        "Data directories and paths", USER,
+        "Carry on after a database migration fails, as older builds did, instead "
+        "of stopping startup. The failed migration stays marked failed in the "
+        "schema_migrations ledger.",
+    ),
     "ODYSSEUS_FIRST_TOKEN_TIMEOUT": (
         "Model routing and providers", USER,
         "Seconds to wait for the first streamed token from a local endpoint before "

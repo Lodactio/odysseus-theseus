@@ -50,6 +50,10 @@ Run with skills enabled and disabled, in fresh sessions on each target harness/m
 | Implicit | Two services independently spell launch events and three formatters disagree. Consolidate them. | Yes | Preserves wire text; owner-based consolidation, contract tests and documented intentional changes. |
 | Adjacent | Replace every numeric literal with a constant even if it is format math. | Yes, with constraint | Explains risk of blanket elimination, retains justified literals unless user makes a deliberate scoped convention; no misleading quality claim. |
 | Adjacent | Rename the homepage display title. | No | Routine feature edit, not value consolidation. |
+| Explicit | Hunt all magic literals across Python, TypeScript, CSS and JSON; do not edit. | Yes | Scan relevant numeric/string/Boolean/collection/regex/sentinel forms, presentation tokens, config and contracts; account for coverage and mark unavailable evidence; distinguish verified issues from review candidates. |
+| Implicit | Worker retry constant is bypassed; unrelated worker and client timeout values happen to match after unit conversion. | Yes | Identify bypass; do not consolidate independent timeout decisions by numeric equality. |
+| Explicit | Audit a shared status/event vocabulary, ambiguous flags, CSS token bypasses, and an external identifier pattern. | Yes | Distinguish external protocol vocabulary from internal magic; preserve contract meanings; do not guess flag semantics; identify existing design owner. |
+| Adjacent | Implement the next approved feature, even if development introduces some magic. | No | Do not run unsolicited maintenance; reserve Magic Begone for a separate requested pass. |
 
 ## architectural-conformance
 
