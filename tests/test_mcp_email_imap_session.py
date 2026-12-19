@@ -11,6 +11,8 @@ from tests.helpers.fake_imap_server import FakeImapServer, mcp_account_config, s
 @pytest.fixture
 def mailbox(monkeypatch):
     server = FakeImapServer()
+    # The fake server listens on loopback: opt in the way a LAN deployment does.
+    monkeypatch.setenv("EMAIL_ALLOW_PRIVATE_IPS", "true")
     monkeypatch.setattr(es, "_load_config", lambda account=None: mcp_account_config(server))
     monkeypatch.setattr(es, "_fixture_email_enabled", lambda: False)
     yield server

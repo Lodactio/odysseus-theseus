@@ -218,6 +218,7 @@ Everything below is merged on `dev`. Upstream features are unchanged unless list
 
 **Built-in app fixes, batch 6b: shared IMAP layer**
 - Mail connections go through one shared module built on the IMAPClient library. The agent's email tools now connect through the same address-checked, certificate-verified connection as the web app, and fall back to copy-and-delete on servers without MOVE.
+- The agent's email tools follow the web app's private-address rule for reading and sending: in a multi-user install, only admins can point them at private or local mail servers unless `EMAIL_ALLOW_PRIVATE_IPS=true` is set.
 
 **Built-in app fixes, batch 6c: all mail code on the shared IMAP layer**
 - Every mail command in the web app, background pollers and daily brief now goes through the shared IMAP layer and uses UIDs rather than sequence numbers. AI reply context no longer quotes back the email being answered, and signing a PDF that came from an email fills in the reply headers from the right message in multi-user setups.
@@ -234,6 +235,7 @@ Everything below is merged on `dev`. Upstream features are unchanged unless list
 - `api_call` and `app_api` count as admin calls, so after untrusted content they ask for approval on every call, including reads.
 - Note tag filters ignore ASCII case on SQLite, so `label=Work` also matches `work`.
 - A built-in scheduled task that you delete comes back at the next restart rather than on the next page load.
+- Multi-user installs whose non-admin users read mail through a mail server on the local network need `EMAIL_ALLOW_PRIVATE_IPS=true` for the agent's email tools, as the web app already required.
 - Deleted notes go to a Trash and are purged after 30 days rather than deleted at once. Set `note_trash_retention_days` to 0 for the old behaviour.
 - Existing weekly and daily scheduled tasks keep their old UTC timing until you edit and save them; after that they run in your browser's time zone, which can move their next run.
 

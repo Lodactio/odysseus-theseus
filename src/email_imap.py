@@ -28,6 +28,7 @@ passes the server's own wire names, which are already modified UTF-7.
 from __future__ import annotations
 
 import imaplib
+import smtplib
 import os
 import re
 import socket
@@ -52,7 +53,7 @@ SECURITY_PLAIN = "plain"
 __all__ = [
     "IMAPS_PORT", "IMAP_MAX_LINE_BYTES", "IMAPClientError",
     "PolicyIMAP4", "PolicyIMAP4_SSL", "ImapSession",
-    "mail_private_blocked", "default_ssl_context", "security_mode",
+    "mail_private_blocked", "PolicySMTP", "PolicySMTP_SSL", "default_ssl_context", "security_mode",
     "open_imap4", "authenticate", "connect", "xoauth2_bytes",
 ]
 
@@ -77,6 +78,41 @@ def mail_private_blocked(owner: str | None) -> bool:
     from src.tool_security import owner_is_admin_or_single_user
 
     return not owner_is_admin_or_single_user((owner or "").strip() or None)
+
+
+class PolicySMTP(smtplib.SMTP):
+    """SMTP whose socket comes from connect_outbound_tcp (see PolicyIMAP4)."""
+
+    def __init__(self, host="", port=0, *, block_private: bool, **kwargs):
+        self._block_private = block_private
+        super().__init__(host, port, **kwargs)
+
+    def _get_socket(self, host, port, timeout):
+        if timeout is not None and not timeout:
+            raise ValueError("Non-blocking socket (timeout=0) is not supported")
+        return connect_outbound_tcp(
+            host, port, timeout=timeout, block_private=self._block_private,
+            source_address=self.source_address,
+        )
+
+    def starttls(self, *, context=None):
+        if context is None:
+            context = default_ssl_context()
+        return super().starttls(context=context)
+
+
+class PolicySMTP_SSL(smtplib.SMTP_SSL):
+    """SMTP_SSL over a policy-checked socket; TLS SNI/verification use the hostname."""
+
+    def __init__(self, host="", port=0, *, block_private: bool, **kwargs):
+        self._block_private = block_private
+        if kwargs.get("context") is None:
+            kwargs["context"] = default_ssl_context()
+        super().__init__(host, port, **kwargs)
+
+    def _get_socket(self, host, port, timeout):
+        sock = PolicySMTP._get_socket(self, host, port, timeout)
+        return self.context.wrap_socket(sock, server_hostname=self._host)
 
 
 def socket_timeout(timeout):

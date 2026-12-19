@@ -24,6 +24,8 @@ def mailbox(monkeypatch):
         server.add_folder("Sent Items")
         server.add_folder("[Gmail]/All Mail", flags=("\\All",))
         server.add_folder("Trash", flags=("\\Trash",))
+        # The fake server listens on loopback: opt in the way a LAN deployment does.
+        monkeypatch.setenv("EMAIL_ALLOW_PRIVATE_IPS", "true")
         monkeypatch.setattr(es, "_load_config", lambda account=None: mcp_account_config(server))
         made.append(server)
         return server
