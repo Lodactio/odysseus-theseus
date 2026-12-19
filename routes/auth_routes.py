@@ -1477,6 +1477,11 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
             "task_retry_base_seconds": (1, 86400),
             "task_retry_max_seconds": (1, 86400),
             "task_run_retention_days": (0, 36_500),  # 0 = keep forever
+            "webhook_delivery_timeout_seconds": (1, 300),
+            "webhook_retry_max_attempts": (0, 10),  # 0 = no retries
+            "webhook_retry_base_seconds": (1, 3600),
+            "webhook_retry_max_seconds": (1, 86400),
+            "webhook_delivery_log_max": (0, 1000),  # 0 = no log
             "scheduled_research_max_rounds": (1, 20),
             "note_versions_max": (1, 10_000),
             "note_versions_max_chars": (1, 1_000_000_000),

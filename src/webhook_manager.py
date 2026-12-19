@@ -8,6 +8,8 @@ import json
 import logging
 import re
 import ssl
+import time
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Optional
 from urllib.parse import urlparse
@@ -16,6 +18,8 @@ import httpcore
 import httpx
 
 from src.database import SessionLocal, Webhook
+from src.task_retry import TaskRetryStrategy
+from src.webhook_signing import new_message_id, signature_headers
 
 logger = logging.getLogger(__name__)
 
@@ -40,9 +44,106 @@ _PRIVATE_NETWORKS = [
 ]
 
 
+# Security guards, not tuning: they stay constants.
 _MAX_URL_CHARS = 2048
 _MAX_ERROR_CHARS = 200
-_DELIVERY_TIMEOUT_SECONDS = 10
+
+# Delivery tuning lives in the settings registry (src/settings.py, documented
+# in docs/theseus/CONFIGURATION.md). Values read from settings are clamped to
+# these ranges, matching the PUT /api/settings validation.
+TIMEOUT_KEY = "webhook_delivery_timeout_seconds"
+RETRY_MAX_ATTEMPTS_KEY = "webhook_retry_max_attempts"
+RETRY_BASE_SECONDS_KEY = "webhook_retry_base_seconds"
+RETRY_MAX_SECONDS_KEY = "webhook_retry_max_seconds"
+LOG_MAX_KEY = "webhook_delivery_log_max"
+
+_SETTING_RANGES = {
+    TIMEOUT_KEY: (10, 1, 300),
+    RETRY_MAX_ATTEMPTS_KEY: (3, 0, 10),
+    RETRY_BASE_SECONDS_KEY: (5, 1, 3600),
+    RETRY_MAX_SECONDS_KEY: (300, 1, 86400),
+    LOG_MAX_KEY: (20, 0, 1000),
+}
+
+
+def _int_setting(settings: dict, key: str) -> int:
+    default, lo, hi = _SETTING_RANGES[key]
+    try:
+        value = int(settings.get(key, default))
+    except (TypeError, ValueError):
+        value = default
+    return max(lo, min(value, hi))
+
+
+def _load_settings() -> dict:
+    try:
+        from src.settings import load_settings
+        return load_settings()
+    except Exception:
+        return {}
+
+
+@dataclass(frozen=True)
+class DeliveryPolicy:
+    """Per-delivery settings, read once when a message is first sent."""
+
+    timeout_seconds: int
+    retry: TaskRetryStrategy
+    log_max: int
+
+
+class RetryableStatus(Exception):
+    """A response whose status is worth retrying (5xx or 429)."""
+
+    def __init__(self, status_code: int, retry_after: Optional[float] = None):
+        super().__init__(f"HTTP {status_code}")
+        self.status_code = status_code
+        self.retry_after = retry_after
+
+
+def is_retryable_delivery_error(error: BaseException) -> bool:
+    """A 5xx/429 response, a timeout or a dropped/refused connection.
+
+    Any other 4xx, a URL that fails the address check and unexpected errors
+    are final.
+    """
+    return isinstance(error, (
+        RetryableStatus,
+        httpx.TimeoutException,
+        httpx.NetworkError,
+        httpx.RemoteProtocolError,
+    ))
+
+
+def delivery_policy(settings: Optional[dict] = None) -> DeliveryPolicy:
+    settings = _load_settings() if settings is None else settings
+    return DeliveryPolicy(
+        timeout_seconds=_int_setting(settings, TIMEOUT_KEY),
+        retry=TaskRetryStrategy(
+            max_attempts=_int_setting(settings, RETRY_MAX_ATTEMPTS_KEY),
+            base_seconds=_int_setting(settings, RETRY_BASE_SECONDS_KEY),
+            max_seconds=_int_setting(settings, RETRY_MAX_SECONDS_KEY),
+            retryable=is_retryable_delivery_error,
+        ),
+        log_max=_int_setting(settings, LOG_MAX_KEY),
+    )
+
+
+def delivery_timeout_seconds() -> int:
+    """The ``webhook_delivery_timeout_seconds`` setting, clamped."""
+    return _int_setting(_load_settings(), TIMEOUT_KEY)
+
+
+def _retry_after_seconds(resp) -> Optional[float]:
+    """A numeric ``Retry-After`` header, or None (HTTP dates are ignored)."""
+    headers = getattr(resp, "headers", None)
+    if not headers:
+        return None
+    try:
+        value = float(headers.get("retry-after"))
+    except (TypeError, ValueError):
+        return None
+    return value if value >= 0 else None
 
 
 def _utcnow() -> datetime:
@@ -355,6 +456,21 @@ def webhook_receives_event(hook_owner: Optional[str], event_owner: Optional[str]
     return (normalize_owner(hook_owner) or primary_admin) == (event_owner or primary_admin)
 
 
+def caller_may_view_hook(hook_owner: Optional[str], caller: Optional[str]) -> bool:
+    """Whether *caller* may read a hook's delivery log.
+
+    The same ownership as event routing (:func:`webhook_receives_event`): a
+    caller sees the hooks that would receive their own events. With login on,
+    an unidentified caller sees nothing.
+    """
+    from src.owner_identity import auth_disabled, normalize_owner
+    if auth_disabled():
+        return True
+    if not normalize_owner(caller):
+        return False
+    return webhook_receives_event(hook_owner, caller, _primary_admin())
+
+
 class WebhookManager:
     def __init__(self, api_key_manager=None):
         # No shared client: each delivery builds a short-lived client whose
@@ -430,7 +546,10 @@ class WebhookManager:
     async def deliver_test(self, webhook_id: str, url: str, encrypted_secret: Optional[str]):
         """Public method for the test-webhook route."""
         decrypted = self._decrypt_secret(encrypted_secret)
-        await self._deliver(webhook_id, url, decrypted, "webhook.test", {"message": "Test ping from Odysseus"})
+        # Not retried: the route awaits this, and the result (last status,
+        # delivery log) should be there when the button's request returns.
+        await self._deliver(webhook_id, url, decrypted, "webhook.test",
+                            {"message": "Test ping from Odysseus"}, retry=False)
 
     async def _send_request(self, url: str, body: str, headers: dict,
                             ip: ipaddress._BaseAddress) -> httpx.Response:
@@ -441,55 +560,171 @@ class WebhookManager:
         """
         transport = _PinnedAsyncTransport(ip)
         async with httpx.AsyncClient(
-            timeout=_DELIVERY_TIMEOUT_SECONDS, follow_redirects=False, transport=transport,
+            timeout=delivery_timeout_seconds(), follow_redirects=False, transport=transport,
         ) as client:
             return await client.post(url, content=body, headers=headers)
 
-    async def _deliver(self, webhook_id: str, url: str, secret: Optional[str], event: str, payload: dict):
-        """Internal delivery. Never call directly from outside this class (use deliver_test)."""
-        # Re-validate URL at delivery time in case DB was tampered with, and
-        # capture the exact IPs that passed the check so the connect can be
-        # pinned to one of them (closes the DNS-rebinding TOCTOU: the check
-        # below and the socket connect no longer resolve independently).
-        try:
-            validate_webhook_url(url)
-            pinned_ips = _validated_public_ips(url)
-        except ValueError as e:
-            logger.warning(f"Webhook {webhook_id} has invalid URL, skipping: {e}")
-            return
+    async def _sleep(self, seconds: float) -> None:
+        """Wait before a retry. Seam for tests."""
+        await asyncio.sleep(seconds)
 
-        body = json.dumps({"event": event, "timestamp": _utcnow().isoformat(), "data": payload})
+    @staticmethod
+    def _now_unix() -> int:
+        return int(time.time())
+
+    @staticmethod
+    def _build_headers(event: str, secret: Optional[str], body: str,
+                       msg_id: str, timestamp: int) -> dict:
         headers = {
             "Content-Type": "application/json",
             "X-Odysseus-Event": event,
             "User-Agent": "Odysseus-Webhook/1.0",
         }
+        # Standard Webhooks: the id is the message's, the timestamp and
+        # signature are the attempt's (src/webhook_signing.py).
+        headers.update(signature_headers(secret, msg_id, timestamp, body))
         if secret:
+            # Deprecated legacy header, kept unchanged for existing receivers:
+            # hex HMAC-SHA256 of the body alone (no timestamp, so replayable).
             sig = hmac.new(secret.encode(), body.encode(), hashlib.sha256).hexdigest()
             headers["X-Odysseus-Signature"] = sig
+        return headers
 
+    @staticmethod
+    def _record_attempt(db, webhook_id: str, msg_id: str, event: str, attempt: int,
+                        status_code: Optional[int], error: Optional[str],
+                        duration_ms: Optional[int], will_retry: bool, keep: int) -> None:
+        """Add one delivery log row and prune the hook's log to *keep* rows.
+
+        Best effort: a logging failure never affects the delivery itself.
+        """
+        if keep <= 0:
+            return
+        try:
+            # Imported here: several tests stub src.database with only Webhook.
+            from sqlalchemy import select
+            from src.database import WebhookDelivery
+            db.add(WebhookDelivery(
+                webhook_id=webhook_id, message_id=msg_id, event=event,
+                attempt=attempt, status_code=status_code, error=error,
+                duration_ms=duration_ms, will_retry=will_retry,
+                created_at=_utcnow(),
+            ))
+            db.flush()
+            newest = (
+                select(WebhookDelivery.id)
+                .where(WebhookDelivery.webhook_id == webhook_id)
+                .order_by(WebhookDelivery.id.desc())
+                .limit(keep)
+            )
+            db.query(WebhookDelivery).filter(
+                WebhookDelivery.webhook_id == webhook_id,
+                ~WebhookDelivery.id.in_(newest),
+            ).delete(synchronize_session=False)
+            db.commit()
+        except Exception:
+            logger.debug("Could not record webhook delivery for %s", webhook_id, exc_info=True)
+            try:
+                db.rollback()
+            except Exception:
+                pass
+
+    @staticmethod
+    def _hook_still_active(webhook_id: str) -> bool:
+        """Retries stop once a hook is deleted or turned off."""
         db = SessionLocal()
         try:
-            resp = await self._send_request(url, body, headers, pinned_ips[0])
-            db.query(Webhook).filter(Webhook.id == webhook_id).update({
-                "last_triggered_at": _utcnow(),
-                "last_status_code": resp.status_code,
-                "last_error": None,
-            })
-            db.commit()
-        except Exception as e:
-            logger.warning(f"Webhook delivery failed for {webhook_id}")
-            try:
-                db.query(Webhook).filter(Webhook.id == webhook_id).update({
-                    "last_triggered_at": _utcnow(),
-                    "last_status_code": None,
-                    "last_error": sanitize_error(str(e)),
-                })
-                db.commit()
-            except Exception:
-                db.rollback()
+            wh = db.query(Webhook).filter(Webhook.id == webhook_id).first()
+            return bool(wh is not None and wh.is_active)
+        except Exception:
+            return False
         finally:
             db.close()
+
+    async def _deliver(self, webhook_id: str, url: str, secret: Optional[str], event: str,
+                       payload: dict, *, retry: bool = True):
+        """Internal delivery. Never call directly from outside this class (use deliver_test).
+
+        Retries a 5xx, 429, timeout or connection error with exponential
+        backoff and jitter (``webhook_retry_*`` settings). It runs inside the
+        background task ``fire`` spawned, so waiting never blocks the caller.
+        Every attempt repeats the full SSRF check and pins its own IP.
+        """
+        policy = delivery_policy()
+        body = json.dumps({"event": event, "timestamp": _utcnow().isoformat(), "data": payload})
+        msg_id = new_message_id()
+        attempt = 1
+        while True:
+            # Re-validate URL at delivery time in case DB was tampered with, and
+            # capture the exact IPs that passed the check so the connect can be
+            # pinned to one of them (closes the DNS-rebinding TOCTOU: the check
+            # below and the socket connect no longer resolve independently).
+            try:
+                validate_webhook_url(url)
+                pinned_ips = _validated_public_ips(url)
+            except ValueError as e:
+                logger.warning(f"Webhook {webhook_id} has invalid URL, skipping: {e}")
+                db = SessionLocal()
+                try:
+                    self._record_attempt(db, webhook_id, msg_id, event, attempt, None,
+                                         sanitize_error(f"URL rejected: {e}"), None, False,
+                                         policy.log_max)
+                finally:
+                    db.close()
+                return
+
+            headers = self._build_headers(event, secret, body, msg_id, self._now_unix())
+            failure: Optional[BaseException] = None
+            status_code: Optional[int] = None
+            error: Optional[str] = None
+            retry_after: Optional[float] = None
+            started = time.monotonic()
+            db = SessionLocal()
+            try:
+                try:
+                    resp = await self._send_request(url, body, headers, pinned_ips[0])
+                    status_code = resp.status_code
+                    db.query(Webhook).filter(Webhook.id == webhook_id).update({
+                        "last_triggered_at": _utcnow(),
+                        "last_status_code": resp.status_code,
+                        "last_error": None,
+                    })
+                    db.commit()
+                    if status_code >= 500 or status_code == 429:
+                        retry_after = _retry_after_seconds(resp)
+                        failure = RetryableStatus(status_code, retry_after)
+                except Exception as e:
+                    logger.warning(f"Webhook delivery failed for {webhook_id}")
+                    failure = e
+                    error = sanitize_error(str(e) or type(e).__name__)
+                    try:
+                        db.query(Webhook).filter(Webhook.id == webhook_id).update({
+                            "last_triggered_at": _utcnow(),
+                            "last_status_code": None,
+                            "last_error": error,
+                        })
+                        db.commit()
+                    except Exception:
+                        db.rollback()
+
+                delay = None
+                if retry and failure is not None:
+                    delay = policy.retry.retry_in(failure, attempt)
+                    if delay is not None and retry_after is not None:
+                        cap = float(max(policy.retry.base_seconds, policy.retry.max_seconds))
+                        delay = max(delay, min(retry_after, cap))
+                duration_ms = int((time.monotonic() - started) * 1000)
+                self._record_attempt(db, webhook_id, msg_id, event, attempt, status_code,
+                                     error, duration_ms, delay is not None, policy.log_max)
+            finally:
+                db.close()
+
+            if delay is None:
+                return
+            await self._sleep(delay)
+            if not self._hook_still_active(webhook_id):
+                return
+            attempt += 1
 
     async def close(self):
         # Delivery clients are per-request and closed via their async context

@@ -152,8 +152,8 @@ This spec owns the cross-integration framing and agent/token/webhook surfaces. D
 - 503 from Codex borrowed routes means the domain route surface is unavailable.
 - Missing or corrupt `data/integrations.json` loads as an empty list; non-object rows are ignored.
 - Plaintext generic integration API keys migrate to encrypted storage on load.
-- Webhook delivery has no retry/backoff queue; the persisted state is last status or sanitized last error.
-- Webhook URLs are validated at create and delivery time, redirects are disabled, and delivery connects to the IP set validated immediately before the request.
+- Webhook delivery retries a 5xx, 429, timeout or connection error in the background with exponential backoff and jitter (`webhook_retry_*` settings); other 4xx are final. The hook row keeps the last status or sanitized last error, and `webhook_deliveries` keeps the newest `webhook_delivery_log_max` attempts per hook (`GET /api/webhooks/{id}/deliveries`, admin and owner only).
+- Webhook URLs are validated at create time and before every delivery attempt, redirects are disabled, and delivery connects to the IP set validated immediately before the request.
 - Companion LAN detection is best-effort and falls back to local host/port defaults unless a valid `COMPANION_BASE_URL` is configured.
 - `ODYSSEUS_URL` must be reachable from the external coding agent; no Docker/native URL rewrite is performed.
 
@@ -163,7 +163,7 @@ This spec owns the cross-integration framing and agent/token/webhook surfaces. D
 - Codex/Claude plugin zips must not expose secrets beyond source instructions and helper files.
 - Webhook list responses expose `has_secret`, not the secret value.
 - Webhook secrets are encrypted when an API key manager is available; plaintext fallback is legacy/degraded behavior.
-- Outgoing webhook signatures use `X-Odysseus-Signature`.
+- Outgoing webhooks are signed per the Standard Webhooks spec (`webhook-id`, `webhook-timestamp`, `webhook-signature`; `src/webhook_signing.py`). The legacy body-only `X-Odysseus-Signature` is still sent and is deprecated.
 - Generic integration API keys are encrypted at rest and masked in API responses.
 - Generic integration base URLs are admin-configured and not the same public-only policy as webhook URLs.
 - `api_call` output and remote integration responses are untrusted model context.

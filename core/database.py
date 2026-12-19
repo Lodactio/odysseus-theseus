@@ -798,6 +798,25 @@ class Webhook(TimestampMixin, Base):
     last_error = Column(String, nullable=True)
 
 
+class WebhookDelivery(Base):
+    """One delivery attempt of an outgoing webhook (src/webhook_manager.py).
+
+    Only the newest ``webhook_delivery_log_max`` rows per hook are kept.
+    """
+    __tablename__ = "webhook_deliveries"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    webhook_id = Column(String, nullable=False, index=True)
+    message_id = Column(String, nullable=False)  # the webhook-id header
+    event = Column(String, nullable=False)
+    attempt = Column(Integer, nullable=False)  # 1 = first try
+    status_code = Column(Integer, nullable=True)
+    error = Column(String, nullable=True)  # sanitized, capped snippet
+    duration_ms = Column(Integer, nullable=True)
+    will_retry = Column(Boolean, default=False)
+    created_at = Column(DateTime, nullable=False)
+
+
 class UserTool(TimestampMixin, Base):
     """User-created sandboxed mini-apps/tools."""
     __tablename__ = "user_tools"
@@ -3165,6 +3184,15 @@ def _migrate_add_task_run_retry_columns():
             conn.execute(text(f"ALTER TABLE task_runs ADD COLUMN retry_at {column_type}"))
 
 
+def _migrate_add_webhook_deliveries_table():
+    """Create the outgoing-webhook delivery log (and its index) if missing.
+
+    ``create_all`` normally makes it already; this keeps the step explicit and
+    idempotent for databases whose metadata pass was skipped or partial.
+    """
+    WebhookDelivery.__table__.create(bind=engine, checkfirst=True)
+
+
 def init_db():
     """
     Initialize the database by creating all tables.
@@ -3258,6 +3286,7 @@ def init_db():
     _migrate_add_task_timezone_column()
     _migrate_add_task_run_slot_column()
     _migrate_add_task_run_retry_columns()
+    _migrate_add_webhook_deliveries_table()
     _migrate_add_disabled_tools()
     _migrate_add_mcp_oauth_tokens_column()
     _migrate_add_task_v2_columns()

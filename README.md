@@ -228,7 +228,13 @@ Everything below is merged on `dev`. Upstream features are unchanged unless list
 - Mail list refreshes are incremental. Using the folder's UIDNEXT, message count and, when the server supports it, CONDSTORE modification sequences, an unchanged folder refreshes without downloading anything, and flag changes and deletions made in other mail clients are picked up.
 - The reader fetches only the body parts it shows, and attachment downloads fetch only that attachment, so a body placed after a large attachment is no longer cut off.
 
+**Outgoing webhooks: signatures, retries and a delivery log**
+- Outgoing webhooks are signed per the Standard Webhooks spec (`webhook-id`, `webhook-timestamp`, `webhook-signature`), so receivers can reject replays and duplicates. The old `X-Odysseus-Signature` header is still sent but is deprecated.
+- Failed deliveries (server error, rate limit, timeout or lost connection) are retried in the background with a doubling, jittered delay (`webhook_retry_max_attempts`, default 3; 0 turns it off). The delivery timeout is `webhook_delivery_timeout_seconds`.
+- Each hook keeps its last 20 delivery attempts (`webhook_delivery_log_max`), readable by its owner at `GET /api/webhooks/{id}/deliveries`. There is no view for it in the app yet.
+
 **Behaviour changes to know when switching from upstream**
+- A webhook delivery that gets a server error, rate limit or timeout is sent again up to three times by default, so a receiver can see one message more than once (with the same `webhook-id`). Set `webhook_retry_max_attempts` to 0 for the old single attempt.
 - The fallback context window for models that report none is 32,768 tokens instead of 128,000. Raise "Context window when unknown" in Settings if your unreported models are larger.
 - Short calls and agent runs get more output room than before.
 - The agent can no longer read `.pem`, `.key` (including Keynote files) or `.npmrc` files inside projects.

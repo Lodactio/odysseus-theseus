@@ -254,6 +254,16 @@ DEFAULT_SETTINGS = {
     # Finished task runs older than this many days are deleted, except each
     # task's latest run (0 = keep forever).
     "task_run_retention_days": 90,
+    # Outgoing webhooks (src/webhook_manager.py): seconds one delivery attempt
+    # may take, retries after the first attempt for a 5xx, 429, timeout or
+    # connection error (0 = off), the first retry delay in seconds (doubling
+    # each retry, with jitter), the cap on one delay, and how many delivery
+    # log rows each hook keeps (0 = no log).
+    "webhook_delivery_timeout_seconds": 10,
+    "webhook_retry_max_attempts": 3,
+    "webhook_retry_base_seconds": 5,
+    "webhook_retry_max_seconds": 300,
+    "webhook_delivery_log_max": 20,
     # Research rounds of a scheduled research task (1 to 20).
     "scheduled_research_max_rounds": 8,
     # Note version history (core/note_versions.py): most versions and stored

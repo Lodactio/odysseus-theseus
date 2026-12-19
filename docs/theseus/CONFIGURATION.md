@@ -18,6 +18,7 @@ Every setting below is stored in `data/settings.json`, defaults to the value sho
 - [Note reminders](#note-reminders)
 - [Scheduled task catch-up](#scheduled-task-catch-up)
 - [Scheduled task runs](#scheduled-task-runs)
+- [Outgoing webhooks](#outgoing-webhooks)
 - [Note version history](#note-version-history)
 - [Document conversion](#document-conversion)
 
@@ -168,6 +169,20 @@ No Settings row yet: change it in `data/settings.json` or through `PUT /api/sett
 | `task_run_retention_days` | 90 | Finished task runs older than this many days are deleted from the history, checked once an hour (0 to 36500). Each task's latest run, and queued or running runs, are always kept. 0 keeps every run forever, as before this setting existed. |
 
 A run that is deferred (for example the skill audit when its model is busy) now stays in the history as a skipped "Deferred — …" entry instead of disappearing.
+
+## Outgoing webhooks
+
+No Settings row yet: change it in `data/settings.json` or through `PUT /api/settings`. Settings are read when a message is first sent, so a change applies to the next event.
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| `webhook_delivery_timeout_seconds` | 10 | How long one delivery attempt may take, in seconds (1 to 300). It used to be a fixed 10 seconds. |
+| `webhook_retry_max_attempts` | 3 | How many times a failed delivery is tried again after the first attempt (0 to 10; 0 turns retries off, as before this setting existed). Only a server error (HTTP 5xx), a rate limit (HTTP 429), a timeout or a refused or dropped connection is retried; any other 4xx and a URL that fails the private-address check are final. Retries wait in the background, so the chat or task that sent the event is never held up. They stop if the hook is turned off or deleted. Test pings from the webhook settings are never retried. |
+| `webhook_retry_base_seconds` | 5 | Wait before the first retry, in seconds (1 to 3600). Each further retry waits twice as long, give or take 25 % at random. A numeric `Retry-After` header on a 429 or 5xx response is honoured when it is longer, up to `webhook_retry_max_seconds`. |
+| `webhook_retry_max_seconds` | 300 | Longest wait before one retry, in seconds (1 to 86400). |
+| `webhook_delivery_log_max` | 20 | How many delivery attempts each hook keeps in its log (0 to 1000; 0 keeps none). `GET /api/webhooks/{id}/deliveries` lists them newest first: status code, attempt, error snippet, duration, time and `webhook-id`. Only an admin who owns the hook can read it. |
+
+Every delivery is signed the [Standard Webhooks](https://www.standardwebhooks.com/) way when the hook has a secret: `webhook-id` (the same on every retry of one message, so receivers can drop duplicates), `webhook-timestamp` (the attempt's unix time) and `webhook-signature: v1,<base64 HMAC-SHA256 of "{id}.{timestamp}.{body}">`. Receivers should reject timestamps more than five minutes from their clock. A secret that starts with `whsec_` is base64 after the prefix and the decoded bytes are the key, as in the specification. Any other secret, including every secret created before this change, is used as its UTF-8 bytes: with the `standardwebhooks` library, pass `secret.encode()` (bytes), not the string, because the library base64-decodes a string. The old `X-Odysseus-Signature` header (hex HMAC-SHA256 of the body alone, which can be replayed) is still sent unchanged but is deprecated; switch receivers to `webhook-signature`.
 
 ## Note version history
 
