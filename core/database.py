@@ -2830,6 +2830,59 @@ class NoteCompletion(Base):
     tasks         = Column(Text, nullable=False, default="[]")
 
 
+class ReminderDelivery(Base):
+    """One delivered (or being delivered) reminder occurrence: the receipt.
+
+    Written by src.reminders.receipts for every provider that schedules
+    through the shared reminder service (calendar events, email reply
+    reminders). The unique key on (owner, source, source_id, occurrence_key)
+    makes a second send of the same occurrence impossible, from a second
+    process or a second scan. `status` is `sending` while a delivery is in
+    flight and `sent` once it went out; a failed send removes its row so the
+    next scan retries.
+    """
+    __tablename__ = "reminder_deliveries"
+    __table_args__ = (
+        Index("ux_reminder_deliveries_occurrence", "owner", "source", "source_id", "occurrence_key", unique=True),
+    )
+
+    id             = Column(Integer, primary_key=True, autoincrement=True)
+    owner          = Column(String, nullable=False, default="")
+    source         = Column(String, nullable=False)
+    source_id      = Column(String, nullable=False)
+    occurrence_key = Column(String, nullable=False)
+    channel        = Column(String, nullable=True)
+    status         = Column(String, nullable=False, default="sending")
+    created_at     = Column(DateTime, default=utcnow_naive, nullable=False, index=True)
+    delivered_at   = Column(DateTime, nullable=True)
+
+
+class EmailReplyReminder(Base):
+    """A "remind me to reply" set on one email message.
+
+    Owned by the mail app (src/email_reply_reminders.py): the reminder lives
+    with the message it is about, not in a note. `remind_at` is UTC. The
+    shared reminder service delivers it once; `done_at` is set then, or when
+    the owner clears it, and a message already answered by then is not
+    reminded about.
+    """
+    __tablename__ = "email_reply_reminders"
+
+    id         = Column(String, primary_key=True)
+    owner      = Column(String, nullable=False, default="", index=True)
+    account_id = Column(String, nullable=True)
+    folder     = Column(String, nullable=False, default="INBOX")
+    uid        = Column(String, nullable=True)
+    message_id = Column(String, nullable=True, index=True)
+    subject    = Column(String, nullable=False, default="")
+    sender     = Column(String, nullable=False, default="")
+    text       = Column(Text, nullable=True)
+    remind_at  = Column(DateTime, nullable=False, index=True)
+    created_at = Column(DateTime, default=utcnow_naive, nullable=False)
+    done_at    = Column(DateTime, nullable=True, index=True)
+    outcome    = Column(String, nullable=True)  # delivered | answered | cleared
+
+
 class CalendarCal(TimestampMixin, Base):
     """A calendar (e.g. 'Personal', 'TimeTree')."""
     __tablename__ = "calendars"
@@ -3371,6 +3424,7 @@ def init_db():
     _migrate_add_contact_usage_table()
     _migrate_add_note_deleted_at()
     _migrate_add_calendar_reminder_link()
+    _migrate_calendar_reminder_notes()
     _migrate_chat_messages_fts()
     _migrate_notes_fts()
     _migrate_encrypt_email_passwords()
@@ -3511,6 +3565,94 @@ def _migrate_add_note_deleted_at():
                 conn.execute(text("CREATE INDEX IF NOT EXISTS ix_notes_deleted_at ON notes (deleted_at)"))
     except Exception as e:
         logging.getLogger(__name__).warning(f"notes deleted_at migration failed: {e}")
+
+
+def _migrate_calendar_reminder_notes():
+    """Move calendar reminders off notes, onto their events.
+
+    Calendar reminders used to be note rows (`source=calendar`, `calendar`
+    tag) the calendar wrote for each event; the shared reminder service now
+    reminds from the event's own `reminder_minutes`. For each such note:
+
+    * untouched (its generated title, one task line and nothing else, never
+      edited, never shared): its offset becomes the event's reminder when the
+      event has none, and the note is removed with its versions and
+      completion rounds;
+    * edited by hand, or its event cannot be found: kept as an ordinary note
+      (`source` becomes `note`, the event link is dropped), still reminding
+      on its own due date.
+
+    Runs at each start and finds nothing once done; nothing writes such
+    notes any more.
+    """
+    log = logging.getLogger(__name__)
+    db = SessionLocal()
+    try:
+        from core.note_tags import label_has_tag
+        from core.notes_markdown import has_non_task_text, parse_task_lines
+        notes = (db.query(Note)
+                 .filter(Note.source == "calendar", label_has_tag(Note.label, "calendar"))
+                 .all())
+        if not notes:
+            return
+        moved = kept = 0
+        for note in notes:
+            title = (note.title or "").strip()
+            summary = None
+            for prefix in ("Calendar reminder: ", "Reminder: "):
+                if title.startswith(prefix):
+                    summary = title[len(prefix):].strip()
+                    break
+            event = None
+            if note.event_uid:
+                event = db.get(CalendarEvent, note.event_uid)
+            if event is None and summary:
+                q = (db.query(CalendarEvent).join(CalendarCal, CalendarEvent.calendar_id == CalendarCal.id)
+                     .filter(CalendarEvent.summary == summary))
+                q = q.filter(CalendarCal.owner == note.owner) if note.owner else q.filter(CalendarCal.owner.is_(None))
+                found = q.limit(2).all()
+                event = found[0] if len(found) == 1 else None
+            content = note.content or ""
+            edited = (
+                summary is None
+                or len(parse_task_lines(content)) != 1
+                or has_non_task_text(content)
+                or db.query(NoteVersion.id).filter(NoteVersion.note_id == note.id).first() is not None
+                or db.query(NoteShare.id).filter(NoteShare.note_id == note.id).first() is not None
+            )
+            minutes = None
+            if event is not None and note.due_date:
+                try:
+                    text_due = note.due_date.strip()
+                    if text_due.endswith("Z"):
+                        text_due = text_due[:-1] + "+00:00"
+                    due = datetime.fromisoformat(text_due)
+                    if due.tzinfo is not None:
+                        due = due.astimezone(timezone.utc).replace(tzinfo=None)
+                    start = event.dtstart
+                    span = round((start - due).total_seconds() / 60)
+                    minutes = span if 0 <= span <= 7 * 24 * 60 else None
+                except (TypeError, ValueError):
+                    minutes = None
+            if edited or event is None or (minutes is None and event.reminder_minutes is None):
+                note.source = "note"
+                note.event_uid = None
+                kept += 1
+                continue
+            if event.reminder_minutes is None:
+                event.reminder_minutes = minutes
+            db.query(NoteShare).filter(NoteShare.note_id == note.id).delete(synchronize_session=False)
+            db.query(NoteVersion).filter(NoteVersion.note_id == note.id).delete(synchronize_session=False)
+            db.query(NoteCompletion).filter(NoteCompletion.note_id == note.id).delete(synchronize_session=False)
+            db.delete(note)
+            moved += 1
+        db.commit()
+        log.info("calendar reminders: %d moved onto their events, %d kept as notes", moved, kept)
+    except Exception as e:
+        db.rollback()
+        log.warning(f"calendar reminder note migration failed: {e}")
+    finally:
+        db.close()
 
 
 def _migrate_add_calendar_reminder_link():

@@ -1271,19 +1271,20 @@ function _showRemindSubmenu(em, parentDropdown) {
 }
 
 async function _createReplyReminder(em, dueDate) {
-  const pad = n => String(n).padStart(2, '0');
-  const iso = `${dueDate.getFullYear()}-${pad(dueDate.getMonth()+1)}-${pad(dueDate.getDate())}T${pad(dueDate.getHours())}:${pad(dueDate.getMinutes())}`;
+  // The reminder is stored on the message (no note); the server reminds at
+  // that instant and skips it if the message was answered by then.
   const from = em.from || em.sender || 'someone';
   const payload = {
-    title: `Reply: ${em.subject || '(no subject)'}`,
-    content: `From: ${from}\n\nRemember to reply to this email.`,
-    note_type: 'note',
-    label: 'email',
-    due_date: iso,
-    source: 'email',
+    remind_at: dueDate.toISOString(),
+    folder: _currentFolder,
+    uid: em.uid != null ? String(em.uid) : null,
+    message_id: em.message_id || em.messageId || null,
+    subject: em.subject || '(no subject)',
+    sender: from,
+    account_id: window.__odysseusActiveEmailAccount || null,
   };
   try {
-    const res = await fetch(`${API_BASE}/api/notes`, {
+    const res = await fetch(`${API_BASE}/api/email/reminders${emailAccountQuery('?')}`, {
       method: 'POST', credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),

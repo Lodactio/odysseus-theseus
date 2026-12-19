@@ -7,6 +7,7 @@ with a 422 that says how to clear instead, on PUT /api/notes/{id}, on the
 /api/codex/todos bridge and in the manage_notes tool.
 """
 
+from src.reminders import delivery as reminder_delivery
 import asyncio
 import json
 
@@ -31,7 +32,7 @@ def client(tmp_path, monkeypatch):
             request.state.current_user = request.headers.get("x-test-user", "alice")
             return await call_next(request)
 
-        monkeypatch.setattr(routes, "_scheduler_ref", None)
+        monkeypatch.setattr(reminder_delivery, "_scheduler_ref", None)
         app.include_router(routes.setup_note_routes())
         with TestClient(app) as api:
             yield api

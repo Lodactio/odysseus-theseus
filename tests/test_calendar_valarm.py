@@ -252,18 +252,18 @@ def _row_and_notes(uid="dentist"):
         db.close()
 
 
-def test_pull_maps_valarm_and_creates_a_linked_reminder_note():
+def test_pull_maps_valarm_onto_the_event_without_a_note():
     _pull(_ics())
     row, notes = _row_and_notes()
     assert row.reminder_minutes == 60
-    assert notes == [("dentist", (_START - timedelta(hours=1)).isoformat() + "Z")]
+    assert notes == [], "the event's own reminder; no note is written"
 
-    # The server moves the alarm: the note follows. Unchanged pulls keep it.
+    # The server moves the alarm: the event follows.
     _pull(_ics().replace("TRIGGER:-PT1H", "TRIGGER:-PT2H"), '"e2"')
     _pull(_ics().replace("TRIGGER:-PT1H", "TRIGGER:-PT2H"), '"e2"')
     row, notes = _row_and_notes()
     assert row.reminder_minutes == 120
-    assert notes == [("dentist", (_START - timedelta(hours=2)).isoformat() + "Z")]
+    assert notes == []
 
     # Alarm removed on the server: the reminder goes too.
     _pull(_ics(""), '"e3"')
@@ -328,13 +328,12 @@ def test_legacy_title_match_is_linked_and_survives_a_rename():
         db.add(_legacy_note("n1", "Dentist", _START - timedelta(minutes=15)))
         db.commit()
 
-        assert cr._event_to_dict(ev, db=db, owner=_OWNER)["reminder_minutes"] == 15
+        assert cr._calendar_reminder_for_event(db, _OWNER, ev)["minutes"] == 15
         assert db.get(Note, "n1").event_uid == "e1"
 
         ev.summary = "Orthodontist"
         db.commit()
-        out = cr._event_to_dict(ev, db=db, owner=_OWNER)
-        assert out["reminder_note_id"] == "n1" and out["has_reminder"]
+        assert cr._calendar_reminder_for_event(db, _OWNER, ev)["note_id"] == "n1"
     finally:
         db.close()
 
@@ -366,7 +365,7 @@ def _request():
     return SimpleNamespace(state=SimpleNamespace(current_user=_OWNER))
 
 
-def test_form_reminder_is_stored_on_the_event_and_linked():
+def test_form_reminder_is_stored_on_the_event():
     create = _endpoint("/api/calendar/events", "POST")
     update = _endpoint("/api/calendar/events/{uid}", "PUT")
     out = asyncio.run(create(_request(), cr.EventCreate(
@@ -376,7 +375,7 @@ def test_form_reminder_is_stored_on_the_event_and_linked():
     asyncio.run(update(_request(), uid, cr.EventUpdate(summary="Call Ann", reminder_minutes=10)))
     row, notes = _row_and_notes(uid)
     assert row.reminder_minutes == 10
-    assert [n[0] for n in notes] == [uid]
+    assert notes == [], "the reminder is the event's; no note"
     asyncio.run(update(_request(), uid, cr.EventUpdate(reminder_minutes=None)))
     row, notes = _row_and_notes(uid)
     assert row.reminder_minutes is None and notes == []
@@ -400,7 +399,7 @@ def test_import_reads_the_alarm_and_export_keeps_every_other_alarm():
     uid = res["event_uids"][0]
     row, notes = _row_and_notes(uid)
     assert row.reminder_minutes == 60
-    assert [n[0] for n in notes] == [uid]
+    assert notes == []
 
     db = _TS()
     row = db.get(CalendarEvent, uid)

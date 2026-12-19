@@ -15,7 +15,6 @@ from sqlalchemy.exc import IntegrityError
 from dateutil.rrule import rrulestr
 
 from core.database import SessionLocal, CalendarCal, CalendarDeletedEvent, CalendarEvent, Note
-from core.notes_markdown import items_to_markdown
 from core.note_tags import label_has_tag
 from core.notes_sharing import delete_note_shares
 from core.note_versions import delete_note_versions
@@ -825,46 +824,37 @@ def _delete_calendar_reminders_for_event(db, owner: str, ev: CalendarEvent, *,
 
 
 def _create_calendar_reminder_for_event(db, owner: str, ev: CalendarEvent, minutes_before: int) -> dict:
-    if not owner or not ev or not ev.dtstart:
-        return {"note_id": None, "skipped_reason": "missing event"}
+    """Set the event's reminder: ``minutes_before`` its start, on the event itself.
+
+    The shared reminder service (src/calendar_reminders.py) delivers it for
+    each occurrence; no note is written. Any reminder notes an older version
+    made for the event are removed. ``skipped_reason`` is set when nothing can
+    fire any more: a one-off event that has already started.
+    """
+    if not ev or not ev.dtstart:
+        return {"note_id": None, "minutes": None, "skipped_reason": "missing event"}
     minutes_before = max(0, int(minutes_before))
+    ev.reminder_minutes = minutes_before
+    if db is not None and owner:
+        _delete_calendar_reminders_for_event(db, owner, ev, by_title=False)
     start = ev.dtstart
     if getattr(start, "tzinfo", None) is not None:
         start = start.astimezone(timezone.utc).replace(tzinfo=None)
-    remind_at = start - timedelta(minutes=minutes_before)
     now = datetime.utcnow() if getattr(ev, "is_utc", False) else datetime.now()
-    if start <= now:
-        return {"note_id": None, "skipped_reason": "event already passed"}
-    if remind_at <= now:
-        remind_at = now
-
-    summary = (ev.summary or "(no title)").strip() or "(no title)"
-    location = (ev.location or "").strip()
-    start_fmt = start.strftime("%a %b %d") if ev.all_day else start.strftime("%a %b %d %H:%M")
-    loc = f" @ {location}" if location else ""
-    due_date = remind_at.isoformat() + ("Z" if getattr(ev, "is_utc", False) and not ev.all_day else "")
-    note = Note(
-        id=str(uuid.uuid4()),
-        owner=owner,
-        title=f"Calendar reminder: {summary}",
-        content=items_to_markdown([{"text": f"{summary}{loc} — {start_fmt}", "done": False}]),
-        note_type="todo",
-        label="calendar",
-        due_date=due_date,
-        source="calendar",
-        event_uid=getattr(ev, "uid", None),
-    )
-    db.add(note)
-    return {"note_id": note.id, "due_date": due_date, "minutes": minutes_before, "skipped_reason": None}
+    recurring = bool((ev.rrule or "").strip())
+    skipped = None if recurring or start > now else "event already passed"
+    return {"note_id": None, "minutes": minutes_before, "skipped_reason": skipped}
 
 
 def _sync_calendar_reminder_note(db, owner: str, ev: CalendarEvent, *, summary: str | None = None) -> None:
-    """Replace the event's reminder notes with one for ``ev.reminder_minutes``
-    (none when it is NULL). ``summary`` is the title before a rename, for
-    legacy notes matched by title."""
+    """Remove reminder notes an older version wrote for ``ev``.
+
+    The event's ``reminder_minutes`` is its reminder now, delivered by the
+    shared reminder service; the name is kept for the CalDAV pull and the
+    routes that call it. ``summary`` is the title before a rename, for
+    legacy notes matched by title.
+    """
     _delete_calendar_reminders_for_event(db, owner, ev, summary=summary)
-    if ev.reminder_minutes is not None:
-        _create_calendar_reminder_for_event(db, owner, ev, ev.reminder_minutes)
 
 
 def _event_to_dict(ev: CalendarEvent, db=None, owner: str | None = None) -> dict:
@@ -883,7 +873,6 @@ def _event_to_dict(ev: CalendarEvent, db=None, owner: str | None = None) -> dict
         suffix = "Z" if getattr(ev, "is_utc", False) else ""
         start_str = ev.dtstart.isoformat() + suffix
         end_str = ev.dtend.isoformat() + suffix
-    reminder = _calendar_reminder_for_event(db, owner, ev) if db and owner else None
     stored_minutes = getattr(ev, "reminder_minutes", None)
     return {
         "uid": ev.uid,
@@ -901,12 +890,14 @@ def _event_to_dict(ev: CalendarEvent, db=None, owner: str | None = None) -> dict
         "color": ev.color or (ev.calendar.color if ev.calendar else ""),
         "event_type": getattr(ev, "event_type", None),
         "importance": getattr(ev, "importance", None) or "normal",
-        "has_reminder": bool(reminder) or stored_minutes is not None,
-        "reminder_note_id": reminder["note_id"] if reminder else None,
-        "reminder_due_date": reminder["due_date"] if reminder else None,
-        # The event's own value (a VALARM or the form); notes-only legacy
-        # reminders fall back to the note's offset.
-        "reminder_minutes": stored_minutes if stored_minutes is not None else (reminder["minutes"] if reminder else None),
+        # The event's own reminder (its VALARM or the form), delivered by the
+        # shared reminder service for each occurrence. Reminder notes are
+        # gone (core.database._migrate_calendar_reminder_notes), so the note
+        # fields stay empty for old clients.
+        "has_reminder": stored_minutes is not None,
+        "reminder_note_id": None,
+        "reminder_due_date": None,
+        "reminder_minutes": stored_minutes,
         "source_email_uid": getattr(ev, "source_email_uid", None),
         "source_email_folder": getattr(ev, "source_email_folder", None),
         "source_email_account_id": getattr(ev, "source_email_account_id", None),

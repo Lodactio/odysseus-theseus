@@ -668,53 +668,6 @@ function _showEventMoreMenu(ev, anchor) {
   dropdown.style.visibility = '';
   closeMenu = bindMenuDismiss(dropdown, () => dropdown.remove(), (ev2) => !dropdown.contains(ev2.target) && ev2.target !== anchor);}
 
-async function _createEventReminder(ev, dueDate) {
-  // Store the reminder as an absolute UTC instant (with the Z suffix) so the
-  // notification poller fires at the right wall-clock moment regardless of:
-  //   - the event's source timezone (CalDAV/import may carry a TZID),
-  //   - the user's current local timezone differing from when the reminder
-  //     was created,
-  //   - any naive ISO mis-interpretation downstream.
-  // Both notes.js and the calendar poller already use `new Date(due_date)`,
-  // which handles Z-suffixed ISO correctly and converts back to local time
-  // when displayed.
-  const iso = new Date(dueDate).toISOString();
-  const startFmt = ev.all_day
-    ? new Date(ev.dtstart).toLocaleDateString([], { weekday:'short', month:'short', day:'numeric' })
-    : new Date(ev.dtstart).toLocaleString([], { weekday:'short', month:'short', day:'numeric', hour:'numeric', minute:'2-digit' });
-  const summary = ev.summary || '(no title)';
-  const loc = ev.location ? ` @ ${ev.location}` : '';
-  const text = `${summary}${loc} — ${startFmt}`;
-  const payload = {
-    title: `Calendar reminder: ${summary}`,
-    note_type: 'todo',
-    items: [{ text, done: false, checked: false }],
-    label: 'calendar',
-    due_date: iso,
-    source: 'calendar',
-    // Persist the EVENT'S absolute start so the notification body can be
-    // computed live at fire time ("Starts in 5 min") instead of using a
-    // stale string baked at scheduling time.
-    event_dtstart: new Date(ev.dtstart).toISOString(),
-  };
-  try {
-    const res = await fetch(`/api/notes`, {
-      method: 'POST', credentials: 'same-origin',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    });
-    if (!res.ok) throw new Error('Failed');
-    const fmt = dueDate.toLocaleString([], { month:'short', day:'numeric', hour:'numeric', minute:'2-digit' });
-    if (uiModule.showToast) uiModule.showToast(`Reminder set for ${fmt}`);
-    try { window.notesModule?.refreshDueBadge?.({ force: true }); } catch {}
-    if ('Notification' in window && Notification.permission === 'default') {
-      try { Notification.requestPermission(); } catch {}
-    }
-  } catch (e) {
-    if (uiModule.showError) uiModule.showError('Failed to create reminder');
-  }
-}
-
 // ── Sidebar collapse ──
 
 function _collapseSidebar() {
@@ -3802,23 +3755,20 @@ function _showEventForm(existing, defaultDate, defaultEndDate) {
     const remindVal = document.getElementById('cal-f-remind')?.value;
     if (remindVal && remindVal !== 'custom') {
       payload.reminder_minutes = parseInt(remindVal, 10);
+    } else if (remindVal === 'custom') {
+      // An exact time is stored on the event as minutes before its start,
+      // like any other alarm, so the server reminds without a note.
+      const customVal = document.getElementById('cal-f-remind-custom')?.value;
+      const remindAt = customVal ? new Date(customVal) : null;
+      const startsAt = new Date(payload.dtstart);
+      if (remindAt && !isNaN(remindAt) && !isNaN(startsAt)) {
+        payload.reminder_minutes = Math.max(0, Math.round((startsAt - remindAt) / 60000));
+      }
     } else if (isEdit && !remindVal && existing?.has_reminder) {
       payload.reminder_minutes = null;
     }
     try {
-      const saved = isEdit ? await _updateEvent(existing.uid, payload) : await _createEvent(payload);
-      // Custom exact-time reminders are still note-backed because they do not
-      // map to a stable "N minutes before" value.
-      if (remindVal === 'custom') {
-        let remindAt;
-        const customVal = document.getElementById('cal-f-remind-custom')?.value;
-        remindAt = customVal ? new Date(customVal) : null;
-        if (remindAt && remindAt > new Date()) {
-          const savedUid = saved?.uid && !String(saved.uid).startsWith('temp-') ? saved.uid : existing?.uid;
-          const savedEvent = savedUid ? (_allEvents[savedUid] || { ...payload, uid: savedUid }) : { ...payload };
-          await _createEventReminder({ ...savedEvent, summary, dtstart: payload.dtstart, all_day: isAD, location: payload.location }, remindAt);
-        }
-      }
+      if (isEdit) await _updateEvent(existing.uid, payload); else await _createEvent(payload);
       _selectedDay = dv; _render();
     } catch (e) { uiModule.showToast('Failed to save'); }
   });

@@ -969,7 +969,7 @@ def test_manage_calendar_list_events_includes_reminder_metadata() -> None:
     event = next(ev for ev in listed["events"] if ev["summary"] == title)
     assert event["has_reminder"] is True
     assert event["reminder_minutes"] == 15
-    assert event["reminder_note_id"]
+    assert event["reminder_note_id"] is None, "the reminder is the event's own"
 
 
 def test_late_tool_summary_fallback_preserves_synthesized_answers() -> None:

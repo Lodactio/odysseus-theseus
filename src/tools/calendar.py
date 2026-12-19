@@ -14,15 +14,12 @@ from typing import Dict, Optional
 from src.tools._common import _parse_tool_args
 from src.tool_utils import get_upload_handler
 from src.upload_handler import reserve_upload_references
-from core.notes_markdown import items_to_markdown
 
 logger = logging.getLogger(__name__)
 
 
 # Reminder lead time when the request asks for a reminder without a time
 _DEFAULT_REMINDER_MINUTES = 10
-# Existing reminder notes checked for a duplicate before creating one
-_REMINDER_DEDUP_SCAN_LIMIT = 25
 # list_events window when no end is given
 _DEFAULT_LIST_WINDOW_DAYS = 14
 # list_events window when the given end is not after the start
@@ -177,7 +174,7 @@ async def do_manage_calendar(
     event return it untouched. Model-only email extraction must use it: it may
     create an event or do nothing, never edit one the user already has.
     """
-    from core.database import SessionLocal, CalendarCal, CalendarEvent, Note
+    from core.database import SessionLocal, CalendarCal, CalendarEvent
     from routes.calendar_routes import (
         _ensure_default_calendar,
         _parse_dt,
@@ -187,7 +184,6 @@ async def do_manage_calendar(
         _push_caldav_event_after_commit,
         _record_caldav_delete_tombstone,
         _delete_calendar_reminders_for_event,
-        _calendar_reminder_for_event,
         _event_to_dict,
     )
     import uuid as _uuid
@@ -404,48 +400,20 @@ async def do_manage_calendar(
     def _create_calendar_reminder(summary: str, location: str, dtstart: datetime,
                                   all_day: bool, minutes_before: int,
                                   is_utc: bool = False,
-                                  event_uid: Optional[str] = None) -> tuple[Optional[str], Optional[str]]:
-        remind_at = dtstart - timedelta(minutes=minutes_before)
+                                  event_uid: Optional[str] = None,
+                                  recurring: bool = False) -> tuple[Optional[str], Optional[str]]:
+        """Whether an event reminder ``minutes_before`` the start can still fire.
+
+        The reminder itself is the event's ``reminder_minutes`` (the caller
+        sets it), delivered for each occurrence by the shared reminder
+        service; no note is written. Returns ``(event_uid, None)`` when it
+        will fire, or ``(None, reason)`` for a one-off event that already
+        started.
+        """
         now = datetime.utcnow() if is_utc else datetime.now()
-        if dtstart <= now:
+        if dtstart <= now and not recurring:
             return None, "event already passed"
-        if remind_at <= now:
-            # If the requested "before" time already passed but the event is
-            # still upcoming, create an immediate Note reminder instead of
-            # silently dropping it.
-            remind_at = now
-        start_fmt = dtstart.strftime("%a %b %d") if all_day else dtstart.strftime("%a %b %d %H:%M")
-        loc = f" @ {location}" if location else ""
-        text = f"{summary}{loc} — {start_fmt}"
-        due_date = remind_at.isoformat() + ("Z" if is_utc else "")
-        expected_title = f"Calendar reminder: {summary}"
-        existing_q = db.query(Note).filter(
-            Note.archived == False,  # noqa: E712
-            Note.due_date == due_date,
-            Note.deleted_at.is_(None),
-        )
-        if owner is not None:
-            existing_q = existing_q.filter(Note.owner == owner)
-        target_title = re.sub(r"^\s*(?:calendar\s+)?reminder\s*:\s*", "", expected_title.strip().lower())
-        for existing in existing_q.limit(_REMINDER_DEDUP_SCAN_LIMIT).all():
-            existing_title = re.sub(r"^\s*(?:calendar\s+)?reminder\s*:\s*", "", (existing.title or "").strip().lower())
-            if existing_title == target_title:
-                if event_uid and not getattr(existing, "event_uid", None):
-                    existing.event_uid = event_uid
-                return existing.id, "duplicate reminder already exists"
-        note = Note(
-            id=str(_uuid.uuid4()),
-            owner=owner,
-            title=expected_title,
-            content=items_to_markdown([{"text": text, "done": False}]),
-            note_type="todo",
-            label="calendar",
-            due_date=due_date,
-            source="calendar",
-            event_uid=event_uid,
-        )
-        db.add(note)
-        return note.id, None
+        return (event_uid or "set"), None
 
     try:
         if action == "list_calendars":
@@ -682,9 +650,15 @@ async def do_manage_calendar(
                         minutes_before,
                         bool(existing.is_utc),
                         event_uid=existing.uid,
+                        recurring=bool((existing.rrule or "").strip()),
                     )
-                    if reminder_note_id:
-                        db.commit()
+                    existing.reminder_minutes = max(0, int(minutes_before))
+                    _delete_calendar_reminders_for_event(db, owner, existing, by_title=False)
+                    if existing.calendar and existing.calendar.source == "caldav":
+                        existing.caldav_sync_pending = "update"
+                    db.commit()
+                    if existing.calendar and existing.calendar.source == "caldav":
+                        await _push_caldav_event_after_commit(owner, existing.uid, "update")
                 reminder_text = ""
                 if minutes_before is not None:
                     reminder_text = (
@@ -701,7 +675,7 @@ async def do_manage_calendar(
                     **_saved_event_times(existing),
                     "anchor": f"[{summary}](#event-{existing.uid})",
                     "has_reminder": bool(reminder_note_id),
-                    "reminder_note_id": reminder_note_id,
+                    "reminder_note_id": None,
                     "reminder_minutes": minutes_before if reminder_note_id else None,
                     "reminder_skipped_reason": reminder_skipped_reason,
                     "duplicate": True,
@@ -755,6 +729,7 @@ async def do_manage_calendar(
                     minutes_before,
                     dtstart_is_utc and not all_day,
                     event_uid=uid,
+                    recurring=bool((args.get("rrule") or "").strip()),
                 )
                 ev.reminder_minutes = max(0, int(minutes_before))
             commit_attempted = True
@@ -777,7 +752,7 @@ async def do_manage_calendar(
                 **_saved_event_times(ev),
                 "anchor": f"[{summary}](#event-{uid})",
                 "has_reminder": bool(reminder_note_id),
-                "reminder_note_id": reminder_note_id,
+                "reminder_note_id": None,
                 "reminder_minutes": minutes_before if reminder_note_id else None,
                 "reminder_skipped_reason": reminder_skipped_reason,
                 "exit_code": 0,
@@ -904,6 +879,7 @@ async def do_manage_calendar(
                         minutes_before,
                         bool(ev.is_utc),
                         event_uid=ev.uid,
+                        recurring=bool((ev.rrule or "").strip()),
                     )
                     if reminder_note_id:
                         reminder_text = f"; reminder set {minutes_before} min before"
@@ -921,8 +897,8 @@ async def do_manage_calendar(
                 "uid": base_uid,
                 **_saved_event_times(ev),
                 "anchor": f"[{ev.summary or uid}](#event-{base_uid})",
-                "has_reminder": bool(reminder_note_id) or bool(_calendar_reminder_for_event(db, owner, ev)),
-                "reminder_note_id": reminder_note_id,
+                "has_reminder": ev.reminder_minutes is not None,
+                "reminder_note_id": None,
                 "reminder_minutes": minutes_before if reminder_note_id else None,
                 "reminder_skipped_reason": reminder_skipped_reason,
                 "exit_code": 0,

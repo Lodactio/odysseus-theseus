@@ -8453,4 +8453,7 @@ def setup_email_routes():
             db.close()
         return _RR("/?section=integrations&email_oauth_success=1")
 
+    from routes.email.email_reminder_routes import register_reply_reminder_routes
+    register_reply_reminder_routes(router)
+
     return router
