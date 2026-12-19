@@ -175,8 +175,8 @@ def test_mcp_read_email_logs_out_on_fetch_failure(monkeypatch):
 
     captured = {}
     conn = MagicMock()
-    conn.select.return_value = ("OK", [])
-    conn.uid.side_effect = RuntimeError("simulated fetch failure")
+    conn.select.return_value = {b"EXISTS": 1}
+    conn.try_fetch.side_effect = RuntimeError("simulated fetch failure")
     conn.logout = MagicMock(side_effect=lambda: captured.__setitem__(
         "logout_calls", captured.get("logout_calls", 0) + 1
     ))
@@ -281,7 +281,9 @@ def test_open_imap_connection_shuts_down_on_starttls_failure(monkeypatch):
     ))
     conn.starttls = MagicMock(side_effect=RuntimeError("STARTTLS rejected"))
 
-    monkeypatch.setattr(helpers, "_PolicyIMAP4", lambda *a, **kw: conn)
+    import src.email_imap as email_imap
+
+    monkeypatch.setattr(email_imap, "PolicyIMAP4", lambda *a, **kw: conn)
 
     raised = False
     try:
@@ -318,7 +320,9 @@ def test_mcp_imap_connect_shuts_down_on_login_failure(monkeypatch):
         "shutdown_calls", captured.get("shutdown_calls", 0) + 1))
     conn.login = MagicMock(side_effect=imaplib.IMAP4.error(b"AUTHENTICATE failed."))
     monkeypatch.setattr(srv, "_load_config", lambda *a, **kw: _cfg_imap(ssl=True))
-    monkeypatch.setattr(srv.imaplib, "IMAP4_SSL", lambda *a, **kw: conn)
+    import src.email_imap as email_imap
+
+    monkeypatch.setattr(email_imap, "PolicyIMAP4_SSL", lambda *a, **kw: conn)
 
     raised = False
     try:
@@ -339,7 +343,9 @@ def test_mcp_imap_connect_shuts_down_on_starttls_failure(monkeypatch):
         "shutdown_calls", captured.get("shutdown_calls", 0) + 1))
     conn.starttls = MagicMock(side_effect=RuntimeError("STARTTLS rejected"))
     monkeypatch.setattr(srv, "_load_config", lambda *a, **kw: _cfg_imap(ssl=False, starttls=True))
-    monkeypatch.setattr(srv.imaplib, "IMAP4", lambda *a, **kw: conn)
+    import src.email_imap as email_imap
+
+    monkeypatch.setattr(email_imap, "PolicyIMAP4", lambda *a, **kw: conn)
 
     raised = False
     try:

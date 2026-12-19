@@ -58,11 +58,11 @@ def test_imap_timeout_defaults_and_clamps():
 
 
 def test_open_imap_connection_uses_shared_timeout_for_implicit_ssl(monkeypatch):
-    import routes.email_helpers as helpers
+    import src.email_imap as email_imap
 
     _FakeIMAP.calls = []
-    monkeypatch.setattr(helpers, "_PolicyIMAP4", _FakeIMAP)
-    monkeypatch.setattr(helpers, "_PolicyIMAP4_SSL", _FakeIMAPSSL)
+    monkeypatch.setattr(email_imap, "PolicyIMAP4", _FakeIMAP)
+    monkeypatch.setattr(email_imap, "PolicyIMAP4_SSL", _FakeIMAPSSL)
 
     conn = _open_imap_connection("imap.one.com", 993, starttls=False)
 
@@ -73,11 +73,11 @@ def test_open_imap_connection_uses_shared_timeout_for_implicit_ssl(monkeypatch):
 
 
 def test_open_imap_connection_supports_starttls(monkeypatch):
-    import routes.email_helpers as helpers
+    import src.email_imap as email_imap
 
     _FakeIMAP.calls = []
-    monkeypatch.setattr(helpers, "_PolicyIMAP4", _FakeIMAP)
-    monkeypatch.setattr(helpers, "_PolicyIMAP4_SSL", _FakeIMAPSSL)
+    monkeypatch.setattr(email_imap, "PolicyIMAP4", _FakeIMAP)
+    monkeypatch.setattr(email_imap, "PolicyIMAP4_SSL", _FakeIMAPSSL)
 
     _open_imap_connection("imap.local", 143, starttls=True)
 

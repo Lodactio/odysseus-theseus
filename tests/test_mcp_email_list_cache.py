@@ -1,6 +1,17 @@
 import sqlite3
 
+import pytest
+
 import mcp_servers.email_server as es
+from tests.helpers.fake_imap_server import FakeImapServer, fetch_uid_sets, session_factory
+
+
+@pytest.fixture
+def imap_server(monkeypatch):
+    server = FakeImapServer()
+    monkeypatch.setattr(es, "_imap_connect", session_factory(server))
+    yield server
+    server.close()
 
 
 def _header(subject: str) -> bytes:
@@ -12,59 +23,23 @@ def _header(subject: str) -> bytes:
     ).encode()
 
 
-def test_list_emails_fetches_visible_headers_in_one_batch(monkeypatch):
-    class Conn:
-        def __init__(self):
-            self.fetches = []
-
-        def select(self, folder, readonly=False):
-            return "OK", []
-
-        def uid(self, command, *args):
-            if command == "SEARCH":
-                return "OK", [b"10 11"]
-            self.fetches.append(args[0])
-            return "OK", [
-                (b"1 (UID 10 RFC822.HEADER {120}", _header("Older")),
-                (b"2 (UID 11 RFC822.HEADER {120}", _header("Newest")),
-            ]
-
-        def logout(self):
-            return None
-
-    conn = Conn()
+def test_list_emails_fetches_visible_headers_in_one_batch(imap_server, monkeypatch):
+    imap_server.add_message("INBOX", _header("Older"), uid=10)
+    imap_server.add_message("INBOX", _header("Newest"), uid=11)
     monkeypatch.setattr(es, "_fixture_list_emails", lambda *args, **kwargs: None)
     monkeypatch.setattr(es, "_indexed_list_rows_by_uids", lambda *args, **kwargs: {})
-    monkeypatch.setattr(es, "_imap_connect", lambda account=None: conn)
     monkeypatch.setattr(es, "_get_cached_summaries", lambda: {})
 
     results = es._list_emails(max_results=2)
 
-    assert conn.fetches == [b"11,10"]
+    assert fetch_uid_sets(imap_server) == [[11, 10]]
     assert [item["uid"] for item in results] == ["11", "10"]
     assert [item["subject"] for item in results] == ["Newest", "Older"]
 
 
-def test_list_emails_reuses_indexed_headers_after_live_uid_search(monkeypatch):
-    class Conn:
-        def __init__(self):
-            self.fetches = []
-
-        def select(self, folder, readonly=False):
-            return "OK", []
-
-        def uid(self, command, *args):
-            if command == "SEARCH":
-                return "OK", [b"42"]
-            self.fetches.append(args)
-            raise AssertionError("indexed UID must not be fetched remotely")
-
-        def logout(self):
-            return None
-
-    conn = Conn()
+def test_list_emails_reuses_indexed_headers_after_live_uid_search(imap_server, monkeypatch):
+    imap_server.add_message("INBOX", _header("Live header"), uid=42)
     monkeypatch.setattr(es, "_fixture_list_emails", lambda *args, **kwargs: None)
-    monkeypatch.setattr(es, "_imap_connect", lambda account=None: conn)
     monkeypatch.setattr(es, "_get_cached_summaries", lambda: {})
     monkeypatch.setattr(
         es,
@@ -84,7 +59,7 @@ def test_list_emails_reuses_indexed_headers_after_live_uid_search(monkeypatch):
 
     results = es._list_emails(max_results=1)
 
-    assert conn.fetches == []
+    assert fetch_uid_sets(imap_server) == []
     assert results[0]["subject"] == "Indexed latest"
 
 

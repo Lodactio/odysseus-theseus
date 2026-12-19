@@ -47,12 +47,12 @@ def mcp_mail(tmp_path, monkeypatch):
     monkeypatch.setattr(es, "_load_config", lambda account=None: {"account_id": account})
     box = {"raw": _message_with_attachment(b"%PDF one")}
 
-    class _Conn:
+    class _Conn:  # the src.email_imap.ImapSession calls the download makes
         def select(self, *a, **k):
-            return ("OK", [b"1"])
+            return {b"EXISTS": 1}
 
-        def uid(self, *a):
-            return ("OK", [(b"42 (BODY[])", box["raw"])])
+        def fetch_message(self, uid):
+            return box["raw"]
 
         def logout(self):
             pass

@@ -216,6 +216,9 @@ Everything below is merged on `dev`. Upstream features are unchanged unless list
 - Background email scans get tags, spam and calendar events from one model call per message, falling back to separate calls if the answer is incomplete (`email_triage_combined`). Your own messages and saved contacts are never moved to Junk.
 - Mail is grouped into conversations by Message-ID, References and In-Reply-To across folders, so replies in Sent join their thread. The mail list API reports `thread_id` and `thread_size`, `GET /api/email/thread` returns a whole conversation, and AI reply drafts read the conversation's earlier messages. There is no threaded list view yet.
 
+**Built-in app fixes, batch 6b: shared IMAP layer**
+- Mail connections go through one shared module built on the IMAPClient library. The agent's email tools now connect through the same address-checked, certificate-verified connection as the web app, and fall back to copy-and-delete on servers without MOVE.
+
 **Behaviour changes to know when switching from upstream**
 - The fallback context window for models that report none is 32,768 tokens instead of 128,000. Raise "Context window when unknown" in Settings if your unreported models are larger.
 - Short calls and agent runs get more output room than before.

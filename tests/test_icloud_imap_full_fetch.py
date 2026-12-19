@@ -7,35 +7,72 @@ tuple, so the parse treats the message as "not found" — even though list_email
 works (it uses `RFC822.HEADER`, which iCloud honours). The modern
 `BODY.PEEK[]` item is honoured by iCloud and Gmail alike and doesn't set \\Seen.
 
-The fix is an IMAP-protocol-string change exercised only against a live server,
-so it's guarded at the source here (per CONTRIBUTING's "guard at source" note):
-the three full-message fetches must use BODY.PEEK[], and no bare (RFC822) full
-fetch may remain. The header/uid fetches must be left untouched so listing keeps
-working.
+The email MCP server runs here against an in-memory IMAP server that answers
+bare `RFC822` the way iCloud does.
 """
-import re
-from pathlib import Path
+import pytest
 
-SRC = (Path(__file__).resolve().parent.parent / "mcp_servers/email_server.py").read_text(encoding="utf-8")
+pytest.importorskip("mcp")
 
-
-def _full_fetches():
-    # every conn.uid("FETCH", ..., "<item>") call's fetch item
-    return re.findall(r'conn\.uid\(\s*"FETCH"\s*,[^,]+,\s*"([^"]+)"\s*\)', SRC)
+import mcp_servers.email_server as es
+from tests.helpers.fake_imap_server import FakeImapServer, mcp_account_config, simple_message
 
 
-def test_full_message_fetches_use_body_peek_not_bare_rfc822():
-    items = _full_fetches()
-    assert items, "no conn.uid FETCH calls found — test anchor stale"
-    # No bare (RFC822) full-message fetch may remain (it breaks iCloud).
-    assert "(RFC822)" not in items, f"a bare (RFC822) full fetch remains: {items}"
-    # The full-message reads now use BODY.PEEK[] — at least the 3 known sites.
-    assert items.count("(BODY.PEEK[])") >= 3, f"expected >=3 BODY.PEEK[] fetches: {items}"
+@pytest.fixture
+def icloud(monkeypatch, tmp_path):
+    server = FakeImapServer(ignore_fetch_items=("RFC822",))
+    monkeypatch.setattr(es, "_load_config", lambda account=None: mcp_account_config(server))
+    monkeypatch.setattr(es, "_fixture_read_email", lambda *a, **k: None)
+    monkeypatch.setattr(es, "_fixture_attachment_source", lambda *a, **k: None)
+    monkeypatch.setattr(es, "_fixture_email_enabled", lambda: False)
+    monkeypatch.setattr(es, "_indexed_latest_emails", lambda **_kw: None)
+    monkeypatch.setattr(es, "MAIL_ATTACHMENTS_DIR", str(tmp_path / "attachments"))
+    yield server
+    server.close()
 
 
-def test_header_and_uid_fetches_preserved():
-    items = _full_fetches()
-    # Listing relies on RFC822.HEADER (iCloud honours it) — must stay.
-    assert "(RFC822.HEADER)" in items, "RFC822.HEADER fetch (used by listing) must be preserved"
-    # UID-only probes must stay as-is.
-    assert "(UID)" in items, "(UID) probe fetch must be preserved"
+def test_read_email_fetches_body_peek_and_leaves_message_unread(icloud):
+    uid = icloud.add_message("INBOX", simple_message("Lunch?", body="Noon at the usual place"))
+
+    result = es._read_email(uid=str(uid))
+
+    assert result["subject"] == "Lunch?"
+    assert "Noon at the usual place" in result["body"]
+    assert "\\Seen" not in icloud.flags("INBOX", uid)
+    assert not any(cmd.endswith(b"(RFC822)") for cmd in icloud.commands)
+
+
+def test_read_email_by_message_id(icloud):
+    icloud.add_message("INBOX", simple_message("First", message_id="<first@example.com>"))
+    uid = icloud.add_message("INBOX", simple_message("Second", message_id="<second@example.com>"))
+
+    result = es._read_email(message_id="<second@example.com>")
+
+    assert result["uid"] == str(uid)
+    assert result["subject"] == "Second"
+
+
+def test_download_attachment_reads_full_message_on_icloud(icloud):
+    from email.message import EmailMessage
+
+    msg = EmailMessage()
+    msg["Subject"] = "Invoice"
+    msg["From"] = "billing@example.com"
+    msg.set_content("See attached")
+    msg.add_attachment(b"%PDF-1.4 invoice", maintype="application", subtype="pdf", filename="invoice.pdf")
+    uid = icloud.add_message("INBOX", msg.as_bytes())
+
+    result = es._download_attachment(str(uid), 0)
+
+    assert result["filename"] == "invoice.pdf"
+    with open(result["path"], "rb") as handle:
+        assert handle.read() == b"%PDF-1.4 invoice"
+
+
+def test_listing_still_uses_header_fetches(icloud):
+    icloud.add_message("INBOX", simple_message("Listed"))
+
+    rows = es._list_emails(max_results=5)
+
+    assert [row["subject"] for row in rows] == ["Listed"]
+    assert any(b"RFC822.HEADER" in cmd for cmd in icloud.commands)

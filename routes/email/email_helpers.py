@@ -50,6 +50,7 @@ from src.secret_storage import decrypt as _decrypt
 from src.email_content_sanitizer import sanitize_text_for_model
 from src.settings import DEFAULT_SETTINGS
 from src.url_safety import OutboundAddressBlocked, connect_outbound_tcp
+from src import email_imap as _email_imap
 
 logger = logging.getLogger(__name__)
 
@@ -85,9 +86,8 @@ _IMAPS_PORT = 993
 _DEFAULT_IMAP_TIMEOUT_SECONDS = 30
 _MIN_IMAP_TIMEOUT_SECONDS = 5
 _MAX_IMAP_TIMEOUT_SECONDS = 300
-# Raised imaplib line limit so large mailboxes' responses are not rejected.
-# Security guard: bounds memory per IMAP response, independent of the model.
-_IMAP_MAX_LINE_BYTES = 50_000_000
+# Per-connection IMAP response line limit (security guard; see src/email_imap.py).
+_IMAP_MAX_LINE_BYTES = _email_imap.IMAP_MAX_LINE_BYTES
 # Attachment text at a 128,000-token window; callers scale it to the model.
 _ATTACHMENT_TEXT_MAX_CHARS = 6000
 # Security guards: largest attachment payload parsed for text and largest
@@ -169,7 +169,7 @@ def _xoauth2_raw(user: str, access_token: str) -> str:
 
 def _xoauth2_bytes(user: str, access_token: str) -> bytes:
     """Raw XOAUTH2 bytes for imaplib's authenticate() callback."""
-    return _xoauth2_raw(user, access_token).encode()
+    return _email_imap.xoauth2_bytes(user, access_token)
 
 
 def make_oauth_state(account_id: str, owner: str) -> str:
@@ -271,72 +271,14 @@ def _smtp_security_mode(cfg: dict) -> str:
 MailServerAddressBlocked = OutboundAddressBlocked
 
 
-def _mail_private_blocked(owner: str | None) -> bool:
-    """Whether private/loopback/shared mail destinations are denied for *owner*.
-
-    Link-local (cloud metadata), multicast, reserved and unspecified addresses
-    are always denied (src/url_safety.py). Private ranges are where a mail
-    tester or saved account becomes an internal-network probe, so they are
-    only allowed for an admin or in single-user mode (AUTH_ENABLED=false), the
-    same principals trusted with host-level tools. Operators of multi-user
-    deployments with a LAN mail server opt in with EMAIL_ALLOW_PRIVATE_IPS=true;
-    EMAIL_BLOCK_PRIVATE_IPS=true denies private ranges for everyone.
-    """
-    if os.getenv("EMAIL_BLOCK_PRIVATE_IPS", "").strip().lower() == "true":
-        return True
-    if os.getenv("EMAIL_ALLOW_PRIVATE_IPS", "").strip().lower() == "true":
-        return False
-    from src.tool_security import owner_is_admin_or_single_user
-
-    return not owner_is_admin_or_single_user((owner or "").strip() or None)
-
-
-def _mail_socket_timeout(timeout):
-    return socket._GLOBAL_DEFAULT_TIMEOUT if timeout is None else timeout
-
-
-def _default_mail_ssl_context() -> ssl.SSLContext:
-    """Return a verifying TLS context (CA chain and hostname checks enabled)."""
-    return ssl.create_default_context()
-
-
-class _PolicyIMAP4(imaplib.IMAP4):
-    """IMAP4 whose socket comes from connect_outbound_tcp.
-
-    The mail host is resolved once and connected to only at the addresses the
-    address policy approved, so DNS rebinding between check and connect is
-    impossible. STARTTLS still verifies against ``self.host``.
-    """
-
-    def __init__(self, host, port, *, block_private: bool, timeout=None):
-        self._block_private = block_private
-        super().__init__(host, port, timeout=timeout)
-
-    def _create_socket(self, timeout):
-        if timeout is not None and not timeout:
-            raise ValueError("Non-blocking socket (timeout=0) is not supported")
-        return connect_outbound_tcp(
-            self.host, self.port, timeout=_mail_socket_timeout(timeout), block_private=self._block_private,
-        )
-
-    def starttls(self, ssl_context=None):
-        if ssl_context is None:
-            ssl_context = _default_mail_ssl_context()
-        return super().starttls(ssl_context=ssl_context)
-
-
-class _PolicyIMAP4_SSL(imaplib.IMAP4_SSL):
-    """IMAP4_SSL over a policy-checked socket; TLS SNI/verification use the hostname."""
-
-    def __init__(self, host, port, *, block_private: bool, timeout=None, ssl_context=None):
-        self._block_private = block_private
-        if ssl_context is None:
-            ssl_context = _default_mail_ssl_context()
-        super().__init__(host, port, ssl_context=ssl_context, timeout=timeout)
-
-    def _create_socket(self, timeout):
-        sock = _PolicyIMAP4._create_socket(self, timeout)
-        return self.ssl_context.wrap_socket(sock, server_hostname=self.host)
+# The IMAP transport (policy socket, TLS, login) lives in src/email_imap.py,
+# shared with the pollers and the email MCP server; these names stay for the
+# SMTP classes below and existing importers.
+_mail_private_blocked = _email_imap.mail_private_blocked
+_mail_socket_timeout = _email_imap.socket_timeout
+_default_mail_ssl_context = _email_imap.default_ssl_context
+_PolicyIMAP4 = _email_imap.PolicyIMAP4
+_PolicyIMAP4_SSL = _email_imap.PolicyIMAP4_SSL
 
 
 class _PolicySMTP(smtplib.SMTP):
@@ -1827,45 +1769,21 @@ def _open_imap_connection(
     ssl_context=None,
     owner: str | None = None,
 ):
-    """Open an IMAP connection using the configured security mode.
+    """Open a policy-socket IMAP connection (src/email_imap.open_imap4) in
+    the configured security mode: STARTTLS on → plain + upgrade; off on port
+    993 → implicit TLS; off on any other port → plain.
 
     `owner` is the principal the destination is judged for
     (see _mail_private_blocked)."""
     port = int(port or DEFAULT_IMAP_PORT)
-    block_private = _mail_private_blocked(owner)
-    if starttls:
-        effective_ssl_context = ssl_context if ssl_context is not None else _default_mail_ssl_context()
-        conn = _PolicyIMAP4(host, port, timeout=timeout, block_private=block_private)
-        try:
-            conn.starttls(ssl_context=effective_ssl_context)
-        except Exception:
-            # Don't leak the open plain socket if the STARTTLS upgrade is
-            # rejected; close it before propagating. (#3174)
-            try:
-                conn.shutdown()
-            except Exception:
-                pass
-            raise
-    elif port == _IMAPS_PORT:
-        effective_ssl_context = ssl_context if ssl_context is not None else _default_mail_ssl_context()
-        conn = _PolicyIMAP4_SSL(
-            host,
-            port,
-            timeout=timeout,
-            block_private=block_private,
-            ssl_context=effective_ssl_context,
-        )
-    else:
-        conn = _PolicyIMAP4(host, port, timeout=timeout, block_private=block_private)
-    try:
-        conn.sock.settimeout(timeout)
-    except Exception:
-        pass
-    # Raise the IMAP line-length limit from the default 1 MB to 50 MB so that
-    # large mailboxes (tens of thousands of messages) don't crash with
-    # "got more than 1000000 bytes" on UID SEARCH ALL.  (#2883)
-    imaplib._MAXLINE = _IMAP_MAX_LINE_BYTES
-    return conn
+    return _email_imap.open_imap4(
+        host,
+        port,
+        security=_email_imap.security_mode(port, starttls=starttls),
+        timeout=timeout,
+        block_private=_mail_private_blocked(owner),
+        ssl_context=ssl_context,
+    )
 
 def _imap_connect(account_id: str | None = None, owner: str = "",
                   timeout: int = _IMAP_TIMEOUT_SECONDS):
@@ -1898,25 +1816,23 @@ def _imap_connect(account_id: str | None = None, owner: str = "",
         timeout=timeout,
         owner=cfg.get("owner"),
     )
+    oauth_token = None
     try:
         if cfg.get("oauth_provider") == "google":
-            token = _get_valid_google_token(cfg.get("account_id"), cfg)
-            if not token:
+            oauth_token = _get_valid_google_token(cfg.get("account_id"), cfg)
+            if not oauth_token:
                 raise RuntimeError("Google OAuth token unavailable — reconnect the account in Settings → Integrations")
-            conn.authenticate("XOAUTH2", lambda x: _xoauth2_bytes(cfg["imap_user"], token))
-        else:
-            conn.login(cfg["imap_user"], cfg["imap_password"])
     except Exception:
-        # A failed AUTHENTICATE (e.g. an Office 365 app password on an
-        # MFA-enabled tenant, #3174, or an expired/revoked OAuth token)
-        # otherwise orphans the already-connected socket; close it before
-        # propagating so a misconfigured account can't leak one descriptor
-        # per retry / background poller pass.
         try:
             conn.shutdown()
         except Exception:
             pass
         raise
+    # LOGIN or XOAUTH2; a failed login closes the socket (#3174) so a
+    # misconfigured account can't leak one descriptor per retry / poll.
+    _email_imap.authenticate(
+        conn, cfg["imap_user"], password=cfg.get("imap_password"), oauth_token=oauth_token,
+    )
     return conn
 
 
@@ -2092,23 +2008,31 @@ def _detect_spam_folder(conn):
         return None
 
 
+def _imap_session(account_id: str | None = None, owner: str = "",
+                  timeout: int = _IMAP_TIMEOUT_SECONDS) -> "_email_imap.ImapSession":
+    """A logged-in src.email_imap.ImapSession (IMAPClient) for the account,
+    opened through _imap_connect (same policy socket, TLS and login)."""
+    conn = _imap_connect(account_id, owner=owner, timeout=timeout)
+    try:
+        return _email_imap.ImapSession(conn, timeout=timeout)
+    except Exception:
+        try:
+            conn.shutdown()
+        except Exception:
+            pass
+        raise
+
+
 def _imap_move(uid, dest, src="INBOX", account_id: str | None = None, owner: str = ""):
-    """Move a single IMAP UID from src folder to dest. Returns True on success."""
+    """Move a single IMAP UID from src folder to dest. Returns True on success.
+
+    Addresses the message by UID (the auto-spam poller passes real UIDs):
+    UID MOVE when the server supports it, else UID COPY + \\Deleted + EXPUNGE."""
     c = None
     try:
-        c = _imap_connect(account_id, owner=owner)
-        c.select(_q(src))
-        # Callers pass a real IMAP UID (from conn.uid("SEARCH", ...)). copy()
-        # and store() operate on message SEQUENCE NUMBERS, so addressing them
-        # with a UID moved/deleted the wrong message (or silently no-oped when
-        # the UID exceeded the message count). Use the UID commands, matching
-        # the move/delete path in email_routes.py.
-        status, _ = c.uid("COPY", uid, _q(dest))
-        if status != "OK":
-            return False
-        c.uid("STORE", uid, "+FLAGS", "\\Deleted")
-        c.expunge()
-        return True
+        c = _imap_session(account_id, owner=owner)
+        c.select(src)
+        return c.move_or_copy([uid], dest)
     except Exception as e:
         logger.warning(f"IMAP move {uid} → {dest} failed: {e}")
         return False

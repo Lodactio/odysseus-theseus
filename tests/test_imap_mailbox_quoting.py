@@ -1,7 +1,10 @@
 """Regression coverage for IMAP mailbox names that contain spaces.
 
-imaplib does not quote mailbox arguments for SELECT/APPEND/MOVE/COPY, so callers
-must quote names such as "[Gmail]/All Mail" or "Sent Items" themselves.
+imaplib does not quote mailbox arguments for SELECT/APPEND/MOVE/COPY, so raw
+imaplib callers must quote names such as "[Gmail]/All Mail" or "Sent Items"
+themselves. The email MCP server goes through src/email_imap.ImapSession
+(IMAPClient), which quotes every mailbox argument; it is tested end to end
+against an in-memory IMAP server.
 """
 
 from pathlib import Path
@@ -11,81 +14,115 @@ import pytest
 pytest.importorskip("mcp")
 
 import mcp_servers.email_server as es
+from tests.helpers.fake_imap_server import FakeImapServer, mcp_account_config, simple_message
 
 
-class FakeListConn:
-    def __init__(self):
-        self.calls = []
+@pytest.fixture
+def mailbox(monkeypatch):
+    """An IMAP server with spaced Gmail-style folders, wired into the MCP."""
+    def make(**kwargs):
+        server = FakeImapServer(**kwargs)
+        server.add_folder("Sent Items")
+        server.add_folder("[Gmail]/All Mail", flags=("\\All",))
+        server.add_folder("Trash", flags=("\\Trash",))
+        monkeypatch.setattr(es, "_load_config", lambda account=None: mcp_account_config(server))
+        made.append(server)
+        return server
 
-    def select(self, folder, readonly=False):
-        self.calls.append(("select", folder, readonly))
-        return "OK", []
-
-    def uid(self, command, *args):
-        self.calls.append(("uid", command, *args))
-        if command == "SEARCH":
-            return "OK", [b""]
-        return "OK", []
-
-    def logout(self):
-        self.calls.append(("logout",))
-
-
-class FakeMoveConn:
-    def __init__(self):
-        self.calls = []
-        self.present_uids = {"123"}
-
-    def list(self):
-        self.calls.append(("list",))
-        return "OK", []
-
-    def select(self, folder, readonly=False):
-        self.calls.append(("select", folder, readonly))
-        return "OK", []
-
-    def uid(self, command, *args):
-        self.calls.append(("uid", command, *args))
-        if command == "FETCH":
-            return "OK", [b"1 (UID 123)"] if "123" in self.present_uids else []
-        if command == "MOVE":
-            return "NO", []
-        if command == "STORE" and args and args[0] == b"123":
-            self.present_uids.discard("123")
-        return "OK", []
-
-    def expunge(self):
-        self.calls.append(("expunge",))
-
-    def logout(self):
-        self.calls.append(("logout",))
+    made: list = []
+    yield make
+    for server in made:
+        server.close()
 
 
-def test_mcp_list_emails_quotes_spaced_folder_on_select(monkeypatch):
-    conn = FakeListConn()
-    monkeypatch.setattr(es, "_imap_connect", lambda account=None: conn)
+def test_mcp_list_emails_quotes_spaced_folder_on_select(mailbox, monkeypatch):
+    monkeypatch.setattr(es, "_indexed_latest_emails", lambda **_kw: None)
+    server = mailbox()
+    server.add_message("Sent Items", simple_message("Quarterly report"))
 
-    assert es._list_emails(folder="Sent Items") == []
+    rows = es._list_emails(folder="Sent Items")
 
-    assert conn.calls[0] == ("select", '"Sent Items"', True)
+    assert [row["subject"] for row in rows] == ["Quarterly report"]
+    assert b'EXAMINE "Sent Items"' in server.commands
 
 
-def test_mcp_quote_helper_handles_spaced_and_quoted_mailboxes():
-    assert es._q("Sent Items") == '"Sent Items"'
-    assert es._q('[Gmail]/All Mail') == '"[Gmail]/All Mail"'
-    assert es._q('Label "Needs Reply"') == '"Label \\"Needs Reply\\""'
+def test_mcp_move_message_falls_back_to_copy_when_move_is_refused(mailbox):
+    server = mailbox(refuse={"UID MOVE": "NO [CANNOT] move refused"})
+    uid = server.add_message("INBOX", simple_message("Archive me"))
+
+    assert es._move_message(str(uid), "INBOX", "[Gmail]/All Mail") is True
+
+    assert server.uids("INBOX") == []
+    assert len(server.uids("[Gmail]/All Mail")) == 1
+    assert b'UID MOVE 1 "[Gmail]/All Mail"' in server.commands
+    assert b'UID COPY 1 "[Gmail]/All Mail"' in server.commands
+
+
+def test_mcp_move_message_copies_when_server_lacks_move(mailbox):
+    server = mailbox(capabilities=("IMAP4rev1",))
+    uid = server.add_message("INBOX", simple_message("Archive me"))
+
+    assert es._move_message(str(uid), "INBOX", "[Gmail]/All Mail") is True
+
+    assert len(server.uids("[Gmail]/All Mail")) == 1
+    assert not any(cmd.startswith(b"UID MOVE") for cmd in server.commands)
+
+
+def test_mcp_move_message_reports_missing_uid(mailbox):
+    server = mailbox()
+    server.add_message("INBOX", simple_message("Stay"))
+
+    assert es._move_message("99", "INBOX", "Trash", role="trash") is False
+    assert server.uids("INBOX") == [1]
+
+
+def test_mcp_bulk_move_moves_into_spaced_destination(mailbox):
+    server = mailbox(refuse={"UID MOVE": "NO [CANNOT] move refused"})
+    uids = [server.add_message("INBOX", simple_message(f"m{i}")) for i in range(3)]
+
+    assert es._bulk_move([str(u) for u in uids] + ["77"], "INBOX", "[Gmail]/All Mail") == 3
+
+    assert server.uids("INBOX") == []
+    assert len(server.uids("[Gmail]/All Mail")) == 3
+
+
+def test_mcp_bulk_move_verifies_ok_noop_and_uses_copy_delete(mailbox):
+    # The server lies: MOVE answers OK but moves nothing.
+    server = mailbox(refuse={"UID MOVE": "OK pretended"})
+    uid = server.add_message("INBOX", simple_message("Junk me"))
+
+    assert es._bulk_move([str(uid)], "INBOX", "Trash", role="trash") == 1
+
+    assert server.uids("INBOX") == []
+    assert len(server.uids("Trash")) == 1
+    assert b'UID COPY 1 "Trash"' in server.commands
+    assert b"UID STORE 1 +FLAGS (\\Deleted)" in server.commands
+
+
+def test_mcp_bulk_set_flag_counts_only_existing_uids(mailbox):
+    server = mailbox()
+    first = server.add_message("INBOX", simple_message("a"))
+    second = server.add_message("INBOX", simple_message("b"))
+
+    assert es._bulk_set_flag([str(first), str(second), "42"], "INBOX", "\\Seen") == 2
+    assert "\\Seen" in server.flags("INBOX", first)
+    assert es._bulk_set_flag(["42"], "INBOX", "\\Seen") == 0
+    assert es._set_flag(str(first), "INBOX", "\\Seen", add=False) is True
+    assert "\\Seen" not in server.flags("INBOX", first)
+    assert es._set_flag("42", "INBOX", "\\Seen") is False
+
+
+def test_mcp_resolves_trash_by_special_use_flag(mailbox):
+    server = mailbox()
+    server.add_folder("[Gmail]/Bin", flags=("\\Trash",))
+    del server.folders["Trash"]
+    uid = server.add_message("INBOX", simple_message("bye"))
+
+    assert es._move_message(str(uid), "INBOX", "Trash", role="trash") is True
+    assert len(server.uids("[Gmail]/Bin")) == 1
 
 
 def test_known_imap_mailbox_call_sites_are_quoted():
-    mcp = Path("mcp_servers/email_server.py").read_text()
-    assert "conn.select(folder" not in mcp
-    assert "conn.select(source_folder" not in mcp
-    assert "imap.append(sent_folder" not in mcp
-    assert 'conn.uid("MOVE", _b(msg_set), dest_folder)' not in mcp
-    assert 'conn.uid("COPY", _b(msg_set), dest_folder)' not in mcp
-    assert 'conn.uid("MOVE", _b(uid), dest_folder)' not in mcp
-    assert 'conn.uid("COPY", _b(uid), dest_folder)' not in mcp
-
     pollers = Path("routes/email/email_pollers.py").read_text()
     assert "conn.select(sent_name" not in pollers
     assert "imap.append(sent_folder" not in pollers
@@ -94,47 +131,3 @@ def test_known_imap_mailbox_call_sites_are_quoted():
     assert "conn.select(doc.source_email_folder" not in document_routes
 
 
-def test_mcp_move_message_quotes_destination_for_move_and_fallback_copy(monkeypatch):
-    conn = FakeMoveConn()
-    monkeypatch.setattr(es, "_imap_connect", lambda account=None: conn)
-
-    assert es._move_message("123", "INBOX", "[Gmail]/All Mail") is True
-
-    assert ("uid", "MOVE", b"123", '"[Gmail]/All Mail"') in conn.calls
-    assert ("uid", "COPY", b"123", '"[Gmail]/All Mail"') in conn.calls
-
-
-def test_mcp_bulk_move_quotes_destination_for_move_and_fallback_copy(monkeypatch):
-    conn = FakeMoveConn()
-    monkeypatch.setattr(es, "_imap_connect", lambda account=None: conn)
-
-    assert es._bulk_move(["123"], "INBOX", "[Gmail]/All Mail") == 1
-
-    assert ("uid", "MOVE", b"123", '"[Gmail]/All Mail"') in conn.calls
-    assert ("uid", "COPY", b"123", '"[Gmail]/All Mail"') in conn.calls
-
-
-class FakeNoOpBulkMoveConn(FakeMoveConn):
-    def uid(self, command, *args):
-        self.calls.append(("uid", command, *args))
-        if command == "FETCH":
-            rows = [f"{i} (UID {uid})".encode() for i, uid in enumerate(sorted(self.present_uids), 1)]
-            return "OK", rows
-        if command == "MOVE":
-            return "OK", []  # Server lies: reports success but moves nothing.
-        if command == "COPY":
-            return "OK", []
-        if command == "STORE":
-            self.present_uids.discard(args[0].decode())
-            return "OK", []
-        return "OK", []
-
-
-def test_mcp_bulk_move_verifies_ok_noop_and_uses_copy_delete(monkeypatch):
-    conn = FakeNoOpBulkMoveConn()
-    monkeypatch.setattr(es, "_imap_connect", lambda account=None: conn)
-
-    assert es._bulk_move(["123"], "INBOX", "Trash", role="trash") == 1
-    assert ("uid", "MOVE", b"123", '"Trash"') in conn.calls
-    assert ("uid", "COPY", b"123", '"Trash"') in conn.calls
-    assert ("uid", "STORE", b"123", "+FLAGS", "\\Deleted") in conn.calls

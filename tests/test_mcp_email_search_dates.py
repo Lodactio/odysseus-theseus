@@ -6,6 +6,9 @@ import sqlite3
 
 import pytest
 from mcp_servers import email_server as es
+from tests.helpers.fake_imap_server import (
+    FakeImapServer, fetch_uid_sets, search_commands, session_factory,
+)
 
 
 @pytest.fixture
@@ -43,6 +46,19 @@ def indexed_mailbox(monkeypatch, tmp_path):
     return db
 
 
+@pytest.fixture
+def imap_server(monkeypatch):
+    """An in-memory IMAP server the MCP connects to for real."""
+    server = FakeImapServer()
+    monkeypatch.setattr(es, '_imap_connect', session_factory(server))
+    yield server
+    server.close()
+
+
+def _header(subject, date, sender='fixture@example.invalid'):
+    return f'Subject: {subject}\r\nFrom: {sender}\r\nDate: {date}\r\n\r\nbody\r\n'.encode()
+
+
 def search(**kwargs):
     result = asyncio.run(es.call_tool('search_emails', {
         '_odysseus_owner': 'alice', 'query': 'receipt', 'folders': ['INBOX'],
@@ -55,25 +71,13 @@ def uids(text):
     return re.findall(r'^\s*UID:\s*(\S+)', text, re.M)
 
 
-def test_list_date_refinement_filters_imap_before_limit(indexed_mailbox, monkeypatch):
+def test_list_date_refinement_filters_imap_before_limit(indexed_mailbox, imap_server, monkeypatch):
     monkeypatch.setattr(es, 'SCHEDULED_EMAILS_DB', indexed_mailbox.with_name('missing.db'))
-    dates = {b'10': 'Tue, 30 Jun 2026 23:59:59 +0000',
-             b'20': 'Wed, 01 Jul 2026 09:00:00 +0900',
-             b'30': 'Sat, 01 Aug 2026 09:00:00 +0900'}
-    class Mailbox:
-        def select(self, folder, readonly=False):
-            assert readonly
-            return 'OK', []
-        def uid(self, operation, *args):
-            if operation == 'SEARCH':
-                return 'OK', [b'10 20 30']
-            assert operation == 'FETCH'
-            return 'OK', [(b'1 (UID ' + uid + b' RFC822.HEADER {100}',
-                f'Subject: Fixture receipt\r\nFrom: fixture@example.invalid\r\nDate: {dates[uid]}\r\n\r\n'.encode())
-                for uid in args[0].split(b',')]
-        def logout(self):
-            pass
-    monkeypatch.setattr(es, '_imap_connect', lambda account=None: Mailbox())
+    dates = {10: 'Tue, 30 Jun 2026 23:59:59 +0000',
+             20: 'Wed, 01 Jul 2026 09:00:00 +0900',
+             30: 'Sat, 01 Aug 2026 09:00:00 +0900'}
+    for uid, date in dates.items():
+        imap_server.add_message('INBOX', _header('Fixture receipt', date), uid=uid)
     result = asyncio.run(es.call_tool('list_emails', {
         '_odysseus_owner': 'alice', 'account': 'account-a', 'max_results': 1,
         'date_from': '2026-07-01T00:00:00Z', 'date_to': '2026-08-01T00:00:00Z',
@@ -82,38 +86,25 @@ def test_list_date_refinement_filters_imap_before_limit(indexed_mailbox, monkeyp
     assert uids(text) == ['20'], text
 
 
-def test_list_date_refinement_pages_headers_and_preserves_unread_filter(indexed_mailbox, monkeypatch):
+def test_list_date_refinement_pages_headers_and_preserves_unread_filter(indexed_mailbox, imap_server, monkeypatch):
     monkeypatch.setattr(es, 'SCHEDULED_EMAILS_DB', indexed_mailbox.with_name('missing.db'))
-    batches = []
-    searches = []
-    class Mailbox:
-        def select(self, folder, readonly=False):
-            assert readonly
-            return 'OK', []
-        def uid(self, operation, *args):
-            if operation == 'SEARCH':
-                searches.append(args[1])
-                return 'OK', [b' '.join(str(n).encode() for n in range(1, 121))]
-            assert operation == 'FETCH'
-            ids = args[0].split(b',')
-            batches.append(ids)
-            return 'OK', [(b'1 (UID ' + uid + b' RFC822.HEADER {100}',
-                ('Subject: Fixture\r\nDate: ' + ('unknown' if int(uid) > 110 else
-                 'Sat, 01 Aug 2026 09:00:00 +0900' if int(uid) > 90 else
-                 'Wed, 01 Jul 2026 09:00:00 +0900') + '\r\n\r\n').encode()) for uid in ids]
-        def logout(self):
-            pass
-    monkeypatch.setattr(es, '_imap_connect', lambda account=None: Mailbox())
+    for uid in range(1, 121):
+        date = ('unknown' if uid > 110 else
+                'Sat, 01 Aug 2026 09:00:00 +0900' if uid > 90 else
+                'Wed, 01 Jul 2026 09:00:00 +0900')
+        imap_server.add_message('INBOX', _header('Fixture', date), uid=uid)
     result = asyncio.run(es.call_tool('list_emails', {
         '_odysseus_owner': 'alice', 'account': 'account-a', 'max_results': 60,
         'unread_only': True, 'date_from': '2026-07-01', 'date_to': '2026-08-01',
     }))
     text = '\n'.join(item.text for item in result)
     assert uids(text) == [str(n) for n in range(90, 30, -1)], text
+    batches = fetch_uid_sets(imap_server)
+    searches = search_commands(imap_server)
     assert max(map(len, batches)) <= 50
     assert len(batches) == 2, 'Stop fetching once enough matching rows have been found'
-    assert 'UNSEEN' in searches[0]
-    assert 'SENTSINCE' in searches[0] and 'SENTBEFORE' in searches[0]
+    assert b'UNSEEN' in searches[0]
+    assert b'SENTSINCE' in searches[0] and b'SENTBEFORE' in searches[0]
 
 
 def test_indexed_listing_uses_utc_for_timezone_less_bounds(indexed_mailbox, monkeypatch):
@@ -163,28 +154,21 @@ def test_invalid_multi_account_list_bounds_are_rejected_before_scanning(indexed_
     assert not uids(text)
 
 
-def test_date_filtered_listing_reuses_indexed_headers_after_imap_search(indexed_mailbox, monkeypatch):
+def test_date_filtered_listing_reuses_indexed_headers_after_imap_search(indexed_mailbox, imap_server, monkeypatch):
     with sqlite3.connect(indexed_mailbox) as conn:
         conn.execute('ALTER TABLE email_message_index ADD COLUMN attachment_names TEXT')
     # The index lacks flags, so it cannot establish unread state. Only the live
     # IMAP search can select unread UIDs; their cached headers can still be reused.
-    class Mailbox:
-        def select(self, folder, readonly=False):
-            assert readonly
-            return 'OK', []
-        def uid(self, operation, *args):
-            assert operation == 'SEARCH', 'Already indexed headers must not be fetched again'
-            assert 'UNSEEN' in args[1]
-            return 'OK', [b'10 20 30']
-        def logout(self):
-            pass
-    monkeypatch.setattr(es, '_imap_connect', lambda account=None: Mailbox())
+    for uid in (10, 20, 30):
+        imap_server.add_message('INBOX', _header('Fixture receipt', 'unknown'), uid=uid)
     result = asyncio.run(es.call_tool('list_emails', {
         '_odysseus_owner': 'alice', 'account': 'account-a', 'unread_only': True,
         'max_results': 1, 'date_from': '2026-07-01', 'date_to': '2026-08-01',
     }))
     text = '\n'.join(item.text for item in result)
     assert uids(text) == ['20'], text
+    assert fetch_uid_sets(imap_server) == [], 'Already indexed headers must not be fetched again'
+    assert b'UNSEEN' in search_commands(imap_server)[0]
 
 
 def test_search_date_refinement_filters_index_before_limit(indexed_mailbox):
@@ -194,19 +178,10 @@ def test_search_date_refinement_filters_index_before_limit(indexed_mailbox):
 
 
 @pytest.mark.parametrize('folder', ['INBOX', 'Archive'])
-def test_missing_email_read_identifies_the_selected_folder(indexed_mailbox, monkeypatch, folder):
-    class Mailbox:
-        def select(self, selected, readonly=False):
-            assert readonly
-            assert folder in selected
-            return 'OK', []
-        def uid(self, operation, *args):
-            assert operation == 'FETCH'
-            assert args[1] == '(BODY.PEEK[])'
-            return 'OK', [None]
-        def logout(self):
-            pass
-    monkeypatch.setattr(es, '_imap_connect', lambda account=None: Mailbox())
+def test_missing_email_read_identifies_the_selected_folder(indexed_mailbox, imap_server, monkeypatch, folder):
+    if folder not in imap_server.folders:
+        imap_server.add_folder(folder)
+    imap_server.add_message(folder, _header('Other', 'unknown'), uid=7)
     result = asyncio.run(es.call_tool('read_email', {
         '_odysseus_owner': 'alice', 'uid': '20', 'folder': folder,
     }))
@@ -214,6 +189,7 @@ def test_missing_email_read_identifies_the_selected_folder(indexed_mailbox, monk
     assert 'Error: Email not found with UID 20' in text
     assert f'in folder {folder}' in text
     assert 'UIDs are folder-specific' in text
+    assert f'EXAMINE "{folder}"'.encode() in imap_server.commands
 
 
 @pytest.mark.parametrize('bounds,expected', [
@@ -236,25 +212,16 @@ def test_invalid_search_bounds_fail_instead_of_silently_broadening(indexed_mailb
     assert not uids(result)
 
 
-def test_search_date_refinement_filters_imap_headers_before_limit(indexed_mailbox, monkeypatch):
+def test_search_date_refinement_filters_imap_headers_before_limit(indexed_mailbox, imap_server, monkeypatch):
     monkeypatch.setattr(es, 'SCHEDULED_EMAILS_DB', indexed_mailbox.with_name('missing.db'))
-    dates = {b'10': 'Tue, 30 Jun 2026 23:59:59 +0000',
-             b'20': 'Wed, 01 Jul 2026 09:00:00 +0900',
-             b'30': 'Sat, 01 Aug 2026 09:00:00 +0900', b'40': 'unknown'}
-    class Mailbox:
-        def select(self, folder, readonly=False):
-            assert readonly, 'search must not mark mail read'
-            return 'OK', []
-        def uid(self, operation, *args):
-            if operation == 'SEARCH':
-                assert 'SENTSINCE' in args[1] and 'SENTBEFORE' in args[1]
-                return 'OK', [b'10 20 30 40']
-            assert operation == 'FETCH'
-            uid = args[0]
-            header = f'Subject: Fixture receipt\r\nFrom: fixture@example.invalid\r\nDate: {dates[uid]}\r\n\r\n'
-            return 'OK', [(b'header', header.encode())]
-        def logout(self):
-            pass
-    monkeypatch.setattr(es, '_imap_connect', lambda account=None: Mailbox())
+    dates = {10: 'Tue, 30 Jun 2026 23:59:59 +0000',
+             20: 'Wed, 01 Jul 2026 09:00:00 +0900',
+             30: 'Sat, 01 Aug 2026 09:00:00 +0900', 40: 'unknown'}
+    for uid, date in dates.items():
+        imap_server.add_message('INBOX', _header('Fixture receipt', date), uid=uid)
     result = search(date_from='2026-07-01T00:00:00Z', date_to='2026-08-01T00:00:00Z')
     assert uids(result) == ['20'], result
+    searches = search_commands(imap_server)
+    assert b'SENTSINCE' in searches[0] and b'SENTBEFORE' in searches[0]
+    assert b'EXAMINE "INBOX"' in imap_server.commands, 'search must not mark mail read'
+    assert not any(b'SELECT' in cmd for cmd in imap_server.commands)
