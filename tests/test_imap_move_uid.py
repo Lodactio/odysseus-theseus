@@ -6,8 +6,6 @@ on message SEQUENCE NUMBERS. So a UID like 90521 was interpreted as sequence
 number 90521 — moving/deleting the wrong message or silently no-oping. It
 must use the UID commands.
 """
-import sys
-import types
 
 import pytest
 
@@ -20,37 +18,31 @@ def email_helpers(monkeypatch, tmp_path):
     return eh
 
 
-class _FakeIMAP:
-    def __init__(self):
-        self.calls = []
+@pytest.mark.parametrize("capabilities", [("IMAP4rev1", "MOVE"), ("IMAP4rev1",)])
+def test_move_addresses_the_uid_not_the_sequence_number(email_helpers, monkeypatch, capabilities):
+    from tests.helpers.fake_imap_server import FakeImapServer, imaplib_factory, simple_message
 
-    def select(self, mbox):
-        self.calls.append(("select", mbox)); return ("OK", [b""])
+    with FakeImapServer(capabilities=capabilities) as server:
+        server.add_folder("Spam")
+        server.add_message("INBOX", simple_message("keep"), uid=7)
+        server.add_message("INBOX", simple_message("spam"), uid=90521)
+        monkeypatch.setattr(email_helpers, "_imap_connect", imaplib_factory(server))
 
-    def copy(self, *a):
-        self.calls.append(("copy",) + a); return ("OK", [b""])
+        assert email_helpers._imap_move(b"90521", "Spam", src="INBOX") is True
 
-    def store(self, *a):
-        self.calls.append(("store",) + a); return ("OK", [b""])
-
-    def uid(self, *a):
-        self.calls.append(("uid",) + a); return ("OK", [b""])
-
-    def expunge(self):
-        self.calls.append(("expunge",)); return ("OK", [b""])
-
-    def logout(self):
-        pass
+        # Sequence number 2 is UID 90521; a sequence-number COPY/STORE of
+        # "90521" would have touched nothing (or the wrong message).
+        assert server.uids("INBOX") == [7]
+        assert len(server.uids("Spam")) == 1
+        assert not any(cmd.split(b" ")[0] in (b"COPY", b"STORE", b"MOVE") for cmd in server.commands)
 
 
-def test_move_uses_uid_commands_not_seqnum(email_helpers, monkeypatch):
-    fake = _FakeIMAP()
-    monkeypatch.setattr(email_helpers, "_imap_connect", lambda *a, **k: fake)
-    ok = email_helpers._imap_move(b"90521", "Spam", src="INBOX")
-    assert ok is True
-    verbs = [c[0] for c in fake.calls]
-    uid_ops = [c[1] for c in fake.calls if c[0] == "uid"]
-    assert "COPY" in uid_ops and "STORE" in uid_ops
-    # the sequence-number commands must NOT be used to address a UID
-    assert "copy" not in verbs
-    assert "store" not in verbs
+def test_move_reports_failure_for_a_missing_folder(email_helpers, monkeypatch):
+    from tests.helpers.fake_imap_server import FakeImapServer, imaplib_factory, simple_message
+
+    with FakeImapServer(capabilities=("IMAP4rev1",)) as server:
+        server.add_message("INBOX", simple_message("spam"), uid=3)
+        monkeypatch.setattr(email_helpers, "_imap_connect", imaplib_factory(server))
+
+        assert email_helpers._imap_move("3", "Nowhere", src="INBOX") is False
+        assert server.uids("INBOX") == [3]

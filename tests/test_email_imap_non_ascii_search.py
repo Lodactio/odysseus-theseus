@@ -114,7 +114,9 @@ def _mcp_search(monkeypatch, tmp_path, conn, query, **kwargs):
     monkeypatch.setenv("EMAIL_CACHE_DB", str(tmp_path / "cache.db"))
     monkeypatch.setattr(srv, "_read_accounts_from_db", lambda: [])
     monkeypatch.setattr(srv, "_indexed_search_emails", lambda *a, **k: None)
-    monkeypatch.setattr(srv, "_imap_connect", lambda *a, **k: conn)
+    from src.email_imap import ImapSession
+
+    monkeypatch.setattr(srv, "_imap_connect", lambda *a, **k: ImapSession(conn, timeout=5))
     monkeypatch.setattr(conn, "logout", lambda: ("BYE", []))
     return srv._search_emails(query, folders=["INBOX"], **kwargs)
 

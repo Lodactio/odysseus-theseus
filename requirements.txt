@@ -55,6 +55,10 @@ recurring-ical-events>=3.0,<4
 # uses search() and get_event_by_uid(), not date_search()/event_by_uid(),
 # which 3.x deprecates and 4.0 removes.
 caldav>=3.5,<4
+# IMAP protocol layer (src/email_imap.py) for the web app, the pollers and the
+# email MCP server: parsed FETCH/SELECT/LIST/SEARCH responses over the
+# app's own policy-checked socket. BSD-3-Clause (Menno Smits).
+imapclient>=3.0,<4
 cryptography
 bcrypt
 # Built-in servers use the v1 low-level Server decorator API. MCP SDK v2 is a

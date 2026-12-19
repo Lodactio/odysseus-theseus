@@ -70,23 +70,14 @@ def test_search_emails_falls_back_when_index_misses(monkeypatch):
     monkeypatch.setattr(es, "_indexed_search_emails", lambda *args, **kwargs: [])
     monkeypatch.setattr(es, "_get_cached_summaries", lambda: {})
 
-    calls = []
+    from tests.helpers.fake_imap_server import FakeImapServer, search_commands, session_factory
 
-    class Conn:
-        def select(self, *_args, **_kwargs):
-            return "OK", []
+    with FakeImapServer() as server:
+        server.add_message("INBOX", b"Subject: unrelated\r\n\r\nnothing here\r\n")
+        monkeypatch.setattr(es, "_imap_connect", session_factory(server))
 
-        def uid(self, *_args, **_kwargs):
-            calls.append(_args)
-            return "OK", [b""]
-
-        def logout(self):
-            pass
-
-    monkeypatch.setattr(es, "_imap_connect", lambda account=None: Conn())
-
-    assert es._search_emails("missing", folders=["INBOX"], max_results=1) == []
-    assert calls
+        assert es._search_emails("missing", folders=["INBOX"], max_results=1) == []
+        assert search_commands(server)
 
 
 def test_fixture_account_selector_accepts_display_label_with_email(monkeypatch):

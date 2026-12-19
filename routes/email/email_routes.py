@@ -56,6 +56,7 @@ from src.email_mime import (
     build_outbound as _mime_build_outbound,
 )
 from src.email_imap_search import search_terms as _imap_search_terms
+from src import email_imap as _email_imap
 from src.upload_limits import read_upload_limited, EMAIL_COMPOSE_UPLOAD_MAX_BYTES
 
 from .email_helpers import (
@@ -68,7 +69,7 @@ from .email_helpers import (
     _load_settings, _save_settings, _get_email_config,
     _send_smtp_message, _smtp_security_mode,
     _IMAP_TIMEOUT_SECONDS, _open_imap_connection,
-    _get_valid_google_token, _xoauth2_bytes, _xoauth2_raw,
+    _get_valid_google_token, _xoauth2_raw,
     make_oauth_state, verify_oauth_state,
     EmailNotConfiguredError,
     _imap_connect, _imap, _decode_header, _detect_sent_folder, _detect_drafts_folder,
@@ -7939,11 +7940,8 @@ def setup_email_routes():
                     **imap_kwargs,
                 )
                 try:
-                    if oauth_provider == "google":
-                        token = _google_token()
-                        conn.authenticate("XOAUTH2", lambda x: _xoauth2_bytes(imap_user, token))
-                    else:
-                        conn.login(imap_user, imap_pass)
+                    token = _google_token() if oauth_provider == "google" else None
+                    _email_imap.authenticate(conn, imap_user, password=imap_pass, oauth_token=token)
                     imap_result = {"ok": True}
                 finally:
                     try: conn.logout()
