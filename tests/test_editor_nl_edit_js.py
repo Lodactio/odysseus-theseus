@@ -124,7 +124,7 @@ def test_ensure_format_crop_prepends_crop_for_platform_requests():
         console.log(JSON.stringify({ square, story, already, none }));
     """)
     assert out['square'][0]['op'] == 'document.crop'
-    assert out['square'][0]['params'] == {'x': 150, 'y': 0, 'width': 600, 'height': 600}
+    assert out['square'][0]['params'] == {'x': 210, 'y': 0, 'width': 480, 'height': 600}
     assert out['story'][0]['op'] == 'document.crop'
     assert out['story'][0]['params']['width'] == 338 and out['story'][0]['params']['height'] == 600
     assert out['already'][0]['params'] == {'x': 1, 'y': 2, 'width': 3, 'height': 4}
@@ -133,15 +133,14 @@ def test_ensure_format_crop_prepends_crop_for_platform_requests():
 
 def test_format_crop_rect_prefers_explicit_dimensions_over_platform_name():
     out = run_node("""
-        // "Instagram" alone means 1:1, but an explicit 1080x1350 must win (4:5).
-        const explicit = formatCropRect('make a 1080x1350 Instagram post from this', 900, 600);
+        // Explicit dimensions take priority over the 4:5 post default.
+        const explicit = formatCropRect('make a 1080x1080 Instagram post from this', 900, 600);
         const named = formatCropRect('make it instagram ready', 900, 600);
         console.log(JSON.stringify({ explicit, named }));
     """)
     assert out['explicit'] is not None
-    # 4:5 of a 900x600 canvas: height-bound -> 480x600, centred at x=210.
-    assert out['explicit'] == {'x': 210, 'y': 0, 'width': 480, 'height': 600}
-    assert out['named'] == {'x': 150, 'y': 0, 'width': 600, 'height': 600}
+    assert out['explicit'] == {'x': 150, 'y': 0, 'width': 600, 'height': 600}
+    assert out['named'] == {'x': 210, 'y': 0, 'width': 480, 'height': 600}
 
 
 def test_execute_runs_steps_and_collapses_history():
@@ -261,7 +260,7 @@ def test_generic_intent_helpers():
     assert not any(flag for _, flag in out['notGeneric']), out['notGeneric']
     assert out['auto'][0]['op'] == 'photo.autoTone'
     assert out['notAuto'][0]['op'] == 'adjustments.apply'
-    assert out['crop'] == {'x': 150, 'y': 0, 'width': 600, 'height': 600}
+    assert out['crop'] == {'x': 210, 'y': 0, 'width': 480, 'height': 600}
 
 
 def test_style_guide_drives_fallback_planner():
@@ -290,3 +289,21 @@ def test_style_guide_drives_fallback_planner():
     assert out['planned']['steps'][0]['op'] == 'photo.autoTone'
     assert out['planned']['reply'] == 'Cleaned.'
     assert 'selection.sky' in out['unmatchedOps']  # falls back to the built-in regex planner
+
+
+def test_online_plan_cannot_be_recropped_or_turn_clarification_into_edit():
+    out = run_node("""
+        const sent = [];
+        const control = { invoke(op) {
+          return { ok:true, result: op === 'document.info' ? {width:900,height:600} : 0 };
+        }};
+        const fetchImpl = async (url, options) => {
+          if (url.includes('style-guide')) return {ok:false};
+          sent.push(JSON.parse(options.body));
+          return {ok:true, json:async () => ({reply:'Which format?', steps:[]})};
+        };
+        const result = await createNaturalLanguageEditor({control,fetchImpl}).execute('make it pretty for instagram');
+        console.log(JSON.stringify({sent,steps:result.steps}));
+    """)
+    assert "planner_guidance" not in out["sent"][0]["state"]
+    assert out["steps"] == []

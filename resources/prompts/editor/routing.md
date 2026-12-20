@@ -1,6 +1,6 @@
 ---
 id: editor.routing
-version: 1
+version: 2
 kind: domain_rule
 role: system
 cache_tier: static
@@ -18,7 +18,7 @@ output_contract: {kind: json_schema, schema_ref: 'routes.editor_agent_routes:PLA
   * Use select_object with text describing the object to select it.
 * Use generate_edit to add, remove, replace, recolour or restyle content in an existing image. Supply prompt and mode without an inner op. Never approximate content changes with deterministic operations.
   * Use instruction mode for whole-image edits, changes of scene or season, adding a moon to a photo and removing diffuse distractions. Specify what must stay unchanged.
-  * Use masked mode only for explicit regional removal of an identified object. Make a tight selection first.
+  * Use masked mode for explicit regional removal or targeted recolouring that requires an image model. Make a tight selection first.
   * For background removal use ai_edit_image with params.op set to remove-bg.
 * Reserve generate_image with a prompt for a brand-new image.
 * Leave provider availability checks to the server. Never substitute a tone change for an unavailable content edit.

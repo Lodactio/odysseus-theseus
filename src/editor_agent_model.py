@@ -28,6 +28,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import httpx
 
+from src.prompts import render_prompt
 from src.llm_timeouts import background_llm_timeout, quick_llm_timeout
 from src.model_customization import apply_sampling
 
@@ -297,6 +298,8 @@ _RETRY_RE = re.compile(r"RETRY:?\s*(.+)", re.I | re.S)
 
 def _parse_self_check(text: str) -> Dict[str, Any]:
     s = str(text or "").strip()
+    if s.upper() == "FAIL":
+        return {"done": False, "issues": [s], "retry_hint": "", "text": s}
     if _DONE_RE.match(s):
         return {"done": True, "issues": [], "retry_hint": "", "text": s}
     m = _RETRY_RE.search(s)
@@ -334,10 +337,10 @@ async def self_check(
                 "reason": "unavailable", "text": "DONE"}
     base = bases[0]
     mdl = await _resolve_model(base, str(model or local_model()), local_model())
-    messages = [{
+    messages = [{"role": "system", "content": render_prompt("editor.judge")}, {
         "role": "user",
         "content": [
-            {"type": "text", "text": str(prompt or "")},
+            {"type": "text", "text": json.dumps({"request": prompt}, ensure_ascii=False)},
             {"type": "image_url", "image_url": {"url": before}},
             {"type": "image_url", "image_url": {"url": after}},
         ],

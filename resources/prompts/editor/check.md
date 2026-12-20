@@ -1,6 +1,6 @@
 ---
 id: editor.check
-version: 1
+version: 2
 kind: domain_rule
 role: system
 cache_tier: static
@@ -13,7 +13,9 @@ output_contract: {kind: json_schema, schema_ref: 'routes.editor_agent_routes:PLA
 
 * Compare the current screenshot and state with the user's request.
   * If satisfied, set done to true and return empty steps with a reply.
-  * Otherwise set done to false and propose at most four corrective steps. Never repeat completed steps.
+  * Otherwise set done to false. The client reverts the attempt before retrying. Return a complete replacement plan of at most four steps from the original image.
+  * When two images are supplied, compare the original first against the current result second. Check for clipped highlights, oversaturation and reversed brightness changes.
+  * For face brightening use the supplied luminance readings when available. Aim for a visible increase of about eight levels without clipping.
 
 ```json
 {"done": true, "reply": "The edit is complete.", "steps": []}

@@ -22,7 +22,7 @@ import spinnerModule from '../../spinner.js';
 import { TOOLS as _TOOLS } from '../build/toolbar.js?v=20261010brushpresets';
 import { state } from '../state.js';
 import { createApplyImageTool } from '../ai-tool-runner.js';
-import { colorForName as _colorForName, formatCropRect as _formatCropRect } from '../nl-edit.js';
+import { judgeGuidance, colorForName as _colorForName, formatCropRect as _formatCropRect } from '../nl-edit.js';
 import { resolveInpaintModel, resolveQuickEditModel, resolveQuickEditAgentModel } from '../ai-models.js';
 import { finishQuickEditJob } from '../quick-edit-job.js';
 import { lookRecipeSteps } from '../look-recipes.js';
@@ -2099,7 +2099,7 @@ export function createQuickEdit({
         if (info && info.endpoint) ep = info.endpoint;
         if (info && info.agent) model = info.agent;
       } catch (_) {}
-      const judgePrompt = `You are a strict photo-edit QA judge. You are given two images: the BEFORE image first, then the AFTER image. The user asked: "${prompt}". Reply with EXACTLY ONE word: "FAIL" only if the AFTER image is a clear failure — the requested change is missing, applied to the wrong region, or shows obvious artefacts — otherwise reply "OK". No other words.`;
+
       const parseJudge = (txt) => {
         const s = String(txt || '');
         if (/\bFAIL\b/i.test(s)) return { done: false, verdict: 'FAIL', retryPrompt: prompt };
@@ -2119,10 +2119,11 @@ export function createQuickEdit({
       try {
         const r = await fetch('/api/editor/self-check', {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ prompt: judgePrompt, before, after }),
+          body: JSON.stringify({ prompt, before, after }),
         });
         if (r.ok) {
           const j = await r.json();
+          if (j?.done === false) return logJudge({ done: false, verdict: 'FAIL', retryPrompt: prompt });
           return logJudge(parseJudge((j && (j.text || j.content || j.reply)) || ''));
         }
         if (r.status !== 404 && r.status !== 405) return logJudge({ done: true, verdict: 'proxy-error' });
@@ -2131,8 +2132,8 @@ export function createQuickEdit({
         model,
         temperature: 0,
         max_tokens: 120,
-        messages: [{ role: 'user', content: [
-          { type: 'text', text: judgePrompt },
+        messages: [{ role: 'system', content: judgeGuidance() }, { role: 'user', content: [
+          { type: 'text', text: JSON.stringify({ request: prompt }) },
           { type: 'image_url', image_url: { url: before } },
           { type: 'image_url', image_url: { url: after } },
         ] }],

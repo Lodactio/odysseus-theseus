@@ -29,8 +29,6 @@
       "src/task_scheduler.py": 1,
       "src/teacher_escalation.py": 3,
       "src/user_time.py": 1,
-      "static/js/editor/nl-edit.js": 2,
-      "static/js/editor/quick-edit/quick-edit.js": 1,
       "static/js/emailLibrary/unsubscribe.js": 1
     },
     "route_privilege": {
@@ -184,7 +182,7 @@
       "tests/test_editor_adj_popup_slider_params.py": 1,
       "tests/test_editor_adjustment_layers_js.py": 2,
       "tests/test_editor_adjustments_parity_js.py": 5,
-      "tests/test_editor_agent_js.py": 6,
+      "tests/test_editor_agent_js.py": 2,
       "tests/test_editor_ai_tool_runner_static.py": 2,
       "tests/test_editor_alt_eyedropper.py": 4,
       "tests/test_editor_audit_cleanup.py": 4,
@@ -262,7 +260,7 @@
       "tests/test_editor_mobile_touch_targets_topbar.py": 1,
       "tests/test_editor_new_edit_tab.py": 4,
       "tests/test_editor_options_bar_js.py": 4,
-      "tests/test_editor_p2_ops_static.py": 35,
+      "tests/test_editor_p2_ops_static.py": 30,
       "tests/test_editor_panel_titles_and_adjustments.py": 4,
       "tests/test_editor_persistence_session.py": 3,
       "tests/test_editor_perspective_crop.py": 10,

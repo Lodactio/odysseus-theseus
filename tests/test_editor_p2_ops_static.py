@@ -24,9 +24,9 @@ def test_gallery_editor_registers_p2_ops():
 
 
 def test_planner_catalog_advertises_p2_ops():
-    src = (ROOT / 'static/js/editor/nl-edit.js').read_text(encoding='utf-8')
-    missing = [op for op in P2_OPS if op not in src]
-    assert not missing, f'nl-edit.js OP_CATALOG missing P2 ops: {missing}'
+    from routes.editor_agent_routes import BROWSER_OPS
+    missing = [op for op in P2_OPS if op not in BROWSER_OPS]
+    assert not missing, f'Server browser catalog missing P2 ops: {missing}'
 
 
 def test_selection_grow_helper_present():
@@ -52,10 +52,10 @@ def test_paste_uses_params_and_upscale_has_basic_fallback():
 
 def test_run_editor_script_op_present_and_advertised():
     control_commands = (ROOT / 'static/js/editor/control-commands.js').read_text(encoding='utf-8')
-    catalog = (ROOT / 'static/js/editor/nl-edit.js').read_text(encoding='utf-8')
     assert "'run_editor_script':" in control_commands
     assert 'control.describe(op)' in control_commands
-    assert 'run_editor_script' in catalog
+    from routes.editor_agent_routes import BROWSER_OPS
+    assert 'run_editor_script' in BROWSER_OPS
 
 
 def test_layer_style_op_present():
@@ -101,13 +101,12 @@ def test_adjustments_apply_clips_to_target_pixel_layer():
 
 def test_retouch_ops_and_agent_wiring_present():
     control_commands = (ROOT / 'static/js/editor/control-commands.js').read_text(encoding='utf-8')
-    catalog = (ROOT / 'static/js/editor/nl-edit.js').read_text(encoding='utf-8')
-    agent = (ROOT / 'static/js/editor/editor-agent.js').read_text(encoding='utf-8')
     assert "'photo.autoTone':" in control_commands
     assert "'retouch.skin':" in control_commands and "'retouch.blemish':" in control_commands and "'retouch.teeth':" in control_commands
     assert "from './retouch.js'" in control_commands
-    assert 'photo.autoTone' in catalog and 'retouch.skin' in catalog and 'retouch.teeth' in catalog
-    assert 'isGenericIntent' in agent and 'formatCropRect' in agent and 'dataUrlDelta' in agent
+    from routes.editor_agent_routes import BROWSER_OPS
+    assert {'photo.autoTone', 'retouch.skin', 'retouch.teeth'} <= set(BROWSER_OPS)
+    assert "'editor.measure':" in control_commands
 
 
 
@@ -197,12 +196,8 @@ def test_resize_canvas_preserves_aspect_ratio():
 def test_text_layout_op_places_titles_in_image_bounds():
     control_commands = (ROOT / 'static/js/editor/control-commands.js').read_text(encoding='utf-8')
     catalog = (ROOT / 'static/js/editor/nl-edit.js').read_text(encoding='utf-8')
-    agent = (ROOT / 'static/js/editor/editor-agent.js').read_text(encoding='utf-8')
     assert "'text.layout':" in control_commands
     assert 'text.layout' in catalog
-    # agent title guard repositions the text layer relative to the image bounds
-    assert 'titleIntent' in agent
-    assert "control.invoke('text.layout'" in agent
     # local planner adds a layout step after text.add
     assert "op: 'text.layout'" in catalog
 

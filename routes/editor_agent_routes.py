@@ -29,6 +29,7 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
+from src import editor_guards
 from src import editor_style_guide as style_guide
 from src import editor_agent_model as editor_agent_model
 from src.prompts import render_prompt
@@ -51,7 +52,7 @@ OP_CATALOG = [
     "adjustments.apply", "adjustments.applyMasked",
     "filters.apply", "filters.applyMasked",
     "transform.start", "transform.apply", "transform.cancel",
-    "text.add",
+    "text.add", "text.layout",
     "history.mark", "history.collapse", "history.undo", "history.redo",
     "export.png", "export.gallery", "screenshot",
 ]
@@ -63,6 +64,44 @@ for _extra_op in style_guide.NEW_OP_NAMES:
         OP_CATALOG.append(_extra_op)
 del _extra_op
 _OP_SET = frozenset(OP_CATALOG)
+
+# Local control commands are not extra grants to the agent or bridge.
+_BROWSER_ONLY = (
+    "ai.generateImage",
+    "ai.generativeFill",
+    "ai.generativeUpscale",
+    "ai.harmonize",
+    "ai.removeBackground",
+    "ai.removeObject",
+    "document.create",
+    "document.duplicate",
+    "document.exportLayers",
+    "document.extend",
+    "document.list",
+    "document.openPsd",
+    "document.switch",
+    "layers.addMaskFromSelection",
+    "layers.applyMask",
+    "layers.getBounds",
+    "layers.getImage",
+    "layers.rasterize",
+    "layers.removeMask",
+    "layers.rename",
+    "layers.reorder",
+    "layers.setVisibility",
+    "mask.feather",
+    "mask.invert",
+    "run_editor_script",
+    "selection.contract",
+    "selection.delete",
+    "selection.expand",
+    "selection.feather",
+    "selection.hasMask",
+    "selection.polygon",
+)
+
+BROWSER_OPS = tuple(dict.fromkeys([*OP_CATALOG, *_BROWSER_ONLY]))
+
 
 # Canonical argument shapes advertised to the model so it stops guessing. The
 # browser client tolerates loose forms as a safety net, but the model should
@@ -369,10 +408,11 @@ _PSD_RE = re.compile(r"\b(?:psd|photoshop file|layered file)\b", re.I)
 # Aspect -> exact output size. Instagram/format intents crop to the aspect and
 # then resize to this size (then optionally add a title).
 _ASPECT_TARGETS = (
-    (re.compile(r"\b(?:1080\s*[x×]\s*1350|4\s*:\s*5|four[\s-]?fifths?|instagram)\b", re.I), (1080, 1350)),
+    (re.compile(r"\b(?:1080\s*[x×]\s*1350|4\s*:\s*5|four[\s-]?fifths?)\b", re.I), (1080, 1350)),
     (re.compile(r"\b(?:1080\s*[x×]\s*1080|1\s*:\s*1|square)\b", re.I), (1080, 1080)),
     (re.compile(r"\b(?:1080\s*[x×]\s*1920|9\s*:\s*16|story|reel|tiktok|vertical)\b", re.I), (1080, 1920)),
     (re.compile(r"\b(?:1920\s*[x×]\s*1080|16\s*:\s*9|widescreen|landscape video)\b", re.I), (1920, 1080)),
+    (re.compile(r"\b(?:instagram|insta)\b", re.I), (1080, 1350)),
 )
 _DIM_RE = re.compile(r"\b(\d{3,5})\s*[x×]\s*(\d{3,5})\b")
 
@@ -382,15 +422,15 @@ def _is_text_request(text: str) -> bool:
 
 
 def _format_target(text: str) -> Optional[Tuple[int, int]]:
-    for pattern, dims in _ASPECT_TARGETS:
-        if pattern.search(text):
-            return dims
     m = _DIM_RE.search(text)
     if m:
         try:
             return (int(m.group(1)), int(m.group(2)))
         except Exception:
             return None
+    for pattern, dims in _ASPECT_TARGETS:
+        if pattern.search(text):
+            return dims
     return None
 
 
@@ -1098,6 +1138,20 @@ def _editor_system(task: str) -> str:
     ))
 
 
+def browser_contract():
+    """Public built-ins only, also packaged for disconnected fallback."""
+    return {
+        "browser_ops": BROWSER_OPS,
+        "generic_intent": editor_guards.GENERIC_INTENT.pattern,
+        "aspect_targets": [(pattern.pattern, dims) for pattern, dims in _ASPECT_TARGETS],
+        "browser_prompt": "\n\n***\n\n".join((
+            render_prompt("editor.browser", commands=", ".join(BROWSER_OPS)),
+            _CANONICAL_GUIDANCE, _STYLE_GUIDANCE,
+        )),
+        "judge_prompt": render_prompt("editor.judge"),
+    }
+
+
 _SYSTEM_PROMPT = _editor_system("editor.plan")
 _CHECK_SYSTEM_PROMPT = _editor_system("editor.check")
 
@@ -1384,12 +1438,24 @@ def setup_editor_agent_routes() -> APIRouter:
     def _scope_label(scope: Tuple[Optional[str], str]) -> str:
         return f"{scope[0] or 'anon'}:{scope[1]}"
 
+    async def _dispatch(scoped, owner, op, params):
+        cid = uuid.uuid4().hex
+        fut = asyncio.get_running_loop().create_future()
+        pending[cid] = (owner, fut)
+        try:
+            _broadcast(scoped, {"id": cid, "op": op, "params": params})
+            return await asyncio.wait_for(fut, timeout=_BRIDGE_DEFAULT_TIMEOUT)
+        except asyncio.TimeoutError:
+            return {"op": op, "ok": False, "error": "timeout"}
+        finally:
+            _expire_command(scoped, cid, fut)
+
     @router.post("/api/editor/plan")
     async def plan(request: Request) -> JSONResponse:
         owner = _user(request)
         body = await _json_object(request)
         prompt = _prompt(body.get("prompt"))
-        state = body.get("state") or {}
+        state = body.get("state") if isinstance(body.get("state"), dict) else {}
         mode = str(body.get("mode") or "plan").strip().lower()
         screenshot = body.get("screenshot")
         agent_model = str(body.get("agent_model") or "").strip()
@@ -1398,6 +1464,7 @@ def setup_editor_agent_routes() -> APIRouter:
                                  "agent_model": agent_model or editor_agent_model.local_model()})
 
         system = _CHECK_SYSTEM_PROMPT if mode == "check" else _SYSTEM_PROMPT
+        state = {k: v for k, v in state.items() if k != "planner_guidance"}
         text = json.dumps({"prompt": prompt, "state": state}, ensure_ascii=False)
         content: Any = text
         if isinstance(screenshot, str) and screenshot.startswith("data:image/"):
@@ -1405,6 +1472,14 @@ def setup_editor_agent_routes() -> APIRouter:
                 {"type": "text", "text": text},
                 {"type": "image_url", "image_url": {"url": screenshot}},
             ]
+        if mode == "check" and isinstance(content, list):
+            before = body.get("before")
+            if isinstance(before, str) and before.startswith("data:image/"):
+                content.insert(1, {"type": "image_url", "image_url": {"url": before}})
+            content[0]["text"] = json.dumps({
+                "prompt": prompt, "state": state, "applied": body.get("applied"),
+                "faceLuminance": body.get("faceLuminance"),
+            }, ensure_ascii=False)
         messages = [
             {"role": "system", "content": system},
             {"role": "user", "content": content},
@@ -1438,7 +1513,7 @@ def setup_editor_agent_routes() -> APIRouter:
                 return JSONResponse({
                     "reply": _special_reply,
                     "planner": "deterministic",
-                    "steps": style_guide.enforce_guards(_special_steps) or _special_steps,
+                    "steps": editor_guards.guard_plan(prompt, _special_steps),
                     "agent_model": model_used,
                 })
         if parsed and mode != "check":
@@ -1484,8 +1559,10 @@ def setup_editor_agent_routes() -> APIRouter:
                 "agent_model": model_used,
             })
         if parsed:
+            parsed["steps"] = editor_guards.guard_plan(prompt, parsed.get("steps"))
             return JSONResponse(parsed)
         _fallback = _fallback_plan(prompt)
+        _fallback["steps"] = editor_guards.guard_plan(prompt, _fallback.get("steps"))
         _fallback["agent_model"] = model_used
         return JSONResponse(_fallback)
 
@@ -1670,6 +1747,7 @@ def setup_editor_agent_routes() -> APIRouter:
                 "tools_offered": tools_offered, "steps": [], "trace": trace,
                 "agent_model": agent_model or editor_agent_model.local_model(),
             })
+        state = {k: v for k, v in state.items() if k != "planner_guidance"}
         text = json.dumps({"prompt": prompt, "state": state}, ensure_ascii=False)
         content: Any = text
         if isinstance(screenshot, str) and screenshot.startswith("data:image/"):
@@ -1737,6 +1815,18 @@ def setup_editor_agent_routes() -> APIRouter:
                 plan = _maybe
                 steps = []
                 reply = str(_maybe.get("reply") or "")
+        measurement_token = uuid.uuid4().hex
+
+        async def measure(baseline=False):
+            if not subscribers.get(scoped) or "run_editor_command" in disabled:
+                return None
+            response = await _dispatch(scoped, owner, editor_guards.MEASURE,
+                                       {"baseline": baseline, "token": measurement_token})
+            values = response.get("result")
+            return values if response.get("ok") and isinstance(values, dict) else None
+
+        before = await measure(True) if steps and not _plan_uses_ai_content(steps) else None
+        steps = editor_guards.guard_plan(prompt, steps, before)
         trace.append({
             "type": "plan", "tool": "plan_edit",
             "planner": plan.get("planner"), "steps": steps,
@@ -1857,22 +1947,36 @@ def setup_editor_agent_routes() -> APIRouter:
                 if not ok:
                     break
                 continue
-            cid = uuid.uuid4().hex
-            fut = asyncio.get_event_loop().create_future()
-            pending[cid] = (owner, fut)
-            _broadcast(scoped, {"id": cid, "op": op, "params": params})
-            try:
-                res = await asyncio.wait_for(pending[cid][1], timeout=_BRIDGE_DEFAULT_TIMEOUT)
-            except asyncio.TimeoutError:
-                results.append({"op": op, "ok": False, "error": "timeout"})
-                trace.append({"type": "step", "op": op, "ok": False, "error": "timeout"})
-                break
-            finally:
-                _expire_command(scoped, cid, fut)
+            res = await _dispatch(scoped, owner, op, params)
             results.append(res)
             trace.append({"type": "step", "op": op, "ok": res.get("ok"), "result": res.get("result")})
             if res.get("ok") is False:
                 break
+        if before and steps and all(result.get("ok") for result in results):
+            after = await measure()
+            additions = editor_guards.strengthen(prompt, steps, before, after)
+            for extra in additions:
+                result = await _dispatch(scoped, owner, extra["op"], extra["params"])
+                steps.append(extra)
+                results.append(result)
+                trace.append({"type": "guard", "op": extra["op"], "ok": result.get("ok")})
+                if not result.get("ok"):
+                    break
+            if additions and results[-1].get("ok"):
+                after = await measure()
+            for _ in range(editor_guards.MAX_CORRECTIONS):
+                if not results[-1].get("ok") or not editor_guards.clipped(before, after):
+                    break
+                result = await _dispatch(scoped, owner, "history.undo", {})
+                steps.append({"op": "history.undo", "params": {}})
+                results.append(result)
+                trace.append({"type": "guard", "op": "history.undo", "ok": result.get("ok")})
+                if not result.get("ok"):
+                    break
+                after = await measure()
+
+        if any(entry.get("type") == "guard" and entry.get("op") == "history.undo" for entry in trace):
+            reply = "I rolled back changes that clipped highlights. Please review the result."
         # Post-run verification: read the ACTUAL canvas back and base the reply
         # on executed results + final document.info, never the plan.
         final_state: Dict[str, Any] = {}
@@ -1914,7 +2018,7 @@ def setup_editor_agent_routes() -> APIRouter:
         The browser fallback planner fetches this so the client and server
         routing rules cannot drift.
         """
-        return JSONResponse(style_guide.as_json())
+        return JSONResponse({**style_guide.as_json(), **browser_contract()})
 
     @router.get("/api/editor/image-models")
     async def editor_image_models(request: Request) -> JSONResponse:

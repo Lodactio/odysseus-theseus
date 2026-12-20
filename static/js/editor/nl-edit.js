@@ -12,141 +12,12 @@ const DEFAULT_PLAN_URL = '/api/editor/plan';
 const DEFAULT_CHAT_URL = '/api/chat';
 const DEFAULT_SESSION_URL = '/api/default-chat';
 
-// Compact op catalog handed to the model so it can plan with real ops.
-export const OP_CATALOG = [
-  'document.info', 'layers.list', 'layers.select {id|index|name}', 'layers.addRaster',
-  'layers.duplicate', 'layers.delete', 'layers.setOpacity {opacity 0-1}',
-  'layers.setBlend {blendMode}', 'layers.group', 'layers.ungroup',
-  'layers.placeImage {dataUrl,masked,blend,opacity,x,y,w,h}', 'layers.addMaskFromSelection {invert}',
-  'layers.removeMask', 'layers.applyMask', 'mask.invert', 'mask.feather {radius}',
-  'layers.getImage {id|index|name}', 'layers.getBounds {id|index|name}',
-  'ai.removeBackground', 'ai.generativeFill {prompt}', 'ai.removeObject {prompt}',
-  'ai.harmonize {strength}', 'ai.generativeUpscale {scale}', 'ai.generateImage {prompt,width,height}',
-  'ai.generativeExpand {width,height,anchor,prompt}',
-  'selection.selectAll', 'selection.deselect', 'selection.invert', 'selection.rectangle {x,y,w,h}',
-  'selection.ellipse {x,y,w,h}', 'selection.subject {label}', 'selection.face', 'selection.sky', 'selection.background', 'selection.samText {text}',
-  'selection.colorRange {color,fuzziness}', 'selection.hasMask',
-  'adjustments.apply {type,params}', 'adjustments.applyMasked {brightness,contrast,saturation,warmth,invert}',
-  'photo.autoTone', 'retouch.skin {smooth,opacity,blemish}', 'retouch.blemish {radius,threshold}', 'retouch.teeth {desat,bright}',
-  'filters.apply {id}', 'filters.applyMasked {id,radius,amount,invert}',
-  'transform.start', 'transform.apply', 'transform.cancel', 'text.add {text,x,y,color,size}', 'text.layout {anchor,sizePct,marginPct}',
-  'layers.rename {name}', 'layers.setVisibility {visible}', 'layers.reorder {direction:up|down|top|bottom}',
-  'layers.rasterize', 'layers.mergeDown', 'layers.flatten', 'layers.align {mode:left|center|right|top|middle|bottom|distribute-h|distribute-v}',
-  'layers.addStyle {type,params}',
-  'selection.polygon {points}', 'selection.fill {color}', 'fill.flood {x,y,color,tolerance}', 'selection.delete', 'selection.copy {cut}',
-  'selection.paste', 'selection.feather {radius}', 'selection.expand {amount}', 'selection.contract {amount}',
-  'text.edit {content,font,size,color,align,tracking,lineHeight}',
-  'layer.flip {axis:h|v,id|index|name}', 'layer.rotate {degrees:90|180|270,id|index|name}',
-  'document.rotate {degrees:90|180|270}', 'document.flip {axis:h|v}',
-  'document.crop {x,y,width,height}', 'document.extend {width,height,anchor}', 'document.savePsd', 'document.exportLayers',
-  'document.list', 'document.duplicate {name}', 'document.create {width,height,name}', 'document.switch {id}', 'document.openPsd {dataUrl,name}',
-  'run_editor_script {steps}',
-  'export.png', 'export.gallery',
-];
+import { defaults } from './planner-defaults.js';
 
-export const SYSTEM_INSTRUCTION = [  'You are a photo-editing planner that controls an image editor through a fixed',
-  'operation API. Convert the user request into a JSON object',
-  '{"reply": string, "steps": [{"op": string, "params": object}]}.',
-  'Use ONLY these ops:',
-  OP_CATALOG.join('; '),
-  'You are given the current document state and a screenshot of the image.',
-  'Rules:',
-  '1) To edit only part of the image, first create a region selection',
-  '(selection.subject / selection.sky / selection.samText / selection.colorRange),',
-  'then apply the change with adjustments.applyMasked or filters.applyMasked.',
-  '2) adjustments.applyMasked {brightness,contrast,saturation,warmth,invert}: brightness,',
-  'contrast and warmth are pixel amounts -100..100 (0 = neutral); saturation is a',
-  'multiplier (1 = neutral, 1.4 = +40%). filters.applyMasked {id,radius,amount,invert}:',
-  'invert:true edits everything EXCEPT the selection (e.g. blur the background).',
-  '3) adjustments.apply {type,params} adds an adjustment layer. For brightness-contrast',
-  'pass brightness/contrast as -100..100 (0 neutral). For vibrance pass vibrance as',
-  '-100..100. For hue-saturation pass hue in degrees (-180..180) and saturation as a',
-  'multiplier (1 neutral). Valid types: brightness-contrast, vibrance, hue-saturation,',
-  'black-white, photo-filter, color-balance, levels, curves, exposure, shadows-highlights.',
-  '4) filters.apply {id} with id one of: blur-gaussian, sharpen, unsharp-mask.',
-  '5) Prefer ONE decisive step over many tiny ones. Use absolute, verified magnitudes',
-  '(no placeholders). Never invent op names or params outside this catalog.',
-  '6) You MUST emit the matching selection.* step BEFORE any adjustments.applyMasked',
-  'or filters.applyMasked in the SAME plan: face -> selection.face; sky -> selection.sky;',
-  '"blur the background behind the subject/person" -> selection.subject then',
-  'filters.applyMasked {id:"blur-gaussian",invert:true}. Never emit a masked op with no',
-  'preceding selection.',
-  '7) NEVER use the specialty effect types (invert, gradient-map, color-lookup, posterize,',
-  'threshold) unless the user explicitly names that effect; they cause false-colour or',
-  'banded output. For any lighting/tone fix use exposure, shadows-highlights or',
-  'brightness-contrast with modest amounts (each <=35).',
-  '8) For a format/platform request ("instagram ready", "square", "story", "post", "1:1",',
-  '"1080x1350", "profile"), you MUST emit document.crop with x/y/width/height computed for',
-  'the target aspect ratio (square = the largest centred 1:1 crop of the current document),',
-  'optionally followed by a light vibrance. Do not merely describe the crop.',
-  '9) Avoid imperceptible edits: for a generic request ("make it pop", "clean this up",',
-  '"edit this photo", "make it pretty", "fix the skin") make a clearly visible but natural',
-  'change (e.g. vibrance 20..35 plus contrast 8..18 plus a small warmth), not a token amount.',
-  '10) For a GENERIC intent ("edit this photo", "make it pretty", "make it pop", "colors nicer",',
-  '"clean this up", "make it look professional", "fix the lighting", "it\'s too dark") your FIRST',
-  'step MUST be photo.autoTone (Camera-Raw-style auto level/white-balance/exposure/contrast),',
-  'optionally followed by one visible stylistic step. Never return an empty or single token step.',
-  '11) "fix the skin"/"smooth skin"/"look better"/"retouch": first selection.face (or',
-  'selection.subject), then retouch.skin {smooth:24,opacity:0.85,blemish:true}; this uses',
-  'frequency separation (keeps pores) intersected with skin tones. Do NOT use a global blur.',
-  '12) "fix my teeth"/"whiten teeth": selection.samText {text:"teeth"} then retouch.teeth',
-  '{desat:0.6,bright:16}. If sampling is unavailable fall back to selection.face + retouch.teeth.',
-  'Style guide (map the intent to these edit characteristics; never over-process):',
-  '- "fix the lighting"/"it\'s too dark": raise exposure/shadows modestly (exposure 10..25',
-  'or shadows 20..35) with a small contrast lift; if the image is dark do NOT stack several',
-  'global lifts — one or two steps, and never a specialty effect type.',
-  '- "dramatic sky": LOWER the sky exposure slightly (-10..-25), RAISE contrast/clarity',
-  '(contrast 25..45), deepen blue (hue-saturation or photo-filter blue), and PROTECT',
-  'highlights/blown clouds. Do NOT brighten and do NOT push saturation above +25%.',
-  '- "cinematic": teal/orange split-tone (color-balance warm highlights / cool shadows),',
-  'lifted blacks, mild contrast; keep skin neutral.',
-  '- "vivid": +vibrance 20..40 only; avoid saturation clipping.',
-  '- "warm"/"cool": white-balance/photo-filter shift of +/-15..30, keep exposure.',
-  '- "black and white": black-white + a little contrast (15..35).',
-  '- "sharper": unsharp-mask 40..80; do not combine with strong saturation.',
-  '- "brighten/remove the face": select the face first (selection.face) then a',
-  'masked brightness lift that is VISIBLE but natural (brightness 18..28, optional',
-  'contrast 4..8). The face must read clearly brighter while skin stays natural; do',
-  'not use a token amount and never a global exposure change.',
-  '- "fix the skin"/"retouch"/"make me look better": selection.face (or selection.subject)',
-  'then retouch.skin {smooth:24,opacity:0.85,blemish:true}; keep an eye on the background (do',
-  'NOT blur anything outside the skin mask; the client masks it, but choose the face region).',
-  '- "fix my teeth"/"whiten teeth": selection.samText {text:"teeth"} then retouch.teeth.',
-  '- "clean this up"/"edit this photo"/"make it pretty"/"make it pop"/generic: photo.autoTone',
-  'first (auto level + white balance + exposure + contrast), then optionally vibrance 15..30',
-  'and contrast 6..12. The result must be a clearly visible, natural improvement.',
-  'Method choice (agent): prefer the deterministic ops above whenever they can',
-  'achieve the intent; use the AI image-edit tool (content-aware remove/replace an',
-  'object, background removal, upscale, denoise, face restore) only when the change',
-  'needs synthesised pixels; use image generation only to ADD content that does not',
-  'exist in the photo (e.g. "a full moon"). When using an AI edit or generation,',
-  'create the region selection first (selection.subject/sky/samText) so the result is',
-  'masked to that region, and the result is placed as a NEW layer on top of the',
-  'original (never overwriting it), inside the same undo group.',
-  'Return JSON only, with no prose before or after.',
-].join(' ');
-
-// Extra guidance appended for self-check calls so the live route returns a FULL
-// corrected plan (the client reverts the previous attempt before running it).
-export const CHECK_INSTRUCTION = [
-  'This is a self-check. Judge whether the current result matches the user',
-  'intent and is NOT over-processed (no blown highlights, no over-saturated',
-  'colour, not brighter when it should be darker). If it matches, reply',
-  '{"done": true, "reply": string, "steps": []}. Otherwise reply with a FULL',
-  'corrected plan {"reply": string, "steps": [...]} that achieves the intent',
-  'from the ORIGINAL image with corrected parameters; the previous attempt will',
-  'be REVERTED before your plan runs, so do not send a delta of extra steps and',
-  'do not describe a change. Prefer conservative amounts on the retry.',
-  'For a FACE-BRIGHTEN request, compare the FACE region specifically (use the',
-  'faceLuminance before/after numbers when provided): the face must be clearly',
-  'brighter. If the change is subtle or the face looks unchanged, return a corrected',
-  'plan with selection.face then adjustments.applyMasked {brightness: 22..30}.',
-].join(' ');
-
-// Shared intent->ops style guide (single source of truth), served by the server
-// at GET /api/editor/style-guide. When present the browser fallback planner uses
-// the server's guidance text + intent routes so the client and server rules can
-// never drift. Falls back to the built-in SYSTEM_INSTRUCTION when unavailable.
+// The installed snapshot also supports standalone editors without a guide endpoint.
+export const OP_CATALOG = defaults.browser_ops;
+export const SYSTEM_INSTRUCTION = defaults.browser_prompt;
+export function judgeGuidance() { return _STYLE_GUIDE?.judge_prompt || defaults.judge_prompt; }
 let _STYLE_GUIDE = null;
 export function setStyleGuide(guide) {
   _STYLE_GUIDE = guide && typeof guide === 'object' ? guide : null;
@@ -154,9 +25,7 @@ export function setStyleGuide(guide) {
 }
 export function getStyleGuide() { return _STYLE_GUIDE; }
 export function activeGuidance() {
-  return (_STYLE_GUIDE && typeof _STYLE_GUIDE.guidance === 'string' && _STYLE_GUIDE.guidance)
-    ? _STYLE_GUIDE.guidance
-    : SYSTEM_INSTRUCTION;
+  return _STYLE_GUIDE?.browser_prompt || _STYLE_GUIDE?.guidance || SYSTEM_INSTRUCTION;
 }
 export async function fetchStyleGuide(url = '/api/editor/style-guide', fetchImpl = null) {
   const doFetch = fetchImpl || (typeof fetch !== 'undefined' ? fetch : null);
@@ -182,25 +51,13 @@ function _matchGuideIntent(prompt) {
   return null;
 }
 
-export function buildPlannerMessage(prompt, state = {}, extra = {}) {
-  const lines = [`Document: ${JSON.stringify(state)}`];
-  if (extra.mode === 'check') {
-    lines.push('This is a self-check step. You are shown the BEFORE image and the AFTER image of the last attempt, plus the original intent. Judge whether the current result matches the intent and is NOT over-processed (no blown highlights, no clipped/over-saturated colour, no brighter-when-it-should-be-darker mistake). If it matches, reply {"reply": string, "done": true, "steps": []}. If it does not match, reply with a FULL corrected plan {"reply": string, "steps": [...]} that achieves the intent from the original image, with corrected parameters (we will REVERT the previous attempt and apply your corrected plan, so do not describe a delta). Prefer lower/more conservative amounts on the retry.');
-    if (Array.isArray(extra.applied) && extra.applied.length) {
-      lines.push(`Previous attempt (will be reverted and replaced by your corrected plan): ${JSON.stringify(extra.applied)}`);
-    }
-    if (extra.faceLuminance && (extra.faceLuminance.before != null || extra.faceLuminance.after != null)) {
-      lines.push(`Face-region mean luminance (0-255): before=${extra.faceLuminance.before}, after=${extra.faceLuminance.after}. A face-brighten is only done when the after value is clearly higher (roughly +8 or more); otherwise return a corrected plan with a larger masked brightness.`);
-    }
-  }
-  lines.push(`User request: ${prompt}`);
-  return lines.join('\n\n');
+export function buildPlannerMessage(prompt, state = {}) {
+  return JSON.stringify({ prompt, state });
 }
 
+const genericIntent = new RegExp(defaults.generic_intent, 'i');
 export function isGenericIntent(prompt = '') {
-  const p = String(prompt || '').toLowerCase().trim();
-  if (!p) return false;
-  return /^(edit this|edit the|make it (pretty|pop|look |nice|better|good|professional|amazing)|make the (colou?rs?|tones?|image|photo|picture) (nicer|better|pop|warmer|cooler|more vivid|more dramatic)|colou?rs? nicer|clean (this|it) up|fix (this|it|the (lighting|colors|colours|photo|picture))|improve (this|it|the)|enhance (this|it|the|photo)|touch (this|it) up|it'?s too (dark|bright|flat|dull)|(a ?bit )?(darker|brighter|more vivid|prettier))/.test(p);
+  return genericIntent.test(String(prompt || '').trim());
 }
 
 // Named-colour resolver for fill/flood prompts.
@@ -406,6 +263,9 @@ export function sanitizeSteps(steps, prompt = '') {
 // Deterministic platform-format guard: when the user asks for a platform or
 // aspect format and the plan omits a crop, prepend a centred document.crop for
 // the target aspect ratio (models frequently describe the crop but forget the op).
+const aspectTargets = defaults.aspect_targets.map(([pattern, [width, height]]) =>
+  [new RegExp(pattern, 'i'), width / height]);
+
 export function formatCropRect(prompt = '', width = 0, height = 0) {
   const p = String(prompt || '').toLowerCase();
   const w = Number(width) || 0, h = Number(height) || 0;
@@ -413,10 +273,9 @@ export function formatCropRect(prompt = '', width = 0, height = 0) {
   let ratio = null;
   const dim = p.match(/(\d{2,5})\s*[x×*]\s*(\d{2,5})/);
   if (dim) ratio = Number(dim[1]) / Number(dim[2]);
-  if (!ratio && /instagram|insta|square|profile|avatar|\b1:1\b/.test(p)) ratio = 1;
-  else if (!ratio && /story|reel|\b9:16\b/.test(p)) ratio = 9 / 16;
-  else if (!ratio && (/\b4:5\b|1080x1350/.test(p))) ratio = 4 / 5;
-  else if (!ratio && (/\b16:9\b|widescreen|youtube/.test(p))) ratio = 16 / 9;
+  if (!ratio) ratio = aspectTargets.find(([pattern]) => pattern.test(p))?.[1];
+  if (!ratio && /profile|avatar/.test(p)) ratio = 1;
+  if (!ratio && /youtube/.test(p)) ratio = 16 / 9;
   if (!ratio) return null;
   let cw, ch;
   if (w / h > ratio) { ch = h; cw = Math.round(h * ratio); }
@@ -427,7 +286,8 @@ export function formatCropRect(prompt = '', width = 0, height = 0) {
 
 export function ensureFormatCrop(steps, prompt = '', width = 0, height = 0) {
   const list = Array.isArray(steps) ? steps : [];
-  if (list.some((s) => s && s.op === 'document.crop')) return list;
+  if (/\b(extend|expand|wider|taller|letterbox)\b/i.test(prompt) ||
+      list.some((s) => s && ['document.crop', 'document.extend', 'document.resizeCanvas', 'ai.generativeExpand'].includes(s.op))) return list;
   const rect = formatCropRect(prompt, width, height);
   if (!rect) return list;
   return [{ op: 'document.crop', params: rect }, ...list];
@@ -466,15 +326,11 @@ export function createNaturalLanguageEditor({ control, planUrl = DEFAULT_PLAN_UR
     return res.json().catch(() => null);
   }
 
-  // Strategy 1: a dedicated editor planning route (HARNESS /api/editor/plan).
-  // The route builds its own system prompt from {prompt, state}; we pass the
-  // op catalog + style guide through state.planner_guidance so the model gets
-  // the same strong instructions instead of the route's generic default.
+  // The dedicated planner owns its instructions and plan guards.
   async function requestPlanEndpoint(prompt, state, extra = {}) {
     if (!doFetch || !planUrl) return null;
     try {
-      const guidance = extra.mode === 'check' ? `${activeGuidance()} ${CHECK_INSTRUCTION}` : activeGuidance();
-      const data = await postJson(planUrl, { prompt, state: { ...state, planner_guidance: guidance }, ...extra });
+      const data = await postJson(planUrl, { prompt, state, ...extra });
       if (!data) return null;
       if (Array.isArray(data.steps)) return { reply: data.reply || '', steps: data.steps, planner: data.planner || 'llm', done: !!data.done };
       if (data.done) return { reply: data.reply || 'Looks done.', steps: [], planner: 'llm', done: true };
@@ -503,7 +359,12 @@ export function createNaturalLanguageEditor({ control, planUrl = DEFAULT_PLAN_UR
       if (!data) return null;
       const parsed = extractJson(data.response || data.message || '');
       if (!parsed || !Array.isArray(parsed.steps)) return null;
-      return { reply: parsed.reply || '', steps: parsed.steps, planner: 'llm' };
+      const allowed = new Set(_STYLE_GUIDE?.browser_ops || OP_CATALOG);
+      // Flatten one batch level so every command passes the same checks.
+      const steps = parsed.steps.flatMap(step =>
+        step?.op === 'run_editor_script' ? step.params?.steps : [step]);
+      if (steps.some(step => !allowed.has(step?.op) || step.op === 'run_editor_script')) return null;
+      return { reply: parsed.reply || '', steps, planner: 'llm', browserFallback: true };
     } catch (_) {
       return null;
     }
@@ -526,7 +387,10 @@ export function createNaturalLanguageEditor({ control, planUrl = DEFAULT_PLAN_UR
     let plan = useServer ? await requestPlan(prompt, docState, beforeShot && beforeShot.dataUrl ? { screenshot: beforeShot.dataUrl } : {}) : null;
     const usedServer = !!plan;
     if (!plan) plan = localPlan(prompt, docState);
-    plan = { ...plan, steps: ensureFormatCrop(ensureGenericAutoTone(sanitizeSteps(plan.steps, prompt), prompt), prompt, docState.width, docState.height) };
+    const sanitized = sanitizeSteps(plan.steps, prompt);
+    plan = { ...plan, steps: !usedServer || (plan.browserFallback && sanitized.length)
+      ? ensureFormatCrop(ensureGenericAutoTone(sanitized, prompt), prompt, docState.width, docState.height)
+      : sanitized };
 
     let mark = 0;
     try { mark = (await control.invoke('history.mark')).result; } catch (_) {}
@@ -573,7 +437,7 @@ export function createNaturalLanguageEditor({ control, planUrl = DEFAULT_PLAN_UR
     // AFTER images plus the intent; if it is not satisfied it returns a FULL
     // corrected plan and we REVERT the previous attempt (undo its history
     // entries) before applying it, so corrections never stack on top.
-    if (usedServer && !failed) {
+    if (usedServer && plan.steps.length && !failed) {
       let roundMark = mark;
       for (let i = 0; i < maxIterations; i++) {
         let shot = null;
@@ -585,7 +449,7 @@ export function createNaturalLanguageEditor({ control, planUrl = DEFAULT_PLAN_UR
         if (faceLumBefore != null || faceLumAfter != null) checkExtra.faceLuminance = { before: faceLumBefore, after: faceLumAfter };
         try { check = await requestPlan(prompt, { ...docState, iteration: i + 1 }, checkExtra); } catch (_) {}
         if (!check || check.done || !Array.isArray(check.steps) || !check.steps.length) break;
-        const next = ensureFormatCrop(sanitizeSteps(check.steps, prompt), prompt, docState.width, docState.height);
+        const next = sanitizeSteps(check.steps, prompt);
         // If the correction would run nothing (only no-op/export steps), keep
         // the current state instead of reverting to a net-zero result.
         if (!next.length) break;

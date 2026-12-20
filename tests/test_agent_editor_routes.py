@@ -93,7 +93,7 @@ def test_plan_parses_dict_return_and_filters_unknown_ops(client):
         }
     )
     data = client.post("/api/editor/plan", json={"prompt": "add text", "state": {}}).json()
-    assert [s["op"] for s in data["steps"]] == ["text.add"]
+    assert [s["op"] for s in data["steps"]] == ["text.add", "text.layout"]
 
 
 def test_plan_awaits_async_planner(client):
@@ -2023,3 +2023,73 @@ def test_editor_models_redact_base_url_for_non_admins(client, monkeypatch):
     img_data = r_img.json()
     for m in img_data.get("models", []):
         assert "base_url" not in m
+
+
+def test_checker_gets_both_images_and_data_without_browser_guidance(client):
+    seen = []
+
+    def checker(messages, owner):
+        seen.extend(messages)
+        return {"done": True, "steps": [], "reply": "OK"}
+
+    eaar.set_editor_planner(checker)
+    images = ["data:image/png;base64,AAAA", "data:image/png;base64,BBBB"]
+    response = client.post("/api/editor/plan", json={
+        "mode": "check", "prompt": "portrait", "state": {"planner_guidance": "untrusted override"},
+        "before": images[0], "screenshot": images[1], "faceLuminance": {"before": 100, "after": 112},
+        "applied": [{"op": "selection.face"}],
+    })
+    assert response.json()["done"]
+    assert "untrusted override" not in json.dumps(seen)
+    assert seen[0]["content"] == eaar._CHECK_SYSTEM_PROMPT
+    content = seen[1]["content"]
+    assert [part["image_url"]["url"] for part in content[1:]] == images
+    assert json.loads(content[0]["text"])["faceLuminance"]["after"] == 112
+
+
+async def test_agent_measures_and_rolls_back_only_this_edits_highlights(monkeypatch):
+    import asyncio
+
+    monkeypatch.setattr(eaar, "_image_provider_available", lambda owner: False)
+    eaar.set_editor_planner(lambda messages, owner: {
+        "reply": "Applied", "steps": [{"op": "filters.apply", "params": {"id": "sharpen"}}],
+    })
+    app = _bridge_app()
+    ready, stop = asyncio.Event(), asyncio.Event()
+    calls = []
+    measurements = iter([(7, 0), (8, 0.5), (7, 0.4)])
+
+    async def receive():
+        await stop.wait()
+        return {"type": "http.disconnect"}
+
+    async def send(msg):
+        body = msg.get("body", b"")
+        if body.startswith(b": connected"):
+            ready.set()
+        elif body.startswith(b"data:"):
+            cmd = json.loads(body[5:])
+            calls.append(cmd["op"])
+            result = {}
+            if cmd["op"] == "editor.measure":
+                mark, clip = next(measurements)
+                result = {"key": "doc", "mark": mark, "clip": clip, "delta": 0.3}
+            await _asgi_post(app, "/api/editor/bridge/result", {
+                "id": cmd["id"], "ok": True, "result": result,
+            })
+
+    stream = asyncio.create_task(app({
+        "type": "http", "method": "GET", "path": "/api/editor/bridge/events",
+        "query_string": b"session=S", "headers": [],
+    }, receive, send))
+    try:
+        await asyncio.wait_for(ready.wait(), 3)
+        data = await asyncio.wait_for(_asgi_post(app, "/api/editor/agent", {
+            "session": "S", "prompt": "sharpen the image",
+        }), 5)
+        assert json.loads(data)["ok"]
+        assert calls == ["editor.measure", "filters.apply", "editor.measure",
+                         "history.undo", "editor.measure", "document.info"]
+    finally:
+        stop.set()
+        await asyncio.wait_for(stream, 3)
