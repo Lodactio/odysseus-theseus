@@ -159,6 +159,7 @@ RUN python /usr/local/bin/check-ca-trust.py --system --python --grpc \
 
 # Copy app code
 COPY . .
+RUN test -s resources/prompts/email/reply.md
 # Require the redistribution notices in the image build context.
 COPY licenses/ ./licenses/
 COPY THIRD_PARTY_PROVENANCE.json ACKNOWLEDGMENTS.md ./

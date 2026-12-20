@@ -153,6 +153,11 @@ Theseus-specific engineering notes, including the source-verified architecture a
 
 Everything below is merged on `dev`. Upstream features are unchanged unless listed here. Settings are documented in the [Theseus settings reference](docs/theseus/CONFIGURATION.md).
 
+**Email prompts** ([pilot and measurements](docs/theseus/PROMPT_PILOT.md))
+
+- Drafts follow your saved writing preferences. Built-in prompts no longer prescribe a personal greeting or rewrite dashes and apostrophes.
+- The classifier requests the canonical `marketing` tag and still recognizes older `promo` replies. Scheduled translation and interactive translation share the same handling of email content.
+
 **Model-aware output and context** ([#6](https://github.com/lodactio/odysseus-theseus/pull/6))
 - Maximum output comes from the model's catalog entry instead of fixed caps. Claude replies with no limit set used to stop at 4,096 tokens, native agent rounds at 256 tokens, and agent runs at 4,096 tokens; each now gets the model's real maximum.
 - A reasoning reserve gives thinking models room to think before short answers, so titles, verifiers and summaries no longer come back empty.

@@ -37,6 +37,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Iterable
 
+if __package__:
+    from . import check_prompts
+else:
+    import check_prompts
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 BASELINE_PATH = "scripts/check_rules_baseline.json"
 PUBLIC_ROUTES_PATH = "scripts/check_rules_public_routes.json"
@@ -551,7 +556,23 @@ def scan_public_route_allowlist(root: Path) -> list[Finding]:
 # Rule registry
 # ---------------------------------------------------------------------------
 
+def scan_inline_prompts(root: Path) -> list[Finding]:
+    return [
+        Finding(_rel(root, path), line, "inline prompt wall")
+        for path in check_prompts.sources(root)
+        for line in check_prompts.inline_lines(path, path.read_text(encoding="utf-8"))
+    ]
+
+
+def scan_prompt_library(root: Path) -> list[Finding]:
+    return [Finding(*error) for error in check_prompts.library_errors(root)]
+
+
 RULES: list[Rule] = [
+    Rule("prompt_library", STRICT, "Prompt authoring and liveness", scan_prompt_library,
+         "Follow ADR 0003 and reference each prompt ID in application code."),
+    Rule("inline_prompt", RATCHET, "Long inline prompts", scan_inline_prompts,
+         "Move the prompt to resources/prompts/."),
     Rule("test_real_sleep", RATCHET, "Real time.sleep() in tests", scan_real_sleep,
          "Use a fake clock or an event; justify a real wait with '# real-wait: <reason>'."),
     Rule("test_sys_modules_patch", RATCHET, "Uncontrolled sys.modules writes in tests", scan_sys_modules_patch,
@@ -715,6 +736,15 @@ def main(argv: list[str] | None = None, root: Path = REPO_ROOT) -> int:
         trusted, source = load_trusted_baseline(root, args.base_ref)
         if trusted is None:
             print(f"note: {source}; using the working-tree baseline only")
+    # Bootstrap this new ratchet against actual base-commit source. Never trust
+    # a PR-supplied count just because the old baseline predates this rule.
+    if trusted is not None and "inline_prompt" not in trusted and any(r.id == "inline_prompt" for r in rules):
+        trusted["inline_prompt"] = {}
+        for file in (local or {}).get("inline_prompt", {}):
+            old = subprocess.run(["git", "show", f"{args.base_ref}:{file}"], cwd=root,
+                                 capture_output=True, text=True, timeout=30)
+            if old.returncode == 0:
+                trusted["inline_prompt"][file] = len(list(check_prompts.inline_lines(Path(file), old.stdout)))
     report = evaluate(root, rules, local, trusted)
     report.trusted_source = source if trusted is not None else ""
 

@@ -6,7 +6,7 @@ current user message, ...) and reports each part's size in UTF-8 bytes and
 estimated tokens. It never carries any text, so it is safe to log on every
 request: it shows where the prompt budget goes without leaking content.
 
-Parts are recognised from the message shape the prompt builders already use:
+Assembled requests use their prompt IDs directly. Legacy parts are recognised from the message shape the prompt builders already use:
 role, the ``metadata.source`` label that ``untrusted_context_message`` sets,
 the agent loop's ``_agent_injected`` markers, and a few fixed prefixes
 (compaction summary, date/time context). Unknown labelled context counts as
@@ -17,7 +17,10 @@ from __future__ import annotations
 
 import json
 import logging
-from typing import Any, Dict, Iterable, List, Optional
+from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Optional
+
+if TYPE_CHECKING:
+    from src.prompts import AssembledPayload
 
 logger = logging.getLogger(__name__)
 
@@ -179,7 +182,7 @@ def _estimate_tokens(text: str) -> int:
 
 
 def prompt_footprint(
-    messages: Iterable[Dict[str, Any]],
+    messages: Iterable[Dict[str, Any]] | AssembledPayload,
     tools: Optional[List[Dict[str, Any]]] = None,
     *,
     preset_text: Optional[str] = None,
@@ -190,13 +193,22 @@ def prompt_footprint(
     same rough estimator as context shaping; ``bytes`` is exact UTF-8 size of
     the model-visible text. Image blocks are counted, not sized.
     """
-    items = [m for m in (messages or []) if isinstance(m, dict)]
+    # Avoid importing the registry on legacy paths, including minimal clients.
+    slots = getattr(messages, "slots", None)
+    assembled = isinstance(slots, (tuple, list))
+    items = [] if assembled else [m for m in (messages or []) if isinstance(m, dict)]
     current_idx = -1
     for idx in range(len(items) - 1, -1, -1):
         if _is_direct_user(items[idx]):
             current_idx = idx
             break
     totals: Dict[str, Dict[str, int]] = {}
+    if assembled:
+        for slot in slots:
+            bucket = totals.setdefault(slot.prompt_id, {"messages": 0, "bytes": 0, "tokens": 0})
+            bucket["messages"] += 1
+            bucket["bytes"] += len(slot.content.encode("utf-8", "replace"))
+            bucket["tokens"] += slot.estimated_tokens
     for idx, message in enumerate(items):
         part = classify_message(
             message,
@@ -221,6 +233,8 @@ def prompt_footprint(
             "bytes": len(encoded.encode("utf-8", "replace")),
             "tokens": _estimate_tokens(encoded),
         }
+    if assembled:
+        return totals
     return {part: totals[part] for part in PART_ORDER if part in totals}
 
 
@@ -253,7 +267,7 @@ def _log_at_info() -> bool:
 
 def log_prompt_footprint(
     path: str,
-    messages: Iterable[Dict[str, Any]],
+    messages: Iterable[Dict[str, Any]] | AssembledPayload,
     tools: Optional[List[Dict[str, Any]]] = None,
     *,
     preset_text: Optional[str] = None,

@@ -45,6 +45,8 @@ else
   echo "  icon:        (skipped - no assets/branding/odysseus.jpg)"
 fi
 cp -R "$REPO_DIR/licenses" "$APP/Contents/Resources/licenses"
+mkdir -p "$APP/Contents/Resources/resources"
+cp -R "$REPO_DIR/resources/prompts" "$APP/Contents/Resources/resources/prompts"
 cp "$REPO_DIR/THIRD_PARTY_PROVENANCE.json" "$REPO_DIR/ACKNOWLEDGMENTS.md" "$APP/Contents/Resources/"
 
 # ── Info.plist ──

@@ -21,13 +21,14 @@ from core.constants import internal_api_base
 from src.constants import DATA_DIR, DEEP_RESEARCH_DIR, TIDY_CALENDAR_STATE_FILE, EMAIL_URGENCY_CACHE_DIR, COOKBOOK_STATE_FILE
 from src.interactive_gate import wait_for_interactive_quiet
 from src.flag_values import TRUTHY_VALUES_WITH_Y
+from src.email_action_prompts import (
+    EMAIL_URGENCY_CATEGORY_TAGS,
+    signature_messages,
+    translation_messages,
+    urgency_messages,
+)
 
 logger = logging.getLogger(__name__)
-
-
-EMAIL_URGENCY_CATEGORY_TAGS = {
-    "bills", "receipt", "travel", "calendar", "action-needed",
-}
 
 
 # Default delay before a deferred task runs again.
@@ -1380,27 +1381,10 @@ async def action_email_auto_translate(owner: str, **kwargs) -> Tuple[str, bool]:
 
         async def _translate(body: str, subject: str, sender: str) -> tuple[str, bool]:
             content = await task_llm_call_async(
-                [
-                    {
-                        "role": "system",
-                        "content": (
-                            "You translate emails faithfully. Preserve meaning, names, dates, money, addresses, "
-                            "bullet structure, and tone. Do not summarize or answer the email. "
-                            "Output only the translation between <<<TRANSLATION>>> and <<<END>>>. "
-                            "If the email is already primarily in the target language, output exactly "
-                            "<<<SAME_LANGUAGE>>>."
-                        ),
-                    },
-                    {
-                        "role": "user",
-                        "content": (
-                            f"Target language: {target_language}\n\n"
-                            f"From: {sender}\nSubject: {subject}\n\n{body[:_TRANSLATE_BODY_MAX_CHARS]}\n\n"
-                            "Translate the email unless it is already primarily in the target language.\n"
-                            "Return only:\n<<<TRANSLATION>>>\ntranslated text\n<<<END>>>"
-                        ),
-                    },
-                ],
+                translation_messages(
+                    sender=sender, subject=subject, body=body[:_TRANSLATE_BODY_MAX_CHARS],
+                    target_language=target_language, auto=True,
+                ),
                 owner=owner,
                 override_url=kwargs.get("endpoint_url"),
                 override_model=kwargs.get("model"),
@@ -1957,28 +1941,11 @@ async def action_learn_sender_signatures(owner: str, **kwargs) -> Tuple[str, boo
             if len(bodies) < _SIG_MIN_BODIES:
                 continue
 
-            joined = "\n\n---NEXT EMAIL---\n\n".join(bodies[:5])
-            prompt = (
-                "You are extracting the literal common SIGNATURE block that "
-                "appears at the END of multiple emails from the same sender.\n\n"
-                "Return ONLY the exact signature text, verbatim, with original "
-                "line breaks preserved. If there is no clear common signature "
-                "block across these emails, respond with the single token: "
-                "NONE\n\n"
-                "INCLUDE: title, company, address, phone, email/url lines, "
-                "legal disclaimer block.\n"
-                "EXCLUDE: greetings ('Hi', 'Dear'), closing phrases on their "
-                "own ('Best regards'), the sender's name on its own line, the "
-                "body content, quoted/forwarded threads (lines starting with "
-                "'>' or 'On ... wrote:' or 'From: ... Sent:').\n\n"
-                f"EMAILS FROM {addr}:\n{joined}"
-            )
-
             try:
                 await wait_for_interactive_quiet("sender signature action")
                 raw = await llm_call_async_with_fallback(
                     candidates,
-                    messages=[{"role": "user", "content": prompt}],
+                    messages=signature_messages(addr, bodies[:5]),
                     temperature=0.0, max_tokens=_SIG_MAX_TOKENS,
                     timeout=background_llm_timeout(_SIG_TIMEOUT_SECONDS, first_candidate_url(candidates)),
                     health_owner=owner,
@@ -3093,28 +3060,11 @@ async def action_check_email_urgency(owner: str, **kwargs) -> Tuple[str, bool]:
                     continue
                 # ── LLM-classify. JSON-only response; bullet-proof parse.
                 llm_attempts += 1
-                prompt = (
-                    "You are triaging ONE email. Return ONLY JSON: "
-                    "{\"score\":0|1|2|3,\"tags\":[\"...\"],\"spam\":false,"
-                    "\"reason\":\"one short phrase\"}.\n"
-                    "0 = trivial / promotional · 1 = informational, no reply needed · "
-                    "2 = should reply within a day · 3 = urgent, reply now (deadline, blocker).\n\n"
-                    "Allowed visible tags: urgent, reply-soon, action-needed, calendar, bills, receipt, travel.\n"
-                    "Use action-needed when the user likely needs to reply, pay, sign, book, or decide. "
-                    "Use bills for bills or debts, receipt for purchases/deliveries, travel for reservations/trips, "
-                    "and calendar only when a calendar event/reminder is involved. spam=true for scams, phishing, "
-                    "junk, cold sales, generic ads, or no-personal-action bulk mail.\n"
-                    "Important: 'I'm outside', 'I am outside', 'waiting outside', 'at the door', "
-                    "'locked out', or 'can't get in' means score 3 unless clearly historical.\n\n"
-                    f"User's rules:\n{urgency_prompt}\n\n"
-                    f"Email:\nFrom: {item.get('from','')}\nSubject: {item.get('subject','')}\n"
-                    f"Snippet:\n{item.get('body','')}\n"
-                )
                 try:
                     await wait_for_interactive_quiet("email urgency action")
                     raw = await llm_call_async_with_fallback(
                         candidates,
-                        [{"role": "user", "content": prompt}],
+                        urgency_messages(item, urgency_prompt),
                         temperature=_URGENCY_TEMPERATURE, max_tokens=_URGENCY_MAX_TOKENS, timeout=quick_llm_timeout(_URGENCY_TIMEOUT_SECONDS, first_candidate_url(candidates)),
                         health_owner=owner,
                     )

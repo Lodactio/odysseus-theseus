@@ -56,3 +56,6 @@ timetree*.png
 # Include distribution notices despite the general documentation exclusion.
 !ACKNOWLEDGMENTS.md
 !services/hwfit/data/README.md
+
+# Runtime prompt assets must survive the Markdown exclusion.
+!resources/prompts/**

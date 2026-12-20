@@ -12,6 +12,7 @@ Each named directory contains its own `SKILL.md`. Copy the individual directorie
 | Scope and design | `feature-planning` | Bounded plan, ownership, acceptance criteria |
 | Research as needed | `external-integration-research` | Dated provider reference, limits and unresolved questions |
 | Build a slice | `feature-slice-implementation` | Patch, tests, updated knowledge |
+| Prompt authoring and audits | `prompt-engineering` | Rendered fixtures, parser checks and separate operational and structural grades |
 | Independent verification | `engineering-validation` | Evidence-based pass/fail and remaining risks |
 | Periodic reconciliation | `documentation-reconciliation` | Corrected claims and authoritative references |
 | Periodic magic-literal and contract consolidation | `magic-begone` | Inventory, evaluated findings, authorized repairs |
