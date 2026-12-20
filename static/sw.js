@@ -247,6 +247,14 @@ const PRECACHE = [
   '/static/js/emailLibrary/state.js',
   // emailInbox.js has always imported this one; it was never precached.
   '/static/js/emailLibrary/replyRecipients.js',
+  // Email conversation threading (frontend/src/features/emailThreads).
+  '/static/js/features/emailThreads/domain/threadGrouping.js',
+  '/static/js/features/emailThreads/domain/conversation.js',
+  '/static/js/features/emailThreads/infrastructure/threadApi.js',
+  '/static/js/features/emailThreads/infrastructure/threadPreference.js',
+  '/static/js/features/emailThreads/ui/threadCard.js',
+  '/static/js/features/emailThreads/ui/conversationView.js',
+  '/static/js/features/emailThreads/index.js',
   '/static/js/notes.js?v=20260911notesselectioncancel1',
   '/static/js/features/notes/domain/recurrence.js',
   // Exact legacy URLs still reached by the Notes graph.

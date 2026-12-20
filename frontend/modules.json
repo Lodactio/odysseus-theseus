@@ -682,6 +682,34 @@
           "reason": "Preserve the existing notes-panel module URL identity while invoking the legacy notes panel from document lifecycle."
         }
       ]
+    },
+    {
+      "source": "features/emailThreads/domain/threadGrouping.js",
+      "deployment": "js/features/emailThreads/domain/threadGrouping.js"
+    },
+    {
+      "source": "features/emailThreads/domain/conversation.js",
+      "deployment": "js/features/emailThreads/domain/conversation.js"
+    },
+    {
+      "source": "features/emailThreads/infrastructure/threadApi.js",
+      "deployment": "js/features/emailThreads/infrastructure/threadApi.js"
+    },
+    {
+      "source": "features/emailThreads/infrastructure/threadPreference.js",
+      "deployment": "js/features/emailThreads/infrastructure/threadPreference.js"
+    },
+    {
+      "source": "features/emailThreads/ui/threadCard.js",
+      "deployment": "js/features/emailThreads/ui/threadCard.js"
+    },
+    {
+      "source": "features/emailThreads/ui/conversationView.js",
+      "deployment": "js/features/emailThreads/ui/conversationView.js"
+    },
+    {
+      "source": "features/emailThreads/index.js",
+      "deployment": "js/features/emailThreads/index.js"
     }
   ]
 }

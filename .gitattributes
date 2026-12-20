@@ -51,6 +51,7 @@ static/lib/** -whitespace linguist-vendored
 
 # Notes reference deployment modules.
 static/js/features/notes/** text eol=lf
+static/js/features/emailThreads/** text eol=lf
 static/js/shared/ui/confetti.js text eol=lf
 
 # Document editor deployment modules.
