@@ -138,7 +138,7 @@ services:
     user: "${SEARXNG_UID:-977}:${SEARXNG_GID:-977}"
     entrypoint: ["/usr/local/searxng/.venv/bin/python", "-I", "/tmp/searxng-bootstrap.py"]
     ports:
-      - "127.0.0.1:${SEARXNG_HOST_PORT:-8080}:8080"
+      - "127.0.0.1:${SEARXNG_HOST_PORT:-7012}:8080"
     volumes:
       - searxng-data:/etc/searxng
       - ./config/searxng/settings.yml:/tmp/searxng-settings.yml.template:ro,z
@@ -147,7 +147,7 @@ services:
     tmpfs:
       - /var/cache/searxng:uid=${SEARXNG_UID:-977},gid=${SEARXNG_GID:-977},mode=0700
     environment:
-      - SEARXNG_BASE_URL=http://localhost:8080/
+      - SEARXNG_BASE_URL=http://localhost:${SEARXNG_HOST_PORT:-7012}/
       - SEARXNG_SECRET=${SEARXNG_SECRET:-}
       - FORCE_OWNERSHIP=false
     cap_drop: [ALL]

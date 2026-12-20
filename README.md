@@ -287,6 +287,7 @@ Everything below is merged on `dev`. Upstream features are unchanged unless list
 - Deleted notes go to a Trash and are purged after 30 days rather than deleted at once. Set `note_trash_retention_days` to 0 for the old behaviour.
 - An API token with only `todos:read` can no longer restore or trash notes through `/api/codex/todos`; those actions, like the new body edits, need `todos:write`.
 - Existing weekly and daily scheduled tasks keep their old UTC timing until you edit and save them; after that they run in your browser's time zone, which can move their next run.
+- Bundled SearXNG publishes on loopback host port `7012` (`SEARXNG_HOST_PORT`, mapped to container port `8080`) and native `SEARXNG_INSTANCE` defaults to `http://localhost:7012` instead of `8080`, avoiding conflicts with `llama.cpp` and other local services on `8080`. Set `SEARXNG_HOST_PORT=8080` or `SEARXNG_INSTANCE=http://localhost:8080` in `.env` if you need the upstream port.
 
 > Maintainers: update this section in any PR that adds or changes user-facing behaviour, and list only what is merged.
 

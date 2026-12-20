@@ -1,6 +1,6 @@
 # Theseus settings reference
 
-This page documents the settings that Odysseus-Theseus adds or changes compared with upstream Odysseus. Deployment variables (`.env`), ports and the inherited settings are documented in the [setup guide](../../website/setup.md#configuration) and the generated [configuration reference](../../website/configuration-reference.md).
+This page documents the settings that Odysseus-Theseus adds or changes compared with upstream Odysseus. Deployment variables (`.env`), ports and the inherited settings are documented in the [setup guide](../../website/setup.md#configuration) and the generated [configuration reference](../../website/configuration-reference.md). Notably, Theseus defaults bundled SearXNG's loopback host port (`SEARXNG_HOST_PORT`) and native `SEARXNG_INSTANCE` to port `7012` (`http://localhost:7012`, container port `8080`) instead of `8080`.
 
 Every setting below is stored in `data/settings.json`, defaults to the value shown, and is validated on the server. Most have a row in **Settings**; the location is given for each group. The defaults live in [`src/settings.py`](../../src/settings.py).
 
