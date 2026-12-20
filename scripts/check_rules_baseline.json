@@ -442,7 +442,7 @@
       "tests/test_panel_loader_js.py": 3,
       "tests/test_personal_dir_symlink_escape.py": 1,
       "tests/test_personal_remove_dir_confinement.py": 2,
-      "tests/test_photo_editor_family.py": 3,
+      "tests/test_photo_editor_family.py": 2,
       "tests/test_pr6020_browser_review_regressions.py": 2,
       "tests/test_pr_description_check.py": 2,
       "tests/test_prerelease_version_consistency.py": 1,
