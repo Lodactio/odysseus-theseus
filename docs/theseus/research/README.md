@@ -4,6 +4,7 @@ Retain dated, source-linked research on external harnesses, providers, integrati
 
 | Date | Document |
 | --- | --- |
+| 2026-12-20 | [Agent Loop and tool prompt inventory](2026-12-20-agent-prompts.md) |
 | 2026-12-16 | [Frontend responsibility audit](2026-12-16-frontend-responsibility-audit.md) |
 | 2026-12-16 | [SillyTavern patterns mapped to Theseus](2026-12-16-sillytavern-patterns-for-theseus.md) (start here) |
 | 2026-12-16 | [SillyTavern Chat Completion settings](2026-12-16-sillytavern-chat-completion-settings.md) |

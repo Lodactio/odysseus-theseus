@@ -300,7 +300,7 @@ FUNCTION_TOOL_SCHEMAS = [
         "type": "function",
         "function": {
             "name": "bash",
-            "description": "Run a shell command (full access). Prefer a dedicated tool whenever one fits the job (reading, writing, editing, searching, or listing files); use bash only for what no dedicated tool covers (installs, git, builds, running programs, system info). Do NOT create or edit files via bash redirects/heredocs/sed -- use the dedicated file tools.",
+            "description": "Run a noninteractive shell command for builds, installs, Git or system inspection. Prefer dedicated tools when available. Use file tools for edits. Do not write files through shell redirects, heredocs or inline scripts.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -2026,6 +2026,13 @@ FUNCTION_TOOL_SCHEMAS = [
         }
     },
 ]
+
+# Keep the catalog literal for static tooling. The fenced renderer consumes
+# the same public contract without duplicating its shell policy.
+BASH_DESCRIPTION = next(
+    entry["function"]["description"] for entry in FUNCTION_TOOL_SCHEMAS
+    if entry["function"]["name"] == "bash"
+)
 
 if os.getenv("ODYSSEUS_PRIVATE_BROWSER_LEGACY", "0").strip().lower() not in {"", "0", "false", "no", "off"}:
     # Restored pre-Wave-3 private_browser (see src.tool_execution._legacy_private_browser).
