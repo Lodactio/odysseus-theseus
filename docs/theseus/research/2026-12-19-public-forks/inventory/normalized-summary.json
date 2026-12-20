@@ -1,0 +1,9 @@
+{
+  "rows": 1357,
+  "exact_upstream_trees": 27,
+  "exact_theseus_trees": 26,
+  "equivalent_fork_bases": 184,
+  "unresolved_no_common_base": 108,
+  "contains_other_tips": 699,
+  "normalization_error": 0
+}
