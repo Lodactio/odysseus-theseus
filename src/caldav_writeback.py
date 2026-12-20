@@ -341,7 +341,11 @@ def merge_event_ical(base_raw, target_raw: str, ev: dict):
             conflicts.append(field)
     if _add_exdates(master, ev):
         applied.append("exdates")
-    from src.calendar_ical import apply_local_overrides
+    from src.calendar_ical import apply_local_overrides, prune_overrides_after_until
+    # A series ended here ("this and following" split): overrides past the
+    # new UNTIL would otherwise linger on the server as orphan occurrences.
+    if "rrule" in applied and prune_overrides_after_until(target, uid, master):
+        applied.append("pruned-overrides")
     if apply_local_overrides(target, uid, ev.get("local_overrides")):
         applied.append("overrides")
     if not applied:
