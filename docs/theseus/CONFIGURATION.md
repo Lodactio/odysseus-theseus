@@ -227,7 +227,7 @@ No Settings row yet: change it in `data/settings.json` or through `PUT /api/sett
 
 Whatever the limits, a note always keeps its newest version and, for each person who changed it, their latest save and the version that save left, so a collaborator cannot push the owner's text out of the history.
 
-Deleting a note (the Notes window, `DELETE /api/notes/{id}`, the CLI or the agent's `manage_notes delete`) moves it to the Trash, hidden from every list, search, share and reminder. The Notes window has no Trash view yet: `GET /api/notes/trash` lists it, `POST /api/notes/{id}/restore` brings a note back, `DELETE /api/notes/{id}/purge` removes it for good, and the agent can `restore` a note it deleted.
+Deleting a note (the Notes window, `DELETE /api/notes/{id}`, the CLI or the agent's `manage_notes delete`) moves it to the Trash, hidden from every list, search, share and reminder. The Notes panel's Trash button lists it, with Restore, Delete forever and Empty trash, and shows when each note will be removed for good from this setting. Over HTTP, `GET /api/notes/trash` lists it, `POST /api/notes/{id}/restore` brings a note back, `DELETE /api/notes/{id}/purge` removes it for good, and the agent can `restore` a note it deleted.
 
 ## Document conversion
 

@@ -261,7 +261,7 @@ Everything below is merged on `dev`. Upstream features are unchanged unless list
 - Scheduled tasks and note history are configurable: how long a task waits while you are chatting (`task_defer_minutes`), how many rounds a scheduled research task runs (`scheduled_research_max_rounds`), and how many versions, characters and days of history a note keeps (`note_versions_max`, `note_versions_max_chars`, `note_version_max_age_days`).
 
 **Built-in app fixes, batch 6a: search, trash, retries, triage and threads** ([#20](https://github.com/lodactio/odysseus-theseus/pull/20))
-- Deleting a note moves it to a Trash for 30 days (`note_trash_retention_days`; 0 deletes at once) with its history and shares kept, and the agent or the API can restore it. There is no Trash view in the Notes window yet.
+- Deleting a note moves it to a Trash for 30 days (`note_trash_retention_days`; 0 deletes at once) with its history and shares kept, and the agent or the API can restore it.
 - Note search uses a full-text index with relevance ranking and match snippets, and the Notes list poll answers "not modified" without reading every note.
 - Scheduled LLM and research tasks can retry runs that fail with a temporary error (timeout, server error, rate limit) with a doubling delay (`task_retry_max_attempts`, off by default). Deferred runs stay in the history, and run history older than 90 days is pruned (`task_run_retention_days`; 0 keeps everything).
 - Background email scans get tags, spam and calendar events from one model call per message, falling back to separate calls if the answer is incomplete (`email_triage_combined`). Your own messages and saved contacts are never moved to Junk.
@@ -305,6 +305,9 @@ Everything below is merged on `dev`. Upstream features are unchanged unless list
 - Confirm and prompt modals (`styledConfirm`, `styledPrompt`) use native top-layer `<dialog>` (`showModal()`, `closedby="any"` with pointer-bounds fallback), and `#toast` progressively uses `popover="manual"` with `ariaNotify()` and focus-paused auto-dismiss.
 - Progressive `field-sizing: content` auto-growing textareas, `content-visibility: auto` list rendering isolation, standard CSS `mask` support (fixes Firefox accent sweeps), `text-decoration` link underlines, `sibling-index()` domino staggers, `interpolate-size: allow-keywords` disclosures, scroll-driven `.doc-tab-scroll` fade masks, `@layer theseus-base/components/overrides`, and a shared Sanitizer API / Trusted Types bridge wired into the email reader.
 - Expanded skill cards keep a usable raw-editor height on desktop. Accordion disclosures that animate `block-size` set `interpolate-size: allow-keywords` on their own selectors, and library cards keep their previous expand layout.
+
+**Notes Trash view**
+- The Notes panel has a Trash button next to Archive. It lists your deleted notes with when each was deleted and when it will be removed for good (from `note_trash_retention_days`), with Restore, Delete forever and Empty trash. Escape or the button goes back to your notes.
 
 **Behaviour changes to know when switching from upstream**
 - On first start, calendar reminder notes the app made for you become the event's own reminder and the notes are deleted. A reminder note you edited by hand is kept as an ordinary note with its own due date.
