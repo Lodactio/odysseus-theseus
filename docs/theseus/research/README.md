@@ -41,3 +41,10 @@ Retain dated, source-linked research on external harnesses, providers, integrati
 | 2026-12-19 | [Open Notebook: feature and engineering audit](2026-12-19-notebook-open-notebook.md) |
 | 2026-12-19 | [Notebook references: independent coverage audit](2026-12-19-notebook-coverage-audit.md) |
 | 2026-12-19 | [Modern web standards evaluation and 3-tier modernization plan](2026-12-19-modern-web-standards-evaluation.md) |
+| 2026-12-19 | [Communication and collaboration platforms: master synthesis](2026-12-19-comms-synthesis.md) (start here) |
+| 2026-12-19 | [Theseus communication architecture baseline audit](2026-12-19-comms-theseus-baseline.md) |
+| 2026-12-19 | [Team messaging systems: Zulip, Mattermost, Rocket.Chat, Stoat/Revolt](2026-12-19-comms-team-messaging.md) |
+| 2026-12-19 | [Federated and modular messaging protocols: Matrix/Synapse/Element, Tinode, XMPP/Prosody](2026-12-19-comms-federated-protocols.md) |
+| 2026-12-19 | [Forums, object-bound workspaces, and real-time infrastructure](2026-12-19-comms-forums-and-workspaces.md) |
+| 2026-12-19 | [AI-native chat platforms and agent protocols: LobeHub, LibreChat, Open WebUI, A2A, AG-UI](2026-12-19-comms-ai-native-chat.md) |
+| 2026-12-19 | [Commercial UX and protocol patterns: Discord, Slack, Lark/Feishu](2026-12-19-comms-commercial-ux-patterns.md) |
