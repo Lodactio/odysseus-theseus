@@ -31,6 +31,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 
 from src import editor_style_guide as style_guide
 from src import editor_agent_model as editor_agent_model
+from src.prompts import render_prompt
 from src import shutdown as _shutdown
 
 logger = logging.getLogger(__name__)
@@ -80,22 +81,8 @@ _FILTER_IDS = (
     "stylize-find-edges, stylize-solarize, distort-twirl, distort-pinch, distort-spherize, "
     "distort-ripple, render-clouds, clarity {amount,radius}, vignette {amount,feather}"
 )
-_CANONICAL_GUIDANCE = (
-    "Canonical op shapes (use exactly these, never invent keys or names): "
-    "adjustments.apply / adjustments.applyMasked params = "
-    "{\"type\": <one of: " + _ADJUSTMENT_TYPES + ">, \"params\": {...}}; "
-    "filters.apply / filters.applyMasked params = {\"id\": <one of: " + _FILTER_IDS + ">}. "
-    "Never nest a numeric bag under {\"adjustments\": {...}} with no type, and never invent "
-    "adjustment types or filter ids. \"clarity\" (params amount,radius) and \"vignette\" "
-    "(params amount,feather) are real filters — use them for local-contrast and framing. "
-    "Canvas: document.crop {x,y,width,height}, document.resizeCanvas {width,height,anchor}, "
-    "ai.generativeExpand {width,height,anchor,prompt,mode:'instruction',feather}. Text/styles: "
-    "text.add {text,x,y,color,size}, layers.addStyle {type,params}. Export: document.savePsd. "
-    "ai_edit_image takes a mode: 'instruction' (default; whole image, no mask, prompt names "
-    "what stays unchanged) for background/scene/season/style changes, adding an object to an "
-    "existing photo, and removing diffuse distractions; 'masked' (tight selection first) ONLY "
-    "for explicit regional removal of a clearly identified object. generate_image is ONLY for "
-    "creating a brand-new image."
+_CANONICAL_GUIDANCE = render_prompt(
+    "editor.operations", adjustments=_ADJUSTMENT_TYPES, filters=_FILTER_IDS,
 )
 # The shared style guide is the single source of truth for intent routing,
 # calibrated strengths and the low-key/temperature/portrait rules. Both the
@@ -1100,59 +1087,19 @@ def set_editor_planner(
     _EDITOR_PLANNER = fn
 
 
-_ROUTING_GUIDANCE = (
-    "Routing rules (follow strictly): removing objects/people, adding new content "
-    "(e.g. a moon, an animal, a sign), or replacing/changing what is in the picture "
-    "are GENERATIVE edits -> use op \"ai_edit_image\" (op \"inpaint\" to remove, "
-    "\"generative\" to replace, with a descriptive prompt) or op \"generate_image\" "
-    "({prompt}) for added content. NEVER approximate these with selection.rectangle, "
-    "adjustments.apply, filters.apply, transform.* or any other deterministic op. "
-    "Use deterministic ops only for tone/colour/filter/crop/resize/text/selection "
-    "edits that do not invent or delete picture content. \"remove the background\" "
-    "is op \"ai_edit_image\" op \"remove-bg\". If a generative edit is requested and "
-    "no image provider is configured, do NOT substitute a deterministic edit: return "
-    "{\"reply\": \"" + _PROVIDER_REQUIRED_MESSAGE + "\", \"steps\": []}."
+_ROUTING_GUIDANCE = render_prompt(
+    "editor.routing", ops=", ".join(_MODEL_PLAN_OPS),
 )
 
-# Strict ops vocabulary for the model (the schema is also sent as a structured
-# output constraint, so the model can only emit these ops).
-_SCHEMA_NOTE = (
-    "Reply with ONLY a JSON object matching the ops schema. Valid step ops are the "
-    "deterministic editor ops above plus: \"generate_edit\" (a model image edit; "
-    "params {\"prompt\": str, \"mode\": \"instruction\"|\"masked\", \"mask\": optional "
-    "object description}) for any edit that invents, removes, replaces, recolours or "
-    "restyles image content; \"select_object\" (params {\"text\": object description}) "
-    "to select an object by description; and \"ask_user\" (params {\"question\": str, "
-    "\"options\": [2-3 short choices]}) when the request is ambiguous. For "
-    "\"generate_edit\" set params {\"prompt\": str, \"mode\": \"instruction\"|\"masked\"} "
-    "and do NOT set an inner \"op\" field: the server maps instruction/restyle edits to "
-    "the image model's \"generative\" op and masked region edits to \"inpaint\". Prefer "
-    "generate_edit over deterministic approximations for content changes, and ask_user "
-    "with 2-3 concrete choices rather than guessing a tone tweak."
-)
 
-_SYSTEM_PROMPT = (
-    "You are a photo-editor planning agent. Convert the user's request into a JSON plan of "
-    "editor operations. Return ONLY JSON: {\"reply\": str, \"steps\": [{\"op\": str, \"params\": {}}]}. "
-    "Available ops: " + ", ".join(OP_CATALOG) + ", plus ai_edit_image and generate_image. "
-    + _ROUTING_GUIDANCE + " "
-    + _CANONICAL_GUIDANCE + " " + _STYLE_GUIDANCE + " "
-    "Use selection.* before targeted edits when possible. Keep to <=6 steps. "
-    "If a screenshot is attached, use it to judge the current result. "
-    + _SCHEMA_NOTE
-)
+def _editor_system(task: str) -> str:
+    return "\n\n***\n\n".join((
+        _ROUTING_GUIDANCE, _CANONICAL_GUIDANCE, _STYLE_GUIDANCE, render_prompt(task),
+    ))
 
-_CHECK_SYSTEM_PROMPT = (
-    "You are a photo-editor quality checker. A screenshot of the editor's CURRENT result is "
-    "attached along with the user's request and the iteration number. Decide whether the edit "
-    "satisfies the request. Return ONLY JSON: if it is complete, {\"done\": true, \"reply\": str}; "
-    "if more work is needed, {\"done\": false, \"reply\": str, \"steps\": [{\"op\": str, \"params\": {}}]}. "
-    "Available ops: " + ", ".join(OP_CATALOG) + ", plus ai_edit_image and generate_image. "
-    + _ROUTING_GUIDANCE + " "
-    + _CANONICAL_GUIDANCE + " " + _STYLE_GUIDANCE + " "
-    "Never repeat steps that already ran; <=4 steps. "
-    + _SCHEMA_NOTE
-)
+
+_SYSTEM_PROMPT = _editor_system("editor.plan")
+_CHECK_SYSTEM_PROMPT = _editor_system("editor.check")
 
 
 _GENERIC_TONE_OPS = frozenset({"photo.autoTone", "adjustments.apply", "filters.apply"})
@@ -1657,23 +1604,7 @@ def setup_editor_agent_routes() -> APIRouter:
         except asyncio.CancelledError:
             return JSONResponse({"ok": False, "error": "cancelled", "status": "cancelled", "completed": False, "id": cid})
 
-    _AGENT_SYSTEM_PROMPT = (
-        "You are the photo editor agent. You drive the open image editor and "
-        "may also run AI image operations. Available editor ops: "
-        + ", ".join(OP_CATALOG)
-        + ", plus ai_edit_image and generate_image. "
-        "Respond with ONLY a JSON object: {\"reply\": <short text>, "
-        "\"steps\": [{\"op\": <string>, \"params\": {...}}]}. "
-        + _ROUTING_GUIDANCE + " "
-        + _CANONICAL_GUIDANCE + " " + _STYLE_GUIDANCE + " "
-        "Prefer AI content ops for generative requests: \"remove the person on the left\" "
-        "-> op \"ai_edit_image\" op \"inpaint\" with a prompt; \"add a full moon in the sky\" "
-        "-> op \"generate_image\" with a prompt. "
-        "Use deterministic editor ops (adjustments.apply, filters.apply, selection.*, "
-        "layers.placeImage, text.add, ...) only for non-generative, precise edits. "
-        "Keep steps minimal and ordered. "
-        + _SCHEMA_NOTE
-    )
+    _AGENT_SYSTEM_PROMPT = _editor_system("editor.agent")
 
     def _scoped_editor_tools() -> List[str]:
         """The exact tool list offered to the model for a photo_editor turn."""

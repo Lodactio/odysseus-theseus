@@ -6,6 +6,7 @@ session / edit-this-photo request explicitly selects it, never inferred from
 message text and never part of the general tool list.
 """
 import inspect
+import json
 
 import pytest
 
@@ -433,7 +434,21 @@ def test_editor_prompts_advertise_canonical_shapes():
     assert "brightness-contrast" in canonical and "render-clouds" in canonical
     assert canonical in eaar._SYSTEM_PROMPT
     assert canonical in eaar._CHECK_SYSTEM_PROMPT
-    assert "_CANONICAL_GUIDANCE" in inspect.getsource(eaar.setup_editor_agent_routes)
+    assert canonical in eaar._editor_system("editor.agent")
+
+
+def test_editor_registry_matches_planner_contract():
+    import routes.editor_agent_routes as editor
+
+    ops = editor.PLAN_SCHEMA["properties"]["steps"]["items"]["properties"]["op"]["enum"]
+    for task in ("editor.plan", "editor.check", "editor.agent"):
+        system = editor._editor_system(task)
+        assert ", ".join(ops) in system
+        assert "Reserve generate_image" in system
+        assert "generate_edit" in system
+    completed = json.loads(editor._CHECK_SYSTEM_PROMPT.split("```json")[1].split("```")[0])
+    assert editor._parse_plan(completed)["done"] is True
+    assert completed["steps"] == []
 
 
 def test_run_editor_command_schema_advertises_canonical_shapes():

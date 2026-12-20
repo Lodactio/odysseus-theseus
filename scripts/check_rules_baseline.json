@@ -7,7 +7,6 @@
       "routes/calendar_routes.py": 1,
       "routes/chat_routes.py": 4,
       "routes/document/document_routes.py": 2,
-      "routes/editor_agent_routes.py": 3,
       "routes/gallery/gallery_routes.py": 1,
       "routes/memory/memory_routes.py": 2,
       "routes/preset_routes.py": 1,
