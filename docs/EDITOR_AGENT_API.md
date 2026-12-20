@@ -82,13 +82,12 @@ Flow (`static/js/editor/nl-edit.js`):
 
 1. Read document state + a **before** screenshot.
 2. Ask the **server planner** (`POST /api/editor/plan`) with the prompt, state and
-   screenshot. The client passes its strong guidance via `state.planner_guidance`.
-   If the route is unavailable it falls back to `localPlan` (regex — labelled
-   **"basic mode"** in the UI).
+   screenshot. The server ignores legacy `state.planner_guidance`. If the route is
+   unavailable, try the session chat planner and then deterministic basic mode.
 3. `sanitizeSteps()`: drop no-op/export steps and, if a masked op has no preceding
    `selection.*`, insert the region implied by the prompt (face/sky/background/subject).
 4. `history.mark`, then run each step, screenshotting after each one.
-5. **Self-check** (server plans only, max 3 rounds): send the after screenshot back in
+5. **Self-check** (server plans only, max 3 rounds): send both screenshots, applied steps and available face luminance readings in
    `mode:"check"` with the original intent. If not satisfied, **revert** the previous
    attempt (undo its history entries) and apply the model's **full corrected** plan.
 6. `history.collapse` — the whole request becomes a single undoable step.
@@ -109,6 +108,20 @@ Owner-scoped, authenticated. Uses the configured default/utility model with visi
 If the model call is unavailable it returns a deterministic `planner:"fallback"` plan.
 
 ---
+
+The server assembles Photo Editor instructions from `resources/prompts/editor/`.
+`GET /api/editor/style-guide` publishes the browser commands, planner instructions
+and Quick Edit judge. Run `python scripts/build_editor_prompts.py` after changing
+the contract to refresh the offline snapshot. Browser-only operations do not
+extend the agent tool allowlist. The optional Quick Edit judge receives the
+request separately from the instructions and compares original then result.
+A clear FAIL permits one retry. Legacy RETRY replies remain readable.
+
+The scoped agent decides portrait exposure, retouching, title layout, format
+and post-edit corrections on the server. The internal `editor.measure` command
+samples the rendered canvas and retains a single thumbnail locally. Missing
+measurements skip pixel corrections. Highlight rollback stops at the initial
+history mark and is limited to two undos on the same document.
 
 ## 3. Bridge (server agent drives an open editor)
 

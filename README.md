@@ -153,6 +153,10 @@ Theseus-specific engineering notes, including the source-verified architecture a
 
 Everything below is merged on `dev`. Upstream features are unchanged unless listed here. Settings are documented in the [Theseus settings reference](docs/theseus/CONFIGURATION.md).
 
+**Photo Editor** ([agent API](docs/EDITOR_AGENT_API.md))
+
+- The planner distinguishes adding content to an existing photo from generating a new image. Quality checks compare both versions when available and can replace an unsuccessful edit. Instagram posts default to 4:5, with explicit dimensions taking priority.
+
 **Email prompts** ([pilot and measurements](docs/theseus/PROMPT_PILOT.md))
 
 - Drafts follow your saved writing preferences. Built-in prompts no longer prescribe a personal greeting or rewrite dashes and apostrophes.

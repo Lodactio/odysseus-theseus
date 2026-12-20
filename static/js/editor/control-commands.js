@@ -867,6 +867,7 @@ export function installControlCommands({ ops, _handleImportedImage, _addEmptyLay
   };
   const _controlState = {
     installEditorControl() {
+      let measurement = null;
       const control = _createEditorControl({
         getState: () => ({
           editorOpen: !!state.editorOpen, width: state.imgWidth, height: state.imgHeight,
@@ -1005,6 +1006,37 @@ export function installControlCommands({ ops, _handleImportedImage, _addEmptyLay
           'document.openPsd': { description: 'Open a PSD (base64 data URL) as a new document {dataUrl|base64,name}; restores PSD layers when present, else the flattened composite.', run: async (p = {}) => { const b64 = String(p.dataUrl || p.base64 || '').replace(/^data:[^,]*,/, ''); if (!b64) throw new Error('dataUrl required'); const bin = atob(b64); const bytes = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i); const name = String(p.name || 'Imported PSD'); let decoded = null; try { decoded = _decodeLayeredPsd(bytes.buffer); } catch (_) { decoded = null; } if (decoded && Array.isArray(decoded.layers) && decoded.layers.length) { const w = decoded.width, h = decoded.height; const records = decoded.layers.map((L, i) => { const c = document.createElement('canvas'); c.width = Math.max(1, L.width | 0); c.height = Math.max(1, L.height | 0); c.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(L.data), c.width, c.height), 0, 0); return { id: 'layer-' + (i + 1), name: String(L.name || ('Layer ' + (i + 1))), canvasW: c.width, canvasH: c.height, offset: { x: L.x | 0, y: L.y | 0 }, dataUrl: c.toDataURL('image/png'), visible: L.visible !== false, opacity: typeof L.opacity === 'number' ? L.opacity : 1 }; }); _syncActiveDocument(); const id = 'doc-' + (++_activeDocumentSeq); _openDocuments.push({ id, name, width: w, height: h, doc: null }); await _restoreDraft({ imgWidth: w, imgHeight: h, colorMode: 'rgb', bitDepth: 8, activeLayerId: records[records.length - 1].id, layers: records, groups: [], savedSelections: [], view: {} }); state.documentId = id; state.draftName = name; _syncActiveDocument(); return { id, name, width: w, height: h, layerCount: records.length, layerNames: records.map((r) => r.name) }; } const parsed = _parsePsd(bytes.buffer); if (!parsed || !parsed.canvas) throw new Error('could not parse PSD'); const w = parsed.canvas.width, h = parsed.canvas.height; _syncActiveDocument(); const id = 'doc-' + (++_activeDocumentSeq); _openDocuments.push({ id, name, width: w, height: h, doc: null }); await openEditor(parsed.canvas.toDataURL('image/png'), null, { w, h }, name); state.documentId = id; return { id, name, width: w, height: h }; } },
           'export.png': { description: 'Return the flattened document as a PNG data URL.', run: () => ({ dataUrl: exportPNG() }) },
           'export.gallery': { description: 'Save a copy of the document to the gallery.', run: async () => { await exportToGallery(); return true; } },
+          'editor.measure': {
+            description: 'Measure rendered exposure and change since a scoped baseline.',
+            run: async ({ baseline, token } = {}) => {
+              if (!state.mainCanvas || !token) return null;
+              const deadline = Date.now() + 1500;
+              while (!state.documentRenderReady && Date.now() < deadline) {
+                await new Promise(resolve => setTimeout(resolve, 16));
+              }
+              await new Promise(resolve => requestAnimationFrame(() => resolve()));
+              if (!state.mainCanvas || !state.documentRenderReady) return null;
+              const key = state.editorSessionToken + ':' + state.documentId;
+              const sample = document.createElement('canvas');
+              sample.width = sample.height = 96;
+              const ctx = sample.getContext('2d');
+              ctx.drawImage(state.mainCanvas, 0, 0, sample.width, sample.height);
+              const pixels = ctx.getImageData(0, 0, sample.width, sample.height).data;
+              if (baseline) measurement = { key, token, pixels };
+              if (!measurement || measurement.key !== key || measurement.token !== token) return null;
+              const count = pixels.length / 4;
+              let dark = 0, bright = 0, clip = 0, change = 0;
+              for (let i = 0; i < pixels.length; i += 4) {
+                const lum = 0.299 * pixels[i] + 0.587 * pixels[i + 1] + 0.114 * pixels[i + 2];
+                if (lum < 42) dark++;
+                if (lum > 214) bright++;
+                if (lum > 250) clip++;
+                for (let j = i; j < i + 3; j++) change += Math.abs(pixels[j] - measurement.pixels[j]);
+              }
+              return { key, mark: state.undoStack?.length || 0, dark: dark / count, bright: bright / count,
+                clip: clip / count, delta: change / (count * 3 * 255) };
+            },
+          },
           'screenshot': { description: 'Return the current canvas as a PNG data URL (waits for any in-flight async composite so the frame is painted).', run: async () => {
             const deadline = Date.now() + 1500;
             while (!state.documentRenderReady && Date.now() < deadline) {

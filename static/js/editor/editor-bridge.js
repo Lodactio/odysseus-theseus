@@ -47,12 +47,13 @@ export function startEditorBridge({
     } catch (e) {
       error = String(e && e.message ? e.message : e);
     }
-    try {
+    const measuring = cmd.op === 'editor.measure';
+    if (!measuring) try {
       const shot = await control.invoke('screenshot');
       screenshot = shot && shot.result ? shot.result.dataUrl : null;
     } catch (_) { /* screenshot is best-effort */ }
     const payload = { id, ok, result, error, screenshot, ms: Date.now() - started };
-    if (onCommand) { try { onCommand(payload, cmd); } catch (_) {} }
+    if (!measuring && onCommand) { try { onCommand(payload, cmd); } catch (_) {} }
     if (doFetch) {
       try {
         await doFetch(resultUrl, {

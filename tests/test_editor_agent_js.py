@@ -155,37 +155,6 @@ def test_agent_module_is_precached_for_offline_use():
     assert "'/static/js/editor/editor-agent.js'" in sw
 
 
-def test_agent_has_skin_teeth_and_formatcrop_guards():
-    src = (ROOT / 'static/js/editor/editor-agent.js').read_text(encoding='utf-8')
-    assert "control.invoke('retouch.skin'" in src
-    assert "control.invoke('retouch.teeth'" in src
-    assert 'formatCropRect(prompt' in src
-    assert 'isGenericIntent' in src
-    assert 'dataUrlDelta' in src
-
-
-def test_agent_skips_format_crop_for_extend_intent():
-    from pathlib import Path
-    src = (Path(__file__).resolve().parents[1] / 'static/js/editor/editor-agent.js').read_text(encoding='utf-8')
-    assert 'extendIntent' in src
-    assert 'extend|expand' in src
-    assert 'alreadyFormatted ? null : formatCropRect' in src
-
-
-def test_agent_suppresses_autotone_for_portrait_intents():
-    from pathlib import Path
-    src = (Path(__file__).resolve().parents[1] / 'static/js/editor/editor-agent.js').read_text(encoding='utf-8')
-    # Portrait/teeth runs must not lead with a whole-image Auto Tone (it lightens
-    # and whitens the face) unless the photo is genuinely under/over-exposed.
-    assert 'dataUrlExposure' in src
-    assert 'portraitIntent' in src
-    assert 'teethIntent' in src
-    assert 'portrait-no-auto-tone' in src
-    assert 'restoreInvoke' in src
-    assert 'exposure.dark > 0.32' in src
-
-
-
 def test_agent_does_not_strengthen_a_clarification():
     from pathlib import Path
     src = (Path(__file__).resolve().parents[1] / 'static/js/editor/editor-agent.js').read_text(encoding='utf-8')
@@ -194,10 +163,3 @@ def test_agent_does_not_strengthen_a_clarification():
     assert 'const asked = !blocked && planSteps.length === 0' in src
     assert '} else if (!blocked && !asked) {' in src
     assert 'if (blocked || asked) {' in src
-
-
-def test_agent_strengthen_guard_only_for_generic_intents():
-    from pathlib import Path
-    src = (Path(__file__).resolve().parents[1] / 'static/js/editor/editor-agent.js').read_text(encoding='utf-8')
-    # Structural/action prompts must not get a spurious vibrance/brightness tweak.
-    assert 'if (beforeShot && generic) {' in src

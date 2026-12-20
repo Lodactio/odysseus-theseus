@@ -481,7 +481,7 @@ def test_quick_edit_vl_self_check_retries_once():
     assert "if (retryOut && retryOut.ok) return retryOut;" in QUICK_EDIT
     # The judge talks to the agent VL (OpenAI-compatible chat/completions).
     assert "ep.replace(/\\/$/, '') + '/chat/completions'" in QUICK_EDIT
-    assert "Reply with EXACTLY ONE word: \"FAIL\"" in QUICK_EDIT
+    assert "content: judgeGuidance()" in QUICK_EDIT
     # It prefers a same-origin proxy (the VL server has no CORS headers) and
     # falls back to the direct endpoint.
     assert "fetch('/api/editor/self-check'" in QUICK_EDIT

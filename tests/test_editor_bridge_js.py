@@ -77,3 +77,19 @@ def test_bridge_reports_op_failure_and_stop_closes_stream():
 def test_bridge_module_is_precached_for_offline_use():
     sw = (ROOT / 'static/sw.js').read_text(encoding='utf-8')
     assert "'/static/js/editor/editor-bridge.js'" in sw
+
+
+def test_measurement_returns_numbers_without_extra_screenshot_or_visible_step():
+    out = run_node("""
+        const calls = [];
+        const bridge = startEditorBridge({
+          control: {invoke(op) { calls.push(op); return {ok:true, result:{clip:0.03}}; }},
+          fetchImpl: async () => ({ok:true}),
+          onCommand: () => calls.push('visible'),
+        });
+        const report = await bridge.runAndReport({id:'m', op:'editor.measure'});
+        console.log(JSON.stringify({calls,report}));
+    """)
+    assert out['calls'] == ['editor.measure']
+    assert out['report']['result'] == {'clip': 0.03}
+    assert out['report']['screenshot'] is None
