@@ -67,6 +67,22 @@ The three native descriptions fell from 965 to 489 UTF-8 bytes. All 93 native pa
 
 [Runtime tests](../../../tests/test_prompts_runtime.py) exercise the renderer, parser, native conversion, fallback and message roles. Operational grade B pending live model trials. Structural grade A for the six migrated modules. No provider token or cache measurements.
 
+## Web and research migration
+
+Six [web modules](../../../resources/prompts/web/) cover routing, four tool examples and recovery after an unavailable search. Compact and fenced turns share the same citation guidance. The prompt assembly change leaves retrieval and authorization inventories intact.
+
+| Task | Contract and failure handling |
+|---|---|
+| Quick lookup | Resolve short follow-ups to the prior topic. Apply publication windows only to date-sensitive publications. Separate announcements from availability. |
+| Read known pages | Keep evidence tied to its URL. A batch can succeed with only one usable item. Check individual failures and partial downloads before drawing comparisons. |
+| Start research | The [chat dispatcher](../../../src/tools/research.py) supplies two rounds when omitted. Explicit zero selects [automatic rounds](../../../routes/research/research_routes.py). A progress link only confirms startup. |
+| Read a saved report | Match topic and completion time when the ID is missing. Read by the listed ID. A UI anchor identifies a report but cannot substantiate an external claim. |
+| Recover after search is unavailable | Require a successful fetch with nonblank text and no accepted calls this round. Browser metadata alone previously triggered synthesis. The model must identify unsupported details and cite only relevant retrieved URLs. |
+
+The four native descriptions total 673 UTF-8 bytes, down from 1,284. The parameter help for round limits changed. All 93 validation contracts remain intact. The inline scanner counts 39 findings in the loop, down from 40.
+
+[Offline tests](../../../tests/test_prompts_web.py) exercise rendered examples, native conversion, selection and recovery. Structural grade A for the migrated modules. Operational grade B pending live trials. Nonempty text cannot establish source quality or guarantee accurate citations. No provider token or cache measurements.
+
 ## Next pass
 
-Trace web search, page retrieval and research tool selection through source handling and citation recovery. Check both native calls and fenced examples.
+Trace document creation, editing and saved-document retrieval. Compare native and fenced arguments, active document targeting and verification after edits.

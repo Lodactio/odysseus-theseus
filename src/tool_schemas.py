@@ -343,7 +343,7 @@ FUNCTION_TOOL_SCHEMAS = [
         "type": "function",
         "function": {
             "name": "web_search",
-            "description": "Private quick web lookup through Odysseus' configured search backend, normally SearXNG. Use for open-ended web/search/lookup/latest/current questions. Do NOT navigate to Google/DuckDuckGo/Bing with the browser for search results. NOT for 'research X' / 'do research on X' — those are deep-research jobs; use trigger_research instead.",
+            "description": "Use the configured private search backend for quick lookups. Resolve follow-ups like “look it up” to the prior topic. Use time_filter only for publication dates.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -371,7 +371,7 @@ FUNCTION_TOOL_SCHEMAS = [
         "type": "function",
         "function": {
             "name": "web_fetch",
-            "description": "Fetch and read one or several known HTTP(S) URLs. Use url for one page or urls for up to 12 pages fetched concurrently (four at a time); batch results remain source-separated and output-bounded. For local file:///workspace HTML, use private_browser instead. For a long page or PDF, pass query with model, metric, or table terms to return matching passages instead of the beginning. NOT for open-ended searches (use web_search) or 'research X' jobs (use trigger_research). Downloads are size-budgeted; a '[partial content: ...]' notice means the body was cut short and you can re-call with full=true.",
+            "description": "Read known HTTP(S) pages using url for one or urls for up to 12. Use query to focus long pages or PDFs. Retry with full=true only after a partial-content notice.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -1618,13 +1618,13 @@ FUNCTION_TOOL_SCHEMAS = [
         "type": "function",
         "function": {
             "name": "trigger_research",
-            "description": "Start background research on a topic. Chat-started jobs return findings to this chat. Chat defaults to a quick two-round pass; set max_rounds explicitly for deeper work. Returns a progress link.",
+            "description": "Start a new background research report. Chat defaults to two rounds and returns findings to the originating chat. Share the returned progress link while work is pending.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "topic": {"type": "string", "description": "Research question or topic"},
                     "category": {"type": "string", "enum": ["product", "comparison", "howto", "factcheck"], "description": "Optional report format."},
-                    "max_rounds": {"type": "integer", "minimum": 0, "description": "Optional research-round limit; omit or use 0 for automatic rounds."},
+                    "max_rounds": {"type": "integer", "minimum": 0, "description": "Optional research-round limit. Omit for the chat default or use 0 for automatic rounds."},
                 },
                 "required": ["topic"]
             }
@@ -1634,7 +1634,7 @@ FUNCTION_TOOL_SCHEMAS = [
         "type": "function",
         "function": {
             "name": "manage_research",
-            "description": "List, read/open, or delete saved deep research reports from the Library. Use this for existing research reports; use trigger_research to start a new report.",
+            "description": "List saved reports newest first, optionally filtering by search. Use read with the exact listed id for report text and sources. Delete only a specifically requested report by id.",
             "parameters": {
                 "type": "object",
                 "properties": {
