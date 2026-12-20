@@ -35,6 +35,22 @@ The scanner misses these constant names and tool dictionary entries. Count rende
 
 [Contract tests](../../../tests/test_prompts_agent.py) exercise both parsers, tool filtering, user overrides and the compact artifact branch. Operational grade B for the migrated paths given offline coverage. Structural grade A for the scoped modules with shared rules and explicit call formats.
 
+## Workspace migration
+
+Baseline at `6221796`. [Workspace modules](../../../resources/prompts/workspace/) now supply the eight fenced examples, file-domain rules, coding, artifact, media and Qwen TUI instructions. Three newly documented fences (`ls`, `glob`, `grep`) bring coverage to 70 of the 93 native names. The 23 remaining differences require individual dispatch checks. A missing fence alone does not justify exposing a tool.
+
+| Observed issue | Change and verification |
+| --- | --- |
+| The parser dropped the empty `get_workspace` fence. Its description promised an absolute path, but the executor reports a logical root. | The fence carries `{}`. Native calls retain the no-argument transport. The shared description identifies the logical root. |
+| Fenced instructions and native schemas described editing differently. | The [literal native catalog](../../../src/tool_schemas.py) owns each short description. Arguments remain unchanged. The example tests parse the actual prompts and validate converted arguments against the native schemas. |
+| The full admin fallback could bypass current disabled-tool filters and cached old overrides. | Reassemble with the current filter, reading overrides once for all fenced sections. Compact calls do not load them. Tool authorization remains with the executor. |
+| A workspace path could break its inline code span across lines. | Escape backticks and line breaks in the display label. The actual path used for file operations stays unchanged. Project instructions remain separate untrusted context. |
+| The Qwen TUI router requires one call per turn, while the writer suggested parallel calls unconditionally. | Limit parallel advice to transports supporting it. Keep host commands separate from backend file operations. |
+
+The eight native descriptions total 1,081 UTF-8 bytes, down from 1,799. Adding three missing fenced examples increases coverage and can add tokens when these tools are selected. The inline scanner falls from 41 to 40 findings in the loop. Only the Qwen router assignment was counted by that rule.
+
+[Workspace contract tests](../../../tests/test_prompts_workspace.py) cover filtering, overrides, transport shapes, path labels and patch parsing. Existing tests exercise actual workspace confinement, exact string replacement, empty writes and patch rollback. Operational grade B pending live model trials. Structural grade A for the migrated modules. No provider token or cache measurements.
+
 ## Next pass
 
-Trace workspace read, search and write tools through the 13 domain blocks, compact routing, descriptions and actual parsers. Test partial edits, missing tools, workspace boundaries and conflicting guidance before moving the next group. Keep schemas and permissions under their existing owners.
+Trace the remaining local-machine instructions, host shell, background jobs and paged tool results through selection, command dispatch, completion and recovery. Keep host permissions and execution policy independent of model wording.
