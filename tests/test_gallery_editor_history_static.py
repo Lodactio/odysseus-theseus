@@ -11,7 +11,7 @@ def test_history_snapshot_captures_document_and_layer_state():
     assert "activeLayerId: state.activeLayerId" in snapshot
     assert "nextLayerId: state.nextLayerId" in snapshot
     assert "lassoPoints: (state.lassoPoints || []).map" in snapshot
-    assert "JSON.stringify(l.adjustments || {})" in snapshot
+    assert "structuredClone(l.adjustments || {})" in snapshot
     assert "offset: { ...(state.layerOffsets.get(l.id)" in snapshot
 
 
