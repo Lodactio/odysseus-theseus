@@ -96,7 +96,8 @@ class Sandbox:
                     {'title': 'Garden furniture catalogue', 'url': 'https://example.invalid/garden',
                      'content': 'Chairs and tables for gardens.'}]}
             if self.live:
-                response = httpx.get('http://127.0.0.1:8080/search', params={
+                searxng_base = os.getenv('SEARXNG_INSTANCE', 'http://127.0.0.1:7012').rstrip('/')
+                response = httpx.get(f'{searxng_base}/search', params={
                     'q': query, 'format': 'json', 'engines': 'bing,yep',
                     'language': 'en', 'safesearch': 2}, timeout=25)
                 response.raise_for_status()

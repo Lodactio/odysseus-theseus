@@ -174,11 +174,32 @@ def test_host_network_overlay_uses_host_namespace_without_port_mapping():
 
     assert "network_mode: host" in text
     assert "ports: !reset []" in text
-    assert "SEARXNG_INSTANCE=${ODYSSEUS_HOST_NETWORK_SEARXNG_INSTANCE:-http://127.0.0.1:8080}" in text
+    assert "SEARXNG_INSTANCE=${ODYSSEUS_HOST_NETWORK_SEARXNG_INSTANCE:-http://127.0.0.1:7012}" in text
     assert "CHROMADB_HOST=${ODYSSEUS_HOST_NETWORK_CHROMADB_HOST:-127.0.0.1}" in text
     assert "CHROMADB_PORT=${ODYSSEUS_HOST_NETWORK_CHROMADB_PORT:-8100}" in text
     assert "ODYSSEUS_CONTAINER_NETWORK_MODE=host" in text
     assert '--port "$${APP_PORT:-7011}"' in text
+
+
+def test_compose_searxng_defaults_host_port_and_base_url_to_7012():
+    for path in COMPOSE_FILES:
+        # source-read: Compose contract test verifies YAML port and base URL defaults across compose variants
+        compose = yaml.safe_load(path.read_text(encoding="utf-8"))
+        searxng = compose["services"]["searxng"]
+        odysseus = compose["services"]["odysseus"]
+        assert "127.0.0.1:${SEARXNG_HOST_PORT:-7012}:8080" in searxng["ports"], path.name
+        assert "SEARXNG_BASE_URL=http://localhost:${SEARXNG_HOST_PORT:-7012}/" in searxng["environment"], path.name
+        assert "SEARXNG_INSTANCE=http://searxng:8080" in odysseus["environment"], path.name
+
+
+def test_native_searxng_default_port_is_7012(monkeypatch):
+    from src.config import SearchConfig
+    from src.constants import DEFAULT_SEARXNG_INSTANCE, DEFAULT_SEARXNG_PORT
+
+    monkeypatch.delenv("SEARCH_SEARXNG_INSTANCE", raising=False)
+    assert DEFAULT_SEARXNG_PORT == 7012
+    assert DEFAULT_SEARXNG_INSTANCE == "http://localhost:7012"
+    assert SearchConfig().searxng_instance == "http://localhost:7012"
 
 
 def test_docker_entrypoint_gates_socket_group_plumbing_on_explicit_opt_in():
