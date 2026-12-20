@@ -51,6 +51,22 @@ The eight native descriptions total 1,081 UTF-8 bytes, down from 1,799. Adding t
 
 [Workspace contract tests](../../../tests/test_prompts_workspace.py) cover filtering, overrides, transport shapes, path labels and patch parsing. Existing tests exercise actual workspace confinement, exact string replacement, empty writes and patch rollback. Operational grade B pending live model trials. Structural grade A for the migrated modules. No provider token or cache measurements.
 
+## Runtime migration
+
+The [runtime modules](../../../resources/prompts/runtime/) distinguish the execution target, job owner and saved output. Execution permissions, timeout policy and storage remain with the existing handlers.
+
+| Situation | Expected behavior |
+|---|---|
+| Host workspace | The routed tool set can select the host example. Full fallback omits it. Use the advertised host file tools and verify changes on the same machine. |
+| Long host command | The standard native schema exposes only command and timeout. Leave detachment and polling to the bridge and runtime unless the advertised interface supports those fields. A running job gives no final exit code. |
+| Detached backend command | Use the current chat’s job list to identify a bash job before reading output or stopping the process tree. Keep host and research IDs separate. |
+| Truncated result | Use the returned result ID with character offsets starting at zero or line numbers starting at one. Report missing output if the result expires. |
+| Background research | One or two rounds select a quick-pass label. All summaries use the bounded report and supplied sources as untrusted observations. The query remains in the user role. |
+
+The three native descriptions fell from 965 to 489 UTF-8 bytes. All 93 native parameter schemas are unchanged. Fenced examples add text when selected. The inline scanner removed one finding in the background worker and remains at 40 in the loop.
+
+[Runtime tests](../../../tests/test_prompts_runtime.py) exercise the renderer, parser, native conversion, fallback and message roles. Operational grade B pending live model trials. Structural grade A for the six migrated modules. No provider token or cache measurements.
+
 ## Next pass
 
-Trace the remaining local-machine instructions, host shell, background jobs and paged tool results through selection, command dispatch, completion and recovery. Keep host permissions and execution policy independent of model wording.
+Trace web search, page retrieval and research tool selection through source handling and citation recovery. Check both native calls and fenced examples.
