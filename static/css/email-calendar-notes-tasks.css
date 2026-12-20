@@ -1399,3 +1399,158 @@ select.cal-input { appearance:auto; }
 textarea.cal-input { resize:vertical; font-family:inherit; }
 button.cal-btn.cal-btn-danger { color:var(--accent, var(--red)); border-color:var(--accent, var(--red)); background:transparent; }
 button.cal-btn.cal-btn-danger:hover { background:var(--accent, var(--red)); color:var(--bg); }
+
+/* ── Notes Trash view (ui/trashView.js) ─────────────────────────────────
+   The header's Trash button swaps the list, search and bulk bar for the
+   caller's deleted notes. Theme-derived tint from --red so it reads as a
+   different view in every theme, like the Archive's sepia. */
+.notes-pane.notes-pane-trash .notes-search-bar,
+.notes-pane.notes-pane-trash #notes-bulk-bar,
+.notes-pane.notes-pane-trash .notes-pane-body { display: none !important; }
+.notes-pane.notes-pane-trash { background: color-mix(in srgb, var(--red) 4%, var(--bg)); }
+.notes-pane.notes-pane-trash .notes-pane-header {
+  background: color-mix(in srgb, var(--red) 9%, var(--bg));
+  border-bottom-color: color-mix(in srgb, var(--red) 30%, var(--border));
+}
+.notes-pane.notes-pane-trash .notes-pane-title::after {
+  content: 'Trash';
+  margin-left: 8px;
+  padding: 2px 8px;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 1px;
+  text-transform: uppercase;
+  color: var(--red);
+  background: color-mix(in srgb, var(--red) 14%, transparent);
+  background-image: none;
+  border: 1px solid color-mix(in srgb, var(--red) 40%, transparent);
+  border-radius: 10px;
+  vertical-align: middle;
+}
+#notes-trash-toggle { position: relative; }
+#notes-trash-toggle.active { opacity: 1 !important; color: var(--red); }
+.notes-trash-view {
+  color-scheme: inherit;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  padding: 10px 8px calc(8px + var(--safe-bottom, 0px));
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  container-type: inline-size;
+  container-name: notes-trash;
+}
+.notes-trash-view[hidden] { display: none; }
+.notes-trash-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.notes-trash-intro {
+  flex: 1 1 200px;
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.45;
+  color: color-mix(in srgb, var(--fg) 65%, transparent);
+  text-wrap: pretty;
+}
+.notes-trash-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.notes-trash-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border: 1px solid color-mix(in srgb, var(--border) 85%, transparent);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--fg) 3%, var(--panel));
+  transition: border-color 0.14s ease, background-color 0.14s ease;
+}
+.notes-trash-item:hover,
+.notes-trash-item:focus-within {
+  border-color: color-mix(in srgb, var(--red) 35%, var(--border));
+}
+.notes-trash-item-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.notes-trash-item-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--fg);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.notes-trash-item-snippet {
+  font-size: 12px;
+  line-height: 1.4;
+  color: color-mix(in srgb, var(--fg) 70%, transparent);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.notes-trash-item-meta {
+  font-size: 10.5px;
+  color: color-mix(in srgb, var(--fg) 55%, transparent);
+}
+.notes-trash-item-removal { color: color-mix(in srgb, var(--red) 75%, var(--fg)); }
+.notes-trash-item-actions {
+  display: flex;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.notes-trash-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.notes-trash-btn:focus-visible { outline: 2px solid var(--red); outline-offset: 2px; }
+.notes-trash-btn:disabled { opacity: 0.5; cursor: default; }
+.notes-trash-status,
+.notes-trash-empty-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 32px 16px;
+  text-align: center;
+  font-size: 12px;
+  color: color-mix(in srgb, var(--fg) 60%, transparent);
+}
+.notes-trash-empty-state svg { color: color-mix(in srgb, var(--fg) 35%, transparent); }
+.notes-trash-empty-title { margin: 0; font-size: 13px; font-weight: 600; color: color-mix(in srgb, var(--fg) 75%, transparent); }
+.notes-trash-empty-hint { margin: 0; max-width: 34ch; font-size: 11px; font-style: italic; line-height: 1.45; text-wrap: pretty; }
+/* A narrow pane (half tile, phone): actions go under the text. */
+@container notes-trash (max-width: 420px) {
+  .notes-trash-item { flex-direction: column; align-items: stretch; }
+  .notes-trash-item-actions { justify-content: flex-end; }
+}
+@media (max-width: 768px), (pointer: coarse) {
+  .notes-trash-btn { min-height: 44px; padding: 0 14px; font-size: 13px; }
+  .notes-trash-item-title { font-size: 14px; }
+  /* The header button keeps its 32px look; its hit area grows to 44px. */
+  #notes-trash-toggle::after { content: ''; position: absolute; inset: -6px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .notes-trash-item { transition: none; }
+}
+@media (forced-colors: active) {
+  .notes-trash-item { border-color: CanvasText; }
+  .notes-trash-btn:focus-visible { outline-color: Highlight; }
+}

@@ -31,7 +31,8 @@ export function createPanel({
   dismissOrRemove,
   persistence,
   state,
-  workflows
+  workflows,
+  trashView = null
 }) {
   function _forceCloseNotesPanel() {
     _stopNotesRefresh();
@@ -159,6 +160,7 @@ export function createPanel({
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="5" rx="1"/><path d="M4 8v11a2 2 0 002 2h12a2 2 0 002-2V8"/><path d="M10 12h4"/></svg>
         <span class="notes-header-btn-label">Archive</span>
       </button>
+      <button id="notes-trash-toggle" type="button" class="doc-action-icon-btn notes-header-text-btn" title="View trash" aria-label="View trash" aria-pressed="false" style="opacity:0.8;gap:5px;"><span class="notes-header-btn-label">Trash</span></button>
       <button id="notes-view-toggle" class="doc-action-icon-btn notes-header-text-btn" title="Toggle view" style="opacity:0.8;gap:5px;">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/></svg>
         <span class="notes-header-btn-label">Toggle</span>
@@ -302,6 +304,7 @@ export function createPanel({
       if (e.key !== 'Escape') return;
       if (inField) return;
       if (state.selectMode) { _exitSelectMode(); return; }
+      if (trashView?.isOpen()) { trashView.close(); return; }
       if (state.showingArchived) {
         // Mirror the archive toggle button: flip back to active notes.
         document.getElementById('notes-archive-toggle')?.click();
@@ -407,6 +410,8 @@ export function createPanel({
       if (pane) pane.classList.remove('notes-pane-archive');
       const archiveBtn = document.getElementById('notes-archive-toggle');
       if (archiveBtn) archiveBtn.classList.remove('active');
+      // Opening a note leaves the Trash view for the notes list.
+      trashView?.close();
       await _fetchNotes();
       _renderNotes();
     }

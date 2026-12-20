@@ -1,11 +1,12 @@
-/** Panel search, archive and list/grid controls. */
+/** Panel search, archive, trash and list/grid controls. */
 export function createToolbar({
   app,
   state,
   persistence,
   _renderNotes,
   _fetchNotes,
-  _applyMasonry
+  _applyMasonry,
+  trashView = null
 }) {
   function wireToolbar(pane) {
     // Search
@@ -54,6 +55,9 @@ export function createToolbar({
         }
       });
     }
+    // Trash: a view of its own over the list, not a filter of it.
+    const trashBtn = document.getElementById('notes-trash-toggle');
+    if (trashBtn && trashView) trashView.mount(pane, trashBtn);
     const viewBtn = document.getElementById('notes-view-toggle');
     if (viewBtn) {
       pane.classList.toggle('notes-view-grid', state.viewMode === 'grid');

@@ -286,6 +286,18 @@
       "deployment": "js/features/notes/ui/historyPanel.js"
     },
     {
+      "source": "features/notes/domain/trashText.js",
+      "deployment": "js/features/notes/domain/trashText.js"
+    },
+    {
+      "source": "features/notes/application/trash.js",
+      "deployment": "js/features/notes/application/trash.js"
+    },
+    {
+      "source": "features/notes/ui/trashView.js",
+      "deployment": "js/features/notes/ui/trashView.js"
+    },
+    {
       "source": "features/notes/index.js",
       "deployment": "js/features/notes/index.js",
       "legacyImports": [
