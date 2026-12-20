@@ -153,6 +153,10 @@ Theseus-specific engineering notes, including the source-verified architecture a
 
 Everything below is merged on `dev`. Upstream features are unchanged unless listed here. Settings are documented in the [Theseus settings reference](docs/theseus/CONFIGURATION.md).
 
+**Workspace tools** ([prompt inventory](docs/theseus/research/2026-12-20-agent-prompts.md))
+
+- Fenced tool prompts now include directory listing, file discovery and content search when offered. The workspace status example uses a parseable empty object. Full fallback prompts respect disabled tools and current description overrides.
+
 **Photo Editor** ([agent API](docs/EDITOR_AGENT_API.md))
 
 - The planner distinguishes adding content to an existing photo from generating a new image. Quality checks compare both versions when available and can replace an unsuccessful edit. Instagram posts default to 4:5, with explicit dimensions taking priority.

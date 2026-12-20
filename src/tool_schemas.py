@@ -525,7 +525,7 @@ FUNCTION_TOOL_SCHEMAS = [
         "type": "function",
         "function": {
             "name": "read_file",
-            "description": "Read a local file from disk. This does not download URLs; use web_fetch for http:// or https:// resources. Optionally read a line range with offset/limit for large local files.",
+            "description": "Read local text or extract readable text from a PDF or Office document. Use a 1-based offset and a line limit for focused reads. Use web_fetch for URLs.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -541,7 +541,7 @@ FUNCTION_TOOL_SCHEMAS = [
         "type": "function",
         "function": {
             "name": "grep",
-            "description": "Search file contents for a regular expression across a directory tree (uses ripgrep when available, respecting .gitignore). Returns file:line:match. PREFER this over `bash grep/rg` for code search — confined to the allowed roots, structured output.",
+            "description": "Search file contents by regular expression within allowed roots. Use path to narrow the search, glob to filter files and max_results to bound matches.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -559,7 +559,7 @@ FUNCTION_TOOL_SCHEMAS = [
         "type": "function",
         "function": {
             "name": "glob",
-            "description": "Find files by glob pattern (recursive), newest first. e.g. '**/*.py'. PREFER this over `bash find/ls` for locating files — confined to the allowed roots.",
+            "description": "Find files by glob pattern within allowed roots, newest first. Use path to select the base directory.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -574,7 +574,7 @@ FUNCTION_TOOL_SCHEMAS = [
         "type": "function",
         "function": {
             "name": "ls",
-            "description": "List the entries of a directory (folders first, then files with sizes). PREFER this over `bash ls` — confined to the allowed roots.",
+            "description": "List directory entries within allowed roots, folders first, with file sizes. Omit path to list the search root.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -588,7 +588,7 @@ FUNCTION_TOOL_SCHEMAS = [
         "type": "function",
         "function": {
             "name": "get_workspace",
-            "description": "Return the absolute path of the active workspace folder the user is working in. File tools are confined to it; the shell starts there but is not sandboxed. Call this first when the user refers to 'the project'/'the code'/'this folder' without a path, instead of asking them. Takes no arguments.",
+            "description": "Check whether a workspace is active. Returns the logical /workspace root or a no-workspace notice. No arguments.",
             "parameters": {"type": "object", "properties": {}, "required": []}
         }
     },
@@ -597,8 +597,7 @@ FUNCTION_TOOL_SCHEMAS = [
         "function": {
             "name": "write_file",
             "description": (
-                "Write/save one file to disk; when several independent files are required, "
-                "issue multiple write_file calls in the same response."
+                "Write one complete file to disk. When parallel calls are supported, issue multiple write_file calls in the same response for independent files."
             ),
             "parameters": {
                 "type": "object",
@@ -614,7 +613,7 @@ FUNCTION_TOOL_SCHEMAS = [
         "type": "function",
         "function": {
             "name": "edit_file",
-            "description": "Edit a file ON DISK by exact string replacement (home folder, project files, any real path like ~/sweden.txt or /path/to/file). This is the right tool for files on disk — NOT edit_document (that's for editor-panel documents). PREFER this over bash (sed/echo) — it shows a diff. old_string must match the file exactly and be unique (or set replace_all). Use write_file to create a new file.",
+            "description": "Replace exact text in an existing disk file within allowed roots. Match indentation and line endings. Require a unique match unless replace_all is true.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -631,7 +630,7 @@ FUNCTION_TOOL_SCHEMAS = [
         "type": "function",
         "function": {
             "name": "apply_patch",
-            "description": "Apply a multi-file source-code patch to disk. Use for real project files in the workspace when several edits belong together. Patch must use *** Begin Patch / *** End Patch with Add File, Update File, or Delete File sections. Prefer this over bash redirects/heredocs/sed.",
+            "description": "Apply related source edits within the workspace using exact context. Enclose Add File, Update File or Delete File sections in *** Begin Patch and *** End Patch.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -2027,12 +2026,13 @@ FUNCTION_TOOL_SCHEMAS = [
     },
 ]
 
-# Keep the catalog literal for static tooling. The fenced renderer consumes
-# the same public contract without duplicating its shell policy.
-BASH_DESCRIPTION = next(
-    entry["function"]["description"] for entry in FUNCTION_TOOL_SCHEMAS
-    if entry["function"]["name"] == "bash"
-)
+# Static index tooling reads the literal list above. Capture the built-in
+# descriptions before any runtime schema filtering or adapter overrides.
+BUILTIN_TOOL_CONTRACTS = {
+    entry["function"]["name"]: entry["function"]["description"]
+    for entry in FUNCTION_TOOL_SCHEMAS
+}
+BASH_DESCRIPTION = BUILTIN_TOOL_CONTRACTS["bash"]
 
 if os.getenv("ODYSSEUS_PRIVATE_BROWSER_LEGACY", "0").strip().lower() not in {"", "0", "false", "no", "off"}:
     # Restored pre-Wave-3 private_browser (see src.tool_execution._legacy_private_browser).
