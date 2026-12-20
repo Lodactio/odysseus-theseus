@@ -135,6 +135,8 @@ Compaction is non-destructive in Theseus. It inserts a summary record at the bou
 | `email_thread_subject_window_days` | 0 | `data/settings.json` / `PUT /api/settings` | Join a message that has no `References`/`In-Reply-To` to a conversation by subject, within this many days. Only exact matches after stripping `Re:`/`Fwd:`-style prefixes, and only when one side has such a prefix. 0 turns subject joining off. |
 | `memory_recall_count` | 5 | Memory > Settings | Memories recalled into one chat turn. A user's own Memory-panel value overrides it. 0 recalls none. |
 
+The Email window's threaded list is a per-browser choice, not a server setting: Search options › View › Conversations, stored in `localStorage` as `odysseus.email.threadedList` (`1` threaded, the default; `0` flat). Threading itself follows `email_thread_max_references` and `email_thread_subject_window_days`.
+
 Email text sent to a model (bodies, quoted threads, attachment excerpts, triage and translation input) is sized from the model's context window: the old fixed size at a 128,000-token window, more for a larger one, never less. Hidden HTML (preheaders, `display:none`, white-on-white text, zero-size fonts, comments, `<style>`/`<script>`) and invisible characters are removed first (`src/email_content_sanitizer.py`).
 
 ## Contacts and autocomplete

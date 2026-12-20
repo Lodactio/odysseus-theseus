@@ -265,7 +265,7 @@ Everything below is merged on `dev`. Upstream features are unchanged unless list
 - Note search uses a full-text index with relevance ranking and match snippets, and the Notes list poll answers "not modified" without reading every note.
 - Scheduled LLM and research tasks can retry runs that fail with a temporary error (timeout, server error, rate limit) with a doubling delay (`task_retry_max_attempts`, off by default). Deferred runs stay in the history, and run history older than 90 days is pruned (`task_run_retention_days`; 0 keeps everything).
 - Background email scans get tags, spam and calendar events from one model call per message, falling back to separate calls if the answer is incomplete (`email_triage_combined`). Your own messages and saved contacts are never moved to Junk.
-- Mail is grouped into conversations by Message-ID, References and In-Reply-To across folders, so replies in Sent join their thread. The mail list API reports `thread_id` and `thread_size`, `GET /api/email/thread` returns a whole conversation, and AI reply drafts read the conversation's earlier messages. There is no threaded list view yet.
+- Mail is grouped into conversations by Message-ID, References and In-Reply-To across folders, so replies in Sent join their thread. The mail list API reports `thread_id` and `thread_size`, `GET /api/email/thread` returns a whole conversation, and AI reply drafts read the conversation's earlier messages.
 
 **Built-in app fixes, batch 6b: shared IMAP layer** ([#21](https://github.com/lodactio/odysseus-theseus/pull/21), [#25](https://github.com/lodactio/odysseus-theseus/pull/25))
 - Mail connections go through one shared module built on the IMAPClient library. The agent's email tools now connect through the same address-checked, certificate-verified connection as the web app, and fall back to copy-and-delete on servers without MOVE.
@@ -308,6 +308,9 @@ Everything below is merged on `dev`. Upstream features are unchanged unless list
 
 **Notes Trash view**
 - The Notes panel has a Trash button next to Archive. It lists your deleted notes with when each was deleted and when it will be removed for good (from `note_trash_retention_days`), with Restore, Delete forever and Empty trash. Escape or the button goes back to your notes.
+
+**Email: threaded conversation list**
+- The Email list shows one row per conversation: the newest message, its participants, a message count and an unread mark when any message is unread. Opening it shows the whole conversation in the reader, older messages collapsed (unread ones open) above the newest, and your replies from Sent included; each older message has its own Reply and Forward. Search options › View › Conversations switches back to the flat list (stored in the browser). Bulk select picks every loaded message of a conversation; Drafts and Scheduled stay flat.
 
 **Behaviour changes to know when switching from upstream**
 - On first start, calendar reminder notes the app made for you become the event's own reminder and the notes are deleted. A reminder note you edited by hand is kept as an ordinary note with its own due date.
