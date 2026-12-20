@@ -442,7 +442,7 @@ export function _loadDeferredAttachmentsIntoReader(reader, uid, folder, data, kn
   const current = Array.isArray(data.attachments) ? data.attachments : [];
   const related = Array.isArray(data.related_attachments) ? data.related_attachments : [];
   if (!data.attachments_deferred && !(knownHasAttachments && !current.length && !related.length)) return;
-  const body = reader.querySelector('.email-reader-body');
+  const body = reader.querySelector('.email-reader-body:not(.email-thread-body)');
   if (!body) return;
   const loading = document.createElement('div');
   loading.className = 'email-reader-atts-wrap email-reader-atts-loading';

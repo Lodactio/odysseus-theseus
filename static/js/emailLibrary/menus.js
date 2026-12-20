@@ -26,6 +26,7 @@ import {
   _animateEmailCardRemoval,
   _clearDoneResponseTagsLocal,
   _emailMutationQuery,
+  _emailRowUids,
   _exportSelectedEmailPdf,
   _exportSelectedEmails,
   _exportSelectedAttachments,
@@ -510,7 +511,7 @@ export function _showCardMenu(em, anchor) {
     icon: _selectIcon,
     action: () => {
       state._selectMode = true;
-      state._selectedUids.add(em.uid);
+      _emailRowUids(em).forEach(uid => state._selectedUids.add(uid));
       _updateBulkBar();
       _renderGrid();
     },

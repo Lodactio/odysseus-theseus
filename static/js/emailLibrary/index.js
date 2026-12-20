@@ -42,6 +42,14 @@ import {
 } from './attachments.js';
 import { _safeRenderEmailBody, _wireEmailInlineImages } from './bodyRender.js';
 import {
+  decorateThreadCard,
+  folderSupportsThreading,
+  groupEmailsByThread,
+  isThreadedListEnabled,
+  openThreadConversation,
+  setThreadedListEnabled,
+} from '../features/emailThreads/index.js';
+import {
   _bulkAction,
   _showBulkActionsMenu,
   _showCardMenu,
@@ -85,6 +93,35 @@ let _libAccountsLoadedAt = 0;
 const _LIB_ACCOUNTS_TTL_MS = 5 * 60 * 1000;
 let _accountUnreadSeq = 0;
 let _accountUnreadState = new Map(); // account_id -> { unreadCount, maxUid }
+
+// Conversation grouping of the rendered list: newest member row -> group.
+// Rebuilt on every _renderGrid; empty in the flat list.
+let _threadGroupByEm = new WeakMap();
+
+function _threadedListActive() {
+  return isThreadedListEnabled() && folderSupportsThreading(state._libFolder);
+}
+
+/** UIDs a list row stands for: every loaded message of its conversation. */
+export function _emailRowUids(em) {
+  const group = _threadGroupByEm.get(em);
+  return group ? group.memberUids : [em.uid];
+}
+
+function _syncThreadedListOption() {
+  const item = document.querySelector('#email-search-options-menu [data-email-search-option="threads"]');
+  if (!item) return;
+  const on = isThreadedListEnabled();
+  item.classList.toggle('active', on);
+  item.setAttribute('aria-pressed', on ? 'true' : 'false');
+}
+
+function _toggleThreadedList() {
+  setThreadedListEnabled(!isThreadedListEnabled());
+  _syncThreadedListOption();
+  _exitEmailReaderModeForList();
+  _renderGrid();
+}
 
 function _hasActiveEmailSearchResults() {
   if (!_libSearchHadResults) return false;
@@ -758,6 +795,7 @@ function _syncSearchOptionsMenu() {
   menu?.querySelector('[data-email-search-option="reminders"]')?.classList.toggle('active', state._libFilter === 'reminders');
   menu?.querySelector('[data-email-search-option="attachments"]')?.classList.toggle('active', !!state._libHasAttachments);
   menu?.querySelector('[data-email-search-option="date"]')?.classList.toggle('active', hasDate);
+  _syncThreadedListOption();
 }
 
 function _setEmailListFilter(value) {
@@ -2503,6 +2541,8 @@ export function openEmailLibrary(opts = {}) {
                 <button type="button" class="dropdown-item-compact hidden" data-email-search-option="reminders"><span class="dropdown-icon email-search-option-icon"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.268 21a2 2 0 0 0 3.464 0"/><path d="M3.262 15.326A1 1 0 0 0 4 17h16a1 1 0 0 0 .74-1.673C19.41 13.956 18 12.499 18 8A6 6 0 0 0 6 8c0 4.499-1.411 5.956-2.738 7.326"/></svg></span><span>Reminders</span></button>
                 <button type="button" class="dropdown-item-compact" data-email-search-option="attachments"><span class="dropdown-icon email-search-option-icon"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 17.93 8.8l-8.59 8.57a2 2 0 0 1-2.83 2.83l8.49-8.48"/></svg></span><span>Attachments</span></button>
                 <button type="button" class="dropdown-item-compact" data-email-search-option="date"><span class="dropdown-icon email-search-option-icon"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="17" rx="2"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg></span><span>Date range</span></button>
+                <div class="email-search-options-title email-thread-options-title">View</div>
+                <button type="button" class="dropdown-item-compact email-thread-toggle-option" data-email-search-option="threads" aria-pressed="false" title="Group messages of one conversation into a single row"><span class="dropdown-icon email-search-option-icon"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 11.5a8.4 8.4 0 0 1-9 8.4 8.6 8.6 0 0 1-3.8-.9L3 20.5l1.5-4.6A8.4 8.4 0 0 1 12 3a8.4 8.4 0 0 1 9 8.5z"/><path d="M8 10h8"/><path d="M8 14h5"/></svg></span><span>Conversations</span></button>
                 <div class="email-search-date-panel" hidden>
                   <label><span>From</span><input type="date" id="email-search-date-from"></label>
                   <label><span>To</span><input type="date" id="email-search-date-to"></label>
@@ -2701,6 +2741,10 @@ export function openEmailLibrary(opts = {}) {
     ev.preventDefault();
     ev.stopPropagation();
     const opt = item.dataset.emailSearchOption;
+    if (opt === 'threads') {
+      _toggleThreadedList();
+      return;
+    }
     if (opt === 'attachments') _toggleEmailAttachmentFilter();
     else if (opt === 'undone' || opt === 'reminders') _setEmailListFilter(opt);
     else if (opt === 'date') {
@@ -5328,6 +5372,14 @@ export function _renderGrid() {
   try { console.log('[email-search] _renderGrid: state._libEmails.length=', (state._libEmails || []).length, 'pills=', (state._libSearchPills || []).length, 'draft=', JSON.stringify(state._libSearchDraft || ''), 'libSearch=', JSON.stringify(state._libSearch || '')); } catch {}
   _syncSearchOptionsMenu();
 
+  // Threaded list: one row per conversation, at its newest member's slot.
+  _threadGroupByEm = new WeakMap();
+  if (_threadedListActive()) {
+    const groups = groupEmailsByThread(filtered);
+    for (const group of groups) _threadGroupByEm.set(group.latest, group);
+    filtered = groups.map(group => group.latest);
+  }
+
   // 'recent' is the default order from the API. Date stays the primary
   // grouping; unread/favorite priorities float inside each date section.
   filtered = _dateGroupEmailsWithPinned([...filtered], state._libSort);
@@ -5412,11 +5464,14 @@ export function _renderGrid() {
   // exists. Keep the UID through cached paints so a later fresh load can
   // still expand a newly-sent message that was absent from the cache.
   if (state._libPendingExpandUid) {
-    const target = filtered.find(e => String(e.uid) === String(state._libPendingExpandUid));
     const wantUid = state._libPendingExpandUid;
+    // In the threaded list the wanted message may be folded into its
+    // conversation's row; open that row.
+    const target = filtered.find(e => String(e.uid) === String(wantUid))
+      || filtered.find(e => _emailRowUids(e).some(uid => String(uid) === String(wantUid)));
     if (target) {
       const cards = grid.querySelectorAll('.doclib-card');
-      const targetCard = Array.from(cards).find(c => c.dataset.uid === String(wantUid));
+      const targetCard = Array.from(cards).find(c => c.dataset.uid === String(target.uid));
       if (targetCard) {
         state._libPendingExpandUid = null;
         requestAnimationFrame(() => _toggleCardPreview(targetCard, target));
@@ -5427,10 +5482,16 @@ export function _renderGrid() {
 
 function _createCard(em) {
   _normalizeEmailStateFlags(em);
+  const threadGroup = _threadGroupByEm.get(em) || null;
+  const rowUids = _emailRowUids(em);
+  const rowSelected = () => rowUids.every(uid => state._selectedUids.has(uid));
+  const setRowSelected = (on) => rowUids.forEach(uid => (on ? state._selectedUids.add(uid) : state._selectedUids.delete(uid)));
+  // A conversation row reads as unread while any loaded message is unread.
+  const rowUnread = threadGroup ? threadGroup.hasUnread : !em.is_read;
   const card = document.createElement('div');
   let cls = 'doclib-card memory-item';
   if (em.is_answered) cls += ' email-card-answered';
-  else if (!em.is_read) cls += ' email-card-unread';
+  else if (rowUnread) cls += ' email-card-unread';
   card.className = cls;
   card.dataset.uid = String(em.uid);
   card.dataset.emailAccount = String(em.account_id || state._libAccountId || '');
@@ -5438,18 +5499,17 @@ function _createCard(em) {
     ? (em.folder || state._libFolder || 'INBOX')
     : (state._libFolder || em.folder || 'INBOX');
   card.dataset.emailFolder = String(cardFolder);
-  if (state._selectMode && state._selectedUids.has(em.uid)) card.classList.add('selected');
+  if (state._selectMode && rowSelected()) card.classList.add('selected');
 
   // Checkbox in select mode
   if (state._selectMode) {
     const cb = document.createElement('input');
     cb.type = 'checkbox';
     cb.className = 'memory-select-cb';
-    cb.checked = state._selectedUids.has(em.uid);
+    cb.checked = rowSelected();
     cb.addEventListener('click', e => e.stopPropagation());
     cb.addEventListener('change', () => {
-      if (cb.checked) state._selectedUids.add(em.uid);
-      else state._selectedUids.delete(em.uid);
+      setRowSelected(cb.checked);
       card.classList.toggle('selected', cb.checked);
       _updateBulkBar();
     });
@@ -5647,7 +5707,7 @@ function _createCard(em) {
   if (doneControl) statusCluster.insertBefore(favoriteToggle, doneControl);
   else statusCluster.appendChild(favoriteToggle);
 
-  if (!isSentFolder && !em.is_read) {
+  if (!isSentFolder && rowUnread) {
     const dot = document.createElement('span');
     dot.className = 'email-card-unread-dot';
     dot.style.cssText = `width:6px;height:6px;border-radius:50%;background:${color};flex-shrink:0;margin-left:2px;`;
@@ -5759,11 +5819,10 @@ function _createCard(em) {
   card.addEventListener('click', async (e) => {
     if (card._suppressNextClick) { card._suppressNextClick = false; return; }
     if (state._selectMode) {
-      if (state._selectedUids.has(em.uid)) state._selectedUids.delete(em.uid);
-      else state._selectedUids.add(em.uid);
-      card.classList.toggle('selected', state._selectedUids.has(em.uid));
+      setRowSelected(!rowSelected());
+      card.classList.toggle('selected', rowSelected());
       const cb = card.querySelector('.memory-select-cb');
-      if (cb) cb.checked = state._selectedUids.has(em.uid);
+      if (cb) cb.checked = rowSelected();
       _updateBulkBar();
       return;
     }
@@ -5784,6 +5843,7 @@ function _createCard(em) {
     await _toggleCardPreview(card, em);
   });
 
+  if (threadGroup) decorateThreadCard(card, threadGroup, { showParticipants: !isSentFolder });
   return card;
 }
 
@@ -5852,6 +5912,52 @@ function _prefetchAdjacentEmails(card, count = 1) {
       .catch(() => {})
       .finally(() => _emailReadPrefetching.delete(key));
   }, 2500);
+}
+
+function _threadMessageDate(value) {
+  if (!value) return '';
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return String(value);
+  const sameYear = d.getFullYear() === new Date().getFullYear();
+  return d.toLocaleString([], sameYear
+    ? { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }
+    : { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+}
+
+// Threaded list: show the rest of the opened message's conversation around
+// the reader (earlier messages collapsed above, later ones below).
+function _mountEmailConversation(reader, em, folder, accountId, isCurrent) {
+  const group = _threadGroupByEm.get(em);
+  openThreadConversation(reader, {
+    email: em,
+    groupSize: group ? group.members.length : 1,
+    folder,
+    accountId,
+    apiBase: API_BASE,
+    isCurrent,
+    renderBodyHtml: _safeRenderEmailBody,
+    afterBodyMount: (body) => {
+      _wireEmailInlineImages(body);
+      _wireRecipientChips(body);
+    },
+    senderColor: _senderColor,
+    formatDate: _threadMessageDate,
+    folderLabel: (f) => (f ? folderDisplayName(f) : ''),
+    onMessageRead: (member) => {
+      const memberFolder = String(member.folder || folder);
+      const row = (state._libEmails || []).find(x => (
+        String(x.uid) === String(member.uid)
+        && String(x.folder || folder) === memberFolder
+      ));
+      if (row) row.is_read = true;
+      _libCacheWriteBack();
+      _refreshUnreadBadge().catch(() => {});
+    },
+    onAction: async (mode, member, data) => {
+      if (mode === 'reply') _snapEmailModalToLeftSidebar(reader.closest('.modal'));
+      if (state._onEmailClick) await state._onEmailClick({ email: { ...member, ...data }, emailData: data, mode });
+    },
+  }).catch(err => console.debug('email conversation mount failed', err));
 }
 
 export async function _toggleCardPreview(card, em) {
@@ -6193,6 +6299,7 @@ export async function _toggleCardPreview(card, em) {
     _wireRecipientChips(reader);
     // Always stop bubbling so the card's click doesn't fire while reading.
     reader.addEventListener('click', (ev) => { ev.stopPropagation(); });
+    if (_threadedListActive()) _mountEmailConversation(reader, em, folderAtStart, accountAtStart, isCurrentOpen);
   } catch (e) {
     if (!authoritativeReadSucceeded) restoreUnreadState();
     if (isCurrentOpen()) {
@@ -6214,7 +6321,7 @@ export function _setSummaryCollapsedPref(v) {
 }
 
 function _showCachedSummary(reader, summary, btn) {
-  const body = reader.querySelector('.email-reader-body');
+  const body = reader.querySelector('.email-reader-body:not(.email-thread-body)');
   if (!body) return;
   if (body.querySelector('.email-summary-panel')) return;
   const panel = document.createElement('div');
@@ -6251,7 +6358,7 @@ function _showCachedSummary(reader, summary, btn) {
 
 
 export async function _translateEmail(reader, language, opts = {}) {
-  const body = reader?.querySelector?.('.email-reader-body');
+  const body = reader?.querySelector?.('.email-reader-body:not(.email-thread-body)');
   if (!body) return;
   const existing = body.querySelector('.email-translation-panel');
   if (existing) {
