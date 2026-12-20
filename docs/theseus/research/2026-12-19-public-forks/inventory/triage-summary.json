@@ -1,0 +1,43 @@
+{
+  "upstream_commit_count": 3241,
+  "theseus_commit_count": 3237,
+  "upstream_pr_sha_count": 4822,
+  "repositories_scanned": 676,
+  "branches": 6876,
+  "unique_heads": 2370,
+  "repository_status_counts": {
+    "metadata_only_no_postfork_push": 1479,
+    "candidate_independent_head": 360,
+    "shared_unknown_head_only": 131,
+    "all_heads_upstream_or_theseus_reachable": 102,
+    "upstream_pr_work_only": 83,
+    "scan_error": 6,
+    "self_baseline_excluded": 1
+  },
+  "head_classification_counts": {
+    "upstream_reachable": 2165,
+    "unique_unknown_sha": 1319,
+    "shared_unknown_sha": 1243,
+    "upstream_pr_head_or_merge": 2149
+  },
+  "deduplicated_candidate_counts": {
+    "unique_unknown_sha": 1298,
+    "shared_unknown_sha": 59,
+    "upstream_pr_head_or_merge": 829
+  },
+  "default_status_counts": {
+    "upstream_reachable": 496,
+    "unique_unknown_sha": 163,
+    "shared_unknown_sha": 2,
+    "upstream_pr_head_or_merge": 15
+  },
+  "branch_scan_errors": {
+    "ace866678/odysseus.ai": "fatal: could not read Username for 'https://github.com': No such device or address",
+    "retracn/odysseus": "fatal: could not read Username for 'https://github.com': No such device or address",
+    "NixuqiGe74/odysseus": "fatal: could not read Username for 'https://github.com': No such device or address",
+    "camilacosta848/odysseus": "fatal: could not read Username for 'https://github.com': No such device or address",
+    "aien-dev/odysseus": "fatal: could not read Username for 'https://github.com': No such device or address",
+    "Azelie-FDE/odysseus": "fatal: could not read Username for 'https://github.com': No such device or address"
+  },
+  "nonbot_unique_new_sha_candidates": 1280
+}

@@ -48,3 +48,4 @@ Retain dated, source-linked research on external harnesses, providers, integrati
 | 2026-12-19 | [Forums, object-bound workspaces, and real-time infrastructure](2026-12-19-comms-forums-and-workspaces.md) |
 | 2026-12-19 | [AI-native chat platforms and agent protocols: LobeHub, LibreChat, Open WebUI, A2A, AG-UI](2026-12-19-comms-ai-native-chat.md) |
 | 2026-12-19 | [Commercial UX and protocol patterns: Discord, Slack, Lark/Feishu](2026-12-19-comms-commercial-ux-patterns.md) |
+| 2026-12-19 | [Public Odysseus forks: inventory, independent history, and adoption synthesis](2026-12-19-public-forks/README.md) (start here; includes lane findings, provenance and machine-readable triage) |

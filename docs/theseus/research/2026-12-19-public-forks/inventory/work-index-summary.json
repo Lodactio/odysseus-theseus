@@ -1,0 +1,12 @@
+{
+  "observed_tips": 1357,
+  "distinct_tip_trees": 1320,
+  "duplicate_tree_groups": 37,
+  "heads_in_duplicate_tree_groups": 74,
+  "classification_exclusive": {
+    "git_base_delta": 1065,
+    "exact_upstream_tree": 27,
+    "no_verified_ancestry": 108,
+    "tree_anchored_delta": 157
+  }
+}
