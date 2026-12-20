@@ -17,7 +17,7 @@
       "services/skills/evaluation.py": 4,
       "services/skills/prompts.py": 1,
       "services/youtube/youtube_handler.py": 1,
-      "src/agent_loop.py": 39,
+      "src/agent_loop.py": 37,
       "src/agent_tools/model_interaction_tools.py": 1,
       "src/builtin_actions.py": 2,
       "src/clean_agent_preview.py": 4,

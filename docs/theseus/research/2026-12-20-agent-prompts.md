@@ -83,6 +83,22 @@ The four native descriptions total 673 UTF-8 bytes, down from 1,284. The paramet
 
 [Offline tests](../../../tests/test_prompts_web.py) exercise rendered examples, native conversion, selection and recovery. Structural grade A for the migrated modules. Operational grade B pending live trials. Nonempty text cannot establish source quality or guarantee accurate citations. No provider token or cache measurements.
 
+## Editor document migration
+
+The [editor modules](../../../resources/prompts/documents/) cover five tool examples, shared routing, active context, style fallback, imported PDFs and the minimal document model.
+
+| Situation | Expected response |
+|---|---|
+| Edit or review | Follow the requested action. The previous keyword check could append a suggestion directive to untrusted document text even for “improve this and apply the edits”. |
+| Active text | Copy exact passages without display prefixes. Titles, content and owner style stay in protected context. Instructions come from static modules. |
+| Saved document | List by title, read by ID and continue at the returned character offset. Check target and version before retrying unresolved changes. |
+| Imported PDF | Only validated form markers select field instructions. Check the returned ID for a Markdown derivative before describing what changed. |
+| Minimal model | Keep the streaming document fence separate from edits. Reuse the three shipped edit, rewrite and suggestion examples. |
+
+The five native descriptions fell from 1,800 to 720 UTF-8 bytes. All 93 parameter schemas are unchanged. Loop scanner findings fell from 39 to 37. [Prompt tests](../../../tests/test_prompts_documents.py) cover both transports and protected context. [SQLite tests](../../../tests/test_document_followup_integrity.py) exercise partial results, owner isolation, version checks and persisted targets.
+
+Structural grade A for the migrated modules. Operational grade B pending live model evaluation. No provider token or cache measurements.
+
 ## Next pass
 
-Trace document creation, editing and saved-document retrieval. Compare native and fenced arguments, active document targeting and verification after edits.
+Trace notes, calendar and tasks through date interpretation, target selection and confirmation of changes.

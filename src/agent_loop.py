@@ -7173,12 +7173,7 @@ _LINK_RULES = render_prompt("agent.links")
 
 _DOMAIN_RULES = {
     "web": render_prompt("web.routing"),
-    "documents": """\
-## Document rules
-- For long code/content (>15 lines), use `create_document` instead of pasting into chat.
-- If an active document is open, "fix this", "add X", "change Y", etc. usually refers to that document.
-- Use `edit_document` for targeted changes. Use `update_document` only for genuine full rewrites.
-- For feedback/review/suggestions on an open document, use `suggest_document`.""",
+    "documents": render_prompt("documents.routing"),
     "email": render_prompt("email.tools"),
     "cookbook": """\
 ## Cookbook/model-serving rules
@@ -8031,41 +8026,11 @@ Maintain a structured task list for multi-step coding work. Use it when the task
 
     "get_workspace": render_prompt("workspace.get_workspace", contract=BUILTIN_TOOL_CONTRACTS["get_workspace"]),
 
-    "create_document": """\
-```create_document
-<title>
-<language>
-<content>
-```
-Create a NEW document in the editor panel. Only use when the user explicitly asks for a new file/document. If a document is already open in the editor, the user's request "fix this", "add X", "change Y", etc. refers to THAT document — use edit_document, never create_document.""",
-
-    "edit_document": """\
-```edit_document
-<<<FIND>>>
-old text to find
-<<<REPLACE>>>
-new replacement text
-<<<END>>>
-```
-Edit a document OPEN IN THE EDITOR PANEL — NOT a file on disk. For files on disk (home folder, project files, any real path like ~/sweden.txt) use `edit_file` instead. Find exact text and replace it. Multiple FIND/REPLACE blocks per call OK. Use for any edit smaller than a full rewrite. **If a document is open in the editor, treat it as the user's current context: don't ask which file they mean, and don't create a new one — just edit_document the active one.** Do NOT re-send the whole file with update_document for small changes.""",
-
-    "update_document": """\
-```update_document
-<entire new content>
-```
-Replace the ENTIRE active document. ONLY use when you're genuinely rewriting more than half of it from scratch. For any smaller change, use edit_document — echoing back the whole file for a two-line edit wastes tokens and is hard to review.""",
-
-    "suggest_document": """\
-```suggest_document
-<<<FIND>>>
-text to comment on
-<<<SUGGEST>>>
-suggested replacement
-<<<REASON>>>
-why this change improves the code
-<<<END>>>
-```
-Suggest changes with explanations (for review/feedback requests).""",
+    "create_document": render_prompt("documents.create_document", contract=BUILTIN_TOOL_CONTRACTS["create_document"]),
+    "edit_document": render_prompt("documents.edit_document", contract=BUILTIN_TOOL_CONTRACTS["edit_document"]),
+    "update_document": render_prompt("documents.update_document", contract=BUILTIN_TOOL_CONTRACTS["update_document"]),
+    "suggest_document": render_prompt("documents.suggest_document", contract=BUILTIN_TOOL_CONTRACTS["suggest_document"]),
+    "manage_documents": render_prompt("documents.manage_documents", contract=BUILTIN_TOOL_CONTRACTS["manage_documents"]),
 
     "generate_image": """\
 ```generate_image
@@ -8087,7 +8052,6 @@ Generate an image. Line 1 = description, line 2 = model name, line 3 = WxH (e.g.
     "manage_mcp": "- ```manage_mcp``` — Manage MCP (Model Context Protocol) tool servers — external tools that extend your capabilities. Args (JSON): {\"action\": \"list|add|delete|reconnect|list_tools\", ...}",
     "manage_webhooks": "- ```manage_webhooks``` — Configure outgoing webhooks (HTTP notifications on events like chat completion). Args (JSON): {\"action\": \"list|add|delete|enable|disable\", ...}",
     "manage_tokens": "- ```manage_tokens``` — Generate or revoke API access tokens for external integrations. Args (JSON): {\"action\": \"list|create|delete\", ...}",
-    "manage_documents": "- ```manage_documents``` — List, read/open, delete, or tidy documents in the editor panel. Args (JSON): {\"action\": \"list|read|delete|tidy\", ...}. `list` returns rows like `[Title](#document-<id>) — lang, size, updated 5m ago` sorted MOST-RECENT FIRST; the user clicks the anchor to open. `read` (aliases: view/open/get) takes `document_id` and returns the content. When the user asks \"open/show/read my notes\" or \"what documents do I have\", use this — do NOT shell out, do NOT curl.",
     "manage_settings": "- ```manage_settings``` — View/change the REAL app settings (same ones the Settings panel writes) AND turn tools on/off. Change a setting: `{\"action\":\"set\",\"key\":\"...\",\"value\":\"...\"}` — keys accept friendly aliases, e.g. voice→tts_voice, \"search engine\"→search_provider, \"default model\"→default_model, \"teacher model\"→teacher_model, \"task/background model\"→task_model, \"image quality\"→image_quality, \"reminder channel\"→reminder_channel (browser|email|ntfy), \"agent timeout\"/\"max tool calls\"/\"token budget\". Read: `{\"action\":\"get\",\"key\":\"...\"}`; see all: `{\"action\":\"list\"}`; reset one: `{\"action\":\"reset\",\"key\":\"...\"}`. Use this when the user asks to change ANY preference instead of making them open Settings. Secrets/API keys are read-only (tell them to set those in the panel). Tool toggles: `{\"action\":\"disable_tool\",\"tool\":\"shell\"}` (aliases: shell/search/browser/documents/memory/skills/images/tasks/notes/calendar/email), list disabled: `{\"action\":\"list_tools\"}`. You cannot re-enable a disabled tool: that is done by the user in Settings > Agent Tools.",
     "manage_notes": """\
 ```manage_notes
@@ -13212,53 +13176,13 @@ def _minimal_odysseus_doc_messages(messages: List[Dict], active_document, stream
     """
     latest = _extract_last_user_message(messages)
     if stream_create:
-        system = (
-            "You are Odysseus. Create the requested document by streaming exactly one fenced block:\n"
-            "```document\n"
-            "Title\n"
-            "markdown\n"
-            "Document content\n"
-            "```\n"
-            "Do not use native function-call JSON or <tool_calls> markup. "
-            "Use only the fenced document block above. Do not write anything before the fence. "
-            "Use saved user memory facts when the user asks for something relating to them."
-        )
+        system = render_prompt("documents.stream")
     else:
-        system = (
-            "You are Odysseus. Edit or suggest changes to the active document using exactly one fenced tool block when needed.\n"
-            "The active document content is authoritative. Apply the user's request to that content; do not append the user's instruction as document text.\n"
-            "Preserve the current title, language, structure, and existing meaning unless the user explicitly asks to change them.\n"
-            "If the user asks for ALL CAPS/uppercase/lowercase, transform the existing document text itself.\n"
-            "If the user refers to line numbers, use the numbered active document lines; never include the line numbers or tabs in FIND/REPLACE text.\n"
-            "If the user asks to add, remove, rewrite, transform, change, capitalize, shorten, expand, or otherwise apply a change, use edit_document or update_document, not suggest_document.\n"
-            "Use suggest_document only when the user explicitly asks for suggestions, feedback, or proposed improvements without applying them.\n"
-            "For targeted edits:\n"
-            "```edit_document\n"
-            "<<<FIND>>>\n"
-            "exact text from the active document\n"
-            "<<<REPLACE>>>\n"
-            "replacement text\n"
-            "<<<END>>>\n"
-            "```\n"
-            "For full rewrites only:\n"
-            "```update_document\n"
-            "entire new document content\n"
-            "```\n"
-            "For improvement suggestions:\n"
-            "```suggest_document\n"
-            "<<<FIND>>>\n"
-            "text to improve\n"
-            "<<<SUGGEST>>>\n"
-            "suggested replacement\n"
-            "<<<REASON>>>\n"
-            "why this improves it\n"
-            "<<<END>>>\n"
-            "```\n"
-            "Do not use native function-call JSON or <tool_calls> markup. "
-            "FIND text must be copied exactly from the active document with no labels like content:, title:, or markdown. "
-            "Use only the fenced tool blocks above. Do not write anything before the fenced block. "
-            "After the tool succeeds, Odysseus will answer Done."
+        examples = "\n\n".join(
+            TOOL_SECTIONS[name].split("\n\n###", 1)[0]
+            for name in ("edit_document", "update_document", "suggest_document")
         )
+        system = render_prompt("documents.minimal", examples=examples)
     out = [{"role": "system", "content": system, "_agent_injected": "prompt"}]
     memory_message = _minimal_saved_memory_message(messages)
     if memory_message:
@@ -14631,111 +14555,33 @@ def _build_system_prompt(
                 f'```\n{_email_prompt_doc}\n```'
             )
         else:
-            # Branch on whether the active doc is a form-backed PDF (via the
-            # front-matter pointer). Form-backed docs get a focused FORM MODE
-            # prompt; everything else gets the regular generic doc context.
-            _is_form_backed = False
-            try:
-                from src.pdf_form_doc import find_source_upload_id
-                _is_form_backed = bool(find_source_upload_id(active_document.current_content or ""))
-            except Exception as e:
-                logger.warning("Failed to detect if document is form-backed, assuming plain", exc_info=e)
+            from src.pdf_form_doc import find_source_upload_id
 
-            if _is_form_backed:
-                doc_ctx = (
-                    f'ACTIVE PDF FORM (open in editor — the user is looking at this right now)\n'
-                    f'Title: "{active_document.title}"\n'
-                    f'```\n{active_document.current_content}\n```\n\n'
-                    f'The ENTIRE form is in the markdown above. Every field, on every '
-                    f'page, is a bullet line you can see now.\n\n'
-                    f'DO NOT try to "read the file", "open the PDF", or call '
-                    f'filesystem / read_file / mcp__filesystem__read_file / any '
-                    f'file-reading tool. The form IS the document above. Just edit it.\n\n'
-                    f'DO NOT ask the user to upload, share, or re-attach. The form is '
-                    f'already loaded.\n\n'
-                    f'TO EDIT: call `edit_document` with FIND/REPLACE matching whole '
-                    f'bullet lines. The trailing HTML comment '
-                    f'`<!-- field=NAME type=TYPE -->` is the ground truth anchor — '
-                    f'match it to pick the correct bullet.\n\n'
-                    f'RULES:\n'
-                    f'1. FIND the WHOLE bullet line including the trailing comment. '
-                    f'REPLACE keeps the bullet structure and the comment exactly; '
-                    f'only the value text after the label changes.\n'
-                    f'2. Text bullets — `- **label:** value <!--field=NAME-->` — '
-                    f'replace `value`.\n'
-                    f'3. Choice bullets — `- **label** [opt1 / opt2 / opt3]: value <!--field=NAME-->` — '
-                    f'replace `value` with one of the listed options verbatim.\n'
-                    f'4. Checkbox bullets — `- [ ] **label** <!--field=NAME-->` — '
-                    f'toggle `[ ]` ↔ `[x]`.\n'
-                    f'5. NEVER invent values. If the user gives no value, ASK. Never '
-                    f'write fake names, addresses, emails, or "NaN"/"N/A"/"TBD".\n'
-                    f'6. NEVER edit the front-matter `<!-- pdf_form_source ... -->` '
-                    f'or the `## Page N` section headers.\n'
-                    f'7. NEVER touch signature fields (type=signature) — the user '
-                    f'signs those by clicking on the rendered PDF.\n'
-                    f'8. Bulk requests are scoped by field type. "All included" means '
-                    f'every choice field with that option. Do NOT touch text fields.\n'
-                    f'9. The user has an Export button — do NOT try to export.'
-                )
+            is_form = bool(find_source_upload_id(_doc_raw, form_only=True))
+            if is_form or find_source_upload_id(_doc_raw):
+                agent_prompt += "\n\n" + render_prompt("documents.pdf")
+            if is_form:
+                agent_prompt += "\n\n" + render_prompt("documents.form")
+                doc_ctx = f'ACTIVE PDF FORM\nTitle: "{active_document.title}"\n```\n{_doc_raw}\n```'
             else:
-                _doc_raw = active_document.current_content or ""
-                _doc_numbered = "\n".join(
-                    f"{_i}\t{_ln}" for _i, _ln in enumerate(_doc_raw.split("\n"), 1)
+                agent_prompt += "\n\n" + render_prompt("documents.active")
+                numbered = "\n".join(
+                    f"{index}\t{line}" for index, line in enumerate(_doc_raw.split("\n"), 1)
                 )
                 doc_ctx = (
-                    f'ACTIVE DOCUMENT (open in the editor — the user is looking at it right now)\n'
-                    f'Title: "{active_document.title}" | Language: {active_document.language or "text"}\n'
-                    f'Below is the full text. Each line is prefixed with its line number and a TAB, '
-                    f'purely so you can locate references like "[Doc edit: L25]" — the number and tab '
-                    f'are NOT part of the document.\n'
-                    f'```\n{_doc_numbered}\n```\n'
-                    f'You ALREADY HAVE this document — it is right above. Do NOT ask the user to paste '
-                    f'it, and do NOT use read_file, bash, cat, or any tool to fetch it: it lives in the '
-                    f'editor, NOT on disk, so those attempts will fail. Every request is about THIS '
-                    f'document unless the user clearly says otherwise.\n'
-                    f'A "[Doc edit: L25]" prefix means the user is pointing at that line — use the '
-                    f'numbers above to find the text they mean.\n'
-                    f'To edit: use edit_document with <<<FIND>>>...<<<REPLACE>>>...<<<END>>>. The FIND '
-                    f'text must match the document EXACTLY and must NOT include the leading line-number '
-                    f'or tab (those are reference-only). To rewrite entirely: update_document.'
+                    f'ACTIVE DOCUMENT\nTitle: "{active_document.title}" | Language: {active_document.language or "text"}\n'
+                    f'```\n{numbered}\n```'
                 )
                 if _document_writing_style:
-                    doc_ctx += (
-                        "\n\nDOCUMENT WRITING STYLE — use only for normal prose writing/revision in this "
-                        "document, not for code/data/JSON and not for email-specific greetings or signatures:\n"
-                        f"{_document_writing_style}"
-                    )
+                    doc_ctx += f"\n\nDOCUMENT WRITING STYLE\n{_document_writing_style}"
                 else:
-                    doc_ctx += (
-                        "\n\nStyle safety: if the user asks to write/rewrite this document \"in my style\" "
-                        "or \"as my style\", do NOT infer that style from memories, identity, public persona, "
-                        "creator/channel references, or biographical facts. There is no saved document writing "
-                        "style. Ask the user for a style sample or a document writing style description before "
-                        "rewriting for style. You may still make ordinary requested edits that do not depend on "
-                        "knowing the user's personal style."
-                    )
+                    agent_prompt += "\n\n" + render_prompt("documents.no_style")
         _doc_message = untrusted_context_message(
             "active editor document",
             doc_ctx,
         )
         _doc_message["_protected"] = True
 
-        # Auto-detect suggestion mode
-        _last_user_msg = ""
-        for msg in reversed(messages):
-            if msg.get("role") == "user":
-                _content = msg.get("content", "")
-                if isinstance(_content, list):
-                    _content = " ".join(b.get("text", "") for b in _content if isinstance(b, dict))
-                _last_user_msg = _content.lower()
-                break
-        _suggest_keywords = ["suggest", "review", "improve", "feedback", "critique", "proofread", "check my", "look over"]
-        if any(kw in _last_user_msg for kw in _suggest_keywords):
-            _doc_message["content"] += (
-                "\n\nTrusted instruction for this turn: the user appears to want "
-                "suggestions for the active editor document. Use suggest_document "
-                "with <<<FIND>>>...<<<SUGGEST>>>...<<<REASON>>>...<<<END>>> blocks."
-            )
     else:
         set_active_document(None)
 

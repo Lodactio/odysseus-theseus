@@ -673,7 +673,7 @@ FUNCTION_TOOL_SCHEMAS = [
         "type": "function",
         "function": {
             "name": "create_document",
-            "description": "Create a new document in the editor panel. Use this when the user asks to write, create, build, make, or generate code, scripts, programs, games, apps, or any long-form or structured content that is more than a short paragraph, AND there is no already-open document/email draft that the request refers to. If an email compose draft is open, edit that draft instead of creating another document. NEVER put large generated content directly in chat — use this tool instead.",
+            "description": "Create a new editor document for requested code or structured writing. Edit an existing target or email draft in place.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -693,7 +693,7 @@ FUNCTION_TOOL_SCHEMAS = [
         "type": "function",
         "function": {
             "name": "edit_document",
-            "description": "Edit a document OPEN IN THE EDITOR PANEL (created via create_document) — NOT a file on disk. For files on disk (home folder, project files, anything with a path like ~/x.txt or /path/to/file) use edit_file instead. Targeted find-and-replace with multiple FIND/REPLACE pairs per call; use for any edit smaller than a full rewrite. Do NOT send the whole file back via update_document for small edits.",
+            "description": "Apply exact replacements to the active editor document. Match each passage uniquely. Use replace_all only for an explicit global change, never for a selection.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -724,7 +724,7 @@ FUNCTION_TOOL_SCHEMAS = [
         "type": "function",
         "function": {
             "name": "suggest_document",
-            "description": "Suggest improvements to the active document WITHOUT editing it. Creates inline comment bubbles the user can accept or reject. Use when the user asks for suggestions, review, improvements, or feedback. Every replacement must materially differ from its exact source text; never emit a no-op suggestion.",
+            "description": "Propose reviewable changes to the active document without editing it. Supply exact text, a materially different replacement and a reason for each suggestion.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -751,7 +751,7 @@ FUNCTION_TOOL_SCHEMAS = [
         "type": "function",
         "function": {
             "name": "update_document",
-            "description": "Replace the ENTIRE active document. ONLY use for genuine full rewrites (>50% of lines changed). For any smaller change, use edit_document — echoing back the whole file for small edits is wasteful.",
+            "description": "Replace the entire active editor document only for a genuine rewrite of more than half the text. Use edit_document for smaller changes.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -1281,7 +1281,7 @@ FUNCTION_TOOL_SCHEMAS = [
         "type": "function",
         "function": {
             "name": "manage_documents",
-            "description": "Manage stored editor-panel documents. Use this for ANY request to find/search/list/open/show/read/summarize/quote a document by title or content. For a titled document, call action='list' with search/title text to get the document_id, then action='read' with that document_id before answering. Do not answer document-read requests from memory or injected context when this tool is available. Also supports delete and tidy cleanup.",
+            "description": "Find saved editor documents with list and search. Read the matching document_id before quoting or summarizing. Continue at next_offset when truncated.",
             "parameters": {
                 "type": "object",
                 "properties": {

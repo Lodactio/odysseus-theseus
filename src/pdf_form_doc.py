@@ -170,16 +170,19 @@ def load_field_sidecar(pdf_path: str) -> Optional[list[dict[str, Any]]]:
         return None
 
 
-def find_source_upload_id(content: str) -> Optional[str]:
+def find_source_upload_id(content: str, *, form_only: bool = False) -> Optional[str]:
     """Return the upload_id from the doc's front-matter pointer, or None.
 
     Matches both the form-source marker (`pdf_form_source`) used for fillable
     PDFs and the plain marker (`pdf_source`) used for any imported PDF.
+    Set form_only to exclude plain imports when choosing editor instructions.
     Rejects malformed ids (path traversal, wrong shape) before any lookup.
     """
     from src.upload_handler import is_valid_upload_id
 
-    m = _FRONT_MATTER_RE.search(content or "") or _PLAIN_FRONT_MATTER_RE.search(content or "")
+    m = _FRONT_MATTER_RE.search(content or "")
+    if not m and not form_only:
+        m = _PLAIN_FRONT_MATTER_RE.search(content or "")
     if not m:
         return None
     upload_id = m.group("upload_id")

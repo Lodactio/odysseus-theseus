@@ -250,3 +250,16 @@ def test_mixed_suggestion_batch_queues_valid_items_and_reports_bad_anchors(docum
     assert result['invalid_suggestions'][0]['reason'] == 'ambiguous'
     assert result['suggestions'][0]['find'] == 'First: alpha'
     assert read() == before
+
+
+def test_pdf_edit_returns_separate_markdown_target(documents):
+    original = '<!-- pdf_source upload_id="0123456789abcdef0123456789abcdef.pdf" -->\n\nMorning train'
+    with database.SessionLocal() as db:
+        db.get(database.Document, "owned-document").current_content = original
+        db.commit()
+    result = edit("Morning train", "Evening train", doc_id="owned-document")
+    assert result["source_doc_id"] == "owned-document"
+    assert result["doc_id"] != result["source_doc_id"]
+    assert result["language"] == "markdown"
+    assert read(result["doc_id"])["document"]["content"] == "Evening train"
+    assert read()["document"]["content"] == original
