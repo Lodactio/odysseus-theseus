@@ -1,6 +1,7 @@
 # The complete application environment plus local parallel test tooling.
 -r requirements.txt
 pytest
+jsonschema>=4,<5
 pytest-asyncio
 # Starlette's TestClient prefers httpx2 since Starlette 1.2.0. Runtime code
 # uses classic httpx; only tests need the compatibility client.

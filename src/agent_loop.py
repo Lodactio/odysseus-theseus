@@ -60,6 +60,7 @@ from src.context_compactor import (
 )
 from src.settings import DEFAULT_SETTINGS, get_setting
 from src.prompt_security import untrusted_context_message
+from src.prompts import render_prompt
 from src.prompt_footprint import log_prompt_footprint, prompt_footprint
 from src.tool_security import (
     blocked_tools_for_owner,
@@ -7355,14 +7356,7 @@ _DOMAIN_RULES = {
 - If an active document is open, "fix this", "add X", "change Y", etc. usually refers to that document.
 - Use `edit_document` for targeted changes. Use `update_document` only for genuine full rewrites.
 - For feedback/review/suggestions on an open document, use `suggest_document`.""",
-    "email": """\
-## Email rules
-- Email UIDs are the values after `UID:` in tool output, never list row numbers.
-- For latest/newest email, list with `max_results: 1`, `unread_only: false`, then read the returned UID if needed.
-- For named mailboxes/accounts, call `list_email_accounts` if needed and pass the exact `account` value.
-- Bulk email actions use `bulk_email` once with explicit UIDs; do not loop one message at a time.
-- For suspected spam, list/scan first, summarize reasons, ask the user to confirm, then use `bulk_email` action="junk" or `block_sender`.
-- "Write/draft/send a reply saying X" means create a pre-filled Odysseus email draft document via `draft_email_reply`; only `reply_to_email` when the user clearly wants to send now.""",
+    "email": render_prompt("email.tools"),
     "cookbook": """\
 ## Cookbook/model-serving rules
 - Cookbook is the LLM-serving subsystem.
@@ -8393,7 +8387,7 @@ If a calendar create/update request lacks a required date, time, or target event
     "send_to_session": "- ```send_to_session``` — Send a message to another session. Line 1 = session_id, rest = message. Use for orchestrating work across sessions.",
     "search_chats": "- ```search_chats``` — Search past session transcripts for direct conversation evidence. Use when user asks 'did we discuss X?', 'find the conversation about Y', or when prior chat context is more appropriate than persistent memory.",
     "pipeline": "- ```pipeline``` — Run a multi-step AI pipeline. Args (JSON) with ordered steps, each specifying a model and prompt. Use for complex workflows.",
-    "ui_control": "- ```ui_control``` — Control the UI: toggle tools on/off, OPEN PANELS, open email reply drafts, switch models, change themes. Commands: `toggle <name> on/off` (names: bash/shell, web/search, research, incognito, document_editor/documents), `open_panel <name>` (panels: documents, gallery, calendar/schedule, email, sessions, notes, memories/brain, skills, settings, theme, cookbook), `open_panel calendar month|week|year|agenda [YYYY-MM or YYYY-MM-DD]` (open calendar directly to a view/range), `open_email_reply <uid> <folder> <reply|reply-all|ai-reply> <body text>` (opens an email compose document pre-filled with body, DOES NOT send; use this for normal “write/draft a reply saying X” requests), `set_mode agent/chat`, `switch_model <name>`, `set_theme <preset>`, `create_theme <name> <bg> <fg> <panel> <border> <accent>` (optional key=val for advanced colors AND background effects: bgPattern=<none|dots|synapse|rain|constellations|perlin-flow|petals|sparkles|embers>, bgEffectColor=#RRGGBB, bgEffectIntensity=<num>, bgEffectSize=<num>, frosted=true|false). \"open calendar\" / \"open schedule\" / \"open documents\" / \"open library\" / \"show gallery\" / \"open inbox\" / \"open notes\" / \"open theme\" / \"open cookbook\" all map to `open_panel <name>`. Built-in theme presets: dark, light, midnight, cyberpunk, retrowave, forest, ocean, ume, terminal, organs, gpt, claude, cute, eclipse, porcelain, arcade, blueprint, monolith, yoyo. For any other vibe/name, use create_theme.",
+    "ui_control": "- ```ui_control``` — Control the UI: toggle tools on/off, OPEN PANELS, open email reply drafts, switch models, change themes. Commands: `toggle <name> on/off` (names: bash/shell, web/search, research, incognito, document_editor/documents), `open_panel <name>` (panels: documents, gallery, calendar/schedule, email, sessions, notes, memories/brain, skills, settings, theme, cookbook), `open_panel calendar month|week|year|agenda [YYYY-MM or YYYY-MM-DD]` (open calendar directly to a view/range), `open_email_reply <uid> <folder> <reply|reply-all|ai-reply> <body text>` (opens an email compose document pre-filled with body, does not send; prefer draft_email_reply for normal reply drafts), `set_mode agent/chat`, `switch_model <name>`, `set_theme <preset>`, `create_theme <name> <bg> <fg> <panel> <border> <accent>` (optional key=val for advanced colors AND background effects: bgPattern=<none|dots|synapse|rain|constellations|perlin-flow|petals|sparkles|embers>, bgEffectColor=#RRGGBB, bgEffectIntensity=<num>, bgEffectSize=<num>, frosted=true|false). \"open calendar\" / \"open schedule\" / \"open documents\" / \"open library\" / \"show gallery\" / \"open inbox\" / \"open notes\" / \"open theme\" / \"open cookbook\" all map to `open_panel <name>`. Built-in theme presets: dark, light, midnight, cyberpunk, retrowave, forest, ocean, ume, terminal, organs, gpt, claude, cute, eclipse, porcelain, arcade, blueprint, monolith, yoyo. For any other vibe/name, use create_theme.",
     "ask_user": "- ```ask_user``` — Ask the user a question when the task is genuinely ambiguous and the answer changes what you do next (pick an approach, confirm an assumption, choose a target). Args (JSON): {\"question\": \"...\", \"options\": [{\"label\": \"...\", \"description\": \"...\"?}, ...], \"multi\": false?}. 2-6 options. The user gets clickable buttons; calling this ENDS your turn and their choice comes back as your next message. For open-ended missing data such as an exact calendar date, include an \"Exact date\" option and ask the user to type the date; do not invent arbitrary choices. Prefer sensible defaults — only ask when you truly can't proceed well without their input.",
     "update_plan": "- ```update_plan``` — While executing an approved plan, write the plan back: tick steps done or revise them. Args (JSON): {\"plan\": \"- [x] done step\\n- [ ] next step\"}. Always pass the COMPLETE checklist, not a diff. Call it after finishing each step (mark it `- [x]`) and whenever the user asks to change the plan. The user's docked plan window updates live. Does nothing if there's no active plan.",
     "list_served_models": "- ```list_served_models``` — Show what the Cookbook (LLM-serving subsystem) is currently running. NO args. Use this for ANY 'what's running' / 'what's serving' / 'show my cookbook' / 'is anything up' query. DO NOT shell out (`ps aux`, `docker ps`, etc.) — this tool is the source of truth. Failed serve tasks include recent logs plus diagnosis/retry suggestions; use those suggestions to call `serve_model` again with an adjusted command when appropriate.",
@@ -14932,21 +14926,10 @@ def _build_system_prompt(
         _active_doc_is_email_doc = _is_email_doc
         if _is_email_doc:
             _email_prompt_doc = _compact_email_draft_context(_doc_raw)
+            agent_prompt += "\n\n" + render_prompt("email.compose")
             doc_ctx = (
-                f'ACTIVE EMAIL DRAFT (open in editor — the user is looking at this right now)\n'
-                f'Title: "{active_document.title}"\n'
-                f'```\n{_email_prompt_doc}\n```\n\n'
-                f'This is the current email compose window, not a normal document library item. If the user says "write", "draft", "reply", "make it say", or "write the email" without naming another target, edit THIS email draft.\n\n'
-                f'When the user asks you to write, reply to, or improve this email:\n'
-                f'1. Use `update_document` to update this email draft — keep all header lines (To, Subject, In-Reply-To, References, X-Source-UID, X-Source-Folder, X-Attachments) and the `---` separator EXACTLY as they are.\n'
-                f'2. Replace ONLY the new reply text above `---------- Previous message ----------`. You may omit the quoted history from your tool output; Odysseus preserves everything from that separator downward automatically.\n'
-                f'3. Write the reply body above the quoted original. Use the saved email writing style when present.\n'
-                f'4. Identity is critical: write as the logged-in user / mailbox owner only. NEVER sign as the recipient, original sender, quoted sender, spouse, assistant, company, or any third party. If adding a signature, use only the name/signature implied by the saved email writing style.\n'
-                f'5. Mechanical style is critical: never use em dash/en dash; use --. Never use curly apostrophes. For English emails, use Hi/Hiya from the saved style rather than Hey unless the user explicitly asks for Hey.\n'
-                f'6. Do NOT use create_document — the email is already open, you must update it.\n'
-                f'7. Do NOT call read_email/list_emails for this turn. The open email draft above is the source of truth, and the quoted history excerpt is enough context for a reply.\n'
-                f'8. After a successful tool call, answer with a brief confirmation only. Do not paste the full email back into chat unless the user asks.\n\n'
-                f'Do NOT ask the user to paste or share the email — you already have it above.'
+                f'ACTIVE EMAIL DRAFT\nTitle: "{active_document.title}"\n'
+                f'```\n{_email_prompt_doc}\n```'
             )
         else:
             # Branch on whether the active doc is a form-backed PDF (via the
@@ -15070,7 +15053,7 @@ def _build_system_prompt(
         _em_from = active_email.get("from", "") or "(unknown sender)"
         _em_preview = (active_email.get("body_preview", "") or "").strip()
         _preview_block = f"\nBody preview:\n```\n{_em_preview[:1800]}\n```" if _em_preview else ""
-        _acct_arg = f" {_em_account}" if _em_account else ""
+        agent_prompt += "\n\n" + render_prompt("email.reader")
         email_ctx = (
             f"ACTIVE EMAIL OPEN (the user has this email open in a reader window right now)\n"
             f"UID: {_em_uid}\n"
@@ -15078,42 +15061,6 @@ def _build_system_prompt(
             f"Account: {_em_account or '(default)'}\n"
             f"From: {_em_from}\n"
             f"Subject: {_em_subject}{_preview_block}\n\n"
-            f"CRITICAL DEFAULT — every request about email this turn refers to "
-            f"THIS email unless the user names a DIFFERENT specific recipient "
-            f"(a name, an email address, or another thread). Examples that "
-            f"ALL mean reply-to-the-open-email:\n"
-            f"  • 'reply' / 'reply to this' / 'respond'\n"
-            f"  • 'write email saying X' / 'send email saying X' / 'draft something'\n"
-            f"  • 'tell them X' / 'say hi' / 'thanks' / 'ack' / 'lmk'\n"
-            f"  • 'summarize it' / 'what does it say' / 'tldr'\n"
-            f"  • 'forward this' / 'forward to <addr>'\n"
-            f"DO NOT ASK THE USER 'who do you want to send this to?' — the "
-            f"answer is ALWAYS the sender of the open email (above) unless they "
-            f"named someone else. Asking that is the wrong move every time.\n\n"
-            f"RULES for the open email:\n"
-            f"1. DRAFT a reply (default for any 'write/reply/tell them' "
-            f"request without a different recipient): call `draft_email_reply` "
-            f"with `uid=\"{_em_uid}\"`, `folder=\"{_em_folder}\"`, "
-            f"`account=\"{_em_account}\"` when present, and `body` set to "
-            f"the reply text you wrote. This opens the proper reply doc with To/Subject/"
-            f"In-Reply-To pre-filled by the backend. The user will see and edit "
-            f"it before sending. DO NOT `create_document` a markdown file with "
-            f"hand-written `To:` / `Subject:` / `In-Reply-To:` headers — that "
-            f"is wrong every time.\n"
-            f"2. SEND a reply immediately (skip the draft): call "
-            f"`reply_to_email` with the UID above. Only do this when the user "
-            f"explicitly says 'send' / 'send the reply' / 'reply and send'.\n"
-            f"3. READ the full body (the preview above may be truncated): "
-            f"call `read_email` with the UID/folder/account above.\n"
-            f"4. SUMMARIZE / answer questions about it: read it first, then "
-            f"answer in chat. Don't create a document for a summary unless "
-            f"the user explicitly asks for one.\n"
-            f"5. Never ask the user to paste the email or 'share it with you' "
-            f"— you already have its identity above and can read the full body.\n"
-            f"6. The ONLY time you ask 'who to send to?' is when the user "
-            f"explicitly says 'send a NEW email to someone else' or names a "
-            f"recipient you can't identify. A bare 'send email saying X' = the "
-            f"open email's sender.\n"
         )
         _email_message = untrusted_context_message(
             "active email reader",
@@ -15155,6 +15102,8 @@ def _build_system_prompt(
         # Avoid adding email style for unrelated UI-only requests unless the
         # user's words are email-ish.
         _inject_style = any(tok in _last_user_text for tok in ("email", "mail", "reply", "send", "inbox"))
+    if _inject_style:
+        agent_prompt += "\n\n" + render_prompt("email.identity")
     if _inject_style and not suppress_local_context and not delegated_credential:
         try:
             from src.settings import load_settings as _load_settings
@@ -15170,17 +15119,6 @@ def _build_system_prompt(
             _style = email_style_for_owner(_settings, _style_account_id, owner)[:8000]
             _general_style = document_style_for_owner(owner, settings=_settings)[:8000]
             if _style or _general_style:
-                # Hardcoded identity/style rules stay in the trusted system prompt.
-                agent_prompt += (
-                    "\n\n"
-                    "Hard identity rule: write as the user/mailbox owner only. Do not sign as, speak as, "
-                    "or imply you are the recipient, original sender, quoted sender, spouse, assistant, "
-                    "company, or any other third party. If a signature is needed, use only the name/signature "
-                    "from the saved writing style. Never copy a name from the quoted thread into the sign-off.\n"
-                    "Mechanical style rules: never use em dash/en dash; use --. Never use curly apostrophes. "
-                    "For English emails, default to Hi [Name] or Hiya from the saved style rather than Hey. "
-                    "If the saved style specifies Best/newline/name, use that sign-off when a sign-off is natural."
-                )
                 # User-editable style text is untrusted — wrap it so a malicious
                 # style value cannot inject system-role instructions.
                 _email_style_message = untrusted_context_message(
@@ -15224,18 +15162,7 @@ def _build_system_prompt(
     if relevant_tools and not suppress_local_context and (_EMAIL_TOOL_HINTS & set(relevant_tools)):
         if _has_recent_email_tool_context(messages):
             _recent_email_context_message = _minimal_recent_notes_tool_context_message(messages)
-        agent_prompt += (
-            '\n\nEMAIL DOCUMENT FORMAT: If no email draft is already open and you need to create an email draft, use create_document with language="email". '
-            'The content format is:\n'
-            'To: recipient@example.com\n'
-            'Subject: Re: Original subject\n'
-            'In-Reply-To: <original-message-id>\n'
-            'References: <original-message-id>\n'
-            '---\n'
-            'Body text here...\n\n'
-            'The user can then edit and click Send or Draft in the editor. If an email draft is already open, '
-            'that open draft is the target: use update_document/edit_document on it instead of creating another document.'
-        )
+        agent_prompt += "\n\n" + render_prompt("email.document")
 
     # Inject relevant skills based on the user's last message. SkillsManager
     # combines native semantic embeddings with deterministic lexical fallback

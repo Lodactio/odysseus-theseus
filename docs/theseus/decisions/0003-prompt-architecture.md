@@ -1,10 +1,10 @@
 # 0003: Prompt architecture — registry, assembler and context contract (phase 7)
 
-- **Status:** Proposed for review, 2026-12-20. Design record only; no runtime wiring yet.
+- **Status:** Accepted for implementation, 2026-12-20. [Email pilot and measurements](../PROMPT_PILOT.md). Other domains remain scheduled for incremental migration.
 - **Decided by:** owner direction following the repository-wide built-in prompt audit and architecture review (adopting the ADR -> Email pilot -> KASE skill sequence, `###` headings with nested `*` lists and `***` dividers, and removal of hardcoded personal email style defaults).
 - **Sources:** 2026-12-20 built-in prompt audit (~145 prompts/templates + 93 native tool schemas across ~50 files), [execution plan](../EXECUTION_PLAN.md) (Phase 7: Prompt and context engineering; Phase 9: Harness evaluation; H5 server-owned editor guidance), and existing infrastructure (`resources/skills/`, `src/prompt_footprint.py`, `src/prompt_security.py`, `src/harness/`).
 - **Builds on:** [0001](0001-harness-contract.md) (harness contract and adapters), [0002](0002-transcript-and-handoff.md) (harness-neutral transcript and deterministic handoff builder).
-- **Planned code:** `resources/prompts/**/*.md`, `src/prompts/` (`registry.py`, `assembler.py`, `renderer.py`, `validator.py`, `models.py`), `src/prompt_footprint.py` integration, `scripts/check_rules.py` prompt checks, tests `tests/test_prompts_*.py`.
+- **Pilot code:** `resources/prompts/**/*.md`, `src/prompts/` (`registry.py`, `assembler.py`, `renderer.py`, `validator.py`, `models.py`), `src/prompt_footprint.py` integration, `scripts/check_rules.py` prompt checks, tests `tests/test_prompts_*.py`.
 
 ## Context
 

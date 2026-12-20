@@ -3013,12 +3013,9 @@ async def _ai_draft_reply_to_email(uid, folder="INBOX", reply_all=False, account
 
     try:
         from routes.email_helpers import (
-            _EMAIL_REPLY_SYS_PROMPT_BASE,
-            _apply_email_style_mechanics,
+            _build_email_reply_messages,
             _extract_reply,
-            _load_settings,
             email_context_tokens,
-            email_input_chars,
             email_reply_max_tokens,
         )
         from src.endpoint_resolver import (
@@ -3030,10 +3027,6 @@ async def _ai_draft_reply_to_email(uid, folder="INBOX", reply_all=False, account
         return {"error": f"AI reply helpers unavailable: {exc}"}
 
     style = _load_email_writing_style(account)
-    system_prompt = _EMAIL_REPLY_SYS_PROMPT_BASE
-    from src.prompt_security import untrusted_context_message
-    style_messages = [untrusted_context_message("email writing style", style)] if style else []
-
     candidates = []
     seen = set()
 
@@ -3062,24 +3055,18 @@ async def _ai_draft_reply_to_email(uid, folder="INBOX", reply_all=False, account
         return {"error": "No LLM endpoint configured for AI reply"}
 
     # The excerpt scales with the first candidate's context window.
-    original_limit = email_input_chars(
-        _AI_REPLY_ORIGINAL_MAX_CHARS, email_context_tokens(candidates[0][0], candidates[0][1]),
-    )
-    user_msg = (
-        f"Recipient: {to_addr}\nSubject: {reply_subject}\n\n"
-        f"Original email and any current draft:\n"
-        f"{sanitize_text_for_model(original_body)[:original_limit]}\n\n"
-        "Draft a reply. Return only the reply body text."
-    )
-
     try:
+        messages = _build_email_reply_messages(
+            original_body=original_body,
+            subject=reply_subject,
+            recipient=to_addr,
+            email_style=style,
+            body_limit=_AI_REPLY_ORIGINAL_MAX_CHARS,
+            context_tokens=email_context_tokens(candidates[0][0], candidates[0][1]),
+        )
         raw_reply = await llm_call_async_with_fallback(
             candidates,
-            messages=[
-                {"role": "system", "content": system_prompt},
-                *style_messages,
-                {"role": "user", "content": user_msg},
-            ],
+            messages=messages,
             temperature=email_reply_temperature(),
             max_tokens=email_reply_max_tokens(),
             timeout=background_llm_timeout(_AI_REPLY_TIMEOUT_SECONDS, first_candidate_url(candidates)),
@@ -3087,7 +3074,7 @@ async def _ai_draft_reply_to_email(uid, folder="INBOX", reply_all=False, account
     except Exception as exc:
         return {"error": f"AI reply generation failed: {exc}"}
 
-    reply = _apply_email_style_mechanics(_extract_reply(raw_reply or ""))
+    reply = _extract_reply(raw_reply or "")
     if not reply:
         return {"error": "AI reply generation returned an empty response"}
 

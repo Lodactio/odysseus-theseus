@@ -124,3 +124,30 @@ that does not gate the response (for example a `require_user` whose result is
 ignored on one branch). The rule proves a check is declared, not that it is
 correct; targeted tests such as `tests/test_app_api_privileged_boundaries.py`
 prove behaviour.
+
+### `prompt_library` (strict)
+
+ADR 0003 prompt bodies in `resources/prompts/**/*.md` use `###` headings,
+`***` between sections and `*` bullets indented two spaces per level.
+Split bullet lines above 240 characters and paragraph lines above 450.
+Remove uppercase emphasis crutches. JSON examples must parse. The guard
+warns when two bodies share more than 70% of their combined word trigrams.
+The companion `tests/test_prompts_lint.py` loads the typed registry, checks
+declared placeholders and validates examples against referenced Python
+JSON schemas. Run both guards when adding an asset.
+
+Each ID needs a literal reference in application code. Dynamically computed
+IDs are missed and a literal in a comment or dead branch can look live.
+The style check skips fenced code but can flag literal uppercase enum values
+in ordinary prose.
+
+### `inline_prompt` (ratchet)
+
+In application Python and frontend JavaScript, move long prompt literals
+(over 240 characters) into the library. The heuristic looks for assignments
+to prompt/instruction/system names, including adjacent Python strings and
+simple JavaScript arrays. It also covers Python system-message dictionaries
+and named prompt arguments. Generic variable names and dynamically assembled
+fragments can escape detection. Long non-instruction literals with similar
+names can be flagged. The first CI run against a base predating the rule
+calculates allowances directly from those files in the base commit.
