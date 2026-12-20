@@ -90,17 +90,16 @@ def test_post_finish_reinspection_without_correction_converges() -> None:
 def test_explicit_notes_rule_takes_precedence_over_documents() -> None:
     prompt = _minimal_native_tool_prompt({"manage_notes", "manage_documents"})
 
-    assert "When the user explicitly asks about a note or notes" in prompt
-    assert "call `manage_notes`, not `manage_documents`" in prompt
-    assert "An explicit note or notes request uses `manage_notes` instead" in prompt
-    assert "`action: \"search\"`" in prompt
-    assert "`action: \"view\"`" in prompt
+    assert "Use `manage_notes` for saved notes" in prompt
+    assert "editor document or memory" in prompt
+    assert "`search` locates candidates" in prompt
+    assert "`view` with the returned ID" in prompt
 
 
 def test_notes_rule_is_not_injected_when_notes_tool_is_unavailable() -> None:
     prompt = _minimal_native_tool_prompt({"manage_documents"})
 
-    assert "## Notes tool rule" not in prompt
+    assert "### Saved notes and todos" not in prompt
     assert "## Document tool rule" in prompt
 
 
@@ -258,17 +257,13 @@ def test_ambiguous_short_turn_clamps_retrieval_before_vector_search() -> None:
 
 
 def test_calendar_missing_date_guidance_uses_ask_user_not_guessing() -> None:
-    from pathlib import Path
+    from src.agent_loop import _domain_rules_for_tools
+    from src.tool_schemas import BUILTIN_TOOL_CONTRACTS
 
-    root = Path(__file__).resolve().parents[1]
-    agent_loop = (root / "src" / "agent_loop.py").read_text()
-    tool_index = (root / "src" / "tool_index.py").read_text()
-    schemas = (root / "src" / "tool_schemas.py").read_text()
-
-    assert "do not guess a reservation/event date" in agent_loop
-    assert "never invent a day for a reservation" in agent_loop
-    assert "If create/update lacks a required date, time, or target event, call ask_user once" in tool_index
-    assert "include an 'Exact date' option" in schemas
+    guidance = "\n".join(_domain_rules_for_tools({"manage_calendar"}))
+    assert "Ask once for missing dates, times or ambiguous targets" in guidance
+    assert "`ask_user`" in guidance
+    assert "include an 'Exact date' option" in BUILTIN_TOOL_CONTRACTS["ask_user"]
 
 
 def test_qwen35_tool_router_uses_broad_compact_map() -> None:

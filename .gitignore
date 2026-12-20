@@ -111,6 +111,7 @@ output.txt.txt
 # Reports and temp files
 reports/
 tasks/
+!resources/prompts/tasks/
 scripts/compound/*.json
 research_data/
 **/search_analytics.json
