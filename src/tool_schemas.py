@@ -314,7 +314,7 @@ FUNCTION_TOOL_SCHEMAS = [
         "type": "function",
         "function": {
             "name": "host_shell",
-            "description": "Run a shell command through an explicitly advertised TUI-host bridge, not inside the backend container. Use only for host/LAN/network tasks where backend Docker/container runtime is limited and the client runtime context says a host bridge is available. Prefer backend bash for normal workspace/server commands.",
+            "description": "Run commands on the TUI host only through an explicitly advertised bridge. Use it for host workspace tests and host network checks. Use bash for backend commands.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -1995,7 +1995,7 @@ FUNCTION_TOOL_SCHEMAS = [
         "type": "function",
         "function": {
             "name": "manage_bg_jobs",
-            "description": "Inspect and control detached background `bash` jobs (started with the `#!bg` marker). action='list' shows this chat's jobs with id/status/age/command; action='output' returns a job's captured output so far (use for a still-running job, or to re-read a finished one); action='kill' terminates a runaway job's process tree instead of waiting out its max-runtime. output and kill need job_id from list.",
+            "description": "Manage this chat’s detached bash jobs started with #!bg. Use list for IDs and status, output with job_id for captured text, or kill with job_id to stop the process tree.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -2010,7 +2010,7 @@ FUNCTION_TOOL_SCHEMAS = [
         "type": "function",
         "function": {
             "name": "read_tool_output",
-            "description": "Read more of a tool result that was cut short. When a result is too long, you get its start and end plus a note with a result_id; this returns one page of the full text, by character offset or by line range. Read-only; works only for results of this chat.",
+            "description": "Read a saved page from this chat using the truncation note’s result_id. Use zero-based character offset and length or one-based start_line and line_count.",
             "parameters": {
                 "type": "object",
                 "properties": {

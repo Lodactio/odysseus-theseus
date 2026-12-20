@@ -19,7 +19,6 @@
       "services/youtube/youtube_handler.py": 1,
       "src/agent_loop.py": 40,
       "src/agent_tools/model_interaction_tools.py": 1,
-      "src/background_tool_jobs.py": 1,
       "src/builtin_actions.py": 2,
       "src/clean_agent_preview.py": 4,
       "src/context_compactor.py": 1,
