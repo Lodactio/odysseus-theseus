@@ -158,6 +158,10 @@ Everything below is merged on `dev`. Upstream features are unchanged unless list
 - Fenced tool prompts now include directory listing, file discovery and content search when offered. The workspace status example uses a parseable empty object. Full fallback prompts respect disabled tools and current description overrides.
 - Selected runtime tools now show examples for TUI host commands, detached backend jobs and paged tool results. Background research summaries identify quick passes and cite supplied sources.
 
+**Web search and research** ([prompt inventory](docs/theseus/research/2026-12-20-agent-prompts.md))
+
+- The agent distinguishes quick lookups, known pages, new research and saved reports. When search is unavailable, browser session details and empty fetches no longer trigger an answer based on supposedly retrieved pages.
+
 **Photo Editor** ([agent API](docs/EDITOR_AGENT_API.md))
 
 - The planner distinguishes adding content to an existing photo from generating a new image. Quality checks compare both versions when available and can replace an unsuccessful edit. Instagram posts default to 4:5, with explicit dimensions taking priority.

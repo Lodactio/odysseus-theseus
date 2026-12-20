@@ -7172,13 +7172,7 @@ _ARTIFACT_RULES = render_prompt("agent.artifact")
 _LINK_RULES = render_prompt("agent.links")
 
 _DOMAIN_RULES = {
-    "web": """\
-## Web rules
-- For web lookup/search/latest/current requests, use `web_search` or `web_fetch`.
-- Do not use shell, Python, curl, requests, or scraping code for web lookup unless web tools are unavailable or already failed.
-- For YouTube comments, transcripts, metadata, or latest channel videos, use `youtube_tool` when it is available instead of scraping the JavaScript page.
-- For products, hardware, software, launches, and releases, distinguish announcement date from release/ship/availability date. Do not call an announced future product "current" or "available" unless the evidence says it is shipping/available now.
-- "Research X" means `trigger_research`, not a one-off `web_search`, unless the user explicitly asks for a quick lookup.""",
+    "web": render_prompt("web.routing"),
     "documents": """\
 ## Document rules
 - For long code/content (>15 lines), use `create_document` instead of pasting into chat.
@@ -7976,7 +7970,8 @@ def _domain_rules_for_tools(tool_names: set) -> list[str]:
     names = set(tool_names or set())
     rules = []
     for domain, domain_tools in _DOMAIN_TOOL_MAP.items():
-        if names & domain_tools:
+        # Research shares evidence guidance without expanding the routing inventory.
+        if names & domain_tools or (domain == "web" and names & {"trigger_research", "manage_research"}):
             rules.append(_DOMAIN_RULES[domain])
     if names & {"create_session", "list_sessions", "manage_session", "manage_documents", "manage_notes", "manage_calendar", "manage_tasks", "manage_skills", "manage_research"}:
         rules.append(_LINK_RULES)
@@ -7998,26 +7993,10 @@ Execute Python code. Use for computation, data processing, scripting. NOT for wr
 Prefer a dedicated tool whenever one fits the job (reading, searching, or writing files); use python only for computation/processing no dedicated tool covers - not for reading or writing files.
 Do NOT use Python/requests for web lookup/search/latest/current requests when `web_search` or `web_fetch` is available.""",
 
-    "web_search": """\
-```web_search
-<search query>
-```
-Or with JSON for fresh news:
-```web_search
-{"query": "<your query>", "time_filter": "day"}
-```
-Search the web for a SINGLE quick fact/lookup mid-task. For recently published news/articles, pass `time_filter` ("day", "week", "month", or "year"); do not use a publication filter for current weather, prices, or other current facts. For weather, prefer `get_weather`. NOT for "research X" / "do research on X" / "look into X" requests — those mean a multi-source DEEP RESEARCH job: use `trigger_research` instead (it runs in the Deep Research sidebar and produces a full report). web_search = one quick query; trigger_research = a researched report.
-Choose the `query` yourself from the user's full request and recent conversation context. If the latest user message is only "can you search", "look it up", or similar, search for the prior topic, not the literal follow-up phrase.
-If this `web_search` tool section is visible, search is available. Do NOT tell the user web/search tools are unavailable.
-For products, hardware, software, launches, and releases, distinguish announcement date from release/ship/availability date. Do not call an announced future product "current" or "available" unless the evidence says it is shipping/available now.
-Use this instead of `bash`, `curl`, `python`, `requests`, scraping code, or browser navigation to Google/DuckDuckGo/Bing for web lookup/search/latest/current requests. This is Odysseus' private search path and uses the configured backend, normally SearXNG.""",
-
-    "web_fetch": """\
-```web_fetch
-<url or domain>
-```
-Fetch and read the text content of a SPECIFIC URL the user names (e.g. "check example.com", "what does this page say <url>"). A bare domain like `example.com` works (defaults to https). Use this when you already have a concrete URL. For open-ended lookups use `web_search`, and for "research X" jobs use `trigger_research`.""",
-
+    "web_search": render_prompt("web.web_search", contract=BUILTIN_TOOL_CONTRACTS["web_search"]),
+    "web_fetch": render_prompt("web.web_fetch", contract=BUILTIN_TOOL_CONTRACTS["web_fetch"]),
+    "trigger_research": render_prompt("web.trigger_research", contract=BUILTIN_TOOL_CONTRACTS["trigger_research"]),
+    "manage_research": render_prompt("web.manage_research", contract=BUILTIN_TOOL_CONTRACTS["manage_research"]),
     "get_weather": """\
 ```get_weather
 {"location": "Tokyo, Japan"}
@@ -8109,7 +8088,6 @@ Generate an image. Line 1 = description, line 2 = model name, line 3 = WxH (e.g.
     "manage_webhooks": "- ```manage_webhooks``` — Configure outgoing webhooks (HTTP notifications on events like chat completion). Args (JSON): {\"action\": \"list|add|delete|enable|disable\", ...}",
     "manage_tokens": "- ```manage_tokens``` — Generate or revoke API access tokens for external integrations. Args (JSON): {\"action\": \"list|create|delete\", ...}",
     "manage_documents": "- ```manage_documents``` — List, read/open, delete, or tidy documents in the editor panel. Args (JSON): {\"action\": \"list|read|delete|tidy\", ...}. `list` returns rows like `[Title](#document-<id>) — lang, size, updated 5m ago` sorted MOST-RECENT FIRST; the user clicks the anchor to open. `read` (aliases: view/open/get) takes `document_id` and returns the content. When the user asks \"open/show/read my notes\" or \"what documents do I have\", use this — do NOT shell out, do NOT curl.",
-    "manage_research": "- ```manage_research``` — List, read/open, or delete saved DEEP RESEARCH results from the Library. Args (JSON): {\"action\": \"list|read|delete\", \"id\": \"<id>\", \"search\": \"...\"}. `list` returns rows like `[query](#research-<id>) — N sources` MOST-RECENT FIRST; the user clicks to open. `read` (aliases: open/view/get) takes `id` and returns the report text + sources. Use when the user says \"open/read/find/delete my research\" or \"that report\". This IS how you read a finished report: when the user refers to a just-completed deep-research job (\"check it out\", \"read that report\", \"summarize the research\") WITHOUT giving an id, call `manage_research` with `action:list` to get the most-recent id, then `action:read` with that id, and answer from the returned text. Do NOT `web_fetch`/`app_api` the `/api/research/report/{id}` URL — that endpoint renders HTML for the browser, not clean text — and do NOT start a fresh `web_search`/`trigger_research` just to read an existing report. To START new research, use trigger_research instead.",
     "manage_settings": "- ```manage_settings``` — View/change the REAL app settings (same ones the Settings panel writes) AND turn tools on/off. Change a setting: `{\"action\":\"set\",\"key\":\"...\",\"value\":\"...\"}` — keys accept friendly aliases, e.g. voice→tts_voice, \"search engine\"→search_provider, \"default model\"→default_model, \"teacher model\"→teacher_model, \"task/background model\"→task_model, \"image quality\"→image_quality, \"reminder channel\"→reminder_channel (browser|email|ntfy), \"agent timeout\"/\"max tool calls\"/\"token budget\". Read: `{\"action\":\"get\",\"key\":\"...\"}`; see all: `{\"action\":\"list\"}`; reset one: `{\"action\":\"reset\",\"key\":\"...\"}`. Use this when the user asks to change ANY preference instead of making them open Settings. Secrets/API keys are read-only (tell them to set those in the panel). Tool toggles: `{\"action\":\"disable_tool\",\"tool\":\"shell\"}` (aliases: shell/search/browser/documents/memory/skills/images/tasks/notes/calendar/email), list disabled: `{\"action\":\"list_tools\"}`. You cannot re-enable a disabled tool: that is done by the user in Settings > Agent Tools.",
     "manage_notes": """\
 ```manage_notes
@@ -19038,8 +19016,10 @@ def _unoffered_web_search_should_synthesize(
     if accepted_tools or "web_search" not in set(requested_not_accepted or ()):
         return False
     return any(
-        _resolved_tool_event_name(event) in {"web_fetch", "private_browser"}
+        _resolved_tool_event_name(event) == "web_fetch"
         and tool_result_is_successful(event)
+        and isinstance(event.get("output"), str)
+        and event["output"].strip()
         for event in (tool_events or ())
     )
 
@@ -28111,13 +28091,7 @@ async def stream_agent_loop(
             _force_answer = True
             messages.append({
                 "role": "system",
-                "content": (
-                    "Web search is not available in this round, but authoritative "
-                    "source evidence has already been retrieved. Stop using tools and "
-                    "answer the user's complete request from that evidence now. Cover "
-                    "every requested fact, comparison, and caveat, and cite the source "
-                    "URLs present in the retrieved evidence."
-                ),
+                "content": render_prompt("web.recovery"),
             })
             yield f'data: {json.dumps({"type": "agent_step", "round": round_num + 1})}\n\n'
             continue
