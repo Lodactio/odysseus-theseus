@@ -158,6 +158,10 @@ Everything below is merged on `dev`. Upstream features are unchanged unless list
 - Fenced tool prompts now include directory listing, file discovery and content search when offered. The workspace status example uses a parseable empty object. Full fallback prompts respect disabled tools and current description overrides.
 - Selected runtime tools now show examples for TUI host commands, detached backend jobs and paged tool results. Background research summaries identify quick passes and cite supplied sources.
 
+**Editor documents** ([prompt inventory](docs/theseus/research/2026-12-20-agent-prompts.md))
+
+- The agent distinguishes feedback from requests to apply changes. Plain PDF imports receive text guidance, while fillable PDFs also receive field instructions. The agent checks for partial results and identifies separate Markdown copies.
+
 **Web search and research** ([prompt inventory](docs/theseus/research/2026-12-20-agent-prompts.md))
 
 - The agent distinguishes quick lookups, known pages, new research and saved reports. When search is unavailable, browser session details and empty fetches no longer trigger an answer based on supposedly retrieved pages.
