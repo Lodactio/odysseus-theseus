@@ -477,6 +477,8 @@ async def do_manage_tasks(content: str, owner: Optional[str] = None) -> Dict:
                     bits.append(str(t.schedule))
                 if t.schedule == "cron" and t.cron_expression:
                     bits.append(t.cron_expression)
+                if t.schedule == "rrule" and t.cron_expression:
+                    bits.append(" ".join(t.cron_expression.split()))
                 if t.scheduled_time:
                     bits.append(str(t.scheduled_time))
                 if t.next_run:
