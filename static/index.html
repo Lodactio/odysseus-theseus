@@ -2282,8 +2282,14 @@
                 <label class="settings-label" for="set-emailSummaryMaxTokens">Summary output tokens</label>
                 <input id="set-emailSummaryMaxTokens" type="text" inputmode="numeric" placeholder="8192" class="settings-select" title="Most tokens an inbox summary may use, manual or scheduled. At least 256.">
               </div>
+              <div class="settings-col ssr-rows admin-only" data-server-setting-rows="email-ai-admin"></div>
               <div id="set-emailAiMsg" style="font-size:11px;color:color-mix(in srgb, var(--fg) 45%, transparent);"></div>
             </div>
+          </div>
+          <div data-settings-section="email-processing" class="admin-card admin-only ssr-card">
+            <h2><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="ssr-card-icon"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/></svg>Mail Processing</h2>
+            <div class="admin-toggle-sub ssr-card-sub">How background scans call the model and how mail is grouped into conversations.</div>
+            <div class="settings-col ssr-rows" data-server-setting-rows="email-processing"></div>
           </div>
 
         </div>
@@ -2353,6 +2359,11 @@
               </div>
               <div id="set-app-public-url-msg" style="font-size:11px;color:color-mix(in srgb, var(--fg) 55%, transparent);"></div>
             </div>
+          </div>
+          <div data-settings-section="reminder-service" class="admin-card admin-only ssr-card">
+            <h2><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="ssr-card-icon"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 14"/></svg>Reminder Service</h2>
+            <div class="admin-toggle-sub ssr-card-sub">When the server checks for due note, calendar and email reminders, how late it still sends them and how long it waits on delivery.</div>
+            <div class="settings-col ssr-rows" data-server-setting-rows="reminder-service"></div>
           </div>
         </div>
 
@@ -2622,6 +2633,21 @@
             <div style="text-align:right;padding:8px 0;">
               <button type="button" class="admin-btn-add" id="unified-intg-add-btn" style="text-align:center;display:inline-flex;align-items:center;justify-content:center;gap:5px;flex-shrink:0;"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>Add Integration</button>
             </div>
+          <div data-settings-section="contacts-limits" class="admin-card admin-only ssr-card">
+            <h2><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="ssr-card-icon"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>Contacts and Autocomplete</h2>
+            <div class="admin-toggle-sub ssr-card-sub">Compose autocomplete and CardDAV address book timeouts and caching.</div>
+            <div class="settings-col ssr-rows" data-server-setting-rows="contacts-limits"></div>
+          </div>
+          <div data-settings-section="calendar-limits" class="admin-card admin-only ssr-card">
+            <h2><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="ssr-card-icon"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>Calendar Sync and Quick Add</h2>
+            <div class="admin-toggle-sub ssr-card-sub">CalDAV sync window, repeating event expansion and the quick-add model call.</div>
+            <div class="settings-col ssr-rows" data-server-setting-rows="calendar-limits"></div>
+          </div>
+          <div data-settings-section="webhook-delivery" class="admin-card admin-only ssr-card">
+            <h2><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="ssr-card-icon"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>Outgoing Webhook Delivery</h2>
+            <div class="admin-toggle-sub ssr-card-sub">Timeouts, retries and the delivery log for outgoing webhooks. A change applies to the next event.</div>
+            <div class="settings-col ssr-rows" data-server-setting-rows="webhook-delivery"></div>
+          </div>
           </div>
         </div>
 
@@ -2862,6 +2888,11 @@
               <div id="set-timeoutsMsg" style="font-size:11px;color:color-mix(in srgb, var(--fg) 45%, transparent);"></div>
             </div>
           </div>
+          <div data-settings-section="scheduled-tasks" class="admin-card admin-only ssr-card" style="margin-bottom:12px;">
+            <h2><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="ssr-card-icon"><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>Scheduled Tasks</h2>
+            <div class="admin-toggle-sub ssr-card-sub">Catch-up after downtime, deferral, retries and run history for scheduled tasks.</div>
+            <div class="settings-col ssr-rows" data-server-setting-rows="scheduled-tasks"></div>
+          </div>
           <div data-settings-section="builtin-tools" class="admin-card" style="margin-bottom:12px;">
             <h2><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;margin-right:5px;opacity:0.6"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg>Built-in Tools</h2>
             <div class="admin-toggle-sub" style="margin-bottom:8px">Enable or disable tools available to the AI agent.</div>
@@ -2959,6 +2990,11 @@
               <input type="file" id="adm-importFile" accept=".json" style="display:none;">
             </div>
             <div id="adm-backupMsg" style="margin-top:6px;"></div>
+          </div>
+          <div data-settings-section="notes-documents" class="admin-card admin-only ssr-card">
+            <h2><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="ssr-card-icon"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><polyline points="3 3 3 8 8 8"/><polyline points="12 7 12 12 15 14"/></svg>Notes and Documents</h2>
+            <div class="admin-toggle-sub ssr-card-sub">Note version history, completion history, the Trash and document conversion.</div>
+            <div class="settings-col ssr-rows" data-server-setting-rows="notes-documents"></div>
           </div>
           <div data-settings-section="danger-zone" class="admin-card admin-danger-card">
             <h2 style="color:#e55;"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;margin-right:5px;opacity:0.75"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>Danger Zone</h2>

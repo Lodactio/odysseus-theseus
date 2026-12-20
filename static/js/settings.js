@@ -43,6 +43,8 @@ import {
   refreshIntegrationsForAccess,
 } from './settings/integrations/unified.js';
 import { initDocumentWritingStyle } from './settings/writingStyle.js';
+import { postSettings } from './settings/api.js';
+import { mountServerSettingRows } from './features/settings/index.js';
 
 let initialized = false;
 let modalEl = null;
@@ -156,6 +158,17 @@ function initAll() {
   initReminderSettings(modalEl, { canManage: _access.canManage, restricted: _access.restricted });
   initUnifiedIntegrations();
   initDocumentWritingStyle();
+  // Rows for server-wide settings that were API-only. Their cards are
+  // admin-only; the server refuses the writes for anyone else.
+  mountServerSettingRows(modalEl, {
+    loadSettings: async () => {
+      const res = await fetch('/api/auth/settings', { credentials: 'same-origin' });
+      return res.ok ? res.json() : null;
+    },
+    saveSettings: postSettings,
+  }).catch(function(error) {
+    console.warn('Could not load the server setting rows', error);
+  });
 }
 
 /* ═══════════════════════════════════════════

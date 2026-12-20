@@ -1580,3 +1580,102 @@ body.settings-sidebar-resize-active {
   min-width: 0;
   margin-top: 0;
 }
+
+/* ── Server setting rows (settings that used to be API-only) ──
+   Rows are built by features/settings/ui/serverSettingRows.js inside
+   admin-only cards; prefix `ssr-`. */
+.ssr-card .ssr-card-icon {
+  vertical-align: -2px;
+  margin-right: 5px;
+  opacity: 0.6;
+}
+.ssr-card .ssr-card-sub {
+  margin-bottom: 8px;
+}
+.ssr-rows {
+  gap: 10px;
+}
+.ssr-rows + .ssr-rows,
+.settings-col > .ssr-rows {
+  margin-top: 4px;
+}
+.ssr-row {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.ssr-line {
+  flex-wrap: wrap;
+  row-gap: 4px;
+}
+.ssr-line > .ssr-label {
+  flex: 1 1 180px;
+  min-width: 0;
+}
+.ssr-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 1 auto;
+  min-width: 0;
+}
+.ssr-field > .ssr-input {
+  flex: 0 1 9.5rem;
+  width: 9.5rem;
+  font-variant-numeric: tabular-nums;
+}
+.ssr-field > select.ssr-input {
+  flex-basis: 13rem;
+  width: 13rem;
+}
+.ssr-input[aria-invalid="true"] {
+  border-color: var(--color-error);
+}
+.ssr-unit {
+  min-width: 4.5rem;
+  font-size: 11px;
+  color: color-mix(in srgb, var(--fg) 55%, transparent);
+}
+.ssr-hint {
+  align-self: flex-end;
+  font-size: 11px;
+  color: color-mix(in srgb, var(--fg) 70%, transparent);
+  font-variant-numeric: tabular-nums;
+}
+.ssr-help {
+  font-size: 11px;
+  line-height: 1.4;
+  color: color-mix(in srgb, var(--fg) 50%, transparent);
+}
+.ssr-status {
+  min-height: 14px;
+  margin-top: 6px;
+  font-size: 11px;
+  color: color-mix(in srgb, var(--fg) 55%, transparent);
+}
+.ssr-status.ssr-status-error {
+  color: var(--color-error);
+}
+@media (max-width: 768px) {
+  .ssr-line > .ssr-label {
+    flex-basis: 100%;
+  }
+  .ssr-field {
+    flex: 1 1 100%;
+  }
+  .ssr-field > .ssr-input,
+  .ssr-field > select.ssr-input {
+    flex: 1 1 auto;
+    width: auto;
+  }
+  .ssr-hint {
+    align-self: flex-start;
+  }
+}
+@media (pointer: coarse) {
+  .ssr-field > .ssr-input {
+    min-height: 44px;
+    font-size: 16px;
+  }
+}

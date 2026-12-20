@@ -710,6 +710,18 @@
     {
       "source": "features/emailThreads/index.js",
       "deployment": "js/features/emailThreads/index.js"
+    },
+    {
+      "source": "features/settings/domain/serverSettingRows.js",
+      "deployment": "js/features/settings/domain/serverSettingRows.js"
+    },
+    {
+      "source": "features/settings/ui/serverSettingRows.js",
+      "deployment": "js/features/settings/ui/serverSettingRows.js"
+    },
+    {
+      "source": "features/settings/index.js",
+      "deployment": "js/features/settings/index.js"
     }
   ]
 }

@@ -129,10 +129,10 @@ Compaction is non-destructive in Theseus. It inserts a summary record at the bou
 | --- | --- | --- | --- |
 | `email_reply_temperature` | 0.7 | Settings > Email > Email AI | Temperature for AI email replies (0 to 2). |
 | `email_summary_max_tokens` | 8192 | Settings > Email > Email AI | Output tokens for inbox summaries and email synthesis (at least 256). |
-| `email_reply_max_tokens` | 6144 | `data/settings.json` / `PUT /api/settings` | Output tokens for an AI email reply draft: manual, automatic and agent drafts (at least 256). Fast replies get a quarter of it. Every email budget is lowered to the model's reported maximum output. |
-| `email_triage_combined` | true | `data/settings.json` / `PUT /api/settings` | Background mail scans ask the model for classification (tags and spam) and calendar events in one call per message instead of one call each. A part the combined answer leaves out or garbles falls back to its own call. `false` restores separate calls. |
-| `email_thread_max_references` | 50 | `data/settings.json` / `PUT /api/settings` | Most `References` IDs read from one message when grouping mail into conversations (the nearest ancestors are kept; at least 1). Guards against huge or hostile headers. |
-| `email_thread_subject_window_days` | 0 | `data/settings.json` / `PUT /api/settings` | Join a message that has no `References`/`In-Reply-To` to a conversation by subject, within this many days. Only exact matches after stripping `Re:`/`Fwd:`-style prefixes, and only when one side has such a prefix. 0 turns subject joining off. |
+| `email_reply_max_tokens` | 6144 | Settings > Email > Email AI (admins) | Output tokens for an AI email reply draft: manual, automatic and agent drafts (at least 256). Fast replies get a quarter of it. Every email budget is lowered to the model's reported maximum output. |
+| `email_triage_combined` | true | Settings > Email > Mail processing (admins) | Background mail scans ask the model for classification (tags and spam) and calendar events in one call per message instead of one call each. A part the combined answer leaves out or garbles falls back to its own call. `false` restores separate calls. Must be `true` or `false`. |
+| `email_thread_max_references` | 50 | Settings > Email > Mail processing (admins) | Most `References` IDs read from one message when grouping mail into conversations (the nearest ancestors are kept; 1 to 10000). Guards against huge or hostile headers. |
+| `email_thread_subject_window_days` | 0 | Settings > Email > Mail processing (admins) | Join a message that has no `References`/`In-Reply-To` to a conversation by subject, within this many days (0 to 3650). Only exact matches after stripping `Re:`/`Fwd:`-style prefixes, and only when one side has such a prefix. 0 turns subject joining off. |
 | `memory_recall_count` | 5 | Memory > Settings | Memories recalled into one chat turn. A user's own Memory-panel value overrides it. 0 recalls none. |
 
 The Email window's threaded list is a per-browser choice, not a server setting: Search options › View › Conversations, stored in `localStorage` as `odysseus.email.threadedList` (`1` threaded, the default; `0` flat). Threading itself follows `email_thread_max_references` and `email_thread_subject_window_days`.
@@ -141,7 +141,7 @@ Email text sent to a model (bodies, quoted threads, attachment excerpts, triage 
 
 ## Contacts and autocomplete
 
-No Settings row yet: change these in `data/settings.json` or through `PUT /api/settings` (admin only). Numbers outside the range are clamped.
+Location: **Settings > Integrations > Contacts and autocomplete** (admins only). Numbers outside the range are clamped.
 
 | Setting | Default | What it does |
 | --- | --- | --- |
@@ -158,7 +158,7 @@ Compose autocomplete is available to every signed-in user. Each user's suggestio
 
 ## Reminders
 
-No Settings row yet: change these in `data/settings.json` or through `PUT /api/settings`.
+Location: **Settings > Reminders > Reminder service** (admins only).
 
 | Setting | Default | What it does |
 | --- | --- | --- |
@@ -177,7 +177,7 @@ No Settings row yet: change these in `data/settings.json` or through `PUT /api/s
 
 ## Scheduled task catch-up
 
-No Settings row yet: change it in `data/settings.json` or through `PUT /api/settings`. Both settings apply to time-scheduled tasks only; event, webhook and manual runs always run.
+Location: **Settings > Agent Tools > Scheduled tasks**. Both settings apply to time-scheduled tasks only; event, webhook and manual runs always run.
 
 | Setting | Default | What it does |
 | --- | --- | --- |
@@ -188,7 +188,7 @@ The default grace time of one week keeps the old catch-up behaviour for every ta
 
 ## Scheduled task runs
 
-No Settings row yet: change it in `data/settings.json` or through `PUT /api/settings`.
+Location: **Settings > Agent Tools > Scheduled tasks**.
 
 | Setting | Default | What it does |
 | --- | --- | --- |
@@ -203,7 +203,7 @@ A run that is deferred (for example the skill audit when its model is busy) now 
 
 ## Outgoing webhooks
 
-No Settings row yet: change it in `data/settings.json` or through `PUT /api/settings`. Settings are read when a message is first sent, so a change applies to the next event.
+Location: **Settings > Integrations > Outgoing webhook delivery** (admins only). Settings are read when a message is first sent, so a change applies to the next event.
 
 | Setting | Default | What it does |
 | --- | --- | --- |
@@ -217,7 +217,7 @@ Every delivery is signed the [Standard Webhooks](https://www.standardwebhooks.co
 
 ## Note version history
 
-No Settings row yet: change it in `data/settings.json` or through `PUT /api/settings`.
+Location: **Settings > System > Notes and documents**.
 
 | Setting | Default | What it does |
 | --- | --- | --- |
@@ -233,7 +233,7 @@ Deleting a note (the Notes window, `DELETE /api/notes/{id}`, the CLI or the agen
 
 ## Document conversion
 
-No Settings row yet: change it in `data/settings.json` or through `PUT /api/settings`.
+Location: **Settings > System > Notes and documents**.
 
 | Setting | Default | What it does |
 | --- | --- | --- |
@@ -241,7 +241,7 @@ No Settings row yet: change it in `data/settings.json` or through `PUT /api/sett
 
 ## Calendar
 
-No Settings row yet: change it in `data/settings.json` or through `PUT /api/settings`. Each used to be a fixed value equal to its default.
+Location: **Settings > Integrations > Calendar sync and quick add** (admins only). Each used to be a fixed value equal to its default.
 
 | Setting | Default | What it does |
 | --- | --- | --- |

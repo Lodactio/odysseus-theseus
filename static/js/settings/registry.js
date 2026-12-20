@@ -22,6 +22,9 @@ function defineSection(definition) {
   return Object.freeze({
     description: '',
     scope: '',
+    // Admin-only sections (their cards carry `.admin-only`) are left out of
+    // search for other callers, matching the server, which refuses them.
+    adminOnly: false,
     ...definition,
     keywords: Object.freeze([...(definition.keywords || [])]),
   });
@@ -204,6 +207,30 @@ export const SETTINGS_PANELS = Object.freeze([
         description: 'All external service connections in one place.',
         keywords: ['integrations', 'connections', 'mcp', 'ntfy', 'webhook', 'calendar', 'caldav', 'carddav', 'contacts', 'vault', 'oauth'],
       },
+      {
+        id: 'contacts-limits',
+        scope: 'server',
+        adminOnly: true,
+        label: 'Contacts and autocomplete',
+        description: 'Compose autocomplete, the shared address book and CardDAV timeouts and caching.',
+        keywords: ['contacts', 'autocomplete', 'compose', 'suggestions', 'address book', 'shared', 'carddav', 'timeout', 'cache', 'backoff', 'contacts_shared_book_for_users', 'contacts_autocomplete_limit', 'contacts_cache_ttl_seconds', 'contacts_failure_backoff_seconds', 'carddav_read_timeout_seconds', 'carddav_connect_timeout_seconds', 'carddav_timeout_seconds', 'carddav_discovery_timeout_seconds'],
+      },
+      {
+        id: 'calendar-limits',
+        scope: 'server',
+        adminOnly: true,
+        label: 'Calendar sync and quick add',
+        description: 'CalDAV sync window, repeating event expansion and the quick-add model call.',
+        keywords: ['calendar', 'caldav', 'sync', 'window', 'past', 'future', 'recurring', 'repeating', 'rrule', 'occurrences', 'quick add', 'parse', 'timeout', 'tokens', 'caldav_sync_lookback_days', 'caldav_sync_lookahead_days', 'calendar_rrule_expansion_limit', 'caldav_timeout_seconds', 'calendar_event_parse_timeout_seconds', 'calendar_event_parse_max_tokens'],
+      },
+      {
+        id: 'webhook-delivery',
+        scope: 'server',
+        adminOnly: true,
+        label: 'Outgoing webhook delivery',
+        description: 'Delivery timeout, retries and the delivery log.',
+        keywords: ['webhook', 'webhooks', 'outgoing', 'delivery', 'retry', 'retries', 'backoff', 'timeout', 'log', 'webhook_delivery_timeout_seconds', 'webhook_retry_max_attempts', 'webhook_retry_base_seconds', 'webhook_retry_max_seconds', 'webhook_delivery_log_max'],
+      },
     ],
   }),
   definePanel({
@@ -240,8 +267,16 @@ export const SETTINGS_PANELS = Object.freeze([
         id: 'email-ai',
         scope: 'server',
         label: 'Email AI',
-        description: 'Reply temperature and summary output tokens.',
-        keywords: ['email', 'ai', 'temperature', 'summary', 'tokens', 'reply'],
+        description: 'Reply temperature, summary output tokens and reply output tokens.',
+        keywords: ['email', 'ai', 'temperature', 'summary', 'tokens', 'reply', 'reply tokens', 'draft', 'email_reply_max_tokens'],
+      },
+      {
+        id: 'email-processing',
+        scope: 'server',
+        adminOnly: true,
+        label: 'Mail processing',
+        description: 'Combined triage call and grouping mail into conversations.',
+        keywords: ['email', 'triage', 'classification', 'spam', 'combined', 'threading', 'conversation', 'references', 'subject', 'email_triage_combined', 'email_thread_max_references', 'email_thread_subject_window_days'],
       },
     ],
   }),
@@ -271,6 +306,14 @@ export const SETTINGS_PANELS = Object.freeze([
         label: 'Public app URL',
         description: 'Base URL for links inside outgoing emails.',
         keywords: ['public', 'url', 'links', 'domain', 'base url'],
+      },
+      {
+        id: 'reminder-service',
+        scope: 'server',
+        adminOnly: true,
+        label: 'Reminder service',
+        description: 'Catch-up window, scan interval, receipts, unconfirmed sends, AI rewrite tokens and delivery timeout.',
+        keywords: ['reminders', 'missed', 'catch up', 'late', 'scan', 'interval', 'receipt', 'retention', 'claim', 'timeout', 'ntfy', 'webhook', 'tokens', 'synthesis', 'reminder_catchup_minutes', 'reminder_scan_interval_seconds', 'reminder_receipt_retention_days', 'reminder_claim_timeout_seconds', 'reminder_synthesis_max_tokens', 'reminder_request_timeout_seconds'],
       },
     ],
   }),
@@ -374,6 +417,13 @@ export const SETTINGS_PANELS = Object.freeze([
         keywords: ['replay', 'buffer', 'tool output', 'read_tool_output', 'webhook', 'queue', 'debounce', 'payload', 'precheck', 'pre-run', 'failover', 'fallback', 'prompt', 'cache', 'placement', 'memory', 'rag', 'handoff', 'override', 'context window', 'unlock', 'savepoint', 'undo', 'git', 'backup', 'migration'],
       },
       {
+        id: 'scheduled-tasks',
+        adminOnly: true,
+        label: 'Scheduled tasks',
+        description: 'Missed runs after downtime, deferral, research rounds, retries and run history.',
+        keywords: ['tasks', 'scheduled', 'schedule', 'missed', 'misfire', 'catch up', 'grace', 'coalesce', 'defer', 'research rounds', 'retry', 'retries', 'history', 'retention', 'task_misfire_grace_seconds', 'task_misfire_coalesce', 'task_defer_minutes', 'scheduled_research_max_rounds', 'task_retry_max_attempts', 'task_retry_base_seconds', 'task_retry_max_seconds', 'task_run_retention_days'],
+      },
+      {
         id: 'builtin-tools',
         label: 'Built-in tools',
         description: 'Enable or disable tools available to the agent.',
@@ -436,6 +486,13 @@ export const SETTINGS_PANELS = Object.freeze([
         label: 'Data backup',
         description: 'Export or import memories, presets, settings and skills.',
         keywords: ['backup', 'export', 'import', 'restore'],
+      },
+      {
+        id: 'notes-documents',
+        adminOnly: true,
+        label: 'Notes and documents',
+        description: 'Note version history, completion history, Trash retention and document conversion timeout.',
+        keywords: ['notes', 'versions', 'version history', 'completion', 'trash', 'deleted', 'retention', 'document', 'conversion', 'libreoffice', 'timeout', 'note_versions_max', 'note_versions_max_chars', 'note_version_max_age_days', 'note_completion_history_max', 'note_trash_retention_days', 'document_conversion_timeout_seconds'],
       },
       {
         id: 'danger-zone',
@@ -581,6 +638,10 @@ export function searchSettings(query, options = {}) {
     order += 1;
 
     for (const section of panel.sections) {
+      if (section.adminOnly && options.isAdmin !== true) {
+        order += 1;
+        continue;
+      }
       const sectionScore = scoreEntry([
         { text: section.label, weight: 9 },
         ...section.keywords.map(text => ({ text, weight: 6 })),

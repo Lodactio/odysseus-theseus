@@ -312,6 +312,10 @@ Everything below is merged on `dev`. Upstream features are unchanged unless list
 **Email: threaded conversation list**
 - The Email list shows one row per conversation: the newest message, its participants, a message count and an unread mark when any message is unread. Opening it shows the whole conversation in the reader, older messages collapsed (unread ones open) above the newest, and your replies from Sent included; each older message has its own Reply and Forward. Search options › View › Conversations switches back to the flat list (stored in the browser). Bulk select picks every loaded message of a conversation; Drafts and Scheduled stay flat.
 
+**Settings rows for the API-only settings**
+- The 43 Theseus settings that could only be changed in `data/settings.json` or through `PUT /api/settings` now have rows in Settings, for admins only: **Email > Email AI** and **Mail processing**, **Reminders > Reminder service**, **Integrations > Contacts and autocomplete**, **Calendar sync and quick add** and **Outgoing webhook delivery**, **Agent Tools > Scheduled tasks** and **System > Notes and documents**. Each row shows its unit, range and default, long times in friendlier units (604800 seconds reads "1 week"), and says what 0 means. Settings search finds them by plain words or by the setting's key.
+- `email_thread_max_references` (1 to 10,000), `email_thread_subject_window_days` (0 to 3,650) and `email_triage_combined` (true or false) are now validated by the server like the other settings.
+
 **Behaviour changes to know when switching from upstream**
 - On first start, calendar reminder notes the app made for you become the event's own reminder and the notes are deleted. A reminder note you edited by hand is kept as an ordinary note with its own due date.
 - Primary accent buttons (send, confirm, admin add) use CSS `contrast-color()` where supported, choosing black or white text automatically for higher legibility against the active theme accent.
