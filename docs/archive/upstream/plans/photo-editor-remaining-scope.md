@@ -1,4 +1,4 @@
-> **Upstream history.** This file is an inherited Odysseus plan. It is not a current Theseus assignment. Current Theseus plans: [docs/theseus/EXECUTION_PLAN.md](../docs/theseus/EXECUTION_PLAN.md). Shipped Theseus work: [docs/theseus/PROGRESS.md](../docs/theseus/PROGRESS.md). The original text follows unchanged.
+> **Upstream history.** This file is an inherited Odysseus plan archived from `plans/photo-editor-remaining-scope.md`. It is not a current Theseus assignment. Original inherited text: [fork base `0c0309a`](https://github.com/Lodactio/odysseus-theseus/blob/0c0309a147b96bdae32bd158464147be22be5c75/plans/photo-editor-remaining-scope.md) and [upstream `dd598be`](https://github.com/odysseus-dev/odysseus/blob/dd598be210ae1a919c84af3dfefbc12ddb60dd40/plans/photo-editor-remaining-scope.md). Current Theseus plans: [EXECUTION_PLAN.md](../../../theseus/EXECUTION_PLAN.md). Shipped Theseus work: [PROGRESS.md](../../../theseus/PROGRESS.md). Archive guide: [README.md](README.md). The original text follows unchanged.
 
 # Photo Editor Remaining Scope
 

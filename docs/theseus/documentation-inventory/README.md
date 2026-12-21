@@ -1,9 +1,10 @@
-# Documentation inventory (Stage 1)
+# Documentation inventory
 
-**Reviewed commit:** `e8f0bc964807f7d6ceea473c93ec4496b30bdda3` on `dev`  
+**Stage 1 reviewed commit:** `e8f0bc964807f7d6ceea473c93ec4496b30bdda3` on `dev`  
+**Stage 3 reviewed commit:** `9ad605414aed18fa3d5dcff1e86a19b289fab3a7` on `dev`  
 **Fork base:** `0c0309a147b96bdae32bd158464147be22be5c75`  
 **Upstream comparison:** `odysseus-dev/odysseus` `dev` at `dd598be210ae1a919c84af3dfefbc12ddb60dd40` and `main` at `9d0d3720f4ca181d87bef94da826d730acc6d483`  
-**Scope:** Stage 1 of [DOCUMENTATION_REFACTOR_PLAN.md](../DOCUMENTATION_REFACTOR_PLAN.md). This inventory moves no files and changes no product behavior.
+**Scope:** Stage 1 created this inventory. Stage 3 updates the inherited-plan rows, archive destinations, and tools-hardening standing. This inventory changes no product behavior.
 
 A reader can filter the tables for misleading entry points, unresolved claims, and path-constrained files. Later stages should update these rows in the same pull request that repairs or moves a document.
 
@@ -27,7 +28,7 @@ Keep origin, purpose, and standing separate:
 - **status:** `current`, `partly current`, `superseded`, `historical`, or `unverified`
 - **plans:** `plan_adoption` and `plan_delivery` are recorded separately. An inherited unchecked box is not a Theseus assignment.
 
-`current_destination` is the present path. Stage 1 authorizes no moves.
+`current_destination` is the present path. Stage 1 authorized no moves. Stage 3 updates destinations for the inherited plans now archived under `docs/archive/upstream/plans/`.
 
 ## How the tree was examined
 
@@ -93,7 +94,7 @@ Root documentation and policy: `README.md`, `CONTRIBUTING.md`, `ROADMAP.md`, `AG
 | `.github/` | Contribution templates, CODEOWNERS, workflows |
 | `docs/` | Inherited component, maintainer, frontend, and runtime records, plus `docs/theseus/` |
 | `docs/theseus/` | Theseus engineering knowledge, research, validation, rules, and this inventory |
-| `plans/` | Inherited upstream plans, including the tool-hardening plan |
+| `docs/archive/upstream/plans/` | Archived inherited upstream plans, including the tool-hardening plan. Root `plans/` was removed in Stage 3. |
 | `specs/` | Inherited implementation-truth map |
 | `website/` | GitHub Pages sources and user guides |
 | `resources/prompts/` | Theseus runtime prompt library (ADR 0003) |
@@ -114,7 +115,7 @@ These files can send a Theseus reader to upstream Odysseus or present inherited 
 - `ROADMAP.md` is the upstream help-wanted plan. The root README already points Theseus direction at `docs/theseus/EXECUTION_PLAN.md`, then cites `ROADMAP.md` as upstream direction.
 - `website/setup.md` and `website/index.html` still clone or link the upstream repository and describe official upstream images. The root README tells Theseus users to build locally because this fork publishes no image.
 - `.github/pull_request_template.md` and `.github/ISSUE_TEMPLATE/*` search and report against upstream issues, discussions, and security advisories.
-- `plans/` sits at the repository root with no historical label. `plans/ODYSSEUS_TOOL_HARDENING_PLAN.md` is the Stage 3 pilot file.
+- Stage 1 found root `plans/` with no historical label. Stage 2 labeled those files. Stage 3 archived them to `docs/archive/upstream/plans/` and recorded the tools-hardening reconciliation.
 - `docs/maintainers/` records upstream maintainer governance, including a named upstream Product Owner.
 - `website/original-harness-capability-policy.md` says Original is the only orchestrator, while the Theseus execution plan aims at multiple harnesses.
 - `website/sft-style-contract.md` and `website/sft-expansion-launch-ledger-20260830.md` are training records published beside user guides.
@@ -166,9 +167,15 @@ Do not move these without a consumer check:
 1. Confirm Stage 2 may edit entry-point prose (`README.md`, `CONTRIBUTING.md`, `AGENTS.md`, `.github/` templates, `website/setup.md`, `website/index.html`) while leaving inherited plans in place with labels only.
 2. Confirm whether Theseus contribution search, issue, and security links should target `Lodactio/odysseus-theseus`, with upstream links retained only for upstream contributions.
 3. Confirm that `docs/theseus/PROGRESS.md` should be brought forward through PRs #28–#44 before Stage 2 uses it as the shipped-work record.
-4. Stage 3 still needs a consumer check before moving `plans/`. Inbound references currently include Theseus research (`docs/theseus/research/2026-12-19-oss-built-in-apps-synthesis.md`) and this refactor plan.
+4. Stage 3 completed the consumer check before moving `plans/`. Inbound references were repaired, including Theseus research (`docs/theseus/research/2026-12-19-oss-built-in-apps-synthesis.md`). No forwarding page was required.
 5. No product decision is required to keep `unverified` inherited specs in place until Stage 4.
+
+## Stage 3 update
+
+Reviewed `dev` at `9ad605414aed18fa3d5dcff1e86a19b289fab3a7`. The four inherited plan files moved to `docs/archive/upstream/plans/` in a rename-only commit, then received provenance notices. The archive guide is [docs/archive/upstream/plans/README.md](../../archive/upstream/plans/README.md). Tools-hardening standing is in [ODYSSEUS_TOOL_HARDENING_RECONCILIATION.md](../../archive/upstream/plans/ODYSSEUS_TOOL_HARDENING_RECONCILIATION.md): origin upstream, purpose historical plan, adoption unadopted, delivery partial inherited runtime with unverified live scores. Unchecked upstream boxes remain review candidates only.
+
+Stage 1 `coverage.tsv` listed 4,145 tracked paths at `e8f0bc96`. Stage 2 later added `docs/README.md`, `plans/README.md`, and this inventory directory. Stage 3 updates coverage for the moved plan paths and the new archive files. A full recensus of every Stage 2 addition remains available for Stage 4 if a later pass needs a fresh whole-tree snapshot.
 
 ## Exit check
 
-Every tracked path at `e8f0bc96` has a `coverage.tsv` disposition. Every documentation candidate has a `documents.tsv` row. Runtime prompts, skills, licenses, generated pages, vendored files, fixtures, and evidence artifacts are listed separately. Exclusion patterns record why the remaining source, config, and binary trees are out of prose scope. Reviewers can filter misleading entry points, unresolved claims, and path dependencies. This pull request moves zero files.
+Every tracked path at `e8f0bc96` has a `coverage.tsv` disposition. Every documentation candidate has a `documents.tsv` row. Runtime prompts, skills, licenses, generated pages, vendored files, fixtures, and evidence artifacts are listed separately. Exclusion patterns record why the remaining source, config, and binary trees are out of prose scope. Reviewers can filter misleading entry points, unresolved claims, and path dependencies. Stage 1 moved zero files. Stage 3 updates the inherited-plan rows and destinations after the archive move.

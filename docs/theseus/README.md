@@ -1,6 +1,6 @@
 # Theseus engineering knowledge base
 
-This directory contains fork-specific engineering knowledge. Inherited Odysseus documentation remains in its existing locations.
+This directory contains fork-specific engineering knowledge. Inherited Odysseus documentation remains in its existing locations except for the Stage 3 archive of upstream plans at [docs/archive/upstream/plans/](../archive/upstream/plans/README.md).
 
 | Location | Content |
 | --- | --- |
@@ -14,7 +14,8 @@ This directory contains fork-specific engineering knowledge. Inherited Odysseus 
 | [research/](research/) | Integration and technical research |
 | [validation/](validation/) | Baselines, regression evidence and validation reports |
 | [kase/](kase/) | Original KASE v1.0 companion documents; runtime skills in [../../.agents/skills/](../../.agents/skills/) |
-| [documentation-inventory/](documentation-inventory/) | Stage 1 inventory of tracked documentation, exclusions, and path constraints at `e8f0bc96` |
+| [documentation-inventory/](documentation-inventory/) | Tracked documentation inventory, updated through the Stage 3 plan archive |
+| [../archive/upstream/plans/](../archive/upstream/plans/README.md) | Archived inherited upstream plans, with provenance and the tools-hardening reconciliation |
 | [DOCUMENTATION_REFACTOR_PLAN.md](DOCUMENTATION_REFACTOR_PLAN.md) | Proposed documentation discovery, indexing, reconciliation, and migration plan |
 
 KASE provides the task-specific engineering procedures. This directory retains project knowledge, not generic engineering instructions.

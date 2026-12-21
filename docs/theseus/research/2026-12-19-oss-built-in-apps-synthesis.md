@@ -3,7 +3,7 @@
 - **Date:** 2026-12-19.
 - **Theseus base commit:** `ed0bce8`.
 - **Status:** research only. Proposals need an entry in [decisions/](../decisions/) before implementation.
-- **Scope:** the default shipped apps: email, documents, notes, calendar and contacts, tasks and scheduled assistant runs. The gallery and image editor are out of scope here because [plans/photo-editor-professional-roadmap.md](../../../plans/photo-editor-professional-roadmap.md) already covers them.
+- **Scope:** the default shipped apps: email, documents, notes, calendar and contacts, tasks and scheduled assistant runs. The gallery and image editor are out of scope here because [the archived upstream photo-editor roadmap](../../archive/upstream/plans/photo-editor-professional-roadmap.md) already covers them.
 
 ## Companion documents
 
