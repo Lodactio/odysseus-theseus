@@ -1822,6 +1822,7 @@ a.chat-link[href^="#sessions-more-"]:hover {
 }
 @supports (interpolate-size: allow-keywords) {
   .more-list-expanded {
+    interpolate-size: allow-keywords;
     max-height: none;
     block-size: 0;
     transition: block-size 220ms ease, opacity 160ms ease;

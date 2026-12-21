@@ -1099,6 +1099,7 @@
 }
 @supports (interpolate-size: allow-keywords) {
   .cal-form-bespoke .cal-form-details {
+    interpolate-size: allow-keywords;
     max-height: none;
     block-size: 0;
     transition: block-size 240ms ease, opacity 180ms ease, margin 220ms ease;
