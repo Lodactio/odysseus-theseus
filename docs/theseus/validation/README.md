@@ -2,6 +2,10 @@
 
 Retain baseline results, regression evidence, integration checks and performance comparisons here. Distinguish executed checks from proposed tests and record the commit and environment when available.
 
+## 2026-12-21 — Pre-existing CI failures
+
+- [Pre-existing CI failures](2026-12-21-preexisting-ci-failures.md): investigation of Secret scan, pip-audit (`orjson==3.13.0`), and `ci / PR checks` failures already present on `dev` at `d1c7f02b`. Investigation only; not a code or CI fix.
+
 ## Phase 1
 
 - [Magic Begone baseline inventory](phase-1-magic-begone/INVENTORY.md) (audit only, `a4b9289`) and its [scanner](phase-1-magic-begone/scan.py)
