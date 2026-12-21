@@ -39,7 +39,12 @@
 
 :root {
   color-scheme: dark light;
-  interpolate-size: allow-keywords;
+  /* Keep interpolate-size at the initial numeric-only value. A :root
+     allow-keywords opt-in makes every `transition: all` interpolate
+     height, min-height and flex, which collapses the expanded skill
+     editor while a library card is still interpolating. Accordion
+     disclosures set interpolate-size: allow-keywords on their own
+     selectors. */
 
   /* Core palette */
   --bg: #282c34;

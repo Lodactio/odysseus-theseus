@@ -4,11 +4,28 @@ import pytest
 from fastapi import HTTPException
 from starlette.requests import Request
 
-from app import serve_generated_image
 from src.generated_images import (
     GENERATED_IMAGE_HEADERS,
     register_generated_image,
 )
+from tests.helpers.app_import_state import bind_app_upload_handler, preserve_upload_handler
+
+serve_generated_image = None
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _load_generated_image_route():
+    """Import the image route for this module, then restore the upload handler."""
+    global serve_generated_image
+    with preserve_upload_handler():
+        import app as app_module
+
+        bind_app_upload_handler(app_module)
+        serve_generated_image = app_module.serve_generated_image
+        try:
+            yield
+        finally:
+            serve_generated_image = None
 
 
 class DummyState:

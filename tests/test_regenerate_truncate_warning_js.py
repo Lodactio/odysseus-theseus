@@ -116,7 +116,14 @@ _HARNESS_PREAMBLE = """
         set innerHTML(v) { this._html = v; this.children = []; }
         querySelector() { return null; }
         querySelectorAll() { return []; }
-        appendChild(child) { this.children.push(child); return child; }
+        appendChild(child) {
+          this.children.push(child);
+          // vendorLibraries.js waits for classic-script onload/onerror; fire it
+          // the way the browser does so chat.js's import tree can finish.
+          queueMicrotask(() => child.onload?.());
+          return child;
+        }
+        replaceChildren(...nodes) { this.children = [...nodes]; this._html = ''; }
         addEventListener(type, fn) { (this._listeners[type] ||= []).push(fn); }
         removeEventListener() {}
         focus() {}

@@ -107,6 +107,7 @@
 }
 @supports (interpolate-size: allow-keywords) {
   .admin-priv-panel {
+    interpolate-size: allow-keywords;
     max-height: none;
     block-size: auto;
     transition: block-size 0.3s ease, opacity 0.2s ease, padding 0.2s ease;
@@ -206,6 +207,7 @@
 }
 @supports (interpolate-size: allow-keywords) {
   .mcp-tools-panel {
+    interpolate-size: allow-keywords;
     max-height: none;
     block-size: auto;
     transition: block-size 0.3s ease, opacity 0.2s ease, padding 0.2s ease;

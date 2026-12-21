@@ -222,13 +222,69 @@ def test_local_windows_llama_server_path_includes_user_wrapper_and_cuda_builds()
     ) in routes
 
 
+@pytest.mark.skipif(shutil.which("node") is None, reason="node binary not on PATH")
 def test_serve_panel_keeps_row_markup_and_launch_cmd_assignment_executable():
-    text = SERVE_SRC.read_text(encoding="utf-8").replace("\r\n", "\n")
-
-    assert '// Row 1: Engine + Server + Env      panelHtml +=' not in text
-    assert "px';        panel._cmd = cmd;" not in text
-    assert '// Row 1: Engine + Server + Env\n      panelHtml += `<div class="hwfit-serve-row">`;' in text
-    assert "px';\n        panel._cmd = cmd;" in text
+    """Opening a cached model renders serve rows and assigns a launch command."""
+    script = r'''
+      import { chromium } from 'playwright';
+      const browser = await chromium.launch({ headless: true });
+      try {
+        const page = await browser.newPage();
+        const pageErrors = [];
+        page.on('pageerror', error => pageErrors.push(String(error?.message || error)));
+        await page.goto(process.env.ODYSSEUS_TEST_STATIC_ORIGIN + '/static/js/cookbook.js');
+        await page.route('**/api/**', route => {
+          const url = new URL(route.request().url());
+          if (url.pathname === '/api/model/cached') {
+            return route.fulfill({
+              json: { models: [{ repo_id: 'Qwen/Qwen3-8B', name: 'Qwen3-8B', status: 'ready', size: '5 GB', backend: 'vllm' }] },
+            });
+          }
+          return route.fulfill({ json: { models: [], system: { backend: 'cpu' }, profiles: [] } });
+        });
+        await page.setContent(`
+          <div id="toast"></div>
+          <div id="hwfit-cached-list"></div>
+          <div id="serve-tags"></div>
+          <select id="hwfit-cache-server"><option value="local">local</option></select>
+        `);
+        const data = await page.evaluate(async () => {
+          await import('/static/js/cookbook.js');
+          const serve = await import('/static/js/cookbookServe.js');
+          await serve._fetchCachedModels(true);
+          document.querySelector('.memory-item[data-repo]')?.click();
+          await new Promise(resolve => setTimeout(resolve, 80));
+          const panel = document.querySelector('.hwfit-serve-panel');
+          const rows = [...(panel?.querySelectorAll('.hwfit-serve-row') || [])];
+          return {
+            hasPanel: !!panel,
+            rowCount: rows.length,
+            firstRowHasEngine: !!rows[0]?.querySelector('[data-field="backend"]'),
+            cmd: panel?._cmd || '',
+            preview: panel?.querySelector('.hwfit-serve-cmd')?.value || '',
+          };
+        });
+        data.pageErrors = pageErrors;
+        console.log(JSON.stringify(data));
+      } finally {
+        await browser.close();
+      }
+    '''
+    result = subprocess.run(
+        ["node", "--input-type=module", "--eval", script],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        timeout=90,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    data = json.loads(result.stdout.strip().splitlines()[-1])
+    assert data["pageErrors"] == [], data["pageErrors"]
+    assert data["hasPanel"] is True
+    assert data["rowCount"] >= 1
+    assert data["firstRowHasEngine"] is True
+    assert data["cmd"].startswith("vllm serve Qwen/Qwen3-8B")
+    assert "vllm serve Qwen/Qwen3-8B" in data["preview"]
 
 
 def test_llamacpp_vision_uses_scanned_projector_instead_of_runtime_find():

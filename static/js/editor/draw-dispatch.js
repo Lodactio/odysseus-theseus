@@ -212,6 +212,31 @@ export function createDrawDispatch({
     });
   }
 
+  let _rasterizeConfirmAwaitingRelease = false;
+
+  function _deferRasterizeConfirmUntilRelease(layer) {
+    if (_rasterizeConfirmAwaitingRelease) return;
+    _rasterizeConfirmAwaitingRelease = true;
+    const clearPending = () => {
+      window.removeEventListener('pointerup', onPointerRelease, true);
+      window.removeEventListener('pointercancel', onPointerCancel, true);
+      _rasterizeConfirmAwaitingRelease = false;
+    };
+    const onPointerRelease = () => {
+      clearPending();
+      // Let the trailing click finish before showModal(); otherwise closedby="any"
+      // treats that click as a light-dismiss and immediately hides the overlay.
+      setTimeout(() => {
+        void _confirmRasterizeLayer(layer);
+      }, 0);
+    };
+    const onPointerCancel = () => {
+      clearPending();
+    };
+    window.addEventListener('pointerup', onPointerRelease, { capture: true, once: true });
+    window.addEventListener('pointercancel', onPointerCancel, { capture: true, once: true });
+  }
+
   function _beginDraw(e) {
     if (state.mainCanvas) {
       // Prime canvas rect and cursor rect once before stroke begins
@@ -270,7 +295,9 @@ export function createDrawDispatch({
       // Paint tools need pixels: prompt for confirmation before destructive rasterization.
       // If user cancels, editable text/shape/placed layer is preserved intact.
       // If user accepts, layer is converted with an undo boundary so it can be reverted.
-      void _confirmRasterizeLayer(layer);
+      // Defer the dialog until pointer release: opening it during mousedown lets
+      // Chromium's closedby="any" light-dismiss fire cancel on the matching pointerup.
+      _deferRasterizeConfirmUntilRelease(layer);
       return;
     }
     // Transform-tool drag (handle grab or move-fallback) — handler in

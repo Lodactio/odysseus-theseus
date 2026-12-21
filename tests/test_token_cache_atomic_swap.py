@@ -12,6 +12,8 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from tests.helpers.app_import_state import bind_app_upload_handler, preserve_upload_handler
+
 
 @pytest.fixture
 def app_module(monkeypatch, tmp_path):
@@ -34,13 +36,15 @@ def app_module(monkeypatch, tmp_path):
     # Clear cached app module
     monkeypatch.delitem(sys.modules, "app", raising=False)
 
-    import app as app_mod  # noqa: E402
+    with preserve_upload_handler():
+        import app as app_mod  # noqa: E402
 
-    app_mod.SessionLocal = MagicMock()
-    app_mod.logger = MagicMock()
-    assert app_mod.auth_manager is manager
+        bind_app_upload_handler(app_mod)
+        app_mod.SessionLocal = MagicMock()
+        app_mod.logger = MagicMock()
+        assert app_mod.auth_manager is manager
 
-    return app_mod
+        yield app_mod
 
 
 def _seed(app_mod, rows):

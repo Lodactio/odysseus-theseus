@@ -66,7 +66,9 @@ Standing is conservative. Inherited operating guides and specs that were not rev
 | Path or inbound dependencies (`path_dependency=yes`) | 131 |
 | Files moved in Stage 4 | 0 |
 
-Stage 4 counts above replace the Stage 1 snapshot. Stage 5 adds three tooling paths, so the tracked-file count was 4,156. Later research and UI landings increased `documents.tsv` without a full coverage recensus. This validation landing adds one inventoried Markdown document. Coverage dispositions currently recorded in `coverage.tsv` (4,158 paths): 3,546 source, 294 inventoried documents, 119 runtime prompts, 50 config, 39 binary, 31 vendored, 18 fixtures, 17 licenses, 16 evidence artifacts, 12 runtime skills, 7 research data files, 5 dependency pins, 2 generated documents, 2 validation scripts. `documents.tsv` also inventories a few generated or evidence paths whose coverage disposition is not `inventoried_document`.
+Stage 4 counts above replace the Stage 1 snapshot. Stage 5 adds three tooling paths, so the tracked-file count was 4,156. Later landings added the Harness V2 research document, five agent-chat research documents, and five UI/test source paths. This validation landing adds one inventoried Markdown document.
+
+Coverage dispositions for the 4,168 tracked paths: 3,551 source, 299 inventoried documents, 119 runtime prompts, 50 config, 39 binary, 31 vendored, 18 fixtures, 17 licenses, 16 evidence artifacts, 12 runtime skills, 7 research data files, 5 dependency pins, 2 generated documents, 2 validation scripts. `documents.tsv` also inventories a few generated or evidence paths whose coverage disposition is not `inventoried_document`.
 
 ## How to filter
 

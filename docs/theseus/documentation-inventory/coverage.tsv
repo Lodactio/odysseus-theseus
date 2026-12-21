@@ -226,6 +226,11 @@ docs/theseus/research/2026-12-16-sillytavern-chat-completion-settings.md	invento
 docs/theseus/research/2026-12-16-sillytavern-default-values.md	inventoried_document	Has a row in documents.tsv
 docs/theseus/research/2026-12-16-sillytavern-patterns-for-theseus.md	inventoried_document	Has a row in documents.tsv
 docs/theseus/research/2026-12-16-sillytavern-tokens-and-context-assembly.md	inventoried_document	Has a row in documents.tsv
+docs/theseus/research/2026-12-19-agent-chat-apps-commercial-ux.md	inventoried_document	Has a row in documents.tsv
+docs/theseus/research/2026-12-19-agent-chat-apps-modern-selfhosted.md	inventoried_document	Has a row in documents.tsv
+docs/theseus/research/2026-12-19-agent-chat-apps-native.md	inventoried_document	Has a row in documents.tsv
+docs/theseus/research/2026-12-19-agent-chat-apps-synthesis.md	inventoried_document	Has a row in documents.tsv
+docs/theseus/research/2026-12-19-agent-chat-apps-workspace-im.md	inventoried_document	Has a row in documents.tsv
 docs/theseus/research/2026-12-19-comms-ai-native-chat.md	inventoried_document	Has a row in documents.tsv
 docs/theseus/research/2026-12-19-comms-commercial-ux-patterns.md	inventoried_document	Has a row in documents.tsv
 docs/theseus/research/2026-12-19-comms-federated-protocols.md	inventoried_document	Has a row in documents.tsv
@@ -453,6 +458,7 @@ frontend/src/shared/ui/escMenuStack.js	excluded_source	Product, test, frontend, 
 frontend/src/shared/ui/modalSnap.js	excluded_source	Product, test, frontend, or tooling source
 frontend/src/shared/ui/modalVisibility.js	excluded_source	Product, test, frontend, or tooling source
 frontend/src/shared/ui/optionNavigation.js	excluded_source	Product, test, frontend, or tooling source
+frontend/src/shared/ui/portalMenu.js	excluded_source	Product, test, frontend, or tooling source
 frontend/src/shared/ui/spinner.js	excluded_source	Product, test, frontend, or tooling source
 frontend/src/shared/ui/toolWindowZOrder.js	excluded_source	Product, test, frontend, or tooling source
 frontend/src/shared/ui/tourHintDismiss.js	excluded_source	Product, test, frontend, or tooling source
@@ -1859,6 +1865,7 @@ static/js/shared/platform/ime.js	excluded_source	Product, test, frontend, or too
 static/js/shared/platform/sanitize.js	excluded_source	Product, test, frontend, or tooling source
 static/js/shared/ui/confetti.js	excluded_source	Product, test, frontend, or tooling source
 static/js/shared/ui/optionNavigation.js	excluded_source	Product, test, frontend, or tooling source
+static/js/shared/ui/portalMenu.js	excluded_source	Product, test, frontend, or tooling source
 static/js/sidebar-layout.js	excluded_source	Product, test, frontend, or tooling source
 static/js/signature.js	excluded_source	Product, test, frontend, or tooling source
 static/js/skills.js	excluded_source	Product, test, frontend, or tooling source
@@ -2235,10 +2242,12 @@ tests/notesWindowRoute.test.mjs	excluded_source	Product, test, frontend, or tool
 tests/notesWindowSync.test.mjs	excluded_source	Product, test, frontend, or tooling source
 tests/notesWorkflows.test.mjs	excluded_source	Product, test, frontend, or tooling source
 tests/pdfAnnotationGestures.mjs	excluded_source	Product, test, frontend, or tooling source
+tests/portalMenu.test.mjs	excluded_source	Product, test, frontend, or tooling source
 tests/pr6503_security_browser.cjs	excluded_source	Product, test, frontend, or tooling source
 tests/process_resource_helpers.py	excluded_source	Product, test, frontend, or tooling source
 tests/publication_plan_b_browser.cjs	excluded_source	Product, test, frontend, or tooling source
 tests/requirements-wheel-build.txt	excluded_dependency_pin	Test dependency pin list
+tests/researchJobMenuHitTest.mjs	excluded_source	Product, test, frontend, or tooling source
 tests/researchMobileButtons.test.mjs	excluded_source	Product, test, frontend, or tooling source
 tests/run_focus.py	excluded_source	Product, test, frontend, or tooling source
 tests/run_order_report.py	excluded_source	Product, test, frontend, or tooling source
@@ -3565,6 +3574,7 @@ tests/test_playwright_teardown_security.py	excluded_source	Product, test, fronte
 tests/test_poll_endpoint_no_task_interrupt.py	excluded_source	Product, test, frontend, or tooling source
 tests/test_popup_opener_isolation_js.py	excluded_source	Product, test, frontend, or tooling source
 tests/test_portal_dropdown_z_js.py	excluded_source	Product, test, frontend, or tooling source
+tests/test_portal_menu_js.py	excluded_source	Product, test, frontend, or tooling source
 tests/test_pr6020_browser_review_regressions.py	excluded_source	Product, test, frontend, or tooling source
 tests/test_pr6020_rebase_regressions.py	excluded_source	Product, test, frontend, or tooling source
 tests/test_pr_blocker_audit.py	excluded_source	Product, test, frontend, or tooling source

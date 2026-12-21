@@ -1,8 +1,14 @@
+import json
 from pathlib import Path
 import re
 
-from tests.helpers.stylesheets import app_css
+import core.database as cdb
+from src.agent_loop import _assemble_prompt
+from src.tool_schemas import FUNCTION_TOOL_SCHEMAS
+from src.tools.calendar import do_manage_calendar
 from tests.helpers.js_modules import email_library_source, js_function_source
+from tests.helpers.sqlite_db import make_temp_sqlite
+from tests.helpers.stylesheets import app_css
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -274,13 +280,50 @@ def test_calendar_event_form_can_manually_save_tags():
     assert "_typeSel.style.borderColor = typeColor || 'var(--border)'" in calendar_src
 
 
-def test_calendar_tool_guidance_preserves_manual_tags_on_unrelated_updates():
-    schema_src = (ROOT / "src/tool_schemas.py").read_text()
-    index_src = (ROOT / "src/tool_index.py").read_text()
+async def test_calendar_tool_guidance_preserves_manual_tags_on_unrelated_updates(monkeypatch):
+    schema = next(
+        item["function"]
+        for item in FUNCTION_TOOL_SCHEMAS
+        if item["function"]["name"] == "manage_calendar"
+    )
+    event_type_description = schema["parameters"]["properties"]["event_type"]["description"]
+    assembled = _assemble_prompt({"manage_calendar"})
 
-    assert "otherwise omit it so manually tagged events keep their existing tag" in schema_src
-    assert "omitting preserves manual tags" in schema_src
-    assert "otherwise omit it so manually tagged events keep their existing tag" in index_src
+    # Prompt/schema wording is a rendered contract; runtime update proves the
+    # omit-tag rule the guidance describes.
+    assert "omit this unless the user explicitly asks to tag" in event_type_description
+    assert "omitting preserves manual tags" in event_type_description
+    assert "Omit `event_type` to preserve a tag" in assembled
+
+    sessions, engine, tmpdb = make_temp_sqlite(cdb.Base.metadata)
+    monkeypatch.setattr(cdb, "SessionLocal", sessions)
+    import routes.calendar_routes as calendar_routes
+    monkeypatch.setattr(calendar_routes, "SessionLocal", sessions, raising=False)
+
+    async def run(**args):
+        result = await do_manage_calendar(json.dumps(args), owner="calendar-test")
+        assert result["exit_code"] == 0, result
+        return result
+
+    try:
+        created = await run(
+            action="create_event",
+            summary="Standup",
+            dtstart="2126-03-01T09:00:00",
+            event_type="work",
+        )
+        await run(action="update_event", uid=created["uid"], summary="Standup moved")
+        with sessions() as session:
+            event = session.get(cdb.CalendarEvent, created["uid"])
+            assert event.summary == "Standup moved"
+            assert event.event_type == "work"
+        await run(action="update_event", uid=created["uid"], event_type="personal")
+        with sessions() as session:
+            event = session.get(cdb.CalendarEvent, created["uid"])
+            assert event.event_type == "personal"
+    finally:
+        engine.dispose()
+        Path(tmpdb.name).unlink(missing_ok=True)
 
 
 def test_calendar_visual_asset_versions_are_bumped():

@@ -242,6 +242,7 @@
 }
 @supports (interpolate-size: allow-keywords) {
   #cookbook-dl-tab-fold-body {
+    interpolate-size: allow-keywords;
     max-height: none;
     block-size: auto;
     transition: block-size 0.28s ease, opacity 0.18s ease, margin 0.28s ease;
