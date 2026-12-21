@@ -113,6 +113,18 @@ jobs:
           fi
       - name: Check rules index and path globs
         run: python scripts/rules_for.py --check
+      # Standard library only. Docs-only pull requests skip pytest, so this
+      # job is the blocking documentation-drift gate. See
+      # docs/theseus/documentation-inventory/README.md.
+      - name: Check documentation drift against the trusted baseline
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if [ -n "$BASE_SHA" ] && git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
+            python scripts/check_docs.py --base-ref "$BASE_SHA"
+          else
+            python scripts/check_docs.py
+          fi
 
   node-syntax:
     name: JS syntax (node --check)

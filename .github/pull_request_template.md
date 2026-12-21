@@ -22,6 +22,20 @@
 
 Part of #
 
+## Documentation impact
+
+<!-- Say whether this change adds, moves, renames, or edits documentation.
+     If it does, update docs/theseus/documentation-inventory/ in the same PR,
+     keep relative links and heading anchors valid, and run:
+     python scripts/check_docs.py
+     When importing upstream changes, classify new documents and confirm that
+     a root plans/ directory was not reintroduced. When a Theseus plan closes,
+     link the delivery evidence in docs/theseus/PROGRESS.md and remove it from
+     active navigation. -->
+
+- [ ] No documentation impact
+- [ ] Documentation changed; inventory, links, and `python scripts/check_docs.py` were updated or checked
+
 ## Type of Change
 
 - [ ] Bug fix (non-breaking — fixes a confirmed issue)

@@ -764,6 +764,8 @@ scripts/check-docker-amd-gpu.sh	excluded_source	Product, test, frontend, or tool
 scripts/check-docker-gpu.sh	excluded_source	Product, test, frontend, or tooling source
 scripts/check_brotli.py	excluded_source	Product, test, frontend, or tooling source
 scripts/check_ca_trust.py	excluded_source	Product, test, frontend, or tooling source
+scripts/check_docs.py	excluded_source	Product, test, frontend, or tooling source
+scripts/check_docs_baseline.json	excluded_config	Configuration, workflow, lockfile, or machine-readable data
 scripts/check_document_references.mjs	excluded_source	Product, test, frontend, or tooling source
 scripts/check_frontend.mjs	excluded_source	Product, test, frontend, or tooling source
 scripts/check_prompts.py	excluded_source	Product, test, frontend, or tooling source
@@ -2489,6 +2491,7 @@ tests/test_chatgpt_subscription_routes.py	excluded_source	Product, test, fronten
 tests/test_chatgpt_subscription_usage.py	excluded_source	Product, test, frontend, or tooling source
 tests/test_chatgpt_subscription_usage_js.py	excluded_source	Product, test, frontend, or tooling source
 tests/test_chatgpt_zero_native_tools.py	excluded_source	Product, test, frontend, or tooling source
+tests/test_check_docs.py	excluded_source	Product, test, frontend, or tooling source
 tests/test_check_outbound_url_nonstring.py	excluded_source	Product, test, frontend, or tooling source
 tests/test_check_rules.py	excluded_source	Product, test, frontend, or tooling source
 tests/test_checkin_digest_owner_scope.py	excluded_source	Product, test, frontend, or tooling source

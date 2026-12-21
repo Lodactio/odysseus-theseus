@@ -58,7 +58,7 @@ Theseus engineering detail lives in the [Theseus knowledge base](theseus/README.
 | Notes module graph | [notes-module-inventory.md](frontend-architecture/notes-module-inventory.md) |
 | Prompt library | [PROMPT_PILOT.md](theseus/PROMPT_PILOT.md), [ADR 0003](theseus/decisions/0003-prompt-architecture.md) |
 | Security CI | [website/security-ci.md](../website/security-ci.md) |
-| Documentation inventory | [documentation-inventory](theseus/documentation-inventory/README.md) |
+| Documentation inventory and drift checks | [documentation-inventory](theseus/documentation-inventory/README.md), `python scripts/check_docs.py` |
 
 The [maintainer handbook](maintainers/README.md) is inherited upstream governance; read the provenance notice at the top of that handbook before treating a named role or issue workflow as Theseus process. [website/original-harness-capability-policy.md](../website/original-harness-capability-policy.md) is inherited upstream policy, not the Theseus multi-harness plan.
 
