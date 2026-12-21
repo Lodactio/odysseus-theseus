@@ -14,5 +14,7 @@ This directory contains fork-specific engineering knowledge. Inherited Odysseus 
 | [research/](research/) | Integration and technical research |
 | [validation/](validation/) | Baselines, regression evidence and validation reports |
 | [kase/](kase/) | Original KASE v1.0 companion documents; runtime skills in [../../.agents/skills/](../../.agents/skills/) |
+| [documentation-inventory/](documentation-inventory/) | Stage 1 inventory of tracked documentation, exclusions, and path constraints at `e8f0bc96` |
+| [DOCUMENTATION_REFACTOR_PLAN.md](DOCUMENTATION_REFACTOR_PLAN.md) | Proposed documentation discovery, indexing, reconciliation, and migration plan |
 
 KASE provides the task-specific engineering procedures. This directory retains project knowledge, not generic engineering instructions.
