@@ -10,6 +10,7 @@ import pytest
 
 import src.llm_timeouts as lt
 from src.settings import DEFAULT_SETTINGS
+from tests.helpers.app_import_state import bind_app_upload_handler, preserve_upload_handler
 
 ROOT = Path(__file__).resolve().parent.parent
 LOCAL = "http://127.0.0.1:8080/v1"
@@ -89,23 +90,25 @@ def test_request_timeout_setting_and_env_override(settings, monkeypatch):
 
 
 def test_middleware_gives_long_llm_routes_their_llm_timeout(settings):
-    import app
+    with preserve_upload_handler():
+        import app
 
-    assert app._request_timeout_for("/api/notes") == 45
-    # 60 s compact floor < 180 background, x2 multiplier, +30 margin.
-    assert app._request_timeout_for("/api/session/abc/compact") == 180 * 2 + 30
-    assert app._request_timeout_for("/api/email/summarize") == 180 * 2 + 30
-    assert app._request_timeout_for("/api/email/translate") == 180 * 2 + 30
-    # The AI reply may retry once.
-    assert app._request_timeout_for("/api/email/ai-reply") == 2 * (180 * 2 + 30)
-    assert app._request_timeout_for("/api/tasks/parse") == 180 * 2 + 30
-    assert app._request_timeout_for("/api/calendar/quick-parse") == 30 * 2 + 30
-    assert app._request_timeout_for("/api/memory/import") == 180 * 2 + 30
-    settings["background_llm_timeout_seconds"] = 600
-    assert app._request_timeout_for("/api/sessions/auto-sort") == 600 * 2 + 30
-    # A larger request timeout still wins.
-    settings["request_timeout_seconds"] = 5000
-    assert app._request_timeout_for("/api/session/abc/compact") == 5000
+        bind_app_upload_handler(app)
+        assert app._request_timeout_for("/api/notes") == 45
+        # 60 s compact floor < 180 background, x2 multiplier, +30 margin.
+        assert app._request_timeout_for("/api/session/abc/compact") == 180 * 2 + 30
+        assert app._request_timeout_for("/api/email/summarize") == 180 * 2 + 30
+        assert app._request_timeout_for("/api/email/translate") == 180 * 2 + 30
+        # The AI reply may retry once.
+        assert app._request_timeout_for("/api/email/ai-reply") == 2 * (180 * 2 + 30)
+        assert app._request_timeout_for("/api/tasks/parse") == 180 * 2 + 30
+        assert app._request_timeout_for("/api/calendar/quick-parse") == 30 * 2 + 30
+        assert app._request_timeout_for("/api/memory/import") == 180 * 2 + 30
+        settings["background_llm_timeout_seconds"] = 600
+        assert app._request_timeout_for("/api/sessions/auto-sort") == 600 * 2 + 30
+        # A larger request timeout still wins.
+        settings["request_timeout_seconds"] = 5000
+        assert app._request_timeout_for("/api/session/abc/compact") == 5000
 
 
 def test_first_token_timeout_follows_setting(settings, monkeypatch):

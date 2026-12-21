@@ -386,6 +386,17 @@ Use only for the guarded fake/stub `src.endpoint_resolver` cleanup pattern.
   cached against them.
 - Accepts explicit extra dependent module names to evict alongside the defaults.
 
+### `tests.helpers.app_import_state`
+
+Use when a test imports `app` and must not leave the process-wide upload
+handler registered for later tests.
+
+- `preserve_upload_handler` restores the previous handler on exit.
+- `bind_app_upload_handler` re-registers `app.upload_handler` after a cached
+  re-import, because importing `app` a second time does not rerun startup.
+- Do not import `app` at module scope in a test file: collection would register
+  the handler before any test runs.
+
 ### `tests.helpers.sqlite_db.make_temp_sqlite`
 
 Use for the repeated file-backed temp sqlite setup in tests.
