@@ -87,7 +87,7 @@ export function diffHunks(a, b, maxWork = MAX_DIFF_WORK) {
  * Returns { clean: true, lines } or { clean: false } on any overlapping
  * change the two sides made differently (or when the diff gave up).
  */
-export function merge3Lines(base, local, server) {
+function merge3Lines(base, local, server) {
   const localHunks = diffHunks(base, local);
   const serverHunks = diffHunks(base, server);
   if (!localHunks || !serverHunks) return { clean: false };

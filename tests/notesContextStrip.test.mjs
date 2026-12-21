@@ -35,7 +35,15 @@ test('a sent message records id and title only', () => {
 function harness({ server = { n1: note('n1', { title: 'Trip', content: 'hello' }), n2: note('n2', { title: 'Milk' }) }, scope = null, local = {} } = {}) {
   const listeners = {};
   const winListeners = {};
-  const strip = { hidden: true, innerHTML: '', addEventListener: (type, fn) => { listeners[type] = fn; } };
+  const strip = {
+    hidden: true,
+    innerHTML: '',
+    replaceChildren(...nodes) {
+      this.children = nodes;
+      this.innerHTML = '';
+    },
+    addEventListener: (type, fn) => { listeners[type] = fn; },
+  };
   // The chat history: a list of children; clearing it is what loading a chat does.
   const history = {
     children: [],
