@@ -16,10 +16,14 @@ import logging
 import os
 import re
 import time
-from typing import Optional
+from typing import Annotated, Optional
+
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, TypeAdapter
 
 from src.llm_timeouts import background_llm_timeout
 from src.memory import MemoryStoreUnreadable
+from src.prompts import PromptAssembler, render_messages
+from src.prompts.responses import proposal_decoder
 
 logger = logging.getLogger(__name__)
 
@@ -96,71 +100,45 @@ def _save_tidy_state(memory_manager, owner: Optional[str], fingerprint: str) -> 
     except OSError as e:
         logger.warning(f"Could not persist tidy fingerprint: {e}")
 
-EXTRACT_SYSTEM_PROMPT = (
-    "You are a memory extraction assistant. Analyze the conversation and extract ONLY "
-    "durable personal facts about the user that would be useful across many future conversations.\n\n"
-    "Good examples: name, job title, city, family members, long-term projects, strong preferences.\n"
-    "Bad examples: what they asked about today, temporary moods, generic statements, "
-    "things the assistant said, one-off tasks, opinions on the current topic.\n\n"
-    "Rules:\n"
-    "- MAX 2 facts per conversation — only the most important\n"
-    "- Only extract facts the USER explicitly stated about themselves\n"
-    "- Questions, requests to inspect records, and tool/assistant output are not evidence\n"
-    "- Each fact must be a single short sentence (under 15 words)\n"
-    "- If a fact is similar to something likely already known, skip it\n"
-    "- If nothing durable was revealed, return []\n\n"
-    "Return a JSON array of objects with 'text', 'category', and 'evidence' fields. "
-    "Evidence must be an exact quote from a user's own factual statement.\n"
-    "Categories: 'identity', 'preference', 'fact', 'contact', 'project', 'goal'\n\n"
-    "Return ONLY valid JSON, no markdown fences."
-)
 
-# How many recent messages to include for extraction
 CONTEXT_WINDOW = 6
+_FACT_LIMIT = 2
+_FACT_CATEGORIES = ("identity", "preference", "fact", "contact", "project", "goal")
+_GENERAL_BULLETS = 12
+_HEALTH_BULLETS = 16
+_Nonempty = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 
-PERSONA_MEMORY_SYSTEM_PROMPT = (
-    "You maintain concise continuity notes for one active chat persona. "
-    "Update the existing notes using only durable details established in the transcript. "
-    "Keep details that help the same persona stay consistent in future conversations: "
-    "relationship context, names, preferences, recurring story details, boundaries, and unresolved threads. "
-    "Do not store generic chat events, temporary wording, assistant reasoning, or one-off requests. "
-    "Never invent details. Return only the updated notes as short bullet points, max 12 bullets. "
-    "If there is nothing worth keeping, return the existing notes unchanged or an empty string."
-)
 
-HEALTH_PERSONA_MEMORY_SYSTEM_PROMPT = (
-    "You maintain a cautious health-record brief for a medical reasoning persona. "
-    "Update the existing brief using only medically durable information from the transcript. "
-    "Keep facts that may matter in future health conversations: confirmed diagnoses, chronic conditions, "
-    "surgeries/procedures, allergies, regular medications/supplements, important test results, clinicians/hospitals, "
-    "ongoing symptoms or care plans, and the user's preferences for medical explanations. "
-    "Use uncertainty labels when needed: 'reported', 'possible', 'asked about', 'unclear'. "
-    "Do not turn guesses into diagnoses. Do not store casual one-off symptoms unless they are recurring, severe, "
-    "or tied to an ongoing episode. Never invent facts. Return only the updated brief with these headings when useful: "
-    "Medical profile, Medications/allergies, Episodes/open questions, Preferences. Max 16 concise bullets total. "
-    "If nothing medically durable changed, return the existing brief unchanged or an empty string."
-)
+class _Keep(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    id: str
+    text: _Nonempty
+    category: _Nonempty
 
-AUDIT_SYSTEM_PROMPT = (
-    "You are a memory database curator. Be CONSERVATIVE: remove only TRUE "
-    "duplicates and clearly useless entries. Every distinct fact must survive. "
-    "When in doubt, KEEP the entry. Return the cleaned list.\n\n"
-    "Rules:\n"
-    "1. MERGE only entries that state the SAME fact in different words. If you "
-    "are not sure two entries are the same fact, KEEP BOTH.\n"
-    "   Merge: 'User's name is Sam' + 'The user is called Sam' -> one.\n"
-    "   Do NOT merge related-but-distinct facts: 'Likes Python' and 'Uses "
-    "Python at work' are DIFFERENT — keep both.\n"
-    "2. REMOVE only entries that are genuinely worthless: about what the AI did "
-    "(not the user), empty, or meaningless. Do NOT drop a real fact just "
-    "because it seems minor or niche.\n"
-    "3. Keep the original wording. Only lightly trim obvious redundancy — do "
-    "NOT aggressively rewrite or shorten.\n"
-    "4. Preserve the 'id' of the entry you keep when merging.\n"
-    "5. Never invent facts. When unsure, KEEP.\n\n"
-    "Return a JSON array of objects with fields: id, text, category.\n"
-    "Return ONLY valid JSON, no markdown fences."
-)
+
+class _Remove(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    id: str
+    remove: bool = Field(json_schema_extra={"const": True})
+
+
+_AUDIT_ROWS = TypeAdapter(list[_Keep | _Remove])
+AUDIT_SCHEMA = _AUDIT_ROWS.json_schema()
+_Bullet = Annotated[_Nonempty, StringConstraints(pattern=r"^[^\r\n]+$")]
+_GENERAL_NOTES = TypeAdapter(Annotated[list[_Bullet], Field(max_length=_GENERAL_BULLETS)])
+_HEALTH_NOTES = TypeAdapter(Annotated[list[_Bullet], Field(max_length=_HEALTH_BULLETS)])
+GENERAL_SCHEMA = _GENERAL_NOTES.json_schema()
+HEALTH_SCHEMA = _HEALTH_NOTES.json_schema()
+
+
+def _memory_messages(instruction, source, *, inputs=None, **data):
+    assembler = PromptAssembler()
+    payload = assembler.assemble([
+        assembler.slot(instruction, **(inputs or {})),
+        assembler.slot(source, **data),
+    ])
+    return render_messages(payload, mode="single_turn")
+
 
 AUDIT_INTERVAL = 5  # audit every N new memories added
 AUTO_PINNED_IDENTITY_LIMIT = 5
@@ -495,11 +473,8 @@ def _parse_extraction_json(raw: str) -> list:
 
     try:
         facts = json.loads(text)
-    except json.JSONDecodeError:
-        logger.debug("Memory extraction returned non-JSON: %r", (raw or "")[:120])
-        return []
     except Exception:
-        logger.debug("Memory extraction returned non-JSON: %r", (raw or "")[:120])
+        logger.debug("Memory extraction returned non-JSON")
         return []
     return facts if isinstance(facts, list) else []
 
@@ -574,16 +549,13 @@ async def extract_and_store(
             return f"{m.get('role', '?')}: {c}"
 
         transcript = "\n\n".join(_flatten_msg(m) for m in stripped_recent)
-        extraction_messages = [
-            {"role": "system", "content": EXTRACT_SYSTEM_PROMPT},
-            {"role": "user", "content": (
-                "Conversation to analyze:\n\n" + transcript
-                + "\n\nReturn the JSON array of durable facts now (or [] if none)."
-            )},
-        ]
-
         facts = []
         try:
+            extraction_messages = _memory_messages(
+                "memory.extractor", "memory.extractor_transcript",
+                inputs={"categories": ", ".join(_FACT_CATEGORIES), "limit": _FACT_LIMIT},
+                transcript=transcript,
+            )
             raw = await llm_call_async(
                 endpoint_url,
                 model,
@@ -615,8 +587,12 @@ async def extract_and_store(
         # The extraction model sees assistant/tool text and can mistake a
         # failed lookup or a one-off request for a durable personal fact.
         # Only its claims with a quoted user assertion may enter memory.
-        facts = [fact for fact in facts if isinstance(fact, dict)
-                 and _has_user_fact_evidence(fact, stripped_recent)]
+        facts = [
+            fact for fact in facts
+            if isinstance(fact, dict) and isinstance(fact.get("text"), str)
+            and fact.get("category", "fact") in _FACT_CATEGORIES
+            and _has_user_fact_evidence(fact, stripped_recent)
+        ][:_FACT_LIMIT]
         if fallback_facts:
             facts.extend(fallback_facts)
 
@@ -774,6 +750,50 @@ async def extract_and_store(
         logger.error(f"Memory extraction failed: {e}")
 
 
+def _persona_snapshot(preset_manager, name):
+    """Read every target that PresetManager.update_persona_memory will overwrite."""
+    presets = preset_manager.presets
+    custom = presets.get("custom")
+    targets = []
+    if isinstance(custom, dict) and custom.get("character_name") == name:
+        if not custom.get("enabled", True):
+            return None
+        targets.append(("custom", custom.get("persona_memory") or ""))
+    targets.extend(
+        (item.get("id"), item.get("persona_memory") or "")
+        for item in presets.get("user_templates", [])
+        if isinstance(item, dict) and item.get("name") == name
+    )
+    # A single generated brief cannot reconcile two divergent saved versions.
+    if not targets or any(notes != targets[0][1] for _, notes in targets):
+        return None
+    return targets
+
+
+def _validated_memory_output(raw, validator):
+    from src.text_helpers import strip_think
+
+    if not isinstance(raw, str):
+        return None
+    text = strip_think(raw, prompt_echo=False).strip()
+    if text.startswith("```") and text.endswith("```"):
+        text = text[3:-3].strip()
+        if text[:4].lower() == "json":
+            text = text[4:].strip()
+    try:
+        return validator.validate_python(proposal_decoder().decode(text), strict=True)
+    except (ValueError, RecursionError):
+        return None
+
+
+def _persona_notes(raw, validator):
+    lines = _validated_memory_output(raw, validator)
+    if not lines:
+        return None
+    notes = "\n".join(f"- {line}" for line in lines)
+    return notes if len(notes) <= _CONTINUITY_MAX_CHARS else None
+
+
 async def update_persona_memory(
     session,
     preset_manager,
@@ -795,16 +815,11 @@ async def update_persona_memory(
     try:
         from src.llm_core import llm_call_async
         from src.utility_effort import effort_for_call
-        from src.text_helpers import strip_think
 
-        custom = {}
-        try:
-            custom = preset_manager.presets.get("custom", {}) if isinstance(preset_manager.presets, dict) else {}
-        except Exception:
-            custom = {}
-        existing_memory = ""
-        if isinstance(custom, dict) and custom.get("character_name") == character_name:
-            existing_memory = custom.get("persona_memory", "") or ""
+        snapshot = _persona_snapshot(preset_manager, character_name)
+        if snapshot is None:
+            return
+        existing_memory = snapshot[0][1]
 
         messages = session.get_context_messages()
         recent = messages[-CONTEXT_WINDOW:] if len(messages) > CONTEXT_WINDOW else messages
@@ -826,20 +841,17 @@ async def update_persona_memory(
         if not lines:
             return
 
-        system_prompt = HEALTH_PERSONA_MEMORY_SYSTEM_PROMPT if schema == "health" else PERSONA_MEMORY_SYSTEM_PROMPT
+        health = schema == "health"
+        prompt = _memory_messages(
+            "memory.persona_health" if health else "memory.persona_general",
+            "memory.persona_source",
+            inputs={"limit": _HEALTH_BULLETS if health else _GENERAL_BULLETS},
+            persona=character_name, notes=existing_memory or "(none)", transcript="\n\n".join(lines),
+        )
         raw = await llm_call_async(
             endpoint_url,
             model,
-            [
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": (
-                    f"Persona name: {character_name}\n\n"
-                    f"Existing continuity notes:\n{existing_memory or '(none)'}\n\n"
-                    "Recent transcript:\n"
-                    + "\n\n".join(lines)
-                    + "\n\nReturn only the updated continuity notes."
-                )},
-            ],
+            prompt,
             temperature=_EXTRACTION_TEMPERATURE,
             max_tokens=_CONTINUITY_MAX_TOKENS,
             headers=headers,
@@ -848,13 +860,10 @@ async def update_persona_memory(
             ),
         )
 
-        updated = strip_think(str(raw or ""), prose=True, prompt_echo=True).strip()
-        # No leading `\s*` before the closing fence: .strip() drops that
-        # whitespace anyway, and scanning it from every offset was quadratic.
-        updated = re.sub(r"^```(?:text|markdown)?\s*|```$", "", updated, flags=re.I | re.S).strip()
-        if len(updated) > _CONTINUITY_MAX_CHARS:
-            updated = updated[:6000].rstrip()
-        if updated == existing_memory:
+        updated = _persona_notes(raw, _HEALTH_NOTES if health else _GENERAL_NOTES)
+        if not updated or updated == existing_memory:
+            return
+        if _persona_snapshot(preset_manager, character_name) != snapshot:
             return
         if preset_manager.update_persona_memory(character_name, updated):
             logger.info("Updated persona memory for %s", character_name)
@@ -913,10 +922,10 @@ async def audit_memories(
             for m in existing
         ]
 
-        audit_messages = [
-            {"role": "system", "content": AUDIT_SYSTEM_PROMPT},
-            {"role": "user", "content": json.dumps(memory_payload, ensure_ascii=False)},
-        ]
+        audit_messages = _memory_messages(
+            "memory.extractor_audit", "memory.extractor_records",
+            records=json.dumps(memory_payload, ensure_ascii=False),
+        )
 
         raw = await llm_call_async(
             endpoint_url,
@@ -934,64 +943,24 @@ async def audit_memories(
             reasoning_effort=effort_for_call(endpoint_url, model, owner),
         )
 
-        # Parse the JSON list, tolerating reasoning-model noise: <think> blocks,
-        # markdown fences, leading prose, and trailing commas.
-        import re as _re
-        from src.text_helpers import strip_closed_think_blocks
-        text = (raw or "").strip()
-        text = strip_closed_think_blocks(text).strip()
-
-        def _loads_list(s):
-            if not s:
-                return None
-            for cand in (s, _re.sub(r',(\s*[}\]])', r'\1', s)):
-                try:
-                    v = json.loads(cand)
-                    if isinstance(v, list):
-                        return v
-                except Exception:
-                    continue
-            return None
-
-        cleaned = _loads_list(text)
-        if cleaned is None:
-            # Possessive `\s*+`: handing fence whitespace back to the body on a
-            # missing closing fence only rescanned the same tail (ReDoS).
-            _m = _re.search(r'```(?:json)?\s*+\n?([\s\S]*?)```', text)
-            if _m:
-                cleaned = _loads_list(_m.group(1).strip())
-        if cleaned is None:
-            _a, _b = text.find('['), text.rfind(']')
-            if _a >= 0 and _b > _a:
-                cleaned = _loads_list(text[_a:_b + 1])
-        if cleaned is None:
-            logger.error(f"Memory audit returned non-JSON: {text[:300]}")
+        # Never salvage an inner array from a partial or unrelated response.
+        cleaned = _validated_memory_output(raw, _AUDIT_ROWS)
+        if cleaned is None or any(isinstance(row, _Remove) and not row.remove for row in cleaned):
             return {"before": before_count, "after": before_count, "error": "bad_json"}
 
-        # Build lookup of original entries by ID so we can preserve metadata
+        # Only explicit removals can drop entries. Missing, duplicate and unknown
+        # IDs invalidate the entire result, including on small stores.
         originals = {m["id"]: m for m in existing}
-
-        final_entries = []
-        for item in cleaned:
-            if not isinstance(item, dict):
-                continue
-            mid = item.get("id", "")
-            new_text = item.get("text", "").strip()
-            if not new_text:
-                continue
-
-            if mid in originals:
-                # Preserve original metadata, update text + category
-                entry = originals[mid].copy()
-                entry["text"] = new_text
-                if item.get("category"):
-                    entry["category"] = item["category"]
-            else:
-                # ID not found — skip to avoid inventing entries
-                logger.debug(f"Audit returned unknown id {mid}, skipping")
-                continue
-
-            final_entries.append(entry)
+        decisions = {item.id: item for item in cleaned}
+        if (len(cleaned) != before_count or len(decisions) != before_count
+                or decisions.keys() != originals.keys()):
+            return {"before": before_count, "after": before_count, "error": "invalid_ids"}
+        final_entries = [
+            {**originals[item.id], "text": item.text, "category": item.category}
+            for item in cleaned if isinstance(item, _Keep)
+        ]
+        if not final_entries:
+            return {"before": before_count, "after": before_count, "error": "unsafe_removal"}
 
         after_count = len(final_entries)
 
@@ -1007,29 +976,18 @@ async def audit_memories(
             )
             return {"before": before_count, "after": before_count, "error": "unsafe_removal"}
 
-        # Merge audited entries back with other users' entries
-        if owner:
-            # Strict load: the merge below reconstructs the whole file. If this
-            # degraded to [] we would save only this owner's audited slice and
-            # destroy every other tenant's memories.
-            try:
-                all_entries = memory_manager.load_all_for_update()
-            except MemoryStoreUnreadable as e:
-                logger.error("Aborting memory audit save, store unreadable: %s", e)
-                return {
-                    "before": before_count,
-                    "after": before_count,
-                    "error": "store_unreadable",
-                }
-            audited_ids = {e["id"] for e in final_entries}
-            other_entries = [e for e in all_entries if e.get("owner") != owner and (e.get("owner") is not None)]
-            # Also keep legacy entries that weren't part of this audit
-            for e in all_entries:
-                if e.get("owner") is None and e["id"] not in audited_ids and e["id"] not in {o["id"] for o in other_entries}:
-                    other_entries.append(e)
-            saved_entries = final_entries + other_entries
-        else:
-            saved_entries = final_entries
+        # Re-read after inference. Do not overwrite an intervening edit, even a
+        # metadata-only change excluded from the tidy fingerprint.
+        try:
+            all_entries = memory_manager.load_all_for_update()
+        except MemoryStoreUnreadable:
+            return {"before": before_count, "after": before_count, "error": "store_unreadable"}
+        current = [e for e in all_entries if owner is None or e.get("owner") == owner]
+        if current != existing:
+            return {"before": before_count, "after": before_count, "error": "stale_audit"}
+        saved_entries = final_entries + [
+            e for e in all_entries if owner is not None and e.get("owner") != owner
+        ]
         memory_manager.save(saved_entries)
         logger.info(
             f"Memory audit complete: {before_count} -> {after_count} entries "

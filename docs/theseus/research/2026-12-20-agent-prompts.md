@@ -114,6 +114,21 @@ The four native descriptions total 773 UTF-8 bytes, down from 2,889. This exclud
 
 Structural grade A for the nine modules. Operational grade B pending live model and external calendar sync trials. No provider token or cache measurements.
 
+## Memory, skills and teacher escalation
+
+Baseline at `49bcb4b`. The migration adds 13 [memory modules](../../../resources/prompts/memory/), 17 [skills modules](../../../resources/prompts/skills/) and three [teacher modules](../../../resources/prompts/teacher/). [Tool tests](../../../tests/test_prompts_knowledge.py) exercise native and fenced requests. The two native descriptions fell from 662 to 265 UTF-8 bytes, excluding parameter help and routing text. All 93 validation contracts remain unchanged. Repository inline prompt findings fell from 86 to 71.
+
+| Path | Failure and recovery | Offline verification |
+| --- | --- | --- |
+| Persona continuity | Empty output previously risked clearing notes. An empty array means no change. A valid revision supplies a complete list of bullets and must still match the original saved target. | [General and health notes, divergent or stale input](../../../tests/test_prompts_memory_extractor.py) |
+| Saved memory | An ambiguous prefix could select the first record. List and search return full IDs. Direct edits and deletions require one matching owner-local record. Bound operations check the exact approved input. | [Target isolation and unreadable stores](../../../tests/test_memory_target_safety.py) |
+| Memory review | Extraction and imports produce review suggestions. A full audit requires one decision per original ID. Scheduled cleanup accepts partial decisions and preserves omitted records. Both check for changes before saving. | [Imports, malformed plans and stale writes](../../../tests/test_prompts_memory_routes.py) |
+| Skill discovery | The chat preface and agent loop now format the same eligible catalog. Entries remain guarded user context, with separate source labels for each caller. | [Catalog filtering and cache refresh](../../../tests/test_prompts_skill_catalog.py) |
+| Skill evaluation | Retry instructions ask for one verdict without conflicting reasoning instructions. Inconclusive or approval-blocked retries leave the stored procedure in place. A passing rewrite must still match the reviewed source. Metadata fixes cannot replace the procedure. | [Guarded scenarios, retry outcomes and publication](../../../tests/test_prompts_skills.py) |
+| Teacher | Evaluation uses a short verdict. Distillation accepts a single validated draft or an explicit decline. Retrieved data cannot supply the takeover request. Saving still requires approval of the exact proposal. | [Guarded traces, invalid output and approval](../../../tests/test_prompts_teacher.py) |
+
+Structural grade A for the migrated modules. Operational grade B pending live model evaluation. No provider token or cache measurements. The read-before-save checks detect changes during inference but do not lock out simultaneous writers. Existing deterministic duplicate cleanup still runs independently of model decisions.
+
 ## Next pass
 
-Trace saved memory, skill discovery and teacher escalation through retrieval, approval, output validation and persistence. Check that an empty or malformed response preserves existing data.
+Trace persona selection and behavioral instructions through profile composition, overrides, switching and context assembly. Check that persona-specific context stays isolated when switching profiles.

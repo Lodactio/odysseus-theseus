@@ -10,6 +10,7 @@ from src.chat_helpers import extract_urls
 from src.youtube_handler import is_youtube_url
 from src.search import comprehensive_web_search, fetch_webpage_content
 from src.prompt_security import UNTRUSTED_CONTEXT_POLICY, untrusted_context_message
+from src.skill_catalog import format_skill_catalog, skill_context_message
 from src.text_helpers import strip_think
 from src.constants import MEMORY_RECALL_COUNT
 
@@ -642,23 +643,10 @@ class ChatProcessor:
         # call the tool anyway, so the index would be noise.
         if agent_mode and not incognito and use_skills and self.skills_manager:
             try:
-                idx = self.skills_manager.index_for(owner=owner)
+                catalog = format_skill_catalog(self.skills_manager.index_for(owner=owner))
+                if catalog:
+                    preface.append(skill_context_message(catalog))
             except Exception as e:
                 logger.debug(f"Skills index unavailable: {e}")
-                idx = []
-            if idx:
-                by_cat: Dict[str, list] = {}
-                for s in idx:
-                    by_cat.setdefault(s.get("category") or "general", []).append(s)
-                lines = ["[Available skills — call manage_skills(action='view', name='...') to load one when relevant]"]
-                for cat in sorted(by_cat):
-                    lines.append(f"  {cat}:")
-                    for s in sorted(by_cat[cat], key=lambda x: x["name"]):
-                        desc = s.get("description") or ""
-                        lines.append(f"    - {s['name']}: {desc}" if desc else f"    - {s['name']}")
-                preface.append(untrusted_context_message(
-                    "available skills index",
-                    "\n".join(lines),
-                ))
 
         return preface, rag_sources, web_sources

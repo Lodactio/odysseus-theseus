@@ -24,24 +24,22 @@ def test_call_teacher_scopes_model_resolution_to_owner(monkeypatch):
         seen["messages"] = messages
         return "teacher reply"
 
-    from src.agent_tools import model_interaction_tools
+    from src.prompts import render_prompt
 
     monkeypatch.setattr("src.ai_interaction._resolve_model", fake_resolve_model)
-    monkeypatch.setattr(
-        model_interaction_tools,
-        "_TEACHER_SYSTEM_PROMPT",
-        "sys",
-    )
     monkeypatch.setattr("src.llm_core.llm_call_async", fake_llm_call_async)
 
     result = asyncio.run(
-        teacher_escalation._call_teacher("teacher-model", "prompt", owner="alice")
+        teacher_escalation._call_teacher("teacher-model", {"request": "prompt"}, owner="alice")
     )
 
     assert result == "teacher reply"
     assert seen["owner"] == "alice"
     assert seen["spec"] == "teacher-model"
-    assert seen["messages"][0] == {"role": "system", "content": "sys"}
+    system, record = seen["messages"]
+    assert system["role"] == "system"
+    assert render_prompt("teacher.distill", decline="NO_SKILL") in system["content"]
+    assert record["metadata"]["trusted"] is False
 
 
 def test_audit_teacher_resolution_scoped_to_owner(monkeypatch):

@@ -16,7 +16,7 @@ class _FakeMM:
     def __init__(self, *args, **kwargs):
         pass
 
-    def load_all(self):
+    def load_all_for_update(self):
         return [
             {"id": "a", "owner": "alice", "text": "Likes dark roast coffee", "category": "preference"},
             {"id": "b", "owner": "alice", "text": "Likes dark roast coffee too", "category": "preference"},

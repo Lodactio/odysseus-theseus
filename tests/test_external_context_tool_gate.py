@@ -1470,7 +1470,7 @@ def test_frontend_tool_approval_uses_opaque_id_and_fixed_decisions():
     assert "if (!approvalForSend) {\n          try {\n            _sendPerf.mark('doc_silent_save_begin')" in chat
     assert "document_id: aq.action && aq.action.document_id" in renderer
     assert "const firstRound = (toolsByRound[0] || []).length ? 0 : 1" in renderer
-    assert "const r = ev.round ?? 1" in renderer
+    assert "Object.groupBy(toolEvents, ev => ev.round ?? 1)" in renderer
     assert "/test-approval`" in skills
     assert "approval_id: approval.approval_id" in skills
     assert "['approve', 'Allow once'" in skills

@@ -40,6 +40,7 @@ from src.llm_timeouts import background_llm_timeout
 from src.request_models import MemoryAddRequest
 from core.database import SessionLocal
 from src.llm_core import llm_call_async
+from src.memory_action_prompts import extract_messages, import_messages
 from services.memory.memory_extractor import audit_memories
 from src.auth_helpers import get_current_user, require_user
 from src.endpoint_resolver import resolve_endpoint
@@ -47,6 +48,38 @@ from src.task_endpoint import resolve_task_endpoint
 from src.upload_limits import read_upload_limited, MEMORY_IMPORT_MAX_BYTES
 
 logger = logging.getLogger(__name__)
+
+
+_IMPORT_LINE_LIMIT = 20
+
+
+def _suggestions(raw: str, *, document: bool = False) -> list[dict]:
+    """Accept legacy string lists and plain lines for review, never broken JSON fragments."""
+    if not isinstance(raw, str):
+        return []
+    raw = raw.strip()
+    if raw.startswith("```"):
+        raw = raw.split("\n", 1)[-1].rsplit("```", 1)[0].strip()
+    try:
+        rows = json.loads(raw)
+    except json.JSONDecodeError:
+        if raw.startswith(("[", "{")):
+            return []
+        rows = [line.strip() for line in raw.splitlines() if line.strip()]
+        if document:
+            rows = [line for line in rows if len(line) > _MIN_IMPORT_LINE_CHARS][:_IMPORT_LINE_LIMIT]
+    if not isinstance(rows, list):
+        return []
+    suggestions = []
+    for row in rows:
+        text = row.get("text") if isinstance(row, dict) else row
+        if not isinstance(text, str):
+            continue
+        text = _strip_list_prefix(text) if document else text.strip()
+        if text:
+            category = row.get("category") if isinstance(row, dict) else None
+            suggestions.append({"text": text, "category": category if isinstance(category, str) and category else "fact"})
+    return suggestions
 
 
 def _load_for_update(memory_manager) -> List[Dict[str, Any]]:
@@ -263,18 +296,6 @@ def setup_memory_routes(memory_manager: MemoryManager, session_manager: SessionM
             raise HTTPException(404, "Session not found")
         _assert_session_owner(sess, _owner(request))
 
-        system_msg = {
-            "role": "system",
-            "content": (
-                "You are a helpful assistant. Analyze the entire conversation history provided and extract any "
-                "useful factual statements, contacts, addresses, phone numbers, or other information that the user "
-                "might want to remember for future interactions. Return each piece of information as a JSON object "
-                "with a 'text' field. For example: [{'text': 'Alice lives at 123 Main St'}, {'text': 'Bob works at Acme Corp'}]. "
-                "Only include information that is specific and likely to be useful later."
-            ),
-        }
-        messages = [system_msg] + sess.get_context_messages()
-
         t_url, t_model, t_headers = resolve_task_endpoint(
             sess.endpoint_url, sess.model, sess.headers, owner=_owner(request)
         )
@@ -285,22 +306,13 @@ def setup_memory_routes(memory_manager: MemoryManager, session_manager: SessionM
             suggestion_text = await llm_call_async(
                 t_url,
                 t_model,
-                messages,
+                extract_messages(sess.get_context_messages()),
                 temperature=_LLM_TEMPERATURE,
                 max_tokens=_SUMMARY_MAX_TOKENS,
                 headers=t_headers,
                 reasoning_effort=effort_for_call(t_url, t_model, _owner(request), sess),
             )
-            try:
-                suggestions = json.loads(suggestion_text)
-                if isinstance(suggestions, list):
-                    suggestions = [s if isinstance(s, str) else s.get("text", "") for s in suggestions]
-                else:
-                    suggestions = []
-            except json.JSONDecodeError:
-                suggestions = [line.strip() for line in suggestion_text.splitlines() if line.strip()]
-
-            return {"suggestions": [s for s in suggestions if s]}
+            return {"suggestions": [item["text"] for item in _suggestions(suggestion_text)]}
         except Exception as e:
             logger.error(f"LLM memory extraction failed (session {session}): {e}")
             fallback = memory_manager.extract_memory_from_chat(sess.history, session)
@@ -462,32 +474,13 @@ def setup_memory_routes(memory_manager: MemoryManager, session_manager: SessionM
         if len(text) > import_max_chars:
             text = text[:import_max_chars] + "\n[Truncated]"
 
-        # Send to LLM for memory extraction
-        import_prompt = (
-            "You are a memory extraction assistant. The user uploaded a document. "
-            "Analyze the text below and extract specific, useful facts — things like "
-            "names, preferences, jobs, locations, relationships, opinions, projects, "
-            "goals, contacts, or any other personal details worth remembering.\n\n"
-            "Rules:\n"
-            "- Each fact should be a short, self-contained statement\n"
-            "- Do NOT extract generic knowledge\n"
-            "- Focus on personal, memorable information\n"
-            "- If there are no useful facts, return an empty array\n\n"
-            "Return a JSON array of objects with 'text' and 'category' fields.\n"
-            "Categories: 'identity', 'preference', 'fact', 'contact', 'project', 'goal'\n\n"
-            "Return ONLY valid JSON, no markdown fences."
-        )
-
         from src.utility_effort import effort_for_call
 
         try:
             raw = await llm_call_async(
                 endpoint_url,
                 model,
-                [
-                    {"role": "system", "content": import_prompt},
-                    {"role": "user", "content": f"Document: {filename}\n\n{text}"},
-                ],
+                import_messages(filename, text),
                 temperature=_LLM_TEMPERATURE,
                 max_tokens=_IMPORT_MAX_TOKENS,
                 headers=headers,
@@ -495,35 +488,7 @@ def setup_memory_routes(memory_manager: MemoryManager, session_manager: SessionM
                 reasoning_effort=effort_for_call(endpoint_url, model, user, sess),
             )
 
-            # Parse JSON
-            raw = raw.strip()
-            if raw.startswith("```"):
-                raw = raw.split("\n", 1)[-1].rsplit("```", 1)[0].strip()
-
-            suggestions = json.loads(raw)
-            if isinstance(suggestions, list):
-                normalized = []
-                for s in suggestions:
-                    if not s:
-                        continue
-                    if isinstance(s, dict):
-                        s = dict(s)
-                        if s.get("text"):
-                            s["text"] = _strip_list_prefix(str(s["text"]))
-                        normalized.append(s)
-                    else:
-                        normalized.append({"text": _strip_list_prefix(str(s)), "category": "fact"})
-                suggestions = normalized
-            else:
-                suggestions = []
-
-            return {"suggestions": suggestions, "filename": filename}
-
-        except json.JSONDecodeError:
-            # Fallback: split by lines, stripping any "1.", "2)" markdown-list
-            # numbering the model added so saved memories don't keep the prefix.
-            lines = [_strip_list_prefix(l.strip()) for l in raw.splitlines() if l.strip() and len(l.strip()) > _MIN_IMPORT_LINE_CHARS]
-            return {"suggestions": [{"text": l, "category": "fact"} for l in lines[:20]], "filename": filename}
+            return {"suggestions": _suggestions(raw, document=True), "filename": filename}
         except Exception as e:
             logger.error(f"Memory import extraction failed: {e}")
             raise HTTPException(502, f"LLM extraction failed: {str(e)}")

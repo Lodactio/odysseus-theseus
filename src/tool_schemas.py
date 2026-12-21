@@ -880,7 +880,7 @@ FUNCTION_TOOL_SCHEMAS = [
         "type": "function",
         "function": {
             "name": "manage_memory",
-            "description": "Manage the user's memory system: list, add, edit, delete, or search memories. Memories persist across sessions.",
+            "description": "List, search or change persistent user facts and preferences. Use the returned memory_id for edits and deletions.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -1167,21 +1167,11 @@ FUNCTION_TOOL_SCHEMAS = [
         "type": "function",
         "function": {
             "name": "manage_skills",
-            "description": (
-                "Read or modify the user's skill library. Skills are SKILL.md files "
-                "(YAML frontmatter + structured body: When to Use / Procedure / "
-                "Pitfalls / Verification) and follow a draft → published lifecycle. "
-                "Use progressive disclosure: 'list' to see what exists, 'view' to "
-                "load full content for a single skill, 'view_ref' for sub-files. "
-                "Use 'patch' for surgical text edits and 'edit' for full rewrites. "
-                "'publish' once you've verified the procedure works. For add, "
-                "always provide an explicit name slug and only tell the user the "
-                "exact name returned by the tool."
-            ),
+            "description": "Inspect or change reusable procedures. Search can return drafts. Use the exact returned name for changes and verify the result before reporting success.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "action": {"type": "string", "enum": ["list", "view", "view_ref", "add", "edit", "patch", "publish", "delete", "search"], "description": "list = name+description summary; view = full SKILL.md; view_ref = sub-file under the skill dir; add = create; edit = full rewrite (content); patch = old_string→new_string; publish = flip status; delete; search = relevance match on published skills."},
+                    "action": {"type": "string", "enum": ["list", "view", "view_ref", "add", "edit", "patch", "publish", "delete", "search"], "description": "list = name+description summary; view = full SKILL.md; view_ref = sub-file under the skill dir; add = create; edit = metadata change or full rewrite (content); patch = old_string→new_string; publish = flip status; delete; search = relevance match including eligible drafts."},
                     "name": {"type": "string", "description": "Slug/name of the skill. Required for add/view/view_ref/edit/patch/publish/delete. For add, choose the exact kebab-case name the user should see and report only the returned name."},
                     "path": {"type": "string", "description": "Sub-path under the skill directory for view_ref (e.g. 'references/example.md')."},
                     "description": {"type": "string", "description": "One-line summary surfaced in the skills index (for add or metadata-only edit)."},

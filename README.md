@@ -158,6 +158,11 @@ Everything below is merged on `dev`. Upstream features are unchanged unless list
 - Fenced tool prompts now include directory listing, file discovery and content search when offered. The workspace status example uses a parseable empty object. Full fallback prompts respect disabled tools and current description overrides.
 - Selected runtime tools now show examples for TUI host commands, detached backend jobs and paged tool results. Background research summaries identify quick passes and cite supplied sources.
 
+**Memory, skills and teacher escalation** ([prompt inventory](docs/theseus/research/2026-12-20-agent-prompts.md))
+
+- Empty or malformed persona updates leave saved notes intact. Memory edits use owner-scoped IDs, and cleanup checks for intervening edits before saving.
+- Skill audits test proposed procedures before replacing the saved version. Teacher-generated skills require a validated draft and explicit approval.
+
 **Notes, calendars and tasks** ([prompt inventory](docs/theseus/research/2026-12-20-agent-prompts.md))
 
 - The agent distinguishes one-off reminders, event alarms, scheduled jobs and coding checklists. Follow-up task commands use a single returned task ID, even when a name such as `Digest (Backup)` contains parentheses.

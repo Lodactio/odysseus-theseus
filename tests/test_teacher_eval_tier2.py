@@ -249,7 +249,11 @@ async def test_run_teacher_inline_triggers_tier2_escalation(monkeypatch):
 
     # Mock _call_teacher returning a skill definition
     async def fake_call_teacher(spec, prompt, owner=None):
-        return '```json\n{"action": "add", "name": "test-skill"}\n```'
+        return '```json\n' + json.dumps({
+            "action": "add", "name": "test-skill", "description": "List chats",
+            "when_to_use": "Chat lookup", "procedure": ["Call list_sessions"],
+            "verification": ["Match the title"],
+        }) + '\n```'
     monkeypatch.setattr("src.teacher_escalation._call_teacher", fake_call_teacher)
 
     async def fail_direct_skill_save(*args, **kwargs):
@@ -294,7 +298,11 @@ async def test_run_teacher_inline_triggers_tier2_escalation(monkeypatch):
     pending = tool_approval_store.peek(approval["approval_id"])
     assert pending is not None
     assert pending.tool_name == "manage_skills"
-    assert json.loads(pending.content)["name"] == "test-skill"
+    draft = json.loads(pending.content)
+    assert draft["name"] == "test-skill"
+    assert draft["status"] == "draft"
+    assert draft["source"] == "teacher-escalation"
+    assert draft["teacher_model"] == "teacher-model"
     assert pending.external_untrusted_context_seen is True
     tool_approval_store.consume(
         pending.approval_id,
