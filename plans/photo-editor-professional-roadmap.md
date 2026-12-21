@@ -1,3 +1,5 @@
+> **Upstream history.** This file is an inherited Odysseus plan. It is not a current Theseus assignment. Current Theseus plans: [docs/theseus/EXECUTION_PLAN.md](../docs/theseus/EXECUTION_PLAN.md). Shipped Theseus work: [docs/theseus/PROGRESS.md](../docs/theseus/PROGRESS.md). The original text follows unchanged.
+
 # Plan: Odysseus Professional Photo Editor
 
 > Source PRD: Conversation goal, "a Photoshop/Photopea clone with Odysseus style"

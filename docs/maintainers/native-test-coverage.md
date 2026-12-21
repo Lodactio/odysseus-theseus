@@ -1,3 +1,5 @@
+> **Inherited upstream guidance.** See the notice on the [maintainer handbook](README.md).
+
 # Native test merge gate
 
 `Native test suites` runs on pull requests, `dev`/`main` pushes, and manual workflow dispatch.

@@ -13,6 +13,7 @@
   <a href="#quick-start">Quick Start</a> ·
   <a href="#differences-from-upstream-odysseus">What's different</a> ·
   <a href="website/setup.md">Setup Guide</a> ·
+  <a href="docs/README.md">Documentation</a> ·
   <a href="docs/theseus/CONFIGURATION.md">Theseus settings</a> ·
   <a href="#development-roadmap">Roadmap</a>
 </p>
@@ -32,9 +33,12 @@ Theseus is a fork of Odysseus. It keeps every upstream feature and focuses on tw
 - **Today:** making Odysseus behave well across very different models and hardware. Limits that used to be hardcoded (output caps, context sizes, timeouts) now come from the model or from settings you control, and the agent is safer around retries, tools and credentials. See [Differences from upstream Odysseus](#differences-from-upstream-odysseus).
 - **Next:** turning Odysseus into a multi-harness environment, where the native agent is one execution engine among several. Foundational harness contract, transcript, and handoff modules exist in `src/harness/`, while external harnesses are not yet wired into the workspace. See [Development roadmap](#development-roadmap).
 
+For a task-oriented map of setup, operation, configuration, contribution, engineering, and history, start at [docs/README.md](docs/README.md). Delivered work stays in [Differences from upstream Odysseus](#differences-from-upstream-odysseus); planned work stays in [Development roadmap](#development-roadmap).
+
 ## Table of Contents
 
 - [What is Odysseus-Theseus?](#what-is-odysseus-theseus)
+- [Documentation](docs/README.md)
 - [Quick Start](#quick-start)
 - [Features](#features)
 - [Supported models and providers](#supported-models-and-providers)
@@ -343,7 +347,7 @@ Foundational harness contract, capability, transcript, registry and handoff modu
 
 ## Contributing
 
-Theseus changes target the `dev` branch of this repository. Agent and project rules are in [AGENTS.md](AGENTS.md), and engineering knowledge is in [docs/theseus/](docs/theseus/README.md). Changes that would also help upstream are best contributed to [Odysseus](https://github.com/odysseus-dev/odysseus) following [CONTRIBUTING.md](CONTRIBUTING.md).
+Theseus changes target the `dev` branch of [Lodactio/odysseus-theseus](https://github.com/Lodactio/odysseus-theseus). Start with [CONTRIBUTING.md](CONTRIBUTING.md), which describes this fork first. Agent and project rules are in [AGENTS.md](AGENTS.md), the documentation map is [docs/README.md](docs/README.md), and engineering knowledge is in [docs/theseus/](docs/theseus/README.md). Changes that belong in upstream Odysseus go to [odysseus-dev/odysseus](https://github.com/odysseus-dev/odysseus); that route is labeled separately in the contributing guide.
 
 ## Security
 

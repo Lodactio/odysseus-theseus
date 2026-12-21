@@ -16,10 +16,23 @@ Evolve Odysseus into a multi-harness AI workspace while preserving its existing 
 
 Theseus-specific documentation lives in [docs/theseus/](docs/theseus/), separate from inherited upstream documentation. The execution plan describes the intended architecture, not a claim about current implementation.
 
+Humans and agents should start from the same sources:
+
+- Getting started, delivered differences, and the Theseus roadmap split: [README.md](README.md)
+- Task-oriented documentation map: [docs/README.md](docs/README.md)
+- Theseus contribution destination (`Lodactio/odysseus-theseus`, branch `dev`): [CONTRIBUTING.md](CONTRIBUTING.md)
+- Active Theseus plans: [docs/theseus/EXECUTION_PLAN.md](docs/theseus/EXECUTION_PLAN.md)
+- Shipped Theseus work: [docs/theseus/PROGRESS.md](docs/theseus/PROGRESS.md)
+- Engineering index: [docs/theseus/README.md](docs/theseus/README.md)
+
+Inherited root [`plans/`](plans/README.md) and [ROADMAP.md](ROADMAP.md) are upstream history or upstream direction. They are not current Theseus assignments.
+
+When documents disagree, prefer current source, tests, and merged `dev` history; then Theseus pages under `docs/theseus/`; then labeled historical or upstream material. If a conflict remains, record it. Do not treat an inherited plan, an intended milestone, or an upstream issue as shipped Theseus behavior.
+
 Before changing files, run `python scripts/rules_for.py <paths>` to find the rule documents in [docs/theseus/rules/](docs/theseus/rules/INDEX.md) that govern them. `python scripts/check_rules.py` runs the strict and ratchet guards CI enforces.
 
-Use the applicable KASE (Knowledge-Accumulating Software Engineering) skill when available. Magic Begone, documentation reconciliation and architectural conformance are independent maintenance passes, not mandatory steps during feature implementation.
+Use the applicable KASE (Knowledge-Accumulating Software Engineering) skill when available. Magic Begone, documentation reconciliation and architectural conformance are independent maintenance passes, not mandatory steps during feature implementation. Tool-discovered filenames such as `AGENTS.md` and `.agents/skills/**/SKILL.md` stay in place.
 
 When a change adds or alters user-facing behaviour, update the "Differences from upstream Odysseus" section of [README.md](README.md) in the same PR, listing only merged work, and document any new setting in [docs/theseus/CONFIGURATION.md](docs/theseus/CONFIGURATION.md).
 
-For upstream contributions, follow [CONTRIBUTING.md](CONTRIBUTING.md). The Theseus integration branch is `dev`.
+For Theseus contributions, follow [CONTRIBUTING.md](CONTRIBUTING.md). For upstream contributions, use the upstream route labeled in that guide. The Theseus integration branch is `dev`.

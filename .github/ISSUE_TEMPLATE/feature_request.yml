@@ -1,29 +1,37 @@
 name: Feature Request
-description: Propose a new feature or a concrete improvement to Odysseus.
+description: Inherited feature-request form. GitHub Issues are currently disabled on Lodactio/odysseus-theseus. Theseus direction is in docs/theseus/EXECUTION_PLAN.md. Use this form for upstream Odysseus proposals.
 labels: ["enhancement"]
 
 body:
   - type: markdown
     attributes:
       value: |
-        **Before submitting:** search [open issues](https://github.com/odysseus-dev/odysseus/issues)
-        and [discussions](https://github.com/odysseus-dev/odysseus/discussions) first.
-        Feature requests that duplicate [ROADMAP.md](https://github.com/odysseus-dev/odysseus/blob/main/ROADMAP.md)
+        **Theseus:** GitHub Issues are currently disabled on
+        [Lodactio/odysseus-theseus](https://github.com/Lodactio/odysseus-theseus).
+        Theseus direction is in
+        [docs/theseus/EXECUTION_PLAN.md](https://github.com/Lodactio/odysseus-theseus/blob/dev/docs/theseus/EXECUTION_PLAN.md).
+        Search [Theseus pull requests](https://github.com/Lodactio/odysseus-theseus/pulls)
+        and follow [CONTRIBUTING.md](https://github.com/Lodactio/odysseus-theseus/blob/dev/CONTRIBUTING.md).
+
+        **Upstream Odysseus only:** search
+        [upstream issues](https://github.com/odysseus-dev/odysseus/issues) and
+        [upstream discussions](https://github.com/odysseus-dev/odysseus/discussions) first.
+        Feature requests that duplicate
+        [upstream ROADMAP.md](https://github.com/odysseus-dev/odysseus/blob/dev/ROADMAP.md)
         or an existing open issue will be closed as duplicates.
-
-        If your idea needs community input before it becomes a concrete proposal,
-        start a [discussion](https://github.com/odysseus-dev/odysseus/discussions/categories/ideas) instead.
-
-        How a proposal is triaged and decided: [product and feature proposals](https://github.com/odysseus-dev/odysseus/blob/dev/docs/maintainers/product-and-features.md#feature-proposal-workflow).
+        Community input belongs in
+        [upstream Ideas](https://github.com/odysseus-dev/odysseus/discussions/categories/ideas).
+        Upstream triage: [product and feature proposals](https://github.com/odysseus-dev/odysseus/blob/dev/docs/maintainers/product-and-features.md#feature-proposal-workflow).
+        Upstream modularization uses issue [#4071](https://github.com/odysseus-dev/odysseus/issues/4071).
 
   - type: checkboxes
     id: prerequisites
     attributes:
       label: Prerequisites
       options:
-        - label: I searched [open issues](https://github.com/odysseus-dev/odysseus/issues?q=is%3Aissue+is%3Aopen) and this has not already been proposed.
+        - label: I searched [Theseus pull requests](https://github.com/Lodactio/odysseus-theseus/pulls) and, for an upstream proposal, [upstream issues](https://github.com/odysseus-dev/odysseus/issues?q=is%3Aissue+is%3Aopen), and this has not already been proposed.
           required: true
-        - label: I searched [discussions](https://github.com/odysseus-dev/odysseus/discussions) and this is not already being debated there.
+        - label: For an upstream proposal, I searched [upstream discussions](https://github.com/odysseus-dev/odysseus/discussions) and this is not already being debated there.
           required: true
         - label: This is a concrete, actionable proposal — not a vague "it would be nice if..." request.
           required: true

@@ -1,3 +1,5 @@
+> **Inherited upstream guidance.** GitHub Issues are currently disabled on Lodactio/odysseus-theseus. See [CONTRIBUTING.md](../../CONTRIBUTING.md).
+
 # Triage
 
 Triage turns reports into evidence-backed work that a maintainer can pick up without guessing.

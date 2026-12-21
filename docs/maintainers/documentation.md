@@ -1,3 +1,5 @@
+> **Inherited upstream guidance.** Repository-wide Theseus documentation routing is in [docs/README.md](../README.md). Contribution destinations are in [CONTRIBUTING.md](../../CONTRIBUTING.md).
+
 # Documentation
 
 Repository Markdown is the canonical source for project documentation. A public docs site may be generated from it; avoid maintaining an independent wiki copy unless there is a deliberate future decision to do so.

@@ -1,3 +1,5 @@
+> **Inherited upstream governance.** This handbook comes from upstream Odysseus. Named roles, issue workflows, and the `main` release branch describe that project. Theseus work lands on `dev` of [Lodactio/odysseus-theseus](https://github.com/Lodactio/odysseus-theseus). GitHub Issues and Discussions are currently disabled on this fork. See [CONTRIBUTING.md](../../CONTRIBUTING.md) for the Theseus workflow.
+
 # Odysseus maintainer handbook
 
 Odysseus maintainers are trusted to act, not to wait for permission. The default is individual responsibility; additional review is required when the **risk** warrants it.

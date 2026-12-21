@@ -1,3 +1,5 @@
+> **Inherited upstream guidance.** This fork integrates on `dev` and currently has no `main` branch. See [CONTRIBUTING.md](../../CONTRIBUTING.md).
+
 # Testing and releases
 
 Validation must match the actual change, and evidence must state what was **run**, **observed**, and **not tested**.

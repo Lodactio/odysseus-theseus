@@ -1,3 +1,5 @@
+> **Upstream direction.** This file is the inherited Odysseus help-wanted roadmap. Theseus direction is maintained in [docs/theseus/EXECUTION_PLAN.md](docs/theseus/EXECUTION_PLAN.md). Shipped Theseus work is in [docs/theseus/PROGRESS.md](docs/theseus/PROGRESS.md). Upstream modularization is coordinated on [odysseus-dev/odysseus](https://github.com/odysseus-dev/odysseus), including issue [#4071](https://github.com/odysseus-dev/odysseus/issues/4071).
+
 # Roadmap / Help Wanted
 
 Odysseus is an evolving, self-hosted AI workspace. This roadmap highlights where improvements and contributions are most useful, from reliability and maintainability to product capabilities.

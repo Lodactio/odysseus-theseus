@@ -1,13 +1,21 @@
 blank_issues_enabled: false
 contact_links:
-  - name: Question / Need Help
+  - name: Theseus pull requests
+    url: https://github.com/Lodactio/odysseus-theseus/pulls
+    about: GitHub Issues and Discussions are currently disabled on Lodactio/odysseus-theseus. Search existing Theseus pull requests, then open a PR against dev if you have a concrete change. See CONTRIBUTING.md.
+
+  - name: Upstream Odysseus questions
     url: https://github.com/odysseus-dev/odysseus/discussions/categories/q-a
-    about: Ask how-to questions, setup help, and model configuration questions here. Issues are for confirmed bugs and concrete proposals only.
+    about: Upstream route only. Ask how-to, setup, and model configuration questions on upstream Odysseus Discussions. This is not the Theseus repository.
 
-  - name: Idea or Suggestion
+  - name: Upstream Odysseus ideas
     url: https://github.com/odysseus-dev/odysseus/discussions/categories/ideas
-    about: Discuss ideas and gauge interest before opening a formal feature request. If there is already a discussion, link it in your feature request.
+    about: Upstream route only. Discuss ideas on upstream Odysseus before opening a formal upstream feature request.
 
-  - name: Security Vulnerability
+  - name: Theseus security report
+    url: https://github.com/Lodactio/odysseus-theseus/blob/dev/SECURITY.md
+    about: Read SECURITY.md before reporting a vulnerability in this fork. Do not put exploit details in a public pull request.
+
+  - name: Upstream Odysseus security advisory
     url: https://github.com/odysseus-dev/odysseus/security/advisories/new
-    about: Report vulnerabilities privately via GitHub Security Advisories — never as a public issue. Read SECURITY.md before reporting.
+    about: Upstream route only. Report upstream Odysseus vulnerabilities privately via GitHub Security Advisories.

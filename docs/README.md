@@ -1,0 +1,67 @@
+# Odysseus-Theseus documentation
+
+This is the repository-wide guide to setup, operation, configuration, contribution, engineering, and history. Start from the task you have. The root [README](../README.md) remains the getting-started page for running the app and for the split between delivered work and the roadmap.
+
+Theseus is the fork [Lodactio/odysseus-theseus](https://github.com/Lodactio/odysseus-theseus). Its integration branch is `dev`. Upstream Odysseus is [odysseus-dev/odysseus](https://github.com/odysseus-dev/odysseus).
+
+## Setup
+
+| Task | Where to read |
+| --- | --- |
+| Clone, configure `.env`, and start with Docker | [Root README: Quick Start](../README.md#quick-start) |
+| Full install, native, GPU, HTTPS, and troubleshooting notes | [Setup guide](../website/setup.md) |
+| Container credentials, upgrades, and recovery | [Container startup](container-startup.md) |
+| Backups | [Backup and restore](../website/backup-restore.md) |
+
+Docker Compose on this fork publishes the web UI on host port `7011` by default. Build locally: this repository does not publish a Theseus image yet. The compose files still default to the upstream image unless `ODYSSEUS_IMAGE` is set, as the root README describes.
+
+## Operation and configuration
+
+| Task | Where to read |
+| --- | --- |
+| Theseus settings: model limits, timeouts, retries, MCP, tool approval | [Theseus settings](theseus/CONFIGURATION.md) |
+| Deployment `.env` values | [Setup guide: Configuration](../website/setup.md#configuration) |
+| Every `ODYSSEUS_*` variable and its default | [Configuration reference](../website/configuration-reference.md) |
+| Security defaults for a network-accessible install | [Security notes](../website/setup.md#security-notes), [SECURITY.md](../SECURITY.md), [THREAT_MODEL.md](../THREAT_MODEL.md) |
+
+## Shipped work and active plans
+
+Keep one maintained source for each of these questions:
+
+| Question | Maintained source |
+| --- | --- |
+| What has Theseus already delivered? | [Theseus progress](theseus/PROGRESS.md) and [Differences from upstream Odysseus](../README.md#differences-from-upstream-odysseus) |
+| Where is Theseus going? | [Theseus execution plan](theseus/EXECUTION_PLAN.md) |
+| What is upstream Odysseus asking for? | [ROADMAP.md](../ROADMAP.md) (upstream help-wanted; not the Theseus plan) |
+
+The execution plan describes intended architecture. It is not a claim that the work has landed. Confirm delivery in the progress record and in merged pull requests on `dev`.
+
+## Contribution
+
+Theseus changes go to `dev` of [Lodactio/odysseus-theseus](https://github.com/Lodactio/odysseus-theseus). Follow [CONTRIBUTING.md](../CONTRIBUTING.md) for the fork workflow first.
+
+GitHub Issues and Discussions are currently disabled on this fork. Pull requests are enabled. Search [existing Theseus pull requests](https://github.com/Lodactio/odysseus-theseus/pulls) before starting work.
+
+Changes meant for upstream Odysseus belong on [odysseus-dev/odysseus](https://github.com/odysseus-dev/odysseus), including modularization coordinated through upstream issue [#4071](https://github.com/odysseus-dev/odysseus/issues/4071). Those routes are labeled as upstream contributions in the contributing guide.
+
+Agent and project rules: [AGENTS.md](../AGENTS.md).
+
+## Engineering
+
+Theseus engineering detail lives in the [Theseus knowledge base](theseus/README.md): architecture, configuration, decisions, rules, research, and validation.
+
+Inherited component notes, specs, and maintainer pages remain in their current locations until a later documentation stage reconciles or moves them. The [maintainer handbook](maintainers/README.md) is inherited upstream governance; read the provenance notice at the top of that handbook before treating a named role or issue workflow as Theseus process.
+
+Path-scoped engineering rules: [docs/theseus/rules/](theseus/rules/INDEX.md). Find the rules for files you are about to change with `python scripts/rules_for.py <paths>`.
+
+## History
+
+| Record | What it is |
+| --- | --- |
+| [plans/](../plans/README.md) | Inherited upstream plans, still at the repository root. Not current Theseus assignments. |
+| [ROADMAP.md](../ROADMAP.md) | Inherited upstream help-wanted roadmap. |
+| [Theseus research](theseus/research/) | Dated research. A recommendation is not adopted work unless a decision or merged change says so. |
+| [Theseus validation](theseus/validation/) | Baselines and evidence reports. |
+| [Documentation refactor plan](theseus/DOCUMENTATION_REFACTOR_PLAN.md) | The maintenance sequence for indexing, repairing, and later moving documentation. |
+
+When two documents disagree, prefer current source, tests, and merged `dev` history; then Theseus pages under `docs/theseus/`; then labeled historical or upstream material. Record an unresolved conflict instead of treating an inherited plan or an intended milestone as shipped behavior.

@@ -1,3 +1,5 @@
+> **Inherited upstream guidance.** See the notice on the [maintainer handbook](README.md).
+
 # Practical PR review playbook
 
 Use this as a **repeatable review method**, not as an extra organizational approval ladder. The binding minimums remain in [changes and review](changes-and-review.md): ordinary maintainer changes may be self-merged, external PRs require maintainer review, and high-risk work requires at least one independent qualified maintainer review.

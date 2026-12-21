@@ -4,21 +4,23 @@
 
 ## Target branch
 
-- [ ] This PR targets the correct integration branch: **`lab`** in the private maintainer-preview repository, or **`dev`** in the public repository. `main` remains release-curated.
+- [ ] This PR targets **`dev`** of **Lodactio/odysseus-theseus**. Theseus work lands in this repository. Upstream Odysseus contributions go to [odysseus-dev/odysseus](https://github.com/odysseus-dev/odysseus), not here.
+
+<!-- Inherited note: the previous template also mentioned **`lab`** in a private upstream maintainer-preview repository. That route is not the Theseus workflow. -->
 
 ## Linked Issue
 
-<!-- Public-repository PRs must link an issue:
-     Fixes #NNN  |  Part of #NNN  |  Closes #NNN
+<!-- GitHub Issues are currently disabled on Lodactio/odysseus-theseus.
+     Link related Theseus work with a pull request number, for example:
+     Part of #46
 
-     Private maintainer-preview PRs may instead use:
-     N/A — maintainer integration work
+     Upstream Odysseus issues belong on odysseus-dev/odysseus, for example
+     upstream modularization tracker #4071. Label those as upstream.
 
-     New features: the linked issue carries `product: approved` or
-     `product: maintainer decision` (docs/maintainers/product-and-features.md).
+     The inherited description checker still looks for a #NNN reference.
 -->
 
-Fixes #
+Part of #
 
 ## Type of Change
 
@@ -31,8 +33,8 @@ Fixes #
 
 ## Checklist
 
-- [ ] I searched [open issues](https://github.com/odysseus-dev/odysseus/issues) and [open PRs](https://github.com/odysseus-dev/odysseus/pulls) — this is not a duplicate.
-- [ ] This PR targets the correct integration branch (`lab` in maintainer-preview; `dev` in the public repository)
+- [ ] I searched [Theseus pull requests](https://github.com/Lodactio/odysseus-theseus/pulls) — this is not a duplicate.
+- [ ] This PR targets `dev` of Lodactio/odysseus-theseus
 - [ ] My changes are limited to the scope described above — no unrelated refactors or whitespace changes mixed in.
 - [ ] I actually ran the app (`docker compose up` or `uvicorn app:app`) and verified the change works end-to-end. Type-checks and unit tests are not enough.
 - [ ] I did not run the app/runtime validation and stated that gap in **How to Test**. Leave this unchecked when the app-run box above is checked.
