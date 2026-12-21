@@ -1,5 +1,7 @@
 # Odysseus SFT Style Contract
 
+> **Historical training record.** This contract governs SFT traces, not the Theseus UI or contributor visual style. Current UI guidance is [docs/theseus/ui/](https://github.com/Lodactio/odysseus-theseus/blob/dev/docs/theseus/ui/README.md). Contributor visual rules are in [CONTRIBUTING.md](https://github.com/Lodactio/odysseus-theseus/blob/dev/CONTRIBUTING.md).
+
 This contract applies after behavioral correctness. A trace that violates it is repaired or excluded before training.
 
 ## User Turns

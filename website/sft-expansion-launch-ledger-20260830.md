@@ -1,5 +1,7 @@
 # SFT Expansion Launch Ledger
 
+> **Historical training record.** This ledger is an upstream SFT expansion receipt published beside the site guides. It is not current Theseus operating guidance.
+
 ## Immutable Inputs
 
 - Approved seed manifest: `tmp/sft_expansion_20260830/frozen_v1/seed_manifest.json`

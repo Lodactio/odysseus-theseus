@@ -1,6 +1,6 @@
 # Search
 
-Last updated: dev@86b886c | 2026-10-15
+Last updated: dev@3d3e668 | 2026-12-21
 
 ## Scope
 

@@ -1,4 +1,4 @@
-> **Inherited upstream guidance.** See the notice on the [maintainer handbook](README.md).
+> **Inherited upstream guidance.** See the notice on the [maintainer handbook](README.md). Mentions of `main` describe the inherited workflow file and upstream release branch; this fork currently has no `main` branch.
 
 # Native test merge gate
 

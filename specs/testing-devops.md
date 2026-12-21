@@ -1,6 +1,6 @@
 # Testing And Devops
 
-Last updated: dev@c74f475 | 2026-10-15
+Last updated: dev@3d3e668 | 2026-12-21
 
 ## Scope
 
@@ -93,7 +93,7 @@ docker compose logs --tail=120 odysseus
 
 Compose variants forward `ODYSSEUS_TTS_CACHE_MAX_BYTES`, defaulting in the service to 500 MiB, and run the mounted `scripts/migrate_searxng_settings.py` helper so retained SearXNG YAML gains default inheritance without replacement. The helper preserves file metadata and formatting where possible and writes atomically; migration failure is non-fatal to the wrapper command. MCP OAuth callback setup follows `OAUTH_REDIRECT_BASE_URL`, `APP_PUBLIC_URL`, or the launcher/bind `APP_PORT`, so externally remapped deployments should set a public base explicitly.
 
-`Dockerfile` builds a Python 3.14.10 slim image with Node/npm, tmux, OpenSSH client, git/cmake, SHA-256-verified Docker CLI `29.10.1`, `gosu`, `libmagic1`, the image-only `python-magic` wrapper, a pre-created `odysseus` (`1000:1000`) account for direct `--user 1000:1000` opt-in, and an IPv4/IPv6 proxy-bypassing `HEALTHCHECK` targeting `/api/health`.
+`Dockerfile` builds a Python 3.14.10 slim image with Node/npm, tmux, OpenSSH client, git/cmake, SHA-256-verified Docker CLI `29.10.2`, `gosu`, `libmagic1`, the image-only `python-magic` wrapper, a pre-created `odysseus` (`1000:1000`) account for direct `--user 1000:1000` opt-in, and an IPv4/IPv6 proxy-bypassing `HEALTHCHECK` targeting `/api/health`.
 
 `docker/entrypoint.sh` validates positive `PUID`/`PGID`, maps the service account without a home traversal, and uses `docker/repair_ownership.py` to align only fixed directory roots. The helper uses descriptor mount IDs and never walks persistent contents. The service runs setup and the server under the non-root identity. Setup failure stops startup. See the [container startup guide](../docs/container-startup.md) for ownership, migration, credentials and recovery. The explicit host Docker socket overlay grants access to the host daemon.
 
@@ -174,7 +174,7 @@ Issue description checks:
 - update a bot comment and swap status labels;
 - remove the workflow-owned review label when an issue closes so closed issues do not retain stale readiness state.
 
-Security metadata includes container Trivy SARIF upload, Dockerfile lint, dependency review, secret scan, workflow security linting, GitHub default-setup CodeQL, Dependabot metadata, and hardened PR/issue description checks that avoid unsafe head-branch execution. `website/security-ci.md` documents CodeQL as a dynamic GitHub default-setup workflow; the repo should not add a checked-in CodeQL workflow while that default setup is active.
+Security metadata includes container Trivy SARIF upload, Dockerfile lint, dependency review, secret scan, workflow security linting, checked-in CodeQL advanced setup in `.github/workflows/codeql.yml`, Dependabot metadata, and hardened PR/issue description checks that avoid unsafe head-branch execution. `website/security-ci.md` documents that checked-in CodeQL workflow and says GitHub Default setup must stay disabled. On this fork, `.github/workflows/dependency-review.yml` runs the blocking dependency-review job only when `github.repository == 'odysseus-dev/odysseus'`.
 
 `scripts/pr_blocker_audit.py` is a read-only maintainer/contributor triage helper documented in `website/pr-blocker-audit.md`. It can fetch or ingest open PR metadata, estimate hot files and possible duplicate groups, and emit Markdown, JSON, or terminal reports. Its duplicate/blocker output is advisory, not an authority that a PR is blocked.
 

@@ -1,5 +1,7 @@
 # Odysseus frontend architecture handbook
 
+> **Theseus standing (2026-12-21, `dev` `3d3e6680`).** Notes decomposition is present on this fork: `frontend/src/features/notes/` and `static/js/features/notes/` each contain 54 modules, and `static/js/notes.js` is a five-line facade. Current module lists are in [notes-module-inventory.md](notes-module-inventory.md). There is no `frontend/src/app/` directory; treat that layout sentence below as a target rule. The inherited status paragraph that follows is historical.
+
 Status: F1 merged in PR #6701. The complete Notes reference is implemented as an
 unpublished review diff on `refactor/notes-reference-decomposition`. Read its
 [case study](notes-case-study.md), [module inventory](notes-module-inventory.md)

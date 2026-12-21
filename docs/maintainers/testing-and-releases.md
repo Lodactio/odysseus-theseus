@@ -1,4 +1,4 @@
-> **Inherited upstream guidance.** This fork integrates on `dev` and currently has no `main` branch. See [CONTRIBUTING.md](../../CONTRIBUTING.md).
+> **Inherited upstream guidance.** This fork integrates on `dev` and currently has no `main` branch. The release checklist below that promotes `dev` to `main` is upstream Odysseus process. See [CONTRIBUTING.md](../../CONTRIBUTING.md).
 
 # Testing and releases
 

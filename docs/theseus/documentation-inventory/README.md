@@ -2,9 +2,10 @@
 
 **Stage 1 reviewed commit:** `e8f0bc964807f7d6ceea473c93ec4496b30bdda3` on `dev`  
 **Stage 3 reviewed commit:** `9ad605414aed18fa3d5dcff1e86a19b289fab3a7` on `dev`  
+**Stage 4 reviewed commit:** `3d3e66802e035fda1d8b8cfefcf1538f22b1c8e0` on `dev`  
 **Fork base:** `0c0309a147b96bdae32bd158464147be22be5c75`  
 **Upstream comparison:** `odysseus-dev/odysseus` `dev` at `dd598be210ae1a919c84af3dfefbc12ddb60dd40` and `main` at `9d0d3720f4ca181d87bef94da826d730acc6d483`  
-**Scope:** Stage 1 created this inventory. Stage 3 updates the inherited-plan rows, archive destinations, and tools-hardening standing. This inventory changes no product behavior.
+**Scope:** Stage 1 created this inventory. Stage 3 updates the inherited-plan rows, archive destinations, and tools-hardening standing. Stage 4 reconciles remaining topics in place and records verified standing. This inventory changes no product behavior.
 
 A reader can filter the tables for misleading entry points, unresolved claims, and path-constrained files. Later stages should update these rows in the same pull request that repairs or moves a document.
 
@@ -52,19 +53,19 @@ Standing is conservative. Inherited operating guides and specs that were not rev
 
 | Measure | Count |
 | --- | ---: |
-| Tracked files inspected | 4,145 |
-| Documentation rows in `documents.tsv` | 287 |
-| Of which Markdown | 272 |
+| Tracked files inspected | 4,153 |
+| Documentation rows in `documents.tsv` | 295 |
+| Of which Markdown | 276 |
 | Runtime / generated / license / fixture / evidence rows | 225 |
 | Exclusion patterns | 21 |
-| Origin `upstream` / `Theseus` / `mixed` | 166 / 106 / 15 |
-| Status `unverified` / `current` / `historical` / `partly current` | 121 / 95 / 45 / 26 |
-| Misleading entry points (`misleading_entry=yes`) | 26 |
-| Unresolved claims (`unresolved_claim=yes`) | 189 |
-| Path or inbound dependencies (`path_dependency=yes`) | 113 |
-| Files moved in this stage | 0 |
+| Origin `upstream` / `Theseus` / `mixed` | 142 / 114 / 39 |
+| Status `unverified` / `current` / `historical` / `partly current` | 86 / 125 / 50 / 34 |
+| Misleading entry points (`misleading_entry=yes`) | 1 |
+| Unresolved claims (`unresolved_claim=yes`) | 165 |
+| Path or inbound dependencies (`path_dependency=yes`) | 124 |
+| Files moved in Stage 4 | 0 |
 
-Coverage dispositions for the 4,145 tracked paths: 3,544 source, 284 inventoried documents, 119 runtime prompts, 49 config, 39 binary, 31 vendored, 18 fixtures, 17 licenses, 16 evidence artifacts, 12 runtime skills, 7 research data files, 5 dependency pins, 2 generated documents, 2 validation scripts.
+Stage 4 counts above replace the Stage 1 snapshot. Coverage dispositions for the 4,153 tracked paths: 3,544 source, 292 inventoried documents, 119 runtime prompts, 49 config, 39 binary, 31 vendored, 18 fixtures, 17 licenses, 16 evidence artifacts, 12 runtime skills, 7 research data files, 5 dependency pins, 2 generated documents, 2 validation scripts. `documents.tsv` also inventories a few generated or evidence paths whose coverage disposition is not `inventoried_document`.
 
 ## How to filter
 
@@ -109,7 +110,9 @@ Root documentation and policy: `README.md`, `CONTRIBUTING.md`, `ROADMAP.md`, `AG
 
 ### Misleading entry points
 
-These files can send a Theseus reader to upstream Odysseus or present inherited work as current Theseus direction:
+Stage 1 findings are retained below as history. Stage 2–4 repaired or labeled those entry points. After Stage 4, the remaining `misleading_entry=yes` row is the generated `tests/OVERSIZED_TEST_SPLIT_PLAN.md`, which Stage 4 left unedited.
+
+Stage 1 list:
 
 - `CONTRIBUTING.md` clones `odysseus-dev/odysseus` and routes modularization to upstream issue #4071.
 - `ROADMAP.md` is the upstream help-wanted plan. The root README already points Theseus direction at `docs/theseus/EXECUTION_PLAN.md`, then cites `ROADMAP.md` as upstream direction.
@@ -123,7 +126,9 @@ These files can send a Theseus reader to upstream Odysseus or present inherited 
 
 ### Unresolved claims
 
-Stage 1 does not rewrite these claims. They need Stage 2–4 verification:
+Stage 1 did not rewrite these claims. Stage 4 repaired the setup, CodeQL, prompt-pilot, Notes-status, and threat-model items that were actively misleading. Remaining unresolved claims stay visible in `documents.tsv` with a next verification step.
+
+Stage 1 list:
 
 - Most `specs/` files still say `Last updated: dev@c74f475 | 2026-10-15` or earlier. Only `specs/calendar-tasks-notes.md` and `specs/email-contacts.md` were refreshed on Theseus to `a3d3b7e`.
 - `THREAT_MODEL.md` is unchanged on Theseus since the fork, but current upstream `dev` has later Harness V2 text. Theseus tool-approval behavior also needs a fresh comparison.
@@ -176,6 +181,27 @@ Reviewed `dev` at `9ad605414aed18fa3d5dcff1e86a19b289fab3a7`. The four inherited
 
 Stage 1 `coverage.tsv` listed 4,145 tracked paths at `e8f0bc96`. Stage 2 later added `docs/README.md`, `plans/README.md`, and this inventory directory. Stage 3 updates coverage for the moved plan paths and the new archive files. A full recensus of every Stage 2 addition remains available for Stage 4 if a later pass needs a fresh whole-tree snapshot.
 
+## Stage 4 update
+
+Reviewed `dev` at `3d3e66802e035fda1d8b8cfefcf1538f22b1c8e0`. Stage 4 reconciled remaining documentation by topic and moved no files. Path-constrained website, specs, GitHub, generated, and test-pinned documents stayed in place.
+
+Verified or repaired in this stage:
+
+- Setup ports, Python floor, Compose image default, OAuth fallback, and Theseus settings links.
+- Contributor reporting text that still assumed Theseus issues were open.
+- CodeQL advanced setup, Docker CLI `29.10.2`, and fork-specific security-CI notes.
+- Prompt-pilot standing after PRs #35–#44, execution-plan status, and architecture later-merge anchors.
+- Notes module inventory, frontend source/deployment notices, and inherited harness/SFT/maintainer provenance.
+
+Left unverified, with a next step in `documents.tsv`:
+
+- Most October 2026 SHA-pinned subsystem and provider specs.
+- Several inherited recovery and component guides that were not fully re-read.
+- Photo-editor archived plans, which still need an item-by-item reconciliation like the tools-hardening record.
+- Live GitHub branch-protection settings and whether a Theseus GHCR package later appears.
+
+`coverage.tsv` now lists all 4,153 tracked paths, including Stage 2 additions that Stage 3 left uncensused.
+
 ## Exit check
 
-Every tracked path at `e8f0bc96` has a `coverage.tsv` disposition. Every documentation candidate has a `documents.tsv` row. Runtime prompts, skills, licenses, generated pages, vendored files, fixtures, and evidence artifacts are listed separately. Exclusion patterns record why the remaining source, config, and binary trees are out of prose scope. Reviewers can filter misleading entry points, unresolved claims, and path dependencies. Stage 1 moved zero files. Stage 3 updates the inherited-plan rows and destinations after the archive move.
+Every tracked path at the Stage 4 reviewed commit has a `coverage.tsv` disposition. Every documentation candidate has a `documents.tsv` row. Runtime prompts, skills, licenses, generated pages, vendored files, fixtures, and evidence artifacts are listed separately. Reviewers can filter misleading entry points, unresolved claims, and path dependencies. Stage 4 moved zero files. Each maintained topic has a primary guide in [docs/README.md](../../README.md). Remaining uncertainty stays in the inventory with a concrete next verification step.

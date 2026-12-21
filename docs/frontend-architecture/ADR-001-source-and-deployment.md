@@ -1,5 +1,7 @@
 # ADR 001: Feature-first native ESM with controlled deployment output
 
+> **Theseus standing (2026-12-21, `dev` `3d3e6680`).** The publication contract below is in force: `frontend/modules.json` maps 145 `frontend/src/` modules into `static/js/`, and `python scripts/build_frontend.py --check` is the parity gate. Notes and Documents graphs are published. There is still no `frontend/src/app/` directory. The original F1 status line follows.
+
 Date: 2026-10-13. Status: implemented F1 proof, proposed for maintainer adoption.
 Baseline: official `upstream/dev` at `8feb50e89468235cd3e0986da80edbd3acaf2c40`.
 Scope: source ownership and distribution foundation. Notes implementation is deferred.

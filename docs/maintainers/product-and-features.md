@@ -1,4 +1,4 @@
-> **Inherited upstream governance.** The Product Owner named below is the upstream Odysseus Product Owner. Theseus contribution destinations are in [CONTRIBUTING.md](../../CONTRIBUTING.md).
+> **Inherited upstream governance.** The Product Owner named below is the upstream Odysseus Product Owner. The Feature Request issue workflow is upstream process; GitHub Issues are currently disabled on this fork. Theseus contribution destinations are in [CONTRIBUTING.md](../../CONTRIBUTING.md).
 
 # Product and feature proposals
 

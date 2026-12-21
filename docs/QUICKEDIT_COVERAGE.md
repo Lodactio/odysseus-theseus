@@ -1,5 +1,7 @@
 # Quick Edit Coverage Audit
 
+> **Historical audit.** This snapshot was built against PhotoCraft build **0.20.44** and the commits named below. It is not current Theseus coverage truth. Current editor-agent contracts are in [EDITOR_AGENT_API.md](EDITOR_AGENT_API.md) and `routes/editor_agent_routes.py`.
+
 Audit of how much of the PhotoCraft editor is reachable through **Quick Edit**
 (the natural-language editor agent). Built against build **0.20.44** (HARNESS
 bridge fan-out fix `4dd11826`) and client commit `e78b5a96`.
