@@ -647,7 +647,7 @@ FUNCTION_TOOL_SCHEMAS = [
         "type": "function",
         "function": {
             "name": "todowrite",
-            "description": "Create and maintain a structured task list for the current coding session. Use during multi-step implementation/debug/refactor work and keep statuses current.",
+            "description": "Replace the entire checklist for this coding session. Keep at most one item in_progress. This does not schedule work.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -1008,7 +1008,7 @@ FUNCTION_TOOL_SCHEMAS = [
         "type": "function",
         "function": {
             "name": "manage_tasks",
-            "description": "Manage scheduled/automated tasks: list, create, edit, delete, pause, resume, or run tasks. Use this for ANY recurring/scheduled request ('every morning…', 'each day at 7:30', 'daily summarize…') and for explicit one-off future retry requests ('try again in 15 minutes') — create a task rather than claiming the current agent can sleep. Task types: llm (AI runs a prompt), research (runs the deep-research pipeline on a question), or action (built-in automation). Triggers can be time-based or event-based.",
+            "description": "Schedule recurring automations or explicit future retries. List to resolve the exact task_id before changing or running an existing task. A successful run triggers work without confirming completion.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -1054,7 +1054,7 @@ FUNCTION_TOOL_SCHEMAS = [
         "type": "function",
         "function": {
             "name": "manage_calendar",
-            "description": "Manage calendar events: list events in a date range, create, update, delete. Each event can carry a tag/category (event_type) and importance level. Resolve relative dates like today/tomorrow against the 'Current date and time' system context, then pass ISO 8601 datetimes in the user's local wall time; for all-day events set all_day=true and pass YYYY-MM-DD. If a create/update request lacks a required date, time, or target event, call ask_user once instead of guessing. For update_event, only pass event_type/tag/category/type when the user explicitly asks to tag, retag, categorize, or clear the event tag; otherwise omit it so manually tagged events keep their existing tag. For event reminders/alarms, pass reminder_minutes; the tool creates the Odysseus note reminder, so do not also call manage_notes for the same reminder. Do not set rrule for single-occurrence requests such as 'next Wednesday only'; use rrule only when the user explicitly wants recurrence.",
+            "description": "List calendars or events, create events, or update/delete by UID. Use local ISO times unless a zone is specified. Clarify ambiguous targets before writing. Set reminder_minutes on the event itself and preserve tags unless asked to change them.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -1066,19 +1066,19 @@ FUNCTION_TOOL_SCHEMAS = [
                     "local_end": {"type": "object", "description": "End date and clock time in the same timezone as local_start. Alternative to dtend.", "properties": {"date": {"type": "string", "description": "YYYY-MM-DD"}, "time": {"type": "string", "description": "HH:MM or HH:MM:SS; omit for all_day=true"}}, "required": ["date"]},
                     "timezone": {"type": "string", "description": "For timed create/update: stated timezone, e.g. UTC, +05:30, or Europe/Paris. Pass dtstart/dtend in that zone's original clock time; the backend converts. Omit for user-local time or all-day dates."},
                     "dtstart": {"type": "string", "description": "Start ISO datetime, or YYYY-MM-DD if all_day"},
-                    "dtend": {"type": "string", "description": "End ISO datetime; defaults to +1h (or +1 day for all_day)"},
+                    "dtend": {"type": "string", "description": "End ISO datetime. On create, defaults to +1h or +1 day for all_day. Moving an event without dtend preserves its existing positive duration."},
                     "all_day": {"type": "boolean", "description": "Whether this is an all-day event"},
                     "description": {"type": "string", "description": "Event description / notes"},
                     "location": {"type": "string", "description": "Event location"},
                     "uid": {"type": "string", "description": "Event UID (for update/delete)"},
-                    "calendar_href": {"type": "string", "description": "Specific calendar URL (optional; defaults to first calendar)"},
+                    "calendar_href": {"type": "string", "description": "For create_event, use an ID or name from list_calendars. Missing or unmatched values use the default calendar."},
                     "calendar": {"type": "string", "description": "Filter list_events by calendar name or href"},
                     "start": {"type": "string", "description": "list_events range start (ISO datetime). Use this for month/week requests after resolving the date range; pass start and end in the same call. Prefer start; backend also accepts start_time, start_date, range_start, from, dtstart, since."},
                     "end": {"type": "string", "description": "list_events range end (ISO datetime). Use this for month/week requests after resolving the date range; defaults to +14 days only when no range is requested. Prefer end; backend also accepts end_time, end_date, range_end, to, dtend, until."},
                     "query": {"type": "string", "description": "Optional text filter for list_events. Use with explicit start/end when verifying whether a named event is present or absent; do not pass query by itself."},
                     "event_type": {"type": "string", "description": "Tag / category for the event. Common values: work, personal, health, travel, meal, social, admin, other. Aliases accepted: tag, category, type. For update_event, omit this unless the user explicitly asks to tag, retag, categorize, or clear the tag; omitting preserves manual tags."},
                     "importance": {"type": "string", "enum": ["low", "normal", "high", "critical"], "description": "Priority level (defaults to 'normal')"},
-                    "reminder_minutes": {"type": "integer", "description": "For create_event/update_event: create or replace the Odysseus reminder this many minutes before the event, e.g. 5 for 'reminder 5 min before'. For update_event, use reminder='off' to remove the reminder."},
+                    "reminder_minutes": {"type": "integer", "description": "Event alarm lead time in minutes. For example, use 5 for five minutes before the event. On update, 0 removes the alarm."},
                     "rrule": {"type": "string", "description": "Recurrence rule in iCalendar RRULE format, e.g. 'FREQ=WEEKLY;BYDAY=MO' for weekly on Monday, 'FREQ=MONTHLY;BYMONTHDAY=1' for the first day of each month, 'FREQ=MONTHLY;BYDAY=1MO,-1MO' for the first and last Monday of each month, 'FREQ=MONTHLY;BYDAY=2TH' for the second Thursday of each month, or 'FREQ=MONTHLY;BYDAY=-1SU' for the last Sunday of each month. Use with create_event or update_event. For update_event, pass an explicit empty string to remove recurrence and make the event single-occurrence."}
                 },
                 "required": ["action"]
@@ -1089,14 +1089,14 @@ FUNCTION_TOOL_SCHEMAS = [
         "type": "function",
         "function": {
             "name": "manage_notes",
-            "description": "Saved notes/checklists only; no tools for word definitions like musical note or pinned; tagged/archive lists use action=list+label/archived; archive uses update. Use get (alias view) only with an explicit note id when you need the full body; it lists checklist items as `[x] i: text` with the index toggle_item takes. Search is only for saved-note title/topic lookup. IMPORTANT: For to-do lists / checklists, set note_type='checklist' and pass the items as the `checklist_items` array — do NOT serialize them into `content` as plain text. For freeform notes, use note_type='note' and put the body in `content`. `due_date` accepts natural language like 'tomorrow at 9am' (parsed in the user's timezone) and fires a notification — do not also create a calendar event for the same reminder. Delete only when the user explicitly says delete; delete moves the note to the Trash, and restore (with its id) brings it back. To change part of a long note without resending it: append adds `content` at the end; replace_text swaps an exact `find` string (must match once) for `replace`; section_edit replaces, appends to or deletes (`mode`) the body under a Markdown `heading` from the outline get/view shows. These keep existing checklist items as they are.",
+            "description": "Manage notes, todos and one-off reminders. Use add for new notes, update with the returned id for edits. View before changing a checklist. Set due_date for reminders. Delete only on explicit request. Restore by id.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "action": {"type": "string",
                                "enum": ["list", "search", "view", "add", "update", "append", "replace_text", "section_edit", "delete", "restore", "toggle_item", "get"],
                                "description": "The action to perform. list and get show who a note is shared with; sharing itself is changed by the user in the Notes window, not by this tool"},
-                    "id": {"type": "string", "description": "Note id (for get/update/delete/restore/toggle_item); 8-char prefix is fine"},
+                    "id": {"type": "string", "description": "Copy the full note id from the result for view, update, delete, restore or toggle_item."},
                     "note_id": {"type": "string", "description": "Alias for id; accepted for view/update/delete/toggle_item when the model emits note_id"},
                     "query": {"type": "string", "description": "Search text for action='search'"},
                     "title": {"type": "string", "description": "Note title (for add/update, or exact-title delete when no id is available)"},
@@ -1110,7 +1110,7 @@ FUNCTION_TOOL_SCHEMAS = [
                                                       "done": {"type": "boolean", "description": "Whether the item is checked off"}
                                                   },
                                                   "required": ["text"]},
-                                        "description": "Checklist items for note_type='checklist'. Each item is {text, done}. REQUIRED for checklists — leaving this empty produces a blank note."},
+                                        "description": "Checklist items for note_type='checklist'. Each item is {text, done}. Required to create a checklist. On update this replaces the whole checklist, including done states. An empty array clears it."},
                     "color": {"type": "string", "description": "Optional color label (e.g. 'yellow', 'blue', 'green')"},
                     "label": {"type": "string", "description": "Optional category label (also used as a list filter)"},
                     "pinned": {"type": "boolean", "description": "Pin the note to the top"},

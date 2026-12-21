@@ -39,6 +39,7 @@ assets/branding/
 /reports/
 /research_data/
 tasks/
+!resources/prompts/tasks/
 _scratch/
 compound.config.json
 search_analytics.json

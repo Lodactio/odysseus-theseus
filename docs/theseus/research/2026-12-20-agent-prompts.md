@@ -99,6 +99,21 @@ The five native descriptions fell from 1,800 to 720 UTF-8 bytes. All 93 paramete
 
 Structural grade A for the migrated modules. Operational grade B pending live model evaluation. No provider token or cache measurements.
 
+## Notes, calendar and task migration
+
+Baseline at `994337c`. The [shared rules](../../../resources/prompts/organizer/) cover local time, ambiguous targets and confirmation. Full, compact and minimal native paths include the relevant tool guidance only when that tool is available. The schema-free notes model retains a separate short prompt. Its recent results remain guarded user context.
+
+| Path | Finding and correction | Exercised behavior |
+| --- | --- | --- |
+| [Notes](../../../resources/prompts/notes/) | The example used `items`. The handler expects `checklist_items`. Use a full returned ID and a fresh revision before toggling. | [Checklist creation and stale edits](../../../tests/test_prompts_notes.py) |
+| [Calendar](../../../resources/prompts/calendar/) | The old text claimed alarms were routed through Notes. Set or clear the alarm on the event itself. Check the destination and distinguish a recurring series from one occurrence. | [Date ranges, alarm removal and post-write checks](../../../tests/test_prompts_calendar.py) |
+| [Tasks](../../../resources/prompts/tasks/) | Separate scheduled work from session checklists. A queued run confirms submission only. The Qwen follow-up parser could take `Backup` from `Digest (Backup)` as an ID. Prefer one structured row and reject ambiguous legacy text. | [Scheduled creation, identity and checklist replacement](../../../tests/test_prompts_tasks.py) |
+| [Agent loop](../../../src/agent_loop.py) | The shared block previously recommended unavailable sibling tools. Select each rule separately. Keep existing model-specific candidate selection, including the Qwen router's task path for generic reminders. | [Filtering and hostile event text](../../../tests/test_prompts_organizer.py) |
+
+The four native descriptions total 773 UTF-8 bytes, down from 2,889. This excludes parameter help, examples and routing text. All 93 validation contracts are unchanged. Loop scanner findings fell from 37 to 36. The prompt assets under `resources/prompts/tasks/` have an explicit exception to the runtime task directory exclusions.
+
+Structural grade A for the nine modules. Operational grade B pending live model and external calendar sync trials. No provider token or cache measurements.
+
 ## Next pass
 
-Trace notes, calendar and tasks through date interpretation, target selection and confirmation of changes.
+Trace saved memory, skill discovery and teacher escalation through retrieval, approval, output validation and persistence. Check that an empty or malformed response preserves existing data.
