@@ -112,9 +112,6 @@ KNOWN_ADJACENCY_SLICES = {
     ('test_document_toolbar_order.py',
      'const _DOCUMENT_TOOLBAR_GROUPS',
      'function _orderDocumentToolbar'),
-    ('test_review_docx_async_identity.py',
-     '  let _docxPreviewRequest = 0;',
-     '  /** Parse CSV'),
 }
 
 

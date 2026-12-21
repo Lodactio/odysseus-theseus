@@ -348,6 +348,8 @@ def test_starttls_downgrade_fails_closed_without_sending_credentials(monkeypatch
 def test_mcp_email_server_enforces_tls_verification(monkeypatch, cert_fixtures, mode):
     import mcp_servers.email_server as mcp_email
 
+    # Local IMAP/SMTP fixtures listen on loopback: opt in the way a LAN deployment does.
+    monkeypatch.setenv("EMAIL_ALLOW_PRIVATE_IPS", "true")
     monkeypatch.delenv("SSL_CERT_FILE", raising=False)
     _, ss_cert, ss_key = cert_fixtures["self_signed"]
 

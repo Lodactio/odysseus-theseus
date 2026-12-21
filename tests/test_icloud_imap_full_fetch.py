@@ -21,6 +21,8 @@ from tests.helpers.fake_imap_server import FakeImapServer, mcp_account_config, s
 @pytest.fixture
 def icloud(monkeypatch, tmp_path):
     server = FakeImapServer(ignore_fetch_items=("RFC822",))
+    # The fake server listens on loopback: opt in the way a LAN deployment does.
+    monkeypatch.setenv("EMAIL_ALLOW_PRIVATE_IPS", "true")
     monkeypatch.setattr(es, "_load_config", lambda account=None: mcp_account_config(server))
     monkeypatch.setattr(es, "_fixture_read_email", lambda *a, **k: None)
     monkeypatch.setattr(es, "_fixture_attachment_source", lambda *a, **k: None)
