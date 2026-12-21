@@ -1,8 +1,13 @@
 """Regression guards for the Rich Text document editor toolset."""
 
+import json
+import shutil
+import subprocess
 from pathlib import Path
 
-from tests.helpers.stylesheets import app_css
+import pytest
+
+from tests.helpers.stylesheets import app_css, stylesheet_link_tags
 from tests.helpers.document_source import document_source, function_body
 
 
@@ -409,20 +414,77 @@ def test_find_and_replace_has_visible_controls_and_keyboard_entry_points():
     assert ".doc-find-action" in STYLE
 
 
+@pytest.mark.skipif(shutil.which("node") is None, reason="node binary not on PATH")
 def test_rich_find_replace_preserves_structure_and_uses_native_undo_commands():
-    replace_section = DOC_JS.split("function _replaceAllLiteral", 1)[1].split(
-        "function _doFind", 1
-    )[0]
+    """Replace-all on a rich document keeps block structure and native undo."""
+    script = r"""
+      import { chromium } from 'playwright';
+      const browser = await chromium.launch({ headless: true });
+      const page = await browser.newPage({ viewport: { width: 900, height: 700 } });
+      await page.goto(`${process.env.ODYSSEUS_TEST_STATIC_ORIGIN}/static/js/documentOutline.js`);
+      await page.setContent('__ODY_STYLESHEETS__<div id="toast"></div><div id="chat-container"></div><div id="sidebar"></div>');
+      await page.evaluate(async () => {
+        const mod = await import('/static/js/document.js?v=rich-find-replace-behavior');
+        mod.init('/api');
+        mod.injectFreshDoc({
+          id: 'rt-find-replace',
+          title: 'RT',
+          language: 'richtext',
+          current_content: '<h1>Beta</h1><p>beta body</p><ul><li>beta item</li></ul>',
+          version_count: 1,
+        });
+        await new Promise(resolve => setTimeout(resolve, 450));
+        document.querySelector('#doc-email-richbody').focus();
+      });
 
-    assert "function _replaceFindCurrent()" in replace_section
-    assert "document.execCommand('insertText'" in replace_section
-    assert "function _replaceFindAll()" in replace_section
-    # Behavior (block structure, undo) is covered in Chromium by
-    # tests/test_document_visual_editor.py::test_visual_lifecycle_switching_history_preview_and_find_replace.
-    assert "[...ranges].reverse()" in replace_section
-    assert "document.execCommand('insertHTML', false, clone.innerHTML)" not in replace_section
-    assert "_syncEmailRichbody(rich)" in replace_section
-    assert "_scheduleEmailRichbodySave()" in replace_section
+      await page.keyboard.press('Control+h');
+      await page.locator('#doc-find-input').fill('beta');
+      await page.locator('#doc-replace-input').fill('gamma');
+      await page.evaluate(() => {
+        const original = document.execCommand.bind(document);
+        window.__cmds = [];
+        document.execCommand = (command, ui, value) => {
+          window.__cmds.push(command);
+          return original(command, ui, value);
+        };
+      });
+      await page.locator('#doc-replace-all').click();
+      const after = await page.evaluate(() => {
+        const rich = document.getElementById('doc-email-richbody');
+        return {
+          html: rich.innerHTML,
+          commands: window.__cmds,
+          tags: [...rich.children].map(child => child.tagName),
+          heading: rich.querySelector('h1')?.textContent,
+          paragraph: rich.querySelector('p')?.textContent,
+          item: rich.querySelector('li')?.textContent,
+        };
+      });
+      await page.locator('#doc-email-richbody').focus();
+      for (let i = 0; i < 3; i++) await page.keyboard.press('Control+z');
+      const undone = await page.evaluate(() => document.getElementById('doc-email-richbody').innerHTML);
+      console.log(JSON.stringify({ after, undone }));
+      await browser.close();
+    """
+    script = script.replace("__ODY_STYLESHEETS__", stylesheet_link_tags())
+    result = subprocess.run(
+        ["node", "--input-type=module", "-e", script],
+        cwd=ROOT,
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=90,
+    )
+    assert result.returncode == 0, result.stderr or result.stdout
+    data = json.loads(result.stdout.strip().splitlines()[-1])
+    after = data["after"]
+    assert after["commands"] == ["insertText", "insertText", "insertText"]
+    assert after["tags"] == ["H1", "P", "UL"]
+    assert after["heading"] == "gamma"
+    assert after["paragraph"] == "gamma body"
+    assert after["item"] == "gamma item"
+    assert after["html"] == "<h1>gamma</h1><p>gamma body</p><ul><li>gamma item</li></ul>"
+    assert data["undone"] == "<h1>Beta</h1><p>beta body</p><ul><li>beta item</li></ul>"
 
 
 def test_source_find_replace_uses_literal_matching_and_shared_undo_path():
