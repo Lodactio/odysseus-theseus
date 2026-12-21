@@ -447,6 +447,12 @@ class _FakeBrowserMcp:
 def test_raw_browser_mcp_is_hidden_when_private_browser_is_available() -> None:
     from src.agent_loop import _build_system_prompt
 
+    native_names = {
+        schema.get("function", {}).get("name")
+        for schema in FUNCTION_TOOL_SCHEMAS
+    }
+    assert "private_browser" in native_names
+
     messages, schemas = _build_system_prompt(
         [{"role": "user", "content": "open https://example.com and take a screenshot"}],
         "gpt-5.5",
@@ -467,9 +473,32 @@ def test_raw_browser_mcp_is_hidden_when_private_browser_is_available() -> None:
         for schema in schemas
     }
 
-    assert "native tool schemas provided for this turn" in prompt_text
+    # Compact prompt wording is a rendered contract; hiding is observed on the
+    # live prompt text and MCP schema list returned for this turn.
+    assert "Only the current turn's tool schemas are available" in prompt_text
     assert "mcp__builtin_browser__browser_navigate" not in prompt_text
     assert "mcp__builtin_browser__browser_navigate" not in schema_names
+
+    exposed_messages, exposed_schemas = _build_system_prompt(
+        [{"role": "user", "content": "open https://example.com and take a screenshot"}],
+        "gpt-5.5",
+        None,
+        _FakeBrowserMcp(),
+        disabled_tools={"private_browser"},
+        relevant_tools={
+            "private_browser",
+            "builtin_browser",
+            "mcp__builtin_browser__browser_navigate",
+        },
+        compact=True,
+    )
+    exposed_prompt = "\n".join(str(message.get("content") or "") for message in exposed_messages)
+    exposed_names = {
+        schema.get("function", {}).get("name")
+        for schema in exposed_schemas
+    }
+    assert "mcp__builtin_browser__browser_navigate" in exposed_prompt
+    assert "mcp__builtin_browser__browser_navigate" in exposed_names
 
 
 def test_generic_go_to_phrase_is_browser_interaction() -> None:

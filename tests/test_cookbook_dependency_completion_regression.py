@@ -1,4 +1,6 @@
+import json
 import os
+import shutil
 import subprocess
 from pathlib import Path
 import pytest
@@ -490,15 +492,141 @@ def test_serve_gpu_and_context_actions_use_bounded_requests():
     assert "await fetch(" not in source
 
 
+@pytest.mark.skipif(shutil.which("node") is None, reason="node binary not on PATH")
 def test_download_control_requests_are_bounded_but_sse_stream_remains_cancellable():
-    source = _read("static/js/cookbookDownload.js")
+    """Download control calls time out; the SSE stream stays open until abort."""
+    script = r"""
+      import { chromium } from 'playwright';
+      const browser = await chromium.launch({ headless: true });
+      const page = await browser.newPage();
+      const pageErrors = [];
+      page.on('pageerror', error => pageErrors.push(String(error?.message || error)));
+      await page.goto(process.env.ODYSSEUS_TEST_STATIC_ORIGIN + '/static/js/cookbook.js');
 
-    assert "function _fetchDownloadControlWithTimeout(input, init = {}, timeoutMs = 20000)" in source
-    assert "setTimeout(() => controller.abort(), timeoutMs)" in source
-    assert "_fetchDownloadControlWithTimeout('/api/shell/exec'" in source
-    assert "_fetchDownloadControlWithTimeout('/api/model/download'" in source
-    assert "const res = await fetch('/api/shell/stream'" in source
-    assert "signal: controller.signal" in source
+      const seen = [];
+      let hangDownload = false;
+      let hangExec = false;
+      let hangStream = false;
+      const hang = (ms) => new Promise(resolve => setTimeout(resolve, ms));
+      await page.route('**/api/**', async (route) => {
+        const url = new URL(route.request().url());
+        seen.push(url.pathname);
+        try {
+          if (hangExec && url.pathname === '/api/shell/exec') {
+            await hang(2000);
+            return;
+          }
+          if (hangDownload && url.pathname === '/api/model/download') {
+            await hang(2000);
+            return;
+          }
+          if (hangStream && url.pathname === '/api/shell/stream') {
+            await hang(2000);
+            return;
+          }
+          if (url.pathname === '/api/shell/exec') {
+            return await route.fulfill({ json: { exit_code: 1, stdout: '', stderr: '' } });
+          }
+          return await route.fulfill({ json: {} });
+        } catch {
+          // The page aborted the request; finish the route handler.
+        }
+      });
+
+      await page.setContent(`
+        <div id="toast"></div>
+        <div id="panel">
+          <pre class="cookbook-output-pre"></pre>
+          <div class="cookbook-output-wrap"></div>
+          <button class="hwfit-serve-btn"></button>
+          <button class="hwfit-stop-btn"></button>
+          <button class="cookbook-output-kill"></button>
+        </div>
+      `);
+
+      const timeouts = await page.evaluate(async () => {
+        await import('/static/js/cookbook.js');
+        const nativeTimeout = AbortSignal.timeout.bind(AbortSignal);
+        const recorded = [];
+        AbortSignal.timeout = (ms) => {
+          recorded.push(ms);
+          return nativeTimeout(40);
+        };
+        window.__downloadTimeouts = recorded;
+        return recorded;
+      });
+
+      hangExec = true;
+      await page.evaluate(() => {
+        localStorage.setItem('cookbook-tasks', JSON.stringify([{
+          id: 't1',
+          sessionId: 'cookbook-abc123',
+          type: 'download',
+          status: 'done',
+          name: 'model',
+          payload: { repo_id: 'org/model' },
+          remoteHost: '',
+        }]));
+      });
+      hangDownload = true;
+      const download = await page.evaluate(async () => {
+        const { _runModelDownload } = await import('/static/js/cookbook.js');
+        const panel = document.getElementById('panel');
+        const started = Date.now();
+        await _runModelDownload(panel, { name: 'org/model', repo_id: 'org/model' }, 'vllm', '');
+        return {
+          elapsed: Date.now() - started,
+          timeouts: window.__downloadTimeouts.slice(),
+          toast: document.getElementById('toast')?.textContent || document.body.innerText,
+        };
+      });
+
+      hangExec = false;
+      hangDownload = false;
+      hangStream = true;
+      const sse = await page.evaluate(async () => {
+        const { _runPanelCmd, _wirePanelEvents } = await import('/static/js/cookbook.js');
+        const panel = document.getElementById('panel');
+        _wirePanelEvents(panel, { name: 'org/model' }, 'vllm');
+        const pending = _runPanelCmd(panel, 'echo hi');
+        await new Promise(resolve => setTimeout(resolve, 120));
+        const during = {
+          abortReady: typeof panel._cookbookAbort?.abort === 'function',
+          output: panel.querySelector('.cookbook-output-pre')?.textContent || '',
+        };
+        panel.querySelector('.hwfit-stop-btn').click();
+        await pending;
+        return {
+          during,
+          after: panel.querySelector('.cookbook-output-pre')?.textContent || '',
+        };
+      });
+
+      console.log(JSON.stringify({ download, sse, seen, pageErrors, timeouts }));
+      await page.unrouteAll({ behavior: 'ignoreErrors' });
+      await browser.close();
+    """
+    result = subprocess.run(
+        ["node", "--input-type=module", "-e", script],
+        cwd=ROOT,
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=90,
+    )
+    assert result.returncode == 0, result.stderr or result.stdout
+    data = json.loads(result.stdout.strip().splitlines()[-1])
+    assert data["pageErrors"] == [], data["pageErrors"]
+    assert "/api/shell/exec" in data["seen"]
+    assert "/api/model/download" in data["seen"]
+    assert "/api/shell/stream" in data["seen"]
+    assert 20000 in data["download"]["timeouts"]
+    assert data["download"]["elapsed"] < 5000
+    assert "Download failed:" in data["download"]["toast"]
+    assert "timed out" in data["download"]["toast"]
+    assert data["sse"]["during"]["abortReady"] is True
+    assert "(stopped)" not in data["sse"]["during"]["output"]
+    assert "(stopped)" in data["sse"]["after"]
 
 
 def test_main_cookbook_catalog_lookups_surface_http_failures_and_timeout():
