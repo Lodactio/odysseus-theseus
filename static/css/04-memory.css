@@ -1138,7 +1138,7 @@ textarea.memory-add-input {
 }
 
 .memory-item-dropdown .dropdown-item-compact:hover {
-  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  background: color-mix(in srgb, var(--red) 10%, transparent);
 }
 
 .memory-item-actions {

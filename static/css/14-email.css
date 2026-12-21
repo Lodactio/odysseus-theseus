@@ -2322,7 +2322,8 @@ body:not(.doc-find-active) .doc-code-syntax:not(.diff-mode) .doc-editor-textarea
   .task-dropdown,
   .skill-kebab-menu,
   .doclib-card-dropdown,
-  .gallery-detail-menu
+  .gallery-detail-menu,
+  .research-job-menu
 ) {
   box-sizing: border-box;
   padding: 4px !important;
@@ -2342,7 +2343,8 @@ body:not(.doc-find-active) .doc-code-syntax:not(.diff-mode) .doc-editor-textarea
   .task-dropdown,
   .skill-kebab-menu,
   .doclib-card-dropdown,
-  .gallery-detail-menu
+  .gallery-detail-menu,
+  .research-job-menu
 ) > .dropdown-item-compact {
   box-sizing: border-box;
   width: 100%;
@@ -2365,7 +2367,8 @@ body:not(.doc-find-active) .doc-code-syntax:not(.diff-mode) .doc-editor-textarea
   .task-dropdown,
   .skill-kebab-menu,
   .doclib-card-dropdown,
-  .gallery-detail-menu
+  .gallery-detail-menu,
+  .research-job-menu
 ) > .dropdown-item-compact:hover:not(:disabled) {
   color: var(--fg);
   background: color-mix(in srgb, var(--accent, var(--red)) 10%, transparent);
@@ -2379,7 +2382,8 @@ body:not(.doc-find-active) .doc-code-syntax:not(.diff-mode) .doc-editor-textarea
     .task-dropdown,
     .skill-kebab-menu,
     .doclib-card-dropdown,
-    .gallery-detail-menu
+    .gallery-detail-menu,
+    .research-job-menu
   ) > .dropdown-item-compact {
     min-height: 44px;
     padding: 12px !important;

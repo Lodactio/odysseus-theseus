@@ -40,6 +40,24 @@ def test_completed_research_keeps_primary_and_utility_actions_visible_without_fo
     assert "{ action: 'delete', icon: _trashIcon, label: 'Delete from disk', danger: true }" in panel
 
 
+def test_research_job_menu_portals_and_pickers_dismiss_outside():
+    panel = (ROOT / "static/js/research/panel.js").read_text(encoding="utf-8")  # source-read: pin research overflow portal and picker dismiss contracts
+    css = app_css()
+    assert "openPortalMenu" in panel
+    assert "restoreParent: wrap" in panel
+    assert "topPortalZ()" in panel
+    assert "e => !picker.contains(e.target)" in panel
+    assert "e => picker.contains(e.target)" not in panel
+    menu_rule = css.split(".research-job-menu {", 1)[1].split("}", 1)[0]
+    assert "position: absolute" not in menu_rule
+    assert "z-index: 140" not in menu_rule
+    more_rule = css.split(".research-job-more {", 1)[1].split("}", 1)[0]
+    assert "var(--fg-muted)" not in more_rule
+    assert "var(--color-muted)" in more_rule
+    popover_rule = css.split(".research-run-mode-popover {", 1)[1].split("}", 1)[0]
+    assert "z-index: 12000" not in popover_rule
+
+
 def test_research_format_survives_live_and_reconnected_jobs():
     jobs = (ROOT / "static/js/research/jobs.js").read_text(encoding="utf-8")
     routes = (ROOT / "routes/research/research_routes.py").read_text(encoding="utf-8")

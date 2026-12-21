@@ -8,13 +8,13 @@
 import uiModule from './ui.js?v=20260916largetoolscroll1';
 import * as spinnerModule from './spinner.js';
 import {
-  bindMenuDismiss,
   dismissOrRemove,
   bindExpandedCardDismiss,
   unbindExpandedCardDismiss,
 } from './escMenuStack.js';
 import { SELECT_MENU_ICON } from './actionMenuOrder.js';
 import { topPortalZ } from './toolWindowZOrder.js';
+import { openPortalMenu } from './shared/ui/portalMenu.js';
 import {
   auditNumber,
   filterSkillsByQuickFilter,
@@ -529,6 +529,7 @@ function _openSkillMenu(btn, card, sk, name, isPublished) {
   const menu = document.createElement('div');
   menu.className = 'dropdown session-dropdown-menu skill-kebab-menu';
   menu._anchor = btn;
+  let close = () => {};
   const mk = (paths, label, opts, onClick) => {
     const item = document.createElement('button');
     item.className = 'skill-kebab-item dropdown-item-compact' + (opts && opts.danger ? ' danger dropdown-item-danger' : '');
@@ -568,29 +569,12 @@ function _openSkillMenu(btn, card, sk, name, isPublished) {
   cancelItem.addEventListener('click', (e) => { e.stopPropagation(); close(); });
   menu.appendChild(cancelItem);
 
-  document.body.appendChild(menu);
-  // Override the CSS z-index (100002) with a value derived from the live
-  // tool-window stack so the kebab menu stays above its modal even after the
-  // bring-to-front counter climbs past the static value (#4720).
-  menu.style.zIndex = String(topPortalZ());
-  const r = btn.getBoundingClientRect();
-  menu.style.top = (r.bottom + 4) + 'px';
-  menu.style.right = Math.max(6, window.innerWidth - r.right) + 'px';
-  // Keep it on-screen (mobile): flip above the button if it would overflow the
-  // bottom, clamp the left edge, and cap the height as a last resort.
-  const mr = menu.getBoundingClientRect();
-  if (mr.bottom > window.innerHeight - 6) {
-    menu.style.top = Math.max(6, r.top - mr.height - 4) + 'px';
-  }
-  if (mr.left < 6) {
-    menu.style.right = Math.max(6, window.innerWidth - 6 - mr.width) + 'px';
-  }
-  const mr2 = menu.getBoundingClientRect();
-  if (mr2.bottom > window.innerHeight - 6) {
-    menu.style.maxHeight = Math.max(80, window.innerHeight - 12 - mr2.top) + 'px';
-    menu.style.overflowY = 'auto';
-  }
-  const close = bindMenuDismiss(menu, () => { menu.remove(); }, (ev) => !menu.contains(ev.target));
+  const opened = openPortalMenu({
+    menu,
+    anchor: btn,
+    zIndex: topPortalZ(),
+  });
+  close = opened.programmatic;
   menu._dismiss = close;
 }
 

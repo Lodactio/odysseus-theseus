@@ -51,6 +51,12 @@ function response() {
       querySelectorAll: () => [], getElementById: () => null},
     console: {error() {}}, API_BASE: 'http://email.test', SELECT_MENU_ICON: '',
     topPortalZ: () => 1, bindMenuDismiss: () => () => {}, dismissOrRemove() {},
+    openPortalMenu: ({ menu }) => {
+      body.appendChild(menu);
+      const close = () => {};
+      close.programmatic = close;
+      return close;
+    },
     actionMenuRank: () => 0, orderActionMenuItems: actions => actions,
     _fitEmailDropdown() {}, _acct: () => '&account_id=owned-account',
     _findSiblingEmailCard: () => null,

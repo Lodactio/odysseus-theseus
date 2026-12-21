@@ -23,6 +23,7 @@ static/js/shared/platform/ime.js text eol=lf
 static/js/shared/platform/sanitize.js text eol=lf
 static/js/escMenuStack.js text eol=lf
 static/js/shared/ui/optionNavigation.js text eol=lf
+static/js/shared/ui/portalMenu.js text eol=lf
 static/js/toolWindowZOrder.js text eol=lf
 
 # Windows-native scripts stay CRLF.

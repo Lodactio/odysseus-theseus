@@ -94,9 +94,16 @@ def test_portal_z_uses_chip_floor_when_the_open_modal_sits_below_it():
 # tasks.js and skills.js were not in #4724's batch; #4767 routes their portaled
 # dropdowns through the same helper. Pin that they use topPortalZ() and carry no
 # hardcoded portal z-index, so they cannot regress to the #4720 bug.
-@pytest.mark.parametrize("rel", ["static/js/tasks.js", "static/js/skills.js"])
+@pytest.mark.parametrize("rel", [
+    "static/js/tasks.js",
+    "static/js/skills.js",
+    "static/js/research/panel.js",
+    "static/js/sessions.js",
+    "frontend/src/shared/ui/portalMenu.js",
+    "static/js/shared/ui/portalMenu.js",
+])
 def test_late_routed_dropdowns_use_top_portal_z(rel):
-    src = (ROOT / rel).read_text()
+    src = (ROOT / rel).read_text()  # source-read: pin topPortalZ wiring on portal menu owners
     assert "topPortalZ" in src, f"{rel} must import/use topPortalZ()"
     assert "topPortalZ()" in src, f"{rel} must call topPortalZ() for its dropdown z"
 

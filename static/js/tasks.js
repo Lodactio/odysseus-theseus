@@ -7,11 +7,11 @@ import markdownModule from './markdown.js';
 import * as spinnerModule from './spinner.js';
 import { makeWindowDraggable } from './windowDrag.js';
 import { topPortalZ } from './toolWindowZOrder.js';
+import { openPortalMenu } from './shared/ui/portalMenu.js';
 import { sortModelIds } from './modelSort.js';
 import { ordinalSuffix } from './util/ordinal.js';
 import { escapeHtml as _escHtml } from './shared/domain/html.js';
 import {
-  bindMenuDismiss,
   dismissOrRemove,
   bindExpandedCardDismiss,
   unbindExpandedCardDismiss,
@@ -1209,7 +1209,6 @@ function _showTaskDropdown(anchor, items) {
   const dd = document.createElement('div');
   dd.className = 'dropdown session-dropdown-menu task-dropdown';
   dd._anchor = anchor;
-  dd.style.cssText = `position:fixed;display:block;z-index:${topPortalZ()};`;
   let addedActionDivider = false;
   orderActionMenuItems(items).forEach((item, index, orderedItems) => {
     if (!addedActionDivider && index > 0 && actionMenuRank(item) >= 700) {
@@ -1229,29 +1228,16 @@ function _showTaskDropdown(anchor, items) {
     btn.addEventListener('click', (e) => { e.stopPropagation(); close(); item.action(); });
     dd.appendChild(btn);
   });
-  document.body.appendChild(dd);
-  // Sit above the currently-raised tool modal at any stack depth (#4720): the
-  // modal bring-to-front counter climbs unbounded, so a hardcoded z eventually
-  // loses. topPortalZ() derives the value from the live tool-window stack.
-  dd.style.zIndex = String(topPortalZ());
-  const rect = anchor.getBoundingClientRect();
-  let top = rect.bottom + 4;
-  let left = rect.right - dd.offsetWidth;
-  if (left < 8) left = 8;
-  if (top + dd.offsetHeight > window.innerHeight - 8) top = rect.top - dd.offsetHeight - 4;
-  dd.style.top = top + 'px';
-  dd.style.left = left + 'px';
   const openedAt = performance.now();
-  const close = bindMenuDismiss(dd, () => { dd.remove(); }, (ev) => {
-    // Ignore any clicks that occur within 250ms of the open (covers touch
-    // "ghost click" duplicates that were firing right after pointerup and
-    // removing the dropdown before the user could see it) — treat as inside.
-    if (performance.now() - openedAt < 250) return false;
-    return !dd.contains(ev.target);
+  let close = () => {};
+  const opened = openPortalMenu({
+    menu: dd,
+    anchor,
+    zIndex: topPortalZ(),
+    isInside: () => performance.now() - openedAt < 250,
   });
-  dd._dismiss = () => {
-    close();
-  };
+  close = opened.programmatic;
+  dd._dismiss = close;
 }
 
 // ---- Presets ----
