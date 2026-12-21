@@ -1,6 +1,12 @@
 from bs4 import BeautifulSoup
 
-from src.visual_report import _source_evidence_summary, generate_visual_report
+from src.research_utils import normalize_report_markdown
+from src.visual_report import (
+    _extract_headings,
+    _extract_report_title,
+    _source_evidence_summary,
+    generate_visual_report,
+)
 
 
 def test_visual_report_toc_links_match_rendered_heading_ids():
@@ -314,3 +320,238 @@ def test_visual_report_accepts_plain_html_fence_only_for_visual_category():
 
     assert 'class="visual-html-story"' in visual
     assert 'class="visual-html-story"' not in standard
+
+
+def test_visual_report_collapses_doubled_atx_heading_markers():
+    report = """# # Hero Title
+
+## ## **Section One**
+
+Body one.
+
+### ### **Sub Section**
+
+Sub body.
+
+## ## ## Triple
+
+Body two.
+"""
+    soup = BeautifulSoup(
+        generate_visual_report(
+            "fallback query",
+            report,
+            sources=[],
+            stats={},
+            session_id="rp-doubled",
+        ),
+        "html.parser",
+    )
+
+    assert soup.title.get_text(strip=True) == "Hero Title"
+    assert soup.select_one("h1").get_text(strip=True) == "Hero Title"
+
+    rendered_headings = [h.get_text(strip=True) for h in soup.select("main.content h2, main.content h3")]
+    assert rendered_headings == ["Section One", "Sub Section", "Triple"]
+    for text in rendered_headings:
+        assert "#" not in text
+
+    toc_links = soup.select(".toc-sidebar nav a")
+    assert [a.get_text(strip=True) for a in toc_links] == [
+        "Section One",
+        "Sub Section",
+        "Triple",
+    ]
+    for link in toc_links:
+        target = soup.find(id=link["href"].removeprefix("#"))
+        assert target is not None
+        assert target.name in {"h2", "h3"}
+        assert "#" not in target.get_text(strip=True)
+
+    mobile_options = soup.select("#mobile-section-select option")
+    assert [opt.get_text(strip=True) for opt in mobile_options] == [
+        "Section One",
+        "— Sub Section",
+        "Triple",
+    ]
+
+    # Defense-in-depth on direct helper calls with unnormalized markdown.
+    title, _body = _extract_report_title("# # Direct Hero\n\nBody.", "fallback")
+    assert title == "Direct Hero"
+    direct_headings = _extract_headings("## ## **Direct Section**\n\n### ### Sub")
+    assert [h["text"] for h in direct_headings] == ["Direct Section", "Sub"]
+
+
+def test_visual_report_preserves_legitimate_hash_chars_in_headings():
+    report = """# Language Notes
+
+## C# 12 Features
+
+Details.
+
+## Issue #42
+
+More details.
+
+### #hashtag Usage
+
+Tag details.
+"""
+    soup = BeautifulSoup(
+        generate_visual_report(
+            "Language Notes",
+            report,
+            sources=[],
+            stats={},
+            session_id="rp-hashes",
+        ),
+        "html.parser",
+    )
+
+    rendered = [h.get_text(strip=True) for h in soup.select("main.content h2, main.content h3")]
+    assert rendered == ["C# 12 Features", "Issue #42", "#hashtag Usage"]
+    assert [a.get_text(strip=True) for a in soup.select(".toc-sidebar nav a")] == rendered
+
+
+def test_visual_report_preserves_fenced_code_blocks_verbatim_and_out_of_toc():
+    report = """# Fence Safety
+
+## Code Examples
+
+```bash
+## ## shell comment
+* not a list
+1. also not a list
+```
+
+~~~markdown
+## ## inside tilde fence
+* literal bullet
+~~~
+
+## After Fences
+
+Done.
+"""
+    soup = BeautifulSoup(
+        generate_visual_report(
+            "Fence Safety",
+            report,
+            sources=[],
+            stats={},
+            session_id="rp-fences",
+        ),
+        "html.parser",
+    )
+
+    code_blocks = [code.get_text() for code in soup.select("pre code")]
+    assert len(code_blocks) == 2
+    assert "## ## shell comment\n* not a list\n1. also not a list" in code_blocks[0]
+    assert "## ## inside tilde fence\n* literal bullet" in code_blocks[1]
+
+    toc_labels = [a.get_text(strip=True) for a in soup.select(".toc-sidebar nav a")]
+    assert toc_labels == ["Code Examples", "After Fences"]
+
+
+def test_visual_report_renders_tight_lists_after_paragraphs():
+    report = """# Holiday Events
+
+## Highlights
+
+Visitors saw differing levels of engagement:
+* **Historic City Hall:** Packed evening crowds.
+* **Regional Light Shows:** Steady weekend turnout.
+
+Alternative activities included:
+- Lantern walks through downtown.
+- Ice sculpting showcases.
+
+The rollout followed three phases:
+1. **Festive Phase:** Opening ceremonies.
+2. **Transition:** Mid-season programming.
+"""
+    soup = BeautifulSoup(
+        generate_visual_report(
+            "Holiday Events",
+            report,
+            sources=[],
+            stats={},
+            session_id="rp-tight-lists",
+        ),
+        "html.parser",
+    )
+
+    uls = soup.select("main.content ul")
+    assert len(uls) == 2
+    assert [li.get_text(" ", strip=True) for li in uls[0].select("li")] == [
+        "Historic City Hall: Packed evening crowds.",
+        "Regional Light Shows: Steady weekend turnout.",
+    ]
+    assert [li.get_text(" ", strip=True) for li in uls[1].select("li")] == [
+        "Lantern walks through downtown.",
+        "Ice sculpting showcases.",
+    ]
+
+    ols = soup.select("main.content ol")
+    assert len(ols) == 1
+    assert [li.get_text(" ", strip=True) for li in ols[0].select("li")] == [
+        "Festive Phase: Opening ceremonies.",
+        "Transition: Mid-season programming.",
+    ]
+
+    for p in soup.select("main.content p"):
+        assert not p.get_text().lstrip().startswith("* ")
+        assert not p.get_text().lstrip().startswith("1. ")
+
+
+def test_normalize_report_markdown_avoids_false_positives_and_preserves_tight_lists():
+    wrapped_emphasis = "Intro sentence\n*italic* and\n**bold** continue here."
+    assert normalize_report_markdown(wrapped_emphasis) == wrapped_emphasis
+
+    thematic_breaks = "Before stars\n* * *\nAfter stars\n\nBefore dashes\n\n---\n\nAfter dashes"
+    assert normalize_report_markdown(thematic_breaks) == thematic_breaks
+    # Also ensure tight --- isn't mistaken for a `- ` bullet list by the normalizer.
+    assert normalize_report_markdown("Before dashes\n---\nAfter dashes") == "Before dashes\n---\nAfter dashes"
+    soup_hr = BeautifulSoup(
+        generate_visual_report("Breaks", f"# Breaks\n\n## Sec\n\n{thematic_breaks}", [], {}),
+        "html.parser",
+    )
+    assert len(soup_hr.select("main.content hr")) == 2
+    assert soup_hr.select("main.content ul") == []
+
+    wrapped_year = "The event ends in\n2026. Additional notes follow."
+    assert normalize_report_markdown(wrapped_year) == wrapped_year
+    soup_year = BeautifulSoup(
+        generate_visual_report("Year", f"# Year\n\n## Sec\n\n{wrapped_year}", [], {}),
+        "html.parser",
+    )
+    assert soup_year.select("main.content ol") == []
+    assert "2026. Additional notes follow." in soup_year.select_one("main.content p").get_text(" ", strip=True)
+
+    tight_list = "* a\n* b"
+    assert normalize_report_markdown(tight_list) == tight_list
+
+    lazy_continuation = "* a\ncontinuation\n* b"
+    assert normalize_report_markdown(lazy_continuation) == lazy_continuation
+
+    nested_list = "* a\n  * b"
+    assert normalize_report_markdown(nested_list) == nested_list
+
+    for sample in (tight_list, lazy_continuation, nested_list):
+        soup_list = BeautifulSoup(
+            generate_visual_report("Lists", f"# Lists\n\n## Sec\n\n{sample}", [], {}),
+            "html.parser",
+        )
+        assert soup_list.select("main.content li p") == []
+
+
+def test_normalize_report_markdown_handles_none_and_empty_and_preserves_trailing_newline():
+    assert normalize_report_markdown(None) is None
+    assert normalize_report_markdown("") == ""
+    assert normalize_report_markdown(123) == 123
+    assert normalize_report_markdown("## ## Title\n") == "## Title\n"
+    assert normalize_report_markdown("## ## Title") == "## Title"
+    assert normalize_report_markdown("Text:\r\n* item\r\n") == "Text:\r\n\n* item\r\n"
+    # Backtick in info string is not a valid CommonMark fence opener.
+    inline_code = "Here is ```code``` inline\n## ## Real Heading"
+    assert normalize_report_markdown(inline_code) == "Here is ```code``` inline\n## Real Heading"

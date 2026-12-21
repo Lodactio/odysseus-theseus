@@ -50,6 +50,11 @@ Retain dated, source-linked research on external harnesses, providers, integrati
 | 2026-12-19 | [AI-native chat platforms and agent protocols: LobeHub, LibreChat, Open WebUI, A2A, AG-UI](2026-12-19-comms-ai-native-chat.md) |
 | 2026-12-19 | [Commercial UX and protocol patterns: Discord, Slack, Lark/Feishu](2026-12-19-comms-commercial-ux-patterns.md) |
 | 2026-12-19 | [Public Odysseus forks: inventory, independent history, and adoption synthesis](2026-12-19-public-forks/README.md) (start here; includes lane findings, provenance and machine-readable triage) |
+| 2026-12-19 | [2026 agent-ready chat software implementations: master synthesis](2026-12-19-agent-chat-apps-synthesis.md) (start here) |
+| 2026-12-19 | [Native agent-first chat apps: Buzz, OpenMausBot, Agentes Chat, Switch](2026-12-19-agent-chat-apps-native.md) |
+| 2026-12-19 | [Modern self-hosted chat servers: Chatto, MindRoom, Hazel, Fluxer](2026-12-19-agent-chat-apps-modern-selfhosted.md) |
+| 2026-12-19 | [Workspace and plugin IM servers: Colanode, Tailchat, Chatwoot, Mattermost Agents Plugin](2026-12-19-agent-chat-apps-workspace-im.md) |
+| 2026-12-19 | [Commercial agent-chat apps: Ando, Orchestra, Sila/Soah, Slashwork, Grok Bot note](2026-12-19-agent-chat-apps-commercial-ux.md) |
 
 ## Future investigations
 

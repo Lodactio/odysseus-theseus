@@ -22,7 +22,7 @@ from typing import Dict, List, Optional, Tuple
 
 from bs4 import BeautifulSoup
 
-from src.research_utils import strip_thinking
+from src.research_utils import normalize_report_markdown, strip_thinking
 from src.report_math import ReportMathExtension
 from urllib.parse import urlparse
 
@@ -119,7 +119,7 @@ def _extract_headings(md_text: str) -> List[Dict[str, str]]:
     md_text = re.sub(r'(?ms)^[ \t]*(`{3,}|~{3,})[^\n]*\n.*?^[ \t]*\1[ \t]*$', '', md_text)
 
     def _plain_heading_text(text: str) -> str:
-        text = text.strip().rstrip("#").strip()
+        text = re.sub(r'^(?:#{1,6}\s+)+', '', text.strip()).rstrip("#").strip()
         text = re.sub(r'!\[([^\]]*)\]\([^)]+\)', r'\1', text)
         text = re.sub(r'\[([^\]]+)\]\([^)]+\)', r'\1', text)
         text = re.sub(r'\[([^\]]+)\]\[[^\]]+\]', r'\1', text)
@@ -2464,7 +2464,7 @@ def _extract_report_title(markdown_text: str, fallback: str):
     candidates = []
     for level, pattern in ((1, r'^# +(.+?)\s*$'), (2, r'^## +(.+?)\s*$')):
         for m in re.finditer(pattern, markdown_text, re.MULTILINE):
-            cand = m.group(1).strip().rstrip('#').strip()
+            cand = re.sub(r'^(?:#{1,6}\s+)+', '', m.group(1).strip()).rstrip('#').strip()
             if cand and cand.lower() not in _GENERIC_HEADINGS:
                 candidates.append((level, m, cand))
 
@@ -2748,6 +2748,7 @@ def generate_visual_report(
 
     # Strip thinking artifacts
     report_markdown = strip_thinking(report_markdown)
+    report_markdown = normalize_report_markdown(report_markdown)
 
     # Use the report's first heading as the title (synthesized by the LLM)
     # rather than the raw user query. Fall back to the query if absent.

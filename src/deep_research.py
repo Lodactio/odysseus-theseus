@@ -285,7 +285,7 @@ Write a **long, detailed, comprehensive** research report answering this questio
 
 Requirements:
 - Write at MINIMUM 1500 words — this should be a thorough, magazine-quality article
-- Use clear ## headings and ### subheadings to organize into logical sections
+- Use single ## headings and ### subheadings (never repeat # prefixes like "## ##") and leave a blank line before bulleted or numbered lists
 - Each section should have multiple detailed paragraphs, not just bullet points
 - Synthesize and analyze the information — explain WHY things matter, draw comparisons, provide context
 - Include specific data points, numbers, and statistics from the evidence
