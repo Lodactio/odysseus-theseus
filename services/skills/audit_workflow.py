@@ -5,6 +5,7 @@ from typing import Optional
 
 from services.memory.skills import SkillsManager
 from .dependencies import AuditDependencies
+from .publication import apply_metadata
 
 from .agent_runner import SkillAuditUnavailable
 
@@ -98,8 +99,10 @@ async def audit_one_skill(skills_manager, skill, url, model, headers,
                     "issues": issues,
                 }, "Retrieval audit only: the procedure may work, but matching metadata is too broad.",
                     url, model, headers, workload=workload, owner=owner)
-                if fixed and fixed.strip() != md.strip() and deps.apply_markdown(skills_manager, name, fixed, owner):
-                    md = fixed
+                if (fixed and fixed.strip() != md.strip()
+                        and skills_manager.read_skill_md(name, owner=owner) == md
+                        and apply_metadata(skills_manager, name, fixed, owner)):
+                    md = skills_manager.read_skill_md(name, owner=owner) or fixed
                     refreshed = next((s for s in skills_manager.load(owner=owner) if s.get("name") == name), None)
                     if refreshed:
                         skill = refreshed
@@ -177,27 +180,25 @@ async def audit_one_skill(skills_manager, skill, url, model, headers,
         )
     v = verdict.get("verdict")
     log(f"{name}: verdict = {v} ({verdict.get('summary', '')[:80]})")
-    if verdict.get("approval_required"):
-        # An unattended audit is not authority for an action influenced by the
-        # skill under test. Preserve the skill's current publication/confidence
-        # state and route the exact action to the manual test UI instead of
-        # letting a safety pause demote, rewrite, or auto-publish the skill.
+
+    def _paused_review(review):
+        """Apply the same non-mutating outcome to first runs and retries."""
+        approval = review.get("approval_required")
+        if not approval and review.get("verdict") in {"pass", "fail", "needs_work"}:
+            return None
+        result = "approval_required" if approval else "inconclusive"
         skills_manager.set_audit(
-            name,
-            "inconclusive",
-            by_teacher=False,
-            worker_model=model,
-            owner=owner,
-            audit_summary=verdict.get("summary") or "The test requires approval for an external action.",
+            name, "inconclusive", by_teacher=False, worker_model=model, owner=owner,
+            **deps.verdict_efficiency(review),
         )
         status = skill.get("status") or "draft"
-        log(f"{name}: {status} unchanged — exact action needs manual approval")
-        return {
-            "skill": name,
-            "result": "approval_required",
-            "verdict": verdict,
-            "status": status,
-        }
+        log(f"{name}: {status} unchanged — {result}")
+        return {"skill": name, "result": result, "verdict": review, "status": status}
+
+    if paused := _paused_review(verdict):
+        return paused
+    if skills_manager.read_skill_md(name, owner=owner) != md:
+        return _paused_review({"verdict": "inconclusive", "summary": "Skill changed during review."})
     if v == "pass":
         # Procedure works. If the reviewer still flagged metadata (tags/category/
         # when_to_use/description), do ONE fixer pass to correct the frontmatter
@@ -209,8 +210,10 @@ async def audit_one_skill(skills_manager, skill, url, model, headers,
                 md, verdict, transcript, url, model, headers, workload=workload,
                 owner=owner,
             )
+            if skills_manager.read_skill_md(name, owner=owner) != md:
+                return _paused_review({"verdict": "inconclusive", "summary": "Skill changed during review."})
             if fixed and fixed.strip() != md.strip():
-                deps.apply_markdown(skills_manager, name, fixed, owner)
+                apply_metadata(skills_manager, name, fixed, owner)
         _set_conf(0.95)
         skills_manager.set_audit(
             name,
@@ -224,18 +227,19 @@ async def audit_one_skill(skills_manager, skill, url, model, headers,
         status = deps.finalize_status(skills_manager, name, owner, "pass", 0.95, (refreshed or {}).get("necessity"), verdict)
         log(f"{name}: {status} — confidence 95%")
         return {"skill": name, "result": "pass", "verdict": verdict, "confidence": 0.95, "status": status}
-    if v in ("unknown", "inconclusive"):
-        skills_manager.set_audit(
-            name,
-            "inconclusive",
-            by_teacher=False,
-            worker_model=model,
-            owner=owner,
-            **deps.verdict_efficiency(verdict),
-        )
-        status = deps.finalize_status(skills_manager, name, owner, "inconclusive", skill.get("confidence") or 0.0, skill.get("necessity"))
-        log(f"{name}: {status} — inconclusive")
-        return {"skill": name, "result": "inconclusive", "verdict": verdict, "status": status}
+
+    # Test proposed changes in memory. A stopped review cannot authorize
+    # replacing the saved procedure or publishing an unpersisted candidate.
+    reviewed_source = md
+
+    def _finish_retry(review, candidate):
+        if paused := _paused_review(review):
+            return paused
+        if skills_manager.read_skill_md(name, owner=owner) != reviewed_source:
+            return _paused_review({"verdict": "inconclusive", "summary": "Skill changed during review."})
+        if review["verdict"] == "pass" and not deps.apply_markdown(skills_manager, name, candidate, owner):
+            return _paused_review({"verdict": "inconclusive", "summary": "Could not save tested skill."})
+        return None
 
     # Self-edit + retry.
     log(f"{name}: self-editing to fix issues…")
@@ -243,13 +247,15 @@ async def audit_one_skill(skills_manager, skill, url, model, headers,
         md, verdict, transcript, url, model, headers, workload=workload,
         owner=owner,
     )
-    if new_md and new_md.strip() != md.strip() and deps.apply_markdown(skills_manager, name, new_md, owner):
+    if new_md and new_md.strip() != md.strip():
         md = new_md
         transcript, verdict = await deps.run_test_once(
             md, task, url, model, headers, owner, workload=workload,
         )
         v = verdict.get("verdict")
         log(f"{name}: retry (self) = {v}")
+        if paused := _finish_retry(verdict, md):
+            return paused
         if v == "pass":
             _set_conf(0.85)
             skills_manager.set_audit(
@@ -278,29 +284,31 @@ async def audit_one_skill(skills_manager, skill, url, model, headers,
             md, verdict, transcript, t_url, t_model, t_headers, workload=workload,
             owner=owner,
         )
-        if t_md and t_md.strip() != md.strip() and deps.apply_markdown(skills_manager, name, t_md, owner):
+        if t_md and t_md.strip() != md.strip():
             md = t_md
-        # Re-test with the STUDENT model (the model the skill runs under in use).
+            # Re-test with the STUDENT model (the model the skill runs under in use).
             transcript, verdict = await deps.run_test_once(
                 md, task, url, model, headers, owner, workload=workload,
             )
-        v = verdict.get("verdict")
-        log(f"{name}: retry on student after teacher rewrite = {v}")
-        if v == "pass":
-            _set_conf(0.8)
-            skills_manager.set_audit(
-                name,
-                "pass",
-                by_teacher=True,
-                worker_model=model,
-                teacher_model=t_model,
-                owner=owner,
-                **deps.verdict_efficiency(verdict),
-            )
-            refreshed = next((s for s in skills_manager.load(owner=owner) if s.get("name") == name), None)
-            status = deps.finalize_status(skills_manager, name, owner, "pass", 0.8, (refreshed or {}).get("necessity"), verdict)
-            log(f"{name}: {status} — confidence 80% after teacher rewrite")
-            return {"skill": name, "result": "pass_after_teacher", "verdict": verdict, "confidence": 0.8, "status": status}
+            v = verdict.get("verdict")
+            log(f"{name}: retry on student after teacher rewrite = {v}")
+            if paused := _finish_retry(verdict, md):
+                return paused
+            if v == "pass":
+                _set_conf(0.8)
+                skills_manager.set_audit(
+                    name,
+                    "pass",
+                    by_teacher=True,
+                    worker_model=model,
+                    teacher_model=t_model,
+                    owner=owner,
+                    **deps.verdict_efficiency(verdict),
+                )
+                refreshed = next((s for s in skills_manager.load(owner=owner) if s.get("name") == name), None)
+                status = deps.finalize_status(skills_manager, name, owner, "pass", 0.8, (refreshed or {}).get("necessity"), verdict)
+                log(f"{name}: {status} — confidence 80% after teacher rewrite")
+                return {"skill": name, "result": "pass_after_teacher", "verdict": verdict, "confidence": 0.8, "status": status}
 
     # Still failing → demote to draft + low confidence + flag (do NOT delete).
     try:

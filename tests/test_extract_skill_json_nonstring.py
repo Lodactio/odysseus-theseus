@@ -15,5 +15,8 @@ def test_non_string_returns_none():
 
 
 def test_valid_json_block_parsed():
-    resp = "sure:\n```json\n{\"name\": \"x\"}\n```\n"
-    assert _extract_skill_json(resp) == {"name": "x"}
+    resp = (
+        '```json\n{"name":"x","description":"Find a chat","when_to_use":"Chat lookup",'
+        '"procedure":["Call list_sessions"],"verification":["Match the title"]}\n```'
+    )
+    assert _extract_skill_json(resp)["name"] == "x"

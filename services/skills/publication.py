@@ -333,24 +333,44 @@ def finalize_status(skills_manager, name: str, owner, verdict: str,
 
 
 def apply_markdown(skills_manager, name: str, md: str, owner) -> bool:
+    """Persist a tested procedure through the existing route binding."""
+    return _apply_revision(skills_manager, name, md, owner, metadata_only=False)
+
+
+def apply_metadata(skills_manager, name: str, md: str, owner) -> bool:
+    """Apply only retrieval metadata from an untested correction."""
+    return _apply_revision(skills_manager, name, md, owner, metadata_only=True)
+
+
+def _apply_revision(skills_manager, name: str, md: str, owner, *, metadata_only: bool) -> bool:
     """Parse + persist an edited SKILL.md. Returns True on success."""
     try:
-        from services.memory.skill_format import Skill, slugify
+        from services.memory.skill_format import Skill, parse_frontmatter
+
+        fields, body = parse_frontmatter(md)
+        if fields.get("name") != name or not body.strip():
+            return False
         sk = Skill.from_markdown(md)
-        # Pin the identity: the audit's fixer is now allowed to edit frontmatter
-        # (tags/category/when_to_use/description), but it must NEVER rename the
-        # skill — a changed `name` would move the dir and orphan the usage/audit
-        # sidecar entries that the caller keeps writing under the original name.
-        sk.name = name
-        return bool(skills_manager.update_skill(name, {
-            "name": sk.name, "description": sk.description, "version": sk.version,
-            "category": sk.category, "tags": sk.tags, "platforms": sk.platforms,
-            "requires_toolsets": sk.requires_toolsets, "fallback_for_toolsets": sk.fallback_for_toolsets,
-            "status": sk.status, "confidence": sk.confidence, "source": sk.source,
-            "teacher_model": sk.teacher_model, "owner": sk.owner or owner,
-            "when_to_use": sk.when_to_use, "procedure": sk.procedure,
-            "pitfalls": sk.pitfalls, "verification": sk.verification, "body_extra": sk.body_extra,
-        }, owner=owner))
+        if not (sk.procedure or sk.body_extra):
+            return False
+        # A model can suggest content and retrieval metadata. Ownership,
+        # publication, confidence, provenance and tool requirements stay local.
+        updates = {
+            key: getattr(sk, key) for key in ("description", "category", "tags")
+            if key in fields
+        }
+        if sk.when_to_use or not metadata_only:
+            updates["when_to_use"] = sk.when_to_use
+        # Metadata fixes do not get a functional retry. Never let them
+        # replace the tested procedure, even if the model rewrites it.
+        if not metadata_only:
+            updates.update(
+                procedure=sk.procedure, pitfalls=sk.pitfalls,
+                verification=sk.verification, body_extra=sk.body_extra,
+            )
+        if not updates:
+            return False
+        return bool(skills_manager.update_skill(name, updates, owner=owner))
     except Exception as e:
         logger.warning(f"Audit: could not save edited skill {name}: {e}")
         return False

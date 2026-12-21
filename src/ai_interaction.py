@@ -434,7 +434,7 @@ async def do_manage_memory(content: str, session_id: Optional[str] = None, owner
         result_lines = [f"Found {len(memories)} memory entries:\n"]
         for m in memories:
             cat = m.get("category", "fact")
-            mid = m.get("id", "?")[:8]
+            mid = m.get("id", "?")
             text = m.get("text", "")
             if len(text) > 150:
                 text = text[:150] + "..."
@@ -477,75 +477,59 @@ async def do_manage_memory(content: str, session_id: Optional[str] = None, owner
         return {"action": "add", "memory_id": entry["id"],
                 "results": f"Memory added: [{category}] {text}"}
 
-    elif action == "edit":
-        if len(lines) < 3:
+    elif action in {"edit", "delete"}:
+        if action == "edit" and len(lines) < 3:
             return {"error": "Edit needs line 2: memory_id, line 3: new text"}
-        memory_id = lines[1].strip()
-        new_text = lines[2].strip()
+        memory_id = lines[1].strip() if len(lines) > 1 else ""
         if not memory_id:
-            return {"error": "Edit needs line 2: memory_id"}
-        if not new_text:
-            return {"error": "New text cannot be empty"}
+            return {"error": f"{action.capitalize()} needs line 2: memory_id"}
+        if action == "edit":
+            new_text = lines[2].strip()
+            if not new_text:
+                return {"error": "New text cannot be empty"}
 
-        memories = _memory_manager.load_all()
-        found = False
-        for m in memories:
-            if (m.get("id", "") == memory_id if bound is not None else m.get("id", "").startswith(memory_id)):
-                # Verify ownership
-                if owner and m.get("owner") != owner:
-                    return {"error": f"Memory '{memory_id}' not found"}
-                m["text"] = new_text
-                m["timestamp"] = int(time.time())
-                found = True
-                full_id = m["id"]
-                break
-        if not found:
+        if bound is not None and (owner != bound.owner or content != bound.execution_input):
+            return {"error": "Memory operation differs from its approved target."}
+        try:
+            memories = _memory_manager.load_all_for_update()
+        except MemoryStoreUnreadable:
+            return {"error": "Memory store is temporarily unreadable — nothing was saved."}
+
+        # The dispatcher expands legacy prefixes before binding. Direct
+        # callers may still use a unique prefix within their own records.
+        matches = [
+            index for index, row in enumerate(memories)
+            if row.get("owner") == owner and isinstance(row.get("id"), str)
+            and (row["id"] == memory_id if bound is not None else row["id"].startswith(memory_id))
+        ]
+        if not matches:
             return {"error": f"Memory '{memory_id}' not found"}
+        if len(matches) != 1:
+            return {"error": "Ambiguous memory ID. List memories and use a unique full ID."}
+        index = matches[0]
+        full_id = memories[index]["id"]
+        if action == "edit":
+            memories[index]["text"] = new_text
+            memories[index]["timestamp"] = int(time.time())
+            result = f"Memory updated: {new_text}"
+        else:
+            del memories[index]
+            result = f"Memory '{full_id}' deleted"
         _memory_manager.save(memories)
 
-        # Update vector index
-        if _memory_vector and hasattr(_memory_vector, 'healthy') and _memory_vector.healthy:
+        # The vector index has no owner dimension. Never overwrite or remove
+        # another owner's vector if an imported store reuses an ID.
+        if _memory_vector and getattr(_memory_vector, "healthy", False) and not any(
+            row.get("id") == full_id and row.get("owner") != owner for row in memories
+        ):
             try:
-                _memory_vector.add(full_id, new_text)
+                if action == "edit":
+                    _memory_vector.add(full_id, new_text)
+                else:
+                    _memory_vector.remove(full_id)
             except Exception:
                 pass
-
-        return {"action": "edit", "memory_id": memory_id,
-                "results": f"Memory updated: {new_text}"}
-
-    elif action == "delete":
-        if len(lines) < 2:
-            return {"error": "Delete needs line 2: memory_id"}
-        memory_id = lines[1].strip()
-        if not memory_id:
-            return {"error": "Delete needs line 2: memory_id"}
-
-        memories = _memory_manager.load_all()
-        original_len = len(memories)
-        full_id = None
-        delete_id = None
-        for m in memories:
-            if (m.get("id", "") == memory_id if bound is not None else m.get("id", "").startswith(memory_id)):
-                # Verify ownership
-                if owner and m.get("owner") != owner:
-                    return {"error": f"Memory '{memory_id}' not found"}
-                full_id = m["id"]
-                delete_id = m["id"]
-                break
-        memories = [m for m in memories if m.get("id") != delete_id]
-        if len(memories) == original_len:
-            return {"error": f"Memory '{memory_id}' not found"}
-        _memory_manager.save(memories)
-
-        # Remove from vector index
-        if _memory_vector and full_id and hasattr(_memory_vector, 'healthy') and _memory_vector.healthy:
-            try:
-                _memory_vector.remove(full_id)
-            except Exception:
-                pass
-
-        return {"action": "delete", "memory_id": memory_id,
-                "results": f"Memory '{memory_id}' deleted"}
+        return {"action": action, "memory_id": full_id, "results": result}
 
     elif action == "search":
         if len(lines) < 2:
@@ -607,7 +591,7 @@ async def do_manage_memory(content: str, session_id: Optional[str] = None, owner
         result_lines = [f"Found {len(results)} matching memories:\n"]
         for m in results:
             cat = m.get("category", "fact")
-            mid = m.get("id", "?")[:8]
+            mid = m.get("id", "?")
             text = m.get("text", "")
             result_lines.append(f"- [{cat}] `{mid}` — {text}")
         return {"results": "\n".join(result_lines)}

@@ -53,7 +53,10 @@ async def test_consolidate_memory_empty_owner_treats_each_owner_separately(monke
     prompts = []
 
     async def fake_llm_call_async(_candidates, **kwargs):
-        prompt = kwargs["messages"][0]["content"]
+        system, source = kwargs["messages"]
+        assert "alice-long" not in system["content"] and "bob-keep" not in system["content"]
+        assert source["metadata"]["trusted"] is False
+        prompt = source["content"]
         prompts.append(prompt)
         if "alice-long" in prompt:
             assert "bob-keep" not in prompt
@@ -139,7 +142,7 @@ async def test_consolidate_memory_removes_near_duplicates_before_ai(monkeypatch,
     )
 
     async def fake_llm_call_async(_candidates, **kwargs):
-        items = json.loads(kwargs["messages"][0]["content"].split("MEMORIES:\n", 1)[1])
+        items = json.loads(next(line for line in kwargs["messages"][-1]["content"].splitlines() if line.startswith("[")))
         return json.dumps({
             "keep": [
                 {"id": item["id"], "text": item["text"], "category": item["category"]}

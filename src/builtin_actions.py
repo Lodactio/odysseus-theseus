@@ -678,15 +678,16 @@ async def action_tidy_documents(owner: str, **kwargs) -> Tuple[str, bool]:
 async def action_consolidate_memory(owner: str, **kwargs) -> Tuple[str, bool]:
     """Consolidate/deduplicate memories for the owner."""
     try:
-        import json
         import re
         from difflib import SequenceMatcher
         from src.constants import DATA_DIR
         from src.llm_core import llm_call_async_with_fallback
         from src.memory import MemoryManager
+        from src.memory_action_prompts import parse_tidy, tidy_messages
 
         manager = MemoryManager(DATA_DIR)
-        all_memories = manager.load_all()
+        original = manager.load_all_for_update()
+        all_memories = original
 
         _owner_clean = (owner or "").strip()
         text_limit = _MEMORY_TIDY_TEXT_LIMIT_CHARS
@@ -801,22 +802,10 @@ async def action_consolidate_memory(owner: str, **kwargs) -> Tuple[str, bool]:
                 ]
                 if len(items) < 2:
                     return False
-                truncated_ids = {item["id"] for item in items if item.get("truncated")}
-                prompt = (
-                    "You are tidying a user's saved personal memories. Return ONLY raw JSON, no markdown.\n"
-                    "Remove memories that are empty, broken, trivial conversation filler, duplicates, or obsolete "
-                    "because a clearer newer memory replaces them. Preserve useful personal facts, preferences, "
-                    "contacts, project context, and instructions. If memories conflict, keep the clearest/latest "
-                    "one and drop the obsolete one.\n\n"
-                    "JSON shape:\n"
-                    "{\"keep\":[{\"id\":\"existing id\",\"text\":\"cleaned text\",\"category\":\"fact|preference|identity|event|contact|project|instruction\"}],"
-                    "\"drop\":[{\"id\":\"existing id\",\"reason\":\"short reason\"}]}\n\n"
-                    f"MEMORIES:\n{json.dumps(items, ensure_ascii=False)}"
-                )
                 await wait_for_interactive_quiet("memory consolidation action")
                 raw = await llm_call_async_with_fallback(
                     candidates,
-                    messages=[{"role": "user", "content": prompt}],
+                    messages=tidy_messages(items),
                     temperature=0.0,
                     max_tokens=_MEMORY_TIDY_MAX_TOKENS,
                     timeout=background_llm_timeout(_MEMORY_TIDY_TIMEOUT_SECONDS, first_candidate_url(candidates)),
@@ -826,80 +815,32 @@ async def action_consolidate_memory(owner: str, **kwargs) -> Tuple[str, bool]:
 
                 raw = strip_think(raw or "", prose=False, prompt_echo=False).strip()
                 raw = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw, flags=re.MULTILINE).strip()
-                start = raw.find("{")
-                end = raw.rfind("}")
-                if start != -1 and end != -1 and end > start:
-                    decision = json.loads(raw[start:end + 1])
-                    keep_items = decision.get("keep") if isinstance(decision, dict) else None
-                    drop_items = decision.get("drop") if isinstance(decision, dict) else None
-                    if isinstance(keep_items, list) and isinstance(drop_items, list):
-                        by_id = {m.get("id"): m for m in group_memories if m.get("id")}
-                        cleaned_by_id = {}
-                        for item in keep_items:
-                            if not isinstance(item, dict):
-                                continue
-                            mid = item.get("id")
-                            if mid not in by_id:
-                                continue
-                            text = (item.get("text") or "").strip()
-                            if not text:
-                                continue
-                            cleaned = {
-                                "category": (item.get("category") or by_id[mid].get("category") or "fact").strip(),
-                            }
-                            original_text = (by_id[mid].get("text") or "").strip()
-                            if len(original_text) <= text_limit:
-                                cleaned["text"] = text
-                            cleaned_by_id[mid] = cleaned
+                # Validate before touching the store. Omission never implies deletion.
+                keep, drops = parse_tidy(raw, items)
+                group_ref_ids = {id(m) for m in group_memories}
+                kept_all = []
+                removed = cleaned = 0
+                for mem in all_memories:
+                    if id(mem) in group_ref_ids:
+                        mid = mem.get("id")
+                        if mid in drops:
+                            removed += 1
+                            continue
+                        row = keep.get(mid)
+                        if row and (row.text != mem.get("text") or row.category != mem.get("category")):
+                            mem = {**mem, "text": row.text, "category": row.category}
+                            cleaned += 1
+                    kept_all.append(mem)
 
-                        # Delete only memories the model EXPLICITLY dropped, never
-                        # ones it merely omitted from `keep`. Treating the
-                        # complement of `keep` as deletions meant a model that
-                        # forgot to re-list an id (common) silently destroyed that
-                        # memory. Honor the explicit `drop` set instead.
-                        drop_ids = {
-                            d.get("id")
-                            for d in drop_items
-                            if isinstance(d, dict) and d.get("id") in by_id
-                        }
-                        # Never delete a memory the model only saw truncated.
-                        drop_ids -= truncated_ids
-
-                        if drop_ids or cleaned_by_id:
-                            changed_text = 0
-                            group_ref_ids = {id(m) for m in group_memories}
-                            kept_all = []
-                            for mem in all_memories:
-                                if id(mem) not in group_ref_ids:
-                                    kept_all.append(mem)
-                                    continue
-                                mid = mem.get("id")
-                                if mid in drop_ids:
-                                    continue
-                                cleaned = cleaned_by_id.get(mid) or {}
-                                if mid in truncated_ids:
-                                    cleaned.pop("text", None)
-                                if cleaned.get("text") and cleaned["text"] != mem.get("text"):
-                                    mem["text"] = cleaned["text"]
-                                    changed_text += 1
-                                if cleaned.get("category"):
-                                    mem["category"] = cleaned["category"]
-                                kept_all.append(mem)
-
-                            removed = sum(1 for m in group_memories if m.get("id") in drop_ids)
-                            if removed or changed_text:
-                                all_memories = kept_all
-                                total_removed += removed
-                                total_cleaned += changed_text
-                                ai_used = True
-                                ai_reasons.extend([
-                                    (d.get("reason") or "").strip()
-                                    for d in drop_items
-                                    if isinstance(d, dict) and (d.get("reason") or "").strip()
-                                ])
-                            return True
+                if removed or cleaned:
+                    all_memories = kept_all
+                    total_removed += removed
+                    total_cleaned += cleaned
+                    ai_used = True
+                    ai_reasons.extend(drops.values())
+                return True
             except Exception as ai_err:
-                logger.warning("AI memory tidy failed; falling back to duplicate cleanup: %s", ai_err)
+                logger.warning("AI memory tidy failed (%s), using duplicate cleanup", type(ai_err).__name__)
             return False
 
         for group_owner, group_memories in memory_groups.items():
@@ -946,6 +887,9 @@ async def action_consolidate_memory(owner: str, **kwargs) -> Tuple[str, bool]:
             total_removed += group_removed
 
         if total_removed or total_cleaned:
+            # Inference can take minutes. The save replaces every owner's rows.
+            if manager.load_all_for_update() != original:
+                return "Memories changed during consolidation. No changes saved.", False
             manager.save(all_memories)
             if ai_used:
                 reasons = ai_reasons[:3]
