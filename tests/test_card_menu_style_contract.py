@@ -21,6 +21,7 @@ def test_card_kebab_menus_share_font_rows_and_hover_behavior():
         ".task-dropdown",
         ".skill-kebab-menu",
         ".doclib-card-dropdown",
+        ".research-job-menu",
     ):
         assert selector in contract
     assert "font-family: inherit !important" in contract
@@ -29,7 +30,9 @@ def test_card_kebab_menus_share_font_rows_and_hover_behavior():
 
 
 def test_library_chat_card_menu_uses_standard_anchor_gap():
-    assert "dd.style.top = (rect.bottom + 4) + 'px'" in LIBRARY
+    helper = (ROOT / "frontend/src/shared/ui/portalMenu.js").read_text(encoding="utf-8")  # source-read: pin the shared 4px anchor gap contract
+    assert "export const ANCHOR_GAP = 4" in helper
+    assert "openPortalMenu" in LIBRARY
 
 
 def test_card_menus_use_the_same_anchor_gap():

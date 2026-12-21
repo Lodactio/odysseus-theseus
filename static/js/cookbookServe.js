@@ -17,6 +17,7 @@ import {
 import { openCookbookDependencies } from './cookbook-diagnosis.js';
 import { _hwfitCache } from './cookbook-hwfit.js';
 import { topPortalZ } from './toolWindowZOrder.js';
+import { openPortalMenu } from './shared/ui/portalMenu.js';
 import { normalizeCookbookModelDir } from './cookbookModelDirectories.js';
 
 // Shared state/functions injected by init()
@@ -1343,28 +1344,15 @@ function _rerenderCachedModels() {
       cancelDiv.innerHTML = _di(_cancelIco) + '<span>Cancel</span>';
       cancelDiv.addEventListener('click', () => { closeDropdown(); });
       dropdown.appendChild(cancelDiv);
-      const rect = btn.getBoundingClientRect();
-      dropdown.style.cssText = `position:fixed;z-index:${topPortalZ()};visibility:hidden;top:0;right:${window.innerWidth-rect.right}px;background:var(--panel);border:1px solid var(--border);border-radius:8px;padding:4px;box-shadow:0 8px 24px rgba(0,0,0,0.3);font-size:12px;`;
-      document.body.appendChild(dropdown);
-      // Clamp into the VISIBLE area (visualViewport, not innerHeight — they differ
-      // on mobile under the dynamic toolbar). Flip above the button if there's no
-      // room below, else clamp to the visible bottom edge, so it never runs
-      // off-screen / grows the page.
-      {
-        const vv = window.visualViewport;
-        const viewTop = vv ? vv.offsetTop : 0;
-        const viewBottom = vv ? vv.offsetTop + vv.height : window.innerHeight;
-        const dh = dropdown.offsetHeight;
-        const mm = 8;
-        let top = rect.bottom + 2;
-        if (top + dh > viewBottom - mm) {
-          const above = rect.top - 2 - dh;
-          top = above >= viewTop + mm ? above : Math.max(viewTop + mm, viewBottom - dh - mm);
-        }
-        dropdown.style.top = top + 'px';
-        dropdown.style.visibility = '';
-      }
-      closeDropdown = bindMenuDismiss(dropdown, () => { dropdown.remove(); btn.classList.remove('cookbook-menu-active'); }, (ev) => !dropdown.contains(ev.target) && ev.target !== btn);
+      dropdown.style.cssText = `background:var(--panel);border:1px solid var(--border);border-radius:8px;padding:4px;box-shadow:0 8px 24px rgba(0,0,0,0.3);font-size:12px;`;
+      const opened = openPortalMenu({
+        menu: dropdown,
+        anchor: btn,
+        zIndex: topPortalZ(),
+        onClose: () => { btn.classList.remove('cookbook-menu-active'); },
+      });
+      closeDropdown = opened.programmatic;
+      dropdown._dismiss = closeDropdown;
     });
   });
 

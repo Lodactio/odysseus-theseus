@@ -10,6 +10,7 @@ import { snapModalToZone } from './tileManager.js?v=20260910responsivebounds1';
 import { topPortalZ } from './toolWindowZOrder.js';
 import { orderActionMenuItems, actionMenuRank, SELECT_MENU_ICON } from './actionMenuOrder.js';
 import { bindMenuDismiss } from './escMenuStack.js';
+import { openPortalMenu } from './shared/ui/portalMenu.js';
 
 var escapeHtml = uiModule.esc;
 
@@ -83,7 +84,7 @@ function _initMemorySortPicker() {
     e.stopPropagation();
     if (menu.hidden) {
       open();
-      unregister = bindMenuDismiss(menu, close, e => picker.contains(e.target));
+      unregister = bindMenuDismiss(menu, close, e => !picker.contains(e.target));
     } else close();
   });
   menu.addEventListener('click', (e) => {
@@ -93,9 +94,6 @@ function _initMemorySortPicker() {
     sel.dispatchEvent(new Event('change', { bubbles: true }));
     _renderMemorySortPickerCurrent();
     close();
-  });
-  document.addEventListener('click', (e) => {
-    if (!menu.hidden && !picker.contains(e.target)) close();
   });
   _renderMemorySortPickerCurrent();
 }
@@ -941,17 +939,17 @@ export function renderMemoryList() {
       const pinItem = document.createElement('div');
       pinItem.className = 'dropdown-item-compact';
       pinItem.innerHTML = `<span class="dropdown-icon">${_pinSvg}</span><span>${memory.pinned ? 'Unpin' : 'Pin'}</span>`;
-      pinItem.addEventListener('click', () => { dropdown.style.display = 'none'; togglePin(memory.id, !memory.pinned); });
+      pinItem.addEventListener('click', () => { dropdown._dismiss?.(); togglePin(memory.id, !memory.pinned); });
 
       const editItem = document.createElement('div');
       editItem.className = 'dropdown-item-compact';
       editItem.innerHTML = '<span class="dropdown-icon"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.12 2.12 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg></span><span>Edit</span>';
-      editItem.addEventListener('click', () => { dropdown.style.display = 'none'; startInlineEdit(item, memory); });
+      editItem.addEventListener('click', () => { dropdown._dismiss?.(); startInlineEdit(item, memory); });
 
       const deleteItem = document.createElement('div');
       deleteItem.className = 'dropdown-item-compact dropdown-item-danger';
       deleteItem.innerHTML = '<span class="dropdown-icon"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/></svg></span><span>Delete</span>';
-      deleteItem.addEventListener('click', () => { dropdown.style.display = 'none'; deleteMemory(memory.id); });
+      deleteItem.addEventListener('click', () => { dropdown._dismiss?.(); deleteMemory(memory.id); });
 
       // Select — enters bulk-select mode and pre-selects this memory. Same
       // pattern as the email/documents/skills Select item.
@@ -960,7 +958,7 @@ export function renderMemoryList() {
       selectItem.innerHTML = `<span class="dropdown-icon">${SELECT_MENU_ICON}</span><span>Select</span>`;
       selectItem.addEventListener('click', (e) => {
         e.stopPropagation();
-        if (dropdown.parentNode) dropdown.remove();
+        dropdown._dismiss?.();
         if (!selectMode) enterSelectMode();
         selectedIds.add(memory.id);
         updateBulkCount();
@@ -973,7 +971,7 @@ export function renderMemoryList() {
       const cancelItem = document.createElement('div');
       cancelItem.className = 'dropdown-item-compact dropdown-cancel-mobile';
       cancelItem.innerHTML = '<span class="dropdown-icon"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></span><span>Cancel</span>';
-      cancelItem.addEventListener('click', (e) => { e.stopPropagation(); if (dropdown.parentNode) dropdown.remove(); });
+      cancelItem.addEventListener('click', (e) => { e.stopPropagation(); dropdown._dismiss?.(); });
 
       const orderedMenuItems = orderActionMenuItems([
         { label: 'Edit', node: editItem },
@@ -1008,34 +1006,12 @@ export function renderMemoryList() {
           else d.remove();
         });
         dropdown._anchor = menuBtn;
-        const rect = menuBtn.getBoundingClientRect();
-        dropdown.style.position = 'fixed';
-        dropdown.style.top = rect.bottom + 4 + 'px';
-        dropdown.style.right = (window.innerWidth - rect.right) + 'px';
-        dropdown.style.left = 'auto';
-        // Portaled to <body>, so it must outrank the Memory modal it belongs to.
-        // Tool modals get a monotonically increasing z-index from modalManager's
-        // bring-to-front counter, which climbs unbounded over a long session —
-        // once it passed the old hardcoded 10001 the menu rendered behind the
-        // panel (#4720). topPortalZ() derives the value from the live tool-window
-        // stack so the menu always sits just above, however high it has climbed.
-        dropdown.style.zIndex = String(topPortalZ());
-        dropdown.style.display = 'block';
-        document.body.appendChild(dropdown);
-        // Keep on-screen (mobile): flip above the button if it overflows the
-        // bottom, clamp the left edge, cap height as a last resort.
-        const dr = dropdown.getBoundingClientRect();
-        if (dr.bottom > window.innerHeight - 6) {
-          dropdown.style.top = Math.max(6, rect.top - dr.height - 4) + 'px';
-        }
-        if (dr.left < 6) {
-          dropdown.style.right = Math.max(6, window.innerWidth - 6 - dr.width) + 'px';
-        }
-        const dr2 = dropdown.getBoundingClientRect();
-        if (dr2.bottom > window.innerHeight - 6) {
-          dropdown.style.maxHeight = Math.max(80, window.innerHeight - 12 - dr2.top) + 'px';
-          dropdown.style.overflowY = 'auto';
-        }
+        const opened = openPortalMenu({
+          menu: dropdown,
+          anchor: menuBtn,
+          zIndex: topPortalZ(),
+        });
+        dropdown._dismiss = opened.programmatic;
 
         // Swipe-down-to-dismiss — mirrors the documents library popup gesture.
         // Drag the popup down past ~60px and release to close; release earlier
@@ -1066,7 +1042,7 @@ export function renderMemoryList() {
             dropdown.style.transition = 'transform 0.15s ease, opacity 0.15s ease';
             dropdown.style.transform = 'translateY(120px)';
             dropdown.style.opacity = '0';
-            setTimeout(() => { if (dropdown.parentNode) dropdown.remove(); }, 160);
+            setTimeout(() => { dropdown._dismiss?.(); }, 160);
           } else {
             dropdown.style.transition = 'transform 0.18s ease, opacity 0.18s ease';
             dropdown.style.transform = '';
@@ -1106,17 +1082,6 @@ export function renderMemoryList() {
         item.addEventListener('pointercancel', _lpCancel);
       }
 
-      // Close dropdown on an outside click. Delay registration so the opening
-      // tap cannot immediately close its own menu.
-      const closeDropdown = () => {
-        document.removeEventListener('click', onOutsideClick, true);
-        if (dropdown.parentNode) dropdown.remove();
-      };
-      const onOutsideClick = (event) => {
-        if (!dropdown.contains(event.target) && !menuBtn.contains(event.target)) closeDropdown();
-      };
-      dropdown._dismiss = closeDropdown;
-      setTimeout(() => document.addEventListener('click', onOutsideClick, true), 0);
     }
 
     memoryList.appendChild(item);

@@ -6,6 +6,7 @@
 
 import { formatArchiveAge, formatRecentAge } from './shared/domain/relativeTime.js';
 import { topPortalZ } from './toolWindowZOrder.js';
+import { openPortalMenu } from './shared/ui/portalMenu.js';
 import { downloadBlob } from './shared/platform/downloads.js';
 import { debounceTrailing } from './shared/platform/debounce.js';
 import uiModule from './ui.js?v=20260916largetoolscroll1';
@@ -15,7 +16,6 @@ import markdownModule from './markdown.js';
 import { makeWindowDraggable } from './windowDrag.js';
 import { langIcon } from './langIcons.js?v=20260831richtexttools91';
 import {
-  registerMenuDismiss,
   dismissOrRemove,
   bindExpandedCardDismiss,
   unbindExpandedCardDismiss,
@@ -363,30 +363,12 @@ function _setLibraryCountChipContent(chip, label, count) {
       row.addEventListener('click', (e) => { e.stopPropagation(); teardown(); if (typeof item.action === 'function') item.action(); });
       dd.appendChild(row);
     }
-    document.body.appendChild(dd);
-    const rect = anchor.getBoundingClientRect();
-    dd.style.right = (window.innerWidth - rect.right) + 'px';
-    dd.style.top = (rect.bottom + 4) + 'px';
-    dd.style.display = 'block';
-    dd.style.zIndex = String(topPortalZ());
-    requestAnimationFrame(() => {
-      const mr = dd.getBoundingClientRect();
-      if (mr.bottom > window.innerHeight - 8) {
-        dd.style.top = (rect.top - mr.height - 2) + 'px';
-      }
-      if (mr.left < 8) { dd.style.left = '8px'; dd.style.right = 'auto'; }
+    const opened = openPortalMenu({
+      menu: dd,
+      anchor,
+      zIndex: topPortalZ(),
     });
-    // Single idempotent teardown shared by every dismissal path (item click,
-    // outside click, swipe, and the Escape arbiter via registerMenuDismiss).
-    let _unreg = () => {};
-    const teardown = () => {
-      _unreg(); _unreg = () => {};
-      document.removeEventListener('click', close);
-      dd.remove();
-    };
-    const close = (e) => { if (!dd.contains(e.target)) teardown(); };
-    setTimeout(() => document.addEventListener('click', close), 0);
-    _unreg = registerMenuDismiss(teardown);
+    const teardown = opened.programmatic;
     dd._dismiss = teardown;   // let bulk removers (reopen sweep) tear down cleanly
 
     // Swipe-down-to-dismiss (mobile). Mirrors the bottom-sheet feel — drag the
@@ -418,10 +400,9 @@ function _setLibraryCountChipContent(chip, label, count) {
         dd.style.transition = 'transform 0.15s ease, opacity 0.15s ease';
         dd.style.transform = 'translateY(120px)';
         dd.style.opacity = '0';
-        // Unregister + drop the outside-click listener now; defer the DOM
-        // removal so the slide-out animation can play.
-        _unreg(); _unreg = () => {};
-        document.removeEventListener('click', close);
+        // Tear down dismiss wiring now; defer the DOM removal so the
+        // slide-out animation can play.
+        teardown();
         setTimeout(() => dd.remove(), 160);
       } else {
         dd.style.transition = 'transform 0.18s ease, opacity 0.18s ease';
@@ -767,26 +748,17 @@ function _setLibraryCountChipContent(chip, label, count) {
         if (isOpen) {
           hideCardDropdown();
         } else {
-          // Position fixed on body to escape overflow clipping
-          const rect = menuBtn.getBoundingClientRect();
-          document.body.appendChild(dropdown);
           dropdown.dataset.owner = doc.id;
           dropdown.style.cssText = `position:fixed;z-index:${topPortalZ()};min-width:0;width:max-content;padding:4px;background:var(--panel);border:1px solid var(--border);border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,0.3);backdrop-filter:blur(12px);font-size:12px;display:block;`;
-          dropdown.style.top = (rect.bottom + 4) + 'px';
-          dropdown.style.left = 'auto';
-          dropdown.style.right = (window.innerWidth - rect.right) + 'px';
-          // Clamp to viewport
-          requestAnimationFrame(() => {
-            const mr = dropdown.getBoundingClientRect();
-            if (mr.bottom > window.innerHeight - 8) dropdown.style.top = (rect.top - mr.height - 4) + 'px';
-            if (mr.left < 8) { dropdown.style.left = '8px'; dropdown.style.right = 'auto'; }
+          const opened = openPortalMenu({
+            menu: dropdown,
+            anchor: menuBtn,
+            restoreParent: menuWrap,
+            zIndex: topPortalZ(),
+            isInside: (target) => menuWrap.contains(target),
           });
-          // Close on outside click or Escape (the latter via the registry).
-          _cardDocClick = (ev) => {
-            if (!dropdown.contains(ev.target) && !menuWrap.contains(ev.target)) hideCardDropdown();
-          };
-          setTimeout(() => document.addEventListener('click', _cardDocClick, true), 0);
-          _cardUnreg = registerMenuDismiss(hideCardDropdown);
+          dropdown._portalClose = opened.programmatic;
+          dropdown._dismiss = hideCardDropdown;
         }
       }
     });
@@ -802,11 +774,12 @@ function _setLibraryCountChipContent(chip, label, count) {
     // arbiter (via registerMenuDismiss). Hides the menu, returns it to its
     // wrapper, drops the outside-click listener, and unregisters from the
     // Escape stack. Idempotent — safe to call from whichever path fires first.
-    let _cardUnreg = () => {};
-    let _cardDocClick = null;
     function hideCardDropdown() {
-      _cardUnreg(); _cardUnreg = () => {};
-      if (_cardDocClick) { document.removeEventListener('click', _cardDocClick, true); _cardDocClick = null; }
+      if (typeof dropdown._portalClose === 'function') {
+        const closePortal = dropdown._portalClose;
+        dropdown._portalClose = null;
+        closePortal();
+      }
       dropdown.style.display = 'none';
       if (dropdown.parentElement === document.body) menuWrap.appendChild(dropdown);
     }

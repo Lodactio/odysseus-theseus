@@ -395,7 +395,6 @@ button.cal-btn.cal-btn-primary:hover { opacity:0.9; background:var(--accent, var
    the JS that positions it). */
 .research-run-mode-popover {
   position: fixed;
-  z-index: 12000;
   min-width: 200px;
   background: var(--panel);
   border: 1px solid var(--border);
@@ -636,11 +635,9 @@ button.cal-btn.cal-btn-primary:hover { opacity:0.9; background:var(--accent, var
 .research-job-overflow { position: relative; margin-left: auto; }
 .research-job-more {
   width: 30px; height: 30px; padding: 0;
-  justify-content: center; color: var(--fg-muted);
+  justify-content: center; color: var(--color-muted);
 }
 .research-job-menu {
-  position: absolute; z-index: 140;
-  right: 0; top: calc(100% + 5px);
   min-width: 168px;
   cursor: default;
 }

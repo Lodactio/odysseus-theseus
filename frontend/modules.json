@@ -46,6 +46,10 @@
       "deployment": "js/shared/ui/optionNavigation.js"
     },
     {
+      "source": "shared/ui/portalMenu.js",
+      "deployment": "js/shared/ui/portalMenu.js"
+    },
+    {
       "source": "shared/ui/toolWindowZOrder.js",
       "deployment": "js/toolWindowZOrder.js"
     },

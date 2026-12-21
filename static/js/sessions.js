@@ -11,7 +11,9 @@ import { initModelPicker, updateModelPicker } from './modelPicker.js?v=20260909r
 import themeModule from './theme.js?v=20260911organsrain1';
 import spinnerModule from './spinner.js';
 import { actionMenuRank, orderActionMenuItems, SELECT_MENU_ICON } from './actionMenuOrder.js';
-import { registerEscapeLayer, bindMenuDismiss } from './escMenuStack.js';
+import { registerEscapeLayer, dismissOrRemove } from './escMenuStack.js';
+import { openPortalMenu } from './shared/ui/portalMenu.js';
+import { topPortalZ } from './toolWindowZOrder.js';
 
 const API_BASE = window.location.origin;
 
@@ -3296,10 +3298,11 @@ function _initDropdownDismiss() {
  */
 function _showDropdown(anchorEl, items) {
   // Close any open archive dropdown
-  document.querySelectorAll('.session-dropdown-menu.archive-dd').forEach(d => d.remove());
+  document.querySelectorAll('.session-dropdown-menu.archive-dd').forEach(dismissOrRemove);
 
   const dd = document.createElement('div');
   dd.className = 'dropdown session-dropdown-menu archive-dd';
+  let close = () => {};
   for (const item of items) {
     const row = document.createElement('div');
     row.className = 'dropdown-item-compact' + (item.danger ? ' dropdown-item-danger' : '');
@@ -3311,26 +3314,14 @@ function _showDropdown(anchorEl, items) {
     });
     dd.appendChild(row);
   }
-  document.body.appendChild(dd);
 
-  // Position using viewport coords (same pattern as session menus)
-  const rect = anchorEl.getBoundingClientRect();
-  dd.style.right = (window.innerWidth - rect.right) + 'px';
-  dd.style.top = '-9999px';
-  dd.style.display = 'block';
-  const ddRect = dd.getBoundingClientRect();
-  if (rect.bottom + 4 + ddRect.height > window.innerHeight) {
-    dd.style.top = Math.max(4, rect.top - ddRect.height - 4) + 'px';
-  } else {
-    dd.style.top = (rect.bottom + 4) + 'px';
-  }
-
-  const close = () => {
-    unregister();
-    unregister = () => {};
-    dd.remove();
-  };
-  let unregister = bindMenuDismiss(dd, close, e => dd.contains(e.target) || e.target === anchorEl);
+  const opened = openPortalMenu({
+    menu: dd,
+    anchor: anchorEl,
+    zIndex: topPortalZ(),
+  });
+  close = opened.programmatic;
+  dd._dismiss = close;
   return close;
 }
 

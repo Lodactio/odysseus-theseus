@@ -11,8 +11,9 @@
 
 import spinnerModule from '../spinner.js';
 import { SELECT_MENU_ICON, actionMenuRank, orderActionMenuItems } from '../actionMenuOrder.js';
-import { bindMenuDismiss, dismissOrRemove } from '../escMenuStack.js';
+import { dismissOrRemove } from '../escMenuStack.js';
 import { topPortalZ } from '../toolWindowZOrder.js';
+import { openPortalMenu, positionPortalMenu } from '../shared/ui/portalMenu.js';
 import { showError as showEmailMoveError, showToast, styledConfirm } from '../ui.js?v=20260916largetoolscroll1';
 import { state } from './state.js';
 import {
@@ -29,7 +30,6 @@ import {
   _exportSelectedEmails,
   _exportSelectedAttachments,
   _findSiblingEmailCard,
-  _fitEmailDropdown,
   _libCacheWriteBack,
   _loadEmailsFresh,
   _renderGrid,
@@ -56,6 +56,7 @@ export function _showReaderMoreMenu(em, card, reader, anchor, data) {
   const dropdown = document.createElement('div');
   dropdown.className = 'email-card-dropdown';
   dropdown._anchor = anchor;
+  let close = () => {};
   anchor.classList.add('reader-more-active');
   const rect = anchor.getBoundingClientRect();
   dropdown.style.cssText = `position:fixed;z-index:${topPortalZ()};min-width:180px;background:var(--panel,var(--bg));border:1px solid var(--border);border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,0.3);padding:4px;font-size:12px;top:${rect.bottom + 4}px;right:${window.innerWidth - rect.right}px;`;
@@ -350,12 +351,14 @@ export function _showReaderMoreMenu(em, card, reader, anchor, data) {
   });
   dropdown.appendChild(cancelItem);
 
-  document.body.appendChild(dropdown);
-  _fitEmailDropdown(dropdown, rect);
-  const close = bindMenuDismiss(dropdown, () => {
-    dropdown.remove();
-    anchor.classList.remove('reader-more-active');
-  }, (ev) => !dropdown.contains(ev.target) && ev.target !== anchor);
+  const opened = openPortalMenu({
+    menu: dropdown,
+    anchor,
+    zIndex: topPortalZ(),
+    onClose: () => { anchor.classList.remove('reader-more-active'); },
+  });
+  close = opened.programmatic;
+  dropdown._dismiss = close;
 }
 
 export function _showCardMenu(em, anchor) {
@@ -369,6 +372,7 @@ export function _showCardMenu(em, anchor) {
   const dropdown = document.createElement('div');
   dropdown.className = 'email-card-dropdown';
   dropdown._emailMenuAnchor = anchor;
+  let close = () => {};
   const rect = anchor.getBoundingClientRect();
   dropdown.style.cssText = `position:fixed;z-index:${topPortalZ()};min-width:140px;background:var(--panel,var(--bg));border:1px solid var(--border);border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,0.3);padding:4px;font-size:12px;top:${rect.bottom + 4}px;right:${window.innerWidth - rect.right}px;`;
 
@@ -572,12 +576,14 @@ export function _showCardMenu(em, anchor) {
   });
   dropdown.appendChild(cancelItem);
 
-  document.body.appendChild(dropdown);
-  _fitEmailDropdown(dropdown, rect);
-  const close = bindMenuDismiss(dropdown, () => {
-    dropdown.remove();
-    anchor.classList.remove('reader-more-active');
-  }, (ev) => !dropdown.contains(ev.target) && ev.target !== anchor);
+  const opened = openPortalMenu({
+    menu: dropdown,
+    anchor,
+    zIndex: topPortalZ(),
+    onClose: () => { anchor.classList.remove('reader-more-active'); },
+  });
+  close = opened.programmatic;
+  dropdown._dismiss = close;
 }
 
 // Bulk "Actions" dropdown for select mode — Delete is a separate visible button.
@@ -585,6 +591,7 @@ export function _showBulkActionsMenu(anchor) {
   document.querySelectorAll('.email-card-dropdown').forEach(dismissOrRemove);
   const dropdown = document.createElement('div');
   dropdown.className = 'email-card-dropdown email-bulk-menu';
+  let close = () => {};
   const rect = anchor.getBoundingClientRect();
   dropdown.style.cssText = `position:fixed;z-index:${topPortalZ()};min-width:160px;background:var(--panel,var(--bg));border:1px solid var(--border);border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,0.3);padding:4px;font-size:12px;top:${rect.bottom + 4}px;left:${rect.left}px;`;
   const _readIco = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 2 11 13"/><path d="m22 2-7 20-4-9-9-4 20-7z"/></svg>';
@@ -636,7 +643,7 @@ export function _showBulkActionsMenu(anchor) {
           });
           dropdown.appendChild(child);
         }
-        _fitEmailDropdown(dropdown, anchor.getBoundingClientRect());
+        positionPortalMenu(dropdown, anchor);
         return;
       }
       close();
@@ -660,11 +667,14 @@ export function _showBulkActionsMenu(anchor) {
     _renderGrid();
   });
   dropdown.appendChild(cancelIt);
-  document.body.appendChild(dropdown);
-  _fitEmailDropdown(dropdown, rect);
-  const close = bindMenuDismiss(dropdown, () => {
-    dropdown.remove();
-  }, (ev) => !dropdown.contains(ev.target) && ev.target !== anchor);
+  const opened = openPortalMenu({
+    menu: dropdown,
+    anchor,
+    align: 'left',
+    zIndex: topPortalZ(),
+  });
+  close = opened.programmatic;
+  dropdown._dismiss = close;
 }
 
 export function _updateBulkBar() {

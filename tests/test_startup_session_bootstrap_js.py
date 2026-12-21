@@ -64,7 +64,12 @@ export default ui;
     "escMenuStack.mjs": (
         "export const registerEscapeLayer = () => () => {};\n"
         "export const bindMenuDismiss = () => {};\n"
+        "export const dismissOrRemove = () => {};\n"
     ),
+    "portalMenu.mjs": (
+        "export const openPortalMenu = () => { const close = () => {}; close.programmatic = close; return close; };\n"
+    ),
+    "toolWindowZOrder.mjs": "export const topPortalZ = () => 10031;\n",
 }
 
 _HARNESS = r"""
@@ -343,8 +348,16 @@ def results(tmp_path_factory):
             "import { actionMenuRank, orderActionMenuItems, SELECT_MENU_ICON } from './actionMenuOrder.mjs';",
         ),
         (
-            r"import \{ registerEscapeLayer, bindMenuDismiss \} from './escMenuStack\.js(?:[?#][^']*)?';",
-            "import { registerEscapeLayer, bindMenuDismiss } from './escMenuStack.mjs';",
+            r"import \{ registerEscapeLayer, dismissOrRemove \} from './escMenuStack\.js(?:[?#][^']*)?';",
+            "import { registerEscapeLayer, dismissOrRemove } from './escMenuStack.mjs';",
+        ),
+        (
+            r"import \{ openPortalMenu \} from './shared/ui/portalMenu\.js(?:[?#][^']*)?';",
+            "import { openPortalMenu } from './portalMenu.mjs';",
+        ),
+        (
+            r"import \{ topPortalZ \} from './toolWindowZOrder\.js(?:[?#][^']*)?';",
+            "import { topPortalZ } from './toolWindowZOrder.mjs';",
         ),
     )
     for pattern, replacement in versioned_rewrites:

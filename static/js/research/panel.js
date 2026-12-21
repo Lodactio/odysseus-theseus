@@ -10,6 +10,8 @@ import { sortModelIds } from '../modelSort.js';
 import { searchProviderLogo } from '../searchProviderIcons.js';
 import { orderActionMenuItems, actionMenuRank, SELECT_MENU_ICON } from '../actionMenuOrder.js';
 import { bindMenuDismiss } from '../escMenuStack.js';
+import { topPortalZ } from '../toolWindowZOrder.js';
+import { openPortalMenu } from '../shared/ui/portalMenu.js';
 
 // jobId -> { synapse, status } — survives across _renderJobs() rebuilds so
 // the SVG keeps its accumulated nodes/edges between progress events.
@@ -354,6 +356,7 @@ export function closePanel() {
   _researchPickerCleanup.forEach(cleanup => cleanup());
   _researchPickerCleanup = [];
   _researchPickers.clear();
+  _dismissOpenResearchJobMenus();
 
   document.body.classList.remove('research-panel-view');
   const btn = document.getElementById('tool-research-btn');
@@ -513,6 +516,7 @@ function _wireEvents(pane) {
   pane.querySelector('#research-panel-minimize')?.addEventListener('click', () => {
     const overlay = document.getElementById('research-overlay');
     if (overlay) overlay.style.display = 'none';
+    _dismissOpenResearchJobMenus();
     const btn = document.getElementById('tool-research-btn');
     if (btn) btn.classList.add('minimized');
   });
@@ -1015,9 +1019,7 @@ function _renderJobs() {
       .map(overflow => overflow.closest('[data-job-id]')?.dataset.jobId)
       .filter(Boolean),
   );
-  activeList.querySelectorAll('.research-job-overflow.open').forEach((overflow) => {
-    overflow.querySelector('.research-job-more')?.click();
-  });
+  _dismissOpenResearchJobMenus();
 
   activeList.replaceChildren();
   pastList.replaceChildren();
@@ -1068,7 +1070,8 @@ function _renderJobs() {
   appendCards(activeList, active, 'No active research.');
   appendCards(pastList, visiblePast, past.length ? 'No research matches your filters.' : 'No research history yet.');
   openActiveOverflowIds.forEach((jobId) => {
-    activeList.querySelector(`[data-job-id="${CSS.escape(jobId)}"] .research-job-more`)?.click();
+    const card = activeList.querySelector(`[data-job-id="${CSS.escape(jobId)}"]`);
+    card?._researchOverflow?.open?.();
   });
   if (_historyCascadePending && _researchTab === 'history') _playHistoryCascade();
 }
@@ -1093,6 +1096,7 @@ function _promptParallelOrSequential(count, anchorBtn) {
     '<button class="research-run-mode-row" data-mode="parallel">' + ICON_PARALLEL + '<span class="rrm-title">Parallel</span></button>'
     + '<button class="research-run-mode-row" data-mode="sequential">' + ICON_SEQUENTIAL + '<span class="rrm-title">Sequential</span></button>';
   document.body.appendChild(pop);
+  pop.style.zIndex = String(topPortalZ());
 
   // Position: prefer dropping down from the button's bottom-right corner.
   // If there isn't enough room below the viewport, flip to drop-up above.
@@ -1416,38 +1420,69 @@ function _jobOverflowHTML(items) {
     </div>`;
 }
 
+function _dismissOpenResearchJobMenus() {
+  document.querySelectorAll('.research-job-menu').forEach((menu) => {
+    if (typeof menu._dismiss === 'function') menu._dismiss();
+  });
+}
+
+function _researchMenuScrollContainers() {
+  return [
+    document.getElementById('research-past-list'),
+    document.getElementById('research-active-list'),
+  ].filter(Boolean);
+}
+
 function _wireJobOverflow(card) {
   const wrap = card.querySelector('.research-job-overflow');
   const button = wrap?.querySelector('.research-job-more');
   const menu = wrap?.querySelector('.research-job-menu');
-  if (!wrap || !button || !menu) return { close() {} };
-  let unregister = () => {};
+  if (!wrap || !button || !menu) return { close() {}, open() {} };
+  let closeMenu = () => {};
   const close = () => {
-    menu.hidden = true;
-    menu.style.display = 'none';
+    closeMenu();
+    closeMenu = () => {};
     wrap.classList.remove('open');
     button.setAttribute('aria-expanded', 'false');
-    unregister();
-    unregister = () => {};
+    menu.hidden = true;
+    menu.style.display = 'none';
   };
   const open = () => {
-    document.querySelectorAll('.research-job-overflow.open').forEach(other => {
-      if (other !== wrap) other.querySelector('.research-job-more')?.click();
+    document.querySelectorAll('.research-job-overflow.open').forEach((other) => {
+      if (other === wrap) return;
+      const otherMenu = other.querySelector('.research-job-menu')
+        || document.querySelector(`.research-job-menu[data-owner="${CSS.escape(other.closest('[data-job-id]')?.dataset.jobId || '')}"]`);
+      if (typeof otherMenu?._dismiss === 'function') otherMenu._dismiss();
+      else other.querySelector('.research-job-more')?.click();
     });
-    menu.hidden = false;
-    menu.style.display = 'block';
     wrap.classList.add('open');
     button.setAttribute('aria-expanded', 'true');
-    unregister = bindMenuDismiss(menu, () => { close(); button.focus(); }, e => !wrap.contains(e.target));
+    menu.dataset.owner = card.dataset.jobId || '';
+    menu._dismiss = null;
+    const opened = openPortalMenu({
+      menu,
+      anchor: button,
+      restoreParent: wrap,
+      scrollContainers: _researchMenuScrollContainers(),
+      restoreFocusOnUserDismiss: true,
+      onClose: () => {
+        wrap.classList.remove('open');
+        button.setAttribute('aria-expanded', 'false');
+      },
+    });
+    closeMenu = opened.programmatic;
+    menu._dismiss = close;
     menu.querySelector('button')?.focus();
   };
   button.addEventListener('click', e => {
     e.preventDefault();
     e.stopPropagation();
-    menu.hidden ? open() : close();
+    wrap.classList.contains('open') ? close() : open();
   });
   menu.addEventListener('click', e => e.stopPropagation());
-  return { close };
+  const handle = { close, open };
+  card._researchOverflow = handle;
+  return handle;
 }
 
 function _researchPickerIcon(selectId, value) {
@@ -1518,7 +1553,7 @@ function _setupResearchPickers(pane) {
       menu.hidden = false;
       picker.classList.add('open');
       button.setAttribute('aria-expanded', 'true');
-      unregister = bindMenuDismiss(menu, close, e => picker.contains(e.target));
+      unregister = bindMenuDismiss(menu, close, e => !picker.contains(e.target));
       menu.querySelector('.active')?.focus();
     };
     const selectValue = (value) => {
