@@ -1,6 +1,6 @@
 # Email prompt pilot
 
-[ADR 0003](decisions/0003-prompt-architecture.md) defines the architecture. This pilot covers Email, including interactive and background paths, the MCP draft helper and email-specific agent guidance. Other domains retain their existing builders.
+[ADR 0003](decisions/0003-prompt-architecture.md) defines the architecture. This page records the Email pilot, including interactive and background paths, the MCP draft helper and email-specific agent guidance. Later merges moved additional domains into `resources/prompts/` ([PROGRESS.md](PROGRESS.md) PRs #35–#44). At `dev` `3d3e6680` the library has modules under `agent/`, `calendar/`, `documents/`, `editor/`, `email/`, `memory/`, `notes/`, `organizer/`, `runtime/`, `skills/`, `tasks/`, `teacher/`, `web/`, and `workspace/`. Photo Editor server prompts are among those later migrations. Some callers still assemble prompts in Python; `src/agent_loop.py` loads registry slots without using `PromptAssembler` end-to-end.
 
 ## Trace a request
 
@@ -40,4 +40,4 @@ The baseline passed two of four deterministic checks. The pilot passed all four.
 
 ## Extend the pilot
 
-Follow the [prompt engineering procedure](../../.agents/skills/prompt-engineering/SKILL.md). Run `python scripts/check_rules.py` and `python -m pytest tests/test_prompts_*.py` plus the domain's own tests. Use the [engineering guards](rules/engineering-guards.md) for ratchet policy. The next migration in the ADR is Photo Editor.
+Follow the [prompt engineering procedure](../../.agents/skills/prompt-engineering/SKILL.md). Run `python scripts/check_rules.py` and `python -m pytest tests/test_prompts_*.py` plus the domain's own tests. Use the [engineering guards](rules/engineering-guards.md) for ratchet policy. Remaining inline prompt strings, if any, should be inventoried against `resources/prompts/` before another migration slice.

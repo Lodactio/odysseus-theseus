@@ -1,5 +1,7 @@
 # Original Harness Capability Policy
 
+> **Inherited upstream policy.** This page records the upstream Odysseus stance that Original is the only agent orchestrator. Theseus intends a multi-harness workspace ([EXECUTION_PLAN.md](https://github.com/Lodactio/odysseus-theseus/blob/dev/docs/theseus/EXECUTION_PLAN.md)). `src/harness/` currently registers the native harness only, and chat still runs through `stream_agent_loop` ([ADR 0001](https://github.com/Lodactio/odysseus-theseus/blob/dev/docs/theseus/decisions/0001-harness-contract.md)). Do not treat this page as the Theseus target architecture. The original text follows.
+
 Odysseus Original is the canonical product and the only agent orchestrator.
 Specialized runners are evidence sources, not merge targets.
 

@@ -1,5 +1,7 @@
 # Frontend Module Organization Summary
 
+> **Theseus standing.** Maintained Notes and Documents sources live under `frontend/src/` and are published into `static/js/` through `frontend/modules.json`. `static/js/notes.js` is a five-line compatibility facade over `static/js/features/notes/`. This page remains a legacy runtime navigation map for modules still authored under `static/js/`. Current contracts: [specs/frontend.md](../../specs/frontend.md), [ADR-001](../../docs/frontend-architecture/ADR-001-source-and-deployment.md), and [notes-module-inventory.md](../../docs/frontend-architecture/notes-module-inventory.md). The original text follows.
+
 > **Scope:** This document describes the architecture of the Odysseus no-build
 > frontend. The app is a collection of native ES6 modules loaded from
 > `static/`. The authoritative source is the current `static/js/` tree and the

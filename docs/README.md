@@ -50,7 +50,17 @@ Agent and project rules: [AGENTS.md](../AGENTS.md).
 
 Theseus engineering detail lives in the [Theseus knowledge base](theseus/README.md): architecture, configuration, decisions, rules, research, and validation.
 
-Inherited component notes, specs, and maintainer pages remain in their current locations until a later documentation stage reconciles or moves them. The [maintainer handbook](maintainers/README.md) is inherited upstream governance; read the provenance notice at the top of that handbook before treating a named role or issue workflow as Theseus process.
+| Topic | Primary guide |
+| --- | --- |
+| Implementation-truth specs | [specs/_readme.md](../specs/_readme.md) |
+| Frontend source and deployment | [specs/frontend.md](../specs/frontend.md), [ADR-001](frontend-architecture/ADR-001-source-and-deployment.md) |
+| Notes user guide | [website/notes.md](../website/notes.md) |
+| Notes module graph | [notes-module-inventory.md](frontend-architecture/notes-module-inventory.md) |
+| Prompt library | [PROMPT_PILOT.md](theseus/PROMPT_PILOT.md), [ADR 0003](theseus/decisions/0003-prompt-architecture.md) |
+| Security CI | [website/security-ci.md](../website/security-ci.md) |
+| Documentation inventory | [documentation-inventory](theseus/documentation-inventory/README.md) |
+
+The [maintainer handbook](maintainers/README.md) is inherited upstream governance; read the provenance notice at the top of that handbook before treating a named role or issue workflow as Theseus process. [website/original-harness-capability-policy.md](../website/original-harness-capability-policy.md) is inherited upstream policy, not the Theseus multi-harness plan.
 
 Path-scoped engineering rules: [docs/theseus/rules/](theseus/rules/INDEX.md). Find the rules for files you are about to change with `python scripts/rules_for.py <paths>`.
 

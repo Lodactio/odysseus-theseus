@@ -34,7 +34,7 @@ docker compose up -d --build
 ```
 To include optional extras in the image (PDF viewer, Office extraction; includes AGPL PyMuPDF), build with `docker compose build --build-arg INSTALL_OPTIONAL=true` before `up`.
 
-**Docker images on this fork.** The compose files still default to the upstream image `ghcr.io/odysseus-dev/odysseus`, which does not contain the Theseus changes. This fork does not publish a Theseus image yet. Setting `ODYSSEUS_IMAGE` to a local name, as above, makes Compose build from this checkout.
+**Docker images on this fork.** The compose files still default to the upstream image `ghcr.io/odysseus-dev/odysseus`, which does not contain the Theseus changes. This repository contains `.github/workflows/docker-publish.yml`, but at the Stage 4 review (`dev` `3d3e6680`) GitHub Actions showed no publish runs and no public `ghcr.io/lodactio/odysseus-theseus` package. Build locally and set `ODYSSEUS_IMAGE` to a local name, as above, so Compose builds from this checkout.
 
 **Upstream Odysseus images.** Upstream CI publishes `ghcr.io/odysseus-dev/odysseus` from [odysseus-dev/odysseus](https://github.com/odysseus-dev/odysseus). Those tags are upstream builds. Browse them at <https://github.com/odysseus-dev/odysseus/pkgs/container/odysseus>. Do not use an upstream tag when you intend to run Theseus.
 
@@ -682,10 +682,12 @@ Three things bite when moving an existing install behind TLS:
   plain HTTP, not before. An explicit `true` applies to every login, so while an
   HTTP entrypoint is still reachable the browser will reject the `Secure` cookie
   there and login will appear to loop.
-- `OAUTH_REDIRECT_BASE_URL` defaults to `http://localhost:7000`. Unlike the
-  Gmail redirect URI it cannot be derived from a request — it is registered
-  with each MCP authorization server up front — so set it to the external
-  origin if you use remote MCP servers over OAuth.
+- `OAUTH_REDIRECT_BASE_URL` falls back to `APP_PUBLIC_URL`, then to
+  `http://localhost:$APP_PORT`. Native `app.py` / `launcher.py` use
+  `DEFAULT_APP_PORT` `7011` when `APP_PORT` is unset; the container image sets
+  `APP_PORT=7000`. Unlike the Gmail redirect URI it cannot be derived from a
+  request — it is registered with each MCP authorization server up front — so
+  set it to the external origin if you use remote MCP servers over OAuth.
 - Odysseus sends `Strict-Transport-Security` once it sees `X-Forwarded-Proto:
   https`. HSTS applies to the whole hostname and ignores the port, so any other
   plain-HTTP service on that same hostname becomes unreachable in browsers that
@@ -708,7 +710,8 @@ Common internal-only ports from the default docs/compose setup:
 
 | Port | Service |
 |---|---|
-| `7000` | Odysseus raw app port |
+| `7011` | Odysseus Docker Compose host UI port (maps to container port `7000`) |
+| `7000` | Odysseus in-container listen port, and the documented native `uvicorn` example port |
 | `7012` | SearXNG |
 | `8091` | ntfy |
 | `8100` | ChromaDB host port for manual/compose access |
@@ -729,7 +732,7 @@ Key settings:
 | `SEARXNG_HOST_PORT` | `7012` | Docker Compose loopback host port for bundled SearXNG (mapped to container port `8080`). |
 | `SEARXNG_SECRET` | generated on first Docker boot | Optional SearXNG cookie/CSRF secret. Leave blank unless you need to pin it. |
 | `APP_BIND` | `127.0.0.1` | Docker Compose host bind address for the web UI. Use `0.0.0.0` only for intentional LAN/reverse-proxy access. |
-| `APP_PORT` | `7000` | Docker Compose host port for the web UI. |
+| `APP_PORT` | `7011` | Docker Compose host port for the web UI. The container still listens on `7000`. Native `python app.py` also defaults to `7011` when `APP_PORT` is unset. |
 | `APP_DATA_DIR` | `./data` | Docker Compose host directory for application data volumes. |
 | `APP_LOGS_DIR` | `./logs` | Docker Compose host directory for application logs. |
 | `AUTH_ENABLED` | `true` | Enable/disable login |
@@ -755,7 +758,9 @@ The table above is the short list. The source tree reads a lot more `ODYSSEUS_*`
 variables than this - browser automation, model routing, workspace mounts, media
 limits, a few security switches - and the complete list, generated from the code
 with the default each one falls back to, is in the
-[configuration reference](configuration-reference.md).
+[configuration reference](configuration-reference.md). Theseus `settings.json`
+knobs such as model limits, timeouts, retries, MCP, and tool approval are in
+[Theseus settings](https://github.com/Lodactio/odysseus-theseus/blob/dev/docs/theseus/CONFIGURATION.md).
 
 ### Built-in MCP servers (optional setup)
 
@@ -776,7 +781,8 @@ core/      auth, database, middleware, constants
 src/       llm_core, agent_loop, agent_tools, chat_processor, search/
 routes/    chat, session, document, memory, model … endpoints
 services/  docs, memory, search, hwfit (Cookbook) …
-static/    index.html + app.js + style.css + js/ (modular front-end)
+static/    index.html + app.js + css/ + js/ (served front-end)
+frontend/  maintained ES module source published into static/js/
 website/   landing page (index.html) + preview clips
 ```
 

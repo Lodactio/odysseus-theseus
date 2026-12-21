@@ -1,6 +1,6 @@
 # Auth And Security
 
-Last updated: dev@c74f475 | 2026-10-15
+Last updated: dev@3d3e668 | 2026-12-21
 
 ## Scope
 
@@ -180,5 +180,5 @@ Upload routes distinguish disabled-auth operation from unavailable/unconfigured 
 - Token scopes remain coarse for some surfaces.
 - Auth policy, scoped tokens, and request authority have focused regression tests; full middleware composition and live proxy deployments still need separate validation.
 - Codex/Claude scoped route enforcement still needs stronger regression coverage.
-- `THREAT_MODEL.md` still has stale token-scope and `/api/v1/chat` SSRF gap text that should be reconciled with current route validation.
+- Token scopes remain coarse; `THREAT_MODEL.md` records that gap. Stage 4 closed the inherited `/api/v1/chat` SSRF and `src/search/` copy claims in the threat model against current route validation and search shims.
 - The Default/Local owner contract is canonical but only incrementally adopted; route helper `""`, chat/agent `None`, SQL/JSON null-owner compatibility, and calendar fallback owner behavior still need domain-by-domain migration decisions.

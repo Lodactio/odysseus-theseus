@@ -1,6 +1,8 @@
 # Specs DocumentMap
 
-Last updated: dev@c74f475 | 2026-10-15
+Last updated: dev@3d3e668 | 2026-12-21
+
+> **Theseus standing.** These inherited specs remain the compact implementation-truth map, and `specs/` stays the required path. Most subsystem and provider files are still pinned to October 2026 or earlier and were not fully revalidated against Theseus `dev` `3d3e6680`. Stage 4 repaired known misleading claims in [testing-devops.md](testing-devops.md) and refreshed the pins on [frontend.md](frontend.md) and [search.md](search.md). [calendar-tasks-notes.md](calendar-tasks-notes.md) and [email-contacts.md](email-contacts.md) remain pinned to `a3d3b7e`. Theseus harness, prompt-library, and reminder architecture that is missing from this map lives in [docs/theseus/ARCHITECTURE.md](../docs/theseus/ARCHITECTURE.md). If a spec and the code disagree, treat code as ground truth.
 
 This folder is the compact implementation-truth map for humans and coding agents working on Odysseus. Read this file first, then open only the subsystem specs that match the work.
 

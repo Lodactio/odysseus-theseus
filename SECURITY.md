@@ -21,7 +21,7 @@ Security fixes are handled on the default branch until formal releases are cut.
 - Leave high-risk agent tools restricted to admins: shell, Python, file read/write, email send/read, MCP, app API, task/skill/memory management, settings, tokens, and model serving.
 - Rotate API keys, webhook secrets, and Odysseus API tokens if they appear in logs, screenshots, demos, or shared chats.
 - Treat shell, model-serving, MCP, email, calendar, and vault features as privileged admin functionality.
-- Common internal-only ports are Odysseus `7000`, SearXNG `7012`, ntfy `8091`, ChromaDB `8100`, Ollama `11434`, and local model/provider APIs such as `8000-8020`.
+- Common internal-only ports are Odysseus Docker host `7011` (container listen port `7000`), SearXNG `7012`, ntfy `8091`, ChromaDB `8100`, Ollama `11434`, and local model/provider APIs such as `8000-8020`.
 
 ## Publishing A Fork
 
@@ -37,4 +37,4 @@ Only `.env.example`, docs, source, tests, and static assets should be committed.
 
 ## Reporting
 
-Please report vulnerabilities privately via GitHub security advisories if available, or by opening a minimal issue that does not disclose exploit details.
+Please report vulnerabilities privately via GitHub security advisories if available. GitHub Issues are currently disabled on [Lodactio/odysseus-theseus](https://github.com/Lodactio/odysseus-theseus). Do not open a public pull request or discussion that discloses exploit details. Upstream Odysseus advisories belong on [odysseus-dev/odysseus](https://github.com/odysseus-dev/odysseus/security/advisories/new).

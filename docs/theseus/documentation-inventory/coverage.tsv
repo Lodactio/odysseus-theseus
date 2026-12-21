@@ -121,6 +121,7 @@ docs/ODYSSEUS_FIX_WORKSTREAMS.md	inventoried_document	Has a row in documents.tsv
 docs/ODYSSEUS_SFT_ALEX_CORPUS.md	inventoried_document	Has a row in documents.tsv
 docs/ODYSSEUS_TOOL_INSTRUCTIONS_EXAMPLE.md	inventoried_document	Has a row in documents.tsv
 docs/QUICKEDIT_COVERAGE.md	inventoried_document	Has a row in documents.tsv
+docs/README.md	inventoried_document	Has a row in documents.tsv
 docs/REVIEW_FIX_PROGRESS.md	inventoried_document	Has a row in documents.tsv
 docs/TYPO_ROUTING_AUDIT_20260909.md	inventoried_document	Has a row in documents.tsv
 docs/account-deletion-recovery.md	inventoried_document	Has a row in documents.tsv
@@ -203,6 +204,11 @@ docs/theseus/decisions/0001-harness-contract.md	inventoried_document	Has a row i
 docs/theseus/decisions/0002-transcript-and-handoff.md	inventoried_document	Has a row in documents.tsv
 docs/theseus/decisions/0003-prompt-architecture.md	inventoried_document	Has a row in documents.tsv
 docs/theseus/decisions/README.md	inventoried_document	Has a row in documents.tsv
+docs/theseus/documentation-inventory/README.md	inventoried_document	Has a row in documents.tsv
+docs/theseus/documentation-inventory/coverage.tsv	inventoried_document	Has a row in documents.tsv
+docs/theseus/documentation-inventory/documents.tsv	inventoried_document	Has a row in documents.tsv
+docs/theseus/documentation-inventory/exclusions.tsv	inventoried_document	Has a row in documents.tsv
+docs/theseus/documentation-inventory/runtime-generated-licenses.tsv	inventoried_document	Has a row in documents.tsv
 docs/theseus/kase/ACCEPTANCE-TESTS.md	inventoried_document	Has a row in documents.tsv
 docs/theseus/kase/EVALUATION.md	inventoried_document	Has a row in documents.tsv
 docs/theseus/kase/README.md	inventoried_document	Has a row in documents.tsv

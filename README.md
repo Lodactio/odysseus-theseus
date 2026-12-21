@@ -70,7 +70,7 @@ docker compose up -d --build
 Open `http://localhost:7011` when the containers are healthy, log in as `admin`, then add your models under **Settings**.
 
 > [!IMPORTANT]
-> The compose files default to the upstream image `ghcr.io/odysseus-dev/odysseus`, which does not contain the Theseus changes, and this fork does not publish an image yet. Setting `ODYSSEUS_IMAGE` to a local name, as above, makes Compose build from this checkout every time.
+> The compose files default to the upstream image `ghcr.io/odysseus-dev/odysseus`, which does not contain the Theseus changes. This repository contains a Docker publish workflow, but at the Stage 4 documentation review no public Theseus package was available. Setting `ODYSSEUS_IMAGE` to a local name, as above, makes Compose build from this checkout every time.
 
 No Docker? See [native Linux / macOS](website/setup.md#native-linux--macos), [Apple Silicon](website/setup.md#apple-silicon) and [native Windows](website/setup.md#native-windows) in the setup guide. The [container startup guide](docs/container-startup.md) covers credential retrieval, upgrades and failure recovery.
 

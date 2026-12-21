@@ -1,5 +1,7 @@
 # Notes reference decomposition roadmap
 
+> **Theseus standing (2026-12-21, `dev` `3d3e6680`).** The Notes decomposition described here is present on this fork. `static/js/notes.js` is a five-line facade, not a 5,470-line module. Use [notes-module-inventory.md](notes-module-inventory.md) and [specs/calendar-tasks-notes.md](../../specs/calendar-tasks-notes.md) for current structure and behavior. The inherited status and responsibility map below remain as historical context.
+
 Status: N0 through N6 implemented as an unpublished Notes review diff after F1
 merged in PR #6701. Actual decisions, interfaces, module ownership, checkpoint
 receipts and execution limits are in the [case study](notes-case-study.md) and

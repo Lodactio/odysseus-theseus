@@ -1,5 +1,7 @@
 # Threat Model
 
+> **Theseus reconciliation (2026-12-21, `dev` `3d3e6680`).** This inherited threat model still describes the Odysseus trust boundary. Token-supplied `/api/v1/chat` `base_url` values are now validated with `validate_public_http_url` in `routes/webhook/webhook_routes.py`. `src/search/{analytics,cache,content,query,ranking,core,providers}.py` are compatibility shims over `services/search/`. Issue numbers such as `#1058` and `#1039` are upstream Odysseus trackers. Theseus has no `docs/harness-v2/` tree. Notes external-image wording below is pinned by `tests/test_notes_docs_claims.py`.
+
 Odysseus is a **self-hosted AI workspace with privileged local access**. This document states the trust boundary so contributors can reason about security decisions without reading through the full auth and middleware stack.
 
 ## Trust Boundary
@@ -97,10 +99,10 @@ Notes are untrusted input like the other surfaces above: the agent writes them, 
 
 These are open, acknowledged, and contributor help is welcome:
 
-1. **No shell/filesystem sandbox.** The agent `bash` and `read_file`/`write_file` tools run as the app process user with no network egress filtering or filesystem confinement. A successful prompt-injection reaching a shell-enabled admin session can make outbound requests to internal services. See #1058 for the sandbox proposal. The tool approval gate above is the compensating control and is on by default; turning it off leaves this gap unmitigated beyond the untrusted-context wrapper.
+1. **No shell/filesystem sandbox.** The agent `bash` and `read_file`/`write_file` tools run as the app process user with no network egress filtering or filesystem confinement. A successful prompt-injection reaching a shell-enabled admin session can make outbound requests to internal services. Upstream Odysseus issue `#1058` proposed a sandbox; that tracker is not a Theseus assignment. The tool approval gate above is the compensating control and is on by default; turning it off leaves this gap unmitigated beyond the untrusted-context wrapper.
 
-2. **SSRF via `/api/v1/chat` `base_url` parameter.** A chat-scoped API token can supply an arbitrary `base_url`; the server forwards the LLM request to that host without validating the scheme or address. PR #1039 fixes this.
+2. **`/api/v1/chat` `base_url` SSRF (closed in current tree).** Token-supplied direct `base_url` values now pass through `validate_public_http_url` in `routes/webhook/webhook_routes.py`. Admin-configured endpoints remain trusted. Regression coverage includes `tests/test_api_chat_security.py`. The inherited sentence that the server forwarded an arbitrary host without validation is historical; upstream PR `#1039` is not a Theseus work item.
 
-3. **`src/search/` partial consolidation.** `src.search.core` and `src.search.providers` correctly alias `services.search` via `sys.modules` replacement. `analytics`, `cache`, `content`, `query`, and `ranking` are still independent copies that can drift. The SSRF regression tests in `tests/test_webhook_ssrf_resilience.py` test `src.webhook_manager` directly (separate from search), so the safety net there is intact. See #1058.
+3. **`src/search/` consolidation (closed in current tree).** `src/search/core.py`, `providers.py`, `analytics.py`, `cache.py`, `content.py`, `query.py`, and `ranking.py` are compatibility shims over `services/search/`. The inherited claim that several of those modules were independent copies is stale.
 
 4. **Token scopes are coarse.** There is no way to grant a session a subset of the owning user's privileges. Companion/mobile tokens carry either `chat` or `admin` scope with no per-capability granularity.

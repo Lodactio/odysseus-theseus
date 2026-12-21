@@ -23,6 +23,18 @@ Verified directly against `dev` at `a3d3b7e` (after [PR #27](https://github.com/
 - **Runtime reliability, storage, and built-in app services:** `core/migrations.py` (migration ledger and pre-migration backups), `src/agent_runs.py` (durable runs and replay buffer), `src/tool_output_store.py` (paged truncated tool output), `src/llm_failover.py` (model failover policy), `src/model_context.py` (context limits and overrides), `src/agent_runtime/savepoints.py` (git-backed turn savepoints), `src/webhook_signing.py` and `src/webhook_manager.py` (Standard Webhooks signing, retries, delivery log), `src/email_imap.py` and `src/email_imap_search.py` (shared IMAP layer), and `src/calendar_ical.py` and `src/calendar_alarms.py` (recurrence and two-way `VALARM` mapping).
 - **Frontend:** maintained ES module source under `frontend/src/` (145 `.js` files, built into `static/js/`), 21-file CSS cascade under `static/css/` with snapshot baseline `tests/css_snapshot/baseline.json` (`digest 8719a81307abb2b7`), UI design guide in [ui/](ui/README.md), and service worker precache version `odysseus-v1206-pr40-editor-precache` in `static/sw.js`.
 
+## Later merges after `a3d3b7e` *(not a full re-audit)*
+
+Stage 4 rechecked a few anchors at `dev` `3d3e6680` without repeating the whole `a3d3b7e` architecture pass:
+
+- `frontend/src/` still has 145 `.js` files, matching `frontend/modules.json`.
+- `static/sw.js` `CACHE_NAME` is now `odysseus-v1207-editor-contract`.
+- Bundled SearXNG native/host port is `7012` ([PR #33](https://github.com/Lodactio/odysseus-theseus/pull/33)).
+- Prompt architecture from [ADR 0003](decisions/0003-prompt-architecture.md) lives in `src/prompts/` and `resources/prompts/` ([PR #34](https://github.com/Lodactio/odysseus-theseus/pull/34) through [PR #44](https://github.com/Lodactio/odysseus-theseus/pull/44)). See [PROMPT_PILOT.md](PROMPT_PILOT.md).
+- Chat still enters the native loop through `stream_agent_loop`; external harnesses remain unwired.
+
+The `a3d3b7e` section above remains the last full verified architecture snapshot.
+
 ## Target architecture
 
 See [EXECUTION_PLAN.md](EXECUTION_PLAN.md). Proposed boundaries are not evidence that those boundaries exist today.

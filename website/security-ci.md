@@ -4,6 +4,8 @@ layout: default
 
 # Security CI guide
 
+> **Theseus note.** This fork is [Lodactio/odysseus-theseus](https://github.com/Lodactio/odysseus-theseus). Pull requests target `dev`. There is currently no `main` branch. The blocking `dependency-review (PR gate)` job in `.github/workflows/dependency-review.yml` runs only when `github.repository == 'odysseus-dev/odysseus'`. `.github/CODEOWNERS` is intentionally empty; requiring Code Owner review previously froze merges. See [SECURITY.md](https://github.com/Lodactio/odysseus-theseus/blob/dev/SECURITY.md) and [CONTRIBUTING.md](https://github.com/Lodactio/odysseus-theseus/blob/dev/CONTRIBUTING.md).
+
 This project runs a set of automated security checks on pull requests and
 selected branch pushes. This page explains what each one does, whether it can
 block a merge, and the few one-time settings you should turn on to get the full
@@ -19,7 +21,7 @@ automatically; you do not start them.
 |---|---|---|
 | **Secret scan** (gitleaks) | An API key, token, or password being committed by mistake or on purpose | Yes |
 | **Workflow security** (actionlint + zizmor) | A broken or insecure automation file that could leak the repo's access token | Yes |
-| **Dependency review** | A pull request that adds a software library with a known security hole | Yes |
+| **Dependency review** | A pull request that adds a software library with a known security hole | Yes on upstream Odysseus; the job is skipped on this fork |
 | **pip-audit** | Known security holes in the Python libraries already used | No (advisory) |
 | **Container scan: hadolint** | Mistakes and insecure patterns in the `Dockerfile` | Yes |
 | **Container scan: Trivy** | Known security holes in the Docker image | No (advisory) |
@@ -65,7 +67,7 @@ This makes the **Merge** button refuse to work until the gating checks pass.
 3. In the left sidebar, click **Branches**.
 4. Under **Branch protection rules**, click **Add branch ruleset** (or **Add
    rule**), and set the branch name pattern to `dev` (this is the branch all
-   pull requests target; `main` is fast-forwarded at releases).
+   Theseus pull requests target; this fork currently has no `main` branch).
 5. Enable **Require status checks to pass before merging**.
 6. In the search box that appears, add these checks by name:
    - `Python syntax (compileall)`
@@ -74,14 +76,14 @@ This makes the **Merge** button refuse to work until the gating checks pass.
    - `actionlint`
    - `zizmor (Actions SAST)`
    - `hadolint (Dockerfile lint)`
-   - `dependency-review (PR gate)`
+   - `dependency-review (PR gate)` (upstream Odysseus only; skipped on this fork)
 
    The first two come from the correctness CI (`ci.yml`); the rest are this
    security suite. Leave pytest, pip-audit, Trivy, and CodeQL unchecked so they
    stay advisory.
-7. Also enable **Require a pull request before merging** and **Require review
-   from Code Owners** (this uses the `.github/CODEOWNERS` file so every change
-   needs your sign-off).
+7. Also enable **Require a pull request before merging**. Do not enable
+   **Require review from Code Owners** while `.github/CODEOWNERS` remains
+   empty: that combination previously froze merges.
 8. Click **Create** / **Save changes**.
 
 Note: a check name only appears in the list after it has run at least once, so

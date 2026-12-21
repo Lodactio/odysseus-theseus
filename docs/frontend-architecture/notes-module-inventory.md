@@ -1,15 +1,20 @@
 # Notes source and deployment inventory
 
-The feature has 45 maintained modules. The unchanged F1 action-menu proof and
-shared confetti bring the full manifest to 47. Outputs are copied byte-for-byte;
-count maintained source once. The legacy entry is a five-line compatibility facade.
+The feature has 54 maintained modules under `frontend/src/features/notes/`, matching
+`frontend/modules.json`. Shared modules bring the full frontend manifest to 145.
+Outputs are copied byte-for-byte; count maintained source once. The legacy entry
+is a five-line compatibility facade. Stage 4 added the later Notes modules that
+the inherited table omitted.
 
 | Source under frontend/src | Deployment under static | Lines | Layer |
 | --- | --- | ---: | --- |
 | [features/notes/application/agentActions.js](../../frontend/src/features/notes/application/agentActions.js) | [js/features/notes/application/agentActions.js](../../static/js/features/notes/application/agentActions.js) | 118 | application |
+| [features/notes/application/agentEdits.js](../../frontend/src/features/notes/application/agentEdits.js) | [js/features/notes/application/agentEdits.js](../../static/js/features/notes/application/agentEdits.js) | 71 | application |
 | [features/notes/application/cardOperations.js](../../frontend/src/features/notes/application/cardOperations.js) | [js/features/notes/application/cardOperations.js](../../static/js/features/notes/application/cardOperations.js) | 79 | application |
 | [features/notes/application/checklistOperations.js](../../frontend/src/features/notes/application/checklistOperations.js) | [js/features/notes/application/checklistOperations.js](../../static/js/features/notes/application/checklistOperations.js) | 89 | application |
 | [features/notes/application/deletion.js](../../frontend/src/features/notes/application/deletion.js) | [js/features/notes/application/deletion.js](../../static/js/features/notes/application/deletion.js) | 66 | application |
+| [features/notes/application/externalImages.js](../../frontend/src/features/notes/application/externalImages.js) | [js/features/notes/application/externalImages.js](../../static/js/features/notes/application/externalImages.js) | 91 | application |
+| [features/notes/application/noteHistory.js](../../frontend/src/features/notes/application/noteHistory.js) | [js/features/notes/application/noteHistory.js](../../static/js/features/notes/application/noteHistory.js) | 75 | application |
 | [features/notes/application/noteSession.js](../../frontend/src/features/notes/application/noteSession.js) | [js/features/notes/application/noteSession.js](../../static/js/features/notes/application/noteSession.js) | 224 | application |
 | [features/notes/application/noteVersions.js](../../frontend/src/features/notes/application/noteVersions.js) | [js/features/notes/application/noteVersions.js](../../static/js/features/notes/application/noteVersions.js) | 22 | application |
 | [features/notes/application/queries.js](../../frontend/src/features/notes/application/queries.js) | [js/features/notes/application/queries.js](../../static/js/features/notes/application/queries.js) | 71 | application |
@@ -17,11 +22,14 @@ count maintained source once. The legacy entry is a five-line compatibility faca
 | [features/notes/application/selection.js](../../frontend/src/features/notes/application/selection.js) | [js/features/notes/application/selection.js](../../static/js/features/notes/application/selection.js) | 39 | application |
 | [features/notes/application/state.js](../../frontend/src/features/notes/application/state.js) | [js/features/notes/application/state.js](../../static/js/features/notes/application/state.js) | 86 | application |
 | [features/notes/application/workflows.js](../../frontend/src/features/notes/application/workflows.js) | [js/features/notes/application/workflows.js](../../static/js/features/notes/application/workflows.js) | 79 | application |
+| [features/notes/domain/contextNotes.js](../../frontend/src/features/notes/domain/contextNotes.js) | [js/features/notes/domain/contextNotes.js](../../static/js/features/notes/domain/contextNotes.js) | 61 | domain |
+| [features/notes/domain/historyText.js](../../frontend/src/features/notes/domain/historyText.js) | [js/features/notes/domain/historyText.js](../../static/js/features/notes/domain/historyText.js) | 193 | domain |
 | [features/notes/domain/markdownSerializer.js](../../frontend/src/features/notes/domain/markdownSerializer.js) | [js/features/notes/domain/markdownSerializer.js](../../static/js/features/notes/domain/markdownSerializer.js) | 387 | domain |
 | [features/notes/domain/markdownTasks.js](../../frontend/src/features/notes/domain/markdownTasks.js) | [js/features/notes/domain/markdownTasks.js](../../static/js/features/notes/domain/markdownTasks.js) | 147 | domain |
 | [features/notes/domain/noteRules.js](../../frontend/src/features/notes/domain/noteRules.js) | [js/features/notes/domain/noteRules.js](../../static/js/features/notes/domain/noteRules.js) | 152 | domain |
 | [features/notes/domain/recurrence.js](../../frontend/src/features/notes/domain/recurrence.js) | [js/features/notes/domain/recurrence.js](../../static/js/features/notes/domain/recurrence.js) | 269 | domain |
 | [features/notes/domain/sourceFidelity.js](../../frontend/src/features/notes/domain/sourceFidelity.js) | [js/features/notes/domain/sourceFidelity.js](../../static/js/features/notes/domain/sourceFidelity.js) | 168 | domain |
+| [features/notes/domain/textMerge.js](../../frontend/src/features/notes/domain/textMerge.js) | [js/features/notes/domain/textMerge.js](../../static/js/features/notes/domain/textMerge.js) | 159 | domain |
 | [features/notes/index.js](../../frontend/src/features/notes/index.js) | [js/features/notes/index.js](../../static/js/features/notes/index.js) | 585 | composition |
 | [features/notes/infrastructure/http.js](../../frontend/src/features/notes/infrastructure/http.js) | [js/features/notes/infrastructure/http.js](../../static/js/features/notes/infrastructure/http.js) | 68 | infrastructure |
 | [features/notes/infrastructure/notifications.js](../../frontend/src/features/notes/infrastructure/notifications.js) | [js/features/notes/infrastructure/notifications.js](../../static/js/features/notes/infrastructure/notifications.js) | 20 | infrastructure |
@@ -31,9 +39,11 @@ count maintained source once. The legacy entry is a five-line compatibility faca
 | [features/notes/ui/cardRendering.js](../../frontend/src/features/notes/ui/cardRendering.js) | [js/features/notes/ui/cardRendering.js](../../static/js/features/notes/ui/cardRendering.js) | 240 | ui |
 | [features/notes/ui/cardReorder.js](../../frontend/src/features/notes/ui/cardReorder.js) | [js/features/notes/ui/cardReorder.js](../../static/js/features/notes/ui/cardReorder.js) | 181 | ui |
 | [features/notes/ui/clipboard.js](../../frontend/src/features/notes/ui/clipboard.js) | [js/features/notes/ui/clipboard.js](../../static/js/features/notes/ui/clipboard.js) | 94 | ui |
+| [features/notes/ui/contextStrip.js](../../frontend/src/features/notes/ui/contextStrip.js) | [js/features/notes/ui/contextStrip.js](../../static/js/features/notes/ui/contextStrip.js) | 188 | ui |
 | [features/notes/ui/colors.js](../../frontend/src/features/notes/ui/colors.js) | [js/features/notes/ui/colors.js](../../static/js/features/notes/ui/colors.js) | 96 | ui |
 | [features/notes/ui/drawing.js](../../frontend/src/features/notes/ui/drawing.js) | [js/features/notes/ui/drawing.js](../../static/js/features/notes/ui/drawing.js) | 442 | ui |
 | [features/notes/ui/filters.js](../../frontend/src/features/notes/ui/filters.js) | [js/features/notes/ui/filters.js](../../static/js/features/notes/ui/filters.js) | 150 | ui |
+| [features/notes/ui/historyPanel.js](../../frontend/src/features/notes/ui/historyPanel.js) | [js/features/notes/ui/historyPanel.js](../../static/js/features/notes/ui/historyPanel.js) | 157 | ui |
 | [features/notes/ui/layout.js](../../frontend/src/features/notes/ui/layout.js) | [js/features/notes/ui/layout.js](../../static/js/features/notes/ui/layout.js) | 117 | ui |
 | [features/notes/ui/lifecycle.js](../../frontend/src/features/notes/ui/lifecycle.js) | [js/features/notes/ui/lifecycle.js](../../static/js/features/notes/ui/lifecycle.js) | 36 | ui |
 | [features/notes/ui/mobileReorder.js](../../frontend/src/features/notes/ui/mobileReorder.js) | [js/features/notes/ui/mobileReorder.js](../../static/js/features/notes/ui/mobileReorder.js) | 214 | ui |
@@ -51,6 +61,7 @@ count maintained source once. The legacy entry is a five-line compatibility faca
 | [features/notes/ui/text.js](../../frontend/src/features/notes/ui/text.js) | [js/features/notes/ui/text.js](../../static/js/features/notes/ui/text.js) | 39 | ui |
 | [features/notes/ui/toolbar.js](../../frontend/src/features/notes/ui/toolbar.js) | [js/features/notes/ui/toolbar.js](../../static/js/features/notes/ui/toolbar.js) | 78 | ui |
 | [features/notes/ui/windowLayout.js](../../frontend/src/features/notes/ui/windowLayout.js) | [js/features/notes/ui/windowLayout.js](../../static/js/features/notes/ui/windowLayout.js) | 114 | ui |
+| [features/notes/ui/windowRoute.js](../../frontend/src/features/notes/ui/windowRoute.js) | [js/features/notes/ui/windowRoute.js](../../static/js/features/notes/ui/windowRoute.js) | 156 | ui |
 | [shared/ui/confetti.js](../../frontend/src/shared/ui/confetti.js) | [js/shared/ui/confetti.js](../../static/js/shared/ui/confetti.js) | 28 | shared UI |
 
 Maintained Notes feature total: 7615 lines. Original entry: 5,471 lines.
