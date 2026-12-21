@@ -1,12 +1,13 @@
 """Execute the actual DOCX handlers with deferred network responses."""
 import subprocess
-from pathlib import Path
-from tests.helpers.document_source import document_source
+from tests.helpers.document_source import function_body
 
 
 def test_docx_responses_do_not_overwrite_new_tabs_or_hidden_previews():
-    source = document_source()
-    handlers = source.split("  let _docxPreviewRequest = 0;", 1)[1].split("  /** Parse CSV", 1)[0]
+    handlers = "\n".join((
+        function_body("_setDocxPreviewActive"),
+        function_body("_convertDocxToRichText"),
+    ))
     script = r'''
 import assert from 'node:assert/strict';
 let _docxPreviewRequest = 0;
@@ -53,4 +54,12 @@ pending = _convertDocxToRichText(); respond(); await pending;
 assert.equal(original.content, '<p>converted</p>');
 assert.equal(saves, 1);
 '''
-    subprocess.run(["node", "--input-type=module", "-e", script], check=True, capture_output=True, text=True)
+    # Pass the script on stdin: `node -e` cannot carry a large handler extract
+    # (Linux MAX_ARG_STRLEN), and stdin keeps the same behavioral assertions.
+    subprocess.run(
+        ["node", "--input-type=module"],
+        input=script,
+        check=True,
+        capture_output=True,
+        text=True,
+    )

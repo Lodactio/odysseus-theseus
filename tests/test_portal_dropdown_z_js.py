@@ -113,6 +113,15 @@ def test_no_hardcoded_portal_z_literals_remain(rel):
     # "app-css" is the whole cascade: a moved rule must not escape this check
     # by landing in a stylesheet this list does not name.
     src = app_css() if rel == "app-css" else (ROOT / rel).read_text()
+    if rel == "app-css":
+        # .skip-link:focus is documented at z-index 100000 so keyboard skip
+        # stays above #app-loader. That is not a body-portaled dropdown.
+        src = re.sub(
+            r"\.skip-link:focus\s*,\s*\.skip-link:focus-visible\s*\{.*?\}",
+            "",
+            src,
+            flags=re.S,
+        )
     # Match the exact 100000/100002 these dropdowns used; the trailing-digit
     # guard avoids false-matching an unrelated 1000000 elsewhere.
     hits = re.findall(r"z-index:\s*10000[02](?!\d)", src)
