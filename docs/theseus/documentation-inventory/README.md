@@ -1,0 +1,174 @@
+# Documentation inventory (Stage 1)
+
+**Reviewed commit:** `e8f0bc964807f7d6ceea473c93ec4496b30bdda3` on `dev`  
+**Fork base:** `0c0309a147b96bdae32bd158464147be22be5c75`  
+**Upstream comparison:** `odysseus-dev/odysseus` `dev` at `dd598be210ae1a919c84af3dfefbc12ddb60dd40` and `main` at `9d0d3720f4ca181d87bef94da826d730acc6d483`  
+**Scope:** Stage 1 of [DOCUMENTATION_REFACTOR_PLAN.md](../DOCUMENTATION_REFACTOR_PLAN.md). This inventory moves no files and changes no product behavior.
+
+A reader can filter the tables for misleading entry points, unresolved claims, and path-constrained files. Later stages should update these rows in the same pull request that repairs or moves a document.
+
+## Files
+
+| File | Role |
+| --- | --- |
+| [documents.tsv](documents.tsv) | One row per documentation candidate, including inherited and Theseus documents |
+| [runtime-generated-licenses.tsv](runtime-generated-licenses.tsv) | Runtime prompts and skills, generated pages, licenses, vendored libraries, fixtures, and evidence artifacts |
+| [exclusions.tsv](exclusions.tsv) | Exclusion patterns with a concrete reason and tracked-file count |
+| [coverage.tsv](coverage.tsv) | Every tracked path at the reviewed commit, with a disposition |
+
+`documents.tsv` is tab-separated. Columns:
+
+`path`, `topic`, `audience`, `origin`, `purpose`, `status`, `plan_adoption`, `plan_delivery`, `evidence`, `proposed_action`, `current_destination`, `inbound_count`, `inbound_refs`, `path_constraints`, `misleading_entry`, `unresolved_claim`, `path_dependency`, `notes`
+
+Keep origin, purpose, and standing separate:
+
+- **origin:** `upstream`, `Theseus`, `mixed`, or `unknown`
+- **purpose:** `operating guidance`, `policy`, `design decision`, `plan`, `research`, `evidence`, or `history`
+- **status:** `current`, `partly current`, `superseded`, `historical`, or `unverified`
+- **plans:** `plan_adoption` and `plan_delivery` are recorded separately. An inherited unchecked box is not a Theseus assignment.
+
+`current_destination` is the present path. Stage 1 authorizes no moves.
+
+## How the tree was examined
+
+1. Recorded `git rev-parse HEAD` on `dev`.
+2. Listed the repository root and every immediate subdirectory, then `git ls-files` for the full tracked tree (4,145 paths).
+3. Treated Markdown, site sources, nested READMEs, plans, agent instructions, contribution templates, plain-text validation receipts, and documentation named by builds or tests as candidates.
+4. Inspected extensionless files (`LICENSE`, `Dockerfile`, `HARNESS_VERSION`, `CODEOWNERS`, `scripts/odysseus*`) and documentation references from code, tests, packaging, and workflows.
+5. Compared each candidate with the fork-base blob and, where fetched, the current upstream `dev` blob. Theseus history after the fork contains only Theseus authors; later upstream-only documents such as `docs/harness-v2/` are absent here.
+6. Accounted for generated pages, vendored material, licenses, fixtures, and runtime prompts separately so a prose cleanup cannot change runtime or build behavior.
+
+Origin rule used here:
+
+- Present at the fork base and unchanged on Theseus: `upstream`
+- Present at the fork base and edited on Theseus: `mixed`
+- Absent at the fork base and absent from current upstream `dev`: `Theseus`
+- Uncertain cases would be `unknown`. None remained after the blob comparison.
+
+Standing is conservative. Inherited operating guides and specs that were not revalidated against Theseus `HEAD` are `unverified` or `partly current`. Dated audits and delivery records are `historical`. Theseus research stays `research` even when it recommends work.
+
+## Counts
+
+| Measure | Count |
+| --- | ---: |
+| Tracked files inspected | 4,145 |
+| Documentation rows in `documents.tsv` | 287 |
+| Of which Markdown | 272 |
+| Runtime / generated / license / fixture / evidence rows | 225 |
+| Exclusion patterns | 21 |
+| Origin `upstream` / `Theseus` / `mixed` | 166 / 106 / 15 |
+| Status `unverified` / `current` / `historical` / `partly current` | 121 / 95 / 45 / 26 |
+| Misleading entry points (`misleading_entry=yes`) | 26 |
+| Unresolved claims (`unresolved_claim=yes`) | 189 |
+| Path or inbound dependencies (`path_dependency=yes`) | 113 |
+| Files moved in this stage | 0 |
+
+Coverage dispositions for the 4,145 tracked paths: 3,544 source, 284 inventoried documents, 119 runtime prompts, 49 config, 39 binary, 31 vendored, 18 fixtures, 17 licenses, 16 evidence artifacts, 12 runtime skills, 7 research data files, 5 dependency pins, 2 generated documents, 2 validation scripts.
+
+## How to filter
+
+```bash
+# Misleading entry points
+awk -F '\t' 'NR==1 || $15=="yes"' docs/theseus/documentation-inventory/documents.tsv
+
+# Unresolved claims
+awk -F '\t' 'NR==1 || $16=="yes"' docs/theseus/documentation-inventory/documents.tsv
+
+# Path, publication, generation, or inbound dependencies
+awk -F '\t' 'NR==1 || $17=="yes"' docs/theseus/documentation-inventory/documents.tsv
+
+# Inherited plans with adoption and delivery
+awk -F '\t' 'NR==1 || $5=="plan"' docs/theseus/documentation-inventory/documents.tsv
+```
+
+Column numbers assume the header order above.
+
+## Immediate layout at the reviewed commit
+
+Root documentation and policy: `README.md`, `CONTRIBUTING.md`, `ROADMAP.md`, `AGENTS.md`, `SECURITY.md`, `THREAT_MODEL.md`, `ACKNOWLEDGMENTS.md`, `PUBLICATION_ASSET_DECISIONS.md`, `LICENSE`, `.env.example`.
+
+| Directory | Documentation role at this commit |
+| --- | --- |
+| `.agents/` | Theseus KASE skills (`SKILL.md`, tool-discovered) |
+| `.github/` | Contribution templates, CODEOWNERS, workflows |
+| `docs/` | Inherited component, maintainer, frontend, and runtime records, plus `docs/theseus/` |
+| `docs/theseus/` | Theseus engineering knowledge, research, validation, rules, and this inventory |
+| `plans/` | Inherited upstream plans, including the tool-hardening plan |
+| `specs/` | Inherited implementation-truth map |
+| `website/` | GitHub Pages sources and user guides |
+| `resources/prompts/` | Theseus runtime prompt library (ADR 0003) |
+| `resources/skills/` | Inherited runtime skills |
+| `licenses/` | Third-party license texts |
+| `tests/` | Test notes, standards, and plans beside the suite |
+| `integrations/` | Claude and Codex bundle READMEs and skills |
+| `companion/`, `docker/`, `services/hwfit/data/`, `static/js/` | Nested component guides |
+| `src/`, `routes/`, `core/`, `frontend/`, `scripts/`, `static/`, `mcp_servers/`, `swift/`, `config/`, `assets/` | Runtime, frontend, packaging, or assets; prose candidates only where a nested guide exists |
+
+## Key findings
+
+### Misleading entry points
+
+These files can send a Theseus reader to upstream Odysseus or present inherited work as current Theseus direction:
+
+- `CONTRIBUTING.md` clones `odysseus-dev/odysseus` and routes modularization to upstream issue #4071.
+- `ROADMAP.md` is the upstream help-wanted plan. The root README already points Theseus direction at `docs/theseus/EXECUTION_PLAN.md`, then cites `ROADMAP.md` as upstream direction.
+- `website/setup.md` and `website/index.html` still clone or link the upstream repository and describe official upstream images. The root README tells Theseus users to build locally because this fork publishes no image.
+- `.github/pull_request_template.md` and `.github/ISSUE_TEMPLATE/*` search and report against upstream issues, discussions, and security advisories.
+- `plans/` sits at the repository root with no historical label. `plans/ODYSSEUS_TOOL_HARDENING_PLAN.md` is the Stage 3 pilot file.
+- `docs/maintainers/` records upstream maintainer governance, including a named upstream Product Owner.
+- `website/original-harness-capability-policy.md` says Original is the only orchestrator, while the Theseus execution plan aims at multiple harnesses.
+- `website/sft-style-contract.md` and `website/sft-expansion-launch-ledger-20260830.md` are training records published beside user guides.
+- `docs/theseus/PROGRESS.md` stops at PR #27 (2026-12-19). Later merges through PR #44 are missing from the delivery record the root README cites.
+
+### Unresolved claims
+
+Stage 1 does not rewrite these claims. They need Stage 2–4 verification:
+
+- Most `specs/` files still say `Last updated: dev@c74f475 | 2026-10-15` or earlier. Only `specs/calendar-tasks-notes.md` and `specs/email-contacts.md` were refreshed on Theseus to `a3d3b7e`.
+- `THREAT_MODEL.md` is unchanged on Theseus since the fork, but current upstream `dev` has later Harness V2 text. Theseus tool-approval behavior also needs a fresh comparison.
+- `docs/theseus/ARCHITECTURE.md` pins its verified section to `a3d3b7e`. Phase 0 qualification is still recorded as open.
+- `docs/theseus/PROMPT_PILOT.md` still says other prompt domains retain their existing builders. Later PRs migrated additional domains into `resources/prompts/`.
+- `docs/theseus/EXECUTION_PLAN.md` status notes stop at `a3d3b7e`.
+- `static/js/MODULE_SUMMARY.md` describes `static/` as the authoritative frontend source. The root README describes `frontend/src/` as the maintained source built into `static/js/`.
+- `docs/frontend-architecture/handbook.md` and `notes-roadmap.md` still describe Notes decomposition as an unpublished review diff.
+- `website/security-ci.md` and `specs/testing-devops.md` discuss CodeQL default setup, while `.github/workflows/codeql.yml` is present.
+- `website/setup.md` still documents upstream clone URLs and official images after a Theseus-only SearXNG port edit.
+
+### Path, publication, and build constraints
+
+Do not move these without a consumer check:
+
+- `website/**` is the GitHub Pages source (`.github/workflows/deploy-pages.yml`).
+- `website/configuration-reference.md` is generated by `scripts/generate_env_reference.py` and guarded by `tests/test_env_reference.py`.
+- `docs/theseus/rules/INDEX.md` is generated by `python scripts/rules_for.py --write-index`.
+- `resources/prompts/**` is loaded by `src/prompts/registry.py` and packaged by `Dockerfile`, `Odysseus.spec`, and `build-macos-app.sh`.
+- `resources/skills/**` is a runtime skill bundle.
+- `.agents/skills/**/SKILL.md` and root `AGENTS.md` are tool-discovered filenames.
+- `.github/pull_request_template.md`, `.github/ISSUE_TEMPLATE/*`, and `.github/CODEOWNERS` are GitHub-discovered paths.
+- `LICENSE`, `licenses/**`, `ACKNOWLEDGMENTS.md`, and `THIRD_PARTY_PROVENANCE.json` are attribution and packaging inputs (`Odysseus.spec` lists several of them).
+- Tests pin wording or paths in `CONTRIBUTING.md`, `website/setup.md`, `website/notes.md`, `website/configuration-reference.md`, `tests/TESTING_STANDARD.md`, and `docs/maintainers/README.md`.
+- `docs/runtime-decomposition/wave-3-*-tests.txt` files are consumed as pytest argument lists by the wave reports.
+
+## Separate accounting
+
+| Category | Count | Why it is separate |
+| --- | ---: | --- |
+| Runtime prompts `resources/prompts/**/*.md` | 119 | Model instruction modules, not reader documentation |
+| Runtime skills `resources/skills/**/SKILL.md` | 12 | Agent skills loaded at runtime |
+| Licenses | 17 | `LICENSE` plus `licenses/*` |
+| Vendored `static/lib/**` | 31 | Third-party frontend libraries |
+| Fixtures | 18–19 | Test and browser fixtures |
+| Generated pages | 2 | Configuration reference and rules index |
+| Evidence artifacts | screenshots, JSON receipts, hashes, research TSV/JSON/archives | Cited by reports; not prose guides |
+
+## Decisions needed before Stage 2
+
+1. Confirm Stage 2 may edit entry-point prose (`README.md`, `CONTRIBUTING.md`, `AGENTS.md`, `.github/` templates, `website/setup.md`, `website/index.html`) while leaving inherited plans in place with labels only.
+2. Confirm whether Theseus contribution search, issue, and security links should target `Lodactio/odysseus-theseus`, with upstream links retained only for upstream contributions.
+3. Confirm that `docs/theseus/PROGRESS.md` should be brought forward through PRs #28–#44 before Stage 2 uses it as the shipped-work record.
+4. Stage 3 still needs a consumer check before moving `plans/`. Inbound references currently include Theseus research (`docs/theseus/research/2026-12-19-oss-built-in-apps-synthesis.md`) and this refactor plan.
+5. No product decision is required to keep `unverified` inherited specs in place until Stage 4.
+
+## Exit check
+
+Every tracked path at `e8f0bc96` has a `coverage.tsv` disposition. Every documentation candidate has a `documents.tsv` row. Runtime prompts, skills, licenses, generated pages, vendored files, fixtures, and evidence artifacts are listed separately. Exclusion patterns record why the remaining source, config, and binary trees are out of prose scope. Reviewers can filter misleading entry points, unresolved claims, and path dependencies. This pull request moves zero files.
