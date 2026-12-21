@@ -647,39 +647,43 @@ def test_single_writer_deployment_lock_enforcement(tmp_path, monkeypatch):
     """P1: Multi-worker consistency: app.py startup rejects concurrent processes on odysseus.lock."""
     import fcntl
     import os
-    import app as odysseus_app
+    from tests.helpers.app_import_state import bind_app_upload_handler, preserve_upload_handler
 
-    monkeypatch.setattr(odysseus_app, "DATA_DIR", str(tmp_path))
-    lock_path = tmp_path / "odysseus.lock"
+    with preserve_upload_handler():
+        import app as odysseus_app
 
-    # Process 1 acquires writer lock
-    p1_fd = open(lock_path, "a+b")
-    fcntl.flock(p1_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        bind_app_upload_handler(odysseus_app)
+        monkeypatch.setattr(odysseus_app, "DATA_DIR", str(tmp_path))
+        lock_path = tmp_path / "odysseus.lock"
 
-    # Process 2 attempts startup and must be rejected with RuntimeError
-    with pytest.raises(RuntimeError) as exc:
-        asyncio.run(odysseus_app._startup_event())
-    assert "concurrent writer deployment detected" in str(exc.value).lower()
+        # Process 1 acquires writer lock
+        p1_fd = open(lock_path, "a+b")
+        fcntl.flock(p1_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
-    # Process 1 cleanly exits and releases lock
-    fcntl.flock(p1_fd, fcntl.LOCK_UN)
-    p1_fd.close()
+        # Process 2 attempts startup and must be rejected with RuntimeError
+        with pytest.raises(RuntimeError) as exc:
+            asyncio.run(odysseus_app._startup_event())
+        assert "concurrent writer deployment detected" in str(exc.value).lower()
 
-    # Process 2 can now acquire lock on startup without collision
-    # (stop startup after writer lock acquisition to isolate test from server tasks)
-    class StopStartup(Exception):
-        pass
-    def stop_at_webhook(loop):
-        raise StopStartup()
-    monkeypatch.setattr(odysseus_app.webhook_manager, "set_loop", stop_at_webhook)
-    try:
-        asyncio.run(odysseus_app._startup_event())
-    except StopStartup:
-        pass
-    assert getattr(odysseus_app.app.state, "_writer_lock_file", None) is not None
+        # Process 1 cleanly exits and releases lock
+        fcntl.flock(p1_fd, fcntl.LOCK_UN)
+        p1_fd.close()
 
-    # Shutdown releases lock cleanly
-    asyncio.run(odysseus_app._shutdown_event())
+        # Process 2 can now acquire lock on startup without collision
+        # (stop startup after writer lock acquisition to isolate test from server tasks)
+        class StopStartup(Exception):
+            pass
+        def stop_at_webhook(loop):
+            raise StopStartup()
+        monkeypatch.setattr(odysseus_app.webhook_manager, "set_loop", stop_at_webhook)
+        try:
+            asyncio.run(odysseus_app._startup_event())
+        except StopStartup:
+            pass
+        assert getattr(odysseus_app.app.state, "_writer_lock_file", None) is not None
+
+        # Shutdown releases lock cleanly
+        asyncio.run(odysseus_app._shutdown_event())
 
 
 def test_auth_cross_process_lock_fails_closed_on_lock_failure(tmp_path, monkeypatch):

@@ -17,9 +17,21 @@ import pytest
 from fastapi import HTTPException
 
 from src.owner_identity import DEFAULT_LOCAL_OWNER
-from tests.helpers.import_state import clear_module
+from tests.helpers.import_state import clear_module, preserve_import_state
 
 _RESERVED_NAMES = ["internal-tool", "api", "demo", "system", DEFAULT_LOCAL_OWNER]
+
+
+@pytest.fixture(autouse=True)
+def _restore_reloaded_auth_modules():
+    """``clear_module`` reloads must not replace process-wide auth/middleware.
+
+    Reloading ``core.middleware`` mints a new ``INTERNAL_TOOL_TOKEN``. Route
+    modules that already imported ``require_admin`` keep the previous gate,
+    so a later loopback call sends the new token and the old gate returns 403.
+    """
+    with preserve_import_state("core.auth", "core.middleware"):
+        yield
 
 
 def _fresh_auth_manager(tmp_path):

@@ -1,10 +1,24 @@
 import pytest
 
-import app as app_module
+from tests.helpers.app_import_state import bind_app_upload_handler, preserve_upload_handler
+
+
+@pytest.fixture(scope="module")
+def app_module():
+    """Import the application for this module only, then restore the handler.
+
+    ``import app`` registers a process-wide UploadHandler. Leaving that
+    singleton in place makes later document-upload reservation fail when the
+    isolated test data directory has no live ``uploads.json``.
+    """
+    with preserve_upload_handler():
+        import app as module
+
+        yield bind_app_upload_handler(module)
 
 
 @pytest.mark.asyncio
-async def test_runtime_info_reports_host_network_container_context(monkeypatch):
+async def test_runtime_info_reports_host_network_container_context(app_module, monkeypatch):
     original_exists = app_module.os.path.exists
 
     def fake_exists(path):
@@ -25,7 +39,7 @@ async def test_runtime_info_reports_host_network_container_context(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_runtime_info_reports_docker_host_gateway_reachability(monkeypatch):
+async def test_runtime_info_reports_docker_host_gateway_reachability(app_module, monkeypatch):
     original_exists = app_module.os.path.exists
 
     def fake_exists(path):
@@ -51,7 +65,7 @@ async def test_runtime_info_reports_docker_host_gateway_reachability(monkeypatch
 
 
 @pytest.mark.asyncio
-async def test_runtime_info_reports_default_gateway_address_when_host_dns_missing(monkeypatch):
+async def test_runtime_info_reports_default_gateway_address_when_host_dns_missing(app_module, monkeypatch):
     original_exists = app_module.os.path.exists
 
     def fake_exists(path):
@@ -76,7 +90,7 @@ async def test_runtime_info_reports_default_gateway_address_when_host_dns_missin
 
 
 @pytest.mark.asyncio
-async def test_runtime_info_reports_agent_command_capabilities(monkeypatch):
+async def test_runtime_info_reports_agent_command_capabilities(app_module, monkeypatch):
     available = {
         "ip",
         "ss",

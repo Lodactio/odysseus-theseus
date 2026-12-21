@@ -17,6 +17,13 @@ from routes.search import search_routes
 from routes.vault import vault_routes
 from src import secret_storage
 from src.tools import vault as vault_tool
+from tests.helpers.app_import_state import bind_app_upload_handler, preserve_upload_handler
+
+
+@pytest.fixture(autouse=True)
+def _restore_app_upload_handler():
+    with preserve_upload_handler():
+        yield
 
 _SECRET = "postgresql://odysseus:supersecret99@10.0.0.7/prod /srv/private/key.pem"
 
@@ -46,6 +53,7 @@ def test_sanitizing_formatter_blocks_log_forging_ansi_and_secrets():
     from core.log_safety import SanitizingFormatter
     import app as main_app
 
+    bind_app_upload_handler(main_app)
     assert isinstance(main_app._formatter, SanitizingFormatter)
 
     buf = io.StringIO()
@@ -363,6 +371,7 @@ def test_revalidating_static_sets_no_cache_on_mjs_and_supports_304(tmp_path):
     from fastapi.testclient import TestClient
     import app as main_app
 
+    bind_app_upload_handler(main_app)
     (tmp_path / "purify.es.mjs").write_text("export default {};\n", encoding="utf-8")
     (tmp_path / "mod.js").write_text("export const x = 1;\n", encoding="utf-8")
     (tmp_path / "logo.png").write_bytes(b"\x89PNG\r\n\x1a\n")
@@ -503,6 +512,7 @@ def test_standalone_sidecar_servers_configure_sanitizing_formatter(monkeypatch):
 def test_python_min_version_enforcement_in_setup_and_app(capsys):
     import app as main_app
 
+    bind_app_upload_handler(main_app)
     spec = importlib.util.spec_from_file_location("setup_pyver_test", Path("setup.py"))
     setup_mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(setup_mod)
