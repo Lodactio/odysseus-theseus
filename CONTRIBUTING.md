@@ -1,45 +1,54 @@
-# Contributing to Odysseus
+# Contributing to Odysseus-Theseus
 
-Thanks for helping improve Odysseus. The best contributions are **focused, reviewable, and backed by meaningful validation**.
+Thanks for helping improve Odysseus-Theseus. The best contributions are **focused, reviewable, and backed by meaningful validation**.
 
 > [!IMPORTANT]
-> **Public pull requests target `dev`, not `main`.** Search existing work before implementing, and follow the current [PR template](.github/pull_request_template.md). Runtime changes require relevant execution evidence, not just a green CI badge.
+> **Theseus pull requests target `dev` of [Lodactio/odysseus-theseus](https://github.com/Lodactio/odysseus-theseus).** That repository is the destination for fork work. Search existing Theseus pull requests before implementing, and follow the current [PR template](.github/pull_request_template.md). Runtime changes require relevant execution evidence, not just a green CI badge.
+
+Theseus is a fork of [Odysseus](https://github.com/odysseus-dev/odysseus). Use this guide for work that should land in **this** repository. Use the [upstream contribution route](#upstream-odysseus-contributions) when the change belongs in upstream Odysseus.
 
 ## At a glance
 
-| Topic | What contributors should do |
+| Topic | What Theseus contributors should do |
 | --- | --- |
-| **Branch** | Target `dev`; `main` is the curated release branch |
-| **Scope** | One coherent change per PR; coordinate larger modularization work through [#4071](https://github.com/odysseus-dev/odysseus/issues/4071) |
+| **Repository** | Open pull requests on [Lodactio/odysseus-theseus](https://github.com/Lodactio/odysseus-theseus) |
+| **Branch** | Target `dev`. This fork's default branch is `dev`. There is no `main` branch on [Lodactio/odysseus-theseus](https://github.com/Lodactio/odysseus-theseus) |
+| **Issues** | GitHub Issues and Discussions are currently disabled on this fork. Pull requests are enabled. Search [existing Theseus PRs](https://github.com/Lodactio/odysseus-theseus/pulls) |
+| **Scope** | One coherent change per PR |
 | **Validation** | Document commands, results, runtime checks, and anything not tested |
 | **Visual changes** | Run the UI, match the existing visual language, and attach screenshots or clips |
-| **Review** | Follow the [risk-based maintainer policy](docs/maintainers/changes-and-review.md) and applicable repository protections |
-| **Security** | Report vulnerabilities privately using [SECURITY.md](SECURITY.md) |
+| **Review** | Follow the inherited [risk-based maintainer policy](docs/maintainers/changes-and-review.md) where it still matches this fork, and any live repository protections |
+| **Security** | Report Theseus vulnerabilities privately using [SECURITY.md](SECURITY.md). Upstream advisories belong on [upstream Odysseus](https://github.com/odysseus-dev/odysseus/security/advisories/new) |
 
-**Jump to:** [Branches](#branch-model) · [Getting started](#before-you-start) · [Setup](#setup) · [Checks](#running-checks) · [Tests](#adding-and-organizing-tests) · [Pull requests](#pull-requests) · [Modularization](#structural-changes-and-modularization) · [Visual changes](#style-and-visual-changes) · [Code conventions](#code-conventions) · [Issue reports](#issue-reports)
+**Jump to:** [Theseus workflow](#theseus-workflow) · [Setup](#setup) · [Checks](#running-checks) · [Tests](#adding-and-organizing-tests) · [Pull requests](#pull-requests) · [Upstream contributions](#upstream-odysseus-contributions) · [Visual changes](#style-and-visual-changes) · [Code conventions](#code-conventions) · [Issue reports](#issue-reports)
 
 ---
 
-## Branch model
+## Theseus workflow
 
-| Branch | Purpose |
+| Item | Theseus fact at the time of this guide |
 | --- | --- |
-| **`dev`** | Default integration branch and target for every public PR. Work can be in flux. |
-| **`main`** | Curated release branch. A [Release Maintainer](docs/maintainers/testing-and-releases.md#release-ownership) promotes a verified `dev` commit. |
+| Repository | [Lodactio/odysseus-theseus](https://github.com/Lodactio/odysseus-theseus) |
+| Default / integration branch | `dev` |
+| `main` | Not present on this fork. Do not target `main` here |
+| Pull requests | Enabled |
+| Issues | Disabled |
+| Discussions | Disabled |
+| GitHub Pages | Not enabled on this fork. Setup notes still live in `website/` and are linked from the README |
 
-If your PR accidentally targets `main`, use **Edit** on GitHub to change its base to `dev`. Changing the base does not itself require a rebase.
+If a pull request accidentally targets the wrong base, use **Edit** on GitHub and set the base to `dev`.
 
-End users cloning the repository land on `dev` by default. To use the curated release branch, run `git checkout main` after cloning.
+End users cloning this repository land on `dev` by default.
 
 ## Before You Start
 
-1. Search [open issues](https://github.com/odysseus-dev/odysseus/issues) and [PRs](https://github.com/odysseus-dev/odysseus/pulls) to avoid duplicate or conflicting work.
+1. Search [Theseus pull requests](https://github.com/Lodactio/odysseus-theseus/pulls) to avoid duplicate or conflicting work.
 2. Prefer one bug fix, feature, or coherent refactor per PR. Avoid broad rewrites, formatting-only churn, and unrelated file moves.
-3. For a feature, open a **Feature Request** first. Big, new-direction, or difficult-to-reverse changes require the documented [product decision process](docs/maintainers/product-and-features.md#feature-proposal-workflow).
-4. For structural work, coordinate the intended module boundary with maintainers and the [modularization tracker #4071](https://github.com/odysseus-dev/odysseus/issues/4071).
+3. Read [AGENTS.md](AGENTS.md) and the [documentation guide](docs/README.md). Theseus direction is in [docs/theseus/EXECUTION_PLAN.md](docs/theseus/EXECUTION_PLAN.md); delivered work is in [docs/theseus/PROGRESS.md](docs/theseus/PROGRESS.md).
+4. For a change that would also help upstream Odysseus, consider the [upstream contribution route](#upstream-odysseus-contributions) as well as, or instead of, a Theseus PR.
 
 > [!NOTE]
-> **Coding agents:** If you use an LLM coding agent, open an issue describing the problem before submitting its PR. Bulk agent-generated submissions that ignore the project's contribution format or visual style may be closed without review, even when the underlying fix is correct.
+> **Coding agents:** If you use an LLM coding agent, keep the change focused and follow this project's contribution format and visual style. Bulk agent-generated submissions that ignore those constraints may be closed without review, even when the underlying fix is correct.
 
 ## Setup
 
@@ -47,11 +56,16 @@ End users cloning the repository land on `dev` by default. To use the curated re
 <summary><strong>Docker (recommended for normal testing)</strong></summary>
 
 ```bash
-git clone https://github.com/odysseus-dev/odysseus.git
-cd odysseus
+git clone https://github.com/Lodactio/odysseus-theseus.git
+cd odysseus-theseus
 cp .env.example .env
+# Set ODYSSEUS_ADMIN_PASSWORD in .env before first boot.
+# Build this fork locally instead of pulling the upstream image:
+echo "ODYSSEUS_IMAGE=odysseus-theseus:local" >> .env
 docker compose up -d --build
 ```
+
+Open `http://localhost:7011` when the containers are healthy.
 
 </details>
 
@@ -80,6 +94,8 @@ Ask for 3.12 or newer, not `3.11`: uv can satisfy `--python 3.11` with the syste
 > [!NOTE]
 > Native Windows is not actively tested. Docker on Linux or a Linux/macOS manual installation is the safer path for now. Document the environment actually used for testing.
 
+The [setup guide](website/setup.md) has the longer install and troubleshooting notes.
+
 ## Running Checks
 
 Run relevant checks for the affected area. Examples from the existing contributor workflow:
@@ -88,6 +104,8 @@ Run relevant checks for the affected area. Examples from the existing contributo
 python -m pytest
 python -m py_compile app.py routes/*.py src/*.py
 node --check static/js/<file-you-changed>.js
+python scripts/rules_for.py <paths-you-changed>
+python scripts/check_rules.py
 ```
 
 For Docker-related changes:
@@ -101,7 +119,7 @@ docker compose logs --tail=120 odysseus
 > [!IMPORTANT]
 > **Report what actually ran.** Include commands, results, and relevant manual/runtime verification in the PR description. If a check was not run, mark it as **not run** and explain the limitation. Passing syntax checks and unit tests do not automatically prove changed behavior works in the running application.
 
-See the [testing and releases handbook](docs/maintainers/testing-and-releases.md) for risk-based validation and isolation requirements.
+See the inherited [testing and releases handbook](docs/maintainers/testing-and-releases.md) for risk-based validation notes. That handbook describes upstream Odysseus process, including a `main` release branch that this fork does not have.
 
 ## Adding and organizing tests
 
@@ -109,9 +127,7 @@ Read the [testing standard](tests/TESTING_STANDARD.md) before adding
 or moving tests. The [test suite notes](tests/README.md) document
 current runners, helpers, taxonomy, and CI behavior.
 
-- **Placement:** Follow the existing taxonomy. Migration is
-  incremental under [#2523](https://github.com/odysseus-dev/odysseus/issues/2523).
-  Planned directories are not necessarily active yet.
+- **Placement:** Follow the existing taxonomy. Inherited notes mention upstream migration under [#2523](https://github.com/odysseus-dev/odysseus/issues/2523). That tracker is an **upstream** issue, not a Theseus assignment.
 - **Behavior:** Prefer deterministic behavioral tests covering
   meaningful outcomes, failures, and recovery.
 - **Discovery:** Verify new tests execute through the intended pytest,
@@ -124,26 +140,27 @@ current runners, helpers, taxonomy, and CI behavior.
   source assertions, and premature shared helpers. Never weaken
   tests merely to obtain passing CI.
 
-## Maintainer governance and review guidance
+## Maintainer guidance
 
-The [Odysseus maintainer handbook](docs/maintainers/README.md) is authoritative for repository roles, product decisions, risk-based approvals, issue triage, security review, CodeQL findings, and release handoffs.
+The [maintainer handbook](docs/maintainers/README.md) is inherited from upstream Odysseus. It records upstream roles, including a named upstream Product Owner, and upstream issue workflows. It does not by itself define Theseus GitHub settings.
 
-> [!NOTE]
-> The handbook complements this contributor guide. It does not override the branch model, live GitHub protection rules, or the PR template.
+On this fork, live facts override inherited handbook claims: Issues are disabled, Discussions are disabled, and `dev` is the only long-lived branch listed for integration. Repository protections, if any, still apply.
 
 ## Pull Requests
 
-Keep PRs **cohesive**. Small, focused changes are the default. A larger, coordinated module decomposition may be appropriate under the criteria below, but unrelated cleanup, formatting, refactors, and behavior changes must not be mixed.
+Keep PRs **cohesive**. Small, focused changes are the default. Unrelated cleanup, formatting, refactors, and behavior changes must not be mixed.
 
 | Include in the PR | Why it matters |
 | --- | --- |
 | **Summary and scope** | Explain the problem, intended behavior, and areas changed |
-| **Linked issue** | Connect the PR to the existing report or approved work, for example `Fixes #123` or `Part of #4071` |
+| **Linked work** | Connect the PR to existing Theseus work, for example `Part of #46`. GitHub Issues are disabled on this fork, so do not invent a Theseus issue number |
 | **Validation evidence** | Show manual test steps or automated results that exercise the actual behavior |
 | **UI evidence, when applicable** | Attach screenshots or short recordings from the running application |
 | **Limitations** | Clearly identify tests or environments that were not exercised |
 
-For exact required sections and attestations, follow the current [PR template](.github/pull_request_template.md).
+For exact required sections and attestations, follow the current [PR template](.github/pull_request_template.md). The inherited description checker still expects a `#NNN` reference in **Linked Issue**; a Theseus pull request number satisfies that pattern.
+
+When a change adds or alters user-facing behaviour, update the "Differences from upstream Odysseus" section of [README.md](README.md) in the same PR, listing only merged work, and document any new setting in [docs/theseus/CONFIGURATION.md](docs/theseus/CONFIGURATION.md).
 
 ### Structural changes and modularization
 
@@ -151,19 +168,31 @@ For exact required sections and attestations, follow the current [PR template](.
 
 Before implementation and review:
 
-- **Coordinate:** Read existing issues/PRs and agree on the boundary with maintainers. Use [#4071](https://github.com/odysseus-dev/odysseus/issues/4071) for codebase modularization.
+- **Coordinate:** Read existing Theseus PRs and agree on the boundary with maintainers of this fork.
 - **Constrain scope:** Keep one subsystem or responsibility per PR. Avoid unrelated features, formatting, and opportunistic cleanup.
-- **Preserve contracts:** Maintain observable behavior, imports, public interfaces, persistence contracts, and runtime invariants unless an approved issue explicitly scopes a change.
+- **Preserve contracts:** Maintain observable behavior, imports, public interfaces, persistence contracts, and runtime invariants unless an approved change explicitly scopes otherwise.
 - **Validate behavior:** Include targeted regression tests and runtime checks. Frontend work needs browser validation and screenshots or recordings when rendering may change.
 - **Explain tradeoffs:** Describe extraction boundaries, compatibility, validation results, and known limitations in the PR.
+
+Upstream Odysseus modularization is coordinated separately. See [upstream contributions](#upstream-odysseus-contributions) and upstream issue [#4071](https://github.com/odysseus-dev/odysseus/issues/4071). That tracker is **not** the Theseus work queue.
 
 > [!TIP]
 > **Large does not mean broad.** There is no arbitrary line-count limit for a well-scoped extraction. Correctness, reviewability, and integration risk determine whether the scope is acceptable.
 
-> [!CAUTION]
-> **Temporary Harness V2 coordination boundary:** Unrelated changes to `src/agent_loop.py` and closely related execution, authorization, orchestration, and context contracts are temporarily frozen while Harness V2 is developed and validated. Coordinate such work with maintainers. Other modules remain open, and urgent bug or security reports are welcome.
+## Upstream Odysseus contributions
 
-These contributions remain subject to the [risk-based review policy](docs/maintainers/changes-and-review.md), current repository protections, and PR template.
+Use this route when the change should land in upstream Odysseus rather than, or before, this fork.
+
+| Item | Upstream destination |
+| --- | --- |
+| Repository | [odysseus-dev/odysseus](https://github.com/odysseus-dev/odysseus) |
+| Integration branch | `dev` |
+| Issues and Discussions | Enabled on the upstream repository |
+| Modularization tracker | Upstream issue [#4071](https://github.com/odysseus-dev/odysseus/issues/4071) |
+| Contribution guide | [Upstream CONTRIBUTING.md](https://github.com/odysseus-dev/odysseus/blob/dev/CONTRIBUTING.md) |
+| Security reports | [Upstream security advisories](https://github.com/odysseus-dev/odysseus/security/advisories/new) |
+
+Inherited notes in this repository that still mention upstream issue trackers, Discussions, or a curated `main` branch describe **upstream** Odysseus. They are not instructions for opening work on Lodactio/odysseus-theseus.
 
 ## Style and visual changes
 
@@ -196,6 +225,10 @@ For any change affecting buttons, icons, typography, colors, spacing, layout, CS
 
 ## Issue Reports
 
+GitHub Issues are currently disabled on [Lodactio/odysseus-theseus](https://github.com/Lodactio/odysseus-theseus). Use a pull request for a concrete Theseus fix. For a vulnerability in this fork, follow [SECURITY.md](SECURITY.md).
+
+If you are reporting a problem against **upstream** Odysseus, use the upstream issue tracker and include:
+
 | Bug reports should include | Model-serving reports should additionally include |
 | --- | --- |
 | Installation method (Docker, Python, WSL, etc.) | Backend (Ollama, vLLM, SGLang, llama.cpp, LM Studio, etc.) |
@@ -204,9 +237,9 @@ For any change affecting buttons, icons, typography, colors, spacing, layout, CS
 | Expected versus actual behavior | Cookbook task logs or backend/server logs |
 | Relevant logs, screenshots, or terminal output | Relevant backend configuration |
 
-Issues containing only "help", "does not work", or an unexplained screenshot may be closed as not actionable. Start with a reproducible problem or use [Discussions](https://github.com/odysseus-dev/odysseus/discussions) for setup questions.
+Upstream setup questions belong in [upstream Discussions](https://github.com/odysseus-dev/odysseus/discussions).
 
 ## Security
 
 > [!CAUTION]
-> **Do not publish secrets.** Keep API keys, sensitive logs, personal documents, and public IP addresses out of public issues and PRs. Report vulnerabilities privately through [SECURITY.md](SECURITY.md).
+> **Do not publish secrets.** Keep API keys, sensitive logs, personal documents, and public IP addresses out of public issues and PRs. Report Theseus vulnerabilities privately through [SECURITY.md](SECURITY.md). Report upstream Odysseus vulnerabilities through [upstream security advisories](https://github.com/odysseus-dev/odysseus/security/advisories/new).

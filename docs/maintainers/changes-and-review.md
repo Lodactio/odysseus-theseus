@@ -1,3 +1,5 @@
+> **Inherited upstream governance.** See the notice on the [maintainer handbook](README.md) and the Theseus workflow in [CONTRIBUTING.md](../../CONTRIBUTING.md).
+
 # Changes and review
 
 Review is **risk-based**. Trusted maintainers should be able to ship ordinary work without creating a queue of ceremonial approvals.

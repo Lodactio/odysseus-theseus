@@ -2,55 +2,46 @@
 layout: default
 ---
 
-# Odysseus Setup Guide
+# Odysseus-Theseus Setup Guide
 
 This page keeps the detailed install, deployment, troubleshooting, and configuration notes out of the front README.
 
+These notes are for the Theseus fork [Lodactio/odysseus-theseus](https://github.com/Lodactio/odysseus-theseus). Upstream Odysseus is [odysseus-dev/odysseus](https://github.com/odysseus-dev/odysseus).
+
 ## Quick Start
 
-> **Branch note:** `dev` is the default branch and contains the latest development changes, but it may be unstable. For the more stable curated branch, use [`main`](https://github.com/odysseus-dev/odysseus/tree/main).
+> **Branch note:** `dev` is the default branch of this fork and receives Theseus changes first. This repository currently has no `main` branch. Upstream Odysseus still uses `main` as its curated release branch.
 
-Defaults work out of the box: clone, run, then configure models/search/email
+Defaults work out of the box after you clone this fork, set a local image name, and start Compose. Then configure models/search/email
 inside **Settings**. Only edit `.env` for deployment-level overrides like
 `APP_BIND`, `APP_PORT`, `AUTH_ENABLED`, `DATABASE_URL`, or a pre-seeded admin password.
 
 On first setup, Odysseus creates an admin account (`admin` unless
-`ODYSSEUS_ADMIN_USER` is set) and prints a temporary password in the terminal.
-For Docker installs, the same line is in `docker compose logs odysseus`.
+`ODYSSEUS_ADMIN_USER` is set). Set `ODYSSEUS_ADMIN_PASSWORD` in `.env` before first boot when you want a known password. Otherwise retrieve the generated password as described in the [container startup guide](https://github.com/Lodactio/odysseus-theseus/blob/dev/docs/container-startup.md).
 Use that for the first login, then change it in **Settings**.
 
-Contributing? See [CONTRIBUTING.md](https://github.com/odysseus-dev/odysseus/blob/dev/CONTRIBUTING.md) for setup, testing, and pull request guidelines.
+Contributing to this fork? See [CONTRIBUTING.md](https://github.com/Lodactio/odysseus-theseus/blob/dev/CONTRIBUTING.md). Upstream contributions go to [upstream CONTRIBUTING.md](https://github.com/odysseus-dev/odysseus/blob/dev/CONTRIBUTING.md).
 
 ### Docker (recommended)
 ```bash
-git clone https://github.com/odysseus-dev/odysseus.git
-cd odysseus
-cp .env.example .env       # optional, but recommended for explicit defaults
+git clone https://github.com/Lodactio/odysseus-theseus.git
+cd odysseus-theseus
+cp .env.example .env
+# Set ODYSSEUS_ADMIN_PASSWORD in .env before first boot.
+# Build this fork locally instead of pulling the upstream image:
+echo "ODYSSEUS_IMAGE=odysseus-theseus:local" >> .env
 docker compose up -d --build
 ```
 To include optional extras in the image (PDF viewer, Office extraction; includes AGPL PyMuPDF), build with `docker compose build --build-arg INSTALL_OPTIONAL=true` before `up`.
 
-**Official Docker images.** The compose files reference the official multi-arch image `ghcr.io/odysseus-dev/odysseus`, which CI (the `ci / docker publish` workflow) publishes on every push to `main` and `dev`. When the image is reachable, Compose pulls it instead of building — so the same files work on hosts without a build toolchain (Portainer stacks, Coolify, etc.). `--build` forces a local build regardless.
+**Docker images on this fork.** The compose files still default to the upstream image `ghcr.io/odysseus-dev/odysseus`, which does not contain the Theseus changes. This fork does not publish a Theseus image yet. Setting `ODYSSEUS_IMAGE` to a local name, as above, makes Compose build from this checkout.
 
-Tag scheme:
+**Upstream Odysseus images.** Upstream CI publishes `ghcr.io/odysseus-dev/odysseus` from [odysseus-dev/odysseus](https://github.com/odysseus-dev/odysseus). Those tags are upstream builds. Browse them at <https://github.com/odysseus-dev/odysseus/pkgs/container/odysseus>. Do not use an upstream tag when you intend to run Theseus.
 
-| Tag | Meaning |
-| --- | --- |
-| `:latest`, `:X.Y.Z` | Latest curated build from `main`. **Mutable** — re-pushed on every push to `main`, even without a version bump. |
-| `:X.Y.Z-<sha>` | Immutable build pin (e.g. `1.0.2-7c8070f`). One tag, one build, forever. **Use this in production.** |
-| `:dev`, `:X.Y.Z-dev.<sha>` | Rolling `dev` branch builds; the `<sha>` form is also immutable. |
-
-For production, pin the immutable tag by overriding the image in `.env` (or the stack's environment variables):
-
-```bash
-ODYSSEUS_IMAGE=ghcr.io/odysseus-dev/odysseus:1.0.2-7c8070f
-```
-
-Browse current tags at <https://github.com/odysseus-dev/odysseus/pkgs/container/odysseus>. (Until this package is made public and linked to the repo by an org owner, pulls fall back to the local build automatically — that fallback is intentional.)
-
-Open `http://localhost:7000` when the containers are healthy. Docker Compose
-binds the web UI to `127.0.0.1` by default. If the port is taken, set
-`APP_PORT=7001` in `.env` and recreate the container. Set `APP_BIND=0.0.0.0`
+Open `http://localhost:7011` when the containers are healthy. Docker Compose
+binds the web UI to `127.0.0.1` by default, and maps host port `7011` to the
+container port `7000`. If the host port is taken, set
+`APP_PORT` in `.env` and recreate the container. Set `APP_BIND=0.0.0.0`
 only when you intentionally want LAN/reverse-proxy access.
 
 > **On Apple Silicon (M-series) Macs:** Docker can't reach the Metal GPU, so
@@ -59,8 +50,8 @@ only when you intentionally want LAN/reverse-proxy access.
 
 ### Native Linux / macOS
 ```bash
-git clone https://github.com/odysseus-dev/odysseus.git
-cd odysseus
+git clone https://github.com/Lodactio/odysseus-theseus.git
+cd odysseus-theseus
 python3 -m venv venv
 source venv/bin/activate
 pip install -r requirements.txt
@@ -92,8 +83,8 @@ Docker on macOS cannot use the Metal GPU. For GPU-accelerated Cookbook on an
 M-series Mac, run Odysseus natively:
 
 ```bash
-git clone https://github.com/odysseus-dev/odysseus.git
-cd odysseus
+git clone https://github.com/Lodactio/odysseus-theseus.git
+cd odysseus-theseus
 ./start-macos.sh
 ```
 
@@ -402,16 +393,16 @@ do not run on macOS. MLX-only models are not served by Odysseus.
 server; safe to re-run):
 
 ```powershell
-git clone https://github.com/odysseus-dev/odysseus.git
-cd odysseus
+git clone https://github.com/Lodactio/odysseus-theseus.git
+cd odysseus-theseus
 powershell -ExecutionPolicy Bypass -File .\launch-windows.ps1
 ```
 
 Or do it by hand:
 
 ```powershell
-git clone https://github.com/odysseus-dev/odysseus.git
-cd odysseus
+git clone https://github.com/Lodactio/odysseus-theseus.git
+cd odysseus-theseus
 py -3.11 -m venv venv
 venv\Scripts\Activate.ps1
 pip install -r requirements.txt

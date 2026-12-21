@@ -84,3 +84,27 @@ See [EXECUTION_PLAN.md](EXECUTION_PLAN.md) for the milestone roadmap. Current ph
 - Added DB tables `reminder_deliveries` and `email_reply_reminders` in `core/database.py` and startup migration `_migrate_calendar_reminder_notes()` moving app-generated calendar reminder notes onto `calendar_events.reminder_minutes` while preserving hand-edited notes.
 - Removed `_event_pings_loop` and `action_ping_events`; notes retain `action_ping_notes`, and `routes/note/note_routes.py` re-exports `dispatch_reminder` from `src/reminders/delivery.py`.
 - Added 5 settings (`reminder_scan_interval_seconds`, `reminder_receipt_retention_days`, `reminder_claim_timeout_seconds`, `reminder_synthesis_max_tokens`, `reminder_request_timeout_seconds`) and bumped `static/sw.js` `CACHE_NAME` to `odysseus-v1206-pr40-editor-precache`.
+
+## 2026-12-19 — UI design language, docs reconciliation, and research
+
+Verified from `git log` and merged pull requests on `dev` through `e8f0bc964807f7d6ceea473c93ec4496b30bdda3`. This documentation pass did not re-run each pull request's original runtime suite.
+
+- [PR #28](https://github.com/Lodactio/odysseus-theseus/pull/28) (merge `d704b945`): UI design language guide and modern web standards pass. Follow-up maintainer reconciliation: [PR #29](https://github.com/Lodactio/odysseus-theseus/pull/29) (merge `fb2a05be`).
+- [PR #30](https://github.com/Lodactio/odysseus-theseus/pull/30) (merge `efeee73b`): maintainer docs and specs reconciled after the shared reminder service.
+- [PR #31](https://github.com/Lodactio/odysseus-theseus/pull/31) (merge `c2d2797e`): research on communication and collaboration platforms.
+- [PR #32](https://github.com/Lodactio/odysseus-theseus/pull/32) (merge `eb5c111e`): public Odysseus fork inventory and independent engineering findings.
+
+## 2026-12-20 — SearXNG port, prompt architecture, and prompt migrations
+
+- [PR #33](https://github.com/Lodactio/odysseus-theseus/pull/33) (merge `1856a09c`): bundled SearXNG default host/native port moved from `8080` to `7012`. User-facing notes are in the root README differences section.
+- [PR #34](https://github.com/Lodactio/odysseus-theseus/pull/34) (merge `c8317da4`): [ADR 0003](decisions/0003-prompt-architecture.md) prompt architecture.
+- [PR #35](https://github.com/Lodactio/odysseus-theseus/pull/35) (merge `c2a99d85`): ADR 0003 implemented and Email prompts migrated. [PROMPT_PILOT.md](PROMPT_PILOT.md) still says other domains retain their existing builders; later PRs in this section migrated additional domains. Treat that sentence as stale until a dedicated prompt-doc reconciliation.
+- [PR #36](https://github.com/Lodactio/odysseus-theseus/pull/36) (merge `270b5dfd`) and [PR #37](https://github.com/Lodactio/odysseus-theseus/pull/37) (merge `4124f432`): Photo Editor server prompts migrated; scoped editor guards moved to the server.
+- [PR #38](https://github.com/Lodactio/odysseus-theseus/pull/38) (merge `62217966`): Agent Loop migration started with base prompts and shared Bash guidance. Inventory: [research/2026-12-20-agent-prompts.md](research/2026-12-20-agent-prompts.md).
+- [PR #39](https://github.com/Lodactio/odysseus-theseus/pull/39) through [PR #44](https://github.com/Lodactio/odysseus-theseus/pull/44): workspace, runtime, web/research, document, notes/calendar/task, and memory/skills/teacher prompt alignment. User-facing prompt differences are listed in the root README.
+
+## 2026-12-21 — Documentation refactor plan
+
+- [PR #46](https://github.com/Lodactio/odysseus-theseus/pull/46) (merge `e8f0bc964807f7d6ceea473c93ec4496b30bdda3`): added [DOCUMENTATION_REFACTOR_PLAN.md](DOCUMENTATION_REFACTOR_PLAN.md).
+- Open, not merged at this record: [PR #45](https://github.com/Lodactio/odysseus-theseus/pull/45) (test clamp bypass) and [PR #47](https://github.com/Lodactio/odysseus-theseus/pull/47) (Stage 1 documentation inventory). Neither is shipped work.
+- Outstanding product work remains governed by [EXECUTION_PLAN.md](EXECUTION_PLAN.md). Phase completion is still not asserted here beyond the merged pull requests listed above.

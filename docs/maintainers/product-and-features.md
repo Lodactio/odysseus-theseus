@@ -1,3 +1,5 @@
+> **Inherited upstream governance.** The Product Owner named below is the upstream Odysseus Product Owner. Theseus contribution destinations are in [CONTRIBUTING.md](../../CONTRIBUTING.md).
+
 # Product and feature proposals
 
 Pewds ([@pewdiepie-archdaemon](https://github.com/pewdiepie-archdaemon)) is the Product Owner for Odysseus and has final authority over product direction. Maintainers own technical feasibility, implementation, and safety.

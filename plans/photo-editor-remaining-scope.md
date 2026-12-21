@@ -1,3 +1,5 @@
+> **Upstream history.** This file is an inherited Odysseus plan. It is not a current Theseus assignment. Current Theseus plans: [docs/theseus/EXECUTION_PLAN.md](../docs/theseus/EXECUTION_PLAN.md). Shipped Theseus work: [docs/theseus/PROGRESS.md](../docs/theseus/PROGRESS.md). The original text follows unchanged.
+
 # Photo Editor Remaining Scope
 
 Date: 2026-08-29

@@ -1,3 +1,5 @@
+> **Inherited upstream governance.** See the notice on the [maintainer handbook](README.md).
+
 # Roles and access
 
 Roles clarify who is accountable. They do not create a management chain or automatically grant privileges.
