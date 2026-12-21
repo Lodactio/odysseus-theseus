@@ -127,6 +127,10 @@ function makeWorld() {
       getAttribute(name) { return this[name] ?? null; },
       appendChild(child) { this.children.push(child); return child; },
       insertBefore(child) { this.children.unshift(child); return child; },
+      replaceChildren(...nodes) {
+        this.children = [...nodes];
+        this.innerHTML = '';
+      },
       contains() { return false; },
       closest() { return null; },
       querySelector(selector) {
