@@ -54,19 +54,19 @@ Standing is conservative. Inherited operating guides and specs that were not rev
 
 | Measure | Count |
 | --- | ---: |
-| Tracked files inspected | 4,156 |
-| Documentation rows in `documents.tsv` | 295 |
-| Of which Markdown | 276 |
+| Tracked files inspected | 4,157 |
+| Documentation rows in `documents.tsv` | 296 |
+| Of which Markdown | 277 |
 | Runtime / generated / license / fixture / evidence rows | 225 |
 | Exclusion patterns | 21 |
-| Origin `upstream` / `Theseus` / `mixed` | 142 / 114 / 39 |
-| Status `unverified` / `current` / `historical` / `partly current` | 86 / 125 / 50 / 34 |
+| Origin `upstream` / `Theseus` / `mixed` | 142 / 115 / 39 |
+| Status `unverified` / `current` / `historical` / `partly current` | 86 / 126 / 50 / 34 |
 | Misleading entry points (`misleading_entry=yes`) | 1 |
 | Unresolved claims (`unresolved_claim=yes`) | 165 |
-| Path or inbound dependencies (`path_dependency=yes`) | 124 |
+| Path or inbound dependencies (`path_dependency=yes`) | 125 |
 | Files moved in Stage 4 | 0 |
 
-Stage 4 counts above replace the Stage 1 snapshot. Stage 5 adds three tooling paths, so the tracked-file count is 4,156. Coverage dispositions for those 4,156 tracked paths: 3,546 source, 292 inventoried documents, 119 runtime prompts, 50 config, 39 binary, 31 vendored, 18 fixtures, 17 licenses, 16 evidence artifacts, 12 runtime skills, 7 research data files, 5 dependency pins, 2 generated documents, 2 validation scripts. `documents.tsv` also inventories a few generated or evidence paths whose coverage disposition is not `inventoried_document`.
+Stage 4 counts above replace the Stage 1 snapshot. Stage 5 adds three tooling paths, so the tracked-file count was 4,156. This research landing adds one inventoried Markdown document. Coverage dispositions for the 4,157 tracked paths: 3,546 source, 293 inventoried documents, 119 runtime prompts, 50 config, 39 binary, 31 vendored, 18 fixtures, 17 licenses, 16 evidence artifacts, 12 runtime skills, 7 research data files, 5 dependency pins, 2 generated documents, 2 validation scripts. `documents.tsv` also inventories a few generated or evidence paths whose coverage disposition is not `inventoried_document`.
 
 ## How to filter
 
