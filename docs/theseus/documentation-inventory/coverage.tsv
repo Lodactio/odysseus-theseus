@@ -124,6 +124,12 @@ docs/QUICKEDIT_COVERAGE.md	inventoried_document	Has a row in documents.tsv
 docs/REVIEW_FIX_PROGRESS.md	inventoried_document	Has a row in documents.tsv
 docs/TYPO_ROUTING_AUDIT_20260909.md	inventoried_document	Has a row in documents.tsv
 docs/account-deletion-recovery.md	inventoried_document	Has a row in documents.tsv
+docs/archive/upstream/plans/ODYSSEUS_TOOL_HARDENING_PLAN.md	inventoried_document	Has a row in documents.tsv
+docs/archive/upstream/plans/ODYSSEUS_TOOL_HARDENING_RECONCILIATION.md	inventoried_document	Has a row in documents.tsv
+docs/archive/upstream/plans/README.md	inventoried_document	Has a row in documents.tsv
+docs/archive/upstream/plans/photo-editor-interaction-audit.md	inventoried_document	Has a row in documents.tsv
+docs/archive/upstream/plans/photo-editor-professional-roadmap.md	inventoried_document	Has a row in documents.tsv
+docs/archive/upstream/plans/photo-editor-remaining-scope.md	inventoried_document	Has a row in documents.tsv
 docs/chromadb-volume-migration.md	inventoried_document	Has a row in documents.tsv
 docs/container-startup.md	inventoried_document	Has a row in documents.tsv
 docs/document-editor-decomposition.md	inventoried_document	Has a row in documents.tsv
@@ -478,10 +484,6 @@ mcp_servers/rag_server.py	excluded_source	Product, test, frontend, or tooling so
 odysseus-ui.service	excluded_config	Repository or runtime configuration
 package-lock.json	excluded_config	Configuration, workflow, lockfile, or machine-readable data
 package.json	excluded_config	Configuration, workflow, lockfile, or machine-readable data
-plans/ODYSSEUS_TOOL_HARDENING_PLAN.md	inventoried_document	Has a row in documents.tsv
-plans/photo-editor-interaction-audit.md	inventoried_document	Has a row in documents.tsv
-plans/photo-editor-professional-roadmap.md	inventoried_document	Has a row in documents.tsv
-plans/photo-editor-remaining-scope.md	inventoried_document	Has a row in documents.tsv
 pyproject.toml	excluded_config	Configuration, workflow, lockfile, or machine-readable data
 requirements-bootstrap.txt	excluded_dependency_pin	Python dependency pin list, not a prose guide
 requirements-dev.txt	excluded_dependency_pin	Python dependency pin list, not a prose guide

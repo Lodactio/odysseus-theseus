@@ -58,7 +58,7 @@ Path-scoped engineering rules: [docs/theseus/rules/](theseus/rules/INDEX.md). Fi
 
 | Record | What it is |
 | --- | --- |
-| [plans/](../plans/README.md) | Inherited upstream plans, still at the repository root. Not current Theseus assignments. |
+| [Archived upstream plans](archive/upstream/plans/README.md) | Inherited upstream plans, including the tools-hardening proposal. Historical records, not current Theseus assignments. |
 | [ROADMAP.md](../ROADMAP.md) | Inherited upstream help-wanted roadmap. |
 | [Theseus research](theseus/research/) | Dated research. A recommendation is not adopted work unless a decision or merged change says so. |
 | [Theseus validation](theseus/validation/) | Baselines and evidence reports. |

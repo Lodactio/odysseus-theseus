@@ -106,5 +106,8 @@ Verified from `git log` and merged pull requests on `dev` through `e8f0bc964807f
 ## 2026-12-21 — Documentation refactor plan
 
 - [PR #46](https://github.com/Lodactio/odysseus-theseus/pull/46) (merge `e8f0bc964807f7d6ceea473c93ec4496b30bdda3`): added [DOCUMENTATION_REFACTOR_PLAN.md](DOCUMENTATION_REFACTOR_PLAN.md).
-- Open, not merged at this record: [PR #45](https://github.com/Lodactio/odysseus-theseus/pull/45) (test clamp bypass) and [PR #47](https://github.com/Lodactio/odysseus-theseus/pull/47) (Stage 1 documentation inventory). Neither is shipped work.
+- [PR #47](https://github.com/Lodactio/odysseus-theseus/pull/47) (merge `2dd69b87`): Stage 1 documentation inventory under [documentation-inventory/](documentation-inventory/).
+- [PR #48](https://github.com/Lodactio/odysseus-theseus/pull/48) (merge `9ad60541`): Stage 2 documentation entry points, including `docs/README.md` and provenance labels on inherited root plans.
+- Stage 3 of the documentation refactor moves those inherited plans to [docs/archive/upstream/plans/](../archive/upstream/plans/README.md). The tools-hardening plan remains unadopted upstream history; current standing is in [ODYSSEUS_TOOL_HARDENING_RECONCILIATION.md](../archive/upstream/plans/ODYSSEUS_TOOL_HARDENING_RECONCILIATION.md).
+- Open, not merged at this record: [PR #45](https://github.com/Lodactio/odysseus-theseus/pull/45) (test clamp bypass). It is not shipped work.
 - Outstanding product work remains governed by [EXECUTION_PLAN.md](EXECUTION_PLAN.md). Phase completion is still not asserted here beyond the merged pull requests listed above.

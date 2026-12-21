@@ -25,7 +25,7 @@ Humans and agents should start from the same sources:
 - Shipped Theseus work: [docs/theseus/PROGRESS.md](docs/theseus/PROGRESS.md)
 - Engineering index: [docs/theseus/README.md](docs/theseus/README.md)
 
-Inherited root [`plans/`](plans/README.md) and [ROADMAP.md](ROADMAP.md) are upstream history or upstream direction. They are not current Theseus assignments.
+Inherited upstream plans now live in [`docs/archive/upstream/plans/`](docs/archive/upstream/plans/README.md). [ROADMAP.md](ROADMAP.md) remains upstream direction. Neither is a current Theseus assignment.
 
 When documents disagree, prefer current source, tests, and merged `dev` history; then Theseus pages under `docs/theseus/`; then labeled historical or upstream material. If a conflict remains, record it. Do not treat an inherited plan, an intended milestone, or an upstream issue as shipped Theseus behavior.
 
