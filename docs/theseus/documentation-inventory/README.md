@@ -3,9 +3,10 @@
 **Stage 1 reviewed commit:** `e8f0bc964807f7d6ceea473c93ec4496b30bdda3` on `dev`  
 **Stage 3 reviewed commit:** `9ad605414aed18fa3d5dcff1e86a19b289fab3a7` on `dev`  
 **Stage 4 reviewed commit:** `3d3e66802e035fda1d8b8cfefcf1538f22b1c8e0` on `dev`  
+**Stage 5 reviewed commit:** `4d56396657b7c029c5f4149884090c8bf23972f8` on `dev`  
 **Fork base:** `0c0309a147b96bdae32bd158464147be22be5c75`  
 **Upstream comparison:** `odysseus-dev/odysseus` `dev` at `dd598be210ae1a919c84af3dfefbc12ddb60dd40` and `main` at `9d0d3720f4ca181d87bef94da826d730acc6d483`  
-**Scope:** Stage 1 created this inventory. Stage 3 updates the inherited-plan rows, archive destinations, and tools-hardening standing. Stage 4 reconciles remaining topics in place and records verified standing. This inventory changes no product behavior.
+**Scope:** Stage 1 created this inventory. Stage 3 updates the inherited-plan rows, archive destinations, and tools-hardening standing. Stage 4 reconciles remaining topics in place and records verified standing. Stage 5 adds a documentation-drift checker and records the reviewed `dev` commit above. This inventory changes no product behavior.
 
 A reader can filter the tables for misleading entry points, unresolved claims, and path-constrained files. Later stages should update these rows in the same pull request that repairs or moves a document.
 
@@ -53,7 +54,7 @@ Standing is conservative. Inherited operating guides and specs that were not rev
 
 | Measure | Count |
 | --- | ---: |
-| Tracked files inspected | 4,153 |
+| Tracked files inspected | 4,156 |
 | Documentation rows in `documents.tsv` | 295 |
 | Of which Markdown | 276 |
 | Runtime / generated / license / fixture / evidence rows | 225 |
@@ -65,7 +66,7 @@ Standing is conservative. Inherited operating guides and specs that were not rev
 | Path or inbound dependencies (`path_dependency=yes`) | 124 |
 | Files moved in Stage 4 | 0 |
 
-Stage 4 counts above replace the Stage 1 snapshot. Coverage dispositions for the 4,153 tracked paths: 3,544 source, 292 inventoried documents, 119 runtime prompts, 49 config, 39 binary, 31 vendored, 18 fixtures, 17 licenses, 16 evidence artifacts, 12 runtime skills, 7 research data files, 5 dependency pins, 2 generated documents, 2 validation scripts. `documents.tsv` also inventories a few generated or evidence paths whose coverage disposition is not `inventoried_document`.
+Stage 4 counts above replace the Stage 1 snapshot. Stage 5 adds three tooling paths, so the tracked-file count is 4,156. Coverage dispositions for those 4,156 tracked paths: 3,546 source, 292 inventoried documents, 119 runtime prompts, 50 config, 39 binary, 31 vendored, 18 fixtures, 17 licenses, 16 evidence artifacts, 12 runtime skills, 7 research data files, 5 dependency pins, 2 generated documents, 2 validation scripts. `documents.tsv` also inventories a few generated or evidence paths whose coverage disposition is not `inventoried_document`.
 
 ## How to filter
 
@@ -202,6 +203,31 @@ Left unverified, with a next step in `documents.tsv`:
 
 `coverage.tsv` now lists all 4,153 tracked paths, including Stage 2 additions that Stage 3 left uncensused.
 
+## Stage 5 update
+
+Reviewed `dev` at `4d56396657b7c029c5f4149884090c8bf23972f8`. Stage 5 adds `python scripts/check_docs.py` and `tests/test_check_docs.py`. The checker reports:
+
+- broken relative Markdown and embedded HTML links
+- missing Markdown heading anchors
+- tracked documentation files missing from `documents.tsv` and not covered by `exclusions.tsv` or `runtime-generated-licenses.tsv`
+- stale inventory rows whose paths are no longer tracked
+- active navigation pages (`README.md`, `docs/README.md`, `docs/theseus/README.md`, `AGENTS.md`, `CONTRIBUTING.md`) that link into `docs/archive/` without a historical or archive label
+
+External URL availability is out of scope. Runtime prompts and skills are not scanned as reader documentation.
+
+The first run against the reviewed commit found four pre-existing broken relative links in `docs/runtime-decomposition/WAVE_1_1_RECONCILIATION.md`. Those findings are recorded in [`scripts/check_docs_baseline.json`](../../../scripts/check_docs_baseline.json). The check passes while those rows remain, and fails on any new drift.
+
+Shrink or refresh the baseline only after a real repair:
+
+```bash
+python scripts/check_docs.py --list
+python scripts/check_docs.py --update-baseline
+```
+
+`--update-baseline` refuses to record new findings. Do not add baseline rows to hide fresh drift. CI runs `python scripts/check_docs.py --base-ref <pr-base>` so a pull request cannot enlarge its own allowance. After repairing a baselined link, shrink the baseline in the same pull request.
+
+Stage 5 also adds a documentation-impact prompt to [`.github/pull_request_template.md`](../../../.github/pull_request_template.md) and [CONTRIBUTING.md](../../../CONTRIBUTING.md).
+
 ## Exit check
 
-Every tracked path at the Stage 4 reviewed commit has a `coverage.tsv` disposition. Every documentation candidate has a `documents.tsv` row. Runtime prompts, skills, licenses, generated pages, vendored files, fixtures, and evidence artifacts are listed separately. Reviewers can filter misleading entry points, unresolved claims, and path dependencies. Stage 4 moved zero files. Each maintained topic has a primary guide in [docs/README.md](../../README.md). Remaining uncertainty stays in the inventory with a concrete next verification step.
+Every tracked path at the Stage 4 reviewed commit has a `coverage.tsv` disposition. Every documentation candidate has a `documents.tsv` row. Runtime prompts, skills, licenses, generated pages, vendored files, fixtures, and evidence artifacts are listed separately. Reviewers can filter misleading entry points, unresolved claims, and path dependencies. Stage 4 moved zero files. Each maintained topic has a primary guide in [docs/README.md](../../README.md). Remaining uncertainty stays in the inventory with a concrete next verification step. Stage 5 keeps that inventory honest with `python scripts/check_docs.py`.

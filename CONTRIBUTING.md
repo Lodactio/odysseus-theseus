@@ -106,6 +106,7 @@ python -m py_compile app.py routes/*.py src/*.py
 node --check static/js/<file-you-changed>.js
 python scripts/rules_for.py <paths-you-changed>
 python scripts/check_rules.py
+python scripts/check_docs.py
 ```
 
 For Docker-related changes:
@@ -155,10 +156,13 @@ Keep PRs **cohesive**. Small, focused changes are the default. Unrelated cleanup
 | **Summary and scope** | Explain the problem, intended behavior, and areas changed |
 | **Linked work** | Connect the PR to existing Theseus work, for example `Part of #46`. GitHub Issues are disabled on this fork, so do not invent a Theseus issue number |
 | **Validation evidence** | Show manual test steps or automated results that exercise the actual behavior |
+| **Documentation impact** | Say whether docs changed. If they did, update the [documentation inventory](docs/theseus/documentation-inventory/README.md), keep relative links and heading anchors valid, and run `python scripts/check_docs.py` |
 | **UI evidence, when applicable** | Attach screenshots or short recordings from the running application |
 | **Limitations** | Clearly identify tests or environments that were not exercised |
 
 For exact required sections and attestations, follow the current [PR template](.github/pull_request_template.md). The inherited description checker still expects a `#NNN` reference in **Linked Issue**; a Theseus pull request number satisfies that pattern.
+
+When importing upstream changes, classify any new documents in the inventory and confirm that a root `plans/` directory was not reintroduced. Inherited upstream plans belong under [`docs/archive/upstream/plans/`](docs/archive/upstream/plans/README.md). When a Theseus plan closes, link the delivery evidence in [PROGRESS.md](docs/theseus/PROGRESS.md) and remove it from active navigation.
 
 When a change adds or alters user-facing behaviour, update the "Differences from upstream Odysseus" section of [README.md](README.md) in the same PR, listing only merged work, and document any new setting in [docs/theseus/CONFIGURATION.md](docs/theseus/CONFIGURATION.md).
 
