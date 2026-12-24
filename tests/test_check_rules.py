@@ -197,7 +197,7 @@ def test_direct_mail_counts_connections_and_server_imports(tmp_path: Path) -> No
                 pass
             except_type = imaplib.IMAP4.error
             imaplib.IMAP4("host")
-            run(_send_smtp_message, 1)
+            run(_imap_connect, 1)
             mail.list_folders(caller)
 
         def _imap(account):

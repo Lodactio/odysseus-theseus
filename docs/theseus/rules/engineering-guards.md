@@ -162,7 +162,7 @@ rule counts, in application Python and the command line tools in `scripts/`,
 imports of `src.mail.server` and uses of anything that opens a connection:
 the `imaplib`, `smtplib` and IMAPClient classes, the `Policy*` classes and
 `open_imap4` of `src/email_imap.py`, the old helpers such as `_imap` and
-`_send_smtp_message`, and the openers that the interface still offers to
+`_imap_session`, and the openers that the interface still offers to
 them. Passing an opener to another function counts too. The body of a helper that
 is itself on that list does not, because its callers are counted. Each step of the mail
 interface work moves callers over and lowers the counts.

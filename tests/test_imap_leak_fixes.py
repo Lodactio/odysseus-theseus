@@ -263,45 +263,15 @@ def _cfg_smtp(security):
     }
 
 
-def test_mcp_smtp_connect_closes_on_login_failure(monkeypatch):
-    import mcp_servers.email_server as srv
+@pytest.mark.parametrize("security, step", [("ssl", "login"), ("starttls", "starttls")])
+def test_smtp_connection_is_closed_when_it_cannot_be_used(monkeypatch, security, step):
+    from src import email_imap
+    from src.mail.server import connections
 
-    captured = {}
     conn = MagicMock()
-    conn.close = MagicMock(side_effect=lambda: captured.__setitem__(
-        "close_calls", captured.get("close_calls", 0) + 1))
-    conn.login = MagicMock(side_effect=Exception("SMTP auth failed"))
-    monkeypatch.setattr(srv, "_load_config", lambda *a, **kw: _cfg_smtp("ssl"))
-    monkeypatch.setattr(srv, "_smtp_ready", lambda cfg: True)
-    monkeypatch.setattr(srv._email_imap, "PolicySMTP_SSL", lambda *a, **kw: conn)
+    getattr(conn, step).side_effect = Exception("refused")
+    monkeypatch.setattr(email_imap, "PolicySMTP_SSL" if security == "ssl" else "PolicySMTP", lambda *a, **kw: conn)
 
-    raised = False
-    try:
-        srv._smtp_connect()
-    except Exception:
-        raised = True
-    assert raised, "login failure must propagate"
-    assert captured.get("close_calls", 0) == 1, (
-        f"close() must be called once on MCP SMTP login failure. Got {captured.get('close_calls')}")
-
-
-def test_mcp_smtp_connect_closes_on_starttls_failure(monkeypatch):
-    import mcp_servers.email_server as srv
-
-    captured = {}
-    conn = MagicMock()
-    conn.close = MagicMock(side_effect=lambda: captured.__setitem__(
-        "close_calls", captured.get("close_calls", 0) + 1))
-    conn.starttls = MagicMock(side_effect=Exception("STARTTLS rejected"))
-    monkeypatch.setattr(srv, "_load_config", lambda *a, **kw: _cfg_smtp("starttls"))
-    monkeypatch.setattr(srv, "_smtp_ready", lambda cfg: True)
-    monkeypatch.setattr(srv._email_imap, "PolicySMTP", lambda *a, **kw: conn)
-
-    raised = False
-    try:
-        srv._smtp_connect()
-    except Exception:
-        raised = True
-    assert raised, "starttls failure must propagate"
-    assert captured.get("close_calls", 0) == 1, (
-        f"close() must be called once on MCP SMTP STARTTLS failure. Got {captured.get('close_calls')}")
+    with pytest.raises(Exception, match="refused"):
+        connections.open_smtp(_cfg_smtp(security))
+    conn.close.assert_called_once()

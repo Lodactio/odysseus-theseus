@@ -13594,13 +13594,16 @@ def _ody_qwen_terminal_tool_summary(tool_event: dict[str, Any], user_text: str =
         lowered = output.lower()
         if "draft staged" in lowered or "nothing has been sent" in lowered:
             return "Draft staged for approval. Nothing has been sent yet."
-        if "sent" in lowered:
+        if lowered.lstrip().startswith("sent email to"):
             return "Email sent."
     if tool_name in {"draft_email", "mcp__email__draft_email", "draft_email_reply", "mcp__email__draft_email_reply", "ai_draft_email_reply", "mcp__email__ai_draft_email_reply"}:
         if re.search(r"\bcreated\b.+\b(?:email|reply|compose)\s+draft\b", output, re.IGNORECASE):
             return "Created an Odysseus email draft document for review."
     if tool_name in {"reply_to_email", "mcp__email__reply_to_email"}:
-        if "replied" in output.lower():
+        lowered = output.lower()
+        if "nothing has been sent" in lowered:
+            return "Reply staged for approval. Nothing has been sent yet."
+        if lowered.lstrip().startswith("replied"):
             return "Replied to the email."
     if tool_name in {"bulk_email", "mcp__email__bulk_email"}:
         lowered = output.lower()

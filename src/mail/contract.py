@@ -59,6 +59,12 @@ def agent_caller(user: str, tool: str, chat_id: Optional[str] = None) -> Caller:
     return Caller(user or "", CallerKind.AGENT, AGENT_TOOL_PERMISSIONS.get(tool, frozenset()), chat_id or None)
 
 
+def agent_app_caller(user: str) -> Caller:
+    """An agent that uses the app's own web addresses instead of a mail tool.
+    It approves nothing, and what it sends waits for approval like the rest."""
+    return Caller(user or "", CallerKind.AGENT, ALL_PERMISSIONS - {APPROVE, MANAGE_ACCOUNTS})
+
+
 def agent_may_run(caller: Caller, tool: str) -> bool:
     """Whether ``caller`` has everything ``tool`` needs. True for a tool that
     does not exist, which the mail tools themselves refuse by name."""
@@ -420,6 +426,136 @@ class ChangeResult:
     def missing(self) -> tuple[str, ...]:
         """The messages that are not in the folder (any more)."""
         return tuple(item.uid for item in self.failed if item.detail == MESSAGE_NOT_FOUND)
+
+
+# ── Sending ──
+
+# What becomes of a message in the outbox. Neither FAILED nor UNKNOWN is ever
+# sent again unless a person asks for it.
+HELD = "agent_draft"     # written by an agent, waits for a person's approval
+PENDING = "pending"      # goes out once its time has come
+SENDING = "sending"
+SENT = "sent"
+FAILED = "failed"        # certainly not delivered
+UNKNOWN = "unknown"      # the connection was lost; it may have been delivered
+NOT_SENT = "not_sent"    # failed, and whoever sent it was told right away
+CANCELLED = "cancelled"
+
+# What the list of scheduled mail shows.
+WAITING_STATES = (PENDING, SENDING, FAILED, UNKNOWN)
+
+UNKNOWN_DELIVERY = ("Sending was interrupted, so this message may already have been delivered. "
+                    "It will not be sent again automatically.")
+
+
+@dataclass(frozen=True)
+class OutgoingMessage:
+    """A message to send. The address fields may name several people, as in a
+    header."""
+
+    to: str = ""
+    subject: str = ""
+    body: str = ""
+    # None for a message of plain text only. It is sent as it is, so whoever
+    # gives it has made it safe.
+    body_html: Optional[str] = None
+    cc: str = ""
+    bcc: str = ""
+    in_reply_to: str = ""
+    references: str = ""
+    attachments: tuple[str, ...] = ()  # uploads that wait in the compose folder
+    # What made the message, for its X-Odysseus headers. ``ref`` is the id of
+    # its place in the outbox when it is empty.
+    kind: str = ""
+    ref: str = ""
+    headers: tuple[tuple[str, str], ...] = ()
+    # Done once it is sent: mark the message it answers, by its UID, and
+    # remove the draft it was written in.
+    answers: Optional[MessageRef] = None
+    answers_folder: str = "INBOX"
+    draft_uid: str = ""
+    draft_folder: str = ""
+    # Keep a copy in Sent and remember the recipients. Off for mail that
+    # Theseus writes by itself.
+    save_copy: bool = True
+
+
+@dataclass(frozen=True)
+class SendResult:
+    """What became of a message. ``status`` is one of the states above."""
+
+    id: str
+    status: str
+    error: str = ""
+    recipients: tuple[str, ...] = ()
+    # Recipients the mail server refused while it accepted the others.
+    refused: tuple[str, ...] = ()
+    account_id: Optional[str] = None
+    account_name: str = ""
+    from_address: str = ""
+    message_id: str = ""
+    sent_folder: Optional[str] = None
+    sent_uid: Optional[str] = None
+    answered: bool = False  # the message it answers was marked by its UID
+    send_at: str = ""
+
+    @property
+    def is_sent(self) -> bool:
+        return self.status == SENT
+
+    @property
+    def may_be_sent(self) -> bool:
+        """Whether sending the same again could deliver it twice."""
+        return self.status in (PENDING, SENDING, SENT, UNKNOWN)
+
+
+@dataclass(frozen=True)
+class OutboxItem:
+    """A message that waits, or that needs a person's attention."""
+
+    id: str
+    status: str
+    to: str
+    cc: str = ""
+    subject: str = ""
+    body: str = ""
+    send_at: str = ""  # UTC, ISO without a time zone
+    created_at: str = ""
+    account_id: Optional[str] = None
+    error: str = ""
+
+
+@dataclass(frozen=True)
+class Sender:
+    """The account a message would be sent from."""
+
+    account_id: Optional[str]
+    name: str
+    address: str
+
+
+@dataclass(frozen=True)
+class CheckedMessage:
+    """A message that could be sent like this, and was not."""
+
+    from_address: str
+    recipients: tuple[str, ...]
+    size: int
+
+
+@dataclass(frozen=True)
+class SavedDraft:
+    folder: str
+    uid: Optional[str]
+
+
+@dataclass(frozen=True)
+class DeliveryRun:
+    """What one pass over the due messages did, by their ids."""
+
+    sent: tuple[str, ...] = ()
+    failed: tuple[tuple[str, str], ...] = ()  # (id, why)
+    unknown: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

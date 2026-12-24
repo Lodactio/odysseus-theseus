@@ -17,6 +17,7 @@ providers pass a key of their own (``urgent-email``, ``calendar:<uid>:<start>``)
 
 from __future__ import annotations
 
+import asyncio
 import logging
 
 from src.constants import DATA_DIR
@@ -58,6 +59,14 @@ def set_scheduler(scheduler) -> None:
 # push a parallel in-app notification (frontend polls the scheduler's queue
 # and fires real browser Notification(...) popups). Optional; works without it.
 _scheduler_ref = None
+
+
+def delivered_on_channel(result: dict, channel: str) -> bool:
+    """Whether a reminder needs no second attempt. An email that may have
+    arrived is not sent again."""
+    if channel == "email":
+        return bool(result.get("email_sent") or result.get("email_unknown"))
+    return bool(result.get(f"{channel}_sent" if channel in ("ntfy", "webhook") else "browser_sent"))
 
 
 async def dispatch_reminder(
@@ -220,53 +229,31 @@ async def dispatch_reminder(
                 logger.warning(f"Reminder synthesis looked like an error, replacing: {_s[:120]!r}")
                 synthesis = _SYNTH_FAILED_TAG
 
-    email_sent = False
+    email_sent = email_unknown = False
     email_error = ""
     if channel == "email":
         try:
-            from routes.email_routes import _get_email_config, _resolve_send_config, _smtp_ready
-            from src.email_mime import build_outbound, message_id_for
-            from datetime import datetime as _dt
+            from src.execution.errors import ExecutionError
+            from src.mail import interface as mail
+            from src.mail.contract import OutgoingMessage, task_caller
+
+            caller = task_caller(owner or "")
             # `reminder_email_account_id` lets the user pick WHICH email
             # account to send reminders from (when they have several
-            # configured in Integrations). Falls back to the default
-            # account when no explicit choice is saved.
+            # configured in Integrations). Falls back to another of the
+            # owner's accounts when that one cannot send, or none is saved.
             _acc_id = (settings.get("reminder_email_account_id") or "").strip() or None
-            cfg = _get_email_config(account_id=_acc_id, owner=owner or "")
-            if not _smtp_ready(cfg):
-                try:
-                    # Another of the owner's accounts, even when one was chosen.
-                    cfg = _resolve_send_config(owner=owner or "")
-                except Exception as _fallback_error:
-                    logger.debug(f"Reminder SMTP fallback lookup failed: {_fallback_error}")
-            from_addr = (cfg.get("from_address") or cfg.get("smtp_user") or "").strip()
-            recipient = (settings.get("reminder_email_to") or "").strip() or from_addr
-            # Loud diagnostic so we can see WHY a reminder didn't send (the
-            # previous "silently no-op when cfg has no smtp_host" was invisible).
-            logger.info(
-                "dispatch_reminder[email] note_id=%s owner=%r "
-                "has_smtp_host=%s has_smtp_user=%s has_from=%s has_recipient=%s",
-                note_id, owner,
-                bool(cfg.get("smtp_host")), bool(cfg.get("smtp_user")),
-                bool(from_addr), bool(recipient),
-            )
-            missing = []
-            if not cfg.get("smtp_host"):
-                missing.append("SMTP host")
-            if not cfg.get("smtp_user"):
-                missing.append("SMTP user")
-            if not (cfg.get("smtp_password") or cfg.get("oauth_provider")):
-                missing.append("SMTP credentials")
-            if not from_addr:
-                missing.append("from address")
-            if not recipient:
-                missing.append("recipient")
-            if missing:
-                email_error = "Missing " + ", ".join(missing)
+            try:
+                sender = await asyncio.to_thread(mail.sending_account, caller, _acc_id)
+            except ExecutionError:
+                if not _acc_id:
+                    raise
+                sender = await asyncio.to_thread(mail.sending_account, caller)
+            recipient = (settings.get("reminder_email_to") or "").strip() or sender.address
+            if not sender.address or not recipient:
+                email_error = "Missing " + ("from address" if not sender.address else "recipient")
                 logger.warning(
-                    "Reminder email not sent for note_id=%s account=%r: %s",
-                    note_id, cfg.get("account_name"), email_error,
-                )
+                    "Reminder email not sent for note_id=%s account=%r: %s", note_id, sender.name, email_error)
             else:
                 _t = title or 'Note'
                 _t = _t[len('Reminder:'):].strip() if _t.lower().startswith('reminder:') else _t
@@ -282,27 +269,14 @@ async def dispatch_reminder(
                 if note_body:
                     _body_chunks.append(note_body)
                 plain = "\n\n".join(_body_chunks) if _body_chunks else title
-                # Shared builder: structured addresses and a CR/LF-safe
-                # subject (the note title is user text).
-                msg = build_outbound(
-                    from_header=from_addr,
-                    to=recipient,
-                    subject=f"Reminder (Odysseus): {_t}",
-                    date=_dt.utcnow().strftime("%a, %d %b %Y %H:%M:%S +0000"),
-                    text=plain,
-                )
-                msg["Message-ID"] = message_id_for(from_addr)
-                msg["X-Odysseus-Origin"] = "odysseus-ui"
-                msg["X-Odysseus-Kind"] = "reminder"
-                msg["X-Odysseus-Ref"] = str(note_id)
-
-                def _smtp_send():
-                    from routes.email_helpers import _send_smtp_message
-                    _send_smtp_message(cfg, from_addr, [recipient], msg.as_string())
-
-                import asyncio as _aio
-                await _aio.to_thread(_smtp_send)
-                email_sent = True
+                result = await mail.send(caller, OutgoingMessage(
+                    to=recipient, subject=f"Reminder (Odysseus): {_t}", body=plain, kind="reminder",
+                    ref=str(note_id), save_copy=False), sender.account_id)
+                email_sent = result.is_sent
+                email_unknown = result.may_be_sent and not email_sent
+                if not email_sent:
+                    email_error = result.error
+                    logger.warning("Reminder email not sent for note_id=%s: %s", note_id, email_error)
         except Exception as e:
             email_error = str(e) or e.__class__.__name__
             logger.warning(f"Reminder email send failed: {e}")
@@ -461,7 +435,7 @@ async def dispatch_reminder(
     # second send for the same note within 25 min. Without this, a note
     # whose due_date fires while the user has the app open got TWO emails
     # (frontend-fired here + background-fired by ping_notes 0–5 min later).
-    if (email_sent or ntfy_sent or webhook_sent or browser_sent or local_browser_sent) and note_id:
+    if (email_sent or email_unknown or ntfy_sent or webhook_sent or browser_sent or local_browser_sent) and note_id:
         try:
             import json as _json
             from datetime import datetime as _dt, timezone as _tz
@@ -477,7 +451,7 @@ async def dispatch_reminder(
                 _cache = cache or (_json.loads(_STATE.read_text(encoding="utf-8")) if _STATE.exists() else {})
             except Exception:
                 _cache = {}
-            sent_channel = "email" if email_sent else "ntfy" if ntfy_sent else "webhook" if webhook_sent else "browser"
+            sent_channel = "email" if email_sent or email_unknown else "ntfy" if ntfy_sent else "webhook" if webhook_sent else "browser"
             _cache[cache_key or str(note_id)] = {
                 "at": _dt.now(_tz.utc).isoformat(),
                 "channel": sent_channel,
@@ -491,6 +465,7 @@ async def dispatch_reminder(
         "synthesis": synthesis,
         "email_sent": email_sent,
         "email_error": email_error,
+        "email_unknown": email_unknown,
         "ntfy_sent": ntfy_sent,
         "ntfy_error": ntfy_error,
         "webhook_sent": webhook_sent,

@@ -34,9 +34,6 @@ from src.llm_timeouts import background_llm_timeout, first_candidate_url
 from src.email_mime import (
     address_pairs as _mime_address_pairs,
 )
-from src.email_mime import build_outbound as _mime_build_outbound
-from src.email_mime import envelope_recipients as _mime_envelope_recipients
-from src.email_mime import message_id_for as _mime_message_id_for
 from src import email_imap as _email_imap
 from src.execution.caller import Caller
 from src.execution.errors import ExecutionError
@@ -47,7 +44,6 @@ from src.email_limits import (
     UNSUBSCRIBE_MAX_LIMIT as _UNSUBSCRIBE_MAX_LIMIT,
     UNSUBSCRIBE_MAX_SCAN as _UNSUBSCRIBE_MAX_SCAN,
     agent_imap_timeout_seconds,
-    agent_smtp_timeout_seconds,
 )
 from src.email_reply_stream import email_reply_temperature
 from src.context_share import tool_output_share_chars
@@ -59,7 +55,6 @@ from src.mail_workers import run_mail
 logger = logging.getLogger(__name__)
 server = Server("email")
 _IMAP_TIMEOUT_SECONDS = agent_imap_timeout_seconds()
-_SMTP_TIMEOUT_SECONDS = agent_smtp_timeout_seconds()
 from src.constants import APP_DB  # noqa: F401 - a test proves that this file is not read
 from src.constants import DATA_DIR as _DATA_DIR, EMAIL_CACHE_DB, SETTINGS_FILE as _SETTINGS_FILE, MAIL_ATTACHMENTS_DIR
 DATA_DIR = Path(_DATA_DIR)
@@ -119,13 +114,6 @@ _OWNER_SCOPE_ERROR = (
     "Error: email MCP requires an authenticated owner or ODYSSEUS_MCP_EMAIL_OWNER "
     "when owner-scoped email accounts are configured."
 )
-
-
-def _clean_header_value(value) -> str:
-    """EmailMessage rejects CR/LF in assigned header values; unfold safely."""
-    if value is None:
-        return ""
-    return re.sub(r"[\r\n]+[ \t]*", " ", str(value)).strip()
 
 
 def _configured_owner() -> str | None:
@@ -316,14 +304,6 @@ def _imap_connect(account: str | None = None) -> _email_imap.ImapSession:
     cfg = _load_config(account)
     connection = _mail.open_imap(cfg, _IMAP_TIMEOUT_SECONDS, token=_ready_token(account, cfg))
     return _mail.as_session(connection, _IMAP_TIMEOUT_SECONDS)
-
-
-_folders = _mail.folder_listing
-
-
-def _detect_sent_folder(conn):
-    """Find the account's Sent folder name; fall back to 'Sent'."""
-    return _mail.match_folder(_folders(conn), "", "sent") or "Sent"
 
 
 def _decode_header(raw):
@@ -601,12 +581,12 @@ def _scan_unsubscribe_candidates(folder="INBOX", account=None, limit=_UNSUBSCRIB
     }
 
 
-def _unsubscribe_email(uid, folder="INBOX", account=None, method_index=0, allow_web=False) -> dict:
+async def _unsubscribe_email(caller: Caller, uid, folder="INBOX", account=None, method_index=0) -> dict:
     uid = str(uid or "").strip()
     if not uid:
         return {"success": False, "error": "uid is required"}
     if _fixture_email_enabled():
-        fixture = _fixture_read_email(uid=uid, folder=folder, account=account)
+        fixture = await run_mail(_fixture_read_email, uid=uid, folder=folder, account=account)
         if fixture is not None:
             candidate = _fixture_unsubscribe_candidate_from_row(fixture, folder)
             if not candidate:
@@ -634,20 +614,9 @@ def _unsubscribe_email(uid, folder="INBOX", account=None, method_index=0, allow_
                 "candidate": candidate,
                 "pending": True,
             }
-    conn = _imap_connect(account)
-    try:
-        if conn.try_select(folder, readonly=True) is None:
-            return {"success": False, "error": f"Folder not found: {folder}"}
-        headers = conn.fetch_headers([uid])
-    finally:
-        try:
-            conn.logout()
-        except Exception:
-            pass
-    if not headers:
-        return {"success": False, "error": f"Email not found: {uid}"}
-    msg = email.message_from_bytes(next(iter(headers.values())) or b"")
-    candidate = _email_unsubscribe_candidate_from_msg(msg, uid, folder)
+    problem, candidate = await _for_mailbox(account, _unsubscribe_candidate, uid, folder, account)
+    if problem:
+        return {"success": False, "error": problem}
     if not candidate:
         return {"success": False, "error": "No List-Unsubscribe header found"}
     methods = candidate.get("methods") or []
@@ -666,7 +635,8 @@ def _unsubscribe_email(uid, folder="INBOX", account=None, method_index=0, allow_
         }
     if method.get("kind") != "mailto" or not method.get("executable"):
         return {"success": False, "error": "Unsupported unsubscribe method", "candidate": candidate}
-    result = _send_email(
+    result = await _send_email(
+        caller,
         to=method.get("target"),
         subject=method.get("subject") or "unsubscribe",
         body=method.get("body") or "unsubscribe",
@@ -679,8 +649,8 @@ def _unsubscribe_email(uid, folder="INBOX", account=None, method_index=0, allow_
         # Do not leave a successfully handled newsletter in the scan source
         # folder. Pending confirmation drafts are intentionally left alone.
         try:
-            deleted = bool(_mail.delete_now(agent_caller(_current_owner(), "unsubscribe_email"), [_ref(uid)], folder,
-                                            _account_id(account)).done)
+            deleted = bool((await _mail.delete_messages(
+                caller, [_ref(uid)], folder, await run_mail(_account_id, account))).done)
         except ExecutionError as exc:
             logger.warning("email MCP: an unsubscribed message was not moved to Trash: %s", exc)
     return {
@@ -691,6 +661,24 @@ def _unsubscribe_email(uid, folder="INBOX", account=None, method_index=0, allow_
         "pending": bool(result.get("pending")),
         "deleted": deleted,
     }
+
+
+def _unsubscribe_candidate(uid: str, folder: str, account: str | None) -> tuple[str, dict | None]:
+    """``(what is wrong, how to unsubscribe)`` for one message."""
+    conn = _imap_connect(account)
+    try:
+        if conn.try_select(folder, readonly=True) is None:
+            return f"Folder not found: {folder}", None
+        headers = conn.fetch_headers([uid])
+    finally:
+        try:
+            conn.logout()
+        except Exception:
+            pass
+    if not headers:
+        return f"Email not found: {uid}", None
+    msg = email.message_from_bytes(next(iter(headers.values())) or b"")
+    return "", _email_unsubscribe_candidate_from_msg(msg, uid, folder)
 
 
 def _get_cached_summaries():
@@ -1642,193 +1630,49 @@ async def _read_email_across_accounts(caller: Caller, uid=None, message_id=None,
     return {"error": f"Email not found in any configured account. Checked: {'; '.join(errors)}"}
 
 
-_smtp_ready = _mail.can_send
+def _addresses(value) -> str:
+    """A tool's To, Cc or Bcc, which is one string or a list of them."""
+    if not value:
+        return ""
+    return value if isinstance(value, str) else ", ".join(value)
 
 
-def _resolve_send_config(account=None):
-    cfg = _load_config(account)
-    if _smtp_ready(cfg):
-        return account, cfg
-    if account:
-        raise ValueError(f"Email account {cfg.get('account_name') or account} has no SMTP configured")
-    for row in _list_accounts_raw():
-        selector = row.get("id") or row.get("name") or row.get("imap_user")
-        trial = _load_config(selector)
-        if _smtp_ready(trial):
-            return selector, trial
-    raise ValueError("No SMTP-capable email account configured")
+async def _send_email(caller: Caller, to, subject, body, in_reply_to=None, references=None, cc=None, bcc=None,
+                      account=None, answers: contract.MessageRef | None = None, answers_folder: str = "INBOX") -> dict:
+    """Send an email, or leave it for the user to approve.
 
-
-def _smtp_connect(account=None, cfg=None):
-    """Connect to SMTP server, returns logged-in connection."""
-    cfg = cfg or _load_config(account)
-    if not _smtp_ready(cfg):
-        raise ValueError(f"Email account {cfg.get('account_name') or account or 'default'} has no SMTP configured")
-    return _mail.open_smtp(cfg, _SMTP_TIMEOUT_SECONDS, token=_ready_token(account, cfg))
-
-
-def _read_agent_email_confirm_setting() -> bool:
-    """True if the user wants agent send_email/reply_to_email calls to be
-    queued for manual approval instead of SMTPed immediately. Defaults to
-    True so a fresh install is safe — agents have been observed inventing
-    signatures and sending to real recipients without the user's review."""
+    The mail interface decides which: with the `agent_email_confirm` setting
+    on (the default), nothing an agent writes is sent until a signed-in person
+    approves it. Agents have been observed inventing signatures and mailing
+    real recipients."""
+    message = contract.OutgoingMessage(
+        to=_addresses(to), cc=_addresses(cc), bcc=_addresses(bcc), subject=subject or "", body=body or "",
+        in_reply_to=in_reply_to or "",
+        references=references if isinstance(references, str) else " ".join(references or ()),
+        answers=answers, answers_folder=answers_folder)
     try:
-        from src.settings import get_setting
-        return bool(get_setting("agent_email_confirm", True))
-    except Exception:
-        return True
-
-
-def _stash_agent_draft(*, to, subject, body, in_reply_to=None, references=None,
-                      cc=None, bcc=None, account=None) -> dict:
-    """Insert the composed email into scheduled_emails with status
-    'agent_draft' and a far-future send_at so the scheduled-send poller
-    never picks it up. Returns the pending payload the model surfaces to
-    the user (and that the chat UI can render as an approval card)."""
-    try:
-        from src.constants import SCHEDULED_EMAILS_DB
-    except Exception:
-        return {"success": False, "error": "Pending-email storage unavailable"}
-    pending_id = uuid.uuid4().hex[:16]
-    far_future = "9999-12-31T00:00:00"
-    now = datetime.utcnow().isoformat()
-    try:
-        conn = sqlite3.connect(SCHEDULED_EMAILS_DB)
-        # Touch the schema in case the email-routes init hasn't run yet
-        # (MCP server can boot independently).
-        conn.execute("""
-            CREATE TABLE IF NOT EXISTS scheduled_emails (
-                id TEXT PRIMARY KEY,
-                to_addr TEXT NOT NULL,
-                cc TEXT,
-                bcc TEXT,
-                subject TEXT,
-                body TEXT NOT NULL,
-                in_reply_to TEXT,
-                references_hdr TEXT,
-                attachments TEXT,
-                send_at TEXT NOT NULL,
-                created_at TEXT NOT NULL,
-                status TEXT NOT NULL DEFAULT 'pending',
-                error TEXT,
-                owner TEXT DEFAULT '',
-                account_id TEXT,
-                odysseus_kind TEXT
-            )
-        """)
-        conn.execute("""
-            INSERT INTO scheduled_emails
-            (id, to_addr, cc, bcc, subject, body, in_reply_to, references_hdr,
-             attachments, send_at, created_at, status, account_id, odysseus_kind, owner)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'agent_draft', ?, ?, ?)
-        """, (
-            pending_id,
-            to if isinstance(to, str) else ", ".join(to),
-            cc if isinstance(cc, str) else (", ".join(cc) if cc else None),
-            bcc if isinstance(bcc, str) else (", ".join(bcc) if bcc else None),
-            subject or "",
-            body or "",
-            in_reply_to or None,
-            references if isinstance(references, str) else (" ".join(references) if references else None),
-            "[]",
-            far_future,
-            now,
-            account or None,
-            "agent_draft",
-            _current_owner(),
-        ))
-        conn.commit()
-        conn.close()
-    except Exception as e:
-        return {"success": False, "error": f"Failed to stash draft: {e}"}
-    return {
-        "success": True,
-        "pending": True,
-        "pending_id": pending_id,
-        "to": to if isinstance(to, str) else ", ".join(to),
-        "subject": subject or "",
-        "body": body or "",
-        "message": (
-            "✋ Draft staged for your approval — nothing has been sent yet.\n"
-            "Review the To/Subject/Body above. Reply 'send' to deliver, or "
-            "'cancel' to discard."
-        ),
-    }
-
-
-def _send_email(to, subject, body, in_reply_to=None, references=None, cc=None, bcc=None, account=None):
-    """Send an email via SMTP. Returns dict with status.
-
-    When the `agent_email_confirm` setting is on (the default), the email
-    is NOT SMTPed — instead it lands in scheduled_emails as an
-    `agent_draft` row and the user reviews + approves it from the chat
-    UI. This closes the auto-send hole that let earlier models invent
-    signatures and ship them to real recipients without confirmation."""
-    # Checked before staging too, so the agent hears about a bad address now
-    # rather than the user when the approved draft fails to send.
-    recipients = _mime_envelope_recipients(*(
-        entry
-        for field in (to, cc, bcc) if field
-        for entry in ([field] if isinstance(field, str) else field)
-    ))
-    if _read_agent_email_confirm_setting():
-        # Even confirmation-first sends must resolve the selected account now.
-        # Otherwise a caller could stage a pending draft against another
-        # owner's account selector before browser approval handles it.
-        cfg = _load_config(account)
-        return _stash_agent_draft(
-            to=to, subject=subject, body=body,
-            in_reply_to=in_reply_to, references=references,
-            cc=cc, bcc=bcc, account=cfg.get("account_id") or account,
-        )
-    send_account, cfg = _resolve_send_config(account)
-    # Shared builder: To/Cc become structured addresses, so a non-ASCII
-    # display name is encoded on its own and the address stays readable.
-    msg = _mime_build_outbound(
-        from_header=_clean_header_value(cfg["from_address"]),
-        to=to if isinstance(to, str) else ", ".join(to),
-        cc=(cc if isinstance(cc, str) else ", ".join(cc)) if cc else "",
-        subject=subject,
-        text=body,
-    )
-    if in_reply_to:
-        msg["In-Reply-To"] = _clean_header_value(in_reply_to)
-    if references:
-        msg["References"] = _clean_header_value(references if isinstance(references, str) else " ".join(references))
-    if "Date" not in msg:
-        msg["Date"] = email.utils.formatdate(localtime=True)
-    if "Message-ID" not in msg:
-        msg["Message-ID"] = _mime_message_id_for(cfg["from_address"])
-
-    conn = _smtp_connect(send_account, cfg=cfg)
-    try:
-        conn.send_message(msg, from_addr=cfg["from_address"], to_addrs=recipients)
-    finally:
-        conn.quit()
-
-    sent_folder = None
-    sent_uid = None
-    try:
-        imap = _imap_connect(send_account)
-        try:
-            sent_folder = _detect_sent_folder(imap)
-            sent_uid = imap.append_message(sent_folder, msg.as_bytes(), flags=("\\Seen",))
-        finally:
-            imap.logout()
-    except Exception:
-        # Delivery already succeeded; Sent-copy failure should not turn a sent
-        # message into a hard failure for the user.
-        pass
-
+        # Without an account, any of the user's that can send.
+        account_id = await run_mail(_account_id, account) if account else None
+        result = await _mail.send(caller, message, account_id)
+    except (ExecutionError, ValueError) as exc:
+        return {"error": exc.message if isinstance(exc, ExecutionError) else str(exc)}
+    if result.status == contract.HELD:
+        return {"success": True, "pending": True, "pending_id": result.id, "to": message.to, "subject": message.subject}
+    if result.status == contract.UNKNOWN:
+        return {"error": f"{result.error} Do not send it again unless the user has checked and asks for it.",
+                "outcome_unknown": True}
+    if not result.is_sent:
+        return {"error": result.error}
     return {
         "sent": True,
-        "to": recipients,
+        "to": [address for address in result.recipients if address not in result.refused],
         "subject": subject,
-        "account": cfg.get("account_name"),
-        "account_id": cfg.get("account_id"),
-        "sent_folder": sent_folder,
-        "sent_uid": sent_uid,
-        "message_id": msg.get("Message-ID", ""),
+        "account": result.account_name,
+        "account_id": result.account_id,
+        "sent_folder": result.sent_folder,
+        "sent_uid": result.sent_uid,
+        "message_id": result.message_id,
+        "refused": result.error,
     }
 
 
@@ -2225,26 +2069,9 @@ async def _reply_to_email(caller: Caller, uid, body, folder="INBOX", reply_all=F
         original = await _original_for_reply(caller, uid, folder, account)
     except ExecutionError as exc:
         return {"error": _read_error(exc, uid, folder)}
-    return await _for_mailbox(account, _send_reply, uid, folder, account, **_reply_fields(original, reply_all), body=body)
-
-
-def _send_reply(uid, folder: str, account: str | None, **fields) -> dict:
-    """Send a reply and mark the original as answered. One piece of work, so
-    that it is completed also when the caller has stopped waiting."""
-    try:
-        result = _send_email(**fields, account=account)
-        if "error" not in result:
-            try:
-                marked = _mail.set_flag_now(agent_caller(_current_owner(), "reply_to_email"), [_ref(uid)],
-                                            contract.ANSWERED, True, folder, _account_id(account)).done
-                problem = "" if marked else "not changed"
-            except Exception as exc:
-                problem = type(exc).__name__
-            if problem:
-                logger.warning("email MCP: the original was not marked as answered (%s)", problem)
-        return result
-    finally:
-        _mail.forget_lists()
+    return await _send_email(
+        caller, **_reply_fields(original, reply_all), body=body, account=account,
+        answers=contract.MessageRef(str(uid), original.message_id), answers_folder=folder)
 
 
 # What the tools can do to messages: the change to the local test mailbox, the
@@ -2984,11 +2811,6 @@ async def list_tools() -> list[Tool]:
     ]
 
 
-# Tools that send mail or do so as part of their work. Those that only change
-# messages leave the lists to the mail server.
-_CHANGING_TOOLS = frozenset({"unsubscribe_email", "send_email", "block_sender"})
-
-
 async def _read_tool(caller: Caller, arguments: dict) -> list[TextContent]:
     account = arguments.get("account")
     wanted = {"uid": arguments.get("uid"), "message_id": arguments.get("message_id"),
@@ -3066,7 +2888,60 @@ async def _reply_tool(caller: Caller, arguments: dict) -> list[TextContent]:
     )
     if "error" in result:
         return [TextContent(type="text", text=f"Error: {result['error']}")]
-    return [TextContent(type="text", text=f"Replied to UID {uid}: '{result['subject']}' → {result['to']}")]
+    if result.get("pending"):
+        return _held_text(result, f"The reply to UID {uid} is not sent. ")
+    return [TextContent(type="text", text=f"Replied to UID {uid}: '{result['subject']}' → {result['to']}"
+                                          f"{_refused_note(result)}")]
+
+
+def _held_text(result: dict, first: str = "") -> list[TextContent]:
+    return [TextContent(type="text", text=(
+        f"{first}Draft staged for approval (pending id: {result.get('pending_id')}). "
+        "Nothing has been sent yet. Review and approve it in Odysseus before delivery."))]
+
+
+def _refused_note(result: dict) -> str:
+    return f" Not everybody received it: {result['refused']}" if result.get("refused") else ""
+
+
+async def _send_tool(caller: Caller, arguments: dict) -> list[TextContent]:
+    to, subject, body = arguments.get("to"), arguments.get("subject"), arguments.get("body")
+    if not to or not subject or body is None:
+        return [TextContent(type="text", text="Error: to, subject, and body are required")]
+    result = await _send_email(caller, to=to, subject=subject, body=body, cc=arguments.get("cc"),
+                               bcc=arguments.get("bcc"), account=arguments.get("account"))
+    if "error" in result:
+        return [TextContent(type="text", text=f"Error: {result['error']}")]
+    if result.get("pending"):
+        return _held_text(result)
+    acct_note = f" (from {result['account']})" if result.get("account") else ""
+    return [TextContent(type="text", text=f"Sent email to {result['to']} with subject '{result['subject']}'{acct_note}."
+                                          f"{_refused_note(result)}")]
+
+
+async def _unsubscribe_tool(caller: Caller, arguments: dict) -> list[TextContent]:
+    result = await _unsubscribe_email(
+        caller,
+        uid=arguments.get("uid"),
+        folder=arguments.get("folder", "INBOX"),
+        account=arguments.get("account"),
+        method_index=arguments.get("method_index", 0),
+    )
+    if result.get("requires_browser"):
+        text = ("Web unsubscribe requires browser/web navigation.\n"
+                f"URL: {result.get('url')}\n{result.get('instructions')}")
+    elif not result.get("success"):
+        text = f"Unsubscribe failed: {result.get('error', 'unknown error')}"
+    else:
+        target = (result.get("method") or {}).get("target")
+        if result.get("pending"):
+            text = (f"Unsubscribe email staged for approval to {target}. "
+                    "Nothing has been sent until the user approves the pending email.")
+        elif result.get("deleted"):
+            text = f"Unsubscribe email sent to {target}; source email moved to Trash."
+        else:
+            text = f"Unsubscribe email sent to {target}, but the source email could not be moved to Trash."
+    return [TextContent(type="text", text=text)]
 
 
 async def _draft_reply_tool(caller: Caller, arguments: dict) -> list[TextContent]:
@@ -3254,6 +3129,7 @@ _ASKING_TOOLS = {
     "download_attachment": _download_tool, "reply_to_email": _reply_tool, "draft_email_reply": _draft_reply_tool,
     "ai_draft_email_reply": _ai_draft_tool, "archive_email": _archive_tool, "delete_email": _delete_tool,
     "mark_email_read": _mark_read_tool, "manage_email_state": _state_tool, "bulk_email": _bulk_tool,
+    "send_email": _send_tool, "unsubscribe_email": _unsubscribe_tool,
 }
 
 
@@ -3327,38 +3203,6 @@ def _run_tool(name: str, arguments: dict) -> list[TextContent]:
                         lines.append(f"   Method {j}: web URL {method.get('target')} (use browser/web tools after approval)")
             return [TextContent(type="text", text="\n".join(lines))]
 
-        elif name == "unsubscribe_email":
-            result = _unsubscribe_email(
-                uid=arguments.get("uid"),
-                folder=arguments.get("folder", "INBOX"),
-                account=acct,
-                method_index=arguments.get("method_index", 0),
-                allow_web=bool(arguments.get("allow_web", False)),
-            )
-            if result.get("requires_browser"):
-                return [TextContent(
-                    type="text",
-                    text=(
-                        "Web unsubscribe requires browser/web navigation.\n"
-                        f"URL: {result.get('url')}\n"
-                        f"{result.get('instructions')}"
-                    ),
-                )]
-            if not result.get("success"):
-                return [TextContent(type="text", text=f"Unsubscribe failed: {result.get('error', 'unknown error')}")]
-            method = result.get("method") or {}
-            if result.get("pending"):
-                return [TextContent(
-                    type="text",
-                    text=(
-                        f"Unsubscribe email staged for approval to {method.get('target')}. "
-                        "Nothing has been sent until the user approves the pending email."
-                    ),
-                )]
-            if result.get("deleted"):
-                return [TextContent(type="text", text=f"Unsubscribe email sent to {method.get('target')}; source email moved to Trash.")]
-            return [TextContent(type="text", text=f"Unsubscribe email sent to {method.get('target')}, but the source email could not be moved to Trash.")]
-
         elif name == "scan_spam":
             result = _scan_spam(
                 folder=arguments.get("folder", "INBOX"),
@@ -3395,33 +3239,6 @@ def _run_tool(name: str, arguments: dict) -> list[TextContent]:
                     names = ", ".join(str(a.get("filename") or "") for a in item["attachments"])
                     lines.append(f"   Attachments: {names}")
             return [TextContent(type="text", text="\n".join(lines))]
-
-        elif name == "send_email":
-            to = arguments.get("to")
-            subject = arguments.get("subject")
-            body = arguments.get("body")
-            if not to or not subject or body is None:
-                return [TextContent(type="text", text="Error: to, subject, and body are required")]
-            result = _send_email(
-                to=to,
-                subject=subject,
-                body=body,
-                cc=arguments.get("cc"),
-                bcc=arguments.get("bcc"),
-                account=acct,
-            )
-            if "error" in result:
-                return [TextContent(type="text", text=f"Error: {result['error']}")]
-            if result.get("pending"):
-                return [TextContent(
-                    type="text",
-                    text=(
-                        f"Draft staged for approval (pending id: {result.get('pending_id')}). "
-                        "Nothing has been sent yet. Review and approve it in Odysseus before delivery."
-                    ),
-                )]
-            acct_note = f" (from {result['account']})" if result.get("account") else ""
-            return [TextContent(type="text", text=f"Sent email to {result['to']} with subject '{result['subject']}'{acct_note}.")]
 
         elif name == "draft_email":
             to = arguments.get("to")
@@ -3477,8 +3294,4 @@ def _run_tool(name: str, arguments: dict) -> list[TextContent]:
 
     except Exception as e:
         return [TextContent(type="text", text=f"Error: {e}")]
-    finally:
-        # Here, on the thread, so that it also happens when the caller has
-        # stopped waiting before the change is made.
-        if name in _CHANGING_TOOLS:
-            _mail.forget_lists()
+

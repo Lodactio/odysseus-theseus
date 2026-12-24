@@ -18,6 +18,7 @@ import inspect
 import logging
 import threading
 from contextlib import contextmanager
+from datetime import datetime, timezone
 from typing import Any, Callable, Mapping, Optional, Sequence
 
 from src.email_limits import agent_imap_timeout_seconds
@@ -25,11 +26,12 @@ from src.execution.caller import Caller, CallerKind
 from src.execution.errors import ErrorCode, ExecutionError
 from src.mail import contract
 from src.mail.contract import (
-    Account, AttachmentFile, AttachmentList, ChangeResult, Contact, Folder, ListRequest, Message, MessageList, MessageRef,
-    OpenedMessage, OriginalFile, RenameReceipt, SearchRequest, UnreadSummary, mail_error,
+    Account, AttachmentFile, AttachmentList, ChangeResult, CheckedMessage, Contact, DeliveryRun, Folder, ListRequest,
+    Message, MessageList, MessageRef, OpenedMessage, OriginalFile, OutboxItem, OutgoingMessage, RenameReceipt,
+    SavedDraft, SearchRequest, Sender, SendResult, UnreadSummary, mail_error,
 )
 from src.mail.server import (
-    accounts, changes, connections, contacts, folders, google, index, lists, messages, recent, user_data,
+    accounts, changes, connections, contacts, folders, google, index, lists, messages, outbox, recent, sending, user_data,
 )
 
 logger = logging.getLogger(__name__)
@@ -229,6 +231,14 @@ async def list_messages(caller: Caller, request: ListRequest, account_id: Option
                 _renew(mailbox, request)
             return answer
     return await connections.run(_place(mailbox), lists.ask, mailbox, request)
+
+
+def start_afresh(caller: Caller, folder: str = "INBOX", account_id: Optional[str] = None) -> None:
+    """The user asked what the mail server has now. Ends the recent lists of
+    the folder and the kept connections, which may be behind the server."""
+    _require(caller, contract.READ)
+    with recent.changing(account_id or None, folder):
+        connections.drop(account_id, caller.user)
 
 
 def _place(mailbox: lists.Mailbox) -> connections.Mailbox:
@@ -448,6 +458,233 @@ async def delete_messages(caller: Caller, refs: Sequence[MessageRef], folder: st
     return await _change(caller, account_id, changes.delete, refs, folder, permanent)
 
 
+# ── Sending ──
+#
+# Every message is written to the outbox first and handed to the mail server
+# once. ``sent``, ``failed`` and ``unknown`` in the answer mean what they say,
+# and nothing repeats a message on its own, whoever sent it. The copy in Sent
+# and the mark on the original of a reply are part of sending, and need no
+# permission of their own.
+
+_NO_ACCOUNT_TO_SEND = "No SMTP-capable email account configured"
+# How often to look whether a message that is being sent already has arrived.
+_SAME_KEY_POLL_SECONDS = 0.2
+
+_in_background: set[asyncio.Task] = set()
+
+
+def _must_be_approved(caller: Caller) -> bool:
+    """Whether this caller's messages wait for a person. When the setting
+    cannot be read, an agent's do."""
+    if caller.kind is not CallerKind.AGENT:
+        return False
+    from src.settings import get_setting
+
+    try:
+        return bool(get_setting("agent_email_confirm", True))
+    except Exception:
+        return True
+
+
+def _sending_config(caller: Caller, account_id: Optional[str]) -> dict:
+    try:
+        return accounts.send_config_for(caller.user, account_id)
+    except ExecutionError as exc:
+        if account_id or exc.detail != contract.ACCOUNT_NOT_FOUND:
+            raise
+        raise contract.account_not_found(_NO_ACCOUNT_TO_SEND) from exc
+
+
+def sending_account(caller: Caller, account_id: Optional[str] = None) -> Sender:
+    """The account a message would go out from: the named one, or else the
+    first of the caller's that can send."""
+    _require(caller, contract.READ)
+    config = _sending_config(caller, account_id)
+    return Sender(config.get("account_id"), config.get("account_name") or "", sending.sender_of(config))
+
+
+def check_message(caller: Caller, message: OutgoingMessage, account_id: Optional[str] = None) -> CheckedMessage:
+    """Everything :func:`send` checks before it writes the message down."""
+    _require(caller, contract.SEND)
+    message, recipients = sending.prepared(message)
+    config = _sending_config(caller, account_id)
+    return CheckedMessage(sending.sender_of(config), tuple(recipients), len(sending.build(message, config).as_bytes()))
+
+
+async def send(caller: Caller, message: OutgoingMessage, account_id: Optional[str] = None, *, send_key: str = "",
+               at: Optional[datetime] = None, wait: bool = True) -> SendResult:
+    """Send a message now or, with ``at``, at that time.
+
+    With ``wait`` the answer is the outcome, otherwise the message goes out in
+    the background. An agent's message may be ``agent_draft`` instead: it then
+    waits until a person approves it.
+
+    Give a ``send_key`` when the request itself may be repeated. The same key
+    never sends a second message; it answers with what became of the first.
+
+    What cannot be sent at all is raised as an error, and nothing is saved."""
+    _require(caller, contract.SEND)
+    entry, is_new = await asyncio.to_thread(_write_down, caller, message, account_id, send_key, at, wait)
+    if not is_new:
+        return await _first_outcome(entry, wait)
+    if entry.status == contract.SENDING:
+        return await _deliver_and_tell(entry)
+    if entry.status == contract.PENDING and at is None:
+        # The poller finds it when this process ends before it is done.
+        task = asyncio.create_task(_deliver_in_background(entry))
+        _in_background.add(task)
+        task.add_done_callback(_in_background.discard)
+    return entry.answer()
+
+
+def _write_down(caller: Caller, message: OutgoingMessage, account_id: Optional[str], send_key: str,
+                at: Optional[datetime], wait: bool) -> tuple[outbox.Entry, bool]:
+    first = outbox.by_key(caller.user, send_key) if send_key else None
+    if first is not None:
+        return first, False
+    message, _recipients = sending.prepared(message)
+    account = _sending_config(caller, account_id).get("account_id")
+    if _must_be_approved(caller):
+        status = contract.HELD
+    else:
+        status = contract.SENDING if wait and at is None else contract.PENDING
+    send_at = (at.astimezone(timezone.utc).replace(tzinfo=None) if at.tzinfo else at).isoformat() if at else ""
+    return outbox.add(caller.user, account, message, status, send_at=send_at, send_key=send_key,
+                      written_by=caller.kind.value)
+
+
+def _sending_place(entry: outbox.Entry) -> connections.Mailbox:
+    return _place_of(entry.owner, entry.account_id)
+
+
+async def _deliver_and_tell(entry: outbox.Entry) -> SendResult:
+    try:
+        result = await connections.run(_sending_place(entry), sending.deliver, entry, entry.claimed_at)
+    except BaseException:
+        # Nothing happens here when the work has begun: it has its own claim.
+        await asyncio.shield(asyncio.to_thread(outbox.give_up, entry.id, entry.claimed_at, "Sending was cancelled"))
+        raise
+    if result is None:
+        found = await asyncio.to_thread(outbox.get, entry.id)
+        result = (found or entry).answer()
+    if result.status == contract.FAILED:
+        await asyncio.to_thread(outbox.told, entry.id)
+    return result
+
+
+async def _deliver_in_background(entry: outbox.Entry) -> None:
+    try:
+        await connections.run(_sending_place(entry), sending.deliver, entry)
+    except Exception:
+        logger.exception("Email %s could not be sent in the background", entry.id)
+
+
+async def _first_outcome(entry: outbox.Entry, wait: bool) -> SendResult:
+    """What became of the message that a send key was first used for."""
+    while wait and entry.status == contract.SENDING:
+        await asyncio.sleep(_SAME_KEY_POLL_SECONDS)
+        entry = await asyncio.to_thread(outbox.get, entry.id) or entry
+    return entry.answer()
+
+
+async def save_draft(caller: Caller, message: OutgoingMessage, account_id: Optional[str] = None) -> SavedDraft:
+    """Store a message in the account's Drafts folder. With ``draft_uid`` it
+    replaces that draft."""
+    _require(caller, contract.DRAFT)
+    mailbox = await asyncio.to_thread(_find_mailbox, caller, account_id)
+    return await connections.run(_place(mailbox), sending.save_draft, mailbox, message)
+
+
+def list_outbox(caller: Caller) -> list[OutboxItem]:
+    """Messages that wait for their time or need the user's attention."""
+    _require(caller, contract.READ)
+    return outbox.listing(caller.user, contract.WAITING_STATES)
+
+
+def list_held(caller: Caller) -> list[OutboxItem]:
+    """Messages that agents wrote and that wait for approval."""
+    _require(caller, contract.READ)
+    return outbox.listing(caller.user, (contract.HELD,), newest_first=True)
+
+
+def cancel_message(caller: Caller, message_id: str) -> bool:
+    """Remove a message that is not being sent. False when there is none."""
+    _require(caller, contract.SEND)
+    return _withdraw(caller, message_id, (contract.PENDING, contract.FAILED, contract.UNKNOWN))
+
+
+def discard_held(caller: Caller, message_id: str) -> bool:
+    _require(caller, contract.DRAFT)
+    return _withdraw(caller, message_id, (contract.HELD,))
+
+
+def _withdraw(caller: Caller, message_id: str, states: Sequence[str]) -> bool:
+    entry = outbox.withdraw(caller.user, message_id, states)
+    if entry is not None:
+        sending.remove_compose_uploads(entry.message.attachments)
+    return entry is not None
+
+
+def approve(caller: Caller, message_id: str) -> bool:
+    """Let an agent's message go out. Only a person in the app, or someone
+    with a shell on the machine, has the permission for this."""
+    _require(caller, contract.APPROVE)
+    return outbox.release(caller.user, message_id, (contract.HELD,))
+
+
+def send_again(caller: Caller, message_id: str) -> bool:
+    """Queue a message that failed, or whose delivery is not known. A person
+    has to decide that, because it may arrive twice."""
+    _require(caller, contract.SEND)
+    if caller.kind in (CallerKind.AGENT, CallerKind.TASK):
+        raise mail_error(ErrorCode.NOT_ALLOWED, "Only a person can send a message again", contract.SEND)
+    return outbox.release(caller.user, message_id, (contract.FAILED, contract.UNKNOWN))
+
+
+def deliver_due() -> DeliveryRun:
+    """Send every user's messages whose time has come. For the scheduler and
+    the command line, which act for the messages' owners. Several may run at
+    the same time, in one process or in many: each message is sent by one.
+
+    Blocks. Mailboxes are served side by side, so that one that does not
+    answer holds up only its own mail."""
+    unknown = outbox.mark_interrupted()
+    sent, failed = [], []
+
+    def work(place: connections.Mailbox, entries: Sequence[outbox.Entry]) -> None:
+        for entry in entries:
+            try:
+                with connections.background_place(place):
+                    if entry.status == contract.SENT:
+                        sending.file_again(entry)
+                        continue
+                    result = sending.deliver(entry)
+            except Exception as exc:
+                logger.exception("Email %s could not be handled", entry.id)
+                failed.append((entry.id, str(exc)))
+                continue
+            if result is None:
+                continue
+            if result.status == contract.SENT:
+                sent.append(entry.id)
+            elif result.status == contract.UNKNOWN:
+                unknown.append(entry.id)
+            else:
+                failed.append((entry.id, result.error))
+
+    by_place: dict[connections.Mailbox, list[outbox.Entry]] = {}
+    for entry in outbox.due() + outbox.unfiled():
+        by_place.setdefault(_sending_place(entry), []).append(entry)
+    (first, *others) = by_place.items() or [(None, ())]
+    threads = [threading.Thread(target=work, args=job, daemon=True, name="email-delivery") for job in others]
+    for thread in threads:
+        thread.start()
+    work(*first)
+    for thread in threads:
+        thread.join()
+    return DeliveryRun(tuple(sent), tuple(failed), tuple(unknown))
+
+
 # ── Work that has not moved here yet ──
 #
 # Mail routes, background jobs and agent tools still open connections
@@ -516,31 +753,6 @@ def on_mail_thread(handler):
     return run
 
 
-def _changed_box(owner: str, account_id: Optional[str]) -> Optional[index.Box]:
-    try:
-        return index.box_for(owner, account_id)
-    except ExecutionError as exc:
-        # The mail server has made the change, so this must not look like a
-        # failure. The next list corrects the rows.
-        logger.warning("Saved mail rows were not updated after a change: %s", exc)
-        return None
-
-
-def note_saved_copy(owner: str, account_id: Optional[str], folder: str, uid: Optional[str], raw: bytes) -> None:
-    """A message was just saved to ``folder`` (#86). A folder that was never
-    listed is left alone, or it would seem to hold only this message."""
-    box = _changed_box(owner, account_id)
-    with recent.changing(box and box.account):
-        if box and uid and index.uids(box, folder):
-            index.save(box, [lists.from_header(box, folder, str(uid), raw, "\\Seen", len(raw))])
-
-
-def forget_lists(account_id: Optional[str] = None, folder: Optional[str] = None) -> None:
-    """End the recent lists of an account and folder, or of all."""
-    with recent.changing(account_id or None, folder):
-        pass
-
-
 def list_now(caller: Caller, request: ListRequest, account_id: Optional[str] = None) -> MessageList:
     """:func:`list_messages` for work that already holds its mailbox's place."""
     _require(caller, contract.READ)
@@ -575,14 +787,14 @@ def delete_now(caller: Caller, refs: Sequence[MessageRef], folder: str = "INBOX"
 
 
 prepare_saved_mail = index.prepare
+prepare_outbox = outbox.prepare
+account_owner = outbox.account_owner
 account_rows = accounts.enabled_rows
 account_visible = accounts.visible_to
 choose_account = accounts.choose
 account_config = accounts.config_for
 account_row_config = accounts.row_config
 legacy_account_config = accounts.legacy_config
-send_config = accounts.send_config_for
-can_send = accounts.can_send
 make_google_state = google.make_state
 read_google_state = google.read_state
 google_token = google.valid_token
@@ -590,10 +802,8 @@ refresh_google_token = google.refresh_token
 dial_imap = connections.dial_imap
 open_imap = connections.open_imap
 as_session = connections.as_session
-open_smtp = connections.open_smtp
 hang_up = connections.hang_up
 lease_session = connections.POOL.lease
-drop_sessions = connections.drop
 login_error_text = connections.friendly_login_error
 configured_folder = folders.configured
 folder_listing = folders.listing

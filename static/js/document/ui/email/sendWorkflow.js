@@ -65,6 +65,20 @@ let _emailAccountsCacheAt = 0;
 
 let _emailSendInFlight = false;
 
+// The server never sends two messages for one key. When the connection is lost
+// before it answers, pressing Send again uses the same key, and the answer is
+// what became of the first request. A changed message is a new one. The key is
+// deleted once there is an answer.
+function _sendKeyFor(doc, message) {
+    const content = JSON.stringify(message);
+    const repeated = doc?._emailSendKey?.content === content;
+    // randomUUID() is missing on plain-HTTP LAN addresses.
+    const id = repeated ? doc._emailSendKey.id
+      : Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, '0')).join('');
+    if (doc) doc._emailSendKey = { id, content };
+    return { id, repeated };
+  }
+
 async function _getEmailAccountsCached() {
     const now = Date.now();
     if (_emailAccountsCache && (now - _emailAccountsCacheAt) < 30000) return _emailAccountsCache;
@@ -332,19 +346,21 @@ export async function _scheduleSend(anchorEl = null) {
       const utcIso = new Date(localDt).toISOString();
       try {
         const activeAccountId = await _resolveComposeSendAccountId();
+        const message = {
+          to, cc: cc || null, bcc: bcc || null, subject, body,
+          in_reply_to: inReplyTo || null,
+          references: references || null,
+          attachments: attachments.length > 0 ? attachments : null,
+          send_at: utcIso,
+          account_id: activeAccountId,
+        };
         const res = await fetch(`${API_BASE}/api/email/schedule`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            to, cc: cc || null, bcc: bcc || null, subject, body,
-            in_reply_to: inReplyTo || null,
-            references: references || null,
-            attachments: attachments.length > 0 ? attachments : null,
-            send_at: utcIso,
-            account_id: activeAccountId,
-          }),
+          body: JSON.stringify({ ...message, send_key: _sendKeyFor(doc, message).id }),
         });
         const data = await res.json();
+        delete doc._emailSendKey;
         if (data.success) {
           _clearMissingAttachmentWarnings();
           if (uiModule) uiModule.showToast(`Scheduled for ${new Date(localDt).toLocaleString()}`);
@@ -422,6 +438,7 @@ export async function _sendEmail() {
     let sendSpinner = null;
     let origBtnHtml = '';
     let recoveryDraftSaved = Boolean(doc?._emailDraftUid);
+    let requested = false;
     _emailSendInFlight = true;
     if (btn) {
       btn.disabled = true;
@@ -439,7 +456,17 @@ export async function _sendEmail() {
       const activeAccountId = await activeAccountIdPromise;
       // Do this before SMTP can start. If saving the recovery copy fails, do
       // not send an email that the user cannot reopen after a disconnect.
-      const recoveryDraft = await _saveEmailDraftForRecovery({
+      const message = {
+        to, cc: cc || null, bcc: bcc || null, subject, body, body_html: bodyHtml,
+        in_reply_to: inReplyTo || null, references: references || null,
+        attachments: attachments.length > 0 ? attachments : null,
+        account_id: activeAccountId,
+        source_uid: sourceUid || null,
+        source_folder: sourceFolder || null,
+      };
+      const sendKey = _sendKeyFor(doc, message);
+      // The first request with this key has saved a draft already.
+      const recoveryDraft = sendKey.repeated ? {} : await _saveEmailDraftForRecovery({
         accountId: activeAccountId,
         doc,
         to,
@@ -453,17 +480,14 @@ export async function _sendEmail() {
         attachments,
       });
       recoveryDraftSaved = true;
+      requested = true;
       const sendRequest = fetch(`${API_BASE}/api/email/send`, {
         method: 'POST',
         credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          to, cc: cc || null, bcc: bcc || null, subject, body, body_html: bodyHtml,
-          in_reply_to: inReplyTo || null, references: references || null,
-          attachments: attachments.length > 0 ? attachments : null,
-          account_id: activeAccountId,
-          source_uid: sourceUid || null,
-          source_folder: sourceFolder || null,
+          ...message,
+          send_key: sendKey.id,
           draft_uid: recoveryDraft.draft_uid || doc?._emailDraftUid || null,
           draft_folder: recoveryDraft.draft_folder || doc?._emailDraftFolder || null,
           wait_for_delivery: true,
@@ -478,6 +502,7 @@ export async function _sendEmail() {
       let data = null;
       try {
         data = await res.json();
+        if (doc && res.status < 500) delete doc._emailSendKey;
       } catch (_) {
         data = { success: false, error: `Send failed (${res.status})` };
       }
@@ -517,6 +542,7 @@ export async function _sendEmail() {
               }).catch(() => {});
             },
           });
+          if (data.warning) uiModule.showError(data.warning);
         }
         // Auto-save recipients to the configured contacts backend (CardDAV).
         // The compose fields accept plain emails and "Name <email>" chips.
@@ -569,7 +595,9 @@ export async function _sendEmail() {
     } catch (e) {
       if (uiModule) {
         const reason = e?.message || 'connection lost';
-        uiModule.showError(recoveryDraftSaved
+        uiModule.showError(requested
+          ? 'Connection lost. The message may have been sent. Press Send again to find out: it is not sent twice.'
+          : recoveryDraftSaved
           ? `Send failed: ${reason}. Draft kept in Drafts.`
           : `Send cancelled: ${reason}. Could not save a recovery draft.`);
       }

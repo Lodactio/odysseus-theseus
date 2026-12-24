@@ -5,6 +5,7 @@ import pytest
 
 from routes.email import email_helpers
 from src import email_imap
+from src.mail.server import folders
 from tests.helpers.fake_imap_server import FakeImapServer, session_factory, simple_message
 
 
@@ -46,7 +47,7 @@ def test_special_use_flags_win_over_common_names(imap_server, connection):
              ("Spam", ()), ("Werbung", ("\\Junk",)))
     conn = connection()
     assert email_helpers._detect_sent_folder(conn) == "Gesendete Objekte"
-    assert email_helpers._detect_drafts_folder(conn) == "Entw\u00fcrfe"
+    assert folders.match(folders.listing(conn), "", "drafts") == "Entw\u00fcrfe"
     assert email_helpers._detect_spam_folder(conn) == "Werbung"
 
 
@@ -54,14 +55,14 @@ def test_common_names_without_special_use_flags(imap_server, connection):
     _folders(imap_server, ("[Gmail]/Sent Mail", ()), ("[Gmail]/Drafts", ()), ("[Gmail]/Spam", ()))
     conn = connection()
     assert email_helpers._detect_sent_folder(conn) == "[Gmail]/Sent Mail"
-    assert email_helpers._detect_drafts_folder(conn) == "[Gmail]/Drafts"
+    assert folders.match(folders.listing(conn), "", "drafts") == "[Gmail]/Drafts"
     assert email_helpers._detect_spam_folder(conn) == "[Gmail]/Spam"
 
 
 def test_defaults_when_nothing_matches(connection):
     conn = connection()
     assert email_helpers._detect_sent_folder(conn) == "Sent"
-    assert email_helpers._detect_drafts_folder(conn) == "Drafts"
+    assert folders.match(folders.listing(conn), "", "drafts") is None
     assert email_helpers._detect_spam_folder(conn) is None
 
 
@@ -70,7 +71,7 @@ def test_defaults_when_list_is_refused():
         conn = session_factory(server)()
         try:
             assert email_helpers._detect_sent_folder(conn) == "Sent"
-            assert email_helpers._detect_drafts_folder(conn) == "Drafts"
+            assert folders.match(folders.listing(conn), "", "drafts") is None
             assert email_helpers._detect_spam_folder(conn) is None
         finally:
             conn.logout()

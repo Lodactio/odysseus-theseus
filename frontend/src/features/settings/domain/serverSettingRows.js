@@ -52,6 +52,10 @@ export const SERVER_SETTING_GROUPS = Object.freeze({
   ]),
   'email-processing': Object.freeze([
     field({
+      key: 'agent_email_confirm', label: 'Approve mail the agent sends', kind: 'bool', default: true,
+      help: 'Mail that the agent writes waits until you approve it, instead of going out at once. The agent cannot approve it or turn this off.',
+    }),
+    field({
       key: 'email_triage_combined', label: 'Combined triage call', kind: 'bool', default: true,
       help: 'Background mail scans ask the model for tags, spam and calendar events in one call per message instead of one call each. Anything the combined answer leaves out falls back to its own call.',
     }),

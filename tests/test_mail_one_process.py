@@ -22,7 +22,7 @@ from routes.email import email_routes as er
 from src import builtin_mcp, mail_workers
 from src.email_imap import ImapSession
 from src.execution.errors import ErrorCode
-from src.mail.contract import ChangeResult, Message, mail_error
+from src.mail.contract import ChangeResult, mail_error
 from src.mcp_manager import McpManager
 from tests.helpers.fake_imap_server import FakeImapServer, simple_message
 from tests.helpers.mail_accounts import (
@@ -351,36 +351,6 @@ def test_a_list_read_before_a_change_is_not_kept_after_it(monkeypatch, tmp_path)
         assert [e["is_read"] for e in list_folder(routes)["emails"]] == [False]
         assert [e["is_read"] for e in list_folder(routes)["emails"]] == [True]
         finish_refreshes()
-
-
-@pytest.mark.parametrize("tool,arguments", [
-    ("send_email", {"to": "b@x.example", "subject": "s", "body": "b"}),
-    ("reply_to_email", {"uid": "1", "body": "b"}),
-    ("unsubscribe_email", {"uid": "1"}),
-    ("block_sender", {"uids": ["1"]}),
-])
-async def test_a_tool_that_sends_refreshes_the_web_lists_even_when_it_fails(monkeypatch, tool, arguments):
-    """It may have failed partway. The mail server itself does this for the
-    tools that only change messages (tests/test_mail_changes.py)."""
-    refreshed = []
-    monkeypatch.setattr("src.mail.interface.forget_lists", lambda *_a: refreshed.append(tool))
-    monkeypatch.setattr(es, "_read_accounts_from_db", lambda: [_account("alice")])
-
-    def unreachable(*_a, **_k):
-        raise ConnectionError("connection lost")
-
-    async def original(*_a, **_k):
-        return Message("1", "INBOX", from_address="b@x.example")
-
-    monkeypatch.setattr(es, "_original_for_reply", original)
-
-    monkeypatch.setattr(es, "_imap_connect", unreachable)
-    monkeypatch.setattr(es, "_smtp_connect", unreachable)
-    monkeypatch.setattr(es, "_read_agent_email_confirm_setting", lambda: False)
-    await es.call_tool(tool, {**arguments, es._MCP_OWNER_ARG: "alice"})
-    assert refreshed == [tool]
-    await es.call_tool("list_email_accounts", {es._MCP_OWNER_ARG: "alice"})
-    assert refreshed == [tool]
 
 
 # ── Files written from several threads ──

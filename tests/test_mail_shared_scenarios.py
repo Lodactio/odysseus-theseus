@@ -5,29 +5,33 @@ also holds the header index) and one account, as they do in an install. The
 web side calls the route handlers and the agent side calls the MCP tools by
 name, so each test checks what a user or a model would be told.
 
-A scenario that is known to fail is marked ``xfail(strict)`` with its issue.
-The change that fixes the issue has to remove the mark.
+Mail is sent to a real, small SMTP server. A scenario that is known to fail is
+marked ``xfail(strict)`` with its issue. The change that fixes the issue has to
+remove the mark.
 """
 
 import asyncio
 import json
 import re
+import sqlite3
 from email.message import EmailMessage
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from fastapi import HTTPException
 
 pytest.importorskip("mcp")
 
 import mcp_servers.email_server as es
-from routes.email import email_helpers
 from routes.email import email_pollers as ep
 from routes.email import email_routes as er
+from src.mail import interface as mail
 from src.mail.server import connections
 from src.tools.contacts import do_resolve_contact
-from tests.helpers.fake_imap_server import FakeImapServer, session_factory, simple_message
-from tests.helpers.mail_accounts import account_row, finish_refreshes, install, list_folder, mail_routes
+from tests.helpers.fake_imap_server import FakeImapServer, simple_message
+from tests.helpers.mail_accounts import account_row, finish_refreshes, install, list_folder, mail_routes, set_approval
+from tests.helpers.smtp_server import SmtpServer
 
 OWNER = "alice"
 COMMA_NAME = '"Smith, John" <john@corp.example>'
@@ -94,13 +98,8 @@ class Web:
         return self.call("delete_email_bulk", {"uids": uids, "folder": "INBOX", "account_id": "acct"})["success"]
 
     def send(self, **fields):
-        from fastapi import BackgroundTasks
-
-        tasks = BackgroundTasks()
-        result = self.call(
-            "send_email", er.SendEmailRequest(subject="s", body="b", account_id="acct", **fields), tasks)
-        asyncio.run(tasks())
-        return result["success"]
+        return self.call("send_email", er.SendEmailRequest(
+            subject="s", body="b", account_id="acct", wait_for_delivery=True, **fields))["success"]
 
 
 class Agent:
@@ -162,39 +161,17 @@ def world(monkeypatch, tmp_path):
     server = FakeImapServer(capabilities=("IMAP4rev1", "MOVE", "UIDPLUS"))
     for name in ("Sent", "Archive", "Trash"):
         server.add_folder(name, flags=("\\" + name,))
-    account = account_row(server, owner=OWNER, smtp_host="smtp.example.com", smtp_user=server.user,
-                          smtp_password="secret")
+    smtp = SmtpServer()
+    account = account_row(server, owner=OWNER, display_name="Alice Example", **smtp.account)
     database = install(monkeypatch, tmp_path, account)
     monkeypatch.setattr("src.constants.MAIL_ATTACHMENTS_DIR", str(tmp_path / "mail-files"))
     monkeypatch.setattr("routes.contacts_routes._fetch_contacts", lambda *_a: [])
     monkeypatch.setattr(es, "_fixture_email_enabled", lambda: False)
-    monkeypatch.setattr(es, "_read_agent_email_confirm_setting", lambda: False)
-
-    web_config = {**account, "account_id": "acct", "account_name": "Work", "display_name": "Alice Example"}
+    set_approval(monkeypatch, False)
     monkeypatch.setattr(er, "_assert_owns_account", lambda *a, **k: None)
-    monkeypatch.setattr(er, "_resolve_send_config", lambda *a, **k: dict(web_config))
-    monkeypatch.setattr(ep, "_get_email_config", lambda *a, **k: dict(web_config))
-    monkeypatch.setattr(er, "_record_sent_recipients", lambda *a, **k: None)
     monkeypatch.setattr("src.contact_usage.record_recipients", lambda *a, **k: None)
-    for module in (email_helpers, ep):
-        monkeypatch.setattr(module, "_imap_session", session_factory(server))
-
-    sent = []  # (envelope recipients, From header)
-
-    def deliver(_cfg, _from, recipients, message, **_kwargs):
-        sent.append((list(recipients), re.search(r"^From: (.*)$", message, re.M).group(1)))
-
-    class Smtp:
-        def send_message(self, message, from_addr, to_addrs):
-            sent.append((list(to_addrs), str(message["From"])))
-
-        def quit(self):
-            pass
-
-    monkeypatch.setattr(er, "_send_smtp_message", deliver)
-    monkeypatch.setattr(ep, "_send_smtp_message", deliver)
-    monkeypatch.setattr(es, "_smtp_connect", lambda *a, **k: Smtp())
-    yield SimpleNamespace(server=server, account=account, sent=sent, database=database, monkeypatch=monkeypatch)
+    yield SimpleNamespace(server=server, smtp=smtp, account=account, database=database, monkeypatch=monkeypatch)
+    smtp.close()
     finish_refreshes()
     server.close()
 
@@ -517,27 +494,42 @@ def _scheduled(web, **fields):
     result = web.call("schedule_email", {
         "send_at": "2999-01-01T00:00:00", "subject": "s", "body": "b", "account_id": "acct", **fields})
     assert result["success"]
-    _make_due(web.world)
+    with sqlite3.connect(web.world.database) as conn:
+        conn.execute("UPDATE scheduled_emails SET send_at='2020-01-01T00:00:00'")
+    conn.close()
     return ep._scheduled_poll_once()
 
 
 def _approved(web, agent, **fields):
-    web.world.monkeypatch.setattr(es, "_read_agent_email_confirm_setting", lambda: True)
+    set_approval(web.world.monkeypatch, True)
     assert "staged for approval" in agent.tool("send_email", subject="s", body="b", **fields)
     [draft] = web.call("list_pending_agent_drafts")["pending"]
     assert web.call("approve_agent_draft", draft["id"])["success"]
     return ep._scheduled_poll_once()
 
 
-def _make_due(world):
-    import sqlite3
+def _by_token(web, **fields):
+    """An API token's ``POST /api/codex/emails/send``, which does not wait."""
+    from fastapi import APIRouter
+    from routes.codex_routes import setup_codex_routes
 
-    with sqlite3.connect(world.database) as conn:
-        conn.execute("UPDATE scheduled_emails SET send_at='2020-01-01T00:00:00'")
-    conn.close()
+    router = setup_codex_routes(email_router=er.setup_email_routes(), memory_router=APIRouter(),
+                                calendar_router=APIRouter(), document_router=APIRouter())
+    [send] = [route.endpoint for route in router.routes if route.path.endswith("/emails/send")]
+    request = SimpleNamespace(headers={}, state=SimpleNamespace(
+        api_token=True, api_token_scopes=["email:send"], api_token_owner=OWNER, current_user=OWNER))
+
+    async def run():
+        answer = await send(request, {"subject": "s", "body": "b", "account_id": "acct", **fields})
+        while mail._in_background:
+            await asyncio.sleep(0.01)
+        return answer
+
+    answer = asyncio.run(run())
+    return answer["success"] and answer["queued"]
 
 
-@pytest.fixture(params=["web", "agent", "scheduled", "approved draft"])
+@pytest.fixture(params=["web", "agent", "scheduled", "approved draft", "token"])
 def send(request, web, agent):
     """Each way to send a message, returning whether it was delivered."""
     return {
@@ -545,33 +537,170 @@ def send(request, web, agent):
         "agent": agent.send,
         "scheduled": lambda **f: not _scheduled(web, **f)["failed"],
         "approved draft": lambda **f: not _approved(web, agent, **f)["failed"],
+        "token": lambda **f: _by_token(web, **f),
     }[request.param]
 
 
 def test_a_name_with_a_comma_is_one_recipient(send, world):
     assert send(to=COMMA_NAME, cc='"Doe, Jane" <jane@corp.example>, bob@x.example', bcc='"Roe, R" <r@x.example>')
-    assert [r for r, _from in world.sent] == [
-        ["john@corp.example", "jane@corp.example", "bob@x.example", "r@x.example"]]
+    [delivery] = world.smtp.messages
+    assert delivery.recipients == ["john@corp.example", "jane@corp.example", "bob@x.example", "r@x.example"]
+    assert "Bcc" not in delivery.message
 
 
 def test_a_trailing_comma_is_ignored(send, world):
     assert send(to="bob@x.example, ")
-    assert [r for r, _from in world.sent] == [["bob@x.example"]]
+    assert [delivery.recipients for delivery in world.smtp.messages] == [["bob@x.example"]]
 
 
-def test_an_unreadable_recipient_is_an_error_not_a_partial_send(web, agent, world):
-    fields = {"to": "bob@x.example", "cc": "ann@x.example; joe@x.example"}
-    assert "No valid email address" in agent.tool("send_email", subject="s", body="b", **fields)
-    [failure] = _scheduled(web, **fields)["failed"]
-    assert "No valid email address" in failure["error"]
-    assert world.sent == []
-
-
-@pytest.mark.parametrize("send", [
-    "web",
-    *(pytest.param(name, marks=pytest.mark.xfail(strict=True, raises=AssertionError, reason="#104: display name not used"))
-      for name in ("agent", "scheduled", "approved draft")),
-], indirect=True)
 def test_the_sender_display_name_is_used(send, world):
     assert send(to="bob@x.example")
-    assert [sender for _r, sender in world.sent] == ["Alice Example <alice@example.com>"]
+    assert [delivery.message["From"] for delivery in world.smtp.messages] == ["Alice Example <alice@example.com>"]
+
+
+@pytest.mark.parametrize("cc, problem", [
+    ("ann@x.example; joe@x.example", "No valid email address"),
+    ("Smith, John <john@corp.example>", '"Smith" is not a complete email address'),
+])
+def test_an_address_that_cannot_be_used_is_an_error_not_a_partial_send(web, agent, world, cc, problem):
+    fields = {"to": "bob@x.example", "cc": cc, "subject": "s", "body": "b"}
+    assert problem in agent.tool("send_email", **fields)
+    assert problem in web.call("schedule_email", {"send_at": "2999-01-01T00:00:00", **fields})["error"]
+    assert problem in web.call("send_email", er.SendEmailRequest(**fields))["error"]
+    assert world.smtp.messages == []
+    assert web.call("list_scheduled")["scheduled"] == []
+
+
+def test_a_local_mail_server_may_know_users_without_a_domain(send, world):
+    assert send(to="root, bob")
+    assert [delivery.recipients for delivery in world.smtp.messages] == [["root", "bob"]]
+
+
+def test_every_message_is_built_the_same_way(send, world):
+    assert send(to="bob@x.example")
+    [message] = [delivery.message for delivery in world.smtp.messages]
+    assert re.fullmatch(r"<[^@\s]+@example\.com>", message["Message-ID"])
+    assert message["Date"].datetime.utcoffset() is not None
+    [copy] = world.server.folders["Sent"].messages.values()
+    assert message["Message-ID"].encode() in copy.raw
+
+
+def _connection_lost(world):
+    world.smtp.after_data = None
+
+
+def test_an_unknown_outcome_is_not_called_a_failure(web, agent, world):
+    """The connection broke while the server had the whole message."""
+    _connection_lost(world)
+    told = agent.tool("send_email", to="bob@x.example", subject="s", body="b")
+    assert "may already have been delivered" in told and "Do not send it again" in told
+    answer = web.call("send_email", er.SendEmailRequest(
+        to="bob@x.example", subject="s", body="b", wait_for_delivery=True))
+    assert answer["outcome_unknown"] and not answer["success"]
+    for _ in range(2):
+        ep._scheduled_poll_once()
+    assert len(world.smtp.messages) == 2, "nothing is sent again by itself"
+    assert [item["status"] for item in web.call("list_scheduled")["scheduled"]] == ["unknown", "unknown"]
+
+
+def test_refused_recipients_are_named(web, agent, world):
+    world.smtp.refuse = {"gone@x.example"}
+    fields = {"to": "bob@x.example, gone@x.example", "subject": "s", "body": "b"}
+    answer = web.call("send_email", er.SendEmailRequest(**fields, wait_for_delivery=True))
+    assert answer["success"] and answer["refused"] == ["gone@x.example"]
+    told = agent.tool("send_email", **fields)
+    assert told.startswith("Sent email to ['bob@x.example']") and "refused gone@x.example: 550" in told
+    only = {**fields, "to": "gone@x.example"}
+    assert "no such user" in web.call("send_email", er.SendEmailRequest(**only, wait_for_delivery=True))["error"]
+    assert "no such user" in agent.tool("send_email", **only)
+    # Whoever sent them was told, so they are not left in the Scheduled list.
+    assert web.call("list_scheduled")["scheduled"] == []
+
+
+# ── Replies ──
+
+
+@pytest.fixture
+def original(world, inbox):
+    return inbox[0]
+
+
+def _answered(world, uid):
+    return "\\Answered" in world.server.flags("INBOX", uid)
+
+
+def test_a_reply_marks_the_original_as_answered(web, agent, world, original, inbox):
+    assert agent.tool("reply_to_email", uid=str(original), body="ok").startswith(f"Replied to UID {original}")
+    assert _answered(world, original)
+    assert web.call("send_email", er.SendEmailRequest(
+        to="bob@x.example", subject="Re: two", body="ok", in_reply_to="<two@x>", source_uid=str(inbox[1]),
+        source_folder="INBOX", wait_for_delivery=True))["success"]
+    assert _answered(world, inbox[1])
+    assert not _scheduled(web, to="bob@x.example", in_reply_to="<three@x>")["failed"]
+    assert _answered(world, inbox[2])
+
+
+def test_a_reply_that_waits_for_approval_is_not_called_sent(web, agent, world, original):
+    set_approval(world.monkeypatch, True)
+    told = agent.tool("reply_to_email", uid=str(original), body="ok")
+    assert "not sent" in told and "staged for approval" in told and "Replied" not in told
+    assert not _answered(world, original)
+    [draft] = web.call("list_pending_agent_drafts")["pending"]
+    assert web.call("approve_agent_draft", draft["id"])["success"]
+    assert len(ep._scheduled_poll_once()["sent"]) == 1
+    assert _answered(world, original)
+    assert world.smtp.messages[0].message["In-Reply-To"] == "<one@x>"
+
+
+@pytest.mark.parametrize("when", [{"drop_at": b"MAIL"}, {"after_data": None}])
+def test_a_reply_that_did_not_certainly_arrive_leaves_the_original_open(agent, world, original, when):
+    for name, value in when.items():
+        setattr(world.smtp, name, value)
+    assert agent.tool("reply_to_email", uid=str(original), body="ok").startswith("Error")
+    assert not _answered(world, original)
+
+
+# ── Approval ──
+
+
+def test_an_agent_cannot_get_round_the_approval(web, agent, world):
+    """Not with another tool, the app's own addresses, or the setting."""
+    from core.middleware import INTERNAL_TOOL_HEADER, INTERNAL_TOOL_TOKEN
+    from src.agent_tools.admin_tools import do_manage_settings
+    from src.tools.system import do_app_api
+
+    set_approval(world.monkeypatch, True)
+    message = {"to": "bob@x.example", "subject": "s", "body": "b"}
+    agent.tool("send_email", **message)
+    [held] = web.call("list_pending_agent_drafts")["pending"]
+    for path in ("/api/email/send", "/api/email/schedule", f"/api/email/scheduled/{held['id']}/send-again",
+                 f"/api/email/pending/{held['id']}/approve", "/api/email/unsubscribe/execute",
+                 "/api/codex/emails/send"):
+        answer = asyncio.run(do_app_api(json.dumps({"method": "POST", "path": path, "body": message}), owner=OWNER))
+        assert "not sent or approved via app_api" in answer["error"], path
+
+    # The same addresses with the agent's own credential, by any other means.
+    request = SimpleNamespace(headers={INTERNAL_TOOL_HEADER: INTERNAL_TOOL_TOKEN}, state=SimpleNamespace())
+    routes = web.endpoints
+    sent = asyncio.run(routes["send_email"](er.SendEmailRequest(**message), owner=OWNER, request=request))
+    assert sent["pending"] and not sent["queued"]
+    for name in ("approve_agent_draft", "send_scheduled_again"):
+        with pytest.raises(HTTPException) as refused:
+            asyncio.run(routes[name](held["id"], owner=OWNER, request=request))
+        assert refused.value.status_code == 403
+
+    answer = asyncio.run(do_manage_settings(json.dumps(
+        {"action": "set", "key": "agent_email_confirm", "value": False}), owner=OWNER))
+    assert "Only the user" in answer["error"]
+    ep._scheduled_poll_once()
+    assert world.smtp.messages == []
+
+
+def test_a_discarded_message_is_never_sent(web, agent, world):
+    set_approval(world.monkeypatch, True)
+    agent.tool("send_email", to="bob@x.example", subject="s", body="b")
+    [held] = web.call("list_pending_agent_drafts")["pending"]
+    assert web.call("cancel_agent_draft", held["id"])["success"]
+    assert not web.call("approve_agent_draft", held["id"])["success"]
+    ep._scheduled_poll_once()
+    assert world.smtp.messages == []

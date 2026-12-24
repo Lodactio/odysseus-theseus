@@ -1,85 +1,41 @@
 """A scheduled message whose sender stops mid-delivery stays visible, is never
 sent again by itself, and can be sent again or removed by the user (#113)."""
 import asyncio
-import socket
 import sqlite3
 import threading
 
 import pytest
 
-from tests.helpers.fake_imap_server import FakeImapServer, session_factory
+from src.mail.contract import MessageRef, OutgoingMessage
+from src.mail.server import connections, outbox, sending
+from tests.helpers.fake_imap_server import FakeImapServer, simple_message
+from tests.helpers.mail_accounts import account_row, finish_refreshes, install
+from tests.helpers.smtp_server import SmtpServer
 
 
 class _ProcessEnds(BaseException):
     """Stands in for the process ending: nothing in the poller catches it."""
 
 
-class _SmtpServer:
-    """Plain SMTP on 127.0.0.1. ``after_data`` is the reply to the message, or
-    ``None`` to drop the connection once the whole message has arrived."""
-
-    def __init__(self, after_data=b"250 ok\r\n", on_quit=b"221 bye\r\n"):
-        self.after_data, self.on_quit, self.messages = after_data, on_quit, []
-        self._listener = socket.create_server(("127.0.0.1", 0))
-        self.port = self._listener.getsockname()[1]
-        threading.Thread(target=self._serve, daemon=True).start()
-
-    def _serve(self):
-        while True:
-            try:
-                sock, _ = self._listener.accept()
-            except OSError:
-                return
-            with sock, sock.makefile("rb") as lines:
-                self._talk(sock, lines)
-
-    def _talk(self, sock, lines):
-        sock.sendall(b"220 ready\r\n")
-        for line in lines:
-            verb = line.strip().upper()
-            if verb == b"DATA":
-                sock.sendall(b"354 go on\r\n")
-                body = []
-                for part in lines:
-                    if part == b".\r\n":
-                        break
-                    body.append(part)
-                self.messages.append(b"".join(body))
-                if self.after_data is None:
-                    return
-                sock.sendall(self.after_data)
-            elif verb == b"QUIT":
-                sock.sendall(self.on_quit)
-                return
-            else:
-                sock.sendall(b"250 ok\r\n")
-
-    def close(self):
-        self._listener.close()
-
-
 @pytest.fixture
 def mail(tmp_path, monkeypatch, request):
-    import routes.email_helpers as helpers
     import routes.email_pollers as pollers
     import routes.email_routes as routes
-
-    db = tmp_path / "scheduled_emails.db"
-    for module in (helpers, pollers, routes):
-        monkeypatch.setattr(module, "SCHEDULED_DB", db)
-    monkeypatch.setenv("EMAIL_ALLOW_PRIVATE_IPS", "true")
-    helpers._init_scheduled_db()
 
     imap = FakeImapServer()
     request.addfinalizer(imap.close)
     imap.add_folder("Sent", flags=("\\Sent",))
-    monkeypatch.setattr(pollers, "_imap_session", session_factory(imap))
+    imap.add_folder("Drafts", flags=("\\Drafts",))
+    accounts = [account_row(imap)]
+    db = install(monkeypatch, tmp_path, *accounts)
+    monkeypatch.setattr("src.mail.server.accounts.enabled_rows", lambda: [dict(row) for row in accounts])
+    request.addfinalizer(finish_refreshes)
 
     class Mail:
         poll = staticmethod(pollers._scheduled_poll_once)
 
         def __init__(self):
-            self.pollers, self.imap = pollers, imap
+            self.imap, self.accounts = imap, accounts
             self.routes = {
                 (method, route.path): route.endpoint
                 for route in routes.setup_email_routes().routes for method in route.methods
@@ -94,25 +50,26 @@ def mail(tmp_path, monkeypatch, request):
             finally:
                 conn.close()
 
-        def add(self, sid="m1", status="pending", claimed_at=None, owner="alice"):
+        def add(self, sid="m1", status="pending", claimed_at=None, owner="alice", account_id="acct"):
             self.sql(
                 "INSERT INTO scheduled_emails (id, to_addr, subject, body, attachments, send_at, created_at,"
                 " status, account_id, owner, claimed_at) VALUES (?, 'bob@example.com', 'Hi', 'Body', '[]',"
-                " '2000-01-01T00:00:00', '1999-12-31T00:00:00', ?, 'acct', ?, ?)",
-                sid, status, owner, claimed_at,
+                " '2000-01-01T00:00:00', '1999-12-31T00:00:00', ?, ?, ?, ?)",
+                sid, status, account_id, owner, claimed_at,
             )
 
         def status(self, sid="m1"):
             return self.sql("SELECT status FROM scheduled_emails WHERE id=?", sid)[0][0]
 
         def smtp(self, **kwargs):
-            server = _SmtpServer(**kwargs)
+            server = SmtpServer(**kwargs)
             request.addfinalizer(server.close)
-            monkeypatch.setattr(pollers, "_get_email_config", lambda *a, **k: {
-                "from_address": "alice@example.com", "smtp_host": "127.0.0.1",
-                "smtp_port": server.port, "smtp_security": "none",
-            })
+            accounts[0].update(server.account)
             return server
+
+        def later(self):
+            """Long enough for a claim to count as interrupted."""
+            monkeypatch.setattr(outbox, "_INTERRUPTED_SECONDS", -1)
 
         async def listed(self, owner="alice"):
             reply = await self.routes["GET", "/api/email/scheduled"](owner=owner)
@@ -128,20 +85,21 @@ def mail(tmp_path, monkeypatch, request):
     return Mail()
 
 
-def _end_during(mail, monkeypatch, name):
+def _end_at(monkeypatch, module, name, work):
+    """Stop Theseus at the moment ``work`` calls ``module.name``."""
     def end(*args, **kwargs):
         raise _ProcessEnds
 
     with monkeypatch.context() as patch:
-        patch.setattr(mail.pollers, name, end)
+        patch.setattr(module, name, end)
         with pytest.raises(_ProcessEnds):
-            mail.poll()
+            work()
 
 
 async def test_interrupted_send_is_shown_and_only_sent_again_on_request(mail, monkeypatch):
     server = mail.smtp()
     mail.add()
-    _end_during(mail, monkeypatch, "_send_smtp_message")
+    _end_at(monkeypatch, connections, "open_smtp", mail.poll)
 
     # Another process could still be sending it, so it is shown but untouched.
     assert mail.poll() == {"sent": [], "failed": [], "unknown": []}
@@ -149,7 +107,7 @@ async def test_interrupted_send_is_shown_and_only_sent_again_on_request(mail, mo
     assert not await mail.remove()
     assert not await mail.send_again()
 
-    monkeypatch.setattr(mail.pollers, "_INTERRUPTED_SEND_SECONDS", -1)
+    mail.later()
     assert mail.poll()["unknown"] == ["m1"]
     assert mail.poll() == {"sent": [], "failed": [], "unknown": []}
     assert await mail.listed() == [("m1", "unknown")]
@@ -171,27 +129,81 @@ async def test_row_stuck_before_the_upgrade_is_recovered(mail):
     assert await mail.listed() == []
 
 
-def test_ending_after_delivery_leaves_the_message_sent(mail, monkeypatch):
+# Where a send can be cut off, and what must be true once Theseus runs again.
+STAGES = {
+    "before it is claimed": (outbox, "claim", "sent"),
+    "while the message is built": (sending, "build", "unknown"),
+    "before the mail server is reached": (connections, "open_smtp", "unknown"),
+    "after delivery, before the Sent copy": (sending, "_keep_copy", "sent"),
+    "after the Sent copy": (sending, "_mark_answered", "sent"),
+    "before the draft is removed": (sending, "_remove_draft", "sent"),
+}
+
+
+@pytest.mark.parametrize("stage", STAGES)
+def test_stopping_at_any_stage_neither_loses_nor_repeats_a_message(mail, monkeypatch, stage):
+    module, name, outcome = STAGES[stage]
     server = mail.smtp()
-    mail.add()
-    _end_during(mail, monkeypatch, "_imap_session")
-    assert mail.status() == "sent"
+    original = mail.imap.add_message("INBOX", simple_message("hello", message_id="<original@x>"))
+    draft = mail.imap.add_message("Drafts", simple_message("Re: hello"))
+    message = OutgoingMessage(
+        to="bob@example.com", subject="Re: hello", body="ok", in_reply_to="<original@x>",
+        answers=MessageRef(str(original), "<original@x>"), draft_uid=str(draft), draft_folder="Drafts")
+    outbox.add("alice", "acct", message, "pending")
+    _end_at(monkeypatch, module, name, mail.poll)
+
+    mail.later()
+    for _ in range(3):
+        mail.poll()
+    assert mail.sql("SELECT status FROM scheduled_emails") == [(outcome,)]
+    if outcome == "unknown":
+        assert server.messages == []
+        assert mail.sql("SELECT body FROM scheduled_emails") == [("ok",)]
+        return
     assert len(server.messages) == 1
+    [copy] = mail.imap.folders["Sent"].messages.values()
+    assert server.messages[0].message["Message-ID"].encode() in copy.raw
+    assert "\\Answered" in mail.imap.flags("INBOX", original)
+    assert mail.imap.uids("Drafts") == []
+
+
+def test_a_sent_message_is_not_kept_in_the_outbox(mail):
+    mail.smtp()
+    mail.add()
+    assert mail.poll()["sent"] == ["m1"]
+    assert mail.sql("SELECT body, filed FROM scheduled_emails") == [("", 1)]
 
 
 def test_slow_sender_still_records_its_result(mail, monkeypatch):
     mail.smtp()
     mail.add()
-    deliver = mail.pollers._send_smtp_message
+    open_smtp = connections.open_smtp
 
     def slow(*args, **kwargs):
-        monkeypatch.setattr(mail.pollers, "_INTERRUPTED_SEND_SECONDS", -1)
-        assert mail.pollers._scheduled_poll_once()["unknown"] == ["m1"]
-        deliver(*args, **kwargs)
+        mail.later()
+        assert mail.poll()["unknown"] == ["m1"]
+        return open_smtp(*args, **kwargs)
 
-    monkeypatch.setattr(mail.pollers, "_send_smtp_message", slow)
+    monkeypatch.setattr(connections, "open_smtp", slow)
     assert mail.poll()["sent"] == ["m1"]
     assert mail.sql("SELECT status, error FROM scheduled_emails") == [("sent", None)]
+
+
+def test_a_mail_server_that_hangs_holds_up_only_its_own_mail(mail):
+    server, other = mail.smtp(), SmtpServer()
+    server.gate = threading.Event()
+    mail.accounts.append({**mail.accounts[0], "id": "other", "is_default": False, "imap_host": "", **other.account})
+    mail.add("m1")
+    mail.add("m2", account_id="other")
+    try:
+        poll = threading.Thread(target=mail.poll)
+        poll.start()
+        assert other.receiving.wait(10) and server.receiving.wait(10)
+    finally:
+        server.gate.set()
+        poll.join()
+        other.close()
+    assert mail.sql("SELECT DISTINCT status FROM scheduled_emails") == [("sent",)]
 
 
 def test_connection_lost_after_the_message_is_not_a_failure(mail):

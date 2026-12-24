@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+import sqlite3
 import threading
 from contextlib import nullcontext
 from pathlib import Path
@@ -48,6 +49,25 @@ def install(monkeypatch, tmp_path, *rows) -> Path:
     opened.clear()
     connections.drop()
     return database
+
+
+def set_approval(monkeypatch, needed: bool) -> None:
+    """Whether mail that the agent sends waits for the user."""
+    from src import settings
+
+    real = settings.get_setting
+    monkeypatch.setattr(settings, "get_setting", lambda key, default=None: (
+        needed if key == "agent_email_confirm" else real(key, default)))
+
+
+def queue_row(database, entry_id: str, **fields) -> None:
+    """A message that is due, as an older version of Theseus wrote it."""
+    row = {"id": entry_id, "to_addr": "bob@example.com", "subject": "Subject", "body": "Body", "attachments": "[]",
+           "send_at": "2000-01-01T00:00:00", "created_at": "1999-12-31T00:00:00", "account_id": "acct",
+           "owner": "alice", **fields}
+    with sqlite3.connect(database) as db:
+        db.execute(f"INSERT INTO scheduled_emails ({', '.join(row)}) VALUES ({', '.join('?' * len(row))})",
+                   list(row.values()))
 
 
 def use_session(monkeypatch, session) -> None:

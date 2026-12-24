@@ -71,7 +71,6 @@ Note: this inventory was refreshed against current `dev` after `tests/test_resea
 - `tests/test_gallery_cli_preview.py`
 - `tests/test_logs_cli_resolve_nonstring.py`
 - `tests/test_mail_cli_read_empty_fetch.py`
-- `tests/test_mail_cli_recipients.py`
 - `tests/test_mcp_cli_env_serialize.py`
 - `tests/test_mcp_cli_json.py`
 - `tests/test_memory_cli_rows.py`

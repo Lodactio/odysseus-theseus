@@ -3,10 +3,12 @@
 import datetime
 import imaplib
 import ipaddress
+import json
 import os
 import smtplib
 import socket
 import ssl
+import sys
 import tempfile
 import threading
 from pathlib import Path
@@ -19,6 +21,7 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import NameOID
 
 from src import email_imap
+from src.mail.server import connections
 
 _tmp_data = Path(tempfile.mkdtemp(prefix="odysseus-email-tls-verify-"))
 os.environ.setdefault("DATA_DIR", str(_tmp_data))
@@ -270,9 +273,7 @@ def test_email_helpers_imap_rejects_untrusted_and_mismatched_certs(monkeypatch, 
 
 
 @pytest.mark.parametrize("mode", ["ssl", "starttls"])
-def test_email_helpers_smtp_rejects_untrusted_and_mismatched_certs(monkeypatch, cert_fixtures, mode):
-    from routes.email import email_helpers
-
+def test_smtp_rejects_untrusted_and_mismatched_certs(monkeypatch, cert_fixtures, mode):
     monkeypatch.setenv("EMAIL_ALLOW_PRIVATE_IPS", "true")
     monkeypatch.delenv("SSL_CERT_FILE", raising=False)
 
@@ -290,7 +291,7 @@ def test_email_helpers_smtp_rejects_untrusted_and_mismatched_certs(monkeypatch, 
     srv = _LocalMailServer("smtp", mode, ss_cert, ss_key)
     try:
         with pytest.raises(ssl.SSLCertVerificationError):
-            email_helpers._send_smtp_message(_cfg(srv.port), "a@example.com", ["b@example.com"], "Subject: t\r\n\r\nhi", timeout=5)
+            connections.open_smtp(_cfg(srv.port), 5).quit()
         assert srv.received_credentials == []
     finally:
         srv.close()
@@ -300,7 +301,7 @@ def test_email_helpers_smtp_rejects_untrusted_and_mismatched_certs(monkeypatch, 
     srv = _LocalMailServer("smtp", mode, cert, key)
     try:
         with pytest.raises(ssl.SSLCertVerificationError):
-            email_helpers._send_smtp_message(_cfg(srv.port), "a@example.com", ["b@example.com"], "Subject: t\r\n\r\nhi", timeout=5)
+            connections.open_smtp(_cfg(srv.port), 5).quit()
         assert srv.received_credentials == []
     finally:
         srv.close()
@@ -309,7 +310,7 @@ def test_email_helpers_smtp_rejects_untrusted_and_mismatched_certs(monkeypatch, 
     monkeypatch.setenv("SSL_CERT_FILE", ca)
     srv = _LocalMailServer("smtp", mode, cert, key)
     try:
-        email_helpers._send_smtp_message(_cfg(srv.port), "a@example.com", ["b@example.com"], "Subject: t\r\n\r\nhi", timeout=5)
+        connections.open_smtp(_cfg(srv.port), 5).quit()
         assert len(srv.received_credentials) == 1
     finally:
         srv.close()
@@ -340,7 +341,7 @@ def test_starttls_downgrade_fails_closed_without_sending_credentials(monkeypatch
             "owner": None,
         }
         with pytest.raises(smtplib.SMTPNotSupportedError):
-            email_helpers._send_smtp_message(cfg, "a@example.com", ["b@example.com"], "Subject: t\r\n\r\nhi", timeout=5)
+            connections.open_smtp(cfg, 5).quit()
         assert smtp_srv.received_credentials == []
     finally:
         smtp_srv.close()
@@ -386,7 +387,7 @@ def test_mcp_email_server_enforces_tls_verification(monkeypatch, cert_fixtures, 
             "account_name": "test",
         }
         with pytest.raises(ssl.SSLCertVerificationError):
-            mcp_email._smtp_connect(cfg=cfg)
+            connections.open_smtp(cfg)
         assert smtp_srv.received_credentials == []
     finally:
         smtp_srv.close()
@@ -425,7 +426,7 @@ def test_mcp_email_server_enforces_tls_verification(monkeypatch, cert_fixtures, 
             "smtp_password": "secret",
             "account_name": "test",
         }
-        conn = mcp_email._smtp_connect(cfg=cfg)
+        conn = connections.open_smtp(cfg)
         conn.quit()
         assert len(smtp_srv.received_credentials) == 1
     finally:
@@ -478,57 +479,38 @@ async def test_non_google_account_test_enforces_tls_verification(monkeypatch, ce
         smtp_srv.close()
 
 
-def test_odysseus_mail_cli_send_enforces_tls_verification(monkeypatch, cert_fixtures):
+def test_odysseus_mail_cli_send_enforces_tls_verification(monkeypatch, cert_fixtures, tmp_path, capsys):
     """SEC-6A CLI follow-up: scripts/odysseus-mail cmd_send must verify TLS
     certificates and hostnames before transmitting SMTP credentials."""
-    import importlib.machinery
-    import importlib.util
     import io
-    from types import SimpleNamespace
 
-    script_path = Path(__file__).resolve().parent.parent / "scripts" / "odysseus-mail"
-    loader = importlib.machinery.SourceFileLoader("odysseus_mail_cli_under_test", str(script_path))
-    spec = importlib.util.spec_from_loader(loader.name, loader)
-    assert spec is not None
-    cli_mod = importlib.util.module_from_spec(spec)
-    loader.exec_module(cli_mod)
+    from tests.helpers.cli_loader import load_script
+    from tests.helpers.mail_accounts import account_row, install
+
+    monkeypatch.setenv("AUTH_ENABLED", "false")
+    cli_mod = load_script("odysseus-mail")
+    account = account_row(owner=None, smtp_host="localhost", smtp_user="alice@example.com",
+                          smtp_password="cli-secret-password")
+    install(monkeypatch, tmp_path, account)
 
     ca_valid, cert_valid, key_valid = cert_fixtures["valid"]
     _, cert_ss, key_ss = cert_fixtures["self_signed"]
     ca_wrong, cert_wrong, key_wrong = cert_fixtures["mismatch"]
 
     def _run_send(port: int):
-        monkeypatch.setattr(cli_mod, "_get_email_config", lambda _acct=None, owner="": {
-            "account_name": "cli-test",
-            "smtp_host": "localhost",
-            "smtp_port": port,
-            "smtp_user": "alice@example.com",
-            "smtp_password": "cli-secret-password",
-            "from_address": "alice@example.com",
-        })
-        monkeypatch.setattr(cli_mod.sys, "stdin", io.StringIO("Hello from CLI"))
-        emitted = []
-        monkeypatch.setattr(cli_mod, "emit", lambda obj, _args: emitted.append(obj))
-        args = SimpleNamespace(
-            account=None,
-            owner=None,
-            to="bob@example.com",
-            cc="",
-            bcc="",
-            subject="TLS check",
-            allow_empty=False,
-            dry_run=False,
-            pretty=False,
-        )
-        cli_mod.cmd_send(args)
-        return emitted
+        account["smtp_port"] = port
+        monkeypatch.setattr(sys, "stdin", io.StringIO("Hello from CLI"))
+        monkeypatch.setattr(sys, "argv", ["odysseus-mail", "send", "--to", "bob@example.com", "--subject", "TLS check"])
+        cli_mod.run(cli_mod._build_parser())
+        return capsys.readouterr().out
 
     # 1. Self-signed untrusted certificate must be rejected before AUTH.
     monkeypatch.delenv("SSL_CERT_FILE", raising=False)
     ss_srv = _LocalMailServer("smtp", "ssl", cert_ss, key_ss)
     try:
-        with pytest.raises(ssl.SSLCertVerificationError):
+        with pytest.raises(SystemExit):
             _run_send(ss_srv.port)
+        assert "certificate verify failed" in capsys.readouterr().err
         assert ss_srv.received_credentials == []
     finally:
         ss_srv.close()
@@ -537,8 +519,9 @@ def test_odysseus_mail_cli_send_enforces_tls_verification(monkeypatch, cert_fixt
     monkeypatch.setenv("SSL_CERT_FILE", ca_wrong)
     wrong_srv = _LocalMailServer("smtp", "ssl", cert_wrong, key_wrong)
     try:
-        with pytest.raises(ssl.SSLCertVerificationError):
+        with pytest.raises(SystemExit):
             _run_send(wrong_srv.port)
+        assert "certificate verify failed" in capsys.readouterr().err
         assert wrong_srv.received_credentials == []
     finally:
         wrong_srv.close()
@@ -547,7 +530,7 @@ def test_odysseus_mail_cli_send_enforces_tls_verification(monkeypatch, cert_fixt
     monkeypatch.setenv("SSL_CERT_FILE", ca_valid)
     valid_srv = _LocalMailServer("smtp", "ssl", cert_valid, key_valid)
     try:
-        emitted = _run_send(valid_srv.port)
-        assert emitted == [{"ok": True, "from": "alice@example.com", "recipients": ["bob@example.com"]}]
+        printed = _run_send(valid_srv.port)
+        assert json.loads(printed) == {"ok": True, "from": "alice@example.com", "recipients": ["bob@example.com"]}
     finally:
         valid_srv.close()

@@ -6,7 +6,12 @@ _tmp_data = Path(tempfile.mkdtemp(prefix="odysseus-email-smtp-test-"))
 os.environ.setdefault("DATA_DIR", str(_tmp_data))
 os.environ.setdefault("DATABASE_URL", f"sqlite:///{_tmp_data / 'app.db'}")
 
-from routes.email_helpers import _send_smtp_message
+from src.mail.server.connections import open_smtp
+
+
+def _send_smtp_message(cfg, sender, recipients, message):
+    with open_smtp(cfg) as smtp:
+        smtp.sendmail(sender, recipients, message)
 
 
 class _FakeSMTP:

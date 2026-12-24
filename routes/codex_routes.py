@@ -13,7 +13,7 @@ from io import BytesIO
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, BackgroundTasks, Body, HTTPException, Request
+from fastapi import APIRouter, Body, HTTPException, Request
 from fastapi.responses import StreamingResponse
 
 from core.middleware import require_admin
@@ -486,7 +486,7 @@ def setup_codex_routes(
             req = SendEmailRequest(**body)
         except Exception as exc:
             raise HTTPException(400, f"Invalid send payload: {exc}")
-        return await email_send_endpoint(req=req, background_tasks=BackgroundTasks(), owner=owner)
+        return await email_send_endpoint(req=req, owner=owner, request=request)
 
     # ── Memory ────────────────────────────────────────────────────────────
 

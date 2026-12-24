@@ -18,7 +18,7 @@ from core.database import Base, EmailAccount
 from routes import email_helpers
 from src.secret_storage import encrypt
 from tests.helpers.fake_imap_server import FakeImapServer, simple_message
-from tests.helpers.mail_accounts import agent_call
+from tests.helpers.mail_accounts import agent_call, agent_tool, set_approval
 
 USER = "alice@example.com"
 
@@ -95,7 +95,7 @@ def google_account(monkeypatch, tmp_path):
     monkeypatch.setattr("core.database.SessionLocal", sessions)
     monkeypatch.setattr("src.constants.SCHEDULED_EMAILS_DB", str(tmp_path / "scheduled.db"))
     monkeypatch.setattr(es, "_fixture_email_enabled", lambda: False)
-    monkeypatch.setattr(es, "_read_agent_email_confirm_setting", lambda: False)
+    set_approval(monkeypatch, False)
     monkeypatch.setenv("EMAIL_ALLOW_PRIVATE_IPS", "true")
     monkeypatch.setenv("ODYSSEUS_MCP_EMAIL_OWNER", "alice")
     yield imap, smtp, store
@@ -115,11 +115,10 @@ def test_sends_mail_with_the_google_token_and_files_a_sent_copy(google_account):
     imap, smtp, _store = google_account
     imap.add_folder("[Gmail]/Sent Mail", flags=("\\Sent",))
 
-    result = es._send_email("bob@example.com", "Hello", "Hi Bob")
+    told = agent_tool("send_email", to="bob@example.com", subject="Hello", body="Hi Bob")
 
-    assert result["sent"] is True
+    assert told.startswith("Sent email")
     assert b"Hi Bob" in smtp.message
-    assert result["sent_folder"] == "[Gmail]/Sent Mail"
     assert len(imap.uids("[Gmail]/Sent Mail")) == 1
 
 
@@ -143,8 +142,7 @@ def test_unavailable_token_asks_to_reconnect_and_never_tries_a_password(google_a
 
     with pytest.raises(RuntimeError, match="Reconnect the account"):
         es._imap_connect()
-    with pytest.raises(RuntimeError, match="Reconnect the account"):
-        es._smtp_connect()
+    assert "reconnect the account" in agent_tool("send_email", to="bob@example.com", subject="s", body="b")
     assert imap.connections == 0
     assert smtp.commands == []
 

@@ -1571,7 +1571,7 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
         }
         # Settings that must be a JSON boolean (a string "false" would be truthy).
         _BOOL_KEYS = {
-            PAUSE_SETTING, "contacts_shared_book_for_users", "email_triage_combined",
+            PAUSE_SETTING, "agent_email_confirm", "contacts_shared_book_for_users", "email_triage_combined",
             "context_record_enabled", "context_record_full_text",
         }
         for key in DEFAULT_SETTINGS:

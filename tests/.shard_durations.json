@@ -19,7 +19,6 @@
     "tests/cli/test_logs_cli_resolve_nonstring.py": 0.002,
     "tests/cli/test_mail_cli_date_order.py": 0.026,
     "tests/cli/test_mail_cli_read_empty_fetch.py": 0.004,
-    "tests/cli/test_mail_cli_recipients.py": 0.007,
     "tests/cli/test_mcp_cli_env_serialize.py": 0.005,
     "tests/cli/test_mcp_cli_json.py": 0.004,
     "tests/cli/test_memory_cli_rows.py": 0.003,

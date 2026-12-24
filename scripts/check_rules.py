@@ -569,8 +569,8 @@ _MAIL_OPENERS = {
     "IMAP4", "IMAP4_SSL", "SMTP", "SMTP_SSL", "IMAPClient",
     "PolicyIMAP4", "PolicyIMAP4_SSL", "PolicySMTP", "PolicySMTP_SSL", "open_imap4",
     # The old helpers, and what the interface offers them until they are gone
-    "_open_imap_connection", "_imap_connect", "_imap_session", "_imap", "_smtp_connect", "_send_smtp_message",
-    "dial_imap", "open_imap", "open_smtp", "lease_session",
+    "_open_imap_connection", "_imap_connect", "_imap_session", "_imap",
+    "dial_imap", "open_imap", "lease_session",
 }
 _MAIL_WORDS = re.compile(r"mail\.server|mail import|\b(" + "|".join(sorted(_MAIL_OPENERS)) + r")\b")
 

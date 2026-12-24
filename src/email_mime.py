@@ -309,7 +309,10 @@ def envelope_recipients(*fields: str) -> list[str]:
     """Bare SMTP envelope addresses from To/Cc/Bcc strings, so a quoted
     ``"Smith, John" <john@corp.example>`` is one recipient. Stray commas
     around a field are ignored. Raises ``ValueError`` for a field that names
-    no readable address, rather than sending to only some of the recipients."""
+    no readable address, rather than sending to only some of the recipients.
+
+    A local mail server may know users without a domain, but not next to full
+    addresses: there it is part of an unquoted name (``Smith, John <...>``)."""
     out: list[str] = []
     for value in fields:
         text = clean_header_value(value).strip(", \t")
@@ -319,6 +322,11 @@ def envelope_recipients(*fields: str) -> list[str]:
         if not found:
             raise ValueError(f"No valid email address in recipients: {text}")
         out.extend(found)
+    if any("@" in address for address in out):
+        for address in out:
+            if "@" not in address:
+                raise ValueError(f"\"{address}\" is not a complete email address. If it is part of a name with a "
+                                 "comma, put the name in quotes: \"Smith, John\" <john@example.com>")
     return out
 
 

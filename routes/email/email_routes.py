@@ -22,7 +22,6 @@ import email.utils
 import json
 import re
 import html
-import imaplib
 import io
 import tempfile
 import zipfile
@@ -35,7 +34,7 @@ from pathlib import Path
 from email.message import EmailMessage
 from email import policy as email_policy
 
-from fastapi import APIRouter, Query, UploadFile, File, BackgroundTasks, HTTPException, Depends, Request, Response
+from fastapi import APIRouter, Query, UploadFile, File, HTTPException, Depends, Request, Response
 from fastapi.responses import FileResponse, StreamingResponse
 from src.llm_timeouts import background_llm_timeout, first_candidate_url
 from src.constants import DATA_DIR
@@ -44,13 +43,9 @@ from src import shutdown as _shutdown
 from src.llm_core import llm_call_async
 from src.email_action_prompts import style_messages, translation_messages
 from src.email_reply_stream import email_reply_temperature
-from src.email_mime import (
-    build_outbound as _mime_build_outbound,
-    message_id_for as _mime_message_id_for,
-    write_attachment,
-)
-from src import email_imap as _email_imap
+from src.email_mime import write_attachment
 from src.fixture_email import one_writer as _one_fixture_writer
+from src.execution.caller import Caller
 from src.execution.errors import ErrorCode, ExecutionError
 from src.mail import interface as mail
 from src.mail import contract
@@ -63,6 +58,7 @@ from src.email_limits import (
     UNSUBSCRIBE_MAX_LIMIT as _UNSUBSCRIBE_MAX_LIMIT,
     UNSUBSCRIBE_MAX_SCAN as _UNSUBSCRIBE_MAX_SCAN,
 )
+from src.mail_attachment_paths import compose_upload_path
 from src.upload_limits import read_upload_limited, EMAIL_COMPOSE_UPLOAD_MAX_BYTES
 
 from .email_helpers import (
@@ -70,11 +66,9 @@ from .email_helpers import (
     require_email_browser_session, require_email_browser_session_owner,
     require_email_read, require_email_draft, require_email_send,
     _assert_owns_account,
-    _confine_compose_upload_path, _compose_upload_attachments, _cleanup_compose_uploads,
-    _load_settings, _save_settings, _get_email_config, _find_uid_by_message_id,
-    _send_smtp_message,
+    _load_settings, _save_settings, _get_email_config,
     mail_caller, mail_http_error,
-    _imap, _decode_header, _detect_sent_folder, _detect_drafts_folder,
+    _imap, _decode_header, _detect_sent_folder,
     _extract_attachment_text, _list_attachments_from_msg, _extract_text,
     _fetch_sender_thread_context, _pre_retrieve_context,
     _build_email_reply_messages,
@@ -90,7 +84,6 @@ from .email_pollers import _start_poller
 
 logger = logging.getLogger(__name__)
 
-ODYSSEUS_MAIL_ORIGIN = "odysseus-ui"
 EMAIL_READ_ATTACHMENT_VERSION = 2
 
 
@@ -914,62 +907,6 @@ def _attachment_error(what: str, exc: Exception) -> str:
     return exc.message if detail == contract.ATTACHMENT_NOT_FOUND else "Mail operation failed"
 
 
-_smtp_ready = mail.can_send
-
-
-def _resolve_send_config(account_id: str | None = None, owner: str = "") -> dict:
-    """Settings of the account to send from: the named one, or the first of
-    the owner's accounts that can send."""
-    try:
-        return mail.send_config(owner, account_id,
-                                config=lambda user, account: _get_email_config(account, owner=user))
-    except ExecutionError as exc:
-        raise ValueError(exc.message) from exc
-
-
-def _mark_original_answered(owner: str, account_id: str | None, folder: str, uid: str, message_id: str,
-                            sent_folder: str) -> None:
-    """Mark the message that was replied to as answered, so that it leaves the
-    "undone" filters. Never raises: the reply has been sent."""
-    def mark(ref: contract.MessageRef, where: str) -> bool:
-        return bool(mail.set_flag_now(app_caller(owner), [ref], contract.ANSWERED, True, where, account_id).done)
-
-    if uid:
-        try:
-            if mark(contract.MessageRef(uid), folder):
-                _clear_done_response_tags(owner, account_id, folder, uid)
-            else:
-                logger.warning("The message that was replied to was not marked as answered in %s", folder)
-        except Exception as exc:
-            logger.warning("The message that was replied to was not marked as answered: %s", exc)
-    if not message_id:
-        return
-    for where in dict.fromkeys(("INBOX", sent_folder, "Sent", "[Gmail]/Sent Mail", "Archive", "All Mail",
-                                "[Gmail]/All Mail")):
-        try:
-            if mark(contract.MessageRef(message_id=message_id), where):
-                return
-        except ExecutionError as exc:
-            if exc.detail != contract.FOLDER_MISSING:
-                logger.warning("The original of a reply was not looked for in %s: %s", where, exc)
-            if exc.code in {ErrorCode.PROVIDER_UNREACHABLE, ErrorCode.TIMED_OUT, ErrorCode.NEEDS_SIGN_IN}:
-                return
-        except Exception as exc:
-            logger.warning("The original of a reply was not looked for in %s: %s", where, exc)
-            return
-
-
-def _remove_draft(owner: str, account_id: str | None, folder: str, uid: str) -> None:
-    """Delete a draft that was sent or saved again. Never raises."""
-    try:
-        removed = mail.delete_now(app_caller(owner), contract.refs([uid]), folder, account_id, permanent=True).done
-        problem = "" if removed else "it was not deleted"
-    except Exception as exc:
-        problem = str(exc)
-    if problem:
-        logger.warning("An old draft in %s was not removed: %s", folder, problem)
-
-
 def _refused_change(exc: ExecutionError) -> str:
     """Why nothing was changed. The provider's own words stay in the log."""
     return exc.message if exc.detail else "Mail operation failed"
@@ -1000,49 +937,28 @@ def _removed_uids(result: contract.ChangeResult) -> tuple[list[str], list[str], 
     return list(result.done), [item.uid for item in result.failed] + unknown, unknown
 
 
-def _apply_odysseus_headers(msg, kind: str | None = None, ref_id: str | None = None):
-    msg["X-Odysseus-Origin"] = ODYSSEUS_MAIL_ORIGIN
-    if kind:
-        msg["X-Odysseus-Kind"] = re.sub(r"[^A-Za-z0-9_.-]", "-", kind)[:64]
-    if ref_id:
-        msg["X-Odysseus-Ref"] = re.sub(r"[^A-Za-z0-9_.:-]", "-", ref_id)[:128]
+def _outgoing(req: SendEmailRequest, *, kind: str = "", draft: bool = False) -> contract.OutgoingMessage:
+    """The message that a compose window sent. Its HTML is cleaned, or made
+    from the Markdown text, which is escaped first: a pasted ``<script>``
+    never reaches a recipient as such."""
+    body_html = _sanitize_email_html(req.body_html) if req.body_html else None
+    answers = contract.MessageRef((req.source_uid or "").strip(), (req.in_reply_to or "").strip())
+    return contract.OutgoingMessage(
+        to=req.to or "", cc=req.cc or "", bcc=req.bcc or "", subject=req.subject, body=req.body,
+        # A draft of plain text stays one, so that it opens as it was.
+        body_html=body_html or (None if draft else _md_to_email_html(req.body)),
+        in_reply_to=req.in_reply_to or "", references=req.references or "",
+        attachments=tuple(req.attachments or ()), kind=req.odysseus_kind or kind,
+        answers=answers if answers.uid or answers.message_id else None,
+        answers_folder=(req.source_folder or "").strip() or "INBOX",
+        draft_uid=(req.draft_uid or "").strip(), draft_folder=(req.draft_folder or "").strip())
 
 
-def _normalize_addr_field(field: str) -> str:
-    """Strip the malformed-but-common trailing/leading commas and stray
-    whitespace from a To/Cc/Bcc string before it lands in the MIME header
-    or the SMTP envelope. Users often paste a single address with a
-    trailing comma, which most MTAs reject as a syntax error. Collapse
-    any run of separator junk between addresses too."""
-    if not field:
-        return field
-    # Split on commas, drop empty tokens, rejoin with a single ', '.
-    parts = [p.strip() for p in field.split(",")]
-    parts = [p for p in parts if p]
-    return ", ".join(parts)
-
-
-def _record_sent_recipients(owner: str, *fields: str) -> None:
-    """Remember who the owner mailed, for compose autocomplete. Never raises."""
-    try:
-        from src.contact_usage import record_recipients
-        record_recipients(owner, *fields)
-    except Exception as exc:
-        logger.warning("Recording sent recipients failed: %s", exc)
-
-
-def _envelope_recipients(*fields: str) -> list:
-    """Extract bare SMTP envelope addresses from one or more To/Cc/Bcc header
-    strings. A naive `field.split(",")` corrupts display names that contain a
-    comma (e.g. `"Smith, John" <john@corp.com>`, the canonical Outlook form):
-    it splits into `"Smith` and `John" <john@corp.com>`, breaking delivery.
-    email.utils.getaddresses parses the address grammar correctly."""
-    out = []
-    for _name, addr in email.utils.getaddresses([f for f in fields if f]):
-        addr = (addr or "").strip()
-        if addr:
-            out.append(addr)
-    return out
+def _refused_send(exc: Exception) -> str:
+    """Why a message was not taken for sending."""
+    if isinstance(exc, ExecutionError) and exc.code == ErrorCode.INVALID_REQUEST:
+        return exc.message
+    return "Mail operation failed"
 
 
 _MD_LINK_URL_RE = re.compile(r"\((https?://)[^)\s]*")
@@ -1619,9 +1535,7 @@ def setup_email_routes():
             freshness = contract.SAVED_ONLY
         elif refresh:
             freshness = contract.ASK_PROVIDER
-            mail.forget_lists(account_id, folder)
-            # A connection with the folder already open may be behind the server.
-            mail.drop_sessions(account_id, owner)
+            mail.start_afresh(mail_caller(request, owner), folder, account_id)
         else:
             freshness = contract.RECENT_IS_FINE
         if freshness != contract.SAVED_ONLY:
@@ -1932,8 +1846,8 @@ def setup_email_routes():
             return {"success": False, "error": "Mail operation failed", "candidates": []}
 
     @router.post("/unsubscribe/execute")
-    @on_mail_thread
-    def execute_unsubscribe(data: dict, owner: str = Depends(require_email_browser_session)):
+    async def execute_unsubscribe(data: dict, owner: str = Depends(require_email_browser_session),
+                                  request: Request = None):
         """Execute an approved unsubscribe action.
 
         First implementation supports mailto List-Unsubscribe only. The message
@@ -1948,19 +1862,22 @@ def setup_email_routes():
             raise HTTPException(400, "Missing uid")
         if account_id:
             _assert_owns_account(account_id, owner)
-        try:
+        caller = mail_caller(request, owner)
+
+        def find_candidate():
             with _imap(account_id, owner=owner) as conn:
                 if conn.try_select(folder, readonly=True) is None:
-                    return {"success": False, "error": f"Folder not found: {folder}"}
+                    return f"Folder not found: {folder}", None
                 header_data = _fetch_uids(conn, [uid], ["UID", "RFC822.HEADER"])
             if not header_data:
-                return {"success": False, "error": "Email not found"}
-            raw_header = b""
-            for data in header_data.values():
-                raw_header = _fetch_item(data, b"RFC822.HEADER") or b""
-                break
-            msg = email_mod.message_from_bytes(raw_header)
-            candidate = _email_unsubscribe_candidate_from_msg(msg, uid, folder)
+                return "Email not found", None
+            raw_header = _fetch_item(next(iter(header_data.values())), b"RFC822.HEADER") or b""
+            return "", _email_unsubscribe_candidate_from_msg(email_mod.message_from_bytes(raw_header), uid, folder)
+
+        try:
+            problem, candidate = await _on_mail_thread(owner, account_id, find_candidate)
+            if problem:
+                return {"success": False, "error": problem}
             if not candidate:
                 return {"success": False, "error": "No unsubscribe header found for this email"}
             methods = [m for m in (candidate.get("methods") or []) if m.get("kind") == "mailto" and m.get("executable")]
@@ -1970,52 +1887,46 @@ def setup_email_routes():
             target = str(method.get("target") or "").strip()
             if not target or "\r" in target or "\n" in target:
                 return {"success": False, "error": "Invalid unsubscribe address"}
-            cfg = _resolve_send_config(account_id, owner=owner)
-            subject = str(method.get("subject") or "unsubscribe")[:200]
-            body = str(method.get("body") or "unsubscribe")[:1000]
-            # Same builder and Message-ID domain as /send: structured address
-            # headers, a CR/LF-safe subject, and the sender's own domain.
-            msg_out = _mime_build_outbound(
-                from_header=(cfg.get("display_name") or "", cfg["from_address"]),
-                to=target,
-                subject=subject,
-                date=email.utils.formatdate(localtime=False),
-                text=body or "unsubscribe",
-            )
-            msg_out["Message-ID"] = _mime_message_id_for(cfg["from_address"])
-            _apply_odysseus_headers(msg_out, "unsubscribe", uid)
-            _send_smtp_message(cfg, cfg["from_address"], [target], msg_out.as_string())
-            moved = False
-            deleted = False
-            delete_error = ""
-            # A successful unsubscribe should not be rediscovered on the next
-            # scan. The message is never deleted for good here.
-            refs = contract.refs([uid])
-            try:
-                if move_to_spam:
-                    moved = bool(mail.move_now(app_caller(owner), refs, "Junk", folder, account_id).done)
-                else:
-                    deleted = bool(mail.delete_now(app_caller(owner), refs, folder, account_id).done)
-            except Exception as exc:
-                logger.debug("unsubscribe cleanup skipped uid=%s: %s", uid, exc, exc_info=True)
-            if not move_to_spam and not deleted:
-                delete_error = "Email was unsubscribed but could not be moved to Trash"
-            return {
-                "success": True,
-                "method": method,
-                "candidate": candidate,
-                "moved_to_spam": moved,
-                "deleted": deleted,
-                **({"delete_error": delete_error} if delete_error else {}),
-            }
-        except ValueError as e:
-            from core.log_safety import sanitize_log_text
-            logger.warning("unsubscribe execute rejected uid=%s (%s): %s", sanitize_log_text(uid), type(e).__name__, sanitize_log_text(e))
-            return {"success": False, "error": "Invalid unsubscribe request"}
+            result = await mail.send(caller, contract.OutgoingMessage(
+                to=target, subject=str(method.get("subject") or "unsubscribe")[:200],
+                body=str(method.get("body") or "unsubscribe")[:1000], kind="unsubscribe", ref=uid, save_copy=False,
+            ), account_id)
+            if result.status == contract.HELD:
+                return {"success": True, "pending": True, "method": method, "candidate": candidate,
+                        "moved_to_spam": False, "deleted": False}
+            if not result.is_sent:
+                logger.warning("The unsubscribe message was not sent: %s", result.error)
+                if result.status == contract.UNKNOWN:
+                    return {"success": False, "error": result.error, "outcome_unknown": True}
+                return {"success": False, "error": "Mail operation failed"}
+        except ExecutionError as e:
+            logger.warning("The unsubscribe message was refused: %s", e)
+            return {"success": False, "error": _refused_send(e)}
         except Exception as e:
             from core.log_safety import sanitize_log_text
             logger.error("unsubscribe execute failed uid=%s (%s): %s", sanitize_log_text(uid), type(e).__name__, sanitize_log_text(e))
             return {"success": False, "error": "Mail operation failed"}
+        done = False
+        # A successful unsubscribe should not be rediscovered on the next
+        # scan. The message is never deleted for good here.
+        refs = contract.refs([uid])
+        try:
+            if move_to_spam:
+                done = bool((await mail.move_messages(caller, refs, "Junk", folder, account_id)).done)
+            else:
+                done = bool((await mail.delete_messages(caller, refs, folder, account_id)).done)
+        except Exception as exc:
+            logger.warning("An unsubscribed message was left where it was: %s", exc)
+        answer = {
+            "success": True,
+            "method": method,
+            "candidate": candidate,
+            "moved_to_spam": done and move_to_spam,
+            "deleted": done and not move_to_spam,
+        }
+        if not move_to_spam and not done:
+            answer["delete_error"] = "Email was unsubscribed but could not be moved to Trash"
+        return answer
 
     @router.post("/unsubscribe/cleanup")
     @on_mail_thread
@@ -3526,7 +3437,7 @@ def setup_email_routes():
     async def delete_compose_upload(token: str, owner: str = Depends(require_email_browser_session)):
         """Delete a staged compose upload."""
         try:
-            filepath = _confine_compose_upload_path(token)
+            filepath = compose_upload_path(token)
             if filepath is not None and filepath.is_file():
                 filepath.unlink()
             return {"success": True}
@@ -3534,247 +3445,102 @@ def setup_email_routes():
             logger.error(f"delete_compose_upload {token!r} failed: {e}")
             return {"success": False, "error": "Mail operation failed"}
 
-    async def _send_email_sync(
-        to, cc, bcc, subject, body, in_reply_to, references, attachments,
-        account_id=None, owner="", odysseus_kind=None, odysseus_ref=None,
-    ):
-        """Shared send logic used by both /send and scheduled delivery.
-
-        SECURITY: callers MUST pass `owner` (the authed user) so the config
-        lookup is scoped — otherwise the fallback picks whichever account
-        happens to be is_default globally and the message ships through
-        someone else's SMTP creds + From-address.
-        """
-        cfg = _resolve_send_config(account_id, owner=owner)
-        to = _normalize_addr_field(to or "")
-        cc = _normalize_addr_field(cc or "")
-        bcc = _normalize_addr_field(bcc or "")
-        outer = _mime_build_outbound(
-            from_header=(cfg.get("display_name") or "", cfg["from_address"]),
-            to=to,
-            cc=cc,
-            subject=subject or "",
-            date=datetime.utcnow().strftime("%a, %d %b %Y %H:%M:%S +0000"),
-            text=body or "",
-            html_body=_md_to_email_html(body or ""),
-            attachments=_compose_upload_attachments(attachments),
-        )
-        _apply_odysseus_headers(outer, odysseus_kind or "scheduled", odysseus_ref)
-        if in_reply_to:
-            outer["In-Reply-To"] = in_reply_to
-        if references:
-            outer["References"] = references
-
-        recipients = _envelope_recipients(to, cc, bcc)
-
-        _send_smtp_message(cfg, cfg["from_address"], recipients, outer.as_string())
-        _record_sent_recipients(owner, to, cc, bcc)
-
-        _cleanup_compose_uploads(attachments)
-
     @router.post("/schedule")
-    async def schedule_email(req: dict, owner: str = Depends(require_email_send)):
+    async def schedule_email(req: dict, owner: str = Depends(require_email_send), request: Request = None):
         """Schedule an email to be sent at a specific time. ISO8601 UTC."""
-        import sqlite3
-        import uuid as _uuid
+        send_at = req.get("send_at")
+        if not send_at:
+            return {"success": False, "error": "send_at required (ISO8601 UTC)"}
+        # Body-based account_id — dep can't see it, check here.
+        if req.get("account_id"):
+            _assert_owns_account(req["account_id"], owner)
         try:
-            send_at = req.get("send_at")
-            if not send_at:
-                return {"success": False, "error": "send_at required (ISO8601 UTC)"}
-            # Body-based account_id — dep can't see it, check here.
-            _acct = req.get("account_id")
-            if _acct:
-                _assert_owns_account(_acct, owner)
-            # Validate parseable + reject past times (the poller fires
-            # anything in the past immediately on the next tick — a
-            # 1970-dated schedule would deliver right now).
-            from datetime import datetime as _dt, timezone as _tz
-            try:
-                parsed_at = _dt.fromisoformat(send_at.replace("Z", "+00:00"))
-            except ValueError:
-                return {"success": False, "error": "send_at must be ISO8601"}
-            now_utc = _dt.now(_tz.utc) if parsed_at.tzinfo else _dt.utcnow()
-            # Tiny 30s grace so a user clicking Send right at the chosen
-            # minute doesn't trip the past-time guard.
-            if parsed_at < now_utc:
-                return {"success": False, "error": "send_at must be in the future"}
-            # Normalize to naive UTC before storing: the poller selects due
-            # rows with a lexicographic string compare against a naive
-            # datetime.utcnow().isoformat(), so storing the raw client string
-            # makes "+02:00" schedules fire hours late, negative offsets fire
-            # hours early, and a "Z" suffix compares after the fractional
-            # seconds of the poller timestamp.
-            if parsed_at.tzinfo:
-                parsed_at = parsed_at.astimezone(_tz.utc).replace(tzinfo=None)
-            send_at = parsed_at.isoformat()
-
-            sid = _uuid.uuid4().hex[:16]
-            conn = sqlite3.connect(SCHEDULED_DB)
-            conn.execute("""
-                INSERT INTO scheduled_emails
-                (id, to_addr, cc, bcc, subject, body, in_reply_to, references_hdr, attachments, send_at, created_at, status, account_id, odysseus_kind, owner)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)
-            """, (
-                sid,
-                req.get("to", ""),
-                req.get("cc") or None,
-                req.get("bcc") or None,
-                req.get("subject") or "",
-                req.get("body") or "",
-                req.get("in_reply_to") or None,
-                req.get("references") or None,
-                json.dumps(req.get("attachments") or []),
-                send_at,
-                datetime.utcnow().isoformat(),
-                req.get("account_id") or None,
-                req.get("odysseus_kind") or "scheduled",
-                owner or "",
-            ))
-            conn.commit()
-            conn.close()
-            logger.info(f"Scheduled email {sid} for {send_at}")
-            return {"success": True, "id": sid, "send_at": send_at}
+            parsed_at = datetime.fromisoformat(send_at.replace("Z", "+00:00"))
+        except ValueError:
+            return {"success": False, "error": "send_at must be ISO8601"}
+        if parsed_at.tzinfo is None:
+            parsed_at = parsed_at.replace(tzinfo=timezone.utc)
+        # Anything in the past would be sent by the next pass over the queue.
+        if parsed_at < datetime.now(timezone.utc):
+            return {"success": False, "error": "send_at must be in the future"}
+        try:
+            wanted = SendEmailRequest(**{
+                **{name: req[name] for name in SendEmailRequest.model_fields if req.get(name) is not None},
+                "to": req.get("to") or "", "subject": req.get("subject") or "", "body": req.get("body") or ""})
+            result = await mail.send(mail_caller(request, owner), _outgoing(wanted, kind="scheduled"),
+                                     wanted.account_id or None, send_key=wanted.send_key or "", at=parsed_at)
         except Exception as e:
             logger.error(f"Failed to schedule email: {e}")
-            return {"success": False, "error": "Mail operation failed"}
+            return {"success": False, "error": _refused_send(e)}
+        logger.info(f"Scheduled email {result.id} for {result.send_at}")
+        return {"success": True, "id": result.id, "send_at": result.send_at}
 
     @router.get("/scheduled")
-    async def list_scheduled(owner: str = Depends(require_email_read)):
+    async def list_scheduled(owner: str = Depends(require_email_read), request: Request = None):
         """List scheduled emails that are waiting, being sent, or need attention."""
-        import sqlite3
         try:
-            conn = sqlite3.connect(SCHEDULED_DB)
-            rows = conn.execute("""
-                SELECT id, to_addr, cc, subject, send_at, created_at, status, error
-                FROM scheduled_emails
-                WHERE status IN ('pending', 'sending', 'failed', 'unknown') AND owner = ?
-                ORDER BY send_at ASC
-            """, (owner or "",)).fetchall()
-            conn.close()
-            return {"scheduled": [
-                {
-                    "id": r[0], "to": r[1], "cc": r[2], "subject": r[3],
-                    "send_at": r[4], "created_at": r[5], "status": r[6], "error": r[7],
-                } for r in rows
-            ]}
+            items = await _asyncio.to_thread(mail.list_outbox, mail_caller(request, owner))
         except Exception as e:
             logger.error(f"list_scheduled failed: {e}")
             return {"scheduled": [], "error": "Mail operation failed"}
+        return {"scheduled": [
+            {
+                "id": item.id, "to": item.to, "cc": item.cc or None, "subject": item.subject,
+                "send_at": item.send_at, "created_at": item.created_at, "status": item.status,
+                "error": item.error or None,
+            } for item in items
+        ]}
+
+    async def _on_outbox(change, caller: Caller, sid: str, gone: str) -> dict:
+        try:
+            done = await _asyncio.to_thread(change, caller, sid)
+        except ExecutionError as e:
+            raise mail_http_error(e) from e
+        except Exception as e:
+            logger.error(f"{change.__name__} {sid!r} failed: {e}")
+            return {"success": False, "error": "Mail operation failed"}
+        return {"success": True} if done else {"success": False, "error": gone}
+
+    _NOT_SCHEDULED = "The message is already being sent or no longer scheduled"
+    _NOT_HELD = "Draft not found or already handled"
 
     @router.delete("/scheduled/{sid}")
-    async def cancel_scheduled(sid: str, owner: str = Depends(require_email_send)):
+    async def cancel_scheduled(sid: str, owner: str = Depends(require_email_send), request: Request = None):
         """Cancel a scheduled email, or remove one that was not sent."""
-        import sqlite3
-        try:
-            conn = sqlite3.connect(SCHEDULED_DB)
-            cur = conn.execute(
-                "DELETE FROM scheduled_emails "
-                "WHERE id = ? AND status IN ('pending', 'failed', 'unknown') AND owner = ?",
-                (sid, owner or ""),
-            )
-            conn.commit()
-            affected = cur.rowcount
-            conn.close()
-            if not affected:
-                return {"success": False, "error": "The message is already being sent or no longer scheduled"}
-            return {"success": True}
-        except Exception as e:
-            logger.error(f"cancel_scheduled {sid!r} failed: {e}")
-            return {"success": False, "error": "Mail operation failed"}
+        return await _on_outbox(mail.cancel_message, mail_caller(request, owner), sid, _NOT_SCHEDULED)
 
     @router.post("/scheduled/{sid}/send-again")
-    async def send_scheduled_again(sid: str, owner: str = Depends(require_email_send)):
+    async def send_scheduled_again(sid: str, owner: str = Depends(require_email_send), request: Request = None):
         """Queue a message that failed, or whose delivery is not known, for
         the next poll. Only ever done at the user's request."""
-        import sqlite3
-        try:
-            conn = sqlite3.connect(SCHEDULED_DB)
-            cur = conn.execute(
-                """UPDATE scheduled_emails
-                   SET status = 'pending', send_at = ?, error = NULL, claimed_at = NULL
-                   WHERE id = ? AND status IN ('failed', 'unknown') AND owner = ?""",
-                (datetime.utcnow().isoformat(), sid, owner or ""),
-            )
-            conn.commit()
-            affected = cur.rowcount
-            conn.close()
-            if not affected:
-                return {"success": False, "error": "The message is already being sent or no longer scheduled"}
-            return {"success": True}
-        except Exception as e:
-            logger.error(f"send_scheduled_again {sid!r} failed: {e}")
-            return {"success": False, "error": "Mail operation failed"}
+        return await _on_outbox(mail.send_again, mail_caller(request, owner), sid, _NOT_SCHEDULED)
 
     # ── Agent send-confirm: list/approve/cancel ──────────────────────────
-    # When `agent_email_confirm` is on, the MCP send_email tool drops the
-    # composed email into scheduled_emails with status='agent_draft' (a
-    # far-future send_at so the poller never picks it up). These endpoints
-    # let the chat UI surface them for the user and either approve (flip
-    # to status='pending' with send_at=now so the poller delivers it) or
-    # cancel (status='cancelled').
+    # With `agent_email_confirm` on, what an agent sends waits in the outbox
+    # until a signed-in person approves it here, or discards it.
     @router.get("/pending")
-    async def list_pending_agent_drafts(owner: str = Depends(require_email_read)):
-        import sqlite3
+    async def list_pending_agent_drafts(owner: str = Depends(require_email_read), request: Request = None):
         try:
-            conn = sqlite3.connect(SCHEDULED_DB)
-            conn.row_factory = sqlite3.Row
-            rows = conn.execute(
-                """SELECT id, to_addr, subject, body, created_at, account_id
-                   FROM scheduled_emails
-                   WHERE status = 'agent_draft' AND owner = ?
-                   ORDER BY created_at DESC""",
-                (owner or "",),
-            ).fetchall()
-            conn.close()
-            return {"pending": [dict(r) for r in rows]}
+            items = await _asyncio.to_thread(mail.list_held, mail_caller(request, owner))
         except Exception as e:
             logger.error(f"list_pending_agent_drafts failed: {e}")
             return {"pending": [], "error": "Mail operation failed"}
+        return {"pending": [
+            {
+                "id": item.id, "to_addr": item.to, "subject": item.subject, "body": item.body,
+                "created_at": item.created_at, "account_id": item.account_id,
+            } for item in items
+        ]}
 
     @router.post("/pending/{sid}/approve")
-    async def approve_agent_draft(sid: str, owner: str = Depends(require_email_browser_session)):
-        """Approve a draft staged by the agent: flip status → pending and
-        backdate send_at so the scheduled-send poller picks it up
-        immediately."""
-        import sqlite3
-        try:
-            conn = sqlite3.connect(SCHEDULED_DB)
-            cur = conn.execute(
-                """UPDATE scheduled_emails
-                   SET status = 'pending', send_at = ?
-                   WHERE id = ? AND status = 'agent_draft' AND owner = ?""",
-                (datetime.utcnow().isoformat(), sid, owner or ""),
-            )
-            conn.commit()
-            affected = cur.rowcount
-            conn.close()
-            if not affected:
-                return {"success": False, "error": "Draft not found or already handled"}
-            return {"success": True}
-        except Exception as e:
-            logger.error(f"approve_agent_draft {sid!r} failed: {e}")
-            return {"success": False, "error": "Mail operation failed"}
+    async def approve_agent_draft(sid: str, owner: str = Depends(require_email_browser_session), request: Request = None):
+        """Let a message written by the agent go out with the next poll."""
+        return await _on_outbox(mail.approve, mail_caller(request, owner), sid, _NOT_HELD)
 
     @router.delete("/pending/{sid}")
-    async def cancel_agent_draft(sid: str, owner: str = Depends(require_email_draft)):
+    async def cancel_agent_draft(sid: str, owner: str = Depends(require_email_draft), request: Request = None):
         """Discard a draft the agent staged for approval."""
-        import sqlite3
-        try:
-            conn = sqlite3.connect(SCHEDULED_DB)
-            cur = conn.execute(
-                """UPDATE scheduled_emails SET status = 'cancelled'
-                   WHERE id = ? AND status = 'agent_draft' AND owner = ?""",
-                (sid, owner or ""),
-            )
-            conn.commit()
-            affected = cur.rowcount
-            conn.close()
-            if not affected:
-                return {"success": False, "error": "Draft not found or already handled"}
-            return {"success": True}
-        except Exception as e:
-            logger.error(f"cancel_agent_draft {sid!r} failed: {e}")
-            return {"success": False, "error": "Mail operation failed"}
+        return await _on_outbox(mail.discard_held, mail_caller(request, owner), sid, _NOT_HELD)
 
     @router.get("/resolve-contact")
     async def resolve_contact(name: str = Query(..., description="Name to search for"), owner: str = Depends(require_email_read), request: Request = None):
@@ -3788,227 +3554,53 @@ def setup_email_routes():
         return {"contacts": [{"email": person.address, "name": person.name} for person in found], "query": name}
 
     @router.post("/send")
-    async def send_email(req: SendEmailRequest, background_tasks: BackgroundTasks, owner: str = Depends(require_email_send)):
-        """Queue an email for SMTP delivery. Returns immediately; send runs in background.
+    async def send_email(req: SendEmailRequest, owner: str = Depends(require_email_send), request: Request = None):
+        """Send an email. With ``wait_for_delivery`` the answer is the outcome;
+        otherwise the message is queued and goes out in the background.
 
         Uses req.account_id to pick the sending account (falls back to default)."""
         # Body-based account_id — dep can't see it, check here.
         if req.account_id:
             _assert_owns_account(req.account_id, owner)
-
         try:
-            cfg = _resolve_send_config(req.account_id, owner=owner)
+            result = await mail.send(mail_caller(request, owner), _outgoing(req), req.account_id or None,
+                                     send_key=req.send_key or "", wait=req.wait_for_delivery)
         except Exception as e:
-            logger.warning(f"No SMTP-capable account resolved: {e}")
-            return {"success": False, "error": "No SMTP-capable email account configured"}
-
-        # Use 'mixed' if we have attachments, 'alternative' otherwise
-        has_attachments = bool(req.attachments)
-        logger.info(
-            "Sending email account=%s from=%s via=%s to=%s: subject=%r, attachments=%s",
-            cfg.get("account_id") or req.account_id or "default",
-            cfg.get("from_address") or cfg.get("smtp_user") or "",
-            cfg.get("smtp_host") or "",
-            req.to,
-            req.subject,
-            req.attachments,
-        )
-        req.to = _normalize_addr_field(req.to or "")
-        req.cc = _normalize_addr_field(req.cc or "")
-        req.bcc = _normalize_addr_field(req.bcc or "")
-        # Plain + HTML body. Escape user content so a `<script>` or
-        # `<img onerror=...>` paste in compose doesn't end up as live HTML
-        # in the recipient's MUA. HTML part: prefer the WYSIWYG composer's
-        # HTML (sanitized via allowlist); otherwise render the markdown body.
-        # Both routes escape untrusted text, so neither can introduce live
-        # script/handlers.
-        _html_part = (_sanitize_email_html(req.body_html) if req.body_html else None) \
-            or _md_to_email_html(req.body)
-        outer = _mime_build_outbound(
-            from_header=(cfg.get("display_name") or "", cfg["from_address"]),
-            to=req.to,
-            cc=req.cc,
-            subject=req.subject,
-            date=datetime.utcnow().strftime("%a, %d %b %Y %H:%M:%S +0000"),
-            text=req.body,
-            html_body=_html_part,
-            attachments=_compose_upload_attachments(req.attachments) if has_attachments else (),
-        )
-        # Use a real domain in the Message-ID: some receiving providers accept
-        # SMTP delivery but silently discard local-only domains.
-        outer["Message-ID"] = _mime_message_id_for(cfg.get("from_address") or "")
-
-        if req.in_reply_to:
-            outer["In-Reply-To"] = req.in_reply_to
-        if req.references:
-            outer["References"] = req.references
-        if req.odysseus_kind:
-            _apply_odysseus_headers(outer, req.odysseus_kind)
-
-        # Build recipient list (parse the address grammar so display names with
-        # commas don't get split into broken envelope addresses)
-        recipients = _envelope_recipients(req.to, req.cc, req.bcc)
-
-        # Serialize what the background task needs so the request object can be GC'd
-        outer_bytes = outer.as_bytes()
-        outer_str = outer.as_string()
-        _from = cfg["from_address"]
-        _smtp_host = cfg["smtp_host"]
-        _recipients = list(recipients)
-        _to_label = req.to
-        _cc_label = req.cc
-        _bcc_label = req.bcc
-        _subject = req.subject
-        _atts = list(req.attachments or [])
-        _message_id = str(outer["Message-ID"])
-
-        _account_id = cfg.get("account_id") or req.account_id  # capture for the IMAP append in the closure
-        _in_reply_to = (req.in_reply_to or "").strip()
-        _source_uid = (req.source_uid or "").strip()
-        _source_folder = (req.source_folder or "INBOX").strip() or "INBOX"
-        _draft_uid = (req.draft_uid or "").strip()
-        _draft_folder = (req.draft_folder or "").strip()
-
-        def _deliver():
-            try:
-                _send_smtp_message(
-                    # The whole resolved config: its ``owner`` decides whether
-                    # a private (LAN) mail server is allowed (#84).
-                    {**cfg, "account_id": _account_id},
-                    _from,
-                    _recipients,
-                    outer_str,
-                )
-                logger.info(
-                    "Email sent account=%s from=%s via=%s to=%s: %s",
-                    _account_id or "default",
-                    _from,
-                    _smtp_host,
-                    _to_label,
-                    _subject,
-                )
-                _record_sent_recipients(owner, _to_label, _cc_label, _bcc_label)
-                delivery_result = {
-                    "success": True,
-                    "account_id": cfg.get("account_id") or _account_id,
-                    "sent_folder": None,
-                    "sent_uid": None,
-                    "message_id": _message_id,
-                }
-                try:
-                    with _imap(_account_id, owner=owner) as imap:
-                        sent_folder = _detect_sent_folder(imap)
-                        sent_uid = None
-                        sent_append_ok = False
-                        try:
-                            sent_uid = imap.append_message(sent_folder, outer_bytes, flags=("\\Seen",))
-                            sent_append_ok = True
-                        except _email_imap.IMAPClientError as append_exc:
-                            if isinstance(append_exc, imaplib.IMAP4.abort):
-                                raise
-                            logger.warning(f"IMAP APPEND to {sent_folder!r} refused: {append_exc}")
-                        if not sent_uid:
-                            sent_uid = _find_uid_by_message_id(imap, sent_folder, _message_id)
-                        try:
-                            mail.note_saved_copy(owner, _account_id, sent_folder, sent_uid, outer_bytes)
-                        except Exception:
-                            logger.debug("Sent list refresh skipped", exc_info=True)
-                        delivery_result = {
-                            "success": True,
-                            "account_id": cfg.get("account_id") or _account_id,
-                            "sent_folder": sent_folder,
-                            "sent_uid": sent_uid,
-                            "message_id": _message_id,
-                        }
-                    # Part of sending, so it needs no permission of its own.
-                    _mark_original_answered(owner, _account_id, _source_folder, _source_uid, _in_reply_to, sent_folder)
-                    if _draft_uid and _draft_folder and sent_append_ok:
-                        _remove_draft(owner, _account_id, _draft_folder, _draft_uid)
-                except Exception as e:
-                    logger.warning(f"Failed to append to Sent: {e}")
-                _cleanup_compose_uploads(_atts)
-                return delivery_result
-            except Exception as e:
-                logger.error(f"Failed to send email to {_to_label}: {e}")
-                return {"success": False, "error": str(e) or "Failed to send email"}
-
-        if req.wait_for_delivery:
-            result = await _on_mail_thread(owner, _account_id, _deliver)
-            if result.get("success"):
-                return {"success": True, "queued": False, "message": f"Email sent to {req.to}", **result}
-            return result
-
-        background_tasks.add_task(_on_mail_thread, owner, _account_id, _deliver)
-        return {
-            "success": True,
-            "queued": True,
-            "account_id": cfg.get("account_id") or req.account_id,
-            "message": f"Email queued for {req.to}",
-        }
+            logger.warning(f"The email was not sent: {e}")
+            return {"success": False, "error": _refused_send(e)}
+        # With a send key, the answer may be about an earlier request.
+        source_uid = (req.source_uid or "").strip()
+        if result.answered and source_uid:
+            await _asyncio.to_thread(_clear_done_response_tags, owner, result.account_id,
+                                     (req.source_folder or "").strip() or "INBOX", source_uid)
+        if result.is_sent:
+            return {
+                "success": True, "queued": False, "message": f"Email sent to {req.to}", "id": result.id,
+                "account_id": result.account_id, "sent_folder": result.sent_folder, "sent_uid": result.sent_uid,
+                "message_id": result.message_id,
+                # The others received it.
+                **({"refused": list(result.refused), "warning": result.error} if result.refused else {}),
+            }
+        if result.status == contract.HELD:
+            return {"success": True, "queued": False, "pending": True, "id": result.id,
+                    "message": "Nothing has been sent yet: the user has to approve the message first."}
+        if result.status in (contract.PENDING, contract.SENDING):
+            return {"success": True, "queued": True, "message": f"Email queued for {req.to}", "id": result.id,
+                    "account_id": result.account_id}
+        return {"success": False, "error": result.error or "Failed to send email", "id": result.id,
+                **({"outcome_unknown": True} if result.status == contract.UNKNOWN else {})}
 
     @router.post("/draft")
-    async def save_draft(req: SendEmailRequest, owner: str = Depends(require_email_draft)):
-        """Save email as draft in IMAP Drafts folder.
-
-        IMAP append is sync; offload it so the event loop
-        stays responsive on slow remote IMAP servers.
-        """
+    async def save_draft(req: SendEmailRequest, owner: str = Depends(require_email_draft), request: Request = None):
+        """Save email as draft in IMAP Drafts folder."""
         if req.account_id:
             _assert_owns_account(req.account_id, owner)
-        cfg = _get_email_config(req.account_id, owner=owner)
-
-        # Multipart plain+HTML when the WYSIWYG composer supplied HTML, so a
-        # reopened draft keeps its formatting; plain text otherwise.
-        # Wrap that alternative part in mixed when staged attachments are
-        # present so recovery does not silently lose the files.
-        _draft_html = _sanitize_email_html(req.body_html) if req.body_html else None
-        msg = _mime_build_outbound(
-            from_header=(cfg.get("display_name") or "", cfg["from_address"]),
-            to=req.to,
-            cc=req.cc,
-            bcc=req.bcc,
-            subject=req.subject,
-            date=datetime.utcnow().strftime("%a, %d %b %Y %H:%M:%S +0000"),
-            text=req.body,
-            html_body=_draft_html or None,
-            attachments=_compose_upload_attachments(req.attachments) if req.attachments else (),
-        )
-
-        if req.in_reply_to:
-            msg["In-Reply-To"] = req.in_reply_to
-        if req.references:
-            msg["References"] = req.references
-
-        _draft_acct = req.account_id
-
-        def _do_append():
-            try:
-                with _imap(_draft_acct, owner=owner) as imap:
-                    drafts_folder = _detect_drafts_folder(imap)
-                    try:
-                        draft_uid = imap.append_message(drafts_folder, msg.as_bytes(), flags=("\\Draft",))
-                    except _email_imap.IMAPClientError as append_exc:
-                        if isinstance(append_exc, imaplib.IMAP4.abort):
-                            raise
-                        return ("IMAP APPEND failed: NO", None, None)
-                # Resaving an already-open draft creates a new IMAP message.
-                # Remove the previous copy only after the new append succeeded,
-                # so a transient IMAP failure cannot destroy the user's
-                # recovery copy.
-                old_uid = (req.draft_uid or "").strip()
-                old_folder = (req.draft_folder or "").strip()
-                if old_uid and old_folder and old_uid != (draft_uid or ""):
-                    _remove_draft(owner, _draft_acct, old_folder, old_uid)
-                return (None, drafts_folder, draft_uid)
-            except Exception as e:
-                return (str(e), None, None)
-
-        err, draft_folder, draft_uid = await _on_mail_thread(owner, _draft_acct, _do_append)
-        if err:
-            logger.error(f"Failed to save draft: {err}")
-            return {"success": False, "error": err}
-        logger.info(f"Draft saved: {req.subject}")
-        return {"success": True, "message": "Draft saved", "draft_folder": draft_folder, "draft_uid": draft_uid}
+        try:
+            saved = await mail.save_draft(mail_caller(request, owner), _outgoing(req, draft=True), req.account_id or None)
+        except Exception as e:
+            logger.error(f"Failed to save draft: {e}")
+            return {"success": False, "error": e.message if isinstance(e, ExecutionError) else str(e)}
+        return {"success": True, "message": "Draft saved", "draft_folder": saved.folder, "draft_uid": saved.uid}
 
     @router.post("/extract-style")
     async def extract_writing_style(

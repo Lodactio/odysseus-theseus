@@ -8,16 +8,15 @@
   routes; they are pinned here.
 """
 import email
-import sqlite3
 from pathlib import Path
 from email import policy
 from email.message import EmailMessage
 
-from mcp_servers import email_server as mcp
-from routes.email import email_helpers as web
 from src.email_mime import attachment_parts, build_outbound, extract_html, extract_text, list_attachments
 from src.mail.server import messages
 from src.mail.server.index import Box
+from tests.helpers.mail_accounts import account_row, install, queue_row
+from tests.helpers.smtp_server import SmtpServer
 
 RECIPIENTS = 'Jörg Müller <jorg@example.de>, "Smith, John" <john@corp.example>'
 EXPECTED = [("Jörg Müller", "jorg@example.de"), ("Smith, John", "john@corp.example")]
@@ -69,61 +68,23 @@ def test_outbound_keeps_addresses_readable_with_non_ascii_names():
 
 
 def test_scheduled_delivery_sends_structured_recipients(tmp_path, monkeypatch):
-    import routes.email.email_pollers as pollers
+    from routes.email import email_pollers
 
-    db_path = tmp_path / "scheduled_emails.db"
-    monkeypatch.setattr(web, "SCHEDULED_DB", db_path)
-    monkeypatch.setattr(pollers, "SCHEDULED_DB", db_path)
-    web._init_scheduled_db()
-    conn = sqlite3.connect(db_path)
-    conn.execute(
-        "INSERT INTO scheduled_emails (id, to_addr, cc, subject, body, attachments, send_at,"
-        " created_at, status, account_id, owner) VALUES (?,?,?,?,?,?,?,?,'pending',?,?)",
-        ("s1", RECIPIENTS, "Åsa <asa@example.se>", "Grüße", "Hallo", "[]",
-         "2000-01-01T00:00:00", "1999-12-31T00:00:00", "acct", "alice"),
-    )
-    conn.commit()
-    conn.close()
+    smtp = SmtpServer()
+    database = install(monkeypatch, tmp_path, account_row(**smtp.account))
+    queue_row(database, "s1", to_addr=RECIPIENTS, cc="Åsa <asa@example.se>", subject="Grüße", body="Hallo")
+    try:
+        email_pollers._scheduled_poll_once()
+    finally:
+        smtp.close()
 
-    sent = []
-
-    def no_imap(*a, **k):
-        raise OSError("no IMAP in this test")
-
-    monkeypatch.setattr(pollers, "_get_email_config", lambda *a, **k: {"from_address": "alice@example.com"})
-    monkeypatch.setattr(pollers, "_send_smtp_message", lambda cfg, frm, rcpts, message: sent.append((rcpts, message)))
-    monkeypatch.setattr(pollers, "_imap_session", no_imap)
-    monkeypatch.setattr(pollers, "_cleanup_compose_uploads", lambda attachments: None)
-
-    pollers._scheduled_poll_once()
-
-    [(_, message)] = sent
+    [delivery] = smtp.messages
+    message = delivery.raw.decode()
+    assert delivery.recipients == ["jorg@example.de", "john@corp.example", "asa@example.se"]
     assert _addresses(message, "To") == EXPECTED
     assert _addresses(message, "Cc") == [("Åsa", "asa@example.se")]
-    parsed = email.message_from_string(message, policy=policy.default)
-    assert parsed["Subject"] == "Grüße"
-    assert parsed["X-Odysseus-Ref"] == "s1"
-
-
-def test_mcp_send_uses_structured_recipients(monkeypatch):
-    sent = []
-
-    class FakeSmtp:
-        def send_message(self, msg, from_addr=None, to_addrs=None):
-            sent.append(msg.as_string())
-
-        def quit(self):
-            pass
-
-    monkeypatch.setattr(mcp, "_read_agent_email_confirm_setting", lambda: False)
-    monkeypatch.setattr(mcp, "_resolve_send_config", lambda account=None: (None, {"from_address": "me@example.com"}))
-    monkeypatch.setattr(mcp, "_smtp_connect", lambda *a, **k: FakeSmtp())
-    monkeypatch.setattr(mcp, "_imap_connect", lambda *a, **k: (_ for _ in ()).throw(OSError("offline")))
-
-    result = mcp._send_email(to=RECIPIENTS, subject="Grüße", body="Hallo")
-
-    assert result["sent"] is True
-    assert _addresses(sent[0], "To") == EXPECTED
+    assert delivery.message["Subject"] == "Grüße"
+    assert delivery.message["X-Odysseus-Ref"] == "s1"
 
 
 # ── Body selection ──────────────────────────────────────────────────────────

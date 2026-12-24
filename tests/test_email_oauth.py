@@ -5,9 +5,9 @@ IMAP/SMTP support:
 
 - `make_oauth_state` / `verify_oauth_state` — HMAC-signed OAuth state so the
   callback can't be CSRF'd or have its account_id/owner tampered with.
-- `_smtp_ready` — an OAuth account (no stored password) must still count as
+- `can_send` — an OAuth account (no stored password) must still count as
   send-capable; a host+user-only account without password or OAuth must not.
-- `_xoauth2_raw` / `_xoauth2_bytes` — SASL XOAUTH2 framing for SMTP/IMAP.
+- `_xoauth2_bytes` — SASL XOAUTH2 framing for SMTP/IMAP.
 - `_refresh_google_token` — token refresh stores result encrypted; failure is
   silent (no token/secret in logs or return value).
 - `_get_valid_google_token` — uses cached token when fresh; calls refresh when
@@ -89,10 +89,10 @@ def test_oauth_state_rejects_garbage(garbage):
     assert verify_oauth_state(garbage) is None
 
 
-# ── _smtp_ready: OAuth accounts have no password but can still send ──
+# ── can_send: OAuth accounts have no password but can still send ──
 
 def test_smtp_ready_true_for_oauth_account_without_password():
-    from routes.email_routes import _smtp_ready
+    from src.mail.server.accounts import can_send
 
     cfg = {
         "smtp_host": "smtp.gmail.com",
@@ -100,11 +100,11 @@ def test_smtp_ready_true_for_oauth_account_without_password():
         "smtp_password": "",
         "oauth_provider": "google",
     }
-    assert _smtp_ready(cfg) is True
+    assert can_send(cfg) is True
 
 
 def test_smtp_ready_true_for_password_account():
-    from routes.email_routes import _smtp_ready
+    from src.mail.server.accounts import can_send
 
     cfg = {
         "smtp_host": "smtp.example.com",
@@ -112,11 +112,11 @@ def test_smtp_ready_true_for_password_account():
         "smtp_password": "app-password",
         "oauth_provider": "",
     }
-    assert _smtp_ready(cfg) is True
+    assert can_send(cfg) is True
 
 
 def test_smtp_ready_false_without_password_or_oauth():
-    from routes.email_routes import _smtp_ready
+    from src.mail.server.accounts import can_send
 
     cfg = {
         "smtp_host": "smtp.example.com",
@@ -124,23 +124,17 @@ def test_smtp_ready_false_without_password_or_oauth():
         "smtp_password": "",
         "oauth_provider": "",
     }
-    assert _smtp_ready(cfg) is False
+    assert can_send(cfg) is False
 
 
 def test_smtp_ready_false_without_host():
-    from routes.email_routes import _smtp_ready
+    from src.mail.server.accounts import can_send
 
     cfg = {"smtp_host": "", "smtp_user": "me@x.com", "oauth_provider": "google"}
-    assert _smtp_ready(cfg) is False
+    assert can_send(cfg) is False
 
 
 # ── XOAUTH2 SASL framing ─────────────────────────────────────────
-
-def test_xoauth2_raw_is_unencoded_sasl_frame():
-    from routes.email_helpers import _xoauth2_raw
-
-    assert _xoauth2_raw("me@nyu.edu", "tok123") == "user=me@nyu.edu\x01auth=Bearer tok123\x01\x01"
-
 
 def test_xoauth2_bytes_is_raw_frame_encoded():
     from routes.email_helpers import _xoauth2_bytes

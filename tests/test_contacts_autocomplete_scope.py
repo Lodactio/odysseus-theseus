@@ -17,6 +17,8 @@ from sqlalchemy.pool import StaticPool
 import core.database as db_mod
 import routes.contacts_routes as cr
 from src import contact_usage
+from tests.helpers.mail_accounts import account_row, install, queue_row
+from tests.helpers.smtp_server import SmtpServer
 
 BOOK = [
     {"uid": "b1", "name": "Alice Book", "emails": ["alice@book.example"], "phones": [], "address": ""},
@@ -224,14 +226,6 @@ def test_recording_failure_never_breaks_a_send(monkeypatch):
     monkeypatch.setattr(db_mod, "SessionLocal", _boom)
     assert contact_usage.record_recipients("alice", "a@x.example") == 0
 
-    from routes.email import email_routes
-
-    def _raise(*_a, **_k):
-        raise RuntimeError("unexpected")
-
-    monkeypatch.setattr(contact_usage, "record_recipients", _raise)
-    email_routes._record_sent_recipients("alice", "a@x.example")  # must not raise
-
 
 def test_contacts_limits_read_settings(settings):
     assert cr._carddav_timeout_seconds() == 10
@@ -251,36 +245,21 @@ def test_contacts_limits_read_settings(settings):
     assert cr._carddav_fetch_timeout().connect == 3.5
 
 
-def test_scheduled_delivery_records_recipients(tmp_path, monkeypatch, usage_db):
-    import sqlite3
-
-    import routes.email.email_pollers as pollers
-    from routes.email import email_helpers as web
-
+@pytest.fixture
+def smtp(tmp_path, monkeypatch, usage_db):
     monkeypatch.setenv("AUTH_ENABLED", "true")
-    db_path = tmp_path / "scheduled_emails.db"
-    monkeypatch.setattr(web, "SCHEDULED_DB", db_path)
-    monkeypatch.setattr(pollers, "SCHEDULED_DB", db_path)
-    web._init_scheduled_db()
-    conn = sqlite3.connect(db_path)
-    conn.execute(
-        "INSERT INTO scheduled_emails (id, to_addr, cc, bcc, subject, body, attachments, send_at,"
-        " created_at, status, account_id, owner) VALUES (?,?,?,?,?,?,?,?,?,'pending',?,?)",
-        ("s1", '"Smith, John" <john@corp.example>', "cc@x.example", "bcc@x.example", "Hi", "Body", "[]",
-         "2000-01-01T00:00:00", "1999-12-31T00:00:00", "acct", "alice"),
-    )
-    conn.commit()
-    conn.close()
+    server = SmtpServer()
+    server.database = install(monkeypatch, tmp_path, account_row(**server.account))
+    yield server
+    server.close()
 
-    def no_imap(*a, **k):
-        raise OSError("no IMAP in this test")
 
-    monkeypatch.setattr(pollers, "_get_email_config", lambda *a, **k: {"from_address": "alice@example.com"})
-    monkeypatch.setattr(pollers, "_send_smtp_message", lambda *a, **k: None)
-    monkeypatch.setattr(pollers, "_imap_session", no_imap)
-    monkeypatch.setattr(pollers, "_cleanup_compose_uploads", lambda attachments: None)
+def test_scheduled_delivery_records_recipients(smtp):
+    from routes.email import email_pollers
 
-    pollers._scheduled_poll_once()
+    queue_row(smtp.database, "s1", to_addr='"Smith, John" <john@corp.example>', cc="cc@x.example", bcc="bcc@x.example")
+
+    email_pollers._scheduled_poll_once()
 
     rows = {r["address"]: r for r in contact_usage.load_recipients("alice")}
     assert set(rows) == {"john@corp.example", "cc@x.example", "bcc@x.example"}
@@ -288,21 +267,10 @@ def test_scheduled_delivery_records_recipients(tmp_path, monkeypatch, usage_db):
     assert contact_usage.load_recipients("bob") == []
 
 
-def _send_client(monkeypatch, smtp):
+@pytest.fixture
+def mail_client(smtp):
     from routes.email import email_routes
 
-    monkeypatch.setenv("AUTH_ENABLED", "true")
-    cfg = {
-        "from_address": "alice@example.com", "smtp_host": "smtp.example", "smtp_port": 587,
-        "smtp_user": "alice", "smtp_password": "pw", "account_id": None,
-    }
-    monkeypatch.setattr(email_routes, "_resolve_send_config", lambda *a, **k: dict(cfg))
-    monkeypatch.setattr(email_routes, "_send_smtp_message", smtp)
-
-    def no_imap(*a, **k):
-        raise OSError("no IMAP in this test")
-
-    monkeypatch.setattr(email_routes, "_imap", no_imap)
     app = FastAPI()
 
     @app.middleware("http")
@@ -320,30 +288,24 @@ def _send(client, **extra):
     return client.post("/api/email/send", json=body).json()
 
 
-def test_send_route_records_recipients_after_delivery(monkeypatch, usage_db):
-    client = _send_client(monkeypatch, lambda *a, **k: None)
-    assert _send(client)["success"] is True
+def test_send_route_records_recipients_after_delivery(mail_client):
+    assert _send(mail_client)["success"] is True
     rows = {r["address"]: r for r in contact_usage.load_recipients("alice")}
     assert set(rows) == {"john@corp.example", "cc@x.example"}
 
 
-def test_send_route_failed_delivery_records_nothing(monkeypatch, usage_db):
-    def smtp_down(*a, **k):
-        raise OSError("connection refused")
-
-    client = _send_client(monkeypatch, smtp_down)
-    assert _send(client)["success"] is False
+def test_send_route_failed_delivery_records_nothing(mail_client, smtp):
+    smtp.drop_at = b"MAIL"
+    assert _send(mail_client)["success"] is False
     assert contact_usage.load_recipients("alice") == []
 
 
-def test_send_route_succeeds_when_recording_fails(monkeypatch, usage_db):
-    client = _send_client(monkeypatch, lambda *a, **k: None)
+def test_send_route_succeeds_when_recording_fails(mail_client, monkeypatch):
+    def _raise(*_a, **_k):
+        raise RuntimeError("unexpected")
 
-    def _boom():
-        raise RuntimeError("database is locked")
-
-    monkeypatch.setattr(db_mod, "SessionLocal", _boom)
-    assert _send(client)["success"] is True
+    monkeypatch.setattr(contact_usage, "record_recipients", _raise)
+    assert _send(mail_client)["success"] is True
 
 
 @pytest.mark.asyncio

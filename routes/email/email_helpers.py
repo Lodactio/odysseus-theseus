@@ -17,18 +17,15 @@ import email as email_mod
 import email.header
 import email.utils
 import re
-import html
 import logging
-import mimetypes
 from contextlib import contextmanager
 from pathlib import Path
 
 from fastapi import Query, HTTPException, Request
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from typing import Optional, List
 
 from src.email_limits import (
-    SMTP_TIMEOUT_SECONDS as _SMTP_TIMEOUT_SECONDS,
     SUMMARY_TIMEOUT_SECONDS,
     coerce_connection_timeout as _coerce_imap_timeout_seconds,
     imap_timeout_seconds,
@@ -47,7 +44,7 @@ from src import email_imap as _email_imap
 from src.execution.caller import Caller
 from src.execution.errors import ErrorCode, ExecutionError
 from src.mail import interface as _mail
-from src.mail.contract import ACCOUNT_NOT_FOUND, app_caller, smtp_security_mode, token_caller
+from src.mail.contract import ACCOUNT_NOT_FOUND, agent_app_caller, app_caller, token_caller
 
 logger = logging.getLogger(__name__)
 
@@ -151,25 +148,8 @@ _xoauth2_bytes = _email_imap.xoauth2_bytes
 _refresh_google_token = _mail.refresh_google_token
 
 
-def _xoauth2_raw(user: str, access_token: str) -> str:
-    return _email_imap.xoauth2_bytes(user, access_token).decode()
-
-
 def _get_valid_google_token(account_id: str, cfg: dict) -> str | None:
     return _mail.google_token(account_id, cfg, refresh=_refresh_google_token)
-
-
-_smtp_security_mode = smtp_security_mode
-
-
-def _send_smtp_message(cfg: dict, from_addr: str, recipients: list[str], message: str | bytes, timeout: int = _SMTP_TIMEOUT_SECONDS) -> None:
-    """Send through SMTP using the configured transport security mode."""
-    try:
-        smtp = _mail.open_smtp(cfg, timeout, token=_get_valid_google_token)
-    except ExecutionError as exc:
-        raise RuntimeError(exc.message) from exc
-    with smtp:
-        smtp.sendmail(from_addr, recipients, message)
 
 
 def _strip_think(text: str) -> str:
@@ -536,8 +516,11 @@ def mail_http_error(exc: ExecutionError) -> HTTPException:
 def mail_caller(request: Request | None, owner: str) -> Caller:
     """Who a mail route acts for. ``owner`` comes from the route's own
     sign-in check."""
+    from src.agent_runtime.authority import is_internal_tool_request
     from src.auth_helpers import is_delegated_credential
 
+    if request is not None and is_internal_tool_request(request):
+        return agent_app_caller(owner)
     if request is not None and is_delegated_credential(request):
         return token_caller(owner, getattr(request.state, "api_token_scopes", None) or ())
     return app_caller(owner)
@@ -553,63 +536,7 @@ def _q(name: str) -> str:
     return '"' + (name or "").replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
-def _confine_compose_upload_path(token: str) -> Optional[Path]:
-    """Resolve a staged compose-upload token strictly inside COMPOSE_UPLOADS_DIR."""
-    if not isinstance(token, str):
-        return None
-    raw = token.strip()
-    if not raw or "\x00" in raw or "\n" in raw or "\r" in raw:
-        return None
-    safe_token = Path(raw).name
-    if not safe_token or safe_token in (".", ".."):
-        return None
-    from src.path_confinement import confine
-    try:
-        return Path(confine(COMPOSE_UPLOADS_DIR, safe_token, allow_root=False))
-    except (ValueError, OSError):
-        return None
-
-
-def _compose_upload_attachments(tokens) -> list[tuple[str, bytes, str]]:
-    """Read each staged upload token as ``(filename, data, mime type)``.
-    Tokens are confined inside COMPOSE_UPLOADS_DIR to prevent traversal.
-    Missing files are skipped silently."""
-    out: list[tuple[str, bytes, str]] = []
-    if not tokens:
-        return out
-    for token in tokens:
-        path = _confine_compose_upload_path(token)
-        if path is None:
-            logger.warning("Rejected invalid attachment token")
-            continue
-        safe_token = path.name
-        if not path.is_file():
-            logger.warning(f"Attachment token not found: {safe_token}")
-            continue
-        ctype, encoding = mimetypes.guess_type(str(path))
-        if ctype is None or encoding is not None:
-            ctype = "application/octet-stream"
-        with open(path, "rb") as f:
-            data = f.read()
-        # Token format: "<uuid>_<original_name>"
-        original_name = safe_token.split("_", 1)[1] if "_" in safe_token else safe_token
-        out.append((original_name, data, ctype))
-    return out
-
-
-def _cleanup_compose_uploads(tokens) -> None:
-    """Best-effort unlink of staged uploads after delivery (or failure)."""
-    if not tokens:
-        return
-    for token in tokens:
-        try:
-            path = _confine_compose_upload_path(token)
-            if path is not None:
-                path.unlink(missing_ok=True)
-        except Exception:
-            pass
-
-
+from src.mail_attachment_paths import compose_uploads_dir
 from src.constants import DATA_DIR as _DATA_DIR, MAIL_ATTACHMENTS_DIR, SETTINGS_FILE as _SETTINGS_FILE, SCHEDULED_EMAILS_DB
 DATA_DIR = Path(_DATA_DIR)
 SETTINGS_FILE = Path(_SETTINGS_FILE)
@@ -618,7 +545,7 @@ SETTINGS_FILE = Path(_SETTINGS_FILE)
 # a hardcoded /home/<user>/ path.
 ATTACHMENTS_DIR = Path(MAIL_ATTACHMENTS_DIR)
 ATTACHMENTS_DIR.mkdir(parents=True, exist_ok=True)
-COMPOSE_UPLOADS_DIR = ATTACHMENTS_DIR / "_compose"
+COMPOSE_UPLOADS_DIR = compose_uploads_dir()
 COMPOSE_UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
 SCHEDULED_DB = Path(SCHEDULED_EMAILS_DB)
 
@@ -762,24 +689,7 @@ def attachment_extract_dir(folder: str, uid: str, *, owner: str, account_id: str
 def _init_scheduled_db():
     import sqlite3
     conn = sqlite3.connect(SCHEDULED_DB)
-    conn.execute("""
-        CREATE TABLE IF NOT EXISTS scheduled_emails (
-            id TEXT PRIMARY KEY,
-            to_addr TEXT NOT NULL,
-            cc TEXT,
-            bcc TEXT,
-            subject TEXT,
-            body TEXT NOT NULL,
-            in_reply_to TEXT,
-            references_hdr TEXT,
-            attachments TEXT,
-            send_at TEXT NOT NULL,
-            created_at TEXT NOT NULL,
-            status TEXT NOT NULL DEFAULT 'pending',
-            error TEXT,
-            owner TEXT DEFAULT ''
-        )
-    """)
+    _mail.prepare_outbox(conn)
     # Email summary cache. SECURITY: Message-IDs are global, so AI-derived
     # cache rows must be owner-scoped just like email_tags.
     _ensure_owner_scoped_email_cache_table(conn, "email_summaries", """
@@ -950,47 +860,6 @@ def _init_scheduled_db():
             created_at TEXT NOT NULL
         )
     """)
-    # Lazy migration: add account_id column to scheduled_emails if missing
-    try:
-        cols = [r[1] for r in conn.execute("PRAGMA table_info(scheduled_emails)").fetchall()]
-        if "account_id" not in cols:
-            conn.execute("ALTER TABLE scheduled_emails ADD COLUMN account_id TEXT")
-        if "odysseus_kind" not in cols:
-            conn.execute("ALTER TABLE scheduled_emails ADD COLUMN odysseus_kind TEXT")
-        if "owner" not in cols:
-            conn.execute("ALTER TABLE scheduled_emails ADD COLUMN owner TEXT DEFAULT ''")
-        if "claimed_at" not in cols:
-            # When a poller took the row for sending; also identifies its claim.
-            conn.execute("ALTER TABLE scheduled_emails ADD COLUMN claimed_at TEXT")
-        conn.execute("CREATE INDEX IF NOT EXISTS ix_scheduled_emails_owner_status ON scheduled_emails(owner, status)")
-        # Backfill owner on legacy rows from the owning email account so the
-        # owner-scoped list/cancel routes surface pre-migration scheduled
-        # sends to the right user (the poller already resolves these by
-        # account at send time; this aligns the UI with that).
-        legacy_accounts = conn.execute(
-            "SELECT DISTINCT account_id FROM scheduled_emails "
-            "WHERE (owner IS NULL OR owner = '') AND account_id IS NOT NULL AND account_id != ''"
-        ).fetchall()
-        if legacy_accounts:
-            try:
-                from core.database import SessionLocal as _SL, EmailAccount as _EA
-                _db = _SL()
-                try:
-                    for (acct_id,) in legacy_accounts:
-                        row = _db.query(_EA.owner).filter(_EA.id == acct_id).first()
-                        acct_owner = (row[0] or "") if row else ""
-                        if acct_owner:
-                            conn.execute(
-                                "UPDATE scheduled_emails SET owner = ? "
-                                "WHERE account_id = ? AND (owner IS NULL OR owner = '')",
-                                (acct_owner, acct_id),
-                            )
-                finally:
-                    _db.close()
-            except Exception:
-                pass
-    except Exception:
-        pass
     # Lazy migration: add turns_json to email_boundaries for server-side
     # thread parsing cache (talon-style precomputed reply chain).
     try:
@@ -1100,23 +969,6 @@ def _decode_header(raw):
 
 def _detect_sent_folder(conn):
     return _mail.match_folder(_mail.folder_listing(conn), "", "sent") or "Sent"
-
-
-def _find_uid_by_message_id(conn, folder: str, message_id: str) -> str | None:
-    """The newest UID in ``folder`` with this Message-ID, for servers that do
-    not report the UID of an appended message. None when it is not found."""
-    try:
-        if conn.try_select(folder, readonly=True) is None:
-            return None
-        mid = (message_id or "").strip().lstrip("<").rstrip(">").replace('"', '\\"')
-        found = conn.try_search(f'HEADER Message-ID "{mid}"')
-        return str(found[-1]) if found else None
-    except Exception:
-        return None
-
-
-def _detect_drafts_folder(conn):
-    return _mail.match_folder(_mail.folder_listing(conn), "", "drafts") or "Drafts"
 
 
 def _detect_spam_folder(conn):
@@ -1540,6 +1392,9 @@ class SendEmailRequest(BaseModel):
     odysseus_kind: Optional[str] = None
     # If true, /send waits for SMTP + Sent append and returns the sent UID.
     wait_for_delivery: bool = False
+    # Chosen by the client. Repeating a request with the same key returns what
+    # became of the first one and does not send again.
+    send_key: Optional[str] = Field(default=None, max_length=200)
 
 
 class ExtractStyleRequest(BaseModel):

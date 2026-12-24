@@ -133,15 +133,14 @@ def test_imap_and_smtp_helpers_refuse_metadata_hosts_before_any_socket(monkeypat
     metadata address before a socket is even created. Policy matrix and DNS
     rebinding coverage live in test_codeql_python_residual_closure.py."""
     import routes.email.email_helpers as helpers
+    from src.mail.server.connections import open_smtp
     from src.url_safety import OutboundAddressBlocked
 
     monkeypatch.delenv("EMAIL_BLOCK_PRIVATE_IPS", raising=False)
     with pytest.raises(OutboundAddressBlocked):
         helpers._open_imap_connection("169.254.169.254", 993, starttls=False, owner="alice")
     with pytest.raises(OutboundAddressBlocked):
-        helpers._send_smtp_message(
-            {"smtp_host": "169.254.169.254", "smtp_port": 587, "owner": "alice"}, "a@b", ["c@d"], "x",
-        )
+        open_smtp({"smtp_host": "169.254.169.254", "smtp_port": 587, "owner": "alice"})
 
 
 @pytest.mark.parametrize("error,expected,leak", [

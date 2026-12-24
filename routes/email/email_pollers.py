@@ -18,13 +18,11 @@ Pure helpers live in `email_helpers.py`. Routes themselves live in
 
 import email as email_mod
 import email.utils  # the `email` binding is referenced as email.utils.parseaddr inside the pass
-import smtplib
 import json
 import re
-import html
 import logging
 import inspect
-from datetime import datetime, timedelta
+from datetime import datetime
 
 
 from src.llm_timeouts import background_llm_timeout, quick_llm_timeout
@@ -32,20 +30,15 @@ from src.task_endpoint import resolve_task_candidates, task_llm_call_async
 
 from src.email_calendar_settlement import CalendarSettlement, pending_messages
 from src.email_limits import (
-    CALENDAR_TIMEOUT_SECONDS, CLASSIFICATION_TIMEOUT_SECONDS, SMTP_TIMEOUT_SECONDS,
+    CALENDAR_TIMEOUT_SECONDS, CLASSIFICATION_TIMEOUT_SECONDS,
     SUMMARY_TIMEOUT_SECONDS, URGENCY_TIMEOUT_SECONDS,
     calendar_max_tokens, classification_max_tokens, urgency_max_tokens,
 )
 from src.email_reply_stream import email_reply_temperature
 from src.email_content_sanitizer import sanitize_text_for_model
-from src.email_imap import MailDeliveryUnknown
-from src.email_mime import build_outbound as _mime_build_outbound
-from src.email_mime import clean_header_value as _mime_clean_header_value
-from src.email_mime import envelope_recipients as _mime_envelope_recipients
-from src.email_mime import message_id_for as _mime_message_id_for
 from src.execution.errors import ExecutionError
 from src.mail import interface as mail
-from src.mail.contract import MessageRef, task_caller
+from src.mail.contract import MessageRef, OutgoingMessage, task_caller
 from .email_triage import (
     COMBINED_SETTING as TRIAGE_COMBINED_SETTING,
     build_combined_triage_messages, calendar_email_text, calendar_messages,
@@ -55,12 +48,10 @@ from .email_triage import (
 from .email_helpers import (
     _strip_think, _extract_reply, _load_settings, _save_settings, _get_email_config,
     _account_visible_to_owner,
-    _send_smtp_message,
     _imap_session, _decode_header,
-    _detect_sent_folder, _detect_spam_folder, _find_uid_by_message_id,
+    _detect_spam_folder,
     _extract_attachment_text, _extract_text,
     _pre_retrieve_context,
-    _compose_upload_attachments, _cleanup_compose_uploads,
     SCHEDULED_DB, _build_email_reply_messages, _email_cache_owner_clause,
     _generate_scheduled_email_summary, _email_summary_failure_log_detail,
     _DEFAULT_BODY_LIMIT, email_summary_max_tokens,
@@ -108,14 +99,6 @@ _SPAM_BODY_MAX_CHARS = 4000
 _AUTO_REPLY_POLL_SECONDS = 60
 _POLL_SECONDS = 1800
 _SCHEDULED_SEND_POLL_SECONDS = 30
-# A row claimed for sending this long ago is taken to be interrupted. Reaching
-# it stops nothing: a sender that is only slow still records its own result.
-_INTERRUPTED_SEND_SECONDS = 10 * SMTP_TIMEOUT_SECONDS
-_UNKNOWN_DELIVERY_MESSAGE = (
-    "Sending was interrupted, so this message may already have been delivered. "
-    "It will not be sent again automatically."
-)
-
 
 def _extract_json_array_from_text(text: str):
     """Return the last valid JSON array embedded in model output, if any."""
@@ -340,19 +323,7 @@ async def _import_calendar_attachments(msg, *, owner, sender, subject,
     return event_uids, created
 
 
-def _owner_for_email_account(account_id: str | None) -> str:
-    if not account_id:
-        return ""
-    try:
-        from core.database import SessionLocal as _SL, EmailAccount as _EA
-        db = _SL()
-        try:
-            row = db.query(_EA.owner).filter(_EA.id == account_id).first()
-            return (row[0] or "") if row else ""
-        finally:
-            db.close()
-    except Exception:
-        return ""
+_owner_for_email_account = mail.account_owner
 
 
 def _email_date_only(value: str | None):
@@ -594,7 +565,19 @@ def _record_away_reply(settings: dict, account_owner: str, account_id: str | Non
         conn.close()
 
 
-def _send_away_reply(settings: dict, account_owner: str, account_id: str | None,
+def _forget_away_reply(account_owner: str, account_id: str | None, message_id: str):
+    """Take back a record whose reply was certainly not sent."""
+    import sqlite3 as _sql3
+    conn = _sql3.connect(SCHEDULED_DB)
+    try:
+        with conn:
+            conn.execute("DELETE FROM email_away_replies WHERE owner=? AND account_id=? AND message_id=?",
+                         (account_owner or "", account_id or "", message_id))
+    finally:
+        conn.close()
+
+
+async def _send_away_reply(settings: dict, account_owner: str, account_id: str | None,
                      msg, message_id: str, sender: str, subject: str):
     sender_name, sender_addr = email.utils.parseaddr(sender or "")
     sender_addr = (sender_addr or "").strip()
@@ -629,25 +612,22 @@ def _send_away_reply(settings: dict, account_owner: str, account_id: str | None,
         if not reply_subject.lower().lstrip().startswith("re:"):
             reply_subject = f"Re: {reply_subject}" if reply_subject else "Re:"
 
-    # The subject and References come from the incoming message: the shared
-    # builder unfolds CR/LF so they cannot inject headers.
-    outer = _mime_build_outbound(
-        from_header=(cfg.get("display_name") or "", from_addr),
+    reply = OutgoingMessage(
         to=email.utils.formataddr((sender_name, sender_addr)) if sender_name else sender_addr,
-        subject=reply_subject,
-        date=email.utils.formatdate(localtime=False),
-        text=body,
-    )
-    outer["Message-ID"] = _mime_message_id_for(from_addr)
-    outer["Auto-Submitted"] = "auto-replied"
-    outer["X-Auto-Response-Suppress"] = "All"
-    if message_id:
-        outer["In-Reply-To"] = _mime_clean_header_value(message_id)
-        refs = _mime_clean_header_value(msg.get("References") or "")
-        outer["References"] = f"{refs} {_mime_clean_header_value(message_id)}".strip()
-
-    _send_smtp_message(cfg, from_addr, [sender_addr], outer.as_string())
+        subject=reply_subject, body=body, in_reply_to=message_id or "",
+        references=f"{msg.get('References') or ''} {message_id or ''}".strip(),
+        headers=(("Auto-Submitted", "auto-replied"), ("X-Auto-Response-Suppress", "All")), save_copy=False)
+    # Recorded first: a pass that ends while it sends must not reply again.
     _record_away_reply(settings, account_owner, account_id, message_id, sender_addr, subject)
+    try:
+        result = await mail.send(task_caller(account_owner), reply, account_id)
+    except ExecutionError:
+        _forget_away_reply(account_owner, account_id, message_id)
+        raise
+    if not result.may_be_sent:
+        _forget_away_reply(account_owner, account_id, message_id)
+    if not result.is_sent:
+        raise RuntimeError(result.error)
     return True, sender_addr
 
 
@@ -1156,7 +1136,7 @@ async def _auto_summarize_pass_single(days_back: int = 1, account_id: str | None
                 sender = _decode_header(msg.get("From", ""))
                 if need_away_reply:
                     try:
-                        sent_away, away_detail = _send_away_reply(
+                        sent_away, away_detail = await _send_away_reply(
                             settings, account_owner, account_id, msg, message_id, sender, subject
                         )
                         if sent_away:
@@ -1463,8 +1443,8 @@ async def _auto_summarize_pass_single(days_back: int = 1, account_id: str | None
                             # Send alert email immediately if critical or high
                             if urgency in ("critical", "high"):
                                 try:
-                                    cfg = _get_email_config(account_id, owner=account_owner)
-                                    to_addr = cfg["from_address"]  # self-email
+                                    alert_caller = task_caller(account_owner)
+                                    sender_account = mail.sending_account(alert_caller, account_id)
 
                                     # Deep-link to open the original email in Odysseus (if public URL is configured).
                                     # Hash format `#email=FOLDER:UID` is handled by static/js/emailInbox.js:_maybeOpenFromHash.
@@ -1511,18 +1491,13 @@ async def _auto_summarize_pass_single(days_back: int = 1, account_id: str | None
                                         + "</pre></div>"
                                     )
 
-                                    outer_alert = _mime_build_outbound(
-                                        from_header=cfg["from_address"],
-                                        to=to_addr,
-                                        subject=alert_subject,
-                                        date=datetime.utcnow().strftime("%a, %d %b %Y %H:%M:%S +0000"),
-                                        text=alert_body,
-                                        html_body=alert_html,
-                                    )
-                                    outer_alert["Message-ID"] = _mime_message_id_for(cfg["from_address"])
-                                    outer_alert["X-Priority"] = "1"
-                                    outer_alert["Importance"] = "high"
-                                    _send_smtp_message(cfg, cfg["from_address"], [to_addr], outer_alert.as_string())
+                                    alert = await mail.send(alert_caller, OutgoingMessage(
+                                        to=sender_account.address, subject=alert_subject, body=alert_body,
+                                        body_html=alert_html, save_copy=False,
+                                        headers=(("X-Priority", "1"), ("Importance", "high")),
+                                    ), sender_account.account_id)
+                                    if not alert.is_sent:
+                                        raise RuntimeError(alert.error)
                                     logger.info(f"[urgency] Sent {urgency} alert email for: {subject!r}")
                                 except Exception as alert_err:
                                     logger.error(f"[urgency] Failed to send alert email: {alert_err}")
@@ -1660,202 +1635,20 @@ async def _auto_summarize_poller():
             logger.error(f"Auto-summarize poller crash: {e}")
 
 
-def _mark_interrupted_sends(now: datetime) -> list[str]:
-    """Mark rows whose sender ended during delivery as ``unknown``.
-
-    They stay in the scheduled list and are never picked up again: the mail
-    server may have accepted the message before the sender ended. Another
-    process may be sending a recently claimed row, so those are left alone.
-    Rows claimed before ``claimed_at`` existed have no claim time.
-    """
-    import sqlite3
-
-    cutoff = (now - timedelta(seconds=_INTERRUPTED_SEND_SECONDS)).isoformat()
-    stale = "status='sending' AND (claimed_at IS NULL OR claimed_at < ?)"
-    marked = []
-    conn = sqlite3.connect(SCHEDULED_DB)
-    try:
-        for (sid,) in conn.execute(f"SELECT id FROM scheduled_emails WHERE {stale}", (cutoff,)).fetchall():
-            cur = conn.execute(
-                f"UPDATE scheduled_emails SET status='unknown', error=? WHERE id=? AND {stale}",
-                (_UNKNOWN_DELIVERY_MESSAGE, sid, cutoff),
-            )
-            if cur.rowcount:
-                logger.error(f"Sending scheduled email {sid} was interrupted; it may have been delivered")
-                marked.append(sid)
-        conn.commit()
-    finally:
-        conn.close()
-    return marked
-
-
-def _finish_scheduled_send(sid: str, claimed_at: str, status: str, error: str | None = None) -> None:
-    """Record the result of one claim. A slow send may have been marked
-    ``unknown`` meanwhile; a row removed or queued again since is left alone."""
-    import sqlite3
-
-    conn = sqlite3.connect(SCHEDULED_DB)
-    try:
-        conn.execute(
-            "UPDATE scheduled_emails SET status=?, error=? "
-            "WHERE id=? AND claimed_at=? AND status IN ('sending', 'unknown')",
-            (status, error, sid, claimed_at),
-        )
-        conn.commit()
-    finally:
-        conn.close()
-
-
 def _scheduled_poll_once() -> dict:
-    """One pass of the scheduled-email queue: pick up any rows whose
-    `send_at` is past, deliver via SMTP, append to Sent, update status.
-    Returns a small summary dict — useful for the CLI wrapper. Safe to
-    invoke from a cron job (single-shot) or the long-running poller.
+    """One pass of the outbox: send what is due. Returns a small summary dict
+    for the CLI wrapper. Safe to invoke from a cron job (single-shot) and the
+    long-running poller at the same time.
 
-    Row states: ``pending`` -> ``sending`` (claimed) -> ``sent``, ``failed``
-    (certainly not delivered) or ``unknown`` (may have been delivered).
-    Neither ``failed`` nor ``unknown`` is ever sent again by the poller.
-    """
-    import sqlite3
-    from contextlib import ExitStack
-    from core.account_operations import AccountBusy, account_generation_is_current, admitted_account_operation
-    from src.email_calendar_settlement import StaleSettlementOwner, admitted_owner_generation
-    sent = []
-    failed = []
-    unknown = []
+    ``failed`` was certainly not delivered and ``unknown`` may have been.
+    Neither is ever sent again by the poller."""
     try:
-        now = datetime.utcnow()
-        now_iso = now.isoformat()
-        unknown.extend(_mark_interrupted_sends(now))
-        conn = sqlite3.connect(SCHEDULED_DB)
-        cols = [row[1] for row in conn.execute("PRAGMA table_info(scheduled_emails)").fetchall()]
-        kind_expr = "odysseus_kind" if "odysseus_kind" in cols else "'scheduled' AS odysseus_kind"
-        owner_expr = "owner" if "owner" in cols else "'' AS owner"
-        rows = conn.execute(f"""
-            SELECT id, to_addr, cc, bcc, subject, body, in_reply_to, references_hdr, attachments, account_id, {kind_expr}, {owner_expr}
-            FROM scheduled_emails
-            WHERE status = 'pending' AND send_at <= ?
-        """, (now_iso,)).fetchall()
-        conn.close()
-
-        for r in rows:
-            sid = r[0]
-            admission = ExitStack()
-            claimed = False
-            delivered = False
-            try:
-                row_account_id, odysseus_kind, recorded_owner = r[9:]
-                row_owner = recorded_owner or _owner_for_email_account(row_account_id)
-                admission.enter_context(admitted_account_operation(row_owner))
-                generation = admitted_owner_generation(row_owner)
-
-                # Atomically claim this row before doing any work. Two
-                # pollers can race here (the in-process asyncio task and an
-                # externally cron-driven `odysseus-mail poll-scheduled`, or
-                # an admin running the CLI manually alongside the in-process
-                # one despite the ODYSSEUS_INPROCESS_POLLERS=0 guidance) -
-                # both can SELECT the same 'pending' row before either has
-                # updated its status. The UPDATE...WHERE status='pending' is
-                # the atomicity boundary: only the poller whose UPDATE
-                # actually changes a row (rowcount == 1) proceeds to send;
-                # a loser sees rowcount == 0 and skips it instead of sending
-                # a duplicate.
-                claim_conn = sqlite3.connect(SCHEDULED_DB)
-                claim_sql = "UPDATE scheduled_emails SET status='sending', claimed_at=? WHERE id=? AND status='pending'"
-                claimed_at = datetime.utcnow().isoformat()
-                claim_args = (claimed_at, sid)
-                if "owner" in cols:
-                    claim_sql += " AND coalesce(owner, '')=?"
-                    claim_args += (recorded_owner or "",)
-                claim_cur = claim_conn.execute(claim_sql, claim_args)
-                claim_conn.commit()
-                claimed = claim_cur.rowcount == 1
-                claim_conn.close()
-                if not claimed:
-                    continue
-
-                if not account_generation_is_current(row_owner, generation):
-                    raise StaleSettlementOwner("Scheduled mail owner changed since admission")
-                attachments = json.loads(r[8] or "[]")
-                cfg = _get_email_config(row_account_id, owner=row_owner)
-                html_body = html.escape(r[5] or "").replace("\n", "<br>\n")
-                outer = _mime_build_outbound(
-                    from_header=cfg["from_address"],
-                    to=r[1] or "",
-                    cc=r[2] or "",
-                    subject=r[4] or "",
-                    date=datetime.utcnow().strftime("%a, %d %b %Y %H:%M:%S +0000"),
-                    text=r[5] or "",
-                    html_body=f"<html><body>{html_body}</body></html>",
-                    attachments=_compose_upload_attachments(attachments),
-                )
-                outer["Message-ID"] = _mime_message_id_for(cfg["from_address"])
-                outer["X-Odysseus-Origin"] = "odysseus-ui"
-                outer["X-Odysseus-Kind"] = re.sub(r"[^A-Za-z0-9_.-]", "-", odysseus_kind or "scheduled")[:64]
-                outer["X-Odysseus-Ref"] = sid
-                if r[6]:
-                    outer["In-Reply-To"] = r[6]
-                if r[7]:
-                    outer["References"] = r[7]
-                recipients = _mime_envelope_recipients(r[1], r[2], r[3])
-
-                message = outer.as_string()
-                if not account_generation_is_current(row_owner, generation):
-                    raise StaleSettlementOwner("Scheduled mail owner changed before SMTP delivery")
-                _send_smtp_message(cfg, cfg["from_address"], recipients, message)
-                delivered = True
-                # Recorded before the slower steps below, so that ending here
-                # does not leave a delivered message in doubt.
-                _finish_scheduled_send(sid, claimed_at, "sent")
-                try:
-                    from src.contact_usage import record_recipients
-                    record_recipients(row_owner, r[1] or "", r[2] or "", r[3] or "")
-                except Exception as e:
-                    logger.warning(f"Failed to record recipients of scheduled {sid}: {e}")
-
-                # Append to local Sent folder
-                try:
-                    if account_generation_is_current(row_owner, generation):
-                        imap = _imap_session(row_account_id, owner=row_owner)
-                        try:
-                            sent_folder = _detect_sent_folder(imap)
-                            sent_raw = outer.as_bytes()
-                            sent_uid = imap.append_message(sent_folder, sent_raw, flags=("\\Seen",))
-                            if not sent_uid:
-                                sent_uid = _find_uid_by_message_id(imap, sent_folder, str(outer["Message-ID"]))
-                            mail.note_saved_copy(
-                                row_owner or "", cfg.get("account_id") or row_account_id,
-                                sent_folder, sent_uid, sent_raw)
-                        finally:
-                            try:
-                                imap.logout()
-                            except Exception:
-                                pass
-                except Exception as e:
-                    logger.warning(f"Failed to append scheduled {sid} to Sent: {e}")
-
-                _cleanup_compose_uploads(attachments)
-
-                logger.info(f"Sent scheduled email {sid}")
-                sent.append(sid)
-            except AccountBusy:
-                continue
-            except Exception as e:
-                if delivered or isinstance(e, MailDeliveryUnknown):
-                    logger.error(f"Result of sending scheduled {sid} is not known: {e}")
-                    unknown.append(sid)
-                    _finish_scheduled_send(sid, claimed_at, "unknown", _UNKNOWN_DELIVERY_MESSAGE)
-                    continue
-                logger.error(f"Failed to send scheduled {sid}: {e}")
-                if claimed:
-                    _finish_scheduled_send(sid, claimed_at, "failed", str(e))
-                failed.append({"id": sid, "error": str(e)})
-            finally:
-                admission.close()
+        done = mail.deliver_due()
     except Exception as e:
         logger.error(f"Scheduled poller error: {e}")
-        return {"sent": sent, "failed": failed, "unknown": unknown, "error": str(e)}
-    return {"sent": sent, "failed": failed, "unknown": unknown}
+        return {"sent": [], "failed": [], "unknown": [], "error": str(e)}
+    return {"sent": list(done.sent), "failed": [{"id": sid, "error": why} for sid, why in done.failed],
+            "unknown": list(done.unknown)}
 
 
 async def _scheduled_email_poller():
