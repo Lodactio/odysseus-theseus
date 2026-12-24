@@ -32,6 +32,7 @@ import {
   _exportSelectedAttachments,
   _findSiblingEmailCard,
   _libCacheWriteBack,
+  _libRemoveRows,
   _loadEmailsFresh,
   _renderGrid,
   _requireSuccessfulEmailMutation,
@@ -42,6 +43,22 @@ import {
 import { _openEmailAsTab } from './reader.js';
 
 const API_BASE = window.location.origin;
+
+// Archive one message. False when the server did not confirm that it moved:
+// the reason is shown, and the caller must leave the message in the list.
+async function _archiveEmail(em) {
+  const failed = 'Failed to archive email';
+  try {
+    const response = await fetch(`${API_BASE}/api/email/archive/${em.uid}?folder=${encodeURIComponent(state._libFolder)}${_acct()}`, { method: 'POST' });
+    await _requireSuccessfulEmailMutation(response, failed);
+    return true;
+  } catch (e) {
+    console.error('Failed to archive:', e);
+    // A TypeError is the browser's own "Failed to fetch".
+    showEmailMoveError(e instanceof TypeError ? failed : e.message);
+    return false;
+  }
+}
 
 export function _showReaderMoreMenu(em, card, reader, anchor, data) {
   // Toggle: if a dropdown for THIS anchor is already open, close it.
@@ -199,10 +216,7 @@ export function _showReaderMoreMenu(em, card, reader, anchor, data) {
       label: 'Move to Archive',
       icon: _archIcon,
       action: async () => {
-        try {
-          await fetch(`${API_BASE}/api/email/archive/${em.uid}?folder=${encodeURIComponent(state._libFolder)}${_acct()}`, { method: 'POST' });
-        } catch (e) { console.error(e); }
-        await closeAndRemove();
+        if (await _archiveEmail(em)) await closeAndRemove();
       },
     },
     {
@@ -463,7 +477,7 @@ export function _showCardMenu(em, anchor) {
       label: 'Archive',
       icon: _archIcon,
       action: async () => {
-        await fetch(`${API_BASE}/api/email/archive/${em.uid}?folder=${encodeURIComponent(state._libFolder)}${_acct()}`, { method: 'POST' });
+        if (!await _archiveEmail(em)) return;
         await _animateEmailCardRemoval([em.uid]);
         state._libEmails = state._libEmails.filter(e => String(e.uid) !== String(em.uid));
         _renderGrid();
@@ -491,7 +505,7 @@ export function _showCardMenu(em, anchor) {
       label: 'Archive',
       icon: _archIcon,
       action: async () => {
-        await fetch(`${API_BASE}/api/email/archive/${em.uid}?folder=${encodeURIComponent(state._libFolder)}${_acct()}`, { method: 'POST' });
+        if (!await _archiveEmail(em)) return;
         await _animateEmailCardRemoval([em.uid]);
         state._libEmails = state._libEmails.filter(e => String(e.uid) !== String(em.uid));
         _renderGrid();
@@ -714,13 +728,11 @@ export async function _bulkAction(action) {
     // Deletion is intentionally optimistic. The user should not have to keep
     // the mail window open while IMAP moves a batch; refresh and restore the
     // cards only if the provider rejects the background operation.
-    const removed = new Set(uids.map(uid => String(uid)));
-    state._libEmails = state._libEmails.filter(e => !removed.has(String(e.uid)));
+    const putBack = _libRemoveRows(uids);
     state._selectedUids.clear();
     state._selectMode = false;
     _updateBulkBar();
     _renderGrid();
-    _libCacheWriteBack();
     showToast(`Moved ${uids.length} email${uids.length === 1 ? '' : 's'} to Trash`);
     fetch(`${API_BASE}/api/email/delete-bulk`, {
       method: 'POST',
@@ -728,12 +740,20 @@ export async function _bulkAction(action) {
       body: JSON.stringify({ uids, folder: state._libFolder, account_id: state._libAccountId || null }),
     }).then(async (res) => {
       const data = await res.json().catch(() => null);
-      if (!res.ok || data?.success === false || (data?.failed_uids || []).length) {
-        throw new Error(data?.error || `${data?.failed_uids?.length || 0} emails could not be deleted`);
-      }
-    }).catch((error) => {
-      console.error('Background bulk email delete failed:', error);
-      showToast('Delete failed; restoring mailbox');
+      const failed = data?.failed_uids || [];
+      if (res.ok && data?.success !== false && !failed.length) return null;
+      return { uids: failed.length ? failed : uids, unknown: !!data?.unknown_uids?.length, error: data?.error };
+    }).catch(error => ({ uids, unknown: true, error })).then((failure) => {
+      if (!failure) return;
+      console.error('Background bulk email delete failed:', failure.error);
+      const count = `${failure.uids.length} email${failure.uids.length === 1 ? '' : 's'}`;
+      showEmailMoveError(failure.unknown
+        ? `Could not confirm that ${count} moved to Trash. Check before deleting again.`
+        : `${count} could not be deleted`);
+      // Put the rows back first: when the mail server is the problem, the
+      // reload fails too and would leave them hidden.
+      if (!putBack(failure.uids)) return;
+      _renderGrid();
       _loadEmailsFresh({ force: true, useCache: false, refreshAfterCache: false }).catch(() => {});
     });
     return;
@@ -807,14 +827,21 @@ export async function _bulkAction(action) {
         // state actually flips and the post-loop re-render shows the
         // done checkmark.
         const em = state._libEmails.find(e => String(e.uid) === String(uid));
+        const readUrl = `${API_BASE}/api/email/mark-read/${uid}?folder=${encodeURIComponent(state._libFolder)}${_acct()}`;
+        const ansRes = await fetch(`${API_BASE}/api/email/mark-answered/${uid}?folder=${encodeURIComponent(state._libFolder)}${_acct()}`, { method: 'POST' });
+        await _requireSuccessfulEmailMutation(ansRes, 'Failed to mark done');
         if (em) {
           em.is_answered = true;
-          em.is_read = true;
           _clearDoneResponseTagsLocal(em);
         }
-        const ansRes = await fetch(`${API_BASE}/api/email/mark-answered/${uid}?folder=${encodeURIComponent(state._libFolder)}${_acct()}`, { method: 'POST' });
-        const readRes = await fetch(`${API_BASE}/api/email/mark-read/${uid}?folder=${encodeURIComponent(state._libFolder)}${_acct()}`, { method: 'POST' });
-        if (!ansRes.ok || !readRes.ok) throw new Error(`mark-done HTTP ${ansRes.status}/${readRes.status}`);
+        // The message is done from here on, even if it stays unread.
+        try {
+          await _requireSuccessfulEmailMutation(await fetch(readUrl, { method: 'POST' }), 'Failed to mark read');
+          if (em) em.is_read = true;
+        } catch (e) {
+          failedReadSync += 1;
+          console.error(`Failed to mark ${uid} as read:`, e);
+        }
       } else if (action === 'read' || action === 'unread') {
         const endpoint = action === 'read' ? 'mark-read' : 'mark-unread';
         const res = await fetch(`${API_BASE}/api/email/${endpoint}/${uid}?folder=${encodeURIComponent(state._libFolder)}${_acct()}`, { method: 'POST' });
@@ -884,8 +911,9 @@ export async function _bulkAction(action) {
       // selected emails done, they no longer match. Animate them out and
       // drop them from the local list so the view reflects the filter
       // instead of leaving freshly-done cards sitting there.
-      await _animateEmailCardRemoval(uids);
-      const removed = new Set(uids.map(uid => String(uid)));
+      const doneUids = uids.filter(uid => !failedUids.has(String(uid)));
+      await _animateEmailCardRemoval(doneUids);
+      const removed = new Set(doneUids.map(uid => String(uid)));
       state._libEmails = state._libEmails.filter(e => !removed.has(String(e.uid)));
     }
   } finally {
@@ -913,8 +941,9 @@ export async function _bulkAction(action) {
   if (failedReadSync > 0) {
     showToast(`Failed to update ${failedReadSync} email${failedReadSync === 1 ? '' : 's'}`);
   }
-  if (failedUids.size > 0 && (action === 'delete' || action === 'archive')) {
-    showToast(`${failedUids.size} email${failedUids.size === 1 ? '' : 's'} could not be ${action === 'delete' ? 'deleted' : 'archived'}`);
+  const failedVerb = { delete: 'deleted', archive: 'archived', done: 'marked done' }[action];
+  if (failedUids.size > 0 && failedVerb) {
+    showToast(`${failedUids.size} email${failedUids.size === 1 ? '' : 's'} could not be ${failedVerb}`);
   }
   // Sync successful local mutations into the SWR cache so reopen doesn't
   // briefly show the pre-bulk state.

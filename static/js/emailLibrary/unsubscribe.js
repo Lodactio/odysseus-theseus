@@ -297,13 +297,17 @@ function _filterHandledUnsubscribeCandidates(candidates) {
       .filter(uid => !handled.uids.has(String(uid)) && !handled.ignoredUids.has(String(uid)));
     if (!remainingUids.length) return [];
     if (remainingUids.length === _unsubscribeCandidateUids(candidate).length) return [candidate];
-    return [{
-      ...candidate,
-      uid: remainingUids[0],
-      duplicate_uids: remainingUids.slice(1),
-      duplicate_count: remainingUids.length,
-    }];
+    return [_unsubscribeCandidateWithUids(candidate, remainingUids)];
   });
+}
+
+function _unsubscribeCandidateWithUids(candidate, uids) {
+  return {
+    ...candidate,
+    uid: uids[0],
+    duplicate_uids: uids.slice(1),
+    duplicate_count: uids.length,
+  };
 }
 
 function _dedupeUnsubscribeCandidatesForDisplay(candidates) {
@@ -567,12 +571,26 @@ async function _runUnsubscribeCleanup(modal, candidates, action, btn) {
     });
     const d = await r.json().catch(() => ({}));
     if (!d.success) throw new Error(d.error || 'Cleanup failed');
-    const removed = new Set(uids.map(uid => String(uid)));
+    // Some may still be in the folder: they stay listed and can be tried again.
+    const removed = new Set((d.cleaned_uids || []).map(uid => String(uid)));
     state._libEmails = state._libEmails.filter(e => !removed.has(String(e.uid)));
     try { _libCacheWriteBack(); } catch (_) {}
     try { _renderGrid(); } catch (_) {}
-    _rememberUnsubscribeHandled(candidates);
+    const left = (candidates || []).flatMap(c => {
+      const rest = _unsubscribeCandidateUids(c).filter(uid => !removed.has(uid));
+      return rest.length ? [_unsubscribeCandidateWithUids(c, rest)] : [];
+    });
+    _rememberUnsubscribeHandled((candidates || []).filter(c => _unsubscribeCandidateUids(c).every(uid => removed.has(uid))));
     modal.querySelector('.email-unsub-followup')?.remove();
+    if (left.length) {
+      const count = left.reduce((sum, c) => sum + _unsubscribeCandidateUids(c).length, 0);
+      const them = `${count} email${count === 1 ? '' : 's'}`;
+      _showUnsubscribeCleanupPrompt(modal, left, {
+        heading: d.unknown_uids?.length
+          ? `Could not confirm that ${them} moved. Check before trying again.`
+          : `${them} could not be moved. Try again?`,
+      });
+    }
     showToast?.(action === 'junk'
       ? `Marked ${d.changed || 0} email${Number(d.changed || 0) === 1 ? '' : 's'} as spam`
       : action === 'junk_delete'
