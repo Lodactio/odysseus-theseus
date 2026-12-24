@@ -350,6 +350,10 @@ Everything below is merged on `dev`. Upstream features are unchanged unless list
 - How many such calls may wait at once is a setting (`provider_wait_threads`, default 40, in **Settings > Agent Tools > Timeouts**).
 - Speech, web search, memory import and reading scanned PDFs follow the timeouts of the services they call, not the general request timeout.
 
+**Token counts and cost estimates include cached input**
+- With Anthropic's API, the input count, total and context percentage cover the whole prompt. Upstream leaves out the part read from or written to the prompt cache, which is usually most of it.
+- Cost estimates price cached input at the provider's own cache rates for Claude and OpenAI models. Models whose cache rates Theseus doesn't know pay the ordinary input price. Messages saved before this change keep their old counts.
+
 **Behaviour changes to know when switching from upstream**
 - On first start, calendar reminder notes the app made for you become the event's own reminder and the notes are deleted. A reminder note you edited by hand is kept as an ordinary note with its own due date.
 - Primary accent buttons (send, confirm, admin add) use CSS `contrast-color()` where supported, choosing black or white text automatically for higher legibility against the active theme accent.
