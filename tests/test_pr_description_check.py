@@ -63,6 +63,7 @@ def _run_checker(
     draft=False,
     owner="odysseus-dev",
     repo="odysseus",
+    read_only=False,
 ):
     harness = r"""
 const checkPrDescription = require(process.argv[1]);
@@ -70,6 +71,15 @@ const input = JSON.parse(process.argv[2]);
 const calls = [];
 const listFiles = async () => {};
 const listComments = async () => {};
+
+const write = (method) => async (params) => {
+  if (input.readOnly) {
+    const error = new Error('Resource not accessible by integration');
+    error.status = 403;
+    throw error;
+  }
+  calls.push({ method, params });
+};
 
 const github = {
   paginate: async (method) => {
@@ -89,11 +99,11 @@ const github = {
         }
         return { data: { name } };
       },
-      addLabels: async (params) => calls.push({ method: 'addLabels', params }),
-      removeLabel: async (params) => calls.push({ method: 'removeLabel', params }),
-      createComment: async (params) => calls.push({ method: 'createComment', params }),
-      updateComment: async (params) => calls.push({ method: 'updateComment', params }),
-      deleteComment: async (params) => calls.push({ method: 'deleteComment', params }),
+      addLabels: write('addLabels'),
+      removeLabel: write('removeLabel'),
+      createComment: write('createComment'),
+      updateComment: write('updateComment'),
+      deleteComment: write('deleteComment'),
     },
   },
 };
@@ -127,6 +137,7 @@ checkPrDescription({ github, context, core })
             "draft": draft,
             "owner": owner,
             "repo": repo,
+            "readOnly": read_only,
         }
     )
     proc = subprocess.run(
@@ -405,7 +416,23 @@ def test_draft_pr_never_receives_ready_for_review():
     assert not any(call["method"] == "setFailed" for call in calls)
 
 
-def test_workflow_serializes_readiness_before_mergeability():
+def test_read_only_fork_token_still_reports_the_description_verdict():
+    calls = _run_checker(["tests/test_example.py"], "", read_only=True)
+
+    assert not any(call["method"] == "createComment" for call in calls)
+    failures = [call["message"] for call in calls if call["method"] == "setFailed"]
+    assert len(failures) == 1
+    assert "**Summary**" in failures[0]
+    assert "**How to Test**" in failures[0]
+
+
+def test_read_only_fork_token_passes_a_complete_description():
+    calls = _run_checker(["tests/test_example.py"], _body(), read_only=True)
+
+    assert {call["method"] for call in calls} == {"warning"}
+
+
+def test_workflow_reruns_when_the_description_or_draft_state_changes():
     workflow = _WORKFLOW.read_text()
 
     assert (
@@ -415,18 +442,12 @@ def test_workflow_serializes_readiness_before_mergeability():
     assert "group: pr-description-${{ github.event.pull_request.number }}" in workflow
     assert "cancel-in-progress: true" in workflow
 
-    mergeable = workflow.split("  check-mergeable:", 1)[1]
-    assert "needs: check-description" in mergeable
-    assert (
-        "if: ${{ !cancelled() && github.event.pull_request.user.type != 'Bot' }}"
-        in mergeable
-    )
 
-
-def test_privileged_pr_workflow_executes_only_base_code():
+def test_pr_workflow_avoids_the_blocked_trigger_and_uses_base_scripts():
     workflow = _WORKFLOW.read_text()
 
-    assert "pull_request_target:" in workflow
+    assert "\n  pull_request:\n" in workflow
+    assert "\n  pull_request_target:" not in workflow
     assert "ref: ${{ github.base_ref }}" in workflow
     assert "persist-credentials: false" in workflow
     assert "github.event.pull_request.head" not in workflow

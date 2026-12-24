@@ -227,6 +227,14 @@ For any change affecting buttons, icons, typography, colors, spacing, layout, CS
 
 **Commits:** Use [Conventional Commits](https://www.conventionalcommits.org) with `type(scope): summary`, for example `fix(search): ...`, `feat(notes): ...`, or `docs(contributing): ...`. Common types include `fix`, `feat`, `refactor`, `docs`, `test`, `chore`, and `ci`. Keep the subject short and imperative, with the motivation in the body when useful.
 
+**Pull requests:** The `ci / PR checks` workflow requires a Conventional Commits title and a description built on the [template](.github/pull_request_template.md) with:
+
+- a **Summary** of at least 20 characters;
+- a `#NNN` reference under **Linked Issue** (`Part of #NNN` with a related issue or pull request is enough);
+- at least one ticked **Type of Change** box;
+- the "I searched" box ticked in the **Checklist**, once you have searched;
+- at least 30 characters under **How to Test**.
+
 ## Issue Reports
 
 Report Theseus bugs and feature requests in [Theseus issues](https://github.com/Lodactio/odysseus-theseus/issues). If you already have a concrete fix, you can open a pull request directly. Do not open a public issue for a vulnerability in this fork; follow [SECURITY.md](SECURITY.md).
