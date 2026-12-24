@@ -29,7 +29,7 @@ def _endpoint(monkeypatch, preset_manager):
     monkeypatch.setattr(br, "get_current_user", lambda request: "alice")
 
     mem = MagicMock()
-    mem.load_all_for_update.return_value = []
+    mem.load.return_value = []
     router = br.setup_backup_routes(mem, preset_manager, MagicMock())
     for r in router.routes:
         if r.path == "/api/import" and "POST" in getattr(r, "methods", set()):
