@@ -66,7 +66,7 @@ def test_node_domain_tests_pass():
 
 
 def test_every_row_names_a_real_setting_with_the_same_default(specs):
-    assert len(specs) == 49
+    assert len(specs) == 52
     for spec in specs:
         assert spec["key"] in settings_mod.DEFAULT_SETTINGS, spec["key"]
         assert spec["default"] == settings_mod.DEFAULT_SETTINGS[spec["key"]], spec["key"]

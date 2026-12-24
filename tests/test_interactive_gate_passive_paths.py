@@ -1,6 +1,13 @@
 """Regression for idle UI polls that must not count as foreground activity."""
 
+import pytest
+
 from src.interactive_gate import should_track_interactive_request
+
+
+@pytest.fixture(autouse=True)
+def pause_on(monkeypatch):
+    monkeypatch.setenv("BACKGROUND_TASK_FOREGROUND_GATE", "true")
 
 
 def test_email_unread_state_is_passive_like_urgency_state():
