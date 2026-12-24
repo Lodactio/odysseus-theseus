@@ -1557,6 +1557,13 @@ async function closeAndReopenSettings(page, tab) {
   await openSettings(page, tab);
 }
 
+// The Reminders panel also reads /api/auth/integrations, after a chain of slower
+// requests. Wait until it has given up on the failing status, or it joins the
+// retry under test and its own list request is counted as a duplicate.
+async function waitForRemindersInitialized(page) {
+  await page.waitForSelector('[data-settings-panel="reminders"][data-ready="true"]', { state: 'attached', timeout: 15000 });
+}
+
 const INTEGRATION_CARD = '#unified-integrations-list .intg-card[data-intg-type="api"]';
 
 async function testIntegrationsAuthRecovery(instance, cookies, { admin, authDisabled = false }) {
@@ -1578,6 +1585,7 @@ async function testIntegrationsAuthRecovery(instance, cookies, { admin, authDisa
   await page.evaluate(() => { window.__noReloadMarker = 'kept'; });
   await openSettings(page, 'integrations');
   await page.waitForFunction(() => /No integrations configured/.test(document.querySelector('#unified-integrations-list')?.textContent || ''), null, { timeout: 15000 });
+  await waitForRemindersInitialized(page);
   check(`${label} recovery: unknown access requests no admin-managed lists`, session.adminRequests.length === 0, session.adminRequests.join(','));
 
   // Work in progress that recovery must not discard: an open create form.
@@ -1640,6 +1648,7 @@ async function testIntegrationsRapidReopenDuringRecovery(instance, cookies) {
   const { page } = session;
   await openSettings(page, 'integrations');
   await page.waitForFunction(() => /No integrations configured/.test(document.querySelector('#unified-integrations-list')?.textContent || ''), null, { timeout: 15000 });
+  await waitForRemindersInitialized(page);
   const requestsBefore = session.status.requests;
 
   // The retry is in flight while Settings is closed and reopened repeatedly.
