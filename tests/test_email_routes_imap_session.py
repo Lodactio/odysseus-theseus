@@ -510,7 +510,7 @@ def test_resaving_a_draft_keeps_other_drafts_marked_deleted(routes, server, send
     assert server.uids("Drafts") == [8, 10]
 
 
-def test_an_unexpected_draft_error_does_not_show_its_text(routes, server, monkeypatch):
+def test_an_unexpected_draft_error_does_not_show_its_text(routes, server, send, monkeypatch):
     def broken(*_args, **_kwargs):
         raise RuntimeError("/srv/private/path")
 
