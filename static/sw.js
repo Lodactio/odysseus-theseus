@@ -7,7 +7,7 @@
 //   - Other static assets (images/fonts/libs): cache-first with bg refresh.
 //   - API / non-GET: never cached.
 // Bump CACHE_NAME when the precache list, precached assets or SW logic changes.
-const CACHE_NAME = 'odysseus-v1215-mail-worker-threads';
+const CACHE_NAME = 'odysseus-v1216-paste-to-document';
 
 // KaTeX resolves these from its own stylesheet, so caching the CSS without them
 // gives offline math fallback glyphs instead of proper typesetting.
@@ -227,6 +227,8 @@ const PRECACHE = [
   '/static/js/settings/utilityModel.js',
   '/static/js/settings/visionModel.js',
   '/static/js/settings/writingStyle.js',
+  '/static/js/features/composer/domain/pastedText.js',
+  '/static/js/features/composer/index.js',
   '/static/js/features/settings/domain/serverSettingRows.js',
   '/static/js/features/settings/ui/serverSettingRows.js',
   '/static/js/features/settings/index.js',

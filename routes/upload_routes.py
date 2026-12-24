@@ -461,10 +461,14 @@ def setup_upload_routes(upload_handler):
         files: List[UploadFile] = File(...),
         session_id: Optional[str] = Form(None),
         gallery_id: Optional[str] = Form(None),
+        pasted: Optional[List[bool]] = Form(None),
     ):
         """Upload files with enhanced security and organization."""
         if not isinstance(session_id, str):
             session_id = None
+        # One flag per file: text the user pasted into the chat box.
+        if not isinstance(pasted, list):
+            pasted = []
         if not files:
             raise HTTPException(400, "No files uploaded")
 
@@ -492,10 +496,10 @@ def setup_upload_routes(upload_handler):
         if is_request_sentinel_owner(owner):
             owner = None
         return await run_upload_lifecycle(
-            request, owner, upload_handler, _api_upload_sync, request, files, session_id, gallery_id, owner,
+            request, owner, upload_handler, _api_upload_sync, request, files, session_id, gallery_id, owner, pasted,
         )
 
-    def _api_upload_sync(request, files, session_id, gallery_id, owner):
+    def _api_upload_sync(request, files, session_id, gallery_id, owner, pasted=()):
         from src.rate_limiter import extract_client_ip
         client_ip = extract_client_ip(request)
         out = []
@@ -516,9 +520,10 @@ def setup_upload_routes(upload_handler):
                 detail=f"Maximum concurrent uploads ({upload_handler.max_concurrent_uploads}) exceeded"
             )
         
-        for u in files:
+        for index, u in enumerate(files):
             try:
-                meta = upload_handler.save_upload(u, client_ip, owner=owner)
+                pasted_flag = {"pasted": True} if index < len(pasted) and pasted[index] else {}
+                meta = upload_handler.save_upload(u, client_ip, owner=owner, **pasted_flag)
                 promoted_gallery_id = _promote_chat_image_to_gallery(meta, owner, session_id, gallery_id)
                 item = {
                     "id": meta["id"],

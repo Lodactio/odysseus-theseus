@@ -6,6 +6,12 @@
 
 import uiModule from './ui.js?v=20260916largetoolscroll1';
 import spinnerModule from './spinner.js';
+import {
+  normalizePastedText,
+  pastedTextName,
+  pasteLimit,
+  shouldAttachPastedText,
+} from './features/composer/index.js';
 
 let pendingFiles = [];
 let uploaded = [];
@@ -19,6 +25,9 @@ let _uploadAbortCtrl = null;
 let _uploading = false;
 let _lastUploadCancelled = false;
 const _previewUrls = new WeakMap();
+// Files made from a long paste. The server is told, so the model gets all of
+// their text, as it would have in the message.
+const _pastedTexts = new WeakSet();
 
 const MAX_FILES = 10;
 const MAX_VISIBLE = 3;
@@ -283,6 +292,15 @@ function _createChip(f, idx) {
       }
     });
     chip.appendChild(img);
+  } else if (_pastedTexts.has(f)) {
+    const open = document.createElement('button');
+    open.type = 'button';
+    open.className = 'thumb-pasted-text';
+    open.textContent = f.name;
+    open.title = 'Put this text back in the message';
+    open.setAttribute('aria-label', `${f.name}: put this text back in the message`);
+    open.addEventListener('click', (e) => { e.stopPropagation(); _restorePastedText(f); });
+    chip.appendChild(open);
   } else {
     const span = document.createElement('span');
     span.textContent = f.name || 'pasted-image';
@@ -294,6 +312,44 @@ function _createChip(f, idx) {
   x.addEventListener('click', (e) => { e.stopPropagation(); removePending(idx); });
   chip.appendChild(x);
   return chip;
+}
+
+/**
+ * Attach a long paste into the composer as a text document.
+ * Returns false when the paste should go into the message as usual.
+ */
+export function attachPastedText(textarea, clipboardText, limitSetting) {
+  if (_uploading || pendingFiles.length >= MAX_FILES) return false;
+  const text = normalizePastedText(clipboardText);
+  const { value, selectionStart, selectionEnd } = textarea;
+  const draft = value.slice(0, selectionStart) + value.slice(selectionEnd);
+  if (!shouldAttachPastedText({ text, limit: pasteLimit(limitSetting), draft })) return false;
+
+  const file = new File([text], pastedTextName(pendingFiles.map(f => f.name)), { type: 'text/plain' });
+  _pastedTexts.add(file);
+  pendingFiles.push(file);
+  // A paste replaces the selection; keep that part of it.
+  if (selectionStart !== selectionEnd) _replaceSelection(textarea, '');
+  renderAttachStrip();
+  uiModule.showToast('Long paste attached as a document. Click it to put the text back.');
+  return true;
+}
+
+function _replaceSelection(textarea, text) {
+  textarea.setRangeText(text, textarea.selectionStart, textarea.selectionEnd, 'end');
+  textarea.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertFromPaste' }));
+}
+
+async function _restorePastedText(file) {
+  const textarea = document.getElementById('message');
+  if (!textarea || _uploading) return;
+  const text = await file.text();
+  // The chip may have been removed or sent while the text was read.
+  const idx = pendingFiles.indexOf(file);
+  if (idx < 0 || _uploading) return;
+  removePending(idx);
+  _replaceSelection(textarea, text);
+  textarea.focus();
 }
 
 /**
@@ -336,6 +392,10 @@ export async function uploadPending(opts = {}) {
 
   const fd = new FormData();
   pendingFiles.forEach(f => fd.append('files', f, f.name || 'paste.png'));
+  // One flag per file, in the same order.
+  if (pendingFiles.some(f => _pastedTexts.has(f))) {
+    pendingFiles.forEach(f => fd.append('pasted', _pastedTexts.has(f) ? 'true' : 'false'));
+  }
   if (opts.sessionId) fd.append('session_id', opts.sessionId);
   _uploadAbortCtrl = new AbortController();
   _uploading = true;
@@ -511,6 +571,7 @@ const fileHandlerModule = {
   removePending,
   uploadPending,
   addFiles,
+  attachPastedText,
   cropForMobileUpload,
   getPendingCount,
   getPendingInfo,

@@ -298,12 +298,36 @@ function initializeEventListeners() {
     if (ta) setTimeout(() => ta.focus(), 100);
   });
 
+  // A long paste into the message becomes an attached text document. The limit
+  // is read ahead because a paste can only be taken over synchronously, and
+  // again on focus because Settings may have changed it.
+  let pasteToDocumentChars;
+  const _loadPasteLimit = () => getSettings()
+    .then(settings => { pasteToDocumentChars = settings?.paste_to_document_chars; })
+    .catch(() => {});
+  _loadPasteLimit();
+  el('message')?.addEventListener('focus', _loadPasteLimit);
+
+  // Sends that carry only the message text keep the paste in it: group chat,
+  // Compare and messages queued during a reply. Incognito does too, because an
+  // attachment is stored on the server.
+  const _sendsTextOnly = () => !!window.__odysseusChatBusy
+    || !!document.querySelector('.send-btn[data-mode="streaming"], .send-btn.send-pending')
+    || !!groupModule?.isActive?.()
+    || !!compareModule?.isActive?.()
+    || !!el('incognito-toggle')?.checked;
+
   // Paste handler
   window.addEventListener('paste', async (e)=>{
     // Document editors own image paste. The global chat attachment listener
     // must not stage the same clipboard file a second time.
     if (e.defaultPrevented || e.target?.closest?.('#doc-editor-pane, [contenteditable="true"]')) return;
     if (!e.clipboardData) return;
+    if (e.target?.id === 'message' && !_sendsTextOnly()
+        && fileHandlerModule.attachPastedText(e.target, e.clipboardData.getData('text/plain'), pasteToDocumentChars)) {
+      e.preventDefault();
+      return;
+    }
     let changed = false;
     for (const item of e.clipboardData.items){
       if (item.kind === 'file'){
@@ -3532,8 +3556,9 @@ function initializeEventListeners() {
     });
     textarea.addEventListener('input', (e) => {
       const currentValue = textarea.value || '';
-      const insertedLineBreak = _isLineBreakInputEvent(e)
-        || _countLineBreaks(currentValue) > _countLineBreaks(previousTextareaValue);
+      // Line breaks inside a paste are text, not the Enter key.
+      const insertedLineBreak = e.inputType !== 'insertFromPaste' && (_isLineBreakInputEvent(e)
+        || _countLineBreaks(currentValue) > _countLineBreaks(previousTextareaValue));
       if (insertedLineBreak && _shouldQueueFromMobileLineBreak(textarea)) {
         textarea.value = currentValue.replace(/\n+$/g, '');
         previousTextareaValue = textarea.value || '';

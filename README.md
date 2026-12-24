@@ -353,6 +353,9 @@ Everything below is merged on `dev`. Upstream features are unchanged unless list
 - Sending an image no longer freezes the app while Theseus works out which tools the message needs. It now reads the words you typed, not the encoded image.
 - A follow-up sent with an image, such as "do that again", keeps the previous turn's tools like a text-only one. Text inside an attached document no longer counts as your request when a later message refers back to it.
 
+- Text longer than 5,000 characters pasted into the chat box is attached to the message as a text document instead of filling it. The model still gets all of it. Click the document to put the text back in the message. The length is a setting (`paste_to_document_chars`, 0 turns it off, in **Settings > System > Notes and documents**). Pastes stay in the message in incognito, group chat and Compare, after a slash command, and while a reply is being written.
+- On a phone, pasting text with line breaks no longer sends the message by itself.
+
 **A slow provider no longer freezes the app**
 - While a search engine, speech service, vision model or model server is slow to answer, only the request that needs it waits. In upstream, the whole app stops answering everyone until it replies.
 - ChatGPT subscription sign-ins are renewed in the background before they end, so a chat does not wait for it.

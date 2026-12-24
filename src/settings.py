@@ -231,6 +231,10 @@ DEFAULT_SETTINGS = {
     "savepoint_max_total_mb": 200,
     "savepoint_keep_per_session": 50,
     "savepoint_git_timeout_seconds": 30,
+    # Text longer than this many characters, pasted into the chat box, is
+    # attached as a text document instead of filling the message; 0 = off.
+    # Applied in the browser (static/js/fileHandler.js).
+    "paste_to_document_chars": 5000,
     # LibreOffice DOCX<->PDF conversion of a preserved original upload
     # (routes/document/document_routes.py); slow hosts need longer.
     "document_conversion_timeout_seconds": 120,

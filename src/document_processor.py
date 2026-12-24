@@ -137,6 +137,27 @@ def _process_text_file(path: str) -> str:
         return result
 
 
+def _process_pasted_text(path: str, display_name: str) -> str:
+    """Text the user pasted into the chat box, in full.
+
+    It would have been in the message itself, so the inline attachment budget
+    does not apply. The first two lines are the header the chat view strips
+    (static/js/chatRenderer.js); the third keeps a paste that opens with a code
+    fence from being read there as a fenced file.
+    """
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            text = f.read()
+    except OSError as e:
+        logger.error(f"Failed to read pasted text {path}: {e}")
+        return "\n\n[Failed to read pasted text]"
+    return (
+        f"\n\n=== File: {os.path.basename(display_name)} ===\n"
+        f"[Type: text, Lines: {text.count(chr(10)) + 1}, Characters: {len(text):,}]\n\n"
+        f"[Pasted into the message by the user]\n{text}"
+    )
+
+
 def _process_pdf(
     path: str,
     owner: str | None = None,
@@ -641,7 +662,10 @@ def _build_user_content(
         mime = upload_info.get("mime") or mimetypes.guess_type(path)[0] or "application/octet-stream"
         display_name = upload_info.get("name") or upload_info.get("original_name") or path
 
-        if upload_handler.is_image_file(display_name, mime):
+        if upload_info.get("pasted"):
+            content[0]["text"] += _process_pasted_text(path, display_name)
+
+        elif upload_handler.is_image_file(display_name, mime):
             try:
                 # Extensionless uploads (e.g. a pasted screenshot) have no ext,
                 # so fall back to the resolved MIME subtype rather than emitting

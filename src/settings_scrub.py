@@ -75,13 +75,15 @@ def scrub_settings(settings: dict) -> dict:
 # secret-bearing key NOT in this allowlist is omitted by default.
 # search_provider, reminder_channel and research_endpoint_id/research_model are
 # non-secret defaults static/js reads for every user (search label, email
-# reminder bell, Deep Research panel). The ntfy topic stays out.
+# reminder bell, Deep Research panel), as is paste_to_document_chars (the chat
+# box). The ntfy topic stays out.
 USER_SETTINGS_ALLOWLIST = frozenset({
     "agent_email_confirm",
     "auto_compact_threshold_percent",
     "image_gen_enabled",
     "image_quality",
     "keybinds",
+    "paste_to_document_chars",
     "reminder_channel",
     "research_endpoint_id",
     "research_model",
