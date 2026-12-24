@@ -999,6 +999,8 @@ def setup_session_routes(
             db.query(DbSession).delete()
             db.commit()
             session_manager.sessions.clear()
+            from src.context_records import forget_chats
+            forget_chats(session_ids)
             logger.info(f"Admin deleted all {count} sessions and {removed_images} linked images")
             return {"status": "deleted", "count": count, "images_deleted": removed_images}
         except Exception as e:

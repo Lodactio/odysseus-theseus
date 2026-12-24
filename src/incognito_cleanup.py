@@ -179,6 +179,8 @@ def finalize_deleted_sessions(
                     notify(owner, sid)
                 except Exception:
                     pass
+    from src.context_records import forget_chats
+    forget_chats([sid for sid, _owner in deleted_pairs])
     return unlink_confined_image_files(files_to_unlink)
 
 

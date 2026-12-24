@@ -1042,6 +1042,10 @@ app.include_router(setup_prefs_routes())
 from routes.backup_routes import setup_backup_routes
 app.include_router(setup_backup_routes(memory_manager, preset_manager, skills_manager))
 
+# Records of what each model request held
+from routes.context_record_routes import setup_context_record_routes
+app.include_router(setup_context_record_routes())
+
 from routes.font_routes import setup_font_routes
 app.include_router(setup_font_routes())
 

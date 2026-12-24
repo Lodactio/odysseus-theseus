@@ -208,6 +208,8 @@ async def cleanup_old_sessions(session_manager, owner: Optional[str] = None) -> 
             for session_id in cache_evict_ids:
                 if session_id in session_manager.sessions:
                     del session_manager.sessions[session_id]
+            from src.context_records import forget_chats
+            forget_chats(cache_evict_ids)
 
         if deleted_count > 0:
             space_freed_mb = space_freed / (1024 * 1024)

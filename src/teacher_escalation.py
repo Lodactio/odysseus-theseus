@@ -22,6 +22,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from services.memory.skill_format import DEFAULT_SKILL_CONFIDENCE
 from services.memory.skill_lifecycle import SKILL_STATUS_DRAFT
+from src.context_records import NEW_RUN
 from src.prompts import PromptAssembler, render_messages
 from src.prompts.responses import proposal_decoder
 
@@ -411,6 +412,7 @@ async def run_teacher_inline(
     plan_mode: bool = False,
     request_authority=None,
     delegated_credential: bool = False,
+    context_run=NEW_RUN,
 ):
     """Async generator. Yields SSE event strings.
 
@@ -521,6 +523,7 @@ async def run_teacher_inline(
         plan_mode=plan_mode,
         delegated_credential=delegated_credential,
         _is_teacher_run=True,
+        context_run=context_run,
     )) as stream:
         async for evt_str in stream:
             # Swallow teacher's own [DONE] — outer loop emits the real one

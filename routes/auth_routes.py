@@ -19,6 +19,7 @@ from src.llm_timeouts import background_llm_timeout
 from src.provider_wait import RANGE as PROVIDER_WAIT_RANGE, SETTING as PROVIDER_WAIT_SETTING
 from src.agent_runtime.budgets import MAX_CONFIGURABLE_AGENT_ROUNDS, MIN_AGENT_ROUNDS
 from src.calendar_limits import RANGES as CALENDAR_LIMIT_RANGES
+from src.context_records import RANGES as CONTEXT_RECORD_RANGES
 from src.email_limits import RANGES as EMAIL_LIMIT_RANGES
 from src.constants import DEEP_RESEARCH_DIR, MEMORY_FILE, PASSWORD_MIN_LENGTH, SKILLS_DIR
 from src.auth_helpers import _auth_disabled, is_delegated_credential
@@ -630,6 +631,12 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
         except Exception as e:
             logger.warning("Failed to rename user prefs %s -> %s: %s", old_username, new_username, e)
 
+        try:
+            from src.context_records import store as context_records
+            context_records.rename_owner(old_username, new_username)
+        except Exception as e:
+            logger.warning("Failed to rename context records %s -> %s: %s", old_username, new_username, e)
+
         # In-flight deep-research tasks live in the process-local
         # ResearchHandler registry. They are not covered by the persisted JSON
         # migration above, but the research routes filter and cancel by this
@@ -1200,6 +1207,13 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
                 logger.error("Failed to purge upload metadata for deleted user %s: %s", target_owner, exc)
                 failed_stages.append("uploads")
 
+            try:
+                from src.context_records import store as context_records
+                context_records.forget_owner(target_owner)
+            except Exception as exc:
+                logger.error("Failed to purge context records for deleted user %s: %s", target_owner, exc)
+                failed_stages.append("context_records")
+
             return failed_stages
 
         deletion_guard = auth_manager.account_deletion_guard(norm_name) if hasattr(auth_manager, "account_deletion_guard") else contextlib.nullcontext()
@@ -1510,6 +1524,7 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
             # Calendar and mail limits share one table with their readers.
             **CALENDAR_LIMIT_RANGES,
             **EMAIL_LIMIT_RANGES,
+            **CONTEXT_RECORD_RANGES,
         }
         _FLOAT_RANGES = {
             "local_llm_timeout_multiplier": (1.0, 10.0),
@@ -1529,7 +1544,10 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
             "task_misfire_coalesce": {"latest", "all"},
         }
         # Settings that must be a JSON boolean (a string "false" would be truthy).
-        _BOOL_KEYS = {"contacts_shared_book_for_users", "email_triage_combined"}
+        _BOOL_KEYS = {
+            "contacts_shared_book_for_users", "email_triage_combined",
+            "context_record_enabled", "context_record_full_text",
+        }
         for key in DEFAULT_SETTINGS:
             if key in RETIRED_SETTING_KEYS:
                 continue
