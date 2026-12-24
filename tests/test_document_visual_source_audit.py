@@ -108,7 +108,7 @@ def test_paste_order_revision_conflicts_composition_and_undo_redo():
 
       await open({ id: 'composition', title: 'Composition', language: 'markdown', current_content: '# Heading\n\n- list item\n\nComposition target' });
       await page.waitForSelector('#doc-email-richbody.markdown-visual-mode h1');
-      const composition = await page.evaluate(() => {
+      const composition = await page.evaluate(async () => {
         const rich = document.getElementById('doc-email-richbody');
         const p = rich.querySelector('p');
         p.textContent = 'Composing';
@@ -119,6 +119,7 @@ def test_paste_order_revision_conflicts_composition_and_undo_redo():
         const afterEnter = rich.innerHTML;
         p.textContent = 'Composed final';
         rich.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: 'Composed final' }));
+        await new Promise(resolve => setTimeout(resolve, 150)); // the end of a composition is read a moment later
         return { beforeEnter, afterEnter, content: window.__state.docs.get('composition').content, html: rich.innerHTML };
       });
 
@@ -138,7 +139,7 @@ def test_paste_order_revision_conflicts_composition_and_undo_redo():
       await page.evaluate(() => {
         const rich = document.getElementById('doc-email-richbody');
         const li = rich.querySelector('li');
-        const range = document.createRange(); range.selectNodeContents(li); range.collapse(false);
+        const range = document.createRange(); range.selectNodeContents(li.querySelector('p') || li); range.collapse(false);
         getSelection().removeAllRanges(); getSelection().addRange(range); rich.focus();
       });
       await page.keyboard.press('Shift+Enter');
@@ -192,7 +193,7 @@ def test_list_tab_outdent_and_accessible_visual_textbox():
       await rich.waitFor();
       await rich.evaluate(el => {
         const li = [...el.querySelectorAll('li')].find(li => li.textContent === 'Child');
-        const range = document.createRange(); range.setStart(li.firstChild, 2); range.collapse(true);
+        const range = document.createRange(); range.setStart((li.querySelector('p') || li).firstChild, 2); range.collapse(true);
         getSelection().removeAllRanges(); getSelection().addRange(range); el.focus();
       });
       await page.keyboard.press('Tab');
@@ -236,7 +237,7 @@ def test_mode_caret_accounts_for_heading_and_inline_markdown_delimiters():
 
 def test_unrepresentable_heading_and_table_breaks_are_recoverable_without_saving():
     data = _run_browser(r"""
-      await boot('audit-structural-breaks');
+      await boot('audit-structural-breaks', 'classic');
       const results = [];
       for (const [id, source, selector] of [['heading-break', '# One Two', 'h1'], ['table-break', '| A |\n| --- |\n| One Two |', 'td']]) {
         await open({ id, title: id, language: 'markdown', current_content: source });
@@ -295,7 +296,7 @@ def test_duplicate_visual_blocks_never_delete_a_different_source_spelling():
 
 def test_large_noncanonical_block_never_silently_falls_back_to_canonical_source():
     data = _run_browser(r"""
-      await boot('audit-no-canonical-fallback');
+      await boot('audit-no-canonical-fallback', 'classic');
       const updateRequests = [];
       page.on('request', request => {
         if (request.method() === 'PUT' && new URL(request.url()).pathname.startsWith('/api/document/')) {
@@ -343,7 +344,7 @@ def test_large_noncanonical_block_never_silently_falls_back_to_canonical_source(
       await page.waitForFunction(() => window.__state.activeDocId === 'large-noncanonical');
       const afterNavigation = await state();
       await page.reload();
-      await boot('audit-no-canonical-fallback-reload');
+      await boot('audit-no-canonical-fallback-reload', 'classic');
       await open({ id: 'large-noncanonical', title: 'Large list', language: 'markdown', current_content: original });
       await page.waitForSelector('#doc-email-richbody.markdown-visual-mode li');
       const afterReload = await state();
@@ -381,7 +382,8 @@ def test_supported_list_and_paragraph_edits_still_save_without_rewriting_source(
       await page.waitForSelector('#doc-email-richbody.markdown-visual-mode li');
       await page.locator('#doc-email-richbody').evaluate(rich => {
         rich.focus();
-        const text = rich.querySelector('li:last-child').firstChild;
+        const item = rich.querySelector('li:last-child');
+        const text = (item.querySelector('p') || item).firstChild;
         const range = document.createRange(); range.setStart(text, text.length); range.collapse(true);
         getSelection().removeAllRanges(); getSelection().addRange(range);
       });

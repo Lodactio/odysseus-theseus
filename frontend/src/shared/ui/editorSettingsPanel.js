@@ -8,6 +8,7 @@ import { onEditorSettingsChange, readEditorSettings, writeEditorSettings } from 
 
 const FIELDS = {
   engine: 'set-editor-engine',
+  visualEngine: 'set-editor-visual-engine',
   highlightMaxChars: 'set-editor-highlight-max',
   modernMaxChars: 'set-editor-modern-max',
   lineNumbers: 'set-editor-line-numbers',
@@ -34,7 +35,7 @@ export function initEditorSettingsPanel(root = document) {
     const commit = () => {
       let value;
       if (el.type === 'checkbox') value = el.checked;
-      else if (key === 'engine') value = el.value;
+      else if (el.tagName === 'SELECT') value = el.value;
       else value = el.value.trim() === '' ? EDITOR_SETTING_DEFAULTS[key] : el.value.replace(/[\s,_]/g, '');
       const next = writeEditorSettings({ [key]: value });
       render(card, next);

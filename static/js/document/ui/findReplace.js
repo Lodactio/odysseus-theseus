@@ -8,6 +8,7 @@ import { findLiteralMatches, findTextMatches, replaceAllMatches, replacementFor 
 import { findOptionsFrom } from '/static/js/shared/domain/editorSettings.js';
 import { readEditorSettings, writeEditorSettings } from '/static/js/shared/platform/editorSettingsStore.js';
 import { codeMirrorFor, isEditorFocused } from '/static/js/shared/ui/codeMirrorTextarea.js';
+import { visualSurfaceFor } from './richEditor/visualSurface/registry.js';
 
 // In-document find (Ctrl+F) state
 let _findMatches = [];
@@ -318,7 +319,9 @@ export function _replaceFindCurrent() {
     selection.removeAllRanges();
     selection.addRange(range);
     rich.focus();
-    document.execCommand('insertText', false, text);
+    const surface = visualSurfaceFor(rich);
+    if (surface) surface.replaceRanges([{ range, text }]);
+    else document.execCommand('insertText', false, text);
     _syncEmailRichbody(rich);
     _scheduleEmailRichbodySave();
   } else if (ta) {
@@ -353,7 +356,9 @@ export function _replaceFindAll() {
       // undo stack (one step per replacement).
       const options = _findOptions();
       const texts = ranges.map(range => replacementFor(range.findText, range.findMatch, query, replacement, options));
-      ranges.toReversed().forEach((range, reverseIndex) => {
+      const surface = visualSurfaceFor(rich);
+      if (surface) surface.replaceRanges(ranges.map((range, index) => ({ range, text: texts[index] })));
+      else ranges.toReversed().forEach((range, reverseIndex) => {
         selection.removeAllRanges();
         selection.addRange(range);
         document.execCommand('insertText', false, texts[texts.length - 1 - reverseIndex]);

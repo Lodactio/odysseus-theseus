@@ -7,6 +7,7 @@ import { activeDocId, docs, _closingDocs } from '../../application/documentState
 import { _DOC_SAVE_STATE, _isRichTextLang } from '../../domain/documentKinds.js';
 import { isMarkdownVisualModeActive } from '../richEditor/markdownVisualSync.js';
 import { activeSourceBridge } from '../editor/codeMirrorSource.js';
+import { visualSurfaceFor } from '../richEditor/visualSurface/registry.js';
 import {
   bindMenuDismiss,
   getDocumentStats,
@@ -81,11 +82,13 @@ export function _syncDocumentHistoryControlsNow() {
     }
     let canUndo = false;
     let canRedo = false;
-    const bridge = activeSourceBridge();
-    if (bridge && !_emailRichbodyVisible()) {
-      // CodeMirror keeps its own history; the browser's undo stack is not involved.
-      canUndo = bridge.canUndo();
-      canRedo = bridge.canRedo();
+    // CodeMirror and ProseMirror keep their own history; the browser's undo stack is not involved.
+    const rich = document.getElementById('doc-email-richbody');
+    const richVisible = !!rich && rich.style.display !== 'none';
+    const editor = richVisible ? visualSurfaceFor(rich) : activeSourceBridge();
+    if (editor) {
+      canUndo = editor.canUndo();
+      canRedo = editor.canRedo();
     } else {
       try {
         canUndo = document.queryCommandEnabled('undo');
@@ -95,10 +98,6 @@ export function _syncDocumentHistoryControlsNow() {
     _setDocumentHistoryControlState(canUndo, canRedo);
   }
 
-function _emailRichbodyVisible() {
-  const rich = document.getElementById('doc-email-richbody');
-  return !!rich && rich.style.display !== 'none';
-}
 
 export function _scheduleDocumentHistoryControls() {
     if (_docHistoryStateFrame) return;

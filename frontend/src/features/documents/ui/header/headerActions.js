@@ -23,6 +23,7 @@ import { _dismissDocKb, _wireSwipeDismiss } from '../panel/paneLayout.js';
 
 import { _emailRichbodyActive, _scheduleEmailRichbodySave, _syncEmailRichbody } from '../richEditor/richBodySync.js';
 import { _hideMarkdownVisualEditor, _showMarkdownVisualEditor } from '../richEditor/richBodyWiring.js';
+import { visualSurfaceFor } from '../richEditor/visualSurface/registry.js';
 import { alignText } from '../../domain/sourceFidelity.js';
 import { markdownToVisualHtml } from '../../domain/markdownVisualCodec.js';
 import { segmentMarkdownBlocks } from '../../domain/sourceSegmentation.js';
@@ -603,7 +604,9 @@ if (docUndoBtn) docUndoBtn.addEventListener('click', async () => {
       const rich = _emailRichbodyActive();
       if (rich) {
         rich.focus();
-        document.execCommand('undo');
+        const surface = visualSurfaceFor(rich);
+        if (surface) surface.undo();
+        else document.execCommand('undo');
         _syncEmailRichbody(rich);
         _scheduleEmailRichbodySave();
         _syncDocumentHistoryControlsNow();
@@ -631,7 +634,9 @@ if (docRedoBtn) docRedoBtn.addEventListener('click', () => {
       const rich = _emailRichbodyActive();
       if (rich) {
         rich.focus();
-        document.execCommand('redo');
+        const surface = visualSurfaceFor(rich);
+        if (surface) surface.redo();
+        else document.execCommand('redo');
         _syncEmailRichbody(rich);
         _scheduleEmailRichbodySave();
         _syncDocumentHistoryControlsNow();

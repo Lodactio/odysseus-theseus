@@ -1578,6 +1578,127 @@
       ],
       "notice": "licenses/CodeMirror-NOTICES.txt",
       "notice_sha256": "9a938070bde01b62b8d9c56bf15bccd6a0ff698d7119496b8dd322c935aa50b5"
+    },
+    {
+      "action_id": "THESEUS-EDITOR-PROSEMIRROR",
+      "identity": "ProseMirror editor bundle (locally built ESM from official npm packages)",
+      "version": "1.45.0",
+      "identity_proof": "Rebuilt byte-for-byte by `node scripts/build_editor_bundles.mjs --check` from the package-lock.json versions below (esbuild 0.28.2, ESM, minified, code-split).",
+      "upstream_urls": [
+        "https://registry.npmjs.org/orderedmap/-/orderedmap-2.1.1.tgz",
+        "https://registry.npmjs.org/prosemirror-commands/-/prosemirror-commands-1.7.3.tgz",
+        "https://registry.npmjs.org/prosemirror-dropcursor/-/prosemirror-dropcursor-1.8.4.tgz",
+        "https://registry.npmjs.org/prosemirror-gapcursor/-/prosemirror-gapcursor-1.4.1.tgz",
+        "https://registry.npmjs.org/prosemirror-history/-/prosemirror-history-1.5.3.tgz",
+        "https://registry.npmjs.org/prosemirror-keymap/-/prosemirror-keymap-1.2.3.tgz",
+        "https://registry.npmjs.org/prosemirror-model/-/prosemirror-model-1.26.0.tgz",
+        "https://registry.npmjs.org/prosemirror-schema-list/-/prosemirror-schema-list-1.6.1.tgz",
+        "https://registry.npmjs.org/prosemirror-state/-/prosemirror-state-1.4.4.tgz",
+        "https://registry.npmjs.org/prosemirror-tables/-/prosemirror-tables-1.8.5.tgz",
+        "https://registry.npmjs.org/prosemirror-transform/-/prosemirror-transform-1.13.1.tgz",
+        "https://registry.npmjs.org/prosemirror-view/-/prosemirror-view-1.45.0.tgz",
+        "https://registry.npmjs.org/rope-sequence/-/rope-sequence-1.3.4.tgz",
+        "https://registry.npmjs.org/w3c-keyname/-/w3c-keyname-2.2.8.tgz"
+      ],
+      "license_basis": "Every bundled package declares MIT; their exact LICENSE texts are concatenated in licenses/ProseMirror-NOTICES.txt.",
+      "bundled_components": "orderedmap@2.1.1, prosemirror-commands@1.7.3, prosemirror-dropcursor@1.8.4, prosemirror-gapcursor@1.4.1, prosemirror-history@1.5.3, prosemirror-keymap@1.2.3, prosemirror-model@1.26.0, prosemirror-schema-list@1.6.1, prosemirror-state@1.4.4, prosemirror-tables@1.8.5, prosemirror-transform@1.13.1, prosemirror-view@1.45.0, rope-sequence@1.3.4, w3c-keyname@2.2.8",
+      "artifacts": [
+        {
+          "path": "static/lib/prosemirror/prosemirror.min.js",
+          "sha256": "99cfc1a04bfc64876f868eafe814ab24b1b69609cc763c8623515bd0242e9510",
+          "size_bytes": 253431
+        }
+      ],
+      "modified": true,
+      "modification": "Bundled and minified locally from scripts/editor_bundles/prosemirror.entry.mjs; no package source is edited.",
+      "source_records": [
+        {
+          "package": "orderedmap",
+          "version": "2.1.1",
+          "url": "https://registry.npmjs.org/orderedmap/-/orderedmap-2.1.1.tgz",
+          "integrity": "sha512-TvAWxi0nDe1j/rtMcWcIj94+Ffe6n7zhow33h40SKxmsmozs6dz/e+EajymfoFcHd7sxNn8yHM8839uixMOV6g=="
+        },
+        {
+          "package": "prosemirror-commands",
+          "version": "1.7.3",
+          "url": "https://registry.npmjs.org/prosemirror-commands/-/prosemirror-commands-1.7.3.tgz",
+          "integrity": "sha512-0qasJJL5b8qa12ofih8FNsEHHGND83CxKHTYqnkyBB0jZXyeoZCnknJW/TjSs9Tv3l5aHWTnCaPeYI8BdpCIJQ=="
+        },
+        {
+          "package": "prosemirror-dropcursor",
+          "version": "1.8.4",
+          "url": "https://registry.npmjs.org/prosemirror-dropcursor/-/prosemirror-dropcursor-1.8.4.tgz",
+          "integrity": "sha512-VmKxhcA6a+h5oPSYmfF1ZNeQqPbyYaIxqZsKqeYCyTlPtrjUgNaHL3P8vVaO19oqAV0zuaM/axkowZHrB1P3Tg=="
+        },
+        {
+          "package": "prosemirror-gapcursor",
+          "version": "1.4.1",
+          "url": "https://registry.npmjs.org/prosemirror-gapcursor/-/prosemirror-gapcursor-1.4.1.tgz",
+          "integrity": "sha512-pMdYaEnjNMSwl11yjEGtgTmLkR08m/Vl+Jj443167p9eB3HVQKhYCc4gmHVDsLPODfZfjr/MmirsdyZziXbQKw=="
+        },
+        {
+          "package": "prosemirror-history",
+          "version": "1.5.3",
+          "url": "https://registry.npmjs.org/prosemirror-history/-/prosemirror-history-1.5.3.tgz",
+          "integrity": "sha512-eVxyydMxDLDud1kfuLjv6TgNeu0gsjoSSZC88gRlZezUblmfhOjPPBI2Xe26619EwlO/0vdeeyio7DQTXj8GrA=="
+        },
+        {
+          "package": "prosemirror-keymap",
+          "version": "1.2.3",
+          "url": "https://registry.npmjs.org/prosemirror-keymap/-/prosemirror-keymap-1.2.3.tgz",
+          "integrity": "sha512-4HucRlpiLd1IPQQXNqeo81BGtkY8Ai5smHhKW9jjPKRc2wQIxksg7Hl1tTI2IfT2B/LgX6bfYvXxEpJl7aKYKw=="
+        },
+        {
+          "package": "prosemirror-model",
+          "version": "1.26.0",
+          "url": "https://registry.npmjs.org/prosemirror-model/-/prosemirror-model-1.26.0.tgz",
+          "integrity": "sha512-nCbqZZj862Szny6XpxDHRObBxENtGAX598t0bOecSJA0HznoeQ3fDRJAWZ2HYzdydexnnYgJBVBk9h9qLPCz1Q=="
+        },
+        {
+          "package": "prosemirror-schema-list",
+          "version": "1.6.1",
+          "url": "https://registry.npmjs.org/prosemirror-schema-list/-/prosemirror-schema-list-1.6.1.tgz",
+          "integrity": "sha512-QiL/QjgCWr+3Mhukm48E5d3XCC8lVEIanixGkXbWKUyxCUGy4ntVffFapmMwQ4vxhZw+8i7117W2N6FSyqyWfA=="
+        },
+        {
+          "package": "prosemirror-state",
+          "version": "1.4.4",
+          "url": "https://registry.npmjs.org/prosemirror-state/-/prosemirror-state-1.4.4.tgz",
+          "integrity": "sha512-6jiYHH2CIGbCfnxdHbXZ12gySFY/fz/ulZE333G6bPqIZ4F+TXo9ifiR86nAHpWnfoNjOb3o5ESi7J8Uz1jXHw=="
+        },
+        {
+          "package": "prosemirror-tables",
+          "version": "1.8.5",
+          "url": "https://registry.npmjs.org/prosemirror-tables/-/prosemirror-tables-1.8.5.tgz",
+          "integrity": "sha512-V/0cDCsHKHe/tfWkeCmthNUcEp1IVO3p6vwN8XtwE9PZQLAZJigbw3QoraAdfJPir4NKJtNvOB8oYGKRl+t0Dw=="
+        },
+        {
+          "package": "prosemirror-transform",
+          "version": "1.13.1",
+          "url": "https://registry.npmjs.org/prosemirror-transform/-/prosemirror-transform-1.13.1.tgz",
+          "integrity": "sha512-51Zo6e7ZdZw6VQh1TS3HMHgEbUWmEDm8bXsytl8ZEIGy2yffhHHd6ztB6RP43KXMC+jWCXuZFqOJurty2A8eFw=="
+        },
+        {
+          "package": "prosemirror-view",
+          "version": "1.45.0",
+          "url": "https://registry.npmjs.org/prosemirror-view/-/prosemirror-view-1.45.0.tgz",
+          "integrity": "sha512-QjM9xIIls7k/76hKTsXowdUw+YiJLWhSkcjrDIJw6EQre/8zpF1Ni3iRBRqP56nI0QemZNlAECucdqtmeglQ1A=="
+        },
+        {
+          "package": "rope-sequence",
+          "version": "1.3.4",
+          "url": "https://registry.npmjs.org/rope-sequence/-/rope-sequence-1.3.4.tgz",
+          "integrity": "sha512-UT5EDe2cu2E/6O4igUr5PSFs23nvvukicWHx6GnOPlHAiiYbzNuCRQCuiUdHJQcqKalLKlrYJnjY0ySGsXNQXQ=="
+        },
+        {
+          "package": "w3c-keyname",
+          "version": "2.2.8",
+          "url": "https://registry.npmjs.org/w3c-keyname/-/w3c-keyname-2.2.8.tgz",
+          "integrity": "sha512-dpojBhNsCNN7T82Tm7k26A6G9ML3NkhDsnw9n/eoxSRlVBB4CEtIQ/KTCLI2Fwf3ataSXRhYFkQi3SlnFwPvPQ=="
+        }
+      ],
+      "notice": "licenses/ProseMirror-NOTICES.txt",
+      "notice_sha256": "6b8c9c70bd7eb71fe26d71d81dc3623c7b6189804ba89f097c342d3a2107f0d2"
     }
   ]
 }

@@ -2148,13 +2148,20 @@
           </div>
           <div data-settings-section="editors" class="admin-card editor-settings-card">
             <h2><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="vertical-align:-2px;margin-right:5px;opacity:0.6"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>Editors</h2>
-            <div class="admin-toggle-sub" style="margin-bottom:8px">How Documents and Notes edit source and Markdown on this device. Modern uses CodeMirror 6: syntax highlighting, an undo history that keeps AI edits, and regex find. Classic is the plain text box.</div>
+            <div class="admin-toggle-sub" style="margin-bottom:8px">How Documents and Notes edit text on this device. The modern source editor (CodeMirror 6) has syntax highlighting, an undo history that keeps AI edits, and regex find. The modern visual editor (ProseMirror) gives Visual mode the same undo history and steadier lists, tables and pasting.</div>
             <div class="settings-col">
               <div class="settings-row">
-                <label class="settings-label" for="set-editor-engine">Editor engine</label>
+                <label class="settings-label" for="set-editor-engine">Source editor</label>
                 <select id="set-editor-engine" class="settings-select">
                   <option value="codemirror">Modern (CodeMirror 6)</option>
                   <option value="classic">Classic (plain text box)</option>
+                </select>
+              </div>
+              <div class="settings-row">
+                <label class="settings-label" for="set-editor-visual-engine">Visual editor</label>
+                <select id="set-editor-visual-engine" class="settings-select">
+                  <option value="prosemirror">Modern (ProseMirror)</option>
+                  <option value="classic">Classic (browser rich text)</option>
                 </select>
               </div>
               <div class="settings-row">
@@ -2162,8 +2169,8 @@
                 <input id="set-editor-highlight-max" type="text" inputmode="numeric" placeholder="1000000" class="settings-select" title="Larger documents stay in the modern editor but drop syntax highlighting, bracket matching and match highlighting. 0 turns highlighting off.">
               </div>
               <div class="settings-row">
-                <label class="settings-label" for="set-editor-modern-max">Classic editor above (characters)</label>
-                <input id="set-editor-modern-max" type="text" inputmode="numeric" placeholder="0 = no limit" class="settings-select" title="Documents longer than this open in the classic text box. 0 means no limit.">
+                <label class="settings-label" for="set-editor-modern-max">Classic editors above (characters)</label>
+                <input id="set-editor-modern-max" type="text" inputmode="numeric" placeholder="0 = no limit" class="settings-select" title="Documents longer than this open in the classic source and visual editors. 0 means no limit.">
               </div>
               <div class="settings-row">
                 <label class="settings-label" for="set-editor-line-numbers">Line numbers in Documents</label>

@@ -11,6 +11,7 @@ import { _currentBlockTag, _normalizedRichMenuColor, _richMenuColorHex, applyMdF
 import { _restoreRichLinkRange } from './links.js';
 import { _emailRichbodyActive } from './richBodySync.js';
 import { _richInlineCodeTypingArmed, _richSelectedSpacingBlockIndexes, _richSelectionChecklistItem, _richSelectionInlineCode, _richSpacingBlocks, _selectedRichImage, _setRichAlertType, _setRichCodeBlockLanguage } from './richOperations.js';
+import { richCommandState, visualSurfaceFor } from './visualSurface/registry.js';
 
 export let _mdDdActivationSerial = 0;
 
@@ -57,7 +58,7 @@ export function _richDropdownCurrentActions(kind, rich, selectedImage, selectedC
           if (!lang) current.add('code-lang:plain');
           else if (languageKeys[lang]) current.add(`code-lang:${languageKeys[lang]}`);
         }
-        if (_richInlineCodeTypingArmed || _richSelectionInlineCode(rich)) current.add('code');
+        if (_richInlineCodeTypingArmed || (visualSurfaceFor(rich)?.inCode() ?? _richSelectionInlineCode(rich))) current.add('code');
       } else if (kind === 'alert') {
         const selection = window.getSelection();
         const node = selection?.anchorNode;
@@ -69,8 +70,8 @@ export function _richDropdownCurrentActions(kind, rich, selectedImage, selectedC
         }
       } else if (kind === 'list') {
         if (_richSelectionChecklistItem(rich)) current.add('check');
-        else if (document.queryCommandState('insertOrderedList')) current.add('ol');
-        else if (document.queryCommandState('insertUnorderedList')) current.add('ul');
+        else if (richCommandState(rich, 'insertOrderedList')) current.add('ol');
+        else if (richCommandState(rich, 'insertUnorderedList')) current.add('ul');
       } else if (kind === 'font') {
         const value = String(document.queryCommandValue('fontName') || '').replace(/["']/g, '').toLowerCase();
         for (const name of ['Arial', 'Georgia', 'Times New Roman', 'Verdana', 'Courier New']) {

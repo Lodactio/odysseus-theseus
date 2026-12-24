@@ -6,6 +6,7 @@
 import { _markdownImageAlt } from '../../domain/documentKinds.js';
 import { _emailRichbodyActive, _scheduleEmailRichbodySave, _syncEmailRichbody } from './richBodySync.js';
 import { _activeRichImage, setActiveRichImage } from './richOperations.js';
+import { visualSurfaceFor } from './visualSurface/registry.js';
 
 let imageSelectionObserver = null;
 
@@ -18,6 +19,17 @@ export let _richImageInsertRange = null;
 export function setRichImageInsertRange(range) {
   _richImageInsertRange = range;
 }
+
+/** Insert images through the ProseMirror surface; false when the classic editor is live. */
+export function _insertVisualImages(rich, images) {
+    const surface = visualSurfaceFor(rich);
+    if (!surface) return false;
+    const range = _richImageInsertRange && rich.contains(_richImageInsertRange.commonAncestorContainer) ? _richImageInsertRange : null;
+    const inserted = surface.insertImages(images.map(image => ({ src: image.getAttribute('src'), alt: image.alt })), range);
+    _richImageInsertRange = null;
+    if (inserted) _selectRichImage(rich, inserted);
+    return true;
+  }
 
 export function _insertRichTextImages(uploadedFiles) {
     const rich = _emailRichbodyActive();
@@ -35,6 +47,7 @@ export function _insertRichTextImages(uploadedFiles) {
       images.push(img);
     }
     if (!images.length) return;
+    if (_insertVisualImages(rich, images)) return;
 
     let range = _richImageInsertRange;
     if (!range || !rich.contains(range.commonAncestorContainer)) {
@@ -186,6 +199,13 @@ export function _replaceRichImageFigure(rich, image, replacement) {
   }
 
 export function _deleteRichImage(rich, image) {
+    const surface = visualSurfaceFor(rich);
+    if (surface) {
+      surface.deleteImage(image);
+      _clearRichImageSelection();
+      surface.focus();
+      return;
+    }
     const range = document.createRange();
     range.selectNode(image);
     const selection = window.getSelection();

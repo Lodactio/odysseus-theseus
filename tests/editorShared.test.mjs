@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { minimalTextChange } from '../frontend/src/shared/domain/textChange.js';
 import { findTextMatches, replaceAllMatches, isWholeWord } from '../frontend/src/shared/domain/textSearch.js';
-import { allowsHighlighting, findOptionsFrom, normalizeEditorSettings, usesModernEditor, EDITOR_SETTING_DEFAULTS } from '../frontend/src/shared/domain/editorSettings.js';
+import { allowsHighlighting, findOptionsFrom, normalizeEditorSettings, usesModernEditor, usesModernVisualEditor, EDITOR_SETTING_DEFAULTS } from '../frontend/src/shared/domain/editorSettings.js';
 
 const apply = (text, change) => (change ? text.slice(0, change.from) + change.insert + text.slice(change.to) : text);
 
@@ -67,4 +67,13 @@ test('editor settings are normalized and their limits stay settings', () => {
   assert.equal(usesModernEditor({ engine: 'classic' }, 1), false);
   assert.equal(allowsHighlighting({ highlightMaxChars: 10 }, 11), false);
   assert.deepEqual(findOptionsFrom({ findRegexp: true }), { caseSensitive: false, wholeWord: false, regexp: true });
+});
+
+test('the visual engine is its own setting and shares the size limit', () => {
+  assert.equal(normalizeEditorSettings({ visualEngine: 'nope' }).visualEngine, 'prosemirror');
+  assert.equal(usesModernVisualEditor({ engine: 'classic' }, 10), true);
+  assert.equal(usesModernVisualEditor({ visualEngine: 'classic' }, 10), false);
+  assert.equal(usesModernEditor({ visualEngine: 'classic' }, 10), true);
+  assert.equal(usesModernVisualEditor({ modernMaxChars: 5 }, 6), false);
+  assert.equal(usesModernVisualEditor({ modernMaxChars: 0 }, 6), true);
 });

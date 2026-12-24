@@ -8,6 +8,7 @@ import { _normalizeRichLinkUrl } from '../../domain/richTextRules.js';
 import { _deleteRichImage, _replaceRichImage, _replaceRichImageFigure } from './imageOps.js';
 import { _scheduleEmailRichbodySave, _syncEmailRichbody } from './richBodySync.js';
 import { _selectedRichImage } from './richOperations.js';
+import { visualSurfaceFor } from './visualSurface/registry.js';
 
 function _promptLink({ text = '', url = '', editing = false } = {}) {
     return new Promise(resolve => {
@@ -247,6 +248,8 @@ export function _restoreRichLinkRange(rich, range) {
 
 export function _removeRichLink(rich, link) {
     if (!link?.isConnected || !rich.contains(link)) return false;
+    const surface = visualSurfaceFor(rich);
+    if (surface) return surface.unlink(link);
     const range = document.createRange();
     range.selectNode(link);
     const selection = window.getSelection();
@@ -268,6 +271,8 @@ export async function _wysiwygInsertLink(rich) {
       savedRange = document.createRange();
       savedRange.selectNode(existingLink);
     }
+    const surface = visualSurfaceFor(rich);
+    const target = surface?.linkTarget();
     const selText = existingLink?.textContent || (savedRange ? savedRange.toString() : '');
     let res;
     try {
@@ -308,6 +313,11 @@ export async function _wysiwygInsertLink(rich) {
     const url = _normalizeRichLinkUrl(res.url);
     if (!url) { _restoreRichLinkRange(rich, savedRange); return; }
     const linkText = (res.text || '').trim() || selText || url;
+    if (surface) {
+      // Another document may have been opened behind the dialog.
+      if (visualSurfaceFor(rich) === surface) surface.setLink(target, { href: url, text: linkText });
+      return;
+    }
     const a = document.createElement('a');
     a.setAttribute('href', url);
     a.setAttribute('rel', 'noopener noreferrer');

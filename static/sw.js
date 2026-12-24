@@ -362,7 +362,7 @@ const PRECACHE = [
   '/static/lib/katex/katex.min.js',
   '/static/lib/katex/katex.min.css',
   ...KATEX_FONTS,
-  // Modern editors (CodeMirror 6): the shared bridge modules and the bundle
+  // Modern editors (CodeMirror 6, ProseMirror): the bridge modules and the bundle
   // core the source editor needs before first paint of a document. Language
   // grammars (static/lib/codemirror/chunks/dist-*, legacy modes) are cached
   // on first use like Mermaid.
@@ -375,7 +375,15 @@ const PRECACHE = [
   '/static/js/shared/ui/codeMirrorTextarea.js',
   '/static/js/shared/ui/editorSettingsPanel.js',
   '/static/js/document/ui/editor/codeMirrorSource.js',
+  '/static/js/document/domain/visualDocumentNodes.js',
+  '/static/js/document/ui/richEditor/visualSurface/commands.js',
+  '/static/js/document/ui/richEditor/visualSurface/mount.js',
+  '/static/js/document/ui/richEditor/visualSurface/normalize.js',
+  '/static/js/document/ui/richEditor/visualSurface/registry.js',
+  '/static/js/document/ui/richEditor/visualSurface/schema.js',
+  '/static/js/document/ui/richEditor/visualSurface/surface.js',
   '/static/js/features/notes/ui/sourceEditor.js',
+  '/static/lib/prosemirror/prosemirror.min.js?v=1.45.0',
   '/static/lib/codemirror/codemirror.min.js?v=6.44.3',
   '/static/lib/codemirror/chunks/chunk-5IGQVFAO.js',
   '/static/lib/codemirror/chunks/chunk-7C36DPMM.js',

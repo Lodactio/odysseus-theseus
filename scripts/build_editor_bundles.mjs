@@ -39,6 +39,17 @@ export const BUNDLES = [
     notice: 'licenses/CodeMirror-NOTICES.txt',
     purpose: 'Source and Markdown editing for Documents and Notes',
   },
+  {
+    id: 'prosemirror',
+    actionId: 'THESEUS-EDITOR-PROSEMIRROR',
+    identity: 'ProseMirror editor bundle (locally built ESM from official npm packages)',
+    entry: 'scripts/editor_bundles/prosemirror.entry.mjs',
+    outdir: 'static/lib/prosemirror',
+    entryName: 'prosemirror.min',
+    versionPackage: 'prosemirror-view',
+    notice: 'licenses/ProseMirror-NOTICES.txt',
+    purpose: 'Visual editing of Markdown documents',
+  },
 ];
 
 function sha256(data) {

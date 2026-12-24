@@ -222,9 +222,10 @@ Location: **Settings > Appearance > Editors**. Saved on this device (browser sto
 
 | Setting | Default | What it does |
 | --- | --- | --- |
-| Editor engine | Modern | Modern edits source and Markdown with CodeMirror 6. Classic uses the plain text box, as upstream does. The change applies to open editors straight away. |
+| Source editor | Modern | Modern edits source and Markdown with CodeMirror 6. Classic uses the plain text box, as upstream does. The change applies to open editors straight away. |
+| Visual editor | Modern | Modern edits Markdown documents in Visual mode with ProseMirror, which has its own undo history. Classic uses the browser's rich-text editing, as upstream does. Rich-text documents and email always use the classic one. |
 | Highlight up to (characters) | 1000000 | Longer documents stay in the modern editor without syntax highlighting, bracket matching and match highlighting. 0 turns highlighting off. |
-| Classic editor above (characters) | 20000000 | Longer documents open in the classic text box. 0 means no limit. |
+| Classic editors above (characters) | 20000000 | Longer documents open in the classic source and visual editors. 0 means no limit. |
 | Line numbers in Documents | On | Shows the line-number gutter of the modern editor. |
 | Highlight the current line | On | Marks the line the cursor is on, in Documents and Notes. |
 

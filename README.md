@@ -324,10 +324,12 @@ Everything below is merged on `dev`. Upstream features are unchanged unless list
 - Cron schedules are described in words ("Every weekday at 08:30") in the form and the task list, with errors shown under the field as you type.
 - The task list can sort by urgency, using Taskwarrior's formula. The weights are yours to change next to the sort menu, and both the sort and the weights are saved per user.
 
-**Documents and Notes: a modern source editor**
+**Documents and Notes: modern editors**
 - Source and Markdown editing in Documents, and the Markdown source mode of a note, now run on CodeMirror 6: syntax highlighting for more than 20 languages, several cursors, bracket matching and line numbers. Undo covers AI edits and other programmatic changes, and each open document keeps its own undo history. The editor is served from the app itself and works offline once loaded.
 - Find in Documents gains match case, whole word and regular expression. In regular expression mode a replacement can use groups (`$1`, `$<name>`).
 - **Settings > Appearance > Editors** switches back to the classic text box and sets the document sizes above which highlighting is dropped or the classic text box is used. The email composer and documents under review keep the classic text box.
+- Visual mode for Markdown documents runs on ProseMirror. Undo and redo cover typing, toolbar actions, pasting and AI edits as separate steps, and survive switching tabs. Several selected paragraphs become one list or one code block, Tab in the last table cell adds a row, a table column keeps one alignment, and pasted content is reduced to what Markdown can hold instead of blocking the save. The Markdown is still written the same way, so untouched blocks keep their exact source. **Visual editor** in the same settings card switches back to the browser's own rich-text editing.
+- A document with bold, italic or code text at the end of a line, followed by another line in the same paragraph, can be edited visually. It used to block saving.
 
 **Behaviour changes to know when switching from upstream**
 - On first start, calendar reminder notes the app made for you become the event's own reminder and the notes are deleted. A reminder note you edited by hand is kept as an ordinary note with its own due date.

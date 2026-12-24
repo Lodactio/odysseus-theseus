@@ -5,7 +5,7 @@ from tests.test_document_visual_editor import _run_browser
 
 def test_visual_serialization_cache_invalidates_live_mutations_and_lifecycle_changes():
     data = _run_browser(r"""
-      await boot('visual-cache-invalidation');
+      await boot('visual-cache-invalidation', 'classic');
       await open({ id: 'cache-md', title: 'Cache', language: 'markdown', current_content: 'Seed' });
       const result = await page.evaluate(async () => {
         const sync = await import('/static/js/document/ui/richEditor/markdownVisualSync.js');

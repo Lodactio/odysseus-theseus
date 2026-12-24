@@ -1466,3 +1466,43 @@ textarea.cmx-bridged:has(+ .cmx-host-replace) {
 @media (prefers-reduced-motion: reduce) {
   .doc-find-opt { transition: none; }
 }
+
+/* Visual Markdown editor on ProseMirror (.ProseMirror is set on the rich body
+   itself). List items and table cells hold paragraphs there; they keep the
+   spacing of the bare text the classic editor has. */
+.doc-email-richbody.ProseMirror { position: relative; white-space: break-spaces; }
+.doc-email-richbody.ProseMirror :is(li, th, td) > p { margin: 0; }
+.doc-email-richbody.ProseMirror.is-visual-empty::before {
+  content: attr(data-placeholder);
+  float: left;
+  height: 0;
+  color: color-mix(in srgb, var(--fg) 42%, transparent);
+  pointer-events: none;
+}
+.doc-email-richbody.ProseMirror-hideselection *::selection { background: transparent; }
+.doc-email-richbody.ProseMirror hr.ProseMirror-selectednode {
+  outline: 2px solid color-mix(in srgb, var(--red) 55%, transparent);
+  outline-offset: 3px;
+}
+.doc-email-richbody.ProseMirror :is(th, td) { position: relative; }
+.doc-email-richbody.ProseMirror .selectedCell::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: color-mix(in srgb, var(--red) 16%, transparent);
+  pointer-events: none;
+}
+.doc-email-richbody .ProseMirror-separator { display: inline; margin: 0; border: 0; }
+.doc-email-richbody .ProseMirror-gapcursor {
+  position: absolute;
+  display: none;
+  pointer-events: none;
+}
+.doc-email-richbody.ProseMirror-focused .ProseMirror-gapcursor { display: block; }
+.doc-email-richbody .ProseMirror-gapcursor::after {
+  content: "";
+  position: absolute;
+  top: -2px;
+  width: 20px;
+  border-top: 1px solid var(--fg);
+}

@@ -67,16 +67,19 @@ HARNESS = r"""
     return json({});
   });
 
-  const boot = async (tag) => {
+  // Blocked drafts need content Markdown cannot hold, which only the classic
+  // visual engine lets into the editor; those tests boot with 'classic'.
+  const boot = async (tag, visualEngine = 'prosemirror') => {
     await page.goto(`${process.env.ODYSSEUS_TEST_STATIC_ORIGIN}/static/js/documentOutline.js`);
     await page.setContent('__ODY_STYLESHEETS__<div id="toast"></div><div id="chat-container"></div><div id="sidebar"></div>');
-    await page.evaluate(async (tag) => {
+    await page.evaluate(async ([tag, visualEngine]) => {
       localStorage.removeItem('odysseus-doc-md-editor-mode');
+      localStorage.setItem('odysseus-editor-settings', JSON.stringify({ visualEngine }));
       const mod = await import(`/static/js/document.js?v=${tag}`);
       window.__doc = mod;
       window.__state = await import('/static/js/document/application/documentState.js');
       mod.init('');
-    }, tag);
+    }, [tag, visualEngine]);
   };
   const open = async (doc) => {
     api.store.set(doc.id, { session_id: 's1', version_count: 1, ...doc });
@@ -518,7 +521,9 @@ def test_markdown_data_integrity_matrix_preserves_untouched_content():
 
     assert data["reopened"]["visual"] is True
     assert data["reopened"]["content"] == data["savedNested"]
-    assert "<ol><li>One<ul><li>a</li><li>b</li></ul></li><li>Two edited</li></ol>" in data["reopened"]["richHtml"]
+    # ProseMirror wraps item text in a paragraph; the list structure is the same.
+    reopened_html = data["reopened"]["richHtml"].replace("<li><p>", "<li>").replace("</p>", "")
+    assert "<ol><li>One<ul><li>a</li><li>b</li></ul></li><li>Two edited</li></ol>" in reopened_html
 
 
 def test_visual_lifecycle_switching_history_preview_and_find_replace():
@@ -971,7 +976,7 @@ def test_blocked_visual_edit_recovery_lifecycle_and_markdown_save():
     8. No false successful-save notifications.
     """
     data = _run_browser(r"""
-      await boot('visual-recovery');
+      await boot('visual-recovery', 'classic');
       await open({ id: 'doc-1', title: 'Doc 1', language: 'markdown', current_content: '# Doc 1\n\nClean paragraph' });
       await open({ id: 'doc-2', title: 'Doc 2', language: 'markdown', current_content: '# Doc 2\n\nDoc 2 paragraph' });
 
@@ -1240,7 +1245,7 @@ def test_visual_markdown_interaction_quality_shortcuts_and_caret_mapping():
         const rich = document.getElementById('doc-email-richbody');
         const li = rich.querySelector('li');
         const range = document.createRange();
-        range.selectNodeContents(li);
+        range.selectNodeContents(li.querySelector('p') || li);
         range.collapse(false);
         const sel = window.getSelection();
         sel.removeAllRanges();

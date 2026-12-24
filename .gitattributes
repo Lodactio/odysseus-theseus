@@ -85,3 +85,6 @@ static/js/shared/platform/editorSettingsStore.js text eol=lf
 static/js/shared/ui/codeMirrorTextarea.js text eol=lf
 static/js/shared/ui/codeMirrorTheme.js text eol=lf
 static/js/shared/ui/editorSettingsPanel.js text eol=lf
+# ProseMirror visual editor of Documents.
+static/js/document/domain/visualDocumentNodes.js text eol=lf
+static/js/document/ui/richEditor/visualSurface/** text eol=lf

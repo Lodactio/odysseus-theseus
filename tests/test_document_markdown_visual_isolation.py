@@ -89,7 +89,7 @@ def test_markdown_visual_mode_defers_composition_and_blocks_native_underline():
       await page.waitForSelector('#doc-email-richbody.markdown-visual-mode', { state: 'visible' });
 
       // Composition: the source is untouched until the composition ends.
-      const composition = await page.evaluate(() => {
+      const composition = await page.evaluate(async () => {
         const el = document.getElementById('doc-email-richbody');
         el.focus();
         el.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
@@ -97,6 +97,8 @@ def test_markdown_visual_mode_defers_composition_and_blocks_native_underline():
         el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertCompositionText', isComposing: true }));
         const during = window.__state.docs.get('md-doc').content;
         el.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }));
+        // The end of a composition is read a moment later.
+        await new Promise(resolve => setTimeout(resolve, 150));
         return { during, after: window.__state.docs.get('md-doc').content };
       });
 

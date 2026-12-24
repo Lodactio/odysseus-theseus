@@ -810,6 +810,34 @@
     {
       "source": "features/documents/ui/editor/codeMirrorSource.js",
       "deployment": "js/document/ui/editor/codeMirrorSource.js"
+    },
+    {
+      "source": "features/documents/domain/visualDocumentNodes.js",
+      "deployment": "js/document/domain/visualDocumentNodes.js"
+    },
+    {
+      "source": "features/documents/ui/richEditor/visualSurface/registry.js",
+      "deployment": "js/document/ui/richEditor/visualSurface/registry.js"
+    },
+    {
+      "source": "features/documents/ui/richEditor/visualSurface/schema.js",
+      "deployment": "js/document/ui/richEditor/visualSurface/schema.js"
+    },
+    {
+      "source": "features/documents/ui/richEditor/visualSurface/commands.js",
+      "deployment": "js/document/ui/richEditor/visualSurface/commands.js"
+    },
+    {
+      "source": "features/documents/ui/richEditor/visualSurface/normalize.js",
+      "deployment": "js/document/ui/richEditor/visualSurface/normalize.js"
+    },
+    {
+      "source": "features/documents/ui/richEditor/visualSurface/surface.js",
+      "deployment": "js/document/ui/richEditor/visualSurface/surface.js"
+    },
+    {
+      "source": "features/documents/ui/richEditor/visualSurface/mount.js",
+      "deployment": "js/document/ui/richEditor/visualSurface/mount.js"
     }
   ]
 }

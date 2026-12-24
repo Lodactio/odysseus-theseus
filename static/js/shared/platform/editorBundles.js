@@ -11,6 +11,9 @@
 export const CODEMIRROR_VERSION = '6.44.3';
 export const CODEMIRROR_URL = `/static/lib/codemirror/codemirror.min.js?v=${CODEMIRROR_VERSION}`;
 
+export const PROSEMIRROR_VERSION = '1.45.0';
+export const PROSEMIRROR_URL = `/static/lib/prosemirror/prosemirror.min.js?v=${PROSEMIRROR_VERSION}`;
+
 const pending = new Map();
 
 function loadModuleScript(src, globalName) {
@@ -43,4 +46,14 @@ export function loadCodeMirror() {
 /** The CodeMirror API if it is already loaded, else null (never triggers a load). */
 export function loadedCodeMirror() {
   return globalThis.OdysseusCodeMirror || null;
+}
+
+/** The ProseMirror API (see scripts/editor_bundles/prosemirror.entry.mjs). */
+export function loadProseMirror() {
+  return loadModuleScript(PROSEMIRROR_URL, 'OdysseusProseMirror');
+}
+
+/** The ProseMirror API if it is already loaded, else null (never triggers a load). */
+export function loadedProseMirror() {
+  return globalThis.OdysseusProseMirror || null;
 }

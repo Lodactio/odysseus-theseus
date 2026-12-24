@@ -6,7 +6,7 @@
 import { API_BASE } from '../../application/documentState.js';
 import { _escHtml, _markdownImageAlt } from '../../domain/documentKinds.js';
 import { _showMdDropdown } from './formatMenus.js';
-import { setImageSelectionObserver, _deleteRichImage, _richImageInsertRange, _selectRichImage, setRichImageInsertRange } from './imageOps.js';
+import { setImageSelectionObserver, _deleteRichImage, _insertVisualImages, _richImageInsertRange, _selectRichImage, setRichImageInsertRange } from './imageOps.js';
 import { _emailRichbodyActive, _scheduleEmailRichbodySave, _syncEmailRichbody } from './richBodySync.js';
 import { _activeRichImage } from './richOperations.js';
 
@@ -75,6 +75,7 @@ function _insertRichGalleryImage(rich, item) {
     image.className = 'richtext-image';
     image.src = source.startsWith('http') ? source : `${API_BASE}${source}`;
     image.alt = _markdownImageAlt(item.filename || item.name || item.caption || 'Gallery image');
+    if (_insertVisualImages(rich, [image])) return;
     let range = _richImageInsertRange;
     if (!range || !rich.contains(range.commonAncestorContainer)) {
       range = document.createRange();

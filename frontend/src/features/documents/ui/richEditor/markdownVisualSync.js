@@ -37,6 +37,7 @@ import {
 } from '../../domain/sourceSegmentation.js';
 import { MARKDOWN_DOCUMENT_RENDER_OPTIONS } from '../../domain/documentKinds.js';
 import { _isFormBackedDoc } from '../pdf/annotations.js';
+import { releaseVisualSurface, visualSurfaceFor } from './visualSurface/registry.js';
 
 export const MD_EDITOR_MODE_KEY = 'odysseus-doc-md-editor-mode';
 
@@ -104,6 +105,8 @@ function getRichBlockCache(rich) {
 
 // Identity evidence must not keep detached editor DOM alive across documents.
 function visualRootBlockIdentities(rich) {
+  const surface = visualSurfaceFor(rich);
+  if (surface) return surface.blockIds();
   const nodes = Array.from(rich?.childNodes || []);
   if (nodes.some(node => node.nodeType !== 1 || !node.matches(_visualRootBlockSelector)
       || (/^(P|DIV)$/.test(node.tagName) && node.querySelector(_visualRootBlockSelector)))) return null;
@@ -224,6 +227,8 @@ export function domToVisualNodes(root) {
  */
 export function visualRichToMarkdownWithFidelity(rich) {
   if (!rich) return { markdown: '', blocks: [], lossless: true, reasons: [] };
+  const surface = visualSurfaceFor(rich);
+  if (surface) return surface.serialize();
   const cache = getRichBlockCache(rich);
   const nodes = Array.from(rich.childNodes || []);
   const isAllRootBlocks = nodes.length > 0 && nodes.every(n =>
@@ -486,6 +491,7 @@ export function isVisualSurfaceBoundTo(rich, doc) {
  */
 export function unbindVisualSurface(rich) {
   if (!rich) return;
+  releaseVisualSurface(rich);
   const cache = _richBlockCaches.get(rich);
   cache?.observer.disconnect();
   _richBlockCaches.delete(rich);
@@ -526,7 +532,7 @@ export function syncVisualMarkdownToDoc(rich, { doc = null } = {}) {
   const blockSync = (reasons) => {
     targetDoc._visualCompatReasons = reasons;
     targetDoc._visualSyncBlocked = true;
-    targetDoc._visualDraftHtml = rich.innerHTML;
+    targetDoc._visualDraftHtml = visualSurfaceFor(rich)?.html() ?? rich.innerHTML;
     if (targetDoc._saveState === 'blocked') persistMarkdownDraft(targetDoc);
     else _setDocumentSaveState('blocked', targetDoc.id);
     renderMarkdownSyncWarningBanner(reasons);
@@ -784,7 +790,10 @@ export function discardVisualDraft(doc) {
   hideMarkdownSyncWarningBanner(true);
   const rich = document.getElementById('doc-email-richbody');
   if (rich && isVisualSurfaceBoundTo(rich, doc)) {
-    rich.innerHTML = markdownToVisualHtml(doc.content || '');
+    const html = markdownToVisualHtml(doc.content || '');
+    const surface = visualSurfaceFor(rich);
+    if (surface) surface.setHtml(html);
+    else rich.innerHTML = html;
     doc._visualBaselineMarkdown = doc.content || '';
     captureVisualBaseline(rich, doc);
   }
@@ -952,6 +961,7 @@ export function restoreVisualCaret(rich, blockIndex, offsetInBlock = 0) {
       range.collapse(true);
       selection.removeAllRanges();
       selection.addRange(range);
+      visualSurfaceFor(rich)?.adoptDomSelection();
       return true;
     }
     remaining -= len;
@@ -966,5 +976,6 @@ export function restoreVisualCaret(rich, blockIndex, offsetInBlock = 0) {
   range.collapse(false);
   selection.removeAllRanges();
   selection.addRange(range);
+  visualSurfaceFor(rich)?.adoptDomSelection();
   return true;
 }
