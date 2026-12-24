@@ -622,8 +622,11 @@ test('compare: deferred accepted-change preview cannot change another document',
   const { page } = await setup(t);
   await inject(page, 'b', 'print("B original")', 'python');
   await inject(page, 'a', 'old Markdown');
-  await page.clock.install();
-  await page.clock.pauseAt(new Date());
+  // pauseAt() refuses a time the page's running clock has already passed, so
+  // pause at a moment that is safely ahead of it.
+  const installedAt = Date.now();
+  await page.clock.install({ time: installedAt });
+  await page.clock.pauseAt(installedAt + 60_000);
   await page.evaluate(async () => {
     editor.default.enterDiffMode('old Markdown', 'new Markdown');
     document.getElementById('doc-diff-accept-all-btn').click();

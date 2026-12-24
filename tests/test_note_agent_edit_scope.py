@@ -782,7 +782,9 @@ def _create_session_endpoint(monkeypatch, factory):
     manager.sessions = {}
     manager.upload_handler = None
     router = sessions.setup_session_routes(manager, {})
-    endpoint = next(r.endpoint for r in router.routes if r.path == "/api/session" and "POST" in r.methods)
+    # The router is module-level, so earlier tests' routes stay on it: ours is the last one.
+    endpoint = next(r.endpoint for r in reversed(router.routes)
+                    if r.path == "/api/session" and "POST" in r.methods)
     request = SimpleNamespace(state=SimpleNamespace(current_user="alice"), headers={})
 
     def create(**form):
