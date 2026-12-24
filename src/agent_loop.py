@@ -38,6 +38,7 @@ from urllib.parse import parse_qs, parse_qsl, quote, unquote, urlencode, urlpars
 
 from src.llm_core import (
     dedupe_model_candidates,
+    stream_deadline_seconds,
     stream_llm,
     stream_llm_with_fallback,
     _strip_visible_chat_template_artifacts,
@@ -45,6 +46,7 @@ from src.llm_core import (
     _normalize_http_status,
     _normalize_usage_counts,
 )
+from src.model_workload import BACKGROUND, resolve_workload
 from src.model_context import estimate_tokens, is_local_endpoint
 from src.model_profiles import (
     ODYSSEUS_COMPACT_TOOL_SCHEMA_PROFILE,
@@ -257,9 +259,7 @@ _SMALL_CONTEXT_WINDOW_TOKENS = 8192
 _SMALL_CONTEXT_MIN_BUDGET_TOKENS = 1200
 _SMALL_CONTEXT_BUDGET_FRACTION = 0.40
 _SMALL_CONTEXT_MIN_RESERVE_TOKENS = 1024
-# Agent loop guards: wall-clock deadline, repeat windows and per-turn recovery caps.
-_ROUND_DEADLINE_TIMEOUT_MULTIPLIER = 4
-_ROUND_DEADLINE_MIN_SECONDS = 1200
+# Agent loop guards: repeat windows and per-turn recovery caps.
 _RECENT_CALL_SIG_WINDOW = 6
 _ACTION_PROMISE_SHORT_CHARS = 400
 _ACTION_PROMISE_TAIL_CHARS = 600
@@ -26488,7 +26488,7 @@ async def stream_agent_loop(
         # which kills a wedged/silent endpoint. This wall-clock deadline is the
         # complementary cap for the rare stream that trickles bytes forever and
         # so never trips the inactivity timeout. Generous — only catches runaway.
-        _round_deadline = time.time() + max(agent_stream_timeout * _ROUND_DEADLINE_TIMEOUT_MULTIPLIER, _ROUND_DEADLINE_MIN_SECONDS)
+        _round_deadline = time.time() + stream_deadline_seconds(agent_stream_timeout)
         _round_start = time.time()
         _round_first_event_logged = False
         _round_first_token_logged = False
@@ -27118,6 +27118,9 @@ async def stream_agent_loop(
         ):
             if not _round_first_event_logged:
                 _round_first_event_logged = True
+                if resolve_workload(workload) == BACKGROUND:
+                    # Time spent giving way to a chat is not this round's.
+                    _round_deadline = time.time() + stream_deadline_seconds(agent_stream_timeout)
                 logger.info(
                     "[agent-timing] first_event round=%s elapsed=%.3fs kind=%s",
                     round_num,
@@ -27129,7 +27132,7 @@ async def stream_agent_loop(
                     "[agent-timing] round_deadline round=%s elapsed=%.3fs deadline_s=%s",
                     round_num,
                     time.time() - _round_start,
-                    max(agent_stream_timeout * _ROUND_DEADLINE_TIMEOUT_MULTIPLIER, _ROUND_DEADLINE_MIN_SECONDS),
+                    stream_deadline_seconds(agent_stream_timeout),
                 )
                 break
             # Forward error events from stream_llm to the frontend

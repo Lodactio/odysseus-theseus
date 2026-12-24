@@ -238,9 +238,23 @@ export const SERVER_SETTING_GROUPS = Object.freeze({
       help: 'What to do when several runs of a repeating task were missed. Each slot: oldest first, one after another; older slots are recorded as missed.',
     }),
     field({
-      key: 'task_defer_minutes', label: 'Push back while you chat', unit: 'minutes',
+      key: 'pause_background_while_active', label: 'Pause while you use Theseus', kind: 'bool', default: false,
+      help: 'Stop background tasks when someone opens or uses Theseus and push them back. Off: they keep running, and only a chat that needs the same local model goes first. The BACKGROUND_TASK_FOREGROUND_GATE environment variable overrides this.',
+    }),
+    field({
+      key: 'task_defer_minutes', label: 'Push back paused tasks', unit: 'minutes',
       min: 1, max: 1440, default: 15,
-      help: 'How far a due task is pushed back when you are using chat at that time, or when its queued run is cancelled.',
+      help: 'How far a task is pushed back when it is paused because you are using Theseus, or when its queued run is cancelled.',
+    }),
+    field({
+      key: 'background_model_restarts_max', label: 'Interruptions by chats',
+      min: 0, max: 1000, default: 3, zeroMeans: 'Never interrupt',
+      help: 'How often chats may interrupt one background request to a local model. The request is made again each time, which uses its tokens again. After this many it may finish, and a chat waits for it.',
+    }),
+    field({
+      key: 'background_model_idle_seconds', label: 'Wait after a chat', kind: 'float', unit: 'seconds',
+      min: 0, max: 3600, default: 1.5,
+      help: 'How long a local model must be free of chats before a background request starts. A longer time keeps background work from slipping in between the steps of one agent reply.',
     }),
     field({
       key: 'scheduled_research_max_rounds', label: 'Scheduled research rounds',

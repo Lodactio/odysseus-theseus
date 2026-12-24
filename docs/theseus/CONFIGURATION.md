@@ -198,13 +198,36 @@ Location: **Settings > Agent Tools > Scheduled tasks**. Both settings apply to t
 
 The default grace time of one week keeps the old catch-up behaviour for every task that repeats at least weekly, because its newest missed slot is always less than a week old. It stops monthly tasks and one-off tasks that are more than a week overdue from running out of context. Each scheduled run also records the slot it served, and the database allows one run per task and slot, so two Odysseus processes sharing a database cannot run the same slot twice.
 
+## Background work while you use Theseus
+
+Opening a page, clicking around or chatting does not stop scheduled tasks. The only thing they share with a chat that needs an order of priority is a local model server, which works on one request at a time:
+
+- A chat (or any other request you are waiting for) goes first. If a background call is using the server, that one call is ended and made again once the server is free. The task it belongs to carries on.
+- Background calls to other servers, and to cloud providers, are not affected.
+- After `background_model_restarts_max` interruptions the call may finish, and the chat waits for it.
+- Pressing **Stop** on a task still ends the whole run.
+
+`ODYSSEUS_LOCAL_MODEL_GATE=false` turns the one-at-a-time rule for local servers off, and the priority with it.
+
+To get the earlier behaviour back, turn on `pause_background_while_active`. These environment variables still work. The first one overrides the setting when it is set; the others only matter while the pause is on.
+
+| Variable | Default | What it does |
+| --- | --- | --- |
+| `BACKGROUND_TASK_FOREGROUND_GATE` | not set | `true` turns the pause on, `false` turns it off, whatever the setting says. |
+| `BACKGROUND_TASK_QUIET_MS` | 1500 | How long the app must be quiet before background work goes on. |
+| `BACKGROUND_TASK_BROWSER_ACTIVE_SECONDS` | 45 | How long after its last sign of life a visible browser tab counts as in use. |
+| `BACKGROUND_TASK_MAX_WAIT_SECONDS` | 0 | Longest wait for quiet. 0 means no limit. |
+
 ## Scheduled task runs
 
 Location: **Settings > Agent Tools > Scheduled tasks**.
 
 | Setting | Default | What it does |
 | --- | --- | --- |
-| `task_defer_minutes` | 15 | How many minutes a due task is pushed back when you are using chat at the time it is due, or when its queued run is cancelled (1 to 1440). It used to be a fixed 15 minutes. |
+| `pause_background_while_active` | off | Stops scheduled tasks when someone opens or uses Theseus, pushes them back by `task_defer_minutes`, and makes other background work wait until the app is quiet. Off, background work keeps running while you use the app. See [Background work while you use Theseus](#background-work-while-you-use-theseus). |
+| `background_model_restarts_max` | 3 | How often chats may interrupt one background call to a local model server before that call may finish (0 to 1000). Each restart uses the call's tokens again. 0 means a running background call is never interrupted. |
+| `background_model_idle_seconds` | 1.5 | How long a local model server must be free of foreground calls before a background call starts there (0 to 3600). A longer time keeps background work from slipping in between the steps of one agent reply. |
+| `task_defer_minutes` | 15 | How many minutes a task is pushed back when `pause_background_while_active` stops it or finds you active at the time it is due, or when its queued run is cancelled (1 to 1440). It used to be a fixed 15 minutes. |
 | `scheduled_research_max_rounds` | 8 | Most research rounds a scheduled Deep Research task runs (1 to 20, the same limit as a research run started from the panel). It used to be a fixed 8. The run's time limit is still `research_run_timeout_seconds`. |
 | `task_retry_max_attempts` | 0 (off) | How many times a failed scheduled run of an LLM or research task is tried again (0 to 10). Only errors that are likely to pass are retried: a timeout or lost connection, a server error (HTTP 5xx) or a rate limit (HTTP 429). Quota, sign-in, permission and invalid-request errors fail at once. Action tasks, manual runs and event or webhook runs are never retried. Off by default because an LLM task can call tools (for example send an email) before the error, and a retry would do that again. The history shows the failed run as "retrying (attempt n)", and the error notification is only sent once no retry is left. |
 | `task_retry_base_seconds` | 60 | Wait before the first retry, in seconds (1 to 86400). Each further retry waits twice as long, give or take 25 % at random so many tasks do not retry at the same moment. A retry that would fall on or after the task's next scheduled time is not made: that time is the retry. |

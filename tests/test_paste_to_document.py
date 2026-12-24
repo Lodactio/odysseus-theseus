@@ -6,7 +6,7 @@ import os
 import subprocess
 from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import APIRouter, FastAPI
 from fastapi.testclient import TestClient
 from starlette.datastructures import Headers, UploadFile
 
@@ -80,6 +80,8 @@ def test_pasting_text_that_was_uploaded_before_still_sends_all_of_it(tmp_path):
 
 def test_upload_route_marks_only_the_pasted_files(tmp_path, monkeypatch):
     monkeypatch.setenv("AUTH_ENABLED", "false")
+    # The module adds its routes to one shared router; start from a clean one.
+    monkeypatch.setattr(upload_routes, "router", APIRouter(prefix="/api/upload"))
     handler = _handler(tmp_path)
     app = FastAPI()
     router, _cleanup = upload_routes.setup_upload_routes(handler)

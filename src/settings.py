@@ -248,8 +248,16 @@ DEFAULT_SETTINGS = {
     # Several slots missed while down: "latest" runs once, "all" runs each
     # slot still within the grace time, oldest first (src/task_scheduler.py).
     "task_misfire_coalesce": "latest",
-    # Minutes a due task is pushed back when foreground chat activity defers
-    # it or its queued run is cancelled (src/task_scheduler.py).
+    # Stop background tasks while someone uses the app (src/interactive_gate.py).
+    # Off: they keep running and only give way at a shared local model server,
+    # as set by the next two (src/model_workload.py): how often one background
+    # model call may be interrupted by a chat before it may finish, and how
+    # long the server must be free of chats before a background call starts.
+    "pause_background_while_active": False,
+    "background_model_restarts_max": 3,
+    "background_model_idle_seconds": 1.5,
+    # Minutes a due task is pushed back when the pause above defers it or its
+    # queued run is cancelled (src/task_scheduler.py).
     "task_defer_minutes": 15,
     # Retries of a scheduled LLM or research task run that failed with a
     # transient error (timeout, connection, 5xx, 429; src/task_retry.py):
