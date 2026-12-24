@@ -13,6 +13,7 @@ handlers need. The split is mechanical — no behavior change.
 """
 
 import asyncio
+from contextlib import contextmanager
 import os
 import sqlite3 as _sql3
 import email as email_mod
@@ -39,15 +40,11 @@ from fastapi.responses import FileResponse, StreamingResponse
 from src.llm_timeouts import background_llm_timeout, first_candidate_url
 from src.constants import DATA_DIR
 from src import shutdown as _shutdown
-from src.path_confinement import confine
 
 from src.llm_core import llm_call_async
 from src.email_action_prompts import style_messages, translation_messages
 from src.email_reply_stream import email_reply_temperature
 from src.email_mime import (
-    attachment_content_id as _mime_attachment_content_id,
-    attachment_parts as _mime_attachment_parts,
-    attachment_payload as _mime_attachment_payload,
     build_outbound as _mime_build_outbound,
     message_id_for as _mime_message_id_for,
     write_attachment,
@@ -78,8 +75,7 @@ from .email_helpers import (
     _send_smtp_message,
     mail_caller, mail_http_error,
     _imap, _decode_header, _detect_sent_folder, _detect_drafts_folder,
-    _extract_attachment_text, _list_attachments_from_msg, _has_visible_attachments, _is_likely_signature_image_attachment,
-    _extract_attachment_to_disk, _extract_html, _extract_text,
+    _extract_attachment_text, _list_attachments_from_msg, _extract_text,
     _fetch_sender_thread_context, _pre_retrieve_context,
     _build_email_reply_messages,
     email_summary_max_tokens, email_reply_max_tokens, email_context_tokens, email_input_chars,
@@ -87,10 +83,9 @@ from .email_helpers import (
     _email_summary_failure_log_detail,
     _generate_email_summary, EMAIL_SUMMARY_ERROR_CODE, EMAIL_SUMMARY_ERROR_MESSAGE,
     SendEmailRequest, ExtractStyleRequest,
-    ATTACHMENTS_DIR, COMPOSE_UPLOADS_DIR, SCHEDULED_DB,
+    COMPOSE_UPLOADS_DIR, SCHEDULED_DB,
     attachment_extract_dir, _email_cache_owner_clause, email_translation_body_hash,
 )
-from src import email_bodystructure as _bs
 from .email_pollers import _start_poller
 
 logger = logging.getLogger(__name__)
@@ -109,11 +104,6 @@ _MAX_PAGE_LIMIT = 200
 # In-memory cache caps: size that triggers pruning, and entries kept.
 _FOLDER_CACHE_MAX = 32
 _FOLDER_CACHE_KEEP = 16
-_READ_CACHE_KEEP = 128
-# Related-thread attachments: result cap, thread ids checked, UIDs per id.
-_RELATED_ATTACHMENTS_LIMIT = 12
-_RELATED_THREAD_IDS_CHECKED = 10
-_RELATED_UIDS_PER_ID = 3
 _SLOW_LIST_LOG_MS = 1500
 # Unsubscribe scan (same values as mcp_servers/email_server.py, which runs
 # as a separate process).
@@ -121,24 +111,18 @@ _UNSUBSCRIBE_FETCH_BATCH = 100
 _UNSUBSCRIBE_UID_BATCH = 200
 _CONTACTS_PAGE_SIZE = 20
 _MIN_SEARCH_CHARS = 2
-# Security guard: bytes fetched from IMAP for a preview, independent of the model.
-_PREVIEW_BYTES = 384 * 1024
 _SLOW_READ_LOG_SECONDS = 2.0
 _WARM_FIRST_DELAY_SECONDS = 0.25
 _WARM_NEXT_DELAY_SECONDS = 0.35
-# Bulk downloads: batch sizes and byte limits (security guards against
+# Bulk downloads: byte limits (security guards against
 # memory and disk exhaustion, independent of the model).
-_BULK_ATTACHMENT_BATCH = 20
 _BULK_MAX_TOTAL_BYTES = 512 * 1024 * 1024
 _BULK_MAX_MESSAGE_BYTES = 64 * 1024 * 1024
 _BULK_SPOOL_THRESHOLD_BYTES = 32 * 1024 * 1024
-_BULK_MAX_BATCH_BYTES = 10 * 1024 * 1024
 _SPOOL_CHUNK_BYTES = 64 * 1024
 _CONVERT_TIMEOUT_SECONDS = 60
 _CONVERT_ERROR_TAIL_CHARS = 500
 _LIST_FOLDERS_TIMEOUT_SECONDS = 8.0
-_CONTACT_RESOLVE_SCAN = 200
-_CONTACT_RESOLVE_MAX_MATCHES = 10
 # Writing-style extraction: minimum body length, minimum samples.
 _STYLE_MIN_BODY_CHARS = 20
 _STYLE_MIN_SAMPLES = 3
@@ -299,6 +283,26 @@ def _safe_attachment_zip_name(name: str, fallback: str) -> str:
     base = re.sub(r"[\x00-\x1f\x7f]+", "_", base)
     base = base.replace("/", "_").replace("\\", "_").strip(". ") or fallback
     return base[:180] or fallback
+
+
+def _unused_zip_name(used: dict[str, int], prefix: str, name: str, fallback: str) -> str:
+    """``prefix`` and a clean ``name``, numbered when the ZIP has it already."""
+    clean = _safe_attachment_zip_name(name, fallback)
+    count = used[prefix + clean] = used.get(prefix + clean, 0) + 1
+    if count > 1:
+        clean = f"{Path(clean).stem}-{count}{Path(clean).suffix}"
+    return prefix + clean
+
+
+@contextmanager
+def _taken_files(files: list, names: dict[str, str]):
+    """``(file name, bytes)`` of saved messages, one at a time. The files are
+    deleted at the end, whatever happens."""
+    try:
+        yield ((names[item.uid], Path(item.path).read_bytes()) for item in files)
+    finally:
+        for item in files:
+            Path(item.path).unlink(missing_ok=True)
 
 
 def _email_tag_owner_aliases(account_id: str | None, owner: str = "") -> list[str]:
@@ -505,13 +509,6 @@ async def _on_mail_thread(owner: str, account_id: str | None, work, /, *args, **
     return await mail.run_for_mailbox(app_caller(owner), account_id, work, *args, **kwargs)
 
 
-class _MessageMissing(LookupError):
-    """``UID FETCH`` succeeded but the message was not in the answer (the
-    UID does not exist in the selected folder). Route handlers treat it like
-    any other failed mail operation, as they did before the IMAPClient
-    migration."""
-
-
 def _uid_key(uid) -> str:
     """A UID as the text the routes use (``b"12"`` / ``12`` → ``"12"``)."""
     return uid.decode(errors="ignore") if isinstance(uid, (bytes, bytearray)) else str(uid)
@@ -543,96 +540,6 @@ def _fetch_flags_text(data: dict | None) -> str:
     """FLAGS as the space-separated text the index and list rows store."""
     flags = _fetch_item(data, b"FLAGS") or ()
     return " ".join(f.decode(errors="replace") if isinstance(f, bytes) else str(f) for f in flags)
-
-
-def _fetch_message_bytes(conn, uid, item: str = "RFC822") -> bytes | None:
-    """Fetch one whole message. None when the server refuses the fetch;
-    raises _MessageMissing when the UID is not in the folder."""
-    found = _fetch_uids(conn, [uid], [item])
-    if found is None:
-        return None
-    raw = _fetch_item(found.get(_uid_key(uid)), b"RFC822", b"BODY[]")
-    if not isinstance(raw, bytes):
-        raise _MessageMissing(f"Email UID {uid} not in folder")
-    return raw
-
-
-def _structure_tree(conn, uid, bodystructure=None, known_headers: dict | None = None):
-    """The bound part tree of one message (src/email_bodystructure.py):
-    ``BODYSTRUCTURE`` (unless given), then every part's MIME header in one
-    ``UID FETCH``. Raises ``Unsupported`` when it cannot be mapped or a fetch
-    is refused."""
-    if bodystructure is None:
-        found = conn.try_fetch([uid], ["BODYSTRUCTURE"])
-        bodystructure = _fetch_item((found or {}).get(_email_imap._uid_int(uid)), b"BODYSTRUCTURE")
-        if bodystructure is None:
-            raise _bs.Unsupported("no BODYSTRUCTURE")
-    root = _bs.parse_structure(bodystructure)
-    headers = {k.upper(): v for k, v in (known_headers or {}).items()}
-    missing = {ref: None for ref in dict.fromkeys(_bs.header_refs(root)) if ref.upper() not in headers}
-    if missing:
-        fetched = conn.fetch_sections(uid, missing)
-        if fetched is None:
-            raise _bs.Unsupported("MIME header fetch refused")
-        headers.update(fetched)
-    _bs.bind_headers(root, headers)
-    return root
-
-
-def _pruned_attachment_message(conn, uid, *, index: int | None = None, content_id: str | None = None) -> bytes | None:
-    """The message with real headers and boundaries but only the content of
-    the wanted attachment (by ``attachment_parts`` index, or the first one
-    with ``content_id``), so attachment routes do not download the rest.
-    Raises ``Unsupported`` when the caller must fetch the whole message."""
-    root = _structure_tree(conn, uid)
-    nodes = _bs.attachment_nodes(root)
-    if index is not None:
-        wanted = [nodes[index]] if isinstance(index, int) and 0 <= index < len(nodes) else []
-    else:
-        wanted = [n for n in nodes if _mime_attachment_content_id(n.parsed) == content_id][:1]
-    bodies: dict = {}
-    if wanted:
-        fetched = conn.fetch_sections(uid, {n.section: None for n in wanted})
-        if fetched is None or any(n.section.upper() not in fetched for n in wanted):
-            raise _bs.Unsupported("attachment section fetch failed")
-        bodies = {n.section: fetched[n.section.upper()] for n in wanted}
-    return _bs.assemble(root, bodies)
-
-
-def _message_for_attachment(conn, uid, *, index: int | None = None, content_id: str | None = None):
-    """Parsed message for an attachment route. Fetches only the wanted part
-    when the structure maps (attachment indexes are those of
-    ``src.email_mime.attachment_parts``), else the whole message as before.
-    None when the whole-message fetch is refused."""
-    try:
-        return email_mod.message_from_bytes(
-            _pruned_attachment_message(conn, uid, index=index, content_id=content_id)
-        )
-    except (imaplib.IMAP4.abort, OSError):
-        raise
-    except Exception as exc:  # Unsupported, a refused fetch, an odd server reply
-        logger.debug("attachment part fetch falls back to the whole message: %s", exc)
-    raw = _fetch_message_bytes(conn, uid)
-    return None if raw is None else email_mod.message_from_bytes(raw)
-
-
-def _reader_message_from_structure(conn, uid, bodystructure, header: bytes) -> tuple[bytes, bool]:
-    """Raw bytes for the reader holding every part the body is extracted
-    from (and nothing else), within the security size guard; and whether a
-    part had to be cut. Raises ``Unsupported`` to keep the preview."""
-    root = _structure_tree(conn, uid, bodystructure, {"HEADER": header})
-    plan, cut = _bs.body_fetch_plan(_bs.display_nodes(root))
-    bodies: dict = {}
-    if plan:
-        fetched = conn.fetch_sections(uid, plan)
-        if fetched is None:
-            raise _bs.Unsupported("body section fetch refused")
-        for section, limit in plan.items():
-            data = fetched.get(section.upper())
-            if data is None:
-                raise _bs.Unsupported(f"section {section} missing")
-            bodies[section] = _bs.trim_partial(data) if limit is not None else data
-    return _bs.assemble(root, bodies), cut
 
 
 def _uid_exists(conn, uid: str, *, strict: bool = False) -> bool:
@@ -687,17 +594,6 @@ def _resolve_current_email_uid(conn, uid: str, message_id: str | None = None) ->
 
 def _imap_search_quote(value: str) -> str:
     return '"' + str(value or "").replace("\\", "\\\\").replace('"', '\\"') + '"'
-
-
-def _message_id_chain(*values: str) -> list[str]:
-    seen = set()
-    out = []
-    for value in values:
-        for mid in re.findall(r"<[^>]+>", value or ""):
-            if mid not in seen:
-                seen.add(mid)
-                out.append(mid)
-    return out
 
 
 def _parse_list_unsubscribe_header(value: str | None) -> list[dict]:
@@ -998,127 +894,95 @@ def _email_thread_context_members(owner: str, account_id: str | None, message_id
     return out
 
 
-def _email_preview_cache_get(owner: str, account_id: str | None, folder: str, uid: str) -> dict | None:
+def _saved_ai_data(owner: str, message: contract.Message) -> dict:
+    """What the AI features saved about a message, for the reader."""
+    out = {"cached_summary": None, "cached_ai_reply": None, "boundaries": None, "thread_turns": None,
+           "sender_signature": None}
+    mine, me = _email_cache_owner_clause(owner)
+    message_id, sender = message.message_id, message.from_address.lower().strip()
     try:
         conn = _sql3.connect(SCHEDULED_DB)
         try:
-            row = conn.execute(
-                """
-                SELECT payload_json, updated_at
-                FROM email_body_preview_cache
-                WHERE owner=? AND account_key=? AND folder=? AND uid=?
-                """,
-                (*mail.saved_under(owner, account_id), folder, str(uid)),
-            ).fetchone()
+            row = conn.execute(f"SELECT summary FROM email_summaries WHERE message_id = ? AND {mine}",
+                               (message_id, *me)).fetchone()
+            out["cached_summary"] = row[0] if row else None
+            row = conn.execute(f"SELECT reply FROM email_ai_replies WHERE message_id = ? AND {mine}",
+                               (message_id, *me)).fetchone()
+            out["cached_ai_reply"] = _extract_reply(row[0] or "") if row else None
+            if sender:
+                row = conn.execute(f"SELECT signature_text FROM sender_signatures WHERE from_address = ? AND {mine}",
+                                   (sender, *me)).fetchone()
+                out["sender_signature"] = (row[0] or None) if row else None
+            row = conn.execute("SELECT sig_start, quote_start, turns_json FROM email_boundaries WHERE message_id = ?",
+                               (message_id,)).fetchone()
         finally:
             conn.close()
-        if not row:
-            return None
-        payload = json.loads(row[0] or "{}")
-        if isinstance(payload, dict):
-            payload.setdefault("sync", {})
-            payload["sync"].update({"source": "preview_cache", "updated_at": row[1]})
-            return payload
+        if row:
+            out["boundaries"] = {"sig_start": row[0], "quote_start": row[1]}
+            turns = json.loads(row[2]) if row[2] else None
+            # Turns saved by another version of the parser are parsed again.
+            from src.email_thread_parser import THREAD_PARSER_VERSION
+            if isinstance(turns, dict) and turns.get("v") == THREAD_PARSER_VERSION and isinstance(turns.get("turns"), list):
+                out["thread_turns"] = turns["turns"]
     except Exception:
-        logger.debug("email preview cache read skipped", exc_info=True)
-    return None
+        logger.debug("saved AI data was not added to an opened email", exc_info=True)
+    return out
 
 
-def _email_preview_cache_put(owner: str, account_id: str | None, folder: str, uid: str, payload: dict):
-    if not payload:
-        return
-    try:
-        now = datetime.utcnow().isoformat() + "Z"
-        message_id = (payload.get("message_id") or "").strip()
-        stored = dict(payload)
-        stored["sync"] = {"source": "preview_cache", "updated_at": now}
-        conn = _sql3.connect(SCHEDULED_DB)
+def _reader_answer(owner: str, uid: str, folder: str, full: bool, opened: contract.OpenedMessage) -> dict:
+    """An opened message as the web app reads it."""
+    message = opened.message
+    ai = _saved_ai_data(owner, message)
+    if ai["thread_turns"] is None:
+        # So that the client never has to do the heavy lifting.
         try:
-            conn.execute(
-                """
-                INSERT INTO email_body_preview_cache
-                (owner, account_key, folder, uid, message_id, payload_json, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(owner, account_key, folder, uid) DO UPDATE SET
-                    message_id=excluded.message_id,
-                    payload_json=excluded.payload_json,
-                    updated_at=excluded.updated_at
-                """,
-                (
-                    *mail.saved_under(owner, account_id),
-                    folder,
-                    str(uid),
-                    message_id,
-                    json.dumps(stored, ensure_ascii=False),
-                    now,
-                ),
-            )
-            conn.commit()
-        finally:
-            conn.close()
-    except Exception:
-        logger.debug("email preview cache write skipped", exc_info=True)
+            from src.email_thread_parser import parse_thread
+            ai["thread_turns"] = parse_thread(opened.body_html, opened.body)
+        except Exception as exc:
+            logger.debug("thread parse on read failed: %s", exc)
+    answer = {
+        "uid": uid,
+        "folder": folder,
+        "message_id": message.message_id,
+        "subject": message.subject,
+        "from_name": message.from_name,
+        "from_address": message.from_address,
+        "to": message.to,
+        "cc": message.cc,
+        "date": message.date,
+        "in_reply_to": message.in_reply_to,
+        "references": message.references,
+        "body": opened.body,
+        "body_html": opened.body_html,
+        "attachments": [item.to_dict() for item in opened.attachments or ()],
+        "attachments_deferred": not full and not opened.attachments,
+        "body_truncated": opened.body_truncated,
+        "related_attachments": [{
+            **related.attachment.to_dict(),
+            "source_uid": related.message.uid,
+            "source_folder": related.message.folder,
+            "source_message_id": related.message.message_id,
+            "source_from": related.message.sender,
+            "source_subject": related.message.subject,
+            "source_date": related.message.date_display,
+        } for related in opened.related or ()],
+        "attachment_version": EMAIL_READ_ATTACHMENT_VERSION,
+        **ai,
+        # About this request, not the message.
+        "mark_seen_failed": opened.mark_failed,
+    }
+    if opened.source == contract.FROM_SAVED:
+        answer["sync"] = {"source": "preview_cache", "updated_at": opened.updated_at}
+    return answer
 
 
-def _email_attachment_meta_cache_get(owner: str, account_id: str | None, folder: str, uid: str) -> list[dict] | None:
-    try:
-        conn = _sql3.connect(SCHEDULED_DB)
-        try:
-            row = conn.execute(
-                """
-                SELECT attachments_json
-                FROM email_attachment_metadata_cache
-                WHERE owner=? AND account_key=? AND folder=? AND uid=?
-                """,
-                (*mail.saved_under(owner, account_id), folder, str(uid)),
-            ).fetchone()
-        finally:
-            conn.close()
-        if not row:
-            return None
-        data = json.loads(row[0] or "[]")
-        return data if isinstance(data, list) else []
-    except Exception:
-        logger.debug("email attachment metadata cache read skipped", exc_info=True)
-    return None
-
-
-def _email_attachment_meta_cache_put(owner: str, account_id: str | None, folder: str, uid: str, message_id: str, attachments: list[dict]):
-    try:
-        conn = _sql3.connect(SCHEDULED_DB)
-        try:
-            conn.execute(
-                """
-                INSERT INTO email_attachment_metadata_cache
-                (owner, account_key, folder, uid, message_id, attachments_json, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(owner, account_key, folder, uid) DO UPDATE SET
-                    message_id=CASE
-                        WHEN excluded.message_id != '' THEN excluded.message_id
-                        ELSE email_attachment_metadata_cache.message_id
-                    END,
-                    attachments_json=excluded.attachments_json,
-                    updated_at=excluded.updated_at
-                """,
-                (
-                    *mail.saved_under(owner, account_id),
-                    folder,
-                    str(uid),
-                    (message_id or "").strip(),
-                    json.dumps(attachments or [], ensure_ascii=False),
-                    datetime.utcnow().isoformat() + "Z",
-                ),
-            )
-            conn.commit()
-        finally:
-            conn.close()
-    except Exception:
-        logger.debug("email attachment metadata cache write skipped", exc_info=True)
-    # The list's attachment icon, and search by file name.
-    mail.note_attachments(owner, account_id, folder, uid, [
-        str(att.get("filename") or "") for att in (attachments or [])
-        if not _is_likely_signature_image_attachment(att)
-    ])
+def _attachment_error(what: str, exc: Exception) -> str:
+    """What the web app is told when an attachment could not be had."""
+    logger.error("Failed to %s: %s", what, exc)
+    detail = exc.detail if isinstance(exc, ExecutionError) else None
+    if detail == contract.MESSAGE_NOT_FOUND:
+        return "Email not found"
+    return exc.message if detail == contract.ATTACHMENT_NOT_FOUND else "Mail operation failed"
 
 
 _smtp_ready = mail.can_send
@@ -1357,28 +1221,18 @@ def setup_email_routes():
     router = APIRouter(prefix="/api/email", tags=["email"])
 
     # ── In-memory cache + prefetch ──
-    # Recent lists are the mail server's (src/mail/server/recent.py). Kept here:
-    #   1. _READ_CACHE: per-(account, folder, uid) parsed email bodies.
-    #      30 min TTL: bodies don't change.
-    #   2. Prefetch task: after a list load, kick off background reads of
-    #      the top-N visible UIDs so clicks land in the read cache.
+    # Recent lists and opened messages are the mail server's (src/mail/server/).
+    # After a list load, a background task here opens the newest messages, so
+    # that a click finds them already fetched.
     import asyncio as _asyncio
     import time as _time
 
     _FOLDER_CACHE = {}  # (account_id, owner) -> (expires_at, response_dict)
     _FOLDER_TTL = 5 * 60.0
-    _READ_CACHE = {}  # key → (expires_at, response_dict)
-    _READ_TTL = 30 * 60.0
     _WARMING_READS = set()
     _WARM_READ_LIMIT = 6
     _WARM_MAX_BYTES = 192 * 1024
     _WARM_RECENT_SECONDS = 7 * 24 * 60 * 60
-
-    def _read_cache_key(account_id, folder, uid, owner=""):
-        # SECURITY: include owner so two users with `account_id == ""` /
-        # None (i.e. resolved through the per-user default) don't share
-        # a cached message body.
-        return (account_id or "", folder, str(uid), owner)
 
     def _folder_cache_get(account_id, owner):
         key = (account_id or "", owner or "")
@@ -1399,28 +1253,6 @@ def setup_email_routes():
         if len(_FOLDER_CACHE) > _FOLDER_CACHE_MAX:
             for k in list(_FOLDER_CACHE.keys())[:-_FOLDER_CACHE_KEEP]:
                 _FOLDER_CACHE.pop(k, None)
-
-    def _forget_read_messages(account_id, folder):
-        """The folder's UIDs now name other messages."""
-        for k in list(_READ_CACHE.keys()):
-            if k[0] in ("", account_id) and k[1] == folder:
-                _READ_CACHE.pop(k, None)
-
-    mail.on_renumbered(_forget_read_messages)
-
-    def _read_cache_get(key):
-        v = _READ_CACHE.get(key)
-        if not v: return None
-        if v[0] < _time.monotonic():
-            _READ_CACHE.pop(key, None)
-            return None
-        return v[1]
-
-    def _read_cache_put(key, value):
-        _READ_CACHE[key] = (_time.monotonic() + _READ_TTL, value)
-        if len(_READ_CACHE) > 256:
-            for k in list(_READ_CACHE.keys())[:-_READ_CACHE_KEEP]:
-                _READ_CACHE.pop(k, None)
 
     def _fixture_email_file() -> Path:
         return Path(DATA_DIR) / "fixture_email_messages.json"
@@ -1756,64 +1588,6 @@ def setup_email_routes():
         # live UID that is absent from the fixture into a false “not found”;
         # callers must fall through to the real mailbox operation.
         return None
-
-    def _related_thread_attachments_sync(
-        folder: str,
-        account_id: str | None,
-        owner: str,
-        current_uid: str,
-        current_message_id: str,
-        in_reply_to: str,
-        references: str,
-        limit: int = _RELATED_ATTACHMENTS_LIMIT,
-    ) -> list[dict]:
-        """Return visible attachments from referenced messages in this folder."""
-        wanted_ids = _message_id_chain(references, in_reply_to)
-        current_mid = (current_message_id or "").strip()
-        wanted_ids = [mid for mid in wanted_ids if mid and mid != current_mid]
-        if not wanted_ids:
-            return []
-
-        related: list[dict] = []
-        try:
-            with _imap(account_id, owner=owner) as conn:
-                conn.try_select(folder, readonly=True)
-                # Search newest referenced messages first; cap work so opening
-                # a long thread stays bounded.
-                for mid in reversed(wanted_ids[-_RELATED_THREAD_IDS_CHECKED:]):
-                    if len(related) >= limit:
-                        break
-                    matches = _search_uids(conn, f'(HEADER Message-ID {_imap_search_quote(mid)})')
-                    if not matches:
-                        continue
-                    for source_uid in reversed(matches[-_RELATED_UIDS_PER_ID:]):
-                        if not source_uid or source_uid == str(current_uid):
-                            continue
-                        raw_source = conn.fetch_message(source_uid)
-                        if not raw_source:
-                            continue
-                        msg = email_mod.message_from_bytes(raw_source)
-                        source_from = _decode_header(msg.get("From", ""))
-                        source_subject = _decode_header(msg.get("Subject", ""))
-                        source_date = msg.get("Date", "")
-                        for att in _list_attachments_from_msg(msg):
-                            if _is_likely_signature_image_attachment(att):
-                                continue
-                            enriched = dict(att)
-                            enriched.update({
-                                "source_uid": source_uid,
-                                "source_folder": folder,
-                                "source_message_id": (msg.get("Message-ID") or "").strip(),
-                                "source_from": source_from,
-                                "source_subject": source_subject,
-                                "source_date": source_date,
-                            })
-                            related.append(enriched)
-                            if len(related) >= limit:
-                                break
-        except Exception as e:
-            logger.debug(f"related thread attachment lookup failed uid={current_uid}: {e}")
-        return related
 
     def _list_failure(folder: str, offset: int, exc: Exception) -> dict:
         """What the list views are told when nothing can be shown."""
@@ -2494,298 +2268,6 @@ def setup_email_routes():
             result["sync"]["fallback_reason"] = "imap_empty" if answer.provider_found_nothing else "imap_search_failed"
         return result
 
-    def _read_email_sync(uid, folder, account_id, owner, mark_seen=False, full=False):
-        """Sync IMAP read — put on a mail thread by the async handler.
-
-        The normal reader path fetches the headers plus a bounded body prefix.
-        That avoids downloading multi-megabyte attachments just to open a
-        message. Full-message fetch remains available for flows that need
-        attachment metadata immediately, such as forwarding.
-
-        `mark_seen` defaults to False because it mutates provider state: it
-        selects the mailbox read-write and issues a STORE. Only a foreground
-        open should ask for it, and it has to ask explicitly.
-
-        A failed \\Seen transition is reported as `mark_seen_failed` on an
-        otherwise normal response, never as an error. The body has already been
-        fetched at that point, so refusing to return it would turn a cosmetic
-        flag failure into an unreadable message.
-        """
-        import time as _t
-        _t0 = _t.monotonic()
-        raw = None
-        preview_bytes = _PREVIEW_BYTES
-        body_truncated = False
-        _t_select = 0.0
-        _t_fetch = 0.0
-        mark_seen_failed = False
-        try:
-            with _imap(account_id, owner=owner) as conn:
-                # A foreground open owns both the body fetch and the \Seen
-                # transition. Keep them on one read-write IMAP selection so the
-                # route never schedules a second connection that can race the
-                # response. Prefetch/read-only callers retain BODY.PEEK and a
-                # read-only mailbox selection.
-                selected_folder = folder
-                try:
-                    select_info = conn.try_select(folder, readonly=not mark_seen)
-                    if select_info is None:
-                        resolved_folder = _resolve_mail_folder(
-                            conn, folder, role=_mail_folder_role_hint(folder)
-                        )
-                        if resolved_folder != folder:
-                            selected_folder = resolved_folder
-                            select_info = conn.try_select(
-                                resolved_folder, readonly=not mark_seen
-                            )
-                        if select_info is None:
-                            return {"error": f"Could not open email folder: {folder}"}
-                except Exception as select_exc:
-                    if not mark_seen:
-                        raise
-                    # Read-only mailboxes (shared archives, some provider
-                    # folders) reject a read-write SELECT. Serve the message
-                    # read-only and report the flag failure.
-                    logger.warning(
-                        f"read-write SELECT rejected for {folder!r}; "
-                        f"serving read-only without \\Seen: {select_exc}"
-                    )
-                    select_info = conn.try_select(folder, readonly=True)
-                    if select_info is None:
-                        return {"error": f"Could not open email folder: {folder}"}
-                    selected_folder = folder
-                    mark_seen_failed = True
-                mail.check_numbering(owner, account_id, selected_folder, select_info)
-                _t_select = _t.monotonic() - _t0
-                preview_items = ["BODY.PEEK[HEADER]", f"BODY.PEEK[TEXT]<0.{preview_bytes}>"]
-                # BODYSTRUCTURE and the size come with the preview, so a body
-                # the preview cuts short can be completed part by part.
-                fetch_items = ["BODY.PEEK[]"] if full else ["BODYSTRUCTURE", "RFC822.SIZE", *preview_items]
-                fetched = _fetch_uids(conn, [uid], fetch_items)
-                if fetched is None and not full:
-                    # A server that refuses BODYSTRUCTURE still gets the preview.
-                    fetched = _fetch_uids(conn, [uid], preview_items)
-                _t_fetch = _t.monotonic() - _t0
-                if fetched is None:
-                    return {"error": f"Email UID {uid} not found"}
-                message_data = fetched.get(_uid_key(uid))
-                if message_data is None:
-                    raise _MessageMissing(f"Email UID {uid} not in folder")
-                if full:
-                    raw = _fetch_item(message_data, b"BODY[]")
-                    if not isinstance(raw, bytes):
-                        raise _MessageMissing(f"Email UID {uid} has no body")
-                else:
-                    header_part = b""
-                    text_part = b""
-                    for key, payload in message_data.items():
-                        key_up = key.upper() if isinstance(key, bytes) else b""
-                        if not isinstance(payload, bytes):
-                            continue
-                        if key_up.startswith(b"BODY[HEADER]"):
-                            header_part = payload
-                        elif key_up.startswith(b"BODY[TEXT]"):
-                            text_part = payload
-                    raw = header_part + b"\r\n" + text_part
-                    total_size = _fetch_item(message_data, b"RFC822.SIZE")
-                    preview_cut = len(text_part) >= preview_bytes and not (
-                        isinstance(total_size, int) and len(header_part) + len(text_part) >= total_size
-                    )
-                    if preview_cut:
-                        # The preview stopped mid-message: fetch just the
-                        # parts the body is read from (BODY.PEEK[section]).
-                        body_truncated = True
-                        structure = _fetch_item(message_data, b"BODYSTRUCTURE")
-                        if structure is not None and header_part:
-                            try:
-                                raw, body_truncated = _reader_message_from_structure(
-                                    conn, uid, structure, header_part,
-                                )
-                            except (imaplib.IMAP4.abort, OSError):
-                                raise
-                            except Exception as exc:  # Unsupported or an odd reply
-                                logger.debug("reader part fetch skipped for uid=%s: %s", uid, exc)
-
-                # Parse the fetched payload before mutating provider state. If
-                # the message is malformed enough that the reader cannot build
-                # a response, the caller gets an error while the message stays
-                # unread instead of receiving a false optimistic rollback.
-                msg = email_mod.message_from_bytes(raw)
-
-                subject = _decode_header(msg.get("Subject", "(no subject)"))
-                sender = _decode_header(msg.get("From", "unknown"))
-                to = _decode_header(msg.get("To", ""))
-                cc = _decode_header(msg.get("Cc", ""))
-                date_str = msg.get("Date", "")
-                message_id = msg.get("Message-ID", "")
-                in_reply_to = msg.get("In-Reply-To", "")
-                references = msg.get("References", "")
-                body = _extract_text(msg)
-                body_html = _extract_html(msg)
-
-                sender_name, sender_addr = email.utils.parseaddr(sender)
-                parsed_date = email.utils.parsedate_to_datetime(date_str) if date_str else None
-                attachments = _list_attachments_from_msg(msg) if full else (_email_attachment_meta_cache_get(owner, account_id, folder, uid) or [])
-
-                if mark_seen and not mark_seen_failed:
-                    if conn.try_store([uid], ["\\Seen"], add=True) is None:
-                        # Report, don't raise. The parsed body below is still a
-                        # valid response; only the flag claim is untrue.
-                        logger.warning(
-                            f"IMAP STORE \\Seen failed for UID {uid} in {folder!r}: NO"
-                        )
-                        mark_seen_failed = True
-
-            # Only record the local flag transition when the provider actually
-            # accepted it, so the index and list cache cannot drift ahead of
-            # the mailbox.
-            if mark_seen and not mark_seen_failed:
-                mail.note_flag(owner, account_id, folder, [uid], "\\Seen", True)
-
-            related_attachments = []
-            if full and not _has_visible_attachments(msg):
-                related_attachments = _related_thread_attachments_sync(
-                    folder,
-                    account_id,
-                    owner,
-                    uid,
-                    message_id,
-                    in_reply_to,
-                    references,
-                )
-            if attachments:
-                _email_attachment_meta_cache_put(owner, account_id, folder, uid, message_id, attachments)
-
-            _t_total = _t.monotonic() - _t0
-            if _t_total > _SLOW_READ_LOG_SECONDS:
-                logger.warning(
-                    f"Slow email read uid={uid} folder={folder} "
-                    f"select={_t_select*1000:.0f}ms fetch={_t_fetch*1000:.0f}ms "
-                    f"size={len(raw)} full={full} total={_t_total*1000:.0f}ms"
-                )
-
-            # Look up cached summary, AI reply, and LLM-detected boundaries
-            # by Message-ID
-            cached_summary = None
-            cached_ai_reply = None
-            cached_boundaries = None
-            try:
-                import sqlite3 as _sql3
-                _c = _sql3.connect(SCHEDULED_DB)
-                owner_clause, owner_params = _email_cache_owner_clause(owner)
-                _row = _c.execute(
-                    f"SELECT summary FROM email_summaries WHERE message_id = ? AND {owner_clause}",
-                    (message_id.strip(), *owner_params),
-                ).fetchone()
-                if _row:
-                    cached_summary = _row[0]
-                _row2 = _c.execute(
-                    f"SELECT reply FROM email_ai_replies WHERE message_id = ? AND {owner_clause}",
-                    (message_id.strip(), *owner_params),
-                ).fetchone()
-                if _row2:
-                    cached_ai_reply = _extract_reply(_row2[0] or "")
-                _row3 = _c.execute(
-                    "SELECT sig_start, quote_start, turns_json FROM email_boundaries WHERE message_id = ?",
-                    (message_id.strip(),),
-                ).fetchone()
-                cached_turns = None
-                cached_sender_sig = None
-                # Look up a per-sender cached signature (built by the
-                # `learn_sender_signatures` action). Used by the renderer
-                # to fold sigs consistently from the same address.
-                try:
-                    if sender_addr:
-                        _rs = _c.execute(
-                            f"SELECT signature_text FROM sender_signatures "
-                            f"WHERE from_address = ? AND {owner_clause}",
-                            (sender_addr.lower().strip(), *owner_params),
-                        ).fetchone()
-                        if _rs and _rs[0]:
-                            cached_sender_sig = _rs[0]
-                except Exception:
-                    pass
-                if _row3:
-                    cached_boundaries = {"sig_start": _row3[0], "quote_start": _row3[1]}
-                    if _row3[2]:
-                        try:
-                            from src.email_thread_parser import THREAD_PARSER_VERSION
-                            _parsed = json.loads(_row3[2])
-                            # Versioned envelope: {"v": N, "turns": [...]}.
-                            # Anything else (bare list from older code, wrong
-                            # version) is treated as a cache miss so the
-                            # on-the-fly parser re-runs and the next write
-                            # warms the cache with the current shape.
-                            if (
-                                isinstance(_parsed, dict)
-                                and _parsed.get("v") == THREAD_PARSER_VERSION
-                                and isinstance(_parsed.get("turns"), list)
-                            ):
-                                cached_turns = _parsed["turns"]
-                        except Exception:
-                            cached_turns = None
-                _c.close()
-            except Exception:
-                pass
-
-            # If no cached turns, parse on-the-fly so the client never has
-            # to do the heavy lifting. Cheap on a 50KB body, free for short
-            # ones. The background task warms the cache for next reads.
-            if cached_turns is None:
-                try:
-                    from src.email_thread_parser import parse_thread
-                    cached_turns = parse_thread(body_html, body)
-                except Exception as _pe:
-                    logger.debug(f"thread parse on read failed: {_pe}")
-                    cached_turns = None
-
-            return {
-                "uid": uid,
-                "folder": folder,
-                "message_id": message_id.strip(),
-                "subject": subject,
-                "from_name": sender_name or sender_addr,
-                "from_address": sender_addr,
-                "to": to,
-                "cc": cc,
-                "date": parsed_date.isoformat() if parsed_date else "",
-                "in_reply_to": in_reply_to.strip(),
-                "references": references.strip(),
-                "body": body,
-                "body_html": body_html,
-                "attachments": attachments,
-                "attachments_deferred": not full and not attachments,
-                # The body was cut at the reader's size guard.
-                "body_truncated": body_truncated,
-                "related_attachments": related_attachments,
-                "attachment_version": EMAIL_READ_ATTACHMENT_VERSION,
-                "cached_summary": cached_summary,
-                "cached_ai_reply": cached_ai_reply,
-                "boundaries": cached_boundaries,
-                "thread_turns": cached_turns,
-                "sender_signature": cached_sender_sig,
-                # Per-request, not part of the message: the route strips this
-                # before caching so a one-off flag failure is never replayed to
-                # later readers.
-                "mark_seen_failed": mark_seen_failed,
-            }
-        except Exception as e:
-            logger.error(f"Failed to read email {uid}: {e}")
-            return {"error": "Mail operation failed"}
-
-    def _mark_email_seen_sync(uid, folder, account_id, owner):
-        """Synchronously mark a cached email seen and report success."""
-        try:
-            with _imap(account_id, owner=owner) as conn:
-                conn.try_select(folder, readonly=False)
-                if conn.try_store([uid], ["\\Seen"], add=True) is None:
-                    return False
-            mail.note_flag(owner, account_id, folder, [uid], "\\Seen", True)
-            return True
-        except Exception as e:
-            logger.warning(f"mark-seen after cached read failed uid={uid}: {e}")
-            return False
-
     @router.get("/read/{uid}")
     async def read_email_by_uid(
         uid: str,
@@ -2794,8 +2276,11 @@ def setup_email_routes():
         mark_seen: bool = Query(True),
         full: bool = Query(False),
         owner: str = Depends(require_email_read),
+        request: Request = None,
     ):
-        """Read email body. Cached for 30m, sync IMAP work runs in a thread."""
+        """Open an email and mark it as read. ``mark_seen_failed`` says that
+        the mail server did not mark it, which never withholds the message.
+        ``full`` also fetches the attachments, which forwarding needs."""
         mark_seen = True if mark_seen is True or str(mark_seen).lower() == "true" else False
         full = True if full is True or str(full).lower() == "true" else False
         fixture_result = _fixture_email_read(uid, folder, owner)
@@ -2806,42 +2291,21 @@ def setup_email_routes():
             if account_id and not fixture_result.get("error"):
                 fixture_result = {**fixture_result, "account_id": account_id}
             return fixture_result
-        ck = _read_cache_key(account_id, folder, uid, owner=owner) + (int(bool(full)),)
-        cached = _read_cache_get(ck)
-        if cached is not None:
-            # Older cached read responses lack the thread-attachment fallback.
-            # Fetch once so replies that reference prior attachments can show
-            # those files without waiting for cache expiry.
-            if cached.get("attachment_version") != EMAIL_READ_ATTACHMENT_VERSION:
-                cached = None
-        if cached is not None:
-            # A cache hit already holds a complete, valid message. Await the
-            # STORE so the response reports the real flag state, but never let
-            # a failed STORE withhold a body we are holding in memory.
-            if mark_seen and not await _on_mail_thread(
-                owner, account_id, _mark_email_seen_sync, uid, folder, account_id, owner
-            ):
-                return {**cached, "mark_seen_failed": True}
-            return cached
-        if not full:
-            persisted = _email_preview_cache_get(owner, account_id, folder, uid)
-            if persisted and persisted.get("attachment_version") == EMAIL_READ_ATTACHMENT_VERSION:
-                _read_cache_put(ck, persisted)
-                if mark_seen and not await _on_mail_thread(
-                    owner, account_id, _mark_email_seen_sync, uid, folder, account_id, owner
-                ):
-                    return {**persisted, "mark_seen_failed": True}
-                return persisted
-        result = await _on_mail_thread(owner, account_id, _read_email_sync, uid, folder, account_id, owner, mark_seen, full)
-        if result and not result.get("error"):
-            # `mark_seen_failed` describes this request, not the message, so it
-            # must not enter either cache — a later reader would otherwise be
-            # told a STORE failed that it never issued.
-            cacheable = {k: v for k, v in result.items() if k != "mark_seen_failed"}
-            _read_cache_put(ck, cacheable)
-            if not full:
-                _email_preview_cache_put(owner, account_id, folder, uid, cacheable)
-        return result
+        started_at = _time.monotonic()
+        try:
+            opened = await mail.read_message(
+                mail_caller(request, owner), contract.MessageRef(uid), folder, account_id, full=full,
+                mark_seen=mark_seen, related=full, freshness=contract.RECENT_IS_FINE)
+        except Exception as e:
+            logger.error(f"Failed to read email {uid}: {e}")
+            if isinstance(e, ExecutionError) and e.detail == contract.FOLDER_MISSING:
+                return {"error": f"Could not open email folder: {folder}"}
+            return {"error": "Mail operation failed"}
+        elapsed = _time.monotonic() - started_at
+        if elapsed > _SLOW_READ_LOG_SECONDS:
+            logger.warning("Slow email read uid=%s folder=%s full=%s source=%s elapsed=%dms",
+                           uid, folder, full, opened.source, elapsed * 1000)
+        return await _asyncio.to_thread(_reader_answer, owner, uid, folder, full, opened)
 
     def _schedule_recent_email_warm(emails: list, folder: str, account_id: str | None, owner: str):
         if not emails or folder == "__scheduled__":
@@ -2864,8 +2328,8 @@ def setup_email_routes():
                 size = 0
             if size > _WARM_MAX_BYTES:
                 continue
-            ck = _read_cache_key(account_id, folder, uid, owner=owner) + (0,)
-            if _read_cache_get(ck) is not None or ck in _WARMING_READS:
+            ck = (owner, account_id or "", folder, uid)
+            if ck in _WARMING_READS:
                 continue
             _WARMING_READS.add(ck)
             selected.append((uid, ck))
@@ -2877,18 +2341,17 @@ def setup_email_routes():
         async def _warm():
             await _asyncio.sleep(_WARM_FIRST_DELAY_SECONDS)
             for uid, ck in selected:
-                if _read_cache_get(ck) is not None:
-                    _WARMING_READS.discard(ck)
-                    continue
+                opened = None
                 try:
-                    result = await _on_mail_thread(owner, account_id, _read_email_sync, uid, folder, account_id, owner, False, False)
-                    if result and not result.get("error"):
-                        _read_cache_put(ck, result)
+                    opened = await mail.read_message(app_caller(owner), contract.MessageRef(uid), folder, account_id,
+                                                     freshness=contract.RECENT_IS_FINE)
                 except Exception as e:
                     logger.debug(f"email read warm skipped uid={uid}: {e}")
                 finally:
                     _WARMING_READS.discard(ck)
-                    await _asyncio.sleep(_WARM_NEXT_DELAY_SECONDS)
+                    # Wait only after the mail server was asked.
+                    if opened is None or opened.source == contract.FROM_PROVIDER:
+                        await _asyncio.sleep(_WARM_NEXT_DELAY_SECONDS)
 
         try:
             _asyncio.create_task(_warm())
@@ -2896,36 +2359,21 @@ def setup_email_routes():
             pass
 
     @router.get("/attachments/{uid}")
-    @on_mail_thread
-    def list_attachments(uid: str, folder: str = Query("INBOX"), account_id: str | None = Query(None), owner: str = Depends(require_email_read)):
+    async def list_attachments(uid: str, folder: str = Query("INBOX"), account_id: str | None = Query(None), owner: str = Depends(require_email_read), request: Request = None):
         """List attachments for an email."""
         fixture = _fixture_email_read(uid, folder, owner)
         if fixture is not None and not fixture.get("error"):
             return {"attachments": fixture.get("attachments") or [], "uid": uid, "sync": {"source": "local"}}
-        cached = _email_attachment_meta_cache_get(owner, account_id, folder, uid)
-        if cached is not None:
-            # Older cache rows predate exact attachment-name/visibility
-            # indexing. Re-saving the metadata repairs stale card icons and
-            # warms filename search without another IMAP download.
-            _email_attachment_meta_cache_put(owner, account_id, folder, uid, "", cached)
-            return {"attachments": cached, "uid": uid, "sync": {"source": "attachment_metadata_cache"}}
         try:
-            with _imap(account_id, owner=owner) as conn:
-                conn.try_select(folder, readonly=True)
-                raw = _fetch_message_bytes(conn, uid)
-            if raw is None:
-                return {"attachments": [], "error": "Email not found"}
-            msg = email_mod.message_from_bytes(raw)
-            attachments = _list_attachments_from_msg(msg)
-            _email_attachment_meta_cache_put(owner, account_id, folder, uid, msg.get("Message-ID", ""), attachments)
-            return {"attachments": attachments, "uid": uid}
+            found = await mail.list_attachments(
+                mail_caller(request, owner), contract.MessageRef(uid), folder, account_id)
         except Exception as e:
-            logger.error(f"Failed to list attachments for {uid}: {e}")
-            return {"attachments": [], "error": "Mail operation failed"}
+            return {"attachments": [], "error": _attachment_error(f"list attachments for {uid}", e)}
+        return {"attachments": [item.to_dict() for item in found.attachments], "uid": uid,
+                **({"sync": {"source": "attachment_metadata_cache"}} if found.source == contract.FROM_SAVED else {})}
 
     @router.get("/attachment/{uid}/{index}")
-    @on_mail_thread
-    def download_attachment(uid: str, index: int, folder: str = Query("INBOX"), account_id: str | None = Query(None), owner: str = Depends(require_email_read)):
+    async def download_attachment(uid: str, index: int, folder: str = Query("INBOX"), account_id: str | None = Query(None), owner: str = Depends(require_email_read), request: Request = None):
         """Download a specific attachment by email UID and attachment index. Saves to local disk and returns the file."""
         fixture_att = _fixture_attachment_source(uid, index, owner, folder)
         if fixture_att is not None:
@@ -2942,79 +2390,40 @@ def setup_email_routes():
                 media_type=str(att.get("content_type") or "application/octet-stream"),
             )
         try:
-            with _imap(account_id, owner=owner) as conn:
-                conn.try_select(folder, readonly=True)
-                msg = _message_for_attachment(conn, uid, index=index)
-            if msg is None:
-                return {"error": "Email not found"}
-
-            # Extract to a per-email folder
-            target_dir = attachment_extract_dir(folder, uid, owner=owner, account_id=account_id)
-            filepath = _extract_attachment_to_disk(msg, index, target_dir)
-            if not filepath:
-                return {"error": f"Attachment index {index} not found"}
-
-            return FileResponse(
-                path=str(filepath),
-                filename=filepath.name,
-                media_type="application/octet-stream",
-            )
+            saved = await mail.save_attachment(
+                mail_caller(request, owner), contract.MessageRef(uid), index, folder, account_id)
         except Exception as e:
-            logger.error(f"Failed to download attachment {uid}/{index}: {e}")
-            return {"error": "Mail operation failed"}
+            return {"error": _attachment_error(f"download attachment {uid}/{index}", e)}
+        return FileResponse(path=saved.path, filename=saved.filename, media_type="application/octet-stream")
 
     @router.get("/attachments-download/{uid}")
-    @on_mail_thread
-    def download_all_attachments(uid: str, folder: str = Query("INBOX"), account_id: str | None = Query(None), owner: str = Depends(require_email_read)):
+    async def download_all_attachments(uid: str, folder: str = Query("INBOX"), account_id: str | None = Query(None), owner: str = Depends(require_email_read), request: Request = None):
         """Download all visible attachments for an email as a zip archive."""
         try:
-            with _imap(account_id, owner=owner) as conn:
-                conn.try_select(folder, readonly=True)
-                raw = _fetch_message_bytes(conn, uid)
-            if raw is None:
-                raise HTTPException(status_code=404, detail="Email not found")
-            msg = email_mod.message_from_bytes(raw)
-            attachments = [
-                att for att in _list_attachments_from_msg(msg)
-                if not _is_likely_signature_image_attachment(att)
-            ]
-            if not attachments:
-                raise HTTPException(status_code=404, detail="No downloadable attachments")
-
-            target_dir = attachment_extract_dir(folder, uid, owner=owner, account_id=account_id)
-            zip_buf = io.BytesIO()
-            used_names: dict[str, int] = {}
-            with zipfile.ZipFile(zip_buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-                for att in attachments:
-                    idx = att.get("index")
-                    if idx is None:
-                        continue
-                    filepath = _extract_attachment_to_disk(msg, int(idx), target_dir)
-                    if not filepath or not Path(filepath).exists():
-                        continue
-                    fallback = f"attachment-{idx}"
-                    arcname = _safe_attachment_zip_name(att.get("filename") or Path(filepath).name, fallback)
-                    stem = Path(arcname).stem
-                    suffix = Path(arcname).suffix
-                    seen = used_names.get(arcname, 0)
-                    used_names[arcname] = seen + 1
-                    if seen:
-                        arcname = f"{stem}-{seen + 1}{suffix}"
-                    zf.write(str(filepath), arcname)
-            zip_buf.seek(0)
-            if not zip_buf.getbuffer().nbytes:
-                raise HTTPException(status_code=404, detail="No downloadable attachments")
-            zip_name = _safe_attachment_zip_name(f"email-{uid}-attachments.zip", "attachments.zip")
-            return StreamingResponse(
-                zip_buf,
-                media_type="application/zip",
-                headers={"Content-Disposition": f'attachment; filename="{zip_name}"'},
-            )
-        except HTTPException:
-            raise
+            saved = await mail.save_attachments(mail_caller(request, owner), [uid], folder, account_id)
         except Exception as e:
             logger.error(f"Failed to download attachments zip {uid}: {e}")
             raise HTTPException(status_code=500, detail="Mail operation failed")
+        if uid not in saved:
+            raise HTTPException(status_code=500, detail="Mail operation failed")
+        if not saved[uid]:
+            raise HTTPException(status_code=404, detail="No downloadable attachments")
+
+        def _zip():
+            zip_buf = io.BytesIO()
+            used_names: dict[str, int] = {}
+            with zipfile.ZipFile(zip_buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                for item in saved[uid]:
+                    zf.write(item.path, _unused_zip_name(used_names, "", item.attachment.filename, item.filename))
+            zip_buf.seek(0)
+            return zip_buf
+
+        zip_name = _safe_attachment_zip_name(f"email-{uid}-attachments.zip", "attachments.zip")
+        return StreamingResponse(
+            await _asyncio.to_thread(_zip),
+            media_type="application/zip",
+            headers={"Content-Disposition": f'attachment; filename="{zip_name}"'},
+        )
 
     @router.post("/attachments-download-bulk")
     async def download_bulk_attachments(request: Request, owner: str = Depends(require_email_read)):
@@ -3023,9 +2432,19 @@ def setup_email_routes():
             payload = await request.json()
         except Exception:
             raise HTTPException(status_code=400, detail="Invalid JSON body")
-        return await mail.run_for_every_mailbox(app_caller(owner), _bulk_attachments_zip, payload, owner)
+        return await _bulk_attachments_zip(payload, owner, mail_caller(request, owner))
 
-    def _bulk_attachments_zip(payload, owner: str):
+    def _date_span(messages: list) -> str:
+        """The first and last day of the selected emails, for a file name."""
+        days = sorted({
+            str(row.get("date") or "").strip() for row in messages
+            if isinstance(row, dict) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(row.get("date") or "").strip())
+        })
+        if not days:
+            return ""
+        return f" ({days[0]})" if len(days) == 1 else f" ({days[0]} - {days[-1]})"
+
+    async def _bulk_attachments_zip(payload, owner: str, caller):
         messages = payload.get("messages") if isinstance(payload, dict) else None
         if not isinstance(messages, list) or not messages:
             raise HTTPException(status_code=400, detail="No emails selected")
@@ -3037,15 +2456,7 @@ def setup_email_routes():
         if category == "receipt":
             category = "receipts"
         category = category or "selected"
-        selected_dates = sorted({
-            str(row.get("date") or "").strip()
-            for row in messages if isinstance(row, dict)
-            and re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(row.get("date") or "").strip())
-        })
-        date_span = ""
-        if selected_dates:
-            date_span = selected_dates[0] if len(selected_dates) == 1 else f"{selected_dates[0]} - {selected_dates[-1]}"
-        export_folder = f"email-attachments-{category}" + (f" ({date_span})" if date_span else "")
+        export_folder = f"email-attachments-{category}{_date_span(messages)}"
 
         zip_buf = io.BytesIO()
         used_names: dict[str, int] = {}
@@ -3054,19 +2465,12 @@ def setup_email_routes():
 
         def _add_bytes(zf: zipfile.ZipFile, folder_name: str, filename: str, data: bytes) -> None:
             nonlocal added
-            clean_folder = _safe_attachment_zip_name(folder_name, "email")
-            clean_file = _safe_attachment_zip_name(filename, "attachment")
-            arcname = f"{export_folder}/{clean_folder}/{clean_file}"
-            stem = Path(clean_file).stem
-            suffix = Path(clean_file).suffix
-            seen = used_names.get(arcname, 0)
-            used_names[arcname] = seen + 1
-            if seen:
-                arcname = f"{export_folder}/{clean_folder}/{stem}-{seen + 1}{suffix}"
+            arcname = _unused_zip_name(
+                used_names, f"{export_folder}/{_safe_attachment_zip_name(folder_name, 'email')}/", filename, "attachment")
             zf.writestr(arcname, data)
             added += 1
 
-        remote_groups: dict[tuple[str | None, str], list[tuple[str, str]]] = {}
+        remote_groups: dict[tuple[str | None, str], dict[str, str]] = {}  # UID -> its folder in the ZIP
         checked_accounts: set[str] = set()
         with zipfile.ZipFile(zip_buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
             for raw in messages:
@@ -3098,53 +2502,21 @@ def setup_email_routes():
                         _add_bytes(zf, email_folder_name, filename, content)
                     continue
 
-                remote_groups.setdefault((acct, folder), []).append((uid, email_folder_name))
+                remote_groups.setdefault((acct, folder), {})[uid] = email_folder_name
 
-            # Reuse one authenticated IMAP connection per mailbox/folder and
-            # fetch message bodies in bounded batches. Opening a fresh Gmail
-            # connection for every selected email made larger exports exceed
-            # the reverse proxy timeout before any ZIP bytes were returned.
-            for (acct, folder), rows in remote_groups.items():
+            def _add_files(saved: dict, names: dict[str, str]) -> None:
+                for uid, items in saved.items():
+                    for item in items:
+                        _add_bytes(zf, names[uid], item.attachment.filename or item.filename, Path(item.path).read_bytes())
+
+            for (acct, folder), names in remote_groups.items():
                 try:
-                    with _imap(acct, owner=owner) as conn:
-                        conn.try_select(folder, readonly=True)
-                        for batch_start in range(0, len(rows), _BULK_ATTACHMENT_BATCH):
-                            batch = rows[batch_start:batch_start + _BULK_ATTACHMENT_BATCH]
-                            names_by_uid = {uid: folder_name for uid, folder_name in batch}
-                            fetched = _fetch_uids(conn, [uid for uid, _ in batch], ["UID", "RFC822"])
-                            if not fetched:
-                                skipped += len(batch)
-                                continue
-                            seen_uids = set()
-                            for uid_num, data in fetched.items():
-                                raw_msg = _fetch_item(data, b"RFC822")
-                                if not uid_num or not raw_msg:
-                                    continue
-                                uid = str(uid_num)
-                                seen_uids.add(uid)
-                                msg = email_mod.message_from_bytes(raw_msg)
-                                attachments = [
-                                    att for att in _list_attachments_from_msg(msg)
-                                    if not _is_likely_signature_image_attachment(att)
-                                ]
-                                target_dir = attachment_extract_dir(folder, uid, owner=owner, account_id=acct)
-                                for att in attachments:
-                                    idx = att.get("index")
-                                    if idx is None:
-                                        continue
-                                    filepath = _extract_attachment_to_disk(msg, int(idx), target_dir)
-                                    if not filepath or not Path(filepath).exists():
-                                        continue
-                                    _add_bytes(
-                                        zf,
-                                        names_by_uid.get(uid, f"email-{uid}"),
-                                        att.get("filename") or Path(filepath).name,
-                                        Path(filepath).read_bytes(),
-                                    )
-                            skipped += len(batch) - len(seen_uids)
+                    saved = await mail.save_attachments(caller, list(names), folder, acct)
                 except Exception as exc:
-                    skipped += len(rows)
-                    logger.warning("Bulk attachment export skipped mailbox folder=%s account=%s count=%s: %s", folder, acct, len(rows), exc)
+                    saved = {}
+                    logger.warning("Bulk attachment export skipped mailbox folder=%s account=%s count=%s: %s", folder, acct, len(names), exc)
+                await _asyncio.to_thread(_add_files, saved, names)
+                skipped += len(names) - len(saved)
 
         zip_buf.seek(0)
         if added <= 0 or not zip_buf.getbuffer().nbytes:
@@ -3164,9 +2536,23 @@ def setup_email_routes():
             payload = await request.json()
         except Exception:
             raise HTTPException(status_code=400, detail="Invalid JSON body")
-        return await mail.run_for_every_mailbox(app_caller(owner), _bulk_messages_zip, payload, owner)
+        return await _bulk_messages_zip(payload, owner, mail_caller(request, owner))
 
-    def _bulk_messages_zip(payload, owner: str):
+    async def _save_originals(caller, uids: list[str], folder: str, account_id: str | None, room: int) -> list:
+        """The files of the selected messages that could be had. An export
+        that is or may be too large is refused as a whole."""
+        try:
+            return await mail.save_originals(
+                caller, uids, folder, account_id, message_limit=_BULK_MAX_MESSAGE_BYTES, total_limit=room)
+        except ExecutionError as exc:
+            if exc.detail == contract.TOO_LARGE:
+                raise HTTPException(status_code=413, detail="Export too large")
+            if exc.detail == contract.SIZE_UNKNOWN:
+                raise HTTPException(status_code=502, detail=exc.message)
+            logger.warning("Bulk email export skipped mailbox folder=%s account=%s count=%s: %s", folder, account_id, len(uids), exc)
+            return []
+
+    async def _bulk_messages_zip(payload, owner: str, caller):
         messages = payload.get("messages") if isinstance(payload, dict) else None
         if not isinstance(messages, list) or not messages:
             raise HTTPException(status_code=400, detail="No emails selected")
@@ -3175,21 +2561,8 @@ def setup_email_routes():
 
         category = str(payload.get("category") or "selected").strip().lower()
         category = re.sub(r"[^a-z0-9_-]+", "-", category).strip("-") or "selected"
-        selected_dates = sorted({
-            str(row.get("date") or "").strip()
-            for row in messages if isinstance(row, dict)
-            and re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(row.get("date") or "").strip())
-        })
-        date_span = ""
-        if selected_dates:
-            date_span = selected_dates[0] if len(selected_dates) == 1 else f"{selected_dates[0]} - {selected_dates[-1]}"
-        export_folder = f"emails-{category}" + (f" ({date_span})" if date_span else "")
+        export_folder = f"emails-{category}{_date_span(messages)}"
 
-        # 512 MiB safety cap prevents unbounded memory growth when exporting
-        # many large messages.
-        max_total_bytes = _BULK_MAX_TOTAL_BYTES
-        max_message_bytes = _BULK_MAX_MESSAGE_BYTES
-        spool_threshold_bytes = _BULK_SPOOL_THRESHOLD_BYTES
         used_names: set[str] = set()
         exported = 0
         skipped = 0
@@ -3255,69 +2628,42 @@ def setup_email_routes():
                     logger.debug("Skipping malformed fixture email attachment uid=%s", uid, exc_info=True)
             return msg.as_bytes(policy=email_policy.SMTP)
 
-        # Optimization: single message exports return raw .eml directly without ZIP compression.
-        if len(messages) == 1:
-            row = messages[0]
-            if not isinstance(row, dict):
-                raise HTTPException(status_code=404, detail="No selected emails could be exported")
-            uid = str(row.get("uid") or "").strip()
+        # First what needs no mail server, then the messages of each mailbox.
+        local: list[tuple[str, bytes]] = []
+        remote: dict[tuple[str | None, str], dict[str, str]] = {}  # UID -> file name
+        seen_items: set[tuple[str | None, str, str]] = set()
+        for row in messages:
+            uid = str(row.get("uid") or "").strip() if isinstance(row, dict) else ""
             if not uid:
-                raise HTTPException(status_code=404, detail="No selected emails could be exported")
+                skipped += 1
+                continue
             folder = str(row.get("folder") or "INBOX").strip() or "INBOX"
             account_id = str(row.get("account_id") or row.get("account") or "").strip() or None
-            if account_id:
+            if account_id and account_id not in validated_accounts:
                 _assert_owns_account(account_id, owner)
-
-            filename = _email_filename(row, uid)
-            message_bytes: bytes | None = None
-
+                validated_accounts.add(account_id)
+            if (account_id, folder, uid) in seen_items:
+                skipped += 1
+                continue
+            seen_items.add((account_id, folder, uid))
             fixture = _fixture_email_read(uid, folder, owner)
             if fixture is not None and not fixture.get("error"):
-                message_bytes = _fixture_message_bytes(fixture, uid, folder)
+                local.append((_email_filename(row, uid), _fixture_message_bytes(fixture, uid, folder)))
             elif re.fullmatch(r"\d+", uid):
-                try:
-                    with _imap(account_id, owner=owner) as conn:
-                        conn.try_select(folder, readonly=True)
-                        sz_data = None
-                        try:
-                            sz_data = _fetch_uids(conn, [uid], ["UID", "RFC822.SIZE"])
-                        except Exception as sz_err:
-                            logger.warning("Single message size preflight query error for uid=%s: %s", uid, sz_err)
+                remote.setdefault((account_id, folder), {})[uid] = _email_filename(row, uid)
+            else:
+                skipped += 1
 
-                        if sz_data is None:
-                            logger.warning("Single message size preflight status=%s for uid=%s", "NO", uid)
-                            raise HTTPException(status_code=502, detail="Unable to verify email size safety")
-
-                        if not sz_data:
-                            # Message does not exist in mailbox (missing mail)
-                            raise HTTPException(status_code=404, detail="No selected emails could be exported")
-
-                        sz_value = _fetch_item(sz_data.get(uid), b"RFC822.SIZE")
-                        sz: int | None = sz_value if isinstance(sz_value, int) else None
-
-                        if sz is None or sz < 0:
-                            logger.warning("Single message size preflight returned invalid/malformed size for uid=%s", uid)
-                            raise HTTPException(status_code=502, detail="Invalid email size metadata from server")
-
-                        if sz > max_message_bytes or sz > max_total_bytes:
-                            raise HTTPException(status_code=413, detail="Export too large")
-
-                        # Preflight size safety established; perform RFC822 fetch.
-                        msg_data = _fetch_uids(conn, [uid], ["UID", "RFC822"])
-                        raw = _fetch_item((msg_data or {}).get(uid), b"RFC822")
-                        if raw:
-                            message_bytes = bytes(raw)
-                except HTTPException:
-                    raise
-                except Exception as exc:
-                    logger.warning("Single email export failed for uid=%s folder=%s: %s", uid, folder, exc)
-
-            if not message_bytes:
-                raise HTTPException(status_code=404, detail="No selected emails could be exported")
-
-            if len(message_bytes) > max_message_bytes or len(message_bytes) > max_total_bytes:
-                raise HTTPException(status_code=413, detail="Export too large")
-
+        nothing = HTTPException(status_code=404, detail="No selected emails could be exported")
+        if len(messages) == 1:
+            # One message is sent as it is, without a ZIP around it.
+            for (account_id, folder), names in remote.items():
+                files = await _save_originals(caller, list(names), folder, account_id, _BULK_MAX_TOTAL_BYTES)
+                with _taken_files(files, names) as items:
+                    local += await _asyncio.to_thread(list, items)
+            if not local:
+                raise nothing
+            filename, message_bytes = local[0]
             return StreamingResponse(
                 io.BytesIO(message_bytes),
                 media_type="message/rfc822",
@@ -3328,203 +2674,38 @@ def setup_email_routes():
                 },
             )
 
-        seen_items: set[tuple[str | None, str, str]] = set()
-        remote_groups: dict[tuple[str | None, str], dict[str, tuple[str, dict]]] = {}
-        spooled_file = tempfile.SpooledTemporaryFile(max_size=spool_threshold_bytes, mode="w+b")
+        spooled_file = tempfile.SpooledTemporaryFile(max_size=_BULK_SPOOL_THRESHOLD_BYTES, mode="w+b")
         response_started = False
         try:
             with zipfile.ZipFile(spooled_file, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-                for row in messages:
-                    if not isinstance(row, dict):
-                        skipped += 1
-                        continue
-                    uid = str(row.get("uid") or "").strip()
-                    if not uid:
-                        skipped += 1
-                        continue
-                    folder = str(row.get("folder") or "INBOX").strip() or "INBOX"
-                    account_id = str(row.get("account_id") or row.get("account") or "").strip() or None
-                    if account_id and account_id not in validated_accounts:
-                        _assert_owns_account(account_id, owner)
-                        validated_accounts.add(account_id)
-
-                    item_key = (account_id, folder, uid)
-                    if item_key in seen_items:
-                        skipped += 1
-                        continue
-                    seen_items.add(item_key)
-
-                    fixture = _fixture_email_read(uid, folder, owner)
-                    if fixture is not None and not fixture.get("error"):
-                        filename = _email_filename(row, uid)
-                        unique_name = filename
-                        suffix = 2
+                def _add(items) -> None:
+                    nonlocal total_bytes, exported
+                    for filename, message_bytes in items:
+                        total_bytes += len(message_bytes)
+                        if len(message_bytes) > _BULK_MAX_MESSAGE_BYTES or total_bytes > _BULK_MAX_TOTAL_BYTES:
+                            raise HTTPException(status_code=413, detail="Export too large")
+                        unique_name, suffix = filename, 2
                         while unique_name.lower() in used_names:
                             unique_name = f"{Path(filename).stem}-{suffix}.eml"
                             suffix += 1
                         used_names.add(unique_name.lower())
-                        message_bytes = _fixture_message_bytes(fixture, uid, folder)
-                        if len(message_bytes) > max_message_bytes:
-                            raise HTTPException(status_code=413, detail="Export too large")
-                        total_bytes += len(message_bytes)
-                        if total_bytes > max_total_bytes:
-                            raise HTTPException(status_code=413, detail="Export too large")
                         try:
                             zf.writestr(f"{export_folder}/{unique_name}", message_bytes)
                         except Exception as zip_err:
-                            logger.error("ZIP entry write failed for fixture: %s", zip_err)
+                            logger.error("ZIP entry write failed: %s", zip_err)
                             raise HTTPException(status_code=500, detail="Failed to create export archive")
                         exported += 1
-                        continue
-                    if not re.fullmatch(r"\d+", uid):
-                        skipped += 1
-                        continue
-                    group = remote_groups.setdefault((account_id, folder), {})
-                    group.setdefault(uid, (_email_filename(row, uid), row))
 
-                preflight_error: HTTPException | None = None
-
-                # Fetch original RFC822 data in batches and store it byte-for-byte.
-                # Note on IMAP memory-safety: Python's standard imaplib buffers socket responses into
-                # memory before returning literals to application code. Preflight verification ensures
-                # we do not intentionally fetch messages exceeding limits, but an untrusted or non-compliant
-                # IMAP server sending unexpectedly large literals cannot be bounded at the transport level
-                # without custom socket streaming. Post-fetch checks guard application-level storage.
-                for (account_id, folder), rows_by_uid in remote_groups.items():
-                    rows = list(rows_by_uid.items())
-                    remaining_rows = len(rows)
-                    try:
-                        with _imap(account_id, owner=owner) as conn:
-                            conn.try_select(folder, readonly=True)
-
-                            # Size preflight query to catch oversized exports early and bound batch sizes.
-                            sz_data = None
-                            try:
-                                sz_data = _fetch_uids(conn, [uid for uid, _ in rows], ["UID", "RFC822.SIZE"])
-                            except Exception as sz_err:
-                                logger.warning("IMAP size preflight query failed for folder=%s: %s", folder, sz_err)
-
-                            if sz_data is None:
-                                logger.warning("IMAP size preflight status=%s for folder=%s account=%s", "NO", folder, account_id)
-                                preflight_error = HTTPException(status_code=502, detail="Unable to verify email size safety")
-                                skipped += remaining_rows
-                                remaining_rows = 0
-                                continue
-
-                            if not sz_data:
-                                # All requested UIDs in this mailbox are missing on server
-                                skipped += remaining_rows
-                                remaining_rows = 0
-                                continue
-
-                            reported_sizes: dict[str, int | None] = {}
-                            for u, data in sz_data.items():
-                                size_value = _fetch_item(data, b"RFC822.SIZE")
-                                reported_sizes[u] = size_value if isinstance(size_value, int) else None
-
-                            # Categorize requested UIDs
-                            malformed_uids = [
-                                uid for uid, _ in rows
-                                if uid in reported_sizes and (reported_sizes[uid] is None or reported_sizes[uid] < 0)
-                            ]
-                            if malformed_uids:
-                                logger.warning("IMAP size preflight returned invalid/malformed size for uids=%s in folder=%s", malformed_uids, folder)
-                                preflight_error = HTTPException(status_code=502, detail="Invalid email size metadata from server")
-                                skipped += remaining_rows
-                                remaining_rows = 0
-                                continue
-
-                            # Identify missing mail (requested UIDs not returned in preflight)
-                            missing_uids = {uid for uid, _ in rows if uid not in reported_sizes}
-                            if missing_uids:
-                                skipped += len(missing_uids)
-                                remaining_rows -= len(missing_uids)
-                                rows = [item for item in rows if item[0] not in missing_uids]
-
-                            if not rows:
-                                continue
-
-                            size_by_uid: dict[str, int] = {
-                                uid: reported_sizes[uid] for uid, _ in rows
-                            }
-
-                            for u, s in size_by_uid.items():
-                                if s > max_message_bytes:
-                                    raise HTTPException(status_code=413, detail="Export too large")
-                            if total_bytes + sum(size_by_uid.values()) > max_total_bytes:
-                                raise HTTPException(status_code=413, detail="Export too large")
-
-                            # Form batches with at most 20 messages and capped at 10 MiB payload.
-                            batches: list[list[tuple[str, tuple[str, dict]]]] = []
-                            cur_batch: list[tuple[str, tuple[str, dict]]] = []
-                            cur_batch_bytes = 0
-                            max_batch_bytes = _BULK_MAX_BATCH_BYTES
-                            for item in rows:
-                                uid_val = item[0]
-                                sz = size_by_uid[uid_val]
-                                if cur_batch and (
-                                    len(cur_batch) >= _BULK_ATTACHMENT_BATCH or
-                                    (cur_batch_bytes + sz > max_batch_bytes)
-                                ):
-                                    batches.append(cur_batch)
-                                    cur_batch = []
-                                    cur_batch_bytes = 0
-                                cur_batch.append(item)
-                                cur_batch_bytes += sz
-                            if cur_batch:
-                                batches.append(cur_batch)
-
-                            for batch in batches:
-                                wanted = {uid: filename for uid, (filename, _row) in batch}
-                                msg_data = _fetch_uids(conn, list(wanted), ["UID", "RFC822"])
-                                if not msg_data:
-                                    skipped += len(batch)
-                                    remaining_rows -= len(batch)
-                                    continue
-                                found: set[str] = set()
-                                for uid, data in msg_data.items():
-                                    raw_message = _fetch_item(data, b"RFC822")
-                                    if not uid or uid not in wanted or not raw_message:
-                                        continue
-                                    if uid in found:
-                                        # P2: Reject duplicate IMAP response records for an already-processed UID
-                                        logger.debug("Ignoring duplicate IMAP FETCH record for uid=%s in folder=%s", uid, folder)
-                                        continue
-                                    filename = wanted[uid]
-                                    unique_name = filename
-                                    suffix = 2
-                                    while unique_name.lower() in used_names:
-                                        unique_name = f"{Path(filename).stem}-{suffix}.eml"
-                                        suffix += 1
-                                    used_names.add(unique_name.lower())
-                                    message_bytes = bytes(raw_message)
-                                    if len(message_bytes) > max_message_bytes:
-                                        raise HTTPException(status_code=413, detail="Export too large")
-                                    total_bytes += len(message_bytes)
-                                    if total_bytes > max_total_bytes:
-                                        raise HTTPException(status_code=413, detail="Export too large")
-                                    try:
-                                        zf.writestr(f"{export_folder}/{unique_name}", message_bytes)
-                                    except Exception as zip_err:
-                                        logger.error("ZIP entry write failed for remote message: %s", zip_err)
-                                        raise HTTPException(status_code=500, detail="Failed to create export archive")
-                                    found.add(uid)
-                                    exported += 1
-                                    remaining_rows -= 1
-                                missing = len(batch) - len(found)
-                                skipped += len(batch) - len(found)
-                                remaining_rows -= missing
-                    except HTTPException:
-                        raise
-                    except Exception as exc:
-                        skipped += remaining_rows
-                        logger.warning("Bulk email export skipped mailbox folder=%s account=%s count=%s: %s", folder, account_id, remaining_rows, exc)
-
-            if preflight_error is not None:
-                raise preflight_error
+                await _asyncio.to_thread(_add, local)
+                for (account_id, folder), names in remote.items():
+                    files = await _save_originals(
+                        caller, list(names), folder, account_id, _BULK_MAX_TOTAL_BYTES - total_bytes)
+                    with _taken_files(files, names) as items:
+                        await _asyncio.to_thread(_add, items)
+                    skipped += len(names) - len(files)
 
             if exported <= 0:
-                raise HTTPException(status_code=404, detail="No selected emails could be exported")
+                raise nothing
 
             spooled_file.seek(0)
             zip_name = _safe_attachment_zip_name(f"{export_folder}.zip", "selected-emails.zip")
@@ -3555,49 +2736,37 @@ def setup_email_routes():
                 spooled_file.close()
 
     @router.get("/inline-image/{uid}")
-    @on_mail_thread
-    def inline_image(
+    async def inline_image(
         uid: str,
         cid: str = Query(...),
         folder: str = Query("INBOX"),
         account_id: str | None = Query(None),
         owner: str = Depends(require_email_read),
+        request: Request = None,
     ):
         """Serve an inline MIME image by Content-ID for the email reader."""
         want = (cid or "").strip().strip("<>")
         if not want:
             raise HTTPException(status_code=400, detail="Missing image Content-ID")
         try:
-            with _imap(account_id, owner=owner) as conn:
-                conn.try_select(folder, readonly=True)
-                msg = _message_for_attachment(conn, uid, content_id=want)
-            if msg is None:
-                raise HTTPException(status_code=404, detail="Email not found")
-            for idx, part in enumerate(_mime_attachment_parts(msg)):
-                ct = part.get_content_type()
-                if _mime_attachment_content_id(part) != want:
-                    continue
-                if not ct.lower().startswith("image/"):
-                    raise HTTPException(status_code=415, detail="Content-ID is not an image")
-                target_dir = attachment_extract_dir(folder, uid, owner=owner, account_id=account_id)
-                filepath = _extract_attachment_to_disk(msg, idx, target_dir)
-                if not filepath:
-                    raise HTTPException(status_code=404, detail="Inline image not found")
-                return FileResponse(
-                    path=str(filepath),
-                    media_type=ct,
-                    headers={"Content-Disposition": f'inline; filename="{filepath.name}"'},
-                )
-            raise HTTPException(status_code=404, detail="Inline image not found")
-        except HTTPException:
-            raise
+            saved = await mail.save_inline_image(
+                mail_caller(request, owner), contract.MessageRef(uid), want, folder, account_id)
         except Exception as e:
+            detail = e.detail if isinstance(e, ExecutionError) else None
+            if detail == contract.NOT_AN_IMAGE:
+                raise HTTPException(status_code=415, detail=e.message)
+            if detail in (contract.MESSAGE_NOT_FOUND, contract.ATTACHMENT_NOT_FOUND):
+                raise HTTPException(status_code=404, detail="Inline image not found")
             logger.error(f"Failed to load inline image {uid}/{want}: {e}")
             return {"error": "Mail operation failed"}
+        return FileResponse(
+            path=saved.path,
+            media_type=saved.attachment.content_type,
+            headers={"Content-Disposition": f'inline; filename="{saved.filename}"'},
+        )
 
     @router.post("/attachment-as-doc/{uid}/{index}")
-    @on_mail_thread
-    def attachment_as_doc(uid: str, index: int, request: Request, folder: str = Query("INBOX"), account_id: str | None = Query(None), owner: str = Depends(require_email_browser_session_owner)):
+    async def attachment_as_doc(uid: str, index: int, request: Request, folder: str = Query("INBOX"), account_id: str | None = Query(None), owner: str = Depends(require_email_browser_session_owner)):
         """Extract an email attachment and open it in the document editor.
 
         Supported extensions:
@@ -3610,27 +2779,18 @@ def setup_email_routes():
         Other types are rejected — caller should fall back to download.
         """
         try:
-            with _imap(account_id, owner=owner) as conn:
-                conn.try_select(folder, readonly=True)
-                msg = _message_for_attachment(conn, uid, index=index)
-            if msg is None:
-                return {"error": "Email not found"}
+            saved = await mail.save_attachment(
+                mail_caller(request, owner), contract.MessageRef(uid), index, folder, account_id)
+        except Exception as e:
+            return {"error": _attachment_error(f"open attachment {uid}/{index}", e)}
+        return await _asyncio.to_thread(_document_from_attachment, saved, uid, folder, account_id, request)
 
-            target_dir = attachment_extract_dir(folder, uid, owner=owner, account_id=account_id)
-            filepath = _extract_attachment_to_disk(msg, index, target_dir)
-            if not filepath:
-                return {"error": f"Attachment index {index} not found"}
-
+    def _document_from_attachment(saved, uid: str, folder: str, account_id: str | None, request: Request):
+        """The slow part of :func:`attachment_as_doc`. A conversion can take a
+        minute, so it must not hold one of the mailbox's places."""
+        try:
             from pathlib import Path as _Path
-            # realpath, not abspath: abspath only folds `..`, so a symlink
-            # written into the extraction directory would have passed this
-            # check and then been read through.
-            try:
-                filepath_str = confine(str(target_dir), str(filepath))
-            except (ValueError, OSError):
-                logger.warning("Rejected attachment path outside extraction dir: %s", filepath)
-                return {"error": "Invalid attachment path"}
-            filepath = _Path(filepath_str)
+            filepath = _Path(saved.path)
             base = _Path(filepath).name
             if base.startswith("."):
                 return {"error": "Invalid filename", "filename": base}
@@ -3641,7 +2801,7 @@ def setup_email_routes():
 
             # Capture the source email's identity so the doc can later be used
             # to thread a signed-reply back to the original sender.
-            src_message_id = (msg.get("Message-ID") or "").strip()
+            src_message_id = saved.message_id
             def _tag_doc_with_source(doc_id_to_tag: str):
                 if not doc_id_to_tag:
                     return
@@ -3886,14 +3046,8 @@ def setup_email_routes():
 
             # ── Attached email (.eml / message/rfc822) ────────────────
             if ext == ".eml":
-                def _attachment_bytes_from_msg():
-                    parts = _mime_attachment_parts(msg)
-                    if not 0 <= index < len(parts):
-                        return b""
-                    return _mime_attachment_payload(parts[index]) or b""
-
                 try:
-                    content = _attached_email_markdown(_attachment_bytes_from_msg())
+                    content = _attached_email_markdown(filepath.read_bytes())
                 except Exception:
                     logger.exception("Failed to read email attachment %s", base)
                     return {"error": "Failed to read email attachment", "filename": base}
@@ -3935,12 +3089,11 @@ def setup_email_routes():
 
             return {"error": f"Unsupported attachment type: {ext}", "filename": base}
         except Exception as e:
-            logger.error(f"attachment-as-doc {uid}/{index} failed: {e}")
+            logger.error(f"attachment-as-doc {uid}/{saved.attachment.index} failed: {e}")
             return {"error": "Mail operation failed"}
 
     @router.post("/attachment-path/{uid}/{index}")
-    @on_mail_thread
-    def get_attachment_path(uid: str, index: int, folder: str = Query("INBOX"), account_id: str | None = Query(None), owner: str = Depends(require_email_browser_session_owner)):
+    async def get_attachment_path(uid: str, index: int, folder: str = Query("INBOX"), account_id: str | None = Query(None), owner: str = Depends(require_email_browser_session_owner), request: Request = None):
         """Extract attachment to local disk and return the path (for AI to read via read_file)."""
         fixture_att = _fixture_attachment_source(uid, index, owner, folder)
         if fixture_att is not None:
@@ -3953,21 +3106,11 @@ def setup_email_routes():
             filepath = write_attachment(target_dir, safe_name, str(att.get("content") or "").encode("utf-8"))
             return {"path": str(filepath), "filename": filepath.name, "size": filepath.stat().st_size}
         try:
-            with _imap(account_id, owner=owner) as conn:
-                conn.try_select(folder, readonly=True)
-                msg = _message_for_attachment(conn, uid, index=index)
-            if msg is None:
-                return {"error": "Email not found"}
-
-            target_dir = attachment_extract_dir(folder, uid, owner=owner, account_id=account_id)
-            filepath = _extract_attachment_to_disk(msg, index, target_dir)
-            if not filepath:
-                return {"error": f"Attachment index {index} not found"}
-
-            return {"path": str(filepath), "filename": filepath.name, "size": filepath.stat().st_size}
+            saved = await mail.save_attachment(
+                mail_caller(request, owner), contract.MessageRef(uid), index, folder, account_id)
         except Exception as e:
-            logger.error(f"Failed to get attachment path {uid}/{index}: {e}")
-            return {"error": "Mail operation failed"}
+            return {"error": _attachment_error(f"get attachment path {uid}/{index}", e)}
+        return {"path": saved.path, "filename": saved.filename, "size": saved.size}
 
     @router.post("/mark-unread/{uid}")
     @on_mail_thread
@@ -4581,13 +3724,13 @@ def setup_email_routes():
             return {"success": False, "error": "Mail operation failed"}
 
     @router.post("/compose-from-attachment/{uid}/{index}")
-    @on_mail_thread
-    def compose_from_attachment(
+    async def compose_from_attachment(
         uid: str,
         index: int,
         folder: str = Query("INBOX"),
         account_id: str | None = Query(None),
         owner: str = Depends(require_email_browser_session_owner),
+        request: Request = None,
     ):
         """Stage an existing email attachment as a compose upload.
 
@@ -4595,21 +3738,13 @@ def setup_email_routes():
         not just shown as source-email chips.
         """
         try:
-            with _imap(account_id, owner=owner) as conn:
-                conn.try_select(folder, readonly=True)
-                raw = _fetch_message_bytes(conn, uid)
-            if raw is None:
-                return {"success": False, "error": "Email not found"}
-            msg = email_mod.message_from_bytes(raw)
-            target_dir = attachment_extract_dir(folder, uid, owner=owner, account_id=account_id)
-            filepath = _extract_attachment_to_disk(msg, index, target_dir)
-            if not filepath:
-                return {"success": False, "error": f"Attachment index {index} not found"}
-            safe_name = re.sub(r"[^\w\s\-.]", "_", filepath.name or "attachment").strip() or "attachment"
+            saved = await mail.save_attachment(
+                mail_caller(request, owner), contract.MessageRef(uid), index, folder, account_id)
+            safe_name = saved.filename
             token = f"{uuid.uuid4().hex}_{safe_name}"
             dest = COMPOSE_UPLOADS_DIR / token
             import shutil as _shutil
-            _shutil.copyfile(str(filepath), str(dest))
+            await _asyncio.to_thread(_shutil.copyfile, saved.path, str(dest))
             return {
                 "success": True,
                 "token": token,
@@ -4617,8 +3752,7 @@ def setup_email_routes():
                 "size": dest.stat().st_size,
             }
         except Exception as e:
-            logger.error(f"Failed to stage forwarded attachment {uid}/{index}: {e}")
-            return {"success": False, "error": "Mail operation failed"}
+            return {"success": False, "error": _attachment_error(f"stage forwarded attachment {uid}/{index}", e)}
 
     @router.delete("/compose-upload/{token}")
     async def delete_compose_upload(token: str, owner: str = Depends(require_email_browser_session)):
@@ -4875,58 +4009,15 @@ def setup_email_routes():
             return {"success": False, "error": "Mail operation failed"}
 
     @router.get("/resolve-contact")
-    @on_mail_thread
-    def resolve_contact(name: str = Query(..., description="Name to search for"), owner: str = Depends(require_email_read)):
-        """Search Sent folder for a contact by name. Returns matching email addresses."""
+    async def resolve_contact(name: str = Query(..., description="Name to search for"), owner: str = Depends(require_email_read), request: Request = None):
+        """Search recent mail, sent mail first, for people by name. Returns
+        matching email addresses."""
         try:
-            with _imap(owner=owner) as conn:
-                matches = {}
-                for folder in ["Sent", "INBOX", "Drafts"]:
-                    try:
-                        if conn.try_select(folder, readonly=True) is None:
-                            continue
-                        all_uids = _search_uids(conn, "ALL")
-                        if not all_uids:
-                            continue
-                        uids = all_uids[-_CONTACT_RESOLVE_SCAN:]
-                        for uid in reversed(uids):
-                            try:
-                                fetched = _fetch_uids(conn, [uid], ["BODY.PEEK[HEADER.FIELDS (FROM TO CC)]"])
-                                if fetched is None:
-                                    continue
-                                # Servers echo the section in their own spelling
-                                # (Gmail quotes the field names); take the literal.
-                                raw = next(
-                                    (v for k, v in (fetched.get(uid) or {}).items()
-                                     if isinstance(k, bytes) and k.upper().startswith(b"BODY[") and isinstance(v, bytes)),
-                                    b"",
-                                )
-                                hdr = email_mod.message_from_bytes(raw)
-                                for field in ["From", "To", "Cc"]:
-                                    val = _decode_header(hdr.get(field, ""))
-                                    if not val:
-                                        continue
-                                    for part in val.split(","):
-                                        part = part.strip()
-                                        if name.lower() in part.lower():
-                                            addr_match = re.search(r'<([^>]+)>', part)
-                                            addr = addr_match.group(1) if addr_match else part
-                                            addr = addr.strip().lower()
-                                            if addr and "@" in addr:
-                                                display = part.split("<")[0].strip().strip('"') or addr
-                                                if addr not in matches:
-                                                    matches[addr] = display
-                            except Exception:
-                                continue
-                    except Exception:
-                        continue
-                    if len(matches) >= _CONTACT_RESOLVE_MAX_MATCHES:
-                        break
-                results = [{"email": addr, "name": display} for addr, display in matches.items()]
-                return {"contacts": results[:10], "query": name}
+            found = await mail.find_contacts(mail_caller(request, owner), name)
         except Exception as e:
             logger.error(f"resolve_contact {name!r} failed: {e}")
             return {"contacts": [], "error": "Mail operation failed"}
+        return {"contacts": [{"email": person.address, "name": person.name} for person in found], "query": name}
 
     @router.post("/send")
     async def send_email(req: SendEmailRequest, background_tasks: BackgroundTasks, owner: str = Depends(require_email_send)):
@@ -5227,7 +4318,7 @@ def setup_email_routes():
                     out = []
                     for uid in uid_list:
                         try:
-                            raw = _fetch_message_bytes(imap, uid)
+                            raw = imap.fetch_message(uid)
                             if raw is None:
                                 continue
                             msg = email_mod.message_from_bytes(raw)
@@ -5299,7 +4390,7 @@ def setup_email_routes():
             return {"success": False, "error": "Mail operation failed"}
 
     @router.post("/summarize")
-    async def summarize_email(data: dict, owner: str = Depends(require_email_read)):
+    async def summarize_email(data: dict, owner: str = Depends(require_email_read), request: Request = None):
         """Generate a quick AI summary of an email body."""
         try:
             from src.endpoint_resolver import resolve_endpoint
@@ -5339,15 +4430,18 @@ def setup_email_routes():
             att_text = ""
             if uid:
                 try:
-                    def _fetch_atts():
-                        with _imap(account_id, owner=owner) as conn:
-                            conn.try_select(folder, readonly=True)
-                            raw = conn.fetch_message(str(uid))
-                            if not raw:
-                                return ""
-                            msg_obj = email_mod.message_from_bytes(raw)
-                            return _extract_attachment_text(msg_obj, max_chars=attachment_text_max_chars)
-                    att_text = await _on_mail_thread(owner, account_id, _fetch_atts)
+                    names = {str(uid): ""}
+                    files = await mail.save_originals(
+                        mail_caller(request, owner), list(names), folder, account_id,
+                        message_limit=_BULK_MAX_MESSAGE_BYTES, total_limit=_BULK_MAX_MESSAGE_BYTES)
+
+                    def _read_attachments():
+                        with _taken_files(files, names) as items:
+                            return "".join(
+                                _extract_attachment_text(email_mod.message_from_bytes(raw), max_chars=attachment_text_max_chars)
+                                for _name, raw in items)
+
+                    att_text = await _asyncio.to_thread(_read_attachments)
                 except Exception as _ae:
                     logger.debug(f"on-demand summarize attachment fetch failed for uid={uid}: {_ae}")
 

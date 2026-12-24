@@ -10,7 +10,10 @@ with its issue. The change that fixes the issue has to remove the mark.
 """
 
 import asyncio
+import json
 import re
+from email.message import EmailMessage
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -22,6 +25,7 @@ from routes.email import email_helpers
 from routes.email import email_pollers as ep
 from routes.email import email_routes as er
 from src.mail.server import connections
+from src.tools.contacts import do_resolve_contact
 from tests.helpers.fake_imap_server import FakeImapServer, session_factory, simple_message
 from tests.helpers.mail_accounts import account_row, finish_refreshes, install, list_folder, mail_routes
 
@@ -55,6 +59,19 @@ class Web:
         result = self.call("search_emails", q=query, folder="INBOX", limit=50, account_id="acct",
                            local_only=False, scope="folder")
         return {e["subject"] for e in result["emails"]}
+
+    def read(self, uid, folder="INBOX"):
+        """The text, and why it is a saved copy or "" when it is not."""
+        result = self.call("read_email_by_uid", str(uid), folder=folder, account_id="acct", mark_seen=False, full=True)
+        return result.get("body"), result.get("error", "")
+
+    def attachment(self, uid, number, folder="INBOX"):
+        """The saved file, or None."""
+        result = self.call("get_attachment_path", str(uid), number, folder=folder, account_id="acct")
+        return Path(result["path"]) if "path" in result else None
+
+    def contacts(self, name):
+        return {(c["name"], c["email"]) for c in _run(self.endpoints["resolve_contact"](name=name, owner=OWNER))["contacts"]}
 
     def _change(self, name, uid, **kwargs):
         return self.call(name, str(uid), folder="INBOX", account_id="acct", **kwargs)["success"]
@@ -108,6 +125,19 @@ class Agent:
     def search(self, query):
         return self._subjects(self.tool("search_emails", query=query, folders=["INBOX"]))
 
+    def read(self, uid, folder="INBOX"):
+        answer = self.tool("read_email", uid=str(uid), folder=folder)
+        return answer, answer if answer.startswith("Error") else ""
+
+    def attachment(self, uid, number, folder="INBOX"):
+        found = re.search(r"^.*?(/\S+/mail-files/[^\s`]+)", self.tool(
+            "download_attachment", uid=str(uid), index=number, folder=folder), re.M)
+        return Path(found.group(1)) if found else None
+
+    def contacts(self, name):
+        answer = asyncio.run(do_resolve_contact(json.dumps({"name": name}), owner=OWNER))
+        return set(re.findall(r"^- (.*) <(.*)> \(email history\)$", answer["output"], re.M))
+
     def mark_read(self, uid):
         return self.tool("mark_email_read", uid=str(uid)).startswith("Marked")
 
@@ -135,6 +165,8 @@ def world(monkeypatch, tmp_path):
     account = account_row(server, owner=OWNER, smtp_host="smtp.example.com", smtp_user=server.user,
                           smtp_password="secret")
     database = install(monkeypatch, tmp_path, account)
+    monkeypatch.setattr("src.constants.MAIL_ATTACHMENTS_DIR", str(tmp_path / "mail-files"))
+    monkeypatch.setattr("routes.contacts_routes._fetch_contacts", lambda *_a: [])
     monkeypatch.setattr(es, "_fixture_email_enabled", lambda: False)
     monkeypatch.setattr(es, "_read_agent_email_confirm_setting", lambda: False)
 
@@ -377,6 +409,79 @@ def test_each_side_sees_the_others_changes_at_once(web, agent, inbox):
         assert "one" in list_again.list(unread=True)
     assert agent.bulk_delete(inbox[:2])
     assert web.list() == {"three"}
+
+
+# ── Reading, attachments and contacts ──
+
+
+def _with_files(*files, text="see attached"):
+    message = EmailMessage()
+    message["From"], message["Subject"], message["Message-ID"] = "Bob <bob@x.example>", "files", "<files@x>"
+    message.set_content(text)
+    for name, content in files:
+        message.add_attachment(content, maintype="application", subtype="octet-stream", filename=name)
+    return message.as_bytes()
+
+
+def test_a_message_is_read_and_stays_unread(client, world, inbox):
+    text, error = client.read(inbox[0])
+    assert "Body text" in text and not error
+    assert "\\Seen" not in world.server.flags("INBOX", inbox[0])
+
+
+def test_a_message_that_is_gone_is_an_error(client, inbox):
+    assert client.read(999)[1]
+
+
+@pytest.mark.parametrize("uid", ["1:*", "*", "1,2", "abc"])
+def test_only_a_uid_names_a_message(client, world, inbox, uid):
+    assert client.read(uid)[1]
+    assert not any(command.startswith(b"UID FETCH " + uid.encode()) for command in world.server.commands)
+
+
+def test_two_files_of_one_name_are_both_saved(client, world):
+    uid = world.server.add_message("INBOX", _with_files(("report.pdf", b"first"), ("report.pdf", b"second")))
+    saved = [client.attachment(uid, number) for number in (0, 1)]
+    assert [path.read_bytes() for path in saved] == [b"first", b"second"]
+    assert client.attachment(uid, 2) is None
+
+
+def test_both_sides_save_an_attachment_as_the_same_file(web, agent, world):
+    uid = world.server.add_message("INBOX", _with_files(("../../report.pdf", b"content")))
+    assert web.attachment(uid, 0) == agent.attachment(uid, 0)
+
+
+@pytest.fixture
+def gmail(world):
+    """The folders as Gmail names them, none of which is called "Sent"."""
+    for name in ("Sent", "Archive", "Trash"):
+        del world.server.folders[name]
+    for name, flag in (("All Mail", "All"), ("Drafts", "Drafts"), ("Sent Mail", "Sent"), ("Bin", "Trash")):
+        world.server.add_folder(f"[Gmail]/{name}", flags=("\\" + flag,))
+    return world.server
+
+
+@pytest.mark.parametrize("query", ["smith", "John Smith", "smith, john", "corp.example"])
+def test_a_contact_whose_name_has_a_comma_is_found_in_gmails_sent_folder(client, gmail, query):
+    gmail.add_message("[Gmail]/Sent Mail", simple_message("hi", to=COMMA_NAME + ", bob@x.example"))
+    assert client.contacts(query) == {("Smith, John", "john@corp.example")}
+
+
+def test_an_encoded_name_with_a_comma_is_one_contact(client, gmail):
+    gmail.add_message("INBOX", simple_message("hi", sender="=?utf-8?q?M=C3=BCller=2C_J=C3=B6rg?= <jorg@x.example>"))
+    assert client.contacts("müller") == {("Müller, Jörg", "jorg@x.example")}
+
+
+def test_no_contact_is_made_up(client, gmail):
+    gmail.add_message("[Gmail]/Sent Mail", simple_message("smith in the subject", to="bob@x.example"))
+    assert client.contacts("smith") == set()
+
+
+def test_the_agent_is_told_when_the_email_history_was_not_searched(world):
+    world.account["imap_port"] = 1
+    connections.drop()
+    answer = asyncio.run(do_resolve_contact(json.dumps({"name": "smith"}), owner=OWNER))
+    assert "could not be searched" in answer["output"]
 
 
 # ── Sending ──

@@ -18,6 +18,7 @@ from core.database import Base, EmailAccount
 from routes import email_helpers
 from src.secret_storage import encrypt
 from tests.helpers.fake_imap_server import FakeImapServer, simple_message
+from tests.helpers.mail_accounts import agent_call
 
 USER = "alice@example.com"
 
@@ -92,6 +93,7 @@ def google_account(monkeypatch, tmp_path):
     store()
     monkeypatch.delenv("DATABASE_URL", raising=False)
     monkeypatch.setattr("core.database.SessionLocal", sessions)
+    monkeypatch.setattr("src.constants.SCHEDULED_EMAILS_DB", str(tmp_path / "scheduled.db"))
     monkeypatch.setattr(es, "_fixture_email_enabled", lambda: False)
     monkeypatch.setattr(es, "_read_agent_email_confirm_setting", lambda: False)
     monkeypatch.setenv("EMAIL_ALLOW_PRIVATE_IPS", "true")
@@ -105,7 +107,7 @@ def test_reads_mail_with_the_google_token(google_account):
     imap, _smtp, _store = google_account
     uid = imap.add_message("INBOX", simple_message("Quarterly numbers"))
 
-    assert es._read_email(uid=str(uid))["subject"] == "Quarterly numbers"
+    assert agent_call(es._read_email, uid=str(uid))["subject"] == "Quarterly numbers"
     assert [mechanism for mechanism, _ in imap.logins] == ["XOAUTH2"]
 
 

@@ -7,7 +7,7 @@ and `email_pollers.py` (the background loops):
     - auth dependencies (require_owner / require_user / _assert_owns_account)
     - account config + settings persistence (`_get_email_config`, `_list_email_accounts`)
     - IMAP connection helpers (`_imap_connect`, `_imap`, folder detection)
-    - message parsing (`_decode_header`, `_extract_html/text`, attachment helpers)
+    - message parsing (`_decode_header`, `_extract_text`, attachment helpers)
     - sender context retrieval for the AI-summary / AI-reply pipelines
     - Pydantic models, shared constants, scheduled-DB bootstrap
 """
@@ -36,14 +36,8 @@ from src.email_limits import (
 from src.llm_timeouts import background_llm_timeout
 from src.email_mime import decode_text_part as _decode_text_part
 from src.email_mime import (
-    attachment_filename as _mime_attachment_filename,
-    attachment_parts as _mime_attachment_parts,
-    attachment_payload as _mime_attachment_payload,
-    extract_html as _mime_extract_html,
     extract_text as _mime_extract_text,
     list_attachments as _mime_list_attachments,
-    safe_attachment_name as _mime_safe_attachment_name,
-    write_attachment as _write_attachment,
 )
 from src.auth_helpers import _auth_disabled, get_current_user
 from src.prompts import PromptAssembler, render_messages
@@ -80,10 +74,9 @@ _FAST_REPLY_SHARE = 4
 _LLM_TEMPERATURE = 0.3
 # Attachment text at a 128,000-token window; callers scale it to the model.
 _ATTACHMENT_TEXT_MAX_CHARS = 6000
-# Security guards: largest attachment payload parsed for text and largest
-# inline image embedded, independent of the model.
+# Security guard: largest attachment payload parsed for text, independent of
+# the model.
 _MAX_ATTACHMENT_PAYLOAD_BYTES = 2_000_000
-_INLINE_IMAGE_MAX_BYTES = 30 * 1024
 # Related emails pulled into reply context, and their size caps.
 _CONTEXT_EMAIL_LIMIT = 3
 # Character caps are at a 128,000-token window and scale with the model's.
@@ -942,34 +935,6 @@ def _init_scheduled_db():
             PRIMARY KEY (owner, account_key, folder, message_key)
         )
     """)
-    conn.execute("""
-        CREATE TABLE IF NOT EXISTS email_body_preview_cache (
-            owner TEXT NOT NULL DEFAULT '',
-            account_key TEXT NOT NULL DEFAULT '',
-            folder TEXT NOT NULL,
-            uid TEXT NOT NULL,
-            message_id TEXT,
-            payload_json TEXT NOT NULL,
-            updated_at TEXT NOT NULL,
-            PRIMARY KEY (owner, account_key, folder, uid)
-        )
-    """)
-    conn.execute("""
-        CREATE INDEX IF NOT EXISTS ix_email_body_preview_message_id
-        ON email_body_preview_cache(owner, account_key, message_id)
-    """)
-    conn.execute("""
-        CREATE TABLE IF NOT EXISTS email_attachment_metadata_cache (
-            owner TEXT NOT NULL DEFAULT '',
-            account_key TEXT NOT NULL DEFAULT '',
-            folder TEXT NOT NULL,
-            uid TEXT NOT NULL,
-            message_id TEXT,
-            attachments_json TEXT NOT NULL,
-            updated_at TEXT NOT NULL,
-            PRIMARY KEY (owner, account_key, folder, uid)
-        )
-    """)
     _mail.prepare_saved_mail(conn)
     # Boundary cache — LLM-detected sig/quote start positions in the body.
     # Stored as char offsets (-1 = no boundary found). Once cached, the
@@ -1102,8 +1067,7 @@ def _imap(account_id: str | None = None, owner: str = ""):
     """A logged-in src.email_imap.ImapSession for a `with` block. It is one
     that an earlier request left open when there is one, and is left open for
     the next."""
-    with _mail.one_of_many(owner, account_id), _mail.lease_session(
-            account_id, owner, lambda: _imap_session(account_id, owner=owner)) as session:
+    with _mail.lease_session(account_id, owner, lambda: _imap_session(account_id, owner=owner)) as session:
         yield session
 
 
@@ -1261,45 +1225,6 @@ def _list_attachments_from_msg(msg):
     Indexes follow ``src.email_mime.attachment_parts``, the contract the
     download routes and the frontend address attachments by."""
     return _mime_list_attachments(msg)
-
-
-def _is_likely_signature_image_attachment(att: dict) -> bool:
-    """Match the reader's inline signature/logo image filter."""
-    filename = str((att or {}).get("filename") or "").lower()
-    if not re.search(r"\.(png|jpe?g|gif|bmp|svg|webp)$", filename):
-        return False
-    size = int((att or {}).get("size") or 0)
-    if re.search(r"^image\d{3,}\.(png|jpe?g|gif)$", filename):
-        return True
-    if re.search(r"^(signature|logo|sig|footer|banner)[-_\d]*\.(png|jpe?g|gif|svg)$", filename):
-        return True
-    return 0 < size < _INLINE_IMAGE_MAX_BYTES
-
-
-def _has_visible_attachments(msg) -> bool:
-    """Return True only for attachments the reader will render as chips."""
-    return any(
-        not _is_likely_signature_image_attachment(att)
-        for att in _list_attachments_from_msg(msg)
-    )
-
-
-def _extract_attachment_to_disk(msg, index, target_dir):
-    """Extract a specific attachment to disk and return the file path."""
-    parts = _mime_attachment_parts(msg)
-    if not isinstance(index, int) or index < 0 or index >= len(parts):
-        return None
-    part = parts[index]
-    safe_name = _mime_safe_attachment_name(_mime_attachment_filename(part, index))
-    payload = _mime_attachment_payload(part)
-    if payload is None:
-        return None
-    return _write_attachment(target_dir, safe_name, payload)
-
-
-def _extract_html(msg):
-    """Extract raw HTML body from an email message, if present."""
-    return _mime_extract_html(msg)
 
 
 def _extract_text(msg):

@@ -3,7 +3,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from tests.cli.test_mail_cli_read_empty_fetch import _load_mail_cli
+from tests.helpers.cli_loader import load_script
 from tests.helpers.fake_imap_server import FakeImapServer
 from tests.helpers.mail_accounts import account_row, install, save_rows
 
@@ -21,7 +21,7 @@ def _add(server, date=None, subject="Item", flags=("\\Seen",)):
 
 
 def _run(monkeypatch, command="cmd_list", **arguments):
-    cli = _load_mail_cli(monkeypatch)
+    cli = load_script("odysseus-mail")
     printed = []
     monkeypatch.setattr(cli, "emit", lambda value, _args: printed.append(value))
     getattr(cli, command)(SimpleNamespace(**{

@@ -1,6 +1,12 @@
 from pathlib import Path
+
+import pytest
+
+from src.email_imap import ImapSession
+from src.mail.server import index, lists
 from tests.helpers.document_source import document_source
 from tests.helpers.js_modules import email_library_source, js_function_source
+from tests.helpers.mail_accounts import install, use_session
 
 
 _REPO = Path(__file__).resolve().parents[1]
@@ -61,10 +67,8 @@ def test_email_bulk_exports_messages_and_attachments_from_selected_context():
     assert '@router.post("/attachments-download-bulk")' in backend
     assert "Download visible attachments from selected emails as one zip archive." in backend
     assert "_fixture_email_read(uid, folder, owner)" in backend
-    assert "_is_likely_signature_image_attachment(att)" in backend
 
     assert '@router.post("/messages-download-bulk")' in backend
-    assert '["UID", "RFC822"]' in backend
     assert "msg.as_bytes(policy=email_policy.SMTP)" in backend
     assert 'media_type="message/rfc822"' in backend
     assert '"X-Exported-Emails"' in backend
@@ -100,17 +104,6 @@ def test_email_print_pdf_export_reads_without_marking_read_and_sanitizes_body():
     assert "email-browser-print-frame" in print_src
 
 
-def test_email_eml_export_bounds_total_size():
-    """The /messages-download-bulk endpoint must enforce a total size cap
-    to prevent unbounded memory growth when exporting many large messages."""
-    backend = _EMAIL_ROUTES.read_text(encoding="utf-8")
-
-    assert "max_total_bytes" in backend
-    assert "total_bytes" in backend
-    assert "Export too large" in backend
-    assert "status_code=413" in backend
-
-
 def test_email_eml_export_validates_selection_count():
     """The /messages-download-bulk endpoint must reject oversized selections."""
     backend = _EMAIL_ROUTES.read_text(encoding="utf-8")
@@ -125,19 +118,6 @@ def test_email_eml_export_rejects_non_numeric_remote_uids():
 
     # After fixture lookup fails, non-numeric UIDs are skipped.
     assert 're.fullmatch(r"\\d+", uid)' in backend
-
-
-def test_email_eml_export_handles_partial_batch_failures():
-    """When an IMAP fetch batch returns partial results, exported/skipped
-    accounting must remain correct."""
-    backend = _EMAIL_ROUTES.read_text(encoding="utf-8")
-
-    # The skipped counter increments for UIDs not found in the batch response.
-    assert "skipped += len(batch) - len(found)" in backend
-    # Whole-connection failures count remaining unprocessed rows as skipped.
-    assert "skipped += remaining_rows" in backend
-    assert '"X-Exported-Emails"' in backend
-    assert '"X-Skipped-Emails"' in backend
 
 
 def test_email_eml_export_enforces_account_ownership():
@@ -262,7 +242,7 @@ def test_email_compose_can_attach_gallery_images():
 
 
 class _ImaplibShapedSession:
-    """The ImapSession surface the export routes use, over a mock that
+    """The ImapSession surface the export uses, over a mock that
     answers like ``imaplib`` (``select`` / ``uid("FETCH", ...)`` returning
     ``(status, data)``). FETCH data goes through IMAPClient's own response
     parser, as it does in production, so case, ordering, duplicate records
@@ -270,6 +250,8 @@ class _ImaplibShapedSession:
 
     def __init__(self, mock):
         self.mock = mock
+
+    message_bytes = staticmethod(ImapSession.message_bytes)
 
     def try_select(self, folder, readonly=False):
         status, _ = self.mock.select(folder, readonly=readonly)
@@ -324,20 +306,23 @@ class _MockImapConn:
         return "NO", []
 
 
-def _create_test_app(monkeypatch, mailbox: _MockImapConn | None = None, assert_owns_fn=None):
-    from contextlib import contextmanager
+@pytest.fixture(autouse=True)
+def _own_files(monkeypatch, tmp_path):
+    install(monkeypatch, tmp_path)
+    monkeypatch.setattr("src.constants.MAIL_ATTACHMENTS_DIR", str(tmp_path / "attachments"))
+    yield
+    # An export leaves no copies of the messages behind.
+    assert not [path for path in (tmp_path / "attachments").rglob("*") if path.is_file()]
+
+
+def _create_test_app(monkeypatch, mailbox=None, assert_owns_fn=None):
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
     from routes.email import email_routes as routes
 
-    conn = mailbox or _MockImapConn()
-
-    @contextmanager
-    def mock_imap(account_id=None, owner=""):
-        yield _ImaplibShapedSession(conn)
-
-    monkeypatch.setattr(routes, "_start_poller", lambda: None)
-    monkeypatch.setattr(routes, "_imap", mock_imap)
+    use_session(monkeypatch, _ImaplibShapedSession(mailbox or _MockImapConn()))
+    monkeypatch.setattr(lists.Mailbox, "find", classmethod(
+        lambda cls, owner, account_id, timeout=None: cls(owner, index.Box(owner, account_id or "acct"), "Work")))
     if assert_owns_fn:
         monkeypatch.setattr(routes, "_assert_owns_account", assert_owns_fn)
 
@@ -490,28 +475,7 @@ def test_messages_download_bulk_mid_batch_failure_accounting(monkeypatch):
             found[5] = {b"RFC822": BadRecord()}
             return found
 
-    from contextlib import contextmanager
-    from fastapi import FastAPI
-    from fastapi.testclient import TestClient
-    from routes.email import email_routes as routes
-
-    @contextmanager
-    def mock_imap(account_id=None, owner=""):
-        yield _ImaplibShapedSession(MidBatchFailImap())
-
-    monkeypatch.setattr(routes, "_start_poller", lambda: None)
-    monkeypatch.setattr(routes, "_imap", mock_imap)
-
-    app = FastAPI()
-
-    @app.middleware("http")
-    async def _auth_browser_session(request, call_next):
-        request.state.current_user = "test-user"
-        request.state.api_token = False
-        return await call_next(request)
-
-    app.include_router(routes.setup_email_routes())
-    client = TestClient(app)
+    client = _create_test_app(monkeypatch, mailbox=MidBatchFailImap())
 
     rows = [{"uid": str(i)} for i in range(1, 11)]
     res = client.post("/api/email/messages-download-bulk", json={"messages": rows})
@@ -541,28 +505,7 @@ def test_messages_download_bulk_size_cap_413_boundary(monkeypatch):
                 records.append((f"{u} (UID {u} RFC822".encode(), big_chunk))
             return "OK", records
 
-    from contextlib import contextmanager
-    from fastapi import FastAPI
-    from fastapi.testclient import TestClient
-    from routes.email import email_routes as routes
-
-    @contextmanager
-    def mock_imap(account_id=None, owner=""):
-        yield _ImaplibShapedSession(LargeMessageImap())
-
-    monkeypatch.setattr(routes, "_start_poller", lambda: None)
-    monkeypatch.setattr(routes, "_imap", mock_imap)
-
-    app = FastAPI()
-
-    @app.middleware("http")
-    async def _auth_browser_session(request, call_next):
-        request.state.current_user = "test-user"
-        request.state.api_token = False
-        return await call_next(request)
-
-    app.include_router(routes.setup_email_routes())
-    client = TestClient(app)
+    client = _create_test_app(monkeypatch, mailbox=LargeMessageImap())
 
     # 52 messages of 10 MB = 520 MB > 512 MiB limit
     payload_52 = [{"uid": str(i + 1), "subject": f"Big {i}"} for i in range(52)]
@@ -579,28 +522,7 @@ def test_messages_download_bulk_per_message_limit_413(monkeypatch):
         def uid(self, command, *args):
             return "OK", [b"1 (UID 101 RFC822.SIZE 73400320)"]
 
-    from contextlib import contextmanager
-    from fastapi import FastAPI
-    from fastapi.testclient import TestClient
-    from routes.email import email_routes as routes
-
-    @contextmanager
-    def mock_imap(account_id=None, owner=""):
-        yield _ImaplibShapedSession(HugeSingleMsgImap())
-
-    monkeypatch.setattr(routes, "_start_poller", lambda: None)
-    monkeypatch.setattr(routes, "_imap", mock_imap)
-
-    app = FastAPI()
-
-    @app.middleware("http")
-    async def _auth_browser_session(request, call_next):
-        request.state.current_user = "test-user"
-        request.state.api_token = False
-        return await call_next(request)
-
-    app.include_router(routes.setup_email_routes())
-    client = TestClient(app)
+    client = _create_test_app(monkeypatch, mailbox=HugeSingleMsgImap())
 
     res = client.post("/api/email/messages-download-bulk", json={
         "messages": [{"uid": "101", "subject": "Huge Email"}]
@@ -656,7 +578,7 @@ def test_messages_download_bulk_preflight_no_fails_safe_no_body_fetch(monkeypatc
     res = client.post("/api/email/messages-download-bulk", json={"messages": [{"uid": "101"}, {"uid": "102"}]})
     assert res.status_code == 502
     assert "Unable to verify email size safety" in res.json()["detail"]
-    assert not any("(UID RFC822)" in str(call) for call in mailbox.fetch_calls)
+    assert not any("BODY.PEEK[]" in str(call) for call in mailbox.fetch_calls)
 
 
 def test_messages_download_bulk_preflight_empty_missing_mail(monkeypatch):
@@ -667,7 +589,7 @@ def test_messages_download_bulk_preflight_empty_missing_mail(monkeypatch):
     res = client.post("/api/email/messages-download-bulk", json={"messages": [{"uid": "101"}, {"uid": "102"}]})
     assert res.status_code == 404
     assert "No selected emails could be exported" in res.json()["detail"]
-    assert not any("(UID RFC822)" in str(call) for call in mailbox.fetch_calls)
+    assert not any("BODY.PEEK[]" in str(call) for call in mailbox.fetch_calls)
 
 
 def test_messages_download_bulk_preflight_malformed_fails_safe_no_body_fetch(monkeypatch):
@@ -679,7 +601,7 @@ def test_messages_download_bulk_preflight_malformed_fails_safe_no_body_fetch(mon
     res = client.post("/api/email/messages-download-bulk", json={"messages": [{"uid": "101"}]})
     assert res.status_code == 502
     assert "Invalid email size metadata from server" in res.json()["detail"]
-    assert not any("(UID RFC822)" in str(call) for call in mailbox.fetch_calls)
+    assert not any("BODY.PEEK[]" in str(call) for call in mailbox.fetch_calls)
 
 
 def test_messages_download_bulk_preflight_inconsistent_fails_safe_no_body_fetch(monkeypatch):
@@ -691,7 +613,7 @@ def test_messages_download_bulk_preflight_inconsistent_fails_safe_no_body_fetch(
     res = client.post("/api/email/messages-download-bulk", json={"messages": [{"uid": "101"}]})
     assert res.status_code == 502
     assert "Invalid email size metadata from server" in res.json()["detail"]
-    assert not any("(UID RFC822)" in str(call) for call in mailbox.fetch_calls)
+    assert not any("BODY.PEEK[]" in str(call) for call in mailbox.fetch_calls)
 
 
 def test_messages_download_bulk_preflight_partial_missing_omitted_from_body_fetch(monkeypatch):
@@ -708,7 +630,7 @@ def test_messages_download_bulk_preflight_partial_missing_omitted_from_body_fetc
     assert res.headers["x-skipped-emails"] == "1"
 
     # Verify body fetch was only requested for 101, NOT 102
-    body_fetches = [call for call in mailbox.fetch_calls if "(UID RFC822)" in str(call)]
+    body_fetches = [call for call in mailbox.fetch_calls if "BODY.PEEK[]" in str(call)]
     assert len(body_fetches) == 1
     requested_uids = body_fetches[0][0].decode() if isinstance(body_fetches[0][0], bytes) else str(body_fetches[0][0])
     assert requested_uids == "101"
@@ -761,27 +683,26 @@ def test_messages_download_bulk_single_message_preflight_failure_no_body_fetch(m
     client = _create_test_app(monkeypatch, mailbox=mailbox)
     res_no = client.post("/api/email/messages-download-bulk", json={"messages": [{"uid": "101"}]})
     assert res_no.status_code == 502
-    assert not any("(UID RFC822)" in str(call) for call in mailbox.fetch_calls)
+    assert not any("BODY.PEEK[]" in str(call) for call in mailbox.fetch_calls)
 
     # Case B: missing mail -> 404
     mailbox.fetch_calls.clear()
     mailbox.fetch_cb = lambda args: ("OK", []) if "RFC822.SIZE" in str(args) else ("OK", [])
     res_miss = client.post("/api/email/messages-download-bulk", json={"messages": [{"uid": "101"}]})
     assert res_miss.status_code == 404
-    assert not any("(UID RFC822)" in str(call) for call in mailbox.fetch_calls)
+    assert not any("BODY.PEEK[]" in str(call) for call in mailbox.fetch_calls)
 
     # Case C: malformed metadata -> 502
     mailbox.fetch_calls.clear()
     mailbox.fetch_cb = lambda args: ("OK", [b"1 (UID 101 NO_SIZE)"]) if "RFC822.SIZE" in str(args) else ("OK", [])
     res_mal = client.post("/api/email/messages-download-bulk", json={"messages": [{"uid": "101"}]})
     assert res_mal.status_code == 502
-    assert not any("(UID RFC822)" in str(call) for call in mailbox.fetch_calls)
+    assert not any("BODY.PEEK[]" in str(call) for call in mailbox.fetch_calls)
 
 
 def test_messages_download_bulk_spooled_stream_lifecycle():
     """Verify that _iter_spooled closes the underlying SpooledTemporaryFile on completion and GeneratorExit."""
     import tempfile
-    from routes.email.email_routes import setup_email_routes
 
     # Test normal completion
     f = tempfile.SpooledTemporaryFile(max_size=1024, mode="w+b")
@@ -909,7 +830,7 @@ def test_messages_download_bulk_case_insensitive_imap_atoms(monkeypatch):
     })
     assert res_malformed.status_code == 502
     assert "Invalid email size metadata from server" in res_malformed.json()["detail"]
-    assert not any("(UID RFC822)" in str(call) for call in mailbox.fetch_calls)
+    assert not any("BODY.PEEK[]" in str(call) for call in mailbox.fetch_calls)
 
 
 def test_messages_download_bulk_multi_group_preflight_failure_propagates_502(monkeypatch):
@@ -971,7 +892,7 @@ def test_messages_download_bulk_multi_group_preflight_failure_propagates_502(mon
     # No RFC822 body FETCH for the failed group
     failed_body_fetches1 = [
         call for folder, call in conn1.fetch_calls
-        if "folder-fail" in folder and "(UID RFC822)" in str(call)
+        if "folder-fail" in folder and "BODY.PEEK[]" in str(call)
     ]
     assert len(failed_body_fetches1) == 0
 
@@ -996,7 +917,7 @@ def test_messages_download_bulk_multi_group_preflight_failure_propagates_502(mon
     # No RFC822 body FETCH for the failed group
     failed_body_fetches2 = [
         call for folder, call in conn2.fetch_calls
-        if "folder-fail" in folder and "(UID RFC822)" in str(call)
+        if "folder-fail" in folder and "BODY.PEEK[]" in str(call)
     ]
     assert len(failed_body_fetches2) == 0
 
@@ -1094,7 +1015,7 @@ def test_messages_download_bulk_multi_group_genuinely_missing_message(monkeypatc
     # Verify 999 was never requested in body fetch
     body_fetches = [
         call for folder, call in conn.fetch_calls
-        if "(UID RFC822)" in str(call)
+        if "BODY.PEEK[]" in str(call)
     ]
     assert len(body_fetches) == 1
     assert "999" not in str(body_fetches[0])

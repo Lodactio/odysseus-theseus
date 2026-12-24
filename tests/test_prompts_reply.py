@@ -2,6 +2,7 @@
 
 import pytest
 
+from src.mail.contract import agent_caller
 from src.prompt_security import GUARD_CLOSE, UNTRUSTED_CONTEXT_POLICY
 
 
@@ -58,11 +59,15 @@ async def test_mcp_reply_uses_guarded_source_and_preserves_punctuation(monkeypat
     from mcp_servers import email_server
     from src import endpoint_resolver, llm_core
 
-    monkeypatch.setattr(email_server, "_read_email", lambda **kw: {
-        "from_address": "dana@example.org", "subject": "Availability", "body": "Question from Dana",
-    })
+    async def read(_caller, **_kw):
+        return {"from_address": "dana@example.org", "subject": "Availability", "body": "Question from Dana"}
+
+    async def draft_reply(_caller, **kw):
+        return kw
+
+    monkeypatch.setattr(email_server, "_read_email", read)
     monkeypatch.setattr(email_server, "_load_email_writing_style", lambda account: "Custom style")
-    monkeypatch.setattr(email_server, "_draft_reply_to_email", lambda **kw: kw)
+    monkeypatch.setattr(email_server, "_draft_reply_to_email", draft_reply)
     monkeypatch.setattr(endpoint_resolver, "resolve_endpoint", lambda *a, **kw: ("local", "fake", {}))
     monkeypatch.setattr(endpoint_resolver, "resolve_utility_fallback_candidates", lambda **kw: [])
 
@@ -75,7 +80,7 @@ async def test_mcp_reply_uses_guarded_source_and_preserves_punctuation(monkeypat
         return "<<<REPLY>>>\nI’m free Friday — 2–3 pm.\n<<<END>>>"
 
     monkeypatch.setattr(llm_core, "llm_call_async_with_fallback", fake_call)
-    draft = await email_server._ai_draft_reply_to_email("1")
+    draft = await email_server._ai_draft_reply_to_email(agent_caller("alice", "ai_draft_email_reply"), "1")
     assert draft["body"] == "I’m free Friday — 2–3 pm."
 
 

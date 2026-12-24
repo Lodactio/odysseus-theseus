@@ -11,10 +11,6 @@ def _load_mail_cli(monkeypatch):
     helpers = ModuleType("routes.email_helpers")
     helpers._imap = object
     helpers._get_email_config = lambda account=None: {}
-    helpers._decode_header = lambda value: value
-    helpers._extract_text = lambda msg: ""
-    helpers._extract_html = lambda msg: ""
-    helpers._list_attachments_from_msg = lambda msg: []
 
     pollers = ModuleType("routes.email_pollers")
     pollers._scheduled_poll_once = lambda: {}

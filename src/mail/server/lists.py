@@ -11,20 +11,21 @@ import imaplib
 import logging
 import threading
 import time
+from contextlib import contextmanager
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
-from typing import Callable, NamedTuple, Optional, Sequence
+from typing import NamedTuple, Optional, Sequence
 
 from src import email_folder_sync as folder_sync
 from src.email_imap import ImapSession
 from src.email_imap_search import quote
-from src.email_mime import decode_header
+from src.email_mime import decode_addresses, decode_header
 from src.execution.errors import ErrorCode, ExecutionError
 from src.mail import contract
 from src.mail.contract import (
     AccountProblem, ListRequest, Message, MessageList, SearchRequest, mail_error,
 )
-from src.mail.server import accounts, connections, folders, index, recent
+from src.mail.server import accounts, connections, folders, index, opened, recent
 from src.mail.server.index import Box
 
 logger = logging.getLogger(__name__)
@@ -55,13 +56,9 @@ _SEARCH_KEYS = ("FROM", "TO", "CC", "SUBJECT", "TEXT", "HEADER Content-Dispositi
 
 # Failures that saved rows can stand in for. Any other means that the request
 # itself is wrong, or that this account may not be used.
-_PROVIDER_FAILED = frozenset({
+PROVIDER_FAILED = frozenset({
     ErrorCode.PROVIDER_UNREACHABLE, ErrorCode.TIMED_OUT, ErrorCode.REFUSED_BY_PROVIDER, ErrorCode.NEEDS_SIGN_IN,
 })
-
-# Told ``(account id, folder)`` when a folder's UIDs start to mean other
-# messages. The web app's opened messages are not in the server yet.
-RENUMBERED_HOOK: list[Optional[Callable[[str, str], None]]] = [None]
 
 
 class Mailbox(NamedTuple):
@@ -99,7 +96,7 @@ def ask(mailbox: Mailbox, request: ListRequest) -> MessageList:
             answer, epoch = _list(session, mailbox.box, request, epoch)
     except (imaplib.IMAP4.error, OSError, ExecutionError) as exc:
         error = provider_error(exc)
-        if error.code in _PROVIDER_FAILED:
+        if error.code in PROVIDER_FAILED:
             recent.note_failure(mailbox.box, problem(mailbox, error))
         answer = _stand_in(mailbox, error, saved(mailbox.box, request))
         if answer is None:
@@ -153,8 +150,17 @@ def provider_error(exc: Exception) -> ExecutionError:
     return mail_error(code, connections.failure_text("IMAP", "", exc))
 
 
+@contextmanager
+def provider_errors():
+    """Raise what goes wrong with the mail server under its shared name."""
+    try:
+        yield
+    except (imaplib.IMAP4.error, OSError) as exc:
+        raise provider_error(exc) from exc
+
+
 def _stand_in(mailbox: Mailbox, error: ExecutionError, answer: MessageList) -> Optional[MessageList]:
-    if error.code not in _PROVIDER_FAILED or not answer.total:
+    if error.code not in PROVIDER_FAILED or not answer.total:
         return None
     return replace(answer, problems=(problem(mailbox, error, answer.updated_at),))
 
@@ -164,7 +170,7 @@ def problem(mailbox: Mailbox, error: ExecutionError, saved_at: str = "") -> Acco
 
 
 def _list(session: ImapSession, box: Box, request: ListRequest, epoch: int) -> tuple[MessageList, int]:
-    folder, epoch, selected = _open(session, box, request.folder, epoch)
+    folder, epoch, selected = open_folder(session, box, request.folder, epoch)
     request = replace(request, folder=folder)
     criteria = _criteria(request)
     # Without a search of its own, a list needs all of the folder's UIDs.
@@ -193,7 +199,7 @@ def _list(session: ImapSession, box: Box, request: ListRequest, epoch: int) -> t
         messages = messages[request.offset:end]
     messages.sort(key=lambda message: message.date_epoch, reverse=True)
     return MessageList(
-        tuple(index.with_threads(box, messages)), total, folder, updated_at=_now(), saved_rows=read,
+        tuple(index.with_threads(box, messages)), total, folder, updated_at=now(), saved_rows=read,
         sync_mode=sync.mode if sync is not None else ""), epoch
 
 
@@ -208,22 +214,23 @@ def _fits(message: Message, request) -> bool:
         and (request.sent_before is None or message.date_epoch < request.sent_before.timestamp()))
 
 
-def _now() -> str:
+def now() -> str:
     return datetime.now(timezone.utc).replace(tzinfo=None).isoformat() + "Z"
 
 
 # ── Opening a folder ──
 
 
-def _open(session: ImapSession, box: Box, name: str, epoch: int) -> tuple[str, int, dict]:
-    """Select a folder for reading: its name on this server, the epoch to go
-    on with, and the server's answer."""
-    selected = session.try_select(name, readonly=True)
+def open_folder(session: ImapSession, box: Box, name: str, epoch: int, *,
+                readonly: bool = True) -> tuple[str, int, dict]:
+    """Select a folder: its name on this server, the epoch to go on with, and
+    the server's answer."""
+    selected = session.try_select(name, readonly=readonly)
     if selected is None:
         # "Trash" may be called "Deleted Items" here.
         other = folders.resolve(session, name, folders.role_from_name(name))
         if other != name:
-            selected = session.try_select(other, readonly=True)
+            selected = session.try_select(other, readonly=readonly)
             name = other if selected is not None else name
     if selected is None:
         raise mail_error(ErrorCode.INVALID_REQUEST, f"Folder not found: {name}", contract.FOLDER_MISSING)
@@ -245,8 +252,7 @@ def check_numbering(box: Box, folder: str, selected: dict) -> bool:
         logger.info("UIDVALIDITY changed for account=%s folder=%s; dropped cached UIDs", box.account, folder)
         with recent.changing(box.account, folder):
             pass
-        if RENUMBERED_HOOK[0]:
-            RENUMBERED_HOOK[0](box.account_id, folder)
+        opened.forget(box, folder)
     return changed
 
 
@@ -337,7 +343,7 @@ def _sent_criteria(request) -> list[str]:
     return parts
 
 
-def _found(uids: Optional[list[int]]) -> list[str]:
+def found_uids(uids: Optional[list[int]]) -> list[str]:
     if uids is None:
         # A refused search is a failure, not an empty mailbox (#83).
         raise mail_error(ErrorCode.REFUSED_BY_PROVIDER, "The mail server refused the search")
@@ -350,13 +356,13 @@ def _matching(session, box: Box, request: ListRequest, criteria: str, sync) -> l
         def with_sender(terms):
             return f"({' '.join([criteria, *(f'FROM {quote(term)}' for term in terms)]).strip()})"
 
-        found = _found(session.search_terms(
+        found = found_uids(session.search_terms(
             [request.sender], keys=("FROM",), ascii_criteria=with_sender,
             extra_criteria=(criteria,) if criteria else ()))
     elif criteria:
-        found = _found(session.try_search(f"({criteria})"))
+        found = found_uids(session.try_search(f"({criteria})"))
     else:
-        found = [str(uid) for uid in sync.uids] if sync is not None else _found(session.try_search("ALL"))
+        found = [str(uid) for uid in sync.uids] if sync is not None else found_uids(session.try_search("ALL"))
     if request.only is not None:
         wanted = _uids_of(session, box, request.folder, request.only)
         found = [uid for uid in found if uid in wanted]
@@ -379,7 +385,7 @@ def _uids_of(session, box: Box, folder: str, refs: Sequence[contract.MessageRef]
         one, *more = unknown[start:start + _IDS_PER_SEARCH]
         for other in more:
             one = f"OR ({one}) ({other})"
-        found.update(_found(session.try_search(f"({one})")))
+        found.update(found_uids(session.try_search(f"({one})")))
     return found
 
 
@@ -422,16 +428,22 @@ _ITEMS = ["UID", "FLAGS", "RFC822.HEADER", "RFC822.SIZE"]
 def _fetch(session, box: Box, folder: str, uids: Sequence[str]) -> list[Message]:
     if not uids:
         return []
-    found = session.try_fetch(uids, _ITEMS)
-    if found is None:
-        # One message that the server cannot read must not hide the others.
-        found = {}
-        for uid in uids if len(uids) > 1 else ():
-            found.update(session.try_fetch([uid], _ITEMS) or {})
-        if not found:
-            raise mail_error(ErrorCode.REFUSED_BY_PROVIDER, "The mail server refused to return the messages")
+    found = fetch_each(session, uids, _ITEMS)
     messages = (from_fetch(box, folder, uid, data) for uid, data in found.items())
     return [message for message in messages if message is not None]
+
+
+def fetch_each(session, uids: Sequence[str], items: Sequence[str]) -> dict:
+    """``UID FETCH``, one by one when the server refuses it: a message that it
+    cannot read must not hide the others."""
+    found = session.try_fetch(uids, items)
+    if found is None:
+        found = {}
+        for uid in uids if len(uids) > 1 else ():
+            found.update(session.try_fetch([uid], items) or {})
+        if not found:
+            raise mail_error(ErrorCode.REFUSED_BY_PROVIDER, "The mail server refused to return the messages")
+    return found
 
 
 def from_fetch(box: Box, folder: str, uid, data: dict) -> Optional[Message]:
@@ -447,9 +459,12 @@ def from_fetch(box: Box, folder: str, uid, data: dict) -> Optional[Message]:
         return None
 
 
-def from_header(box: Box, folder: str, uid: str, header: bytes, flags: str, size: int) -> Message:
-    parsed = email.message_from_bytes(header)
-    name, address = email.utils.parseaddr(decode_header(parsed.get("From", "unknown")))
+def from_header(box: Box, folder: str, uid: str, header: bytes, flags: str = "", size: int = 0) -> Message:
+    return from_parsed(box, folder, uid, email.message_from_bytes(header), flags, size)
+
+
+def from_parsed(box: Box, folder: str, uid: str, parsed, flags: str = "", size: int = 0) -> Message:
+    name, address = email.utils.parseaddr(decode_addresses(parsed.get("From", "unknown")))
     written = str(parsed.get("Date", "") or "")
     try:
         sent = email.utils.parsedate_to_datetime(written)
@@ -460,15 +475,16 @@ def from_header(box: Box, folder: str, uid: str, header: bytes, flags: str, size
     return Message(
         uid=uid, folder=folder, account_id=box.account_id,
         message_id=str(parsed.get("Message-ID", "") or "").strip(),
-        subject=decode_header(parsed.get("Subject", "")) or "(no subject)",
+        subject=decode_header(parsed.get("Subject", "")) or contract.NO_SUBJECT,
         from_name=name or address, from_address=address,
-        to=decode_header(parsed.get("To", "")), cc=decode_header(parsed.get("Cc", "")),
+        to=decode_addresses(parsed.get("To", "")), cc=decode_addresses(parsed.get("Cc", "")),
         date=sent.isoformat() if sent else "", date_display=written, date_epoch=sent.timestamp() if sent else 0.0,
         size=size, flags=flags,
         # A guess until the message is opened. multipart/related usually means
         # pictures in a signature, not a file somebody attached.
         has_attachments="multipart/mixed" in str(parsed.get("Content-Type", "") or "").lower(),
-        in_reply_to=str(parsed.get("In-Reply-To", "") or ""), references=str(parsed.get("References", "") or ""),
+        in_reply_to=str(parsed.get("In-Reply-To", "") or "").strip(),
+        references=str(parsed.get("References", "") or "").strip(),
     )
 
 
@@ -485,13 +501,13 @@ def search(mailbox: Mailbox, request: SearchRequest) -> MessageList:
     found: list[Message] = []
     try:
         with mailbox.session() as session:
-            opened, total = _search(session, mailbox.box, request, query, terms, epoch, found)
+            searched, total = _search(session, mailbox.box, request, query, terms, epoch, found)
     except (imaplib.IMAP4.error, OSError, ExecutionError) as exc:
         error = provider_error(exc)
         answer = _stand_in(mailbox, error, search_saved(mailbox.box, request))
         if answer is None and found:
             # Some folders were searched before it failed.
-            answer = MessageList(tuple(found), len(found), updated_at=_now(), problems=(problem(mailbox, error),))
+            answer = MessageList(tuple(found), len(found), updated_at=now(), problems=(problem(mailbox, error),))
         if answer is None:
             raise error from exc
         return answer
@@ -499,8 +515,8 @@ def search(mailbox: Mailbox, request: SearchRequest) -> MessageList:
         answer = search_saved(mailbox.box, request)
         if answer.total:
             return replace(answer, provider_found_nothing=True)
-    return MessageList(tuple(index.with_threads(mailbox.box, found)), total, opened[0] if len(opened) == 1 else "",
-                       updated_at=_now())
+    return MessageList(tuple(index.with_threads(mailbox.box, found)), total, searched[0] if len(searched) == 1 else "",
+                       updated_at=now())
 
 
 def search_saved(box: Box, request: SearchRequest) -> MessageList:
@@ -548,20 +564,20 @@ def _search(session, box: Box, request: SearchRequest, query: str, terms: list[s
     def criteria(words: Sequence[str]) -> str:
         return "(" + " ".join([*(_any_key(word) for word in words), *sent]) + ")"
 
-    opened, total, refused = [], 0, None
+    searched, total, refused = [], 0, None
     seen: set[str] = set()
     names = _folders_to_search(session, request)
     for name in names:
         try:
-            folder, epoch, _selected = _open(session, box, name, epoch)
-            uids = _found(session.search_terms(
+            folder, epoch, _selected = open_folder(session, box, name, epoch)
+            uids = found_uids(session.search_terms(
                 terms, keys=_SEARCH_KEYS, ascii_criteria=criteria, extra_criteria=" ".join(sent).split(),
                 gmail_raw=query))
         except ExecutionError as exc:
             # A folder that is missing or cannot be searched hides only itself.
             refused = refused or exc
             continue
-        opened.append(folder)
+        searched.append(folder)
         total += len(uids)
         newest, kept, read = sorted(uids, key=int, reverse=True), 0, 0
         while read < len(newest) and kept < request.limit:
@@ -575,10 +591,10 @@ def _search(session, box: Box, request: SearchRequest, query: str, terms: list[s
                     if message.message_id:
                         seen.add(message.message_id)
             read += size
-    if not opened and refused is not None:
+    if not searched and refused is not None:
         raise refused if refused.detail != contract.FOLDER_MISSING else mail_error(
             ErrorCode.INVALID_REQUEST, f"Folder not found: {', '.join(names)}", contract.FOLDER_MISSING)
-    return opened, total
+    return searched, total
 
 
 def _any_key(term: str) -> str:

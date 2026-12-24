@@ -8,7 +8,6 @@ running in a process of their own.
 import asyncio
 import threading
 from contextvars import ContextVar
-from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -22,6 +21,8 @@ from routes.email import email_helpers
 from routes.email import email_routes as er
 from src import builtin_mcp, mail_workers
 from src.email_imap import ImapSession
+from src.execution.errors import ErrorCode
+from src.mail.contract import Message, mail_error
 from src.mcp_manager import McpManager
 from tests.helpers.fake_imap_server import FakeImapServer, simple_message
 from tests.helpers.mail_accounts import (
@@ -218,7 +219,7 @@ def _call(manager, tool, owner="alice", **arguments):
 
 
 async def test_a_silent_provider_holds_up_only_the_agents_call(manager, provider, monkeypatch):
-    monkeypatch.setattr(es, "_imap_connect", provider)
+    monkeypatch.setattr("src.mail.server.connections.open_imap", provider)
     slow = asyncio.create_task(_call(manager, "read_email", uid="1"))
     await provider.reached()
     # Neither the loop nor another call on the same connection waits.
@@ -226,17 +227,17 @@ async def test_a_silent_provider_holds_up_only_the_agents_call(manager, provider
     assert "alice@x.example" in accounts["stdout"]
     assert not slow.done()
     provider.release.set()
-    assert "no answer" in str(await slow)
+    assert "timed out" in str(await slow)
 
 
 async def test_two_users_calls_at_the_same_time_stay_separate(manager, monkeypatch):
     together = threading.Barrier(2)
 
-    def connect(account=None):
+    def connect(config, _timeout=None):
         together.wait(WAIT)  # both calls are now running
-        raise ConnectionError("mailbox of " + es._load_config(account)["imap_user"])
+        raise mail_error(ErrorCode.UNAVAILABLE, "mailbox of " + config["imap_user"])
 
-    monkeypatch.setattr(es, "_imap_connect", connect)
+    monkeypatch.setattr("src.mail.server.connections.open_imap", connect)
     alice, bob = await asyncio.gather(
         _call(manager, "read_email", "alice", uid="1"), _call(manager, "read_email", "bob", uid="1"))
     assert "alice@x.example" in str(alice) and "bob" not in str(alice)
@@ -258,7 +259,7 @@ async def test_a_disabled_tool_does_not_run(manager, monkeypatch):
 
 
 async def test_a_call_timeout_ends_the_wait_and_later_calls_still_work(manager, provider, monkeypatch):
-    monkeypatch.setattr(es, "_imap_connect", provider)
+    monkeypatch.setattr("src.mail.server.connections.open_imap", provider)
     monkeypatch.setattr("src.mcp_manager.mcp_call_timeout", lambda: 0.05)
     result = await _call(manager, "read_email", uid="1")
     assert "timed out" in result["error"] and "not repeated" in result["error"]
@@ -366,6 +367,11 @@ async def test_every_changing_tool_refreshes_the_web_lists_even_when_it_fails(mo
 
     def unreachable(*_a, **_k):
         raise ConnectionError("connection lost")
+
+    async def original(*_a, **_k):
+        return Message("1", "INBOX", from_address="b@x.example")
+
+    monkeypatch.setattr(es, "_original_for_reply", original)
 
     monkeypatch.setattr(es, "_imap_connect", unreachable)
     monkeypatch.setattr(es, "_smtp_connect", unreachable)

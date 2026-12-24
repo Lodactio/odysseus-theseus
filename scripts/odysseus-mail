@@ -2,9 +2,8 @@
 """odysseus-mail — Unix-style command-line wrapper around the email
 backend that powers the web UI.
 
-Calls the same helpers `routes/email/email_helpers.py` exports, so a request
-issued from the shell hits IMAP/SMTP through the same connection pool
-and the same parsing pipeline as the HTTP routes. State is shared via
+Calls the mail interface (`src/mail/interface.py`) like the HTTP routes do, so
+a request issued from the shell gets the same answers. State is shared via
 `data/app.db` and `data/.app_key` (passwords decrypt automatically).
 
 Output is JSON on stdout, errors on stderr, non-zero exit on failure.
@@ -38,11 +37,9 @@ quiet_logs()
 
 import argparse
 import asyncio
-import email as email_mod
 import json
 import logging
 import os
-import re
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -68,17 +65,13 @@ quiet_logs()
 # Defer the heavy imports until after path setup so a friendlier error
 # message can be printed if the venv isn't activated.
 try:
-    from routes.email_helpers import (
-        _imap, _get_email_config, _decode_header,
-        _extract_text, _extract_html,
-        _list_attachments_from_msg,
-    )
+    from routes.email_helpers import _get_email_config
     from routes.email_pollers import (
         _scheduled_poll_once, _run_auto_summarize_once,
     )
     from src.mail import interface as mail
     from src.execution.errors import ExecutionError
-    from src.mail.contract import ListRequest, command_line_caller
+    from src.mail.contract import ListRequest, MessageRef, command_line_caller
     from src.email_mime import envelope_recipients
     # Re-apply: some submodules call basicConfig during their own
     # import, which raises root level back to INFO. Quench again.
@@ -104,11 +97,6 @@ def emit(obj, args) -> None:
 def fail(msg: str, code: int = 1) -> "None":
     sys.stderr.write(f"error: {msg}\n")
     sys.exit(code)
-
-
-def _q(name: str) -> str:
-    """Local copy of the IMAP mailbox quoter (matches email_helpers._q)."""
-    return '"' + (name or "").replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
 def _split_recipients(value: str) -> list[str]:
@@ -164,33 +152,30 @@ def cmd_list(args) -> None:
 
 def cmd_read(args) -> None:
     """Fetch one message. Output: {uid, headers, body_text, body_html?,
-    attachments}."""
-    with _imap(args.account, owner=args.owner or "") as conn:
-        st, _ = conn.select(_q(args.folder), readonly=True)
-        if st != "OK":
-            fail(f"select {args.folder!r} failed: {st}")
-        st, msg_data = conn.fetch(args.uid.encode(), "(BODY.PEEK[])")
-        if st != "OK" or not msg_data or not msg_data[0]:
-            fail(f"fetch UID {args.uid} failed: {st}")
-        raw = msg_data[0][1]
-        msg = email_mod.message_from_bytes(raw)
-        headers = {
-            "from": _decode_header(msg.get("From", "")),
-            "to": _decode_header(msg.get("To", "")),
-            "cc": _decode_header(msg.get("Cc", "")),
-            "subject": _decode_header(msg.get("Subject", "")),
-            "date": msg.get("Date", ""),
-            "message_id": msg.get("Message-ID", ""),
-        }
-        out = {
-            "uid": args.uid,
-            "headers": headers,
-            "body_text": _extract_text(msg) or "",
-            "attachments": _list_attachments_from_msg(msg),
-        }
-        if args.html:
-            out["body_html"] = _extract_html(msg) or ""
-        emit(out, args)
+    attachments}. When the mail server cannot be reached a saved copy is
+    printed, with a warning on stderr."""
+    opened = _ask(mail.read_message(
+        command_line_caller(args.owner or ""), MessageRef(args.uid), args.folder, args.account, full=True))
+    if opened.problem:
+        unknown = "; its attachments are not known" if opened.attachments is None else ""
+        sys.stderr.write(f"warning: {opened.problem.message}; showing the saved copy{unknown}\n")
+    message = opened.message
+    out = {
+        "uid": message.uid,
+        "headers": {
+            "from": message.sender,
+            "to": message.to,
+            "cc": message.cc,
+            "subject": message.subject,
+            "date": message.date_display,
+            "message_id": message.message_id,
+        },
+        "body_text": opened.body,
+        "attachments": [item.to_dict() for item in opened.attachments or ()],
+    }
+    if args.html:
+        out["body_html"] = opened.body_html or ""
+    emit(out, args)
 
 
 # ─── folders ─────────────────────────────────────────────────────────

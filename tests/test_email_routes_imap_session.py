@@ -14,7 +14,6 @@ from email.message import EmailMessage
 
 import pytest
 
-from routes.email import email_helpers
 from routes.email import email_routes as er
 from src.email_imap import ImapSession
 from tests.helpers.fake_imap_server import FakeImapServer, session_factory, simple_message
@@ -32,7 +31,7 @@ def server():
 @pytest.fixture
 def routes(monkeypatch, tmp_path, server):
     install(monkeypatch, tmp_path, account_row(server))
-    monkeypatch.setattr(email_helpers, "ATTACHMENTS_DIR", tmp_path / "attachments")
+    monkeypatch.setattr("src.constants.MAIL_ATTACHMENTS_DIR", str(tmp_path / "attachments"))
     router = er.setup_email_routes()
     endpoints = {getattr(r, "name", ""): r.endpoint for r in router.routes}
 

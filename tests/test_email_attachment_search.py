@@ -1,16 +1,22 @@
 import sqlite3
 from email.message import EmailMessage
-from src.mail.server import index
+from src.mail.contract import Attachment, Message
+from src.mail.server import index, messages
 from tests.helpers.document_source import document_source, function_body
 from tests.helpers.js_modules import email_library_source
 from tests.helpers.mail_accounts import ALICE, account_row, install, mail_routes, save_rows, saved_rows
+
+
+def visible_attachments(msg) -> list[str]:
+    return [item.filename for item in messages._shown(messages._attachments(msg))]
 
 
 def test_attachment_filename_is_part_of_ui_index_search(tmp_path, monkeypatch):
     install(monkeypatch, tmp_path, account_row())
     save_rows("INBOX", {"uid": "7", "message_id": "<7@example>", "subject": "Quarterly files"},
               {"uid": "8", "message_id": "<8@example>", "subject": "Other files"})
-    index.save_attachment_names(ALICE, "INBOX", "7", ["PDPUK-tax-return.pdf"])
+    message = Message("7", "INBOX", message_id="<7@example>")
+    index.save_attachments(ALICE, message, (Attachment(0, "PDPUK-tax-return.pdf", "application/pdf", 9),))
 
     result = mail_routes()["search_emails"](
         q="PDPUK-tax", folder="INBOX", limit=20, account_id="acct", local_only=True, scope="folder", owner="alice")
@@ -20,8 +26,6 @@ def test_attachment_filename_is_part_of_ui_index_search(tmp_path, monkeypatch):
 
 
 def test_signature_only_message_has_no_visible_attachments():
-    from routes.email_helpers import _has_visible_attachments
-
     msg = EmailMessage()
     msg.set_content("Regards")
     msg.add_related(
@@ -33,7 +37,7 @@ def test_signature_only_message_has_no_visible_attachments():
         disposition="inline",
     )
 
-    assert _has_visible_attachments(msg) is False
+    assert visible_attachments(msg) == []
 
 
 def test_header_only_related_message_is_not_marked_as_attached():
@@ -48,14 +52,12 @@ def test_header_only_related_message_is_not_marked_as_attached():
 
 
 def test_real_attachment_remains_visible_alongside_signature():
-    from routes.email_helpers import _has_visible_attachments
-
     msg = EmailMessage()
     msg.set_content("See attached")
     msg.add_attachment(b"report", maintype="application", subtype="pdf", filename="report.pdf")
     msg.add_attachment(b"tiny-logo", maintype="image", subtype="png", filename="logo.png")
 
-    assert _has_visible_attachments(msg) is True
+    assert visible_attachments(msg) == ["report.pdf"]
 
 
 def test_remote_search_explicitly_checks_mime_filename_headers():
@@ -104,14 +106,11 @@ def test_deferred_attachment_check_shows_feedback_and_repairs_stale_card_icon():
     assert "querySelector('.email-card-attachment')?.remove()" in loader
 
 
-def test_attachment_cache_backfill_preserves_message_id(tmp_path, monkeypatch):
-    from routes.email import email_routes
-
+def test_saved_attachments_keep_the_message_id(tmp_path, monkeypatch):
     db_path = install(monkeypatch, tmp_path, account_row())
     save_rows("INBOX", {"uid": "7", "has_attachments": True})
-    signature = [{"filename": "signature.png", "size": 1000}]
-    email_routes._email_attachment_meta_cache_put("alice", "acct", "INBOX", "7", "<message@example>", signature)
-    email_routes._email_attachment_meta_cache_put("alice", "acct", "INBOX", "7", "", signature)
+    signature = (Attachment(0, "signature.png", "image/png", 1000),)
+    index.save_attachments(ALICE, Message("7", "INBOX", message_id="<message@example>"), signature)
 
     conn = sqlite3.connect(db_path)
     assert conn.execute("SELECT message_id FROM email_attachment_metadata_cache").fetchone()[0] == "<message@example>"

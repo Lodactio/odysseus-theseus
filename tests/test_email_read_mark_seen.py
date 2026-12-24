@@ -3,7 +3,10 @@ from contextlib import contextmanager
 
 import pytest
 
+from src.mail.server import index, lists, messages
+
 from tests.helpers.fake_imap_server import FakeImapServer, session_factory
+from tests.helpers.mail_accounts import account_row, install
 
 
 RAW_EMAIL = (
@@ -38,7 +41,7 @@ class _ReadOnlyArchive(FakeImapServer):
 
 
 class ConnectionLog:
-    """What one ``with _imap(...)`` block sent: selections and UID commands."""
+    """What one use of a connection sent: selections and UID commands."""
 
     def __init__(self, lines):
         self.selects = []
@@ -63,13 +66,7 @@ def _close_servers():
 
 
 def _install_fakes(monkeypatch, tmp_path, *, store_status="OK", readonly_mailbox=False):
-    import routes.email_helpers as email_helpers
     import routes.email_routes as email_routes
-
-    db_path = tmp_path / "email.db"
-    monkeypatch.setattr(email_helpers, "SCHEDULED_DB", db_path)
-    monkeypatch.setattr(email_routes, "SCHEDULED_DB", db_path)
-    email_helpers._init_scheduled_db()
 
     connections = []
     indexed_updates = []
@@ -81,9 +78,10 @@ def _install_fakes(monkeypatch, tmp_path, *, store_status="OK", readonly_mailbox
             server.add_folder(folder)
         server.add_message(folder, RAW_EMAIL, uid=42)
     connect = session_factory(server)
+    install(monkeypatch, tmp_path, account_row(server, id="acct-a"))
 
     @contextmanager
-    def fake_imap(account_id=None, owner=""):
+    def logged_session(_mailbox):
         conn = connect()
         start = len(server.commands)
         try:
@@ -92,15 +90,8 @@ def _install_fakes(monkeypatch, tmp_path, *, store_status="OK", readonly_mailbox
             connections.append(ConnectionLog(server.commands[start:]))
             conn.logout()
 
-    monkeypatch.setattr(email_routes, "_start_poller", lambda: None)
-    monkeypatch.setattr(email_routes, "_imap", fake_imap)
-    monkeypatch.setattr(email_routes, "_email_preview_cache_get", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(email_routes, "_email_preview_cache_put", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(email_routes, "_email_attachment_meta_cache_get", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(email_routes, "_email_attachment_meta_cache_put", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr("src.mail.interface.note_flag", lambda *args: indexed_updates.append(args))
-    monkeypatch.setattr("src.mail.interface.check_numbering", lambda *_args: False)
-    monkeypatch.setattr("src.mail.interface.saved_under", lambda owner, account_id: (owner, account_id))
+    monkeypatch.setattr(lists.Mailbox, "session", logged_session)
+    monkeypatch.setattr(index, "set_flag", lambda box, *args: indexed_updates.append((*box, *args)))
     return email_routes, connections, indexed_updates
 
 
@@ -248,7 +239,7 @@ async def test_failed_seen_state_is_not_replayed_from_cache(monkeypatch, tmp_pat
 async def test_unparseable_read_does_not_mark_seen(monkeypatch, tmp_path):
     email_routes, connections, indexed_updates = _install_fakes(monkeypatch, tmp_path)
     monkeypatch.setattr(
-        email_routes.email_mod,
+        messages.email,
         "message_from_bytes",
         lambda *_args, **_kwargs: (_ for _ in ()).throw(ValueError("malformed message")),
     )

@@ -49,6 +49,13 @@ def configured(role: str) -> str:
     return str(get_setting(setting, "") or "").strip() or os.environ.get(variable, "").strip() or usual
 
 
+def saved_name(name: Optional[str]) -> str:
+    """The name a folder's rows are saved under. INBOX is the one name that
+    IMAP compares without regard to case."""
+    name = str(name or "INBOX")
+    return "INBOX" if name.upper() == "INBOX" else name
+
+
 def role_from_name(name: str) -> str:
     """The role a conventional folder name stands for, or "".
 

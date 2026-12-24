@@ -8,7 +8,6 @@ D. attachment extraction directories are per owner/account, not per folder/UID.
 """
 
 import asyncio
-import contextlib
 import imaplib
 import re
 import smtplib
@@ -231,37 +230,23 @@ def test_two_users_same_folder_uid_cannot_overwrite_each_others_attachment(tmp_p
     Before the fix both extractions landed in ATTACHMENTS_DIR/INBOX_42/, so
     bob's request rewrote the file whose path alice's agent was about to read.
     """
-    import routes.email.email_helpers as helpers
-    import routes.email_routes as email_routes
+    from tests.helpers.fake_imap_server import FakeImapServer
+    from tests.helpers.mail_accounts import account_row, install, mail_routes
 
-    monkeypatch.setattr(helpers, "ATTACHMENTS_DIR", tmp_path)
-    mailboxes = {
-        "alice": _message_with_attachment(b"%PDF alice private invoice"),
-        "bob": _message_with_attachment(b"%PDF bob controlled content"),
-    }
-
-    from tests.helpers.fake_imap_server import FakeImapServer, session_factory
+    monkeypatch.setattr("src.constants.MAIL_ATTACHMENTS_DIR", str(tmp_path / "attachments"))
 
     # Each principal's mailbox is its own IMAP server holding INBOX UID 42.
     with FakeImapServer() as alice_server, FakeImapServer() as bob_server:
-        servers = {"alice": alice_server, "bob": bob_server}
-        for owner, server in servers.items():
-            server.add_message("INBOX", mailboxes[owner], uid=42)
+        alice_server.add_message("INBOX", _message_with_attachment(b"%PDF alice private invoice"), uid=42)
+        bob_server.add_message("INBOX", _message_with_attachment(b"%PDF bob controlled content"), uid=42)
+        install(monkeypatch, tmp_path, account_row(alice_server, id="a", owner="alice"),
+                account_row(bob_server, id="b", owner="bob"))
+        get_attachment_path = mail_routes()["get_attachment_path"]
 
-        @contextlib.contextmanager
-        def _fake_imap(account_id=None, owner=""):
-            conn = session_factory(servers[owner])()
-            try:
-                yield conn
-            finally:
-                conn.logout()
-
-        monkeypatch.setattr(email_routes, "_imap", _fake_imap)
-        router = email_routes.setup_email_routes()
-        endpoint = next(r.endpoint for r in router.routes if r.path == "/api/email/attachment-path/{uid}/{index}")
-
-        alice = asyncio.run(endpoint(uid="42", index=0, folder="INBOX", account_id=None, owner="alice"))
-        bob = asyncio.run(endpoint(uid="42", index=0, folder="INBOX", account_id=None, owner="bob"))
+        alice = get_attachment_path(uid="42", index=0, folder="INBOX", account_id=None, owner="alice")
+        bob = get_attachment_path(uid="42", index=0, folder="INBOX", account_id=None, owner="bob")
+        # Naming the other's account does not reach it either.
+        assert "path" not in get_attachment_path(uid="42", index=0, folder="INBOX", account_id="a", owner="bob")
 
     assert alice["filename"] == bob["filename"] == "invoice.pdf"
     assert alice["path"] != bob["path"]
