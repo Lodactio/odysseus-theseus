@@ -297,6 +297,7 @@ docs/theseus/ui/04-app-archetypes-responsive-and-a11y.md	inventoried_document	Ha
 docs/theseus/ui/05-implementation-playbook-and-guardrails.md	inventoried_document	Has a row in documents.tsv
 docs/theseus/ui/README.md	inventoried_document	Has a row in documents.tsv
 docs/theseus/validation/2026-12-21-preexisting-ci-failures.md	inventoried_document	Has a row in documents.tsv
+docs/theseus/validation/2026-12-24-orjson-pillow-advisories.md	inventoried_document	Has a row in documents.tsv
 docs/theseus/validation/README.md	inventoried_document	Has a row in documents.tsv
 docs/theseus/validation/phase-1-agent-budget-policy.md	inventoried_document	Has a row in documents.tsv
 docs/theseus/validation/phase-1-magic-begone/FINDINGS.md	inventoried_document	Has a row in documents.tsv
