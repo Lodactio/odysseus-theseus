@@ -16,7 +16,8 @@ import re
 import threading
 import time
 import unicodedata
-from dataclasses import dataclass, field
+from dataclasses import dataclass
+from datetime import datetime
 from typing import Any, Dict, List, Optional
 
 import httpx
@@ -65,8 +66,9 @@ _monotonic = time.monotonic
 
 @dataclass(frozen=True)
 class _RenewalFailure:
-    refresh_token: str = field(repr=False)
-    error: Exception
+    """Holds no token and no caught error, so that neither can reach a log."""
+    sign_in_updated: Optional[datetime]
+    error_type: type[ChatGPTSubscriptionError]
     at: float
     count: int
 
@@ -464,25 +466,28 @@ def sign_ins_due_for_renewal() -> List[tuple[str, Optional[str]]]:
         for row in rows:
             if not row.refresh_token or not _renewal_is_due(row.access_token or ""):
                 continue
-            failure = _renewal_failure(row.id, row.refresh_token)
+            failure = _renewal_failure(row.id, row.updated_at)
             if failure is None or _monotonic() >= failure.retry_at():
                 due.append((row.id, row.owner))
     return due
 
 
-def _renewal_failure(auth_id: str, refresh_token: str) -> Optional[_RenewalFailure]:
-    """The last failure with this refresh token. Signing in again clears it."""
+def _renewal_failure(auth_id: str, sign_in_updated: Optional[datetime]) -> Optional[_RenewalFailure]:
+    """The last failure of this stored sign-in. Signing in again clears it."""
     failure = _RENEWAL_FAILURES.get(auth_id)
-    return failure if failure and failure.refresh_token == refresh_token else None
+    return failure if failure and failure.sign_in_updated == sign_in_updated else None
 
 
-def _renew_tokens(auth_id: str, access_token: str, refresh_token: str) -> Dict[str, Any]:
+def _renew_tokens(
+    auth_id: str, access_token: str, refresh_token: str, sign_in_updated: Optional[datetime],
+) -> Dict[str, Any]:
     try:
         renewed = refresh_oauth_tokens(access_token, refresh_token)
     except Exception as exc:
-        last = _renewal_failure(auth_id, refresh_token)
+        last = _renewal_failure(auth_id, sign_in_updated)
+        error_type = type(exc) if isinstance(exc, ChatGPTSubscriptionError) else ChatGPTSubscriptionError
         _RENEWAL_FAILURES[auth_id] = _RenewalFailure(
-            refresh_token, exc, _monotonic(), last.count + 1 if last else 1)
+            sign_in_updated, error_type, _monotonic(), last.count + 1 if last else 1)
         raise
     _RENEWAL_FAILURES.pop(auth_id, None)
     return renewed
@@ -496,7 +501,7 @@ def _on_event_loop() -> bool:
     return True
 
 
-def _must_renew_now(auth_id: str, access_token: str, refresh_token: str) -> bool:
+def _must_renew_now(auth_id: str, access_token: str, sign_in_updated: Optional[datetime]) -> bool:
     """Whether a caller has to wait for a new token.
 
     A caller on the event loop holds up every other request while it waits. It
@@ -507,9 +512,11 @@ def _must_renew_now(auth_id: str, access_token: str, refresh_token: str) -> bool
         return access_token_is_expiring(access_token)
     if not access_token_is_expiring(access_token, CHATGPT_ACCESS_TOKEN_LAST_USE_SECONDS):
         return False
-    failure = _renewal_failure(auth_id, refresh_token)
+    failure = _renewal_failure(auth_id, sign_in_updated)
     if failure and _monotonic() < failure.at + CHATGPT_RENEWAL_RETRY_SECONDS:
-        raise failure.error.with_traceback(None)
+        raise failure.error_type(
+            "The ChatGPT sign-in could not be renewed a moment ago. Try again in a minute, "
+            "or reconnect the account.")
     return True
 
 
@@ -535,14 +542,14 @@ def resolve_runtime_credentials(
 
         access_token = row.access_token or ""
         early = renew_early and _renewal_is_due(access_token)
-        if force_refresh or early or _must_renew_now(auth_id, access_token, row.refresh_token or ""):
+        if force_refresh or early or _must_renew_now(auth_id, access_token, row.updated_at):
             with _refresh_lock_for(auth_id):
                 db.refresh(row)
                 access_token = row.access_token or ""
                 refresh_token = row.refresh_token or ""
                 early = renew_early and _renewal_is_due(access_token)
                 if force_refresh or early or access_token_is_expiring(access_token):
-                    refreshed = _renew_tokens(auth_id, access_token, refresh_token)
+                    refreshed = _renew_tokens(auth_id, access_token, refresh_token, row.updated_at)
                     row.access_token = refreshed["access_token"]
                     if refreshed.get("refresh_token"):
                         row.refresh_token = refreshed["refresh_token"]
