@@ -1559,6 +1559,10 @@ async def _startup_event():
             "In-process task scheduler disabled (ODYSSEUS_INPROCESS_TASKS=0); "
             "drive task firing externally (e.g. cron)."
         )
+    # Setting up the mail routes can't start the scheduled-mail poller when the
+    # server imports the app before its event loop runs, as uvicorn does.
+    from routes.email.email_pollers import _start_poller
+    _start_poller()
     # Periodic null-owner sweep — re-runs the legacy-owner assignment hourly
     # so any data created while auth was disabled / localhost-bypassed gets
     # claimed by the admin instead of staying world-visible (M19).

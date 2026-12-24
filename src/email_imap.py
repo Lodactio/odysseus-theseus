@@ -57,7 +57,7 @@ SECURITY_PLAIN = "plain"
 __all__ = [
     "IMAPS_PORT", "IMAP_MAX_LINE_BYTES", "IMAPClientError",
     "PolicyIMAP4", "PolicyIMAP4_SSL", "ImapSession",
-    "mail_private_blocked", "PolicySMTP", "PolicySMTP_SSL", "default_ssl_context", "security_mode",
+    "mail_private_blocked", "PolicySMTP", "PolicySMTP_SSL", "MailDeliveryUnknown", "default_ssl_context", "security_mode",
     "open_imap4", "authenticate", "connect", "xoauth2_bytes",
 ]
 
@@ -84,7 +84,32 @@ def mail_private_blocked(owner: str | None) -> bool:
     return not owner_is_admin_or_single_user((owner or "").strip() or None)
 
 
-class PolicySMTP(smtplib.SMTP):
+class MailDeliveryUnknown(smtplib.SMTPServerDisconnected):
+    """The connection was lost while the message was handed over, before the
+    server answered, so it may or may not have been accepted."""
+
+
+class _DeliveryOutcomeMixin:
+    """Keep what is known about a delivery apart from connection noise."""
+
+    def data(self, msg):
+        try:
+            return super().data(msg)
+        except smtplib.SMTPResponseException:
+            raise  # The server refused the message.
+        except OSError as exc:
+            raise MailDeliveryUnknown(str(exc)) from exc
+
+    def __exit__(self, *args):
+        try:
+            super().__exit__(*args)
+        except smtplib.SMTPException:
+            # QUIT was refused. That says nothing about the message, and would
+            # report one the server already accepted as failed.
+            pass
+
+
+class PolicySMTP(_DeliveryOutcomeMixin, smtplib.SMTP):
     """SMTP whose socket comes from connect_outbound_tcp (see PolicyIMAP4)."""
 
     def __init__(self, host="", port=0, *, block_private: bool, **kwargs):
@@ -105,7 +130,7 @@ class PolicySMTP(smtplib.SMTP):
         return super().starttls(context=context)
 
 
-class PolicySMTP_SSL(smtplib.SMTP_SSL):
+class PolicySMTP_SSL(_DeliveryOutcomeMixin, smtplib.SMTP_SSL):
     """SMTP_SSL over a policy-checked socket; TLS SNI/verification use the hostname."""
 
     def __init__(self, host="", port=0, *, block_private: bool, **kwargs):

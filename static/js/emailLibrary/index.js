@@ -5242,11 +5242,37 @@ async function _loadScheduled(grid, sp) {
     return;
   }
 
+  const badges = {
+    pending: ['PENDING', ''],
+    sending: ['SENDING', ''],
+    failed: ['FAILED', 'var(--red)'],
+    unknown: ['MAY HAVE BEEN SENT', 'var(--warn)'],
+  };
+  // POST or DELETE one scheduled message, then show the list as it is now.
+  const change = async (url, method) => {
+    try {
+      const reply = await fetch(url, { method });
+      const result = await reply.json();
+      if (!result.success) showToast(result.error || 'Mail operation failed');
+    } catch (err) {
+      console.error(err);
+      showToast('Mail operation failed');
+    }
+    _loadEmails();
+  };
+
   for (const it of items) {
     const card = document.createElement('div');
     card.className = 'doclib-card memory-item';
+    const [badgeText, badgeColor] = badges[it.status] || badges.pending;
+    const badgeStyle = badgeColor
+      ? `color:${badgeColor};border:1px solid ${badgeColor};`
+      : 'opacity:0.6;border:1px solid var(--border);';
+    const stopped = it.status === 'failed' || it.status === 'unknown';
 
-    const sendDate = new Date(it.send_at);
+    // Stored as UTC without a zone, which Date would read as local time.
+    const sendAt = String(it.send_at || '');
+    const sendDate = new Date(/(Z|[+-]\d\d:?\d\d)$/i.test(sendAt) ? sendAt : `${sendAt}Z`);
     const dateStr = sendDate.toLocaleString([], {
       month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit'
     });
@@ -5259,33 +5285,51 @@ async function _loadScheduled(grid, sp) {
     content.innerHTML = `
       <div style="display:flex;align-items:center;gap:6px;">
         <span class="memory-item-title">${_esc(subject)}</span>
-        ${it.status === 'failed' ? '<span style="font-size:9px;color:var(--red);border:1px solid var(--red);padding:1px 4px;border-radius:4px;">FAILED</span>' : '<span style="font-size:9px;opacity:0.6;border:1px solid var(--border);padding:1px 4px;border-radius:4px;">PENDING</span>'}
+        <span style="font-size:9px;white-space:nowrap;${badgeStyle}padding:1px 4px;border-radius:4px;">${badgeText}</span>
       </div>
       <div style="font-size:10px;opacity:0.7;margin-top:2px;">
-        To: ${_esc(toDisplay)} · Sends ${_esc(dateStr)}
+        To: ${_esc(toDisplay)} · ${stopped ? 'Scheduled for' : 'Sends'} ${_esc(dateStr)}
       </div>
-      ${it.error ? `<div style="font-size:10px;color:var(--red);margin-top:2px;">${_esc(it.error)}</div>` : ''}
+      ${it.error ? `<div style="font-size:10px;color:${badgeColor || 'var(--red)'};margin-top:2px;">${_esc(it.error)}</div>` : ''}
     `;
     card.appendChild(content);
 
-    // Cancel button
+    const actionsWrap = document.createElement('div');
+    actionsWrap.className = 'memory-item-actions';
+    const itemUrl = `${API_BASE}/api/email/scheduled/${encodeURIComponent(it.id)}`;
+
+    if (stopped) {
+      const againBtn = document.createElement('button');
+      againBtn.className = 'memory-item-btn';
+      againBtn.title = 'Send again';
+      againBtn.setAttribute('aria-label', 'Send again');
+      againBtn.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>';
+      againBtn.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        const question = it.status === 'unknown'
+          ? `"${subject}" may already have been delivered. If it was, ${toDisplay} will get it twice. Send it again?`
+          : `Send "${subject}" to ${toDisplay} again?`;
+        if (!await styledConfirm(question, { confirmText: 'Send again', cancelText: 'Cancel' })) return;
+        await change(`${itemUrl}/send-again`, 'POST');
+      });
+      actionsWrap.appendChild(againBtn);
+    }
+
+    // Cancel or remove button; a message being sent can't be stopped.
     const cancelBtn = document.createElement('button');
     cancelBtn.className = 'memory-item-btn';
-    cancelBtn.title = 'Cancel scheduled send';
+    cancelBtn.title = stopped ? 'Remove from this list' : 'Cancel scheduled send';
+    cancelBtn.setAttribute('aria-label', cancelBtn.title);
     cancelBtn.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>';
     cancelBtn.addEventListener('click', async (e) => {
       e.stopPropagation();
-      const { styledConfirm } = await import('../ui.js?v=20260916largetoolscroll1');
-      const ok = await styledConfirm(`Cancel scheduled email "${subject}"?`, { confirmText: 'Cancel Send', cancelText: 'Keep', danger: true });
+      const ok = stopped
+        ? await styledConfirm(`Remove "${subject}" from the scheduled list?`, { confirmText: 'Remove', cancelText: 'Keep', danger: true })
+        : await styledConfirm(`Cancel scheduled email "${subject}"?`, { confirmText: 'Cancel Send', cancelText: 'Keep', danger: true });
       if (!ok) return;
-      try {
-        await fetch(`${API_BASE}/api/email/scheduled/${it.id}`, { method: 'DELETE' });
-        _loadEmails();
-      } catch (err) { console.error(err); }
+      await change(itemUrl, 'DELETE');
     });
-    const actionsWrap = document.createElement('div');
-    actionsWrap.className = 'memory-item-actions';
-    actionsWrap.appendChild(cancelBtn);
+    if (it.status !== 'sending') actionsWrap.appendChild(cancelBtn);
     card.appendChild(actionsWrap);
 
     grid.appendChild(card);
