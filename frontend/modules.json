@@ -712,6 +712,14 @@
       "deployment": "js/features/emailThreads/index.js"
     },
     {
+      "source": "features/composer/domain/pastedText.js",
+      "deployment": "js/features/composer/domain/pastedText.js"
+    },
+    {
+      "source": "features/composer/index.js",
+      "deployment": "js/features/composer/index.js"
+    },
+    {
       "source": "features/settings/domain/serverSettingRows.js",
       "deployment": "js/features/settings/domain/serverSettingRows.js"
     },

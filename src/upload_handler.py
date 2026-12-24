@@ -1633,15 +1633,19 @@ class UploadHandler:
             finally:
                 self._upload_guard_state.owners = active
 
-    def save_upload(self, u: UploadFile, client_ip: str, owner: str = None) -> dict:
-        """Save uploaded bytes and index together under the reference fence."""
+    def save_upload(self, u: UploadFile, client_ip: str, owner: str = None, *, pasted: bool = False) -> dict:
+        """Save uploaded bytes and index together under the reference fence.
+
+        ``pasted`` marks text the user pasted into the chat box, so that
+        build_user_content gives the model all of it.
+        """
         try:
             with self.synchronous_upload_scope(owner):
-                return self._save_upload(u, client_ip, owner)
+                return self._save_upload(u, client_ip, owner, pasted=pasted)
         except UploadReferenceBusy as exc:
             raise HTTPException(409, "Account upload cleanup in progress; retry later") from exc
 
-    def _save_upload(self, u: UploadFile, client_ip: str, owner: str = None) -> dict:
+    def _save_upload(self, u: UploadFile, client_ip: str, owner: str = None, *, pasted: bool = False) -> dict:
         """Save uploaded file with enhanced security and organization."""
         # Rate limiting
         now = time.time()
@@ -1750,6 +1754,8 @@ class UploadHandler:
                             raise LookupError("upload entry vanished mid-dedupe")
                         existing_file["last_accessed"] = datetime.now().isoformat()
                         existing_file.setdefault("checksum_sha256", file_hash)
+                        if pasted:
+                            existing_file["pasted"] = True
                         if existing_file.get("uploaded_at"):
                             existing_file.setdefault("created_at", existing_file["uploaded_at"])
                         current[live_key] = existing_file
@@ -1808,6 +1814,8 @@ class UploadHandler:
             "client_ip": client_ip,
             "owner": owner,
         }
+        if pasted:
+            file_metadata["pasted"] = True
         # Capture image dimensions (EXIF-rotated) so the chat thumbnail skeleton
         # can size itself to the right aspect ratio before the bytes arrive.
         if content_type.startswith("image/"):

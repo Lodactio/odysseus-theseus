@@ -336,6 +336,11 @@ export const SERVER_SETTING_GROUPS = Object.freeze({
       help: 'Days a deleted note stays in the Trash, with its versions and shares, before it is removed for good. Checked at startup and every hour.',
     }),
     field({
+      key: 'paste_to_document_chars', label: 'Attach pasted text longer than', unit: 'characters',
+      min: 0, max: 100000000, default: 5000, zeroMeans: 'Off',
+      help: 'Longer text pasted into the chat box is attached as a text document instead of filling the message. The model still gets all of it. Click the document to put the text back in the message.',
+    }),
+    field({
       key: 'document_conversion_timeout_seconds', label: 'Document conversion timeout', unit: 'seconds',
       min: 5, max: 3600, default: 120,
       help: 'How long LibreOffice may take to convert a document\'s original upload (DOCX to PDF, PDF to DOCX). Slow hosts and large files may need more.',

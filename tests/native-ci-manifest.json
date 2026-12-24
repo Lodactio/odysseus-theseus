@@ -183,6 +183,9 @@
     "tests/notesTrash.test.mjs": [
       "tests/test_notes_trash_js.py"
     ],
+    "tests/pastedText.test.mjs": [
+      "tests/test_paste_to_document.py"
+    ],
     "tests/serverSettingRows.test.mjs": [
       "tests/test_server_setting_rows.py"
     ],
