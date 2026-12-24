@@ -1,29 +1,31 @@
 import pytest
 
 from mcp_servers import email_server
+from src.mail.contract import MessageList
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('scope,expected', [
-    ({'folder': 'Archive'}, ['Archive']),
-    ({'folder': 'Finance/2026'}, ['Finance/2026']),
-    ({'folders': ['INBOX', 'Sent']}, ['INBOX', 'Sent']),
-    ({'folders': ['Sent'], 'folder': 'Archive'}, ['Sent']),
-    ({}, None),
+    ({'folder': 'Archive'}, ('Archive',)),
+    ({'folder': 'Finance/2026'}, ('Finance/2026',)),
+    ({'folders': ['INBOX', 'Sent']}, ('INBOX', 'Sent')),
+    ({'folders': ['Sent'], 'folder': 'Archive'}, ('Sent',)),
+    ({}, ()),
 ])
 async def test_search_honors_advertised_folder(monkeypatch, scope, expected):
     calls = []
-    monkeypatch.setattr(email_server, '_read_accounts_from_db', lambda: [])
-    monkeypatch.setattr(email_server, '_mcp_owner_required', lambda accounts: False)
+    monkeypatch.setattr(email_server, '_list_accounts_raw', lambda: [])
+    monkeypatch.setattr(email_server, '_mcp_owner_required', lambda: False)
+    monkeypatch.setattr(email_server, '_account_id', lambda account: f'id of {account}')
 
-    def search(query, **kwargs):
-        calls.append((query, kwargs))
-        return []
+    async def search(caller, request, account_id):
+        calls.append((request, account_id))
+        return MessageList()
 
-    monkeypatch.setattr(email_server, '_search_emails', search)
+    monkeypatch.setattr('src.mail.interface.search_messages', search)
     await email_server.call_tool('search_emails', {
         'query': 'design review', 'account': 'fixture@example.com', **scope,
     })
-    assert len(calls) == 1
-    assert calls[0][1]['folders'] == expected
-    assert calls[0][1]['account'] == 'fixture@example.com'
+    [(request, account_id)] = calls
+    assert request.folders == expected and request.query == 'design review'
+    assert account_id == 'id of fixture@example.com'

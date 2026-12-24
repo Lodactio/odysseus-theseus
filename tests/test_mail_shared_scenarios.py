@@ -11,7 +11,6 @@ with its issue. The change that fixes the issue has to remove the mark.
 
 import asyncio
 import re
-import threading
 from types import SimpleNamespace
 
 import pytest
@@ -22,7 +21,9 @@ import mcp_servers.email_server as es
 from routes.email import email_helpers
 from routes.email import email_pollers as ep
 from routes.email import email_routes as er
+from src.mail.server import connections
 from tests.helpers.fake_imap_server import FakeImapServer, session_factory, simple_message
+from tests.helpers.mail_accounts import account_row, finish_refreshes, install, list_folder, mail_routes
 
 OWNER = "alice"
 COMMA_NAME = '"Smith, John" <john@corp.example>'
@@ -46,7 +47,7 @@ class Web:
         result = self.call(
             "list_emails", folder=folder, limit=50, offset=0, filter="unread" if unread else "all",
             from_addr=None, account_id="acct", has_attachments=0, date_from=None, date_to=None,
-            cached_only=0, cache_bust=None, refresh=refresh,
+            cached_only=0, refresh=refresh,
         )
         return {e["subject"] for e in result["emails"]}
 
@@ -131,28 +132,13 @@ def world(monkeypatch, tmp_path):
     server = FakeImapServer(capabilities=("IMAP4rev1", "MOVE", "UIDPLUS"))
     for name in ("Sent", "Archive", "Trash"):
         server.add_folder(name, flags=("\\" + name,))
-    database = tmp_path / "scheduled.db"
-    # The fake server listens on loopback: opt in the way a LAN deployment does.
-    monkeypatch.setenv("EMAIL_ALLOW_PRIVATE_IPS", "true")
-    monkeypatch.setattr("src.constants.SCHEDULED_EMAILS_DB", str(database))
-    for module in (email_helpers, er, ep):
-        monkeypatch.setattr(module, "SCHEDULED_DB", database)
-    monkeypatch.setattr(es, "SCHEDULED_EMAILS_DB", str(database))
-    email_helpers._init_scheduled_db()
-
-    account = {
-        "id": "acct", "name": "Work", "is_default": 1, "enabled": 1, "owner": OWNER,
-        "imap_host": "127.0.0.1", "imap_port": server.port, "imap_user": server.user,
-        "imap_password": server.password, "imap_starttls": 0,
-        "smtp_host": "smtp.example.com", "smtp_port": 465, "smtp_security": "ssl",
-        "smtp_user": server.user, "smtp_password": "secret", "from_address": server.user,
-    }
-    monkeypatch.setattr(es, "_read_accounts_from_db", lambda: [dict(account)])
+    account = account_row(server, owner=OWNER, smtp_host="smtp.example.com", smtp_user=server.user,
+                          smtp_password="secret")
+    database = install(monkeypatch, tmp_path, account)
     monkeypatch.setattr(es, "_fixture_email_enabled", lambda: False)
     monkeypatch.setattr(es, "_read_agent_email_confirm_setting", lambda: False)
 
     web_config = {**account, "account_id": "acct", "account_name": "Work", "display_name": "Alice Example"}
-    monkeypatch.setattr(er, "_start_poller", lambda: None)
     monkeypatch.setattr(er, "_assert_owns_account", lambda *a, **k: None)
     monkeypatch.setattr(er, "_resolve_send_config", lambda *a, **k: dict(web_config))
     monkeypatch.setattr(ep, "_get_email_config", lambda *a, **k: dict(web_config))
@@ -176,12 +162,8 @@ def world(monkeypatch, tmp_path):
     monkeypatch.setattr(er, "_send_smtp_message", deliver)
     monkeypatch.setattr(ep, "_send_smtp_message", deliver)
     monkeypatch.setattr(es, "_smtp_connect", lambda *a, **k: Smtp())
-    es._clear_email_list_cache()
-    yield SimpleNamespace(server=server, sent=sent, database=database, monkeypatch=monkeypatch)
-    # A list refresh still running would write into the next test's database.
-    for thread in threading.enumerate():
-        if thread.name == "email-list-refresh":
-            thread.join(timeout=10)
+    yield SimpleNamespace(server=server, account=account, sent=sent, database=database, monkeypatch=monkeypatch)
+    finish_refreshes()
     server.close()
 
 
@@ -277,7 +259,6 @@ def test_agent_bulk_flags_update_the_unread_list(agent, inbox):
     assert agent.list() == {"two", "three"}
 
 
-@only("agent", "#109: the agent lists from the index without asking the mail server")
 def test_new_mail_is_listed(client, world, inbox):
     world.server.add_message("INBOX", simple_message("fresh", message_id="<fresh@x>"))
     # The web app reuses a list for 45 seconds unless asked to refresh it.
@@ -285,7 +266,6 @@ def test_new_mail_is_listed(client, world, inbox):
     assert listed == {"one", "two", "three", "fresh"}
 
 
-@only("agent", "#110: any index match ends the agent's search")
 def test_search_finds_mail_the_index_lacks(client, world, inbox):
     world.server.add_message("INBOX", simple_message("two again", message_id="<again@x>"))
     assert client.search("two") == {"two", "two again"}
@@ -303,6 +283,45 @@ def test_bulk_delete_checks_that_the_server_moved_the_messages(client, world, in
     world.server.refuse = {"UID MOVE": "OK done"}  # answers OK and moves nothing
     assert client.bulk_delete(inbox[:2])
     assert world.server.uids("INBOX") == inbox[2:]
+
+
+def _said(client):
+    """The whole answer to a list and to a search, as each side gets it."""
+    if isinstance(client, Agent):
+        return client.tool("list_emails"), client.tool("search_emails", query="two")
+    listed = list_folder(mail_routes(), refresh=1)
+    found = client.call("search_emails", q="two", folder="INBOX", limit=50, account_id="acct",
+                        local_only=False, scope="folder")
+    return listed, found
+
+
+def test_an_unreachable_server_gives_saved_mail_that_is_labeled(client, world, inbox):
+    world.account["imap_port"] = 1  # nothing listens there
+    connections.drop()
+    listed, found = _said(client)
+    if isinstance(client, Agent):
+        assert client._subjects(listed) == {"one", "two", "three"} and client._subjects(found) == {"two"}
+        for answer in (listed, found):
+            assert "[SAVED EMAIL: Work (alice@example.com) could not be reached" in answer
+            assert "last checked less than a minute ago" in answer
+        return
+    assert {e["subject"] for e in listed["emails"]} == {"one", "two", "three"}
+    assert [e["subject"] for e in found["emails"]] == ["two"]
+    for answer in (listed, found):
+        assert "error" not in answer
+        assert "could not be reached" in answer["sync"]["warning"]
+        assert answer["sync"]["source"] == "index" and answer["sync"]["updated_at"]
+
+
+def test_an_unreachable_server_without_saved_mail_is_an_error(client, world):
+    world.account["imap_port"] = 1
+    connections.drop()
+    listed, found = _said(client)
+    if isinstance(client, Agent):
+        assert "[EMAIL ACCOUNT ERRORS" in listed or listed.startswith("Error:")
+        assert found.startswith("Error: Search failed")
+    else:
+        assert listed["error"] and found["error"]
 
 
 def _name_folder(monkeypatch, role, name, where):

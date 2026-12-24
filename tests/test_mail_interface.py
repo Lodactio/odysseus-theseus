@@ -307,7 +307,7 @@ class Mailboxes:
         self.opened = []
         self.reached = threading.Semaphore(0)
 
-    def open_imap(self, config):
+    def open_imap(self, config, timeout=None):
         self.opened.append(config["account_id"])
         self.reached.release()
         if config["account_id"] == "silent":
@@ -322,7 +322,7 @@ def mailboxes(db, monkeypatch):
     provider = Mailboxes()
     monkeypatch.setattr(connections, "SLOTS", Slots(connections.per_account_limit))
     monkeypatch.setattr(connections, "open_imap", provider.open_imap)
-    monkeypatch.setattr(connections, "as_session", lambda connection: connection)
+    monkeypatch.setattr(connections, "as_session", lambda connection, timeout=None: connection)
     _add(db, "silent", is_default=True)
     _add(db, "healthy", owner="bob", is_default=True)
     yield provider

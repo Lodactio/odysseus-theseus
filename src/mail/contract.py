@@ -7,6 +7,7 @@ passwords.
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
+from datetime import date, datetime, timezone
 from typing import Any, Iterable, Optional
 
 from src.constants import DEFAULT_SMTP_PORT
@@ -79,6 +80,7 @@ ACCOUNT_NOT_FOUND = "account_not_found"
 FOLDER_MISSING = "folder_missing"
 MESSAGE_NOT_FOUND = "message_not_found"
 BAD_RECIPIENT = "bad_recipient"
+SEND_ONLY = "send_only"  # the account has no incoming mail server
 
 
 def mail_error(code: ErrorCode, message: str, detail: Optional[str] = None) -> ExecutionError:
@@ -132,6 +134,150 @@ class RenameReceipt:
     new: str
     # (account id, owner before, whether it was the default before)
     accounts: tuple[tuple[str, str, bool], ...] = ()
+
+
+# ── Lists and search ──
+
+# How new an answer has to be.
+ASK_PROVIDER = "provider"  # ask the mail server now; saved rows only if it fails
+RECENT_IS_FINE = "recent"  # a recent or saved answer at once, renewed in the background
+SAVED_ONLY = "saved"       # what is saved here; the mail server is not asked
+
+# Where an answer came from.
+FROM_PROVIDER = "provider"
+FROM_RECENT = "recent"  # the mail server's last answer
+FROM_SAVED = "saved"    # rows kept from earlier lists and searches
+
+FILTERS = frozenset({
+    "all", "unread", "favorites", "unanswered", "undone", "reminders", "pending_30d", "stale_30d",
+})
+
+
+@dataclass(frozen=True)
+class MessageRef:
+    """A message named by its UID in the folder, its Message-ID, or both."""
+
+    uid: str = ""
+    message_id: str = ""
+
+
+@dataclass(frozen=True)
+class ListRequest:
+    folder: str = "INBOX"
+    # ``unanswered`` is unread and not replied to, ``undone`` is not replied to.
+    filter: str = "all"
+    limit: int = 50
+    offset: int = 0
+    sender: str = ""
+    with_attachments: bool = False
+    # Whole days, both included, by when the message arrived at the provider.
+    received_from: Optional[date] = None
+    received_to: Optional[date] = None
+    # Exact times by the message's own Date header, the end not included.
+    sent_from: Optional[datetime] = None
+    sent_before: Optional[datetime] = None
+    # Only these messages. The mail server does not know the AI's tags, so a
+    # caller that filters by tag says which messages have it.
+    only: Optional[tuple[MessageRef, ...]] = None
+
+
+@dataclass(frozen=True)
+class SearchRequest:
+    """Every word or "quoted phrase" of ``query`` must match."""
+
+    query: str
+    # Empty for the inbox, sent and archived mail.
+    folders: tuple[str, ...] = ()
+    # Search the provider's All Mail instead of the inbox where there is one.
+    widen_inbox: bool = False
+    limit: int = 50  # per folder
+    sent_from: Optional[datetime] = None
+    sent_before: Optional[datetime] = None
+
+
+@dataclass(frozen=True)
+class Message:
+    """What a list shows of a message."""
+
+    uid: str
+    folder: str
+    account_id: str = ""  # empty for the one account without a row
+    message_id: str = ""
+    subject: str = "(no subject)"
+    from_name: str = ""
+    from_address: str = ""
+    to: str = ""
+    cc: str = ""
+    date: str = ""          # ISO, or empty when the header cannot be read
+    date_display: str = ""  # the Date header as it was written
+    date_epoch: float = 0.0
+    size: int = 0
+    flags: str = ""
+    has_attachments: bool = False
+    attachment_names: tuple[str, ...] = ()  # known once the message was opened
+    in_reply_to: str = ""
+    references: str = ""
+    thread_id: Optional[str] = None
+    thread_size: int = 1
+
+    @property
+    def is_read(self) -> bool:
+        return "\\Seen" in self.flags
+
+    @property
+    def is_answered(self) -> bool:
+        return "\\Answered" in self.flags
+
+    @property
+    def is_flagged(self) -> bool:
+        return "\\Flagged" in self.flags
+
+
+@dataclass(frozen=True)
+class AccountProblem:
+    """An account the mail server could not be asked about, and why."""
+
+    account_id: str
+    account_name: str
+    code: str  # an ErrorCode value
+    message: str
+    # When the mail server last confirmed the saved rows that stand in for its
+    # answer; empty when there are none.
+    saved_at: str = ""
+
+
+@dataclass(frozen=True)
+class MessageList:
+    messages: tuple[Message, ...] = ()
+    total: int = 0
+    folder: str = ""
+    source: str = FROM_PROVIDER
+    updated_at: str = ""      # when the mail server last confirmed this
+    refreshing: bool = False  # it may be out of date, and a newer one is being fetched
+    saved_rows: int = 0       # how many saved rows the answer was built from
+    sync_mode: str = ""       # see src/email_folder_sync.py
+    # Set when the mail server answered but found nothing, and these are the
+    # saved rows that match.
+    provider_found_nothing: bool = False
+    problems: tuple[AccountProblem, ...] = ()
+
+    def age_seconds(self, now: Optional[datetime] = None) -> Optional[float]:
+        """How old the answer is; None when that is not known."""
+        try:
+            then = datetime.fromisoformat(self.updated_at.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+        if then.tzinfo is None:
+            then = then.replace(tzinfo=timezone.utc)
+        return max(0.0, ((now or datetime.now(timezone.utc)) - then).total_seconds())
+
+
+@dataclass(frozen=True)
+class UnreadSummary:
+    unread: int
+    newest_uid: int  # of the unread messages
+    saved_rows: int
+    updated_at: str = ""
 
 
 # ── Reading a request ──

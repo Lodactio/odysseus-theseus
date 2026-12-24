@@ -715,7 +715,7 @@ def mcp_account_config(server: FakeImapServer, **overrides) -> dict:
         "from_address": server.user,
         "archive_folder": "Archive",
         "trash_folder": "Trash",
-        "account_id": "acct-fake",
+        "account_id": "acct",
         "account_name": "Fake",
         # No summary cache: a path that does not exist.
         "cache_db": f"/nonexistent/fake-imap-{server.port}/cache.db",

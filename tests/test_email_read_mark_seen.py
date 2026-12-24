@@ -98,11 +98,9 @@ def _install_fakes(monkeypatch, tmp_path, *, store_status="OK", readonly_mailbox
     monkeypatch.setattr(email_routes, "_email_preview_cache_put", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(email_routes, "_email_attachment_meta_cache_get", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(email_routes, "_email_attachment_meta_cache_put", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(
-        email_routes,
-        "_email_index_update_flags",
-        lambda *args, **_kwargs: indexed_updates.append(args),
-    )
+    monkeypatch.setattr("src.mail.interface.note_flag", lambda *args: indexed_updates.append(args))
+    monkeypatch.setattr("src.mail.interface.check_numbering", lambda *_args: False)
+    monkeypatch.setattr("src.mail.interface.saved_under", lambda owner, account_id: (owner, account_id))
     return email_routes, connections, indexed_updates
 
 
@@ -134,7 +132,7 @@ async def test_read_email_seen_contract_uses_one_imap_connection(monkeypatch, tm
         # RFC 3501 STORE takes a parenthesized flag-list (GreenMail rejects a
         # bare ``\\Seen`` atom with BAD).
         assert conn.commands[1][2] == "+FLAGS (\\Seen)"
-        assert indexed_updates == [("alice", "acct-a", "INBOX", "42", "\\Seen", True)]
+        assert indexed_updates == [("alice", "acct-a", "INBOX", ["42"], "\\Seen", True)]
     else:
         assert indexed_updates == []
 
@@ -165,7 +163,7 @@ async def test_cached_read_awaits_one_seen_store_without_refetch(monkeypatch, tm
     assert [command[0] for command in connections[1].commands] == ["STORE"]
     assert connections[1].commands[0][2] == "+FLAGS (\\Seen)"
     assert connections[1].selects[0][1] is False
-    assert indexed_updates == [("alice", "acct-a", "INBOX", "42", "\\Seen", True)]
+    assert indexed_updates == [("alice", "acct-a", "INBOX", ["42"], "\\Seen", True)]
 
 
 @pytest.mark.asyncio

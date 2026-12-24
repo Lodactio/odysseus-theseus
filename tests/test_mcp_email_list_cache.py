@@ -1,156 +1,84 @@
-import sqlite3
-
+"""The agent's list over one account and over all of them."""
 import pytest
 
-import mcp_servers.email_server as es
-from tests.helpers.fake_imap_server import FakeImapServer, fetch_uid_sets, session_factory
+from tests.helpers.fake_imap_server import FakeImapServer, fetch_uid_sets, simple_message
+from tests.helpers.mail_accounts import ALICE, account_row, agent_tool, install, listed, save_rows
 
 
 @pytest.fixture
-def imap_server(monkeypatch):
-    server = FakeImapServer()
-    monkeypatch.setattr(es, "_imap_connect", session_factory(server))
-    yield server
-    server.close()
+def server():
+    with FakeImapServer() as srv:
+        yield srv
 
 
-def _header(subject: str) -> bytes:
-    return (
-        f"Subject: {subject}\r\n"
-        "From: Sender <sender@example.com>\r\n"
-        "Date: Wed, 09 Sep 2026 03:00:00 +0000\r\n"
-        "Message-ID: <message@example.com>\r\n\r\n"
-    ).encode()
+@pytest.fixture
+def second():
+    with FakeImapServer() as srv:
+        yield srv
 
 
-def test_list_emails_fetches_visible_headers_in_one_batch(imap_server, monkeypatch):
-    imap_server.add_message("INBOX", _header("Older"), uid=10)
-    imap_server.add_message("INBOX", _header("Newest"), uid=11)
-    monkeypatch.setattr(es, "_fixture_list_emails", lambda *args, **kwargs: None)
-    monkeypatch.setattr(es, "_indexed_list_rows_by_uids", lambda *args, **kwargs: {})
-    monkeypatch.setattr(es, "_get_cached_summaries", lambda: {})
-
-    results = es._list_emails(max_results=2)
-
-    assert fetch_uid_sets(imap_server) == [[11, 10]]
-    assert [item["uid"] for item in results] == ["11", "10"]
-    assert [item["subject"] for item in results] == ["Newest", "Older"]
+def _dated(subject, day):
+    return simple_message(subject, message_id=f"<{subject}@x>", date=f"Tue, {day:02d} Jun 2026 10:00:00 +0000")
 
 
-def test_list_emails_reuses_indexed_headers_after_live_uid_search(imap_server, monkeypatch):
-    imap_server.add_message("INBOX", _header("Live header"), uid=42)
-    monkeypatch.setattr(es, "_fixture_list_emails", lambda *args, **kwargs: None)
-    monkeypatch.setattr(es, "_get_cached_summaries", lambda: {})
-    monkeypatch.setattr(
-        es,
-        "_indexed_list_rows_by_uids",
-        lambda account, folder, uids: {
-            "42": {
-                "uid": "42",
-                "message_id": "<42@example.com>",
-                "subject": "Indexed latest",
-                "from": "Sender",
-                "from_address": "sender@example.com",
-                "date": "Wed, 09 Sep 2026 03:00:00 +0000",
-                "attachments": [],
-            }
-        },
-    )
+def test_list_fetches_visible_headers_in_one_batch(monkeypatch, tmp_path, server):
+    install(monkeypatch, tmp_path, account_row(server))
+    server.add_message("INBOX", _dated("Older", 1), uid=10)
+    server.add_message("INBOX", _dated("Newest", 2), uid=11)
 
-    results = es._list_emails(max_results=1)
+    text = agent_tool("list_emails", max_results=2)
 
-    assert fetch_uid_sets(imap_server) == []
-    assert results[0]["subject"] == "Indexed latest"
+    assert [sorted(uids) for uids in fetch_uid_sets(server)] == [[10, 11]]
+    assert listed(text) == ["11", "10"] and listed(text, "Subject") == ["Newest", "Older"]
 
 
-def test_indexed_latest_emails_returns_newest_across_accounts(tmp_path, monkeypatch):
-    db = tmp_path / "scheduled.db"
-    conn = sqlite3.connect(db)
-    conn.execute(
-        """CREATE TABLE email_message_index (
-            owner TEXT, account_key TEXT, folder TEXT, uid TEXT,
-            message_id TEXT, subject TEXT, from_name TEXT, from_address TEXT,
-            date_iso TEXT, date_display TEXT, date_epoch REAL, flags TEXT,
-            attachment_names TEXT
-        )"""
-    )
-    conn.executemany(
-        "INSERT INTO email_message_index VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        [
-            ("alice", "a1", "INBOX", "1", "m1", "Older", "A", "a@x", "", "old", 1, "", ""),
-            ("alice", "b1", "INBOX", "2", "m2", "Newest", "B", "b@x", "", "new", 2, "", "file.pdf"),
-        ],
-    )
-    conn.commit()
-    conn.close()
-    token = es._CURRENT_OWNER.set("alice")
-    monkeypatch.setattr(es, "SCHEDULED_EMAILS_DB", str(db))
-    monkeypatch.setattr(es, "_get_cached_summaries", lambda: {})
-    monkeypatch.setattr(
-        es,
-        "_list_accounts_raw",
-        lambda: [
-            {"id": "a1", "name": "A", "imap_user": "a@example.com"},
-            {"id": "b1", "name": "B", "imap_user": "b@example.com"},
-        ],
-    )
-    try:
-        rows = es._indexed_latest_emails(max_results=2)
-    finally:
-        es._CURRENT_OWNER.reset(token)
+def test_list_reuses_saved_headers(monkeypatch, tmp_path, server):
+    install(monkeypatch, tmp_path, account_row(server))
+    server.add_message("INBOX", _dated("Live header", 1), uid=42)
+    save_rows("INBOX", {"uid": "42", "message_id": "<42@example.com>", "subject": "Saved header"})
 
-    assert [row["subject"] for row in rows] == ["Newest", "Older"]
-    assert rows[0]["_account"] == "B"
-    assert rows[0]["attachments"] == [{"filename": "file.pdf"}]
+    text = agent_tool("list_emails", max_results=1)
+
+    assert listed(text, "Subject") == ["Saved header"]
+    assert not [command for command in server.commands if b"HEADER" in command]
+    assert "Source" not in text  # The mail server confirmed it.
 
 
-def test_list_emails_across_accounts_uses_short_cache(monkeypatch):
-    es._EMAIL_LIST_CACHE.clear()
-    owner_token = es._CURRENT_OWNER.set("alice")
-    calls: list[tuple[str, str]] = []
-
-    monkeypatch.setattr(es, "_fixture_list_emails", lambda *args, **kwargs: None)
-    monkeypatch.setattr(
-        es,
-        "_list_accounts_raw",
-        lambda: [
-            {"id": "a1", "name": "A", "imap_user": "a@example.com"},
-            {"id": "b1", "name": "B", "imap_user": "b@example.com"},
-        ],
-    )
-    monkeypatch.setattr(es, "_get_cached_summaries", lambda: {})
-
-    def fake_list_emails(**kwargs):
-        calls.append((kwargs["account"], es._current_owner()))
-        return [
-            {
-                "uid": kwargs["account"],
-                "subject": f"subject {kwargs['account']}",
-                "from": "Sender",
-                "from_address": "sender@example.com",
-                "date": "Fri, 21 Aug 2026 03:15:46 +0900",
-                "summary": "",
-            }
-        ]
-
-    monkeypatch.setattr(es, "_list_emails", fake_list_emails)
-
-    try:
-        first, first_errors = es._list_emails_across_accounts(max_results=1)
-        second, second_errors = es._list_emails_across_accounts(max_results=1)
-    finally:
-        es._CURRENT_OWNER.reset(owner_token)
-        es._EMAIL_LIST_CACHE.clear()
-
-    assert not first_errors
-    assert not second_errors
-    assert first == second
-    assert sorted(calls) == [("a1", "alice"), ("b1", "alice")]
+def _two_accounts(monkeypatch, tmp_path, server, second, **fields):
+    install(monkeypatch, tmp_path, account_row(server, id="a1", name="A", imap_user=server.user),
+            account_row(second, id="b1", name="B", is_default=False, from_address="b@example.com", **fields))
+    server.add_message("INBOX", _dated("Older", 1))
+    second.add_message("INBOX", _dated("Newest", 2))
 
 
-def test_clear_email_list_cache_drops_cached_entries():
-    es._EMAIL_LIST_CACHE["x"] = {"created": 1, "results": [], "errors": []}
+def test_list_without_an_account_merges_all_newest_first(monkeypatch, tmp_path, server, second):
+    _two_accounts(monkeypatch, tmp_path, server, second)
+    text = agent_tool("list_emails")
+    assert listed(text, "Subject") == ["Newest", "Older"]
+    assert [account.split(" <")[0] for account in listed(text, "Account")] == ["B", "A"]
+    assert "merged across configured accounts" in text
+    assert listed(agent_tool("list_emails", max_results=1), "Subject") == ["Newest"]
 
-    es._clear_email_list_cache()
 
-    assert es._EMAIL_LIST_CACHE == {}
+def test_an_account_that_fails_is_named_and_hides_no_other(monkeypatch, tmp_path, server, second):
+    _two_accounts(monkeypatch, tmp_path, server, second, imap_password="wrong")
+    text = agent_tool("list_emails")
+    assert listed(text, "Subject") == ["Older"]
+    assert "[EMAIL ACCOUNT ERRORS: B (" in text
+
+
+def test_a_failed_account_shows_its_saved_rows_with_their_age(monkeypatch, tmp_path, server, second):
+    _two_accounts(monkeypatch, tmp_path, server, second, imap_password="wrong")
+    save_rows("INBOX", {"uid": "7", "subject": "Saved", "date_epoch": 1.0}, box=ALICE._replace(account="b1"))
+    text = agent_tool("list_emails")
+    assert listed(text, "Subject") == ["Older", "Saved"]
+    assert "[SAVED EMAIL: B (" in text and "last checked less than a minute ago" in text
+    assert text.count("Source: cached index") == 1
+    assert "[EMAIL ACCOUNT ERRORS" not in text
+
+
+def test_search_covers_all_accounts_when_none_is_named(monkeypatch, tmp_path, server, second):
+    _two_accounts(monkeypatch, tmp_path, server, second)
+    second.add_message("INBOX", _dated("Older too", 3))
+    assert set(listed(agent_tool("search_emails", query="Older"), "Subject")) == {"Older", "Older too"}
+    assert listed(agent_tool("search_emails", query="Older", account="A"), "Subject") == ["Older"]

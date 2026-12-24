@@ -16,6 +16,7 @@ pytest.importorskip("mcp")
 
 import mcp_servers.email_server as es
 from tests.helpers.fake_imap_server import FakeImapServer, mcp_account_config, simple_message
+from tests.helpers.mail_accounts import account_row, agent_tool, install, listed
 
 
 @pytest.fixture
@@ -27,7 +28,6 @@ def icloud(monkeypatch, tmp_path):
     monkeypatch.setattr(es, "_fixture_read_email", lambda *a, **k: None)
     monkeypatch.setattr(es, "_fixture_attachment_source", lambda *a, **k: None)
     monkeypatch.setattr(es, "_fixture_email_enabled", lambda: False)
-    monkeypatch.setattr(es, "_indexed_latest_emails", lambda **_kw: None)
     monkeypatch.setattr(es, "MAIL_ATTACHMENTS_DIR", str(tmp_path / "attachments"))
     yield server
     server.close()
@@ -71,10 +71,9 @@ def test_download_attachment_reads_full_message_on_icloud(icloud):
         assert handle.read() == b"%PDF-1.4 invoice"
 
 
-def test_listing_still_uses_header_fetches(icloud):
+def test_listing_still_uses_header_fetches(icloud, monkeypatch, tmp_path):
+    install(monkeypatch, tmp_path, account_row(icloud))
     icloud.add_message("INBOX", simple_message("Listed"))
 
-    rows = es._list_emails(max_results=5)
-
-    assert [row["subject"] for row in rows] == ["Listed"]
+    assert listed(agent_tool("list_emails", max_results=5), "Subject") == ["Listed"]
     assert any(b"RFC822.HEADER" in cmd for cmd in icloud.commands)

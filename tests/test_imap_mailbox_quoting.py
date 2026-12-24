@@ -14,6 +14,7 @@ pytest.importorskip("mcp")
 
 import mcp_servers.email_server as es
 from tests.helpers.fake_imap_server import FakeImapServer, mcp_account_config, simple_message
+from tests.helpers.mail_accounts import account_row, agent_tool, install, listed
 
 
 @pytest.fixture
@@ -36,14 +37,12 @@ def mailbox(monkeypatch):
         server.close()
 
 
-def test_mcp_list_emails_quotes_spaced_folder_on_select(mailbox, monkeypatch):
-    monkeypatch.setattr(es, "_indexed_latest_emails", lambda **_kw: None)
+def test_list_quotes_spaced_folder_on_select(mailbox, monkeypatch, tmp_path):
     server = mailbox()
+    install(monkeypatch, tmp_path, account_row(server))
     server.add_message("Sent Items", simple_message("Quarterly report"))
 
-    rows = es._list_emails(folder="Sent Items")
-
-    assert [row["subject"] for row in rows] == ["Quarterly report"]
+    assert listed(agent_tool("list_emails", folder="Sent Items"), "Subject") == ["Quarterly report"]
     assert b'EXAMINE "Sent Items"' in server.commands
 
 

@@ -153,19 +153,11 @@ def _answered(owner: str, row: EmailReplyReminder) -> bool:
     if not row.message_id and not row.uid:
         return False
     try:
-        import sqlite3
-        from routes.email.email_helpers import SCHEDULED_DB, _SQLITE_TIMEOUT_SECONDS
-        conn = sqlite3.connect(str(SCHEDULED_DB), timeout=_SQLITE_TIMEOUT_SECONDS)
-        try:
-            if row.message_id:
-                cur = conn.execute("SELECT flags FROM email_message_index WHERE owner=? AND message_id=?",
-                                   (owner or "", row.message_id))
-            else:
-                cur = conn.execute("SELECT flags FROM email_message_index WHERE owner=? AND folder=? AND uid=?",
-                                   (owner or "", row.folder or "INBOX", row.uid))
-            return any("answered" in str(flags or "").lower() for (flags,) in cur.fetchall())
-        finally:
-            conn.close()
+        from src.mail import interface as mail
+        from src.mail.contract import task_caller
+
+        return mail.is_answered(task_caller(owner or ""), message_id=row.message_id or "",
+                                folder=row.folder or "INBOX", uid=row.uid or "")
     except Exception as exc:
         logger.debug("email reply reminders: answered check failed: %s", exc)
         return False

@@ -205,10 +205,8 @@ def test_email_refresh_uses_explicit_server_refresh_contract():
 
     assert "refresh=1&_=${Date.now()}" in frontend
     assert "refresh: int = Query(0)" in backend
-    assert "manual_refresh = bool(refresh)" in backend
-    assert "_invalidate_list_cache(account_id, folder)" in backend
-    assert "mail.drop_sessions(account_id, owner)" in backend
-    assert "_refresh_cached_row_flags(" in backend
+    refresh = backend[backend.index("async def list_emails("):]
+    assert "elif refresh:\n            freshness = contract.ASK_PROVIDER" in refresh
 
 
 def test_fixture_email_requires_explicit_eval_flag():

@@ -78,7 +78,6 @@ _MIN_EMAIL_REPLY_MAX_TOKENS = 256
 _FAST_REPLY_SHARE = 4
 # Shared summary LLM calls.
 _LLM_TEMPERATURE = 0.3
-_SQLITE_TIMEOUT_SECONDS = 10.0
 # Attachment text at a 128,000-token window; callers scale it to the model.
 _ATTACHMENT_TEXT_MAX_CHARS = 6000
 # Security guards: largest attachment payload parsed for text and largest
@@ -641,164 +640,6 @@ OWNER_SCOPED_EMAIL_CACHE_TABLES = {
 }
 
 
-# Additive incremental-sync columns of email_folder_state.
-_FOLDER_SYNC_COLUMNS = (
-    ("uidnext", "INTEGER"),
-    ("highestmodseq", "INTEGER"),
-    ("exists_count", "INTEGER"),
-    ("uid_set", "TEXT"),
-)
-
-# Caches keyed by IMAP UID. A UID only names a message together with the
-# folder's UIDVALIDITY (RFC 3501 §2.3.1.1), so all of these are dropped for a
-# folder when its UIDVALIDITY changes.
-UID_KEYED_SCHEDULED_TABLES = (
-    "email_message_index",
-    "email_body_preview_cache",
-    "email_attachment_metadata_cache",
-)
-
-
-def imap_selected_uidvalidity(conn) -> str | None:
-    """UIDVALIDITY reported by the most recent SELECT/EXAMINE on ``conn``.
-
-    imaplib clears its untagged responses at the start of each SELECT, so the
-    value read straight after a successful select belongs to that folder.
-    Reads without popping so other callers still see the response.
-    """
-    responses = getattr(conn, "untagged_responses", None)
-    if not isinstance(responses, dict):
-        return None
-    values = responses.get("UIDVALIDITY") or []
-    if not values:
-        return None
-    raw = values[-1]
-    if isinstance(raw, bytes):
-        raw = raw.decode("ascii", errors="ignore")
-    raw = str(raw or "").strip()
-    return raw if raw.isdigit() else None
-
-
-def email_folder_uidvalidity_changed(
-    owner: str, account_key: str, folder: str, uidvalidity: str | None, db_path=None,
-) -> bool:
-    """Record ``uidvalidity`` for the folder; on a change drop its UID caches.
-
-    Returns True when a different UIDVALIDITY was stored before, i.e. the
-    folder's cached UIDs (header index, body previews, attachment metadata)
-    now point at other messages and were deleted. The first sighting only
-    records the value: rows cached before this was tracked are kept.
-    """
-    import sqlite3
-
-    value = str(uidvalidity or "").strip()
-    if not value or not folder:
-        return False
-    owner = owner or ""
-    account_key = account_key or ""
-    path = Path(db_path) if db_path is not None else SCHEDULED_DB
-    from datetime import datetime, timezone
-
-    now = datetime.now(timezone.utc).isoformat()
-    conn = sqlite3.connect(path, timeout=_SQLITE_TIMEOUT_SECONDS)
-    try:
-        with conn:
-            conn.execute("BEGIN IMMEDIATE")
-            row = conn.execute(
-                "SELECT uidvalidity FROM email_folder_state WHERE owner=? AND account_key=? AND folder=?",
-                (owner, account_key, folder),
-            ).fetchone()
-            if row and row[0] == value:
-                return False
-            changed = bool(row)
-            if changed:
-                tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-                for table in UID_KEYED_SCHEDULED_TABLES:
-                    if table in tables:
-                        conn.execute(
-                            f"DELETE FROM {table} WHERE owner=? AND account_key=? AND folder=?",
-                            (owner, account_key, folder),
-                        )
-            conn.execute(
-                """
-                INSERT INTO email_folder_state (owner, account_key, folder, uidvalidity, updated_at)
-                VALUES (?, ?, ?, ?, ?)
-                ON CONFLICT(owner, account_key, folder) DO UPDATE SET
-                    uidvalidity=excluded.uidvalidity, updated_at=excluded.updated_at,
-                    uidnext=NULL, highestmodseq=NULL, exists_count=NULL, uid_set=NULL
-                """,
-                (owner, account_key, folder, value, now),
-            )
-            return changed
-    finally:
-        conn.close()
-
-
-def email_folder_sync_state_get(owner: str, account_key: str, folder: str, db_path=None):
-    """The stored :class:`src.email_folder_sync.FolderState` of a folder, or
-    None when it was never synced."""
-    import sqlite3
-    from src.email_folder_sync import FolderState, decode_uid_set
-
-    path = Path(db_path) if db_path is not None else SCHEDULED_DB
-    conn = sqlite3.connect(path, timeout=_SQLITE_TIMEOUT_SECONDS)
-    try:
-        row = conn.execute(
-            "SELECT uidvalidity, uidnext, highestmodseq, exists_count, uid_set FROM email_folder_state "
-            "WHERE owner=? AND account_key=? AND folder=?",
-            (owner or "", account_key or "", folder),
-        ).fetchone()
-    finally:
-        conn.close()
-    if not row:
-        return None
-    uidvalidity = str(row[0] or "").strip()
-
-    def number(value):
-        return int(value) if isinstance(value, int) else None
-
-    return FolderState(
-        uidvalidity=int(uidvalidity) if uidvalidity.isdigit() else None,
-        uidnext=number(row[1]),
-        highestmodseq=number(row[2]),
-        exists=number(row[3]),
-        uids=decode_uid_set(row[4]),
-    )
-
-
-def email_folder_sync_state_put(owner: str, account_key: str, folder: str, state, db_path=None) -> bool:
-    """Store a synced folder state. Refused (False) when the stored
-    UIDVALIDITY is another one, or when a newer HIGHESTMODSEQ is already
-    stored (a slower concurrent sync must not roll the state back)."""
-    import sqlite3
-    from datetime import datetime, timezone
-    from src.email_folder_sync import encode_uid_set
-
-    if state is None or state.uidvalidity is None or state.uids is None:
-        return False
-    path = Path(db_path) if db_path is not None else SCHEDULED_DB
-    now = datetime.now(timezone.utc).isoformat()
-    conn = sqlite3.connect(path, timeout=_SQLITE_TIMEOUT_SECONDS)
-    try:
-        with conn:
-            cur = conn.execute(
-                """
-                UPDATE email_folder_state
-                SET uidnext=?, highestmodseq=?, exists_count=?, uid_set=?, updated_at=?
-                WHERE owner=? AND account_key=? AND folder=? AND uidvalidity=?
-                  AND (highestmodseq IS NULL OR ? IS NULL OR highestmodseq <= ?)
-                """,
-                (
-                    state.uidnext, state.highestmodseq, state.exists, encode_uid_set(state.uids), now,
-                    owner or "", account_key or "", folder, str(state.uidvalidity),
-                    state.highestmodseq, state.highestmodseq,
-                ),
-            )
-            return cur.rowcount > 0
-    finally:
-        conn.close()
-
-
 def email_translation_body_hash(body: str) -> str:
     import hashlib as _hashlib
     normalized = (body or "").strip()
@@ -1102,66 +943,6 @@ def _init_scheduled_db():
         )
     """)
     conn.execute("""
-        CREATE TABLE IF NOT EXISTS email_message_index (
-            owner TEXT NOT NULL DEFAULT '',
-            account_key TEXT NOT NULL DEFAULT '',
-            folder TEXT NOT NULL,
-            uid TEXT NOT NULL,
-            message_id TEXT,
-            subject TEXT,
-            from_name TEXT,
-            from_address TEXT,
-            to_text TEXT,
-            cc_text TEXT,
-            date_iso TEXT,
-            date_display TEXT,
-            date_epoch REAL DEFAULT 0,
-            size INTEGER DEFAULT 0,
-            flags TEXT DEFAULT '',
-            has_attachments INTEGER DEFAULT 0,
-            attachment_names TEXT DEFAULT '',
-            updated_at TEXT NOT NULL,
-            PRIMARY KEY (owner, account_key, folder, uid)
-        )
-    """)
-    _message_index_cols = {
-        row[1] for row in conn.execute("PRAGMA table_info(email_message_index)").fetchall()
-    }
-    if "attachment_names" not in _message_index_cols:
-        conn.execute("ALTER TABLE email_message_index ADD COLUMN attachment_names TEXT DEFAULT ''")
-    conn.execute("""
-        CREATE INDEX IF NOT EXISTS ix_email_message_index_folder_date
-        ON email_message_index(owner, account_key, folder, date_epoch DESC)
-    """)
-    conn.execute("""
-        CREATE INDEX IF NOT EXISTS ix_email_message_index_message_id
-        ON email_message_index(owner, account_key, message_id)
-    """)
-    from src.email_threading import ensure_thread_ref_table
-    ensure_thread_ref_table(conn)
-    # Per-folder IMAP sync state. When UIDVALIDITY changes the folder's
-    # UID-keyed cache rows describe other messages and are dropped (see
-    # email_folder_uidvalidity_changed). UIDNEXT, HIGHESTMODSEQ, the message
-    # count and the folder's UID list (compact "1:5,9" text) drive the
-    # incremental list refresh (src/email_folder_sync.py); NULL means "not
-    # synced yet".
-    conn.execute("""
-        CREATE TABLE IF NOT EXISTS email_folder_state (
-            owner TEXT NOT NULL DEFAULT '',
-            account_key TEXT NOT NULL DEFAULT '',
-            folder TEXT NOT NULL,
-            uidvalidity TEXT NOT NULL,
-            updated_at TEXT NOT NULL,
-            PRIMARY KEY (owner, account_key, folder)
-        )
-    """)
-    _folder_state_cols = {
-        row[1] for row in conn.execute("PRAGMA table_info(email_folder_state)").fetchall()
-    }
-    for _col, _decl in _FOLDER_SYNC_COLUMNS:
-        if _col not in _folder_state_cols:
-            conn.execute(f"ALTER TABLE email_folder_state ADD COLUMN {_col} {_decl}")
-    conn.execute("""
         CREATE TABLE IF NOT EXISTS email_body_preview_cache (
             owner TEXT NOT NULL DEFAULT '',
             account_key TEXT NOT NULL DEFAULT '',
@@ -1189,6 +970,7 @@ def _init_scheduled_db():
             PRIMARY KEY (owner, account_key, folder, uid)
         )
     """)
+    _mail.prepare_saved_mail(conn)
     # Boundary cache — LLM-detected sig/quote start positions in the body.
     # Stored as char offsets (-1 = no boundary found). Once cached, the
     # client uses these to fold without ever re-calling the LLM.

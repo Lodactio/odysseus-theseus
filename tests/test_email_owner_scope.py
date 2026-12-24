@@ -222,49 +222,29 @@ def test_email_message_index_is_owner_account_folder_scoped(tmp_path, monkeypatc
         conn.close()
 
 
-def test_email_index_helpers_roundtrip_and_update_flags(tmp_path, monkeypatch):
-    import routes.email_helpers as email_helpers
-    import routes.email_routes as email_routes
+def test_saved_rows_roundtrip_and_update_flags(tmp_path, monkeypatch):
+    from src.mail.server import index
+    from tests.helpers.mail_accounts import ALICE, account_row, install, save_rows
 
-    db_path = tmp_path / "scheduled_emails.db"
-    monkeypatch.setattr(email_helpers, "SCHEDULED_DB", db_path)
-    monkeypatch.setattr(email_routes, "SCHEDULED_DB", db_path)
-    email_helpers._init_scheduled_db()
+    install(monkeypatch, tmp_path, account_row())
+    save_rows("INBOX", {
+        "uid": "11", "message_id": "<m@example.com>", "subject": "Cached", "from_name": "Sender",
+        "from_address": "sender@example.com", "to": "alice@example.com", "date": "2026-01-01T00:00:00+00:00",
+        "date_display": "Thu, 1 Jan 2026 00:00:00 +0000", "date_epoch": 1767225600.0, "size": 123,
+        "flags": "\\Seen", "has_attachments": True,
+    })
 
-    email_routes._email_index_upsert(
-        "alice",
-        "acct-a",
-        "INBOX",
-        [{
-            "uid": "11",
-            "message_id": "<m@example.com>",
-            "subject": "Cached",
-            "from_name": "Sender",
-            "from_address": "sender@example.com",
-            "to": "alice@example.com",
-            "cc": "",
-            "date": "2026-01-01T00:00:00+00:00",
-            "date_display": "Thu, 1 Jan 2026 00:00:00 +0000",
-            "date_epoch": 1767225600,
-            "size": 123,
-            "flags": "\\Seen",
-            "has_attachments": True,
-        }],
-    )
+    row = index.by_uid(ALICE, "INBOX", ["11", "12"])["11"]
+    assert (row.subject, row.is_read, row.has_attachments, row.size) == ("Cached", True, True, 123)
+    assert index.by_uid(ALICE._replace(owner="bob"), "INBOX", ["11"]) == {}
 
-    rows = email_routes._email_index_rows("alice", "acct-a", "INBOX", ["11", "12"])
-    assert rows["11"]["subject"] == "Cached"
-    assert rows["11"]["is_read"] is True
-    assert rows["11"]["has_attachments"] is True
+    index.set_flag(ALICE, "INBOX", ["11"], "\\Seen", False)
+    assert index.by_uid(ALICE, "INBOX", ["11"])["11"].is_read is False
+    index.set_flag(ALICE, "INBOX", ["11"], "\\Flagged", True)
+    assert index.by_uid(ALICE, "INBOX", ["11"])["11"].is_flagged is True
 
-    email_routes._email_index_update_flags("alice", "acct-a", "INBOX", "11", "\\Seen", False)
-    email_routes._email_index_update_flags("alice", "acct-a", "INBOX", "11", "\\Flagged", True)
-    rows = email_routes._email_index_rows("alice", "acct-a", "INBOX", ["11"])
-    assert rows["11"]["is_read"] is False
-    assert rows["11"]["is_flagged"] is True
-
-    email_routes._email_index_delete("alice", "acct-a", "INBOX", "11")
-    assert email_routes._email_index_rows("alice", "acct-a", "INBOX", ["11"]) == {}
+    index.remove(ALICE, "INBOX", ["11"])
+    assert index.by_uid(ALICE, "INBOX", ["11"]) == {}
 
 
 @pytest.mark.asyncio

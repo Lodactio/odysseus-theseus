@@ -37,13 +37,14 @@ quiet_logs()
 
 
 import argparse
+import asyncio
 import email as email_mod
 import json
 import logging
 import os
 import re
 import sys
-from datetime import datetime, timezone
+from datetime import datetime
 from pathlib import Path
 
 # Anchor the path so the script works when invoked from anywhere.
@@ -76,7 +77,8 @@ try:
         _scheduled_poll_once, _run_auto_summarize_once,
     )
     from src.mail import interface as mail
-    from src.mail.contract import command_line_caller
+    from src.execution.errors import ExecutionError
+    from src.mail.contract import ListRequest, command_line_caller
     from src.email_mime import envelope_recipients
     # Re-apply: some submodules call basicConfig during their own
     # import, which raises root level back to INFO. Quench again.
@@ -129,68 +131,33 @@ def _recipient_list(to: str, cc: str = "", bcc: str = "") -> list[str]:
 
 # ─── list ────────────────────────────────────────────────────────────
 
+def _ask(operation):
+    """The answer of a mail operation, or its error as this program's."""
+    try:
+        return asyncio.run(operation)
+    except ExecutionError as exc:
+        fail(str(exc))
+
+
 def cmd_list(args) -> None:
     """List recent messages in a folder. Output: array of {uid, date,
-    from_addr, from_name, subject, is_read, is_answered}."""
-    with _imap(args.account, owner=args.owner or "") as conn:
-        st, _ = conn.select(_q(args.folder), readonly=True)
-        if st != "OK":
-            fail(f"select {args.folder!r} failed: {st}")
-        st, data = conn.search(None, "ALL")
-        if st != "OK" or not data[0]:
-            emit([], args)
-            return
-        all_uids = data[0].split()
-        # Keep a bounded arrival batch; order its decoded rows by Date below.
-        uids = list(reversed(all_uids))[: args.limit]
-        out = []
-        for uid in uids:
-            try:
-                st, msg_data = conn.fetch(uid, "(FLAGS RFC822.HEADER)")
-                if st != "OK":
-                    continue
-                raw_header = None
-                flags = ""
-                for part in msg_data:
-                    if isinstance(part, tuple):
-                        meta = part[0].decode() if isinstance(part[0], bytes) else str(part[0])
-                        if isinstance(part[0], bytes) and b"RFC822.HEADER" in part[0]:
-                            raw_header = part[1]
-                        elif "RFC822.HEADER" in meta:
-                            raw_header = part[1]
-                        m = re.search(r"FLAGS \(([^)]*)\)", meta)
-                        if m:
-                            flags = m.group(1)
-                if not raw_header:
-                    continue
-                msg = email_mod.message_from_bytes(raw_header)
-                subject = _decode_header(msg.get("Subject", "(no subject)"))
-                sender = _decode_header(msg.get("From", "unknown"))
-                from email.utils import parseaddr, parsedate_to_datetime
-                sender_name, sender_addr = parseaddr(sender)
-                date_raw = msg.get("Date", "")
-                try:
-                    parsed_date = parsedate_to_datetime(date_raw) if date_raw else None
-                    iso = parsed_date.isoformat() if parsed_date else ""
-                    if parsed_date is not None and parsed_date.tzinfo is None:
-                        parsed_date = parsed_date.replace(tzinfo=timezone.utc)
-                    date_epoch = parsed_date.timestamp() if parsed_date else float("-inf")
-                except Exception:
-                    iso = ""
-                    date_epoch = float("-inf")
-                out.append((date_epoch, {
-                    "uid": uid.decode(),
-                    "date": iso,
-                    "from_addr": sender_addr,
-                    "from_name": sender_name or sender_addr,
-                    "subject": subject,
-                    "is_read": "\\Seen" in flags,
-                    "is_answered": "\\Answered" in flags,
-                }))
-            except Exception as e:
-                sys.stderr.write(f"warn: skipping uid {uid!r}: {e}\n")
-        out.sort(key=lambda item: item[0], reverse=True)
-        emit([row for _, row in out], args)
+    from_addr, from_name, subject, is_read, is_answered}. When the mail server
+    cannot be reached the saved list is printed, with a warning on stderr."""
+    answer = _ask(mail.list_messages(
+        command_line_caller(args.owner or ""), ListRequest(folder=args.folder, limit=args.limit), args.account))
+    for problem in answer.problems:
+        age = answer.age_seconds()
+        checked = f", last checked {int(age // 60)} minutes ago" if age is not None else ""
+        sys.stderr.write(f"warning: {problem.message}; showing the saved list{checked}\n")
+    emit([{
+        "uid": message.uid,
+        "date": message.date,
+        "from_addr": message.from_address,
+        "from_name": message.from_name or message.from_address,
+        "subject": message.subject,
+        "is_read": message.is_read,
+        "is_answered": message.is_answered,
+    } for message in answer.messages], args)
 
 
 # ─── read ────────────────────────────────────────────────────────────
@@ -230,17 +197,8 @@ def cmd_read(args) -> None:
 
 def cmd_folders(args) -> None:
     """List IMAP folders on the account. Output: array of folder names."""
-    with _imap(args.account, owner=args.owner or "") as conn:
-        st, folders = conn.list()
-        if st != "OK":
-            fail("LIST failed")
-        names = []
-        for f in folders or []:
-            decoded = f.decode() if isinstance(f, bytes) else str(f)
-            m = re.search(r'"([^"]*)"\s*$|(\S+)\s*$', decoded)
-            if m:
-                names.append(m.group(1) or m.group(2))
-        emit(names, args)
+    folders = _ask(mail.list_folders(command_line_caller(args.owner or ""), args.account))
+    emit([folder.name for folder in folders], args)
 
 
 # ─── accounts ────────────────────────────────────────────────────────
@@ -278,7 +236,6 @@ def cmd_poll_summary(args) -> None:
     """One pass of the auto-summarize / auto-reply pipeline over recent
     mail. Cron-friendly: a single shot you can wire to a systemd timer
     instead of running the FastAPI process all the time."""
-    import asyncio
     msg = asyncio.run(_run_auto_summarize_once(
         do_summary=args.summary,
         do_reply=args.reply,
