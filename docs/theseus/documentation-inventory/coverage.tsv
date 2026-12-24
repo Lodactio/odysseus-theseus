@@ -156,6 +156,7 @@ docs/gallery-checkpoint-provenance.md	inventoried_document	Has a row in document
 docs/legacy-bcrypt-compatibility.md	inventoried_document	Has a row in documents.tsv
 docs/legacy-mailbox-ownership.md	inventoried_document	Has a row in documents.tsv
 docs/library-folders.md	inventoried_document	Has a row in documents.tsv
+docs/memory-store.md	inventoried_document	Has a row in documents.tsv
 docs/maintainers/README.md	inventoried_document	Has a row in documents.tsv
 docs/maintainers/changes-and-review.md	inventoried_document	Has a row in documents.tsv
 docs/maintainers/documentation.md	inventoried_document	Has a row in documents.tsv
@@ -2012,7 +2013,6 @@ tests/cli/test_mail_cli_date_order.py	excluded_source	Product, test, frontend, o
 tests/cli/test_mail_cli_read_empty_fetch.py	excluded_source	Product, test, frontend, or tooling source
 tests/cli/test_mcp_cli_env_serialize.py	excluded_source	Product, test, frontend, or tooling source
 tests/cli/test_mcp_cli_json.py	excluded_source	Product, test, frontend, or tooling source
-tests/cli/test_memory_cli_rows.py	excluded_source	Product, test, frontend, or tooling source
 tests/cli/test_notes_cli_items.py	excluded_source	Product, test, frontend, or tooling source
 tests/cli/test_personal_cli_rows.py	excluded_source	Product, test, frontend, or tooling source
 tests/cli/test_preset_cli_invalid_entries.py	excluded_source	Product, test, frontend, or tooling source
@@ -3394,7 +3394,6 @@ tests/test_media_ingress.py	excluded_source	Product, test, frontend, or tooling 
 tests/test_memory_add_submit_regression.py	excluded_source	Product, test, frontend, or tooling source
 tests/test_memory_audit_timeout.py	excluded_source	Product, test, frontend, or tooling source
 tests/test_memory_bullet_extraction.py	excluded_source	Product, test, frontend, or tooling source
-tests/test_memory_cli_add_nondict.py	excluded_source	Product, test, frontend, or tooling source
 tests/test_memory_extract_chat_nondict.py	excluded_source	Product, test, frontend, or tooling source
 tests/test_memory_extraction_evidence.py	excluded_source	Product, test, frontend, or tooling source
 tests/test_memory_extraction_parse.py	excluded_source	Product, test, frontend, or tooling source
@@ -3405,7 +3404,6 @@ tests/test_memory_fallback_dislike.py	excluded_source	Product, test, frontend, o
 tests/test_memory_imports.py	excluded_source	Product, test, frontend, or tooling source
 tests/test_memory_owner_isolation.py	excluded_source	Product, test, frontend, or tooling source
 tests/test_memory_provider.py	excluded_source	Product, test, frontend, or tooling source
-tests/test_memory_recall_nondict_rows.py	excluded_source	Product, test, frontend, or tooling source
 tests/test_memory_relevance_ranking.py	excluded_source	Product, test, frontend, or tooling source
 tests/test_memory_routes_session_owner.py	excluded_source	Product, test, frontend, or tooling source
 tests/test_memory_routes_shim.py	excluded_source	Product, test, frontend, or tooling source
@@ -3413,7 +3411,6 @@ tests/test_memory_skills_sidebar_split.py	excluded_source	Product, test, fronten
 tests/test_memory_store_unreadable_no_wipe.py	excluded_source	Product, test, frontend, or tooling source
 tests/test_memory_target_safety.py	excluded_source	Product, test, frontend, or tooling source
 tests/test_memory_tool_contract.py	excluded_source	Product, test, frontend, or tooling source
-tests/test_memory_validate_entries_nondict.py	excluded_source	Product, test, frontend, or tooling source
 tests/test_merge_last_assistant_rows.py	excluded_source	Product, test, frontend, or tooling source
 tests/test_migrate_faiss_to_chroma.py	excluded_source	Product, test, frontend, or tooling source
 tests/test_migration_ledger.py	excluded_source	Product, test, frontend, or tooling source

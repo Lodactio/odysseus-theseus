@@ -3,8 +3,7 @@ memory_extractor.py
 
 Background auto-extraction of facts from chat conversations.
 After each LLM response, this module sends the last few messages to the LLM
-asking it to extract memorable facts, then stores them in both memory.json
-and the FAISS vector index.
+asking it to extract memorable facts, then saves them as memories.
 
 Periodically audits all memories via LLM to consolidate duplicates,
 rewrite vague entries, and remove junk.
@@ -14,18 +13,18 @@ import contextlib
 import hashlib
 import json
 import logging
-import os
 import re
-import time
 from typing import Annotated, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, TypeAdapter
 
 from core.account_operations import AccountBusy
 from src.llm_timeouts import background_llm_timeout
-from src.memory import MemoryStoreUnreadable
+from src.information.access import Origin
+from src.memory import MemoriesChanged, MemoryOwnerUnknown, MemoryStoreUnreadable
 from src.prompts import PromptAssembler, render_messages
 from src.prompts.responses import proposal_decoder
+from src.provider_wait import provider_wait
 
 logger = logging.getLogger(__name__)
 
@@ -54,15 +53,6 @@ _AUDIT_GUARD_MIN_MEMORIES = 8
 _AUDIT_GUARD_MAX_REMOVED_FRACTION = 0.5
 
 
-def _tidy_state_path(memory_manager) -> str:
-    """Sidecar JSON next to memory.json that remembers the fingerprint of
-    the last successfully-audited state per owner. Lets the audit short-
-    circuit when nothing has changed since the previous tidy — running
-    the LLM again on an already-clean list was wasting 30-120s per call
-    and occasionally timing out on the second pass."""
-    return os.path.join(os.path.dirname(memory_manager.memory_file), "memory_tidy_state.json")
-
-
 def _fingerprint_entries(entries) -> str:
     """Stable hash of an owner's memories — order-independent, depends
     only on id+text+category. Any add/edit/delete invalidates it."""
@@ -80,27 +70,6 @@ def _memory_dicts(entries):
     for entry in entries or []:
         if isinstance(entry, dict):
             yield entry
-
-
-def _load_tidy_state(memory_manager) -> dict:
-    path = _tidy_state_path(memory_manager)
-    try:
-        with open(path, "r", encoding="utf-8") as f:
-            data = json.load(f)
-        return data if isinstance(data, dict) else {}
-    except (FileNotFoundError, json.JSONDecodeError):
-        return {}
-
-
-def _save_tidy_state(memory_manager, owner: Optional[str], fingerprint: str) -> None:
-    path = _tidy_state_path(memory_manager)
-    state = _load_tidy_state(memory_manager)
-    state[owner or ""] = {"fingerprint": fingerprint}
-    try:
-        with open(path, "w", encoding="utf-8") as f:
-            json.dump(state, f, indent=2)
-    except OSError as e:
-        logger.warning(f"Could not persist tidy fingerprint: {e}")
 
 
 CONTEXT_WINDOW = 6
@@ -144,12 +113,6 @@ def _memory_messages(instruction, source, *, inputs=None, **data):
 
 AUDIT_INTERVAL = 5  # audit every N new memories added
 AUTO_PINNED_IDENTITY_LIMIT = 5
-
-
-def _is_owner_memory(entry, owner):
-    if owner:
-        return entry.get("owner") == owner or entry.get("owner") is None
-    return True
 
 
 def _is_auto_pinned_identity(entry):
@@ -607,131 +570,79 @@ async def extract_and_store(
         # Get owner from session
         _owner = getattr(session, 'owner', None)
 
+        candidates = []
+        for fact in facts:
+            if isinstance(fact, str):
+                fact_text, category = fact, "fact"
+            elif isinstance(fact, dict):
+                fact_text = fact.get("text", "").strip()
+                category = str(fact.get("category", "fact") or "fact")
+            else:
+                continue
+            if not fact_text or len(fact_text) < _MIN_FACT_CHARS:
+                continue
+            similar_id = None
+            if memory_vector and memory_vector.healthy:
+                try:
+                    similar_id = await provider_wait(
+                        memory_vector.find_similar, fact_text, threshold=_VECTOR_DUPLICATE_THRESHOLD, owner=_owner)
+                except Exception as e:
+                    # The text comparison below still finds most duplicates.
+                    logger.warning(f"Memory dedup (vector) unavailable, using text fallback: {e}")
+            candidates.append((fact_text, category, similar_id))
+
+        added = 0
         with write_guard():
-            # Strict load: this is a read-modify-write. Degrading to [] here would
-            # save only the newly extracted facts and drop the entire store.
             try:
-                existing = memory_manager.load_all_for_update()
+                existing = memory_manager.load(owner=_owner)
             except MemoryStoreUnreadable as e:
                 logger.error("Skipping auto memory extraction, store unreadable: %s", e)
                 return
-            added = 0
-            auto_pinned_identity_count = sum(
-                1 for entry in existing
-                if _is_owner_memory(entry, _owner) and _is_auto_pinned_identity(entry)
-            )
+            auto_pinned_identity_count = sum(1 for entry in existing if _is_auto_pinned_identity(entry))
 
-            for fact in facts:
-                if isinstance(fact, str):
-                    fact_text = fact
-                    category = "fact"
-                elif isinstance(fact, dict):
-                    fact_text = fact.get("text", "").strip()
-                    category = str(fact.get("category", "fact") or "fact")
-                else:
+            for fact_text, category, similar_id in candidates:
+                if similar_id and any(e.get("id") == similar_id for e in existing):
+                    logger.debug(f"Memory dedup (vector): '{fact_text[:50]}' matches {similar_id}")
                     continue
-
-                if not fact_text or len(fact_text) < _MIN_FACT_CHARS:
-                    continue
-
-                # A fuller owner-specific name must not rewrite a shared legacy
-                # entry, but that less-specific entry must not suppress it either.
-                legacy_refinements = {
-                    id(entry) for entry in existing
-                    if _owner and entry.get("owner") is None
-                    and _name_enrichment_target(fact_text, [entry]) is entry
-                }
-
-                # Dedup: check vector similarity first (fast), then exact text match.
-                # A runtime embedding/ChromaDB failure (backend OOM, model evicted,
-                # remote endpoint down) must not abort the whole batch — fall through
-                # to the text/fuzzy dedup below instead of losing every validated
-                # fact extracted this session. (`.healthy` is only set at init, so
-                # it does not catch failures that develop later.)
-                if memory_vector and memory_vector.healthy:
-                    try:
-                        existing_id = memory_vector.find_similar(fact_text, threshold=_VECTOR_DUPLICATE_THRESHOLD)
-                    except Exception as e:
-                        logger.warning(f"Memory dedup (vector) unavailable, using text fallback: {e}")
-                        existing_id = None
-                    if existing_id:
-                        # The vector store is a single shared collection with no
-                        # owner metadata, so find_similar can return ANOTHER
-                        # tenant's memory. Only treat it as a duplicate when the
-                        # match is this user's own (or a legacy unowned) memory —
-                        # otherwise the user's freshly-extracted fact would be
-                        # silently dropped. Mirror the owner predicate used by the
-                        # text dedup below; cross-tenant/stale matches fall through.
-                        _match = next((e for e in existing if e.get("id") == existing_id), None)
-                        if (_match is not None and id(_match) not in legacy_refinements
-                                and (_match.get("owner") == _owner or _match.get("owner") is None)):
-                            logger.debug(f"Memory dedup (vector): '{fact_text[:50]}' matches {existing_id}")
-                            continue
-
-                # Text dedup fallback: exact match + fuzzy similarity
-                user_existing = [e for e in existing
-                                 if (e.get("owner") == _owner or e.get("owner") is None)
-                                 and id(e) not in legacy_refinements] if _owner else existing
 
                 # Name enrichment: if an existing name fact is a strict prefix of
                 # this more complete one, upgrade it in place instead of adding a
                 # near-duplicate ("name is Felix" -> "name is Felix Arvid Ulf
-                # Kjellberg"). The vector store upserts by id, so re-adding is safe.
-                # Legacy unowned entries may be visible to multiple owners; never
-                # rewrite one with a private fact from the current owner.
-                _enrich = _name_enrichment_target(
-                    fact_text, [e for e in user_existing if e.get("owner") == _owner]
-                )
+                # Kjellberg"). Not when a person wrote it: that is refused.
+                _enrich = _name_enrichment_target(fact_text, existing)
                 if _enrich is not None:
-                    _enrich["text"] = fact_text
-                    _enrich["timestamp"] = int(time.time())
-                    if category:
-                        _enrich["category"] = category
-                    if memory_vector and memory_vector.healthy:
-                        try:
-                            memory_vector.add(_enrich["id"], fact_text)
-                        except Exception as e:
-                            logger.warning(f"Memory vector update failed for {_enrich['id']}: {e}")
-                    added += 1
-                    continue
+                    enriched = memory_manager.edit(
+                        _enrich["id"], owner=_owner, text=fact_text, category=category,
+                        origin=Origin.MODEL, automatic=True)
+                    if enriched is not None:
+                        existing[existing.index(_enrich)] = enriched
+                        added += 1
+                        continue
 
-                if memory_manager.find_duplicates(fact_text, user_existing):
+                if memory_manager.find_duplicates(fact_text, existing):
                     continue
                 # Fuzzy text similarity check (catches rephrased duplicates when vector index is unavailable)
-                if _is_text_duplicate(fact_text, user_existing):
+                if _is_text_duplicate(fact_text, existing):
                     logger.debug(f"Memory dedup (fuzzy): '{fact_text[:50]}' too similar to existing")
                     continue
 
-                entry = memory_manager.add_entry(fact_text, source="auto", category=category, owner=_owner)
                 # Auto-pin only the first few identity/contact facts. Extra identity
                 # memories are still saved, but they must be recalled by relevance
                 # instead of riding along in every prompt forever.
-                if (
+                pin = (
                     category.lower() in {"identity", "contact"}
                     and auto_pinned_identity_count < AUTO_PINNED_IDENTITY_LIMIT
-                ):
-                    entry["pinned"] = True
-                    auto_pinned_identity_count += 1
-                if hasattr(session, "session_id"):
-                    entry["session_id"] = session.session_id
-                elif hasattr(session, "name"):
-                    entry["session_id"] = session.name
-
+                )
+                try:
+                    entry = memory_manager.add(
+                        fact_text, owner=_owner, source="auto", category=category, pinned=pin,
+                        session_id=getattr(session, "session_id", None) or getattr(session, "name", None))
+                except MemoryOwnerUnknown as e:
+                    logger.info("Memory extraction dropped: %s", e)
+                    return
+                auto_pinned_identity_count += pin
                 existing.append(entry)
-
-                # Add to vector index. The JSON store (saved below) is the source of
-                # truth and the keyword path can still retrieve this entry, so a vector
-                # write failure must not drop the fact or abort the remaining batch.
-                if memory_vector and memory_vector.healthy:
-                    try:
-                        memory_vector.add(entry["id"], fact_text)
-                    except Exception as e:
-                        logger.warning(f"Memory vector add failed for {entry['id']}: {e}")
-
                 added += 1
-
-            if added > 0:
-                memory_manager.save(existing)
 
         if added > 0:
             try:
@@ -748,7 +659,7 @@ async def extract_and_store(
                 _extractions_since_audit = 0
                 logger.info("Audit threshold reached, running memory audit")
                 await audit_memories(
-                    memory_manager, memory_vector, endpoint_url, model, headers, owner=_owner
+                    memory_manager, endpoint_url, model, headers, owner=_owner
                 )
         else:
             logger.info("Auto memory extraction ran: 0 added")
@@ -882,7 +793,6 @@ async def update_persona_memory(
 
 async def audit_memories(
     memory_manager,
-    memory_vector,
     endpoint_url: str,
     model: str,
     headers: Optional[dict] = None,
@@ -892,8 +802,10 @@ async def audit_memories(
 
     - Merges near-duplicate entries
     - Rewrites vague entries to be concise
-    - Removes junk / non-personal entries
-    - Rebuilds the vector index afterwards
+    - Puts away junk / non-personal entries
+
+    Nothing is erased: src.memory.MemoryManager.past lists what was put away or
+    rewritten. Memories a person brought back are left alone.
 
     Safe to call manually or from the automatic trigger in extract_and_store.
     Errors are logged, never raised.
@@ -902,10 +814,12 @@ async def audit_memories(
         from src.llm_core import llm_call_async
         from src.utility_effort import effort_for_call
 
-        existing = memory_manager.load(owner=owner)
+        loaded = memory_manager.load(owner=owner)
+        existing = [m for m in loaded if not m.get("keep")]
+        kept_count = len(loaded) - len(existing)
         if not existing:
             logger.info("Memory audit: nothing to audit")
-            return {"before": 0, "after": 0}
+            return {"before": kept_count, "after": kept_count}
 
         before_count = len(existing)
 
@@ -916,8 +830,7 @@ async def audit_memories(
         # The fingerprint includes id+text+category; any add/edit/delete
         # invalidates it and the audit runs normally.
         current_fp = _fingerprint_entries(existing)
-        last_state = _load_tidy_state(memory_manager).get(owner or "") or {}
-        if last_state.get("fingerprint") == current_fp:
+        if memory_manager.tidy_mark(owner) == current_fp:
             logger.info("Memory audit: state unchanged since last tidy — skipping LLM")
             return {
                 "before": before_count,
@@ -985,33 +898,24 @@ async def audit_memories(
             )
             return {"before": before_count, "after": before_count, "error": "unsafe_removal"}
 
-        # Re-read after inference. Do not overwrite an intervening edit, even a
-        # metadata-only change excluded from the tidy fingerprint.
+        rewritten = {
+            m["id"]: (m["text"], m["category"]) for m in final_entries
+            if (m["text"], m["category"]) != (originals[m["id"]]["text"], originals[m["id"]]["category"])
+        }
+        put_away = {memory_id: None for memory_id in originals.keys() - {m["id"] for m in final_entries}}
         try:
-            all_entries = memory_manager.load_all_for_update()
+            memory_manager.tidy(owner, loaded, rewritten, put_away)
+        except MemoriesChanged:
+            return {"before": before_count, "after": before_count, "error": "stale_audit"}
         except MemoryStoreUnreadable:
             return {"before": before_count, "after": before_count, "error": "store_unreadable"}
-        current = [e for e in all_entries if owner is None or e.get("owner") == owner]
-        if current != existing:
-            return {"before": before_count, "after": before_count, "error": "stale_audit"}
-        saved_entries = final_entries + [
-            e for e in all_entries if owner is not None and e.get("owner") != owner
-        ]
-        memory_manager.save(saved_entries)
         logger.info(
             f"Memory audit complete: {before_count} -> {after_count} entries "
-            f"({before_count - after_count} removed/merged)"
+            f"({before_count - after_count} put away)"
         )
 
-        # Rebuild vector index from the full saved set, not just this owner's
-        # slice — otherwise the shared collection is wiped of every other
-        # owner's entries until they happen to run their own audit.
-        if memory_vector and memory_vector.healthy:
-            memory_vector.rebuild(saved_entries)
-
-        # Persist the post-tidy fingerprint so the next call short-circuits
-        # if nothing has changed in the meantime.
-        _save_tidy_state(memory_manager, owner, _fingerprint_entries(final_entries))
+        # The next call returns at once if nothing has changed in the meantime.
+        memory_manager.set_tidy_mark(owner, _fingerprint_entries(final_entries))
 
         return {"before": before_count, "after": after_count}
 

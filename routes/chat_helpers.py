@@ -1472,7 +1472,7 @@ async def build_chat_context(
         chat_processor.build_context_preface, **_preface_kwargs, memory_use=memory_use)
     used_memories = memory_use.memories
     if memory_use.ids:
-        chat_processor.count_memory_use(memory_use.ids)
+        await provider_wait(chat_processor.count_memory_use, memory_use.ids)
 
     # Inject pre-fetched search context (compare mode)
     if search_context and allow_tool_preprocessing and not casual_low_signal:

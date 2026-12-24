@@ -12,6 +12,7 @@ Theseus is the fork [Lodactio/odysseus-theseus](https://github.com/Lodactio/odys
 | Full install, native, GPU, HTTPS, and troubleshooting notes | [Setup guide](../website/setup.md) |
 | Container credentials, upgrades, and recovery | [Container startup](container-startup.md) |
 | Backups | [Backup and restore](../website/backup-restore.md) |
+| Memories: the move from `memory.json`, history, memories without an account | [Memory store](memory-store.md) |
 
 Docker Compose on this fork publishes the web UI on host port `7011` by default. Build locally: this repository does not publish a Theseus image yet. The compose files still default to the upstream image unless `ODYSSEUS_IMAGE` is set, as the root README describes.
 

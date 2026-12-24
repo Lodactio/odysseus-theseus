@@ -15,27 +15,24 @@ def _import_consolidate_action():
     return action_consolidate_memory
 
 
-def _write_memories(tmp_path, memories):
-    data_dir = tmp_path / "data"
-    data_dir.mkdir()
-    (data_dir / "memory.json").write_text(json.dumps(memories), encoding="utf-8")
-    return data_dir
+def _seed(store, memories):
+    for entry in memories:
+        store.memories.add_many([entry], owner=entry.get("owner"), learned=False)
 
 
-def _read_memories(data_dir):
-    return json.loads((data_dir / "memory.json").read_text(encoding="utf-8"))
+def _saved(store):
+    return {m["id"]: m for m in store.memories.load_all()}
 
 
 @pytest.mark.asyncio
-async def test_consolidate_memory_empty_owner_treats_each_owner_separately(monkeypatch, tmp_path):
-    from src import constants
+async def test_consolidate_memory_empty_owner_treats_each_owner_separately(monkeypatch, memory_store):
     from src import llm_core
     from src import task_endpoint
     action_consolidate_memory = _import_consolidate_action()
 
     long_alice_text = "Alice private project context. " + ("A" * 2200)
-    data_dir = _write_memories(
-        tmp_path,
+    _seed(
+        memory_store,
         [
             {"id": "alice-long", "owner": "alice", "text": long_alice_text, "category": "project"},
             {"id": "alice-short", "owner": "alice", "text": "Alice likes quiet summaries.", "category": "preference"},
@@ -43,7 +40,6 @@ async def test_consolidate_memory_empty_owner_treats_each_owner_separately(monke
             {"id": "bob-drop", "owner": "bob", "text": "Bob secret deployment note duplicate.", "category": "project"},
         ],
     )
-    monkeypatch.setattr(constants, "DATA_DIR", str(data_dir))
     monkeypatch.setattr(
         task_endpoint,
         "resolve_task_candidates",
@@ -85,20 +81,19 @@ async def test_consolidate_memory_empty_owner_treats_each_owner_separately(monke
     assert ok is True
     assert "removed 1" in message.lower()
     assert len(prompts) == 2
-    saved = {m["id"]: m for m in _read_memories(data_dir)}
+    saved = _saved(memory_store)
     assert set(saved) == {"alice-long", "alice-short", "bob-keep"}
     assert saved["alice-long"]["text"] == long_alice_text
     assert saved["alice-short"]["text"] == "Alice likes concise summaries."
 
 
 @pytest.mark.asyncio
-async def test_consolidate_memory_specific_owner_does_not_absorb_ownerless_rows(monkeypatch, tmp_path):
-    from src import constants
+async def test_consolidate_memory_specific_owner_does_not_absorb_ownerless_rows(monkeypatch, memory_store):
     from src import endpoint_resolver
     action_consolidate_memory = _import_consolidate_action()
 
-    data_dir = _write_memories(
-        tmp_path,
+    _seed(
+        memory_store,
         [
             {"id": "alice-1", "owner": "alice", "text": "Alice likes local models.", "category": "preference"},
             {"id": "alice-2", "owner": "alice", "text": "Alice likes local models.", "category": "preference"},
@@ -106,35 +101,34 @@ async def test_consolidate_memory_specific_owner_does_not_absorb_ownerless_rows(
             {"id": "bob-1", "owner": "bob", "text": "Bob likes hosted models.", "category": "preference"},
         ],
     )
-    monkeypatch.setattr(constants, "DATA_DIR", str(data_dir))
     monkeypatch.setattr(endpoint_resolver, "resolve_endpoint", lambda *args, **kwargs: ("", "", {}))
 
     message, ok = await action_consolidate_memory("alice")
 
     assert ok is True
     assert "Removed 1 duplicate" in message
-    saved = {m["id"]: m for m in _read_memories(data_dir)}
+    saved = _saved(memory_store)
     assert set(saved) == {"alice-1", "legacy", "bob-1"}
     assert "owner" not in saved["legacy"]
     assert saved["bob-1"]["owner"] == "bob"
+    past, = memory_store.memories.past("alice")
+    assert past["id"] == "alice-2"
 
 
 @pytest.mark.asyncio
-async def test_consolidate_memory_removes_near_duplicates_before_ai(monkeypatch, tmp_path):
-    from src import constants
+async def test_consolidate_memory_removes_near_duplicates_before_ai(monkeypatch, memory_store):
     from src import llm_core
     from src import task_endpoint
     action_consolidate_memory = _import_consolidate_action()
 
-    data_dir = _write_memories(
-        tmp_path,
+    _seed(
+        memory_store,
         [
             {"id": "a", "owner": "alice", "text": "User prefers bullet points when explaining.", "category": "preference"},
             {"id": "b", "owner": "alice", "text": "User prefers bulletpoints when explaining", "category": "preference", "pinned": True},
             {"id": "c", "owner": "alice", "text": "User likes local models.", "category": "preference"},
         ],
     )
-    monkeypatch.setattr(constants, "DATA_DIR", str(data_dir))
     monkeypatch.setattr(
         task_endpoint,
         "resolve_task_candidates",
@@ -157,6 +151,63 @@ async def test_consolidate_memory_removes_near_duplicates_before_ai(monkeypatch,
 
     assert ok is True
     assert "removed 1" in message.lower()
-    saved = {m["id"]: m for m in _read_memories(data_dir)}
+    saved = _saved(memory_store)
     assert set(saved) == {"b", "c"}
     assert saved["b"]["pinned"] is True
+
+
+@pytest.mark.asyncio
+async def test_consolidate_memory_leaves_alone_what_a_person_brought_back(monkeypatch, memory_store):
+    from src import endpoint_resolver
+    action_consolidate_memory = _import_consolidate_action()
+    monkeypatch.setattr(endpoint_resolver, "resolve_endpoint", lambda *args, **kwargs: ("", "", {}))
+    _seed(memory_store, [
+        {"id": "a", "owner": "alice", "text": "Alice likes local models.", "category": "preference"},
+        {"id": "b", "owner": "alice", "text": "Alice likes local models.", "category": "preference"},
+    ])
+    await action_consolidate_memory("alice")
+    assert set(_saved(memory_store)) == {"a"}
+
+    memory_store.memories.bring_back("b", owner="alice")
+    with pytest.raises(BaseException, match="no duplicates"):
+        await action_consolidate_memory("alice")
+    assert set(_saved(memory_store)) == {"a", "b"}
+
+
+@pytest.mark.asyncio
+async def test_consolidate_memory_keeps_the_same_words_once(monkeypatch, memory_store):
+    """Also when the category differs, and a chain of duplicates names the one kept."""
+    from src import endpoint_resolver
+    action_consolidate_memory = _import_consolidate_action()
+    monkeypatch.setattr(endpoint_resolver, "resolve_endpoint", lambda *args, **kwargs: ("", "", {}))
+    _seed(memory_store, [
+        {"id": "a", "owner": "alice", "text": "Lives in Cairo", "category": "fact", "source": "auto"},
+        {"id": "b", "owner": "alice", "text": "Lives in Cairo", "category": "fact", "source": "user"},
+        {"id": "c", "owner": "alice", "text": "lives in  cairo", "category": "identity", "pinned": True},
+    ])
+    message, ok = await action_consolidate_memory("alice")
+    assert ok and "Removed 2" in message
+    assert set(_saved(memory_store)) == {"c"}
+    replaced = {i: memory_store.memories.get(i, "alice")["replaced_by"] for i in ("a", "b")}
+    assert replaced["b"] == "c" and replaced["a"] in {"b", "c"}
+
+
+@pytest.mark.asyncio
+async def test_consolidate_memory_changes_nothing_when_memories_change_meanwhile(monkeypatch, memory_store):
+    from src import llm_core, task_endpoint
+    action_consolidate_memory = _import_consolidate_action()
+    _seed(memory_store, [
+        {"id": "a", "owner": "alice", "text": "Likes tea", "category": "fact"},
+        {"id": "b", "owner": "alice", "text": "Lives in Cairo", "category": "fact"},
+    ])
+    monkeypatch.setattr(task_endpoint, "resolve_task_candidates", lambda *a, **k: [("http://llm", "model", {})])
+
+    async def slow(_candidates, **kwargs):
+        memory_store.memories.edit("a", owner="alice", text="Likes coffee")
+        return json.dumps({"keep": [{"id": "b", "text": "Lives in Cairo", "category": "fact"}],
+                           "drop": [{"id": "a", "reason": "junk"}]})
+
+    monkeypatch.setattr(llm_core, "llm_call_async_with_fallback", slow)
+    message, ok = await action_consolidate_memory("alice")
+    assert not ok and "No changes saved" in message
+    assert _saved(memory_store)["a"]["text"] == "Likes coffee"

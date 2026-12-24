@@ -1,21 +1,7 @@
 import asyncio
 
 import mcp_servers.memory_server as memory_server
-from src.memory import MemoryManager
-
-
-class FakeVector:
-    healthy = True
-
-    def __init__(self):
-        self.added = []
-        self.removed = []
-
-    def add(self, memory_id, text):
-        self.added.append((memory_id, text))
-
-    def remove(self, memory_id):
-        self.removed.append(memory_id)
+from tests.helpers.memory_store import install_memory_store
 
 
 def _tool_text(arguments):
@@ -23,38 +9,33 @@ def _tool_text(arguments):
     return result[0].text
 
 
-def _entry(manager, text, owner=None, memory_id=None, category="fact"):
-    entry = manager.add_entry(text, owner=owner, category=category)
-    if memory_id:
-        entry["id"] = memory_id
-    return entry
+def _entry(store, text, owner=None, memory_id=None):
+    entry = {"text": text, **({"id": memory_id} if memory_id else {})}
+    return store.memories.add_many([entry], owner=owner)[0]
 
 
-def _configure_server(monkeypatch, manager, vector=None):
+def _configure_server(monkeypatch, manager):
     monkeypatch.setattr(memory_server, "_memory_manager", manager)
-    monkeypatch.setattr(memory_server, "_memory_vector", vector)
     monkeypatch.setattr(memory_server, "_initialized", True)
     for key in memory_server._OWNER_ENV_KEYS:
         monkeypatch.delenv(key, raising=False)
 
 
-def test_mcp_memory_uses_configured_owner_for_all_operations(monkeypatch, tmp_path):
-    manager = MemoryManager(str(tmp_path))
-    vector = FakeVector()
-    alice = _entry(
-        manager,
+def test_mcp_memory_uses_configured_owner_for_all_operations(monkeypatch, memory_store):
+    manager = memory_store.memories
+    _entry(
+        memory_store,
         "Alice likes green tea",
         owner="alice",
         memory_id="aaaaaaaa-0000-0000-0000-000000000000",
     )
     bob = _entry(
-        manager,
+        memory_store,
         "Bob likes espresso",
         owner="bob",
         memory_id="bbbbbbbb-0000-0000-0000-000000000000",
     )
-    manager.save([alice, bob])
-    _configure_server(monkeypatch, manager, vector)
+    _configure_server(monkeypatch, manager)
     monkeypatch.setenv("ODYSSEUS_MCP_MEMORY_OWNER", "alice")
 
     list_text = _tool_text({"action": "list"})
@@ -76,7 +57,6 @@ def test_mcp_memory_uses_configured_owner_for_all_operations(monkeypatch, tmp_pa
         if entry["text"] == "Alice prefers concise notes"
     )
     assert added["owner"] == "alice"
-    assert vector.added == [(added["id"], "Alice prefers concise notes")]
 
     edit_text = _tool_text({
         "action": "edit",
@@ -95,12 +75,11 @@ def test_mcp_memory_uses_configured_owner_for_all_operations(monkeypatch, tmp_pa
     assert any(entry["id"] == bob["id"] for entry in manager.load_all())
 
 
-def test_mcp_memory_fails_closed_without_owner_for_owner_scoped_store(monkeypatch, tmp_path):
-    manager = MemoryManager(str(tmp_path))
-    alice = _entry(manager, "Alice private memory", owner="alice", memory_id="aaaaaaaa-0000")
-    bob = _entry(manager, "Bob private memory", owner="bob", memory_id="bbbbbbbb-0000")
-    manager.save([alice, bob])
-    _configure_server(monkeypatch, manager, FakeVector())
+def test_mcp_memory_fails_closed_without_owner_for_owner_scoped_store(monkeypatch, memory_store):
+    manager = memory_store.memories
+    alice = _entry(memory_store, "Alice private memory", owner="alice", memory_id="aaaaaaaa-0000")
+    _entry(memory_store, "Bob private memory", owner="bob", memory_id="bbbbbbbb-0000")
+    _configure_server(monkeypatch, manager)
     before = manager.load_all()
 
     actions = [
@@ -117,15 +96,31 @@ def test_mcp_memory_fails_closed_without_owner_for_owner_scoped_store(monkeypatc
     assert manager.load_all() == before
 
 
+def test_mcp_memory_refuses_an_owner_without_an_account(monkeypatch, memory_store):
+    _configure_server(monkeypatch, memory_store.memories)
+    monkeypatch.setenv("ODYSSEUS_MCP_MEMORY_OWNER", "ghost")
+    assert _tool_text({"action": "add", "text": "x"}) == "Error: There is no account named ghost"
+    assert memory_store.memories.load_all() == []
+
+
+def test_mcp_memory_does_not_guess_between_two_memories(monkeypatch, memory_store):
+    for end in "12":
+        _entry(memory_store, f"memory {end}", owner="alice", memory_id=f"aaaaaaaa-{end}")
+    _configure_server(monkeypatch, memory_store.memories)
+    monkeypatch.setenv("ODYSSEUS_MCP_MEMORY_OWNER", "alice")
+    assert _tool_text({"action": "delete", "memory_id": "aaaaaaaa"}).startswith("Error: More than one")
+    assert len(memory_store.memories.load("alice")) == 2
+
+
 def test_mcp_memory_preserves_ownerless_local_behavior(monkeypatch, tmp_path):
-    manager = MemoryManager(str(tmp_path))
+    memory_store = install_memory_store(tmp_path / "solo", monkeypatch, sign_in=False)
+    manager = memory_store.memories
     legacy = _entry(
-        manager,
+        memory_store,
         "Legacy local memory",
         memory_id="llllllll-0000-0000-0000-000000000000",
     )
-    manager.save([legacy])
-    _configure_server(monkeypatch, manager, FakeVector())
+    _configure_server(monkeypatch, manager)
 
     assert "Legacy local memory" in _tool_text({"action": "list"})
     assert "Legacy local memory" in _tool_text({"action": "search", "text": "legacy"})

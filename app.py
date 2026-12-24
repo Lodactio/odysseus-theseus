@@ -810,7 +810,7 @@ from core.models import set_session_manager_instance
 set_session_manager_instance(session_manager)
 app.state.session_manager = session_manager
 memory_manager    = components["memory_manager"]
-memory_vector     = components.get("memory_vector")
+memory_vector     = components["memory_vector"]
 upload_handler    = components["upload_handler"]
 app.state.upload_handler = upload_handler
 personal_docs_mgr = components["personal_docs_manager"]
@@ -911,7 +911,7 @@ app.include_router(setup_admin_wipe_routes(session_manager))
 
 # Memory
 from routes.memory.memory_routes import setup_memory_routes
-memory_router = setup_memory_routes(memory_manager, session_manager, memory_vector=memory_vector)
+memory_router = setup_memory_routes(memory_manager, session_manager)
 app.include_router(memory_router)
 from routes.skills_routes import setup_skills_routes
 app.include_router(setup_skills_routes(skills_manager))
@@ -1071,7 +1071,7 @@ logger.info("MCP routes initialized")
 # AI Interaction tools (debates, pipelines, self-managing AI, UI control)
 from src.ai_interaction import set_session_manager as set_ai_session_manager, set_memory_manager as set_ai_memory_manager, set_rag_manager as set_ai_rag_manager
 set_ai_session_manager(session_manager)
-set_ai_memory_manager(memory_manager, memory_vector)
+set_ai_memory_manager(memory_manager)
 set_ai_rag_manager(rag_manager, personal_docs_mgr)
 logger.info("AI interaction tools initialized (session, memory, RAG, UI control)")
 
@@ -1626,6 +1626,8 @@ async def _startup_event():
 
     _startup_tasks.append(asyncio.create_task(_null_owner_sweep_loop()))
 
+    memory_vector.start()
+
     # Notes Trash: remove notes trashed longer than note_trash_retention_days
     # (core/note_trash.py), at startup and then hourly.
     async def _note_trash_purge_loop():
@@ -1668,6 +1670,7 @@ async def _startup_event():
 
 async def _shutdown_event():
     logger.info("Application shutting down...")
+    await asyncio.to_thread(memory_vector.stop)
     for name in ('background_tool_delivery_task', 'research_recovery_task'):
         background_task = getattr(app.state, name, None)
         if background_task:

@@ -14,8 +14,7 @@ owner column, but three file-backed / in-memory stores are left stale:
 3. research_handler._active_tasks — in-flight research jobs carry the same
    owner key while status/cancel/active routes filter by it.
 
-4. data/memory.json  — a flat array where every entry has an `owner` field;
-   memory_manager.load(owner=user) filters on it, so all memories vanish.
+4. memories — they name the account by its ID, so a rename changes none of them.
 
 5. data/uploads/uploads.json — each upload row carries an `owner` field and
    owner-prefixed index key; stale metadata denies renamed users their uploads.
@@ -57,9 +56,8 @@ def rename_endpoint(monkeypatch, tmp_path):
     monkeypatch.setitem(sys.modules, "routes.prefs_routes", pr)
     # Patch the module-level constants so file-update steps write to tmp_path.
     # (Patching sc.DATA_DIR wouldn't work — auth_routes binds DEEP_RESEARCH_DIR
-    # and MEMORY_FILE at import time, so we must patch those names on the module.)
+    # at import time, so we must patch that name on the module.)
     monkeypatch.setattr(ar, "DEEP_RESEARCH_DIR", str(tmp_path / "deep_research"))
-    monkeypatch.setattr(ar, "MEMORY_FILE", str(tmp_path / "memory.json"))
     monkeypatch.setattr(ar, "SKILLS_DIR", str(tmp_path / "skills"))
 
     am = MagicMock()
@@ -384,7 +382,6 @@ def test_rename_research_respects_custom_data_dir(monkeypatch, tmp_path):
     pr._save = lambda d: None
     monkeypatch.setitem(sys.modules, "routes.prefs_routes", pr)
     monkeypatch.setattr(ar, "DEEP_RESEARCH_DIR", str(custom_dr))
-    monkeypatch.setattr(ar, "MEMORY_FILE", str(tmp_path / "memory.json"))
 
     am = MagicMock()
     am.is_admin.return_value = True
@@ -401,41 +398,32 @@ def test_rename_research_respects_custom_data_dir(monkeypatch, tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# 3. memory.json
+# 3. Memories
 # ---------------------------------------------------------------------------
 
-def test_rename_updates_memory_json_owner(rename_endpoint):
-    endpoint, _am, tmp_path = rename_endpoint
+def test_rename_changes_no_memory(tmp_path, monkeypatch, memory_store):
+    import routes.auth_routes as ar
+    from sqlalchemy import text
 
-    entries = [
-        {"id": "1", "text": "Lives in Berlin", "owner": "alice"},
-        {"id": "2", "text": "Likes Python",    "owner": "carol"},
-    ]
-    (tmp_path / "memory.json").write_text(json.dumps(entries), encoding="utf-8")
+    monkeypatch.setattr("routes.prefs_routes.PREFS_FILE", str(tmp_path / "prefs.json"))
+    monkeypatch.setattr(ar, "DEEP_RESEARCH_DIR", str(tmp_path / "deep_research"))
+    monkeypatch.setattr(ar, "SKILLS_DIR", str(tmp_path / "skills"))
+    mine = memory_store.memories.add("Lives in Berlin", owner="alice")
+    memory_store.memories.add("Likes Python", owner="bob")
 
-    asyncio.run(endpoint("alice", SimpleNamespace(username="alice2"), _request(tmp_path)))
+    def rows():
+        with memory_store.factory() as db:
+            return [db.execute(text(f"SELECT * FROM {table} ORDER BY 1")).fetchall()
+                    for table in ("memory_items", "memory_versions", "information_changes")]
 
-    updated = json.loads((tmp_path / "memory.json").read_text(encoding="utf-8"))
-    assert updated[0]["owner"] == "alice2", "memory.json entry owner was not updated on rename"
-    assert updated[1]["owner"] == "carol",  "unrelated memory entry was modified"
+    before = rows()
+    endpoint = _route(ar.setup_auth_routes(memory_store.manager), "rename_user")
+    token = memory_store.manager.create_session_trusted("admin")
+    asyncio.run(endpoint("alice", SimpleNamespace(username="alice2"), _request(tmp_path, token=token)))
 
-
-def test_rename_memory_json_case_insensitive(rename_endpoint):
-    endpoint, _am, tmp_path = rename_endpoint
-
-    entries = [{"id": "1", "text": "x", "owner": "Alice"}]
-    (tmp_path / "memory.json").write_text(json.dumps(entries), encoding="utf-8")
-
-    asyncio.run(endpoint("alice", SimpleNamespace(username="bob"), _request(tmp_path)))
-
-    assert json.loads((tmp_path / "memory.json").read_text())[0]["owner"] == "bob"
-
-
-def test_rename_no_memory_json_does_not_crash(rename_endpoint):
-    endpoint, _am, tmp_path = rename_endpoint
-    # No memory.json — must not crash.
-    res = asyncio.run(endpoint("alice", SimpleNamespace(username="alice2"), _request(tmp_path)))
-    assert res["ok"] is True
+    assert rows() == before
+    assert [m["id"] for m in memory_store.memories.load("alice2")] == [mine["id"]]
+    assert memory_store.memories.load("alice") == []
 
 
 # ---------------------------------------------------------------------------
@@ -688,7 +676,6 @@ def test_rejected_rename_does_not_mutate_files(monkeypatch, tmp_path):
     pr._save = lambda d: None
     monkeypatch.setitem(sys.modules, "routes.prefs_routes", pr)
     monkeypatch.setattr(ar, "DEEP_RESEARCH_DIR", str(tmp_path / "deep_research"))
-    monkeypatch.setattr(ar, "MEMORY_FILE", str(tmp_path / "memory.json"))
     monkeypatch.setattr(ar, "SKILLS_DIR", str(tmp_path / "skills"))
 
     # Seed files for alice.
@@ -696,9 +683,6 @@ def test_rejected_rename_does_not_mutate_files(monkeypatch, tmp_path):
     dr.mkdir()
     rp = dr / "rp-abc.json"
     rp.write_text(json.dumps({"owner": "alice", "query": "q"}), encoding="utf-8")
-
-    mem = tmp_path / "memory.json"
-    mem.write_text(json.dumps([{"owner": "alice", "text": "x"}]), encoding="utf-8")
 
     skill_dir = tmp_path / "skills" / "general" / "s"
     skill_dir.mkdir(parents=True)
@@ -716,5 +700,4 @@ def test_rejected_rename_does_not_mutate_files(monkeypatch, tmp_path):
         asyncio.run(endpoint("alice", SimpleNamespace(username="api"), _request(tmp_path)))
 
     assert json.loads(rp.read_text())["owner"] == "alice", "research owner mutated after rejected rename"
-    assert json.loads(mem.read_text())[0]["owner"] == "alice", "memory owner mutated after rejected rename"
     assert "owner: alice" in (skill_dir / "SKILL.md").read_text(), "skill owner mutated after rejected rename"

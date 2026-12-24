@@ -245,16 +245,20 @@ def test_attachment_ownership_index_and_file_identity_are_pinned(attachment_stor
         bound.validate()
 
 
-def test_memory_prefix_is_owner_scoped_exact_and_revision_sensitive(monkeypatch):
+def test_memory_prefix_is_owner_scoped_exact_and_revision_sensitive(monkeypatch, memory_store):
     from src import ai_interaction
-    rows = [{"id": "memory-one", "owner": "alice", "text": "secret", "timestamp": 1},
-            {"id": "memory-other", "owner": "bob", "text": "private", "timestamp": 1}]
-    monkeypatch.setattr(ai_interaction, "_memory_manager", SimpleNamespace(load=lambda owner: rows))
+    memories = memory_store.memories
+    memories.add_many([{"id": "memory-one", "text": "secret"}], owner="alice")
+    memories.add_many([{"id": "memory-other", "text": "private"}], owner="bob")
+    monkeypatch.setattr(ai_interaction, "_memory_manager", memories)
     bound = resolve_owned_operation(ExactOperation.normalize("manage_memory", "edit\nmemory-o\nreplacement"), owner="alice", thread_id="s")
     assert bound.resources[0].record_id == "memory-one"
     assert bound.execution_input == "edit\nmemory-one\nreplacement"
     assert "secret" not in json.dumps(bound.to_dict())
-    rows[0]["text"] = "changed in same second"
+    bound.validate()
+    memories.increment_uses(["memory-one"])
+    bound.validate()
+    memories.edit("memory-one", owner="alice", text="changed in same second")
     with pytest.raises(ResourceIdentityError):
         bound.validate()
 

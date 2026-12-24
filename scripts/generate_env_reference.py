@@ -836,6 +836,11 @@ VARIABLE_NOTES: dict[str, tuple[str, str, str]] = {
         "Testing, capture and development tooling", INTERNAL,
         "PostgreSQL connection URL for running concurrent database tests against a live PostgreSQL instance.",
     ),
+    "ODYSSEUS_TEST_CHROMA_PORT": (
+        "Testing, capture and development tooling", INTERNAL,
+        "Port of a local ChromaDB server that the memory index tests use instead "
+        "of their stand-in. They delete every collection on it.",
+    ),
     "ODYSSEUS_SKIP_RUN_HINT": (
         "Testing, capture and development tooling", INTERNAL,
         "Any non-empty value suppresses the `start the server with` hint at the end "

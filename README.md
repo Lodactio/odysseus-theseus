@@ -162,6 +162,15 @@ Everything below is merged on `dev`. Upstream features are unchanged unless list
 - Fenced tool prompts now include directory listing, file discovery and content search when offered. The workspace status example uses a parseable empty object. Full fallback prompts respect disabled tools and current description overrides.
 - Selected runtime tools now show examples for TUI host commands, detached backend jobs and paged tool results. Background research summaries identify quick passes and cite supplied sources.
 
+**Memories in the database, with history** ([details](docs/memory-store.md))
+
+- Memories moved from `memory.json` into the main database at the first start. The file stays as a backup.
+- What tidying puts away or rewrites, and what an edit replaces, can be brought back from **Past** in the Memory window. Number and age of what is kept are settings.
+- Memory search finds your own memories however many closer ones other accounts have, and follows every edit, also one made by the agent or just before a crash. If the index is out of reach, that is reported instead of "no memories".
+- Renaming an account changes no memory. A new account with a deleted account's name gets none of its memories. An administrator can assign memories whose account is unknown.
+- Sorting calendar events with a model now uses your saved memories.
+- A slow embedding server no longer holds up other pages while memories are saved.
+
 **Memory, skills and teacher escalation** ([prompt inventory](docs/theseus/research/2026-12-20-agent-prompts.md))
 
 - Empty or malformed persona updates leave saved notes intact. Memory edits use owner-scoped IDs, and cleanup checks for intervening edits before saving.
@@ -231,7 +240,7 @@ Everything below is merged on `dev`. Upstream features are unchanged unless list
 - Schema migrations record into `schema_migrations` (`core/migrations.py`) and keep pre-migration `.pre-migration-*.bak` backups (`db_migration_backups_keep`).
 
 **Account deletion** ([recovery guide](docs/account-deletion-recovery.md))
-- Deleting an account also removes its library uploads and indexed passages, skills, memory vectors, extracted mail attachments and per-account state files. Research and extraction still running for it can no longer save results.
+- Deleting an account also removes its library uploads and indexed passages, skills, memories with their history and search entries, extracted mail attachments and per-account state files. Research and extraction still running for it can no longer save results.
 - Creating or renaming an account to an unused name first removes any data still stored under that name.
 - Every account has a permanent ID that a rename keeps and a new account with the same name does not get. It is stored in `data/auth.json`, so back that file up with the database.
 - Each account's library uploads are in a folder named by that ID. Accounts with similar names ("josé" and "jose", or any two names without Latin letters) used to share one, so managing one account could remove files of the other. Existing files are moved once at startup ([details](docs/library-folders.md)).

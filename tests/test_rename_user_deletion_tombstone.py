@@ -57,7 +57,7 @@ def env(tmp_path, monkeypatch):
     prefs._save = lambda data: None
     monkeypatch.setitem(sys.modules, "routes.prefs_routes", prefs)
     monkeypatch.setattr(ar, "DEEP_RESEARCH_DIR", str(tmp_path / "deep_research"))
-    monkeypatch.setattr(ar, "MEMORY_FILE", str(tmp_path / "memory.json"))
+    monkeypatch.setattr("src.constants.MEMORY_FILE", str(tmp_path / "memory.json"))
     monkeypatch.setattr(ar, "SKILLS_DIR", str(tmp_path / "skills"))
 
     with disposable_database(tmp_path) as factory:

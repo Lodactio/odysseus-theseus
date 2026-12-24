@@ -14,6 +14,7 @@ from src.context.types import ItemRef, Reason, SourceReport, SourceState
 from src.context.wire import digest
 from src.search import comprehensive_web_search, fetch_webpage_content
 from src.prompt_security import UNTRUSTED_CONTEXT_POLICY, untrusted_context_message
+from src.memory import MemoryStoreUnreadable, memory_version
 from src.skill_catalog import format_skill_catalog, skill_context_message
 from src.text_helpers import strip_think
 from src.constants import MEMORY_RECALL_COUNT
@@ -198,10 +199,23 @@ class MemoryUse:
     found: List[FoundItem] = field(default_factory=list)
     # Each report with its search query, which is empty when there is none.
     sources: List[Tuple[SourceReport, str]] = field(default_factory=list)
+    # Set when the memory index could not be searched, so only words were used.
+    index_failed: bool = False
 
     def add_found(self, kind: str, item_id: Any, text: str, *, part: str = "", **details: Any) -> None:
         self.found.append(FoundItem(
             ItemRef(kind, str(item_id or ""), digest(text), part), text, reason=Reason.RELEVANT, **details))
+
+    def add_memory(self, memory: Dict[str, Any], type_: str, label: str) -> None:
+        category = memory.get("category", "fact")
+        self.memories.append({"text": memory["text"], "category": category, "type": type_})
+        if memory.get("id"):
+            self.ids.append(memory["id"])
+        ref = ItemRef("memory", memory.get("id") or "", memory_version(memory["text"], category),
+                      revision=str(memory.get("revision") or ""))
+        self.found.append(FoundItem(
+            ref, memory["text"], reason=Reason.RELEVANT, source="saved memory", label=label,
+            method="words" if self.index_failed else "words and vectors"))
 
     def searched(self, name: str, *, state: SourceState, query: str = "", **details: Any) -> None:
         self.sources.append((SourceReport(name, state, **details), query))
@@ -237,7 +251,8 @@ class ChatProcessor:
             "address",
         ))
 
-    def _select_pinned_memories(self, message: str, pinned: list, limit: Optional[int] = None) -> list:
+    def _select_pinned_memories(self, message: str, pinned: list, limit: Optional[int] = None, *,
+                                owner: Optional[str] = None, use: Optional[MemoryUse] = None) -> list:
         """Keep pinned memories high-priority without injecting all of them.
 
         Pinned used to mean "always send every pinned memory to the model".
@@ -265,7 +280,7 @@ class ChatProcessor:
         contextual = self._hybrid_retrieve(
             message,
             contextual_candidates,
-            k=remaining_slots,
+            k=remaining_slots, owner=owner, use=use,
         ) if remaining_slots else []
 
         selected = []
@@ -290,8 +305,9 @@ class ChatProcessor:
             text,
         ))
 
-    def _hybrid_retrieve(self, message: str, mem_entries: list, k: int = _HYBRID_RETRIEVE_DEFAULT_K) -> list:
-        """Retrieve memories relevant to the message.
+    def _hybrid_retrieve(self, message: str, mem_entries: list, k: int = _HYBRID_RETRIEVE_DEFAULT_K, *,
+                         owner: Optional[str] = None, use: Optional[MemoryUse] = None) -> list:
+        """Retrieve memories relevant to the message, among ``mem_entries`` of ``owner``.
 
         Uses BM25-style keyword scoring + optional vector similarity.
         Recency is a tiebreaker only, never the primary signal.
@@ -338,15 +354,19 @@ class ChatProcessor:
             return score
 
         # ── Score all candidates ──
-        has_vector = self.memory_vector and self.memory_vector.healthy
         vector_scores = {}
-
+        has_vector = bool(self.memory_vector and self.memory_vector.healthy)
         if has_vector:
-            results = self.memory_vector.search(message, k=min(k * 3, 20))
-            mem_by_id = {m["id"]: m for m in mem_entries}
-            for r in results:
-                if r["memory_id"] in mem_by_id:
+            try:
+                # More than k, because the words count too. The index looks only
+                # among these entries, so others' never take their place.
+                for r in self.memory_vector.search(message, k * 3, owner, only=set(mem_token_cache)):
                     vector_scores[r["memory_id"]] = max(r["score"], 0.0)
+            except Exception as e:
+                logger.warning("Memories are only searched by words: %s", e)
+                has_vector = False
+                if use is not None:
+                    use.index_failed = True
 
         scored = []
         for mem in mem_entries:
@@ -396,8 +416,7 @@ class ChatProcessor:
         return [mem for _, mem in scored[:k]]
 
     def count_memory_use(self, memory_ids: List[str]) -> None:
-        """Bump the usage counters. Rewrites the memory store without a lock, so
-        call it on the event loop, like the other writers."""
+        """Bump the usage counters. Can wait for the database, so not on the event loop."""
         if memory_ids and hasattr(self.memory_manager, "increment_uses"):
             try:
                 self.memory_manager.increment_uses(memory_ids)
@@ -426,7 +445,7 @@ class ChatProcessor:
         Blocking: it can wait for a model, a search engine, linked pages and
         the embedding server, so async callers run it in a thread. They pass
         ``memory_use`` to learn what this call found and injected, and then
-        call ``count_memory_use`` back on the event loop.
+        call ``count_memory_use`` itself.
 
         Returns:
             Tuple of (preface messages, rag_sources list)
@@ -475,16 +494,20 @@ class ChatProcessor:
         memory_use = MemoryUse() if memory_use is None else memory_use
         used = self._last_used_memories = memory_use.memories
         if use_memory and not self._is_memory_management_request(message):
-            mem_entries = self.memory_manager.load(owner=owner)
+            try:
+                mem_entries = self.memory_manager.load(owner=owner)
+                store_failed = False
+            except MemoryStoreUnreadable as e:
+                logger.error("Answering without memories: %s", e)
+                mem_entries, store_failed = [], True
             memory_limit = memory_recall_count(owner)
 
             pinned = [m for m in mem_entries if m.get("pinned")]
             extended = [m for m in mem_entries if not m.get("pinned")]
 
-            _used_ids = memory_use.ids
-            has_vectors = bool(self.memory_vector and self.memory_vector.healthy)
-            memory_method = "words and vectors" if has_vectors else "words"
-            selected_pinned = self._select_pinned_memories(message, pinned, memory_limit)
+            memory_use.index_failed = not (self.memory_vector and self.memory_vector.healthy)
+            selected_pinned = self._select_pinned_memories(
+                message, pinned, memory_limit, owner=owner, use=memory_use)
             if selected_pinned:
                 pinned_text = "\n- ".join([m["text"] for m in selected_pinned])
                 preface.append(untrusted_context_message(
@@ -495,16 +518,12 @@ class ChatProcessor:
                     ),
                 ))
                 for m in selected_pinned:
-                    used.append({"text": m["text"], "category": m.get("category", "fact"), "type": "pinned"})
-                    if m.get("id"):
-                        _used_ids.append(m["id"])
-                    memory_use.add_found(
-                        "memory", m.get("id"), m["text"], source="saved memory",
-                        label="saved memory: pinned context", method=memory_method)
+                    memory_use.add_memory(m, "pinned", "saved memory: pinned context")
 
             remaining_memory_slots = max(memory_limit - len(used), 0)
             if extended and remaining_memory_slots:
-                relevant = self._hybrid_retrieve(message, extended, k=remaining_memory_slots)
+                relevant = self._hybrid_retrieve(
+                    message, extended, k=remaining_memory_slots, owner=owner, use=memory_use)
                 if relevant:
                     ext_text = "\n".join([f"- {m['text']}" for m in relevant])
                     preface.append(untrusted_context_message(
@@ -515,24 +534,17 @@ class ChatProcessor:
                         ),
                     ))
                     for m in relevant:
-                        used.append({"text": m["text"], "category": m.get("category", "fact"), "type": "recalled"})
-                        if m.get("id"):
-                            _used_ids.append(m["id"])
-                        memory_use.add_found(
-                            "memory", m.get("id"), m["text"], source="saved memory",
-                            label="saved memory: retrieved context", method=memory_method)
+                        memory_use.add_memory(m, "recalled", "saved memory: retrieved context")
 
-            # The vector search returns nothing when it fails, so finding
-            # nothing doesn't show whether it worked.
             memory_use.searched(
-                "saved memory", method=memory_method, used=len(used),
-                state=(SourceState.DEGRADED if self.memory_vector and not has_vectors
-                       else SourceState.UNKNOWN if has_vectors and not used
+                "saved memory", method="words" if memory_use.index_failed else "words and vectors", used=len(used),
+                state=(SourceState.UNAVAILABLE if store_failed
+                       else SourceState.DEGRADED if self.memory_vector and memory_use.index_failed
                        else SourceState.SEARCHED))
 
             # Bump usage counters for the memories that were actually injected.
             if count_here:
-                self.count_memory_use(_used_ids)
+                self.count_memory_use(memory_use.ids)
 
             # (skills index injection moved out — see below; only fires in
             # agent mode so chat mode and incognito stay clean.)

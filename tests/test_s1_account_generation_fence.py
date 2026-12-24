@@ -48,7 +48,7 @@ def env(tmp_path, monkeypatch):
     email_helpers._init_scheduled_db()
     monkeypatch.setattr("routes.prefs_routes.PREFS_FILE", str(tmp_path / "prefs.json"))
     monkeypatch.setattr("routes.auth_routes.DEEP_RESEARCH_DIR", str(tmp_path / "deep_research"))
-    monkeypatch.setattr("routes.auth_routes.MEMORY_FILE", str(tmp_path / "memory.json"))
+    monkeypatch.setattr("src.constants.MEMORY_FILE", str(tmp_path / "memory.json"))
     env.scheduled = scheduled
     return env
 

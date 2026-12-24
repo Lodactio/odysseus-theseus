@@ -335,12 +335,10 @@ def _seed_fixtures(owner: str, marker: str, domain: str, session_id: str | None 
     finally:
         db.close()
     if domain == "memory":
-        from services.memory.memory import MemoryManager
-        manager = MemoryManager(str(ROOT / "data"))
-        entries = manager.load_all()
-        if not any(str(e.get("text")) == f"audit marker {marker}" for e in entries if isinstance(e, dict)):
-            entries.append(manager.add_entry(f"audit marker {marker}", source="domain-audit", category="fact", owner=owner))
-            manager.save(entries)
+        from src.memory import MemoryManager
+        manager = MemoryManager()
+        if not any(e["text"] == f"audit marker {marker}" for e in manager.load(owner)):
+            manager.add(f"audit marker {marker}", source="domain-audit", owner=owner)
     if domain == "skills":
         from services.memory.skills import SkillsManager
         manager = SkillsManager(ROOT / "data")
@@ -366,9 +364,11 @@ def _cleanup_fixtures(owner: str, marker: str, domain: str) -> None:
     finally:
         db.close()
     if domain == "memory":
-        from services.memory.memory import MemoryManager
-        manager = MemoryManager(str(ROOT / "data"))
-        manager.save([e for e in manager.load_all() if not (isinstance(e, dict) and marker in str(e.get("text", "")))])
+        from src.memory import MemoryManager
+        manager = MemoryManager()
+        for entry in manager.load(owner):
+            if marker in entry["text"]:
+                manager.delete(entry["id"], owner=owner)
     if domain == "skills":
         from services.memory.skills import SkillsManager
         SkillsManager(ROOT / "data").delete_skill(f"audit-fixture-{marker}", owner=owner)

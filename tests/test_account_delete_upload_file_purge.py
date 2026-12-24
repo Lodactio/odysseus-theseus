@@ -217,7 +217,7 @@ def _make_db(tmp_path: Path, monkeypatch):
     monkeypatch.setattr("routes.upload_routes.SessionLocal", factory)
     monkeypatch.setattr("routes.prefs_routes.PREFS_FILE", str(tmp_path / "prefs.json"))
     monkeypatch.setattr("routes.auth_routes.DEEP_RESEARCH_DIR", str(tmp_path / "deep_research"))
-    monkeypatch.setattr("routes.auth_routes.MEMORY_FILE", str(tmp_path / "memory.json"))
+    monkeypatch.setattr("src.constants.MEMORY_FILE", str(tmp_path / "memory.json"))
     monkeypatch.setattr("routes.email.email_helpers.SCHEDULED_DB", str(tmp_path / "scheduled.db"))
     return factory
 

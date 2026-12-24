@@ -6,8 +6,8 @@ from datetime import datetime
 
 from fastapi import APIRouter, HTTPException, Request, Response
 from core.middleware import require_admin
-from services.memory import MemoryStoreUnreadable
 from services.memory.skill_format import DEFAULT_SKILL_CONFIDENCE
+from src.memory import MemoryOwnerUnknown, MemoryStoreUnreadable
 from src.auth_helpers import get_current_user
 from src.settings import load_settings, save_settings, load_features, save_features
 
@@ -121,34 +121,22 @@ def setup_backup_routes(memory_manager, preset_manager, skills_manager) -> APIRo
 
         # ── Memories ──
         if "memories" in body and isinstance(body["memories"], list):
-            # Strict load: importing on top of an unreadable store would write
-            # only the incoming rows back and drop everything already saved.
             try:
-                existing = memory_manager.load_all_for_update()
-            except MemoryStoreUnreadable as e:
+                # Dedup against what this user can see, never against others'.
+                existing_texts = {e["text"].strip().lower() for e in memory_manager.load(owner=user)}
+                new = []
+                for mem in body["memories"]:
+                    if not isinstance(mem, dict) or not isinstance(mem.get("text"), str):
+                        continue
+                    text = mem["text"].strip().lower()
+                    if text and text not in existing_texts:
+                        existing_texts.add(text)
+                        new.append(mem)
+                memory_manager.add_many(new, owner=user, learned=False)
+            except (MemoryStoreUnreadable, MemoryOwnerUnknown) as e:
                 logger.error("Refusing to import memories: %s", e)
-                raise HTTPException(
-                    503, "Memory store is temporarily unreadable — nothing was imported."
-                )
-            # Dedup against THIS user's own memories only. Using every tenant's
-            # rows (load_all) meant a memory whose text matched any other
-            # user's was silently skipped, so the importing user lost their own
-            # data. The full store is still saved back below.
-            existing_texts = {e.get("text", "").strip().lower()
-                              for e in existing if e.get("owner") == user}
-            added = 0
-            for mem in body["memories"]:
-                if not isinstance(mem, dict) or not mem.get("text"):
-                    continue
-                if mem["text"].strip().lower() in existing_texts:
-                    continue  # skip duplicates
-                # Assign owner when auth is enabled
-                if user and not mem.get("owner"):
-                    mem["owner"] = user
-                existing.append(mem)
-                existing_texts.add(mem["text"].strip().lower())
-                added += 1
-            memory_manager.save(existing)
+                raise HTTPException(503, "The memory store is not available. Nothing was imported.") from e
+            added = len(new)
             imported.append(f"{added} memories")
 
         # ── Skills ──

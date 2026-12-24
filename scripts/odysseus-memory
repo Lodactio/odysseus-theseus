@@ -2,57 +2,50 @@
 """odysseus-memory — shell wrapper for the AI memory store.
 
 The chat assistant accumulates durable facts about the user (name,
-projects, preferences, contacts) into `data/memory.json`. This CLI
-lets you inspect, search, and prune them from the shell.
+projects, preferences, contacts). This CLI lets you inspect, search, and
+prune them from the shell. It uses the same store as the web UI
+(src/memory.py) and sees everyone's memories.
 
     odysseus-memory list                          # all entries (paged)
     odysseus-memory list --category preference
     odysseus-memory search "tokyo"                # substring match
     odysseus-memory show MEMORY_ID
-    odysseus-memory add "User lives in Tokyo" --category fact
-    odysseus-memory delete MEMORY_ID
+    odysseus-memory add "User lives in Tokyo" --category fact --owner ann
+    odysseus-memory delete MEMORY_ID              # with its history
     odysseus-memory categories                    # counts per category
-
-Reads/writes the same `data/memory.json` the web UI uses via the
-`MemoryManager` helper. Atomic — the manager handles the temp-file
-swap so partial writes can't corrupt the file.
+    odysseus-memory unassigned                    # memories no account has
+    odysseus-memory assign OLD_NAME USERNAME      # give those to an account
 """
 
 from __future__ import annotations
+import os
 import sys
-import os, sys
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "_lib"))
-from cli import quiet_logs, emit, fail, common_parser, run, REPO_ROOT as _REPO_ROOT
+from cli import quiet_logs, emit, fail, common_parser, run
 quiet_logs()
 
-import argparse, json, logging, os, sys
-from pathlib import Path
+import argparse
 
 try:
-    from services.memory.memory import MemoryManager
+    from src.memory import EVERYONE, MemoryManager, MemoryOwnerUnknown
     quiet_logs()
 except ModuleNotFoundError as e:
     sys.stderr.write(f"error: {e}\nhint: run from repo root with venv active.\n")
     sys.exit(2)
 
 
-_DATA_DIR = str(_REPO_ROOT / "data")
 _mgr: MemoryManager | None = None
 
 
 def _manager() -> MemoryManager:
     global _mgr
     if _mgr is None:
-        _mgr = MemoryManager(_DATA_DIR)
+        _mgr = MemoryManager()
     return _mgr
 
 
-def _memory_entries(entries):
-    return [e for e in entries or [] if isinstance(e, dict)]
-
-
 def cmd_list(args):
-    entries = _memory_entries(_manager().load_all())
+    entries = _manager().load_all()
     if args.category:
         entries = [e for e in entries if (e.get("category") or "fact") == args.category]
     if args.source:
@@ -66,49 +59,52 @@ def cmd_list(args):
 
 def cmd_search(args):
     q = args.query.lower()
-    entries = _memory_entries(_manager().load_all())
+    entries = _manager().load_all()
     matches = [e for e in entries if q in (e.get("text") or "").lower()]
     matches = sorted(matches, key=lambda e: e.get("timestamp", 0), reverse=True)
     emit(matches[: args.limit], args)
 
 
 def cmd_show(args):
-    for e in _memory_entries(_manager().load_all()):
-        if e.get("id") == args.id:
-            emit(e, args)
-            return
-    fail(f"no memory with id {args.id!r}")
-
-
-def cmd_add(args):
-    entry = _manager().add_entry(
-        args.text,
-        source="cli",
-        category=args.category,
-        owner=args.owner,
-    )
-    # add_entry doesn't save by default — the call in chat does it
-    # after dedup checks. Persist here so a one-shot CLI add sticks.
-    all_entries = _manager().load_all()
-    if not any(isinstance(e, dict) and e.get("id") == entry.get("id") for e in all_entries):
-        all_entries.append(entry)
-        _manager().save(all_entries)
+    entry = _manager().get(args.id, EVERYONE)
+    if entry is None:
+        fail(f"no memory with id {args.id!r}")
     emit(entry, args)
 
 
+def cmd_add(args):
+    if _manager().scope(args.owner).nothing and not args.owner:
+        fail("say whose memory it is with --owner USERNAME")
+    try:
+        emit(_manager().add(args.text, source="cli", category=args.category, owner=args.owner), args)
+    except (MemoryOwnerUnknown, ValueError) as e:
+        fail(str(e))
+
+
 def cmd_delete(args):
-    entries = _memory_entries(_manager().load_all())
-    target = next((e for e in entries if e.get("id") == args.id), None)
-    if not target:
+    target = _manager().delete(args.id, owner=EVERYONE)
+    if target is None:
         fail(f"no memory with id {args.id!r}")
-    remaining = [e for e in entries if e.get("id") != args.id]
-    _manager().save(remaining)
     emit({"ok": True, "deleted": target}, args)
+
+
+def cmd_unassigned(args):
+    emit([{"name": name, "count": count} for name, count in _manager().unassigned()], args)
+
+
+def cmd_assign(args):
+    try:
+        count = _manager().assign(args.name, args.username)
+    except (MemoryOwnerUnknown, ValueError) as e:
+        fail(str(e))
+    if not count:
+        fail(f"no unassigned memories under the name {args.name!r}")
+    emit({"ok": True, "assigned": count}, args)
 
 
 def cmd_categories(args):
     counts: dict[str, int] = {}
-    for e in _memory_entries(_manager().load_all()):
+    for e in _manager().load_all():
         cat = e.get("category") or "fact"
         counts[cat] = counts.get(cat, 0) + 1
     rows = sorted(counts.items(), key=lambda kv: -kv[1])
@@ -149,6 +145,14 @@ def _build_parser():
 
     pc = sub.add_parser("categories", parents=[common])
     pc.set_defaults(func=cmd_categories)
+
+    pu = sub.add_parser("unassigned", parents=[common], help="memories that no account has, by the name they were saved under")
+    pu.set_defaults(func=cmd_unassigned)
+
+    pg = sub.add_parser("assign", parents=[common], help="give unassigned memories to an account")
+    pg.add_argument("name", help='a name from "unassigned"; "" for those without a name')
+    pg.add_argument("username")
+    pg.set_defaults(func=cmd_assign)
 
     return p
 

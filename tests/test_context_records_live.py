@@ -4,6 +4,7 @@ import json
 
 import pytest
 
+from src.memory import memory_version
 from tests.helpers.live_app import LiveApp
 from tests.helpers.model_server import ModelServer, openai_answer
 
@@ -130,7 +131,8 @@ def test_recalled_memory_is_recorded_by_id(client, server):
 
     [record] = _records(client, session)
     [item] = [item for item in record["manifest"]["items"] if item["ref"]["kind"] == "memory"]
-    assert item["ref"]["id"] and item["ref"]["version"] == _sha("I prefer quiet museums in Lisbon.")
+    assert item["ref"]["id"] and item["ref"]["version"] == memory_version(
+        "I prefer quiet museums in Lisbon.", "fact")
     assert (item["reason"], item["level"]) == ("relevant", "full")
     [source] = [s for s in record["trace"]["sources"] if s["name"] == "saved memory"]
     assert source["used"] == 1

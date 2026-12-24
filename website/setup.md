@@ -787,8 +787,8 @@ website/   landing page (index.html) + preview clips
 ```
 
 ## Data
-All user data lives in `data/` (gitignored): `app.db` (sessions, messages, documents),
-`memory.json`, `presets.json`, `uploads/`, `personal_docs/`, `chroma/`, `settings.json`.
+All user data lives in `data/` (gitignored): `app.db` (sessions, messages, documents, memories),
+`auth.json` (accounts), `presets.json`, `uploads/`, `personal_docs/`, `chroma/`, `settings.json`.
 
 To back up or restore everything in `data/`, see the
 [Backup & Restore guide](backup-restore.md).

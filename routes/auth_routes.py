@@ -26,7 +26,7 @@ from src.email_limits import RANGES as EMAIL_LIMIT_RANGES
 from src.mail import interface as mail
 from src.mail.contract import app_caller
 from src.mail_workers import WORKER_THREADS_RANGE as MAIL_WORKER_THREADS_RANGE
-from src.constants import DEEP_RESEARCH_DIR, MEMORY_FILE, PASSWORD_MIN_LENGTH, SKILLS_DIR
+from src.constants import DEEP_RESEARCH_DIR, PASSWORD_MIN_LENGTH, SKILLS_DIR
 from src.auth_helpers import _auth_disabled, is_delegated_credential
 from src.rate_limiter import RateLimiter, extract_client_ip
 from src.settings_scrub import project_user_settings, scrub_settings
@@ -399,8 +399,9 @@ def _purge_owned_user_data_non_sql(
         failed_stages.append("deep_research")
 
     try:
-        from src.memory import purge_owner_memories
-        purge_owner_memories(MEMORY_FILE, target_owner)
+        from src.memory import MemoryManager
+        account_id = next((a.id for a in accounts if a.username == target_owner), "")
+        MemoryManager().purge_account(target_owner, account_id)
     except Exception as exc:
         logger.error("Failed to purge memory entries for deleted user %s: %s", target_owner, exc)
         failed_stages.append("memory")
@@ -1012,24 +1013,6 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
                         logger.warning("Failed to update research owner in %s: %s", p.name, err)
         except Exception as e:
             logger.warning("Failed to rename research owner references %s -> %s: %s", old_username, new_username, e)
-
-        # memory.json: a flat JSON array where each entry carries an `owner`
-        # field. memory_manager.load(owner=user) filters on it, so stale
-        # entries disappear from the memory panel.
-        try:
-            if os.path.isfile(MEMORY_FILE):
-                with open(MEMORY_FILE, encoding="utf-8") as fh:
-                    entries = json.loads(fh.read())
-                if isinstance(entries, list):
-                    changed = False
-                    for entry in entries:
-                        if isinstance(entry, dict) and str(entry.get("owner", "")).strip().lower() == old_username:
-                            entry["owner"] = new_username
-                            changed = True
-                    if changed:
-                        atomic_write_json(MEMORY_FILE, entries)
-        except Exception as e:
-            logger.warning("Failed to rename memory.json owner references %s -> %s: %s", old_username, new_username, e)
 
         # uploads.json: upload rows use owner metadata for access checks and
         # owner-prefixed index keys for dedupe. Rename both so attachments keep

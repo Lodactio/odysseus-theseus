@@ -1,16 +1,16 @@
 """Backup import must dedup memories against the importing user only.
 
-import_data deduped incoming memories against memory_manager.load_all()
-(every tenant\'s rows), so a memory whose text matched ANY other user\'s
-memory was silently skipped - the importing user lost their own data. The
-dedup must be scoped to the caller\'s own memories. The full multi-tenant
-store is still saved back.
+Comparing with every account's memories silently skipped one whose text matched
+another user's, so the importing user lost their own data.
 """
 import asyncio
-from types import SimpleNamespace
 from unittest.mock import MagicMock
 
+import pytest
+from fastapi import HTTPException
+
 import routes.backup_routes as br
+from src.memory import MemoryStoreUnreadable
 
 
 class _Req:
@@ -21,43 +21,46 @@ class _Req:
         return self._body
 
 
-def _setup(monkeypatch, store, user="alice"):
+def _import(monkeypatch, memories, body, user="alice"):
     monkeypatch.setattr(br, "require_admin", lambda request: None)
     monkeypatch.setattr(br, "get_current_user", lambda request: user)
-
-    mem = MagicMock()
-    mem.load_all.return_value = list(store)
-    # import_data reads through the strict loader so a store it cannot read is
-    # never overwritten (#5673); the double has to offer the same entry point.
-    mem.load_all_for_update.return_value = list(store)
-    saved = {}
-    mem.save.side_effect = lambda entries: saved.__setitem__("entries", entries)
-
     skills = MagicMock()
     skills.load_all.return_value = []
-    router = br.setup_backup_routes(mem, MagicMock(), skills)
-    endpoint = None
-    for r in router.routes:
-        if r.path == "/api/import" and "POST" in getattr(r, "methods", set()):
-            endpoint = r.endpoint
-    assert endpoint is not None
-    return endpoint, saved
+    router = br.setup_backup_routes(memories, MagicMock(), skills)
+    endpoint = next(r.endpoint for r in router.routes if r.path == "/api/import" and "POST" in r.methods)
+    return asyncio.run(endpoint(_Req(body)))
 
 
-def test_user_can_import_memory_matching_another_users_text(monkeypatch):
-    # bob already has "buy milk"; alice imports her own "Buy Milk".
-    endpoint, saved = _setup(monkeypatch, [{"text": "buy milk", "owner": "bob"}])
-    body = {"memories": [{"text": "Buy Milk"}]}
-    asyncio.run(endpoint(_Req(body)))
-    texts_by_owner = {(e.get("owner"), e.get("text")) for e in saved["entries"]}
-    assert ("alice", "Buy Milk") in texts_by_owner  # not dropped as a "duplicate"
-    assert ("bob", "buy milk") in texts_by_owner     # other tenant preserved
+def _texts(store, owner):
+    return [entry["text"] for entry in store.memories.load(owner)]
 
 
-def test_users_own_duplicate_is_still_skipped(monkeypatch):
-    endpoint, saved = _setup(monkeypatch, [{"text": "buy milk", "owner": "alice"}])
-    body = {"memories": [{"text": "Buy Milk"}]}
-    asyncio.run(endpoint(_Req(body)))
-    alice_milk = [e for e in saved["entries"]
-                  if e.get("owner") == "alice" and e.get("text", "").lower() == "buy milk"]
-    assert len(alice_milk) == 1  # the real duplicate is still deduped
+def test_user_can_import_memory_matching_another_users_text(memory_store, monkeypatch):
+    memory_store.memories.add("buy milk", owner="bob")
+    _import(monkeypatch, memory_store.memories, {"memories": [{"text": "Buy Milk"}, "bad", {"text": 5}, {"text": " "}]})
+    assert _texts(memory_store, "alice") == ["Buy Milk"]
+    assert _texts(memory_store, "bob") == ["buy milk"]
+
+
+def test_users_own_duplicate_is_still_skipped(memory_store, monkeypatch):
+    memory_store.memories.add("buy milk", owner="alice")
+    _import(monkeypatch, memory_store.memories, {"memories": [{"text": "Buy Milk"}, {"text": "New"}, {"text": "new"}]})
+    assert _texts(memory_store, "alice") == ["buy milk", "New"]
+
+
+def test_an_imported_memory_belongs_to_whoever_imports_it(memory_store, monkeypatch):
+    """An export from another install names its accounts, which mean nothing here."""
+    _import(monkeypatch, memory_store.memories, {"memories": [
+        {"id": "m1", "text": "from elsewhere", "owner": "bob", "uses": 3, "pinned": True, "timestamp": 1700000000}]})
+    entry, = memory_store.memories.load("alice")
+    assert (entry["id"], entry["uses"], entry["pinned"], entry["timestamp"]) == ("m1", 3, True, 1700000000)
+    assert _texts(memory_store, "bob") == []
+
+
+def test_an_unavailable_store_is_said_and_not_written(monkeypatch):
+    memories = MagicMock()
+    memories.load.side_effect = MemoryStoreUnreadable("locked")
+    with pytest.raises(HTTPException) as error:
+        _import(monkeypatch, memories, {"memories": [{"text": "x"}]})
+    assert error.value.status_code == 503
+    memories.add_many.assert_not_called()

@@ -203,13 +203,12 @@ def _memory_record(identifier, owner, thread, *, prefix=False):
     from src.ai_interaction import _memory_manager
     if _memory_manager is None:
         raise ResourceIdentityError("Memory store is unavailable")
-    rows = [row for row in _memory_manager.load(owner=owner) if isinstance(row, dict)
-            and row.get("owner") == owner and isinstance(row.get("id"), str)
-            and (row["id"].startswith(identifier) if prefix else row["id"] == identifier)]
-    if len(rows) != 1 or not identifier or rows[0].get("timestamp") is None or rows[0]["id"] in {"", "*"}:
+    rows = [row for row in _memory_manager.load(owner=owner) if (row["id"].startswith(identifier) if prefix else row["id"] == identifier)]
+    if len(rows) != 1 or not identifier or rows[0]["id"] in {"", "*"}:
         raise ResourceIdentityError("Memory selector is missing or ambiguous")
     from src.agent_runtime.remote_resources import configuration_incarnation
-    row = rows[0]
+    # Being used in a chat meanwhile is not a change.
+    row = {key: value for key, value in rows[0].items() if key != "uses"}
     # A same-second edit still changes the private revision without serializing content.
     revision = configuration_incarnation(json.dumps(row, sort_keys=True, allow_nan=False))
     return OwnedResource("memory", owner, thread, "memory", row["id"], revision)

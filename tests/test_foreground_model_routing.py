@@ -2224,7 +2224,7 @@ def test_startup_pref_migration_does_not_transfer_flat_fallback_consent(
     }), encoding="utf-8")
     monkeypatch.setattr(database, "DATABASE_URL", f"sqlite:///{database_file}")
     monkeypatch.setattr(database, "AUTH_FILE", str(tmp_path / "auth.json"))
-    monkeypatch.setattr(database, "MEMORY_FILE", str(tmp_path / "memory.json"))
+    monkeypatch.setattr("src.constants.MEMORY_FILE", str(tmp_path / "memory.json"))
     monkeypatch.setattr(database, "USER_PREFS_FILE", str(prefs_file))
     monkeypatch.setattr(prefs_routes, "PREFS_FILE", str(prefs_file))
     monkeypatch.setattr(
