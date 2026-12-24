@@ -95,9 +95,9 @@ class RecordStore:
         self._lock = threading.RLock()
         self._db: Optional[sqlite3.Connection] = None
         self._deleted_chats: set[str] = set()
-        # (old name, new name, when), for runs that began before a rename.
-        self._renames: list[tuple[str, str, float]] = []
-        self._deleted_owners: dict[str, float] = {}
+        # (name, new name or None when deleted, when), oldest first, for runs
+        # that began before the change.
+        self._owner_changes: list[tuple[str, Optional[str], float]] = []
 
     def _open(self) -> sqlite3.Connection:
         if self._db is None:
@@ -129,11 +129,11 @@ class RecordStore:
             if record.chat_id in self._deleted_chats:
                 return
             owner = _owner(record.owner)
-            for old, new, when in self._renames:
-                if owner == old and record.run_started_at < when:
-                    owner = new
-            if record.run_started_at < self._deleted_owners.get(owner, 0.0):
-                return
+            for name, new_name, when in self._owner_changes:
+                if owner == name and record.run_started_at < when:
+                    if new_name is None:
+                        return
+                    owner = new_name
             with self._open() as db:
                 db.execute(
                     "INSERT INTO context_records (id, owner, chat_id, run_id, sent_at, size,"
@@ -194,7 +194,7 @@ class RecordStore:
         if not _owner(owner):
             return
         with self._lock:
-            self._deleted_owners[_owner(owner)] = time.time()
+            self._owner_changes.append((_owner(owner), None, time.time()))
             if not self._exists():
                 return
             with self._open() as db:
@@ -206,7 +206,7 @@ class RecordStore:
         if not old or not new:
             return
         with self._lock:
-            self._renames.append((old, new, time.time()))
+            self._owner_changes.append((old, new, time.time()))
             if self._exists():
                 with self._open() as db:
                     db.execute("UPDATE context_records SET owner = ? WHERE owner = ?", (new, old))

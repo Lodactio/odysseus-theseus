@@ -11,6 +11,7 @@ import asyncio
 import json
 import logging
 import re
+import threading
 import time
 from pathlib import Path
 from typing import Optional, Dict
@@ -214,6 +215,9 @@ def _research_json_path(session_id: str) -> Optional[Path]:
 class ResearchHandler:
     """Handles research service operations with iterative deep research."""
 
+    # Orders saving a report against the purge of its owner's account.
+    _save_lock = threading.Lock()
+
     def __init__(self):
         self._legacy_engine = None
         self._active_tasks: Dict[str, dict] = {}
@@ -390,6 +394,29 @@ class ResearchHandler:
                 changed += 1
         return changed
 
+    def purge_owner(self, owner: str) -> int:
+        """Cancel and forget a deleted account's research.
+
+        ``owner`` is the normalized username. Called from a worker thread. Once
+        this returns, no report of these tasks can be saved any more.
+        """
+        with self._save_lock:
+            owned = [
+                (sid, entry) for sid, entry in list(self._active_tasks.items())
+                if isinstance(entry, dict) and str(entry.get("owner") or "").strip().lower() == owner
+            ]
+            for _sid, entry in owned:
+                entry["owner_deleted"] = True
+        for sid, entry in owned:
+            researcher = entry.get("researcher")
+            if researcher and entry.get("status") == RESEARCH_STATUS_RUNNING:
+                researcher.cancel()
+            task = entry.get("task")
+            if task is not None and not task.done():
+                task.get_loop().call_soon_threadsafe(task.cancel)
+            self._active_tasks.pop(sid, None)
+        return len(owned)
+
     def start_research(
         self,
         session_id: str,
@@ -464,7 +491,7 @@ class ResearchHandler:
             if _completed:
                 return
             _completed = True
-            if on_complete:
+            if on_complete and not entry.get("owner_deleted"):
                 on_complete(*args, **kwargs)
 
         async def _run():
@@ -915,7 +942,11 @@ class ResearchHandler:
                 # SECURITY: stamp owner so route handlers can filter by user.
                 "owner": entry.get("owner", ""),
             }
-            path.write_text(json.dumps(data), encoding="utf-8")
+            with self._save_lock:
+                if entry.get("owner_deleted"):
+                    logger.info("Research result dropped: its account was deleted")
+                    return
+                path.write_text(json.dumps(data), encoding="utf-8")
             logger.info(f"Research result saved to {path}")
             try:
                 from src.event_bus import fire_event

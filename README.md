@@ -230,6 +230,10 @@ Everything below is merged on `dev`. Upstream features are unchanged unless list
 - MCP tool results preserve `structuredContent`, resource links, embedded resource metadata and `_meta`.
 - Schema migrations record into `schema_migrations` (`core/migrations.py`) and keep pre-migration `.pre-migration-*.bak` backups (`db_migration_backups_keep`).
 
+**Account deletion** ([recovery guide](docs/account-deletion-recovery.md))
+- Deleting an account also removes its library uploads and indexed passages, skills, memory vectors, extracted mail attachments and per-account state files. Research and extraction still running for it can no longer save results.
+- Creating or renaming an account to an unused name first removes any data still stored under that name.
+
 **Contacts autocomplete for every user** ([#26](https://github.com/lodactio/odysseus-theseus/pull/26))
 - Compose autocomplete works for non-admin users and suggests the people each user has sent mail to, ranked by how well the name or address matches and then by how often and how recently they were mailed. One user's sent-to addresses are never shown to another. The shared address book is shown to admins, and to other users only when `contacts_shared_book_for_users` is on. Editing contacts and the CardDAV settings stay admin only.
 - CardDAV timeouts, the contacts cache lifetime and retry backoff, and the number of suggestions are settings.

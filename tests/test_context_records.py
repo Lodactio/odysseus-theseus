@@ -121,6 +121,14 @@ def test_records_follow_a_renamed_account(store):
     assert sorted(_ids(store, "lovelace")) == ["late", "r1"]
 
 
+def test_clearing_an_unused_name_before_a_rename_keeps_running_work(store):
+    before = time.time() - 1
+    store.forget_owner("lovelace")
+    store.rename_owner("ada", "lovelace")
+    store.save(_record("late", started=before))
+    assert _ids(store, "lovelace") == ["late"]
+
+
 # ── Keeping ──
 
 def test_old_records_go_and_details_go_first(store, settings):
