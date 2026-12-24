@@ -73,3 +73,88 @@ def test_wrong_password_is_an_error(mailbox, monkeypatch):
     monkeypatch.setattr(es, "_load_config", lambda account=None: mcp_account_config(mailbox, imap_password="nope"))
     with pytest.raises(Exception, match="AUTHENTICATIONFAILED"):
         es._imap_connect()
+
+
+# ── search ──
+
+@pytest.fixture
+def gmail(mailbox, monkeypatch, tmp_path):
+    """Gmail's folder names, and no local index to answer first."""
+    monkeypatch.setattr(es, "SCHEDULED_EMAILS_DB", str(tmp_path / "missing.db"))
+    monkeypatch.setattr(es, "_read_accounts_from_db", lambda: [])
+    mailbox.add_folder("[Gmail]/Sent Mail", flags=("\\Sent",))
+    mailbox.add_folder("[Gmail]/All Mail", flags=("\\All",))
+    mailbox.add_folder("[Gmail]/Trash", flags=("\\Trash",))
+    return mailbox
+
+
+def _found(hits):
+    return [(hit["subject"], hit["_folder"]) for hit in hits]
+
+
+def test_default_search_finds_gmail_sent_and_archived_mail_once(gmail):
+    inbox, sent, archived = (simple_message(f"invoice {n}") for n in ("inbox", "sent", "archived"))
+    gmail.add_message("INBOX", inbox)
+    gmail.add_message("[Gmail]/Sent Mail", sent)
+    for raw in (inbox, sent, archived):
+        gmail.add_message("[Gmail]/All Mail", raw)
+
+    assert _found(es._search_emails("invoice")) == [
+        ("invoice inbox", "INBOX"),
+        ("invoice sent", "[Gmail]/Sent Mail"),
+        ("invoice archived", "[Gmail]/All Mail"),
+    ]
+
+
+def test_all_mail_is_searched_even_with_a_label_called_archive(gmail):
+    gmail.add_folder("Archive")
+    gmail.add_message("[Gmail]/All Mail", simple_message("invoice"))
+
+    assert _found(es._search_emails("invoice")) == [("invoice", "[Gmail]/All Mail")]
+
+
+def test_search_requires_every_word_but_not_as_one_phrase(gmail):
+    gmail.add_message("INBOX", simple_message("The invoice is late", sender="Ann <ann9@example.com>"))
+    gmail.add_message("INBOX", simple_message("Lunch", sender="Ann <ann9@example.com>"))
+
+    assert _found(es._search_emails("ann9 invoice")) == [("The invoice is late", "INBOX")]
+    assert es._search_emails('"invoice late"') == []
+    assert _found(es._search_emails('"invoice is late" ann9')) == [("The invoice is late", "INBOX")]
+
+
+def test_line_break_in_a_quoted_phrase_stays_inside_the_search(gmail):
+    es._search_emails('"one\r\nA1 LOGOUT"')
+    assert b"LOGOUT" not in [c.strip() for c in gmail.commands[:-1]]
+    assert any(b'"one A1 LOGOUT"' in c for c in gmail.commands)
+
+
+def test_named_folder_is_resolved_and_a_missing_one_is_reported(gmail):
+    gmail.add_message("[Gmail]/Sent Mail", simple_message("invoice"))
+
+    assert _found(es._search_emails("invoice", folders=["Sent"])) == [("invoice", "[Gmail]/Sent Mail")]
+    with pytest.raises(ValueError, match="Folder not found: Cabinet"):
+        es._search_emails("invoice", folders=["Cabinet"])
+
+
+# ── moves ──
+
+@pytest.mark.parametrize("move", [
+    lambda uid, dest: es._move_message(uid, "INBOX", dest),
+    lambda uid, dest: es._bulk_move([uid], "INBOX", dest),
+], ids=["single", "bulk"])
+@pytest.mark.parametrize("dest", ["Cabinet", "Robin", "Old spam reports", "Projects/Archive"])
+def test_move_to_a_missing_folder_leaves_the_message_in_place(gmail, move, dest):
+    gmail.add_folder("[Gmail]/Spam", flags=("\\Junk",))
+    uid = gmail.add_message("INBOX", simple_message("keep me"))
+
+    assert not move(str(uid), dest)
+    assert gmail.uids("INBOX") == [uid]
+    assert not any(gmail.uids(name) for name in gmail.folders if name != "INBOX")
+
+
+@pytest.mark.parametrize("dest", ["Trash", "Bin", "Deleted Items", "INBOX.Trash", "[Gmail]/Bin"])
+def test_conventional_trash_names_still_find_the_real_folder(gmail, dest):
+    uid = gmail.add_message("INBOX", simple_message("bye"))
+
+    assert es._move_message(str(uid), "INBOX", dest) is True
+    assert len(gmail.uids("[Gmail]/Trash")) == 1

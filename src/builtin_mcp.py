@@ -175,6 +175,8 @@ _BUILTIN_SERVICE_ENV = {
         "SMTP_HOST", "SMTP_PORT", "SMTP_USER", "SMTP_PASSWORD",
         "SMTP_SECURITY", "SMTP_STARTTLS", "SMTP_SSL", "EMAIL_FROM",
         "ARCHIVE_FOLDER", "TRASH_FOLDER",
+        # Refreshing the access token of an account connected with Google sign-in.
+        "GOOGLE_OAUTH_CLIENT_ID", "GOOGLE_OAUTH_CLIENT_SECRET",
     ),
 }
 
