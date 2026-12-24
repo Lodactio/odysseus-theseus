@@ -217,6 +217,20 @@ Reader HTML snapshots use inert parsing/sanitization and sandbox/CSP constraints
 
 ## Current Gaps
 
+The mail defects below were found on 2026-12-24 at `6b2ff811`. Evidence is in the [KASE evaluation](../docs/theseus/validation/2026-12-24-mail-kase-evaluation.md). Remove each line in the pull request that fixes it.
+
+- On Python 3.14, which the Docker image uses, IMAP header and body fetches hang and lists come back empty ([#78](https://github.com/Lodactio/odysseus-theseus/issues/78)).
+- Single-message permanent delete and the COPY/STORE fallback use a mailbox-wide EXPUNGE, so other messages flagged `\Deleted` are removed too ([#79](https://github.com/Lodactio/odysseus-theseus/issues/79)).
+- A move to a missing folder can resolve to Trash by a substring of its name ([#80](https://github.com/Lodactio/odysseus-theseus/issues/80)).
+- MCP email has no Google OAuth support ([#81](https://github.com/Lodactio/odysseus-theseus/issues/81)), and its live search does not resolve Gmail's sent and archive folders or split query words ([#82](https://github.com/Lodactio/odysseus-theseus/issues/82)).
+- A failed list fetch is returned and cached as an empty result ([#83](https://github.com/Lodactio/odysseus-theseus/issues/83)).
+- Browser send does not pass the account owner to the private-address check ([#84](https://github.com/Lodactio/odysseus-theseus/issues/84)).
+- The sender filter fails on non-ASCII text ([#85](https://github.com/Lodactio/odysseus-theseus/issues/85)).
+- Sending does not invalidate the Sent list cache ([#86](https://github.com/Lodactio/odysseus-theseus/issues/86)).
+- Some mail limits and timeouts differ between duplicate definitions or are not settings ([#87](https://github.com/Lodactio/odysseus-theseus/issues/87)).
+
+Other gaps:
+
 - Owner-keyed cache policy still needs an explicit decision for thread boundaries, plus continued migration/query audits for every email side table.
 - CardDAV still needs redirect/proxy policy and broader route-level tests for URL validation, private-address blocking configuration, and same-origin href enforcement.
 - MCP email needs continued route-helper parity for attachment path containment,
