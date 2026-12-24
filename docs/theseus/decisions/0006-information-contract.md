@@ -1,7 +1,7 @@
 # 0006: Information contract: identity, versions, representations, eligibility, history and links
 
-- **Status:** Accepted for implementation, 2026-12-24, for steps 1 to 3 of the order of work below. Whether step 2 goes before step 3, as written here, is the owner's to confirm. Later steps follow this design but each needs its own go-ahead. Only the shared types exist; nothing uses them yet.
-- **Decided by:** the owner adopted the proposal, chose to move memories from `memory.json` into the main database, and then approved it in principle with refinements, which this record includes.
+- **Status:** Accepted for implementation, 2026-12-24, for steps 1 to 3 of the order of work below. Later steps follow this design but each needs its own go-ahead. Only the shared types exist; nothing uses them yet.
+- **Decided by:** the owner adopted the proposal, chose to move memories from `memory.json` into the main database, and then approved it in principle with refinements, which this record includes. The owner also chose permanent account IDs before the memory move.
 - **Sources:** a reading of every store on `dev` on 2026-12-24, with probes of the file library, memory editing and search against Chroma 1.5.9 and the default embedding model. Related research: [#65](https://github.com/Lodactio/odysseus-theseus/issues/65) and [#66](https://github.com/Lodactio/odysseus-theseus/issues/66).
 - **Builds on:** [0004](0004-execution-contract.md) (artifact references, claims, jobs, and the boundary with context assembly).
 - **Code:** `src/information/ref.py`, `representation.py`, `access.py` and `change.py`; tests `tests/test_information_contract.py`.
@@ -139,7 +139,7 @@ Tests across the steps cover: equal content in two items and under two owners; r
 ## Alternatives considered
 
 - **Leave memories in `memory.json`.** Rejected by the owner's choice. The file is rewritten whole on each save, so history would make every save slower, and a trigger cannot watch it.
-- **Move memories first and add account IDs later.** Not recommended: owners in the same tables and index entries would be rewritten twice, and rename and delete code written twice.
+- **Move memories first and add account IDs later.** Rejected by the owner's choice: owners in the same tables and index entries would be rewritten twice, and rename and delete code written twice.
 - **Give every store account IDs at once.** Rejected: about 200 files mention an owner. Each store changes in its own step.
 - **Move everything into one items table.** Rejected: it would rewrite every feature before any of them improved.
 - **Number versions instead of hashing.** Rejected: every writer would have to remember to raise the number, which is how the indexes went stale. A revision covers history.
