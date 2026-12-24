@@ -3015,7 +3015,6 @@ tests/test_email_ai_reply_context_draft_static.py	excluded_source	Product, test,
 tests/test_email_attachment_search.py	excluded_source	Product, test, frontend, or tooling source
 tests/test_email_attachment_text.py	excluded_source	Product, test, frontend, or tooling source
 tests/test_email_bodystructure_parts.py	excluded_source	Product, test, frontend, or tooling source
-tests/test_email_bulk_delete_safety.py	excluded_source	Product, test, frontend, or tooling source
 tests/test_email_calendar_create_no_mutate.py	excluded_source	Product, test, frontend, or tooling source
 tests/test_email_compose_sanitizer.py	excluded_source	Product, test, frontend, or tooling source
 tests/test_email_content_sanitizer.py	excluded_source	Product, test, frontend, or tooling source
@@ -3082,7 +3081,6 @@ tests/test_email_tls_verification.py	excluded_source	Product, test, frontend, or
 tests/test_email_tool_deeplink_static.py	excluded_source	Product, test, frontend, or tooling source
 tests/test_email_triage_combined.py	excluded_source	Product, test, frontend, or tooling source
 tests/test_email_ui_async_identity.py	excluded_source	Product, test, frontend, or tooling source
-tests/test_email_uid_no_seqno_fallback.py	excluded_source	Product, test, frontend, or tooling source
 tests/test_email_uidvalidity_cache.py	excluded_source	Product, test, frontend, or tooling source
 tests/test_email_unsubscribe_candidates.py	excluded_source	Product, test, frontend, or tooling source
 tests/test_email_urgency_checkpoint.py	excluded_source	Product, test, frontend, or tooling source
@@ -3252,7 +3250,6 @@ tests/test_image_quality_defaults.py	excluded_source	Product, test, frontend, or
 tests/test_image_research_settings_static.py	excluded_source	Product, test, frontend, or tooling source
 tests/test_imap_leak_fixes.py	excluded_source	Product, test, frontend, or tooling source
 tests/test_imap_mailbox_quoting.py	excluded_source	Product, test, frontend, or tooling source
-tests/test_imap_move_uid.py	excluded_source	Product, test, frontend, or tooling source
 tests/test_imap_uid_commands.py	excluded_source	Product, test, frontend, or tooling source
 tests/test_implicit_notes_routing.py	excluded_source	Product, test, frontend, or tooling source
 tests/test_incognito_cleanup_integrity.py	excluded_source	Product, test, frontend, or tooling source
@@ -3731,7 +3728,6 @@ tests/test_review_calendar_invitation.py	excluded_source	Product, test, frontend
 tests/test_review_calendar_location_xss.py	excluded_source	Product, test, frontend, or tooling source
 tests/test_review_document_conversion.py	excluded_source	Product, test, frontend, or tooling source
 tests/test_review_docx_async_identity.py	excluded_source	Product, test, frontend, or tooling source
-tests/test_review_email_delete_lookup.py	excluded_source	Product, test, frontend, or tooling source
 tests/test_review_endpoint_credentials.py	excluded_source	Product, test, frontend, or tooling source
 tests/test_review_fixture_policy.py	excluded_source	Product, test, frontend, or tooling source
 tests/test_review_model_gate.py	excluded_source	Product, test, frontend, or tooling source
