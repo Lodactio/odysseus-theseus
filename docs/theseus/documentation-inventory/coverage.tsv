@@ -203,6 +203,7 @@ docs/theseus/README.md	inventoried_document	Has a row in documents.tsv
 docs/theseus/decisions/0001-harness-contract.md	inventoried_document	Has a row in documents.tsv
 docs/theseus/decisions/0002-transcript-and-handoff.md	inventoried_document	Has a row in documents.tsv
 docs/theseus/decisions/0003-prompt-architecture.md	inventoried_document	Has a row in documents.tsv
+docs/theseus/decisions/0004-execution-contract.md	inventoried_document	Has a row in documents.tsv
 docs/theseus/decisions/README.md	inventoried_document	Has a row in documents.tsv
 docs/theseus/documentation-inventory/README.md	inventoried_document	Has a row in documents.tsv
 docs/theseus/documentation-inventory/coverage.tsv	inventoried_document	Has a row in documents.tsv

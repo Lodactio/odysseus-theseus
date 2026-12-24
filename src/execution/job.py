@@ -1,0 +1,169 @@
+"""Shared types for jobs: what a kind declares, and who may write to a job.
+
+A *task* is a lasting goal. It has one or more *jobs*. Each try at a job is an
+*attempt*, and an attempt may use one or more harness sessions, which can be
+thrown away. (``ScheduledTask`` is a schedule that starts tasks, not a task in
+this sense.) A job's phase is a ``src.run_status.RunPhase``.
+
+These are types and rules only. Nothing here stores or runs a job.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime
+from enum import Enum
+from typing import Optional
+
+from src.execution.caller import Caller
+
+
+class Placement(str, Enum):
+    """Where a job's code runs. The interface is the same for all of them."""
+
+    LOOP = "loop"            # async code on the main loop
+    THREAD = "thread"        # a named thread pool; cannot be killed
+    PROCESS = "process"      # a supervised worker process
+    PROGRAM = "program"      # an external program, or one in a container
+    REMOTE = "remote"        # a worker on another machine
+
+
+class WorkloadClass(str, Enum):
+    """How urgent a job is, most urgent first."""
+
+    INTERACTIVE = "interactive"  # someone is watching for each word
+    REQUESTED = "requested"      # someone started it and will come back
+    BACKGROUND = "background"    # nobody is waiting
+    BULK = "bulk"                # large, and gives way between small batches
+
+
+class RestartPolicy(str, Enum):
+    RUN_AGAIN = "run_again"
+    RESUME = "resume"            # from the last checkpoint
+    REPORT_ONLY = "report_only"
+
+
+class ExternalEffects(str, Enum):
+    """What a job may change outside Theseus."""
+
+    NONE = "none"
+    REPEATABLE = "repeatable"    # the other side recognises a repeat key
+    ONCE_ONLY = "once_only"
+
+
+@dataclass(frozen=True)
+class JobKind:
+    """What a kind of job declares about itself.
+
+    The defaults are the careful ones, so a choice someone forgot to make can
+    never repeat an action.
+    """
+
+    name: str
+    version: int
+    placements: frozenset[Placement]
+    workload: WorkloadClass = WorkloadClass.BACKGROUND
+    restart: RestartPolicy = RestartPolicy.REPORT_ONLY
+    effects: ExternalEffects = ExternalEffects.ONCE_ONLY
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "placements", frozenset(Placement(p) for p in self.placements))
+        object.__setattr__(self, "workload", WorkloadClass(self.workload))
+        object.__setattr__(self, "restart", RestartPolicy(self.restart))
+        object.__setattr__(self, "effects", ExternalEffects(self.effects))
+        if not self.name or self.version < 1 or not self.placements:
+            raise ValueError("a job kind needs a name, a version from 1 and a placement")
+        if self.restart is RestartPolicy.RUN_AGAIN and self.effects is ExternalEffects.ONCE_ONLY:
+            raise ValueError("a job with once-only effects cannot simply run again")
+
+
+@dataclass(frozen=True)
+class Claim:
+    """One attempt's right to write to a job, until it expires or is replaced.
+
+    ``number`` rises with every claim on the job. The store must compare it in
+    the same statement that writes, so that a late worker cannot overwrite the
+    one that replaced it. Checking first and writing afterwards is not enough.
+    """
+
+    job_id: str
+    number: int
+    owner: str
+    expires_at: datetime
+
+    def __post_init__(self) -> None:
+        if self.number < 1:
+            raise ValueError("claim numbers start at 1")
+        if self.expires_at.tzinfo is None:
+            raise ValueError("expires_at needs a time zone")
+
+    def expired(self, now: datetime) -> bool:
+        return now >= self.expires_at
+
+
+@dataclass(frozen=True)
+class Grant:
+    """What a worker may ask the app for during one attempt.
+
+    The app checks it on every request. It does not confine a process that
+    runs under the app's own system account; untrusted code needs a container.
+    """
+
+    claim: Claim
+    # Already narrowed with Caller.narrowed(), so never wider than the caller.
+    caller: Caller
+    readable_artifacts: frozenset[str] = frozenset()
+
+    def __post_init__(self) -> None:
+        if isinstance(self.readable_artifacts, str):
+            raise ValueError("readable_artifacts must be a collection of artifact IDs")
+        object.__setattr__(self, "readable_artifacts", frozenset(self.readable_artifacts))
+
+    def allows(self, permission: str, now: datetime) -> bool:
+        return not self.claim.expired(now) and self.caller.allows(permission)
+
+    def can_read(self, artifact_id: str, now: datetime) -> bool:
+        return not self.claim.expired(now) and artifact_id in self.readable_artifacts
+
+
+@dataclass(frozen=True)
+class ArtifactRef:
+    """Points at a file or record. The bytes stay in the store that holds them."""
+
+    id: str
+    kind: str
+    owner: str
+    media_type: str
+    size: int
+    sha256: str
+    job_id: Optional[str] = None
+
+
+class RecoveryAction(str, Enum):
+    RUN_AGAIN = "run_again"
+    RESUME = "resume"
+    REPORT_INTERRUPTED = "report_interrupted"
+    REPORT_OUTCOME_UNKNOWN = "report_outcome_unknown"
+
+
+def recovery_action(
+    kind: JobKind, *, has_checkpoint: bool, unfinished_effect: bool
+) -> RecoveryAction:
+    """What to do with a job whose claim ran out before it finished.
+
+    ``unfinished_effect`` means an outside action was recorded as started and
+    its outcome was not.
+    """
+    if unfinished_effect and kind.effects is not ExternalEffects.REPEATABLE:
+        return RecoveryAction.REPORT_OUTCOME_UNKNOWN
+    if kind.restart is RestartPolicy.RUN_AGAIN:
+        return RecoveryAction.RUN_AGAIN
+    if kind.restart is RestartPolicy.RESUME:
+        if has_checkpoint:
+            return RecoveryAction.RESUME
+        # It stopped before its first checkpoint, so starting over is the only
+        # way on. That is safe unless something may already have been done.
+        if kind.effects is not ExternalEffects.ONCE_ONLY:
+            return RecoveryAction.RUN_AGAIN
+    if unfinished_effect:
+        return RecoveryAction.REPORT_OUTCOME_UNKNOWN
+    return RecoveryAction.REPORT_INTERRUPTED

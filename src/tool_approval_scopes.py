@@ -7,6 +7,8 @@ import logging
 from enum import Enum
 from hashlib import sha256
 
+from src.message_text import REQUEST_TEXT_KEY
+
 logger = logging.getLogger(__name__)
 
 
@@ -67,6 +69,7 @@ def sign_chat_session_grant(
 # context marker is projected onto a turn once a grant is found.
 _SERVER_OWNED_METADATA_KEYS = (
     "tool_events",
+    REQUEST_TEXT_KEY,
     CHAT_SESSION_APPROVAL_CONTEXT_MARKER,
 )
 
