@@ -223,25 +223,29 @@ async def test_failed_message_can_be_removed(mail):
     assert not await mail.remove()
 
 
-def test_poller_starts_with_the_app_when_routes_were_set_up_without_a_loop(monkeypatch):
+def test_poller_starts_with_the_app_when_routes_were_set_up_without_a_loop(tmp_path, monkeypatch):
     """uvicorn imports the app before its event loop runs (#114)."""
-    import app
     import routes.email.email_pollers as pollers
+    from tests.helpers.app_import_state import bind_app_upload_handler, preserve_upload_handler
 
     started = []
 
     class _Started(Exception):
-        pass
+        """Skips the rest of the startup."""
 
     def start():
         started.append(asyncio.get_running_loop())
-        raise _Started  # Skip the rest of the startup.
+        raise _Started
 
-    async def no_op(*args, **kwargs):
-        return None
+    with preserve_upload_handler():
+        import app
 
-    monkeypatch.setattr(pollers, "_start_poller", start)
-    monkeypatch.setattr(app.task_scheduler, "start", no_op)
-    with pytest.raises(_Started):
-        asyncio.run(app._startup_event())
+        bind_app_upload_handler(app)
+        monkeypatch.setattr(app, "DATA_DIR", str(tmp_path))
+        monkeypatch.setattr(pollers, "_start_poller", start)
+        try:
+            with pytest.raises(_Started):
+                asyncio.run(app._startup_event())
+        finally:
+            asyncio.run(app._shutdown_event())  # Releases the writer lock.
     assert started
