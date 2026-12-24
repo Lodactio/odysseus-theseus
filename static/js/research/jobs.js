@@ -299,6 +299,7 @@ export function formatPhase(progress, maxRounds) {
   const p = progress;
   const rn = p.round ? (maxRounds ? `Round ${p.round}/${maxRounds}: ` : `Round ${p.round}: `) : '';
   switch (p.phase) {
+    case 'resuming': return `${rn}Resuming after an interruption...`;
     case 'probing': return 'Probing model...';
     case 'planning': return 'Planning research strategy...';
     case 'searching': return `${rn}Searching (${p.queries || 0} queries)`;
@@ -320,11 +321,20 @@ function _makeJob(query, settings) {
     errorMsg: null, avgDuration: null,
     modelName: null, endpointName: null,
     _es: null, _timerInterval: null,
+    repeatKey: null,
   };
 }
 
+// crypto.randomUUID() is missing on plain-HTTP LAN addresses.
+function _newRepeatKey() {
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');
+}
+
 async function _launchJob(job) {
-  const body = { query: job.query, ...job.settings };
+  // Kept when no answer arrived, so that a retry finds the research that the
+  // lost request may have started. Any answer ends it.
+  job.repeatKey ||= _newRepeatKey();
+  const body = { query: job.query, ...job.settings, repeat_key: job.repeatKey };
   let data;
   try {
     const res = await fetch(`${_apiBase}/api/research/start`, {
@@ -332,6 +342,7 @@ async function _launchJob(job) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
     });
+    if (res.status < 500) job.repeatKey = null;
     if (!res.ok) {
       const txt = await res.text();
       try { job.errorMsg = JSON.parse(txt).detail || txt; } catch { job.errorMsg = txt; }
@@ -347,6 +358,13 @@ async function _launchJob(job) {
     _rememberError(job);
     _notify();
     return;
+  }
+  // A repeated launch can find research that the poll has already listed.
+  const listed = _jobs.find(j => j !== job && j.id === data.session_id);
+  if (listed) {
+    if (listed._es) listed._es.close();
+    if (listed._timerInterval) clearInterval(listed._timerInterval);
+    _jobs = _jobs.filter(j => j !== listed);
   }
   job.id = data.session_id;
   if (data.category) job.category = data.category;
@@ -398,6 +416,7 @@ async function _pollFallback(job) {
   if (job.status !== 'running') return;
   try {
     const res = await fetch(`${_apiBase}/api/research/status/${job.id}`, { credentials: 'same-origin' });
+    if (res.status >= 500) throw new Error(`HTTP ${res.status}`);
     if (!res.ok) { _finishJob(job, 'error'); return; }
     const d = await res.json();
     job.progress = d.progress || {};
@@ -414,7 +433,10 @@ async function _pollFallback(job) {
       return;
     }
     setTimeout(() => _pollFallback(job), 2000);
-  } catch { _finishJob(job, 'error'); }
+  } catch {
+    // The server is away, perhaps restarting. The research resumes with it.
+    setTimeout(() => _pollFallback(job), 5000);
+  }
 }
 
 function _finishJob(job, status) {

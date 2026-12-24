@@ -13,7 +13,7 @@ import re
 import time
 import urllib.parse
 from datetime import datetime
-from typing import Callable, Dict, List, Optional, Set
+from typing import Awaitable, Callable, Dict, List, Optional, Set
 
 from src.llm_timeouts import background_llm_timeout, quick_llm_timeout
 from src.research_utils import strip_thinking, is_low_quality
@@ -40,6 +40,8 @@ DEFAULT_EXTRACTION_CONCURRENCY = 3
 DEFAULT_MIN_ROUNDS = 2
 DEFAULT_MAX_EMPTY_ROUNDS = 2
 DEFAULT_SYNTHESIS_WINDOW = 10
+# Unreachable searches and pages listed in a report that found nothing.
+_UNAVAILABLE_LISTED = 10
 # Bounds applied to the extraction, planning and query timeouts.
 MIN_STAGE_TIMEOUT_SECONDS = 15
 MAX_STAGE_TIMEOUT_SECONDS = 3600
@@ -427,6 +429,7 @@ class DeepResearcher:
         category: Optional[str] = None,
         session_id: str = "",
         hard_deadline: Optional[float] = None,
+        checkpoint_callback: Optional[Callable[[Dict], Awaitable[None]]] = None,
     ):
         self.llm_endpoint = llm_endpoint
         # Wall-clock time (time.time()) at which the caller's hard run timeout
@@ -459,6 +462,9 @@ class DeepResearcher:
         self.max_empty_rounds = max_empty_rounds
         self.synthesis_window = synthesis_window
         self._progress = progress_callback
+        # Awaited with checkpoint_state() after each finished round. What it
+        # raises ends the run.
+        self._checkpoint_callback = checkpoint_callback
         self._cancelled = False
         self._start_time: float = 0
         self.queries_used: Set[str] = set()
@@ -474,6 +480,9 @@ class DeepResearcher:
         self.research_plan: str = ""
         self.action_trace: List[Dict[str, object]] = []
         self.navigation_trace: List[Dict[str, object]] = []
+        # Searches and pages that failed, by query or URL. Unlike the trace,
+        # this is complete.
+        self.unavailable: Dict[str, Dict[str, str]] = {}
         self.navigator = ResearchNavigator(
             progress_callback=progress_callback,
             search_provider=search_provider,
@@ -516,6 +525,7 @@ class DeepResearcher:
         prior_report: str = "",
         prior_findings: Optional[List[Dict]] = None,
         prior_urls: Optional[Set[str]] = None,
+        resume_state: Optional[Dict] = None,
     ) -> str:
         """Run iterative research and return a final report.
 
@@ -524,6 +534,9 @@ class DeepResearcher:
             prior_report: Previous report to continue from (for follow-up research).
             prior_findings: Previous findings to build on.
             prior_urls: URLs already visited (won't be re-fetched).
+            resume_state: A checkpoint_state() of an interrupted run of the
+                same question. It goes on after that run's last finished round,
+                and the prior_* arguments are ignored.
         """
         self._start_time = time.time()
         self.fast_fact_mode = (
@@ -540,8 +553,20 @@ class DeepResearcher:
         findings: List[Dict] = list(prior_findings) if prior_findings else []
         report = prior_report or ""
 
+        rounds_done = 0
+        rounds_complete = False
+        consecutive_empty_rounds = 0
+
         # PLAN: Analyze the question and create a research strategy
-        if not prior_report:
+        if resume_state:
+            self._restore(resume_state)
+            findings = self.findings
+            report = self.evolving_report
+            rounds_done = self.round_count
+            rounds_complete = bool(resume_state.get("rounds_complete"))
+            consecutive_empty_rounds = int(resume_state.get("consecutive_empty_rounds") or 0)
+            logger.info("Resuming research after round %s", rounds_done)
+        elif not prior_report:
             self._emit(phase="planning")
             if self.simple_research_mode:
                 self.research_plan = (
@@ -563,17 +588,18 @@ class DeepResearcher:
             else:
                 self.research_plan = await self._create_plan(question)
             logger.info(f"Continuation plan: {self.research_plan[:200]}")
-        if not self.category and not prior_report and not self.simple_research_mode:
+        if not resume_state and not self.category and not prior_report and not self.simple_research_mode:
             self.category = await self._classify_category(question, self.research_plan)
             if self.category:
                 logger.info(f"Auto-detected category: {self.category}")
 
-        if prior_urls:
+        if prior_urls and not resume_state:
             self.urls_fetched.update(prior_urls)
         self.findings = findings  # expose for handler
-        consecutive_empty_rounds = 0
 
-        for round_num in range(1, self.max_rounds + 1):
+        for round_num in range(rounds_done + 1, self.max_rounds + 1):
+            if rounds_complete:
+                break
             self.round_count = round_num
             if self._cancelled:
                 logger.info(f"Research cancelled after {round_num - 1} rounds")
@@ -657,11 +683,11 @@ class DeepResearcher:
                                total_sources=len(self.urls_fetched),
                                total_findings=len(findings),
                                source_state=self._source_state_summary())
-                    continue
-                should_stop = await self._should_stop(question, report, round_num)
-                if should_stop:
-                    logger.info(f"LLM decided to stop after round {round_num}")
-                    break
+                else:
+                    rounds_complete = await self._should_stop(question, report, round_num)
+            await self._checkpoint(report, consecutive_empty_rounds, rounds_complete)
+            if rounds_complete:
+                logger.info(f"LLM decided to stop after round {round_num}")
 
         # FINAL REPORT
         self._emit(phase="writing", total_sources=len(self.urls_fetched),
@@ -677,7 +703,7 @@ class DeepResearcher:
                     "finding(s) as a fallback", len(findings)
                 )
                 return self._fallback_report(question, findings)
-            return "No information could be gathered for this question."
+            return self._nothing_gathered_report()
 
         self.evolving_report = report  # preserve pre-synthesis report
         if self.fast_fact_mode:
@@ -695,6 +721,72 @@ class DeepResearcher:
             f"{elapsed:.1f}s"
         )
         return final
+
+    # ------------------------------------------------------------------
+    # Checkpoints
+    # ------------------------------------------------------------------
+    async def _checkpoint(self, report: str, consecutive_empty_rounds: int, rounds_complete: bool) -> None:
+        callback = getattr(self, "_checkpoint_callback", None)
+        if callback is None:
+            return
+        await callback({
+            **self.checkpoint_state(),
+            "report": report,
+            "consecutive_empty_rounds": consecutive_empty_rounds,
+            "rounds_complete": rounds_complete,
+        })
+
+    def checkpoint_state(self) -> Dict:
+        """Everything a later run needs to go on after this round, as JSON data."""
+        navigator = getattr(self, "navigator", None)
+        return {
+            "round": self.round_count,
+            "elapsed_seconds": self.elapsed_seconds(),
+            "research_plan": self.research_plan,
+            "category": self.category,
+            "report": self.evolving_report,
+            "findings": list(self.findings),
+            "queries_used": sorted(self.queries_used),
+            "urls_fetched": sorted(self.urls_fetched),
+            "analyzed_urls": [dict(item) for item in self.analyzed_urls],
+            "providers_used": list(self.providers_used),
+            "action_trace": list(self.action_trace),
+            "navigation_trace": list(self.navigation_trace),
+            "unavailable": {key: dict(value) for key, value in getattr(self, "unavailable", {}).items()},
+            "browser_fetches": int(getattr(navigator, "browser_fetches", 0) or 0),
+        }
+
+    @classmethod
+    def from_checkpoint(cls, state: Dict, llm_model: str) -> "DeepResearcher":
+        """A researcher that only reports on a checkpoint. It cannot research."""
+        researcher = cls.__new__(cls)
+        researcher.llm_model = llm_model
+        researcher.category = None
+        researcher.navigator = ResearchNavigator()
+        researcher._restore(state)
+        return researcher
+
+    def elapsed_seconds(self) -> float:
+        """Time spent on the research, without interruptions."""
+        return time.time() - self._start_time if self._start_time else 0.0
+
+    def _restore(self, state: Dict) -> None:
+        # Time already spent counts, so the time budget and the reported
+        # duration cover the whole research, but not the interruption.
+        self._start_time = time.time() - float(state.get("elapsed_seconds") or 0)
+        self.round_count = int(state.get("round") or 0)
+        self.research_plan = state.get("research_plan") or ""
+        self.category = self.category or state.get("category")
+        self.evolving_report = state.get("report") or ""
+        self.findings = list(state.get("findings") or [])
+        self.queries_used = set(state.get("queries_used") or [])
+        self.urls_fetched = set(state.get("urls_fetched") or [])
+        self.analyzed_urls = list(state.get("analyzed_urls") or [])
+        self.providers_used = list(state.get("providers_used") or [])
+        self.action_trace = list(state.get("action_trace") or [])
+        self.navigation_trace = list(state.get("navigation_trace") or [])
+        self.unavailable = dict(state.get("unavailable") or {})
+        self.navigator.browser_fetches = int(state.get("browser_fetches") or 0)
 
     # ------------------------------------------------------------------
     # LLM helper
@@ -1372,6 +1464,9 @@ class DeepResearcher:
                 results=len(results or []),
                 error=error,
             )
+            failure = (getattr(navigator, "failed_searches", None) or {}).get(query)
+            if failure and not results:
+                self._mark_unavailable(query, "web_search", failure)
             return results
         except Exception as e:
             self._record_navigation("web_search", query=query, status="error", error=str(e))
@@ -1623,6 +1718,38 @@ class DeepResearcher:
             item["source_kind"] = source_kind
         trace.append({k: v for k, v in item.items() if v != ""})
         del trace[:-80]
+        self._track_availability(tool, item)
+
+    def _track_availability(self, tool: str, item: Dict) -> None:
+        """Remember what could not be reached or read, until a later try works."""
+        name = item["url"] or item["query"]
+        if not name:
+            return
+        if item["status"] in {"error", "no_content", "extraction_error"}:
+            self._mark_unavailable(name, tool, item["error"] or "no readable content")
+        else:
+            getattr(self, "unavailable", {}).pop(name, None)
+
+    def _mark_unavailable(self, name: str, tool: str, reason: str) -> None:
+        if getattr(self, "unavailable", None) is None:
+            self.unavailable = {}
+        self.unavailable[name] = {"kind": str(tool or ""), "reason": reason}
+
+    def unavailable_sources(self) -> List[Dict[str, str]]:
+        """Searches and pages that failed, as ``{"name", "reason", "kind"}``."""
+        return [{"name": name, **what} for name, what in getattr(self, "unavailable", {}).items()]
+
+    def _nothing_gathered_report(self) -> str:
+        failed = self.unavailable_sources()
+        if not failed:
+            return "No information could be gathered for this question."
+        rows = "\n".join(f"- {s['name']}: {s['reason']}" for s in failed[:_UNAVAILABLE_LISTED])
+        more = len(failed) - _UNAVAILABLE_LISTED
+        return (
+            f"No information could be gathered, and {len(failed)} searches or pages could not "
+            "be reached or read. This does not mean that nothing exists on this question.\n\n"
+            + rows + (f"\n- and {more} more" if more > 0 else "")
+        )
 
     def _record_action_plan(self, round_num: int, actions: List[ResearchAction],
                             *, source: str = "planner") -> None:
@@ -2088,6 +2215,9 @@ class DeepResearcher:
         browser_fetches = int(getattr(navigator, "browser_fetches", 0) or 0)
         if browser_fetches:
             stats["Browser reads"] = browser_fetches
+        failed = len(self.unavailable_sources())
+        if failed:
+            stats["Unavailable"] = failed
         if self.category:
             stats["Category"] = self.category.capitalize()
         return stats

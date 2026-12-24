@@ -356,6 +356,10 @@ Everything below is merged on `dev`. Upstream features are unchanged unless list
 - How many such calls may wait at once is a setting (`provider_wait_threads`, default 40, in **Settings > Agent Tools > Timeouts**).
 - Speech, web search, memory import and reading scanned PDFs follow the timeouts of the services they call, not the general request timeout.
 
+**Deep Research survives a restart** ([design](docs/theseus/decisions/0004-execution-contract.md))
+- Research is saved after every round. After a crash or a restart it goes on from the last finished round instead of being lost, and its answer still reaches the chat that asked. If it cannot go on, you get what it had found, marked as incomplete. The limits are [settings](docs/theseus/CONFIGURATION.md#resuming-research-after-a-restart).
+- A report says how many searches and pages could not be reached or read. Research that found nothing because its sources were down no longer reads as "nothing found".
+
 **Behaviour changes to know when switching from upstream**
 - On first start, calendar reminder notes the app made for you become the event's own reminder and the notes are deleted. A reminder note you edited by hand is kept as an ordinary note with its own due date.
 - Primary accent buttons (send, confirm, admin add) use CSS `contrast-color()` where supported, choosing black or white text automatically for higher legibility against the active theme accent.

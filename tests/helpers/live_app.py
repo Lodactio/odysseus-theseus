@@ -73,7 +73,8 @@ class HeldRequest:
 class HeldProvider:
     """OpenAI-compatible model server, speech API and SearXNG in one."""
 
-    def __init__(self) -> None:
+    def __init__(self, answer: Callable[[str, bytes], tuple[int, str, bytes]] | None = None) -> None:
+        answer = answer or _answer
         self.arrivals: queue.Queue[HeldRequest] = queue.Queue()
         self.holding = False
         provider = self
@@ -93,7 +94,7 @@ class HeldProvider:
                         self.close_connection = True
                         self.connection.shutdown(socket.SHUT_RDWR)
                         return
-                status, kind, payload = _answer(path, body)
+                status, kind, payload = answer(self.path, body)
                 try:
                     self.send_response(status)
                     self.send_header("content-type", kind)
@@ -133,7 +134,9 @@ class HeldProvider:
         self._server.server_close()
 
 
-def _answer(path: str, body: bytes) -> tuple[int, str, bytes]:
+def _answer(target: str, body: bytes) -> tuple[int, str, bytes]:
+    path = urlsplit(target).path
+
     def as_json(value) -> tuple[int, str, bytes]:
         return 200, "application/json", json.dumps(value).encode()
 
@@ -161,7 +164,8 @@ def _answer(path: str, body: bytes) -> tuple[int, str, bytes]:
 class LiveApp:
     """The app in a child process, with its own data directory."""
 
-    def __init__(self, provider: HeldProvider) -> None:
+    def __init__(self, provider: HeldProvider, *, module: str = "app:app") -> None:
+        self._module = module
         self._dir = tempfile.TemporaryDirectory(prefix="live-app-")
         data = Path(self._dir.name)
         env = {k: v for k, v in os.environ.items() if not k.lower().endswith("_proxy")}
@@ -173,14 +177,19 @@ class LiveApp:
         )
         subprocess.run([sys.executable, "-c", _SEED], cwd=ROOT, env=env, check=True,
                        capture_output=True, timeout=_START_LIMIT_SECONDS)
+        self._env = env
+        self._log = open(data / "app.log", "w+b")
+        self.start()
+
+    def start(self) -> None:
         with socket.socket() as probe:
             probe.bind(("127.0.0.1", 0))
             port = probe.getsockname()[1]
         self.url = f"http://127.0.0.1:{port}"
-        self._log = open(data / "app.log", "w+b")
         self._process = subprocess.Popen(
-            [sys.executable, "-m", "uvicorn", "app:app", "--host", "127.0.0.1", "--port", str(port)],
-            cwd=ROOT, env=env, stdout=self._log, stderr=subprocess.STDOUT,
+            [sys.executable, "-m", "uvicorn", self._module, "--host", "127.0.0.1", "--port", str(port),
+             "--no-access-log"],
+            cwd=ROOT, env=self._env, stdout=self._log, stderr=subprocess.STDOUT,
         )
         try:
             self._wait_until_ready()
@@ -213,13 +222,21 @@ class LiveApp:
         except httpx.TimeoutException:
             return False
 
-    def close(self) -> None:
+    def kill(self) -> None:
+        """End the app with SIGKILL, so that nothing in it can clean up."""
+        self._process.kill()
+        self._process.wait()
+
+    def stop(self) -> None:
+        """End the app as a normal restart does."""
         self._process.terminate()
         try:
             self._process.wait(15)
         except subprocess.TimeoutExpired:
-            self._process.kill()
-            self._process.wait()
+            self.kill()
+
+    def close(self) -> None:
+        self.stop()
         self._log.close()
         self._dir.cleanup()
 

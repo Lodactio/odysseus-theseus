@@ -9,6 +9,7 @@ Every setting below is stored in `data/settings.json`, defaults to the value sho
 - [Model limits: output, reasoning and context](#model-limits-output-reasoning-and-context)
 - [Agent and tool limits](#agent-and-tool-limits)
 - [Timeouts](#timeouts)
+- [Resuming research after a restart](#resuming-research-after-a-restart)
 - [Model request retries](#model-request-retries)
 - [MCP tool calls](#mcp-tool-calls)
 - [Tool approval](#tool-approval)
@@ -67,6 +68,21 @@ Location: **Settings > Agent Tools > Timeouts**.
 | `agent_command_timeout_seconds` | 120 | Wall clock for one agent bash or host shell command. Python commands keep at least one hour. |
 | `research_run_timeout_seconds` | 1800 | Deep Research run budget. Now honoured throughout; it used to be capped at 120 to 3600 seconds depending on the path. |
 | `mcp_call_timeout_seconds` | 1800 | See [MCP tool calls](#mcp-tool-calls). |
+
+## Resuming research after a restart
+
+Location: **Settings > Search > Deep Research**.
+
+Deep Research is saved after every round. After a restart it goes on from the last finished round, and its answer still reaches the chat that asked. A normal restart resumes at once. After a crash or a power cut, the app first waits until the old claim runs out.
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| `job_recovery_attempts` | 5 | How many times in a row interrupted research is tried again without finishing another round. If its model does not answer yet, the waits between tries grow from 30 seconds to 10 minutes. After the last try it ends with what it had found, marked as incomplete. 0 never resumes. |
+| `job_claim_seconds` | 60 | How long research may be silent before it counts as crashed and is picked up again (10 to 3600). |
+| `job_claim_renew_seconds` | 15 | How often running research reports that it is alive. At most a third of `job_claim_seconds` is used. |
+| `job_history_retention_days` | 90 | How long the progress and token counts of finished research are kept. 0 keeps them forever. Reports are kept until you delete them. |
+
+The time limit in `research_run_timeout_seconds` counts the time spent on research, not the interruption. No API key is stored with a run: resuming looks up the endpoint again and checks that the account may still use research and the model.
 
 ## Model request retries
 

@@ -32,6 +32,7 @@
     "tests/notesWindowRoute.test.mjs",
     "tests/notesWindowSync.test.mjs",
     "tests/notesAutoMerge.test.mjs",
+    "tests/researchJobsRestart.test.mjs",
     "tests/researchMobileButtons.test.mjs",
     "tests/schemaThinkingProbe.test.mjs",
     "tests/sidebarNewChat.test.mjs",

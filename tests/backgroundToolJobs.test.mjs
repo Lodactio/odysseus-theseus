@@ -7,6 +7,10 @@ test('research cards distinguish live work, handoff, completion and no evidence'
   assert.equal(researchCardState({ status: 'ready' }).label, 'Preparing chat update');
   assert.equal(researchCardState({ status: 'delivered', source_count: 4 }).tone, 'done');
   assert.equal(researchCardState({ status: 'delivered', outcome: 'no_sources' }).label, 'No sources found');
+  const unreachable = researchCardState({ status: 'delivered', outcome: 'sources_unavailable', unavailable_count: 3 });
+  assert.equal(unreachable.label, 'Sources could not be reached');
+  assert.match(unreachable.detail, /^3 searches or pages failed/);
+  assert.equal(researchCardState({ status: 'running', progress: { phase: 'resuming' } }).label, 'Resuming after an interruption');
   assert.equal(researchCardState({ status: 'ready', outcome: 'error' }).tone, 'error');
 });
 

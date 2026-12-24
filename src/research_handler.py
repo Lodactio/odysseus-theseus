@@ -5,18 +5,38 @@ Uses the IterResearch-style DeepResearcher (LLM-in-the-loop) as the primary
 engine, falling back to the legacy ResearchOrchestrator or basic web search
 if needed.
 
-Includes a task registry so research survives page refreshes and can be cancelled.
+Each background run is a job in ``src/job_store.py``, saved after every round, so
+it goes on after a restart. ``_active_tasks`` holds what this process shows and
+runs right now; the job store decides who may write.
 """
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+import hashlib
 import json
 import logging
+import os
 import re
 import time
 from pathlib import Path
 from typing import Optional, Dict
+import uuid
 
+from core.atomic_io import atomic_write_bytes
+from src.execution.caller import Caller, CallerKind
+from src.execution.errors import ErrorCode, ExecutionError
+from src.execution.job import (
+    ArtifactRef, Claim, JobInput, JobResult, RecoveryAction, UnavailableSource, item_ref, recovery_action,
+)
+from src.job_store import ARTIFACT, ClaimLost, Job, JobStore, job_setting, renew_seconds
+from src.llm_usage import Usage, collect_usage
 from src.llm_timeouts import quick_llm_timeout
 from src.provider_wait import provider_wait
+from src.research_jobs import (
+    DELIVER_REPLY, HARNESS, REPORT_ARTIFACT, RESEARCH_KIND, endpoint_identity, resolve_model_access,
+)
+from src.run_status import RunPhase
 from src.research_utils import normalize_report_markdown, strip_thinking, is_low_quality
 from src.constants import DEEP_RESEARCH_DIR
 from src.settings import DEFAULT_SETTINGS
@@ -33,6 +53,12 @@ RESEARCH_STATUS_DONE = "done"
 RESEARCH_STATUS_ERROR = "error"
 RESEARCH_STATUS_CANCELLED = "cancelled"
 RESEARCH_STATUSES = frozenset({RESEARCH_STATUS_RUNNING, RESEARCH_STATUS_DONE, RESEARCH_STATUS_ERROR, RESEARCH_STATUS_CANCELLED})
+_STATUS_OF_PHASE = {
+    RunPhase.QUEUED: RESEARCH_STATUS_RUNNING,
+    RunPhase.RUNNING: RESEARCH_STATUS_RUNNING,
+    RunPhase.SUCCEEDED: RESEARCH_STATUS_DONE,
+    RunPhase.CANCELLED: RESEARCH_STATUS_CANCELLED,
+}
 RESEARCH_FINISHED_STATUSES = frozenset({RESEARCH_STATUS_DONE, RESEARCH_STATUS_ERROR, RESEARCH_STATUS_CANCELLED})
 
 _SEARCH_CONTINUATIONS = {
@@ -84,6 +110,16 @@ _UNCAPPED_RUN_MAX_TIME_SECONDS = MAX_RUN_TIMEOUT_SECONDS
 _DEFAULT_MAX_REPORT_TOKENS = DEFAULT_SETTINGS["research_max_tokens"]
 _DEFAULT_EXTRACTION_TIMEOUT_SECONDS = 90
 _DEFAULT_EXTRACTION_CONCURRENCY = 3
+# How often unfinished research without a runner is looked for.
+_RECOVERY_POLL_SECONDS = 5
+_PRUNE_INTERVAL_SECONDS = 3600
+# Progress events saved together, at most this far behind.
+_EVENT_BATCH_SECONDS = 0.5
+# Wait before asking an unreachable model again after a restart. Doubles.
+_MODEL_RETRY_BASE_SECONDS = 30
+_MODEL_RETRY_MAX_SECONDS = 600
+# How long a shutdown waits for running research to hand its jobs back.
+_SHUTDOWN_WAIT_SECONDS = 10
 
 
 def _bounded_int(value, *, default: int, minimum: int, maximum: int) -> int:
@@ -123,8 +159,7 @@ def default_max_time(hard_timeout: Optional[int]) -> int:
     """
     if hard_timeout is None or hard_timeout <= 0:
         return _UNCAPPED_RUN_MAX_TIME_SECONDS
-    margin = max(_MIN_REPORT_MARGIN_SECONDS, int(hard_timeout * _REPORT_MARGIN_FRACTION))
-    return max(_DEFAULT_MAX_TIME_SECONDS, int(hard_timeout) - margin)
+    return max(_DEFAULT_MAX_TIME_SECONDS, int(hard_timeout) - _report_margin(hard_timeout))
 
 
 def resolve_research_settings(
@@ -199,6 +234,28 @@ def _format_probe_failure(model: str, exc: Exception) -> str:
     return f"Cannot reach model '{model}' — check that the endpoint is running and accessible."
 
 
+def _report_margin(hard_timeout: int) -> int:
+    return max(_MIN_REPORT_MARGIN_SECONDS, int(hard_timeout * _REPORT_MARGIN_FRACTION))
+
+
+def _is_live(entry: Optional[dict]) -> bool:
+    """True while this process runs the research of ``entry``."""
+    task = (entry or {}).get("task")
+    return task is not None and not task.done()
+
+
+def _unavailable_sources(researcher) -> list:
+    listing = getattr(researcher, "unavailable_sources", None)
+    return listing() if callable(listing) else []
+
+
+def _report_artifact(body: bytes, owner: str) -> ArtifactRef:
+    return ArtifactRef(
+        id=uuid.uuid4().hex, kind=REPORT_ARTIFACT, owner=owner, media_type="application/json",
+        size=len(body), sha256=hashlib.sha256(body).hexdigest(),
+    )
+
+
 def _research_json_path(session_id: str) -> Optional[Path]:
     if not isinstance(session_id, str) or not _RESEARCH_SESSION_ID_RE.fullmatch(session_id):
         return None
@@ -209,6 +266,19 @@ def _research_json_path(session_id: str) -> Optional[Path]:
     except ValueError:
         return None
     return path
+
+
+@dataclass
+class _Run:
+    """One attempt at a research job in this process."""
+
+    job: Job
+    claim: Claim
+    entry: dict
+    usage: Usage
+    events: list = field(default_factory=list)
+    changed: asyncio.Event = field(default_factory=asyncio.Event)
+    keeper: Optional[asyncio.Task] = None
 
 
 class ResearchHandler:
@@ -390,6 +460,53 @@ class ResearchHandler:
                 changed += 1
         return changed
 
+    @property
+    def jobs(self) -> JobStore:
+        return self.__dict__.setdefault("_job_store", JobStore())
+
+    async def _in_job_thread(self, call, *args, **kwargs):
+        """Run a job store call off the event loop, in order.
+
+        One thread of its own: renewing a claim must not wait for the shared
+        pool, which slow provider calls can fill.
+        """
+        threads = self.__dict__.get("_job_threads")
+        if threads is None:
+            threads = self.__dict__["_job_threads"] = ThreadPoolExecutor(1, thread_name_prefix="research-jobs")
+        return await asyncio.get_running_loop().run_in_executor(threads, lambda: call(*args, **kwargs))
+
+    def _runner_id(self) -> str:
+        return self.__dict__.setdefault("_runner", f"app-{os.getpid()}-{uuid.uuid4().hex[:8]}")
+
+    def _entry_for(self, job: Job) -> dict:
+        """What the routes show for a job."""
+        return {
+            "job_id": job.id,
+            "task": None,
+            "researcher": None,
+            "query": job.input.objective,
+            "status": _STATUS_OF_PHASE.get(job.phase, RESEARCH_STATUS_ERROR),
+            "progress": dict(job.progress),
+            "result": job.error.message if job.error else None,
+            "started_at": job.created_at.timestamp(),
+            "category": job.input.options.get("category"),
+            "mode": "research",
+            # SECURITY: track ownership so all reads / saves can filter by user.
+            "owner": job.owner,
+        }
+
+    def _prior_artifact(self, session_id: str, owner: str) -> Optional[ArtifactRef]:
+        """The saved report that this research continues, as an artifact."""
+        path = _research_json_path(session_id)
+        try:
+            body = path.read_bytes()
+            if (json.loads(body).get("owner") or "") != owner:
+                return None
+        except (OSError, ValueError, AttributeError):
+            return None
+        return self.jobs.adopt_artifact(
+            RESEARCH_KIND.name, session_id, _report_artifact(body, owner), path.name)
+
     def start_research(
         self,
         session_id: str,
@@ -399,7 +516,6 @@ class ResearchHandler:
         max_time: Optional[int] = None,
         hard_timeout: int = None,
         llm_headers: dict = None,
-        on_complete: callable = None,
         prior_report: str = "",
         prior_findings: list = None,
         prior_urls: set = None,
@@ -410,150 +526,455 @@ class ResearchHandler:
         extraction_concurrency: int = None,
         owner: str = "",
         min_rounds: Optional[int] = None,
+        chat_id: Optional[str] = None,
+        delivery: Optional[str] = None,
+        caller_kind: CallerKind = CallerKind.APP,
+        repeat_key: Optional[str] = None,
     ) -> dict:
-        """Start research as a background task. Returns task info dict.
+        """Start research as a background job. Returns task info dict.
 
         max_rounds is the safety cap; the AI's _should_stop decision (after
         min_rounds) terminates the loop earlier in normal operation.
         max_time=None derives the research round budget from the hard run
         timeout (research_run_timeout_seconds), keeping a margin for the report.
+
+        chat_id and delivery (DELIVER_* in src/research_jobs.py) say which chat
+        gets the result, also after a restart. A second start with the same
+        repeat_key returns the research that the first one started.
         """
         if _research_json_path(session_id) is None:
             raise ValueError("Invalid research session_id")
+        owner = owner or ""
+        previous = self._prior_artifact(session_id, owner) if prior_report else None
+        job, created = self.jobs.start(
+            RESEARCH_KIND,
+            Caller(owner, caller_kind, {"research.run"}, chat_id),
+            JobInput(
+                objective=query,
+                inputs=(item_ref(ARTIFACT, previous.id, previous.sha256),) if previous else (),
+                expected_output="A sourced report in Markdown",
+                prerequisites=("model", "web_search"),
+                options={
+                    # No headers: they hold the API key. A resumed run looks the
+                    # endpoint up again (resolve_model_access).
+                    "endpoint": endpoint_identity(llm_endpoint),
+                    "model": llm_model,
+                    "max_time": max_time,
+                    "hard_timeout": hard_timeout,
+                    "max_rounds": max_rounds,
+                    "min_rounds": min_rounds,
+                    "search_provider": search_provider,
+                    "category": category,
+                    "extraction_timeout": extraction_timeout,
+                    "extraction_concurrency": extraction_concurrency,
+                },
+            ),
+            subject=session_id, repeat_key=repeat_key, delivery=delivery,
+        )
+        if created:
+            # Only one research per session: the new one replaces the old one.
+            self.cancel_research(session_id)
+            entry = self._active_tasks[session_id] = self._entry_for(job)
+            claim = self._claim(job, llm_endpoint, llm_model)
+            if claim is not None:
+                self._launch(job, claim, entry, (llm_endpoint, llm_model, llm_headers), {
+                    "prior_report": prior_report,
+                    "prior_findings": prior_findings,
+                    "prior_urls": prior_urls,
+                })
+        return {
+            "session_id": job.subject,
+            "status": _STATUS_OF_PHASE.get(job.phase, RESEARCH_STATUS_ERROR),
+            "query": job.input.objective,
+        }
+
+    def _claim(self, job: Job, endpoint: str, model: str) -> Optional[Claim]:
+        return self.jobs.claim(
+            job, self._runner_id(), harness=HARNESS, provider=endpoint_identity(endpoint), model=model)
+
+    def _launch(self, job: Job, claim: Claim, entry: dict, access: tuple, priors: Optional[dict],
+                problem: Optional[ExecutionError] = None) -> None:
+        entry.update(status=RESEARCH_STATUS_RUNNING, researcher=None, result=None)
+        entry["task"] = asyncio.create_task(self._run_job(job, claim, entry, access, priors, problem))
+
+    async def _run_job(self, job: Job, claim: Claim, entry: dict, access: tuple, priors: Optional[dict],
+                       problem: Optional[ExecutionError]) -> None:
+        """One attempt: keep the claim, research, save the end state.
+
+        ``priors`` is None when the job goes on after an earlier attempt, and
+        ``problem`` is why it cannot.
+        """
+        with collect_usage() as usage:
+            run = _Run(job, claim, entry, usage)
+            run.keeper = asyncio.create_task(self._keep_claim(run, asyncio.current_task()))
+            try:
+                await self._research(run, access, priors, problem)
+            except ClaimLost:
+                await self._lost(run)
+            except asyncio.CancelledError:
+                if entry.get("stop") == "claim_lost":
+                    await self._lost(run)
+                    return
+                if entry.get("stop") != RESEARCH_STATUS_CANCELLED:
+                    # The app is going down. Nobody asked for the research to stop.
+                    try:
+                        await self._in_job_thread(self.jobs.release, claim)
+                    except ExecutionError:
+                        pass
+                raise
+            except Exception:
+                # Not even the end state could be saved. The claim runs out and
+                # the job is picked up again.
+                logger.exception("Research job %s could not be finished", job.id)
+                entry["task"] = None
+            finally:
+                run.keeper.cancel()
+                try:
+                    await self._in_job_thread(self.jobs.record_usage, claim, usage.to_dict())
+                except Exception as e:
+                    logger.warning("Token counts of research job %s were not saved: %s", job.id, e)
+
+    async def _keep_claim(self, run: _Run, runner: asyncio.Task) -> None:
+        """Save progress as it happens and renew the claim in between."""
+        due = time.monotonic() + renew_seconds()
+        while True:
+            try:
+                await asyncio.wait_for(run.changed.wait(), max(0.0, due - time.monotonic()))
+            except asyncio.TimeoutError:
+                pass
+            run.changed.clear()
+            try:
+                await self._save_progress(run)
+                due = time.monotonic() + renew_seconds()
+            except ClaimLost:
+                run.entry["stop"] = "claim_lost"
+                runner.cancel()
+                return
+            except Exception as e:
+                logger.warning("Research job %s could not renew its claim: %s", run.job.id, e)
+                due = time.monotonic() + renew_seconds()
+            await asyncio.sleep(_EVENT_BATCH_SECONDS)
+
+    async def _save_progress(self, run: _Run) -> None:
+        events, run.events = run.events, []
+        await self._in_job_thread(self.jobs.renew, run.claim, events=events)
+        await self._in_job_thread(self.jobs.record_usage, run.claim, run.usage.to_dict())
+
+    async def _lost(self, run: _Run) -> None:
+        """Someone else decides about this job now. Show what they decided."""
+        logger.info("Research job %s was stopped or taken over", run.job.id)
+        run.entry["task"] = None
+        run.entry.pop("stop", None)
+        await self._refresh_entry(run.job.subject, run.entry)
+
+    async def _refresh_entry(self, session_id: str, entry: dict) -> None:
+        job = await self._in_job_thread(self.jobs.load, entry["job_id"])
+        if self._active_tasks.get(session_id) is not entry:
+            return
+        if job is None:
+            entry["status"] = RESEARCH_STATUS_CANCELLED
+            self._active_tasks.pop(session_id, None)
+            return
+        entry["progress"] = dict(job.progress)
+        entry["status"] = _STATUS_OF_PHASE.get(job.phase, RESEARCH_STATUS_ERROR)
+        if job.error:
+            entry["result"] = job.error.message
+        if entry["status"] == RESEARCH_STATUS_DONE:
+            # Finished by another runner: the saved report is the result.
+            self._active_tasks.pop(session_id, None)
+
+    async def _research(self, run: _Run, access: tuple, priors: Optional[dict],
+                        problem: Optional[ExecutionError]) -> None:
+        job, entry, options = run.job, run.entry, run.job.input.options
+        query, resumed = job.input.objective, priors is None
 
         # Resolve the hard wall-clock timeout from settings when the caller
-        # didn't pin one. Local / edge models routinely need more than the
-        # old 600s default to finish a deep-research synthesis. A setting of
-        # 0 disables the cap entirely (unlimited run); any other value is
-        # bounded to [60, 86400] so a misconfigured settings.json can't
-        # explode into a multi-day hang.
+        # didn't pin one. None = no wall-clock cap.
+        hard_timeout = options.get("hard_timeout")
         if hard_timeout is None:
-            # None = no wall-clock cap (asyncio.wait_for timeout=None)
             hard_timeout = resolve_run_timeout()
+        max_time = options.get("max_time")
         if max_time is None:
             max_time = default_max_time(hard_timeout)
 
-        # Cancel any existing research for this session
-        if session_id in self._active_tasks:
-            existing = self._active_tasks[session_id]
-            if existing.get("status") == RESEARCH_STATUS_RUNNING:
-                self.cancel_research(session_id)
-
-        entry = {
-            "task": None,
-            "researcher": None,
-            "query": query,
-            "status": RESEARCH_STATUS_RUNNING,
-            "progress": {},
-            "result": None,
-            "started_at": time.time(),
-            "category": category,
-            "mode": "research",
-            # SECURITY: track ownership so all reads / saves can filter by user.
-            "owner": owner or "",
-        }
-        self._active_tasks[session_id] = entry
+        checkpoint = None
+        if resumed:
+            checkpoint = await self._in_job_thread(self.jobs.checkpoint, run.claim)
+            if job.kind_version != RESEARCH_KIND.version:
+                checkpoint = None
+            if problem is not None:
+                wait = problem.code is ErrorCode.PROVIDER_UNREACHABLE
+                await (self._wait_for_model if wait else self._give_up)(run, problem, checkpoint)
+                return
+            action = recovery_action(
+                RESEARCH_KIND, has_checkpoint=checkpoint is not None, unfinished_effect=False)
+            if action not in (RecoveryAction.RESUME, RecoveryAction.RUN_AGAIN):
+                raise ExecutionError(ErrorCode.UNAVAILABLE, "Research was interrupted by a restart.")
+            priors = {} if checkpoint else await self._in_job_thread(self._read_priors, run)
+        time_left = hard_timeout
+        if hard_timeout and checkpoint:
+            # Time already spent counts, but there is always enough left for
+            # the report.
+            time_left = max(_report_margin(hard_timeout),
+                            hard_timeout - float(checkpoint.get("elapsed_seconds") or 0))
 
         def on_progress(event):
             entry["progress"] = event
+            run.events.append(event)
+            run.changed.set()
 
-        _completed = False
-
-        def _guarded_complete(*args, **kwargs):
-            nonlocal _completed
-            if _completed:
-                return
-            _completed = True
-            if on_complete:
-                on_complete(*args, **kwargs)
-
-        async def _run():
-            # Hard wall-clock timeout — saves partial results if an LLM call hangs
-            # hard_timeout passed from start_research()
-            _hard_deadline = time.time() + hard_timeout if hard_timeout else None
+        async def save_checkpoint(state):
             try:
-                result = await asyncio.wait_for(
-                    self.call_research_service(
-                        query, llm_endpoint, llm_model,
-                        max_time=max_time,
-                        progress_callback=on_progress,
-                        _task_entry=entry,
-                        llm_headers=llm_headers,
-                        prior_report=prior_report,
-                        prior_findings=prior_findings,
-                        prior_urls=prior_urls,
-                        max_rounds=max_rounds,
-                        search_provider=search_provider,
-                        category=category,
-                        session_id=session_id,
-                        extraction_timeout=extraction_timeout,
-                        extraction_concurrency=extraction_concurrency,
-                        min_rounds=min_rounds,
-                        _hard_deadline=_hard_deadline,
-                    ),
-                    timeout=hard_timeout,
-                )
-                entry["result"] = result
-                entry["status"] = RESEARCH_STATUS_DONE
-                self._save_result(session_id, entry)
-                # Persist to DB via callback (ensures result survives even if SSE disconnected)
-                try:
-                    sources = entry.get("sources", [])
-                    researcher = entry.get("researcher")
-                    findings = self._extract_raw_findings(researcher.findings) if researcher and researcher.findings else []
-                    _guarded_complete(session_id, result, sources, findings)
-                except Exception as cb_err:
-                    logger.error(f"on_complete callback failed: {cb_err}")
-            except asyncio.TimeoutError:
-                logger.error(f"Research hard timeout ({hard_timeout}s) for session {session_id}")
-                entry["status"] = RESEARCH_STATUS_ERROR
-                # If we have partial results, save what we have
-                researcher = entry.get("researcher")
-                if researcher and researcher.evolving_report:
-                    entry["result"] = self._format_research_report(
-                        query, researcher.evolving_report,
-                        researcher.get_stats(), hard_timeout,
-                    )
-                    entry["status"] = RESEARCH_STATUS_DONE
-                    self._save_result(session_id, entry)
-                    try:
-                        sources = self._extract_sources(researcher.findings) if researcher.findings else []
-                        findings = self._extract_raw_findings(researcher.findings) if researcher.findings else []
-                        _guarded_complete(session_id, entry["result"], sources, findings)
-                    except Exception as e:
-                        logger.warning(f"on_complete callback failed in timeout branch: {e}")
-                else:
-                    entry["result"] = f"Research timed out after {hard_timeout}s. The model may be too slow for deep research."
-                on_progress({"phase": "error", "message": f"Research timed out after {hard_timeout}s"})
-            except asyncio.CancelledError:
-                entry["status"] = RESEARCH_STATUS_CANCELLED
+                await self._in_job_thread(self.jobs.save_checkpoint, run.claim, state, task_progress={
+                    "rounds": state["round"], "findings": len(state["findings"]),
+                    "sources": len(state["urls_fetched"]),
+                })
+            except ClaimLost:
                 raise
             except Exception as e:
-                logger.error(f"Background research failed: {e}", exc_info=True)
-                # Preserve partial findings if available (mirrors timeout branch)
-                researcher = entry.get("researcher")
-                if researcher and researcher.evolving_report:
-                    _elapsed = time.time() - entry["started_at"]
-                    entry["result"] = self._format_research_report(
-                        query, researcher.evolving_report,
-                        researcher.get_stats(), _elapsed,
-                    )
-                    entry["status"] = RESEARCH_STATUS_DONE
-                    self._save_result(session_id, entry)
-                    try:
-                        sources = self._extract_sources(researcher.findings) if researcher.findings else []
-                        findings = self._extract_raw_findings(researcher.findings) if researcher.findings else []
-                        _guarded_complete(session_id, entry["result"], sources, findings)
-                    except Exception as cb_err:
-                        logger.warning(f"on_complete callback failed in error branch: {cb_err}")
-                    on_progress({"phase": "warning", "message": f"Research finished with errors — partial results saved ({_elapsed:.0f}s elapsed)"})
-                else:
-                    entry["result"] = str(e)
-                    entry["status"] = RESEARCH_STATUS_ERROR
+                # A full disk must not end research that is going well.
+                logger.error("Checkpoint of research job %s was not saved: %s", job.id, e)
 
-        task = asyncio.create_task(_run())
-        entry["task"] = task
-        return {"session_id": session_id, "status": RESEARCH_STATUS_RUNNING, "query": query}
+        error = None
+        try:
+            entry["result"] = await asyncio.wait_for(
+                self.call_research_service(
+                    query, access[0], access[1],
+                    max_time=max_time,
+                    progress_callback=on_progress,
+                    _task_entry=entry,
+                    llm_headers=access[2],
+                    max_rounds=options.get("max_rounds", _DEFAULT_MAX_ROUNDS),
+                    search_provider=options.get("search_provider"),
+                    category=options.get("category"),
+                    session_id=job.subject,
+                    extraction_timeout=options.get("extraction_timeout"),
+                    extraction_concurrency=options.get("extraction_concurrency"),
+                    min_rounds=options.get("min_rounds"),
+                    checkpoint_callback=save_checkpoint,
+                    resume_state=checkpoint,
+                    _hard_deadline=time.time() + time_left if time_left else None,
+                    **priors,
+                ),
+                timeout=time_left or None,
+            )
+        except asyncio.TimeoutError:
+            logger.error(f"Research hard timeout ({hard_timeout}s) for session {job.subject}")
+            error = ExecutionError(ErrorCode.TIMED_OUT, (
+                f"Research timed out after {hard_timeout}s. The model may be too slow for deep research."))
+            on_progress({"phase": "error", "message": f"Research timed out after {hard_timeout}s"})
+        except ClaimLost:
+            raise
+        except Exception as e:
+            logger.error(f"Background research failed: {e}", exc_info=True)
+            error = ExecutionError(ErrorCode.UNAVAILABLE, str(e) or type(e).__name__)
+            if resumed and entry.get("researcher") is None:
+                # The model did not answer the first question. After a reboot
+                # its server may still be starting.
+                await self._wait_for_model(run, error, checkpoint)
+                return
+        await self._finish(run, error)
+
+    def _read_priors(self, run: _Run) -> dict:
+        """The report that this research continues, read again for a fresh start."""
+        grant = self.jobs.grant(run.job, run.claim)
+        for ref in run.job.input.inputs:
+            if ref["kind"] != ARTIFACT:
+                continue
+            try:
+                name = self.jobs.artifact_location(ref["id"], grant)
+                body = _research_json_path(name.removesuffix(".json")).read_bytes()
+                data = json.loads(body)
+            except ClaimLost:
+                raise
+            except (ExecutionError, OSError, ValueError, AttributeError) as e:
+                logger.warning("Research job %s goes on without the earlier report: %s", run.job.id, e)
+                continue
+            self.jobs.record_inputs_read(
+                run.claim, [item_ref(ARTIFACT, ref["id"], hashlib.sha256(body).hexdigest())])
+            return {
+                "prior_report": data.get("raw_report") or "",
+                "prior_findings": data.get("raw_findings"),
+                "prior_urls": {s.get("url") for s in data.get("sources") or [] if s.get("url")} or None,
+            }
+        return {}
+
+    async def _wait_for_model(self, run: _Run, error: ExecutionError, checkpoint: Optional[dict]) -> None:
+        tried = run.job.recoveries
+        if tried + 1 >= job_setting("job_recovery_attempts"):
+            await self._give_up(run, error, checkpoint)
+            return
+        wait = min(_MODEL_RETRY_BASE_SECONDS * 2 ** min(tried, 10), _MODEL_RETRY_MAX_SECONDS)
+        logger.info("Research job %s tries its model again in %ss", run.job.id, wait)
+        run.keeper.cancel()
+        await self._in_job_thread(
+            self.jobs.release, run.claim, wait_seconds=wait,
+            # Taking over a lapsed claim was counted already.
+            failed_start=run.job.phase is RunPhase.QUEUED)
+        run.entry["progress"] = {"phase": "resuming", "message": error.message}
+        run.entry["task"] = None
+
+    async def _give_up(self, run: _Run, error: ExecutionError, checkpoint: Optional[dict]) -> None:
+        """End research that cannot go on, with what it had found, if anything."""
+        entry = run.entry
+        message = f"Research was interrupted and could not go on: {error.message}"
+        if checkpoint and checkpoint.get("report"):
+            from src.deep_research import DeepResearcher
+
+            entry["researcher"] = DeepResearcher.from_checkpoint(checkpoint, run.job.input.options["model"])
+            entry["notice"] = (
+                f"**This report is incomplete.** {message} It covers the first "
+                f"{checkpoint.get('round')} rounds.")
+        await self._finish(run, ExecutionError(error.code, message))
+
+    async def _finish(self, run: _Run, error: Optional[ExecutionError]) -> None:
+        """Save the end state. A failed run that has a report keeps the report."""
+        job, entry = run.job, run.entry
+        researcher = entry.get("researcher")
+        if error is not None and researcher and researcher.evolving_report:
+            stats = researcher.get_stats()
+            entry["stats"] = stats
+            entry["raw_report"] = "\n\n".join(
+                filter(None, (entry.get("notice"), strip_thinking(researcher.evolving_report))))
+            entry["category"] = getattr(researcher, "category", None) or entry.get("category")
+            entry["result"] = self._format_research_report(
+                job.input.objective, entry["raw_report"], stats, researcher.elapsed_seconds())
+            error = None
+        unavailable = tuple(
+            UnavailableSource(item["name"], item["reason"], item["kind"])
+            for item in _unavailable_sources(researcher))
+
+        run.keeper.cancel()
+        if run.events:
+            await self._save_progress(run)
+        if error is None:
+            report = self._report_data({**entry, "status": RESEARCH_STATUS_DONE})
+            body = json.dumps(report).encode("utf-8")
+            path = _research_json_path(job.subject)
+            try:
+                await self._in_job_thread(
+                    self.jobs.finish, run.claim, RunPhase.SUCCEEDED,
+                    result=JobResult({
+                        "report_id": job.subject, "source_count": len(report["sources"]),
+                        "findings": len(report["raw_findings"]),
+                    }, unavailable),
+                    artifact=_report_artifact(body, entry.get("owner", "")), location=path.name,
+                    publish=lambda: atomic_write_bytes(str(path), body),
+                )
+            except OSError as e:
+                logger.error("Failed to save research result: %s", e)
+                error = ExecutionError(ErrorCode.UNAVAILABLE, f"The report could not be saved: {e}")
+            else:
+                logger.info(f"Research result saved to {path}")
+                entry["sources"] = report["sources"]
+                try:
+                    from src.event_bus import fire_event
+                    fire_event("research_completed", entry.get("owner") or None)
+                except Exception:
+                    logger.debug("research_completed event dispatch failed", exc_info=True)
+        if error is not None:
+            await self._in_job_thread(
+                self.jobs.finish, run.claim, RunPhase.FAILED, error=error,
+                result=JobResult(unavailable=unavailable))
+            entry["result"] = error.message
+        if job.delivery == DELIVER_REPLY:
+            # Before the status changes, because the open chat reads its
+            # messages again once it does. If this fails, the delivery loop
+            # adds the message later.
+            try:
+                await self._in_job_thread(self._deliver_reply, job.id)
+            except Exception as e:
+                logger.error(f"Failed to persist research to DB: {e}")
+        entry["status"] = RESEARCH_STATUS_DONE if error is None else RESEARCH_STATUS_ERROR
+
+    def _deliver_reply(self, job_id: str) -> None:
+        from src.background_tool_jobs import deliver_reply
+
+        job = self.jobs.load(job_id)
+        if job is not None:
+            deliver_reply(self.jobs, job, self.load_report(job.subject))
+
+    # ------------------------------------------------------------------
+    # Going on after a restart
+    # ------------------------------------------------------------------
+
+    async def recover(self, *, resume: bool = True) -> None:
+        """Show unfinished research that nobody runs here, and take over what is free.
+
+        A job whose claim has not run out is left alone: after a crash that
+        takes at most job_claim_seconds, and until then its runner may be alive.
+        """
+        open_jobs = await self._in_job_thread(self.jobs.open_jobs, RESEARCH_KIND.name)
+        for job in open_jobs:
+            entry = self._active_tasks.get(job.subject)
+            if entry is not None and entry.get("job_id") != job.id and entry["status"] == RESEARCH_STATUS_RUNNING:
+                continue
+            if entry is None or entry.get("job_id") != job.id:
+                entry = self._active_tasks[job.subject] = self._entry_for(job)
+                seen = {k: v for k, v in job.progress.items() if k in ("round", "total_sources", "total_findings")}
+                entry["progress"] = {**seen, "phase": "resuming"}
+            elif entry["status"] != RESEARCH_STATUS_RUNNING or _is_live(entry):
+                continue
+            if resume and job.can_be_claimed(datetime.now(timezone.utc)):
+                try:
+                    await self._resume(job, entry)
+                except ClaimLost:
+                    await self._refresh_entry(job.subject, entry)
+                except Exception:
+                    logger.exception("Research job %s could not be resumed", job.id)
+        open_ids = {job.id for job in open_jobs}
+        for session_id, entry in list(self._active_tasks.items()):
+            if (entry.get("job_id") and entry["job_id"] not in open_ids
+                    and entry["status"] == RESEARCH_STATUS_RUNNING and not _is_live(entry)):
+                await self._refresh_entry(session_id, entry)
+
+    async def _resume(self, job: Job, entry: dict) -> None:
+        options = job.input.options
+        problem, access = None, (options.get("endpoint") or "", options.get("model") or "", None)
+        attempts = job_setting("job_recovery_attempts")
+        if job.recoveries >= attempts:
+            problem = ExecutionError(ErrorCode.UNAVAILABLE, (
+                "it stopped too many times without getting further." if attempts
+                else "resuming is turned off in the settings."))
+        else:
+            try:
+                access = await provider_wait(resolve_model_access, job)
+            except ExecutionError as e:
+                problem = e
+            except Exception as e:
+                logger.warning("Model access of research job %s could not be checked: %s", job.id, e)
+                problem = ExecutionError(ErrorCode.PROVIDER_UNREACHABLE, str(e) or type(e).__name__)
+        claim = await self._in_job_thread(self._claim, job, access[0], access[1])
+        if claim is None:
+            return
+        if entry["status"] != RESEARCH_STATUS_RUNNING:  # stopped meanwhile
+            return
+        logger.info("Resuming research job %s", job.id)
+        self._launch(job, claim, entry, access, None, problem)
+
+    async def run_recovery(self) -> None:
+        """Resume lapsed research and prune old jobs, for as long as the app runs."""
+        prune_at = 0.0
+        while True:
+            try:
+                await self.recover()
+                if time.monotonic() >= prune_at:
+                    prune_at = time.monotonic() + _PRUNE_INTERVAL_SECONDS
+                    await self._in_job_thread(self.jobs.prune, job_setting("job_history_retention_days"))
+            except Exception:
+                logger.exception("Looking for unfinished research failed")
+            await asyncio.sleep(min(_RECOVERY_POLL_SECONDS, renew_seconds()))
+
+    async def shutdown(self) -> None:
+        """Hand running research back, so that the next start resumes it at once."""
+        tasks = []
+        for entry in self._active_tasks.values():
+            if _is_live(entry):
+                entry["stop"] = "shutdown"
+                entry["task"].cancel()
+                tasks.append(entry["task"])
+        if tasks:
+            await asyncio.wait(tasks, timeout=_SHUTDOWN_WAIT_SECONDS)
 
     def get_status(self, session_id: str) -> Optional[dict]:
         """Get current research status for a session."""
@@ -630,6 +1051,10 @@ class ResearchHandler:
         entry = self._active_tasks[session_id]
         if entry["status"] != RESEARCH_STATUS_RUNNING:
             return False
+        if entry.get("job_id") and not self.jobs.cancel(
+                entry["job_id"], Caller(entry.get("owner", ""), CallerKind.APP)):
+            return False  # it ended a moment ago
+        entry["stop"] = RESEARCH_STATUS_CANCELLED
         researcher = entry.get("researcher")
         if researcher:
             researcher.cancel()
@@ -638,6 +1063,25 @@ class ResearchHandler:
             task.cancel()
         entry["status"] = RESEARCH_STATUS_CANCELLED
         return True
+
+    def is_running(self, session_id: str) -> bool:
+        return (self._active_tasks.get(session_id) or {}).get("status") == RESEARCH_STATUS_RUNNING
+
+    def events_after(self, session_id: str, number: int, owner: str) -> Optional[dict]:
+        """Saved progress events after ``number``, for a reader that catches up."""
+        caller = Caller(owner, CallerKind.APP)
+        job = self.jobs.latest(RESEARCH_KIND.name, session_id, caller)
+        if job is None:
+            return None
+        return {
+            "status": _STATUS_OF_PHASE.get(job.phase, RESEARCH_STATUS_ERROR),
+            "last": job.event_number,
+            "events": [{"number": n, **event} for n, event in self.jobs.events_after(job.id, number, caller)],
+        }
+
+    def load_report(self, session_id: str) -> Optional[dict]:
+        """The saved report, also when a chat has already shown it."""
+        return self._get_session_json(session_id)
 
     def get_result(self, session_id: str) -> Optional[str]:
         """Get the completed research result."""
@@ -754,6 +1198,16 @@ class ResearchHandler:
             return trace if isinstance(trace, list) else []
         return []
 
+    def get_unavailable_sources(self, session_id: str) -> list:
+        """Searches and pages that could not be reached or read."""
+        if session_id in self._active_tasks:
+            researcher = self._active_tasks[session_id].get("researcher")
+            if researcher:
+                return _unavailable_sources(researcher)
+        data = self._get_session_json(session_id)
+        listed = data.get("unavailable_sources") if isinstance(data, dict) else None
+        return listed if isinstance(listed, list) else []
+
     def get_action_trace(self, session_id: str) -> list:
         """Get bounded research planner actions for debugging."""
         if session_id in self._active_tasks:
@@ -834,6 +1288,9 @@ class ResearchHandler:
                     if data.get("status") == RESEARCH_STATUS_DONE:
                         started = data.get("started_at", 0)
                         completed = data.get("completed_at", 0)
+                        if data.get("active_seconds"):
+                            durations.append(float(data["active_seconds"]))
+                            continue
                         if started and completed and completed > started:
                             durations.append(completed - started)
                 except Exception:
@@ -849,6 +1306,8 @@ class ResearchHandler:
 
         Keeps the JSON on disk so visual reports can be generated later.
         """
+        if self.is_running(session_id):
+            return  # nothing to consume yet
         self._active_tasks.pop(session_id, None)
         path = _research_json_path(session_id)
         if path is None:
@@ -861,69 +1320,59 @@ class ResearchHandler:
             except Exception:
                 pass
 
-    def _save_result(self, session_id: str, entry: dict):
-        """Persist completed research result to disk."""
-        try:
-            path = _research_json_path(session_id)
-            if path is None:
-                logger.error("Refusing to save research result for invalid session_id: %r", session_id)
-                return
-            # Extract and cache sources + raw findings
-            sources = []
-            raw_findings = []
-            researcher = entry.get("researcher")
-            if researcher and researcher.findings:
-                sources = self._extract_sources(researcher.findings)
-                raw_findings = self._extract_raw_findings(researcher.findings)
-            entry["sources"] = sources
-            source_state = ""
-            source_coverage = {}
-            analyzed_urls = []
-            navigation_trace = []
-            action_trace = []
-            if researcher:
-                analyzed_urls = list(getattr(researcher, "analyzed_urls", []) or [])
-                trace = getattr(researcher, "navigation_trace", []) or []
-                navigation_trace = list(trace) if isinstance(trace, list) else []
-                planned = getattr(researcher, "action_trace", []) or []
-                action_trace = list(planned) if isinstance(planned, list) else []
-                try:
-                    source_state = researcher._source_state_summary()
-                    coverage = researcher._source_coverage()
-                    source_coverage = coverage if isinstance(coverage, dict) else {}
-                except Exception:
-                    source_state = ""
-                    source_coverage = {}
-
-            data = {
-                "query": entry["query"],
-                "status": entry["status"],
-                "result": entry["result"],
-                "raw_report": entry.get("raw_report", ""),
-                "sources": sources,
-                "raw_findings": raw_findings,
-                "analyzed_urls": analyzed_urls,
-                "source_state": source_state,
-                "source_coverage": source_coverage,
-                "navigation_trace": navigation_trace,
-                "action_trace": action_trace,
-                "stats": entry.get("stats"),
-                "category": entry.get("category"),
-                "mode": entry.get("mode") or "research",
-                "started_at": entry["started_at"],
-                "completed_at": time.time(),
-                # SECURITY: stamp owner so route handlers can filter by user.
-                "owner": entry.get("owner", ""),
-            }
-            path.write_text(json.dumps(data), encoding="utf-8")
-            logger.info(f"Research result saved to {path}")
+    def _report_data(self, entry: dict) -> dict:
+        """The saved form of a finished research: ``<session_id>.json``."""
+        # Extract sources + raw findings
+        sources = []
+        raw_findings = []
+        researcher = entry.get("researcher")
+        if researcher and researcher.findings:
+            sources = self._extract_sources(researcher.findings)
+            raw_findings = self._extract_raw_findings(researcher.findings)
+        source_state = ""
+        source_coverage = {}
+        analyzed_urls = []
+        navigation_trace = []
+        action_trace = []
+        if researcher:
+            analyzed_urls = list(getattr(researcher, "analyzed_urls", []) or [])
+            trace = getattr(researcher, "navigation_trace", []) or []
+            navigation_trace = list(trace) if isinstance(trace, list) else []
+            planned = getattr(researcher, "action_trace", []) or []
+            action_trace = list(planned) if isinstance(planned, list) else []
             try:
-                from src.event_bus import fire_event
-                fire_event("research_completed", entry.get("owner") or None)
+                source_state = researcher._source_state_summary()
+                coverage = researcher._source_coverage()
+                source_coverage = coverage if isinstance(coverage, dict) else {}
             except Exception:
-                logger.debug("research_completed event dispatch failed", exc_info=True)
-        except Exception as e:
-            logger.error(f"Failed to save research result: {e}")
+                source_state = ""
+                source_coverage = {}
+
+        return {
+            "query": entry["query"],
+            "status": entry["status"],
+            "result": entry["result"],
+            "raw_report": entry.get("raw_report", ""),
+            "sources": sources,
+            "raw_findings": raw_findings,
+            "analyzed_urls": analyzed_urls,
+            "source_state": source_state,
+            "source_coverage": source_coverage,
+            "navigation_trace": navigation_trace,
+            "action_trace": action_trace,
+            "stats": entry.get("stats"),
+            "category": entry.get("category"),
+            "mode": entry.get("mode") or "research",
+            # Searches and pages that failed, so that a thin report can be
+            # told from a question with little to find.
+            "unavailable_sources": _unavailable_sources(researcher),
+            "started_at": entry["started_at"],
+            "completed_at": time.time(),
+            # Without the time it lay idle after a restart.
+            "active_seconds": researcher.elapsed_seconds() if hasattr(researcher, "elapsed_seconds") else None,
+            # SECURITY: stamp owner so route handlers can filter by user.
+            "owner": entry.get("owner", ""),
+        }
 
     def _get_session_json(self, session_id: str) -> Optional[dict]:
         """Load the saved research JSON for a session, if it exists."""
@@ -1110,6 +1559,8 @@ class ResearchHandler:
         extraction_concurrency: int = None,
         session_id: str = "",
         min_rounds: Optional[int] = None,
+        checkpoint_callback=None,
+        resume_state: Optional[dict] = None,
         _hard_deadline: Optional[float] = None,
     ) -> str:
         """
@@ -1127,6 +1578,8 @@ class ResearchHandler:
             prior_report: Previous report to continue from.
             prior_findings: Previous findings to build on.
             prior_urls: URLs already visited (won't re-fetch).
+            checkpoint_callback: Awaited with the state after each round.
+            resume_state: Such a state, to go on from.
 
         Returns:
             Formatted research report with expandable section and summary
@@ -1172,6 +1625,7 @@ class ResearchHandler:
                 category=category,
                 session_id=session_id,
                 hard_deadline=_hard_deadline,
+                checkpoint_callback=checkpoint_callback,
                 **_settings,
             )
             if _task_entry is not None:
@@ -1183,8 +1637,9 @@ class ResearchHandler:
                 prior_report=prior_report,
                 prior_findings=prior_findings,
                 prior_urls=prior_urls,
+                **({"resume_state": resume_state} if resume_state else {}),
             )
-            elapsed = time.time() - start_time
+            elapsed = researcher.elapsed_seconds() if resume_state else time.time() - start_time
 
             stats = researcher.get_stats()
             logger.info("IterResearch completed successfully")
@@ -1201,6 +1656,8 @@ class ResearchHandler:
 
             return self._format_research_report(query, report, stats, elapsed)
 
+        except ClaimLost:
+            raise
         except Exception as e:
             logger.error(f"DeepResearcher failed: {e}", exc_info=True)
             return await self._fallback_research(query, llm_endpoint, llm_model, max_time, str(e))
@@ -1255,6 +1712,8 @@ class ResearchHandler:
             f"**Queries:** {stats.get('Queries', stats.get('Searches', '?'))}",
             f"**URLs Analyzed:** {stats.get('URLs', '?')}",
         ]
+        if stats.get("Unavailable"):
+            summary_lines.append(f"**Could not be reached or read:** {stats['Unavailable']}")
         summary_text = " | ".join(summary_lines)
 
         formatted = f"""---

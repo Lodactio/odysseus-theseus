@@ -20,6 +20,7 @@ from src.provider_wait import provider_wait
 from src import model_customization
 from src import llm_retry as _llm_retry
 from src import llm_failover as _llm_failover
+from src import llm_usage as _llm_usage
 from src import utility_model_health as _utility_health
 from src.constants import DEFAULT_MAX_TOKENS as _DEFAULT_MAX_TOKENS
 from src.constants import DEFAULT_TEMPERATURE as _DEFAULT_TEMPERATURE
@@ -3098,6 +3099,8 @@ async def llm_call_async(
                         else HTTPException
                     )
                     raise error_type(status, text)
+                if data.get("type") == "usage":
+                    _llm_usage.record(data.get("data"))
                 if data.get("type") == "model_actual":
                     reported_model = data.get("model")
                     if isinstance(reported_model, str) and reported_model.strip():
@@ -3190,6 +3193,7 @@ async def llm_call_async(
             logger.info(f"LLM async call to {target_url} succeeded in {duration:.2f}s (attempt {attempt})")
             _clear_host_dead(target_url)
             data = r.json()
+            _llm_usage.record(data)
             if isinstance(data, dict) and data.get("error"):
                 provider_error = data["error"]
                 status = _provider_stream_error_status(provider_error, default=400)

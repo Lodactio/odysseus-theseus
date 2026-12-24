@@ -17,7 +17,6 @@ from sqlalchemy.orm import sessionmaker
 
 from core.auth import AuthManager
 from core.database import (
-    BackgroundToolJob,
     Base,
     CalendarCal,
     CalendarEvent,
@@ -25,6 +24,8 @@ from core.database import (
     Document,
     DocumentVersion,
     EmailAccountOwnerLock,
+    ExecutionJob,
+    ExecutionTask,
     GalleryAlbum,
     GalleryImage,
     ScheduledTask,
@@ -283,7 +284,7 @@ def test_incognito_cleanup_case_normalized_owner_protects_active_streams_and_sha
 
 def test_account_deletion_fk_integrity_calendar_user_tools_and_background_jobs(tmp_path, monkeypatch):
     """BLOCKER-1 regression: deleting an account with CalendarEvent, UserToolData,
-    BackgroundToolJob, DocumentVersion, TaskRun, and GalleryAlbum succeeds with
+    ExecutionJob, DocumentVersion, TaskRun, and GalleryAlbum succeeds with
     SQLite PRAGMA foreign_keys=ON while preserving bob and owner IS NULL rows."""
     from src import secret_storage
 
@@ -320,7 +321,9 @@ def test_account_deletion_fk_integrity_calendar_user_tools_and_background_jobs(t
             ScheduledTask(id="task-a2", name="Followup", schedule="once", prompt="p2", owner="alice"),
             ScheduledTask(id="task-a1", name="Primary", schedule="once", prompt="p1", owner="alice", session_id="s-alice", then_task_id="task-a2"),
             ScheduledTask(id="task-bob", name="Bob Task", schedule="once", prompt="pb", owner="bob"),
+            ExecutionTask(id="et-alice", owner="alice", kind="research", subject="r-alice", objective="echo"),
             GalleryAlbum(id="alb-alice", name="Alice Album", owner="alice"),
+            ExecutionTask(id="et-bob", owner="bob", kind="research", subject="r-bob", objective="echo"),
             GalleryAlbum(id="alb-bob", name="Bob Album", owner="bob"),
             EmailAccountOwnerLock(owner_key="alice"),
             EmailAccountOwnerLock(owner_key="bob"),
@@ -334,8 +337,12 @@ def test_account_deletion_fk_integrity_calendar_user_tools_and_background_jobs(t
             UserToolData(tool_id="tool-alice", key="secret", value="alice-val"),
             UserToolData(tool_id="tool-bob", key="keep", value="bob-val"),
             UserToolData(tool_id="tool-null", key="shared", value="shared-val"),
-            BackgroundToolJob(id="bg-alice", session_id="s-alice", owner="alice", tool="shell", query="echo a", status="completed"),
-            BackgroundToolJob(id="bg-bob", session_id="s-bob", owner="bob", tool="shell", query="echo b", status="completed"),
+            ExecutionJob(id="bg-alice", task_id="et-alice", owner="alice", kind="research", kind_version=1,
+                         subject="r-alice", caller={}, caller_kind="agent", input={}, input_hash="",
+                         phase="succeeded", chat_id="s-alice"),
+            ExecutionJob(id="bg-bob", task_id="et-bob", owner="bob", kind="research", kind_version=1,
+                         subject="r-bob", caller={}, caller_kind="agent", input={}, input_hash="",
+                         phase="succeeded", chat_id="s-bob"),
             DocumentVersion(id="dv-alice", document_id="doc-alice", version_number=1, content="v1"),
             DocumentVersion(id="dv-bob", document_id="doc-bob", version_number=1, content="v1"),
             TaskRun(id="tr-alice", task_id="task-a1", status="completed"),
@@ -369,8 +376,8 @@ def test_account_deletion_fk_integrity_calendar_user_tools_and_background_jobs(t
         assert shared_tool is not None and shared_tool.session_id is None
         assert db.query(UserToolData).filter(UserToolData.tool_id == "tool-null").count() == 1
 
-        assert db.query(BackgroundToolJob).filter(BackgroundToolJob.id == "bg-alice").count() == 0
-        assert db.query(BackgroundToolJob).filter(BackgroundToolJob.id == "bg-bob").count() == 1
+        assert db.query(ExecutionJob).filter(ExecutionJob.id == "bg-alice").count() == 0
+        assert db.query(ExecutionJob).filter(ExecutionJob.id == "bg-bob").count() == 1
 
         assert db.query(DocumentVersion).filter(DocumentVersion.id == "dv-alice").count() == 0
         assert db.query(DocumentVersion).filter(DocumentVersion.id == "dv-bob").count() == 1

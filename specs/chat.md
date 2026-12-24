@@ -129,7 +129,7 @@ Chat preparation derives request authority separately from tool inventory. `src.
 
 Sessions persist independent memory-extraction, memory-injection, and skill-injection toggles, thinking mode, temperature/max-token overrides, workspace `cwd`, endpoint id, accumulated token totals, and cost. Session hydration restores these values. Generated images are preserved when a session is deleted unless image deletion is explicitly requested.
 
-`src.background_tool_jobs.BackgroundToolJobs` stores tool-work origin and once-only chat delivery in `BackgroundToolJob` SQL rows. This is separate from process-local detached SSE buffers and disk-backed shell jobs. Result context is reconstructed from background metadata; a durable completion must remain attributed to its originating owner/session.
+`src.background_tool_jobs.BackgroundToolJobs` delivers finished research to the chat that asked, once. Origin, delivery state and message id are columns of the research's `ExecutionJob` row (`src/job_store.py`); there is no second record. Research mode in a chat uses the same delivery, with the report itself as the reply. This is separate from process-local detached SSE buffers and disk-backed shell jobs. Result context is reconstructed from background metadata; a durable completion must remain attributed to its originating owner/session.
 
 ## Session Preparation Details
 

@@ -4,7 +4,9 @@ import json
 import logging
 import os
 import re
-from typing import List, Optional
+from contextlib import contextmanager
+from contextvars import ContextVar
+from typing import Iterator, List, Optional
 from urllib.parse import urljoin, urlparse, parse_qs
 
 import httpx
@@ -29,6 +31,30 @@ PROVIDER_INFO = {
     "you_com":  ("You.com",           False, False),
     "disabled": ("Disabled",          False, False),
 }
+
+
+# ── Failures ──
+# Every provider returns [] both when it found nothing and when it could not be
+# asked. A caller that must tell the two apart collects the failures.
+
+_failures: ContextVar[Optional[List[str]]] = ContextVar("search_failures", default=None)
+
+
+@contextmanager
+def collect_search_failures() -> Iterator[List[str]]:
+    """List what went wrong in the searches made inside, also in their threads."""
+    failures: List[str] = []
+    token = _failures.set(failures)
+    try:
+        yield failures
+    finally:
+        _failures.reset(token)
+
+
+def _note_failure(provider: str, error: object) -> None:
+    failures = _failures.get()
+    if failures is not None:
+        failures.append(f"{provider}: {error}")
 
 
 # ── Settings helpers ──
@@ -323,8 +349,10 @@ def searxng_search_api(query: str, count: Optional[int] = None, categories: str 
             unresponsive = data.get("unresponsive_engines") if isinstance(data, dict) else None
             if unresponsive:
                 logger.info(f"SearXNG unresponsive engines for {query!r}: {unresponsive}")
+                _note_failure("searxng", f"search engines did not answer: {unresponsive}")
         return parsed
     except Exception as e:
+        _note_failure("searxng", e)
         logger.warning(f"SearXNG JSON API search failed: {e}")
         html_results = searxng_search(query, max_results=count, search_params=active_params)
         if html_results:
@@ -415,15 +443,18 @@ def _brave_search_impl(query: str, count: int, time_filter: Optional[str] = None
             raise RateLimitError("Brave rate limit hit")
         response.raise_for_status()
     except httpx.RequestError as e:
+        _note_failure("brave", e)
         error_logger.error(f"NetworkError during Brave search: {e}")
         return []
     except RateLimitError as e:
+        _note_failure("brave", e)
         error_logger.error(str(e))
         return []
 
     try:
         data = response.json()
     except json.JSONDecodeError as e:
+        _note_failure("brave", e)
         logger.error(f"Failed to parse Brave API response: {e}")
         return []
 
@@ -506,6 +537,7 @@ def duckduckgo_search(query: str, count: Optional[int] = None, time_filter: Opti
             logger.info(f"DuckDuckGo HTML search returned {len(parsed)} results")
             return parsed
         except Exception as e:
+            _note_failure("duckduckgo", e)
             logger.warning(f"DuckDuckGo HTML search failed: {e}")
             return []
 
@@ -541,6 +573,9 @@ def duckduckgo_search(query: str, count: Optional[int] = None, time_filter: Opti
         logger.info(f"DuckDuckGo search returned {len(results)} results")
         return results or _html_fallback()
     except Exception as e:
+        # ddgs raises this for a search that worked and found nothing.
+        if "no results found" not in str(e).lower():
+            _note_failure("duckduckgo", e)
         logger.warning(f"DuckDuckGo search failed: {e}")
         return _html_fallback()
 
@@ -589,15 +624,18 @@ def google_pse_search(query: str, count: Optional[int] = None, time_filter: Opti
             raise RateLimitError("Google PSE rate limit hit")
         response.raise_for_status()
     except httpx.RequestError as e:
+        _note_failure("google_pse", e)
         error_logger.error(f"Google PSE search failed: {e}")
         return []
     except RateLimitError as e:
+        _note_failure("google_pse", e)
         error_logger.error(str(e))
         return []
 
     try:
         data = response.json()
     except json.JSONDecodeError as e:
+        _note_failure("google_pse", e)
         error_logger.error(f"Google PSE returned invalid JSON: {e}")
         return []
 
@@ -647,15 +685,18 @@ def tavily_search(query: str, count: Optional[int] = None, time_filter: Optional
             raise RateLimitError("Tavily rate limit hit")
         response.raise_for_status()
     except httpx.RequestError as e:
+        _note_failure("tavily", e)
         error_logger.error(f"Tavily search failed: {e}")
         return []
     except RateLimitError as e:
+        _note_failure("tavily", e)
         error_logger.error(str(e))
         return []
 
     try:
         data = response.json()
     except json.JSONDecodeError as e:
+        _note_failure("tavily", e)
         error_logger.error(f"Tavily returned invalid JSON: {e}")
         return []
 
@@ -708,15 +749,18 @@ def serper_search(query: str, count: Optional[int] = None, time_filter: Optional
             raise RateLimitError("Serper rate limit hit")
         response.raise_for_status()
     except httpx.RequestError as e:
+        _note_failure("serper", e)
         error_logger.error(f"Serper search failed: {e}")
         return []
     except RateLimitError as e:
+        _note_failure("serper", e)
         error_logger.error(str(e))
         return []
 
     try:
         data = response.json()
     except json.JSONDecodeError as e:
+        _note_failure("serper", e)
         error_logger.error(f"Serper returned invalid JSON: {e}")
         return []
 
@@ -840,12 +884,15 @@ def you_com_search(query: str, count: Optional[int] = None, time_filter: Optiona
             )
         response.raise_for_status()
     except httpx.RequestError as e:
+        _note_failure("you_com", e)
         error_logger.error(f"You.com search failed: {e}")
         return []
     except RateLimitError as e:
+        _note_failure("you_com", e)
         error_logger.error(str(e))
         return []
     except httpx.HTTPStatusError as e:
+        _note_failure("you_com", e)
         status = e.response.status_code if e.response is not None else "?"
         if api_key and status in (401, 403):
             hint = "check YDC_API_KEY"
@@ -859,6 +906,7 @@ def you_com_search(query: str, count: Optional[int] = None, time_filter: Optiona
     try:
         data = response.json()
     except json.JSONDecodeError as e:
+        _note_failure("you_com", e)
         error_logger.error(f"You.com returned invalid JSON: {e}")
         return []
 
