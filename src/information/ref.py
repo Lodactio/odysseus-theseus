@@ -1,4 +1,9 @@
-"""References to items, and whether what they point at is still the same."""
+"""References to items, and whether what they point at is still the same.
+
+Four things that are easy to confuse: ``id`` says which item, ``version`` says
+which content, ``revision`` says which moment in its history, and where the item
+is stored now is none of them.
+"""
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
@@ -12,7 +17,10 @@ _KIND = re.compile(r"[a-z][a-z0-9_]*")
 
 
 def content_version(content: Union[str, bytes, Mapping[str, Any]]) -> str:
-    """The version of an item: a SHA-256 of the content a reader would see.
+    """A fingerprint of content: a SHA-256 of what a reader would see.
+
+    Equal fingerprints mean equal content, not the same item. Two files with the
+    same text are two sources, and deleting one must not touch the other.
 
     A store with several fields passes a mapping of the ones a reader sees.
     Leave out pins, use counts and read flags, so they never change a version.
@@ -29,31 +37,40 @@ def content_version(content: Union[str, bytes, Mapping[str, Any]]) -> str:
 class ItemRef:
     """Points at one item. Holds no text, title or owner.
 
-    ``id`` is the store's own ID, never a position or a title. It is empty only
-    for something that has none, such as built-in instructions.
-    ``version`` is compared only for equality. Empty means "whatever is current".
+    ``id`` is the store's own ID, never a path, position or title. It is empty
+    only for something that has none, such as built-in instructions.
+    ``version`` is a content fingerprint, compared only for equality. Empty means
+    "whatever is current".
     ``part`` names a passage or range, and belongs to that version only.
+    ``revision`` is the store's ID for one entry in the item's history. Content
+    that goes from A to B and back to A has one version and three revisions.
+    Empty when the store keeps no history or the moment does not matter.
     """
 
     kind: str
     id: str = ""
     version: str = ""
     part: str = ""
+    revision: str = ""
 
     def __post_init__(self) -> None:
         if not isinstance(self.kind, str) or not _KIND.fullmatch(self.kind):
             raise ValueError(f"kind must be a lower-case name: {self.kind!r}")
-        for name in ("id", "version", "part"):
+        for name in ("id", "version", "part", "revision"):
             if not isinstance(getattr(self, name), str):
                 raise ValueError(f"{name} must be a string")
 
-    def at(self, version: str) -> "ItemRef":
+    def at(self, version: str, revision: str = "") -> "ItemRef":
         """The same item at ``version``. A part is dropped unless the version is the same."""
-        return replace(self, version=version, part=self.part if version == self.version else "")
+        part = self.part if version == self.version else ""
+        return replace(self, version=version, part=part, revision=revision)
 
     def to_dict(self) -> dict[str, str]:
         """Empty fields are left out."""
-        fields = {"kind": self.kind, "id": self.id, "version": self.version, "part": self.part}
+        fields = {
+            "kind": self.kind, "id": self.id, "version": self.version,
+            "part": self.part, "revision": self.revision,
+        }
         return {name: value for name, value in fields.items() if value}
 
     @classmethod
@@ -63,6 +80,7 @@ class ItemRef:
             id=data.get("id", ""),
             version=data.get("version", ""),
             part=data.get("part", ""),
+            revision=data.get("revision", ""),
         )
 
 
@@ -78,11 +96,16 @@ class ItemState(str, Enum):
 
 @dataclass(frozen=True)
 class ItemCheck:
-    """A store's answer about one reference."""
+    """A store's answer about one reference.
+
+    SAME and CHANGED are about content. A reader that cares whether something
+    happened in between compares ``revision`` as well.
+    """
 
     asked: ItemRef
     state: ItemState
     version: str = ""              # what is there now; always set for SAME and CHANGED
+    revision: str = ""             # empty when the store keeps no history
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "state", ItemState(self.state))
@@ -91,7 +114,9 @@ class ItemCheck:
             raise ValueError(f"a {self.state.value} item must {'' if found else 'not '}have a version")
 
     @classmethod
-    def compare(cls, asked: ItemRef, current_version: Optional[str]) -> "ItemCheck":
+    def compare(
+        cls, asked: ItemRef, current_version: Optional[str], current_revision: str = ""
+    ) -> "ItemCheck":
         """Check ``asked`` against what the store holds for this caller now.
 
         Pass None when the caller may not see it or it no longer exists.
@@ -99,7 +124,8 @@ class ItemCheck:
         if current_version is None:
             return cls(asked, ItemState.GONE)
         same = asked.version in ("", current_version)
-        return cls(asked, ItemState.SAME if same else ItemState.CHANGED, current_version)
+        return cls(asked, ItemState.SAME if same else ItemState.CHANGED,
+                   current_version, current_revision)
 
     @property
     def current(self) -> Optional[ItemRef]:
@@ -107,5 +133,5 @@ class ItemCheck:
         if not self.version:
             return None
         if not self.asked.version:
-            return replace(self.asked, version=self.version)
-        return self.asked.at(self.version)
+            return replace(self.asked, version=self.version, revision=self.revision)
+        return self.asked.at(self.version, self.revision)
