@@ -14,7 +14,7 @@ import os
 import sys
 import tempfile
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -25,20 +25,6 @@ os.environ.setdefault("DATABASE_URL", f"sqlite:///{_TMP / 'app.db'}")
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
-
-
-def _make_failing_conn(captured, *, raises_on="select"):
-    """Return a mock IMAP connection that raises on the first call to `raises_on`."""
-    conn = MagicMock()
-    conn.logout = MagicMock(side_effect=lambda: captured.__setitem__(
-        "logout_calls", captured.get("logout_calls", 0) + 1
-    ))
-
-    def _raise(*a, **kw):
-        raise RuntimeError("simulated IMAP failure")
-
-    getattr(conn, raises_on).side_effect = _raise
-    return conn
 
 
 # ── email_helpers ──────────────────────────────────────────────────────────────
@@ -115,8 +101,15 @@ def test_pre_retrieve_context_logs_out_on_search_failure(monkeypatch):
 
 # ── email_server ───────────────────────────────────────────────────────────────
 
-@pytest.mark.parametrize("step", ["try_select", "try_search"])
-def test_a_list_that_breaks_closes_its_connection(monkeypatch, tmp_path, step):
+@pytest.mark.parametrize("tool,arguments,step", [
+    ("list_emails", {}, "try_select"),
+    ("list_emails", {}, "try_search"),
+    ("read_email", {"uid": "1"}, "try_select"),
+    ("read_email", {"uid": "1"}, "try_fetch"),
+    ("reply_to_email", {"uid": "1", "body": "hi"}, "try_select"),
+    ("download_attachment", {"uid": "1", "index": 0}, "try_select"),
+])
+def test_a_tool_that_breaks_closes_its_connection(monkeypatch, tmp_path, tool, arguments, step):
     from src.email_imap import ImapSession
     from src.mail.server import connections
     from tests.helpers.fake_imap_server import FakeImapServer
@@ -131,90 +124,8 @@ def test_a_list_that_breaks_closes_its_connection(monkeypatch, tmp_path, step):
         opened, closed, as_session, hang_up = [], [], connections.as_session, connections.hang_up
         monkeypatch.setattr(connections, "as_session", lambda *a: opened.append(as_session(*a)) or opened[-1])
         monkeypatch.setattr(connections, "hang_up", lambda one: closed.append(one) or hang_up(one))
-        assert "simulated failure" in agent_tool("list_emails")
+        assert "simulated failure" in agent_tool(tool, **arguments)
         assert len(opened) == 1 and closed == opened
-
-
-def test_mcp_read_email_logs_out_on_select_failure(monkeypatch):
-    import mcp_servers.email_server as srv
-
-    captured = {}
-    conn = _make_failing_conn(captured, raises_on="select")
-    monkeypatch.setattr(srv, "_imap_connect", lambda *a, **kw: conn)
-    monkeypatch.setattr(srv, "_load_config", lambda *a, **kw: {})
-
-    # The exception propagates out of _read_email (no outer catch in this fn);
-    # what matters is that logout was still called via finally before it did.
-    try:
-        srv._read_email(uid="1")
-    except RuntimeError:
-        pass
-
-    assert captured.get("logout_calls", 0) == 1, (
-        f"conn.logout() must be called after select raises. "
-        f"Got logout_calls={captured.get('logout_calls')}"
-    )
-
-
-def test_mcp_read_email_logs_out_on_fetch_failure(monkeypatch):
-    import mcp_servers.email_server as srv
-
-    captured = {}
-    conn = MagicMock()
-    conn.select.return_value = {b"EXISTS": 1}
-    conn.try_fetch.side_effect = RuntimeError("simulated fetch failure")
-    conn.logout = MagicMock(side_effect=lambda: captured.__setitem__(
-        "logout_calls", captured.get("logout_calls", 0) + 1
-    ))
-    monkeypatch.setattr(srv, "_imap_connect", lambda *a, **kw: conn)
-    monkeypatch.setattr(srv, "_load_config", lambda *a, **kw: {})
-
-    try:
-        srv._read_email(uid="1")
-    except RuntimeError:
-        pass
-
-    assert captured.get("logout_calls", 0) == 1, (
-        f"conn.logout() must be called after uid fetch raises. "
-        f"Got logout_calls={captured.get('logout_calls')}"
-    )
-
-
-def test_mcp_reply_to_email_logs_out_on_select_failure(monkeypatch):
-    import mcp_servers.email_server as srv
-
-    captured = {}
-    conn = _make_failing_conn(captured, raises_on="select")
-    monkeypatch.setattr(srv, "_imap_connect", lambda *a, **kw: conn)
-
-    # Exception propagates; the finally still runs before it does.
-    try:
-        srv._reply_to_email(uid="1", body="hi")
-    except RuntimeError:
-        pass
-
-    assert captured.get("logout_calls", 0) == 1, (
-        f"conn.logout() must be called after select raises in _reply_to_email. "
-        f"Got logout_calls={captured.get('logout_calls')}"
-    )
-
-
-def test_mcp_download_attachment_logs_out_on_select_failure(monkeypatch):
-    import mcp_servers.email_server as srv
-
-    captured = {}
-    conn = _make_failing_conn(captured, raises_on="select")
-    monkeypatch.setattr(srv, "_imap_connect", lambda *a, **kw: conn)
-
-    try:
-        srv._download_attachment(uid="1", index=0)
-    except RuntimeError:
-        pass
-
-    assert captured.get("logout_calls", 0) == 1, (
-        f"conn.logout() must be called after select raises in _download_attachment. "
-        f"Got logout_calls={captured.get('logout_calls')}"
-    )
 
 
 # ── connect-time leak: _imap_connect / _open_imap_connection (#3174) ──────────

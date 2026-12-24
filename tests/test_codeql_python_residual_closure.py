@@ -9,8 +9,6 @@
 """
 
 import asyncio
-import json
-import os
 import re
 import shutil
 import socket
@@ -38,62 +36,70 @@ def _message_with_attachment(body: bytes) -> bytes:
 
 @pytest.fixture
 def mcp_mail(tmp_path, monkeypatch):
+    """``download(folder, uid, owner, account)`` as the agent's tool does it,
+    the root of the saved files and the three mailboxes."""
     import mcp_servers.email_server as es
+    from tests.helpers.fake_imap_server import FakeImapServer
+    from tests.helpers.mail_accounts import account_row, agent_call, install
 
     root = tmp_path / "mail-attachments"
     root.mkdir()
-    monkeypatch.setattr(es, "MAIL_ATTACHMENTS_DIR", str(root))
-    monkeypatch.setattr(es, "_fixture_attachment_source", lambda *a, **k: None)
-    monkeypatch.setattr(es, "_load_config", lambda account=None: {"account_id": account})
-    box = {"raw": _message_with_attachment(b"%PDF one")}
+    monkeypatch.setattr("src.constants.MAIL_ATTACHMENTS_DIR", str(root))
+    monkeypatch.setattr(es, "_fixture_email_enabled", lambda: False)
+    owners = {"acct-a": "alice", "acct-b": "alice", "acct-c": "bob"}
+    servers = {account: FakeImapServer() for account in owners}
+    install(monkeypatch, tmp_path, *(
+        account_row(servers[account], id=account, owner=owner, is_default=False) for account, owner in owners.items()))
 
-    class _Conn:  # the src.email_imap.ImapSession calls the download makes
-        def select(self, *a, **k):
-            return {b"EXISTS": 1}
+    def download(folder="INBOX", uid="42", owner="alice", account="acct-a"):
+        return agent_call(
+            es._download_attachment, uid, 0, folder, account=account, owner=owner, tool="download_attachment")
 
-        def fetch_message(self, uid):
-            return box["raw"]
-
-        def logout(self):
-            pass
-
-    monkeypatch.setattr(es, "_imap_connect", lambda account=None: _Conn())
-    return es, root.resolve(), box
+    yield download, root.resolve(), servers
+    for server in servers.values():
+        server.close()
 
 
-@pytest.mark.parametrize("folder,uid", [
-    ("/tmp/odysseus-escape", "42"),          # absolute mailbox name replaced the root
-    ("../../escape", "42"),                  # relative traversal
-    ("INBOX/../../../escape", "42"),          # hierarchy delimiter + traversal
-    ("..", ".."),
-    ("INBOX", "../../42"),
-    ("INBOX/Receipts", "42"),                 # legitimate hierarchical folder
+@pytest.mark.parametrize("folder", [
+    "/tmp/odysseus-escape",          # absolute mailbox name replaced the root
+    "../../escape",                  # relative traversal
+    "INBOX/../../../escape",          # hierarchy delimiter + traversal
+    "..",
+    "INBOX/Receipts",                 # legitimate hierarchical folder
 ])
-def test_mcp_download_attachment_stays_in_one_root_segment(mcp_mail, folder, uid):
-    es, root, _box = mcp_mail
-    result = es._download_attachment(uid, 0, folder)
-    path = Path(result["path"]).resolve()
+def test_mcp_download_attachment_stays_in_one_root_segment(mcp_mail, folder):
+    download, root, servers = mcp_mail
+    servers["acct-a"].add_folder(folder)
+    servers["acct-a"].add_message(folder, _message_with_attachment(b"%PDF one"), uid=42)
+    path = Path(download(folder)["path"]).resolve()
     assert path.parent.parent == root, path
     assert path.read_bytes() == b"%PDF one"
 
 
+@pytest.mark.parametrize("uid", ["../../42", "..", "1:*", "42,43", "", "\u0664\u0662"])
+def test_mcp_download_attachment_takes_only_a_uid(mcp_mail, uid):
+    download, root, servers = mcp_mail
+    servers["acct-a"].add_message("INBOX", _message_with_attachment(b"%PDF one"), uid=42)
+    assert "error" in download(uid=uid)
+    assert not any(command.startswith(b"UID FETCH") for command in servers["acct-a"].commands)
+    assert list(root.iterdir()) == []
+
+
 def test_mcp_download_attachment_isolates_owners_and_accounts(mcp_mail):
-    es, _root, box = mcp_mail
+    download, _root, servers = mcp_mail
     paths = {}
     for owner, account, body in (
         ("alice", "acct-a", b"%PDF alice"),
-        ("bob", "acct-a", b"%PDF bob"),
+        ("bob", "acct-c", b"%PDF bob"),
         ("alice", "acct-b", b"%PDF alice second mailbox"),
     ):
-        token = es._CURRENT_OWNER.set(owner)
-        try:
-            box["raw"] = _message_with_attachment(body)
-            paths[(owner, account)] = (es._download_attachment("42", 0, "INBOX", account=account)["path"], body)
-        finally:
-            es._CURRENT_OWNER.reset(token)
+        servers[account].add_message("INBOX", _message_with_attachment(body), uid=42)
+        paths[(owner, account)] = (download(owner=owner, account=account)["path"], body)
     assert len({p for p, _ in paths.values()}) == 3
     for path, body in paths.values():
         assert Path(path).read_bytes() == body
+    with pytest.raises(ValueError, match="Email account not found"):
+        download(owner="bob", account="acct-a")
 
 
 def test_attachment_scope_dir_rejects_symlinked_scope(tmp_path):

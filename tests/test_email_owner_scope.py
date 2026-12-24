@@ -1,11 +1,11 @@
 import sqlite3
-from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
 
 from tests.helpers.fake_imap_server import FakeImapServer, session_factory
+from tests.helpers.mail_accounts import account_row, install
 
 
 def _route_endpoint(router, path: str, method: str):
@@ -298,13 +298,11 @@ async def test_ai_reply_cache_lookup_is_owner_scoped(tmp_path, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_sender_signature_read_lookup_is_owner_scoped(tmp_path, monkeypatch):
-    import routes.email_helpers as email_helpers
     import routes.email_routes as email_routes
 
-    db_path = tmp_path / "scheduled_emails.db"
-    monkeypatch.setattr(email_helpers, "SCHEDULED_DB", db_path)
-    monkeypatch.setattr(email_routes, "SCHEDULED_DB", db_path)
-    email_helpers._init_scheduled_db()
+    accounts = [account_row(id="alices", owner="alice")]
+    db_path = install(monkeypatch, tmp_path)
+    monkeypatch.setattr("src.mail.server.accounts.enabled_rows", lambda: accounts)
 
     conn = sqlite3.connect(db_path)
     conn.execute(
@@ -339,20 +337,9 @@ async def test_sender_signature_read_lookup_is_owner_scoped(tmp_path, monkeypatc
 
     with FakeImapServer() as server:
         server.add_message("INBOX", raw, uid=1)
-        connect = session_factory(server)
-
-        @contextmanager
-        def fake_imap(_account_id=None, owner=""):
-            assert owner == "bob"
-            conn = connect()
-            try:
-                yield conn
-            finally:
-                conn.logout()
-
-        monkeypatch.setattr(email_routes, "_imap", fake_imap)
         router = email_routes.setup_email_routes()
         read_email = _route_endpoint(router, "/api/email/read/{uid}", "GET")
+        accounts.append(account_row(server, owner="bob"))
 
         result = await read_email("1", folder="INBOX", account_id=None, owner="bob", mark_seen=False)
         # The reader's bounded preview fetch: structure, header and a capped

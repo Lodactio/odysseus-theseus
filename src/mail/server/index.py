@@ -11,17 +11,19 @@ to read or write them never fails a request; it only costs the shortcut.
 from __future__ import annotations
 
 import functools
+import json
 import logging
 import re
 import sqlite3
 from contextlib import contextmanager
-from dataclasses import replace
+from dataclasses import asdict, replace
 from datetime import datetime, timedelta, timezone
 from typing import Iterable, Mapping, NamedTuple, Optional, Sequence
 
 from src import email_threading as threads
 from src.email_folder_sync import FolderState, decode_uid_set, encode_uid_set
-from src.mail.contract import ListRequest, Message, UnreadSummary
+from src.email_mime import is_signature_image
+from src.mail.contract import FROM_SAVED, NO_SUBJECT, Attachment, ListRequest, Message, OpenedMessage, UnreadSummary
 from src.mail.server import accounts
 
 logger = logging.getLogger(__name__)
@@ -112,6 +114,33 @@ def prepare(db: sqlite3.Connection) -> None:
             PRIMARY KEY (owner, account_key, folder)
         )
     """)
+    # Messages that were opened, without their attachments' content.
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS email_body_preview_cache (
+            owner TEXT NOT NULL DEFAULT '',
+            account_key TEXT NOT NULL DEFAULT '',
+            folder TEXT NOT NULL,
+            uid TEXT NOT NULL,
+            message_id TEXT,
+            payload_json TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY (owner, account_key, folder, uid)
+        )
+    """)
+    db.execute("CREATE INDEX IF NOT EXISTS ix_email_body_preview_message_id "
+               "ON email_body_preview_cache(owner, account_key, message_id)")
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS email_attachment_metadata_cache (
+            owner TEXT NOT NULL DEFAULT '',
+            account_key TEXT NOT NULL DEFAULT '',
+            folder TEXT NOT NULL,
+            uid TEXT NOT NULL,
+            message_id TEXT,
+            attachments_json TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY (owner, account_key, folder, uid)
+        )
+    """)
     for table, columns in (
         ("email_message_index", {"attachment_names": "TEXT DEFAULT ''"}),
         ("email_folder_state", {"uidnext": "INTEGER", "highestmodseq": "INTEGER", "exists_count": "INTEGER",
@@ -186,7 +215,7 @@ def _message(row) -> Message:
      date_epoch, size, flags, has_attachments, names) = row
     return Message(
         uid=str(uid), folder=folder, account_id=Box("", account).account_id,
-        message_id=(message_id or "").strip(), subject=subject or "(no subject)",
+        message_id=(message_id or "").strip(), subject=subject or NO_SUBJECT,
         from_name=from_name or from_address or "", from_address=from_address or "", to=to or "", cc=cc or "",
         date=date_iso or "", date_display=date_display or "", date_epoch=float(date_epoch or 0),
         size=int(size or 0), flags=flags or "", has_attachments=bool(has_attachments),
@@ -478,15 +507,74 @@ def correct(box: Box, folder: str, flags: dict, gone: Iterable) -> None:
                        [(*box, folder, str(uid)) for uid in gone])
 
 
+# ── Opened messages ──
+
+# In every saved message. One of another version, or from before there were
+# versions, is fetched again.
+_OPENED_VERSION = 3
+
+
 @_shortcut(lambda: None)
-def save_attachment_names(box: Box, folder: str, uid: str, names: Sequence[str]) -> None:
-    """What opening the message showed. A list can only guess from the
-    message's outermost content type."""
+def opened_message(box: Box, folder: str, uid: str) -> Optional[OpenedMessage]:
+    """A message as it was when it was last opened."""
     with _database() as db:
+        row = db.execute("SELECT payload_json, updated_at FROM email_body_preview_cache "
+                         "WHERE owner=? AND account_key=? AND folder=? AND uid=?", [*box, folder, uid]).fetchone()
+        try:
+            saved = json.loads(row[0]) if row else {}
+            if saved.pop("version", None) != _OPENED_VERSION:
+                return None
+            message = Message(**{**saved.pop("message"), "attachment_names": ()})
+            return OpenedMessage(message, **saved, attachments=_attachments(db, box, folder, uid),
+                                 source=FROM_SAVED, updated_at=row[1])
+        except (AttributeError, KeyError, TypeError, ValueError) as exc:
+            logger.warning("A saved message could not be read: %s", exc)
+            return None
+
+
+@_shortcut(lambda: None)
+def attachments(box: Box, folder: str, uid: str) -> Optional[tuple[Attachment, ...]]:
+    """The message's attachments, or None when they were never listed."""
+    with _database() as db:
+        return _attachments(db, box, folder, uid)
+
+
+def _attachments(db, box: Box, folder: str, uid: str) -> Optional[tuple[Attachment, ...]]:
+    row = db.execute("SELECT attachments_json FROM email_attachment_metadata_cache "
+                     "WHERE owner=? AND account_key=? AND folder=? AND uid=?", [*box, folder, uid]).fetchone()
+    try:
+        return tuple(Attachment(**fields) for fields in json.loads(row[0])) if row else None
+    except (TypeError, ValueError):
+        return None
+
+
+@_shortcut(lambda: None)
+def save_opened(box: Box, opened: OpenedMessage) -> None:
+    message = opened.message
+    payload = json.dumps({
+        "version": _OPENED_VERSION, "message": asdict(message), "body": opened.body, "body_html": opened.body_html,
+        "body_truncated": opened.body_truncated}, ensure_ascii=False)
+    with _database() as db:
+        db.execute("INSERT OR REPLACE INTO email_body_preview_cache "
+                   "(owner, account_key, folder, uid, message_id, payload_json, updated_at) VALUES (?,?,?,?,?,?,?)",
+                   [*box, message.folder, message.uid, message.message_id, payload, opened.updated_at])
+
+
+@_shortcut(lambda: None)
+def save_attachments(box: Box, message: Message, found: Sequence[Attachment]) -> None:
+    """Save what opening the message showed, for the icon in its row and for
+    search by file name too. A list can only guess from the message's
+    outermost content type."""
+    names = [item.filename for item in found if not is_signature_image(item.filename, item.size)]
+    where, now = [*box, message.folder, message.uid], _now()
+    with _database() as db:
+        db.execute("INSERT OR REPLACE INTO email_attachment_metadata_cache "
+                   "(owner, account_key, folder, uid, message_id, attachments_json, updated_at) VALUES (?,?,?,?,?,?,?)",
+                   [*where, message.message_id, json.dumps([item.to_dict() for item in found], ensure_ascii=False), now])
         db.execute(
             "UPDATE email_message_index SET has_attachments=?, attachment_names=?, updated_at=? "
             "WHERE owner=? AND account_key=? AND folder=? AND uid=?",
-            [int(bool(names)), "\n".join(names), _now(), *box, folder, str(uid)])
+            [int(bool(names)), "\n".join(names), now, *where])
 
 
 # ── What a folder looked like ──

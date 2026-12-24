@@ -89,49 +89,25 @@ def _library_language_for_document(doc: Document) -> str:
     return doc.language or "text"
 
 
-def _source_email_reply_headers(account_id, folder: str, uid, message_id: str, *, owner: str) -> dict:
-    """Reply fields (to, to_name, subject, in_reply_to, references) built from
-    the headers of the email a document came from.
+async def _source_email_reply_headers(caller, account_id, folder: str, uid, message_id: str) -> dict:
+    """Reply fields (to, to_name, subject, in_reply_to, references) from the
+    email that a document came from. Best effort: when that cannot be read,
+    the fields stay empty except for the Message-ID that was saved."""
+    from src.mail import interface as mail
+    from src.mail.contract import MessageRef
 
-    The account lookup is scoped to ``owner`` (an unscoped lookup is refused
-    once auth is on) and the stored IMAP UID is fetched as a UID. Best effort:
-    on any IMAP failure the fields stay empty except the stored Message-ID."""
-    import email as _email_mod
-
-    out = {"to": "", "to_name": "", "subject": "", "in_reply_to": message_id, "references": message_id}
     try:
-        from routes.email_helpers import _imap_session, _decode_header
-    except Exception:
-        return out
-    try:
-        conn = _imap_session(account_id, owner=owner)
-        try:
-            conn.select(folder, readonly=True)
-            headers = conn.fetch_headers([uid]) or {}
-            raw_hdr = next(iter(headers.values()), None)
-        finally:
-            try:
-                conn.logout()
-            except Exception:
-                pass
-        if not raw_hdr:
-            return out
-        m = _email_mod.message_from_bytes(raw_hdr)
-        sender = _decode_header(m.get("From", ""))
-        from_name, to_addr = _email_mod.utils.parseaddr(sender)
-        out["to"] = to_addr or sender
-        out["to_name"] = from_name
-        subject = _decode_header(m.get("Subject", "") or "")
-        if subject and not subject.lower().startswith("re:"):
-            subject = "Re: " + subject
-        out["subject"] = subject
-        msg_refs = (m.get("References") or "").strip()
-        msg_in_reply = (m.get("Message-ID") or "").strip() or message_id
-        out["in_reply_to"] = msg_in_reply
-        out["references"] = (msg_refs + " " + msg_in_reply).strip() if msg_refs else msg_in_reply
+        source = await mail.read_headers(caller, MessageRef(str(uid or ""), message_id), folder or "INBOX", account_id)
     except Exception as e:
         logger.warning(f"prepare-signed-reply header fetch failed: {e}")
-    return out
+        return {"to": "", "to_name": "", "subject": "", "in_reply_to": message_id, "references": message_id}
+    return {
+        "to": source.from_address,
+        "to_name": source.from_name if source.from_name != source.from_address else "",
+        "subject": source.reply_subject,
+        "in_reply_to": source.message_id or message_id,
+        "references": source.reply_references or message_id,
+    }
 
 
 def _email_source_key(content: str) -> tuple[str, str]:
@@ -2135,9 +2111,10 @@ def setup_document_routes(session_manager, upload_handler=None) -> APIRouter:
 
             # 3) Fetch the source email's headers so we can build a clean reply
             #    context (To/Subject/In-Reply-To/References).
-            reply = _source_email_reply_headers(
-                doc.source_email_account_id or None, doc.source_email_folder,
-                doc.source_email_uid, doc.source_email_message_id or "", owner=user or "",
+            from routes.email_helpers import mail_caller
+            reply = await _source_email_reply_headers(
+                mail_caller(request, user or ""), doc.source_email_account_id or None, doc.source_email_folder,
+                doc.source_email_uid, doc.source_email_message_id or "",
             )
             to_addr = reply["to"]
             from_name = reply["to_name"]

@@ -164,13 +164,8 @@ def _log_out(connection) -> None:
 SLOTS = Slots(per_account_limit)
 
 # A mailbox is ("account", id), or ("user", name) when it has no account row.
-# Work on all of a user's mailboxes is ("all", name).
 Mailbox = tuple
 _holding: contextvars.ContextVar[Optional[Mailbox]] = contextvars.ContextVar("mailbox_in_use", default=None)
-
-
-def every_mailbox(owner: str) -> Mailbox:
-    return ("all", str(owner or "").strip().lower())
 
 
 async def run(mailbox: Mailbox, func, /, *args, **kwargs):
@@ -188,19 +183,6 @@ async def run(mailbox: Mailbox, func, /, *args, **kwargs):
         raise
     work.add_done_callback(lambda _work: SLOTS.release(mailbox))
     return await asyncio.wrap_future(work)
-
-
-@contextmanager
-def one_of_many(find_mailbox: Callable[[], Mailbox]):
-    """Take a place for one mailbox during work on all of a user's mailboxes.
-    Does nothing elsewhere: work that already has its place must not wait for
-    a second one, and background jobs are not counted."""
-    holding = _holding.get()
-    if holding is None or holding[0] != "all":
-        yield
-        return
-    with background_place(find_mailbox()):
-        yield
 
 
 @contextmanager
@@ -278,7 +260,7 @@ class Pool:
         running has a connection of its own, except the one returning this."""
         room = per_account_limit()
         holding = _holding.get()
-        if holding is not None and holding[0] != "all":
+        if holding is not None:
             room -= SLOTS.running(holding) - 1
         with self._lock:
             idle = self._idle.setdefault(key, [])

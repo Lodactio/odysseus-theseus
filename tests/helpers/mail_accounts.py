@@ -7,10 +7,11 @@ from __future__ import annotations
 import asyncio
 import re
 import threading
+from contextlib import nullcontext
 from pathlib import Path
 
-from src.mail.contract import ListRequest, Message
-from src.mail.server import connections, index, recent
+from src.mail.contract import ListRequest, Message, agent_caller
+from src.mail.server import connections, index, lists, opened, recent
 
 
 def account_row(server=None, **fields) -> dict:
@@ -44,8 +45,14 @@ def install(monkeypatch, tmp_path, *rows) -> Path:
     monkeypatch.setattr(email_routes, "_start_poller", lambda: None)
     email_helpers._init_scheduled_db()
     recent.clear()
+    opened.clear()
     connections.drop()
     return database
+
+
+def use_session(monkeypatch, session) -> None:
+    """Answer every mailbox with ``session``, a stand-in for an ``ImapSession``."""
+    monkeypatch.setattr(lists.Mailbox, "session", lambda _self: nullcontext(session))
 
 
 def finish_refreshes() -> None:
@@ -55,6 +62,7 @@ def finish_refreshes() -> None:
         if thread.name == "email-list-refresh":
             thread.join(timeout=10)
     recent.clear()
+    opened.clear()
     connections.drop()
 
 
@@ -100,6 +108,20 @@ def agent_tool(name: str, owner: str = "alice", **arguments) -> str:
 
     result = asyncio.run(email_server.call_tool(name, {**arguments, email_server._MCP_OWNER_ARG: owner}))
     return "\n".join(item.text for item in result)
+
+
+def agent_call(function, *args, owner: str = "alice", tool: str = "read_email", **kwargs):
+    """Run one of the agent's mail functions as ``tool`` would for ``owner``."""
+    import mcp_servers.email_server as email_server
+
+    async def run():
+        token = email_server._CURRENT_OWNER.set(owner)
+        try:
+            return await function(agent_caller(owner, tool), *args, **kwargs)
+        finally:
+            email_server._CURRENT_OWNER.reset(token)
+
+    return asyncio.run(run())
 
 
 def listed(text: str, field: str = "UID") -> list[str]:

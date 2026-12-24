@@ -25,9 +25,12 @@ from src.execution.caller import Caller, CallerKind
 from src.execution.errors import ErrorCode, ExecutionError
 from src.mail import contract
 from src.mail.contract import (
-    Account, Folder, ListRequest, Message, MessageList, RenameReceipt, SearchRequest, UnreadSummary, mail_error,
+    Account, AttachmentFile, AttachmentList, Contact, Folder, ListRequest, Message, MessageList, MessageRef,
+    OpenedMessage, OriginalFile, RenameReceipt, SearchRequest, UnreadSummary, mail_error,
 )
-from src.mail.server import accounts, connections, folders, google, index, lists, recent, user_data
+from src.mail.server import (
+    accounts, connections, contacts, folders, google, index, lists, messages, recent, user_data,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -275,11 +278,11 @@ async def _every_account(caller: Caller, limit: Optional[int], ask: Callable) ->
     _require(caller, contract.READ)
     rows = [row for row in await asyncio.to_thread(accounts.enabled_rows) if accounts.visible_to(row, caller.user)]
     answers = await asyncio.gather(*(ask(row["id"]) for row in rows), return_exceptions=True)
-    messages, problems, good = [], [], []
+    found, problems, good = [], [], []
     for row, answer in zip(rows, answers):
         if isinstance(answer, MessageList):
             good.append(answer)
-            messages += answer.messages
+            found += answer.messages
             problems += answer.problems
         elif isinstance(answer, Exception):
             error = answer if isinstance(answer, ExecutionError) else mail_error(ErrorCode.UNAVAILABLE, str(answer))
@@ -287,9 +290,9 @@ async def _every_account(caller: Caller, limit: Optional[int], ask: Callable) ->
                 row["id"], row.get("name") or row.get("imap_user") or "", error.code.value, error.message))
         else:
             raise answer  # cancelled
-    messages.sort(key=lambda message: message.date_epoch, reverse=True)
+    found.sort(key=lambda message: message.date_epoch, reverse=True)
     return MessageList(
-        tuple(messages[:limit]), sum(answer.total for answer in good),
+        tuple(found[:limit]), sum(answer.total for answer in good),
         source=(contract.FROM_SAVED if good and all(answer.source == contract.FROM_SAVED for answer in good)
                 else contract.FROM_PROVIDER),
         updated_at=min((answer.updated_at for answer in good if answer.updated_at), default=""),
@@ -319,6 +322,91 @@ def is_answered(caller: Caller, *, message_id: str = "", folder: str = "INBOX", 
     rows = [row for row in accounts.enabled_rows() if accounts.visible_to(row, caller.user)]
     boxes = [index.box_for_row(row) for row in rows] or [index.box_for(caller.user, None)]
     return index.answered(boxes, message_id, folder, uid)
+
+
+# ── Messages, attachments and contacts ──
+#
+# A message is named by its folder and UID. Give the Message-ID too when it is
+# known: the message is then still found when the UID is out of date, and
+# never mistaken for another one.
+#
+# Files are handed over as paths in the owner's own folders, not as bytes.
+
+
+async def _work(caller: Caller, account_id: Optional[str], work: Callable, /, *args, **kwargs):
+    """Run ``work(mailbox, ...)`` for reading, with one of the mailbox's places."""
+    _require(caller, contract.READ)
+    mailbox = await asyncio.to_thread(_find_mailbox, caller, account_id)
+    return await connections.run(_place(mailbox), work, mailbox, *args, **kwargs)
+
+
+async def read_message(caller: Caller, ref: MessageRef, folder: str = "INBOX", account_id: Optional[str] = None, *,
+                       full: bool = False, mark_seen: bool = False, related: bool = False,
+                       freshness: str = contract.ASK_PROVIDER) -> OpenedMessage:
+    """Open a message. ``full`` also fetches its attachments, and ``related``
+    then those of the messages before it when it has none.
+
+    Marking it as read is part of opening it. When that fails, the message is
+    returned all the same, with ``mark_failed``. RECENT_IS_FINE prefers a copy
+    that was opened before; ASK_PROVIDER uses one only when the mail server
+    cannot be asked, and says so in ``problem``."""
+    _require(caller, contract.READ)
+    mailbox = await asyncio.to_thread(_find_mailbox, caller, account_id)
+    if freshness != contract.ASK_PROVIDER:
+        saved = await asyncio.to_thread(messages.at_once, mailbox.box, ref, folder, full=full, related=related)
+        if saved is not None and mark_seen:
+            saved = await connections.run(_place(mailbox), messages.mark_saved, mailbox, saved)
+        if saved is not None:
+            return saved
+        if freshness == contract.SAVED_ONLY:
+            raise mail_error(ErrorCode.INVALID_REQUEST, "This email is not saved here", contract.MESSAGE_NOT_FOUND)
+    return await connections.run(
+        _place(mailbox), messages.read, mailbox, ref, folder, full=full, mark_seen=mark_seen, related=related,
+        stand_in=freshness == contract.ASK_PROVIDER)
+
+
+async def read_headers(caller: Caller, ref: MessageRef, folder: str = "INBOX",
+                       account_id: Optional[str] = None) -> Message:
+    """What a reply needs to know of a message."""
+    return await _work(caller, account_id, messages.headers, ref, folder)
+
+
+async def list_attachments(caller: Caller, ref: MessageRef, folder: str = "INBOX",
+                           account_id: Optional[str] = None) -> AttachmentList:
+    return await _work(caller, account_id, messages.attachment_list, ref, folder)
+
+
+async def save_attachment(caller: Caller, ref: MessageRef, number: int, folder: str = "INBOX",
+                          account_id: Optional[str] = None) -> AttachmentFile:
+    """Save the attachment with this index, fetching no other."""
+    return await _work(caller, account_id, messages.save_attachment, ref, folder, number)
+
+
+async def save_inline_image(caller: Caller, ref: MessageRef, content_id: str, folder: str = "INBOX",
+                            account_id: Optional[str] = None) -> AttachmentFile:
+    return await _work(caller, account_id, messages.save_inline_image, ref, folder, content_id)
+
+
+async def save_attachments(caller: Caller, uids: Sequence[str], folder: str = "INBOX",
+                           account_id: Optional[str] = None) -> dict[str, list[AttachmentFile]]:
+    """Save everything attached to these messages, except the pictures of
+    signatures. The answer has no entry for a message that was not fetched."""
+    return await _work(caller, account_id, messages.save_attachments, folder, uids)
+
+
+async def save_originals(caller: Caller, uids: Sequence[str], folder: str = "INBOX",
+                         account_id: Optional[str] = None, *, message_limit: int, total_limit: int) -> list[OriginalFile]:
+    """Save whole messages, byte for byte. Delete the files after use.
+
+    Raises ``too_large`` when one is over ``message_limit`` bytes or all are
+    over ``total_limit``, and ``size_unknown`` when that cannot be told."""
+    return await _work(caller, account_id, messages.save_originals, folder, uids,
+                       message_limit=message_limit, total_limit=total_limit)
+
+
+async def find_contacts(caller: Caller, name: str, account_id: Optional[str] = None) -> list[Contact]:
+    """People in the account's recent mail whose name or address matches."""
+    return await _work(caller, account_id, contacts.find, name)
 
 
 # ── Work that has not moved here yet ──
@@ -357,20 +445,6 @@ async def run_for_mailbox(caller: Caller, account_id: Optional[str], work: Calla
     return await connections.run(mailbox, work, *args, **kwargs)
 
 
-async def run_for_every_mailbox(caller: Caller, work: Callable, /, *args, **kwargs):
-    """Like :func:`run_for_mailbox`, for work on several of the caller's
-    mailboxes. It takes each one's place in turn (:func:`one_of_many`)."""
-    return await connections.run(connections.every_mailbox(caller.user), work, *args, **kwargs)
-
-
-@contextmanager
-def one_of_many(owner: str, account_id: Optional[str], rows: Optional[Callable] = None):
-    """Wrap the part of :func:`run_for_every_mailbox` work that uses one
-    mailbox. Does nothing in any other work."""
-    with connections.one_of_many(lambda: _mailbox(owner, account_id, rows)):
-        yield
-
-
 @contextmanager
 def background_place(owner: str, account_id: Optional[str]):
     """One of a mailbox's places, for a thread of the caller's own."""
@@ -403,8 +477,8 @@ def on_mail_thread(handler):
     return run
 
 
-# Changes and opened messages are not made here yet. Whoever makes one says so
-# with these, so that saved rows and recent lists never show the time before.
+# Changes are not made here yet. Whoever makes one says so with these, so that
+# saved rows and recent lists never show the time before.
 
 
 def _changed_box(owner: str, account_id: Optional[str]) -> Optional[index.Box]:
@@ -417,14 +491,8 @@ def _changed_box(owner: str, account_id: Optional[str]) -> Optional[index.Box]:
         return None
 
 
-def _saved_folder(name: Optional[str]) -> str:
-    """INBOX is the one name that IMAP compares without regard to case."""
-    name = str(name or "INBOX")
-    return "INBOX" if name.upper() == "INBOX" else name
-
-
 def note_flag(owner: str, account_id: Optional[str], folder: str, uids: Iterable, flag: str, add: bool) -> None:
-    box, folder = _changed_box(owner, account_id), _saved_folder(folder)
+    box, folder = _changed_box(owner, account_id), folders.saved_name(folder)
     with recent.changing(box and box.account, folder):
         if box:
             index.set_flag(box, folder, uids, flag, add)
@@ -432,7 +500,7 @@ def note_flag(owner: str, account_id: Optional[str], folder: str, uids: Iterable
 
 def note_removed(owner: str, account_id: Optional[str], folder: str, uids: Iterable) -> None:
     """These messages were deleted, or moved out of ``folder``."""
-    box, folder = _changed_box(owner, account_id), _saved_folder(folder)
+    box, folder = _changed_box(owner, account_id), folders.saved_name(folder)
     with recent.changing(box and box.account, folder):
         if box:
             index.remove(box, folder, uids)
@@ -453,34 +521,16 @@ def forget_lists(account_id: Optional[str] = None, folder: Optional[str] = None)
         pass
 
 
-def note_attachments(owner: str, account_id: Optional[str], folder: str, uid: str, names: Sequence[str]) -> None:
-    box = _changed_box(owner, account_id)
-    if box:
-        index.save_attachment_names(box, folder, uid, names)
-
-
-def check_numbering(owner: str, account_id: Optional[str], folder: str, selected: dict) -> bool:
-    """Whether the UIDs of a folder that was just selected mean other
-    messages than before. What the server kept by UID is then gone."""
-    box = _changed_box(owner, account_id)
-    return bool(box) and lists.check_numbering(box, folder, selected)
-
-
-def on_renumbered(hook: Callable[[str, str], None]) -> None:
-    """Have ``hook(account_id, folder)`` called when that happens."""
-    lists.RENUMBERED_HOOK[0] = hook
-
-
-def saved_under(owner: str, account_id: Optional[str]) -> tuple[str, str]:
-    """The owner and account that saved mail is kept under, for the caches of
-    opened messages, which share the server's database."""
-    return tuple(index.box_for(owner, account_id))
-
-
 def list_now(caller: Caller, request: ListRequest, account_id: Optional[str] = None) -> MessageList:
     """:func:`list_messages` for work that already holds its mailbox's place."""
     _require(caller, contract.READ)
     return lists.ask(_find_mailbox(caller, account_id), request)
+
+
+def headers_now(caller: Caller, ref: MessageRef, folder: str = "INBOX", account_id: Optional[str] = None) -> Message:
+    """:func:`read_headers` for work that already holds its mailbox's place."""
+    _require(caller, contract.READ)
+    return messages.headers(_find_mailbox(caller, account_id), ref, folder)
 
 
 prepare_saved_mail = index.prepare
