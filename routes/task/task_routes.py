@@ -585,8 +585,8 @@ def setup_task_routes(task_scheduler) -> APIRouter:
         _owner(request)
         try:
             task_tz = normalize_task_timezone(req.timezone)
-        except ValueError as exc:
-            return {"valid": False, "error": str(exc), "next_runs": [], "timezone": None}
+        except ValueError:
+            return {"valid": False, "error": "Unknown time zone", "next_runs": [], "timezone": None}
         if req.schedule not in ("once", "daily", "weekly", "monthly", "cron", "rrule"):
             return {"valid": False, "error": "Unknown schedule", "next_runs": [], "timezone": task_tz}
         problem = _schedule_rule_error(req.schedule, req.cron_expression)

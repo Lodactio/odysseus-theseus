@@ -66,6 +66,16 @@ def test_invalid_rules_have_readable_errors(text, needle):
     assert err and needle in err
 
 
+@pytest.mark.parametrize("problem", [
+    rrule_error("RRULE:FREQ=WEEKLY;BYDAY=XX"),
+    rrule_error("DTSTART:20261399T083000\nRRULE:FREQ=DAILY"),
+    cron_error("61 * * * *"),
+    cron_error("bogus * * * *"),
+])
+def test_library_exception_text_never_reaches_the_form(problem):
+    assert problem and not any(word in problem for word in ("XX", "61", "bogus", "strptime", "[", "'"))
+
+
 def test_cron_error_messages():
     assert cron_error("30 8 * * 1-5") is None
     assert "5 fields" in cron_error("* * * *")

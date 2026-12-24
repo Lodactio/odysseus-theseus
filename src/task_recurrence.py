@@ -17,6 +17,7 @@ Rules are evaluated with ``dateutil.rrule`` (already a dependency).
 
 from __future__ import annotations
 
+import logging
 import re
 from datetime import datetime, timedelta, timezone, tzinfo
 
@@ -31,12 +32,15 @@ _MAX_MONTH_DAYS = {2: 29, 4: 30, 6: 30, 9: 30, 11: 30}
 _ALLOWED_FREQ = ("HOURLY", "DAILY", "WEEKLY", "MONTHLY", "YEARLY")
 _DTSTART_RE = re.compile(r"^DTSTART:(\d{8}T\d{6})$")
 
+logger = logging.getLogger(__name__)
+
 
 class RuleError(ValueError):
     """A rule the scheduler cannot run, with a message fit for the form."""
 
 
-def _split(text: str) -> tuple[datetime | None, str]:
+def _split(text: str) -> tuple[datetime | None, str, str | None]:
+    """(DTSTART, rule, problem); the first two only count when problem is None."""
     lines = [ln.strip() for ln in str(text or "").replace("\r", "").split("\n") if ln.strip()]
     dtstart = None
     rule = None
@@ -45,44 +49,52 @@ def _split(text: str) -> tuple[datetime | None, str]:
         if upper.startswith("DTSTART"):
             match = _DTSTART_RE.match(upper)
             if not match:
-                raise RuleError("DTSTART must be a local date-time such as DTSTART:20261221T083000 (no TZID; the task's time zone applies)")
+                return None, "", "DTSTART must be a local date-time such as DTSTART:20261221T083000 (no TZID; the task's time zone applies)"
             if dtstart is not None:
-                raise RuleError("Only one DTSTART line is allowed")
-            dtstart = datetime.strptime(match.group(1), "%Y%m%dT%H%M%S")
+                return None, "", "Only one DTSTART line is allowed"
+            try:
+                dtstart = datetime.strptime(match.group(1), "%Y%m%dT%H%M%S")
+            except ValueError:
+                return None, "", "DTSTART is not a real date and time"
         elif upper.startswith("RRULE:") or upper.startswith("FREQ="):
             if rule is not None:
-                raise RuleError("Only one RRULE line is allowed")
+                return None, "", "Only one RRULE line is allowed"
             rule = upper[6:] if upper.startswith("RRULE:") else upper
         else:
-            raise RuleError(f"Unsupported line: {line[:40]}")
+            return None, "", f"Unsupported line: {line[:40]}"
     if not rule:
-        raise RuleError("RRULE is required")
-    return dtstart, rule
+        return None, "", "RRULE is required"
+    return dtstart, rule, None
 
 
-def _check_dates_exist(parts: dict) -> None:
-    """Reject month/day pairs no calendar has (30 February). dateutil would
-    search every period up to the year 9999 for one."""
+def _impossible_date(parts: dict) -> str | None:
+    """The problem with month/day pairs no calendar has (30 February), if any.
+
+    dateutil would search every period up to the year 9999 for one.
+    """
     try:
         months = [int(v) for v in parts.get("BYMONTH", "").split(",") if v]
         days = [int(v) for v in parts.get("BYMONTHDAY", "").split(",") if v]
     except ValueError:
-        return  # not numbers: dateutil reports it
+        return None  # not numbers: dateutil reports it
     if months and days and not any(abs(d) <= _MAX_MONTH_DAYS.get(m, 31) for m in months for d in days):
-        raise RuleError("That month never has that day")
+        return "That month never has that day"
+    return None
 
 
-def parse_task_rrule(text: str, *, default_start: datetime | None = None):
-    """Parse rule text into a ``dateutil.rrule.rrule`` with a naive DTSTART.
+def _read_rule(text: str, default_start: datetime | None = None):
+    """(rrule, None), or (None, message) for a rule the scheduler cannot run.
 
-    Raises :class:`RuleError` with a readable message when the rule is empty,
-    too long, too frequent, has a zone of its own, or dateutil rejects it.
+    Messages are our own text: they reach the task form, so a library's
+    exception text never becomes one.
     """
     if not text or not str(text).strip():
-        raise RuleError("Recurrence rule is required")
+        return None, "Recurrence rule is required"
     if len(str(text)) > MAX_RULE_CHARS:
-        raise RuleError(f"Recurrence rule is longer than {MAX_RULE_CHARS} characters")
-    dtstart, rule = _split(text)
+        return None, f"Recurrence rule is longer than {MAX_RULE_CHARS} characters"
+    dtstart, rule, problem = _split(text)
+    if problem:
+        return None, problem
     parts = {}
     for piece in rule.split(";"):
         if not piece:
@@ -91,42 +103,53 @@ def parse_task_rrule(text: str, *, default_start: datetime | None = None):
         parts[key] = value
     freq = parts.get("FREQ")
     if freq in _TOO_FREQUENT or "BYSECOND" in parts:
-        raise RuleError("Rules that repeat more often than hourly are not supported; use a cron schedule instead")
+        return None, "Rules that repeat more often than hourly are not supported; use a cron schedule instead"
     if freq not in _ALLOWED_FREQ:
-        raise RuleError("FREQ must be one of " + ", ".join(_ALLOWED_FREQ))
+        return None, "FREQ must be one of " + ", ".join(_ALLOWED_FREQ)
     if "COUNT" in parts and "UNTIL" in parts:
-        raise RuleError("Use COUNT or UNTIL, not both")
+        return None, "Use COUNT or UNTIL, not both"
     until = parts.get("UNTIL", "")
     if until.endswith("Z") or "TZID" in rule:
-        raise RuleError("UNTIL must be a local date or date-time (no Z); the task's time zone applies")
+        return None, "UNTIL must be a local date or date-time (no Z); the task's time zone applies"
     if "COUNT" in parts:
         try:
             if int(parts["COUNT"]) < 1:
                 raise ValueError
         except ValueError:
-            raise RuleError("COUNT must be a whole number of at least 1") from None
+            return None, "COUNT must be a whole number of at least 1"
     if "INTERVAL" in parts:
         try:
             if int(parts["INTERVAL"]) < 1:
                 raise ValueError
         except ValueError:
-            raise RuleError("INTERVAL must be a whole number of at least 1") from None
-    _check_dates_exist(parts)
+            return None, "INTERVAL must be a whole number of at least 1"
+    problem = _impossible_date(parts)
+    if problem:
+        return None, problem
     from dateutil.rrule import rrulestr
     start = dtstart or (default_start or datetime(2000, 1, 1)).replace(second=0, microsecond=0)
     try:
-        return rrulestr(rule, dtstart=start)
-    except (ValueError, TypeError) as exc:
-        raise RuleError(f"Invalid recurrence rule: {exc}") from None
+        return rrulestr(rule, dtstart=start), None
+    except (ValueError, TypeError):
+        logger.debug("dateutil rejected a recurrence rule", exc_info=True)
+        return None, "Invalid recurrence rule: check its BYDAY, BYMONTH, BYMONTHDAY, BYSETPOS and UNTIL values"
+
+
+def parse_task_rrule(text: str, *, default_start: datetime | None = None):
+    """Parse rule text into a ``dateutil.rrule.rrule`` with a naive DTSTART.
+
+    Raises :class:`RuleError` with a readable message when the rule is empty,
+    too long, too frequent, has a zone of its own, or dateutil rejects it.
+    """
+    rule, problem = _read_rule(text, default_start)
+    if problem:
+        raise RuleError(problem)
+    return rule
 
 
 def rrule_error(text: str) -> str | None:
     """The message for an invalid rule, or None when it is valid."""
-    try:
-        parse_task_rrule(text)
-    except RuleError as exc:
-        return str(exc)
-    return None
+    return _read_rule(text)[1]
 
 
 def cron_error(expression: str) -> str | None:
@@ -139,8 +162,9 @@ def cron_error(expression: str) -> str | None:
     try:
         from croniter import croniter
         croniter(expression)
-    except Exception as exc:  # croniter raises several of its own error types
-        return f"Invalid cron expression: {exc}"
+    except Exception:  # croniter raises several of its own error types
+        logger.debug("croniter rejected an expression", exc_info=True)
+        return "Invalid cron expression: a field is out of range or not understood"
     return None
 
 
