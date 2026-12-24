@@ -30,6 +30,7 @@ from src.memory import MemoryManager
 from src.personal_docs import PersonalDocsManager
 from src.research_handler import ResearchHandler
 from src.run_status import RunPhase
+from src.upload_handler import secure_filename
 from tests.helpers.database import disposable_database
 
 PASSWORD = "a-long-password-1"
@@ -43,6 +44,10 @@ class FakeCollection:
 
     def get(self, include=()):
         return {"ids": list(self.rows), "metadatas": [dict(m) for m in self.rows.values()]}
+
+    def update(self, ids, metadatas):
+        for row_id, change in zip(ids, metadatas):
+            self.rows[row_id].update(change)
 
     def delete(self, ids):
         for row_id in ids:
@@ -79,7 +84,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(auth_routes, "MEMORY_FILE", str(data / "memory.json"))
     monkeypatch.setattr(auth_routes, "SKILLS_DIR", str(data / "skills"))
     monkeypatch.setattr(auth_routes, "DEEP_RESEARCH_DIR", str(data / "deep_research"))
-    monkeypatch.setattr(personal_routes, "UPLOADS_DIR", str(data / "personal_uploads"))
+    monkeypatch.setattr(constants, "PERSONAL_UPLOADS_DIR", str(data / "personal_uploads"))
     monkeypatch.setattr(index_purge, "PENDING_FILE", str(data / "library_index_purges.json"))
     monkeypatch.setattr(memory_module, "_purged_ids", set())
 
@@ -110,8 +115,14 @@ def env(tmp_path, monkeypatch):
             )
 
 
+def library_path(env, owner):
+    """The account's folder, or for a name without an account the old one."""
+    account = env.mgr.account_for_username(owner)
+    return env.data / "personal_uploads" / (account.id if account else secure_filename(owner))
+
+
 def add_library_file(env, owner, text="same words", *, stamp=True):
-    folder = env.data / "personal_uploads" / personal_routes.secure_filename(owner)
+    folder = library_path(env, owner)
     folder.mkdir(exist_ok=True)
     path = folder / f"{len(list(folder.iterdir()))}-{'-'.join(owner.encode().hex(' ').split())}.txt"
     path.write_text(text, encoding="utf-8")
@@ -155,10 +166,10 @@ def test_library_files_and_passages_are_removed(env):
     assert env.docs.indexed_directories == [str(theirs.parent)]
 
 
-def test_accounts_that_share_an_upload_directory_keep_their_own_files(env):
+def test_accounts_with_similar_names_keep_their_own_files(env):
     assert env.mgr.create_user("josé", PASSWORD) and env.mgr.create_user("jose", PASSWORD)
     mine, theirs = add_library_file(env, "josé"), add_library_file(env, "jose")
-    assert mine.parent == theirs.parent
+    assert mine.parent != theirs.parent
 
     assert env.delete("josé").status_code == 200
 
@@ -365,7 +376,7 @@ def leftovers(env, name):
         *(r for r in rows if r is not None), *env.memories.load(owner=name),
         *(s for s in env.skills.load_all() if s.get("owner") == name),
         *(o for o in library_owners(env) if o == name),
-        *(env.data / "personal_uploads" / name).glob("*"),
+        *library_path(env, name).glob("*"),
     ]
 
 
@@ -532,6 +543,7 @@ def test_an_upload_refuses_to_store_for_an_account_that_is_gone(env, monkeypatch
         add_document=lambda text, meta: stored.append(meta["owner"]) or True)
     monkeypatch.setattr(personal_routes, "get_rag_manager", lambda: rag)
     monkeypatch.setattr(personal_routes, "require_privilege", lambda request, name: "alice")
+    monkeypatch.setattr(personal_routes, "request_account_id", lambda request: env.mgr.account_for_username("alice").id)
     app = FastAPI()
     app.include_router(personal_routes.setup_personal_routes(env.docs, rag, True))
     files = {"files": ("a.txt", b"tax records")}
@@ -548,4 +560,4 @@ def test_an_upload_refuses_to_store_for_an_account_that_is_gone(env, monkeypatch
         monkeypatch.setattr(personal_routes, "current_account_generation", deleted_after_admission)
         assert client.post("/api/personal/upload", files=files).status_code == 409
     assert stored == ["alice"]
-    assert not (env.data / "personal_uploads" / "alice").exists()
+    assert not list((env.data / "personal_uploads").iterdir())

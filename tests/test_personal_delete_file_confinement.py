@@ -3,6 +3,10 @@ import os
 from pathlib import Path
 
 from routes import personal_routes
+from src import constants
+
+ALICE = "0b7c7d5e-3b0a-4f0e-9d43-6f1f6a3c1a11"
+BOB = "5a1e2c9b-8a57-4c39-8a52-0c1de0e2b722"
 
 
 class _FakePersonalDocs:
@@ -41,11 +45,11 @@ def test_delete_file_refuses_symlink_directory_escape(tmp_path, monkeypatch):
 
     docs = _FakePersonalDocs()
     rag = _FakeRAG()
-    monkeypatch.setattr(personal_routes, "UPLOADS_DIR", str(uploads))
+    monkeypatch.setattr(constants, "PERSONAL_UPLOADS_DIR", str(uploads))
     monkeypatch.setattr(personal_routes, "get_rag_manager", lambda: rag)
 
     filepath = str(uploads / "linked" / "victim.txt")
-    result = asyncio.run(_delete_endpoint(docs)(filepath=filepath, owner="alice", _admin=None))
+    result = asyncio.run(_delete_endpoint(docs)(filepath=filepath, owner="alice", account_id=ALICE, _admin=None))
 
     assert result["deleted_from_disk"] is False
     assert victim.read_text(encoding="utf-8") == "keep me"
@@ -56,17 +60,17 @@ def test_delete_file_refuses_symlink_directory_escape(tmp_path, monkeypatch):
 def test_delete_file_removes_regular_file_inside_upload_root(tmp_path, monkeypatch):
     uploads = tmp_path / "uploads"
     uploads.mkdir()
-    uploaded_file = uploads / "alice" / "notes.txt"
+    uploaded_file = uploads / ALICE / "notes.txt"
     uploaded_file.parent.mkdir()
     uploaded_file.write_text("delete me", encoding="utf-8")
 
     docs = _FakePersonalDocs()
     rag = _FakeRAG()
-    monkeypatch.setattr(personal_routes, "UPLOADS_DIR", str(uploads))
+    monkeypatch.setattr(constants, "PERSONAL_UPLOADS_DIR", str(uploads))
     monkeypatch.setattr(personal_routes, "get_rag_manager", lambda: rag)
 
     filepath = str(uploaded_file)
-    result = asyncio.run(_delete_endpoint(docs)(filepath=filepath, owner="alice", _admin=None))
+    result = asyncio.run(_delete_endpoint(docs)(filepath=filepath, owner="alice", account_id=ALICE, _admin=None))
 
     assert result["deleted_from_disk"] is True
     assert not uploaded_file.exists()
@@ -75,21 +79,21 @@ def test_delete_file_removes_regular_file_inside_upload_root(tmp_path, monkeypat
 
 
 def test_delete_file_refuses_other_owners_upload(tmp_path, monkeypatch):
-    # alice must not be able to delete a file living under bob's per-owner
-    # upload subdir, even though it sits inside the shared uploads root.
+    # alice must not be able to delete a file living in bob's upload
+    # folder, even though it sits inside the shared uploads root.
     uploads = tmp_path / "uploads"
     uploads.mkdir()
-    victim = uploads / "bob" / "secret.txt"
+    victim = uploads / BOB / "secret.txt"
     victim.parent.mkdir()
     victim.write_text("keep me", encoding="utf-8")
 
     docs = _FakePersonalDocs()
     rag = _FakeRAG()
-    monkeypatch.setattr(personal_routes, "UPLOADS_DIR", str(uploads))
+    monkeypatch.setattr(constants, "PERSONAL_UPLOADS_DIR", str(uploads))
     monkeypatch.setattr(personal_routes, "get_rag_manager", lambda: rag)
 
     filepath = str(victim)
-    result = asyncio.run(_delete_endpoint(docs)(filepath=filepath, owner="alice", _admin=None))
+    result = asyncio.run(_delete_endpoint(docs)(filepath=filepath, owner="alice", account_id=ALICE, _admin=None))
 
     assert result["deleted_from_disk"] is False
     assert victim.read_text(encoding="utf-8") == "keep me"

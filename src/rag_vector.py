@@ -60,23 +60,6 @@ def _generate_doc_id(text: str, owner: str = "") -> str:
     return f"doc_{hashlib.sha256(key.encode('utf-8')).hexdigest()[:16]}"
 
 
-def _rewrite_owner_path(value: str, path_map: Dict[str, str], path_prefixes: List[tuple]) -> str:
-    if not isinstance(value, str) or not value:
-        return value
-    abs_value = os.path.abspath(value)
-    mapped = path_map.get(abs_value)
-    if mapped:
-        return mapped
-    for old_prefix, new_prefix in path_prefixes:
-        old_abs = os.path.abspath(old_prefix)
-        new_abs = os.path.abspath(new_prefix)
-        if abs_value == old_abs:
-            return new_abs
-        if abs_value.startswith(old_abs + os.sep):
-            return new_abs + abs_value[len(old_abs):]
-    return value
-
-
 class VectorRAG:
     """RAG system using ChromaDB vector storage with hybrid search."""
 
@@ -285,9 +268,6 @@ class VectorRAG:
         self,
         old_owner: str,
         new_owner: str,
-        *,
-        path_map: Optional[Dict[str, str]] = None,
-        path_prefixes: Optional[List[tuple]] = None,
     ) -> Dict[str, Any]:
         """Rewrite existing RAG metadata after an auth username rename."""
         if not self.healthy:
@@ -298,8 +278,6 @@ class VectorRAG:
         if not old_owner or not new_owner or old_owner == new_owner:
             return {"success": True, "updated_count": 0, "message": "No owner rename needed"}
 
-        path_map = {os.path.abspath(k): os.path.abspath(v) for k, v in (path_map or {}).items()}
-        path_prefixes = path_prefixes or []
         updated_ids = set()
         failed_count = 0
 
@@ -327,8 +305,6 @@ class VectorRAG:
                 next_meta = dict(meta)
                 if str(next_meta.get("owner", "")).strip().lower() == old_owner:
                     next_meta["owner"] = new_owner
-                for key in ("source", "directory"):
-                    next_meta[key] = _rewrite_owner_path(next_meta.get(key), path_map, path_prefixes)
                 selected_ids.append(doc_id)
                 new_metas.append(next_meta)
 

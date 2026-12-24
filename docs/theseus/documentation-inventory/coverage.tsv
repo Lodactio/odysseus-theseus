@@ -155,6 +155,7 @@ docs/frontend-architecture/validation.md	inventoried_document	Has a row in docum
 docs/gallery-checkpoint-provenance.md	inventoried_document	Has a row in documents.tsv
 docs/legacy-bcrypt-compatibility.md	inventoried_document	Has a row in documents.tsv
 docs/legacy-mailbox-ownership.md	inventoried_document	Has a row in documents.tsv
+docs/library-folders.md	inventoried_document	Has a row in documents.tsv
 docs/maintainers/README.md	inventoried_document	Has a row in documents.tsv
 docs/maintainers/changes-and-review.md	inventoried_document	Has a row in documents.tsv
 docs/maintainers/documentation.md	inventoried_document	Has a row in documents.tsv

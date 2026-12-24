@@ -487,50 +487,14 @@ def test_rename_updates_upload_metadata_owner(rename_endpoint):
     assert handler.resolve_upload(upload_id, owner="alice") is None
 
 
-def test_rename_updates_personal_rag_upload_owner(rename_endpoint, monkeypatch):
+def test_rename_updates_the_owner_of_library_passages(rename_endpoint):
     endpoint, _am, tmp_path = rename_endpoint
-    from routes import personal_routes
+    calls = []
+    docs = SimpleNamespace(rag_manager=SimpleNamespace(rename_owner=lambda old, new: calls.append((old, new))))
 
-    monkeypatch.setattr(personal_routes, "UPLOADS_DIR", str(tmp_path / "personal_uploads"))
-    old_dir = Path(personal_routes._personal_upload_dir_for_owner("alice"))
-    old_file = old_dir / "note.txt"
-    old_file.write_text("private RAG note", encoding="utf-8")
+    asyncio.run(endpoint("alice", SimpleNamespace(username="alice2"), _request(tmp_path, personal_docs_manager=docs)))
 
-    manager_calls = []
-    rag_calls = []
-    rag = SimpleNamespace(
-        rename_owner=lambda old, new, path_map=None, path_prefixes=None: rag_calls.append(
-            (old, new, dict(path_map or {}), list(path_prefixes or []))
-        ) or {"success": True, "updated_count": 1},
-    )
-    personal_docs_manager = SimpleNamespace(
-        rag_manager=rag,
-        rename_directory=lambda old, new, path_map=None: manager_calls.append(
-            (old, new, dict(path_map or {}))
-        ),
-    )
-
-    asyncio.run(
-        endpoint(
-            "alice",
-            SimpleNamespace(username="alice2"),
-            _request(tmp_path, personal_docs_manager=personal_docs_manager),
-        )
-    )
-
-    new_dir = Path(personal_routes._personal_upload_dir_for_owner("alice2"))
-    new_file = new_dir / "note.txt"
-    assert old_file.exists() is False
-    assert new_file.read_text(encoding="utf-8") == "private RAG note"
-    assert manager_calls == [(str(old_dir), str(new_dir), {str(old_file): str(new_file)})]
-    assert rag_calls == [
-        (
-            "alice",
-            "alice2",
-            {str(old_file): str(new_file)},
-            [(str(old_dir), str(new_dir))],
-        )
-    ]
+    assert calls == [("alice", "alice2")]
 
 
 # ---------------------------------------------------------------------------

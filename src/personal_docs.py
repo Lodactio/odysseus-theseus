@@ -6,6 +6,7 @@ import logging
 from typing import List, Dict, Set, Any, Tuple
 from dataclasses import dataclass
 
+from core.atomic_io import atomic_write_json
 from src.index_walk import prune_index_dirs, is_indexable_file
 
 from src.markitdown_runtime import MARKITDOWN_EXTS
@@ -365,46 +366,29 @@ class PersonalDocsManager:
             self.excluded_files = kept_excluded
             self._save_excluded()
 
-    def rename_directory(self, old_directory: str, new_directory: str, *, path_map: Dict[str, str] = None):
-        """Rewrite tracked directory and excluded-file paths after an owner rename."""
-        old_directory = os.path.abspath(old_directory)
-        new_directory = os.path.abspath(new_directory)
-        path_map = {os.path.abspath(k): os.path.abspath(v) for k, v in (path_map or {}).items()}
+    def move_files(self, paths: Dict[str, str], *, emptied=()):
+        """Follow files that moved: ``paths`` is old path to new path.
 
-        def rewrite(path: str) -> str:
-            abs_path = os.path.abspath(path)
-            mapped = path_map.get(abs_path)
-            if mapped:
-                return mapped
-            if abs_path == old_directory:
-                return new_directory
-            if abs_path.startswith(old_directory + os.sep):
-                return new_directory + abs_path[len(old_directory):]
-            return abs_path
-
-        changed_dirs = False
-        rewritten_dirs = []
-        for directory in self.indexed_directories:
-            rewritten = rewrite(directory)
-            changed_dirs = changed_dirs or rewritten != os.path.abspath(directory)
-            if rewritten not in rewritten_dirs:
-                rewritten_dirs.append(rewritten)
-        if changed_dirs:
-            self.indexed_directories = rewritten_dirs
-            self.save_directories()
-
-        changed_excluded = False
-        rewritten_excluded = set()
-        for path in self.excluded_files:
-            rewritten = rewrite(path)
-            changed_excluded = changed_excluded or rewritten != os.path.abspath(path)
-            rewritten_excluded.add(rewritten)
-        if changed_excluded:
-            self.excluded_files = rewritten_excluded
-            self._save_excluded()
-
-        if changed_dirs or changed_excluded:
-            self.refresh_index()
+        The new folder of a file is listed when its old one was. ``emptied``
+        are old folders with no files left, which are no longer listed.
+        """
+        emptied = {os.path.realpath(d) for d in emptied}
+        listed = {os.path.realpath(d) for d in self.indexed_directories}
+        directories = [d for d in self.indexed_directories if os.path.realpath(d) not in emptied]
+        for old, new in paths.items():
+            folder = os.path.dirname(new)
+            if folder not in directories and any(
+                os.path.realpath(old).startswith(d + os.sep) for d in listed
+            ):
+                directories.append(folder)
+        excluded = {paths.get(os.path.realpath(p), p) for p in self.excluded_files}
+        if directories == self.indexed_directories and excluded == self.excluded_files:
+            return
+        # Unlike the save methods, let an error reach the caller, who retries.
+        atomic_write_json(self.directories_file, directories, indent=2)
+        atomic_write_json(self._excluded_file, sorted(excluded))
+        self.indexed_directories, self.excluded_files = directories, excluded
+        self.refresh_index()
 
     def get_indexed_directories(self):
         """Get the list of all indexed directories."""
