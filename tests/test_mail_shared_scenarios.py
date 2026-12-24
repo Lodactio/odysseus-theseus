@@ -313,10 +313,21 @@ def test_delete_uses_the_configured_trash_folder(client, world, inbox):
     assert len(world.server.uids("Discarded")) == 1
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="#107: the web app is not told about agent changes")
 def test_the_web_app_sees_an_agent_delete(web, agent, inbox):
     assert agent.delete(inbox[1])
     assert web.list() == {"one", "three"}
+
+
+def test_each_side_sees_the_others_changes_at_once(web, agent, inbox):
+    """Both keep recent lists, and a change on either side ends them on both."""
+    for change, list_again in ((agent, web), (web, agent)):
+        assert list_again.list(unread=True) >= {"one", "two"}
+        assert change.mark_read(inbox[0])
+        assert "one" not in list_again.list(unread=True)
+        assert change.mark_unread(inbox[0])
+        assert "one" in list_again.list(unread=True)
+    assert agent.bulk_delete(inbox[:2])
+    assert web.list() == {"three"}
 
 
 # ── Sending ──

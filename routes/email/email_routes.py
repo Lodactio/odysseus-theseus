@@ -56,6 +56,8 @@ from src.email_mime import (
     message_id_for as _mime_message_id_for,
 )
 from src import email_imap as _email_imap
+from src.fixture_email import one_writer as _one_fixture_writer
+from src.mail_workers import CACHE_HOOKS, on_mail_thread, run_mail
 from src.email_folder_names import FOLDER_ROLE_CANDIDATES, FOLDER_ROLE_FLAGS
 from src.email_limits import (
     SUMMARY_TIMEOUT_SECONDS, style_max_tokens,
@@ -110,9 +112,9 @@ _SERVER_OWNED_OAUTH_FIELDS = {
     "oauth_refresh_token",
     "oauth_token_expiry",
 }
-# "sent_saved" (owner, account_id, folder, uid, raw) lets the scheduled-send
-# poller refresh the Sent list; None until setup_email_routes() has run.
-_CACHE_HOOKS: dict = {"invalidate_list": None, "sent_saved": None}
+# Shared with the agent's mail tools and the scheduled-send poller. This side's
+# hooks are None until setup_email_routes() has run.
+_CACHE_HOOKS = CACHE_HOOKS
 
 
 # Ports Google OAuth IMAP accepts: implicit TLS or STARTTLS.
@@ -2183,6 +2185,15 @@ def setup_email_routes():
     _WARM_RECENT_SECONDS = 7 * 24 * 60 * 60
     _pool_lock = _threading.Lock()
 
+    def _close_quietly(conn, failed=False):
+        """Log out, or only close the socket after a failure: saying goodbye
+        to a server that has stopped answering waits for another timeout."""
+        try:
+            hang_up = getattr(conn, "shutdown", None) if failed else None
+            (hang_up or conn.logout)()
+        except Exception:
+            pass
+
     def _pooled_connect(account_id, owner=""):
         """Reuse a live IMAP connection if one is in the pool and still
         responsive. Otherwise open fresh and store it. Caller must release
@@ -2194,26 +2205,20 @@ def setup_email_routes():
         accounts only. The pool key is (account_id, owner) so two users
         with `account_id=None` don't share a pooled connection.
         """
-        pool_key = (account_id, owner)
-        now = _time.monotonic()
+        # Never talk to a server while holding the lock: one that does not
+        # answer would block every other mailbox.
         with _pool_lock:
-            entry = _IMAP_POOL.get(pool_key)
-            if entry:
-                conn, last_used = entry
-                if (now - last_used) < _IMAP_IDLE_MAX:
-                    try:
-                        conn.noop()
-                        # Pop it out of the pool while we use it (serialize)
-                        del _IMAP_POOL[pool_key]
-                        return conn, True  # reused
-                    except Exception:
-                        try: conn.logout()
-                        except Exception: pass
-                        del _IMAP_POOL[pool_key]
-                else:
-                    try: conn.logout()
-                    except Exception: pass
-                    del _IMAP_POOL[pool_key]
+            entry = _IMAP_POOL.pop((account_id, owner), None)
+        if entry:
+            conn, last_used = entry
+            if (_time.monotonic() - last_used) < _IMAP_IDLE_MAX:
+                try:
+                    conn.noop()
+                    return conn, True  # reused
+                except Exception:
+                    _close_quietly(conn, failed=True)
+            else:
+                _close_quietly(conn)
         # Fresh connection: a logged-in ImapSession (IMAPClient) on the
         # policy socket. CONDSTORE is enabled while no folder is selected so
         # every SELECT reports HIGHESTMODSEQ for the incremental list sync.
@@ -2230,11 +2235,13 @@ def setup_email_routes():
         # SECURITY: match the (account_id, owner) key used by _pooled_connect
         # so a pooled handle is returned to the same per-user slot.
         if not ok:
-            try: conn.logout()
-            except Exception: pass
+            _close_quietly(conn, failed=True)
             return
         with _pool_lock:
+            replaced = _IMAP_POOL.get((account_id, owner))
             _IMAP_POOL[(account_id, owner)] = (conn, _time.monotonic())
+        if replaced:
+            _close_quietly(replaced[0])
 
     def _invalidate_imap_pool(account_id=None, owner=""):
         """Close pooled IMAP handles for a manual refresh.
@@ -2244,6 +2251,7 @@ def setup_email_routes():
         connection instead of reusing a selected mailbox handle that may be
         behind the provider's latest state.
         """
+        closing = []
         with _pool_lock:
             for key, (conn, _last_used) in list(_IMAP_POOL.items()):
                 key_account, key_owner = key if isinstance(key, tuple) and len(key) == 2 else (key, "")
@@ -2252,10 +2260,9 @@ def setup_email_routes():
                 if owner and key_owner != owner:
                     continue
                 _IMAP_POOL.pop(key, None)
-                try:
-                    conn.logout()
-                except Exception:
-                    pass
+                closing.append(conn)
+        for conn in closing:
+            _close_quietly(conn)
 
     def _list_cache_key(account_id, folder, filter_, limit, offset, from_addr=""):
         return (account_id or "", folder, filter_, int(limit), int(offset), from_addr or "")
@@ -2499,6 +2506,7 @@ def setup_email_routes():
                 _invalidate_list_cache(acct)
 
     _CACHE_HOOKS["sent_saved"] = _note_sent_message
+    _CACHE_HOOKS["mail_changed"] = _invalidate_list_cache
 
     def _update_list_cache_seen(account_id, folder, uid, seen: bool):
         uid_s = str(uid)
@@ -2874,6 +2882,7 @@ def setup_email_routes():
             }
         return {"error": f"Email UID {uid} not found"}
 
+    @_one_fixture_writer
     def _fixture_email_update(uid: str, owner: str, source_folder: str = "INBOX", **updates) -> bool | None:
         if not _fixture_email_enabled():
             return None
@@ -2936,7 +2945,7 @@ def setup_email_routes():
         return set(vanished)
 
     def _list_emails_sync(folder, limit, offset, filter_, account_id, from_addr=None, has_attachments_only=False, owner="", refresh=False, date_from="", date_to=""):
-        """Sync IMAP work — call from async handler via asyncio.to_thread so
+        """Sync IMAP work — call from async handler via run_mail so
         it doesn't block the event loop.
 
         When `has_attachments_only` is True, IMAP doesn't have a portable
@@ -3560,7 +3569,7 @@ def setup_email_routes():
         ck = _list_cache_key(account_id, folder, filter, limit, offset, from_addr or "") + (int(bool(has_attachments)), date_from or "", date_to or "", owner)
         if manual_refresh:
             _invalidate_list_cache(account_id, folder)
-            _invalidate_imap_pool(account_id, owner)
+            await run_mail(_invalidate_imap_pool, account_id, owner)
         if not cache_bust and not manual_refresh:
             cached = _list_cache_get(ck)
             if cached is not None:
@@ -3618,7 +3627,7 @@ def setup_email_routes():
                 return payload
         with _LIST_CACHE_LOCK:
             cache_generation = _LIST_CACHE_GENERATION[0]
-        result = await _asyncio.to_thread(
+        result = await run_mail(
             _list_emails_sync, folder, limit, offset, filter, account_id, from_addr,
             bool(has_attachments), owner, manual_refresh, date_from or "", date_to or "",
         )
@@ -3716,7 +3725,7 @@ def setup_email_routes():
         except Exception:
             logger.debug("unread-state index lookup skipped", exc_info=True)
 
-        result = await _asyncio.to_thread(
+        result = await run_mail(
             _list_emails_sync, folder, 1, 0, "unread", account_id, None, False, owner,
         )
         emails = (result or {}).get("emails") or []
@@ -3927,12 +3936,13 @@ def setup_email_routes():
         if _fixture_email_enabled():
             return {"success": True, "candidates": [], "total": 0, "scanned": 0, "folder": folder, "sync": {"source": "local"}}
         try:
-            return await _asyncio.to_thread(_scan_unsubscribe_candidates_sync, folder, account_id, owner, limit, max_scan)
+            return await run_mail(_scan_unsubscribe_candidates_sync, folder, account_id, owner, limit, max_scan)
         except Exception as e:
             logger.error(f"unsubscribe scan failed: {e}")
             return {"success": False, "error": "Mail operation failed", "candidates": []}
 
     @router.post("/unsubscribe/execute")
+    @on_mail_thread
     def execute_unsubscribe(data: dict, owner: str = Depends(require_email_browser_session)):
         """Execute an approved unsubscribe action.
 
@@ -4032,6 +4042,7 @@ def setup_email_routes():
             return {"success": False, "error": "Mail operation failed"}
 
     @router.post("/unsubscribe/cleanup")
+    @on_mail_thread
     def cleanup_unsubscribe_candidates(data: dict, owner: str = Depends(require_email_browser_session)):
         """Move reviewed unsubscribe candidates to Junk, Trash, or both."""
         folder = str((data or {}).get("folder") or "INBOX").strip() or "INBOX"
@@ -4165,9 +4176,7 @@ def setup_email_routes():
             return {"contacts": [], "error": "Mail operation failed"}
 
     @router.get("/search")
-    # Sync def: the body is blocking IMAP I/O with no awaits. As `async def` it ran
-    # directly on the event loop and stalled the whole app during a search; as a sync
-    # def FastAPI runs it in a threadpool, keeping the loop responsive.
+    @on_mail_thread
     def search_emails(
         q: str = Query(""),
         folder: str = Query("INBOX"),
@@ -4340,7 +4349,7 @@ def setup_email_routes():
             return {"emails": [], "total": 0, "error": "Mail operation failed"}
 
     def _read_email_sync(uid, folder, account_id, owner, mark_seen=False, full=False):
-        """Sync IMAP read — wrapped in to_thread by the async handler.
+        """Sync IMAP read — wrapped in run_mail by the async handler.
 
         The normal reader path fetches the headers plus a bounded body prefix.
         That avoids downloading multi-megabyte attachments just to open a
@@ -4663,7 +4672,7 @@ def setup_email_routes():
             # A cache hit already holds a complete, valid message. Await the
             # STORE so the response reports the real flag state, but never let
             # a failed STORE withhold a body we are holding in memory.
-            if mark_seen and not await _asyncio.to_thread(
+            if mark_seen and not await run_mail(
                 _mark_email_seen_sync, uid, folder, account_id, owner
             ):
                 return {**cached, "mark_seen_failed": True}
@@ -4672,12 +4681,12 @@ def setup_email_routes():
             persisted = _email_preview_cache_get(owner, account_id, folder, uid)
             if persisted and persisted.get("attachment_version") == EMAIL_READ_ATTACHMENT_VERSION:
                 _read_cache_put(ck, persisted)
-                if mark_seen and not await _asyncio.to_thread(
+                if mark_seen and not await run_mail(
                     _mark_email_seen_sync, uid, folder, account_id, owner
                 ):
                     return {**persisted, "mark_seen_failed": True}
                 return persisted
-        result = await _asyncio.to_thread(_read_email_sync, uid, folder, account_id, owner, mark_seen, full)
+        result = await run_mail(_read_email_sync, uid, folder, account_id, owner, mark_seen, full)
         if result and not result.get("error"):
             # `mark_seen_failed` describes this request, not the message, so it
             # must not enter either cache — a later reader would otherwise be
@@ -4726,7 +4735,7 @@ def setup_email_routes():
                     _WARMING_READS.discard(ck)
                     continue
                 try:
-                    result = await _asyncio.to_thread(_read_email_sync, uid, folder, account_id, owner, False, False)
+                    result = await run_mail(_read_email_sync, uid, folder, account_id, owner, False, False)
                     if result and not result.get("error"):
                         _read_cache_put(ck, result)
                 except Exception as e:
@@ -4741,7 +4750,8 @@ def setup_email_routes():
             pass
 
     @router.get("/attachments/{uid}")
-    async def list_attachments(uid: str, folder: str = Query("INBOX"), account_id: str | None = Query(None), owner: str = Depends(require_email_read)):
+    @on_mail_thread
+    def list_attachments(uid: str, folder: str = Query("INBOX"), account_id: str | None = Query(None), owner: str = Depends(require_email_read)):
         """List attachments for an email."""
         fixture = _fixture_email_read(uid, folder, owner)
         if fixture is not None and not fixture.get("error"):
@@ -4768,7 +4778,8 @@ def setup_email_routes():
             return {"attachments": [], "error": "Mail operation failed"}
 
     @router.get("/attachment/{uid}/{index}")
-    async def download_attachment(uid: str, index: int, folder: str = Query("INBOX"), account_id: str | None = Query(None), owner: str = Depends(require_email_read)):
+    @on_mail_thread
+    def download_attachment(uid: str, index: int, folder: str = Query("INBOX"), account_id: str | None = Query(None), owner: str = Depends(require_email_read)):
         """Download a specific attachment by email UID and attachment index. Saves to local disk and returns the file."""
         fixture_att = _fixture_attachment_source(uid, index, owner, folder)
         if fixture_att is not None:
@@ -4810,7 +4821,8 @@ def setup_email_routes():
             return {"error": "Mail operation failed"}
 
     @router.get("/attachments-download/{uid}")
-    async def download_all_attachments(uid: str, folder: str = Query("INBOX"), account_id: str | None = Query(None), owner: str = Depends(require_email_read)):
+    @on_mail_thread
+    def download_all_attachments(uid: str, folder: str = Query("INBOX"), account_id: str | None = Query(None), owner: str = Depends(require_email_read)):
         """Download all visible attachments for an email as a zip archive."""
         try:
             with _imap(account_id, owner=owner) as conn:
@@ -4868,6 +4880,9 @@ def setup_email_routes():
             payload = await request.json()
         except Exception:
             raise HTTPException(status_code=400, detail="Invalid JSON body")
+        return await run_mail(_bulk_attachments_zip, payload, owner)
+
+    def _bulk_attachments_zip(payload, owner: str):
         messages = payload.get("messages") if isinstance(payload, dict) else None
         if not isinstance(messages, list) or not messages:
             raise HTTPException(status_code=400, detail="No emails selected")
@@ -5006,6 +5021,9 @@ def setup_email_routes():
             payload = await request.json()
         except Exception:
             raise HTTPException(status_code=400, detail="Invalid JSON body")
+        return await run_mail(_bulk_messages_zip, payload, owner)
+
+    def _bulk_messages_zip(payload, owner: str):
         messages = payload.get("messages") if isinstance(payload, dict) else None
         if not isinstance(messages, list) or not messages:
             raise HTTPException(status_code=400, detail="No emails selected")
@@ -5394,7 +5412,8 @@ def setup_email_routes():
                 spooled_file.close()
 
     @router.get("/inline-image/{uid}")
-    async def inline_image(
+    @on_mail_thread
+    def inline_image(
         uid: str,
         cid: str = Query(...),
         folder: str = Query("INBOX"),
@@ -5434,6 +5453,7 @@ def setup_email_routes():
             return {"error": "Mail operation failed"}
 
     @router.post("/attachment-as-doc/{uid}/{index}")
+    @on_mail_thread
     def attachment_as_doc(uid: str, index: int, request: Request, folder: str = Query("INBOX"), account_id: str | None = Query(None), owner: str = Depends(require_email_browser_session_owner)):
         """Extract an email attachment and open it in the document editor.
 
@@ -5776,7 +5796,8 @@ def setup_email_routes():
             return {"error": "Mail operation failed"}
 
     @router.post("/attachment-path/{uid}/{index}")
-    async def get_attachment_path(uid: str, index: int, folder: str = Query("INBOX"), account_id: str | None = Query(None), owner: str = Depends(require_email_browser_session_owner)):
+    @on_mail_thread
+    def get_attachment_path(uid: str, index: int, folder: str = Query("INBOX"), account_id: str | None = Query(None), owner: str = Depends(require_email_browser_session_owner)):
         """Extract attachment to local disk and return the path (for AI to read via read_file)."""
         fixture_att = _fixture_attachment_source(uid, index, owner, folder)
         if fixture_att is not None:
@@ -5809,7 +5830,8 @@ def setup_email_routes():
             return {"error": "Mail operation failed"}
 
     @router.post("/mark-unread/{uid}")
-    async def mark_unread(uid: str, folder: str = Query("INBOX"), account_id: str | None = Query(None), owner: str = Depends(require_email_browser_session_owner)):
+    @on_mail_thread
+    def mark_unread(uid: str, folder: str = Query("INBOX"), account_id: str | None = Query(None), owner: str = Depends(require_email_browser_session_owner)):
         """Mark an email as unread (clear \\Seen flag)."""
         try:
             with _imap(account_id, owner=owner) as conn:
@@ -5824,7 +5846,8 @@ def setup_email_routes():
             return {"success": False, "error": "Mail operation failed"}
 
     @router.post("/flag/{uid}")
-    async def flag_email(uid: str, folder: str = Query("INBOX"), account_id: str | None = Query(None),
+    @on_mail_thread
+    def flag_email(uid: str, folder: str = Query("INBOX"), account_id: str | None = Query(None),
                          on: bool = Query(True), owner: str = Depends(require_email_browser_session_owner)):
         """Toggle the \\Flagged flag (a.k.a. favorite / star) on an email.
         Pass `on=true` to favorite, `on=false` to unfavorite."""
@@ -5844,7 +5867,8 @@ def setup_email_routes():
             return {"success": False, "error": "Mail operation failed"}
 
     @router.post("/mark-read/{uid}")
-    async def mark_read(uid: str, folder: str = Query("INBOX"), account_id: str | None = Query(None), owner: str = Depends(require_email_browser_session_owner)):
+    @on_mail_thread
+    def mark_read(uid: str, folder: str = Query("INBOX"), account_id: str | None = Query(None), owner: str = Depends(require_email_browser_session_owner)):
         """Mark an email as read (set \\Seen flag)."""
         fixture_ok = _fixture_email_update(uid, owner, source_folder=folder, read=True)
         if fixture_ok is not None:
@@ -5862,8 +5886,7 @@ def setup_email_routes():
             return {"success": False, "error": "Mail operation failed"}
 
     @router.post("/archive/{uid}")
-    # Sync def: blocking IMAP I/O with no awaits — see search_emails above. Runs in a
-    # threadpool instead of blocking the event loop.
+    @on_mail_thread
     def archive_email(uid: str, folder: str = Query("INBOX"), account_id: str | None = Query(None), owner: str = Depends(require_email_browser_session_owner)):
         """Move email to Archive folder."""
         fixture_ok = _fixture_email_update(uid, owner, source_folder=folder, folder="Archive")
@@ -5882,7 +5905,8 @@ def setup_email_routes():
             return {"success": False, "error": "Mail operation failed"}
 
     @router.delete("/delete/{uid}")
-    async def delete_email(uid: str, folder: str = Query("INBOX"), account_id: str | None = Query(None), message_id: str | None = Query(None), owner: str = Depends(require_email_browser_session_owner)):
+    @on_mail_thread
+    def delete_email(uid: str, folder: str = Query("INBOX"), account_id: str | None = Query(None), message_id: str | None = Query(None), owner: str = Depends(require_email_browser_session_owner)):
         """Move email to Trash."""
         logger.info(
             "Email delete requested uid=%s folder=%s account=%s message_id=%s fixture=%s",
@@ -5932,7 +5956,8 @@ def setup_email_routes():
             return {"success": False, "error": "Mail operation failed"}
 
     @router.delete("/delete-permanent/{uid}")
-    async def delete_email_permanent(uid: str, folder: str = Query("INBOX"), account_id: str | None = Query(None), owner: str = Depends(require_email_browser_session_owner)):
+    @on_mail_thread
+    def delete_email_permanent(uid: str, folder: str = Query("INBOX"), account_id: str | None = Query(None), owner: str = Depends(require_email_browser_session_owner)):
         """Permanently delete an email (no Trash)."""
         try:
             with _imap(account_id, owner=owner) as conn:
@@ -5951,6 +5976,7 @@ def setup_email_routes():
             return {"success": False, "error": "Mail operation failed"}
 
     @router.post("/delete-bulk")
+    @on_mail_thread
     def delete_email_bulk(data: dict, owner: str = Depends(require_email_browser_session)):
         """Move a selected batch to Trash using one IMAP connection."""
         payload = data or {}
@@ -6061,7 +6087,8 @@ def setup_email_routes():
                     _invalidate_list_cache(account_id, trash_folder)
 
     @router.delete("/odysseus/reminders")
-    async def delete_odysseus_reminder_emails(
+    @on_mail_thread
+    def delete_odysseus_reminder_emails(
         account_id: str | None = Query(None),
         permanent: bool = Query(False),
         owner: str = Depends(require_email_browser_session_owner),
@@ -6141,7 +6168,8 @@ def setup_email_routes():
             return {"success": False, "error": "Mail operation failed"}
 
     @router.post("/move/{uid}")
-    async def move_email(uid: str, folder: str = Query("INBOX"), dest: str = Query(...), account_id: str | None = Query(None), owner: str = Depends(require_email_browser_session_owner)):
+    @on_mail_thread
+    def move_email(uid: str, folder: str = Query("INBOX"), dest: str = Query(...), account_id: str | None = Query(None), owner: str = Depends(require_email_browser_session_owner)):
         """Move an email to another folder."""
         fixture_ok = _fixture_email_update(uid, owner, source_folder=folder, folder=dest)
         if fixture_ok is not None:
@@ -6211,7 +6239,7 @@ def setup_email_routes():
             }
 
         try:
-            payload = await _asyncio.wait_for(_asyncio.to_thread(_list_folders_sync), timeout=_LIST_FOLDERS_TIMEOUT_SECONDS)
+            payload = await _asyncio.wait_for(run_mail(_list_folders_sync), timeout=_LIST_FOLDERS_TIMEOUT_SECONDS)
             _folder_cache_put(account_id, owner, payload)
             return payload
         except _asyncio.TimeoutError:
@@ -6234,7 +6262,8 @@ def setup_email_routes():
             return {"folders": [], "error": "Mail operation failed"}
 
     @router.post("/mark-answered/{uid}")
-    async def mark_answered(uid: str, folder: str = Query("INBOX"), account_id: str | None = Query(None), owner: str = Depends(require_email_browser_session_owner)):
+    @on_mail_thread
+    def mark_answered(uid: str, folder: str = Query("INBOX"), account_id: str | None = Query(None), owner: str = Depends(require_email_browser_session_owner)):
         """Mark an email as answered (set \\Answered flag)."""
         try:
             with _imap(account_id, owner=owner) as conn:
@@ -6250,7 +6279,8 @@ def setup_email_routes():
             return {"success": False, "error": "Mail operation failed"}
 
     @router.post("/clear-answered/{uid}")
-    async def clear_answered(uid: str, folder: str = Query("INBOX"), account_id: str | None = Query(None), owner: str = Depends(require_email_browser_session_owner)):
+    @on_mail_thread
+    def clear_answered(uid: str, folder: str = Query("INBOX"), account_id: str | None = Query(None), owner: str = Depends(require_email_browser_session_owner)):
         """Clear the \\Answered flag from an email."""
         try:
             with _imap(account_id, owner=owner) as conn:
@@ -6437,7 +6467,8 @@ def setup_email_routes():
             return {"success": False, "error": "Mail operation failed"}
 
     @router.post("/compose-from-attachment/{uid}/{index}")
-    async def compose_from_attachment(
+    @on_mail_thread
+    def compose_from_attachment(
         uid: str,
         index: int,
         folder: str = Query("INBOX"),
@@ -6703,7 +6734,8 @@ def setup_email_routes():
             return {"success": False, "error": "Mail operation failed"}
 
     @router.get("/resolve-contact")
-    async def resolve_contact(name: str = Query(..., description="Name to search for"), owner: str = Depends(require_email_read)):
+    @on_mail_thread
+    def resolve_contact(name: str = Query(..., description="Name to search for"), owner: str = Depends(require_email_read)):
         """Search Sent folder for a contact by name. Returns matching email addresses."""
         try:
             with _imap(owner=owner) as conn:
@@ -6947,12 +6979,12 @@ def setup_email_routes():
                 return {"success": False, "error": str(e) or "Failed to send email"}
 
         if req.wait_for_delivery:
-            result = await asyncio.to_thread(_deliver)
+            result = await run_mail(_deliver)
             if result.get("success"):
                 return {"success": True, "queued": False, "message": f"Email sent to {req.to}", **result}
             return result
 
-        background_tasks.add_task(_deliver)
+        background_tasks.add_task(run_mail, _deliver)
         return {
             "success": True,
             "queued": True,
@@ -6964,7 +6996,7 @@ def setup_email_routes():
     async def save_draft(req: SendEmailRequest, owner: str = Depends(require_email_draft)):
         """Save email as draft in IMAP Drafts folder.
 
-        IMAP append is sync; offload via asyncio.to_thread so the event loop
+        IMAP append is sync; offload via run_mail so the event loop
         stays responsive on slow remote IMAP servers.
         """
         if req.account_id:
@@ -7022,7 +7054,7 @@ def setup_email_routes():
             except Exception as e:
                 return (str(e), None, None)
 
-        err, draft_folder, draft_uid = await asyncio.to_thread(_do_append)
+        err, draft_folder, draft_uid = await run_mail(_do_append)
         if err:
             logger.error(f"Failed to save draft: {err}")
             return {"success": False, "error": err}
@@ -7082,7 +7114,7 @@ def setup_email_routes():
                 return [], str(e)
 
         try:
-            samples, err = await asyncio.to_thread(_gather_samples)
+            samples, err = await run_mail(_gather_samples)
             if err and not samples:
                 return {"success": False, "error": err}
 
@@ -7175,7 +7207,7 @@ def setup_email_routes():
                                 return ""
                             msg_obj = email_mod.message_from_bytes(raw)
                             return _extract_attachment_text(msg_obj, max_chars=attachment_text_max_chars)
-                    att_text = await asyncio.to_thread(_fetch_atts)
+                    att_text = await run_mail(_fetch_atts)
                 except Exception as _ae:
                     logger.debug(f"on-demand summarize attachment fetch failed for uid={uid}: {_ae}")
 
@@ -7545,7 +7577,7 @@ def setup_email_routes():
             # Owner-scoped so pre-retrieval never crosses tenants.
             context_snippets, _terms = ([], [])
             if not fast_reply:
-                context_snippets, _terms = await asyncio.to_thread(
+                context_snippets, _terms = await run_mail(
                     _pre_retrieve_context, original_body, to, owner=owner,
                     context_tokens=reply_context_tokens,
                 )
@@ -7564,7 +7596,7 @@ def setup_email_routes():
                     thread_members = await asyncio.to_thread(
                         _email_thread_context_members, owner, account_id, message_id, _REPLY_CONTEXT_LIMIT,
                     )
-                    referenced = await asyncio.to_thread(_fetch_sender_thread_context,
+                    referenced = await run_mail(_fetch_sender_thread_context,
                         sender_addr=from_addr_for_ctx,
                         exclude_uid=source_uid,
                         exclude_folder=source_folder,

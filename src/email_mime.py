@@ -12,10 +12,13 @@ from __future__ import annotations
 import email
 import email.header
 import email.utils
+import os
 import re
+import uuid
 from email import policy as _policy
 from email.headerregistry import Address
 from email.message import EmailMessage
+from pathlib import Path
 from typing import Iterable, Optional
 
 # 7bit keeps every body base64/quoted-printable, so the serialized message is
@@ -220,6 +223,25 @@ def list_attachments(msg) -> list[dict]:
 
 def safe_attachment_name(filename: str) -> str:
     return re.sub(r"[^\w\s\-.]", "_", filename).strip()
+
+
+def write_attachment(path, payload: bytes) -> None:
+    """Save an extracted attachment, creating its folder. Another request may
+    be sending the same file, so it is never rewritten in place."""
+    path = Path(path)
+    try:
+        if path.read_bytes() == payload:
+            return
+    except OSError:
+        pass
+    path.parent.mkdir(parents=True, exist_ok=True)
+    # Not the attachment's name plus a suffix: that may be too long.
+    temporary = path.with_name(f".{uuid.uuid4().hex}.tmp")
+    try:
+        temporary.write_bytes(payload)
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 # ── Outgoing messages ───────────────────────────────────────────────────────

@@ -207,7 +207,7 @@ def test_email_refresh_uses_explicit_server_refresh_contract():
     assert "refresh: int = Query(0)" in backend
     assert "manual_refresh = bool(refresh)" in backend
     assert "_invalidate_list_cache(account_id, folder)" in backend
-    assert "_invalidate_imap_pool(account_id, owner)" in backend
+    assert "_invalidate_imap_pool, account_id, owner)" in backend
     assert "_refresh_cached_row_flags(" in backend
 
 

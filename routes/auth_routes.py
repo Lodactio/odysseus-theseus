@@ -19,6 +19,7 @@ from src.llm_timeouts import background_llm_timeout
 from src.agent_runtime.budgets import MAX_CONFIGURABLE_AGENT_ROUNDS, MIN_AGENT_ROUNDS
 from src.calendar_limits import RANGES as CALENDAR_LIMIT_RANGES
 from src.email_limits import RANGES as EMAIL_LIMIT_RANGES
+from src.mail_workers import WORKER_THREADS_RANGE as MAIL_WORKER_THREADS_RANGE
 from src.constants import DEEP_RESEARCH_DIR, MEMORY_FILE, PASSWORD_MIN_LENGTH, SKILLS_DIR
 from src.auth_helpers import _auth_disabled, is_delegated_credential
 from src.rate_limiter import RateLimiter, extract_client_ip
@@ -1475,6 +1476,7 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
             # Email AI output budgets (routes/email/email_helpers.py).
             "email_summary_max_tokens": (256, 1_000_000),
             "email_reply_max_tokens": (256, 1_000_000),
+            "mail_worker_threads": MAIL_WORKER_THREADS_RANGE,
             # Conversation grouping (src/email_threading.py); the upper bounds
             # only stop typos.
             "email_thread_max_references": (1, 10_000),
