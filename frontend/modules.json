@@ -734,6 +734,42 @@
     {
       "source": "features/calendar/index.js",
       "deployment": "js/features/calendar/index.js"
+    },
+    {
+      "source": "features/tasks/domain/recurrence.js",
+      "deployment": "js/features/tasks/domain/recurrence.js"
+    },
+    {
+      "source": "features/tasks/domain/cronDescription.js",
+      "deployment": "js/features/tasks/domain/cronDescription.js"
+    },
+    {
+      "source": "features/tasks/domain/urgency.js",
+      "deployment": "js/features/tasks/domain/urgency.js"
+    },
+    {
+      "source": "features/tasks/infrastructure/http.js",
+      "deployment": "js/features/tasks/infrastructure/http.js"
+    },
+    {
+      "source": "features/tasks/ui/recurrenceEditor.js",
+      "deployment": "js/features/tasks/ui/recurrenceEditor.js"
+    },
+    {
+      "source": "features/tasks/ui/schedulePreview.js",
+      "deployment": "js/features/tasks/ui/schedulePreview.js"
+    },
+    {
+      "source": "features/tasks/ui/cronField.js",
+      "deployment": "js/features/tasks/ui/cronField.js"
+    },
+    {
+      "source": "features/tasks/ui/urgencyPanel.js",
+      "deployment": "js/features/tasks/ui/urgencyPanel.js"
+    },
+    {
+      "source": "features/tasks/index.js",
+      "deployment": "js/features/tasks/index.js"
     }
   ]
 }

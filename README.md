@@ -319,6 +319,11 @@ Everything below is merged on `dev`. Upstream features are unchanged unless list
 **Calendar: edit one, following or all events of a repeating series**
 - Editing, dragging, resizing or deleting an occurrence of a repeating event asks whether to change this event, this and following events, or all events. "This and following" ends the old series before the occurrence and starts a new one there, keeping the remaining count and any skipped or moved dates, and syncs both to CalDAV. Dragging and resizing used to change only that occurrence, and the event form always changed the whole series. A change only a series can have (the repeat rule, all-day, colour or reminder) leaves out "This event". Undo is offered for single events and single occurrences.
 
+**Tasks: custom repeat rules, cron in plain language, and an urgency sort**
+- A scheduled task can repeat on a custom rule: every N hours, days, weeks, months or years, on chosen weekdays, on a day of the month or its last day, or on the first to fourth or last weekday, ending never, on a date or after a number of runs. The form shows the rule in plain language and lists the next five run times from the server, for every schedule type.
+- Cron schedules are described in words ("Every weekday at 08:30") in the form and the task list, with errors shown under the field as you type.
+- The task list can sort by urgency, using Taskwarrior's formula. The weights are yours to change next to the sort menu, and both the sort and the weights are saved per user.
+
 **Behaviour changes to know when switching from upstream**
 - On first start, calendar reminder notes the app made for you become the event's own reminder and the notes are deleted. A reminder note you edited by hand is kept as an ordinary note with its own due date.
 - Primary accent buttons (send, confirm, admin add) use CSS `contrast-color()` where supported, choosing black or white text automatically for higher legibility against the active theme accent.

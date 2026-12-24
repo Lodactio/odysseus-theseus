@@ -201,6 +201,21 @@ Location: **Settings > Agent Tools > Scheduled tasks**.
 
 A run that is deferred (for example the skill audit when its model is busy) now stays in the history as a skipped "Deferred — …" entry instead of disappearing.
 
+### Task list urgency weights
+
+Location: the weights button beside the **Tasks** sort menu, shown while the list is sorted by **Urgency**. Saved per user as the preferences `tasks_list_sort` and `tasks_urgency_coefficients` (`PUT /api/prefs/{key}`), not in `data/settings.json`. Each weight is multiplied by a factor from 0 to 1 and the products are added up, as in Taskwarrior; weights run from -100 to 100.
+
+| Weight | Default | Factor |
+| --- | --- | --- |
+| `due` | 12 | How near the next run is: 0.2 two weeks ahead, 1 a week overdue. |
+| `blocking` | 8 | The task starts another task when it finishes. |
+| `active` | 4 | A run is queued or running. |
+| `age` | 2 | Time since the task was created, up to `ageMaxDays`. |
+| `blocked` | -5 | Another task starts this one. |
+| `waiting` | -3 | The task is paused. |
+| `failed` | 0 | The last run failed. Not part of Taskwarrior. |
+| `ageMaxDays` | 365 | Days after which age stops growing (1 to 36500). |
+
 ## Outgoing webhooks
 
 Location: **Settings > Integrations > Outgoing webhook delivery** (admins only). Settings are read when a message is first sent, so a change applies to the next event.
