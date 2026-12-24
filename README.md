@@ -325,6 +325,8 @@ Everything below is merged on `dev`. Upstream features are unchanged unless list
 - With sign-in on, admins can send from the compose window through a mail server on the local network, as the connection test already allowed.
 - A message just sent, or a scheduled one just delivered, appears in Sent without a manual refresh.
 - When a mail search fails, the library says so instead of leaving the loading placeholder up.
+- A scheduled message or approved agent draft whose sending is interrupted stays in the Scheduled folder, marked "may have been sent". It is never sent again automatically; you can send it again or remove it, as you can one that failed. `odysseus-mail poll-scheduled` reports these under `unknown`.
+- Scheduled mail is sent after a restart without opening a mail folder first, and the Scheduled folder shows send times in your time zone.
 - Mail limits and timeouts have one value for the web app, the background jobs and the agent. The agent waits 30 seconds for the mail server, as the web app does, and `ODYSSEUS_IMAP_TIMEOUT_SECONDS` now applies to it too. The output budgets for writing style, tags and spam, calendar events, urgency and signatures are [settings](docs/theseus/CONFIGURATION.md#email-and-memory). Extracting a writing style is no longer cut off after 45 seconds.
 - Permanently deleting a message, in the app or through the agent, removes only that message, not others marked deleted in the same folder. The same holds for moves on servers without IMAP MOVE and for draft and reminder cleanup. A server that cannot delete by message (no UIDPLUS) reports an error instead.
 
@@ -349,6 +351,10 @@ Everything below is merged on `dev`. Upstream features are unchanged unless list
 - **Settings > Appearance > Editors** switches back to the classic text box and sets the document sizes above which highlighting is dropped or the classic text box is used. The email composer and documents under review keep the classic text box.
 - Visual mode for Markdown documents runs on ProseMirror. Undo and redo cover typing, toolbar actions, pasting and AI edits as separate steps, and survive switching tabs. Several selected paragraphs become one list or one code block, Tab in the last table cell adds a row, a table column keeps one alignment, and pasted content is reduced to what Markdown can hold instead of blocking the save. The Markdown is still written the same way, so untouched blocks keep their exact source. **Visual editor** in the same settings card switches back to the browser's own rich-text editing.
 - A document with bold, italic or code text at the end of a line, followed by another line in the same paragraph, can be edited visually. It used to block saving.
+
+**Chat: messages with images and attachments**
+- Sending an image no longer freezes the app while Theseus works out which tools the message needs. It now reads the words you typed, not the encoded image.
+- A follow-up sent with an image, such as "do that again", keeps the previous turn's tools like a text-only one. Text inside an attached document no longer counts as your request when a later message refers back to it.
 
 **A slow provider no longer freezes the app**
 - While a search engine, speech service, vision model or model server is slow to answer, only the request that needs it waits. In upstream, the whole app stops answering everyone until it replies.

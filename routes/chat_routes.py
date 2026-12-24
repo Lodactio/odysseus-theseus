@@ -35,6 +35,7 @@ from src.agent_loop import _normalize_ody_qwen_text_artifacts
 from src import agent_runs
 from src.model_customization import resolve_temperature
 from src import shutdown as _shutdown
+from src.message_text import content_text
 from src.model_context import estimate_tokens
 from src.context.types import LeftOutWhy
 from src.context_compactor import (
@@ -383,7 +384,7 @@ def _is_contextual_web_link_followup(history: List[ChatMessage], text: str) -> b
     for msg in reversed(history or []):
         if getattr(msg, "role", "") not in {"user", "assistant"}:
             continue
-        content = str(getattr(msg, "content", "") or "").strip()
+        content = content_text(getattr(msg, "content", None)).strip()
         if content:
             chunks.append(content)
         if len(chunks) >= 4:

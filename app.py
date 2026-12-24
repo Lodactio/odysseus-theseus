@@ -1365,6 +1365,10 @@ async def _startup_event():
             ) from e
 
     webhook_manager.set_loop(asyncio.get_running_loop())
+    # Setting up the mail routes can't start the scheduled-mail poller when the
+    # server imports the app before its event loop runs, as uvicorn does.
+    from routes.email.email_pollers import _start_poller
+    _start_poller()
     # Wipe any leftover explicitly-marked incognito sessions from previous process
     # (never infers incognito state from display names like Nobody or Incognito).
     try:

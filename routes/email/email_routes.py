@@ -6593,14 +6593,14 @@ def setup_email_routes():
 
     @router.get("/scheduled")
     async def list_scheduled(owner: str = Depends(require_email_read)):
-        """List all scheduled (pending) emails."""
+        """List scheduled emails that are waiting, being sent, or need attention."""
         import sqlite3
         try:
             conn = sqlite3.connect(SCHEDULED_DB)
             rows = conn.execute("""
                 SELECT id, to_addr, cc, subject, send_at, created_at, status, error
                 FROM scheduled_emails
-                WHERE status IN ('pending', 'failed') AND owner = ?
+                WHERE status IN ('pending', 'sending', 'failed', 'unknown') AND owner = ?
                 ORDER BY send_at ASC
             """, (owner or "",)).fetchall()
             conn.close()
@@ -6616,19 +6616,46 @@ def setup_email_routes():
 
     @router.delete("/scheduled/{sid}")
     async def cancel_scheduled(sid: str, owner: str = Depends(require_email_send)):
-        """Cancel a scheduled email."""
+        """Cancel a scheduled email, or remove one that was not sent."""
         import sqlite3
         try:
             conn = sqlite3.connect(SCHEDULED_DB)
-            conn.execute(
-                "DELETE FROM scheduled_emails WHERE id = ? AND status = 'pending' AND owner = ?",
+            cur = conn.execute(
+                "DELETE FROM scheduled_emails "
+                "WHERE id = ? AND status IN ('pending', 'failed', 'unknown') AND owner = ?",
                 (sid, owner or ""),
             )
             conn.commit()
+            affected = cur.rowcount
             conn.close()
+            if not affected:
+                return {"success": False, "error": "The message is already being sent or no longer scheduled"}
             return {"success": True}
         except Exception as e:
             logger.error(f"cancel_scheduled {sid!r} failed: {e}")
+            return {"success": False, "error": "Mail operation failed"}
+
+    @router.post("/scheduled/{sid}/send-again")
+    async def send_scheduled_again(sid: str, owner: str = Depends(require_email_send)):
+        """Queue a message that failed, or whose delivery is not known, for
+        the next poll. Only ever done at the user's request."""
+        import sqlite3
+        try:
+            conn = sqlite3.connect(SCHEDULED_DB)
+            cur = conn.execute(
+                """UPDATE scheduled_emails
+                   SET status = 'pending', send_at = ?, error = NULL, claimed_at = NULL
+                   WHERE id = ? AND status IN ('failed', 'unknown') AND owner = ?""",
+                (datetime.utcnow().isoformat(), sid, owner or ""),
+            )
+            conn.commit()
+            affected = cur.rowcount
+            conn.close()
+            if not affected:
+                return {"success": False, "error": "The message is already being sent or no longer scheduled"}
+            return {"success": True}
+        except Exception as e:
+            logger.error(f"send_scheduled_again {sid!r} failed: {e}")
             return {"success": False, "error": "Mail operation failed"}
 
     # ── Agent send-confirm: list/approve/cancel ──────────────────────────
