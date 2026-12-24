@@ -407,6 +407,9 @@ def test_rename_serializes_old_and_new_owner_and_stale_set_default_fails_closed(
     auth_manager.is_admin.return_value = True
     auth_manager.users = {"admin": {}, "alice": {}}
     auth_manager.rename_user.return_value = True
+    # Bob's mailbox takes part in the locking, so the name is in use and the
+    # cleanup of data left under an unused name must not run.
+    auth_manager.is_username_available.return_value = False
     rename_user = _named_endpoint(
         auth_routes.setup_auth_routes(auth_manager), "rename_user"
     )
