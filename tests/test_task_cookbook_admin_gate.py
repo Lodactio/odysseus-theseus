@@ -20,6 +20,7 @@ import core.database as cdb
 import routes.task_routes as task_routes
 from core.database import ScheduledTask
 from core.database import TaskRun
+from src.agent_runtime.authority import seal_task_authority
 from src.task_scheduler import TaskScheduler
 
 _REAL_DATABASE_ATTRS = {
@@ -68,7 +69,13 @@ def configured_auth(monkeypatch):
         def is_admin(self, user):
             return user == "admin"
 
+        def get_user_created_stamp(self, user):
+            return 1000.0
+
     monkeypatch.setattr(core_auth, "AuthManager", FakeAuthManager)
+    # The shared manager is cached per process: without this the result
+    # depends on which test built it first.
+    monkeypatch.setattr(core_auth, "_DEFAULT_AUTH_MANAGER", FakeAuthManager())
 
 
 @pytest.fixture()
@@ -118,6 +125,7 @@ def _seed_action_task(
     task_type="action",
     webhook_token=None,
     next_run=None,
+    request_authority_json=None,
 ):
     db = session_factory()
     try:
@@ -133,6 +141,7 @@ def _seed_action_task(
             output_target="session",
             webhook_token=webhook_token,
             next_run=next_run,
+            request_authority_json=request_authority_json,
         )
         db.add(task)
         db.commit()
@@ -264,6 +273,8 @@ async def test_scheduler_pauses_stale_non_admin_cookbook_serve_task(
         "alice",
         action="cookbook_serve",
         next_run=due,
+        # A current account, so the admin gate is what stops the task.
+        request_authority_json=seal_task_authority("{}", "action", "cookbook_serve", owner="alice"),
     )
     db = task_db()
     try:
