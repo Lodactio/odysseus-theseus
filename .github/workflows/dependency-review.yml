@@ -75,7 +75,23 @@ jobs:
           python scripts/check_ca_trust.py --system
           python -m pip install --require-hashes --only-binary=:all: --no-deps -r requirements-bootstrap.txt
           pip install pip-audit==2.10.0
-          pip-audit -r requirements.txt --strict
-          pip-audit -r requirements-dev.txt --strict
-          pip-audit -r requirements-optional.txt --strict
-          pip-audit -r requirements-dev.txt -r requirements-optional.txt --strict
+          # Reviewed exceptions, one advisory each. Review by 2027-01-31, and
+          # remove an entry as soon as a fixed release exists. Never ignore a
+          # whole package. Decision: issue #70. Evidence:
+          # docs/theseus/validation/2026-12-24-orjson-pillow-advisories.md
+          ignores=(
+            # orjson dumps(), strings then numbers: Theseus sends no such list.
+            --ignore-vuln CVE-2026-111186
+            # orjson dumps(), nested arrays: request nesting is fixed by code.
+            --ignore-vuln CVE-2026-120506
+            # orjson loads(), key collisions: users cannot choose JSON keys.
+            --ignore-vuln CVE-2026-111182
+            # orjson loads(), released memoryview: the client passes a str.
+            --ignore-vuln CVE-2026-111189
+            # Pillow ImageMath integer divide or modulo: not used.
+            --ignore-vuln CVE-2026-137940
+          )
+          pip-audit -r requirements.txt --strict "${ignores[@]}"
+          pip-audit -r requirements-dev.txt --strict "${ignores[@]}"
+          pip-audit -r requirements-optional.txt --strict "${ignores[@]}"
+          pip-audit -r requirements-dev.txt -r requirements-optional.txt --strict "${ignores[@]}"

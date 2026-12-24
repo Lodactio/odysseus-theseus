@@ -59,7 +59,7 @@ Standing is conservative. Inherited operating guides and specs that were not rev
 | Of which Markdown | 284 |
 | Runtime / generated / license / fixture / evidence rows | 225 |
 | Exclusion patterns | 21 |
-| Origin `upstream` / `Theseus` / `mixed` | 142 / 122 / 39 |
+| Origin `upstream` / `Theseus` / `mixed` | 141 / 122 / 40 |
 | Status `unverified` / `current` / `historical` / `partly current` | 86 / 133 / 50 / 34 |
 | Misleading entry points (`misleading_entry=yes`) | 1 |
 | Unresolved claims (`unresolved_claim=yes`) | 165 |

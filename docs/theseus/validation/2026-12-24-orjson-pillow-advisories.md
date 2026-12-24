@@ -1,8 +1,8 @@
 # orjson and Pillow advisories: exposure check
 
 - **Date:** 2026-12-24
-- **Status:** exposure check complete. The CI handling below is a proposal; no advisory is ignored until the maintainer decides on [#70](https://github.com/Lodactio/odysseus-theseus/issues/70).
-- **Scope:** whether the five open advisories are reachable from Theseus. No application code, dependency or CI configuration was changed.
+- **Status:** exposure check complete. The maintainer approved the CI handling below on 2026-12-24 for [#70](https://github.com/Lodactio/odysseus-theseus/issues/70). Review it by 2027-01-31.
+- **Scope:** whether the five open advisories are reachable from Theseus. No application code or dependency was changed. The only CI change is the five ignored IDs described below.
 - **Target revision:** `dev` at `06a0feef135d0145d4af8e08a3b539bf8b6f3f16`, with `orjson` 3.13.0, `chromadb-client` 1.5.9 and `pillow` 13.0.0.
 - **Extends:** section 2 of the [2026-12-21 CI failure note](2026-12-21-preexisting-ci-failures.md), which found the `orjson` advisories but did not test whether they are reachable.
 
@@ -50,17 +50,17 @@ Theseus has no reference to `ImageMath`. In the installed core and development p
 
 One optional package does use it, which the issue text did not record: `psd-tools` 1.28.0, in `_remove_white_background()`. That expression only adds, subtracts and multiplies, and divides as floating point by a value of at least 1. The advisory concerns integer divide and modulo. Theseus only checks whether `psd-tools` is installed (`routes/shell_routes.py`) and never opens a file with it.
 
-## Proposed CI handling
+## CI handling
 
-Not applied. The maintainer decides on the issue.
+`.github/workflows/dependency-review.yml` ignores these five advisories one by one with `--ignore-vuln`. Each has a written reason.
 
-1. Do not downgrade. CVE-2026-120506 affects `orjson` from 3.10.6 and CVE-2026-111182 from 2.0.10.
-2. Ignore the five advisories one by one with `--ignore-vuln`, each with a written reason and a review date of 2027-01-31. Never ignore a package or disable the job.
-3. Remove each entry as soon as a fixed release exists.
+1. Review the entries by 2027-01-31, and remove each one as soon as a fixed release exists.
+2. Never ignore a package or disable the job.
+3. Do not downgrade. CVE-2026-120506 affects `orjson` from 3.10.6 and CVE-2026-111182 from 2.0.10.
 
-The reason to act on the CI output: the job stops at its first failing command, so the audits of `requirements-dev.txt` and `requirements-optional.txt` never run. All four commands were run separately for this note. They report only these five advisories, so nothing else is hidden today, but a new advisory in those files would be.
+The job stops at its first failing command, so while these advisories failed it, the audits of `requirements-dev.txt` and `requirements-optional.txt` never ran. Now they do. All four commands were also run without the exceptions for this note, and reported only these five advisories.
 
-`meteorjson`, a temporary Trail of Bits fork that is maintained until 2027-05-31, is the alternative if the maintainer wants the vulnerable code gone now. It replaces a library that Chroma imports with a third-party fork, so it needs its own review.
+`meteorjson`, a temporary Trail of Bits fork that is maintained until 2027-05-31, is the alternative if the vulnerable code must go before a fixed release exists. It replaces a library that Chroma imports with a third-party fork, so it needs its own review.
 
 ## Recheck when
 

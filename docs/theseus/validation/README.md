@@ -4,7 +4,7 @@ Retain baseline results, regression evidence, integration checks and performance
 
 ## 2026-12-24 — orjson and Pillow advisories
 
-- [Exposure check](2026-12-24-orjson-pillow-advisories.md): whether the five open `pip-audit` advisories are reachable from Theseus, at `06a0feef`. No path found. The proposed CI handling awaits a maintainer decision.
+- [Exposure check](2026-12-24-orjson-pillow-advisories.md): whether the five open `pip-audit` advisories are reachable from Theseus, at `06a0feef`. No path found. CI ignores the five IDs until a review on 2027-01-31.
 
 ## 2026-12-21 — Pre-existing CI failures
 
