@@ -270,7 +270,7 @@ def test_unsubscribe_success_removes_messages_before_the_next_scan() -> None:
     execute = backend[backend.index('@router.post("/unsubscribe/execute")'):]
     assert 'deleted = _move_email_message(conn, uid, mail.configured_folder("trash"), role="trash")' in execute
     assert '"deleted": deleted' in execute
-    unsubscribe = mcp[mcp.index("def _unsubscribe_email"):mcp.index("def _extract_text", mcp.index("def _unsubscribe_email"))]
+    unsubscribe = mcp[mcp.index("def _unsubscribe_email"):mcp.index("\ndef ", mcp.index("def _unsubscribe_email"))]
     assert "_delete_email(uid, folder=folder, account=account)" in unsubscribe
     assert '"deleted": deleted' in unsubscribe
 

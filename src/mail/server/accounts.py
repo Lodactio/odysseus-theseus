@@ -180,14 +180,13 @@ def legacy_config(settings: Mapping, owner: str = "") -> dict:
     return config
 
 
-def config_for(owner: str, account_id: Optional[str] = None,
-               settings: Optional[Callable[[], Mapping]] = None) -> dict:
-    """Connection settings of the named account, or else ``owner``'s default.
+def row_for(owner: str, account_id: Optional[str] = None) -> Optional[dict]:
+    """The row of the named account, or else of ``owner``'s default.
 
     A named account that is missing, disabled or somebody else's is refused.
-    It is never replaced by the default. The shared account of the settings
-    file and the environment is used only when sign-in is off and no user is
-    named."""
+    It is never replaced by the default. None means the shared account of the
+    settings file and the environment, which is used only when sign-in is off
+    and no user is named."""
     single_user = not owner and _auth_disabled()
     if not owner and not single_user:
         raise mail_error(ErrorCode.NEEDS_SIGN_IN, "Email account requires an authenticated owner")
@@ -205,11 +204,16 @@ def config_for(owner: str, account_id: Optional[str] = None,
             raise account_not_found()
     else:
         row = choose(rows, None)
-    if row is not None:
-        return row_config(row, owner)
-    if not single_user:
+    if row is None and not single_user:
         raise account_not_found("No email account is configured for this owner")
-    return legacy_config((settings or read_settings)(), owner)
+    return row
+
+
+def config_for(owner: str, account_id: Optional[str] = None,
+               settings: Optional[Callable[[], Mapping]] = None) -> dict:
+    """Connection settings of the account that :func:`row_for` finds."""
+    row = row_for(owner, account_id)
+    return row_config(row, owner) if row is not None else legacy_config((settings or read_settings)(), owner)
 
 
 def send_config_for(owner: str, account_id: Optional[str] = None, config=None) -> dict:

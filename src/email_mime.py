@@ -26,6 +26,8 @@ from typing import Iterable, Optional
 # both accept it. Header values are RFC 2047 encoded on output.
 OUTBOUND_POLICY = _policy.default.clone(cte_type="7bit")
 
+_NEEDS_QUOTES_RE = re.compile(r'[()<>@,:;".\[\]\\]')  # RFC 5322 "specials"
+
 _FILE_EXT_RE = re.compile(r"\.[A-Za-z0-9]{1,8}$")
 
 
@@ -67,6 +69,24 @@ def decode_header(raw) -> str:
             else:
                 decoded.append(data)
         return "".join(decoded)
+
+
+def decode_addresses(raw) -> str:
+    """An address header as text that :func:`address_pairs` can still read. An
+    encoded name may hold a comma, which has to be quoted once it is decoded."""
+    text = decode_header(raw)
+    if "=?" not in str(raw or ""):
+        return text
+    pairs = address_pairs(str(raw))
+    if not pairs or any("=?" in address or "@" not in address for _name, address in pairs):
+        return text  # Encoded as a whole, against RFC 2047.
+    written = []
+    for name, address in pairs:
+        name = clean_header_value(decode_header(name))
+        if _NEEDS_QUOTES_RE.search(name):
+            name = '"' + name.replace("\\", "\\\\").replace('"', '\\"') + '"'
+        written.append(f"{name} <{address}>" if name else address)
+    return ", ".join(written)
 
 
 # ── Body selection ──────────────────────────────────────────────────────────
@@ -219,6 +239,22 @@ def list_attachments(msg) -> list[dict]:
             "content_id": attachment_content_id(part),
         })
     return out
+
+
+# Smaller pictures in a message are taken for a logo or part of a signature.
+SIGNATURE_IMAGE_MAX_BYTES = 30 * 1024
+
+
+def is_signature_image(filename: str, size: int) -> bool:
+    """Whether the reader hides an attachment as part of a signature."""
+    name = (filename or "").lower()
+    if not re.search(r"\.(png|jpe?g|gif|bmp|svg|webp)$", name):
+        return False
+    if re.search(r"^image\d{3,}\.(png|jpe?g|gif)$", name):
+        return True
+    if re.search(r"^(signature|logo|sig|footer|banner)[-_\d]*\.(png|jpe?g|gif|svg)$", name):
+        return True
+    return 0 < (size or 0) < SIGNATURE_IMAGE_MAX_BYTES
 
 
 def safe_attachment_name(filename: str) -> str:

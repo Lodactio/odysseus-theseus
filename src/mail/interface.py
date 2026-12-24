@@ -15,16 +15,27 @@ from __future__ import annotations
 import asyncio
 import functools
 import inspect
+import logging
+import threading
 from contextlib import contextmanager
-from typing import Any, Callable, Mapping, Optional
+from typing import Any, Callable, Iterable, Mapping, Optional, Sequence
 
-from src.execution.caller import Caller
-from src.execution.errors import ErrorCode
+from src.email_limits import agent_imap_timeout_seconds
+from src.execution.caller import Caller, CallerKind
+from src.execution.errors import ErrorCode, ExecutionError
 from src.mail import contract
-from src.mail.contract import Account, Folder, RenameReceipt, mail_error
-from src.mail.server import accounts, connections, folders, google, user_data
+from src.mail.contract import (
+    Account, AttachmentFile, AttachmentList, Contact, Folder, ListRequest, Message, MessageList, MessageRef,
+    OpenedMessage, OriginalFile, RenameReceipt, SearchRequest, UnreadSummary, mail_error,
+)
+from src.mail.server import (
+    accounts, connections, contacts, folders, google, index, lists, messages, recent, user_data,
+)
+
+logger = logging.getLogger(__name__)
 
 CONNECTIONS_PER_ACCOUNT_RANGE = connections.PER_ACCOUNT_RANGE
+LIST_CACHE_SECONDS_RANGE = recent.SECONDS_RANGE
 
 # Fields that only a Google sign-in may set.
 _OAUTH_FIELDS = {"oauth_provider", "oauth_access_token", "oauth_refresh_token", "oauth_token_expiry"}
@@ -184,10 +195,218 @@ async def find_folder(caller: Caller, role: str, account_id: Optional[str] = Non
 
 
 def _session(account_id: Optional[str], owner: str):
-    def open_session():
-        return connections.as_session(connections.open_imap(accounts.config_for(owner, account_id)))
+    return lists.Mailbox.find(owner, account_id).session()
 
-    return connections.POOL.lease(account_id, owner, open_session)
+
+# ── Lists and search ──
+#
+# ``freshness`` is one of three in the contract: ASK_PROVIDER for an answer
+# that somebody will rely on, RECENT_IS_FINE for a page that has to appear at
+# once, SAVED_ONLY for what can be had without the mail server.
+#
+# When the mail server cannot be asked, the answer is what is saved here, with
+# ``problems`` saying why and how old it is. A failure is only raised when
+# nothing is saved.
+
+
+def _find_mailbox(caller: Caller, account_id: Optional[str]) -> lists.Mailbox:
+    # The agent's own time limit is an older setting that still counts.
+    timeout = agent_imap_timeout_seconds() if caller.kind is CallerKind.AGENT else None
+    return lists.Mailbox.find(caller.user, account_id, timeout)
+
+
+async def list_messages(caller: Caller, request: ListRequest, account_id: Optional[str] = None,
+                        freshness: str = contract.ASK_PROVIDER) -> MessageList:
+    """A page of a folder, the newest first."""
+    _require(caller, contract.READ)
+    mailbox = await asyncio.to_thread(_find_mailbox, caller, account_id)
+    if freshness == contract.SAVED_ONLY:
+        return await asyncio.to_thread(lists.saved, mailbox.box, request)
+    if freshness == contract.RECENT_IS_FINE:
+        answer = await asyncio.to_thread(lists.at_once, mailbox.box, request)
+        if answer is not None:
+            if answer.refreshing:
+                _renew(mailbox, request)
+            return answer
+    return await connections.run(_place(mailbox), lists.ask, mailbox, request)
+
+
+def _place(mailbox: lists.Mailbox) -> connections.Mailbox:
+    return _place_of(mailbox.owner, mailbox.box.account_id)
+
+
+def _renew(mailbox: lists.Mailbox, request: ListRequest) -> None:
+    """Fetch a newer list on a thread of its own, so that waiting for one of
+    the mailbox's places holds up nothing else."""
+    key = recent.Key(mailbox.box, request)
+    if not recent.begin_renewal(key):
+        return
+
+    def work():
+        try:
+            with connections.background_place(_place(mailbox)):
+                lists.ask(mailbox, request)
+        except Exception as exc:
+            logger.warning("A mail list could not be refreshed: %s", exc)
+        finally:
+            recent.end_renewal(key)
+
+    threading.Thread(target=work, daemon=True, name="email-list-refresh").start()
+
+
+async def search_messages(caller: Caller, request: SearchRequest, account_id: Optional[str] = None,
+                          freshness: str = contract.ASK_PROVIDER) -> MessageList:
+    """Messages that match every word, folder by folder."""
+    _require(caller, contract.READ)
+    mailbox = await asyncio.to_thread(_find_mailbox, caller, account_id)
+    if freshness == contract.SAVED_ONLY:
+        return await asyncio.to_thread(lists.search_saved, mailbox.box, request)
+    return await connections.run(_place(mailbox), lists.search, mailbox, request)
+
+
+async def list_every_account(caller: Caller, request: ListRequest) -> MessageList:
+    """:func:`list_messages` for all of the caller's accounts together. An
+    account that fails is in ``problems`` and does not hold up the others."""
+    return await _every_account(caller, request.limit, lambda account_id: list_messages(caller, request, account_id))
+
+
+async def search_every_account(caller: Caller, request: SearchRequest) -> MessageList:
+    return await _every_account(caller, None, lambda account_id: search_messages(caller, request, account_id))
+
+
+async def _every_account(caller: Caller, limit: Optional[int], ask: Callable) -> MessageList:
+    _require(caller, contract.READ)
+    rows = [row for row in await asyncio.to_thread(accounts.enabled_rows) if accounts.visible_to(row, caller.user)]
+    answers = await asyncio.gather(*(ask(row["id"]) for row in rows), return_exceptions=True)
+    found, problems, good = [], [], []
+    for row, answer in zip(rows, answers):
+        if isinstance(answer, MessageList):
+            good.append(answer)
+            found += answer.messages
+            problems += answer.problems
+        elif isinstance(answer, Exception):
+            error = answer if isinstance(answer, ExecutionError) else mail_error(ErrorCode.UNAVAILABLE, str(answer))
+            problems.append(contract.AccountProblem(
+                row["id"], row.get("name") or row.get("imap_user") or "", error.code.value, error.message))
+        else:
+            raise answer  # cancelled
+    found.sort(key=lambda message: message.date_epoch, reverse=True)
+    return MessageList(
+        tuple(found[:limit]), sum(answer.total for answer in good),
+        source=(contract.FROM_SAVED if good and all(answer.source == contract.FROM_SAVED for answer in good)
+                else contract.FROM_PROVIDER),
+        updated_at=min((answer.updated_at for answer in good if answer.updated_at), default=""),
+        provider_found_nothing=bool(good) and all(answer.provider_found_nothing for answer in good),
+        problems=tuple(problems))
+
+
+def conversation(caller: Caller, account_id: Optional[str] = None, *, thread_id: str = "", message_id: str = "",
+                 limit: int = 200) -> tuple[str, list[Message]]:
+    """A conversation's id and its saved messages from every folder, the
+    oldest first, by its id or by the Message-ID of one of them."""
+    _require(caller, contract.READ)
+    return index.conversation(index.box_for(caller.user, account_id), thread_id, message_id, limit)
+
+
+def unread_summary(caller: Caller, folder: str = "INBOX", account_id: Optional[str] = None) -> Optional[UnreadSummary]:
+    """How many saved messages are unread, for a notification dot. None when
+    nothing of the folder is saved yet."""
+    _require(caller, contract.READ)
+    return index.unread(index.box_for(caller.user, account_id), folder)
+
+
+def is_answered(caller: Caller, *, message_id: str = "", folder: str = "INBOX", uid: str = "") -> bool:
+    """Whether a saved row in any of the caller's accounts says that the
+    message was answered."""
+    _require(caller, contract.READ)
+    rows = [row for row in accounts.enabled_rows() if accounts.visible_to(row, caller.user)]
+    boxes = [index.box_for_row(row) for row in rows] or [index.box_for(caller.user, None)]
+    return index.answered(boxes, message_id, folder, uid)
+
+
+# ── Messages, attachments and contacts ──
+#
+# A message is named by its folder and UID. Give the Message-ID too when it is
+# known: the message is then still found when the UID is out of date, and
+# never mistaken for another one.
+#
+# Files are handed over as paths in the owner's own folders, not as bytes.
+
+
+async def _work(caller: Caller, account_id: Optional[str], work: Callable, /, *args, **kwargs):
+    """Run ``work(mailbox, ...)`` for reading, with one of the mailbox's places."""
+    _require(caller, contract.READ)
+    mailbox = await asyncio.to_thread(_find_mailbox, caller, account_id)
+    return await connections.run(_place(mailbox), work, mailbox, *args, **kwargs)
+
+
+async def read_message(caller: Caller, ref: MessageRef, folder: str = "INBOX", account_id: Optional[str] = None, *,
+                       full: bool = False, mark_seen: bool = False, related: bool = False,
+                       freshness: str = contract.ASK_PROVIDER) -> OpenedMessage:
+    """Open a message. ``full`` also fetches its attachments, and ``related``
+    then those of the messages before it when it has none.
+
+    Marking it as read is part of opening it. When that fails, the message is
+    returned all the same, with ``mark_failed``. RECENT_IS_FINE prefers a copy
+    that was opened before; ASK_PROVIDER uses one only when the mail server
+    cannot be asked, and says so in ``problem``."""
+    _require(caller, contract.READ)
+    mailbox = await asyncio.to_thread(_find_mailbox, caller, account_id)
+    if freshness != contract.ASK_PROVIDER:
+        saved = await asyncio.to_thread(messages.at_once, mailbox.box, ref, folder, full=full, related=related)
+        if saved is not None and mark_seen:
+            saved = await connections.run(_place(mailbox), messages.mark_saved, mailbox, saved)
+        if saved is not None:
+            return saved
+        if freshness == contract.SAVED_ONLY:
+            raise mail_error(ErrorCode.INVALID_REQUEST, "This email is not saved here", contract.MESSAGE_NOT_FOUND)
+    return await connections.run(
+        _place(mailbox), messages.read, mailbox, ref, folder, full=full, mark_seen=mark_seen, related=related,
+        stand_in=freshness == contract.ASK_PROVIDER)
+
+
+async def read_headers(caller: Caller, ref: MessageRef, folder: str = "INBOX",
+                       account_id: Optional[str] = None) -> Message:
+    """What a reply needs to know of a message."""
+    return await _work(caller, account_id, messages.headers, ref, folder)
+
+
+async def list_attachments(caller: Caller, ref: MessageRef, folder: str = "INBOX",
+                           account_id: Optional[str] = None) -> AttachmentList:
+    return await _work(caller, account_id, messages.attachment_list, ref, folder)
+
+
+async def save_attachment(caller: Caller, ref: MessageRef, number: int, folder: str = "INBOX",
+                          account_id: Optional[str] = None) -> AttachmentFile:
+    """Save the attachment with this index, fetching no other."""
+    return await _work(caller, account_id, messages.save_attachment, ref, folder, number)
+
+
+async def save_inline_image(caller: Caller, ref: MessageRef, content_id: str, folder: str = "INBOX",
+                            account_id: Optional[str] = None) -> AttachmentFile:
+    return await _work(caller, account_id, messages.save_inline_image, ref, folder, content_id)
+
+
+async def save_attachments(caller: Caller, uids: Sequence[str], folder: str = "INBOX",
+                           account_id: Optional[str] = None) -> dict[str, list[AttachmentFile]]:
+    """Save everything attached to these messages, except the pictures of
+    signatures. The answer has no entry for a message that was not fetched."""
+    return await _work(caller, account_id, messages.save_attachments, folder, uids)
+
+
+async def save_originals(caller: Caller, uids: Sequence[str], folder: str = "INBOX",
+                         account_id: Optional[str] = None, *, message_limit: int, total_limit: int) -> list[OriginalFile]:
+    """Save whole messages, byte for byte. Delete the files after use.
+
+    Raises ``too_large`` when one is over ``message_limit`` bytes or all are
+    over ``total_limit``, and ``size_unknown`` when that cannot be told."""
+    return await _work(caller, account_id, messages.save_originals, folder, uids,
+                       message_limit=message_limit, total_limit=total_limit)
+
+
+async def find_contacts(caller: Caller, name: str, account_id: Optional[str] = None) -> list[Contact]:
+    """People in the account's recent mail whose name or address matches."""
+    return await _work(caller, account_id, contacts.find, name)
 
 
 # ── Work that has not moved here yet ──
@@ -211,7 +430,11 @@ def _mailbox(owner: str, account_id: Optional[str], rows: Optional[Callable] = N
             row = accounts.choose(visible, account_id)
     except Exception:
         row = None  # The work itself reports what is wrong.
-    return ("account", row["id"]) if row else ("user", str(owner or "").strip().lower())
+    return _place_of(owner, row["id"] if row else None)
+
+
+def _place_of(owner: str, account_id: Optional[str]) -> connections.Mailbox:
+    return ("account", account_id) if account_id else ("user", str(owner or "").strip().lower())
 
 
 async def run_for_mailbox(caller: Caller, account_id: Optional[str], work: Callable, /, *args,
@@ -220,20 +443,6 @@ async def run_for_mailbox(caller: Caller, account_id: Optional[str], work: Calla
     place. The wait is on the event loop and holds no thread."""
     mailbox = await asyncio.to_thread(_mailbox, caller.user, account_id, _rows)
     return await connections.run(mailbox, work, *args, **kwargs)
-
-
-async def run_for_every_mailbox(caller: Caller, work: Callable, /, *args, **kwargs):
-    """Like :func:`run_for_mailbox`, for work on several of the caller's
-    mailboxes. It takes each one's place in turn (:func:`one_of_many`)."""
-    return await connections.run(connections.every_mailbox(caller.user), work, *args, **kwargs)
-
-
-@contextmanager
-def one_of_many(owner: str, account_id: Optional[str], rows: Optional[Callable] = None):
-    """Wrap the part of :func:`run_for_every_mailbox` work that uses one
-    mailbox. Does nothing in any other work."""
-    with connections.one_of_many(lambda: _mailbox(owner, account_id, rows)):
-        yield
 
 
 @contextmanager
@@ -268,6 +477,63 @@ def on_mail_thread(handler):
     return run
 
 
+# Changes are not made here yet. Whoever makes one says so with these, so that
+# saved rows and recent lists never show the time before.
+
+
+def _changed_box(owner: str, account_id: Optional[str]) -> Optional[index.Box]:
+    try:
+        return index.box_for(owner, account_id)
+    except ExecutionError as exc:
+        # The mail server has made the change, so this must not look like a
+        # failure. The next list corrects the rows.
+        logger.warning("Saved mail rows were not updated after a change: %s", exc)
+        return None
+
+
+def note_flag(owner: str, account_id: Optional[str], folder: str, uids: Iterable, flag: str, add: bool) -> None:
+    box, folder = _changed_box(owner, account_id), folders.saved_name(folder)
+    with recent.changing(box and box.account, folder):
+        if box:
+            index.set_flag(box, folder, uids, flag, add)
+
+
+def note_removed(owner: str, account_id: Optional[str], folder: str, uids: Iterable) -> None:
+    """These messages were deleted, or moved out of ``folder``."""
+    box, folder = _changed_box(owner, account_id), folders.saved_name(folder)
+    with recent.changing(box and box.account, folder):
+        if box:
+            index.remove(box, folder, uids)
+
+
+def note_saved_copy(owner: str, account_id: Optional[str], folder: str, uid: Optional[str], raw: bytes) -> None:
+    """A message was just saved to ``folder`` (#86). A folder that was never
+    listed is left alone, or it would seem to hold only this message."""
+    box = _changed_box(owner, account_id)
+    with recent.changing(box and box.account):
+        if box and uid and index.uids(box, folder):
+            index.save(box, [lists.from_header(box, folder, str(uid), raw, "\\Seen", len(raw))])
+
+
+def forget_lists(account_id: Optional[str] = None, folder: Optional[str] = None) -> None:
+    """End the recent lists of an account and folder, or of all."""
+    with recent.changing(account_id or None, folder):
+        pass
+
+
+def list_now(caller: Caller, request: ListRequest, account_id: Optional[str] = None) -> MessageList:
+    """:func:`list_messages` for work that already holds its mailbox's place."""
+    _require(caller, contract.READ)
+    return lists.ask(_find_mailbox(caller, account_id), request)
+
+
+def headers_now(caller: Caller, ref: MessageRef, folder: str = "INBOX", account_id: Optional[str] = None) -> Message:
+    """:func:`read_headers` for work that already holds its mailbox's place."""
+    _require(caller, contract.READ)
+    return messages.headers(_find_mailbox(caller, account_id), ref, folder)
+
+
+prepare_saved_mail = index.prepare
 account_rows = accounts.enabled_rows
 account_visible = accounts.visible_to
 choose_account = accounts.choose

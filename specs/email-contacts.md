@@ -49,16 +49,18 @@ The app, agent tools, scheduled tasks, API tokens and the command line reach mai
 - `src/mail/server/accounts.py`: the one account lookup, account changes, and the check of who may use an account. A named account that is missing, disabled or somebody else's is refused, never replaced by the default;
 - `src/mail/server/google.py`: Google OAuth2 state signing/verification, sign-in and token refresh;
 - `src/mail/server/connections.py` and `slots.py`: opening connections, keeping them for reuse, connection tests, SMTP security modes (`ssl`, `starttls`, `none`), and the limit on work per mailbox;
+- `src/mail/server/lists.py`: lists, folder synchronization and search; `index.py`: the saved rows and conversations; `recent.py`: lists fetched a moment ago;
+- `src/mail/server/messages.py`: opening messages, and saving attachments, inline images and whole messages as files; `opened.py`: messages that were opened a while ago;
+- `src/mail/server/contacts.py`: finding a person's address in recent mail;
 - `src/mail/server/folders.py`: which folder is Trash, Archive, Sent, Junk or Drafts;
 - `src/mail/server/user_data.py`: moving or deleting a user's mail data when the user is renamed or removed.
 
-So far the interface owns accounts, sign-in, connections, folder lists and user changes. Reading, changing, sending and background work still live in the routes, the pollers and the MCP server, and open connections through a transitional section of the interface. The `mail_direct_access` rule in `scripts/check_rules.py` counts those uses; the counts may only go down.
+So far the interface owns accounts, sign-in, connections, folder lists, message lists, search, reading, attachments, contact lookup, saved rows and user changes. Changing, sending and background work still live in the routes, the pollers and the MCP server, and open connections through a transitional section of the interface. The `mail_direct_access` rule in `scripts/check_rules.py` counts those uses; the counts may only go down.
 
 `routes.email.email_helpers` owns (flat imports remain compatibility aliases):
 
 - short forwarding functions to the mail interface for code that has not moved;
 - envelope recipients and Odysseus headers;
-- attachment extraction helpers;
 - email pre-retrieval context for AI reply drafting;
 - scheduled email, summary, reply, tag, calendar extraction, urgency, and signature-boundary side databases.
 
@@ -93,13 +95,13 @@ Google OAuth behavior is account-owned:
 - outbound mail formats the `From` header with `display_name` when present.
 - authorize/callback redirect URIs derive their scheme and host from the mounted request unless `GOOGLE_OAUTH_REDIRECT_URI` explicitly pins a value; the browser preserves the selected SMTP security mode during connect and reopens Settings after the callback.
 
-MCP full-message read/reply/attachment fetches use IMAP `BODY.PEEK[]` rather than bare `RFC822`, so iCloud-style servers return the full body without marking messages seen. Poller UID handling must tolerate both bytes and string UIDs. Built-in signature-learning and daily-brief actions also use UID SEARCH/FETCH rather than sequence-number commands.
+Fetches of whole messages use IMAP `BODY.PEEK[]` rather than bare `RFC822`, so iCloud-style servers return the full body without marking messages seen. Poller UID handling must tolerate both bytes and string UIDs. Built-in signature-learning and daily-brief actions also use UID SEARCH/FETCH rather than sequence-number commands.
 
-IMAP helpers quote mailbox names, read replies through one buffer shared by `read` and `readline` with a 50 MB line limit per connection (independent of how each Python version's `imaplib` buffers), close sockets after connect/login failures, and preserve Gmail FETCH attributes that follow header literals so unread flag state is not lost. Browser list routes offload blocking IMAP work from async handlers; browser search runs in FastAPI's threadpool, rejects CRLF query input, tokenizes quoted phrases/terms, searches FROM/TO/CC/SUBJECT/TEXT, can search Gmail All Mail when an INBOX query should include archived or labelled messages, and supports `scope=folder` when callers intentionally want the selected folder only. The local index fallback can return indexed results when IMAP returns empty or fails.
+IMAP helpers quote mailbox names, read replies through one buffer shared by `read` and `readline` with a 50 MB line limit per connection (independent of how each Python version's `imaplib` buffers), close sockets after connect/login failures, and preserve Gmail FETCH attributes that follow header literals so unread flag state is not lost. Browser list routes offload blocking IMAP work from async handlers; browser search runs on the mail threads, rejects CRLF query input, tokenizes quoted phrases/terms, searches FROM/TO/CC/SUBJECT/TEXT and attachment names, can search Gmail All Mail when an INBOX query should include archived or labelled messages, and supports `scope=folder` when callers intentionally want the selected folder only. Saved rows are returned, labeled, when IMAP returns empty or fails.
 
 A refused or broken list fetch or search returns `error` and is not cached. The sender filter accepts non-ASCII text and combines with every list filter, including tags. A composer send adds the message to an already indexed Sent folder and drops the account's cached lists. Browser and MCP moves treat a destination as Trash, Junk or Archive only when its whole name is a conventional one, optionally under a provider prefix; a move to any other missing folder is refused.
 
-The MCP email server signs in to Google-connected accounts with their OAuth token for IMAP and SMTP, refreshed by the mail server. If no valid token can be obtained it asks for the account to be reconnected. Its live search covers INBOX and the account's own sent, archive and All Mail folders, requires every word or quoted phrase, and lists a message once. The local index is tried first, and a match there ends the search.
+The MCP email server signs in to Google-connected accounts with their OAuth token for IMAP and SMTP, refreshed by the mail server. If no valid token can be obtained it asks for the account to be reconnected. Its live search covers INBOX and the account's own sent, archive and All Mail folders, requires every word or quoted phrase, and lists a message once. Without a named account it searches all of the user's accounts. The mail server is always asked; saved rows are used only when it fails or finds nothing.
 
 ## Runtime And Pollers
 
@@ -121,7 +123,7 @@ Transport degraded behavior:
 
 ## Caching And Staleness
 
-Email list/read behavior uses short route caches, longer read caches, capped warm prefetch, and owner/account-aware pool/cache keys. The frontend email library has bounded in-memory and local caches, cache-buster refreshes, scheduled/search cache exclusions and stale rows on refresh failure. A cached early return is not a universal stale-while-revalidate guarantee.
+Email lists use the shared recent lists of the mail server (see Mailbox State And Delivery Boundaries). Opened messages are kept in memory for 30 minutes and in the mail database until their folder is renumbered; warm prefetch is capped. The frontend email library has bounded in-memory and local caches, cache-buster refreshes, scheduled/search cache exclusions and stale rows on refresh failure. A cached early return is not a universal stale-while-revalidate guarantee.
 
 Opening an unread message is one authoritative backend IMAP operation. The read route fetches/parses the message and applies `\Seen` over the same connection; cached bodies still await one UID STORE, read-only mailboxes serve content without claiming a mark, and STORE failure returns the body with explicit failure state rather than caching a false read. Inbox/library clients deduplicate opens and carry mailbox context with selected request-generation guards. Those guards are not universal: some detached/inline completions still use mutable account/folder state, so late-response safety must be assessed per path.
 
@@ -147,13 +149,13 @@ When the email reader is active, browser chat sends selected-message metadata. `
 
 ## MCP Email
 
-`mcp_servers/email_server.py` exposes email tools for MCP/agent use. It has its own attachment, cache, and send paths; accounts, connections and folder roles come from the mail interface, as for the web app. `src/tool_execution.py` passes the caller in a hidden `_odysseus_caller` argument that the model cannot set, and a tool the caller may not use is refused. The active owner comes from a hidden `_odysseus_owner` argument when the caller provides one, or from `ODYSSEUS_MCP_EMAIL_OWNER` / `ODYSSEUS_EMAIL_OWNER`. If any enabled account is owner-scoped and no current/configured owner exists, email MCP returns an owner-scope error instead of listing global accounts.
+`mcp_servers/email_server.py` exposes email tools for MCP/agent use. It has its own paths for changes and sending; accounts, lists, search, reading and attachments come from the mail interface, as for the web app. `src/tool_execution.py` passes the caller in a hidden `_odysseus_caller` argument that the model cannot set, and a tool the caller may not use is refused. The active owner comes from a hidden `_odysseus_owner` argument when the caller provides one, or from `ODYSSEUS_MCP_EMAIL_OWNER` / `ODYSSEUS_EMAIL_OWNER`. If any enabled account is owner-scoped and no current/configured owner exists, email MCP returns an owner-scope error instead of listing global accounts.
 
 MCP email account filtering includes owner-owned rows and legacy ownerless rows whose mailbox/from-address matches the owner. Confirmation-first `send_email` resolves the selected account before stashing an `agent_draft`, so drafts cannot be staged against another owner's account. MCP-created draft documents use the resolved hidden/configured owner when available, with `ODYSSEUS_DOCUMENT_OWNER` and single-admin fallback only as document-visibility compatibility.
 
 MCP email send behavior is confirmation-first by default: `send_email` and reply send paths stash a `scheduled_emails` row with `status='agent_draft'` when `agent_email_confirm` is true, and browser routes expose pending drafts for approval or cancellation. Separate MCP draft tools create Odysseus compose documents for user review without sending.
 
-MCP email remains a separate local/admin trust boundary. Public and non-admin users must not see or execute email MCP tools. It still needs route-helper parity audits for attachment path containment, sanitization, transport behavior, and pending-draft result text, but global all-account behavior is no longer the current owner model.
+MCP email remains a separate local/admin trust boundary. Public and non-admin users must not see or execute email MCP tools. It still needs route-helper parity audits for transport behavior and pending-draft result text, but global all-account behavior is no longer the current owner model.
 
 ## Contacts
 
@@ -186,7 +188,7 @@ Known security policy details:
 - Google OAuth state and callback owner checks are part of the account-boundary contract;
 - scheduled emails must remain owner-scoped;
 - email pre-retrieval contacts context is allowed only for admin/single-user situations;
-- HTTP and MCP attachment extraction share `src.mail_attachment_paths.attachment_scope_dir()` for hashed owner/account/folder/message directories; remaining attachment consumers still need end-to-end scope/path coverage.
+- attachments are saved only by the mail server, in the hashed owner/account/folder/message directories of `src.mail_attachment_paths.attachment_scope_dir()`;
 
 CardDAV credentials and URLs are security-sensitive. CardDAV URL setup and derived href writes/deletes pass through outbound URL validation; absolute hrefs from a CardDAV server are constrained back to the configured origin before credentials are reused. CardDAV passwords in settings are encrypted and masked on read; environment-sourced legacy password values are used as supplied.
 
@@ -197,7 +199,6 @@ CardDAV credentials and URLs are security-sensitive. CardDAV URL setup and deriv
 - Scheduled email delivery depends on `scheduled_emails.db`, poller runtime, and configured SMTP.
 - Attachment handling must tolerate missing staged files, unsupported formats, and inaccessible remote messages.
 - CardDAV local fallback applies only when CardDAV is unconfigured; configured CardDAV outages are not treated as local-write mode.
-- Multi-account list/search behavior can be sequential and cache-sensitive.
 
 ## Testing Coverage
 
@@ -219,9 +220,17 @@ The email server is a built-in that runs inside the app process (see `specs/shel
 
 Delete and Archive use the folder named by `trash_folder` / `archive_folder`, then `TRASH_FOLDER` / `ARCHIVE_FOLDER`, then `Trash` / `Archive`. An account without that folder uses the one its server marks for the role, then a usual name. The web app creates a missing Trash folder under the configured name; the agent does not yet.
 
-`src.mail_workers.CACHE_HOOKS` keeps the short list caches of both sides current: a changing MCP tool clears the web app's lists, whether or not it succeeded, and a web change clears the agent's. A list that was being fetched while a change happened is not cached. Changes made elsewhere, such as in another mail client, still take up to the cache lifetime to appear.
+Lists and search have one implementation for the web app, agent tools, API tokens and the command line. Each caller says how fresh the answer has to be: "ask the provider" (the agent, the refresh button, the command line, every search) or "recent is fine" (opening a folder in the web app, a list through an API token). Recent lists are shared and kept for `email_list_cache_seconds`; an older list, or saved rows, is shown at once and renewed in the background. An answer says whether it came from the provider, a recent list or saved rows, when it was last confirmed, and which accounts failed. When the provider fails, saved rows stand in: the web app gets `sync.warning` and shows "Saved copy", the agent gets a `[SAVED EMAIL: ...]` sentence with the age, and the command line warns on stderr. A failure without saved rows is an error.
 
-MCP email binds owner and active session in request-local contexts and resets them on exit. Cross-account list caching is short-lived (20 seconds) and listing can use four concurrent workers; it does not promise single-flight freshness. Nonempty local header-index results can suppress a live lookup. MCP sent-time ISO ranges normalize missing zones to UTC and use an inclusive start/exclusive end; browser date-only received-time filters include the end date. Cached/fixture paths do not uniformly apply every date filter. Search pills combine terms; index fallback and at-most-six attachment search terms do not guarantee complete provider search.
+Reading has one implementation too. A message is named by its account, folder and UID, and by its Message-ID when that is known: a UID that names another message by now, or none, is then looked up by the Message-ID. Only a plain number counts as a UID, because IMAP would take `1:*` for many messages. The web app accepts a copy that was opened before; the agent and the command line ask the provider, and get a saved copy, labeled with its age, only when it cannot be asked. A message that the provider says is gone is never answered with a copy. Marking as read happens on the connection that fetched the message, and a failed mark is only noted in the answer. A renumbered folder (new UIDVALIDITY) drops every copy kept by UID, and a message that was fetched before that is not saved after it.
+
+Attachments, inline images and exported messages are handed over as files in the directory of their owner, account, folder and message. Only the wanted part is fetched when the server's BODYSTRUCTURE can be trusted, otherwise the whole message. Two attachments of one name in a message become two files. An export asks for all sizes before it fetches anything, is refused as a whole when one is unknown or over the limit, and deletes its files after use.
+
+Contact lookup reads the newest 200 messages of the account's Sent, INBOX and Drafts folders, found by their role and not by their name, and reads addresses with the address parser, so a comma in a name does not split it. Every word asked for has to be in the name or the address. The agent's `resolve_contact` asks the interface in-process and says so when the email history could not be searched.
+
+Rows are saved under the owner and id of the account row, never under a "default" key; such old rows are deleted at startup and rebuild themselves. Whoever changes mail tells the server (`note_flag`, `note_removed`, `note_saved_copy`, `forget_lists`), and a list that was being fetched meanwhile is neither kept nor saved over the newer state. Conversations, unread counts and the check of reply reminders read saved rows through the interface. AI tags stay outside the server: a tag filter passes the Message-IDs to list, and the server pages them. Changes made elsewhere, such as in another mail client, appear at the next list that asks the provider.
+
+MCP email binds owner and active session in request-local contexts and resets them on exit. Lists and searches over all accounts ask them at the same time, each within its own connection limit. MCP sent-time ISO ranges normalize missing zones to UTC and use an inclusive start/exclusive end; browser date-only received-time filters include the end date. Cached/fixture paths do not uniformly apply every date filter. Search pills combine terms; saved rows and the limit of six search terms do not guarantee complete provider search.
 
 MCP bulk UID move fallback checks command statuses and verifies absence from the source; this is not proof of destination delivery. Browser and MCP single-message move paths instead rely on MOVE or COPY/STORE/expunge acknowledgements without a post-move source read.
 

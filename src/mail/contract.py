@@ -7,6 +7,7 @@ passwords.
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
+from datetime import date, datetime, timezone
 from typing import Any, Iterable, Optional
 
 from src.constants import DEFAULT_SMTP_PORT
@@ -34,6 +35,7 @@ AGENT_TOOL_PERMISSIONS = {
                      "scan_email_unsubscribes", "scan_spam"), frozenset({READ})),
     **dict.fromkeys(("draft_email", "draft_email_reply", "ai_draft_email_reply"), frozenset({READ, DRAFT})),
     "send_email": frozenset({READ, SEND}),
+    "resolve_contact": frozenset({READ}),
     # These may also file the message away or mark it answered.
     **dict.fromkeys(("reply_to_email", "unsubscribe_email"), frozenset({READ, SEND, CHANGE})),
     **dict.fromkeys(("archive_email", "delete_email", "mark_email_read", "manage_email_state", "bulk_email",
@@ -79,6 +81,11 @@ ACCOUNT_NOT_FOUND = "account_not_found"
 FOLDER_MISSING = "folder_missing"
 MESSAGE_NOT_FOUND = "message_not_found"
 BAD_RECIPIENT = "bad_recipient"
+SEND_ONLY = "send_only"  # the account has no incoming mail server
+ATTACHMENT_NOT_FOUND = "attachment_not_found"
+NOT_AN_IMAGE = "not_an_image"
+TOO_LARGE = "too_large"
+SIZE_UNKNOWN = "size_unknown"  # the provider did not say how large a message is
 
 
 def mail_error(code: ErrorCode, message: str, detail: Optional[str] = None) -> ExecutionError:
@@ -90,6 +97,17 @@ def account_not_found(message: str = "Email account not found") -> ExecutionErro
 
 
 # ── Answers ──
+
+
+def age_seconds(updated_at: str, now: Optional[datetime] = None) -> Optional[float]:
+    """How long ago an ISO time was; None when it cannot be read."""
+    try:
+        then = datetime.fromisoformat(updated_at.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if then.tzinfo is None:
+        then = then.replace(tzinfo=timezone.utc)
+    return max(0.0, ((now or datetime.now(timezone.utc)) - then).total_seconds())
 
 
 @dataclass(frozen=True)
@@ -132,6 +150,244 @@ class RenameReceipt:
     new: str
     # (account id, owner before, whether it was the default before)
     accounts: tuple[tuple[str, str, bool], ...] = ()
+
+
+# ── Lists and search ──
+
+# How new an answer has to be.
+ASK_PROVIDER = "provider"  # ask the mail server now; saved rows only if it fails
+RECENT_IS_FINE = "recent"  # a recent or saved answer at once, renewed in the background
+SAVED_ONLY = "saved"       # what is saved here; the mail server is not asked
+
+# Where an answer came from.
+FROM_PROVIDER = "provider"
+FROM_RECENT = "recent"  # the mail server's last answer
+FROM_SAVED = "saved"    # rows kept from earlier lists and searches
+
+FILTERS = frozenset({
+    "all", "unread", "favorites", "unanswered", "undone", "reminders", "pending_30d", "stale_30d",
+})
+
+
+@dataclass(frozen=True)
+class MessageRef:
+    """A message named by its UID in the folder, its Message-ID, or both."""
+
+    uid: str = ""
+    message_id: str = ""
+
+
+NO_SUBJECT = "(no subject)"  # shown for a message without one
+
+
+@dataclass(frozen=True)
+class ListRequest:
+    folder: str = "INBOX"
+    # ``unanswered`` is unread and not replied to, ``undone`` is not replied to.
+    filter: str = "all"
+    limit: int = 50
+    offset: int = 0
+    sender: str = ""
+    with_attachments: bool = False
+    # Whole days, both included, by when the message arrived at the provider.
+    received_from: Optional[date] = None
+    received_to: Optional[date] = None
+    # Exact times by the message's own Date header, the end not included.
+    sent_from: Optional[datetime] = None
+    sent_before: Optional[datetime] = None
+    # Only these messages. The mail server does not know the AI's tags, so a
+    # caller that filters by tag says which messages have it.
+    only: Optional[tuple[MessageRef, ...]] = None
+
+
+@dataclass(frozen=True)
+class SearchRequest:
+    """Every word or "quoted phrase" of ``query`` must match."""
+
+    query: str
+    # Empty for the inbox, sent and archived mail.
+    folders: tuple[str, ...] = ()
+    # Search the provider's All Mail instead of the inbox where there is one.
+    widen_inbox: bool = False
+    limit: int = 50  # per folder
+    sent_from: Optional[datetime] = None
+    sent_before: Optional[datetime] = None
+
+
+@dataclass(frozen=True)
+class Message:
+    """What a list shows of a message."""
+
+    uid: str
+    folder: str
+    account_id: str = ""  # empty for the one account without a row
+    message_id: str = ""
+    subject: str = NO_SUBJECT
+    from_name: str = ""
+    from_address: str = ""
+    to: str = ""
+    cc: str = ""
+    date: str = ""          # ISO, or empty when the header cannot be read
+    date_display: str = ""  # the Date header as it was written
+    date_epoch: float = 0.0
+    size: int = 0
+    flags: str = ""
+    has_attachments: bool = False
+    attachment_names: tuple[str, ...] = ()  # known once the message was opened
+    in_reply_to: str = ""
+    references: str = ""
+    thread_id: Optional[str] = None
+    thread_size: int = 1
+
+    @property
+    def is_read(self) -> bool:
+        return "\\Seen" in self.flags
+
+    @property
+    def is_answered(self) -> bool:
+        return "\\Answered" in self.flags
+
+    @property
+    def is_flagged(self) -> bool:
+        return "\\Flagged" in self.flags
+
+    @property
+    def sender(self) -> str:
+        named = self.from_name and self.from_name != self.from_address
+        return f"{self.from_name} <{self.from_address}>" if named else self.from_address
+
+    @property
+    def reply_subject(self) -> str:
+        subject = "" if self.subject == NO_SUBJECT else self.subject
+        return subject if subject.lower().startswith("re:") else f"Re: {subject}"
+
+    @property
+    def reply_references(self) -> str:
+        """The References header of a reply, with this message as the last."""
+        return f"{self.references.strip()} {self.message_id}".strip()
+
+
+@dataclass(frozen=True)
+class AccountProblem:
+    """An account the mail server could not be asked about, and why."""
+
+    account_id: str
+    account_name: str
+    code: str  # an ErrorCode value
+    message: str
+    # When the mail server last confirmed the saved rows that stand in for its
+    # answer; empty when there are none.
+    saved_at: str = ""
+
+
+@dataclass(frozen=True)
+class MessageList:
+    messages: tuple[Message, ...] = ()
+    total: int = 0
+    folder: str = ""
+    source: str = FROM_PROVIDER
+    updated_at: str = ""      # when the mail server last confirmed this
+    refreshing: bool = False  # it may be out of date, and a newer one is being fetched
+    saved_rows: int = 0       # how many saved rows the answer was built from
+    sync_mode: str = ""       # see src/email_folder_sync.py
+    # Set when the mail server answered but found nothing, and these are the
+    # saved rows that match.
+    provider_found_nothing: bool = False
+    problems: tuple[AccountProblem, ...] = ()
+
+    def age_seconds(self, now: Optional[datetime] = None) -> Optional[float]:
+        """How old the answer is; None when that is not known."""
+        return age_seconds(self.updated_at, now)
+
+
+# ── Opened messages and attachments ──
+
+
+@dataclass(frozen=True)
+class Attachment:
+    """``index`` names it in the message (``src.email_mime.attachment_parts``)."""
+
+    index: int
+    filename: str
+    content_type: str = "application/octet-stream"
+    size: int = 0
+    is_inline: bool = False
+    content_id: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass(frozen=True)
+class RelatedAttachment:
+    """An attachment of an earlier message in the conversation."""
+
+    attachment: Attachment
+    message: Message
+
+
+@dataclass(frozen=True)
+class OpenedMessage:
+    message: Message
+    body: str = ""
+    body_html: Optional[str] = None
+    body_truncated: bool = False  # cut at the reader's size guard
+    # None until the whole message was fetched, or its attachments were asked
+    # for. An empty tuple means that it has none.
+    attachments: Optional[tuple[Attachment, ...]] = None
+    # None when nobody looked for them.
+    related: Optional[tuple[RelatedAttachment, ...]] = None
+    # It was to be marked as read, and the provider did not do it.
+    mark_failed: bool = False
+    source: str = FROM_PROVIDER
+    updated_at: str = ""  # when it was fetched from the provider
+    # Why this is the saved copy, when the provider was asked first.
+    problem: Optional[AccountProblem] = None
+
+    def age_seconds(self, now: Optional[datetime] = None) -> Optional[float]:
+        return age_seconds(self.updated_at, now)
+
+
+@dataclass(frozen=True)
+class AttachmentList:
+    attachments: tuple[Attachment, ...]
+    source: str = FROM_PROVIDER
+
+
+@dataclass(frozen=True)
+class AttachmentFile:
+    """An attachment that was saved in the owner's own folder. It stays there,
+    and saving it again gives the same path."""
+
+    path: str
+    filename: str
+    size: int
+    uid: str
+    attachment: Attachment
+    message_id: str = ""  # of the message it came with
+
+
+@dataclass(frozen=True)
+class OriginalFile:
+    """A whole message, byte for byte. Whoever asked for it deletes it."""
+
+    path: str
+    uid: str
+    size: int
+
+
+@dataclass(frozen=True)
+class Contact:
+    name: str
+    address: str
+
+
+@dataclass(frozen=True)
+class UnreadSummary:
+    unread: int
+    newest_uid: int  # of the unread messages
+    saved_rows: int
+    updated_at: str = ""
 
 
 # ── Reading a request ──

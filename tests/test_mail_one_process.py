@@ -8,7 +8,6 @@ running in a process of their own.
 import asyncio
 import threading
 from contextvars import ContextVar
-from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -21,7 +20,14 @@ import mcp_servers.email_server as es
 from routes.email import email_helpers
 from routes.email import email_routes as er
 from src import builtin_mcp, mail_workers
+from src.email_imap import ImapSession
+from src.execution.errors import ErrorCode
+from src.mail.contract import Message, mail_error
 from src.mcp_manager import McpManager
+from tests.helpers.fake_imap_server import FakeImapServer, simple_message
+from tests.helpers.mail_accounts import (
+    account_row, agent_tool, finish_refreshes, install, list_folder, mail_routes,
+)
 
 WAIT = 10
 
@@ -35,7 +41,7 @@ class SilentProvider:
         self.release = threading.Event()
         self.attempts = []
 
-    def __call__(self, account=None, **kwargs):
+    def __call__(self, account=None, *_args, **kwargs):
         self.attempts.append((account, kwargs.get("owner"), threading.current_thread().name))
         self.waiting.release()
         self.release.wait(WAIT)
@@ -56,17 +62,11 @@ def provider():
 
 @pytest.fixture
 def app(monkeypatch, tmp_path, provider):
-    for module in (email_helpers, er):
-        monkeypatch.setattr(module, "SCHEDULED_DB", tmp_path / "mail.db")
-    email_helpers._init_scheduled_db()
-    monkeypatch.setattr(er, "_start_poller", lambda: None)
+    install(monkeypatch, tmp_path, account_row())
     monkeypatch.setattr(er, "_assert_owns_account", lambda *a, **k: None)
-    monkeypatch.setattr(er, "_get_email_config", lambda *a, **k: {"account_id": "acct"})
+    # Lists, folders and search are already in the mail server.
     monkeypatch.setattr("routes.email.email_helpers._imap_session", provider)
-    # The folder list is already read by the mail server.
-    monkeypatch.setattr("src.mail.server.accounts.config_for", lambda *a, **k: {})
-    monkeypatch.setattr("src.mail.server.connections.open_imap", lambda config: None)
-    monkeypatch.setattr("src.mail.server.connections.as_session", provider)
+    monkeypatch.setattr("src.mail.server.connections.open_imap", provider)
     application = FastAPI()
     application.include_router(er.setup_email_routes())
     for name in ("require_email_read", "require_email_draft", "require_email_send",
@@ -205,8 +205,7 @@ async def manager(monkeypatch, tmp_path):
         raise AssertionError("a separate mail process was started")
 
     monkeypatch.setattr("mcp.client.stdio.stdio_client", no_process)
-    monkeypatch.setattr(es, "SCHEDULED_EMAILS_DB", str(tmp_path / "none.db"))
-    monkeypatch.setattr(es, "_read_accounts_from_db", lambda: [_account("alice"), _account("bob")])
+    install(monkeypatch, tmp_path, _account("alice"), _account("bob"))
     monkeypatch.setattr(es, "_fixture_email_enabled", lambda: False)
     value = McpManager()
     monkeypatch.setattr(value, "_load_server_dispatch_policy", lambda server_id: (True, set()))
@@ -220,7 +219,7 @@ def _call(manager, tool, owner="alice", **arguments):
 
 
 async def test_a_silent_provider_holds_up_only_the_agents_call(manager, provider, monkeypatch):
-    monkeypatch.setattr(es, "_imap_connect", provider)
+    monkeypatch.setattr("src.mail.server.connections.open_imap", provider)
     slow = asyncio.create_task(_call(manager, "read_email", uid="1"))
     await provider.reached()
     # Neither the loop nor another call on the same connection waits.
@@ -228,17 +227,17 @@ async def test_a_silent_provider_holds_up_only_the_agents_call(manager, provider
     assert "alice@x.example" in accounts["stdout"]
     assert not slow.done()
     provider.release.set()
-    assert "no answer" in str(await slow)
+    assert "timed out" in str(await slow)
 
 
 async def test_two_users_calls_at_the_same_time_stay_separate(manager, monkeypatch):
     together = threading.Barrier(2)
 
-    def connect(account=None):
+    def connect(config, _timeout=None):
         together.wait(WAIT)  # both calls are now running
-        raise ConnectionError("mailbox of " + es._load_config(account)["imap_user"])
+        raise mail_error(ErrorCode.UNAVAILABLE, "mailbox of " + config["imap_user"])
 
-    monkeypatch.setattr(es, "_imap_connect", connect)
+    monkeypatch.setattr("src.mail.server.connections.open_imap", connect)
     alice, bob = await asyncio.gather(
         _call(manager, "read_email", "alice", uid="1"), _call(manager, "read_email", "bob", uid="1"))
     assert "alice@x.example" in str(alice) and "bob" not in str(alice)
@@ -260,7 +259,7 @@ async def test_a_disabled_tool_does_not_run(manager, monkeypatch):
 
 
 async def test_a_call_timeout_ends_the_wait_and_later_calls_still_work(manager, provider, monkeypatch):
-    monkeypatch.setattr(es, "_imap_connect", provider)
+    monkeypatch.setattr("src.mail.server.connections.open_imap", provider)
     monkeypatch.setattr("src.mcp_manager.mcp_call_timeout", lambda: 0.05)
     result = await _call(manager, "read_email", uid="1")
     assert "timed out" in result["error"] and "not repeated" in result["error"]
@@ -330,19 +329,23 @@ async def test_a_server_that_fails_to_start_is_reported(monkeypatch):
 # ── Recent lists ──
 
 
-def test_a_list_read_before_a_change_is_not_kept_after_it(monkeypatch):
-    es._clear_email_list_cache()
-    monkeypatch.setattr(es, "_fixture_list_emails", lambda *a, **k: None)
-    monkeypatch.setattr(es, "_indexed_latest_emails", lambda **k: None)
-    monkeypatch.setattr(es, "_list_accounts_raw", lambda: [{"id": "a", "name": "A"}])
+def test_a_list_read_before_a_change_is_not_kept_after_it(monkeypatch, tmp_path):
+    """The change ends while the mail server's older answer is under way."""
+    with FakeImapServer() as server:
+        server.add_message("INBOX", simple_message("hello"), uid=1)
+        install(monkeypatch, tmp_path, account_row(server))
+        routes, fetch = mail_routes(), ImapSession.try_fetch
 
-    def list_while_another_call_deletes(**_kwargs):
-        es._note_mail_changed()
-        return [{"subject": "deleted meanwhile", "date": ""}]
+        def read_meanwhile(session, *args, **kwargs):
+            answer = fetch(session, *args, **kwargs)
+            monkeypatch.setattr(ImapSession, "try_fetch", fetch)
+            assert agent_tool("mark_email_read", uid="1").startswith("Marked")
+            return answer
 
-    monkeypatch.setattr(es, "_list_emails", list_while_another_call_deletes)
-    es._list_emails_across_accounts()
-    assert es._EMAIL_LIST_CACHE == {}
+        monkeypatch.setattr(ImapSession, "try_fetch", read_meanwhile)
+        assert [e["is_read"] for e in list_folder(routes)["emails"]] == [False]
+        assert [e["is_read"] for e in list_folder(routes)["emails"]] == [True]
+        finish_refreshes()
 
 
 @pytest.mark.parametrize("tool,arguments", [
@@ -359,11 +362,16 @@ def test_a_list_read_before_a_change_is_not_kept_after_it(monkeypatch):
 async def test_every_changing_tool_refreshes_the_web_lists_even_when_it_fails(monkeypatch, tool, arguments):
     """A failed change may have been made in part."""
     refreshed = []
-    monkeypatch.setitem(mail_workers.CACHE_HOOKS, "mail_changed", lambda: refreshed.append(tool))
+    monkeypatch.setattr("src.mail.interface.forget_lists", lambda *_a: refreshed.append(tool))
     monkeypatch.setattr(es, "_read_accounts_from_db", lambda: [_account("alice")])
 
     def unreachable(*_a, **_k):
         raise ConnectionError("connection lost")
+
+    async def original(*_a, **_k):
+        return Message("1", "INBOX", from_address="b@x.example")
+
+    monkeypatch.setattr(es, "_original_for_reply", original)
 
     monkeypatch.setattr(es, "_imap_connect", unreachable)
     monkeypatch.setattr(es, "_smtp_connect", unreachable)

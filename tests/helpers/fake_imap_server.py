@@ -715,7 +715,7 @@ def mcp_account_config(server: FakeImapServer, **overrides) -> dict:
         "from_address": server.user,
         "archive_folder": "Archive",
         "trash_folder": "Trash",
-        "account_id": "acct-fake",
+        "account_id": "acct",
         "account_name": "Fake",
         # No summary cache: a path that does not exist.
         "cache_db": f"/nonexistent/fake-imap-{server.port}/cache.db",
@@ -726,10 +726,11 @@ def mcp_account_config(server: FakeImapServer, **overrides) -> dict:
 
 def simple_message(subject: str = "Hello", *, sender: str = "Bob <bob@example.com>",
                    message_id: str | None = None, body: str = "Body text",
-                   date: str = "Mon, 01 Jun 2026 10:00:00 +0000", extra_headers: str = "") -> bytes:
+                   date: str = "Mon, 01 Jun 2026 10:00:00 +0000", extra_headers: str = "",
+                   to: str = "alice@example.com") -> bytes:
     message_id = message_id or f"<{abs(hash((subject, sender, body)))}@example.com>"
     return (
-        f"From: {sender}\r\nTo: alice@example.com\r\nSubject: {subject}\r\n"
+        f"From: {sender}\r\nTo: {to}\r\nSubject: {subject}\r\n"
         f"Date: {date}\r\nMessage-ID: {message_id}\r\n{extra_headers}"
         f"Content-Type: text/plain; charset=utf-8\r\n\r\n{body}\r\n"
     ).encode("utf-8")

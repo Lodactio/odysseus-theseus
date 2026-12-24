@@ -6,6 +6,7 @@ pytest.importorskip("mcp")
 
 import mcp_servers.email_server as es
 from tests.helpers.fake_imap_server import FakeImapServer, mcp_account_config, simple_message
+from tests.helpers.mail_accounts import account_row, agent_tool, install, listed
 
 
 @pytest.fixture
@@ -79,17 +80,17 @@ def test_wrong_password_is_an_error(mailbox, monkeypatch):
 
 @pytest.fixture
 def gmail(mailbox, monkeypatch, tmp_path):
-    """Gmail's folder names, and no local index to answer first."""
-    monkeypatch.setattr(es, "SCHEDULED_EMAILS_DB", str(tmp_path / "missing.db"))
-    monkeypatch.setattr(es, "_read_accounts_from_db", lambda: [])
+    """Gmail's folder names."""
+    install(monkeypatch, tmp_path, account_row(mailbox))
     mailbox.add_folder("[Gmail]/Sent Mail", flags=("\\Sent",))
     mailbox.add_folder("[Gmail]/All Mail", flags=("\\All",))
     mailbox.add_folder("[Gmail]/Trash", flags=("\\Trash",))
     return mailbox
 
 
-def _found(hits):
-    return [(hit["subject"], hit["_folder"]) for hit in hits]
+def _found(query, **arguments):
+    text = agent_tool("search_emails", query=query, **arguments)
+    return list(zip(listed(text, "Subject"), listed(text, "Folder")))
 
 
 def test_default_search_finds_gmail_sent_and_archived_mail_once(gmail):
@@ -99,7 +100,7 @@ def test_default_search_finds_gmail_sent_and_archived_mail_once(gmail):
     for raw in (inbox, sent, archived):
         gmail.add_message("[Gmail]/All Mail", raw)
 
-    assert _found(es._search_emails("invoice")) == [
+    assert _found("invoice") == [
         ("invoice inbox", "INBOX"),
         ("invoice sent", "[Gmail]/Sent Mail"),
         ("invoice archived", "[Gmail]/All Mail"),
@@ -110,20 +111,20 @@ def test_all_mail_is_searched_even_with_a_label_called_archive(gmail):
     gmail.add_folder("Archive")
     gmail.add_message("[Gmail]/All Mail", simple_message("invoice"))
 
-    assert _found(es._search_emails("invoice")) == [("invoice", "[Gmail]/All Mail")]
+    assert _found("invoice") == [("invoice", "[Gmail]/All Mail")]
 
 
 def test_search_requires_every_word_but_not_as_one_phrase(gmail):
     gmail.add_message("INBOX", simple_message("The invoice is late", sender="Ann <ann9@example.com>"))
     gmail.add_message("INBOX", simple_message("Lunch", sender="Ann <ann9@example.com>"))
 
-    assert _found(es._search_emails("ann9 invoice")) == [("The invoice is late", "INBOX")]
-    assert es._search_emails('"invoice late"') == []
-    assert _found(es._search_emails('"invoice is late" ann9')) == [("The invoice is late", "INBOX")]
+    assert _found("ann9 invoice") == [("The invoice is late", "INBOX")]
+    assert _found('"invoice late"') == []
+    assert _found('"invoice is late" ann9') == [("The invoice is late", "INBOX")]
 
 
 def test_line_break_in_a_quoted_phrase_stays_inside_the_search(gmail):
-    es._search_emails('"one\r\nA1 LOGOUT"')
+    _found('"one\r\nA1 LOGOUT"')
     assert b"LOGOUT" not in [c.strip() for c in gmail.commands[:-1]]
     assert any(b'"one A1 LOGOUT"' in c for c in gmail.commands)
 
@@ -131,9 +132,9 @@ def test_line_break_in_a_quoted_phrase_stays_inside_the_search(gmail):
 def test_named_folder_is_resolved_and_a_missing_one_is_reported(gmail):
     gmail.add_message("[Gmail]/Sent Mail", simple_message("invoice"))
 
-    assert _found(es._search_emails("invoice", folders=["Sent"])) == [("invoice", "[Gmail]/Sent Mail")]
-    with pytest.raises(ValueError, match="Folder not found: Cabinet"):
-        es._search_emails("invoice", folders=["Cabinet"])
+    assert _found("invoice", folders=["Sent"]) == [("invoice", "[Gmail]/Sent Mail")]
+    missing = agent_tool("search_emails", query="invoice", folders=["Cabinet"])
+    assert missing == "Error: Search failed: Folder not found: Cabinet"
 
 
 # ── moves ──

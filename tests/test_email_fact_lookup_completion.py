@@ -1,27 +1,25 @@
 from email import message_from_string
 
-from mcp_servers.email_server import _extract_text as mcp_extract_text
-from routes.email_helpers import _extract_text as route_extract_text
 from src.agent_loop import (
     _email_fact_lookup_requested,
     _email_lookup_needs_post_synthesis,
     _email_lookup_request_from_messages,
     _email_read_evidence_from_tool_output,
 )
+from src.email_mime import extract_text
 
 
-def test_nonmultipart_html_email_is_plain_text_at_both_boundaries():
+def test_nonmultipart_html_email_is_plain_text():
     message = message_from_string(
         "Content-Type: text/html; charset=utf-8\n\n"
         "<html><body><div>Property address:</div>"
         "<div><b>598-7 Nagakura</b>, Karuizawa</div></body></html>"
     )
 
-    for extract in (mcp_extract_text, route_extract_text):
-        body = extract(message)
-        assert "Property address:" in body
-        assert "598-7 Nagakura" in body
-        assert "<div>" not in body
+    body = extract_text(message)
+    assert "Property address:" in body
+    assert "598-7 Nagakura" in body
+    assert "<div>" not in body
 
 
 def test_email_lookup_recovers_request_before_terse_followup():

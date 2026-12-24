@@ -22,7 +22,7 @@ from src import email_imap, mail_workers
 from src.constants import DEFAULT_IMAP_PORT, DEFAULT_SMTP_PORT
 from src.email_limits import SMTP_TIMEOUT_SECONDS, imap_timeout_seconds
 from src.execution.errors import ErrorCode
-from src.mail.contract import coerce_port, mail_error, smtp_security_mode
+from src.mail.contract import SEND_ONLY, coerce_port, mail_error, smtp_security_mode
 from src.mail.server.slots import Slots
 from src.url_safety import OutboundAddressBlocked
 
@@ -85,7 +85,8 @@ def open_imap(config: Mapping, timeout: Optional[float] = None, *, dial: Optiona
     if not config.get("imap_host"):
         # An empty host would silently mean this machine.
         raise mail_error(ErrorCode.INVALID_REQUEST,
-                         f"IMAP is not configured for account {config.get('account_name') or 'default'!r}")
+                         f"IMAP is not configured for account {config.get('account_name') or 'default'!r}",
+                         SEND_ONLY)
     timeout = imap_timeout_seconds() if timeout is None else timeout
     extra = {"implicit_tls": True} if config.get("imap_ssl") else {}
     connection = (dial or dial_imap)(
@@ -163,13 +164,8 @@ def _log_out(connection) -> None:
 SLOTS = Slots(per_account_limit)
 
 # A mailbox is ("account", id), or ("user", name) when it has no account row.
-# Work on all of a user's mailboxes is ("all", name).
 Mailbox = tuple
 _holding: contextvars.ContextVar[Optional[Mailbox]] = contextvars.ContextVar("mailbox_in_use", default=None)
-
-
-def every_mailbox(owner: str) -> Mailbox:
-    return ("all", str(owner or "").strip().lower())
 
 
 async def run(mailbox: Mailbox, func, /, *args, **kwargs):
@@ -187,19 +183,6 @@ async def run(mailbox: Mailbox, func, /, *args, **kwargs):
         raise
     work.add_done_callback(lambda _work: SLOTS.release(mailbox))
     return await asyncio.wrap_future(work)
-
-
-@contextmanager
-def one_of_many(find_mailbox: Callable[[], Mailbox]):
-    """Take a place for one mailbox during work on all of a user's mailboxes.
-    Does nothing elsewhere: work that already has its place must not wait for
-    a second one, and background jobs are not counted."""
-    holding = _holding.get()
-    if holding is None or holding[0] != "all":
-        yield
-        return
-    with background_place(find_mailbox()):
-        yield
 
 
 @contextmanager
@@ -277,7 +260,7 @@ class Pool:
         running has a connection of its own, except the one returning this."""
         room = per_account_limit()
         holding = _holding.get()
-        if holding is not None and holding[0] != "all":
+        if holding is not None:
             room -= SLOTS.running(holding) - 1
         with self._lock:
             idle = self._idle.setdefault(key, [])

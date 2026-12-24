@@ -1,41 +1,31 @@
 import sqlite3
 from email.message import EmailMessage
+from src.mail.contract import Attachment, Message
+from src.mail.server import index, messages
 from tests.helpers.document_source import document_source, function_body
 from tests.helpers.js_modules import email_library_source
+from tests.helpers.mail_accounts import ALICE, account_row, install, mail_routes, save_rows, saved_rows
+
+
+def visible_attachments(msg) -> list[str]:
+    return [item.filename for item in messages._shown(messages._attachments(msg))]
 
 
 def test_attachment_filename_is_part_of_ui_index_search(tmp_path, monkeypatch):
-    from routes import email_routes
+    install(monkeypatch, tmp_path, account_row())
+    save_rows("INBOX", {"uid": "7", "message_id": "<7@example>", "subject": "Quarterly files"},
+              {"uid": "8", "message_id": "<8@example>", "subject": "Other files"})
+    message = Message("7", "INBOX", message_id="<7@example>")
+    index.save_attachments(ALICE, message, (Attachment(0, "PDPUK-tax-return.pdf", "application/pdf", 9),))
 
-    db_path = tmp_path / "mail.db"
-    conn = sqlite3.connect(db_path)
-    conn.execute(
-        """CREATE TABLE email_message_index (
-        owner TEXT, account_key TEXT, folder TEXT, uid TEXT, message_id TEXT,
-        subject TEXT, from_name TEXT, from_address TEXT, to_text TEXT, cc_text TEXT,
-        date_iso TEXT, date_display TEXT, date_epoch REAL, size INTEGER, flags TEXT,
-        has_attachments INTEGER, attachment_names TEXT, updated_at TEXT)"""
-    )
-    conn.execute(
-        "INSERT INTO email_message_index VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        ("felix", "acct", "INBOX", "7", "<7@example>", "Quarterly files", "A", "a@example.com",
-         "felix@example.com", "", "", "", 1, 10, "", 1, "PDPUK-tax-return.pdf", "now"),
-    )
-    conn.commit()
-    conn.close()
-    monkeypatch.setattr(email_routes, "SCHEDULED_DB", db_path)
+    result = mail_routes()["search_emails"](
+        q="PDPUK-tax", folder="INBOX", limit=20, account_id="acct", local_only=True, scope="folder", owner="alice")
 
-    rows, total, _ = email_routes._email_index_search(
-        "felix", "acct", "INBOX", "PDPUK-tax", 20, global_search=False
-    )
-
-    assert total == 1
-    assert rows[0]["uid"] == "7"
+    assert result["total"] == 1
+    assert [e["uid"] for e in result["emails"]] == ["7"]
 
 
 def test_signature_only_message_has_no_visible_attachments():
-    from routes.email_helpers import _has_visible_attachments
-
     msg = EmailMessage()
     msg.set_content("Regards")
     msg.add_related(
@@ -47,35 +37,33 @@ def test_signature_only_message_has_no_visible_attachments():
         disposition="inline",
     )
 
-    assert _has_visible_attachments(msg) is False
+    assert visible_attachments(msg) == []
 
 
 def test_header_only_related_message_is_not_marked_as_attached():
-    from routes.email_routes import _parse_email_list_record
+    from src.mail.server.lists import from_fetch
 
     raw = (
         b"Content-Type: multipart/related; boundary=abc\r\n"
         b"Subject: Signature only\r\nFrom: a@example.com\r\n\r\n"
     )
-    parsed = _parse_email_list_record(9, {b"FLAGS": (), b"RFC822.SIZE": 123, b"RFC822.HEADER": raw})
-    assert parsed["has_attachments"] is False
+    parsed = from_fetch(ALICE, "INBOX", 9, {b"FLAGS": (), b"RFC822.SIZE": 123, b"RFC822.HEADER": raw})
+    assert parsed.has_attachments is False
 
 
 def test_real_attachment_remains_visible_alongside_signature():
-    from routes.email_helpers import _has_visible_attachments
-
     msg = EmailMessage()
     msg.set_content("See attached")
     msg.add_attachment(b"report", maintype="application", subtype="pdf", filename="report.pdf")
     msg.add_attachment(b"tiny-logo", maintype="image", subtype="png", filename="logo.png")
 
-    assert _has_visible_attachments(msg) is True
+    assert visible_attachments(msg) == ["report.pdf"]
 
 
 def test_remote_search_explicitly_checks_mime_filename_headers():
-    from routes.email_routes import _email_imap_search_criteria
+    from src.mail.server.lists import _any_key
 
-    criteria = _email_imap_search_criteria("report.pdf")
+    criteria = _any_key("report.pdf")
     assert "HEADER Content-Disposition" in criteria
     assert "HEADER Content-Type" in criteria
 
@@ -118,43 +106,16 @@ def test_deferred_attachment_check_shows_feedback_and_repairs_stale_card_icon():
     assert "querySelector('.email-card-attachment')?.remove()" in loader
 
 
-def test_attachment_cache_backfill_preserves_message_id(tmp_path, monkeypatch):
-    from routes import email_routes
-
-    db_path = tmp_path / "mail.db"
-    conn = sqlite3.connect(db_path)
-    conn.execute(
-        """CREATE TABLE email_attachment_metadata_cache (
-        owner TEXT, account_key TEXT, folder TEXT, uid TEXT, message_id TEXT,
-        attachments_json TEXT, updated_at TEXT,
-        PRIMARY KEY (owner, account_key, folder, uid))"""
-    )
-    conn.execute(
-        """CREATE TABLE email_message_index (
-        owner TEXT, account_key TEXT, folder TEXT, uid TEXT,
-        has_attachments INTEGER, attachment_names TEXT, updated_at TEXT,
-        PRIMARY KEY (owner, account_key, folder, uid))"""
-    )
-    conn.execute(
-        "INSERT INTO email_message_index VALUES (?,?,?,?,?,?,?)",
-        ("felix", "acct", "INBOX", "7", 1, "old.png", "before"),
-    )
-    conn.commit()
-    conn.close()
-    monkeypatch.setattr(email_routes, "SCHEDULED_DB", db_path)
-
-    signature = [{"filename": "signature.png", "size": 1000}]
-    email_routes._email_attachment_meta_cache_put(
-        "felix", "acct", "INBOX", "7", "<message@example>", signature
-    )
-    email_routes._email_attachment_meta_cache_put(
-        "felix", "acct", "INBOX", "7", "", signature
-    )
+def test_saved_attachments_keep_the_message_id(tmp_path, monkeypatch):
+    db_path = install(monkeypatch, tmp_path, account_row())
+    save_rows("INBOX", {"uid": "7", "has_attachments": True})
+    signature = (Attachment(0, "signature.png", "image/png", 1000),)
+    index.save_attachments(ALICE, Message("7", "INBOX", message_id="<message@example>"), signature)
 
     conn = sqlite3.connect(db_path)
     assert conn.execute("SELECT message_id FROM email_attachment_metadata_cache").fetchone()[0] == "<message@example>"
-    assert conn.execute("SELECT has_attachments FROM email_message_index").fetchone()[0] == 0
     conn.close()
+    assert [row.has_attachments for row in saved_rows()] == [False]
 
 
 def test_single_email_tag_has_no_more_control():

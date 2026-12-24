@@ -13,11 +13,11 @@ from pathlib import Path
 from email import policy
 from email.message import EmailMessage
 
-import pytest
-
 from mcp_servers import email_server as mcp
 from routes.email import email_helpers as web
-from src.email_mime import build_outbound
+from src.email_mime import attachment_parts, build_outbound, extract_html, extract_text, list_attachments
+from src.mail.server import messages
+from src.mail.server.index import Box
 
 RECIPIENTS = 'Jörg Müller <jorg@example.de>, "Smith, John" <john@corp.example>'
 EXPECTED = [("Jörg Müller", "jorg@example.de"), ("Smith, John", "john@corp.example")]
@@ -144,19 +144,17 @@ def _forward(note: str | None):
     return email.message_from_bytes(outer.as_bytes())
 
 
-@pytest.mark.parametrize("extract", [web._extract_text, mcp._extract_text], ids=["web", "mcp"])
-def test_forwarded_message_body_is_not_the_main_body(extract):
-    assert extract(_forward("See below.")).strip() == "See below."
+def test_forwarded_message_body_is_not_the_main_body():
+    assert extract_text(_forward("See below.")).strip() == "See below."
 
 
 def test_forwarded_html_is_not_the_main_html():
-    assert web._extract_html(_forward("See below.")) is None
+    assert extract_html(_forward("See below.")) is None
 
 
-@pytest.mark.parametrize("extract", [web._extract_text, mcp._extract_text], ids=["web", "mcp"])
-def test_bare_forward_still_shows_the_forwarded_text(extract):
-    assert extract(_forward(None)).strip() == "Original body"
-    assert web._extract_html(_forward(None)) == "<p>Original body</p>\n"
+def test_bare_forward_still_shows_the_forwarded_text():
+    assert extract_text(_forward(None)).strip() == "Original body"
+    assert extract_html(_forward(None)) == "<p>Original body</p>\n"
 
 
 # ── Attachment indexes (frontend contract) ──────────────────────────────────
@@ -188,24 +186,20 @@ EXPECTED_ATTACHMENTS = [
 
 
 def test_attachment_indexes_are_pinned():
-    listed = web._list_attachments_from_msg(_rich_message())
+    listed = list_attachments(_rich_message())
     assert [
         (a["index"], a["filename"], a["content_type"], a["is_inline"], a["content_id"]) for a in listed
     ] == EXPECTED_ATTACHMENTS
 
 
-def test_mcp_attachment_indexes_match_the_web_reader():
-    web_listed = web._list_attachments_from_msg(_rich_message())
-    mcp_listed = mcp._list_attachments_from_msg(_rich_message())
-    assert [(a["index"], a["filename"]) for a in mcp_listed] == [(a["index"], a["filename"]) for a in web_listed]
-
-
-@pytest.mark.parametrize("module", [web, mcp], ids=["web", "mcp"])
-def test_extracted_file_matches_its_listed_index(module, tmp_path):
+def test_extracted_file_matches_its_listed_index(monkeypatch, tmp_path):
+    monkeypatch.setattr("src.constants.MAIL_ATTACHMENTS_DIR", str(tmp_path))
     msg = _rich_message()
+    parts = attachment_parts(msg)
+    assert len(parts) == len(EXPECTED_ATTACHMENTS)
     expected_bytes = {0: b"PNG", 1: b"%PDF", 3: b"inner-pdf"}
     for index, name, *_ in EXPECTED_ATTACHMENTS:
-        path = Path(module._extract_attachment_to_disk(msg, index, tmp_path / str(index)))
+        path = Path(messages._write(Box("alice", "acct"), "INBOX", str(index), msg, parts, index).path)
         assert path.name == name
         data = path.read_bytes()
         if index == 2:
@@ -214,4 +208,3 @@ def test_extracted_file_matches_its_listed_index(module, tmp_path):
             assert data.strip() == b"notes"
         else:
             assert data == expected_bytes[index]
-    assert module._extract_attachment_to_disk(msg, len(EXPECTED_ATTACHMENTS), tmp_path / "x") is None

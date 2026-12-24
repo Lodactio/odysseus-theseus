@@ -10,8 +10,10 @@ with its issue. The change that fixes the issue has to remove the mark.
 """
 
 import asyncio
+import json
 import re
-import threading
+from email.message import EmailMessage
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -22,7 +24,10 @@ import mcp_servers.email_server as es
 from routes.email import email_helpers
 from routes.email import email_pollers as ep
 from routes.email import email_routes as er
+from src.mail.server import connections
+from src.tools.contacts import do_resolve_contact
 from tests.helpers.fake_imap_server import FakeImapServer, session_factory, simple_message
+from tests.helpers.mail_accounts import account_row, finish_refreshes, install, list_folder, mail_routes
 
 OWNER = "alice"
 COMMA_NAME = '"Smith, John" <john@corp.example>'
@@ -46,7 +51,7 @@ class Web:
         result = self.call(
             "list_emails", folder=folder, limit=50, offset=0, filter="unread" if unread else "all",
             from_addr=None, account_id="acct", has_attachments=0, date_from=None, date_to=None,
-            cached_only=0, cache_bust=None, refresh=refresh,
+            cached_only=0, refresh=refresh,
         )
         return {e["subject"] for e in result["emails"]}
 
@@ -54,6 +59,19 @@ class Web:
         result = self.call("search_emails", q=query, folder="INBOX", limit=50, account_id="acct",
                            local_only=False, scope="folder")
         return {e["subject"] for e in result["emails"]}
+
+    def read(self, uid, folder="INBOX"):
+        """The text, and why it is a saved copy or "" when it is not."""
+        result = self.call("read_email_by_uid", str(uid), folder=folder, account_id="acct", mark_seen=False, full=True)
+        return result.get("body"), result.get("error", "")
+
+    def attachment(self, uid, number, folder="INBOX"):
+        """The saved file, or None."""
+        result = self.call("get_attachment_path", str(uid), number, folder=folder, account_id="acct")
+        return Path(result["path"]) if "path" in result else None
+
+    def contacts(self, name):
+        return {(c["name"], c["email"]) for c in _run(self.endpoints["resolve_contact"](name=name, owner=OWNER))["contacts"]}
 
     def _change(self, name, uid, **kwargs):
         return self.call(name, str(uid), folder="INBOX", account_id="acct", **kwargs)["success"]
@@ -107,6 +125,19 @@ class Agent:
     def search(self, query):
         return self._subjects(self.tool("search_emails", query=query, folders=["INBOX"]))
 
+    def read(self, uid, folder="INBOX"):
+        answer = self.tool("read_email", uid=str(uid), folder=folder)
+        return answer, answer if answer.startswith("Error") else ""
+
+    def attachment(self, uid, number, folder="INBOX"):
+        found = re.search(r"^.*?(/\S+/mail-files/[^\s`]+)", self.tool(
+            "download_attachment", uid=str(uid), index=number, folder=folder), re.M)
+        return Path(found.group(1)) if found else None
+
+    def contacts(self, name):
+        answer = asyncio.run(do_resolve_contact(json.dumps({"name": name}), owner=OWNER))
+        return set(re.findall(r"^- (.*) <(.*)> \(email history\)$", answer["output"], re.M))
+
     def mark_read(self, uid):
         return self.tool("mark_email_read", uid=str(uid)).startswith("Marked")
 
@@ -131,28 +162,15 @@ def world(monkeypatch, tmp_path):
     server = FakeImapServer(capabilities=("IMAP4rev1", "MOVE", "UIDPLUS"))
     for name in ("Sent", "Archive", "Trash"):
         server.add_folder(name, flags=("\\" + name,))
-    database = tmp_path / "scheduled.db"
-    # The fake server listens on loopback: opt in the way a LAN deployment does.
-    monkeypatch.setenv("EMAIL_ALLOW_PRIVATE_IPS", "true")
-    monkeypatch.setattr("src.constants.SCHEDULED_EMAILS_DB", str(database))
-    for module in (email_helpers, er, ep):
-        monkeypatch.setattr(module, "SCHEDULED_DB", database)
-    monkeypatch.setattr(es, "SCHEDULED_EMAILS_DB", str(database))
-    email_helpers._init_scheduled_db()
-
-    account = {
-        "id": "acct", "name": "Work", "is_default": 1, "enabled": 1, "owner": OWNER,
-        "imap_host": "127.0.0.1", "imap_port": server.port, "imap_user": server.user,
-        "imap_password": server.password, "imap_starttls": 0,
-        "smtp_host": "smtp.example.com", "smtp_port": 465, "smtp_security": "ssl",
-        "smtp_user": server.user, "smtp_password": "secret", "from_address": server.user,
-    }
-    monkeypatch.setattr(es, "_read_accounts_from_db", lambda: [dict(account)])
+    account = account_row(server, owner=OWNER, smtp_host="smtp.example.com", smtp_user=server.user,
+                          smtp_password="secret")
+    database = install(monkeypatch, tmp_path, account)
+    monkeypatch.setattr("src.constants.MAIL_ATTACHMENTS_DIR", str(tmp_path / "mail-files"))
+    monkeypatch.setattr("routes.contacts_routes._fetch_contacts", lambda *_a: [])
     monkeypatch.setattr(es, "_fixture_email_enabled", lambda: False)
     monkeypatch.setattr(es, "_read_agent_email_confirm_setting", lambda: False)
 
     web_config = {**account, "account_id": "acct", "account_name": "Work", "display_name": "Alice Example"}
-    monkeypatch.setattr(er, "_start_poller", lambda: None)
     monkeypatch.setattr(er, "_assert_owns_account", lambda *a, **k: None)
     monkeypatch.setattr(er, "_resolve_send_config", lambda *a, **k: dict(web_config))
     monkeypatch.setattr(ep, "_get_email_config", lambda *a, **k: dict(web_config))
@@ -176,12 +194,8 @@ def world(monkeypatch, tmp_path):
     monkeypatch.setattr(er, "_send_smtp_message", deliver)
     monkeypatch.setattr(ep, "_send_smtp_message", deliver)
     monkeypatch.setattr(es, "_smtp_connect", lambda *a, **k: Smtp())
-    es._clear_email_list_cache()
-    yield SimpleNamespace(server=server, sent=sent, database=database, monkeypatch=monkeypatch)
-    # A list refresh still running would write into the next test's database.
-    for thread in threading.enumerate():
-        if thread.name == "email-list-refresh":
-            thread.join(timeout=10)
+    yield SimpleNamespace(server=server, account=account, sent=sent, database=database, monkeypatch=monkeypatch)
+    finish_refreshes()
     server.close()
 
 
@@ -277,7 +291,6 @@ def test_agent_bulk_flags_update_the_unread_list(agent, inbox):
     assert agent.list() == {"two", "three"}
 
 
-@only("agent", "#109: the agent lists from the index without asking the mail server")
 def test_new_mail_is_listed(client, world, inbox):
     world.server.add_message("INBOX", simple_message("fresh", message_id="<fresh@x>"))
     # The web app reuses a list for 45 seconds unless asked to refresh it.
@@ -285,7 +298,6 @@ def test_new_mail_is_listed(client, world, inbox):
     assert listed == {"one", "two", "three", "fresh"}
 
 
-@only("agent", "#110: any index match ends the agent's search")
 def test_search_finds_mail_the_index_lacks(client, world, inbox):
     world.server.add_message("INBOX", simple_message("two again", message_id="<again@x>"))
     assert client.search("two") == {"two", "two again"}
@@ -303,6 +315,45 @@ def test_bulk_delete_checks_that_the_server_moved_the_messages(client, world, in
     world.server.refuse = {"UID MOVE": "OK done"}  # answers OK and moves nothing
     assert client.bulk_delete(inbox[:2])
     assert world.server.uids("INBOX") == inbox[2:]
+
+
+def _said(client):
+    """The whole answer to a list and to a search, as each side gets it."""
+    if isinstance(client, Agent):
+        return client.tool("list_emails"), client.tool("search_emails", query="two")
+    listed = list_folder(mail_routes(), refresh=1)
+    found = client.call("search_emails", q="two", folder="INBOX", limit=50, account_id="acct",
+                        local_only=False, scope="folder")
+    return listed, found
+
+
+def test_an_unreachable_server_gives_saved_mail_that_is_labeled(client, world, inbox):
+    world.account["imap_port"] = 1  # nothing listens there
+    connections.drop()
+    listed, found = _said(client)
+    if isinstance(client, Agent):
+        assert client._subjects(listed) == {"one", "two", "three"} and client._subjects(found) == {"two"}
+        for answer in (listed, found):
+            assert "[SAVED EMAIL: Work (alice@example.com) could not be reached" in answer
+            assert "last checked less than a minute ago" in answer
+        return
+    assert {e["subject"] for e in listed["emails"]} == {"one", "two", "three"}
+    assert [e["subject"] for e in found["emails"]] == ["two"]
+    for answer in (listed, found):
+        assert "error" not in answer
+        assert "could not be reached" in answer["sync"]["warning"]
+        assert answer["sync"]["source"] == "index" and answer["sync"]["updated_at"]
+
+
+def test_an_unreachable_server_without_saved_mail_is_an_error(client, world):
+    world.account["imap_port"] = 1
+    connections.drop()
+    listed, found = _said(client)
+    if isinstance(client, Agent):
+        assert "[EMAIL ACCOUNT ERRORS" in listed or listed.startswith("Error:")
+        assert found.startswith("Error: Search failed")
+    else:
+        assert listed["error"] and found["error"]
 
 
 def _name_folder(monkeypatch, role, name, where):
@@ -358,6 +409,79 @@ def test_each_side_sees_the_others_changes_at_once(web, agent, inbox):
         assert "one" in list_again.list(unread=True)
     assert agent.bulk_delete(inbox[:2])
     assert web.list() == {"three"}
+
+
+# ── Reading, attachments and contacts ──
+
+
+def _with_files(*files, text="see attached"):
+    message = EmailMessage()
+    message["From"], message["Subject"], message["Message-ID"] = "Bob <bob@x.example>", "files", "<files@x>"
+    message.set_content(text)
+    for name, content in files:
+        message.add_attachment(content, maintype="application", subtype="octet-stream", filename=name)
+    return message.as_bytes()
+
+
+def test_a_message_is_read_and_stays_unread(client, world, inbox):
+    text, error = client.read(inbox[0])
+    assert "Body text" in text and not error
+    assert "\\Seen" not in world.server.flags("INBOX", inbox[0])
+
+
+def test_a_message_that_is_gone_is_an_error(client, inbox):
+    assert client.read(999)[1]
+
+
+@pytest.mark.parametrize("uid", ["1:*", "*", "1,2", "abc"])
+def test_only_a_uid_names_a_message(client, world, inbox, uid):
+    assert client.read(uid)[1]
+    assert not any(command.startswith(b"UID FETCH " + uid.encode()) for command in world.server.commands)
+
+
+def test_two_files_of_one_name_are_both_saved(client, world):
+    uid = world.server.add_message("INBOX", _with_files(("report.pdf", b"first"), ("report.pdf", b"second")))
+    saved = [client.attachment(uid, number) for number in (0, 1)]
+    assert [path.read_bytes() for path in saved] == [b"first", b"second"]
+    assert client.attachment(uid, 2) is None
+
+
+def test_both_sides_save_an_attachment_as_the_same_file(web, agent, world):
+    uid = world.server.add_message("INBOX", _with_files(("../../report.pdf", b"content")))
+    assert web.attachment(uid, 0) == agent.attachment(uid, 0)
+
+
+@pytest.fixture
+def gmail(world):
+    """The folders as Gmail names them, none of which is called "Sent"."""
+    for name in ("Sent", "Archive", "Trash"):
+        del world.server.folders[name]
+    for name, flag in (("All Mail", "All"), ("Drafts", "Drafts"), ("Sent Mail", "Sent"), ("Bin", "Trash")):
+        world.server.add_folder(f"[Gmail]/{name}", flags=("\\" + flag,))
+    return world.server
+
+
+@pytest.mark.parametrize("query", ["smith", "John Smith", "smith, john", "corp.example"])
+def test_a_contact_whose_name_has_a_comma_is_found_in_gmails_sent_folder(client, gmail, query):
+    gmail.add_message("[Gmail]/Sent Mail", simple_message("hi", to=COMMA_NAME + ", bob@x.example"))
+    assert client.contacts(query) == {("Smith, John", "john@corp.example")}
+
+
+def test_an_encoded_name_with_a_comma_is_one_contact(client, gmail):
+    gmail.add_message("INBOX", simple_message("hi", sender="=?utf-8?q?M=C3=BCller=2C_J=C3=B6rg?= <jorg@x.example>"))
+    assert client.contacts("müller") == {("Müller, Jörg", "jorg@x.example")}
+
+
+def test_no_contact_is_made_up(client, gmail):
+    gmail.add_message("[Gmail]/Sent Mail", simple_message("smith in the subject", to="bob@x.example"))
+    assert client.contacts("smith") == set()
+
+
+def test_the_agent_is_told_when_the_email_history_was_not_searched(world):
+    world.account["imap_port"] = 1
+    connections.drop()
+    answer = asyncio.run(do_resolve_contact(json.dumps({"name": "smith"}), owner=OWNER))
+    assert "could not be searched" in answer["output"]
 
 
 # ── Sending ──

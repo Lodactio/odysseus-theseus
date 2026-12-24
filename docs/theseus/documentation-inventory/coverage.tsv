@@ -3362,7 +3362,6 @@ tests/test_mb_fix_artifact_body_budget.py	excluded_source	Product, test, fronten
 tests/test_mb_fix_cookbook_cmd_preview.py	excluded_source	Product, test, frontend, or tooling source
 tests/test_mb_fix_cookbook_terminal_statuses.py	excluded_source	Product, test, frontend, or tooling source
 tests/test_mb_fix_email_draft_body_limit.py	excluded_source	Product, test, frontend, or tooling source
-tests/test_mb_fix_email_server_db_fallback.py	excluded_source	Product, test, frontend, or tooling source
 tests/test_mb_fix_first_token_watchdog.py	excluded_source	Product, test, frontend, or tooling source
 tests/test_mb_fix_qwen_native_budget.py	excluded_source	Product, test, frontend, or tooling source
 tests/test_mb_fix_research_budgets.py	excluded_source	Product, test, frontend, or tooling source

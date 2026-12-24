@@ -3,23 +3,22 @@
 Extracted from tool_implementations.py as part of slice 1 (#4082/#4071).
 Holds the resolve_contact and manage_contact (CardDAV CRUD) tools.
 ``src.tool_implementations`` re-exports these for backward compatibility.
-``_INTERNAL_BASE`` still lives in tool_implementations.py and is pulled
-back function-locally where needed.
 """
+import asyncio
+import logging
 from typing import Dict, Optional
 
 from src.tools._common import _parse_tool_args
 
+logger = logging.getLogger(__name__)
 
-_INTERNAL_REQUEST_TIMEOUT_SECONDS = 30
+_EMAIL_HISTORY_TIMEOUT_SECONDS = 30
 # Contacts shown by list (search shows every match)
 _CONTACT_LIST_LIMIT = 20
 
 
 async def do_resolve_contact(content: str, owner: Optional[str] = None) -> Dict:
     """Look up a contact by name. Searches: CardDAV -> email history -> memory."""
-    import httpx
-    from src.tool_implementations import _INTERNAL_BASE  # shared constant, still lives in the facade
     try:
         args = _parse_tool_args(content)
     except ValueError:
@@ -34,7 +33,6 @@ async def do_resolve_contact(content: str, owner: Optional[str] = None) -> Dict:
     # server-side httpx GET to /api/contacts/search carries no session
     # cookie and would 401 under require_user.
     try:
-        import asyncio
         from routes import contacts_routes as cc
         all_contacts = await asyncio.to_thread(cc._fetch_contacts, False, owner)
         q = name.lower()
@@ -58,20 +56,22 @@ async def do_resolve_contact(content: str, owner: Optional[str] = None) -> Dict:
     except Exception:
         pass
 
-    async with httpx.AsyncClient(timeout=_INTERNAL_REQUEST_TIMEOUT_SECONDS) as client:
-        # 2. Email history (sent/received)
-        try:
-            resp = await client.get(f"{_INTERNAL_BASE}/api/email/resolve-contact", params={"name": name})
-            if resp.status_code == 200:
-                for c in (resp.json().get("contacts") or []):
-                    email = (c.get("email") or "").strip().lower()
-                    if email and email not in contacts:
-                        contacts[email] = {"name": c.get("name") or email, "source": "email history"}
-        except Exception:
-            pass
+    # 2. Email history (sent/received)
+    note = ""
+    try:
+        from src.mail import interface as mail
+        from src.mail.contract import ACCOUNT_NOT_FOUND, agent_caller
+        found = await asyncio.wait_for(
+            mail.find_contacts(agent_caller(owner or "", "resolve_contact"), name), _EMAIL_HISTORY_TIMEOUT_SECONDS)
+        for person in found:
+            contacts.setdefault(person.address, {"name": person.name, "source": "email history"})
+    except Exception as exc:
+        if getattr(exc, "detail", None) != ACCOUNT_NOT_FOUND:
+            logger.warning("Email history was not searched for a contact: %s", exc or type(exc).__name__)
+            note = "\nThe email history could not be searched, so people known only from email are missing."
 
     if not contacts:
-        return {"output": f"No contacts found matching '{name}'.", "exit_code": 0}
+        return {"output": f"No contacts found matching '{name}'.{note}", "exit_code": 0}
 
     lines = [f"Contacts matching '{name}':"]
     for key, info in contacts.items():
@@ -79,7 +79,7 @@ async def do_resolve_contact(content: str, owner: Optional[str] = None) -> Dict:
             lines.append(f"- {info['name']} — phone: {info['phone']} ({info['source']})")
         else:
             lines.append(f"- {info['name']} <{key}> ({info['source']})")
-    return {"output": "\n".join(lines), "exit_code": 0}
+    return {"output": "\n".join(lines) + note, "exit_code": 0}
 
 
 async def do_manage_contact(content: str, owner: Optional[str] = None) -> Dict:
@@ -99,7 +99,6 @@ async def do_manage_contact(content: str, owner: Optional[str] = None) -> Dict:
         return {"error": f"Contacts module unavailable: {e}", "exit_code": 1}
     # The contacts helpers are sync (httpx blocking calls to CardDAV) — run
     # them in a thread so we don't block the event loop.
-    import asyncio
     try:
         if action in ("list", "search", "find"):
             rows = await asyncio.to_thread(cc._fetch_contacts, True, owner)

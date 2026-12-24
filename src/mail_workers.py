@@ -4,9 +4,6 @@ A mail provider that stops answering holds its caller until the connection
 times out. On the event loop that would freeze all of Theseus, and on the
 default thread pool it could use up the threads other features need, so mail
 has a pool of its own. ``mail_worker_threads`` sets its size.
-
-``CACHE_HOOKS`` lets the two sides drop each other's recent lists after a
-change without importing each other.
 """
 
 from __future__ import annotations
@@ -18,12 +15,6 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 
 WORKER_THREADS_RANGE = (1, 256)
-
-# "mail_changed" ()                        set by the web app, called after an agent change
-# "invalidate_list" (account_id, folder)   set by the agent's tools, called after a web change
-# "sent_saved" (owner, account_id, folder, uid, raw)
-#                                          set by the web app, called by the scheduled-send poller
-CACHE_HOOKS: dict = {"mail_changed": None, "invalidate_list": None, "sent_saved": None}
 
 _pool: ThreadPoolExecutor | None = None
 _pool_size = 0

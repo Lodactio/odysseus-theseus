@@ -5,36 +5,24 @@ move: every representative message below is fetched part by part over the
 in-memory IMAP server and checked against a full parse of the same bytes.
 """
 
-import asyncio
 import base64
 import email
 from email.message import EmailMessage
 
 import pytest
 
-from routes.email import email_helpers
-from routes.email import email_routes as er
 from src import email_bodystructure as bs
 from src import email_mime
+from src.mail.server import messages
 from tests.helpers.fake_imap_server import FakeImapServer, session_factory, simple_message
+from tests.helpers.mail_accounts import account_row, install, mail_routes
 
 
 def _routes(monkeypatch, tmp_path, server):
-    database = tmp_path / "email.db"
-    monkeypatch.setattr(email_helpers, "SCHEDULED_DB", database)
-    monkeypatch.setattr(er, "SCHEDULED_DB", database)
-    monkeypatch.setattr(email_helpers, "ATTACHMENTS_DIR", tmp_path / "attachments")
-    email_helpers._init_scheduled_db()
-    monkeypatch.setattr(er, "_start_poller", lambda: None)
-    monkeypatch.setattr("routes.email.email_helpers._imap_session", session_factory(server))
-    router = er.setup_email_routes()
-    endpoints = {getattr(r, "name", ""): r.endpoint for r in router.routes}
-
-    def call(name, *args, **kwargs):
-        result = endpoints[name](*args, **kwargs)
-        return asyncio.run(result) if asyncio.iscoroutine(result) else result
-
-    return call
+    install(monkeypatch, tmp_path, account_row(server))
+    monkeypatch.setattr("src.constants.MAIL_ATTACHMENTS_DIR", str(tmp_path / "attachments"))
+    routes = mail_routes()
+    return lambda name, *args, **kwargs: routes[name](*args, **kwargs)
 
 
 @pytest.fixture
@@ -170,11 +158,11 @@ def test_structure_mapping_matches_attachment_parts(server, name):
     conn = session_factory(server)()
     try:
         conn.select("INBOX", readonly=True)
-        root = er._structure_tree(conn, uid)
+        root = messages._structure(conn, str(uid))
         nodes = bs.attachment_nodes(root)
         assert [n.mime_type for n in nodes] == [a["content_type"] for a in expected]
         for index, att in enumerate(expected):
-            pruned = email.message_from_bytes(er._pruned_attachment_message(conn, uid, index=index))
+            pruned = email.message_from_bytes(messages._one_attachment(conn, str(uid), lambda _parts: index))
             # Same index list on the pruned copy...
             listed = email_mime.list_attachments(pruned)
             assert [(a["index"], a["filename"], a["content_type"], a["content_id"]) for a in listed] == [
@@ -249,7 +237,7 @@ def test_digest_is_ambiguous_and_falls_back_to_the_whole_message(monkeypatch, tm
     try:
         conn.select("INBOX", readonly=True)
         with pytest.raises(bs.Unsupported):
-            er._pruned_attachment_message(conn, uid, index=0)
+            messages._one_attachment(conn, str(uid), lambda _parts: 0)
     finally:
         conn.logout()
     call = _routes(monkeypatch, tmp_path, server)
@@ -257,7 +245,7 @@ def test_digest_is_ambiguous_and_falls_back_to_the_whole_message(monkeypatch, tm
     response = call("download_attachment", str(uid), 0, folder="INBOX", account_id="acct", owner="alice")
     with open(response.path, "rb") as handle:
         assert handle.read() == email_mime.attachment_payload(expected[0])
-    assert any(c.endswith(b"(RFC822)") for c in server.commands)
+    assert any(b"(BODY.PEEK[])" in c for c in server.commands)
 
 
 def test_header_and_server_disagreement_is_unsupported():
@@ -330,7 +318,7 @@ def test_reader_result_matches_a_full_parse_for_representative_messages(monkeypa
 def test_reader_structure_path_matches_a_full_parse(monkeypatch, tmp_path, server):
     """Force the part-by-part path (tiny preview) on every representative
     message: the body equals what a full parse extracts."""
-    monkeypatch.setattr(er, "_PREVIEW_BYTES", 16)
+    monkeypatch.setattr(messages, "_PREVIEW_BYTES", 16)
     call = _routes(monkeypatch, tmp_path, server)
     for name, build in sorted(REPRESENTATIVE.items()):
         raw = build()
@@ -344,7 +332,7 @@ def test_reader_structure_path_matches_a_full_parse(monkeypatch, tmp_path, serve
 
 def test_reader_body_over_the_size_guard_is_cut_and_says_so(monkeypatch, tmp_path, server):
     monkeypatch.setattr(bs, "READER_BODY_MAX_BYTES", 2000)
-    monkeypatch.setattr(er, "_PREVIEW_BYTES", 1000)
+    monkeypatch.setattr(messages, "_PREVIEW_BYTES", 1000)
     long_html = "<p>" + ("word " * 2000) + "</p>"
     uid = server.add_message("INBOX", _big_attachment_then_html(long_html, attachment_size=4000))
     call = _routes(monkeypatch, tmp_path, server)
@@ -357,7 +345,7 @@ def test_reader_body_over_the_size_guard_is_cut_and_says_so(monkeypatch, tmp_pat
 
 
 def test_single_part_message_over_the_preview_is_completed(monkeypatch, tmp_path, server):
-    monkeypatch.setattr(er, "_PREVIEW_BYTES", 64)
+    monkeypatch.setattr(messages, "_PREVIEW_BYTES", 64)
     body = "line of text\r\n" * 40
     uid = server.add_message("INBOX", simple_message("Long", body=body))
     call = _routes(monkeypatch, tmp_path, server)

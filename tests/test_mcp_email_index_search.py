@@ -1,82 +1,28 @@
-import sqlite3
-
 import mcp_servers.email_server as es
+from tests.helpers.fake_imap_server import FakeImapServer, search_commands
+from tests.helpers.mail_accounts import ALICE, account_row, agent_tool, install, listed, save_rows
 
 
-def test_indexed_search_emails_uses_owner_visible_account_index(monkeypatch, tmp_path):
-    db_path = tmp_path / "scheduled_emails.db"
-    conn = sqlite3.connect(db_path)
-    conn.execute(
-        """
-        CREATE TABLE email_message_index (
-            owner TEXT,
-            account_key TEXT,
-            folder TEXT,
-            uid TEXT,
-            message_id TEXT,
-            subject TEXT,
-            from_name TEXT,
-            from_address TEXT,
-            to_text TEXT,
-            cc_text TEXT,
-            date_iso TEXT,
-            date_display TEXT,
-            date_epoch REAL
-        )
-        """
-    )
-    conn.execute(
-        """
-        INSERT INTO email_message_index VALUES (
-            'alice', 'acct-1', 'INBOX', '42', '<m42>', 'Your Runpod receipt',
-            'Runpod', 'support@runpod.io', 'alice@example.com', '',
-            '2026-08-20T06:28:39+00:00', 'Thu, 20 Aug 2026 06:28:39 +0000', 10
-        )
-        """
-    )
-    conn.execute(
-        """
-        INSERT INTO email_message_index VALUES (
-            'bob', 'acct-1', 'INBOX', '99', '<m99>', 'Your Runpod receipt',
-            'Runpod', 'support@runpod.io', 'bob@example.com', '',
-            '2026-08-20T06:28:39+00:00', 'Thu, 20 Aug 2026 06:28:39 +0000', 11
-        )
-        """
-    )
-    conn.commit()
-    conn.close()
+def test_saved_rows_of_another_user_are_never_found(monkeypatch, tmp_path):
+    with FakeImapServer() as server:  # Bob's mail server is not reachable.
+        install(monkeypatch, tmp_path, account_row(server),
+                account_row(id="bobs", owner="bob", imap_host="127.0.0.1", imap_port=1, imap_password="x"))
+        receipt = {"message_id": "<m@x>", "subject": "Your Runpod receipt", "date_epoch": 10}
+        save_rows("INBOX", {"uid": "42", **receipt})
+        save_rows("INBOX", {"uid": "99", **receipt}, box=ALICE._replace(owner="bob", account="bobs"))
 
-    owner_token = es._CURRENT_OWNER.set("alice")
-    monkeypatch.setattr(es, "SCHEDULED_EMAILS_DB", str(db_path))
-    monkeypatch.setattr(
-        es,
-        "_list_accounts_raw",
-        lambda: [{"id": "acct-1", "name": "Work", "imap_user": "alice@example.com"}],
-    )
-    monkeypatch.setattr(es, "_get_cached_summaries", lambda: {})
-    try:
-        hits = es._indexed_search_emails("Runpod", max_results=10)
-    finally:
-        es._CURRENT_OWNER.reset(owner_token)
+        alice, bob = (agent_tool("search_emails", owner, query="Runpod") for owner in ("alice", "bob"))
 
-    assert hits is not None
-    assert [hit["uid"] for hit in hits] == ["42"]
-    assert hits[0]["_account"] == "Work"
-    assert hits[0]["_source"] == "index"
+    assert listed(alice) == ["42"] and "The mail server found nothing" in alice
+    assert listed(bob) == ["99"] and "could not be reached" in bob
+    assert "Source: cached index" in alice and "Source: cached index" in bob
 
 
-def test_search_emails_falls_back_when_index_misses(monkeypatch):
-    monkeypatch.setattr(es, "_fixture_search_emails", lambda *args, **kwargs: None)
-    monkeypatch.setattr(es, "_indexed_search_emails", lambda *args, **kwargs: [])
-    monkeypatch.setattr(es, "_get_cached_summaries", lambda: {})
-
-    from tests.helpers.fake_imap_server import FakeImapServer, search_commands, session_factory
-
+def test_the_mail_server_is_asked_even_when_nothing_is_saved(monkeypatch, tmp_path):
     with FakeImapServer() as server:
+        install(monkeypatch, tmp_path, account_row(server))
         server.add_message("INBOX", b"Subject: unrelated\r\n\r\nnothing here\r\n")
-        monkeypatch.setattr(es, "_imap_connect", session_factory(server))
-
-        assert es._search_emails("missing", folders=["INBOX"], max_results=1) == []
+        assert agent_tool("search_emails", query="missing", folders=["INBOX"]) == 'No emails matched "missing".'
         assert search_commands(server)
 
 

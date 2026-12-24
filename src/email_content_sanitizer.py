@@ -21,11 +21,17 @@ tracking pixels and Unicode tag characters.
 """
 from __future__ import annotations
 
-import html as _html
+import logging
 import re
-from typing import Iterable
 
-from bs4 import BeautifulSoup, Comment, NavigableString, Tag
+from bs4 import BeautifulSoup, NavigableString, Tag
+from bs4.element import PreformattedString
+
+logger = logging.getLogger(__name__)
+
+# Shown instead of a body that could not be parsed. Its hidden parts can't be
+# told from the visible ones, so none of it is passed on.
+UNREADABLE_BODY = "[The HTML of this message could not be read, so its text is left out.]"
 
 # Characters that render as nothing. Kept out of text a model reads: they
 # waste tokens and can split or smuggle words past filters.
@@ -67,7 +73,9 @@ _NAMED_TRANSPARENT = {"transparent", "rgba(0,0,0,0)", "hsla(0,0%,0%,0)"}
 
 
 def _normalize_value(value: str) -> str:
-    value = re.sub(r"\s*!important\s*$", "", value.strip(), flags=re.I)
+    value = value.strip()
+    if value[-9:].lower() == "important" and value[:-9].rstrip().endswith("!"):
+        value = value[:-9].rstrip()[:-1]
     return value.strip().strip("'\"").lower()
 
 
@@ -95,7 +103,7 @@ def _colour(value: str) -> str:
         value = "#" + "".join(c * 2 for c in match.groups())
     rgb = re.fullmatch(r"rgba?\((\d+),(\d+),(\d+)(?:,(1|1\.0+))?\)", value)
     if rgb:
-        value = "#" + "".join(f"{min(255, int(c)):02x}" for c in rgb.groups()[:3])
+        value = "#" + "".join(f"{min(255, int(c.lstrip('0')[:4] or 0)):02x}" for c in rgb.groups()[:3])
     return {"white": "#ffffff", "black": "#000000"}.get(value, value)
 
 
@@ -219,48 +227,51 @@ def _is_hidden(tag: Tag, hidden_classes: set[str], hidden_ids: set[str]) -> bool
     return _is_tracking_pixel(tag)
 
 
-def _remove(nodes: Iterable) -> None:
-    for node in list(nodes):
-        node.extract()
-
-
 def strip_hidden_html(raw_html: str) -> BeautifulSoup:
     """Parse ``raw_html`` and drop every part a reader would not see."""
     soup = BeautifulSoup(raw_html or "", "html.parser")
     hidden_classes, hidden_ids = _hidden_selectors(soup)
-    _remove(soup.find_all(string=lambda node: isinstance(node, Comment)))
-    _remove(soup.find_all(_DROP_TAGS))
-    _remove(tag for tag in soup.find_all(True) if _is_hidden(tag, hidden_classes, hidden_ids))
+    pending: list = [soup]
+    while pending:
+        # What is inside a dropped element goes with it and is not visited.
+        for child in list(pending.pop().contents):
+            if isinstance(child, Tag):
+                if child.name in _DROP_TAGS or _is_hidden(child, hidden_classes, hidden_ids):
+                    child.extract()
+                else:
+                    pending.append(child)
+            # Comments, CDATA, declarations and processing instructions.
+            elif isinstance(child, PreformattedString):
+                child.extract()
     return soup
 
 
 def _render_text(soup: BeautifulSoup) -> str:
     parts: list[str] = []
-
-    def walk(node, in_pre: bool) -> None:
-        for child in node.children:
-            if isinstance(child, NavigableString):
-                text = str(child)
-                parts.append(text if in_pre else re.sub(r"[ \t\r\n\f]+", " ", text))
-                continue
-            if not isinstance(child, Tag):
-                continue
-            name = child.name
-            if name == "br":
+    # Not recursive: mail can nest tags deeper than Python's recursion limit.
+    # Holds what is still to do, last first: a node, or text to add as it is.
+    pending: list[tuple[object, bool]] = [(soup, False)]
+    while pending:
+        node, in_pre = pending.pop()
+        if isinstance(node, NavigableString):
+            text = str(node)
+            parts.append(text if in_pre else re.sub(r"[ \t\r\n\f]+", " ", text))
+        elif isinstance(node, str):
+            parts.append(node)
+        elif isinstance(node, Tag):
+            if node.name == "br":
                 parts.append("\n")
                 continue
-            block = name in _BLOCK_TAGS
-            if block:
+            if node.name in _BLOCK_TAGS:
                 parts.append("\n")
-            if name in ("td", "th"):
+                pending.append(("\n", False))
+            if node.name in ("td", "th"):
                 parts.append(" ")
-            walk(child, in_pre or name == "pre")
-            if block:
-                parts.append("\n")
+            in_pre = in_pre or node.name == "pre"
+            pending.extend((child, in_pre) for child in reversed(node.contents))
 
-    walk(soup, False)
     text = "".join(parts)
-    text = re.sub(r"[ \t\u00a0]+\n", "\n", text)
+    text = re.sub(r"(?<![ \t\u00a0])[ \t\u00a0]+\n", "\n", text)
     text = re.sub(r"\n[ \t\u00a0]+", "\n", text)
     text = re.sub(r"[ \t]{2,}", " ", text)
     text = re.sub(r"\n{3,}", "\n\n", text)
@@ -276,10 +287,8 @@ def html_to_text(raw_html: str, *, for_model: bool = False) -> str:
     try:
         text = _render_text(strip_hidden_html(raw_html))
     except Exception:
-        # A parser failure must not lose the body: fall back to a tag strip.
-        text = re.sub(r"<br\s*/?>", "\n", raw_html or "", flags=re.I)
-        text = re.sub(r"<[^>]+>", "", text)
-        text = _html.unescape(text)
+        logger.warning("An email's HTML body could not be parsed", exc_info=True)
+        return UNREADABLE_BODY
     pattern = _INVISIBLE_RE if for_model else _INVISIBLE_DISPLAY_RE
     return pattern.sub("", text)
 
