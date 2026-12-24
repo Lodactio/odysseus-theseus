@@ -12,6 +12,7 @@ import pytest
 import mcp_servers.email_server as agent_mail
 from routes.email import email_helpers, email_routes
 from src import agent_loop, email_limits
+from src.mail.server import folders
 from src.settings import DEFAULT_SETTINGS
 from tests.helpers.fake_imap_server import FakeImapServer, session_factory
 
@@ -116,15 +117,14 @@ def test_the_shared_timeout_variable_reaches_the_agents_mail_server(tmp_path):
     ("junk", "[Google Mail]/Spam"),
     ("sent", "INBOX.Sent"),
 ])
-def test_web_app_and_agent_find_a_role_folder_by_the_same_names(role, name):
+def test_a_role_folder_is_found_by_its_usual_names(role, name):
     """On a server that sends no special-use flags, so only the name counts."""
     with FakeImapServer() as server:
         server.folders.clear()
         server.add_folder("INBOX")
         server.add_folder(name)
         conn = session_factory(server)()
-        assert email_routes._resolve_mail_folder(conn, "Missing", role) == name
-        assert agent_mail._resolve_folder(conn, "Missing", role) == name
+        assert folders.resolve(conn, "Missing", role) == name
 
 
 def test_manual_and_scheduled_summaries_wait_equally_long(settings, monkeypatch):

@@ -267,7 +267,9 @@ class FakeImapServer:
         self.password = password
         self.oauth_token = oauth_token
         self.capabilities = tuple(capabilities)
-        # {b"UID MOVE": b"NO no thanks"} answers a verb with a fixed status.
+        # {"UID MOVE": "NO no thanks"} answers a verb with a fixed status, or
+        # with what a function of its arguments returns. After None the server
+        # carries the command out.
         self.refuse = dict(refuse or {})
         # Fetch items answered with nothing, as iCloud does for bare RFC822.
         self.ignore_fetch_items = {i.upper().encode() for i in ignore_fetch_items}
@@ -277,6 +279,10 @@ class FakeImapServer:
         self.refuse_fetch_items = {i.upper() for i in refuse_fetch_items}
         self.folders: dict[str, FakeFolder] = {}
         self.commands: list[bytes] = []
+        # The connection breaks at this command (counted from 1 in
+        # ``commands``), and before it was carried out unless ``drop_after``.
+        self.drop_at = 0
+        self.drop_after = False
         self.logins: list[tuple[str, str]] = []
         self.connections = 0
         self._lock = threading.RLock()
@@ -395,6 +401,12 @@ class FakeImapServer:
                 printable = rest.replace(b"\x00", b"{literal}")
                 with self._lock:
                     self.commands.append(printable)
+                    drop = len(self.commands) == self.drop_at
+                if drop:
+                    if self.drop_after:
+                        self._handle(tag, rest, literals, state, lambda _data: None, rfile)
+                    sock.shutdown(socket.SHUT_RDWR)
+                    return
                 if not self._handle(tag, rest, literals, state, send, rfile):
                     return
         except (OSError, ValueError):
@@ -413,6 +425,8 @@ class FakeImapServer:
             verb = b"UID " + args[0].upper()
             args = args[1:]
         fixed = self.refuse.get(verb.decode())
+        if callable(fixed):
+            fixed = fixed(args)
         if fixed:
             send(tag + b" " + fixed.encode() + b"\r\n")
             return True

@@ -47,23 +47,23 @@ def _not_found(uid: str, folder: str) -> ExecutionError:
     return mail_error(ErrorCode.INVALID_REQUEST, f"Email UID {uid} not found in {folder}", contract.MESSAGE_NOT_FOUND)
 
 
-def _is_uid(uid: str) -> bool:
+def is_uid(uid: str) -> bool:
     # Anything else could be a set of UIDs, such as "1:*".
     return uid.isascii() and uid.isdigit()
 
 
-def _locate(session: ImapSession, folder: str, ref: MessageRef) -> str:
+def locate(session: ImapSession, folder: str, ref: MessageRef) -> str:
     """The UID of the message in the selected folder. A UID that names another
     message by now, or none, is looked up by the Message-ID when that is known."""
     uid, wanted = str(ref.uid or "").strip(), " ".join(str(ref.message_id or "").split())
     if not wanted:
-        if not _is_uid(uid):
+        if not is_uid(uid):
             raise _not_found(uid, folder)
         return uid
-    if _is_uid(uid):
+    if is_uid(uid):
         header = session.fetch_section(uid, "BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)]")
         found = str(email.message_from_bytes(header or b"").get("Message-ID", ""))
-        if found.strip().strip("<>") == wanted.strip("<>"):
+        if " ".join(found.split()).strip("<>") == wanted.strip("<>"):
             return uid
     matches = session.try_search(["HEADER", "Message-ID", wanted])
     if matches is None:
@@ -119,7 +119,7 @@ def read(mailbox: Mailbox, ref: MessageRef, folder: str, *, full: bool = False, 
             name, writable = _open_to_mark(session, box, folder) if mark_seen else (
                 _open_to_read(session, box, folder), False)
             since = opened.generation()
-            uid = _locate(session, name, ref)
+            uid = locate(session, name, ref)
             raw, cut = (_whole(session, name, uid), False) if full else _text_only(session, name, uid)
             # Before it is marked: one that cannot be read has to stay unread.
             answer = _parse(box, name, uid, raw, full, cut)
@@ -186,7 +186,7 @@ def _mark(session: ImapSession, box: Box, folder: str, uid: str) -> bool:
 def headers(mailbox: Mailbox, ref: MessageRef, folder: str) -> Message:
     with lists.provider_errors(), mailbox.session() as session:
         name = _open_to_read(session, mailbox.box, folder)
-        uid = _locate(session, name, ref)
+        uid = locate(session, name, ref)
         found = session.fetch_headers([uid])
         if found is None:
             raise mail_error(ErrorCode.REFUSED_BY_PROVIDER, f"The mail server refused to return email UID {uid}")
@@ -330,7 +330,7 @@ def _save_one(mailbox: Mailbox, ref: MessageRef, folder: str, *, number: Optiona
 
     with lists.provider_errors(), mailbox.session() as session:
         name = _open_to_read(session, mailbox.box, folder)
-        uid = _locate(session, name, ref)
+        uid = locate(session, name, ref)
         try:
             raw = _one_attachment(session, uid, chosen)
         except (imaplib.IMAP4.abort, OSError):
@@ -449,7 +449,7 @@ def save_originals(mailbox: Mailbox, folder: str, uids: Sequence[str], *, messag
 
 
 def _only_uids(uids: Iterable) -> list[str]:
-    return [uid for uid in dict.fromkeys(map(str, uids)) if _is_uid(uid)]
+    return [uid for uid in dict.fromkeys(map(str, uids)) if is_uid(uid)]
 
 
 def _sizes(session: ImapSession, uids: Sequence[str]) -> Optional[dict[str, Optional[int]]]:

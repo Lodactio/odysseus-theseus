@@ -126,7 +126,7 @@ def poll_env(tmp_path, monkeypatch, imap_server):
 
     moves = []
 
-    def fake_move(uid, dest, *args, **kwargs):
+    async def fake_move(owner, account_id, uid, message_id, dest):
         moves.append(dest)
         return True
 
@@ -139,7 +139,7 @@ def poll_env(tmp_path, monkeypatch, imap_server):
     monkeypatch.setattr(email_pollers, "resolve_task_candidates",
                         lambda owner=None: [(_URL, "utility-model", {})])
     monkeypatch.setattr(email_pollers, "_detect_spam_folder", lambda conn: "Junk")
-    monkeypatch.setattr(email_pollers, "_imap_move", fake_move)
+    monkeypatch.setattr(email_pollers, "_move_to_spam", fake_move)
     monkeypatch.setattr(email_pollers, "known_contact_addresses", lambda owner: set())
     monkeypatch.setattr("asyncio.sleep", no_sleep)
 

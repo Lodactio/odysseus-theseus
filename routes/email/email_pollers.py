@@ -43,7 +43,9 @@ from src.email_mime import build_outbound as _mime_build_outbound
 from src.email_mime import clean_header_value as _mime_clean_header_value
 from src.email_mime import envelope_recipients as _mime_envelope_recipients
 from src.email_mime import message_id_for as _mime_message_id_for
+from src.execution.errors import ExecutionError
 from src.mail import interface as mail
+from src.mail.contract import MessageRef, task_caller
 from .email_triage import (
     COMBINED_SETTING as TRIAGE_COMBINED_SETTING,
     build_combined_triage_messages, calendar_email_text, calendar_messages,
@@ -55,7 +57,7 @@ from .email_helpers import (
     _account_visible_to_owner,
     _send_smtp_message,
     _imap_session, _decode_header,
-    _detect_sent_folder, _detect_spam_folder, _find_uid_by_message_id, _imap_move,
+    _detect_sent_folder, _detect_spam_folder, _find_uid_by_message_id,
     _extract_attachment_text, _extract_text,
     _pre_retrieve_context,
     _compose_upload_attachments, _cleanup_compose_uploads,
@@ -696,6 +698,18 @@ async def _run_auto_summarize_once(do_summary: bool = True, do_reply: bool = Tru
         owner=owner,
         ops_override=ops_override,
     )
+
+
+async def _move_to_spam(owner: str, account_id: str | None, uid: str, message_id: str, spam_folder: str) -> bool:
+    try:
+        result = await mail.move_messages(
+            task_caller(owner), [MessageRef(uid, message_id)], spam_folder, "INBOX", account_id)
+    except ExecutionError as exc:
+        logger.warning("A message was not moved to %s: %s", spam_folder, exc)
+        return False
+    for item in result.failed + result.unknown:
+        logger.warning("A message was not moved to %s: %s", spam_folder, item.message)
+    return bool(result.done)
 
 
 def _latest_inbox_fallback_uids(conn, reconnect):
@@ -1550,10 +1564,13 @@ async def _auto_summarize_pass_single(days_back: int = 1, account_id: str | None
                                 is_spam, spam_reason = _spam_rule
 
                             moved_to = ""
-                            if is_spam and auto_spam and spam_folder:
-                                if _imap_move(uid, spam_folder, account_id=account_id, owner=account_owner):
+                            # Mail that was sent is only read for its dates.
+                            if is_spam and auto_spam and spam_folder and _folder == "INBOX":
+                                if await _move_to_spam(
+                                        account_owner, account_id, uid.decode() if isinstance(uid, bytes) else str(uid),
+                                        (msg.get("Message-ID") or "").strip(), spam_folder):
                                     moved_to = spam_folder
-                                    logger.info(f"Auto-spam moved uid={uid.decode() if isinstance(uid, bytes) else str(uid)} to {spam_folder}: {spam_reason}")
+                                    logger.info(f"Auto-spam moved uid={uid} to {spam_folder}: {spam_reason}")
 
                             _c = _sql3.connect(SCHEDULED_DB)
                             _c.execute("""

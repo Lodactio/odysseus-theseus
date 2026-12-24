@@ -1130,27 +1130,6 @@ def _imap_session(account_id: str | None = None, owner: str = "",
     return _mail.as_session(_imap_connect(account_id, owner=owner, timeout=timeout), timeout)
 
 
-def _imap_move(uid, dest, src="INBOX", account_id: str | None = None, owner: str = ""):
-    """Move a single IMAP UID from src folder to dest. Returns True on success.
-
-    Addresses the message by UID (the auto-spam poller passes real UIDs):
-    UID MOVE when the server supports it, else UID COPY + \\Deleted + EXPUNGE."""
-    c = None
-    try:
-        c = _imap_session(account_id, owner=owner)
-        c.select(src)
-        return c.move_or_copy([uid], dest)
-    except Exception as e:
-        logger.warning(f"IMAP move {uid} → {dest} failed: {e}")
-        return False
-    finally:
-        if c:
-            try:
-                c.logout()
-            except Exception:
-                pass
-
-
 def _extract_attachment_text(msg, max_chars: int = _ATTACHMENT_TEXT_MAX_CHARS) -> str:
     """Pull readable text out of an email's attachments — PDF (via PyMuPDF),
     plain text, markdown, csv, log. Caps total at `max_chars`. Returns a
