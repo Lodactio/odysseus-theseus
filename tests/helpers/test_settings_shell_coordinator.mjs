@@ -67,6 +67,12 @@ const REAL_MODULES = new Set([
   path.join(JS, 'settings/teacherModel.js'),
   path.join(JS, 'settings/utilityModel.js'),
   path.join(JS, 'settings/visionModel.js'),
+  path.join(JS, 'features/settings/index.js'),
+  path.join(JS, 'features/settings/ui/serverSettingRows.js'),
+  path.join(JS, 'features/settings/domain/serverSettingRows.js'),
+  path.join(JS, 'shared/ui/editorSettingsPanel.js'),
+  path.join(JS, 'shared/domain/editorSettings.js'),
+  path.join(JS, 'shared/platform/editorSettingsStore.js'),
 ]);
 
 const realModulesLoaded = new Set();

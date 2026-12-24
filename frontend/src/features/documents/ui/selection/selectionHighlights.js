@@ -9,6 +9,7 @@ import { _ensureDocPaneMounted, loadDocument } from '../documentFlows.js';
 import { _emailRichbodyActive } from '../richEditor/richBodySync.js';
 import { isMarkdownVisualModeActive } from '../richEditor/markdownVisualSync.js';
 import { _scheduleDocumentStats } from '../status/documentStatus.js';
+import { activeSourceBridge, sourceBridge } from '../editor/codeMirrorSource.js';
 
 export let _selections = [];
 
@@ -283,7 +284,8 @@ function renderAllSelectionHighlights() {
     wrap.querySelectorAll('.doc-selection-overlay').forEach(el => el.remove());
 
     const textarea = document.getElementById('doc-editor-textarea');
-    if (!textarea || _selections.length === 0) return;
+    const bridge = activeSourceBridge();
+    if (!textarea || _selections.length === 0) { bridge?.setPinnedRanges([]); return; }
 
     const text = textarea.value;
     // Pre-render guard: re-anchor or drop selections whose text has
@@ -325,6 +327,12 @@ function renderAllSelectionHighlights() {
       }
     }
     const sourceSelections = _selections.filter(s => s.kind !== 'rich');
+    if (bridge) {
+      // CodeMirror draws pinned context as marks that follow edits and scrolling.
+      bridge.setPinnedRanges(sourceSelections.map(s => [s.start, s.end]));
+      if (_selections.length === 0) showSelectionBadge();
+      return;
+    }
     if (_selections.length === 0) { showSelectionBadge(); return; }
     if (sourceSelections.length === 0) return;
     const style = getComputedStyle(textarea);
@@ -476,6 +484,7 @@ export function clearSelection({ preserveCaret = false } = {}) {
     if (badge) badge.style.display = 'none';
     const wrap = document.getElementById('doc-editor-wrap');
     if (wrap) wrap.querySelectorAll('.doc-selection-overlay').forEach(el => el.remove());
+    sourceBridge()?.setPinnedRanges([]);
     _scheduleDocumentStats();
   }
 

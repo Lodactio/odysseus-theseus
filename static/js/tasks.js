@@ -18,6 +18,7 @@ import {
 } from './escMenuStack.js';
 import { getSettings, invalidateSettings } from './appConfig.js';
 import { orderActionMenuItems, actionMenuRank, SELECT_MENU_ICON } from './actionMenuOrder.js';
+import * as taskSchedule from './features/tasks/index.js';
 
 const API_BASE = window.location.origin;
 let _open = false;
@@ -362,7 +363,17 @@ function _scheduleLabel(task) {
   }
   if (tt === 'webhook') return 'Webhook';
   const t = task.scheduled_time || '00:00';
-  if (task.schedule === 'cron') return `Cron: ${task.cron_expression || '?'}${_zoneSuffix(task, true)}`;
+  if (task.schedule === 'cron') {
+    const desc = taskSchedule.describeCron(task.cron_expression || '', { formatTime: _wallTimeLabel });
+    return desc.ok
+      ? `${desc.text} (cron ${task.cron_expression})${_zoneSuffix(task, true)}`
+      : `Cron: ${task.cron_expression || '?'}${_zoneSuffix(task, true)}`;
+  }
+  if (task.schedule === 'rrule') {
+    const rule = taskSchedule.parseRule(task.cron_expression || '');
+    const text = rule ? taskSchedule.describeRecurrence(rule, { formatTime: _wallTimeLabel }) : 'Custom repeat rule';
+    return `${text}${task.timezone ? _zoneSuffix(task, false) : ' (UTC)'}`;
+  }
   if (task.schedule === 'once') {
     if (task.scheduled_date) {
       const d = new Date(task.scheduled_date);
@@ -400,6 +411,14 @@ function _taskTimeLabel(task, hhmm) {
   return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) + _zoneSuffix(task, false);
 }
 
+// A wall-clock "HH:MM" in the viewer's time format (no zone conversion).
+function _wallTimeLabel(hhmm) {
+  const [h, m] = String(hhmm || '00:00').split(':').map(Number);
+  const d = new Date();
+  d.setHours(h, m, 0, 0);
+  return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+}
+
 // Name the zone only when it differs from the viewer's (cron: legacy is UTC).
 function _zoneSuffix(task, isCron) {
   if (task.timezone) return task.timezone === _browserTimeZone() ? '' : ` (${task.timezone})`;
@@ -420,6 +439,117 @@ function _localTimeToUtc(hhmm) {
   const uh = String(d.getUTCHours()).padStart(2, '0');
   const um = String(d.getUTCMinutes()).padStart(2, '0');
   return `${uh}:${um}`;
+}
+
+// ---- Schedule form (recurrence editor, cron description, run preview) ----
+
+// The open form's schedule widgets; reset whenever the options re-render.
+const _scheduleForm = { rruleEditor: null, rruleRaw: null, cronField: null, detach: null };
+
+function _todayIso() {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+function _formatPreviewRun(iso) {
+  const d = new Date(iso);
+  return d.toLocaleString([], { weekday: 'short', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+}
+
+function _mountRecurrenceEditor(container, existing, onChange) {
+  const label = document.createElement('label');
+  label.className = 'task-form-label';
+  label.textContent = 'Repeat';
+  container.appendChild(label);
+  const parsed = existing?.schedule === 'rrule' ? taskSchedule.parseRule(existing.cron_expression || '') : null;
+  if (existing?.schedule === 'rrule' && !parsed) {
+    // A rule written elsewhere (agent, API) with parts the editor cannot
+    // show: keep it editable as text rather than rewriting it.
+    const raw = document.createElement('textarea');
+    raw.id = 'task-form-rrule-raw';
+    raw.className = 'task-form-input tsched-raw';
+    raw.rows = 3;
+    raw.spellcheck = false;
+    raw.value = existing.cron_expression || '';
+    raw.setAttribute('aria-label', 'Recurrence rule (RFC 5545)');
+    container.appendChild(raw);
+    _scheduleForm.rruleRaw = raw;
+    return;
+  }
+  _scheduleForm.rruleRaw = null;
+  // Seed a new rule from the time and weekday already picked in the form.
+  const time = _getTimePickerValue('task-form-time-wrap');
+  const editor = taskSchedule.createRecurrenceEditor({
+    initial: parsed,
+    today: _todayIso(),
+    time,
+    formatTime: _wallTimeLabel,
+    onChange: () => onChange(),
+  });
+  container.appendChild(editor.element);
+  _scheduleForm.rruleEditor = editor;
+  // The rule is a wall clock in the task's zone; say so when that is not
+  // the viewer's zone (the run preview below is in the viewer's time).
+  const zone = existing?.timezone;
+  if (zone && zone !== _browserTimeZone()) {
+    const note = document.createElement('div');
+    note.className = 'tsched-zone';
+    note.textContent = `Times are in ${zone}`;
+    container.appendChild(note);
+  }
+}
+
+// Schedule fields for a save or a preview: { fields } or { error }.
+function _collectScheduleFields(existing) {
+  const fields = { schedule: document.getElementById('task-form-schedule')?.value || 'daily' };
+  if (fields.schedule === 'cron') {
+    const cronVal = document.getElementById('task-form-cron')?.value?.trim();
+    if (!cronVal) return { error: 'Cron expression is required' };
+    fields.cron_expression = cronVal;
+    // Legacy cron tasks (no zone) keep running in UTC so an edit does not
+    // silently shift them; new and zoned cron tasks use the task zone.
+    const cronTz = existing?.id ? existing.timezone : (existing?.timezone || _browserTimeZone());
+    if (cronTz) fields.timezone = cronTz;
+    return { fields };
+  }
+  if (fields.schedule === 'rrule') {
+    let rule = null;
+    if (_scheduleForm.rruleRaw) {
+      rule = _scheduleForm.rruleRaw.value.trim();
+      if (!rule) return { error: 'Recurrence rule is required' };
+    } else if (_scheduleForm.rruleEditor) {
+      const result = _scheduleForm.rruleEditor.getResult();
+      if (!result.valid) return { error: 'Fix the repeat rule first' };
+      rule = result.rule;
+      fields.scheduled_time = _scheduleForm.rruleEditor.getState().time;
+    } else {
+      return { error: 'Recurrence rule is required' };
+    }
+    fields.cron_expression = rule;
+    // The rule is a wall clock in the task's zone.
+    const tz = existing?.timezone || _browserTimeZone();
+    if (tz) fields.timezone = tz;
+    return { fields };
+  }
+  const timeVal = _getTimePickerValue('task-form-time-wrap');
+  // Keep an existing task's zone (the picker shows its wall clock);
+  // otherwise the picker showed local time, so use the browser zone.
+  const tz = existing?.timezone || _browserTimeZone();
+  fields.scheduled_time = tz ? timeVal : _localTimeToUtc(timeVal);
+  if (tz) fields.timezone = tz;
+  // Leaving a rule schedule: drop its rule text along with it.
+  if (existing?.schedule === 'rrule') fields.cron_expression = '';
+
+  const dayInput = document.getElementById('task-form-day');
+  if (dayInput) fields.scheduled_day = parseInt(dayInput.value, 10);
+
+  if (fields.schedule === 'once' && document.getElementById('task-form-date')) {
+    const pickedDate = _getDatePickerValue('task-form-date');
+    const [h, m] = timeVal.split(':').map(Number);
+    pickedDate.setHours(h, m, 0, 0);
+    fields.scheduled_date = pickedDate.toISOString();
+  }
+  return { fields };
 }
 
 function _relativeTime(iso) {
@@ -914,7 +1044,14 @@ function _renderList() {
     return true;
   });
   const _statusRank = { active: 0, paused: 1, completed: 2 };
-  visible.sort((a, b) => {
+  const urgencyOn = _taskSort === 'urgency';
+  const urgencyCtx = urgencyOn
+    ? { coefficients: _taskUrgencyCoefficients, nowMs: Date.now(), chainedInto: taskSchedule.chainTargets(_tasks) }
+    : null;
+  if (urgencyOn) {
+    const ranked = taskSchedule.sortByUrgency(visible, urgencyCtx);
+    visible.splice(0, visible.length, ...ranked);
+  } else visible.sort((a, b) => {
     if (_taskSort === 'name') return (a.name || '').localeCompare(b.name || '');
     if (_taskSort === 'status') {
       const sa = _statusRank[a.status] ?? 9, sb = _statusRank[b.status] ?? 9;
@@ -948,7 +1085,7 @@ function _renderList() {
     const builtinBadge = task.is_builtin
       ? `<span class="task-builtin-badge${task.is_modified ? ' modified' : ''}" title="${task.is_modified ? 'Built-in task — edited from its default' : 'Built-in task'}">built-in${task.is_modified ? ' · edited' : ''}</span>`
       : '';
-    titleRow.innerHTML = `${_taskIcon(task)}<span class="memory-item-title">${_esc(task.name)}</span>${_taskAiMark(task)}${builtinBadge}<span style="flex:1;"></span>${statusBadge}<span class="doclib-card-chevron" aria-hidden="true"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg></span>`;
+    titleRow.innerHTML = `${_taskIcon(task)}<span class="memory-item-title">${_esc(task.name)}</span>${_taskAiMark(task)}${builtinBadge}<span style="flex:1;"></span>${urgencyOn ? _urgencyBadge(task, urgencyCtx) : ''}${statusBadge}<span class="doclib-card-chevron" aria-hidden="true"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg></span>`;
 
     // ... menu button (hover to show)
     const actionsWrap = document.createElement('div');
@@ -1491,6 +1628,7 @@ function _showForm(existing, initTaskType, initTriggerType) {
           <option value="weekly" ${existing?.schedule === 'weekly' ? 'selected' : ''}>Weekly</option>
           <option value="monthly" ${existing?.schedule === 'monthly' ? 'selected' : ''}>Monthly</option>
           <option value="once" ${existing?.schedule === 'once' ? 'selected' : ''}>Once</option>
+          <option value="rrule" ${existing?.schedule === 'rrule' ? 'selected' : ''}>Custom repeat</option>
           <option value="cron" ${existing?.schedule === 'cron' ? 'selected' : ''}>Cron</option>
         </select>
         <div id="task-form-schedule-opts"></div>
@@ -1498,6 +1636,7 @@ function _showForm(existing, initTaskType, initTriggerType) {
           <label class="task-form-label">Time</label>
           <div class="task-time-picker" id="task-form-time-wrap"></div>
         </div>
+        <div id="task-form-schedule-preview"></div>
       `;
 
       // Build time picker
@@ -1520,11 +1659,39 @@ function _showForm(existing, initTaskType, initTriggerType) {
       const schedSelect = document.getElementById('task-form-schedule');
       const schedOpts = document.getElementById('task-form-schedule-opts');
 
+      // Live "next runs" preview, computed by the server for exactly the
+      // fields a save would send (zone and DST included).
+      const preview = taskSchedule.createServerSchedulePreview({ formatRun: _formatPreviewRun });
+      document.getElementById('task-form-schedule-preview')?.appendChild(preview.element);
+      preview.onResult((result, fields) => {
+        if (_scheduleForm.cronField && fields.schedule === 'cron'
+            && fields.cron_expression === document.getElementById('task-form-cron')?.value?.trim()) {
+          _scheduleForm.cronField.setServerVerdict(result);
+        }
+      });
+      const refreshPreview = () => {
+        if (!document.getElementById('task-form-schedule')) return;
+        const collected = _collectScheduleFields(existing);
+        preview.update(collected.error ? null : collected.fields);
+      };
+      // triggerOpts outlives each render; drop the previous render's hooks.
+      if (_scheduleForm.detach) _scheduleForm.detach();
+      triggerOpts.addEventListener('change', refreshPreview);
+      triggerOpts.addEventListener('input', refreshPreview);
+      _scheduleForm.detach = () => {
+        triggerOpts.removeEventListener('change', refreshPreview);
+        triggerOpts.removeEventListener('input', refreshPreview);
+        preview.destroy();
+        _scheduleForm.detach = null;
+      };
+
       function updateScheduleOpts() {
         schedOpts.replaceChildren();
+        _scheduleForm.rruleEditor = null;
+        _scheduleForm.cronField = null;
         const sched = schedSelect.value;
         const timeSection = document.getElementById('task-form-time-section');
-        if (timeSection) timeSection.style.display = sched === 'cron' ? 'none' : '';
+        if (timeSection) timeSection.style.display = (sched === 'cron' || sched === 'rrule') ? 'none' : '';
         if (sched === 'weekly') {
           const label = document.createElement('label');
           label.className = 'task-form-label';
@@ -1573,13 +1740,17 @@ function _showForm(existing, initTaskType, initTriggerType) {
           inp.id = 'task-form-cron';
           inp.className = 'task-form-input';
           inp.placeholder = '*/30 * * * *';
-          inp.value = existing?.cron_expression || '';
+          inp.value = existing?.schedule === 'cron' ? (existing?.cron_expression || '') : '';
           schedOpts.appendChild(inp);
+          _scheduleForm.cronField = taskSchedule.attachCronDescription(inp, { formatTime: _wallTimeLabel });
           const hint = document.createElement('div');
           hint.style.cssText = 'font-size:10px;opacity:0.4;margin-top:2px;';
           hint.textContent = 'min hour day month weekday — e.g. "0 */2 * * *" = every 2 hours';
           schedOpts.appendChild(hint);
+        } else if (sched === 'rrule') {
+          _mountRecurrenceEditor(schedOpts, existing, refreshPreview);
         }
+        refreshPreview();
       }
       schedSelect.addEventListener('change', updateScheduleOpts);
       updateScheduleOpts();
@@ -1871,38 +2042,12 @@ function _showForm(existing, initTaskType, initTriggerType) {
 
     // Trigger specifics
     if (triggerType === 'schedule') {
-      const schedSelect = document.getElementById('task-form-schedule');
-      payload.schedule = schedSelect?.value || 'daily';
-
-      if (payload.schedule === 'cron') {
-        const cronVal = document.getElementById('task-form-cron')?.value?.trim();
-        if (!cronVal) {
-          if (uiModule) uiModule.showError('Cron expression is required');
-          return;
-        }
-        payload.cron_expression = cronVal;
-        // Legacy cron tasks (no zone) keep running in UTC so an edit does not
-        // silently shift them; new and zoned cron tasks use the task zone.
-        const cronTz = existing?.id ? existing.timezone : (existing?.timezone || _browserTimeZone());
-        if (cronTz) payload.timezone = cronTz;
-      } else {
-        const timeVal = _getTimePickerValue('task-form-time-wrap');
-        // Keep an existing task's zone (the picker shows its wall clock);
-        // otherwise the picker showed local time, so use the browser zone.
-        const tz = existing?.timezone || _browserTimeZone();
-        payload.scheduled_time = tz ? timeVal : _localTimeToUtc(timeVal);
-        if (tz) payload.timezone = tz;
-
-        const dayInput = document.getElementById('task-form-day');
-        if (dayInput) payload.scheduled_day = parseInt(dayInput.value, 10);
-
-        if (payload.schedule === 'once' && document.getElementById('task-form-date')) {
-          const pickedDate = _getDatePickerValue('task-form-date');
-          const [h, m] = timeVal.split(':').map(Number);
-          pickedDate.setHours(h, m, 0, 0);
-          payload.scheduled_date = pickedDate.toISOString();
-        }
+      const collected = _collectScheduleFields(existing);
+      if (collected.error) {
+        if (uiModule) uiModule.showError(collected.error);
+        return;
       }
+      Object.assign(payload, collected.fields);
     } else if (triggerType === 'event') {
       const evSel = document.getElementById('task-form-event');
       const countInput = document.getElementById('task-form-trigger-count');
@@ -3008,6 +3153,42 @@ let _taskSearch = '';
 let _taskFilter = null;
 let _taskStatusFilter = 'active';
 let _taskSort = 'recent';
+// Urgency sort weights (Taskwarrior defaults until the saved prefs load).
+let _taskUrgencyCoefficients = taskSchedule.normalizeCoefficients(null);
+let _taskListPrefsLoaded = false;
+const _TASK_SORTS = new Set(['recent', 'name', 'status', 'urgency']);
+
+function _urgencyBadge(task, ctx) {
+  const { score, terms } = taskSchedule.taskUrgency(task, ctx);
+  const labels = Object.fromEntries(taskSchedule.URGENCY_TERMS.map(t => [t.key, t.label]));
+  const why = terms.length
+    ? terms.map(t => `${labels[t.key]}: ${t.value >= 0 ? '+' : ''}${t.value.toFixed(2)}`).join('\n')
+    : 'No urgency factors apply';
+  return `<span class="turg-score" title="Urgency ${score.toFixed(2)}\n${_escHtml(why)}" aria-label="Urgency ${score.toFixed(1)}">${score.toFixed(1)}</span>`;
+}
+
+// Load the saved list sort and urgency weights once per page.
+async function _loadTaskListPrefs() {
+  if (_taskListPrefsLoaded) return;
+  _taskListPrefsLoaded = true;
+  const prefs = await taskSchedule.loadTaskListPrefs();
+  _taskUrgencyCoefficients = prefs.coefficients;
+  if (prefs.sort && _TASK_SORTS.has(prefs.sort) && prefs.sort !== _taskSort) {
+    _taskSort = prefs.sort;
+    const sortEl = document.getElementById('tasks-sort');
+    if (sortEl) {
+      sortEl.value = _taskSort;
+      sortEl.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+  } else if (_taskSort === 'urgency') {
+    _renderList();
+  }
+}
+
+function _syncUrgencyTuneButton() {
+  const btn = document.getElementById('tasks-urgency-tune');
+  if (btn) btn.hidden = _taskSort !== 'urgency';
+}
 let _taskSelectMode = false;
 const _taskSelected = new Set();
 
@@ -3062,6 +3243,7 @@ const _TASK_SORT_ICONS = {
   recent: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"></circle><polyline points="12 7 12 12 15 14"></polyline></svg>',
   name: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h10M4 18h6"></path></svg>',
   status: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h10M4 18h4"></path></svg>',
+  urgency: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"></path><path d="M12 19.5v.5"></path><path d="M5 12l7-9 7 9"></path></svg>',
 };
 
 function _enhanceTaskSortSelect(select) {
@@ -3135,7 +3317,9 @@ function _renderMainView() {
             <option value="recent">Recent</option>
             <option value="name">A–Z</option>
             <option value="status">Status</option>
+            <option value="urgency">Urgency</option>
           </select>
+          <button type="button" class="memory-toolbar-btn turg-tune-btn" id="tasks-urgency-tune" title="Urgency weights" aria-label="Urgency weights" aria-haspopup="dialog" aria-expanded="false" hidden><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="21" x2="4" y2="14"></line><line x1="4" y1="10" x2="4" y2="3"></line><line x1="12" y1="21" x2="12" y2="12"></line><line x1="12" y1="8" x2="12" y2="3"></line><line x1="20" y1="21" x2="20" y2="16"></line><line x1="20" y1="12" x2="20" y2="3"></line><line x1="1" y1="14" x2="7" y2="14"></line><line x1="9" y1="8" x2="15" y2="8"></line><line x1="17" y1="16" x2="23" y2="16"></line></svg></button>
           <button class="memory-toolbar-btn" id="tasks-select-btn" title="Select tasks" style="position:relative;top:1px;">Select</button>
         </div>
         <input type="text" id="tasks-search" placeholder="Search tasks…" class="memory-search-input" value="${_esc(_taskSearch)}" style="position:relative;top:-4px;" />
@@ -3155,8 +3339,31 @@ function _renderMainView() {
   if (searchEl) searchEl.addEventListener('input', () => { _taskSearch = searchEl.value; _renderList(); });
 
   const sortEl = document.getElementById('tasks-sort');
-  if (sortEl) { sortEl.value = _taskSort; sortEl.addEventListener('change', () => { _taskSort = sortEl.value; _renderList(); }); }
+  if (sortEl) {
+    sortEl.value = _taskSort;
+    sortEl.addEventListener('change', () => {
+      const changed = _taskSort !== sortEl.value;
+      _taskSort = sortEl.value;
+      _syncUrgencyTuneButton();
+      _renderList();
+      if (changed && _taskListPrefsLoaded) taskSchedule.saveTaskListSort(_taskSort);
+    });
+  }
   _enhanceTaskSortSelect(sortEl);
+  _syncUrgencyTuneButton();
+  const tuneBtn = document.getElementById('tasks-urgency-tune');
+  tuneBtn?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    taskSchedule.toggleUrgencyPanel(tuneBtn, {
+      coefficients: _taskUrgencyCoefficients,
+      onChange: async (coefficients) => {
+        _taskUrgencyCoefficients = coefficients;
+        _renderList();
+        if (!await taskSchedule.saveUrgencyCoefficients(coefficients) && uiModule) uiModule.showError('Could not save urgency weights');
+      },
+    });
+  });
+  _loadTaskListPrefs();
 
   const selectBtn = document.getElementById('tasks-select-btn');
   if (selectBtn) {

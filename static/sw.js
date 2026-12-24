@@ -7,7 +7,7 @@
 //   - Other static assets (images/fonts/libs): cache-first with bg refresh.
 //   - API / non-GET: never cached.
 // Bump CACHE_NAME when the precache list, precached assets or SW logic changes.
-const CACHE_NAME = 'odysseus-v1209-pr40-editor-precache';
+const CACHE_NAME = 'odysseus-v1210-pr40-editor-precache';
 
 // KaTeX resolves these from its own stylesheet, so caching the CSS without them
 // gives offline math fallback glyphs instead of proper typesetting.
@@ -227,6 +227,9 @@ const PRECACHE = [
   '/static/js/settings/utilityModel.js',
   '/static/js/settings/visionModel.js',
   '/static/js/settings/writingStyle.js',
+  '/static/js/features/settings/domain/serverSettingRows.js',
+  '/static/js/features/settings/ui/serverSettingRows.js',
+  '/static/js/features/settings/index.js',
   '/static/js/foregroundFallbackSettings.js',
   '/static/js/admin.js?v=20261028notesfixes',
   '/static/js/chatgptSubscriptionUsage.js',
@@ -247,6 +250,14 @@ const PRECACHE = [
   '/static/js/emailLibrary/state.js',
   // emailInbox.js has always imported this one; it was never precached.
   '/static/js/emailLibrary/replyRecipients.js',
+  // Email conversation threading (frontend/src/features/emailThreads).
+  '/static/js/features/emailThreads/domain/threadGrouping.js',
+  '/static/js/features/emailThreads/domain/conversation.js',
+  '/static/js/features/emailThreads/infrastructure/threadApi.js',
+  '/static/js/features/emailThreads/infrastructure/threadPreference.js',
+  '/static/js/features/emailThreads/ui/threadCard.js',
+  '/static/js/features/emailThreads/ui/conversationView.js',
+  '/static/js/features/emailThreads/index.js',
   '/static/js/notes.js?v=20260911notesselectioncancel1',
   '/static/js/features/notes/domain/recurrence.js',
   // Exact legacy URLs still reached by the Notes graph.
@@ -305,6 +316,9 @@ const PRECACHE = [
   '/static/js/features/notes/ui/richBody.js',
   '/static/js/features/notes/ui/noteTags.js',
   '/static/js/features/notes/ui/historyPanel.js',
+  '/static/js/features/notes/domain/trashText.js',
+  '/static/js/features/notes/application/trash.js',
+  '/static/js/features/notes/ui/trashView.js',
   '/static/js/features/notes/ui/noteWindow.js',
   '/static/js/features/notes/ui/windowRoute.js',
   '/static/js/features/notes/index.js',
@@ -315,9 +329,21 @@ const PRECACHE = [
   '/static/js/features/notes/infrastructure/http.js',
   '/static/js/features/notes/infrastructure/storage.js',
   '/static/js/tasks.js?v=20260914taskmodel1',
+  '/static/js/features/tasks/domain/recurrence.js',
+  '/static/js/features/tasks/domain/cronDescription.js',
+  '/static/js/features/tasks/domain/urgency.js',
+  '/static/js/features/tasks/infrastructure/http.js',
+  '/static/js/features/tasks/ui/recurrenceEditor.js',
+  '/static/js/features/tasks/ui/schedulePreview.js',
+  '/static/js/features/tasks/ui/cronField.js',
+  '/static/js/features/tasks/ui/urgencyPanel.js',
+  '/static/js/features/tasks/index.js',
   '/static/js/calendar.js?v=20260914emailsource11',
   '/static/js/calendar/utils.js',
   '/static/js/calendar/reminders.js',
+  '/static/js/features/calendar/index.js',
+  '/static/js/features/calendar/domain/recurrenceScope.js',
+  '/static/js/features/calendar/ui/recurrenceScopeDialog.js',
   '/static/js/group.js',
   '/static/js/keyboard-shortcuts.js?v=20260829chatstyle12',
   '/static/js/sidebar-layout.js?v=20260910sidebarbounce1',
@@ -336,6 +362,34 @@ const PRECACHE = [
   '/static/lib/katex/katex.min.js',
   '/static/lib/katex/katex.min.css',
   ...KATEX_FONTS,
+  // Modern editors (CodeMirror 6, ProseMirror): the bridge modules and the bundle
+  // core the source editor needs before first paint of a document. Language
+  // grammars (static/lib/codemirror/chunks/dist-*, legacy modes) are cached
+  // on first use like Mermaid.
+  '/static/js/shared/domain/textSearch.js',
+  '/static/js/shared/domain/textChange.js',
+  '/static/js/shared/domain/editorSettings.js',
+  '/static/js/shared/platform/editorSettingsStore.js',
+  '/static/js/shared/platform/editorBundles.js',
+  '/static/js/shared/ui/codeMirrorTheme.js',
+  '/static/js/shared/ui/codeMirrorTextarea.js',
+  '/static/js/shared/ui/editorSettingsPanel.js',
+  '/static/js/document/ui/editor/codeMirrorSource.js',
+  '/static/js/document/domain/visualDocumentNodes.js',
+  '/static/js/document/ui/richEditor/visualSurface/commands.js',
+  '/static/js/document/ui/richEditor/visualSurface/mount.js',
+  '/static/js/document/ui/richEditor/visualSurface/normalize.js',
+  '/static/js/document/ui/richEditor/visualSurface/registry.js',
+  '/static/js/document/ui/richEditor/visualSurface/schema.js',
+  '/static/js/document/ui/richEditor/visualSurface/surface.js',
+  '/static/js/features/notes/ui/sourceEditor.js',
+  '/static/lib/prosemirror/prosemirror.min.js?v=1.45.0',
+  '/static/lib/codemirror/codemirror.min.js?v=6.44.3',
+  '/static/lib/codemirror/chunks/chunk-5IGQVFAO.js',
+  '/static/lib/codemirror/chunks/chunk-7C36DPMM.js',
+  '/static/lib/codemirror/chunks/chunk-DFPCLVLA.js',
+  '/static/lib/codemirror/chunks/chunk-E4NPG6VP.js',
+  '/static/lib/codemirror/chunks/chunk-O7V2DB32.js',
   '/static/manifest.json',
   '/static/icons/icon-192.png',
   '/static/icons/icon-512.png',

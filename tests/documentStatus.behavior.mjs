@@ -25,6 +25,7 @@ const calls = {
   commands: { undo: false, redo: false },
   commandThrows: false,
   selection: null,
+  sourceBridge: null,
 };
 
 function resetCalls() {
@@ -37,6 +38,7 @@ function resetCalls() {
   calls.commands = { undo: false, redo: false };
   calls.commandThrows = false;
   calls.selection = null;
+  calls.sourceBridge = null;
 }
 
 const elements = new Map();
@@ -375,6 +377,14 @@ async function loadDocumentStatus() {
     const fileName = resolved ? path.basename(resolved) : specifier;
     const url = resolved ? pathToFileURL(resolved).href : `synthetic:${specifier}`;
     if (cache.has(url)) return cache.get(url);
+    if (fileName === 'codeMirrorSource.js') {
+      const mod = new SyntheticModule(['activeSourceBridge'], function evaluate() {
+        this.setExport('activeSourceBridge', () => calls.sourceBridge);
+      }, { identifier: url });
+      cache.set(url, mod);
+      await mod.link(linker);
+      return mod;
+    }
     const useMock = fileName === 'host.js' || !resolved || !fs.existsSync(resolved);
     if (useMock) {
       if (fileName !== 'host.js') throw new Error(`Unexpected unresolved import ${specifier} from ${parent}`);
@@ -529,6 +539,20 @@ describe('documentStatus', () => {
     env.api._syncDocumentHistoryControlsNow();
     assert.equal(dom.undo.disabled, false);
     assert.equal(dom.redo.disabled, true);
+  });
+
+  it('reads undo and redo from the CodeMirror history while it edits the source', () => {
+    calls.commands = { undo: false, redo: true };
+    calls.sourceBridge = { canUndo: () => true, canRedo: () => false };
+    env.api._syncDocumentHistoryControlsNow();
+    assert.equal(dom.undo.disabled, false);
+    assert.equal(dom.redo.disabled, true);
+
+    dom.rich.style.display = '';
+    env.api._syncDocumentHistoryControlsNow();
+    assert.equal(dom.undo.disabled, true, 'the visual editor keeps the browser history');
+    assert.equal(dom.redo.disabled, false);
+    calls.sourceBridge = null;
   });
 
   it('schedules one history frame and one stats frame', () => {

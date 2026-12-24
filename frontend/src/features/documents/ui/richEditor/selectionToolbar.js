@@ -8,6 +8,7 @@ import { _richSelectionHasFormatting, applyMdFormat } from './formatting.js';
 import { _showRichImageSourceMenu } from './imageMenus.js';
 import { setRichImageInsertRange } from './imageOps.js';
 import { _richLinkAtRange } from './links.js';
+import { richCommandState } from './visualSurface/registry.js';
 
 export let _richSelectionToolbar = null;
 
@@ -160,7 +161,7 @@ function _renderRichSelectionToolbar(rich) {
     for (const [action, command] of Object.entries(activeCommands)) {
       try {
         toolbar.querySelector(`[data-rich-selection-action="${action}"]`)
-          ?.classList.toggle('is-active', document.queryCommandState(command));
+          ?.classList.toggle('is-active', richCommandState(rich, command));
       } catch (_) {}
     }
     toolbar.querySelector('[data-rich-selection-action="link"]')

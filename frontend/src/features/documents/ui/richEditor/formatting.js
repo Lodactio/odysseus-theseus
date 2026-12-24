@@ -11,6 +11,7 @@ import { _applyRichImageAction, _editRichImageAlt, _editRichImageCaption, _remov
 import { _emailRichbodyActive, _scheduleEmailRichbodySave, _syncEmailRichbody } from './richBodySync.js';
 import { _applyRichLineSpacing, _toggleRichChecklist, _toggleRichInlineCode } from './richOperations.js';
 import { isMarkdownVisualModeActive } from './markdownVisualSync.js';
+import { visualSurfaceFor } from './visualSurface/registry.js';
 
 function _isMarkdownVisualUnsupportedAction(action) {
   if (!action) return false;
@@ -209,6 +210,15 @@ export function applyMdFormat(action, { bypassDuplicateGuard = false } = {}) {
           return;
         }
         _wysiwygInsertLink(_rich);
+        return;
+      }
+      const surface = visualSurfaceFor(_rich);
+      if (surface) {
+        if (action === 'unlink') surface.unlink();
+        else if (action.startsWith('image:')) _applyRichImageAction(_rich, action);
+        else surface.run(action);
+        _scheduleDocumentHistoryControls();
+        _rich._syncActive?.();
         return;
       }
       if (action === 'removeformat') {

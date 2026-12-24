@@ -7,6 +7,7 @@ import { markdownModule } from '../host.js';
 
 import { _isRichInlineCodeMarker, _normalizeRichLinkUrl } from '../../domain/richTextRules.js';
 import { _scheduleEmailRichbodySave, _syncEmailRichbody } from './richBodySync.js';
+import { visualSurfaceFor } from './visualSurface/registry.js';
 
 function _richSelectionElement(rich) {
     const selection = window.getSelection();
@@ -47,6 +48,8 @@ export function _normalizeRichChecklists(root) {
 export function _setRichAlertType(rich, type) {
     const safeType = String(type || '').toUpperCase();
     if (!['NOTE', 'TIP', 'IMPORTANT', 'WARNING', 'CAUTION'].includes(safeType)) return false;
+    const surface = visualSurfaceFor(rich);
+    if (surface) return surface.setAlert(safeType);
     const element = _richSelectionElement(rich);
     const alert = element?.closest?.('blockquote.markdown-alert');
     if (!alert || !rich.contains(alert)) return false;
@@ -75,6 +78,8 @@ const _richCodeLanguages = Object.freeze({
 export function _setRichCodeBlockLanguage(rich, requested) {
     const languageKey = String(requested || '').toLowerCase();
     if (!Object.hasOwn(_richCodeLanguages, languageKey)) return false;
+    const surface = visualSurfaceFor(rich);
+    if (surface) return surface.setCodeLanguage(_richCodeLanguages[languageKey]);
     const element = _richSelectionElement(rich);
     const pre = element?.closest?.('pre');
     if (!pre || !rich.contains(pre)) return false;
@@ -268,6 +273,11 @@ function _replaceRichChecklist(rich, original, replacement, targetIndex = 0, tex
   }
 
 export function _setRichChecklistItemChecked(rich, item, checked) {
+    const surface = visualSurfaceFor(rich);
+    if (surface) {
+      surface.setChecked(item, checked);
+      return;
+    }
     const value = checked ? 'true' : 'false';
     if (rich.classList.contains('markdown-visual-mode')) {
       // Replacing an entire list through insertHTML can reparent its items,
@@ -532,6 +542,8 @@ export function _insertSmartRichPasteLink(rich, rawText) {
     else if (url.startsWith('mailto:')) safeHref = `mailto:${url.slice('mailto:'.length)}`;
     else if (url.startsWith('tel:')) safeHref = `tel:${url.slice('tel:'.length)}`;
     if (!safeHref) return false;
+    const surface = visualSurfaceFor(rich);
+    if (surface) return surface.pasteLink(safeHref, String(rawText || '').trim());
     const selection = window.getSelection();
     if (!selection?.rangeCount) return false;
     const range = selection.getRangeAt(0);

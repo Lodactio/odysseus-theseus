@@ -497,7 +497,7 @@ def test_source_find_replace_uses_literal_matching_and_shared_undo_path():
     assert "_findLiteralMatches(text, query)" in replace_section
     assert "_replaceRange(ta, match[0], match[1]" in replace_section
     assert "_replaceRange(ta, 0, ta.value.length, result.text)" in replace_section
-    assert "_findLiteralMatches(text, q)" in DOC_JS
+    assert "_matches(text, q)" in DOC_JS
 
 
 def test_visible_rich_text_selection_feeds_ai_editing_context():

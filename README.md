@@ -252,7 +252,7 @@ Everything below is merged on `dev`. Upstream features are unchanged unless list
 
 **Built-in app fixes, batch 4: mature libraries instead of hand-rolled formats** ([#18](https://github.com/lodactio/odysseus-theseus/pull/18))
 - Mail sends recipients with non-ASCII names (such as "Jörg Müller") as readable addresses, no longer shows a forwarded message's text as the main body, and can search for non-ASCII words, falling back for servers that refuse UTF-8 and using Gmail's native search. The email agent numbers attachments the same way the mail reader does.
-- Recurring events keep their exceptions: skipped dates and individually moved or cancelled occurrences from CalDAV or an imported .ics are shown, and import no longer duplicates them. Dragging or resizing one occurrence moves only that occurrence (and syncs it to CalDAV), and editing a series from one occurrence no longer moves the series start. Calendar export includes exceptions, alarms and categories.
+- Recurring events keep their exceptions: skipped dates and individually moved or cancelled occurrences from CalDAV or an imported .ics are shown, and import no longer duplicates them. One occurrence can be moved or resized on its own (and syncs to CalDAV), and editing a series from one occurrence no longer moves the series start. Calendar export includes exceptions, alarms and categories.
 - Document diff review and version summaries use jsdiff: changed words are highlighted inside changed lines, and an inserted line counts as one change. Editing a CSV in the table view keeps its delimiter, line endings, blank lines and untouched quoting.
 - Exporting a Markdown or imported Word document to Word keeps lists, checklists, tables, links, code blocks, quotes and images. Importing a Word file keeps its embedded pictures and maps Title, Subtitle and Quote styles. The LibreOffice conversion time limit is the `document_conversion_timeout_seconds` setting (default 120 s).
 
@@ -261,11 +261,11 @@ Everything below is merged on `dev`. Upstream features are unchanged unless list
 - Scheduled tasks and note history are configurable: how long a task waits while you are chatting (`task_defer_minutes`), how many rounds a scheduled research task runs (`scheduled_research_max_rounds`), and how many versions, characters and days of history a note keeps (`note_versions_max`, `note_versions_max_chars`, `note_version_max_age_days`).
 
 **Built-in app fixes, batch 6a: search, trash, retries, triage and threads** ([#20](https://github.com/lodactio/odysseus-theseus/pull/20))
-- Deleting a note moves it to a Trash for 30 days (`note_trash_retention_days`; 0 deletes at once) with its history and shares kept, and the agent or the API can restore it. There is no Trash view in the Notes window yet.
+- Deleting a note moves it to a Trash for 30 days (`note_trash_retention_days`; 0 deletes at once) with its history and shares kept, and the agent or the API can restore it.
 - Note search uses a full-text index with relevance ranking and match snippets, and the Notes list poll answers "not modified" without reading every note.
 - Scheduled LLM and research tasks can retry runs that fail with a temporary error (timeout, server error, rate limit) with a doubling delay (`task_retry_max_attempts`, off by default). Deferred runs stay in the history, and run history older than 90 days is pruned (`task_run_retention_days`; 0 keeps everything).
 - Background email scans get tags, spam and calendar events from one model call per message, falling back to separate calls if the answer is incomplete (`email_triage_combined`). Your own messages and saved contacts are never moved to Junk.
-- Mail is grouped into conversations by Message-ID, References and In-Reply-To across folders, so replies in Sent join their thread. The mail list API reports `thread_id` and `thread_size`, `GET /api/email/thread` returns a whole conversation, and AI reply drafts read the conversation's earlier messages. There is no threaded list view yet.
+- Mail is grouped into conversations by Message-ID, References and In-Reply-To across folders, so replies in Sent join their thread. The mail list API reports `thread_id` and `thread_size`, `GET /api/email/thread` returns a whole conversation, and AI reply drafts read the conversation's earlier messages.
 
 **Built-in app fixes, batch 6b: shared IMAP layer** ([#21](https://github.com/lodactio/odysseus-theseus/pull/21), [#25](https://github.com/lodactio/odysseus-theseus/pull/25))
 - Mail connections go through one shared module built on the IMAPClient library. The agent's email tools now connect through the same address-checked, certificate-verified connection as the web app, and fall back to copy-and-delete on servers without MOVE.
@@ -305,6 +305,31 @@ Everything below is merged on `dev`. Upstream features are unchanged unless list
 - Confirm and prompt modals (`styledConfirm`, `styledPrompt`) use native top-layer `<dialog>` (`showModal()`, `closedby="any"` with pointer-bounds fallback), and `#toast` progressively uses `popover="manual"` with `ariaNotify()` and focus-paused auto-dismiss.
 - Progressive `field-sizing: content` auto-growing textareas, `content-visibility: auto` list rendering isolation, standard CSS `mask` support (fixes Firefox accent sweeps), `text-decoration` link underlines, `sibling-index()` domino staggers, `interpolate-size: allow-keywords` disclosures, scroll-driven `.doc-tab-scroll` fade masks, `@layer theseus-base/components/overrides`, and a shared Sanitizer API / Trusted Types bridge wired into the email reader.
 - Expanded skill cards keep a usable raw-editor height on desktop. Accordion disclosures that animate `block-size` set `interpolate-size: allow-keywords` on their own selectors, and library cards keep their previous expand layout.
+
+**Notes Trash view**
+- The Notes panel has a Trash button next to Archive. It lists your deleted notes with when each was deleted and when it will be removed for good (from `note_trash_retention_days`), with Restore, Delete forever and Empty trash. Escape or the button goes back to your notes.
+
+**Email: threaded conversation list**
+- The Email list shows one row per conversation: the newest message, its participants, a message count and an unread mark when any message is unread. Opening it shows the whole conversation in the reader, older messages collapsed (unread ones open) above the newest, and your replies from Sent included; each older message has its own Reply and Forward. Search options › View › Conversations switches back to the flat list (stored in the browser). Bulk select picks every loaded message of a conversation; Drafts and Scheduled stay flat.
+
+**Settings rows for the API-only settings**
+- The 43 Theseus settings that could only be changed in `data/settings.json` or through `PUT /api/settings` now have rows in Settings, for admins only: **Email > Email AI** and **Mail processing**, **Reminders > Reminder service**, **Integrations > Contacts and autocomplete**, **Calendar sync and quick add** and **Outgoing webhook delivery**, **Agent Tools > Scheduled tasks** and **System > Notes and documents**. Each row shows its unit, range and default, long times in friendlier units (604800 seconds reads "1 week"), and says what 0 means. Settings search finds them by plain words or by the setting's key.
+- `email_thread_max_references` (1 to 10,000), `email_thread_subject_window_days` (0 to 3,650) and `email_triage_combined` (true or false) are now validated by the server like the other settings.
+
+**Calendar: edit one, following or all events of a repeating series**
+- Editing, dragging, resizing or deleting an occurrence of a repeating event asks whether to change this event, this and following events, or all events. "This and following" ends the old series before the occurrence and starts a new one there, keeping the remaining count and any skipped or moved dates, and syncs both to CalDAV. Dragging and resizing used to change only that occurrence, and the event form always changed the whole series. A change only a series can have (the repeat rule, all-day, colour or reminder) leaves out "This event". Undo is offered for single events and single occurrences.
+
+**Tasks: custom repeat rules, cron in plain language, and an urgency sort**
+- A scheduled task can repeat on a custom rule: every N hours, days, weeks, months or years, on chosen weekdays, on a day of the month or its last day, or on the first to fourth or last weekday, ending never, on a date or after a number of runs. The form shows the rule in plain language and lists the next five run times from the server, for every schedule type.
+- Cron schedules are described in words ("Every weekday at 08:30") in the form and the task list, with errors shown under the field as you type.
+- The task list can sort by urgency, using Taskwarrior's formula. The weights are yours to change next to the sort menu, and both the sort and the weights are saved per user.
+
+**Documents and Notes: modern editors**
+- Source and Markdown editing in Documents, and the Markdown source mode of a note, now run on CodeMirror 6: syntax highlighting for more than 20 languages, several cursors, bracket matching and line numbers. Undo covers AI edits and other programmatic changes, and each open document keeps its own undo history. The editor is served from the app itself and works offline once loaded.
+- Find in Documents gains match case, whole word and regular expression. In regular expression mode a replacement can use groups (`$1`, `$<name>`).
+- **Settings > Appearance > Editors** switches back to the classic text box and sets the document sizes above which highlighting is dropped or the classic text box is used. The email composer and documents under review keep the classic text box.
+- Visual mode for Markdown documents runs on ProseMirror. Undo and redo cover typing, toolbar actions, pasting and AI edits as separate steps, and survive switching tabs. Several selected paragraphs become one list or one code block, Tab in the last table cell adds a row, a table column keeps one alignment, and pasted content is reduced to what Markdown can hold instead of blocking the save. The Markdown is still written the same way, so untouched blocks keep their exact source. **Visual editor** in the same settings card switches back to the browser's own rich-text editing.
+- A document with bold, italic or code text at the end of a line, followed by another line in the same paragraph, can be edited visually. It used to block saving.
 
 **Behaviour changes to know when switching from upstream**
 - On first start, calendar reminder notes the app made for you become the event's own reminder and the notes are deleted. A reminder note you edited by hand is kept as an ordinary note with its own due date.

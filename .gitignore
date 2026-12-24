@@ -112,6 +112,9 @@ output.txt.txt
 reports/
 tasks/
 !resources/prompts/tasks/
+# ...but not the Tasks feature's frontend source and its published modules.
+!frontend/src/features/tasks/
+!static/js/features/tasks/
 scripts/compound/*.json
 research_data/
 **/search_analytics.json

@@ -213,6 +213,14 @@ def is_valid_cron(cron_expression: str) -> bool:
     return True
 
 
+def schedule_can_end(schedule: str | None) -> bool:
+    """True for schedules that run out: a one-off, or a rule with COUNT/UNTIL.
+
+    When such a task has no next run left it is marked completed.
+    """
+    return schedule in ("once", "rrule")
+
+
 def compute_next_run(schedule: str, scheduled_time: str,
                      scheduled_day: int = None,
                      scheduled_date: datetime = None,
@@ -268,6 +276,17 @@ def compute_next_run(schedule: str, scheduled_time: str,
             return _to_utc_naive(nxt) if tz is not None else nxt
         except Exception as e:
             logger.warning(f"Invalid cron expression '{cron_expression}': {e}")
+            return None
+
+    if schedule == "rrule":
+        # RFC 5545 rule text (DTSTART + RRULE) lives in cron_expression; see
+        # src/task_recurrence.py. The time of day comes from its DTSTART.
+        from src.task_recurrence import RuleError, next_rrule_run
+        after_utc = _to_utc_naive(now) if tz is not None else now
+        try:
+            return next_rrule_run(cron_expression or "", after_utc, tz)
+        except RuleError as e:
+            logger.warning(f"Invalid recurrence rule '{cron_expression}': {e}")
             return None
 
     if schedule == "once":
@@ -1315,7 +1334,7 @@ class TaskScheduler:
             nxt = (_task_slot_after(task, after, _resolve_task_timezone(db, task))
                    if _is_schedule_triggered(task) else None)
             values = {"next_run": nxt}
-            if nxt is None and _is_schedule_triggered(task) and getattr(task, "schedule", None) == "once":
+            if nxt is None and _is_schedule_triggered(task) and schedule_can_end(getattr(task, "schedule", None)):
                 values["status"] = TASK_STATUS_COMPLETED
             db.execute(
                 update(ScheduledTask)
@@ -1694,7 +1713,7 @@ class TaskScheduler:
                     cron_expression=task.cron_expression,
                     tz_name=_resolve_task_timezone(db, task),
                 )
-                if task.next_run is None and task.schedule == "once":
+                if task.next_run is None and schedule_can_end(task.schedule):
                     task.status = TASK_STATUS_COMPLETED
             else:
                 task.next_run = None
@@ -1961,7 +1980,7 @@ class TaskScheduler:
                 cron_expression=task.cron_expression,
                 tz_name=_resolve_task_timezone(db, task),
             )
-            if task.next_run is None and task.schedule == "once":
+            if task.next_run is None and schedule_can_end(task.schedule):
                 task.status = TASK_STATUS_COMPLETED
         else:
             task.next_run = None

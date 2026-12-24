@@ -5,6 +5,7 @@ import { loadDocument } from '../documentFlows.js';
 import { syncHighlighting } from '../editor/sourceEditor.js';
 import { resetEmailStreamState } from './emailBody.js';
 import { _wireEmailRichbody } from '../richEditor/richBodyWiring.js';
+import { unbindVisualSurface } from '../richEditor/markdownVisualSync.js';
 import { API_BASE, activeDocId, docs } from "../../application/documentState.js";
 
 import { _escHtml } from "../../domain/documentKinds.js";
@@ -268,6 +269,7 @@ export function _showEmailFields(doc, { applyLocalDraft = true, forceHeaderField
       if (textarea) textarea.style.display = 'none';
       _rich.style.display = '';
       resetEmailStreamState(fields.body || '');
+      unbindVisualSurface(_rich);
       _rich.innerHTML = _emailBodyToHtml(fields.body);
       _wireEmailRichbody(_rich);
       const openedDocId = activeDocId;

@@ -162,6 +162,11 @@ pane.innerHTML = `
       <div id="doc-find-bar" class="doc-find-bar" style="display:none">
         <div class="doc-find-row">
           <input id="doc-find-input" class="doc-find-input" type="text" placeholder="Find..." autocomplete="off" />
+          <span class="doc-find-opts" role="group" aria-label="Search options">
+            <button type="button" id="doc-find-case" class="doc-find-nav doc-find-opt" title="Match case (Alt+C)" aria-label="Match case" aria-pressed="false"><span aria-hidden="true">Aa</span></button>
+            <button type="button" id="doc-find-word" class="doc-find-nav doc-find-opt" title="Whole word (Alt+W)" aria-label="Whole word" aria-pressed="false"><svg width="14" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 16v3h18v-3"/><path d="M7 14 9.5 6 12 14"/><path d="M8 11h3"/><path d="M15 6v8"/><path d="M15 10.5c0-1.5 1-2.5 2.3-2.5S19.5 9 19.5 11s-1 3-2.2 3S15 13 15 11.5"/></svg></button>
+            <button type="button" id="doc-find-regex" class="doc-find-nav doc-find-opt" title="Regular expression (Alt+R)" aria-label="Regular expression" aria-pressed="false"><span aria-hidden="true">.*</span></button>
+          </span>
           <span id="doc-find-count" class="doc-find-count" aria-live="polite"></span>
           <button type="button" id="doc-find-prev" class="doc-find-nav" title="Previous match" aria-label="Previous match">&uarr;</button>
           <button type="button" id="doc-find-next" class="doc-find-nav" title="Next match" aria-label="Next match">&darr;</button>

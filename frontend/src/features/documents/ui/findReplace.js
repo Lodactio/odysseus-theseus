@@ -4,6 +4,12 @@
  * Extracted from document.js for modularity and high performance.
  */
 
+import { findLiteralMatches, findTextMatches, replaceAllMatches, replacementFor } from '/static/js/shared/domain/textSearch.js';
+import { findOptionsFrom } from '/static/js/shared/domain/editorSettings.js';
+import { readEditorSettings, writeEditorSettings } from '/static/js/shared/platform/editorSettingsStore.js';
+import { codeMirrorFor, isEditorFocused } from '/static/js/shared/ui/codeMirrorTextarea.js';
+import { visualSurfaceFor } from './richEditor/visualSurface/registry.js';
+
 // In-document find (Ctrl+F) state
 let _findMatches = [];
 let _findMatchRanges = [];
@@ -64,70 +70,53 @@ function _replaceRange(ta, from, to, text) {
   }
 }
 
-// Case-insensitive literal search reporting [start, end) offsets in the
-// ORIGINAL string. Lowercasing can change length ('İ' becomes 'i' plus a
-// combining dot, two code units), so offsets found in a lowercased copy
-// cannot be applied to the original text directly. Like CodeMirror's
-// SearchCursor (MIT), fold case per character and keep a map from each
-// folded code unit back to the original character that produced it.
-const _NON_ASCII = /[^\x00-\x7f]/;
-
-function _foldWithMap(s) {
-  // owner[j] / ownerEnd[j]: original [start, end) of the character that
-  // produced folded code unit j.
-  const chunks = [];
-  const owner = [];
-  const ownerEnd = [];
-  for (let i = 0; i < s.length;) {
-    const cp = s.codePointAt(i);
-    const width = cp > 0xffff ? 2 : 1;
-    const folded = s.slice(i, i + width).toLowerCase();
-    chunks.push(folded);
-    for (let k = 0; k < folded.length; k++) {
-      owner.push(i);
-      ownerEnd.push(i + width);
-    }
-    i += width;
-  }
-  return { folded: chunks.join(''), owner, ownerEnd };
-}
-
-function _foldCase(s) {
-  return _NON_ASCII.test(s) ? _foldWithMap(s).folded : s.toLowerCase();
-}
-
+// Case-insensitive literal search (the historic behaviour) now lives in
+// shared/domain/textSearch.js, next to the case / whole-word / regex options.
 export function _findLiteralMatches(text, query) {
-  const matches = [];
-  if (!text || !query) return matches;
-  const needle = _foldCase(query);
-  const len = needle.length;
-  if (!len) return matches;
-  if (!_NON_ASCII.test(text)) {
-    // ASCII text folds one code unit to one code unit: offsets line up.
-    const hay = text.toLowerCase();
-    for (let hit = hay.indexOf(needle); hit >= 0; hit = hay.indexOf(needle, hit + len)) {
-      matches.push([hit, hit + len]);
-    }
-    return matches;
+  return findLiteralMatches(text, query);
+}
+
+/** The find bar's current options (Match case, Whole word, Regular expression). */
+export function _findOptions() {
+  return findOptionsFrom(readEditorSettings());
+}
+
+function _matches(text, query) {
+  return findTextMatches(text, query, _findOptions());
+}
+
+/** The CodeMirror bridge drawing the source editor, when it is live. */
+function _liveBridge(ta) {
+  const bridge = codeMirrorFor(ta);
+  return bridge && !bridge.suspended && !bridge.host.hidden ? bridge : null;
+}
+
+function _showFindError(error) {
+  const inp = document.getElementById('doc-find-input');
+  const cnt = document.getElementById('doc-find-count');
+  if (inp) {
+    if (error) inp.setAttribute('aria-invalid', 'true');
+    else inp.removeAttribute('aria-invalid');
+    inp.title = error ? `Invalid regular expression: ${error}` : '';
   }
-  const { folded, owner, ownerEnd } = _foldWithMap(text);
-  let from = 0;
-  while (from <= folded.length - len) {
-    const hit = folded.indexOf(needle, from);
-    if (hit < 0) break;
-    const last = hit + len - 1;
-    // Only accept matches that cover whole original characters, so a
-    // replacement never splits a character's folded expansion.
-    const alignedStart = hit === 0 || owner[hit - 1] !== owner[hit];
-    const alignedEnd = last + 1 === folded.length || owner[last + 1] !== owner[last];
-    if (alignedStart && alignedEnd) {
-      matches.push([owner[hit], ownerEnd[last]]);
-      from = hit + len;
-    } else {
-      from = hit + 1;
-    }
+  if (error && cnt) cnt.textContent = 'Invalid regex';
+}
+
+const _FIND_OPTION_BUTTONS = [
+  ['doc-find-case', 'findCaseSensitive'],
+  ['doc-find-word', 'findWholeWord'],
+  ['doc-find-regex', 'findRegexp'],
+];
+
+export function _syncFindOptionButtons() {
+  const settings = readEditorSettings();
+  for (const [id, key] of _FIND_OPTION_BUTTONS) {
+    const button = document.getElementById(id);
+    if (!button) continue;
+    const on = !!settings[key];
+    button.setAttribute('aria-pressed', on ? 'true' : 'false');
+    button.classList.toggle('is-active', on);
   }
-  return matches;
 }
 
 export function _clearRichFindHighlights() {
@@ -173,13 +162,16 @@ export function _buildRichFindRanges(rich, query) {
   if (!query || !fullText) return [];
 
   const ranges = [];
-  for (const [hit, end] of _findLiteralMatches(fullText, query)) {
+  const { matches } = _matches(fullText, query);
+  for (const [hit, end] of matches) {
     const startPart = nodes.find(part => hit >= part.start && hit < part.end);
     const endPart = nodes.find(part => end > part.start && end <= part.end);
     if (startPart && endPart) {
       const range = document.createRange();
       range.setStart(startPart.node, hit - startPart.start);
       range.setEnd(endPart.node, end - endPart.start);
+      range.findText = fullText;
+      range.findMatch = [hit, end];
       ranges.push(range);
     }
   }
@@ -250,11 +242,12 @@ export function _openFindBar(showReplace = false) {
     let selectedText = '';
     if (rich && selection?.rangeCount && rich.contains(selection.getRangeAt(0).commonAncestorContainer)) {
       selectedText = selection.toString();
-    } else if (ta && document.activeElement === ta) {
+    } else if (ta && isEditorFocused(ta)) {
       selectedText = ta.value.slice(ta.selectionStart, ta.selectionEnd);
     }
     selectedText = selectedText.replace(/\s+/g, ' ').trim();
-    if (selectedText && selectedText.length <= 120) inp.value = selectedText;
+    if (selectedText && selectedText.length <= 120 && !_findOptions().regexp) inp.value = selectedText;
+    _syncFindOptionButtons();
     inp.focus();
     inp.select();
     if (inp.value) _doFind('first', false);
@@ -279,6 +272,8 @@ export function _closeFindBar() {
     applyFindMarks(codeEl);
   }
   renderFindRects([], -1);
+  _liveBridge(_getTextarea())?.setFindMatches([]);
+  _showFindError(null);
   const rich = _emailRichbodyActive();
   if (rich) rich.focus();
   else {
@@ -302,6 +297,11 @@ export function _replaceAllLiteral(text, query, replacement) {
   return { text: parts.join(''), count };
 }
 
+/** Replace every match using the find bar's current options. */
+export function _replaceAllWithOptions(text, query, replacement, options = _findOptions()) {
+  return replaceAllMatches(text, query, replacement, options);
+}
+
 export function _replaceFindCurrent() {
   const query = document.getElementById('doc-find-input')?.value || '';
   const replacementInput = document.getElementById('doc-replace-input');
@@ -313,19 +313,22 @@ export function _replaceFindCurrent() {
     if (!ranges.length) { _doFind('refresh', false); return; }
     const index = Math.max(0, Math.min(_findIdx, ranges.length - 1));
     const range = ranges[index];
+    const text = replacementFor(range.findText, range.findMatch, query, replacementInput.value, _findOptions());
     _clearRichFindHighlights();
     const selection = window.getSelection();
     selection.removeAllRanges();
     selection.addRange(range);
     rich.focus();
-    document.execCommand('insertText', false, replacementInput.value);
+    const surface = visualSurfaceFor(rich);
+    if (surface) surface.replaceRanges([{ range, text }]);
+    else document.execCommand('insertText', false, text);
     _syncEmailRichbody(rich);
     _scheduleEmailRichbodySave();
   } else if (ta) {
     if (!_findMatchRanges.length || _findIdx < 0) _doFind('first', false);
     const match = _findMatchRanges[_findIdx];
     if (match == null) return;
-    _replaceRange(ta, match[0], match[1], replacementInput.value);
+    _replaceRange(ta, match[0], match[1], replacementFor(ta.value, match, query, replacementInput.value, _findOptions()));
   }
   _doFind('refresh', false);
   replacementInput.focus();
@@ -351,16 +354,20 @@ export function _replaceFindAll() {
       // block's formatting (for example a heading) into every following block;
       // per-match insertion keeps every block intact and stays on the native
       // undo stack (one step per replacement).
-      ranges.toReversed().forEach(range => {
+      const options = _findOptions();
+      const texts = ranges.map(range => replacementFor(range.findText, range.findMatch, query, replacement, options));
+      const surface = visualSurfaceFor(rich);
+      if (surface) surface.replaceRanges(ranges.map((range, index) => ({ range, text: texts[index] })));
+      else ranges.toReversed().forEach((range, reverseIndex) => {
         selection.removeAllRanges();
         selection.addRange(range);
-        document.execCommand('insertText', false, replacement);
+        document.execCommand('insertText', false, texts[texts.length - 1 - reverseIndex]);
       });
       _syncEmailRichbody(rich);
       _scheduleEmailRichbodySave();
     }
   } else if (ta) {
-    const result = _replaceAllLiteral(ta.value, query, replacement);
+    const result = _replaceAllWithOptions(ta.value, query, replacement);
     count = result.count;
     if (count) _replaceRange(ta, 0, ta.value.length, result.text);
   }
@@ -378,9 +385,12 @@ export function _doFind(dir, focusTextarea) {
   const codeEl = _getCodeEl();
   const rich = _emailRichbodyActive();
   const ta = _getTextarea();
+  const bridge = _liveBridge(ta);
+  _showFindError(null);
   if (!q) {
     _findMatches = []; _findMatchRanges = []; _findMatchQuery = ''; _findIdx = -1;
     _clearRichFindHighlights();
+    bridge?.setFindMatches([]);
     if (cnt) cnt.textContent = '';
     if (codeEl) { delete codeEl.dataset.findQuery; delete codeEl.dataset.findCurrent; applyFindMarks(codeEl); }
     renderFindRects([], -1);
@@ -410,13 +420,15 @@ export function _doFind(dir, focusTextarea) {
   }
   if (!ta) return;
   const text = ta.value;
-  const textMatches = _findLiteralMatches(text, q);
+  const { matches: textMatches, error } = _matches(text, q);
   _findMatches = textMatches.map(([start]) => start);
   if (_findMatches.length === 0) {
     _findMatchRanges = [];
     _findMatchQuery = q;
     _findIdx = -1;
     if (cnt) cnt.textContent = '0 results';
+    _showFindError(error);
+    if (bridge) { bridge.setFindMatches([]); return; }
     if (codeEl) { codeEl.dataset.findQuery = q; delete codeEl.dataset.findCurrent; applyFindMarks(codeEl); }
     renderFindRects([], -1);
     return;
@@ -432,6 +444,14 @@ export function _doFind(dir, focusTextarea) {
   }
   if (cnt) cnt.textContent = `${_findIdx + 1} / ${_findMatches.length}`;
   const [matchPos, matchEnd] = textMatches[_findIdx];
+  if (bridge) {
+    _findMatchQuery = q;
+    _findMatchRanges = textMatches;
+    bridge.revealRange(matchPos, matchEnd);
+    bridge.setFindMatches(textMatches, _findIdx);
+    if (focusTextarea) bridge.focus();
+    return;
+  }
   ta.setSelectionRange(matchPos, matchEnd);
   const linesBefore = text.slice(0, matchPos).split('\n').length;
   const lineH = parseFloat(getComputedStyle(ta).lineHeight) || 18;
@@ -468,7 +488,7 @@ export function applyFindMarks(codeEl) {
   while ((n = walker.nextNode())) nodes.push(n);
   for (const node of nodes) {
     const val = node.nodeValue || '';
-    const hits = _findLiteralMatches(val, q);
+    const { matches: hits } = _matches(val, q);
     if (!hits.length) continue;
     const frag = document.createDocumentFragment();
     let i = 0;
@@ -509,7 +529,7 @@ export function renderFindRects(matches, currentIdx) {
     const existingMirror = document.getElementById('doc-find-rect-mirror');
     if (existingMirror) existingMirror._findCache = null;
   };
-  if (!matches || matches.length === 0) {
+  if (!matches || matches.length === 0 || _liveBridge(_getTextarea())) {
     clearExistingRects();
     return;
   }
@@ -669,9 +689,10 @@ export function onFindTextareaScroll() {
   if (_findMatches && _findMatches.length) {
     const _q = document.getElementById('doc-find-input')?.value || '';
     if (!_q) return;
+    if (_liveBridge(_getTextarea())) return;
     if (_findMatchQuery !== _q || _findMatchRanges.length !== _findMatches.length) {
       _findMatchQuery = _q;
-      _findMatchRanges = _findMatches.map(s => [s, s + _q.length]);
+      _findMatchRanges = _matches(_getTextarea()?.value || '', _q).matches;
     }
     renderFindRects(_findMatchRanges, _findIdx);
   }
@@ -719,16 +740,34 @@ export function initFindReplace(options = {}) {
     const row = document.getElementById('doc-replace-row');
     _setReplaceVisible(Boolean(row?.hidden), Boolean(row?.hidden));
   });
+  for (const [id, key] of _FIND_OPTION_BUTTONS) {
+    document.getElementById(id)?.addEventListener('click', () => {
+      writeEditorSettings({ [key]: !readEditorSettings()[key] });
+      _syncFindOptionButtons();
+      _doFind('refresh', false);
+    });
+  }
+  _syncFindOptionButtons();
   document.getElementById('doc-replace-current')?.addEventListener('click', _replaceFindCurrent);
   document.getElementById('doc-replace-all')?.addEventListener('click', _replaceFindAll);
   document.getElementById('doc-find-input')?.addEventListener('input', () => _doFind('first', false));
+  const optionShortcut = (e) => {
+    if (!e.altKey || e.ctrlKey || e.metaKey) return false;
+    const key = { KeyC: 'doc-find-case', KeyW: 'doc-find-word', KeyR: 'doc-find-regex' }[e.code];
+    if (!key) return false;
+    e.preventDefault();
+    document.getElementById(key)?.click();
+    return true;
+  };
   document.getElementById('doc-find-input')?.addEventListener('keydown', (e) => {
     if (e.isComposing || e.keyCode === 229) return;
+    if (optionShortcut(e)) return;
     if (e.key === 'Escape') { e.preventDefault(); _closeFindBar(); }
     else if (e.key === 'Enter') { e.preventDefault(); _doFind(e.shiftKey ? 'prev' : 'next', false); }
   });
   document.getElementById('doc-replace-input')?.addEventListener('keydown', (e) => {
     if (e.isComposing || e.keyCode === 229) return;
+    if (optionShortcut(e)) return;
     if (e.key === 'Escape') { e.preventDefault(); _closeFindBar(); }
     else if (e.key === 'Enter') { e.preventDefault(); e.shiftKey ? _replaceFindAll() : _replaceFindCurrent(); }
   });

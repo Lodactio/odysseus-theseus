@@ -1139,6 +1139,566 @@
       ],
       "notice": "licenses/PapaParse-MIT-LICENSE.txt",
       "notice_sha256": "99aa68e4b42758b09828a46515f70369e5463458ab7a990189f641af2b8d9b4e"
+    },
+    {
+      "action_id": "THESEUS-EDITOR-CODEMIRROR",
+      "identity": "CodeMirror 6 editor bundle (locally built ESM from official npm packages)",
+      "version": "6.44.3",
+      "identity_proof": "Rebuilt byte-for-byte by `node scripts/build_editor_bundles.mjs --check` from the package-lock.json versions below (esbuild 0.28.2, ESM, minified, code-split).",
+      "upstream_urls": [
+        "https://registry.npmjs.org/@codemirror/autocomplete/-/autocomplete-6.20.4.tgz",
+        "https://registry.npmjs.org/@codemirror/commands/-/commands-6.11.2.tgz",
+        "https://registry.npmjs.org/@codemirror/lang-cpp/-/lang-cpp-6.0.3.tgz",
+        "https://registry.npmjs.org/@codemirror/lang-css/-/lang-css-6.3.1.tgz",
+        "https://registry.npmjs.org/@codemirror/lang-go/-/lang-go-6.0.1.tgz",
+        "https://registry.npmjs.org/@codemirror/lang-html/-/lang-html-6.4.12.tgz",
+        "https://registry.npmjs.org/@codemirror/lang-java/-/lang-java-6.0.3.tgz",
+        "https://registry.npmjs.org/@codemirror/lang-javascript/-/lang-javascript-6.2.5.tgz",
+        "https://registry.npmjs.org/@codemirror/lang-json/-/lang-json-6.0.2.tgz",
+        "https://registry.npmjs.org/@codemirror/lang-markdown/-/lang-markdown-6.5.3.tgz",
+        "https://registry.npmjs.org/@codemirror/lang-php/-/lang-php-6.0.2.tgz",
+        "https://registry.npmjs.org/@codemirror/lang-python/-/lang-python-6.2.1.tgz",
+        "https://registry.npmjs.org/@codemirror/lang-rust/-/lang-rust-6.0.2.tgz",
+        "https://registry.npmjs.org/@codemirror/lang-sql/-/lang-sql-6.10.0.tgz",
+        "https://registry.npmjs.org/@codemirror/lang-xml/-/lang-xml-6.1.0.tgz",
+        "https://registry.npmjs.org/@codemirror/lang-yaml/-/lang-yaml-6.1.4.tgz",
+        "https://registry.npmjs.org/@codemirror/language/-/language-6.13.1.tgz",
+        "https://registry.npmjs.org/@codemirror/legacy-modes/-/legacy-modes-6.5.5.tgz",
+        "https://registry.npmjs.org/@codemirror/merge/-/merge-6.13.0.tgz",
+        "https://registry.npmjs.org/@codemirror/search/-/search-6.7.3.tgz",
+        "https://registry.npmjs.org/@codemirror/state/-/state-6.7.6.tgz",
+        "https://registry.npmjs.org/@codemirror/streamparser/-/streamparser-6.0.0.tgz",
+        "https://registry.npmjs.org/@codemirror/view/-/view-6.44.3.tgz",
+        "https://registry.npmjs.org/@lezer/common/-/common-1.5.7.tgz",
+        "https://registry.npmjs.org/@lezer/cpp/-/cpp-1.1.6.tgz",
+        "https://registry.npmjs.org/@lezer/css/-/css-1.3.9.tgz",
+        "https://registry.npmjs.org/@lezer/go/-/go-1.0.3.tgz",
+        "https://registry.npmjs.org/@lezer/highlight/-/highlight-1.2.5.tgz",
+        "https://registry.npmjs.org/@lezer/html/-/html-1.3.14.tgz",
+        "https://registry.npmjs.org/@lezer/java/-/java-1.2.4.tgz",
+        "https://registry.npmjs.org/@lezer/javascript/-/javascript-1.5.8.tgz",
+        "https://registry.npmjs.org/@lezer/json/-/json-1.0.3.tgz",
+        "https://registry.npmjs.org/@lezer/lr/-/lr-1.4.14.tgz",
+        "https://registry.npmjs.org/@lezer/markdown/-/markdown-1.8.3.tgz",
+        "https://registry.npmjs.org/@lezer/php/-/php-1.0.6.tgz",
+        "https://registry.npmjs.org/@lezer/python/-/python-1.1.22.tgz",
+        "https://registry.npmjs.org/@lezer/rust/-/rust-1.0.3.tgz",
+        "https://registry.npmjs.org/@lezer/xml/-/xml-1.0.7.tgz",
+        "https://registry.npmjs.org/@lezer/yaml/-/yaml-1.1.0.tgz",
+        "https://registry.npmjs.org/@marijn/find-cluster-break/-/find-cluster-break-1.0.4.tgz",
+        "https://registry.npmjs.org/crelt/-/crelt-1.0.7.tgz",
+        "https://registry.npmjs.org/style-mod/-/style-mod-4.1.5.tgz",
+        "https://registry.npmjs.org/w3c-keyname/-/w3c-keyname-2.2.8.tgz"
+      ],
+      "license_basis": "Every bundled package declares MIT; their exact LICENSE texts are concatenated in licenses/CodeMirror-NOTICES.txt.",
+      "bundled_components": "@codemirror/autocomplete@6.20.4, @codemirror/commands@6.11.2, @codemirror/lang-cpp@6.0.3, @codemirror/lang-css@6.3.1, @codemirror/lang-go@6.0.1, @codemirror/lang-html@6.4.12, @codemirror/lang-java@6.0.3, @codemirror/lang-javascript@6.2.5, @codemirror/lang-json@6.0.2, @codemirror/lang-markdown@6.5.3, @codemirror/lang-php@6.0.2, @codemirror/lang-python@6.2.1, @codemirror/lang-rust@6.0.2, @codemirror/lang-sql@6.10.0, @codemirror/lang-xml@6.1.0, @codemirror/lang-yaml@6.1.4, @codemirror/language@6.13.1, @codemirror/legacy-modes@6.5.5, @codemirror/merge@6.13.0, @codemirror/search@6.7.3, @codemirror/state@6.7.6, @codemirror/streamparser@6.0.0, @codemirror/view@6.44.3, @lezer/common@1.5.7, @lezer/cpp@1.1.6, @lezer/css@1.3.9, @lezer/go@1.0.3, @lezer/highlight@1.2.5, @lezer/html@1.3.14, @lezer/java@1.2.4, @lezer/javascript@1.5.8, @lezer/json@1.0.3, @lezer/lr@1.4.14, @lezer/markdown@1.8.3, @lezer/php@1.0.6, @lezer/python@1.1.22, @lezer/rust@1.0.3, @lezer/xml@1.0.7, @lezer/yaml@1.1.0, @marijn/find-cluster-break@1.0.4, crelt@1.0.7, style-mod@4.1.5, w3c-keyname@2.2.8",
+      "artifacts": [
+        {
+          "path": "static/lib/codemirror/chunks/chunk-5IGQVFAO.js",
+          "sha256": "115ec830575e2e2601fa1be99a64d9bdcd9f846c16dc7238712eb09e2c439560",
+          "size_bytes": 28653
+        },
+        {
+          "path": "static/lib/codemirror/chunks/chunk-7C36DPMM.js",
+          "sha256": "fff38e59fda1308e7e1fb949297678847c9227efe58e4602f2e67c9c8b001dc4",
+          "size_bytes": 8551
+        },
+        {
+          "path": "static/lib/codemirror/chunks/chunk-DFPCLVLA.js",
+          "sha256": "6e4a60b39736d9f0ce5e581d1f9c2a30dba91e23c3d4364e2983e2acda702930",
+          "size_bytes": 28162
+        },
+        {
+          "path": "static/lib/codemirror/chunks/chunk-E4NPG6VP.js",
+          "sha256": "aad132a89797d5586d5839d75c11211ee1d711555f615fc81f243d68ec96848f",
+          "size_bytes": 336633
+        },
+        {
+          "path": "static/lib/codemirror/chunks/chunk-O7V2DB32.js",
+          "sha256": "aa3f96059b9347ff13bd11721b9e640a34c83adc23652b24c58d774be3975346",
+          "size_bytes": 86917
+        },
+        {
+          "path": "static/lib/codemirror/chunks/clike-OWQBSOGL.js",
+          "sha256": "1db627e00c872aed122f4990f5257f738ed13bcc70d2c1c6da9478a353109de2",
+          "size_bytes": 22304
+        },
+        {
+          "path": "static/lib/codemirror/chunks/dist-AWTRYIGF.js",
+          "sha256": "6a55b995a6760380eb4ea8c3f07bcc58beec2c4ba33754fcc3ee4f5b9d4576f5",
+          "size_bytes": 267
+        },
+        {
+          "path": "static/lib/codemirror/chunks/dist-EURDA2I5.js",
+          "sha256": "406d2685075b0e11dd3822fc029d2432bbe03262809c495aae886a14d128e519",
+          "size_bytes": 52898
+        },
+        {
+          "path": "static/lib/codemirror/chunks/dist-G7MRU4XS.js",
+          "sha256": "558612a4f92db577468106c22e94f88b00886c2584b3648b225d2d159ae797e4",
+          "size_bytes": 44581
+        },
+        {
+          "path": "static/lib/codemirror/chunks/dist-GYTNWYOZ.js",
+          "sha256": "5b1cb29baf271ce12c1287d04de8306acafac48042397ae1ed07cd6382b8a184",
+          "size_bytes": 2395
+        },
+        {
+          "path": "static/lib/codemirror/chunks/dist-HWEWQ2E4.js",
+          "sha256": "5546a24f13e2c035f7a08a681a756eea13dc75a3a87d54451f97c83518b61f7f",
+          "size_bytes": 31213
+        },
+        {
+          "path": "static/lib/codemirror/chunks/dist-IVRDOHSD.js",
+          "sha256": "d1e963257740eaa4aa69084295a8b7200c236aa320ad244cdce0cb49e48f13b1",
+          "size_bytes": 14730
+        },
+        {
+          "path": "static/lib/codemirror/chunks/dist-JKVU2PPP.js",
+          "sha256": "28697f7627453636f3c6a3dd91fd423332f9f02ddb33e836010bc9fc835e634c",
+          "size_bytes": 98260
+        },
+        {
+          "path": "static/lib/codemirror/chunks/dist-L56UA2U5.js",
+          "sha256": "296244619d6e93209bd28c260b9338967f83f686da1393e2ed9444b26d592473",
+          "size_bytes": 103896
+        },
+        {
+          "path": "static/lib/codemirror/chunks/dist-MRUCEMXB.js",
+          "sha256": "c5a7be5c88c86e21d5f771dfe90ee0714c42f76cbd845c62ac7d8f40eac22a72",
+          "size_bytes": 363
+        },
+        {
+          "path": "static/lib/codemirror/chunks/dist-Q3YOYLNX.js",
+          "sha256": "897a3929fcd3edb426540deedd66246d6b783dfb2e5608d3fe1f8005f574cc29",
+          "size_bytes": 160
+        },
+        {
+          "path": "static/lib/codemirror/chunks/dist-THFTVPUK.js",
+          "sha256": "a3a0230fe417c815363b6d549f3ec83988c9fb764ea68f2784b46954084570e2",
+          "size_bytes": 83680
+        },
+        {
+          "path": "static/lib/codemirror/chunks/dist-TZFWYNHZ.js",
+          "sha256": "5ea76ccb59490e1a40c6b5058b0a1fd1012dfb53bfe20617b5c71e3ce22d4d83",
+          "size_bytes": 32297
+        },
+        {
+          "path": "static/lib/codemirror/chunks/dist-WY5K567L.js",
+          "sha256": "573c64a83dcc963d97c8a7cb6d3db99cb11659ceac8cb569f6ae32b281da5009",
+          "size_bytes": 13312
+        },
+        {
+          "path": "static/lib/codemirror/chunks/properties-NN644MMA.js",
+          "sha256": "f2264c2812350a6af004c2beb7be779e6c40874652c912cf34e7595f3d15a6f8",
+          "size_bytes": 665
+        },
+        {
+          "path": "static/lib/codemirror/chunks/ruby-T4SPFPNM.js",
+          "sha256": "6b667923f1ec80066c94aa13c1ec82be77f264112f53efd45c518bea988c386f",
+          "size_bytes": 5210
+        },
+        {
+          "path": "static/lib/codemirror/chunks/shell-HUFRKFSJ.js",
+          "sha256": "be07e9940077eb67689c5a287e91a34879711f8836b538027a05da5cd28d91a6",
+          "size_bytes": 2569
+        },
+        {
+          "path": "static/lib/codemirror/chunks/toml-BHMHTIM2.js",
+          "sha256": "72fc16a5b8910272458e0421cc458c272f12690cade22be62a584ed547e7e5cc",
+          "size_bytes": 1136
+        },
+        {
+          "path": "static/lib/codemirror/codemirror.min.js",
+          "sha256": "6304266c3f49b7778e55121ed350c6c57be81f7d090d7cdf17c330afb8fe5c41",
+          "size_bytes": 104831
+        }
+      ],
+      "modified": true,
+      "modification": "Bundled and minified locally from scripts/editor_bundles/codemirror.entry.mjs; no package source is edited.",
+      "source_records": [
+        {
+          "package": "@codemirror/autocomplete",
+          "version": "6.20.4",
+          "url": "https://registry.npmjs.org/@codemirror/autocomplete/-/autocomplete-6.20.4.tgz",
+          "integrity": "sha512-yF8RhOf2SXlg00+qtupzLhrglcas61boqaONiNcbPIebHCpJocpqTBA6dyrtUrQO47hqyTdeob/3XnYilT7TaQ=="
+        },
+        {
+          "package": "@codemirror/commands",
+          "version": "6.11.2",
+          "url": "https://registry.npmjs.org/@codemirror/commands/-/commands-6.11.2.tgz",
+          "integrity": "sha512-NbH6Q9lmcXvf9s5/mMJIwL2Hjl2NEdsN/dDlezGnaFOQgNZ59dT7ndKUf21/PIjJacD/Ti2Ifi4TsBkO6WHvsg=="
+        },
+        {
+          "package": "@codemirror/lang-cpp",
+          "version": "6.0.3",
+          "url": "https://registry.npmjs.org/@codemirror/lang-cpp/-/lang-cpp-6.0.3.tgz",
+          "integrity": "sha512-URM26M3vunFFn9/sm6rzqrBzDgfWuDixp85uTY49wKudToc2jTHUrKIGGKs+QWND+YLofNNZpxcNGRynFJfvgA=="
+        },
+        {
+          "package": "@codemirror/lang-css",
+          "version": "6.3.1",
+          "url": "https://registry.npmjs.org/@codemirror/lang-css/-/lang-css-6.3.1.tgz",
+          "integrity": "sha512-kr5fwBGiGtmz6l0LSJIbno9QrifNMUusivHbnA1H6Dmqy4HZFte3UAICix1VuKo0lMPKQr2rqB+0BkKi/S3Ejg=="
+        },
+        {
+          "package": "@codemirror/lang-go",
+          "version": "6.0.1",
+          "url": "https://registry.npmjs.org/@codemirror/lang-go/-/lang-go-6.0.1.tgz",
+          "integrity": "sha512-7fNvbyNylvqCphW9HD6WFnRpcDjr+KXX/FgqXy5H5ZS0eC5edDljukm/yNgYkwTsgp2busdod50AOTIy6Jikfg=="
+        },
+        {
+          "package": "@codemirror/lang-html",
+          "version": "6.4.12",
+          "url": "https://registry.npmjs.org/@codemirror/lang-html/-/lang-html-6.4.12.tgz",
+          "integrity": "sha512-pw2ReWKUqSkbvh76RAT4NYxiogRu+PWkR2ukAwO9uOgrm8uipkzjtKKtNpyeAQwHOqxEeSvAXZ6vr3AfyB9y/w=="
+        },
+        {
+          "package": "@codemirror/lang-java",
+          "version": "6.0.3",
+          "url": "https://registry.npmjs.org/@codemirror/lang-java/-/lang-java-6.0.3.tgz",
+          "integrity": "sha512-/+/Y132y1aq2p/u09Ddzq7E4DrJ3XKppEgqoltk5mYxq7YnVEkqDEAC/62tPoWSivoMiUkkbVi7RwdnwvCOwGg=="
+        },
+        {
+          "package": "@codemirror/lang-javascript",
+          "version": "6.2.5",
+          "url": "https://registry.npmjs.org/@codemirror/lang-javascript/-/lang-javascript-6.2.5.tgz",
+          "integrity": "sha512-zD4e5mS+50htS7F+TYjBPsiIFGanfVqg4HyUz6WNFikgOPf2BgKlx+TQedI1w6n/IqRBVBbBWmGFdLB/7uxO4A=="
+        },
+        {
+          "package": "@codemirror/lang-json",
+          "version": "6.0.2",
+          "url": "https://registry.npmjs.org/@codemirror/lang-json/-/lang-json-6.0.2.tgz",
+          "integrity": "sha512-x2OtO+AvwEHrEwR0FyyPtfDUiloG3rnVTSZV1W8UteaLL8/MajQd8DpvUb2YVzC+/T18aSDv0H9mu+xw0EStoQ=="
+        },
+        {
+          "package": "@codemirror/lang-markdown",
+          "version": "6.5.3",
+          "url": "https://registry.npmjs.org/@codemirror/lang-markdown/-/lang-markdown-6.5.3.tgz",
+          "integrity": "sha512-gNfFYi5jS6JkWD5kLW3cXB3g2uMYec9wzjYurMLDHeB0P2Ppc/Qe8UtDv7EBR5BzPQbkaW3/50+7qLtS//1Pqw=="
+        },
+        {
+          "package": "@codemirror/lang-php",
+          "version": "6.0.2",
+          "url": "https://registry.npmjs.org/@codemirror/lang-php/-/lang-php-6.0.2.tgz",
+          "integrity": "sha512-ZKy2v1n8Fc8oEXj0Th0PUMXzQJ0AIR6TaZU+PbDHExFwdu+guzOA4jmCHS1Nz4vbFezwD7LyBdDnddSJeScMCA=="
+        },
+        {
+          "package": "@codemirror/lang-python",
+          "version": "6.2.1",
+          "url": "https://registry.npmjs.org/@codemirror/lang-python/-/lang-python-6.2.1.tgz",
+          "integrity": "sha512-IRjC8RUBhn9mGR9ywecNhB51yePWCGgvHfY1lWN/Mrp3cKuHr0isDKia+9HnvhiWNnMpbGhWrkhuWOc09exRyw=="
+        },
+        {
+          "package": "@codemirror/lang-rust",
+          "version": "6.0.2",
+          "url": "https://registry.npmjs.org/@codemirror/lang-rust/-/lang-rust-6.0.2.tgz",
+          "integrity": "sha512-EZaGjCUegtiU7kSMvOfEZpaCReowEf3yNidYu7+vfuGTm9ow4mthAparY5hisJqOHmJowVH3Upu+eJlUji6qqA=="
+        },
+        {
+          "package": "@codemirror/lang-sql",
+          "version": "6.10.0",
+          "url": "https://registry.npmjs.org/@codemirror/lang-sql/-/lang-sql-6.10.0.tgz",
+          "integrity": "sha512-6ayPkEd/yRw0XKBx5uAiToSgGECo/GY2NoJIHXIIQh1EVwLuKoU8BP/qK0qH5NLXAbtJRLuT73hx7P9X34iO4w=="
+        },
+        {
+          "package": "@codemirror/lang-xml",
+          "version": "6.1.0",
+          "url": "https://registry.npmjs.org/@codemirror/lang-xml/-/lang-xml-6.1.0.tgz",
+          "integrity": "sha512-3z0blhicHLfwi2UgkZYRPioSgVTo9PV5GP5ducFH6FaHy0IAJRg+ixj5gTR1gnT/glAIC8xv4w2VL1LoZfs+Jg=="
+        },
+        {
+          "package": "@codemirror/lang-yaml",
+          "version": "6.1.4",
+          "url": "https://registry.npmjs.org/@codemirror/lang-yaml/-/lang-yaml-6.1.4.tgz",
+          "integrity": "sha512-JbApYqMivIa6ZwP8kCqqAU70QVehZqypbf8wpsdFh1GpPjEdJD54plnduHpd4SgsTdrWoTo2xJdCS1BpE6yBxw=="
+        },
+        {
+          "package": "@codemirror/language",
+          "version": "6.13.1",
+          "url": "https://registry.npmjs.org/@codemirror/language/-/language-6.13.1.tgz",
+          "integrity": "sha512-zfvU2r3TyylQLMj/te+5CnQ0rSqZi8B1oTCBbQkagcLW4Xc6imab6qN+pEJhsuNOLaJqiRyBXp9UhWA1DhVvDw=="
+        },
+        {
+          "package": "@codemirror/legacy-modes",
+          "version": "6.5.5",
+          "url": "https://registry.npmjs.org/@codemirror/legacy-modes/-/legacy-modes-6.5.5.tgz",
+          "integrity": "sha512-9ltT214oMb3Y1w5eAZMSigzrjzZnMI2Wa3Feq73rU/i4C56MkwrpfswfQYOr28C5pXr6dWwspNTMyeHXlzWMxg=="
+        },
+        {
+          "package": "@codemirror/merge",
+          "version": "6.13.0",
+          "url": "https://registry.npmjs.org/@codemirror/merge/-/merge-6.13.0.tgz",
+          "integrity": "sha512-JiGYUH7C3o+dDNdc3k8Rcn3aCkczWn3RgonF7n8Psy2S5YRlPFx60NRgcCoO69SVP9lxqDiedqHWt9dNP1dUWw=="
+        },
+        {
+          "package": "@codemirror/search",
+          "version": "6.7.3",
+          "url": "https://registry.npmjs.org/@codemirror/search/-/search-6.7.3.tgz",
+          "integrity": "sha512-pD3bONMUhzkg4+cTpk3mkh3UAveJbZ5fhqPlRhYsP7mgBPEGhyy+8aUvy7Nggsc8MlZMkS1SKGzC7iFGh4YkUw=="
+        },
+        {
+          "package": "@codemirror/state",
+          "version": "6.7.6",
+          "url": "https://registry.npmjs.org/@codemirror/state/-/state-6.7.6.tgz",
+          "integrity": "sha512-kAz+AncRtKuIknedxT1bq4XwXv4UowhbkHU1myPrtVb/jZtImWuV5BXzv5vK6i3kYACsdiZiQKFQQ5Mq7elW8w=="
+        },
+        {
+          "package": "@codemirror/streamparser",
+          "version": "6.0.0",
+          "url": "https://registry.npmjs.org/@codemirror/streamparser/-/streamparser-6.0.0.tgz",
+          "integrity": "sha512-JTFPF6xrfjt0mnfGPgzcLiMwYmvIyNaoizp8BYzv8FE8KrT6GBGDZ190rtt+O7Wke3gG/MFHyiY9YGNeimof4w=="
+        },
+        {
+          "package": "@codemirror/view",
+          "version": "6.44.3",
+          "url": "https://registry.npmjs.org/@codemirror/view/-/view-6.44.3.tgz",
+          "integrity": "sha512-mPhbIjcKO7ZM87ewSWnpQzatJgteDP9MQ8SFUtn0rluXiCPPot18Cu1PNlcrg+Ckt0+1uO2L0/2HqTC0eboi+g=="
+        },
+        {
+          "package": "@lezer/common",
+          "version": "1.5.7",
+          "url": "https://registry.npmjs.org/@lezer/common/-/common-1.5.7.tgz",
+          "integrity": "sha512-3+3PN+M/3xSjrlQz8/wBPOl+JYGJ+G37ZszHfnhphFwj41qPUPxsz4WEic3ZyVpL23rX1qefaGqz0lA7jGUqwg=="
+        },
+        {
+          "package": "@lezer/cpp",
+          "version": "1.1.6",
+          "url": "https://registry.npmjs.org/@lezer/cpp/-/cpp-1.1.6.tgz",
+          "integrity": "sha512-vh9gWWJOXFVY8HBHK3Twzq8MgwG2iN4GSyzBP9sCGTe37P15x2R14VaBQk0VA0ezTRN1KHYBBsHhvpGZ2Xy/pA=="
+        },
+        {
+          "package": "@lezer/css",
+          "version": "1.3.9",
+          "url": "https://registry.npmjs.org/@lezer/css/-/css-1.3.9.tgz",
+          "integrity": "sha512-ZmzgvTOBdJWGIsY/ItAfN7UW8DV802oZG+jeG6E508SwEzz5YhuAajptpWPICvIyqYAD2+VjMdOS40GgGkyEOQ=="
+        },
+        {
+          "package": "@lezer/go",
+          "version": "1.0.3",
+          "url": "https://registry.npmjs.org/@lezer/go/-/go-1.0.3.tgz",
+          "integrity": "sha512-7AyEJnfruE+WE1oqnU7EmQai9i1IjcdjfZpC3dX3pjJ1N5oLG6kqp7wk2phsdt3TRFmLPl97mdYXq+DGYl2IVg=="
+        },
+        {
+          "package": "@lezer/highlight",
+          "version": "1.2.5",
+          "url": "https://registry.npmjs.org/@lezer/highlight/-/highlight-1.2.5.tgz",
+          "integrity": "sha512-O1GMVKgtf5YspFaRzpmqkVgMtIk2HG9uMAbH6wdAIdNh3TVzCsch/+cRi+6l2//UGDKe6NB9BW3cvuR5ezMQ0w=="
+        },
+        {
+          "package": "@lezer/html",
+          "version": "1.3.14",
+          "url": "https://registry.npmjs.org/@lezer/html/-/html-1.3.14.tgz",
+          "integrity": "sha512-eX9cwtLgt4q+C+M0ILnAf83PWkoF4OWijkk7sJmmnHhG/hZNKi4CHS1Fsk2xrvL3LkpaBokNuK7awwyL/Hc6kA=="
+        },
+        {
+          "package": "@lezer/java",
+          "version": "1.2.4",
+          "url": "https://registry.npmjs.org/@lezer/java/-/java-1.2.4.tgz",
+          "integrity": "sha512-fzq1gtpgUQG6s+VxTUexrGPyJqCC2zFF348P6NsvUH2p16IB7VpZAll4zRoYzjQR1Paf+HZQwYxYcs71Pdj3bg=="
+        },
+        {
+          "package": "@lezer/javascript",
+          "version": "1.5.8",
+          "url": "https://registry.npmjs.org/@lezer/javascript/-/javascript-1.5.8.tgz",
+          "integrity": "sha512-iUlrcmNPQNI4oK+a4dQsuswiLrXcUqXH2lWuVSxaRsLyWkQC/sla2qKwQQeiEL/lMDTwGNinQUQwRCvEjkiO8A=="
+        },
+        {
+          "package": "@lezer/json",
+          "version": "1.0.3",
+          "url": "https://registry.npmjs.org/@lezer/json/-/json-1.0.3.tgz",
+          "integrity": "sha512-BP9KzdF9Y35PDpv04r0VeSTKDeox5vVr3efE7eBbx3r4s3oNLfunchejZhjArmeieBH+nVOpgIiBJpEAv8ilqQ=="
+        },
+        {
+          "package": "@lezer/lr",
+          "version": "1.4.14",
+          "url": "https://registry.npmjs.org/@lezer/lr/-/lr-1.4.14.tgz",
+          "integrity": "sha512-f1RBJ41YrcpBXZZyQ29T47mF0QiMlkyPzmAfjejqBIl4pbtsF2lXMVcxI6KR4JjDvT4Jn3Jl2KlQECP74L8r3Q=="
+        },
+        {
+          "package": "@lezer/markdown",
+          "version": "1.8.3",
+          "url": "https://registry.npmjs.org/@lezer/markdown/-/markdown-1.8.3.tgz",
+          "integrity": "sha512-rI5BN6IpWmigtUPwvWvFck8/nptMhyYshEKCnyponMu8B+lBlt1d9rMbwHm4ejS+wd1fwd6P7hgAWZirfZ1lYg=="
+        },
+        {
+          "package": "@lezer/php",
+          "version": "1.0.6",
+          "url": "https://registry.npmjs.org/@lezer/php/-/php-1.0.6.tgz",
+          "integrity": "sha512-QJ2xNXPmsm/Z3IpThq8fnJrEIVpxhsIoj6GZBW0JYEd/l9zxpJZW216X4fzqQY4vgpdGIumypvI4uQjd4tnYtw=="
+        },
+        {
+          "package": "@lezer/python",
+          "version": "1.1.22",
+          "url": "https://registry.npmjs.org/@lezer/python/-/python-1.1.22.tgz",
+          "integrity": "sha512-GWrnkZE2KAHPIcuMXiWlYsqR8yMj/1Nb2zQCeA4KpdmQWoJLPnXAVHRL2sZlJVCsgEfgAuyQF/n2hVmPyn7zEw=="
+        },
+        {
+          "package": "@lezer/rust",
+          "version": "1.0.3",
+          "url": "https://registry.npmjs.org/@lezer/rust/-/rust-1.0.3.tgz",
+          "integrity": "sha512-XxErOjZzQ7yJt1agUT4fu9qQvESZ3acgoxpPaPTPOiUx+duCjaVAtZGFIgphkHxlN05djdVAIOy/wItShMEjqQ=="
+        },
+        {
+          "package": "@lezer/xml",
+          "version": "1.0.7",
+          "url": "https://registry.npmjs.org/@lezer/xml/-/xml-1.0.7.tgz",
+          "integrity": "sha512-hsbTCF0KaRBCdr51nZckW0LWyuv5tD9gvW1wHYHfesCsp7OCR7Y48Vs+tAKW8E2fKU+LcCBoI9eziZkLwOH72w=="
+        },
+        {
+          "package": "@lezer/yaml",
+          "version": "1.1.0",
+          "url": "https://registry.npmjs.org/@lezer/yaml/-/yaml-1.1.0.tgz",
+          "integrity": "sha512-BQYEPmT/2aOJM5mJ0dwDmGp33CyQb9XBAEh389zSnsvO/4WgPx1HGNqz5ZwP8hYkZaDNf757XyHIjAf2gUu49w=="
+        },
+        {
+          "package": "@marijn/find-cluster-break",
+          "version": "1.0.4",
+          "url": "https://registry.npmjs.org/@marijn/find-cluster-break/-/find-cluster-break-1.0.4.tgz",
+          "integrity": "sha512-Wy0V7+SGUjnF9/TkiM1hKVDPj7jKXduPNboMVtHTA8dySMURWqfg/JZ9E2Sq8JgSJmkl7k7Qe9FLeMSrSraWmQ=="
+        },
+        {
+          "package": "crelt",
+          "version": "1.0.7",
+          "url": "https://registry.npmjs.org/crelt/-/crelt-1.0.7.tgz",
+          "integrity": "sha512-aK6BbWfhf4U/wCcLHKPJl/xa6VkVstRaPywWtMKGwuOLc/wZTyQYuoxgvZnNsBvv7Kg3YTBQYYBCggcviQczuA=="
+        },
+        {
+          "package": "style-mod",
+          "version": "4.1.5",
+          "url": "https://registry.npmjs.org/style-mod/-/style-mod-4.1.5.tgz",
+          "integrity": "sha512-WQ2llCZa9sZSkJA+aOwpg5DkfbAXFKGh//t3MRTBeruFiSBC+GXUmbBzrw3bXyboCWAbtCW9InDfBsXrRD/rAg=="
+        },
+        {
+          "package": "w3c-keyname",
+          "version": "2.2.8",
+          "url": "https://registry.npmjs.org/w3c-keyname/-/w3c-keyname-2.2.8.tgz",
+          "integrity": "sha512-dpojBhNsCNN7T82Tm7k26A6G9ML3NkhDsnw9n/eoxSRlVBB4CEtIQ/KTCLI2Fwf3ataSXRhYFkQi3SlnFwPvPQ=="
+        }
+      ],
+      "notice": "licenses/CodeMirror-NOTICES.txt",
+      "notice_sha256": "9a938070bde01b62b8d9c56bf15bccd6a0ff698d7119496b8dd322c935aa50b5"
+    },
+    {
+      "action_id": "THESEUS-EDITOR-PROSEMIRROR",
+      "identity": "ProseMirror editor bundle (locally built ESM from official npm packages)",
+      "version": "1.45.0",
+      "identity_proof": "Rebuilt byte-for-byte by `node scripts/build_editor_bundles.mjs --check` from the package-lock.json versions below (esbuild 0.28.2, ESM, minified, code-split).",
+      "upstream_urls": [
+        "https://registry.npmjs.org/orderedmap/-/orderedmap-2.1.1.tgz",
+        "https://registry.npmjs.org/prosemirror-commands/-/prosemirror-commands-1.7.3.tgz",
+        "https://registry.npmjs.org/prosemirror-dropcursor/-/prosemirror-dropcursor-1.8.4.tgz",
+        "https://registry.npmjs.org/prosemirror-gapcursor/-/prosemirror-gapcursor-1.4.1.tgz",
+        "https://registry.npmjs.org/prosemirror-history/-/prosemirror-history-1.5.3.tgz",
+        "https://registry.npmjs.org/prosemirror-keymap/-/prosemirror-keymap-1.2.3.tgz",
+        "https://registry.npmjs.org/prosemirror-model/-/prosemirror-model-1.26.0.tgz",
+        "https://registry.npmjs.org/prosemirror-schema-list/-/prosemirror-schema-list-1.6.1.tgz",
+        "https://registry.npmjs.org/prosemirror-state/-/prosemirror-state-1.4.4.tgz",
+        "https://registry.npmjs.org/prosemirror-tables/-/prosemirror-tables-1.8.5.tgz",
+        "https://registry.npmjs.org/prosemirror-transform/-/prosemirror-transform-1.13.1.tgz",
+        "https://registry.npmjs.org/prosemirror-view/-/prosemirror-view-1.45.0.tgz",
+        "https://registry.npmjs.org/rope-sequence/-/rope-sequence-1.3.4.tgz",
+        "https://registry.npmjs.org/w3c-keyname/-/w3c-keyname-2.2.8.tgz"
+      ],
+      "license_basis": "Every bundled package declares MIT; their exact LICENSE texts are concatenated in licenses/ProseMirror-NOTICES.txt.",
+      "bundled_components": "orderedmap@2.1.1, prosemirror-commands@1.7.3, prosemirror-dropcursor@1.8.4, prosemirror-gapcursor@1.4.1, prosemirror-history@1.5.3, prosemirror-keymap@1.2.3, prosemirror-model@1.26.0, prosemirror-schema-list@1.6.1, prosemirror-state@1.4.4, prosemirror-tables@1.8.5, prosemirror-transform@1.13.1, prosemirror-view@1.45.0, rope-sequence@1.3.4, w3c-keyname@2.2.8",
+      "artifacts": [
+        {
+          "path": "static/lib/prosemirror/prosemirror.min.js",
+          "sha256": "99cfc1a04bfc64876f868eafe814ab24b1b69609cc763c8623515bd0242e9510",
+          "size_bytes": 253431
+        }
+      ],
+      "modified": true,
+      "modification": "Bundled and minified locally from scripts/editor_bundles/prosemirror.entry.mjs; no package source is edited.",
+      "source_records": [
+        {
+          "package": "orderedmap",
+          "version": "2.1.1",
+          "url": "https://registry.npmjs.org/orderedmap/-/orderedmap-2.1.1.tgz",
+          "integrity": "sha512-TvAWxi0nDe1j/rtMcWcIj94+Ffe6n7zhow33h40SKxmsmozs6dz/e+EajymfoFcHd7sxNn8yHM8839uixMOV6g=="
+        },
+        {
+          "package": "prosemirror-commands",
+          "version": "1.7.3",
+          "url": "https://registry.npmjs.org/prosemirror-commands/-/prosemirror-commands-1.7.3.tgz",
+          "integrity": "sha512-0qasJJL5b8qa12ofih8FNsEHHGND83CxKHTYqnkyBB0jZXyeoZCnknJW/TjSs9Tv3l5aHWTnCaPeYI8BdpCIJQ=="
+        },
+        {
+          "package": "prosemirror-dropcursor",
+          "version": "1.8.4",
+          "url": "https://registry.npmjs.org/prosemirror-dropcursor/-/prosemirror-dropcursor-1.8.4.tgz",
+          "integrity": "sha512-VmKxhcA6a+h5oPSYmfF1ZNeQqPbyYaIxqZsKqeYCyTlPtrjUgNaHL3P8vVaO19oqAV0zuaM/axkowZHrB1P3Tg=="
+        },
+        {
+          "package": "prosemirror-gapcursor",
+          "version": "1.4.1",
+          "url": "https://registry.npmjs.org/prosemirror-gapcursor/-/prosemirror-gapcursor-1.4.1.tgz",
+          "integrity": "sha512-pMdYaEnjNMSwl11yjEGtgTmLkR08m/Vl+Jj443167p9eB3HVQKhYCc4gmHVDsLPODfZfjr/MmirsdyZziXbQKw=="
+        },
+        {
+          "package": "prosemirror-history",
+          "version": "1.5.3",
+          "url": "https://registry.npmjs.org/prosemirror-history/-/prosemirror-history-1.5.3.tgz",
+          "integrity": "sha512-eVxyydMxDLDud1kfuLjv6TgNeu0gsjoSSZC88gRlZezUblmfhOjPPBI2Xe26619EwlO/0vdeeyio7DQTXj8GrA=="
+        },
+        {
+          "package": "prosemirror-keymap",
+          "version": "1.2.3",
+          "url": "https://registry.npmjs.org/prosemirror-keymap/-/prosemirror-keymap-1.2.3.tgz",
+          "integrity": "sha512-4HucRlpiLd1IPQQXNqeo81BGtkY8Ai5smHhKW9jjPKRc2wQIxksg7Hl1tTI2IfT2B/LgX6bfYvXxEpJl7aKYKw=="
+        },
+        {
+          "package": "prosemirror-model",
+          "version": "1.26.0",
+          "url": "https://registry.npmjs.org/prosemirror-model/-/prosemirror-model-1.26.0.tgz",
+          "integrity": "sha512-nCbqZZj862Szny6XpxDHRObBxENtGAX598t0bOecSJA0HznoeQ3fDRJAWZ2HYzdydexnnYgJBVBk9h9qLPCz1Q=="
+        },
+        {
+          "package": "prosemirror-schema-list",
+          "version": "1.6.1",
+          "url": "https://registry.npmjs.org/prosemirror-schema-list/-/prosemirror-schema-list-1.6.1.tgz",
+          "integrity": "sha512-QiL/QjgCWr+3Mhukm48E5d3XCC8lVEIanixGkXbWKUyxCUGy4ntVffFapmMwQ4vxhZw+8i7117W2N6FSyqyWfA=="
+        },
+        {
+          "package": "prosemirror-state",
+          "version": "1.4.4",
+          "url": "https://registry.npmjs.org/prosemirror-state/-/prosemirror-state-1.4.4.tgz",
+          "integrity": "sha512-6jiYHH2CIGbCfnxdHbXZ12gySFY/fz/ulZE333G6bPqIZ4F+TXo9ifiR86nAHpWnfoNjOb3o5ESi7J8Uz1jXHw=="
+        },
+        {
+          "package": "prosemirror-tables",
+          "version": "1.8.5",
+          "url": "https://registry.npmjs.org/prosemirror-tables/-/prosemirror-tables-1.8.5.tgz",
+          "integrity": "sha512-V/0cDCsHKHe/tfWkeCmthNUcEp1IVO3p6vwN8XtwE9PZQLAZJigbw3QoraAdfJPir4NKJtNvOB8oYGKRl+t0Dw=="
+        },
+        {
+          "package": "prosemirror-transform",
+          "version": "1.13.1",
+          "url": "https://registry.npmjs.org/prosemirror-transform/-/prosemirror-transform-1.13.1.tgz",
+          "integrity": "sha512-51Zo6e7ZdZw6VQh1TS3HMHgEbUWmEDm8bXsytl8ZEIGy2yffhHHd6ztB6RP43KXMC+jWCXuZFqOJurty2A8eFw=="
+        },
+        {
+          "package": "prosemirror-view",
+          "version": "1.45.0",
+          "url": "https://registry.npmjs.org/prosemirror-view/-/prosemirror-view-1.45.0.tgz",
+          "integrity": "sha512-QjM9xIIls7k/76hKTsXowdUw+YiJLWhSkcjrDIJw6EQre/8zpF1Ni3iRBRqP56nI0QemZNlAECucdqtmeglQ1A=="
+        },
+        {
+          "package": "rope-sequence",
+          "version": "1.3.4",
+          "url": "https://registry.npmjs.org/rope-sequence/-/rope-sequence-1.3.4.tgz",
+          "integrity": "sha512-UT5EDe2cu2E/6O4igUr5PSFs23nvvukicWHx6GnOPlHAiiYbzNuCRQCuiUdHJQcqKalLKlrYJnjY0ySGsXNQXQ=="
+        },
+        {
+          "package": "w3c-keyname",
+          "version": "2.2.8",
+          "url": "https://registry.npmjs.org/w3c-keyname/-/w3c-keyname-2.2.8.tgz",
+          "integrity": "sha512-dpojBhNsCNN7T82Tm7k26A6G9ML3NkhDsnw9n/eoxSRlVBB4CEtIQ/KTCLI2Fwf3ataSXRhYFkQi3SlnFwPvPQ=="
+        }
+      ],
+      "notice": "licenses/ProseMirror-NOTICES.txt",
+      "notice_sha256": "6b8c9c70bd7eb71fe26d71d81dc3623c7b6189804ba89f097c342d3a2107f0d2"
     }
   ]
 }

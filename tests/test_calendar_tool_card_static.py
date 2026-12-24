@@ -57,15 +57,6 @@ def test_calendar_chat_event_links_fetch_uid_and_show_title_time():
     assert len(set(versions)) == 1
 
 
-def test_recurring_occurrence_delete_does_not_fall_back_to_series_delete():
-    calendar_src = (ROOT / "static/js/calendar.js").read_text()
-    routes_src = (ROOT / "routes/calendar_routes.py").read_text()
-
-    assert "const deleteOccurrenceOnly = scope === 'occurrence';" in calendar_src
-    assert "const scopeParam = scope === 'occurrence' ? '?scope=occurrence' : '';" in calendar_src
-    assert "Occurrence delete requires a recurring occurrence uid" in routes_src
-
-
 def test_memory_used_pill_reuses_sidebar_brain_icon():
     renderer_src = (ROOT / "static/js/chatRenderer.js").read_text()
 

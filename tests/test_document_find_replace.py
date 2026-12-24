@@ -19,10 +19,17 @@ from tests.helpers.stylesheets import stylesheet_link_tags
 ROOT = Path(__file__).resolve().parents[1]
 DOC_JS = document_source()
 
+# Documents imports shared modules by their served /static/js path.
+STATIC_JS_LOADER = (
+    'data:text/javascript,import { register } from "node:module"; '
+    'import { pathToFileURL } from "node:url"; '
+    'register("./tests/helpers/static_js_loader.mjs", pathToFileURL("./"));'
+)
+
 
 def _run_node_script(script: str) -> dict:
     result = subprocess.run(
-        ["node", "--input-type=module", "-e", script],
+        ["node", "--import", STATIC_JS_LOADER, "--input-type=module", "-e", script],
         cwd=ROOT,
         check=False,
         capture_output=True,
@@ -222,7 +229,7 @@ def test_textarea_find_selects_and_replaces_the_real_match_after_length_changing
         focus() {},
       };
       const els = {
-        'doc-find-input': { value: 'alpha', addEventListener() {} },
+        'doc-find-input': { value: 'alpha', addEventListener() {}, removeAttribute() {} },
         'doc-replace-input': { value: 'beta', focus() {}, addEventListener() {} },
         'doc-find-count': { textContent: '' },
       };
@@ -398,6 +405,8 @@ def test_find_scroll_cache_reuse_and_layout_invalidation():
       await page.setContent('__ODY_STYLESHEETS__<div id="toast"></div><div id="chat-container"></div><div id="sidebar"></div>');
 
       await page.evaluate(async () => {
+        // The rect overlay belongs to the classic editor; CodeMirror draws its own matches.
+        localStorage.setItem('odysseus-editor-settings', JSON.stringify({ engine: 'classic' }));
         const mod = await import('/static/js/document.js?v=cache-invalidation-test-1');
         mod.init('/api');
         const longPara = 'longword '.repeat(28) + 'alpha_tok ' + 'fillerword '.repeat(24) + 'delta_tok ';

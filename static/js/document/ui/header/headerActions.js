@@ -13,6 +13,7 @@ import { copyDocument, runDocument } from '../documentActions.js';
 import { closeTab } from '../documentFlows.js';
 
 import { _handleMarkdownPreviewClickHint, syncHighlighting, updateLineNumbers } from '../editor/sourceEditor.js';
+import { activeSourceBridge } from '../editor/codeMirrorSource.js';
 
 import { _sendSignedReply } from '../email/signedReply.js';
 
@@ -22,6 +23,7 @@ import { _dismissDocKb, _wireSwipeDismiss } from '../panel/paneLayout.js';
 
 import { _emailRichbodyActive, _scheduleEmailRichbodySave, _syncEmailRichbody } from '../richEditor/richBodySync.js';
 import { _hideMarkdownVisualEditor, _showMarkdownVisualEditor } from '../richEditor/richBodyWiring.js';
+import { visualSurfaceFor } from '../richEditor/visualSurface/registry.js';
 import { alignText } from '../../domain/sourceFidelity.js';
 import { markdownToVisualHtml } from '../../domain/markdownVisualCodec.js';
 import { segmentMarkdownBlocks } from '../../domain/sourceSegmentation.js';
@@ -50,6 +52,7 @@ import { showExportMenu } from '../exportDocx.js';
 import { _importFromDevice } from '../importFromDevice.js';
 
 import { openLibrary, uiModule } from '../host.js';
+import { isEditorFocused } from '/static/js/shared/ui/codeMirrorTextarea.js';
 
 function _syncHeaderBarVisibility() {
     const hdr = document.getElementById('doc-editor-actions');
@@ -418,7 +421,7 @@ export function _setMarkdownEditorMode(requestedMode, { focus = true, persistPre
     }
     let targetBlockIndex = null;
     let targetOffset = 0;
-    if (requestedMode === 'visual' && ta && (document.activeElement === ta || focus)) {
+    if (requestedMode === 'visual' && ta && (isEditorFocused(ta) || focus)) {
       const sourceCaretPos = ta.selectionStart || 0;
       const segments = segmentMarkdownBlocks(ta.value);
       for (let i = 0; i < segments.length; i++) {
@@ -601,9 +604,18 @@ if (docUndoBtn) docUndoBtn.addEventListener('click', async () => {
       const rich = _emailRichbodyActive();
       if (rich) {
         rich.focus();
-        document.execCommand('undo');
+        const surface = visualSurfaceFor(rich);
+        if (surface) surface.undo();
+        else document.execCommand('undo');
         _syncEmailRichbody(rich);
         _scheduleEmailRichbodySave();
+        _syncDocumentHistoryControlsNow();
+        _dismissDocKb();
+        return;
+      }
+      const bridge = activeSourceBridge();
+      if (bridge) {
+        bridge.undo();
         _syncDocumentHistoryControlsNow();
         _dismissDocKb();
         return;
@@ -622,9 +634,18 @@ if (docRedoBtn) docRedoBtn.addEventListener('click', () => {
       const rich = _emailRichbodyActive();
       if (rich) {
         rich.focus();
-        document.execCommand('redo');
+        const surface = visualSurfaceFor(rich);
+        if (surface) surface.redo();
+        else document.execCommand('redo');
         _syncEmailRichbody(rich);
         _scheduleEmailRichbodySave();
+        _syncDocumentHistoryControlsNow();
+        _dismissDocKb();
+        return;
+      }
+      const bridge = activeSourceBridge();
+      if (bridge) {
+        bridge.redo();
         _syncDocumentHistoryControlsNow();
         _dismissDocKb();
         return;

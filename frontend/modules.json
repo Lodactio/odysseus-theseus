@@ -286,6 +286,18 @@
       "deployment": "js/features/notes/ui/historyPanel.js"
     },
     {
+      "source": "features/notes/domain/trashText.js",
+      "deployment": "js/features/notes/domain/trashText.js"
+    },
+    {
+      "source": "features/notes/application/trash.js",
+      "deployment": "js/features/notes/application/trash.js"
+    },
+    {
+      "source": "features/notes/ui/trashView.js",
+      "deployment": "js/features/notes/ui/trashView.js"
+    },
+    {
       "source": "features/notes/index.js",
       "deployment": "js/features/notes/index.js",
       "legacyImports": [
@@ -670,6 +682,162 @@
           "reason": "Preserve the existing notes-panel module URL identity while invoking the legacy notes panel from document lifecycle."
         }
       ]
+    },
+    {
+      "source": "features/emailThreads/domain/threadGrouping.js",
+      "deployment": "js/features/emailThreads/domain/threadGrouping.js"
+    },
+    {
+      "source": "features/emailThreads/domain/conversation.js",
+      "deployment": "js/features/emailThreads/domain/conversation.js"
+    },
+    {
+      "source": "features/emailThreads/infrastructure/threadApi.js",
+      "deployment": "js/features/emailThreads/infrastructure/threadApi.js"
+    },
+    {
+      "source": "features/emailThreads/infrastructure/threadPreference.js",
+      "deployment": "js/features/emailThreads/infrastructure/threadPreference.js"
+    },
+    {
+      "source": "features/emailThreads/ui/threadCard.js",
+      "deployment": "js/features/emailThreads/ui/threadCard.js"
+    },
+    {
+      "source": "features/emailThreads/ui/conversationView.js",
+      "deployment": "js/features/emailThreads/ui/conversationView.js"
+    },
+    {
+      "source": "features/emailThreads/index.js",
+      "deployment": "js/features/emailThreads/index.js"
+    },
+    {
+      "source": "features/settings/domain/serverSettingRows.js",
+      "deployment": "js/features/settings/domain/serverSettingRows.js"
+    },
+    {
+      "source": "features/settings/ui/serverSettingRows.js",
+      "deployment": "js/features/settings/ui/serverSettingRows.js"
+    },
+    {
+      "source": "features/settings/index.js",
+      "deployment": "js/features/settings/index.js"
+    },
+    {
+      "source": "features/calendar/domain/recurrenceScope.js",
+      "deployment": "js/features/calendar/domain/recurrenceScope.js"
+    },
+    {
+      "source": "features/calendar/ui/recurrenceScopeDialog.js",
+      "deployment": "js/features/calendar/ui/recurrenceScopeDialog.js"
+    },
+    {
+      "source": "features/calendar/index.js",
+      "deployment": "js/features/calendar/index.js"
+    },
+    {
+      "source": "features/tasks/domain/recurrence.js",
+      "deployment": "js/features/tasks/domain/recurrence.js"
+    },
+    {
+      "source": "features/tasks/domain/cronDescription.js",
+      "deployment": "js/features/tasks/domain/cronDescription.js"
+    },
+    {
+      "source": "features/tasks/domain/urgency.js",
+      "deployment": "js/features/tasks/domain/urgency.js"
+    },
+    {
+      "source": "features/tasks/infrastructure/http.js",
+      "deployment": "js/features/tasks/infrastructure/http.js"
+    },
+    {
+      "source": "features/tasks/ui/recurrenceEditor.js",
+      "deployment": "js/features/tasks/ui/recurrenceEditor.js"
+    },
+    {
+      "source": "features/tasks/ui/schedulePreview.js",
+      "deployment": "js/features/tasks/ui/schedulePreview.js"
+    },
+    {
+      "source": "features/tasks/ui/cronField.js",
+      "deployment": "js/features/tasks/ui/cronField.js"
+    },
+    {
+      "source": "features/tasks/ui/urgencyPanel.js",
+      "deployment": "js/features/tasks/ui/urgencyPanel.js"
+    },
+    {
+      "source": "features/tasks/index.js",
+      "deployment": "js/features/tasks/index.js"
+    },
+    {
+      "source": "features/notes/ui/sourceEditor.js",
+      "deployment": "js/features/notes/ui/sourceEditor.js"
+    },
+    {
+      "source": "shared/domain/textSearch.js",
+      "deployment": "js/shared/domain/textSearch.js"
+    },
+    {
+      "source": "shared/domain/textChange.js",
+      "deployment": "js/shared/domain/textChange.js"
+    },
+    {
+      "source": "shared/domain/editorSettings.js",
+      "deployment": "js/shared/domain/editorSettings.js"
+    },
+    {
+      "source": "shared/platform/editorSettingsStore.js",
+      "deployment": "js/shared/platform/editorSettingsStore.js"
+    },
+    {
+      "source": "shared/platform/editorBundles.js",
+      "deployment": "js/shared/platform/editorBundles.js"
+    },
+    {
+      "source": "shared/ui/codeMirrorTheme.js",
+      "deployment": "js/shared/ui/codeMirrorTheme.js"
+    },
+    {
+      "source": "shared/ui/codeMirrorTextarea.js",
+      "deployment": "js/shared/ui/codeMirrorTextarea.js"
+    },
+    {
+      "source": "shared/ui/editorSettingsPanel.js",
+      "deployment": "js/shared/ui/editorSettingsPanel.js"
+    },
+    {
+      "source": "features/documents/ui/editor/codeMirrorSource.js",
+      "deployment": "js/document/ui/editor/codeMirrorSource.js"
+    },
+    {
+      "source": "features/documents/domain/visualDocumentNodes.js",
+      "deployment": "js/document/domain/visualDocumentNodes.js"
+    },
+    {
+      "source": "features/documents/ui/richEditor/visualSurface/registry.js",
+      "deployment": "js/document/ui/richEditor/visualSurface/registry.js"
+    },
+    {
+      "source": "features/documents/ui/richEditor/visualSurface/schema.js",
+      "deployment": "js/document/ui/richEditor/visualSurface/schema.js"
+    },
+    {
+      "source": "features/documents/ui/richEditor/visualSurface/commands.js",
+      "deployment": "js/document/ui/richEditor/visualSurface/commands.js"
+    },
+    {
+      "source": "features/documents/ui/richEditor/visualSurface/normalize.js",
+      "deployment": "js/document/ui/richEditor/visualSurface/normalize.js"
+    },
+    {
+      "source": "features/documents/ui/richEditor/visualSurface/surface.js",
+      "deployment": "js/document/ui/richEditor/visualSurface/surface.js"
+    },
+    {
+      "source": "features/documents/ui/richEditor/visualSurface/mount.js",
+      "deployment": "js/document/ui/richEditor/visualSurface/mount.js"
     }
   ]
 }

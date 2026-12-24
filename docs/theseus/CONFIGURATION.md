@@ -129,17 +129,19 @@ Compaction is non-destructive in Theseus. It inserts a summary record at the bou
 | --- | --- | --- | --- |
 | `email_reply_temperature` | 0.7 | Settings > Email > Email AI | Temperature for AI email replies (0 to 2). |
 | `email_summary_max_tokens` | 8192 | Settings > Email > Email AI | Output tokens for inbox summaries and email synthesis (at least 256). |
-| `email_reply_max_tokens` | 6144 | `data/settings.json` / `PUT /api/settings` | Output tokens for an AI email reply draft: manual, automatic and agent drafts (at least 256). Fast replies get a quarter of it. Every email budget is lowered to the model's reported maximum output. |
-| `email_triage_combined` | true | `data/settings.json` / `PUT /api/settings` | Background mail scans ask the model for classification (tags and spam) and calendar events in one call per message instead of one call each. A part the combined answer leaves out or garbles falls back to its own call. `false` restores separate calls. |
-| `email_thread_max_references` | 50 | `data/settings.json` / `PUT /api/settings` | Most `References` IDs read from one message when grouping mail into conversations (the nearest ancestors are kept; at least 1). Guards against huge or hostile headers. |
-| `email_thread_subject_window_days` | 0 | `data/settings.json` / `PUT /api/settings` | Join a message that has no `References`/`In-Reply-To` to a conversation by subject, within this many days. Only exact matches after stripping `Re:`/`Fwd:`-style prefixes, and only when one side has such a prefix. 0 turns subject joining off. |
+| `email_reply_max_tokens` | 6144 | Settings > Email > Email AI (admins) | Output tokens for an AI email reply draft: manual, automatic and agent drafts (at least 256). Fast replies get a quarter of it. Every email budget is lowered to the model's reported maximum output. |
+| `email_triage_combined` | true | Settings > Email > Mail processing (admins) | Background mail scans ask the model for classification (tags and spam) and calendar events in one call per message instead of one call each. A part the combined answer leaves out or garbles falls back to its own call. `false` restores separate calls. Must be `true` or `false`. |
+| `email_thread_max_references` | 50 | Settings > Email > Mail processing (admins) | Most `References` IDs read from one message when grouping mail into conversations (the nearest ancestors are kept; 1 to 10000). Guards against huge or hostile headers. |
+| `email_thread_subject_window_days` | 0 | Settings > Email > Mail processing (admins) | Join a message that has no `References`/`In-Reply-To` to a conversation by subject, within this many days (0 to 3650). Only exact matches after stripping `Re:`/`Fwd:`-style prefixes, and only when one side has such a prefix. 0 turns subject joining off. |
 | `memory_recall_count` | 5 | Memory > Settings | Memories recalled into one chat turn. A user's own Memory-panel value overrides it. 0 recalls none. |
+
+The Email window's threaded list is a per-browser choice, not a server setting: Search options › View › Conversations, stored in `localStorage` as `odysseus.email.threadedList` (`1` threaded, the default; `0` flat). Threading itself follows `email_thread_max_references` and `email_thread_subject_window_days`.
 
 Email text sent to a model (bodies, quoted threads, attachment excerpts, triage and translation input) is sized from the model's context window: the old fixed size at a 128,000-token window, more for a larger one, never less. Hidden HTML (preheaders, `display:none`, white-on-white text, zero-size fonts, comments, `<style>`/`<script>`) and invisible characters are removed first (`src/email_content_sanitizer.py`).
 
 ## Contacts and autocomplete
 
-No Settings row yet: change these in `data/settings.json` or through `PUT /api/settings` (admin only). Numbers outside the range are clamped.
+Location: **Settings > Integrations > Contacts and autocomplete** (admins only). Numbers outside the range are clamped.
 
 | Setting | Default | What it does |
 | --- | --- | --- |
@@ -156,7 +158,7 @@ Compose autocomplete is available to every signed-in user. Each user's suggestio
 
 ## Reminders
 
-No Settings row yet: change these in `data/settings.json` or through `PUT /api/settings`.
+Location: **Settings > Reminders > Reminder service** (admins only).
 
 | Setting | Default | What it does |
 | --- | --- | --- |
@@ -175,7 +177,7 @@ No Settings row yet: change these in `data/settings.json` or through `PUT /api/s
 
 ## Scheduled task catch-up
 
-No Settings row yet: change it in `data/settings.json` or through `PUT /api/settings`. Both settings apply to time-scheduled tasks only; event, webhook and manual runs always run.
+Location: **Settings > Agent Tools > Scheduled tasks**. Both settings apply to time-scheduled tasks only; event, webhook and manual runs always run.
 
 | Setting | Default | What it does |
 | --- | --- | --- |
@@ -186,7 +188,7 @@ The default grace time of one week keeps the old catch-up behaviour for every ta
 
 ## Scheduled task runs
 
-No Settings row yet: change it in `data/settings.json` or through `PUT /api/settings`.
+Location: **Settings > Agent Tools > Scheduled tasks**.
 
 | Setting | Default | What it does |
 | --- | --- | --- |
@@ -199,9 +201,39 @@ No Settings row yet: change it in `data/settings.json` or through `PUT /api/sett
 
 A run that is deferred (for example the skill audit when its model is busy) now stays in the history as a skipped "Deferred — …" entry instead of disappearing.
 
+### Task list urgency weights
+
+Location: the weights button beside the **Tasks** sort menu, shown while the list is sorted by **Urgency**. Saved per user as the preferences `tasks_list_sort` and `tasks_urgency_coefficients` (`PUT /api/prefs/{key}`), not in `data/settings.json`. Each weight is multiplied by a factor from 0 to 1 and the products are added up, as in Taskwarrior; weights run from -100 to 100.
+
+| Weight | Default | Factor |
+| --- | --- | --- |
+| `due` | 12 | How near the next run is: 0.2 two weeks ahead, 1 a week overdue. |
+| `blocking` | 8 | The task starts another task when it finishes. |
+| `active` | 4 | A run is queued or running. |
+| `age` | 2 | Time since the task was created, up to `ageMaxDays`. |
+| `blocked` | -5 | Another task starts this one. |
+| `waiting` | -3 | The task is paused. |
+| `failed` | 0 | The last run failed. Not part of Taskwarrior. |
+| `ageMaxDays` | 365 | Days after which age stops growing (1 to 36500). |
+
+## Editors
+
+Location: **Settings > Appearance > Editors**. Saved on this device (browser storage), because what a device edits smoothly depends on its hardware.
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| Source editor | Modern | Modern edits source and Markdown with CodeMirror 6. Classic uses the plain text box, as upstream does. The change applies to open editors straight away. |
+| Visual editor | Modern | Modern edits Markdown documents in Visual mode with ProseMirror, which has its own undo history. Classic uses the browser's rich-text editing, as upstream does. Rich-text documents and email always use the classic one. |
+| Highlight up to (characters) | 1000000 | Longer documents stay in the modern editor without syntax highlighting, bracket matching and match highlighting. 0 turns highlighting off. |
+| Classic editors above (characters) | 20000000 | Longer documents open in the classic source and visual editors. 0 means no limit. |
+| Line numbers in Documents | On | Shows the line-number gutter of the modern editor. |
+| Highlight the current line | On | Marks the line the cursor is on, in Documents and Notes. |
+
+The find bar's match case, whole word and regular expression buttons are remembered on the device too.
+
 ## Outgoing webhooks
 
-No Settings row yet: change it in `data/settings.json` or through `PUT /api/settings`. Settings are read when a message is first sent, so a change applies to the next event.
+Location: **Settings > Integrations > Outgoing webhook delivery** (admins only). Settings are read when a message is first sent, so a change applies to the next event.
 
 | Setting | Default | What it does |
 | --- | --- | --- |
@@ -215,7 +247,7 @@ Every delivery is signed the [Standard Webhooks](https://www.standardwebhooks.co
 
 ## Note version history
 
-No Settings row yet: change it in `data/settings.json` or through `PUT /api/settings`.
+Location: **Settings > System > Notes and documents**.
 
 | Setting | Default | What it does |
 | --- | --- | --- |
@@ -227,11 +259,11 @@ No Settings row yet: change it in `data/settings.json` or through `PUT /api/sett
 
 Whatever the limits, a note always keeps its newest version and, for each person who changed it, their latest save and the version that save left, so a collaborator cannot push the owner's text out of the history.
 
-Deleting a note (the Notes window, `DELETE /api/notes/{id}`, the CLI or the agent's `manage_notes delete`) moves it to the Trash, hidden from every list, search, share and reminder. The Notes window has no Trash view yet: `GET /api/notes/trash` lists it, `POST /api/notes/{id}/restore` brings a note back, `DELETE /api/notes/{id}/purge` removes it for good, and the agent can `restore` a note it deleted.
+Deleting a note (the Notes window, `DELETE /api/notes/{id}`, the CLI or the agent's `manage_notes delete`) moves it to the Trash, hidden from every list, search, share and reminder. The Notes panel's Trash button lists it, with Restore, Delete forever and Empty trash, and shows when each note will be removed for good from this setting. Over HTTP, `GET /api/notes/trash` lists it, `POST /api/notes/{id}/restore` brings a note back, `DELETE /api/notes/{id}/purge` removes it for good, and the agent can `restore` a note it deleted.
 
 ## Document conversion
 
-No Settings row yet: change it in `data/settings.json` or through `PUT /api/settings`.
+Location: **Settings > System > Notes and documents**.
 
 | Setting | Default | What it does |
 | --- | --- | --- |
@@ -239,7 +271,7 @@ No Settings row yet: change it in `data/settings.json` or through `PUT /api/sett
 
 ## Calendar
 
-No Settings row yet: change it in `data/settings.json` or through `PUT /api/settings`. Each used to be a fixed value equal to its default.
+Location: **Settings > Integrations > Calendar sync and quick add** (admins only). Each used to be a fixed value equal to its default.
 
 | Setting | Default | What it does |
 | --- | --- | --- |

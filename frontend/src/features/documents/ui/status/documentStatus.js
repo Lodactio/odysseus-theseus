@@ -6,6 +6,8 @@
 import { activeDocId, docs, _closingDocs } from '../../application/documentState.js';
 import { _DOC_SAVE_STATE, _isRichTextLang } from '../../domain/documentKinds.js';
 import { isMarkdownVisualModeActive } from '../richEditor/markdownVisualSync.js';
+import { activeSourceBridge } from '../editor/codeMirrorSource.js';
+import { visualSurfaceFor } from '../richEditor/visualSurface/registry.js';
 import {
   bindMenuDismiss,
   getDocumentStats,
@@ -80,12 +82,22 @@ export function _syncDocumentHistoryControlsNow() {
     }
     let canUndo = false;
     let canRedo = false;
-    try {
-      canUndo = document.queryCommandEnabled('undo');
-      canRedo = document.queryCommandEnabled('redo');
-    } catch (_) {}
+    // CodeMirror and ProseMirror keep their own history; the browser's undo stack is not involved.
+    const rich = document.getElementById('doc-email-richbody');
+    const richVisible = !!rich && rich.style.display !== 'none';
+    const editor = richVisible ? visualSurfaceFor(rich) : activeSourceBridge();
+    if (editor) {
+      canUndo = editor.canUndo();
+      canRedo = editor.canRedo();
+    } else {
+      try {
+        canUndo = document.queryCommandEnabled('undo');
+        canRedo = document.queryCommandEnabled('redo');
+      } catch (_) {}
+    }
     _setDocumentHistoryControlState(canUndo, canRedo);
   }
+
 
 export function _scheduleDocumentHistoryControls() {
     if (_docHistoryStateFrame) return;

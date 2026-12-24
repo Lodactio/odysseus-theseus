@@ -509,10 +509,175 @@ def strip_local_marks(comp) -> None:
     comp.pop(LOCAL_EDIT, None)
 
 
+# ── Splitting a series ("this and following") ──
+#
+# Like Nextcloud calendar-js (createRecurrenceException with thisAndAllFuture),
+# a series is split without RANGE=THISANDFUTURE, which servers and clients
+# support poorly: the original rule ends with UNTIL one second before the
+# chosen occurrence and a new series with its own UID starts at it.
+
+
+def _rrule_parts(rrule: str) -> list:
+    parts = []
+    for item in (rrule or "").strip().split(";"):
+        if "=" not in item:
+            continue
+        name, value = item.split("=", 1)
+        parts.append((name.strip().upper(), value.strip()))
+    return parts
+
+
+def _rrule_text(parts) -> str:
+    return ";".join(f"{name}={value}" for name, value in parts)
+
+
+def rrule_count(rrule: str):
+    """The rule's COUNT as an int, or None."""
+    for name, value in _rrule_parts(rrule):
+        if name == "COUNT":
+            try:
+                return int(value)
+            except ValueError:
+                return None
+    return None
+
+
+def until_text(rid_start: datetime, *, all_day: bool, is_utc: bool) -> str:
+    """UNTIL for a rule that must end just before ``rid_start`` (naive, in
+    the column form). RFC 5545 wants UNTIL in DTSTART's value type: a DATE
+    for all-day series, a UTC time for zoned or UTC series, else floating."""
+    if all_day:
+        return (rid_start - timedelta(days=1)).strftime("%Y%m%d")
+    last = rid_start - timedelta(seconds=1)
+    return last.strftime("%Y%m%dT%H%M%SZ") if is_utc else last.strftime("%Y%m%dT%H%M%S")
+
+
+def end_rrule(rrule: str, until: str) -> str:
+    """``rrule`` ending with ``until``; any COUNT or UNTIL is replaced."""
+    parts = [(n, v) for n, v in _rrule_parts(rrule) if n not in ("COUNT", "UNTIL")]
+    parts.append(("UNTIL", until))
+    return _rrule_text(parts)
+
+
+def with_count(rrule: str, count: int) -> str:
+    """``rrule`` with COUNT set to ``count`` (in place of the old one)."""
+    return _rrule_text(
+        [(n, str(count)) if n == "COUNT" else (n, v) for n, v in _rrule_parts(rrule)]
+    )
+
+
+def same_rrule(a: str, b: str) -> bool:
+    return sorted(_rrule_parts(a)) == sorted(_rrule_parts(b))
+
+
+def occurrences_before(fields: dict, rid_value) -> int:
+    """Rule instances (EXDATEs included, as COUNT counts them) of the series
+    that start before ``rid_value``."""
+    from dateutil.rrule import rrulestr
+
+    start_v, _ = ical_times(fields)
+    as_dt = lambda v: v if isinstance(v, datetime) else datetime(v.year, v.month, v.day)  # noqa: E731
+    start_dt, limit = as_dt(start_v), as_dt(rid_value)
+    if (start_dt.tzinfo is None) != (limit.tzinfo is None):
+        # RECURRENCE-ID in another form than DTSTART: compare column forms.
+        start_dt, limit = to_naive(start_dt)[0], to_naive(limit)[0]
+    rule = rrulestr(fields["rrule"], dtstart=start_dt)
+    return sum(1 for value in rule.between(start_dt, limit, inc=True) if value < limit)
+
+
+def split_overrides(raw, uid: str, rid_start: datetime, all_day: bool):
+    """``(raw, later)``: ``raw`` without the overrides of ``uid`` whose
+    RECURRENCE-ID is at or after ``rid_start`` (naive, column form), and
+    those overrides. Overrides past a series' end still show in clients
+    (recurring-ical-events lists them too), so they must not stay."""
+    cal = parse(raw)
+    if cal is None:
+        return raw, []
+    later = []
+    for comp in cal.subcomponents:
+        if comp.name != "VEVENT" or str(comp.get("uid", "")) != uid:
+            continue
+        rid_p = comp.get("recurrence-id")
+        if rid_p is None:
+            continue
+        rid, _ = to_naive(rid_p.dt)
+        if rid >= rid_start or (all_day and rid.date() >= rid_start.date()):
+            later.append(comp)
+    if not later:
+        return raw, []
+    cal.subcomponents = [c for c in cal.subcomponents if c not in later]
+    has_vevent = any(c.name == "VEVENT" for c in cal.subcomponents)
+    return (cal.to_ical().decode("utf-8") if has_vevent else None), later
+
+
+def stored_exdate_keys(raw, uid: str) -> list:
+    """Occurrence keys of the EXDATEs the stored master carries (the server's
+    skipped occurrences, which the columns do not model)."""
+    cal = parse(raw)
+    if cal is None:
+        return []
+    master = next((c for c in uid_vevents(cal, uid) if c.get("recurrence-id") is None), None)
+    if master is None:
+        return []
+    from src.caldav_writeback import _exdate_keys
+    return sorted(_exdate_keys(master))
+
+
+def series_from_overrides(new_uid: str, overrides, *, mark: bool):
+    """iCalendar text holding ``overrides`` re-keyed to ``new_uid`` (for the
+    new series of a split), or None when there are none."""
+    if not overrides:
+        return None
+    from icalendar import Event
+    from icalendar.prop import vText
+    cal = _new_calendar()
+    for comp in overrides:
+        copy = Event.from_ical(comp.to_ical())
+        copy["UID"] = vText(new_uid)
+        copy.pop(LOCAL_EDIT, None)
+        if mark:
+            copy.add(LOCAL_EDIT, "TRUE")
+        cal.add_component(copy)
+    try:
+        cal.add_missing_timezones()
+    except Exception:
+        logger.debug("Could not add VTIMEZONE for split overrides", exc_info=True)
+    return cal.to_ical().decode("utf-8")
+
+
+def prune_overrides_after_until(cal, uid: str, master) -> bool:
+    """Drop overrides of ``uid`` that start after the master's UNTIL. Used by
+    write-back when a series was ended here, so the server copy does not keep
+    orphaned occurrences. Returns True when anything was removed."""
+    rule = master.get("rrule") if master is not None else None
+    until = rule.get("UNTIL") if rule is not None else None
+    if not until:
+        return False
+    until_naive, until_all_day = to_naive(until[0])
+    if until_all_day:
+        until_naive = until_naive + timedelta(days=1) - timedelta(microseconds=1)
+    dead = []
+    for comp in cal.subcomponents:
+        if comp.name != "VEVENT" or str(comp.get("uid", "")) != uid:
+            continue
+        rid_p = comp.get("recurrence-id")
+        if rid_p is None:
+            continue
+        rid, _ = to_naive(rid_p.dt)
+        if rid > until_naive:
+            dead.append(comp)
+    if not dead:
+        return False
+    cal.subcomponents = [c for c in cal.subcomponents if c not in dead]
+    return True
+
+
 __all__ = [
-    "LOCAL_EDIT", "Occurrence", "apply_local_overrides", "expand", "find_occurrence",
-    "group_vevents", "keep_unpushed_edits", "master_component", "master_vevent",
-    "occurrence_key", "parse", "row_fields", "row_vevents", "series_calendar",
-    "series_text", "split_local_edits", "stored_overrides", "to_naive",
-    "uid_vevents", "upsert_override",
+    "LOCAL_EDIT", "Occurrence", "apply_local_overrides", "end_rrule", "expand",
+    "find_occurrence", "group_vevents", "keep_unpushed_edits", "master_component",
+    "master_vevent", "occurrence_key", "occurrences_before", "parse",
+    "prune_overrides_after_until", "row_fields", "row_vevents", "rrule_count",
+    "same_rrule", "series_calendar", "series_from_overrides", "series_text",
+    "split_local_edits", "split_overrides", "stored_exdate_keys", "stored_overrides",
+    "to_naive", "uid_vevents", "until_text", "upsert_override", "with_count",
 ]

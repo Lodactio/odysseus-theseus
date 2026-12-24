@@ -283,8 +283,9 @@ class EventUpdate(BaseModel):
     tzid: Optional[str] = None
     # For a recurring occurrence uid ({uid}::{key}): "occurrence" moves only
     # that occurrence (an override in the stored iCalendar); "series" (the
-    # default) shifts the whole series by the same amount. Ignored for
-    # non-recurring events.
+    # default) shifts the whole series by the same amount; "following"
+    # splits the series there (the old rule ends with UNTIL, a new series
+    # with a new UID carries the edit). Ignored for non-recurring events.
     scope: Optional[str] = None
 
 
@@ -1085,6 +1086,152 @@ async def _update_occurrence(db, owner: str, ev: CalendarEvent, key: str, data: 
     return {"ok": True, "scope": "occurrence", "event": event, "reminder": None}
 
 
+def _parse_occurrence_key(key: str, all_day: bool):
+    try:
+        return datetime.strptime(key[:10], "%Y-%m-%d") if all_day else datetime.strptime(key[:16], "%Y-%m-%dT%H:%M")
+    except ValueError:
+        return None
+
+
+def _end_series_before(ev: CalendarEvent, occ) -> list:
+    """End ``ev``'s rule just before ``occ`` (the "this and following" cut).
+
+    Sets UNTIL on the series row, drops overrides at or after the cut from
+    the stored iCalendar and returns them, so a caller can carry them to a
+    new series. The row's own EXDATEs stay (past UNTIL they are inert)."""
+    rid_start, _ = calendar_ical.to_naive(occ.recurrence_id)
+    all_day = bool(ev.all_day)
+    ev.rrule = calendar_ical.end_rrule(
+        ev.rrule, calendar_ical.until_text(rid_start, all_day=all_day, is_utc=bool(ev.is_utc)),
+    )
+    raw = getattr(ev, "ical_raw", None)
+    if not raw:
+        return []
+    ev.ical_raw, later = calendar_ical.split_overrides(raw, ev.uid, rid_start, all_day)
+    return later
+
+
+def _is_first_occurrence(ev: CalendarEvent, occ) -> bool:
+    rid_start, _ = calendar_ical.to_naive(occ.recurrence_id)
+    return rid_start <= ev.dtstart
+
+
+async def _update_following(db, owner: str, ev: CalendarEvent, key: str, data: EventUpdate):
+    """Edit this and every later occurrence: split the series.
+
+    Ports Nextcloud calendar-js ``createRecurrenceException(thisAndAllFuture)``:
+    the original rule ends with UNTIL one second before the occurrence and a
+    new series with a new UID starts at it, carrying the edit. Returns None
+    when the occurrence is the first one, so the caller edits the series."""
+    fields = _series_fields(ev)
+    occ = calendar_ical.find_occurrence(fields, getattr(ev, "ical_raw", None), key)
+    if occ is None:
+        raise HTTPException(404, "Occurrence not found")
+    if _is_first_occurrence(ev, occ):
+        return None
+    rid_start, _ = calendar_ical.to_naive(occ.recurrence_id)
+    original_rrule = ev.rrule
+    count = calendar_ical.rrule_count(original_rrule)
+    remaining = None
+    if count is not None:
+        remaining = count - calendar_ical.occurrences_before(fields, occ.recurrence_id)
+        if remaining <= 0:
+            raise HTTPException(404, "Occurrence not found")
+
+    # Times of the new series: the edited occurrence, like _update_occurrence.
+    new_start, new_end = occ.start, occ.end
+    is_utc = bool(ev.is_utc)
+    if data.dtstart is not None:
+        new_start, s_utc = _parse_dt_pair(data.dtstart)
+        is_utc = is_utc or s_utc
+    if data.dtend is not None:
+        new_end, e_utc = _parse_dt_pair(data.dtend)
+        is_utc = is_utc or e_utc
+    elif data.dtstart is not None:
+        new_end = new_start + (occ.end - occ.start)
+    all_day = bool(ev.all_day if data.all_day is None else data.all_day)
+    if all_day:
+        is_utc = False
+    new_end = _ensure_positive_duration(new_start, new_end, all_day)
+
+    if data.rrule is not None and data.rrule.strip() and not calendar_ical.same_rrule(data.rrule, original_rrule):
+        new_rrule = data.rrule.strip()
+        rule_changed = True
+    else:
+        new_rrule = calendar_ical.with_count(original_rrule, remaining) if remaining is not None else original_rrule
+        rule_changed = data.rrule is not None and not data.rrule.strip()
+        if rule_changed:
+            new_rrule = ""  # the form cleared the rule: a single event from here
+
+    is_caldav = bool(ev.calendar and ev.calendar.source == "caldav")
+    later_overrides = _end_series_before(ev, occ)
+
+    # Skipped occurrences after the cut move with the series, shifted by the
+    # same amount, both the ones edited here and the server's own.
+    delta = new_start - rid_start
+    keep_shape = all_day == bool(ev.all_day) and not rule_changed
+    split_key = calendar_ical.occurrence_key(rid_start, bool(ev.all_day))
+    moved_exdates = []
+    if keep_shape:
+        stored = calendar_ical.stored_exdate_keys(getattr(ev, "ical_raw", None), ev.uid)
+        for k in sorted(set(_recurrence_exdates(ev)) | set(stored)):
+            if k < split_key:
+                continue
+            parsed = _parse_occurrence_key(k, all_day)
+            if parsed is not None:
+                moved_exdates.append(calendar_ical.occurrence_key(parsed + delta, all_day))
+
+    new_uid = str(uuid.uuid4())
+    # Overrides keep their RECURRENCE-ID only when the occurrences stay put.
+    carry = later_overrides if keep_shape and delta == timedelta(0) else []
+    reminder_fields = getattr(data, "model_fields_set", getattr(data, "__fields_set__", set()))
+    reminder_minutes = ev.reminder_minutes
+    if "reminder_minutes" in reminder_fields:
+        reminder_minutes = max(0, int(data.reminder_minutes)) if data.reminder_minutes is not None else None
+    tzid = ev.tzid
+    if data.tzid is not None and is_utc and not all_day:
+        tzid = _valid_tzid(data.tzid)
+    if not is_utc or all_day:
+        tzid = None
+    new_ev = CalendarEvent(
+        uid=new_uid,
+        calendar_id=ev.calendar_id,
+        summary=data.summary if data.summary is not None else ev.summary,
+        description=data.description if data.description is not None else ev.description,
+        location=data.location if data.location is not None else ev.location,
+        dtstart=new_start,
+        dtend=new_end,
+        all_day=all_day,
+        is_utc=is_utc,
+        tzid=tzid,
+        rrule=new_rrule,
+        recurrence_exdates=json.dumps(sorted(set(moved_exdates))) if moved_exdates else "",
+        color=(data.color or None) if data.color is not None else ev.color,
+        status=ev.status,
+        importance=ev.importance,
+        event_type=ev.event_type,
+        reminder_minutes=reminder_minutes,
+        ical_raw=calendar_ical.series_from_overrides(new_uid, carry, mark=is_caldav),
+        caldav_sync_pending="create" if is_caldav else None,
+    )
+    db.add(new_ev)
+    if is_caldav:
+        ev.caldav_sync_pending = "update"
+    db.commit()
+    db.refresh(new_ev)
+    if is_caldav:
+        await _push_caldav_event_after_commit(owner, ev.uid, "update")
+        await _push_caldav_event_after_commit(owner, new_uid, "create")
+    return {
+        "ok": True,
+        "scope": "following",
+        "series_uid": new_uid,
+        "previous_series_uid": ev.uid,
+        "event": _event_to_dict(new_ev, db=db, owner=owner),
+        "reminder": None,
+    }
+
+
 def _export_vevent(ev: CalendarEvent, db=None, owner: str | None = None):
     """The master VEVENT of a row for ICS export, built on icalendar so
     escaping, folding, TZID and VTIMEZONE follow RFC 5545."""
@@ -1708,10 +1855,15 @@ def setup_calendar_routes(upload_handler=None) -> APIRouter:
             _reserve_calendar_uploads(db, request, data.color, data.description, data.location)
             ev = _get_or_404_event(db, base_uid, owner)
             scope = (data.scope or "series").strip().lower()
-            if scope not in {"series", "occurrence", "instance"}:
-                raise HTTPException(400, "scope must be 'series' or 'occurrence'")
+            if scope not in {"series", "occurrence", "instance", "following"}:
+                raise HTTPException(400, "scope must be 'series', 'occurrence' or 'following'")
             occurrence_key = _occurrence_exdate_key(uid, ev) if ev.rrule else ""
-            if scope != "series" and occurrence_key:
+            if scope == "following" and occurrence_key:
+                split = await _update_following(db, owner, ev, occurrence_key, data)
+                if split is not None:
+                    return split
+                # The first occurrence: "this and following" is the series.
+            elif scope != "series" and occurrence_key:
                 return await _update_occurrence(db, owner, ev, occurrence_key, data)
             # Without an occurrence (a non-recurring event) the scope is moot.
             previous_summary = ev.summary
@@ -1812,6 +1964,23 @@ def setup_calendar_routes(upload_handler=None) -> APIRouter:
             is_caldav = ev.calendar and ev.calendar.source == "caldav"
             if scope in {"occurrence", "instance"} and not is_occurrence_delete:
                 raise HTTPException(400, "Occurrence delete requires a recurring occurrence uid")
+            if scope not in {"series", "occurrence", "instance", "following"}:
+                raise HTTPException(400, "scope must be 'series', 'occurrence' or 'following'")
+            if scope == "following" and "::" in uid and ev.rrule:
+                # Delete this and every later occurrence: end the rule before
+                # it. From the first occurrence that is the whole series.
+                key = _occurrence_exdate_key(uid, ev)
+                occ = calendar_ical.find_occurrence(_series_fields(ev), getattr(ev, "ical_raw", None), key)
+                if occ is None:
+                    raise HTTPException(404, "Occurrence not found")
+                if not _is_first_occurrence(ev, occ):
+                    _end_series_before(ev, occ)
+                    if is_caldav:
+                        ev.caldav_sync_pending = "update"
+                    db.commit()
+                    if is_caldav:
+                        await _push_caldav_event_after_commit(owner, base_uid, "update")
+                    return {"ok": True, "scope": "following", "rrule": ev.rrule}
             if is_occurrence_delete:
                 key = _occurrence_exdate_key(uid, ev)
                 if not key:

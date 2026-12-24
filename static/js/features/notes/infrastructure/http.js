@@ -81,6 +81,22 @@ export function createNotesApi({ origin, request }) {
     const response = await request(`${origin}/api/notes/${id}`, { method: 'DELETE', credentials: 'same-origin' });
     if (!response.ok) throw new Error('HTTP ' + response.status);
   }
+  // The Trash (owner only): the list carries the server's retention in days,
+  // restore answers the note as it is back, purge removes it for good.
+  async function listTrash() {
+    const response = await request(`${origin}/api/notes/trash`, { credentials: 'same-origin' });
+    if (!response.ok) throw await failure(response, 'Failed to load the Trash');
+    return await response.json();
+  }
+  async function restoreTrashed(id) {
+    const response = await request(`${origin}/api/notes/${encodeURIComponent(id)}/restore`, { method: 'POST', credentials: 'same-origin' });
+    return readNoteResponse(response, 'Failed to restore the note');
+  }
+  async function purgeTrashed(id) {
+    const response = await request(`${origin}/api/notes/${encodeURIComponent(id)}/purge`, { method: 'DELETE', credentials: 'same-origin' });
+    if (!response.ok) throw await failure(response, 'Failed to delete the note');
+    return await response.json();
+  }
   // `directory` is false for everyone but an admin: no account list, the
   // owner types the exact username instead.
   async function shareTargets() {
@@ -108,6 +124,7 @@ export function createNotesApi({ origin, request }) {
     saveNote, patchNote, deleteNote, toggleTask, appendTask, getNote, agentUndo,
     listVersions, getVersion, restoreVersion,
     shareTargets, listShares, share, unshare,
+    listTrash, restoreTrashed, purgeTrashed,
     // `etag`: the list last seen; an unchanged list then answers 304 with no body.
     listNotes: (archived, { etag = null } = {}) => request(`${origin}/api/notes${archived ? '?archived=true' : ''}`, etag ? { credentials: 'same-origin', headers: { 'If-None-Match': etag } } : { credentials: 'same-origin' }),
     reorder: ids => request(`${origin}/api/notes/reorder`, json('POST', { ids })),

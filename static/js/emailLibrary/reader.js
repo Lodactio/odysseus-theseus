@@ -546,7 +546,7 @@ export async function _openEmailWindow(em, folder) {
 }
 
 export async function _summarizeEmail(reader, data, btn) {
-  const body = reader.querySelector('.email-reader-body');
+  const body = reader.querySelector('.email-reader-body:not(.email-thread-body)');
   if (!body) return;
 
   // If a summary panel already exists, toggle: hide/show
@@ -601,7 +601,7 @@ export async function _summarizeEmail(reader, data, btn) {
 }
 
 async function _generateSummary(reader, data, btn) {
-  const body = reader.querySelector('.email-reader-body');
+  const body = reader.querySelector('.email-reader-body:not(.email-thread-body)');
   if (!body) return;
 
   const panel = document.createElement('div');
@@ -671,7 +671,7 @@ async function _generateSummary(reader, data, btn) {
 }
 
 export function _emailBodyTextForTranslate(reader) {
-  const body = reader?.querySelector?.('.email-reader-body');
+  const body = reader?.querySelector?.('.email-reader-body:not(.email-thread-body)');
   if (!body) return '';
   const clone = body.cloneNode(true);
   clone.querySelectorAll('.email-summary-panel, details.email-quote-fold, details.email-sig-fold').forEach(n => n.remove());

@@ -9,6 +9,7 @@ import { _RICH_BLOCK_INPUT_RULES, _RICH_SLASH_COMMANDS } from '../../domain/rich
 import { applyMdFormat } from './formatting.js';
 import { _scheduleEmailRichbodySave, _syncEmailRichbody } from './richBodySync.js';
 import { _normalizeRichChecklists, _richSelectionChecklistItem, _setRichChecklistItemChecked } from './richOperations.js';
+import { visualSurfaceFor } from './visualSurface/registry.js';
 
 export let _richSlashMenu = null;
 
@@ -231,7 +232,9 @@ export function _chooseRichSlashCommand(rich, index = _richSlashActiveIndex) {
     selection.removeAllRanges();
     selection.addRange(context.queryRange);
     rich.focus({ preventScroll: true });
-    document.execCommand('delete');
+    const surface = visualSurfaceFor(rich);
+    if (surface) surface.replaceRanges([{ range: context.queryRange, text: '' }]);
+    else document.execCommand('delete');
     _hideRichSlashMenu();
     if (command.action === 'image') {
       _syncEmailRichbody(rich);

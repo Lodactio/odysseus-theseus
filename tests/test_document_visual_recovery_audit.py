@@ -9,7 +9,7 @@ from tests.test_document_visual_editor import _run_browser
 
 def test_failed_visual_save_discard_and_server_reopen_keep_last_valid_draft():
     data = _run_browser(r"""
-      await boot('recovery-invalid-serialization');
+      await boot('recovery-invalid-serialization', 'classic');
       await open({ id: 'recover-md', title: 'Recover', language: 'markdown', current_content: 'Starting text' });
       await page.locator('#doc-email-richbody').click();
       await caretAtEnd();
@@ -46,7 +46,7 @@ def test_failed_visual_save_discard_and_server_reopen_keep_last_valid_draft():
 
 def test_closing_blocked_visual_draft_and_creating_untitled_keeps_recovery_copy():
     data = _run_browser(r"""
-      await boot('recovery-close');
+      await boot('recovery-close', 'classic');
       await open({ id: 'close-md', title: 'Blocked', language: 'markdown', current_content: '' });
       await page.locator('#doc-email-richbody').evaluate(el => {
         el.innerHTML = '<p>UNIQUE_RECOVERY_SENTINEL <code>x<strong>y</strong></code></p>';
@@ -81,7 +81,7 @@ def test_closing_blocked_visual_draft_and_creating_untitled_keeps_recovery_copy(
 
 def test_reload_and_reboot_reopen_same_document_without_overwriting_blocked_draft():
     data = _run_browser(r"""
-      await boot('recovery-reload-initial');
+      await boot('recovery-reload-initial', 'classic');
       await open({ id: 'reload-md', title: 'Reload', language: 'markdown', current_content: 'Server baseline' });
       await page.locator('#doc-email-richbody').evaluate(el => {
         el.innerHTML = '<p>SERVER baseline <code>UNIQUE_RELOAD_DRAFT<strong>!</strong></code></p>';
@@ -89,7 +89,7 @@ def test_reload_and_reboot_reopen_same_document_without_overwriting_blocked_draf
       });
       const beforeReload = await state();
       await page.reload();
-      await boot('recovery-reload-after');
+      await boot('recovery-reload-after', 'classic');
       await open({ id: 'reload-md', title: 'Reload', language: 'markdown', current_content: 'Server baseline' });
       await page.waitForFunction(() => window.__state.activeDocId === 'reload-md');
       const afterReload = await state();
@@ -105,7 +105,7 @@ def test_reload_and_reboot_reopen_same_document_without_overwriting_blocked_draf
 
 def test_blocked_visual_language_conversion_and_history_restore_do_not_mutate_server():
     data = _run_browser(r"""
-      await boot('recovery-no-server-mutations');
+      await boot('recovery-no-server-mutations', 'classic');
       const writes = [];
       page.on('request', request => {
         if (request.method() !== 'GET') writes.push({ method: request.method(), url: request.url() });

@@ -25,6 +25,7 @@ from src.task_scheduler import (
     compute_next_run, is_valid_cron, HOUSEKEEPING_DEFAULTS,
     normalize_task_timezone, _resolve_task_timezone,
 )
+from src.task_recurrence import MAX_PREVIEW_RUNS, cron_error, rrule_error
 from src.task_states import (
     TASK_RUN_STATUS_ERROR, TASK_RUN_STATUS_SUCCESS, TASK_STATUS_ACTIVE, TASK_STATUS_COMPLETED,
     TASK_STATUS_PAUSED,
@@ -180,16 +181,36 @@ def _maybe_cascade_calendar_event(task) -> None:
         logger.warning(f"task delete: cascade fallback scan failed: {e}")
 
 
+def _schedule_rule_error(schedule: Optional[str], rule_text: Optional[str]) -> Optional[str]:
+    """Readable error for a cron or RRULE schedule's rule text, else None."""
+    if schedule == "cron":
+        return cron_error(rule_text or "")
+    if schedule == "rrule":
+        return rrule_error(rule_text or "")
+    return None
+
+
+class SchedulePreview(BaseModel):
+    """Schedule fields of a task form, previewed without saving."""
+    schedule: str
+    scheduled_time: Optional[str] = "09:00"
+    scheduled_day: Optional[int] = None
+    scheduled_date: Optional[str] = None
+    cron_expression: Optional[str] = None         # cron text, or DTSTART+RRULE for "rrule"
+    timezone: Optional[str] = None
+    count: int = 5
+
+
 class TaskCreate(BaseModel):
     name: Optional[str] = None
     prompt: Optional[str] = None
     task_type: str = "llm"                        # "llm" | "action" | "research"
     action: Optional[str] = None                  # builtin action name
-    schedule: Optional[str] = None                # "once" | "daily" | "weekly" | "monthly" | "cron"
+    schedule: Optional[str] = None                # "once" | "daily" | "weekly" | "monthly" | "cron" | "rrule"
     scheduled_time: str = "09:00"                 # HH:MM
     scheduled_day: Optional[int] = None           # day-of-week (0=Mon) or day-of-month
     scheduled_date: Optional[str] = None          # ISO datetime for "once"
-    cron_expression: Optional[str] = None         # cron string e.g. "*/5 * * * *"
+    cron_expression: Optional[str] = None         # cron string e.g. "*/5 * * * *"; DTSTART+RRULE text for "rrule"
     # IANA zone the time/day/cron are written in. Omitted = legacy: the
     # time is a UTC wall clock and cron is evaluated in UTC.
     timezone: Optional[str] = None
@@ -554,6 +575,50 @@ def setup_task_routes(task_scheduler) -> APIRouter:
             raise HTTPException(404, "Chained task not found")
         return target.id
 
+    @router.post("/schedule-preview")
+    async def preview_schedule(request: Request, req: SchedulePreview):
+        """Validate a schedule and list its next run times, without saving.
+
+        Returns ``{"valid", "error", "next_runs", "timezone"}``; ``next_runs``
+        are ISO UTC instants, at most ``MAX_PREVIEW_RUNS``.
+        """
+        _owner(request)
+        try:
+            task_tz = normalize_task_timezone(req.timezone)
+        except ValueError:
+            return {"valid": False, "error": "Unknown time zone", "next_runs": [], "timezone": None}
+        if req.schedule not in ("once", "daily", "weekly", "monthly", "cron", "rrule"):
+            return {"valid": False, "error": "Unknown schedule", "next_runs": [], "timezone": task_tz}
+        problem = _schedule_rule_error(req.schedule, req.cron_expression)
+        if problem:
+            return {"valid": False, "error": problem, "next_runs": [], "timezone": task_tz}
+        sched_date = None
+        if req.schedule == "once":
+            try:
+                sched_date = datetime.fromisoformat(
+                    (req.scheduled_date or "").replace("Z", "+00:00")).replace(tzinfo=None)
+            except ValueError:
+                return {"valid": False, "error": "Invalid scheduled_date format", "next_runs": [], "timezone": task_tz}
+        count = max(1, min(int(req.count or 1), MAX_PREVIEW_RUNS))
+        runs = []
+        after = None
+        for _ in range(count):
+            nxt = compute_next_run(
+                req.schedule, req.scheduled_time, req.scheduled_day, sched_date,
+                after=after, cron_expression=req.cron_expression, tz_name=task_tz,
+            )
+            if nxt is None or (after is not None and nxt <= after):
+                break
+            runs.append(nxt.isoformat() + "Z")
+            if req.schedule == "once":
+                break
+            after = nxt
+        error = None
+        if not runs:
+            error = ("That time has already passed" if req.schedule == "once"
+                     else "This schedule has no future runs")
+        return {"valid": bool(runs), "error": error, "next_runs": runs, "timezone": task_tz}
+
     @router.post("")
     async def create_task(request: Request, req: TaskCreate):
         user = _owner(request)
@@ -583,6 +648,10 @@ def setup_task_routes(task_scheduler) -> APIRouter:
         if req.trigger_type == "schedule" and req.schedule == "cron" and req.cron_expression:
             if not is_valid_cron(req.cron_expression):
                 raise HTTPException(400, "Invalid cron expression")
+        if req.trigger_type == "schedule" and req.schedule == "rrule":
+            rule_problem = rrule_error(req.cron_expression or "")
+            if rule_problem:
+                raise HTTPException(400, rule_problem)
         if req.trigger_type == "event" and not req.trigger_event:
             raise HTTPException(400, "Event name is required for event-triggered tasks")
         if req.trigger_type == "event" and not req.trigger_count:
@@ -926,10 +995,17 @@ def setup_task_routes(task_scheduler) -> APIRouter:
                 # Empty string clears the persona; non-empty stores the id.
                 task.character_id = req.character_id or None
             if req.cron_expression is not None:
-                if req.cron_expression:
-                    if not is_valid_cron(req.cron_expression):
+                next_schedule = req.schedule if req.schedule is not None else task.schedule
+                if req.cron_expression or next_schedule == "rrule":
+                    if next_schedule == "rrule":
+                        rule_problem = rrule_error(req.cron_expression)
+                        if rule_problem:
+                            raise HTTPException(400, rule_problem)
+                    elif not is_valid_cron(req.cron_expression):
                         raise HTTPException(400, "Invalid cron expression")
                 task.cron_expression = req.cron_expression or None
+            elif req.schedule == "rrule" and rrule_error(task.cron_expression or ""):
+                raise HTTPException(400, "A recurrence rule is required for an rrule schedule")
 
             # Recompute next_run if schedule changed
             schedule_changed = False

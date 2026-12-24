@@ -1474,6 +1474,10 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
             # Email AI output budgets (routes/email/email_helpers.py).
             "email_summary_max_tokens": (256, 1_000_000),
             "email_reply_max_tokens": (256, 1_000_000),
+            # Conversation grouping (src/email_threading.py); the upper bounds
+            # only stop typos.
+            "email_thread_max_references": (1, 10_000),
+            "email_thread_subject_window_days": (0, 3650),  # 0 = off
             # Contacts and CardDAV (routes/contacts/contacts_routes.py).
             "carddav_timeout_seconds": (1, 600),
             "carddav_discovery_timeout_seconds": (1, 600),
@@ -1521,7 +1525,7 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
             "task_misfire_coalesce": {"latest", "all"},
         }
         # Settings that must be a JSON boolean (a string "false" would be truthy).
-        _BOOL_KEYS = {"contacts_shared_book_for_users"}
+        _BOOL_KEYS = {"contacts_shared_book_for_users", "email_triage_combined"}
         for key in DEFAULT_SETTINGS:
             if key in RETIRED_SETTING_KEYS:
                 continue

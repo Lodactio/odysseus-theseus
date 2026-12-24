@@ -10,6 +10,7 @@ import { _uploadMarkdownImages } from '../editor/markdownImages.js';
  */
 
 import { activeDocId, docs } from '../../application/documentState.js';
+import { onEditorSettingsChange } from '/static/js/shared/platform/editorSettingsStore.js';
 import { _isMarkdownImageFile, _isRichTextLang } from '../../domain/documentKinds.js';
 import { _RICH_FONT_SIZE_PX } from '../../domain/richTextRules.js';
 import { _richDropdownCurrentActions } from './formatMenus.js';
@@ -20,7 +21,9 @@ import { _richTextContentToHtml, _scheduleEmailRichbodySave, _syncEmailRichbody,
 import { _activeRichImage, _cleanRichTextPasteHtml, _handleRichChecklistEnter, _handleRichHeadingEnter, _insertSmartRichPasteLink, _normalizeRichChecklists, _normalizeRichInlineCode, _richInlineCodeTypingArmed, _richSelectedSpacingBlockIndexes, _richSelectionChecklistItem, _richSelectionInlineCode, _richSpacingBlocks, _selectedRichImage, _setRichChecklistItemChecked, setRichInlineCodeTypingArmed } from './richOperations.js';
 import { _followRichSelectionToolbarLayout, _hideRichSelectionToolbar, _richSelectionToolbar, _scheduleRichSelectionToolbar } from './selectionToolbar.js';
 import { _applyRichBlockInputRule, _chooseRichSlashCommand, _hideRichSlashMenu, _renderRichSlashMenu, _richSlashActiveIndex, _richSlashContext, _richSlashMenu, _syncRichSlashMenu, setRichSlashActiveIndex } from './slashMenu.js';
-import { captureVisualBaseline, cleanMarkdownPasteHtml, hideMarkdownCompatBanner, isMarkdownVisualModeActive, isVisualMarkdownDoc, renderMarkdownCompatBanner, renderMarkdownIntoVisualRich, restoreVisualCaret, unbindVisualSurface } from './markdownVisualSync.js';
+import { upgradeVisualSurface, wantsProseMirror } from './visualSurface/mount.js';
+import { richCommandState, visualSurfaceFor } from './visualSurface/registry.js';
+import { captureVisualBaseline, cleanMarkdownPasteHtml, hideMarkdownCompatBanner, isMarkdownVisualModeActive, isVisualMarkdownDoc, isVisualSurfaceBoundTo, renderMarkdownCompatBanner, renderMarkdownIntoVisualRich, restoreVisualCaret, unbindVisualSurface } from './markdownVisualSync.js';
 
 function _handleMarkdownVisualKeyExit(rich, e) {
   if (!isMarkdownVisualModeActive()) return false;
@@ -194,13 +197,14 @@ export function _wireEmailRichbody(rich) {
       rich.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertCompositionText' }));
     });
     rich.addEventListener('input', (event) => {
+      // ProseMirror reads its own input and reports it through _contentChanged.
+      if (visualSurfaceFor(rich)) return;
       const mdVisual = isMarkdownVisualModeActive();
       if (rich._isComposing || (mdVisual && event.isComposing)) return;
       if (_richInlineCodeTypingArmed) {
         document.execCommand('styleWithCSS', false, false);
         setRichInlineCodeTypingArmed(false);
       }
-      if (_activeRichImage && !_activeRichImage.isConnected) _clearRichImageSelection();
       if (mdVisual) {
         // Only the block under the caret can have changed; keep large documents responsive.
         const sel = window.getSelection();
@@ -216,6 +220,10 @@ export function _wireEmailRichbody(rich) {
         _normalizeRichChecklists(rich);
         _normalizeRichInlineCode(rich);
       }
+      contentChanged(mdVisual);
+    });
+    const contentChanged = (mdVisual) => {
+      if (_activeRichImage && !_activeRichImage.isConnected) _clearRichImageSelection();
       _syncEmailRichbody(rich);
       _scheduleEmailRichbodySave();
       if (_selections.length) clearSelection({ preserveCaret: true });
@@ -247,7 +255,13 @@ export function _wireEmailRichbody(rich) {
       _scheduleRichSelectionToolbar(rich);
       _syncRichSlashMenu(rich);
       _scheduleDocumentHistoryControls();
-    });
+    };
+    rich._contentChanged = () => contentChanged(true);
+    onEditorSettingsChange(() => {
+      const doc = activeDocId && docs.get(activeDocId);
+      if (!isMarkdownVisualModeActive() || !isVisualSurfaceBoundTo(rich, doc) || doc._visualSyncBlocked) return;
+      if (wantsProseMirror(doc) !== !!visualSurfaceFor(rich)) _showMarkdownVisualEditor(doc);
+    }, { signal: editorSignal });
     // Highlight toolbar buttons (B / I / S, headings, lists) when the caret
     // sits inside formatted text. queryCommandState reflects the live
     // selection — we just translate that into .is-active classes the CSS
@@ -264,9 +278,9 @@ export function _wireEmailRichbody(rich) {
       const set = (sel, on) => { const b = tb.querySelector(sel); if (b) b.classList.toggle('is-active', !!on); };
       const mdVisual = isMarkdownVisualModeActive();
       try {
-        set('[data-md="bold"]',   document.queryCommandState('bold'));
-        set('[data-md="italic"]', document.queryCommandState('italic'));
-        set('[data-md="strike"]', document.queryCommandState('strikeThrough'));
+        set('[data-md="bold"]',   richCommandState(rich, 'bold'));
+        set('[data-md="italic"]', richCommandState(rich, 'italic'));
+        set('[data-md="strike"]', richCommandState(rich, 'strikeThrough'));
         if (!mdVisual) {
           set('[data-md="underline"]', document.queryCommandState('underline'));
           set('[data-md="superscript"]', document.queryCommandState('superscript'));
@@ -282,7 +296,7 @@ export function _wireEmailRichbody(rich) {
       const hBtn = tb.querySelector('[data-dd="heading"]');
       if (hBtn) hBtn.classList.toggle('is-active', /^h[1-6]$/.test(cur));
       try {
-        const inList = document.queryCommandState('insertOrderedList') || document.queryCommandState('insertUnorderedList');
+        const inList = richCommandState(rich, 'insertOrderedList') || richCommandState(rich, 'insertUnorderedList');
         const lBtn = tb.querySelector('[data-dd="list"]');
         if (lBtn) lBtn.classList.toggle('is-active', !!inList);
         if (!mdVisual) {
@@ -304,7 +318,7 @@ export function _wireEmailRichbody(rich) {
       const imageBtn = tb.querySelector('[data-dd="image"]');
       if (imageBtn) imageBtn.classList.toggle('is-active', !!_selectedRichImage(rich));
       const codeBtn = tb.querySelector('[data-dd="code"]');
-      if (codeBtn) codeBtn.classList.toggle('is-active', cur === 'pre' || _richInlineCodeTypingArmed || !!_richSelectionInlineCode(rich));
+      if (codeBtn) codeBtn.classList.toggle('is-active', cur === 'pre' || _richInlineCodeTypingArmed || !!(visualSurfaceFor(rich)?.inCode() ?? _richSelectionInlineCode(rich)));
       const selection = window.getSelection();
       const selectionRange = selection?.rangeCount ? selection.getRangeAt(0) : null;
       const currentLink = _richLinkAtRange(rich, selectionRange);
@@ -352,6 +366,7 @@ export function _wireEmailRichbody(rich) {
     });
     rich.addEventListener('scroll', () => _scheduleRichSelectionToolbar(rich), { passive: true });
     rich.addEventListener('cut', () => {
+      if (visualSurfaceFor(rich)) return;
       const selection = window.getSelection?.();
       const range = selection?.rangeCount ? selection.getRangeAt(0) : null;
       if (!range || range.collapsed || !rich.contains(range.commonAncestorContainer)) return;
@@ -366,6 +381,7 @@ export function _wireEmailRichbody(rich) {
         } catch (_) {}
       }, 0);
     });
+    // Keys, paste and drops are read in the capture phase, before ProseMirror's own handlers.
     rich.addEventListener('paste', (e) => {
       const doc = activeDocId && docs.get(activeDocId);
       const mdVisual = Boolean(doc && isVisualMarkdownDoc(doc) && rich.classList.contains('markdown-visual-mode'));
@@ -387,8 +403,12 @@ export function _wireEmailRichbody(rich) {
       if (!html && !text) return;
       e.preventDefault();
       rich.focus();
+      const surface = visualSurfaceFor(rich);
       if (!html && _insertSmartRichPasteLink(rich, text)) {
         // Smart URL paste is already inserted through the native undo stack.
+      } else if (surface) {
+        if (html) surface.pasteHtml(cleanMarkdownPasteHtml(_cleanRichTextPasteHtml(html)));
+        else surface.pasteText(text);
       } else if (html) {
         const cleaned = _cleanRichTextPasteHtml(html);
         document.execCommand('insertHTML', false, mdVisual ? cleanMarkdownPasteHtml(cleaned) : cleaned);
@@ -398,7 +418,7 @@ export function _wireEmailRichbody(rich) {
       _syncEmailRichbody(rich);
       _scheduleEmailRichbodySave();
       e.stopPropagation();
-    });
+    }, true);
     rich.addEventListener('dragover', (e) => {
       const doc = activeDocId && docs.get(activeDocId);
       const mdVisual = Boolean(doc && isVisualMarkdownDoc(doc) && rich.classList.contains('markdown-visual-mode'));
@@ -406,7 +426,7 @@ export function _wireEmailRichbody(rich) {
       if (!Array.from(e.dataTransfer?.types || []).includes('Files')) return;
       e.preventDefault();
       e.dataTransfer.dropEffect = 'copy';
-    });
+    }, true);
     rich.addEventListener('drop', (e) => {
       const doc = activeDocId && docs.get(activeDocId);
       const mdVisual = Boolean(doc && isVisualMarkdownDoc(doc) && rich.classList.contains('markdown-visual-mode'));
@@ -418,7 +438,7 @@ export function _wireEmailRichbody(rich) {
       const range = document.caretRangeFromPoint?.(e.clientX, e.clientY);
       setRichImageInsertRange(range && rich.contains(range.commonAncestorContainer) ? range.cloneRange() : null);
       _uploadMarkdownImages(images);
-    });
+    }, true);
     rich.addEventListener('pointerdown', (e) => {
       const image = e.target?.closest?.('img.richtext-image, figure.richtext-image img');
       if (image && rich.contains(image)) {
@@ -436,6 +456,8 @@ export function _wireEmailRichbody(rich) {
     });
     rich.addEventListener('keydown', (e) => {
       if ((e.isComposing || e.keyCode === 229) && isMarkdownVisualModeActive()) return;
+      const surface = visualSurfaceFor(rich);
+      surface?.adoptDomSelection();
       if (_richSlashMenu) {
         const commandCount = _richSlashMenu._commands?.length || 0;
         if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'Home' || e.key === 'End') {
@@ -465,7 +487,7 @@ export function _wireEmailRichbody(rich) {
           return;
         }
       }
-      if (e.key === ' ' && !e.ctrlKey && !e.metaKey && !e.altKey && _applyRichBlockInputRule(rich)) {
+      if (!surface && e.key === ' ' && !e.ctrlKey && !e.metaKey && !e.altKey && _applyRichBlockInputRule(rich)) {
         e.preventDefault();
         e.stopPropagation();
         return;
@@ -504,7 +526,7 @@ export function _wireEmailRichbody(rich) {
       }
       const mod = e.ctrlKey || e.metaKey;
       const key = String(e.key || '').toLowerCase();
-      if (mod && key === 'enter') {
+      if (!surface && mod && key === 'enter') {
         const item = _richSelectionChecklistItem(rich);
         if (item) {
           e.preventDefault();
@@ -512,17 +534,17 @@ export function _wireEmailRichbody(rich) {
           return;
         }
       }
-      if (e.key === 'Enter' && !mod && !e.shiftKey && !e.altKey && _handleRichChecklistEnter(rich)) {
+      if (!surface && e.key === 'Enter' && !mod && !e.shiftKey && !e.altKey && _handleRichChecklistEnter(rich)) {
         e.preventDefault();
         e.stopPropagation();
         return;
       }
-      if (e.key === 'Enter' && !mod && !e.shiftKey && !e.altKey && _handleRichHeadingEnter(rich)) {
+      if (!surface && e.key === 'Enter' && !mod && !e.shiftKey && !e.altKey && _handleRichHeadingEnter(rich)) {
         e.preventDefault();
         e.stopPropagation();
         return;
       }
-      if (_handleMarkdownVisualKeyExit(rich, e)) {
+      if (!surface && _handleMarkdownVisualKeyExit(rich, e)) {
         e.preventDefault();
         e.stopPropagation();
         return;
@@ -562,7 +584,7 @@ export function _wireEmailRichbody(rich) {
         applyMdFormat(action, { bypassDuplicateGuard: !e.repeat });
         return;
       }
-      if (e.key === 'Tab') {
+      if (!surface && e.key === 'Tab') {
         const selection = window.getSelection();
         const anchor = selection?.anchorNode;
         const anchorEl = anchor?.nodeType === Node.ELEMENT_NODE ? anchor : anchor?.parentElement;
@@ -600,7 +622,7 @@ export function _wireEmailRichbody(rich) {
           applyMdFormat(e.shiftKey ? 'outdent' : 'indent', { bypassDuplicateGuard: !e.repeat });
         }
       }
-    });
+    }, true);
     // selectionchange fires on the document; filter to selections inside rich.
     document.addEventListener('selectionchange', () => {
       const sel = window.getSelection();
@@ -701,6 +723,7 @@ export function _showMarkdownVisualEditor(doc, { focus = false, targetBlockIndex
     _wireEmailRichbody(rich);
     _syncEmailRichbody(rich);
     _syncRichEmptyImport(rich);
+    upgradeVisualSurface(rich, doc, () => rich._contentChanged());
     if (textarea) textarea.spellcheck = true;
     if (targetBlockIndex !== null) {
       restoreVisualCaret(rich, targetBlockIndex, targetOffset);

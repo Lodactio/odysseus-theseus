@@ -4,6 +4,8 @@
  * Extracted from document.js for modularity, testability, and clean separation.
  */
 
+import { codeMirrorFor } from '/static/js/shared/ui/codeMirrorTextarea.js';
+
 let _activeSuggestions = []; // [{ id, find, replace, reason, highlightEl, bubbleEl, cardEl }]
 let _suggestionSelectionRange = null;
 let _suggestionTotal = 0;
@@ -21,6 +23,12 @@ function topPortalZ() {
 
 function _getTextarea() {
   return (_deps.getTextarea && _deps.getTextarea()) || (typeof document !== 'undefined' ? document.getElementById('doc-editor-textarea') : null);
+}
+
+/** The live CodeMirror bridge over the textarea, when the modern editor is showing. */
+function _liveBridge(textarea) {
+  const bridge = codeMirrorFor(textarea);
+  return bridge && !bridge.suspended && !bridge.host.hidden ? bridge : null;
 }
 
 function _getWrap() {
@@ -696,6 +704,12 @@ const _positionCard = (card, sugg = _activeSuggestions[0]) => {
     const idx = text.indexOf(findText);
     if (idx === -1) return;
 
+    const bridge = _liveBridge(textarea);
+    if (bridge) {
+      bridge.setMarkLayer('suggestion', [[idx, idx + findText.length]], 'cmx-suggestion');
+      return;
+    }
+
     const style = getComputedStyle(textarea);
     const lineHeight = parseFloat(style.lineHeight) || 20;
 
@@ -748,6 +762,7 @@ const _positionCard = (card, sugg = _activeSuggestions[0]) => {
 
   /** Remove hover highlight */
   function _clearSuggestionHighlight() {
+    _liveBridge(_getTextarea())?.setMarkLayer('suggestion', []);
     const wrap = _getWrap();
     if (wrap && typeof wrap.querySelectorAll === 'function') {
       wrap.querySelectorAll('.doc-suggestion-highlight').forEach(el => el.remove());

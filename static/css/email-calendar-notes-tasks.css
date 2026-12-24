@@ -1399,3 +1399,620 @@ select.cal-input { appearance:auto; }
 textarea.cal-input { resize:vertical; font-family:inherit; }
 button.cal-btn.cal-btn-danger { color:var(--accent, var(--red)); border-color:var(--accent, var(--red)); background:transparent; }
 button.cal-btn.cal-btn-danger:hover { background:var(--accent, var(--red)); color:var(--bg); }
+
+/* ── Notes Trash view (ui/trashView.js) ─────────────────────────────────
+   The header's Trash button swaps the list, search and bulk bar for the
+   caller's deleted notes. Theme-derived tint from --red so it reads as a
+   different view in every theme, like the Archive's sepia. */
+.notes-pane.notes-pane-trash .notes-search-bar,
+.notes-pane.notes-pane-trash #notes-bulk-bar,
+.notes-pane.notes-pane-trash .notes-pane-body { display: none !important; }
+.notes-pane.notes-pane-trash { background: color-mix(in srgb, var(--red) 4%, var(--bg)); }
+.notes-pane.notes-pane-trash .notes-pane-header {
+  background: color-mix(in srgb, var(--red) 9%, var(--bg));
+  border-bottom-color: color-mix(in srgb, var(--red) 30%, var(--border));
+}
+.notes-pane.notes-pane-trash .notes-pane-title::after {
+  content: 'Trash';
+  margin-left: 8px;
+  padding: 2px 8px;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 1px;
+  text-transform: uppercase;
+  color: var(--red);
+  background: color-mix(in srgb, var(--red) 14%, transparent);
+  background-image: none;
+  border: 1px solid color-mix(in srgb, var(--red) 40%, transparent);
+  border-radius: 10px;
+  vertical-align: middle;
+}
+#notes-trash-toggle { position: relative; }
+#notes-trash-toggle.active { opacity: 1 !important; color: var(--red); }
+.notes-trash-view {
+  color-scheme: inherit;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  padding: 10px 8px calc(8px + var(--safe-bottom, 0px));
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  container-type: inline-size;
+  container-name: notes-trash;
+}
+.notes-trash-view[hidden] { display: none; }
+.notes-trash-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.notes-trash-intro {
+  flex: 1 1 200px;
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.45;
+  color: color-mix(in srgb, var(--fg) 65%, transparent);
+  text-wrap: pretty;
+}
+.notes-trash-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.notes-trash-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border: 1px solid color-mix(in srgb, var(--border) 85%, transparent);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--fg) 3%, var(--panel));
+  transition: border-color 0.14s ease, background-color 0.14s ease;
+}
+.notes-trash-item:hover,
+.notes-trash-item:focus-within {
+  border-color: color-mix(in srgb, var(--red) 35%, var(--border));
+}
+.notes-trash-item-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.notes-trash-item-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--fg);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.notes-trash-item-snippet {
+  font-size: 12px;
+  line-height: 1.4;
+  color: color-mix(in srgb, var(--fg) 70%, transparent);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.notes-trash-item-meta {
+  font-size: 10.5px;
+  color: color-mix(in srgb, var(--fg) 55%, transparent);
+}
+.notes-trash-item-removal { color: color-mix(in srgb, var(--red) 75%, var(--fg)); }
+.notes-trash-item-actions {
+  display: flex;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.notes-trash-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.notes-trash-btn:focus-visible { outline: 2px solid var(--red); outline-offset: 2px; }
+.notes-trash-btn:disabled { opacity: 0.5; cursor: default; }
+.notes-trash-status,
+.notes-trash-empty-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 32px 16px;
+  text-align: center;
+  font-size: 12px;
+  color: color-mix(in srgb, var(--fg) 60%, transparent);
+}
+.notes-trash-empty-state svg { color: color-mix(in srgb, var(--fg) 35%, transparent); }
+.notes-trash-empty-title { margin: 0; font-size: 13px; font-weight: 600; color: color-mix(in srgb, var(--fg) 75%, transparent); }
+.notes-trash-empty-hint { margin: 0; max-width: 34ch; font-size: 11px; font-style: italic; line-height: 1.45; text-wrap: pretty; }
+/* A narrow pane (half tile, phone): actions go under the text. */
+@container notes-trash (max-width: 420px) {
+  .notes-trash-item { flex-direction: column; align-items: stretch; }
+  .notes-trash-item-actions { justify-content: flex-end; }
+}
+@media (max-width: 768px), (pointer: coarse) {
+  .notes-trash-btn { min-height: 44px; padding: 0 14px; font-size: 13px; }
+  .notes-trash-item-title { font-size: 14px; }
+  /* The header button keeps its 32px look; its hit area grows to 44px. */
+  #notes-trash-toggle::after { content: ''; position: absolute; inset: -6px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .notes-trash-item { transition: none; }
+}
+@media (forced-colors: active) {
+  .notes-trash-item { border-color: CanvasText; }
+  .notes-trash-btn:focus-visible { outline-color: Highlight; }
+}
+
+
+/* ── Email conversations (threaded list) ─────────────────────────────────
+   Prefix: .email-thread-*. Count badge on list rows, and the conversation
+   stack the reader shows around the opened message. */
+.email-thread-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  min-width: 16px;
+  height: 15px;
+  padding: 0 5px;
+  border-radius: 999px;
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  color: color-mix(in srgb, var(--fg) 82%, transparent);
+  background: color-mix(in srgb, var(--fg) 10%, transparent);
+  border: 1px solid color-mix(in srgb, var(--border) 80%, transparent);
+}
+.email-card-unread .email-thread-count {
+  color: var(--red);
+  background: color-mix(in srgb, var(--red) 12%, transparent);
+  border-color: color-mix(in srgb, var(--red) 30%, transparent);
+}
+.email-card-reader.email-reader-threaded {
+  color-scheme: inherit;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+/* In a conversation the whole reader scrolls; the opened message's body
+   keeps its natural height instead of being the only scroller. */
+.email-card-reader.email-reader-threaded > .email-reader-body:not(.email-thread-body) {
+  flex: 0 0 auto;
+  overflow-y: visible;
+  min-height: 120px;
+}
+.email-thread-summary {
+  flex-shrink: 0;
+  padding: 6px 14px 4px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: color-mix(in srgb, var(--fg) 60%, transparent);
+}
+.email-thread-stack {
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+  gap: 4px;
+  padding: 0 10px 8px;
+}
+.email-thread-stack-after {
+  padding-top: 8px;
+  border-top: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
+}
+.email-thread-stack-label {
+  padding: 0 4px 2px;
+  font-size: 10px;
+  color: color-mix(in srgb, var(--fg) 50%, transparent);
+}
+.email-thread-msg {
+  border: 1px solid color-mix(in srgb, var(--border) 75%, transparent);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--panel) 70%, transparent);
+  overflow: hidden;
+}
+.email-thread-msg-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 30px;
+  padding: 5px 10px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 11px;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 120ms ease;
+}
+.email-thread-msg-head:hover { background: color-mix(in srgb, var(--fg) 6%, transparent); }
+.email-thread-msg-head:focus-visible { outline: 2px solid var(--red); outline-offset: -2px; }
+.email-thread-msg-dot {
+  width: 6px;
+  height: 6px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  background: transparent;
+}
+.email-thread-msg.is-unread .email-thread-msg-dot { background: var(--red); }
+.email-thread-msg-from {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+.email-thread-msg.is-unread .email-thread-msg-from { font-weight: 700; }
+.email-thread-msg-folder {
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 9px;
+  color: color-mix(in srgb, var(--fg) 70%, transparent);
+  background: color-mix(in srgb, var(--fg) 8%, transparent);
+}
+.email-thread-msg-date {
+  margin-left: auto;
+  flex-shrink: 0;
+  font-size: 10px;
+  color: color-mix(in srgb, var(--fg) 55%, transparent);
+  white-space: nowrap;
+}
+.email-thread-msg-chevron {
+  flex-shrink: 0;
+  opacity: 0.6;
+  transition: transform 150ms ease;
+}
+.email-thread-msg.is-expanded .email-thread-msg-chevron { transform: rotate(180deg); }
+.email-thread-msg-panel { border-top: 1px solid color-mix(in srgb, var(--border) 60%, transparent); }
+.email-reader-body.email-thread-body {
+  flex: none;
+  overflow: visible;
+  max-height: none;
+  padding: 10px 12px;
+  box-shadow: none;
+  background: transparent;
+}
+.email-thread-msg-actions {
+  display: flex;
+  gap: 6px;
+  padding: 0 12px 10px;
+}
+.email-thread-msg-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.email-thread-msg-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  font-size: 11px;
+  color: color-mix(in srgb, var(--fg) 60%, transparent);
+}
+.email-thread-msg-status.is-error { color: var(--color-error); }
+.email-thread-more {
+  align-self: center;
+  padding: 3px 10px;
+  border: 1px dashed color-mix(in srgb, var(--border) 90%, transparent);
+  border-radius: 999px;
+  background: transparent;
+  color: color-mix(in srgb, var(--fg) 70%, transparent);
+  font: inherit;
+  font-size: 10px;
+  cursor: pointer;
+}
+.email-thread-more:hover { color: var(--fg); border-color: var(--border); }
+.email-thread-more:focus-visible { outline: 2px solid var(--red); outline-offset: 2px; }
+@media (pointer: coarse) {
+  .email-thread-msg-head { min-height: 44px; }
+  .email-thread-msg-action,
+  .email-thread-more { min-height: 44px; }
+}
+@media (max-width: 768px) {
+  .email-thread-stack { padding: 0 6px 8px; }
+  .email-thread-msg-head { font-size: 12px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .email-thread-msg-head,
+  .email-thread-msg-chevron { transition: none; }
+}
+
+
+/* ── Calendar: recurring-event edit scope dialog (cal-recur-scope-*) ──
+   "This event / This and following events / All events". A native modal
+   <dialog> built like styledConfirm (frontend/src/features/calendar/ui/
+   recurrenceScopeDialog.js); stays centred on phones like the confirm box. */
+dialog.cal-recur-scope-dialog:not([open]) {
+  display: none;
+}
+dialog.cal-recur-scope-dialog {
+  width: fit-content;
+  height: fit-content;
+  max-width: 92vw;
+  max-height: 92vh;
+  margin: auto;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--fg);
+  color-scheme: inherit;
+  overflow: visible;
+  overscroll-behavior: contain;
+}
+dialog.cal-recur-scope-dialog::backdrop {
+  background: rgb(0 0 0 / 0.5);
+  backdrop-filter: blur(4px);
+}
+/* Browsers without showModal(): a fixed overlay at topPortalZ(). */
+dialog.cal-recur-scope-dialog.cal-recur-scope-fallback-open {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  background: rgb(0 0 0 / 0.5);
+}
+.styled-confirm-box.cal-recur-scope-box {
+  width: min(380px, 92vw);
+}
+/* .modal-body scrolls (and so clips); let the option focus ring show. The
+   box itself still scrolls if the dialog outgrows the viewport. */
+.cal-recur-scope-box .cal-recur-scope-body {
+  overflow: visible;
+}
+.cal-recur-scope-box .cal-recur-scope-body p {
+  margin: 6px 0 10px;
+}
+.cal-recur-scope-options {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+.cal-recur-scope-options .cal-recur-scope-option {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  width: 100%;
+  height: auto;
+  min-height: 44px;
+  margin: 0;
+  padding: 8px 12px;
+  text-align: left;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--fg) 5%, var(--panel));
+  color: var(--fg);
+  font: inherit;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+.cal-recur-scope-options .cal-recur-scope-option:hover {
+  background: color-mix(in srgb, var(--red) 10%, var(--panel));
+  border-color: color-mix(in srgb, var(--red) 45%, var(--border));
+}
+.cal-recur-scope-options .cal-recur-scope-option.is-danger:hover {
+  background: color-mix(in srgb, var(--color-danger) 14%, var(--panel));
+  border-color: color-mix(in srgb, var(--color-danger) 55%, var(--border));
+}
+.cal-recur-scope-options .cal-recur-scope-option:focus-visible {
+  outline: 2px solid var(--red);
+  outline-offset: 2px;
+}
+.cal-recur-scope-option-label {
+  font-size: 0.88rem;
+  font-weight: 600;
+}
+.cal-recur-scope-option-hint {
+  font-size: 0.76rem;
+  color: color-mix(in srgb, var(--fg) 62%, transparent);
+}
+@media (prefers-reduced-motion: reduce) {
+  .cal-recur-scope-options .cal-recur-scope-option {
+    transition: none;
+  }
+}
+@media (max-width: 768px) {
+  .styled-confirm-box.cal-recur-scope-box {
+    width: min(420px, 92vw);
+  }
+  .cal-recur-scope-options {
+    gap: 8px;
+  }
+  .cal-recur-scope-options .cal-recur-scope-option {
+    min-height: 48px;
+    padding: 10px 14px;
+  }
+  .cal-recur-scope-option-label {
+    font-size: 0.95rem;
+  }
+}
+@media (pointer: coarse) {
+  .cal-recur-scope-options .cal-recur-scope-option,
+  .cal-recur-scope-box .cal-recur-scope-cancel {
+    min-height: 44px;
+  }
+}
+
+
+/* ── Tasks schedule form: recurrence editor, cron description, run
+   preview (tsched-*) and the urgency sort's weights popover (turg-*).
+   Markup: frontend/src/features/tasks/ui/. ── */
+.tsched-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--fg) 3%, transparent);
+  color-scheme: inherit;
+}
+.tsched-row { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; min-width: 0; }
+.tsched-row[hidden] { display: none; }
+.tsched-label {
+  font-size: 11px;
+  font-weight: 500;
+  color: color-mix(in srgb, var(--fg) 60%, transparent);
+  min-width: 76px;
+}
+.tsched-label-inline { min-width: 0; }
+.tsched-editor .task-form-input { width: auto; }
+.tsched-num { width: 64px !important; }
+.tsched-select { flex: 0 1 auto; }
+.tsched-date { min-width: 132px; }
+.tsched-time { min-width: 92px; }
+.tsched-days { display: flex; flex-wrap: wrap; gap: 4px; }
+.tsched-day {
+  min-width: 32px;
+  height: 28px;
+  padding: 0 6px;
+  font: inherit;
+  font-size: 11px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: transparent;
+  color: color-mix(in srgb, var(--fg) 70%, transparent);
+  cursor: pointer;
+  transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+.tsched-day:hover { background: color-mix(in srgb, var(--fg) 8%, transparent); }
+.tsched-day[aria-pressed="true"] {
+  border-color: var(--red);
+  color: var(--red);
+  background: color-mix(in srgb, var(--red) 14%, transparent);
+}
+.tsched-day:focus-visible,
+.turg-tune-btn:focus-visible { outline: 2px solid var(--red); outline-offset: 2px; }
+.tsched-day[aria-invalid="true"] { border-color: color-mix(in srgb, var(--color-error) 60%, var(--border)); }
+.tsched-monthly,
+.tsched-end-options { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
+.tsched-monthly { padding-left: 82px; }
+.tsched-end { align-items: flex-start; }
+.tsched-end > .tsched-label { padding-top: 6px; }
+.tsched-choice { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; font-size: 11px; }
+.tsched-choice input[type="radio"] { accent-color: var(--red); margin: 0; }
+.tsched-choice label { cursor: pointer; }
+.tsched-unit { font-size: 11px; color: color-mix(in srgb, var(--fg) 60%, transparent); }
+.tsched-editor .task-form-input:disabled { opacity: 0.45; }
+.tsched-editor .task-form-input[aria-invalid="true"],
+#task-form-cron[aria-invalid="true"] { border-color: color-mix(in srgb, var(--color-error) 70%, var(--border)); }
+.tsched-error,
+.tsched-cron-desc-error {
+  font-size: 11px;
+  color: var(--color-error);
+}
+.tsched-error[hidden],
+.tsched-summary[hidden],
+.tsched-preview[hidden],
+.tsched-preview-status[hidden] { display: none; }
+.tsched-summary {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--fg);
+  padding-top: 6px;
+  border-top: 1px solid color-mix(in srgb, var(--border) 45%, transparent);
+}
+.tsched-zone { margin-top: 4px; font-size: 10px; color: color-mix(in srgb, var(--fg) 55%, transparent); }
+.tsched-raw { font-family: 'Fira Code', monospace; font-size: 11px; resize: vertical; }
+.tsched-cron-desc {
+  margin-top: 4px;
+  font-size: 11px;
+  font-weight: 500;
+  color: color-mix(in srgb, var(--fg) 80%, transparent);
+}
+.tsched-preview {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px dashed color-mix(in srgb, var(--border) 70%, transparent);
+  font-size: 11px;
+}
+.tsched-preview-title {
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: color-mix(in srgb, var(--fg) 55%, transparent);
+  margin-bottom: 4px;
+}
+.tsched-preview-list { margin: 0; padding-left: 18px; font-variant-numeric: tabular-nums; }
+.tsched-preview-list li { line-height: 1.6; }
+.tsched-preview-loading .tsched-preview-list { opacity: 0.5; }
+.tsched-preview-status { color: color-mix(in srgb, var(--fg) 55%, transparent); }
+.tsched-preview-invalid .tsched-preview-status { color: var(--color-error); }
+
+.turg-tune-btn { display: inline-flex; align-items: center; justify-content: center; padding: 3px 6px; position: relative; top: -4px; }
+.turg-tune-btn[hidden] { display: none; }
+.turg-tune-btn[aria-expanded="true"] { color: var(--red); border-color: var(--red); }
+.turg-score {
+  flex-shrink: 0;
+  font-size: 10px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  padding: 1px 6px;
+  border-radius: 999px;
+  color: var(--red);
+  background: color-mix(in srgb, var(--red) 12%, transparent);
+}
+.turg-panel {
+  position: fixed;
+  width: min(280px, calc(100vw - 16px));
+  padding: 10px 12px;
+  background: var(--panel);
+  color: var(--fg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35);
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: 11px;
+  color-scheme: inherit;
+}
+.turg-head { font-size: 12px; font-weight: 600; margin-bottom: 2px; }
+.turg-sub { margin: 0 0 8px; color: color-mix(in srgb, var(--fg) 60%, transparent); line-height: 1.4; }
+.turg-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 4px; }
+.turg-label { flex: 1; min-width: 0; }
+.turg-input { width: 72px !important; text-align: right; font-variant-numeric: tabular-nums; }
+.turg-actions { display: flex; justify-content: flex-end; margin-top: 8px; }
+body.theme-frosted .turg-panel {
+  background-color: color-mix(in srgb, var(--panel, var(--bg)) 32%, transparent);
+  backdrop-filter: blur(24px) saturate(170%);
+  border-color: color-mix(in srgb, var(--fg) 22%, transparent);
+}
+@media (max-width: 768px) {
+  .tsched-monthly { padding-left: 0; }
+  .tsched-label { min-width: 0; width: 100%; }
+  .tsched-label-inline { width: auto; }
+  .tsched-end > .tsched-label { padding-top: 0; }
+}
+@media (pointer: coarse) {
+  .tsched-day,
+  .turg-tune-btn { min-width: 44px; min-height: 44px; }
+  .tsched-choice input[type="radio"] { width: 20px; height: 20px; }
+  .turg-input,
+  .tsched-editor .task-form-input { min-height: 44px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .tsched-day { transition: none; }
+}

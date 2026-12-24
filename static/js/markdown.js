@@ -2329,7 +2329,8 @@ function _appendEndpointAddButtons(root) {
     ? [root]
     : [...root.querySelectorAll('a[href]')];
   for (const anchor of anchors) {
-    if (anchor.dataset.endpointAddChecked === '1') continue;
+    // A link inside an editor is document content; a button there would become part of it.
+    if (anchor.isContentEditable || anchor.dataset.endpointAddChecked === '1') continue;
     anchor.dataset.endpointAddChecked = '1';
     const href = anchor.getAttribute('href') || '';
     if (!_isModelEndpointUrl(href)) continue;

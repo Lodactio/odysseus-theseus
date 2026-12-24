@@ -28,6 +28,7 @@ import { createRichBody } from './ui/richBody.js';
 import { watchNoteImages } from './ui/noteImages.js';
 import { createNoteTags } from './ui/noteTags.js';
 import { createNoteWindow } from './ui/noteWindow.js';
+import { mountNoteSourceEditor } from './ui/sourceEditor.js';
 import { createSharePopover } from './ui/sharePopover.js';
 import { createNoteAgentUi } from './ui/noteAgent.js';
 import { createContextStrip, openNoteOverChat } from './ui/contextStrip.js';
@@ -38,6 +39,8 @@ import { createAgentEdits } from './application/agentEdits.js';
 import { createNoteHistory } from './application/noteHistory.js';
 import { createExternalImagesSetting } from './application/externalImages.js';
 import { createDeletion } from './application/deletion.js';
+import { createTrash } from './application/trash.js';
+import { createTrashView } from './ui/trashView.js';
 import { createNotesReminders } from './application/reminders.js';
 import { createNotesNotifications } from './infrastructure/notifications.js';
 import { createNotesState } from './application/state.js';
@@ -228,13 +231,25 @@ const windowLayout = createWindowLayout({
   applyEdgeDock,
   topToolWindowZ
 });
+// The Trash view: a restore re-reads the list behind it (active or archive).
+const trash = createTrash({
+  api: rawApi,
+  effects: {
+    confirm: (message, options) => Promise.resolve(uiModule.styledConfirm ? uiModule.styledConfirm(message, options) : confirm(message)),
+    showToast: (...args) => uiModule.showToast(...args),
+    showError: (...args) => uiModule.showError(...args),
+    notesChanged: async () => { await _fetchNotes({ keepOnFailure: true }); if (state.open) _renderNotes(); },
+  },
+});
+const trashView = createTrashView({ trash, clock, exitSelectMode: () => { if (state.selectMode) _exitSelectMode(); } });
 const toolbar = createToolbar({
   app,
   state,
   persistence,
   _renderNotes,
   _fetchNotes,
-  _applyMasonry
+  _applyMasonry,
+  trashView
 });
 // Notes shared with me change on other accounts. While the panel is open and
 // the tab visible, re-read the list every 20 s, unless the open note holds
@@ -310,7 +325,8 @@ const panel = createPanel({
   dismissOrRemove,
   persistence,
   state,
-  workflows
+  workflows,
+  trashView
 });
 const reminderDisplay = createReminderDisplay({
   _countFiredReminders,
@@ -601,6 +617,7 @@ const noteWindow = createNoteWindow({
   makeWindowDraggable,
   bindMenuDismiss,
   dismissOrRemove,
+  mountSourceEditor: mountNoteSourceEditor,
   richBody,
   noteTags,
   sharePopover,

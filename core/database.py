@@ -917,7 +917,7 @@ class ScheduledTask(TimestampMixin, Base):
     request_authority_json = Column(Text, nullable=True)       # server-only admitted request snapshot
     task_type      = Column(String, default="llm")            # "llm" | "action"
     action         = Column(String, nullable=True)            # builtin action name (for task_type="action")
-    schedule       = Column(String, nullable=True)            # "once", "daily", "weekly", "monthly"
+    schedule       = Column(String, nullable=True)            # "once", "daily", "weekly", "monthly", "cron", "rrule"
     scheduled_time = Column(String, nullable=True)            # "HH:MM" (24h, stored UTC)
     scheduled_day  = Column(Integer, nullable=True)           # day-of-week 0=Mon for weekly, day-of-month for monthly
     scheduled_date = Column(DateTime, nullable=True)          # exact datetime for "once"
@@ -934,7 +934,7 @@ class ScheduledTask(TimestampMixin, Base):
     endpoint_url   = Column(String, nullable=True)
     run_count      = Column(Integer, default=0)
 
-    cron_expression = Column(String, nullable=True)           # cron string e.g. "*/5 * * * *"
+    cron_expression = Column(String, nullable=True)           # cron string e.g. "*/5 * * * *"; DTSTART+RRULE text for "rrule" (src/task_recurrence.py)
     # IANA zone (e.g. "Europe/Berlin"). When set, scheduled_time/scheduled_day
     # and cron_expression are wall-clock in this zone; NULL keeps the legacy
     # behaviour (scheduled_time is a UTC wall clock, cron evaluated in UTC).
