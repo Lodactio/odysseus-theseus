@@ -16,6 +16,7 @@ from core.database import SessionLocal, Document, DocumentVersion
 from core.database import Session as DbSession
 from src.document_versions import append_document_version
 from src.llm_timeouts import quick_llm_timeout
+from src.provider_wait import provider_wait
 from src.auth_helpers import get_current_user, _auth_disabled
 from src.constants import MAIL_ATTACHMENTS_DIR
 from src.session_search import _escape_like
@@ -840,13 +841,23 @@ def setup_document_routes(session_manager, upload_handler=None) -> APIRouter:
                 raise HTTPException(404, "Source PDF could not be located")
 
             try:
-                body_text = strip_pdf_content_marker(_process_pdf(pdf_path, owner=user))
+                # Pages without text are read by the vision model.
+                body_text = strip_pdf_content_marker(
+                    await provider_wait(_process_pdf, pdf_path, owner=user))
             except Exception as e:
                 logger.error(f"extract_pdf_text failed for {pdf_path}: {e}")
                 raise HTTPException(500, f"Extraction failed: {e}")
 
             if not body_text:
                 return {"ok": True, "id": doc_id, "extracted": False, "reason": "No readable content"}
+
+            # The document may have been edited or deleted during the extraction.
+            db.rollback()
+            doc = db.query(Document).filter(Document.id == doc_id).first()
+            if not doc:
+                raise HTTPException(404, "Document not found")
+            _verify_doc_owner(db, doc, user)
+            content = doc.current_content or ""
 
             # Preserve everything up through the title (front-matter marker +
             # first H1) and replace the rest with the freshly extracted text.

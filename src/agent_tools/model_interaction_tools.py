@@ -11,6 +11,7 @@ not yet migrated (``_resolve_model``, ``AI_CHAT_TIMEOUT``) are imported lazily
 inside the functions to avoid an import cycle at module load.
 """
 from src.llm_timeouts import background_llm_timeout
+from src.provider_wait import provider_wait
 import asyncio
 import logging
 from typing import Dict, Optional
@@ -239,7 +240,8 @@ async def list_models(content: str, session_id: Optional[str] = None, owner: Opt
                 try:
                     models_url = build_models_url(base)
                     if models_url:
-                        r = httpx.get(models_url, headers=headers, timeout=_MODEL_LIST_TIMEOUT_SECONDS)
+                        r = await provider_wait(
+                            httpx.get, models_url, headers=headers, timeout=_MODEL_LIST_TIMEOUT_SECONDS)
                         r.raise_for_status()
                         data = r.json()
                         model_ids = [m.get("id") for m in (data.get("data") or []) if m.get("id")]

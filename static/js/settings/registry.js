@@ -413,8 +413,8 @@ export const SETTINGS_PANELS = Object.freeze([
       {
         id: 'timeouts',
         label: 'Timeouts',
-        description: 'Request, first token, stream, model call, agent command and MCP call timeouts, the local model multiplier, model request retries and utility model health.',
-        keywords: ['timeout', 'timeouts', 'slow', 'local model', 'first token', 'stream', 'request', 'multiplier', 'bash', 'command', 'mcp', 'retry', 'retries', 'backoff', 'rate limit', 'utility', 'health'],
+        description: 'Request, first token, stream, model call, agent command and MCP call timeouts, provider calls at once, the local model multiplier, model request retries and utility model health.',
+        keywords: ['timeout', 'timeouts', 'slow', 'concurrent', 'parallel', 'threads', 'provider_wait_threads', 'local model', 'first token', 'stream', 'request', 'multiplier', 'bash', 'command', 'mcp', 'retry', 'retries', 'backoff', 'rate limit', 'utility', 'health'],
       },
       {
         id: 'runtime',

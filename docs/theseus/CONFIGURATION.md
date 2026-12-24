@@ -62,6 +62,7 @@ Location: **Settings > Agent Tools > Timeouts**.
 | `agent_stream_timeout_seconds` | 300 | Stream timeout. The preview and email streams follow it too. |
 | `quick_llm_timeout_seconds` | 30 | Short model side calls (titles, classification). Each call keeps its old fixed value as a floor. |
 | `background_llm_timeout_seconds` | 180 | Longer background model calls, including compaction. |
+| `provider_wait_threads` | 40 | Calls to other servers (web search, speech, vision, model details, memory search) that may wait at the same time (1 to 1000). More of them queue. A waiting call does not hold up unrelated requests ([`src/provider_wait.py`](../../src/provider_wait.py)). |
 | `local_llm_timeout_multiplier` | 2 | Multiplies the quick and background timeouts for local models. |
 | `agent_command_timeout_seconds` | 120 | Wall clock for one agent bash or host shell command. Python commands keep at least one hour. |
 | `research_run_timeout_seconds` | 1800 | Deep Research run budget. Now honoured throughout; it used to be capped at 120 to 3600 seconds depending on the path. |

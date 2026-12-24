@@ -16,6 +16,7 @@ from fastapi import HTTPException
 from typing import Optional, Dict, List, Tuple
 from src.model_context import get_context_length, UnknownContextWindow, is_local_endpoint
 from src.model_profiles import is_odysseus_merged_tools_model
+from src.provider_wait import provider_wait
 from src import model_customization
 from src import llm_retry as _llm_retry
 from src import llm_failover as _llm_failover
@@ -2879,7 +2880,7 @@ async def llm_call_async_with_fallback(candidates, messages, **kwargs) -> str:
             if real_call:
                 _utility_health.health.record_failure(health_owner, url, model, e)
             last_err = e
-            switch, reason = _failover_decision(e, cands, i)
+            switch, reason = await provider_wait(_failover_decision, e, cands, i)
             _log_failover(i, model, switch, reason, last=i == len(cands) - 1)
             if not switch:
                 raise
@@ -2965,7 +2966,7 @@ async def llm_call_async_with_route_fallback(
                 raise
             # The caller's status allowlist admits it; the failover table
             # still keeps e.g. a context overflow reported as 5xx in place.
-            switch, reason = _failover_decision(error, cands, index)
+            switch, reason = await provider_wait(_failover_decision, error, cands, index)
             _log_failover(index, model, switch, reason)
             if not switch:
                 raise
@@ -3008,7 +3009,8 @@ async def llm_call_async(
     else:
         messages_copy = non_sys
 
-    max_tokens = _output_budget_with_reserve(
+    max_tokens = await provider_wait(
+        _output_budget_with_reserve,
         _detect_provider(url), url, model, max_tokens, messages_copy, thinking_mode,
     )
 
@@ -3022,10 +3024,10 @@ async def llm_call_async(
 
             max_tokens = fit_output_token_budget(
                 max_tokens,
-                get_context_length(url, model),
+                await provider_wait(get_context_length, url, model),
                 messages_copy,
             )
-            max_tokens = _bound_to_model_output(url, model, max_tokens, headers)
+            max_tokens = await provider_wait(_bound_to_model_output, url, model, max_tokens, headers)
         except Exception:
             # Context discovery is best-effort. Preserve the established call
             # path when endpoint metadata is unavailable.
@@ -3110,7 +3112,7 @@ async def llm_call_async(
     if provider == "anthropic":
         target_url = _normalize_anthropic_url(url)
         h = _build_anthropic_headers(headers)
-        max_tokens = _anthropic_max_tokens(url, model, max_tokens, h)
+        max_tokens = await provider_wait(_anthropic_max_tokens, url, model, max_tokens, h)
         payload = _build_anthropic_payload(model, messages_copy, temperature, max_tokens)
     elif provider == "ollama":
         target_url = _normalize_ollama_url(url)
@@ -3119,7 +3121,7 @@ async def llm_call_async(
             h.update(headers)
         payload = _build_ollama_payload(
             model, messages_copy, temperature, max_tokens,
-            stream=False, num_ctx=get_context_length(url, model),
+            stream=False, num_ctx=await provider_wait(get_context_length, url, model),
         )
         model_customization.apply_sampling(payload, url, model)
     else:
@@ -3380,15 +3382,16 @@ async def _stream_llm_inner(url: str, model: str, messages: List[Dict], temperat
 
     # Room to think, then never more than the model reports it can write.
     if max_tokens and max_tokens > 0:
-        max_tokens = _output_budget_with_reserve(
+        max_tokens = await provider_wait(
+            _output_budget_with_reserve,
             provider, url, model, max_tokens, messages_copy, thinking_mode,
         )
-        max_tokens = _bound_to_model_output(url, model, max_tokens, headers)
+        max_tokens = await provider_wait(_bound_to_model_output, url, model, max_tokens, headers)
 
     if provider == "anthropic":
         target_url = _normalize_anthropic_url(url)
         h = _build_anthropic_headers(headers)
-        max_tokens = _anthropic_max_tokens(url, model, max_tokens, h)
+        max_tokens = await provider_wait(_anthropic_max_tokens, url, model, max_tokens, h)
         payload = _build_anthropic_payload(model, messages_copy, temperature, max_tokens, stream=True, tools=tools)
     elif provider == "ollama":
         target_url = _normalize_ollama_url(url)
@@ -3397,7 +3400,7 @@ async def _stream_llm_inner(url: str, model: str, messages: List[Dict], temperat
             h.update(headers)
         payload = _build_ollama_payload(
             model, messages_copy, temperature, max_tokens,
-            stream=True, tools=tools, num_ctx=get_context_length(url, model),
+            stream=True, tools=tools, num_ctx=await provider_wait(get_context_length, url, model),
         )
         model_customization.apply_sampling(payload, url, model)
     elif provider == "chatgpt-subscription":
@@ -4897,7 +4900,7 @@ async def stream_llm_with_fallback(candidates, messages, **kwargs):
             except Exception as error:
                 status = _nonstream_error_status(error)
                 eligibility_override = getattr(error, "fallback_eligible", None)
-                switch, reason = _failover_decision(error, cands, i)
+                switch, reason = await provider_wait(_failover_decision, error, cands, i)
                 eligible = (
                     switch
                     if eligible_statuses is None
@@ -4933,7 +4936,7 @@ async def stream_llm_with_fallback(candidates, messages, **kwargs):
 
                 bounded_max_tokens = fit_output_token_budget(
                     requested_max_tokens,
-                    get_context_length(url, model),
+                    await provider_wait(get_context_length, url, model),
                     candidate_messages,
                     candidate_kwargs.get("tools"),
                 )
@@ -4978,7 +4981,7 @@ async def stream_llm_with_fallback(candidates, messages, **kwargs):
                         # duplicate it) or nowhere left to go.
                         eligible, reason = False, ""
                     else:
-                        switch, reason = _failover_decision(chunk, cands, i)
+                        switch, reason = await provider_wait(_failover_decision, chunk, cands, i)
                         eligible = (
                             switch
                             if eligible_statuses is None

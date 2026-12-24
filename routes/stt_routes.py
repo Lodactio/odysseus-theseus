@@ -4,6 +4,7 @@
 from fastapi import APIRouter, HTTPException, UploadFile, File
 import logging
 
+from src.provider_wait import provider_wait
 from src.upload_limits import read_upload_limited, STT_MAX_AUDIO_BYTES
 
 logger = logging.getLogger(__name__)
@@ -17,7 +18,7 @@ def setup_stt_routes(stt_service):
     async def get_stt_stats():
         """Get STT service statistics"""
         try:
-            return stt_service.get_stats()
+            return await provider_wait(stt_service.get_stats)
         except Exception as e:
             logger.error(f"Failed to get STT stats: {e}")
             raise HTTPException(status_code=500, detail=str(e))
@@ -26,7 +27,8 @@ def setup_stt_routes(stt_service):
     async def transcribe_audio(file: UploadFile = File(...)):
         """Transcribe uploaded audio file to text"""
         try:
-            if not stt_service.available:
+            # Loads the local model on first use.
+            if not await provider_wait(getattr, stt_service, "available"):
                 raise HTTPException(
                     status_code=503,
                     detail={"message": "STT service not available or set to browser mode"}
@@ -36,7 +38,7 @@ def setup_stt_routes(stt_service):
             if not audio_bytes:
                 raise HTTPException(status_code=400, detail={"message": "Empty audio file"})
 
-            text = stt_service.transcribe(audio_bytes)
+            text = await provider_wait(stt_service.transcribe, audio_bytes)
             if text is None:
                 raise HTTPException(
                     status_code=500,

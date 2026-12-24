@@ -17,6 +17,7 @@ from pathlib import Path
 from fastapi import APIRouter, HTTPException, Request, Depends
 
 from src.auth_helpers import require_user
+from src.provider_wait import provider_wait
 from src.constants import COOKBOOK_STATE_FILE, OLLAMA_DEFAULT_PORT
 from src.cookbook_states import (
     COOKBOOK_STATUS_COMPLETED, COOKBOOK_STATUS_DONE, COOKBOOK_STATUS_ERROR,
@@ -1633,13 +1634,16 @@ def setup_cookbook_routes() -> APIRouter:
                 # Preserve an endpoint that is already healthy, including
                 # after an old runner emits a stale failure marker.
                 try:
-                    with urllib.request.urlopen(probe_url, timeout=3) as resp:
-                        if 200 <= getattr(resp, "status", 0) < 300:
-                            logger.info(
-                                "crash-watchdog: endpoint %s is reachable; keeping it",
-                                endpoint_id,
-                            )
-                            return
+                    def _endpoint_status():
+                        with urllib.request.urlopen(probe_url, timeout=3) as resp:
+                            return getattr(resp, "status", 0)
+
+                    if 200 <= await provider_wait(_endpoint_status) < 300:
+                        logger.info(
+                            "crash-watchdog: endpoint %s is reachable; keeping it",
+                            endpoint_id,
+                        )
+                        return
                 except Exception:
                     pass
 
@@ -1813,8 +1817,9 @@ def setup_cookbook_routes() -> APIRouter:
         # running the ollama-not-found preflight which exits 127.
         if re.search(r"\bollama\s+serve\b", req.cmd) and "OLLAMA_HOST=" not in req.cmd:
             _ollama_bind_host = "0.0.0.0" if remote else "127.0.0.1"
-            _ollama_chosen_port = _pick_free_port_for_ollama(
-                remote, req.ssh_port, start_port=OLLAMA_DEFAULT_PORT, max_offset=_OLLAMA_PORT_SEARCH_SPAN,
+            _ollama_chosen_port = await provider_wait(
+                _pick_free_port_for_ollama, remote, req.ssh_port,
+                start_port=OLLAMA_DEFAULT_PORT, max_offset=_OLLAMA_PORT_SEARCH_SPAN,
             )
             if _ollama_chosen_port:
                 req.cmd = f"OLLAMA_HOST={_ollama_bind_host}:{_ollama_chosen_port} {req.cmd}"
@@ -2546,7 +2551,9 @@ def setup_cookbook_routes() -> APIRouter:
                 serve_session_id=session_id,
             )
         elif not is_pip_install:
-            endpoint_id = _auto_register_llm_endpoint(
+            # Asks the new server for its models.
+            endpoint_id = await provider_wait(
+                _auto_register_llm_endpoint,
                 req,
                 remote,
                 serve_session_id=session_id,

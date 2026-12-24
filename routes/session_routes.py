@@ -12,6 +12,7 @@ import logging
 from core.session_manager import SessionManager
 from core.models import ChatMessage, compaction_view
 from src.llm_timeouts import background_llm_timeout
+from src.provider_wait import provider_wait
 from src.request_models import SessionResponse
 from core.database import Session as DbSession, SessionLocal, Document, GalleryImage, utcnow_naive
 from src.auth_helpers import (
@@ -1787,7 +1788,7 @@ def setup_session_routes(
             }
         try:
             from src.model_context import resolve_context_window as _resolve_context_window
-            resolved = _resolve_context_window(session.endpoint_url, session.model)
+            resolved = await provider_wait(_resolve_context_window, session.endpoint_url, session.model)
             return {
                 "context_length": int(resolved.window.value),
                 # override | force_override | server | catalog | table |
