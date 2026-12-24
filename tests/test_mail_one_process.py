@@ -62,7 +62,11 @@ def app(monkeypatch, tmp_path, provider):
     monkeypatch.setattr(er, "_start_poller", lambda: None)
     monkeypatch.setattr(er, "_assert_owns_account", lambda *a, **k: None)
     monkeypatch.setattr(er, "_get_email_config", lambda *a, **k: {"account_id": "acct"})
-    monkeypatch.setattr(er, "_imap_session", provider)
+    monkeypatch.setattr("routes.email.email_helpers._imap_session", provider)
+    # The folder list is already read by the mail server.
+    monkeypatch.setattr("src.mail.server.accounts.config_for", lambda *a, **k: {})
+    monkeypatch.setattr("src.mail.server.connections.open_imap", lambda config: None)
+    monkeypatch.setattr("src.mail.server.connections.as_session", provider)
     application = FastAPI()
     application.include_router(er.setup_email_routes())
     for name in ("require_email_read", "require_email_draft", "require_email_send",
@@ -134,7 +138,7 @@ async def test_a_silent_mailbox_does_not_hold_up_another_ones_pooled_connection(
         def logout(self):
             pass
 
-    monkeypatch.setattr(er, "_imap_session", lambda account, owner="": Connection(account))
+    monkeypatch.setattr("routes.email.email_helpers._imap_session", lambda account, owner="": Connection(account))
 
     def use(account):
         with email_helpers._imap(account, owner="alice") as conn:

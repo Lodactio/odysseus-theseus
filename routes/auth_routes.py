@@ -22,6 +22,8 @@ from src.provider_wait import RANGE as PROVIDER_WAIT_RANGE, SETTING as PROVIDER_
 from src.agent_runtime.budgets import MAX_CONFIGURABLE_AGENT_ROUNDS, MIN_AGENT_ROUNDS
 from src.calendar_limits import RANGES as CALENDAR_LIMIT_RANGES
 from src.email_limits import RANGES as EMAIL_LIMIT_RANGES
+from src.mail import interface as mail
+from src.mail.contract import app_caller
 from src.mail_workers import WORKER_THREADS_RANGE as MAIL_WORKER_THREADS_RANGE
 from src.constants import DEEP_RESEARCH_DIR, MEMORY_FILE, PASSWORD_MIN_LENGTH, SKILLS_DIR
 from src.auth_helpers import _auth_disabled, is_delegated_credential
@@ -517,74 +519,23 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
             # Usernames are ownership keys for user data. Rename the common
             # owner-scoped DB rows so the account keeps access to its sessions,
             # docs, email accounts, tasks, etc.
-            scheduled_moved = False
+            mail_renamed = None
             try:
-                # Scheduled sends, caches and calendar settlement obligations
-                # live in the scheduled-email SQLite store. Move them first and
-                # reverse the move if the main database migration fails.
-                from routes.email.email_helpers import rename_scheduled_email_owner
-                rename_scheduled_email_owner(old_username, new_username)
-                scheduled_moved = True
+                # Mail accounts, scheduled sends and mail caches. Moved first,
+                # and moved back when the rest of the migration fails.
+                mail_renamed = mail.rename_user(app_caller(user), old_username, new_username)
                 from sqlalchemy import func
                 from core.database import (
                     Base,
                     EmailAccount,
                     SessionLocal,
-                    lock_email_account_owner_mutations,
                 )
                 from core.notes_sharing import rename_shared_user
                 db = SessionLocal()
                 try:
-                    # Email-account defaults are protected by per-owner mutex rows.
-                    # A rename crosses two owner partitions, so lock both in the
-                    # shared helper's canonical order before inspecting either.
-                    lock_email_account_owner_mutations(
-                        db, old_username, new_username
-                    )
-
-                    source_default_ids = [
-                        row[0]
-                        for row in (
-                            db.query(EmailAccount.id)
-                            .filter(
-                                func.lower(EmailAccount.owner) == old_username,
-                                EmailAccount.is_default == True,  # noqa: E712
-                            )
-                            .order_by(EmailAccount.created_at.asc(), EmailAccount.id.asc())
-                            .all()
-                        )
-                    ]
-                    destination_default_ids = [
-                        row[0]
-                        for row in (
-                            db.query(EmailAccount.id)
-                            .filter(
-                                func.lower(EmailAccount.owner) == new_username,
-                                EmailAccount.is_default == True,  # noqa: E712
-                            )
-                            .order_by(EmailAccount.created_at.asc(), EmailAccount.id.asc())
-                            .all()
-                        )
-                    ]
-                    if destination_default_ids:
-                        clear_default_ids = (
-                            destination_default_ids[1:] + source_default_ids
-                        )
-                    else:
-                        clear_default_ids = source_default_ids[1:]
-                    if clear_default_ids:
-                        (
-                            db.query(EmailAccount)
-                            .filter(EmailAccount.id.in_(clear_default_ids))
-                            .update(
-                                {EmailAccount.is_default: False},
-                                synchronize_session=False,
-                            )
-                        )
-
                     for mapper in Base.registry.mappers:
                         model = mapper.class_
-                        if not hasattr(model, "owner"):
+                        if model is EmailAccount or not hasattr(model, "owner"):
                             continue
                         (
                             db.query(model)
@@ -601,12 +552,12 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
                     db.close()
             except Exception as e:
                 logger.error("Failed to rename owner references %s -> %s: %s", old_username, new_username, e)
-                if scheduled_moved:
+                if mail_renamed:
                     try:
-                        rename_scheduled_email_owner(new_username, old_username)
+                        mail.undo_rename_user(app_caller(user), mail_renamed)
                     except Exception as reverse_err:
                         logger.error(
-                            "Scheduled-email rows renamed %s -> %s could not be moved back: %s",
+                            "Mail data renamed %s -> %s could not be moved back: %s",
                             old_username, new_username, reverse_err,
                         )
                 if not _rollback_auth_rename():
@@ -905,7 +856,7 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
                 CalendarEvent,
                 Document,
                 DocumentVersion,
-                EmailAccountOwnerLock,
+                EmailAccount,
                 GalleryAlbum,
                 GalleryImage,
                 Note,
@@ -1027,13 +978,8 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
                         GalleryImage.album_id.in_(chunk)
                     ).update({GalleryImage.album_id: None}, synchronize_session=False)
 
-            if _has_table(EmailAccountOwnerLock.__tablename__) and target_owner:
-                removed_total += db.query(EmailAccountOwnerLock).filter(
-                    EmailAccountOwnerLock.owner_key.isnot(None),
-                    func.lower(func.trim(EmailAccountOwnerLock.owner_key)) == target_owner,
-                ).delete(synchronize_session=False)
-
-            skip_models = {Note, ApiToken, DbSession}
+            # Mail accounts go with the rest of the mail data, after the commit.
+            skip_models = {Note, ApiToken, DbSession, EmailAccount}
             for mapper in Base.registry.mappers:
                 model = mapper.class_
                 if model in skip_models or not hasattr(model, "owner"):
@@ -1159,31 +1105,10 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
                 failed_stages.append("memory")
 
             try:
-                import sqlite3 as _sql3
-                from routes.email.email_helpers import OWNER_SCOPED_SCHEDULED_TABLES, SCHEDULED_DB
-                if os.path.isfile(SCHEDULED_DB):
-                    sconn = _sql3.connect(SCHEDULED_DB, timeout=10.0)
-                    try:
-                        tables = {
-                            r[0] for r in sconn.execute(
-                                "SELECT name FROM sqlite_master WHERE type='table'"
-                            ).fetchall()
-                        }
-                        for tbl in OWNER_SCOPED_SCHEDULED_TABLES:
-                            if tbl not in tables:
-                                continue
-                            cols = {r[1] for r in sconn.execute(f"PRAGMA table_info({tbl})").fetchall()}
-                            if "owner" in cols:
-                                sconn.execute(
-                                    f"DELETE FROM {tbl} WHERE LOWER(TRIM(owner)) = ?",
-                                    (target_owner,),
-                                )
-                        sconn.commit()
-                    finally:
-                        sconn.close()
+                mail.remove_user(app_caller(user), target_owner)
             except Exception as exc:
-                logger.error("Failed to purge email caches for deleted user %s: %s", target_owner, exc)
-                failed_stages.append("email_caches")
+                logger.error("Failed to purge mail data for deleted user %s: %s", target_owner, exc)
+                failed_stages.append("mail")
 
             try:
                 app_state = getattr(getattr(request, "app", None), "state", None)
@@ -1481,6 +1406,7 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
             "email_summary_max_tokens": (256, 1_000_000),
             "email_reply_max_tokens": (256, 1_000_000),
             "mail_worker_threads": MAIL_WORKER_THREADS_RANGE,
+            "email_connections_per_account": mail.CONNECTIONS_PER_ACCOUNT_RANGE,
             # Conversation grouping (src/email_threading.py); the upper bounds
             # only stop typos.
             "email_thread_max_references": (1, 10_000),

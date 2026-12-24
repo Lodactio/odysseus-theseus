@@ -237,7 +237,6 @@ def test_production_middleware_email_auth_and_account_isolation(tmp_path, monkey
 
     monkeypatch.setattr("core.database.SessionLocal", counting_session_local)
     monkeypatch.setattr(email_routes, "_start_poller", lambda: None)
-    monkeypatch.setattr(email_routes, "_POOL_HOOKS", {})
     monkeypatch.setattr(email_helpers, "_auth_disabled", lambda: False)
 
     app = FastAPI()

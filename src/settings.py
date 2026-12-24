@@ -375,6 +375,14 @@ DEFAULT_SETTINGS = {
     # Threads for blocking mail work (src/mail_workers.py): how many requests to
     # mail servers, from the web app and the agent, may wait at the same time.
     "mail_worker_threads": 16,
+    # How many requests one mailbox may have running at once, each with its own
+    # connection to the mail server (src/mail/server/connections.py).
+    "email_connections_per_account": 4,
+    # Folders that Delete and Archive move mail to. Empty: TRASH_FOLDER and
+    # ARCHIVE_FOLDER, then "Trash" and "Archive"; an account without a folder
+    # of that name uses the one its server marks (src/mail/server/folders.py).
+    "trash_folder": "",
+    "archive_folder": "",
     # Background mail triage: one model call returns classification and
     # calendar labels together (routes/email/email_triage.py). False makes
     # one call per feature.

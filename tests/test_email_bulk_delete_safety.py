@@ -157,10 +157,8 @@ def bulk_delete(monkeypatch):
         yield mailbox
 
     monkeypatch.setattr(routes, "_start_poller", lambda: None)
-    monkeypatch.setattr(routes, "_POOL_HOOKS", {})
     monkeypatch.setattr(routes, "_imap", imap)
     monkeypatch.setattr(routes, "_resolve_mail_folder", lambda *args: "Trash")
-    monkeypatch.setattr(routes, "_list_imap_folders", lambda conn: ({}, ["INBOX", "Trash"]))
     monkeypatch.setattr(routes, "_email_index_delete", index_delete)
     monkeypatch.setitem(routes._CACHE_HOOKS, "invalidate_list", invalidate_cache)
     app = FastAPI()

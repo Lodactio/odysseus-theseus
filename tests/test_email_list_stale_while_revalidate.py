@@ -42,7 +42,7 @@ def test_list_returns_index_snapshot_with_a_stale_marker_without_blocking_on_ima
     )
     # The synchronous path must never open IMAP; if it did the request would
     # raise instead of returning the index snapshot immediately.
-    monkeypatch.setattr(er, "_imap_session", lambda *a, **k: (_ for _ in ()).throw(
+    monkeypatch.setattr("routes.email.email_helpers._imap_session", lambda *a, **k: (_ for _ in ()).throw(
         AssertionError("SWR must not open IMAP when an index snapshot exists")))
 
     result = _call(endpoint, cache_bust="123")
@@ -68,7 +68,7 @@ def test_cold_start_with_no_snapshot_and_no_index_is_not_marked_stale(monkeypatc
             connects.append((args, kwargs))
             return factory()
 
-        monkeypatch.setattr(er, "_imap_session", connect)
+        monkeypatch.setattr("routes.email.email_helpers._imap_session", connect)
         result = _call(endpoint)
         commands = [c.split(b" ")[0].upper() for c in server.commands
                     if c.split(b" ")[0].upper() not in (b"CAPABILITY", b"LOGIN", b"NOOP")]
@@ -112,7 +112,7 @@ def test_manual_refresh_fetches_mailbox_instead_of_returning_stale_index(monkeyp
         [{'uid': 'old', 'subject': 'Old'}], 1, 'yesterday'))
 
     with FakeImapServer() as server:  # an empty INBOX
-        monkeypatch.setattr(er, '_imap_session', session_factory(server))
+        monkeypatch.setattr('routes.email.email_helpers._imap_session', session_factory(server))
         result = _call(endpoint, refresh=1)
     assert result['emails'] == []
     assert result['total'] == 0
@@ -124,7 +124,7 @@ def test_stale_index_is_scoped_to_authenticated_owner(monkeypatch):
     monkeypatch.setattr(er, '_start_poller', lambda: None)
     monkeypatch.setattr(er, '_email_index_list', lambda owner, *a: (
         [{'uid': owner, 'subject': owner}], 1, 'yesterday'))
-    monkeypatch.setattr(er, '_imap_session', lambda *a, **k: (_ for _ in ()).throw(RuntimeError('offline')))
+    monkeypatch.setattr('routes.email.email_helpers._imap_session', lambda *a, **k: (_ for _ in ()).throw(RuntimeError('offline')))
 
     alice = _call(endpoint, owner='alice')
     bob = _call(endpoint, owner='bob')
@@ -181,7 +181,7 @@ def test_inflight_refresh_cannot_restore_old_index_flags_after_mark_read(monkeyp
             return factory()
 
         monkeypatch.setattr(er, '_start_poller', lambda: None)
-        monkeypatch.setattr(er, '_imap_session', connect)
+        monkeypatch.setattr('routes.email.email_helpers._imap_session', connect)
         router = er.setup_email_routes()
         listing = next(r.endpoint for r in router.routes if getattr(r, 'name', '') == 'list_emails')
         mark_read = next(r.endpoint for r in router.routes if getattr(r, 'name', '') == 'mark_read')
@@ -222,7 +222,7 @@ def test_mark_read_keeps_other_owners_default_mailbox_unread(monkeypatch, tmp_pa
             return factory()
 
         monkeypatch.setattr(er, '_start_poller', lambda: None)
-        monkeypatch.setattr(er, '_imap_session', connect)
+        monkeypatch.setattr('routes.email.email_helpers._imap_session', connect)
         router = er.setup_email_routes()
         listing = next(r.endpoint for r in router.routes if getattr(r, 'name', '') == 'list_emails')
         mark_read = next(r.endpoint for r in router.routes if getattr(r, 'name', '') == 'mark_read')
