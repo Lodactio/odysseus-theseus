@@ -12,28 +12,21 @@ and `email_pollers.py` (the background loops):
     - Pydantic models, shared constants, scheduled-DB bootstrap
 """
 
-import os
-import base64
-import time
-import imaplib
-import smtplib
-import socket
-import ssl
+import os  # noqa: F401 - tests replace os.environ through this module
 import email as email_mod
 import email.header
 import email.utils
-import json
 import re
 import html
 import logging
 import mimetypes
+from contextlib import contextmanager
 from pathlib import Path
 
 from fastapi import Query, HTTPException, Request
 from pydantic import BaseModel
 from typing import Optional, List
 
-from src.email_folder_names import FOLDER_ROLE_CANDIDATES
 from src.email_limits import (
     SMTP_TIMEOUT_SECONDS as _SMTP_TIMEOUT_SECONDS,
     SUMMARY_TIMEOUT_SECONDS,
@@ -54,18 +47,17 @@ from src.email_mime import (
 )
 from src.auth_helpers import _auth_disabled, get_current_user
 from src.prompts import PromptAssembler, render_messages
-from src.secret_storage import decrypt as _decrypt
 from src.email_content_sanitizer import sanitize_text_for_model
 from src.settings import DEFAULT_SETTINGS
-from src.url_safety import OutboundAddressBlocked, connect_outbound_tcp
 from src import email_imap as _email_imap
+from src.execution.caller import Caller
+from src.execution.errors import ErrorCode, ExecutionError
+from src.mail import interface as _mail
+from src.mail.contract import ACCOUNT_NOT_FOUND, app_caller, smtp_security_mode, token_caller
 
 logger = logging.getLogger(__name__)
 
 
-_CSP_NONCE_BYTES = 16
-_OAUTH_TIMEOUT_SECONDS = 10
-_DEFAULT_TOKEN_LIFETIME_SECONDS = 3600
 # Characters of model input at a 128,000-token window. Each scales with the
 # model's context window and never drops below this value
 # (src/context_share.py, email_input_chars below).
@@ -87,9 +79,6 @@ _FAST_REPLY_SHARE = 4
 # Shared summary LLM calls.
 _LLM_TEMPERATURE = 0.3
 _SQLITE_TIMEOUT_SECONDS = 10.0
-_IMAPS_PORT = 993
-# Per-connection IMAP response line limit (security guard; see src/email_imap.py).
-_IMAP_MAX_LINE_BYTES = _email_imap.IMAP_MAX_LINE_BYTES
 # Attachment text at a 128,000-token window; callers scale it to the model.
 _ATTACHMENT_TEXT_MAX_CHARS = 6000
 # Security guards: largest attachment payload parsed for text and largest
@@ -114,7 +103,6 @@ class EmailNotConfiguredError(RuntimeError):
     keep working; callers that want to treat "no inbox" as an empty result
     rather than a failure can catch this type specifically.
     """
-
 
 
 def email_summary_max_tokens() -> int:
@@ -159,231 +147,37 @@ def email_input_chars(reference_chars: int, context_tokens: int = 0) -> int:
     return scaled_chars(context_tokens, reference_chars)
 
 
+# ── Names that moved to the mail server ──
+#
+# Older code still imports these. Each only passes the call on to
+# src/mail/interface.py, and the steps that move their callers delete them.
+
+
+make_oauth_state = _mail.make_google_state
+verify_oauth_state = _mail.read_google_state
+_xoauth2_bytes = _email_imap.xoauth2_bytes
+_refresh_google_token = _mail.refresh_google_token
+
+
 def _xoauth2_raw(user: str, access_token: str) -> str:
-    """The SASL XOAUTH2 initial-response string (unencoded).
-
-    Both smtplib.SMTP.auth() and imaplib.IMAP4.authenticate() base64-encode
-    the value their callback returns, so callers pass this raw form — never
-    pre-encoded — to avoid double base64.
-    """
-    return f"user={user}\x01auth=Bearer {access_token}\x01\x01"
-
-
-def _xoauth2_bytes(user: str, access_token: str) -> bytes:
-    """Raw XOAUTH2 bytes for imaplib's authenticate() callback."""
-    return _email_imap.xoauth2_bytes(user, access_token)
-
-
-def make_oauth_state(account_id: str, owner: str) -> str:
-    """Return an HMAC-signed, base64-encoded OAuth state token.
-
-    Encodes account_id + owner + a random nonce, signed with the app secret
-    so the callback can validate that the flow was initiated by an
-    authenticated, owning user (CSRF / state-forgery protection).
-    """
-    import hmac as _hmac, hashlib as _hl, secrets as _sec
-    from src.secret_storage import _load_or_create_key
-    nonce = _sec.token_hex(_CSP_NONCE_BYTES)
-    payload = json.dumps({"a": account_id, "o": owner, "n": nonce}, separators=(",", ":"))
-    sig = _hmac.new(_load_or_create_key(), payload.encode(), _hl.sha256).hexdigest()
-    return base64.urlsafe_b64encode(f"{payload}|{sig}".encode()).decode()
-
-
-def verify_oauth_state(state: str) -> dict | None:
-    """Verify an OAuth state token's HMAC signature.
-
-    Returns the decoded payload dict ({"a", "o", "n"}) on success, or None if
-    the token is malformed, tampered, or signed with a different key.
-    """
-    import hmac as _hmac, hashlib as _hl
-    from src.secret_storage import _load_or_create_key
-    try:
-        decoded = base64.urlsafe_b64decode(state.encode()).decode()
-        payload, sig = decoded.rsplit("|", 1)
-        expected = _hmac.new(_load_or_create_key(), payload.encode(), _hl.sha256).hexdigest()
-        if not _hmac.compare_digest(sig, expected):
-            return None
-        return json.loads(payload)
-    except Exception:
-        return None
-
-
-def _refresh_google_token(account_id: str) -> str | None:
-    """Exchange the stored refresh token for a new access token and persist it."""
-    import httpx
-    from core.database import SessionLocal as _SL, EmailAccount as _EA
-    from src.secret_storage import encrypt as _enc, decrypt as _dec
-    client_id = os.environ.get("GOOGLE_OAUTH_CLIENT_ID", "")
-    client_secret = os.environ.get("GOOGLE_OAUTH_CLIENT_SECRET", "")
-    if not client_id or not client_secret:
-        return None
-    db = _SL()
-    try:
-        row = db.get(_EA, account_id)
-        if not row or not row.oauth_refresh_token:
-            return None
-        refresh_token = _dec(row.oauth_refresh_token or "")
-        if not refresh_token:
-            return None
-        resp = httpx.post("https://oauth2.googleapis.com/token", data={
-            "client_id": client_id,
-            "client_secret": client_secret,
-            "refresh_token": refresh_token,
-            "grant_type": "refresh_token",
-        }, timeout=_OAUTH_TIMEOUT_SECONDS)
-        resp.raise_for_status()
-        data = resp.json()
-        access_token = data["access_token"]
-        row.oauth_access_token = _enc(access_token)
-        row.oauth_token_expiry = str(int(time.time()) + data.get("expires_in", _DEFAULT_TOKEN_LIFETIME_SECONDS))
-        db.commit()
-        return access_token
-    except Exception:
-        logger.warning(f"Google token refresh failed for account {account_id}")
-        return None
-    finally:
-        db.close()
+    return _email_imap.xoauth2_bytes(user, access_token).decode()
 
 
 def _get_valid_google_token(account_id: str, cfg: dict) -> str | None:
-    """Return a valid Google access token, refreshing if expired or missing."""
-    from src.secret_storage import decrypt as _dec
-    access_token = _dec(cfg.get("oauth_access_token") or "")
-    expiry_str = cfg.get("oauth_token_expiry") or ""
-    if access_token and expiry_str:
-        try:
-            if int(expiry_str) - 60 > time.time():
-                return access_token
-        except (ValueError, TypeError):
-            pass
-    return _refresh_google_token(account_id)
+    return _mail.google_token(account_id, cfg, refresh=_refresh_google_token)
 
 
-def _smtp_security_mode(cfg: dict) -> str:
-    raw = str(cfg.get("smtp_security") or "").strip().lower()
-    if raw in {"ssl", "starttls", "none"}:
-        return raw
-    port = int(cfg.get("smtp_port") or DEFAULT_SMTP_PORT)
-    if port == 587:
-        return "starttls"
-    return "ssl"
-
-
-# Raised when a mail host resolves into a denied range (see _mail_private_blocked).
-MailServerAddressBlocked = OutboundAddressBlocked
-
-
-# The IMAP transport (policy socket, TLS, login) lives in src/email_imap.py,
-# shared with the pollers and the email MCP server; these names stay for the
-# SMTP classes below and existing importers.
-_mail_private_blocked = _email_imap.mail_private_blocked
-_mail_socket_timeout = _email_imap.socket_timeout
-_default_mail_ssl_context = _email_imap.default_ssl_context
-_PolicyIMAP4 = _email_imap.PolicyIMAP4
-_PolicyIMAP4_SSL = _email_imap.PolicyIMAP4_SSL
-
-
-_PolicySMTP = _email_imap.PolicySMTP
-_PolicySMTP_SSL = _email_imap.PolicySMTP_SSL
+_smtp_security_mode = smtp_security_mode
 
 
 def _send_smtp_message(cfg: dict, from_addr: str, recipients: list[str], message: str | bytes, timeout: int = _SMTP_TIMEOUT_SECONDS) -> None:
     """Send through SMTP using the configured transport security mode."""
-    host = cfg["smtp_host"]
-    port = int(cfg.get("smtp_port") or DEFAULT_SMTP_PORT)
-    user = cfg.get("smtp_user") or ""
-    password = cfg.get("smtp_password") or ""
-
-    def _auth_smtp(smtp):
-        if cfg.get("oauth_provider") == "google":
-            token = _get_valid_google_token(cfg.get("account_id"), cfg)
-            if not token:
-                raise RuntimeError("Google OAuth token unavailable — reconnect the account")
-            smtp.ehlo()
-            smtp.auth("XOAUTH2", lambda challenge=None: _xoauth2_raw(user, token), initial_response_ok=True)
-        elif user and password:
-            smtp.login(user, password)
-
-    security = _smtp_security_mode(cfg)
-    block_private = _mail_private_blocked(cfg.get("owner"))
-
-    if security == "ssl":
-        ssl_context = _default_mail_ssl_context()
-        with _PolicySMTP_SSL(host, port, timeout=timeout, block_private=block_private, context=ssl_context) as smtp:
-            _auth_smtp(smtp)
-            smtp.sendmail(from_addr, recipients, message)
-        return
-
-    with _PolicySMTP(host, port, timeout=timeout, block_private=block_private) as smtp:
-        if security == "starttls":
-            smtp.starttls(context=_default_mail_ssl_context())
-        _auth_smtp(smtp)
+    try:
+        smtp = _mail.open_smtp(cfg, timeout, token=_get_valid_google_token)
+    except ExecutionError as exc:
+        raise RuntimeError(exc.message) from exc
+    with smtp:
         smtp.sendmail(from_addr, recipients, message)
-
-
-def _friendly_email_auth_error(protocol: str, host: str, error: object) -> str:
-    """Return a clearer setup error for known provider auth policies."""
-    raw = str(error or "")
-    lower = raw.lower()
-    host_lower = (host or "").lower()
-    microsoft_host = any(
-        marker in host_lower
-        for marker in (
-            "outlook.office365.com",
-            "smtp.office365.com",
-            "office365.com",
-            "outlook.com",
-            "hotmail.com",
-            "live.com",
-        )
-    )
-    microsoft_basic_auth_failure = (
-        "5.7.139" in lower
-        or "basic authentication is disabled" in lower
-        or ("authenticate failed" in lower and microsoft_host)
-        or ("authentication unsuccessful" in lower and microsoft_host)
-    )
-    if microsoft_basic_auth_failure:
-        return (
-            "Microsoft no longer accepts normal mailbox passwords for "
-            "Outlook/Office 365 IMAP/SMTP in most accounts. Odysseus "
-            "does not support Microsoft OAuth/Graph mail yet, so Outlook "
-            "accounts cannot be added with this password form."
-        )
-    return raw[:200]
-
-
-# Bound at import: callers (and tests) may swap out imaplib.IMAP4 itself.
-_IMAP_ABORT = imaplib.IMAP4.abort
-
-
-def _mail_connection_test_error(protocol: str, host: str, error: BaseException) -> str:
-    """User-facing result for a failed IMAP/SMTP connection test.
-
-    Transport failures are reported by category, never with the peer's own
-    bytes: a non-mail service answering on the chosen host/port would
-    otherwise have its banner echoed back (an internal-service fingerprinting
-    oracle). Errors from a server that does speak the protocol (login/auth
-    rejections) keep their text via _friendly_email_auth_error, since that is
-    what the user needs to fix their settings.
-    """
-    if isinstance(error, MailServerAddressBlocked):
-        return f"{protocol} server address is not allowed by this server's network policy"
-    if isinstance(error, (_IMAP_ABORT, smtplib.SMTPConnectError, smtplib.SMTPServerDisconnected)):
-        return f"{protocol} server did not respond like an {protocol} server"
-    if isinstance(error, ssl.SSLCertVerificationError):
-        return f"{protocol} TLS certificate verification failed"
-    if isinstance(error, ssl.SSLError):
-        return f"{protocol} TLS handshake failed; check the port and security setting"
-    if isinstance(error, (socket.timeout, TimeoutError)):
-        return f"{protocol} connection timed out"
-    if isinstance(error, ConnectionRefusedError):
-        return f"{protocol} connection refused"
-    if isinstance(error, socket.gaierror):
-        return f"{protocol} server name could not be resolved"
-    if isinstance(error, OSError) and not isinstance(error, smtplib.SMTPException):
-        return f"{protocol} connection failed"
-    return _friendly_email_auth_error(protocol, host, error)
 
 
 def _strip_think(text: str) -> str:
@@ -722,50 +516,42 @@ def require_email_send(request: Request, account_id: str | None = Query(None)) -
 
 
 def _assert_owns_account(account_id: str, owner: str) -> None:
-    """Reject requests that name an `account_id` belonging to another user.
-    Previously the account lookup in `_get_email_config` filtered only on
-    `id == account_id`, letting a multi-user deploy enumerate / operate
-    against any other user's IMAP/SMTP mailbox. Call this *before* opening
-    the IMAP connection or reading creds. `owner == ""` is the unconfigured /
-    single-user case — accept any account."""
+    """Refuse an `account_id` that belongs to another user, before anything
+    is read with it."""
+    check_mail_account(app_caller(owner), account_id)
+
+
+def check_mail_account(caller: Caller, account_id: str | None) -> None:
+    """404 unless ``caller`` may use the account. An account of someone else
+    gets the same answer as one that does not exist."""
     if not account_id:
         return
-    if not owner and _auth_disabled():
-        return
-    if not owner:
-        raise HTTPException(404, "Account not found")
     try:
-        from core.database import SessionLocal as _SL, EmailAccount as _EA
-        db = _SL()
-        try:
-            row = db.query(_EA).filter(_EA.id == account_id).first()
-            if row is None:
-                raise HTTPException(404, "Account not found")
-            if not _account_visible_to_owner(row, owner):
-                # Treat as 404 (not 403) so we don't leak existence.
-                raise HTTPException(404, "Account not found")
-        finally:
-            db.close()
-    except HTTPException:
-        raise
-    except Exception as e:
-        # Fail closed — a DB hiccup must not let cross-tenant access slip
-        # through. 503 tells the caller to retry; logs preserve detail.
-        logger.error(f"Account-owner check failed: {e}")
-        raise HTTPException(503, "Account check failed")
+        _mail.check_account(caller, account_id)
+    except ExecutionError as exc:
+        raise mail_http_error(exc) from exc
 
 
-def _account_visible_to_owner(row, owner: str) -> bool:
-    """Whether an authenticated `owner` may act on this EmailAccount row.
+def mail_http_error(exc: ExecutionError) -> HTTPException:
+    """The answer of the account routes to a refused mail request."""
+    if exc.code == ErrorCode.UNAVAILABLE:
+        return HTTPException(503, exc.message)
+    if exc.detail == ACCOUNT_NOT_FOUND or exc.code == ErrorCode.NEEDS_SIGN_IN:
+        return HTTPException(404, "Account not found")
+    return HTTPException(403 if exc.code == ErrorCode.NOT_ALLOWED else 400, exc.message)
 
-    Mailbox addresses are user-controlled identifiers, not ownership evidence.
-    Authenticated callers therefore see only explicitly owned rows. Auth-disabled
-    single-user operation keeps its historical unscoped behavior."""
-    owner_norm = str(owner or "").strip().lower()
-    if not owner_norm:
-        return _auth_disabled()
-    row_owner = str(getattr(row, "owner", None) or "").strip().lower()
-    return bool(row_owner) and row_owner == owner_norm
+
+def mail_caller(request: Request | None, owner: str) -> Caller:
+    """Who a mail route acts for. ``owner`` comes from the route's own
+    sign-in check."""
+    from src.auth_helpers import is_delegated_credential
+
+    if request is not None and is_delegated_credential(request):
+        return token_caller(owner, getattr(request.state, "api_token_scopes", None) or ())
+    return app_caller(owner)
+
+
+_account_visible_to_owner = _mail.account_visible
 
 def _q(name: str) -> str:
     """Quote an IMAP mailbox name. Defensive: escapes `\\` and `"` and wraps
@@ -832,7 +618,6 @@ def _cleanup_compose_uploads(tokens) -> None:
             pass
 
 
-from src.constants import DEFAULT_IMAP_PORT, DEFAULT_SMTP_PORT
 from src.constants import DATA_DIR as _DATA_DIR, MAIL_ATTACHMENTS_DIR, SETTINGS_FILE as _SETTINGS_FILE, SCHEDULED_EMAILS_DB
 DATA_DIR = Path(_DATA_DIR)
 SETTINGS_FILE = Path(_SETTINGS_FILE)
@@ -856,30 +641,6 @@ OWNER_SCOPED_EMAIL_CACHE_TABLES = {
 }
 
 
-# Every scheduled-email SQLite table whose rows carry an account owner.
-# Account deletion purges these rows and rename moves them, together, so a
-# settlement obligation, queued send or cache row never stays behind under a
-# username that a different account could take later.
-OWNER_SCOPED_SCHEDULED_TABLES = (
-    "scheduled_emails",
-    "email_summaries",
-    "email_ai_replies",
-    "email_translations",
-    "email_tags",
-    "email_calendar_extractions",
-    "email_urgency_alerts",
-    "sender_signatures",
-    "email_away_replies",
-    "email_message_index",
-    "email_event_seen",
-    "email_body_preview_cache",
-    "email_attachment_metadata_cache",
-    "email_folder_state",
-    # Message-ID -> conversation links. Keyed by Message-ID, not UID, so a
-    # UIDVALIDITY change keeps them: re-indexed messages rejoin their thread.
-    "email_thread_ref",
-)
-
 # Additive incremental-sync columns of email_folder_state.
 _FOLDER_SYNC_COLUMNS = (
     ("uidnext", "INTEGER"),
@@ -896,41 +657,6 @@ UID_KEYED_SCHEDULED_TABLES = (
     "email_body_preview_cache",
     "email_attachment_metadata_cache",
 )
-
-
-def rename_scheduled_email_owner(old_owner: str, new_owner: str, db_path=None) -> int:
-    """Move every owner-scoped scheduled-email row in one transaction.
-
-    Calendar settlement identities (message, stable event UIDs, state) are
-    kept, so pending obligations continue under the renamed account. A key
-    collision with rows already under ``new_owner`` aborts the whole move.
-    """
-    import sqlite3
-
-    old_key = str(old_owner or "").strip().lower()
-    new_key = str(new_owner or "").strip().lower()
-    path = Path(db_path) if db_path is not None else SCHEDULED_DB
-    if not old_key or not new_key or old_key == new_key or not path.is_file():
-        return 0
-    moved = 0
-    conn = sqlite3.connect(path, timeout=_SQLITE_TIMEOUT_SECONDS)
-    try:
-        with conn:
-            conn.execute("BEGIN IMMEDIATE")
-            tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-            for table in OWNER_SCOPED_SCHEDULED_TABLES:
-                if table not in tables:
-                    continue
-                cols = {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}
-                if "owner" not in cols:
-                    continue
-                moved += conn.execute(
-                    f"UPDATE {table} SET owner = ? WHERE LOWER(TRIM(owner)) = ?",
-                    (new_key, old_key),
-                ).rowcount
-    finally:
-        conn.close()
-    return moved
 
 
 def imap_selected_uidvalidity(conn) -> str | None:
@@ -1548,155 +1274,24 @@ def _save_settings(settings):
 
 
 def _get_email_config(account_id: str | None = None, owner: str = "") -> dict:
-    """Return IMAP/SMTP config as a dict.
-
-    Resolution order:
-      1. If account_id given → that specific EmailAccount row.
-      2. Else → the row with is_default=True (scoped to `owner` when given).
-      3. Else → the first enabled row (scoped to `owner` when given).
-      4. Else → legacy flat keys in data/settings.json (kept for envs
-         where the migration hasn't run yet or accounts table is empty).
-      5. Else → env vars (SMTP_HOST / IMAP_HOST / ...).
-
-    Returned dict always has the same shape as before; an `account_id` key is
-    added so callers can stamp derivative records (email_ai_replies etc.).
-
-    SECURITY: without `owner`, the fallback queries (is_default, first-enabled)
-    don't filter by user — so on a multi-user deploy a brand-new account would
-    inherit whoever else's IMAP/SMTP creds happened to be the default. Pass
-    `owner` from the route's auth dependency to scope the lookup.
-    """
-    import os
-    from core.database import SessionLocal as _SL, EmailAccount as _EA
-
-    def _owner_account(query):
-        owner_norm = str(owner or "").strip().lower()
-        if not owner_norm:
-            return query
-        from sqlalchemy import func
-        return query.filter(func.lower(func.trim(_EA.owner)) == owner_norm)
-
-    explicit_account_id = str(account_id or "").strip() or None
-    if not owner and not _auth_disabled():
-        raise EmailNotConfiguredError("Email account requires an authenticated owner")
-    resolved_id = None
-    row = None
+    """Connection settings of the named account, or else ``owner``'s default.
+    See ``config_for`` in src/mail/server/accounts.py."""
     try:
-        db = _SL()
-        try:
-            if explicit_account_id:
-                row = db.query(_EA).filter(_EA.id == explicit_account_id, _EA.enabled == True).first()  # noqa: E712
-                if row is None or (owner and not _account_visible_to_owner(row, owner)):
-                    # Fail closed when a specific account_id was requested but
-                    # does not exist, is disabled, or belongs to another user.
-                    # Never silently fall back to default or legacy settings.json.
-                    raise EmailNotConfiguredError("Email account not found")
-            # Fallback path - restrict to this owner's accounts so we don't
-            # leak another user's default mailbox to an unconfigured user.
-            if row is None:
-                q = db.query(_EA).filter(_EA.is_default == True, _EA.enabled == True)  # noqa: E712
-                q = _owner_account(q)
-                row = q.first()
-            if row is None:
-                q = db.query(_EA).filter(_EA.enabled == True)  # noqa: E712
-                q = _owner_account(q)
-                row = q.order_by(_EA.created_at.asc()).first()
-            if row is not None:
-                resolved_id = row.id
-                cfg = {
-                    "account_id": row.id,
-                    "account_name": row.name,
-                    # Principal for the outbound mail address policy.
-                    "owner": row.owner or owner or "",
-                    "smtp_host": row.smtp_host or "",
-                    "smtp_port": int(row.smtp_port or DEFAULT_SMTP_PORT),
-                    "smtp_security": _smtp_security_mode({"smtp_security": getattr(row, "smtp_security", ""), "smtp_port": row.smtp_port}),
-                    "smtp_user": row.smtp_user or "",
-                    "smtp_password": _decrypt(row.smtp_password or ""),
-                    "imap_host": row.imap_host or "",
-                    "imap_port": int(row.imap_port or DEFAULT_IMAP_PORT),
-                    "imap_user": row.imap_user or "",
-                    "imap_password": _decrypt(row.imap_password or ""),
-                    "imap_starttls": bool(row.imap_starttls),
-                    "from_address": row.from_address or row.imap_user or "",
-                    "oauth_provider": row.oauth_provider or "",
-                    "oauth_access_token": row.oauth_access_token or "",
-                    "oauth_refresh_token": row.oauth_refresh_token or "",
-                    "oauth_token_expiry": row.oauth_token_expiry or "",
-                    "display_name": row.display_name or "",
-                }
-                is_oauth = bool(cfg.get("oauth_provider"))
-                if not is_oauth and not (cfg["smtp_host"] and cfg["smtp_user"] and cfg["smtp_password"]):
-                    logger.warning(f"SMTP not configured for account {row.name!r}")
-                if not is_oauth and not (cfg["imap_host"] and cfg["imap_user"] and cfg["imap_password"]):
-                    logger.warning(f"IMAP not configured for account {row.name!r}")
-                return cfg
-        finally:
-            db.close()
-    except EmailNotConfiguredError:
-        raise
-    except Exception as e:
-        if explicit_account_id or owner or not _auth_disabled():
-            raise EmailNotConfiguredError("Email account lookup unavailable") from e
-        logger.debug(f"email_accounts lookup failed, falling back to settings.json: {e}")
-
-    # Global legacy credentials are never a named user's fallback.
-    if owner or not _auth_disabled():
-        raise EmailNotConfiguredError("No email account is configured for this owner")
-    settings = _load_settings()
-    cfg = {
-        "account_id": resolved_id,
-        "account_name": "legacy",
-        "owner": owner or "",
-        "smtp_host": settings.get("smtp_host", os.environ.get("SMTP_HOST", "")),
-        "smtp_port": int(settings.get("smtp_port", os.environ.get("SMTP_PORT", str(DEFAULT_SMTP_PORT))) or DEFAULT_SMTP_PORT),
-        "smtp_security": _smtp_security_mode({
-            "smtp_security": settings.get("smtp_security", os.environ.get("SMTP_SECURITY", "")),
-            "smtp_port": settings.get("smtp_port", os.environ.get("SMTP_PORT", "465")),
-        }),
-        "smtp_user": settings.get("smtp_user", os.environ.get("SMTP_USER", "")),
-        "smtp_password": settings.get("smtp_password", os.environ.get("SMTP_PASSWORD", "")),
-        "imap_host": settings.get("imap_host", os.environ.get("IMAP_HOST", "")),
-        "imap_port": int(settings.get("imap_port", os.environ.get("IMAP_PORT", str(DEFAULT_IMAP_PORT))) or DEFAULT_IMAP_PORT),
-        "imap_user": settings.get("imap_user", os.environ.get("IMAP_USER", "")),
-        "imap_password": settings.get("imap_password", os.environ.get("IMAP_PASSWORD", "")),
-        "imap_starttls": settings.get("imap_starttls", True),
-        "from_address": settings.get("email_from", os.environ.get("EMAIL_FROM", "")),
-    }
-    if not (cfg["smtp_host"] and cfg["smtp_user"] and cfg["smtp_password"]):
-        logger.warning("SMTP not configured — add an Email Account in Settings or set env vars")
-    if not (cfg["imap_host"] and cfg["imap_user"] and cfg["imap_password"]):
-        logger.warning("IMAP not configured — add an Email Account in Settings or set env vars")
-    return cfg
+        return _mail.account_config(owner, account_id, settings=_load_settings)
+    except ExecutionError as exc:
+        raise EmailNotConfiguredError(exc.message) from exc
 
 
 def _list_email_accounts() -> list[dict]:
-    """Return all enabled accounts in creation order. Used by background loops
-    that iterate over every account (auto-summarize, urgency, etc.)."""
-    from core.database import SessionLocal as _SL, EmailAccount as _EA
+    """Connection settings of every enabled account, for the background loops
+    that go through all of them."""
     try:
-        db = _SL()
-        try:
-            rows = (
-                db.query(_EA)
-                .filter(_EA.enabled == True)  # noqa: E712
-                .order_by(_EA.is_default.desc(), _EA.created_at.asc())
-                .all()
-            )
-            accounts = []
-            for row in rows:
-                if not str(row.owner or "").strip() and not _auth_disabled():
-                    continue
-                try:
-                    accounts.append(_get_email_config(row.id, owner=row.owner or ""))
-                except EmailNotConfiguredError:
-                    logger.debug("Skipping unavailable email account")
-            return accounts
-        finally:
-            db.close()
-    except Exception as e:
+        rows = _mail.account_rows()
+    except Exception:
         logger.debug("Email account lookup failed")
         return [_get_email_config()] if _auth_disabled() else []
+    return [_mail.account_row_config(row) for row in rows
+            if str(row["owner"] or "").strip() or _auth_disabled()]
 
 
 # ── IMAP helpers ──
@@ -1704,137 +1299,30 @@ def _list_email_accounts() -> list[dict]:
 _IMAP_TIMEOUT_SECONDS = imap_timeout_seconds()
 
 
-def _open_imap_connection(
-    host: str,
-    port: int,
-    *,
-    starttls: bool,
-    timeout: int = _IMAP_TIMEOUT_SECONDS,
-    ssl_context=None,
-    owner: str | None = None,
-):
-    """Open a policy-socket IMAP connection (src/email_imap.open_imap4) in
-    the configured security mode: STARTTLS on → plain + upgrade; off on port
-    993 → implicit TLS; off on any other port → plain.
-
-    `owner` is the principal the destination is judged for
-    (see _mail_private_blocked)."""
-    port = int(port or DEFAULT_IMAP_PORT)
-    return _email_imap.open_imap4(
-        host,
-        port,
-        security=_email_imap.security_mode(port, starttls=starttls),
-        timeout=timeout,
-        block_private=_mail_private_blocked(owner),
-        ssl_context=ssl_context,
-    )
+_open_imap_connection = _mail.dial_imap
 
 def _imap_connect(account_id: str | None = None, owner: str = "",
                   timeout: int = _IMAP_TIMEOUT_SECONDS):
-    # SECURITY: passing `owner` scopes the fallback config lookup so a brand
-    # new user doesn't get connected against another user's default mailbox
-    # when they have no account configured.
-    #
-    # `timeout` is overridable so short-lived callers (e.g. the service-health
-    # probe) can impose a tighter budget than the default IMAP timeout.
     cfg = _get_email_config(account_id, owner=owner)
-    # Send-only (SMTP-only) account: no IMAP host means there is no inbox to
-    # read. Bail out with a clear, typed error instead of handing an empty
-    # host to imaplib — IMAP4("", 993) silently dials localhost:993 and fails
-    # with a confusing "[Errno 111] Connection refused" on every inbox poll.
     if not cfg.get("imap_host"):
+        # A send-only account: callers treat it as an empty mailbox.
         raise EmailNotConfiguredError(
             f"IMAP is not configured for account {cfg.get('account_name') or 'default'!r}"
         )
-    # Connection mode:
-    #   STARTTLS on → plain + upgrade
-    #   STARTTLS off + port 993 → implicit SSL (IMAPS)
-    #   STARTTLS off + any other port → plain (local Dovecot, custom ports)
-    # The last branch is critical: previously this fell into IMAP4_SSL
-    # for any non-STARTTLS port, which would fail the TLS handshake on
-    # plain local servers (Dovecot on 31143, etc.).
-    conn = _open_imap_connection(
-        cfg["imap_host"],
-        cfg["imap_port"],
-        starttls=bool(cfg.get("imap_starttls")),
-        timeout=timeout,
-        owner=cfg.get("owner"),
-    )
-    oauth_token = None
     try:
-        if cfg.get("oauth_provider") == "google":
-            oauth_token = _get_valid_google_token(cfg.get("account_id"), cfg)
-            if not oauth_token:
-                raise RuntimeError("Google OAuth token unavailable — reconnect the account in Settings → Integrations")
-    except Exception:
-        try:
-            conn.shutdown()
-        except Exception:
-            pass
-        raise
-    # LOGIN or XOAUTH2; a failed login closes the socket (#3174) so a
-    # misconfigured account can't leak one descriptor per retry / poll.
-    _email_imap.authenticate(
-        conn, cfg["imap_user"], password=cfg.get("imap_password"), oauth_token=oauth_token,
-    )
-    return conn
-
-
-from contextlib import contextmanager
-
-
-# Filled in by setup_email_routes() once its closure-scoped pool helpers are
-# defined. Keyed so we can swap them out in tests.
-_POOL_HOOKS: dict = {"connect": None, "release": None}
+        return _mail.open_imap(cfg, timeout, dial=_open_imap_connection, token=_get_valid_google_token)
+    except ExecutionError as exc:
+        raise RuntimeError(exc.message) from exc
 
 
 @contextmanager
 def _imap(account_id: str | None = None, owner: str = ""):
-    """A logged-in src.email_imap.ImapSession scoped to a `with` block.
-
-    Uses the connection pool when available so we don't pay the
-    TCP+TLS+LOGIN handshake (~30-100ms with Dovecot) on every request.
-    Falls back to a fresh connect+logout pair before `setup_email_routes()`
-    has run (e.g. background pollers spinning up early).
-
-    SECURITY: `owner` flows through `_imap_connect` → `_get_email_config`
-    so the fallback config lookup (when `account_id` is missing) is scoped
-    to this user's accounts.
-    """
-    pool_connect = _POOL_HOOKS.get("connect")
-    pool_release = _POOL_HOOKS.get("release")
-    if pool_connect and pool_release:
-        # SECURITY: forward owner so the pool slot is per-user and the
-        # fresh-connection fallback runs through a scoped config lookup.
-        try:
-            conn, _reused = pool_connect(account_id, owner=owner)
-        except TypeError:
-            # Older hook signature without owner — fall back transparently.
-            conn, _reused = pool_connect(account_id)
-        ok = True
-        try:
-            yield conn
-        except Exception:
-            ok = False
-            raise
-        finally:
-            try:
-                try:
-                    pool_release(account_id, conn, ok=ok, owner=owner)
-                except TypeError:
-                    pool_release(account_id, conn, ok=ok)
-            except Exception:
-                pass
-        return
-    # Fallback: plain connect+logout. Used pre-setup or in tests.
-    conn = _imap_session(account_id, owner=owner)
-    try:
-        yield conn
-    finally:
-        try:
-            conn.logout()
-        except Exception:
-            pass
+    """A logged-in src.email_imap.ImapSession for a `with` block. It is one
+    that an earlier request left open when there is one, and is left open for
+    the next."""
+    with _mail.one_of_many(owner, account_id), _mail.lease_session(
+            account_id, owner, lambda: _imap_session(account_id, owner=owner)) as session:
+        yield session
 
 
 def _decode_header(raw):
@@ -1864,71 +1352,8 @@ def _decode_header(raw):
         return "".join(decoded)
 
 
-_LIST_NAME_RE = re.compile(r'"([^"]*)"\s*$|(\S+)\s*$')
-_LIST_FLAGS_RE = re.compile(r"^\s*\(([^)]*)\)")
-
-
-def _list_folders(conn) -> list[tuple[tuple[str, ...], str]] | None:
-    """``[(flags, name)]`` from LIST, or None when LIST fails.
-
-    ``conn`` is an ``ImapSession`` (``conn.folders()``) or, for callers that
-    still pass a raw ``imaplib`` connection, one whose LIST lines are parsed
-    here."""
-    if isinstance(conn, _email_imap.ImapSession):
-        return conn.folders() or None
-    status, lines = conn.list()
-    if status != "OK" or not lines:
-        return None
-    out = []
-    for line in lines:
-        decoded = line.decode() if isinstance(line, bytes) else str(line)
-        m = _LIST_NAME_RE.search(decoded)
-        if not m:
-            continue
-        fm = _LIST_FLAGS_RE.search(decoded)
-        flags = tuple(fm.group(1).split()) if fm else ()
-        out.append((flags, m.group(1) or m.group(2)))
-    return out
-
-
-def _has_folder_flag(flags, *wanted: str) -> bool:
-    have = {str(f).lower() for f in flags}
-    return any(w.lower() in have for w in wanted)
-
-
-def _detect_folder(conn, flags: tuple[str, ...], candidates: tuple[str, ...], default: str) -> str:
-    """The folder carrying one of ``flags`` (RFC 6154), else the first
-    candidate name that exists, else ``default``."""
-    try:
-        folders = _list_folders(conn)
-        if not folders:
-            return default
-        for folder_flags, name in folders:
-            if _has_folder_flag(folder_flags, *flags):
-                return name
-        names = {name for _flags, name in folders}
-        for c in candidates:
-            if c in names:
-                return c
-    except Exception:
-        pass
-    return default
-
-
 def _detect_sent_folder(conn):
-    """Find the server's Sent folder name. Returns 'Sent' if nothing matches.
-
-    Different IMAP servers expose the sent folder under different names:
-      Dovecot/typical: "Sent"
-      Gmail:          "[Gmail]/Sent Mail"
-      Outlook/EWS:    "Sent Items"
-      Some hosts:     "INBOX.Sent"
-    """
-    return _detect_folder(
-        conn, ("\\Sent",),
-        FOLDER_ROLE_CANDIDATES["sent"],
-        "Sent",
-    )
+    return _mail.match_folder(_mail.folder_listing(conn), "", "sent") or "Sent"
 
 
 def _find_uid_by_message_id(conn, folder: str, message_id: str) -> str | None:
@@ -1945,46 +1370,18 @@ def _find_uid_by_message_id(conn, folder: str, message_id: str) -> str | None:
 
 
 def _detect_drafts_folder(conn):
-    """Find the server's Drafts folder name. Gmail usually exposes
-    "[Gmail]/Drafts"; other servers often use "Drafts"."""
-    return _detect_folder(
-        conn, ("\\Drafts", "\\Draft"),
-        FOLDER_ROLE_CANDIDATES["drafts"],
-        "Drafts",
-    )
+    return _mail.match_folder(_mail.folder_listing(conn), "", "drafts") or "Drafts"
 
 
 def _detect_spam_folder(conn):
-    """Find the server's Junk/Spam folder name, if any."""
-    try:
-        folders = _list_folders(conn)
-        if not folders:
-            return None
-        fallback = None
-        for flags, name in folders:
-            if _has_folder_flag(flags, "\\Junk"):
-                return name
-            low = name.lower()
-            if low in ("junk", "spam", "junk mail", "junk e-mail") or low.endswith("/junk") or low.endswith("/spam"):
-                fallback = fallback or name
-        return fallback
-    except Exception:
-        return None
+    """The server's Junk/Spam folder name, if any."""
+    return _mail.match_folder(_mail.folder_listing(conn), "", "junk")
 
 
 def _imap_session(account_id: str | None = None, owner: str = "",
                   timeout: int = _IMAP_TIMEOUT_SECONDS) -> "_email_imap.ImapSession":
-    """A logged-in src.email_imap.ImapSession (IMAPClient) for the account,
-    opened through _imap_connect (same policy socket, TLS and login)."""
-    conn = _imap_connect(account_id, owner=owner, timeout=timeout)
-    try:
-        return _email_imap.ImapSession(conn, timeout=timeout)
-    except Exception:
-        try:
-            conn.shutdown()
-        except Exception:
-            pass
-        raise
+    """A logged-in src.email_imap.ImapSession (IMAPClient) for the account."""
+    return _mail.as_session(_imap_connect(account_id, owner=owner, timeout=timeout), timeout)
 
 
 def _imap_move(uid, dest, src="INBOX", account_id: str | None = None, owner: str = ""):

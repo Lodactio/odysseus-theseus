@@ -9,8 +9,6 @@ It runs inside the Theseus process: src/builtin_mcp.py connects ``server`` to
 the MCP manager in memory. Tools block, so they run on the mail threads.
 """
 
-import smtplib
-import ssl
 import email
 import email.header
 import email.utils
@@ -26,7 +24,7 @@ import time
 from pathlib import Path
 from datetime import datetime, timedelta, timezone
 import uuid
-from contextvars import ContextVar
+from contextvars import ContextVar, copy_context
 from urllib.parse import parse_qs, unquote, urlparse
 
 from mcp.server import Server
@@ -48,7 +46,9 @@ from src.email_mime import safe_attachment_name as _mime_safe_attachment_name
 from src.email_mime import write_attachment as _write_attachment
 from src import email_imap as _email_imap
 from src import email_imap_search as _email_imap_search
-from src.email_folder_names import FOLDER_ROLE_CANDIDATES, FOLDER_ROLE_FLAGS
+from src.execution.caller import Caller
+from src.mail import interface as _mail
+from src.mail.contract import agent_caller, agent_may_run
 from src.email_limits import (
     UNSUBSCRIBE_DEFAULT_LIMIT as _UNSUBSCRIBE_DEFAULT_LIMIT,
     UNSUBSCRIBE_MAX_LIMIT as _UNSUBSCRIBE_MAX_LIMIT,
@@ -67,7 +67,8 @@ logger = logging.getLogger(__name__)
 server = Server("email")
 _IMAP_TIMEOUT_SECONDS = agent_imap_timeout_seconds()
 _SMTP_TIMEOUT_SECONDS = agent_smtp_timeout_seconds()
-from src.constants import DATA_DIR as _DATA_DIR, APP_DB, EMAIL_CACHE_DB, SETTINGS_FILE as _SETTINGS_FILE, MAIL_ATTACHMENTS_DIR, DEFAULT_IMAP_PORT, DEFAULT_SMTP_PORT
+from src.constants import APP_DB  # noqa: F401 - a test proves that this file is not read
+from src.constants import DATA_DIR as _DATA_DIR, EMAIL_CACHE_DB, SETTINGS_FILE as _SETTINGS_FILE, MAIL_ATTACHMENTS_DIR
 DATA_DIR = Path(_DATA_DIR)
 try:
     from src.constants import SCHEDULED_EMAILS_DB
@@ -83,13 +84,6 @@ _SEARCH_MAX_RESULTS_CAP = 100
 _SPAM_DEFAULT_LIMIT = 10
 _SPAM_DEFAULT_MAX_SCAN = 100
 
-# Legacy single-account config: IMAP port when IMAP_PORT is unset (local IMAP endpoint)
-_LEGACY_IMAP_PORT_FALLBACK = "31143"
-# Ports that imply a transport when the account row does not say: IMAP implicit TLS, SMTP STARTTLS
-_IMAP_IMPLICIT_TLS_PORT = 993
-_SMTP_STARTTLS_PORT = 587
-# difflib cutoff for fuzzy account-selector matching
-_ACCOUNT_FUZZY_MATCH_CUTOFF = 0.72
 # List-Unsubscribe mailto: caps on the subject and body taken from the header
 _MAILTO_SUBJECT_MAX_CHARS = 200
 _MAILTO_BODY_MAX_CHARS = 1000
@@ -133,7 +127,6 @@ _MOVED_UIDS_SHOWN = 20
 # inbox; None resolves to the default row. Falls back to env vars / settings.json
 # flat keys when no DB row matches (legacy single-account behaviour).
 
-_ACCOUNT_CACHE: dict = {}  # key = normalized account selector -> config dict
 _EMAIL_LIST_CACHE_TTL_SECONDS = float(os.environ.get("EMAIL_LIST_CACHE_TTL_SECONDS", "20"))
 _EMAIL_LIST_CACHE: dict = {}
 _EMAIL_LIST_LOCK = threading.Lock()
@@ -141,6 +134,7 @@ _EMAIL_LIST_LOCK = threading.Lock()
 _EMAIL_LIST_EPOCH = [0]
 _MCP_OWNER_ARG = "_odysseus_owner"
 _MCP_SESSION_ARG = "_odysseus_session_id"
+_MCP_CALLER_ARG = "_odysseus_caller"
 _CURRENT_OWNER: ContextVar[str | None] = ContextVar("email_mcp_owner", default=None)
 _CURRENT_SESSION_ID: ContextVar[str | None] = ContextVar("email_mcp_session_id", default=None)
 _OWNER_ENV_KEYS = ("ODYSSEUS_MCP_EMAIL_OWNER", "ODYSSEUS_EMAIL_OWNER")
@@ -155,10 +149,6 @@ def _clean_header_value(value) -> str:
     if value is None:
         return ""
     return re.sub(r"[\r\n]+[ \t]*", " ", str(value)).strip()
-
-
-def _db_path() -> Path:
-    return Path(APP_DB)
 
 
 def _configured_owner() -> str | None:
@@ -218,9 +208,7 @@ def _has_owner_scoped_accounts(rows: list[dict]) -> bool:
 
 
 def _account_visible_to_owner(row: dict, owner: str) -> bool:
-    row_owner = _account_owner(row).lower()
-    owner = str(owner or "").strip().lower()
-    return bool(owner and row_owner == owner)
+    return bool(owner) and _mail.account_visible(row, owner)
 
 
 def _filter_accounts_for_owner(rows: list[dict]) -> list[dict]:
@@ -300,95 +288,13 @@ def _default_document_owner() -> str | None:
         return None
 
 
-# Columns older databases may lack, with the SQL used in their place.
-_OPTIONAL_ACCOUNT_COLUMNS = {
-    "owner": "NULL",
-    "smtp_security": "''",
-    "oauth_provider": "NULL",
-    "oauth_access_token": "NULL",
-    "oauth_refresh_token": "NULL",
-    "oauth_token_expiry": "NULL",
-}
-
-
-def _optional_account_select(columns: set[str]) -> str:
-    """SELECT list for the optional columns, given the ones that exist."""
-    return ", ".join(
-        name if name in columns else f"{default} AS {name}"
-        for name, default in _OPTIONAL_ACCOUNT_COLUMNS.items()
-    )
-
-
 def _read_accounts_from_db() -> list:
-    """Return all enabled email account rows. Empty list if missing. Never raises."""
-    # Honor the application's configured database instead of consulting a
-    # potentially stale local SQLite copy on PostgreSQL deployments.
-    configured_url = os.environ.get("DATABASE_URL")
-    if configured_url:
-        from sqlalchemy import create_engine, inspect, text
-        from sqlalchemy.engine import make_url
-        from src.runtime_paths import get_app_root
-
-        engine = None
-        try:
-            url = make_url(configured_url)
-            if url.drivername == "postgresql":
-                url = url.set(drivername="postgresql+psycopg2")
-            if url.get_backend_name() == "sqlite":
-                if not url.database or url.database == ":memory:":
-                    return []
-                if not url.database.startswith("file:"):
-                    path = Path(url.database)
-                    if not path.is_absolute():
-                        path = Path(get_app_root()) / path
-                    if not path.is_file():
-                        return []
-                    url = url.set(database=str(path))
-            engine = create_engine(url)
-            with engine.connect() as conn:
-                inspector = inspect(conn)
-                if not inspector.has_table("email_accounts"):
-                    return []
-                columns = {column["name"] for column in inspector.get_columns("email_accounts")}
-                optional_select = _optional_account_select(columns)
-                rows = conn.execute(text(f"""
-                    SELECT id, name, is_default, enabled,
-                           imap_host, imap_port, imap_user, imap_password, imap_starttls,
-                           smtp_host, smtp_port, smtp_user, smtp_password, from_address,
-                           {optional_select}
-                    FROM email_accounts WHERE enabled = true
-                    ORDER BY is_default DESC, created_at ASC
-                """)).mappings().all()
-                return [dict(row) for row in rows]
-        except Exception as exc:
-            # Fail closed, but leave an operator diagnostic. The type only: no
-            # URL or credentials.
-            logger.warning("email MCP: configured database unavailable (%s)", type(exc).__name__)
-            return []
-        finally:
-            if engine is not None:
-                engine.dispose()
-    path = _db_path()
-    if not path.exists():
-        return []
+    """Every enabled account row. Empty when the database cannot be read."""
     try:
-        conn = sqlite3.connect(str(path))
-        conn.row_factory = sqlite3.Row
-        columns = {r[1] for r in conn.execute("PRAGMA table_info(email_accounts)").fetchall()}
-        optional_select = _optional_account_select(columns)
-        rows = conn.execute(f"""
-            SELECT id, name, is_default, enabled,
-                   imap_host, imap_port, imap_user, imap_password, imap_starttls,
-                   smtp_host, smtp_port, smtp_user, smtp_password, from_address,
-                   {optional_select}
-            FROM email_accounts WHERE enabled = 1
-            ORDER BY is_default DESC, created_at ASC
-        """).fetchall()
-        conn.close()
-        return [dict(r) for r in rows]
-    except sqlite3.OperationalError:
-        return []
-    except Exception:
+        return _mail.account_rows()
+    except Exception as exc:
+        # The type only: no URL or credentials.
+        logger.warning("email MCP: configured database unavailable (%s)", type(exc).__name__)
         return []
 
 
@@ -397,91 +303,14 @@ def _list_accounts_raw() -> list:
     return _filter_accounts_for_owner(_read_accounts_from_db())
 
 
-def _resolve_account_from_rows(rows: list[dict], selector: str | None) -> dict | None:
-    """Given a selector (None = default, or a name/user/id string), return the
-    matching row or None. Matching is case-insensitive substring on name +
-    imap_user + from_address, plus exact id match."""
-    if not rows:
-        return None
-    if not selector:
-        for r in rows:
-            if r.get("is_default"):
-                return r
-        return rows[0]
-    sel = selector.strip().lower()
-    sel_key = re.sub(r"[^a-z0-9]+", "", sel)
-    # Exact id match first
-    for r in rows:
-        if r["id"] == selector:
-            return r
-    for r in rows:
-        fields = [r.get("name") or "", r.get("imap_user") or "", r.get("from_address") or ""]
-        if any(sel in (f or "").lower() for f in fields):
-            return r
-        if sel_key and any(sel_key == re.sub(r"[^a-z0-9]+", "", (f or "").lower()) for f in fields):
-            return r
-    try:
-        from difflib import get_close_matches
-        candidates = []
-        by_candidate = {}
-        for r in rows:
-            for field in (r.get("name"), r.get("imap_user"), r.get("from_address")):
-                if field:
-                    val = str(field).lower()
-                    candidates.append(val)
-                    by_candidate[val] = r
-        close = get_close_matches(sel, candidates, n=1, cutoff=_ACCOUNT_FUZZY_MATCH_CUTOFF)
-        if close:
-            return by_candidate.get(close[0])
-    except Exception:
-        pass
-    return None
-
-
-def _resolve_account(selector: str | None) -> dict | None:
-    return _resolve_account_from_rows(_list_accounts_raw(), selector)
+_resolve_account_from_rows = _mail.choose_account
 
 
 def _load_config(account: str | None = None) -> dict:
-    """Return the full config dict for the requested account (or default).
+    """Connection settings of the account ``account`` means, or the default.
 
-    Resolution order per-field:
-      1. email_accounts row (selected by `account` or default)
-      2. env vars + settings.json flat keys (legacy)
-      3. hardcoded fallbacks (localhost:31143 etc.)
-    """
-    # Resolve fresh credentials: a cached credential is not evidence of
-    # current mailbox ownership after rename, deletion or revocation.
-
-    cfg = {
-        "imap_host": os.environ.get("IMAP_HOST", "localhost"),
-        "imap_port": int(os.environ.get("IMAP_PORT", _LEGACY_IMAP_PORT_FALLBACK)),
-        "imap_user": os.environ.get("IMAP_USER", ""),
-        "imap_password": os.environ.get("IMAP_PASSWORD", ""),
-        "imap_ssl": os.environ.get("IMAP_SSL", "false").lower() == "true",
-        "imap_starttls": os.environ.get("IMAP_STARTTLS", "true").lower() == "true",
-        "smtp_host": os.environ.get("SMTP_HOST", ""),
-        "smtp_port": int(os.environ.get("SMTP_PORT", str(DEFAULT_SMTP_PORT))),
-        "smtp_security": os.environ.get("SMTP_SECURITY", ""),
-        "smtp_user": os.environ.get("SMTP_USER", ""),
-        "smtp_password": os.environ.get("SMTP_PASSWORD", ""),
-        "smtp_starttls": os.environ.get("SMTP_STARTTLS", "false").lower() == "true",
-        "smtp_ssl": os.environ.get("SMTP_SSL", "true").lower() == "true",
-        "from_address": os.environ.get("EMAIL_FROM", ""),
-        "archive_folder": os.environ.get("ARCHIVE_FOLDER", "Archive"),
-        "trash_folder": os.environ.get("TRASH_FOLDER", "Trash"),
-        "cache_db": os.environ.get(
-            "EMAIL_CACHE_DB",
-            EMAIL_CACHE_DB,
-        ),
-        "account_id": None,
-        "account_name": None,
-        "owner": _current_owner() or None,
-        "oauth_provider": "",
-        "oauth_access_token": "",
-        "oauth_token_expiry": "",
-    }
-
+    Looked up on every call: a remembered password is not evidence that the
+    mailbox still belongs to this user after a rename or a removal."""
     raw_rows = _read_accounts_from_db()
     if _mcp_owner_required(raw_rows):
         raise ValueError(_OWNER_SCOPE_ERROR)
@@ -496,75 +325,30 @@ def _load_config(account: str | None = None) -> dict:
         )
         raise ValueError(f"Email account not found for selector {account!r}. Available accounts: {available}")
     if row:
-        # A scoped row never inherits another mailbox's global credentials.
-        if _current_owner():
-            for field in ("imap_host", "imap_user", "imap_password", "smtp_host",
-                          "smtp_user", "smtp_password", "from_address", "smtp_security"):
-                cfg[field] = ""
-            cfg["imap_port"] = DEFAULT_IMAP_PORT
-            cfg["smtp_port"] = DEFAULT_SMTP_PORT
-        cfg["account_id"] = row["id"]
-        cfg["account_name"] = row["name"]
-        cfg["owner"] = (row.get("owner") if hasattr(row, "get") else None) or cfg["owner"]
-        cfg["imap_host"] = row["imap_host"] or cfg["imap_host"]
-        cfg["imap_port"] = int(row["imap_port"] or cfg["imap_port"])
-        cfg["imap_user"] = row["imap_user"] or cfg["imap_user"]
-        # Passwords in email_accounts are stored encrypted via
-        # src.secret_storage.encrypt — decrypt before handing to IMAP
-        # (same path email_helpers.py:369 uses). Falling back to the raw
-        # ciphertext is what produced AUTHENTICATIONFAILED previously.
-        try:
-            from src.secret_storage import decrypt as _decrypt
-        except Exception:
-            _decrypt = lambda v: v  # noqa: E731
-        cfg["imap_password"] = _decrypt(row["imap_password"]) if row["imap_password"] else cfg["imap_password"]
-        cfg["imap_starttls"] = bool(row["imap_starttls"])
-        # The email_accounts table stores STARTTLS but not an explicit IMAP SSL
-        # flag. Port 993 is implicit TLS for IMAP providers like Gmail.
-        cfg["imap_ssl"] = int(cfg["imap_port"]) == _IMAP_IMPLICIT_TLS_PORT and not cfg["imap_starttls"]
-        cfg["smtp_host"] = row["smtp_host"] or cfg["smtp_host"]
-        cfg["smtp_port"] = int(row["smtp_port"] or cfg["smtp_port"])
-        cfg["smtp_security"] = row["smtp_security"] or cfg["smtp_security"] or ("starttls" if int(cfg["smtp_port"]) == _SMTP_STARTTLS_PORT else "ssl")
-        cfg["smtp_user"] = row["smtp_user"] or cfg["smtp_user"]
-        cfg["smtp_password"] = _decrypt(row["smtp_password"]) if row["smtp_password"] else cfg["smtp_password"]
-        cfg["from_address"] = row["from_address"] or row["imap_user"] or cfg["from_address"]
-        # The access token stays encrypted here; _google_oauth_token decrypts it.
-        for field in ("oauth_provider", "oauth_access_token", "oauth_token_expiry"):
-            cfg[field] = row.get(field) or ""
+        cfg = _mail.account_row_config(row, _current_owner())
     else:
-        # Legacy fallback: settings.json flat keys
-        try:
-            settings_path = Path(_SETTINGS_FILE)
-            if settings_path.exists():
-                settings = json.loads(settings_path.read_text(encoding="utf-8"))
-                for key in (
-                    "imap_host", "imap_port", "imap_user", "imap_password",
-                    "smtp_host", "smtp_port", "smtp_user", "smtp_password",
-                    "from_address", "archive_folder", "trash_folder",
-                ):
-                    if settings.get(key) not in (None, ""):
-                        cfg[key] = int(settings[key]) if key.endswith("_port") else settings[key]
-        except Exception:
-            pass
-
-    if not cfg["from_address"]:
-        cfg["from_address"] = cfg["imap_user"]
-
+        # The shared account of a single-user install; a user never gets it.
+        cfg = {**_mail.legacy_account_config(_read_settings()), "account_name": None}
+    cfg["cache_db"] = os.environ.get("EMAIL_CACHE_DB", EMAIL_CACHE_DB)
     return cfg
+
+
+def _read_settings() -> dict:
+    try:
+        return json.loads(Path(_SETTINGS_FILE).read_text(encoding="utf-8"))
+    except Exception:
+        return {}
 
 
 # ── IMAP helpers ──
 
 
-def _google_oauth_token(cfg: dict) -> str | None:
-    """Access token for an account connected with Google sign-in, refreshed
-    and saved by the web app's helper when it has expired. None for a
-    password account; raises when Google sign-in has to be redone."""
-    if cfg.get("oauth_provider") != "google":
-        return None
+def _google_oauth_token(account_id: str | None, cfg: dict) -> str:
+    """Access token for an account connected with Google sign-in. Raises,
+    naming the account, when Google sign-in has to be redone."""
     from routes.email_helpers import _get_valid_google_token
 
-    token = _get_valid_google_token(cfg.get("account_id"), cfg)
+    token = _get_valid_google_token(account_id, cfg)
     if not token:
         raise RuntimeError(
             f"Google sign-in for email account {cfg.get('account_name') or cfg.get('imap_user') or 'default'} "
@@ -573,107 +357,46 @@ def _google_oauth_token(cfg: dict) -> str | None:
     return token
 
 
+def _ready_token(account: str | None, cfg: dict):
+    """The Google token of ``cfg``, looked up before any server is contacted."""
+    if cfg.get("oauth_provider") != "google":
+        return None
+    token = _google_oauth_token(cfg.get("account_id") or account, cfg)
+    return lambda _account_id, _cfg: token
+
+
 def _imap_connect(account: str | None = None) -> _email_imap.ImapSession:
-    """Logged-in IMAP session for ``account`` (None = default mailbox).
-
-    Shares the web app's transport (src/email_imap.py): a policy-checked
-    socket that dials only the addresses it resolved and vetted, and a
-    verifying TLS context. Private and loopback hosts follow the web app's
-    rule (``mail_private_blocked``): allowed for an admin or a single-user
-    install, refused for other owners unless EMAIL_ALLOW_PRIVATE_IPS=true.
-    The always-denied ranges, such as cloud metadata, are refused for all."""
+    """Logged-in IMAP session for ``account`` (None = default mailbox)."""
     cfg = _load_config(account)
-    oauth_token = _google_oauth_token(cfg)
-    security = _email_imap.security_mode(
-        cfg["imap_port"],
-        starttls=bool(cfg.get("imap_starttls")) and not cfg.get("imap_ssl"),
-        implicit_tls=bool(cfg.get("imap_ssl")),
-    )
-    return _email_imap.connect(
-        cfg["imap_host"],
-        cfg["imap_port"],
-        security=security,
-        user=cfg["imap_user"],
-        password=cfg["imap_password"],
-        oauth_token=oauth_token,
-        timeout=_IMAP_TIMEOUT_SECONDS,
-        block_private=_email_imap.mail_private_blocked(cfg.get("owner")),
-    )
+    connection = _mail.open_imap(cfg, _IMAP_TIMEOUT_SECONDS, token=_ready_token(account, cfg))
+    return _mail.as_session(connection, _IMAP_TIMEOUT_SECONDS)
 
 
-def _folders(conn) -> list:
-    """``[(flags, name)]`` from LIST; empty when the listing fails."""
-    try:
-        return conn.folders()
-    except Exception:
-        return []
-
-
-def _has_flag(flags, flag: str) -> bool:
-    return flag.lower() in {str(f).lower() for f in flags}
+_folders = _mail.folder_listing
 
 
 def _detect_sent_folder(conn):
     """Find the account's Sent folder name; fall back to 'Sent'."""
-    candidates = FOLDER_ROLE_CANDIDATES["sent"]
-    folders = _folders(conn)
-    for flags, name in folders:
-        if _has_flag(flags, "\\Sent"):
-            return name
-    names = {name for _flags, name in folders}
-    for c in candidates:
-        if c in names:
-            return c
-    return "Sent"
+    return _mail.match_folder(_folders(conn), "", "sent") or "Sent"
 
 
-def _resolve_folder(conn, preferred: str, role: str) -> str:
-    """Resolve provider-specific folder names like Gmail's [Gmail]/Trash."""
-    folders = _folders(conn)
-    names = [name for _flags, name in folders if name]
-    if preferred and preferred in names:
-        return preferred
-
-    role_flags = FOLDER_ROLE_FLAGS.get(role, ())
-    for flags, name in folders:
-        if name and any(_has_flag(flags, flag) for flag in role_flags):
-            return name
-
-    candidates = FOLDER_ROLE_CANDIDATES.get(role, ())
-    lower_map = {n.lower(): n for n in names}
-    for candidate in candidates:
-        if candidate.lower() in lower_map:
-            return lower_map[candidate.lower()]
-    return preferred
-
-
-_FOLDER_ROLE_NAMES = {
-    "trash": {"trash", "bin", "deleted", "deleted items", "deleted messages"},
-    "junk": {"junk", "junk email", "junk e-mail", "spam", "bulk mail"},
-    "archive": {"archive", "archives", "all mail", "archive / all mail"},
-    "sent": {"sent", "sent mail", "sent items", "sent messages"},
-}
+_resolve_folder = _mail.resolve_folder
 
 
 def _default_search_folders(conn) -> list[str]:
     """INBOX, Sent, Archive and All Mail under the account's own names. All
     Mail comes last, so mail that is also in another folder is reported
     there, with a UID the other tools can use on that folder."""
-    folders = ["INBOX", _detect_sent_folder(conn), _resolve_folder(conn, "Archive", "archive")]
-    folders.extend(name for flags, name in _folders(conn) if _has_flag(flags, "\\All"))
+    archive = _resolve_folder(conn, _mail.configured_folder("archive"), "archive")
+    folders = ["INBOX", _detect_sent_folder(conn), archive]
+    folders.extend(name for flags, name in _folders(conn) if "\\all" in {str(flag).lower() for flag in flags})
     return list(dict.fromkeys(folders))
 
 
 def _folder_role_from_name(name: str) -> str:
-    """Role of a conventional folder name, by whole name ("[Gmail]/Bin",
-    "INBOX.Trash"). A name that merely contains such a word ("Cabinet",
-    "Old spam reports") has no role: treating it as one sent mail for a
-    missing folder to Trash."""
-    leaf = re.sub(r"^(\[(gmail|google mail)\]/|inbox[./])", "", (name or "").strip().lower())
-    for role, names in _FOLDER_ROLE_NAMES.items():
-        if leaf in names:
-            return role
-    return ""
+    """The Trash, Junk, Archive or Sent role a folder name stands for, or ""."""
+    role = _mail.folder_role_from_name(name)
+    return role if role in {"trash", "junk", "archive", "sent"} else ""
 
 
 def _decode_header(raw):
@@ -2047,15 +1770,16 @@ def _list_emails_across_accounts(folder="INBOX", max_results=_DEFAULT_MAX_RESULT
         account_email = row.get("imap_user") or row.get("from_address") or ""
         owner_token = _CURRENT_OWNER.set(owner or None)
         try:
-            account_results = _list_emails(
-                folder=folder,
-                max_results=max_results,
-                unresponded_only=unresponded_only,
-                unread_only=unread_only,
-                account=account_selector,
-                date_from=date_from,
-                date_to=date_to,
-            )
+            with _mail.one_of_many(owner, account_selector, _list_accounts_raw):
+                account_results = _list_emails(
+                    folder=folder,
+                    max_results=max_results,
+                    unresponded_only=unresponded_only,
+                    unread_only=unread_only,
+                    account=account_selector,
+                    date_from=date_from,
+                    date_to=date_to,
+                )
             for item in account_results:
                 item["_account"] = account_name
                 item["_account_email"] = account_email
@@ -2076,7 +1800,7 @@ def _list_emails_across_accounts(folder="INBOX", max_results=_DEFAULT_MAX_RESULT
         from concurrent.futures import ThreadPoolExecutor, as_completed
 
         with ThreadPoolExecutor(max_workers=min(len(rows), _ACCOUNT_LIST_MAX_WORKERS)) as executor:
-            futures = [executor.submit(_list_one_account, row) for row in rows]
+            futures = [executor.submit(copy_context().run, _list_one_account, row) for row in rows]
             for future in as_completed(futures):
                 account_results, error = future.result()
                 combined.extend(account_results)
@@ -2579,12 +2303,13 @@ def _read_email_across_accounts(uid=None, message_id=None, folder="INBOX"):
         account_selector = row.get("id") or row.get("name") or row.get("imap_user")
         account_name = row.get("name") or row.get("imap_user") or row.get("id") or "unknown"
         account_email = row.get("imap_user") or row.get("from_address") or ""
-        result = _read_email(
-            uid=uid,
-            message_id=message_id,
-            folder=folder,
-            account=account_selector,
-        )
+        with _mail.one_of_many(_current_owner(), account_selector, _list_accounts_raw):
+            result = _read_email(
+                uid=uid,
+                message_id=message_id,
+                folder=folder,
+                account=account_selector,
+            )
         if "error" in result:
             errors.append(f"{account_name} <{account_email}>: {result['error']}")
             continue
@@ -2604,9 +2329,7 @@ def _read_email_across_accounts(uid=None, message_id=None, folder="INBOX"):
     return {"error": f"Email not found in any configured account. Checked: {'; '.join(errors)}"}
 
 
-def _smtp_ready(cfg: dict) -> bool:
-    can_authenticate = cfg.get("smtp_password") or cfg.get("oauth_provider") == "google"
-    return bool(cfg.get("smtp_host") and cfg.get("smtp_user") and can_authenticate)
+_smtp_ready = _mail.can_send
 
 
 def _resolve_send_config(account=None):
@@ -2628,63 +2351,7 @@ def _smtp_connect(account=None, cfg=None):
     cfg = cfg or _load_config(account)
     if not _smtp_ready(cfg):
         raise ValueError(f"Email account {cfg.get('account_name') or account or 'default'} has no SMTP configured")
-    oauth_token = _google_oauth_token(cfg)
-    port = int(cfg.get("smtp_port") or DEFAULT_SMTP_PORT)
-    security = str(cfg.get("smtp_security") or "").strip().lower()
-    if security not in {"ssl", "starttls", "none"}:
-        security = "starttls" if port == _SMTP_STARTTLS_PORT else "ssl"
-    # Same transport policy as the web app: a policy-checked socket, with
-    # private destinations allowed only where mail_private_blocked allows them.
-    block_private = _email_imap.mail_private_blocked(cfg.get("owner"))
-    if security == "starttls":
-        conn = _email_imap.PolicySMTP(
-            cfg["smtp_host"],
-            port,
-            timeout=_SMTP_TIMEOUT_SECONDS,
-            block_private=block_private,
-        )
-        try:
-            conn.starttls(context=ssl.create_default_context())
-        except Exception:
-            # Don't leak the open plain socket on a rejected STARTTLS. SMTP has
-            # no shutdown(); close() is the low-level socket close (no QUIT). (#3174)
-            try:
-                conn.close()
-            except Exception:
-                pass
-            raise
-    elif security == "ssl":
-        conn = _email_imap.PolicySMTP_SSL(
-            cfg["smtp_host"],
-            port,
-            context=ssl.create_default_context(),
-            timeout=_SMTP_TIMEOUT_SECONDS,
-            block_private=block_private,
-        )
-    else:
-        conn = _email_imap.PolicySMTP(
-            cfg["smtp_host"],
-            port,
-            timeout=_SMTP_TIMEOUT_SECONDS,
-            block_private=block_private,
-        )
-    if cfg["smtp_user"] and (oauth_token or cfg["smtp_password"]):
-        try:
-            if oauth_token:
-                conn.ehlo()
-                xoauth2 = _email_imap.xoauth2_bytes(cfg["smtp_user"], oauth_token).decode()
-                conn.auth("XOAUTH2", lambda challenge=None: xoauth2, initial_response_ok=True)
-            else:
-                conn.login(cfg["smtp_user"], cfg["smtp_password"])
-        except Exception:
-            # A failed login otherwise orphans the connected socket; close it
-            # before propagating (SMTP has no shutdown(); close() = socket close). (#3174)
-            try:
-                conn.close()
-            except Exception:
-                pass
-            raise
-    return conn
+    return _mail.open_smtp(cfg, _SMTP_TIMEOUT_SECONDS, token=_ready_token(account, cfg))
 
 
 def _read_agent_email_confirm_setting() -> bool:
@@ -3139,7 +2806,7 @@ def _draft_reply_to_email(uid, body, folder="INBOX", reply_all=False, account=No
 
 async def _ai_draft_reply_to_email(uid, folder="INBOX", reply_all=False, account=None, title=None):
     """Generate a reply with Odysseus' AI-reply prompt/style, then create a compose doc."""
-    read_result = await run_mail(_read_email, uid=uid, folder=folder, account=account)
+    read_result = await _for_mailbox(account, _read_email, uid=uid, folder=folder, account=account)
     if "error" in read_result:
         return read_result
 
@@ -3225,7 +2892,8 @@ async def _ai_draft_reply_to_email(uid, folder="INBOX", reply_all=False, account
     if not reply:
         return {"error": "AI reply generation returned an empty response"}
 
-    return await run_mail(
+    return await _for_mailbox(
+        account,
         _draft_reply_to_email,
         uid=uid,
         body=reply,
@@ -3502,18 +3170,16 @@ def _delete_email(uid, folder="INBOX", permanent=False, account=None):
         if permanent:
             return _fixture_update_email(uid=uid, source_folder=folder, account=account, deleted=True)
         return _fixture_update_email(uid=uid, source_folder=folder, account=account, folder="Trash")
-    cfg = _load_config(account)
     if permanent:
         return _set_flag(uid, folder, "\\Deleted", add=True, account=account)
-    return _move_message(uid, folder, cfg["trash_folder"], account=account, role="trash")
+    return _move_message(uid, folder, _mail.configured_folder("trash"), account=account, role="trash")
 
 
 def _archive_email(uid, folder="INBOX", account=None):
     """Move an email to the archive folder."""
     if _fixture_email_action_target(uid=uid, folder=folder, account=account) is not None:
         return _fixture_update_email(uid=uid, source_folder=folder, account=account, folder="Archive")
-    cfg = _load_config(account)
-    return _move_message(uid, folder, cfg["archive_folder"], account=account, role="archive")
+    return _move_message(uid, folder, _mail.configured_folder("archive"), account=account, role="archive")
 
 
 def _unarchive_email(uid, folder="Archive", account=None):
@@ -4139,6 +3805,10 @@ _CHANGING_TOOLS = frozenset({
 })
 
 
+# Tools that go through all of the user's mailboxes when no account is named.
+_TOOLS_ACROSS_ACCOUNTS = frozenset({"list_emails", "read_email"})
+
+
 @server.call_tool()
 async def call_tool(name: str, arguments: dict) -> list[TextContent]:
     """Run one tool. Blocking mail work goes to the mail threads, so a slow
@@ -4146,17 +3816,37 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
     arguments = dict(arguments) if isinstance(arguments, dict) else {}
     owner = str(arguments.pop(_MCP_OWNER_ARG, "") or "").strip()
     session_id = str(arguments.pop(_MCP_SESSION_ARG, "") or "").strip()
-    owner_token = _CURRENT_OWNER.set(owner or None)
-    session_token = _CURRENT_SESSION_ID.set(session_id or None)
+    sent_caller = arguments.pop(_MCP_CALLER_ARG, None)
+    # src/tool_execution.py says who calls and removes these arguments from
+    # what the model wrote. Older callers send only the owner.
+    caller = Caller.from_dict(sent_caller) if sent_caller else agent_caller(owner, name, session_id)
+    if not agent_may_run(caller, name):
+        return [TextContent(type="text", text=f"Error: this call is not allowed to use {name}")]
+    owner_token = _CURRENT_OWNER.set(caller.user or None)
+    session_token = _CURRENT_SESSION_ID.set(caller.chat_id or None)
     try:
         if name == "ai_draft_email_reply":
             return await _ai_draft_tool(arguments)
-        return await run_mail(_run_tool, name, arguments)
+        if name == "list_email_accounts":
+            return await run_mail(_run_tool, name, arguments)  # asks no mail server
+        if name in _TOOLS_ACROSS_ACCOUNTS and not arguments.get("account"):
+            if len(await run_mail(_list_accounts_raw)) >= 2:
+                return await _mail.run_for_every_mailbox(_current_caller(), _run_tool, name, arguments)
+        return await _for_mailbox(arguments.get("account"), _run_tool, name, arguments)
     except Exception as e:
         return [TextContent(type="text", text=f"Error: {e}")]
     finally:
         _CURRENT_OWNER.reset(owner_token)
         _CURRENT_SESSION_ID.reset(session_token)
+
+
+def _current_caller() -> Caller:
+    return agent_caller(_current_owner(), "", _current_session_id())
+
+
+async def _for_mailbox(account: str | None, work, /, *args, **kwargs):
+    """Run blocking mail work once the account it names has a free place."""
+    return await _mail.run_for_mailbox(_current_caller(), account, work, *args, _rows=_list_accounts_raw, **kwargs)
 
 
 async def _ai_draft_tool(arguments: dict) -> list[TextContent]:
@@ -4747,8 +4437,7 @@ def _run_tool(name: str, arguments: dict) -> list[TextContent]:
                     changed_n = _bulk_set_flag(uids, folder, "\\Seen", add=False, account=acct)
                     verb = "marked unread"
                 elif action == "archive":
-                    cfg = _load_config(acct)
-                    changed_n = _bulk_move(uids, folder, cfg["archive_folder"], account=acct, role="archive")
+                    changed_n = _bulk_move(uids, folder, _mail.configured_folder("archive"), account=acct, role="archive")
                     verb = "archived"
                 elif action == "junk":
                     cfg = _load_config(acct)
@@ -4761,8 +4450,7 @@ def _run_tool(name: str, arguments: dict) -> list[TextContent]:
                         changed_n = _bulk_set_flag(uids, folder, "\\Deleted", add=True, account=acct)
                         verb = "permanently deleted"
                     else:
-                        cfg = _load_config(acct)
-                        changed_n = _bulk_move(uids, folder, cfg["trash_folder"], account=acct, role="trash")
+                        changed_n = _bulk_move(uids, folder, _mail.configured_folder("trash"), account=acct, role="trash")
                         verb = "moved to Trash"
                 else:
                     return [TextContent(type="text", text=f"Unknown bulk action: {action!r}. Use mark_read/mark_unread/archive/delete/junk.")]

@@ -42,6 +42,7 @@ def env(tmp_path, monkeypatch):
         tmp_path, monkeypatch, users=("alice",), mailboxes={"acct-alice": "alice"},
     )
     scheduled = tmp_path / "scheduled.db"
+    monkeypatch.setattr("src.constants.SCHEDULED_EMAILS_DB", str(scheduled))
     monkeypatch.setattr(email_helpers, "SCHEDULED_DB", scheduled)
     monkeypatch.setattr(email_pollers, "SCHEDULED_DB", scheduled)
     email_helpers._init_scheduled_db()

@@ -3203,13 +3203,11 @@ class TaskScheduler:
 
         # Resolve recipient — prefer the configured email From (the established
         # "email yourself" pattern from daily_brief), fall back to task.owner.
-        # `_get_email_config()` is the single source of truth that handles both
-        # the legacy `email_from` setting and the per-account DB rows.
         recipient = None
         try:
-            from routes.email_helpers import _get_email_config
-            cfg = _get_email_config(owner=task.owner or "") or {}
-            recipient = cfg.get("from_address") or None
+            from src.mail import interface as mail
+            from src.mail.contract import task_caller
+            recipient = mail.sender_address(task_caller(task.owner or "")) or None
         except Exception as _e:
             logger.debug(f"_deliver_via_mcp: email config lookup failed: {_e}")
         if not recipient and task.owner and "@" in str(task.owner):

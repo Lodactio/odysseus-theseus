@@ -94,9 +94,9 @@ def _rows(factory):
 
 def _install_lock_pause(monkeypatch, paused_thread_name):
     """Pause one worker after acquisition and observe another waiting."""
-    from routes import email_routes
+    from src.mail.server import accounts
 
-    real_lock = email_routes._lock_email_account_owner_mutation
+    real_lock = accounts.lock
     first_acquired = threading.Event()
     release_first = threading.Event()
     contender_attempted = threading.Event()
@@ -114,8 +114,8 @@ def _install_lock_pause(monkeypatch, paused_thread_name):
             contender_acquired.set()
 
     monkeypatch.setattr(
-        email_routes,
-        "_lock_email_account_owner_mutation",
+        accounts,
+        "lock",
         controlled_lock,
     )
     return first_acquired, release_first, contender_attempted, contender_acquired
