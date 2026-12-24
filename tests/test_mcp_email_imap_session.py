@@ -158,3 +158,57 @@ def test_conventional_trash_names_still_find_the_real_folder(gmail, dest):
 
     assert es._move_message(str(uid), "INBOX", dest) is True
     assert len(gmail.uids("[Gmail]/Trash")) == 1
+
+
+# ── permanent delete ──
+
+@pytest.fixture
+def marked_by_another_client(mailbox):
+    """INBOX holding one message that another mail client marked deleted."""
+    return mailbox, mailbox.add_message("INBOX", simple_message("marked elsewhere"), flags=("\\Deleted",))
+
+
+def test_permanent_delete_removes_only_the_chosen_messages(marked_by_another_client):
+    mailbox, other = marked_by_another_client
+    first, second, third = (mailbox.add_message("INBOX", simple_message(f"m{n}")) for n in range(3))
+
+    assert es._delete_email(str(first), permanent=True) is True
+    assert mailbox.uids("INBOX") == [other, second, third]
+
+    assert es._bulk_set_flag([str(second), str(third), "999"], "INBOX", "\\Deleted") == 2
+    assert mailbox.uids("INBOX") == [other]
+    assert es._delete_email("999", permanent=True) is False
+    assert mailbox.uids("INBOX") == [other]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tool,args", [
+    ("delete_email", lambda uid: {"uid": uid, "permanent": True}),
+    ("bulk_email", lambda uid: {"uids": [uid], "action": "delete", "permanent": True}),
+])
+async def test_permanent_delete_without_uidplus_explains_and_changes_nothing(
+    marked_by_another_client, monkeypatch, tool, args,
+):
+    mailbox, other = marked_by_another_client
+    monkeypatch.setattr(es, "_read_accounts_from_db", lambda: [])
+    monkeypatch.setattr(es, "_mcp_owner_required", lambda *a: False)
+    mailbox.capabilities = ("IMAP4rev1", "MOVE")
+    uid = mailbox.add_message("INBOX", simple_message("keep"))
+
+    text = (await es.call_tool(tool, args(str(uid))))[0].text
+
+    assert "Nothing was deleted" in text and "Trash" in text
+    assert mailbox.uids("INBOX") == [other, uid]
+    assert mailbox.flags("INBOX", uid) == set()
+
+
+def test_bulk_move_retry_expunges_only_the_moved_message(marked_by_another_client):
+    """A server that answers OK to MOVE without moving falls back to copying."""
+    mailbox, other = marked_by_another_client
+    mailbox.add_folder("Archive")
+    uid = mailbox.add_message("INBOX", simple_message("move me"))
+    mailbox.refuse["UID MOVE"] = "OK done"
+
+    assert es._bulk_move([str(uid)], "INBOX", "Archive") == 1
+    assert mailbox.uids("INBOX") == [other]
+    assert len(mailbox.uids("Archive")) == 1

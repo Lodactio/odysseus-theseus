@@ -3241,6 +3241,17 @@ def _reply_to_email(uid, body, folder="INBOX", reply_all=False, account=None):
     )
 
 
+def _delete_selected(conn, uids) -> bool:
+    """Permanently remove ``uids``, and only those, from the selected folder."""
+    if not conn.can_expunge_uids():
+        raise RuntimeError(
+            "this mail server cannot permanently delete chosen messages only (no UIDPLUS support), "
+            "and doing it anyway would erase other messages marked deleted. Nothing was deleted; "
+            "move the messages to Trash instead."
+        )
+    return conn.delete_uids(uids)
+
+
 def _set_flag(uid, folder, flag, add=True, account=None):
     """Add or remove an IMAP flag (e.g. \\Seen, \\Answered, \\Deleted)."""
     if _fixture_email_enabled():
@@ -3255,13 +3266,12 @@ def _set_flag(uid, folder, flag, add=True, account=None):
         if flag == "\\Deleted" and add:
             return _fixture_update_email(uid=uid, source_folder=folder, account=account, folder="Trash")
         return True
+    if add and flag == "\\Deleted":
+        return _bulk_set_flag([uid], folder, flag, account=account) > 0
     conn = _imap_connect(account)
     try:
         conn.select(folder)
-        changed = conn.try_store([uid], [flag], add=add)
-        if add and flag == "\\Deleted":
-            conn.expunge()
-        return bool(changed)
+        return bool(conn.try_store([uid], [flag], add=add))
     except Exception:
         return False
     finally:
@@ -3301,10 +3311,10 @@ def _bulk_set_flag(uids, folder, flag, add=True, account=None):
             return 0
         if not touched:
             return 0
-        stored = conn.try_store(uids, [flag], add=add)
         if add and flag == "\\Deleted":
-            conn.expunge()
-        if stored is None:
+            if not _delete_selected(conn, sorted(touched)):
+                return 0
+        elif conn.try_store(uids, [flag], add=add) is None:
             return 0
     finally:
         try: conn.logout()
@@ -3357,16 +3367,13 @@ def _bulk_move(uids, source_folder, dest_folder, account=None, role: str = ""):
             conn.try_move([uid], dest_folder)
 
         # An individual MOVE can also return OK without changing the source.
-        # Verify again before using the portable COPY + delete fallback.
+        # Verify again before using the portable COPY + delete fallback, which
+        # needs a server that can expunge just the copied messages.
         conn.select(source_folder)
         remaining_uids = conn.existing_uids(uids) or set()
-        copied_any = False
-        for uid in sorted(remaining_uids):
-            if not conn.try_copy([uid], dest_folder):
-                continue
-            copied_any = conn.try_store([uid], ["\\Deleted"], add=True) is not None or copied_any
-        if copied_any:
-            conn.expunge()
+        if remaining_uids and conn.can_expunge_uids():
+            copied = [uid for uid in sorted(remaining_uids) if conn.try_copy([uid], dest_folder)]
+            conn.delete_uids(copied)
 
         conn.select(source_folder)
         moved_uids = {str(uid) for uid in existing_uids - (conn.existing_uids(uids) or set())}
@@ -4674,7 +4681,7 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
                 else:
                     return [TextContent(type="text", text=f"Unknown bulk action: {action!r}. Use mark_read/mark_unread/archive/delete/junk.")]
             except Exception as e:
-                return [TextContent(type="text", text=f"Bulk {action} failed after partial work: {e}")]
+                return [TextContent(type="text", text=f"Bulk {action} failed, possibly after partial work: {e}")]
             if changed_n <= 0:
                 return [TextContent(type="text", text=f"No matching UIDs found in {folder}; 0 of {requested_n} email(s) {verb}.")]
             if requested_n and changed_n == 0:
