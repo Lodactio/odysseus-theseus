@@ -355,6 +355,7 @@ Everything below is merged on `dev`. Upstream features are unchanged unless list
 
 **A slow provider no longer freezes the app**
 - While a search engine, speech service, vision model or model server is slow to answer, only the request that needs it waits. In upstream, the whole app stops answering everyone until it replies.
+- ChatGPT subscription sign-ins are renewed in the background before they end, so a chat does not wait for it.
 - How many such calls may wait at once is a setting (`provider_wait_threads`, default 40, in **Settings > Agent Tools > Timeouts**).
 - Speech, web search, memory import and reading scanned PDFs follow the timeouts of the services they call, not the general request timeout.
 

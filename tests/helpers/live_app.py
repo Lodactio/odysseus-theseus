@@ -76,6 +76,9 @@ class HeldProvider:
     def __init__(self) -> None:
         self.arrivals: queue.Queue[HeldRequest] = queue.Queue()
         self.holding = False
+        self.served: list[str] = []
+        # Extra answers: path -> (status, JSON value).
+        self.replies: dict[str, tuple[int, object]] = {}
         provider = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -93,7 +96,12 @@ class HeldProvider:
                         self.close_connection = True
                         self.connection.shutdown(socket.SHUT_RDWR)
                         return
-                status, kind, payload = _answer(path, body)
+                provider.served.append(path)
+                if path in provider.replies:
+                    status, value = provider.replies[path]
+                    kind, payload = "application/json", json.dumps(value).encode()
+                else:
+                    status, kind, payload = _answer(path, body)
                 try:
                     self.send_response(status)
                     self.send_header("content-type", kind)
