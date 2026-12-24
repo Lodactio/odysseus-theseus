@@ -660,7 +660,7 @@
     {
      "key": "custom-system-prompt",
      "selector": "#custom-system-prompt",
-     "lineRelativeProperties": ["max-height"],
+     "lineRelativeProperties": ["min-height", "max-height"],
      "unhide": true
     },
     {
