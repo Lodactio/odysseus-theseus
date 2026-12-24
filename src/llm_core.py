@@ -11,12 +11,15 @@ import re
 import os
 import math
 import ipaddress
-from contextlib import asynccontextmanager
+from contextlib import aclosing, asynccontextmanager
 from fastapi import HTTPException
-from typing import Optional, Dict, List, Tuple
+from typing import Awaitable, Callable, Optional, Dict, List, Tuple, TypeVar
 from src.model_context import get_context_length, UnknownContextWindow, is_local_endpoint
 from src.harness.usage import cache_counts_from_provider, cached_tokens_outside_input
 from src.model_profiles import is_odysseus_merged_tools_model
+from src.model_workload import (
+    BACKGROUND, FOREGROUND, BackgroundCall, idle_seconds, max_restarts, resolve_workload,
+)
 from src.provider_wait import provider_wait
 from src import model_customization
 from src import llm_retry as _llm_retry
@@ -48,6 +51,9 @@ _KIMI_CODE_UA_PROBE_TIMEOUT_SECONDS = 8
 
 # Poll interval while background local-model work waits for foreground activity.
 _BACKGROUND_GATE_POLL_SECONDS = 0.25
+# Overall deadline of one streamed reply, relative to its stream timeout.
+_STREAM_DEADLINE_TIMEOUT_MULTIPLIER = 4
+_STREAM_DEADLINE_MIN_SECONDS = 1200
 # Degenerate-stream guard: buffer size that forces a token scan without a delimiter.
 _DEGENERATE_FLUSH_CHARS = 256
 # Degenerate-stream guard: recent-token window for run and dominance checks.
@@ -130,7 +136,11 @@ def _is_managed_stream_endpoint(url: str) -> bool:
 
 _LOCAL_MODEL_LOCKS: Dict[str, asyncio.Lock] = {}
 _LOCAL_MODEL_WAITING_FOREGROUND: Dict[str, int] = {}
-_LOCAL_MODEL_CURRENT: Dict[str, Dict[str, object]] = {}
+# The background call now using each server; a foreground call may end it.
+_LOCAL_MODEL_CURRENT: Dict[str, BackgroundCall] = {}
+# When a foreground call last left each server (monotonic clock).
+_LOCAL_MODEL_LAST_FOREGROUND: Dict[str, float] = {}
+_CallResult = TypeVar("_CallResult")
 
 
 def _normalize_usage_counts(input_value=0, output_value=0, provider_usage=None):
@@ -204,18 +214,22 @@ def _local_model_gate_key(target_url: str) -> str:
     return f"{parsed.scheme.lower()}://{host}:{port}"
 
 
-def _gate_workload(workload: Optional[str]) -> str:
-    return "background" if str(workload or "").lower() == "background" else "foreground"
-
-
 @asynccontextmanager
-async def _local_model_slot(target_url: str, model: str, workload: Optional[str] = None):
+async def _local_model_slot(
+    target_url: str,
+    model: str,
+    workload: Optional[str] = None,
+    background_call: Optional[BackgroundCall] = None,
+):
     """Serialize local model traffic, with foreground chat taking priority.
 
     Most local servers expose one GPU/CPU generation pipe even when their HTTP
     API accepts multiple requests. Letting scheduled email/tasks and foreground
     chat hit that pipe together creates the user-visible "streams crossed" and
     "prompt waited behind a task" failure mode. Cloud providers are left alone.
+
+    Background calls go through ``_run_model_call``, which passes
+    ``background_call`` and repeats an attempt that had to give way.
     """
     if not _local_model_gate_enabled() or not is_local_endpoint(target_url):
         yield
@@ -223,60 +237,107 @@ async def _local_model_slot(target_url: str, model: str, workload: Optional[str]
 
     gate_key = _local_model_gate_key(target_url)
     gate_lock = _LOCAL_MODEL_LOCKS.setdefault(gate_key, asyncio.Lock())
-    kind = _gate_workload(workload)
-    current_task = asyncio.current_task()
-    if kind == "foreground":
+    foreground = resolve_workload(workload) == FOREGROUND
+    if foreground:
         _LOCAL_MODEL_WAITING_FOREGROUND[gate_key] = (
             _LOCAL_MODEL_WAITING_FOREGROUND.get(gate_key, 0) + 1
         )
-        current = dict(_LOCAL_MODEL_CURRENT.get(gate_key, {}))
-        if current.get("workload") == "background":
-            task = current.get("task")
-            if isinstance(task, asyncio.Task) and not task.done():
+        try:
+            current = _LOCAL_MODEL_CURRENT.get(gate_key)
+            if current is not None and current.give_way():
                 logger.info(
-                    "[model-gate] cancelling background local model call for foreground request model=%s",
+                    "[model-gate] interrupting background local model call for foreground request model=%s",
                     model,
                 )
-                task.cancel()
-    else:
-        # Background work should not jump in while the browser/chat is active
-        # or while a foreground request is waiting to acquire the local model.
-        try:
-            from src.interactive_gate import has_foreground_activity
-        except Exception:
-            has_foreground_activity = lambda: False  # type: ignore
-        while (
-            _LOCAL_MODEL_WAITING_FOREGROUND.get(gate_key, 0) > 0
-            or has_foreground_activity()
-        ):
-            await asyncio.sleep(_BACKGROUND_GATE_POLL_SECONDS)
-
-    acquired = False
-    try:
-        await gate_lock.acquire()
-        acquired = True
-        if kind == "foreground":
+            await gate_lock.acquire()
+        finally:
             _LOCAL_MODEL_WAITING_FOREGROUND[gate_key] = max(
                 0, _LOCAL_MODEL_WAITING_FOREGROUND.get(gate_key, 0) - 1
             )
-        _LOCAL_MODEL_CURRENT[gate_key] = {
-            "task": current_task,
-            "workload": kind,
-            "url": target_url,
-            "model": model,
-            "started": time.time(),
-        }
+    else:
+        protected = background_call is not None and background_call.protected
+        while True:
+            while not protected and _foreground_uses_model(gate_key):
+                await asyncio.sleep(_BACKGROUND_GATE_POLL_SECONDS)
+            await gate_lock.acquire()
+            # A foreground request may have queued behind this one meanwhile.
+            if protected or not _foreground_uses_model(gate_key):
+                break
+            gate_lock.release()
+        if background_call is not None:
+            _LOCAL_MODEL_CURRENT[gate_key] = background_call
+
+    try:
         yield
     finally:
-        if kind == "foreground" and not acquired:
-            _LOCAL_MODEL_WAITING_FOREGROUND[gate_key] = max(
-                0, _LOCAL_MODEL_WAITING_FOREGROUND.get(gate_key, 0) - 1
-            )
-        if acquired and gate_lock.locked():
-            owner = _LOCAL_MODEL_CURRENT.get(gate_key, {}).get("task")
-            if owner is current_task:
-                _LOCAL_MODEL_CURRENT.pop(gate_key, None)
-            gate_lock.release()
+        if foreground:
+            _LOCAL_MODEL_LAST_FOREGROUND[gate_key] = time.monotonic()
+        else:
+            _LOCAL_MODEL_CURRENT.pop(gate_key, None)
+        gate_lock.release()
+
+
+def _foreground_uses_model(gate_key: str) -> bool:
+    """Whether foreground work uses, waits for or just used this model server."""
+    from src.interactive_gate import has_foreground_activity
+
+    if _LOCAL_MODEL_WAITING_FOREGROUND.get(gate_key, 0) > 0:
+        return True
+    last = _LOCAL_MODEL_LAST_FOREGROUND.get(gate_key)
+    if last is not None and time.monotonic() - last < idle_seconds():
+        return True
+    # False unless background work is set to pause while Theseus is in use.
+    return has_foreground_activity()
+
+
+def _gives_way(target_url: str, workload: Optional[str]) -> bool:
+    return (
+        resolve_workload(workload) == BACKGROUND
+        and _local_model_gate_enabled()
+        and is_local_endpoint(target_url)
+    )
+
+
+async def _run_model_call(
+    target_url: str,
+    model: str,
+    workload: Optional[str],
+    call: Callable[[], Awaitable[_CallResult]],
+) -> _CallResult:
+    """Make one model call in its server's slot.
+
+    A background call that gives way to foreground work is made again. After
+    ``background_model_restarts_max`` restarts it is allowed to finish, so a
+    series of short chats cannot hold it up forever.
+    """
+    if not _gives_way(target_url, workload):
+        async with _local_model_slot(target_url, model, workload):
+            return await call()
+
+    async def attempt(state: BackgroundCall) -> _CallResult:
+        async with _local_model_slot(target_url, model, workload, state):
+            return await call()
+
+    caller = asyncio.current_task()
+    cancels_before = caller.cancelling()
+    restarts = 0
+    while True:
+        state = BackgroundCall(protected=restarts >= max_restarts())
+        state.task = asyncio.create_task(attempt(state))
+        try:
+            # Cancelling the caller also cancels the attempt.
+            result = await state.task
+        except (asyncio.CancelledError, Exception):
+            if not state.preempted:
+                raise
+        else:
+            if not state.preempted:
+                return result
+        if caller.cancelling() > cancels_before:
+            raise asyncio.CancelledError  # Stop, while the attempt gave way
+        restarts += 1
+        logger.info("[model-gate] repeating interrupted background call model=%s restart=%s", model, restarts)
+
 
 class LLMConfig:
     """Configuration constants for LLM operations."""
@@ -3184,10 +3245,12 @@ async def llm_call_async(
         attempt += 1
         start = time.time()
         try:
-            async with _local_model_slot(target_url, model, workload):
+            async def post():
                 note_model_activity(target_url, model)
                 client = _get_http_client()
-                r = await httpx_post_kimi_aware_async(client, target_url, h, json=payload, timeout=call_timeout)
+                return await httpx_post_kimi_aware_async(client, target_url, h, json=payload, timeout=call_timeout)
+
+            r = await _run_model_call(target_url, model, workload, post)
             duration = time.time() - start
             if not r.is_success:
                 friendly = _format_upstream_error(r.status_code, r.text, target_url)
@@ -3318,6 +3381,11 @@ async def llm_call_async(
                 f"POST {target_url} could not be configured: {e}",
             )
 
+def stream_deadline_seconds(stream_timeout: float) -> float:
+    """Longest one streamed reply may take, however steadily it trickles in."""
+    return max(stream_timeout * _STREAM_DEADLINE_TIMEOUT_MULTIPLIER, _STREAM_DEADLINE_MIN_SECONDS)
+
+
 def _stream_target_url(url: str) -> str:
     provider = _detect_provider(url)
     if provider == "anthropic":
@@ -3336,13 +3404,14 @@ async def stream_llm(url: str, model: str, messages: List[Dict], temperature: Op
                      tool_choice_none: bool = False, workload: str = "foreground",
                      thinking_mode: Optional[str] = None, reasoning_effort: Optional[str] = None):
     target_url = _stream_target_url(url)
-    async with _local_model_slot(target_url, model, workload):
+
+    def open_stream():
         from src.agent_runtime.authority import active_request_authority
 
         authority = active_request_authority()
         if authority is not None and not authority.owner_is_current():
             raise _FallbackIneligibleHTTPException(403, "The account for this operation is no longer active.")
-        async for chunk in _stream_llm_inner(
+        return _stream_llm_inner(
             url,
             model,
             messages,
@@ -3356,7 +3425,28 @@ async def stream_llm(url: str, model: str, messages: List[Dict], temperature: Op
             tool_choice_none=tool_choice_none,
             thinking_mode=thinking_mode,
             reasoning_effort=reasoning_effort,
-        ):
+        )
+
+    if _gives_way(target_url, workload):
+        # Nobody watches background output live. Hold it until the reply is
+        # complete, so a repeated call never leaves half of an earlier one.
+        async def collect() -> List[str]:
+            chunks: List[str] = []
+            deadline = time.monotonic() + stream_deadline_seconds(timeout)
+            async with aclosing(open_stream()) as stream:
+                async for chunk in stream:
+                    chunks.append(chunk)
+                    if time.monotonic() > deadline:
+                        logger.warning("[model-gate] background stream passed its deadline model=%s", model)
+                        break
+            return chunks
+
+        for chunk in await _run_model_call(target_url, model, workload, collect):
+            yield chunk
+        return
+
+    async with _local_model_slot(target_url, model, workload):
+        async for chunk in open_stream():
             yield chunk
 
 

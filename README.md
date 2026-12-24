@@ -258,7 +258,7 @@ Everything below is merged on `dev`. Upstream features are unchanged unless list
 
 **Built-in app fixes, batch 5: limits and hidden mail content** ([#19](https://github.com/lodactio/odysseus-theseus/pull/19))
 - Email AI (summaries, reply drafts, triage, translation and the agent's email tools) no longer reads hidden email content such as preheaders, invisible or white-on-white text and zero-width characters. How much email text it reads grows with the model's context window. Reply drafts get a configurable `email_reply_max_tokens` budget (default 6144), and a retry is no longer smaller than the first attempt.
-- Scheduled tasks and note history are configurable: how long a task waits while you are chatting (`task_defer_minutes`), how many rounds a scheduled research task runs (`scheduled_research_max_rounds`), and how many versions, characters and days of history a note keeps (`note_versions_max`, `note_versions_max_chars`, `note_version_max_age_days`).
+- Scheduled tasks and note history are configurable: how far a paused task is pushed back (`task_defer_minutes`), how many rounds a scheduled research task runs (`scheduled_research_max_rounds`), and how many versions, characters and days of history a note keeps (`note_versions_max`, `note_versions_max_chars`, `note_version_max_age_days`).
 
 **Built-in app fixes, batch 6a: search, trash, retries, triage and threads** ([#20](https://github.com/lodactio/odysseus-theseus/pull/20))
 - Deleting a note moves it to a Trash for 30 days (`note_trash_retention_days`; 0 deletes at once) with its history and shares kept, and the agent or the API can restore it.
@@ -355,12 +355,18 @@ Everything below is merged on `dev`. Upstream features are unchanged unless list
 
 **A slow provider no longer freezes the app**
 - While a search engine, speech service, vision model or model server is slow to answer, only the request that needs it waits. In upstream, the whole app stops answering everyone until it replies.
+- ChatGPT subscription sign-ins are renewed in the background before they end, so a chat does not wait for it.
 - How many such calls may wait at once is a setting (`provider_wait_threads`, default 40, in **Settings > Agent Tools > Timeouts**).
 - Speech, web search, memory import and reading scanned PDFs follow the timeouts of the services they call, not the general request timeout.
 
 **Token counts and cost estimates include cached input**
 - With Anthropic's API, the input count, total and context percentage cover the whole prompt. Upstream leaves out the part read from or written to the prompt cache, which is usually most of it.
 - Cost estimates price cached input at the provider's own cache rates for Claude and OpenAI models. Models whose cache rates Theseus doesn't know pay the ordinary input price. Messages saved before this change keep their old counts.
+
+**Using the app no longer stops background work**
+- Scheduled tasks, including scheduled research, keep running while you use Theseus. In upstream, almost any page visit cancels them and pushes them back 15 minutes.
+- A chat still goes first on a local model. The background request it interrupts is made again afterwards instead of ending the task. How often that may happen (`background_model_restarts_max`, default 3) and how long the model must be free first (`background_model_idle_seconds`, default 1.5) are settings.
+- To pause background tasks while you use the app, as upstream does, turn on `pause_background_while_active` in **Settings > Agent Tools > Scheduled tasks**.
 
 **Behaviour changes to know when switching from upstream**
 - On first start, calendar reminder notes the app made for you become the event's own reminder and the notes are deleted. A reminder note you edited by hand is kept as an ordinary note with its own due date.
