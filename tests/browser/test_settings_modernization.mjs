@@ -1519,6 +1519,36 @@ const INTEGRATION_ADMIN_PATHS = [
   '/api/tokens',
 ];
 
+// The Integrations list and the Reminders panel each read /api/auth/integrations.
+// Record which module asks, so a duplicate request by one of them is not
+// mistaken for the other's.
+function recordIntegrationListCallers(page) {
+  return page.addInitScript(() => {
+    const originalFetch = window.fetch;
+    window.__integrationListCallers = [];
+    window.fetch = function(url, init) {
+      if (String(url) === '/api/auth/integrations' && (init?.method || 'GET') === 'GET') {
+        const caller = /settings\/(?:integrations\/)?(reminders|unified)\.js/.exec(new Error().stack);
+        window.__integrationListCallers.push(caller ? caller[1] : 'other');
+      }
+      return originalFetch.apply(this, arguments);
+    };
+  });
+}
+
+async function integrationListRequests(page) {
+  const callers = await page.evaluate(() => window.__integrationListCallers);
+  const count = name => callers.filter(caller => caller === name).length;
+  return { list: count('unified'), reminders: count('reminders'), total: callers.length };
+}
+
+// Waits until both readers have asked, then long enough to see a duplicate.
+async function settledIntegrationListRequests(page) {
+  await page.waitForFunction(() => ['unified', 'reminders'].every(name => window.__integrationListCallers.includes(name)), null, { timeout: 10000 }).catch(() => {});
+  await page.waitForTimeout(500);
+  return integrationListRequests(page);
+}
+
 // Opens Settings while /api/auth/status is failing, then lets it recover.
 // `status.mode` is 'fail' (HTTP 503), 'hold' (answer only once `status.release`
 // is called) or 'ok'.
@@ -1529,6 +1559,7 @@ async function integrationsRecoveryPage(instance, cookie) {
   const session = await pageAs(instance, cookie, undefined, undefined, {
     waitForStatus: false,
     async beforeGoto(page) {
+      await recordIntegrationListCallers(page);
       page.on('load', () => { navigations += 1; });
       page.on('request', request => {
         const path = new URL(request.url()).pathname;
@@ -1557,9 +1588,8 @@ async function closeAndReopenSettings(page, tab) {
   await openSettings(page, tab);
 }
 
-// The Reminders panel also reads /api/auth/integrations, after a chain of slower
-// requests. Wait until it has given up on the failing status, or it joins the
-// retry under test and its own list request is counted as a duplicate.
+// The Reminders panel starts with a chain of slower requests. Wait until it has
+// given up on the failing status, so that it does not join the retry under test.
 async function waitForRemindersInitialized(page) {
   await page.waitForSelector('[data-settings-panel="reminders"][data-ready="true"]', { state: 'attached', timeout: 15000 });
 }
@@ -1592,7 +1622,6 @@ async function testIntegrationsAuthRecovery(instance, cookies, { admin, authDisa
   await page.click('#unified-intg-add-btn');
   await page.click('.uf-type-option[data-value="api"]');
   await page.fill('#uf-api-name', 'Draft in progress');
-  const adminRequestsBeforeRecovery = session.adminRequests.length;
 
   session.status.mode = 'ok';
   const listResponsePromise = admin ? page.waitForResponse(
@@ -1607,8 +1636,8 @@ async function testIntegrationsAuthRecovery(instance, cookies, { admin, authDisa
     const shown = await page.$$eval(INTEGRATION_CARD, nodes => nodes.map(node => node.textContent.replace(/\s+/g, ' ').trim()));
     check(`${label} recovery: the existing integration appears without a reload`, shown.some(text => text.includes(probeName)), JSON.stringify(shown));
     check(`${label} recovery: no placeholder remains once the list is loaded`, !(await page.textContent('#unified-integrations-list')).includes('No integrations configured'));
-    const listRequests = session.adminRequests.slice(adminRequestsBeforeRecovery).filter(path => path === '/api/auth/integrations');
-    check(`${label} recovery: the list is requested exactly once`, listRequests.length === 1, String(listRequests.length));
+    const requests = await settledIntegrationListRequests(page);
+    check(`${label} recovery: the list and Reminders each ask for integrations exactly once`, requests.list === 1 && requests.reminders === 1 && requests.total === 2, JSON.stringify(requests));
     const form = await page.evaluate(() => ({
       open: getComputedStyle(document.querySelector('#unified-intg-form')).display !== 'none',
       draft: document.querySelector('#uf-api-name')?.value,
@@ -1619,12 +1648,17 @@ async function testIntegrationsAuthRecovery(instance, cookies, { admin, authDisa
     await page.waitForTimeout(500);
     const cards = await page.$$eval(INTEGRATION_CARD, nodes => nodes.length);
     const total = session.adminRequests.filter(path => path === '/api/auth/integrations').length;
-    check(`${label} recovery: reopening adds no duplicate cards or list requests`, cards === 1 && total === 1, JSON.stringify({ cards, total }));
+    const afterReopen = await integrationListRequests(page);
+    check(`${label} recovery: reopening adds no duplicate cards or list requests`, cards === 1 && total === 2 && afterReopen.list === 1 && afterReopen.reminders === 1, JSON.stringify({ cards, total, ...afterReopen }));
     await screenshot(page, 'integrations-admin-recovered');
   } else {
     // Preserve full 1200ms observation window to maintain sensitivity to delayed unauthorized requests
     await page.waitForTimeout(1200);
     check('member recovery: no admin-managed list is ever requested', session.adminRequests.length === 0, session.adminRequests.join(','));
+    // A member's own integrations (email, calendar) announce changes as well.
+    await page.evaluate(() => window.dispatchEvent(new CustomEvent('odysseus-integrations-changed')));
+    await page.waitForTimeout(500);
+    check('member recovery: an integration change requests no admin-managed list', session.adminRequests.length === 0, session.adminRequests.join(','));
     const view = await page.evaluate(() => ({
       apiCards: document.querySelectorAll('#unified-integrations-list .intg-card[data-intg-type="api"]').length,
       servicesShown: getComputedStyle(document.querySelector('[data-settings-tab="services"]')).display !== 'none',
@@ -1666,13 +1700,193 @@ async function testIntegrationsRapidReopenDuringRecovery(instance, cookies) {
   session.status.release();
   await listResponsePromise;
   await page.waitForSelector(INTEGRATION_CARD, { timeout: 10000 }).catch(() => {});
-  await page.waitForTimeout(300);
+  const requests = await settledIntegrationListRequests(page);
   const cards = await page.$$eval(INTEGRATION_CARD, nodes => nodes.length);
-  const listRequests = session.adminRequests.filter(path => path === '/api/auth/integrations').length;
-  check('admin rapid reopen: the integration appears once with one list request', cards === 1 && listRequests === 1, JSON.stringify({ cards, listRequests }));
+  const total = session.adminRequests.filter(path => path === '/api/auth/integrations').length;
+  check('admin rapid reopen: the integration appears once with one request per reader', cards === 1 && requests.list === 1 && requests.reminders === 1 && total === 2, JSON.stringify({ cards, ...requests, network: total }));
   check('admin rapid reopen page has no script errors', session.errors.length === 0, session.errors.join(' | '));
   await session.context.close();
   if (seededId) await api(instance, cookies.adminCookie, `/api/auth/integrations/${seededId}`, { method: 'DELETE' });
+}
+
+const REMINDER_SETTING_KEYS = ['reminder_channel', 'reminder_webhook_integration_id', 'reminder_webhook_payload_template'];
+
+// Seeds a webhook and an ntfy integration plus reminder settings, runs the
+// scenario, and puts everything back.
+async function withReminderSetup(instance, cookie, settingsFor, run) {
+  const before = (await api(instance, cookie, '/api/auth/settings')).body;
+  const ids = {};
+  for (const [key, body] of Object.entries({
+    other: { name: 'Reminder Other' },
+    webhook: { name: 'Reminder Webhook' },
+    ntfy: { name: 'ntfy', preset: 'ntfy' },
+  })) {
+    const created = await api(instance, cookie, '/api/auth/integrations', {
+      method: 'POST',
+      body: JSON.stringify({ ...body, base_url: 'http://127.0.0.1:9', api_key: 'reminder-probe-key' }),
+    });
+    ids[key] = created.body?.integration?.id;
+  }
+  const saveSettings = patch => api(instance, cookie, '/api/auth/settings', { method: 'POST', body: JSON.stringify(patch) });
+  try {
+    await saveSettings(settingsFor(ids));
+    await run(ids);
+  } finally {
+    await saveSettings(Object.fromEntries(REMINDER_SETTING_KEYS.map(key => [key, before[key] ?? ''])));
+    for (const id of Object.values(ids)) if (id) await api(instance, cookie, `/api/auth/integrations/${id}`, { method: 'DELETE' });
+  }
+}
+
+const savedWebhookReminder = ids => ({
+  reminder_channel: 'webhook',
+  reminder_webhook_integration_id: ids.webhook,
+  reminder_webhook_payload_template: '{"text": "{{title}}"}',
+});
+
+function remindersState(page) {
+  return page.evaluate(() => {
+    const node = id => document.getElementById(id);
+    const option = id => ({ enabled: !node(id).disabled, text: node(id).textContent });
+    return {
+      channel: node('set-reminder-channel').value,
+      webhook: option('set-reminder-channel-webhook-opt'),
+      ntfy: option('set-reminder-channel-ntfy-opt'),
+      integration: node('set-reminder-webhook-intg').value,
+      template: node('set-reminder-webhook-template').value,
+      rowsShown: ['set-reminder-webhook-intg-row', 'set-reminder-webhook-template-row'].every(id => getComputedStyle(node(id)).display !== 'none'),
+    };
+  });
+}
+
+function waitForWebhookOption(page) {
+  return page.waitForFunction(() => !document.getElementById('set-reminder-channel-webhook-opt').disabled, null, { timeout: 10000 }).catch(() => {});
+}
+
+function showsSavedWebhook(state, ids) {
+  return state.channel === 'webhook' && state.integration === ids.webhook && state.template === '{"text": "{{title}}"}' && state.rowsShown
+    && state.webhook.enabled && state.webhook.text === 'Webhook' && state.ntfy.enabled && state.ntfy.text === 'ntfy';
+}
+
+async function testRemindersNormalOpen(instance, cookies) {
+  await withReminderSetup(instance, cookies.adminCookie, savedWebhookReminder, async ids => {
+    const session = await pageAs(instance, cookies.adminCookie, undefined, undefined, { beforeGoto: recordIntegrationListCallers });
+    const { page } = session;
+    await openSettings(page, 'reminders');
+    await waitForRemindersInitialized(page);
+    const state = await remindersState(page);
+    check('reminders normal open: the saved webhook channel is shown', showsSavedWebhook(state, ids), JSON.stringify(state));
+    await settledIntegrationListRequests(page);
+    await closeAndReopenSettings(page, 'reminders');
+    const requests = await settledIntegrationListRequests(page);
+    check('reminders normal open: each reader asks for integrations once', requests.list === 1 && requests.reminders === 1 && requests.total === 2, JSON.stringify(requests));
+    check('reminders normal open page has no script errors', session.errors.length === 0, session.errors.join(' | '));
+    await session.context.close();
+  });
+}
+
+async function testRemindersAuthRecovery(instance, cookie, label) {
+  await withReminderSetup(instance, cookie, savedWebhookReminder, async ids => {
+    const session = await integrationsRecoveryPage(instance, cookie);
+    const { page } = session;
+    await openSettings(page);
+    await waitForRemindersInitialized(page);
+    const unknown = await remindersState(page);
+    check(`${label} reminders recovery: webhook and ntfy are unavailable while access is unknown`, !unknown.webhook.enabled && !unknown.ntfy.enabled && unknown.channel === 'browser', JSON.stringify(unknown));
+
+    session.status.mode = 'ok';
+    await closeAndReopenSettings(page, 'reminders');
+    await waitForWebhookOption(page);
+    const recovered = await remindersState(page);
+    check(`${label} reminders recovery: webhook and ntfy become available without a reload`, recovered.webhook.enabled && recovered.webhook.text === 'Webhook' && recovered.ntfy.enabled && recovered.ntfy.text === 'ntfy' && session.navigations() === 1, JSON.stringify(recovered));
+    check(`${label} reminders recovery: the saved webhook channel, integration and template are shown`, showsSavedWebhook(recovered, ids), JSON.stringify(recovered));
+    await closeAndReopenSettings(page, 'reminders');
+    const requests = await settledIntegrationListRequests(page);
+    check(`${label} reminders recovery: Reminders asks for integrations exactly once`, requests.reminders === 1 && requests.total === 2, JSON.stringify(requests));
+    check(`${label} reminders recovery: nothing is saved by recovering`, session.settingsWrites.length === 0, String(session.settingsWrites.length));
+    check(`${label} reminders recovery page has no script errors`, session.errors.length === 0, session.errors.join(' | '));
+    await session.context.close();
+  });
+}
+
+async function testRemindersRecoveryKeepsUserChoice(instance, cookies) {
+  // A saved ntfy channel is trusted while access is unknown, so the user can
+  // move away from it before recovery.
+  await withReminderSetup(instance, cookies.adminCookie, () => ({ reminder_channel: 'ntfy' }), async () => {
+    const session = await integrationsRecoveryPage(instance, cookies.adminCookie);
+    const { page } = session;
+    await openSettings(page, 'reminders');
+    await waitForRemindersInitialized(page);
+    const saved = await remindersState(page);
+    // Keep the save in flight: the server still reports ntfy during recovery.
+    let releaseSave = () => {};
+    const saveGate = new Promise(resolveGate => { releaseSave = resolveGate; });
+    await page.route('**/api/auth/settings', async route => {
+      if (route.request().method() === 'POST') await saveGate;
+      return route.continue();
+    });
+    await page.selectOption('#set-reminder-channel', 'browser');
+    session.status.mode = 'ok';
+    await closeAndReopenSettings(page, 'reminders');
+    await waitForWebhookOption(page);
+    const recovered = await remindersState(page);
+    check('reminders recovery: a choice made since is not replaced by the saved channel', saved.channel === 'ntfy' && recovered.webhook.enabled && recovered.channel === 'browser', JSON.stringify({ saved, recovered }));
+    const saveResponse = page.waitForResponse(r => r.url().includes('/api/auth/settings') && r.request().method() === 'POST', { timeout: 10000 });
+    releaseSave();
+    await saveResponse;
+    check('reminders recovery: only the choice itself is saved', session.settingsWrites.length === 1, String(session.settingsWrites.length));
+    check('reminders user choice page has no script errors', session.errors.length === 0, session.errors.join(' | '));
+    await session.context.close();
+  });
+}
+
+// Access resolves after Reminders has skipped its check but before it is ready.
+async function testRemindersRecoveryDuringStartup(instance, cookies) {
+  await withReminderSetup(instance, cookies.adminCookie, savedWebhookReminder, async ids => {
+    const session = await integrationsRecoveryPage(instance, cookies.adminCookie);
+    const { page } = session;
+    const gateGets = async pattern => {
+      const gate = { held: 0, release: () => {} };
+      const opened = new Promise(resolveGate => { gate.release = resolveGate; });
+      await page.route(pattern, async route => {
+        if (route.request().method() === 'GET') {
+          gate.held += 1;
+          await opened;
+        }
+        return route.continue();
+      });
+      gate.waitUntilHeld = async count => {
+        const deadline = Date.now() + 10000;
+        while (gate.held < count && Date.now() < deadline) await new Promise(r => setTimeout(r, 25));
+      };
+      return gate;
+    };
+    // Reminders reads the email accounts just before it checks access, and the
+    // settings just after it.
+    const emailAccounts = await gateGets('**/api/email/accounts');
+    const emailRead = page.waitForRequest(r => r.url().includes('/api/email/accounts') && r.method() === 'GET');
+    await openSettings(page);
+    await emailRead;
+    await page.waitForTimeout(1000);
+    const settings = await gateGets('**/api/auth/settings');
+    emailAccounts.release();
+    await settings.waitUntilHeld(1);
+
+    session.status.mode = 'ok';
+    await closeAndReopenSettings(page, 'reminders');
+    await page.waitForFunction(() => window.__integrationListCallers.includes('unified'), null, { timeout: 10000 }).catch(() => {});
+    const starting = await page.evaluate(() => document.querySelector('[data-settings-panel="reminders"]').dataset.ready !== 'true');
+    const early = await integrationListRequests(page);
+    check('reminders recovery during startup: access resolved while the panel was starting', settings.held >= 1 && starting && early.list === 1 && early.reminders === 0, JSON.stringify({ held: settings.held, starting, ...early }));
+    settings.release();
+    await waitForRemindersInitialized(page);
+    await waitForWebhookOption(page);
+    const state = await remindersState(page);
+    check('reminders recovery during startup: the saved webhook channel is shown', showsSavedWebhook(state, ids), JSON.stringify(state));
+    const requests = await settledIntegrationListRequests(page);
+    check('reminders recovery during startup: Reminders asks for integrations exactly once', requests.reminders === 1 && requests.total === 2, JSON.stringify(requests));
+    check('reminders startup recovery page has no script errors', session.errors.length === 0, session.errors.join(' | '));
+    await session.context.close();
+  });
 }
 
 async function testIntegrationsIgnoreStaleListResponse(instance, cookies) {
@@ -2259,6 +2473,10 @@ async function main() {
   await timeScenario('testIntegrationsAuthRecovery (admin)', () => testIntegrationsAuthRecovery(authInstance, cookies, { admin: true }));
   await timeScenario('testIntegrationsAuthRecovery (member)', () => testIntegrationsAuthRecovery(authInstance, cookies, { admin: false }));
   await timeScenario('testIntegrationsRapidReopenDuringRecovery', () => testIntegrationsRapidReopenDuringRecovery(authInstance, cookies));
+  await timeScenario('testRemindersNormalOpen', () => testRemindersNormalOpen(authInstance, cookies));
+  await timeScenario('testRemindersAuthRecovery (admin)', () => testRemindersAuthRecovery(authInstance, cookies.adminCookie, 'admin'));
+  await timeScenario('testRemindersRecoveryKeepsUserChoice', () => testRemindersRecoveryKeepsUserChoice(authInstance, cookies));
+  await timeScenario('testRemindersRecoveryDuringStartup', () => testRemindersRecoveryDuringStartup(authInstance, cookies));
   await timeScenario('testIntegrationsIgnoreStaleListResponse', () => testIntegrationsIgnoreStaleListResponse(authInstance, cookies));
   await timeScenario('testUnknownTabAndRepeatedOpen', () => testUnknownTabAndRepeatedOpen(authInstance, cookies));
   await timeScenario('testAccessibilityAndThemes', () => testAccessibilityAndThemes(authInstance, cookies));
@@ -2270,6 +2488,7 @@ async function main() {
   });
   await timeScenario('testAuthDisabledOperator', () => testAuthDisabledOperator(openInstance));
   await timeScenario('testIntegrationsAuthRecovery (noauth operator)', () => testIntegrationsAuthRecovery(openInstance, {}, { admin: true, authDisabled: true }));
+  await timeScenario('testRemindersAuthRecovery (noauth operator)', () => testRemindersAuthRecovery(openInstance, null, 'operator'));
 
   if (PROFILE && scenarioTimings.length > 0) {
     console.log('\n================ SCENARIO TIMING BREAKDOWN ================');
