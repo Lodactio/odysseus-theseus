@@ -497,8 +497,8 @@ export const SETTINGS_PANELS = Object.freeze([
         id: 'notes-documents',
         adminOnly: true,
         label: 'Notes and documents',
-        description: 'Note version history, completion history, Trash retention and document conversion timeout.',
-        keywords: ['notes', 'versions', 'version history', 'completion', 'trash', 'deleted', 'retention', 'document', 'conversion', 'libreoffice', 'timeout', 'note_versions_max', 'note_versions_max_chars', 'note_version_max_age_days', 'note_completion_history_max', 'note_trash_retention_days', 'document_conversion_timeout_seconds'],
+        description: 'Note version history, completion history, Trash retention, long pastes in chat and document conversion timeout.',
+        keywords: ['notes', 'versions', 'version history', 'completion', 'trash', 'deleted', 'retention', 'document', 'conversion', 'libreoffice', 'timeout', 'note_versions_max', 'note_versions_max_chars', 'note_version_max_age_days', 'note_completion_history_max', 'note_trash_retention_days', 'document_conversion_timeout_seconds', 'paste', 'long text', 'attach', 'paste_to_document_chars'],
       },
       {
         id: 'danger-zone',

@@ -22,6 +22,7 @@ Every setting below is stored in `data/settings.json`, defaults to the value sho
 - [Scheduled task runs](#scheduled-task-runs)
 - [Outgoing webhooks](#outgoing-webhooks)
 - [Note version history](#note-version-history)
+- [Long pastes in chat](#long-pastes-in-chat)
 - [Document conversion](#document-conversion)
 - [Calendar](#calendar)
 - [Runtime behaviour](#runtime-behaviour)
@@ -314,6 +315,18 @@ Location: **Settings > System > Notes and documents**.
 Whatever the limits, a note always keeps its newest version and, for each person who changed it, their latest save and the version that save left, so a collaborator cannot push the owner's text out of the history.
 
 Deleting a note (the Notes window, `DELETE /api/notes/{id}`, the CLI or the agent's `manage_notes delete`) moves it to the Trash, hidden from every list, search, share and reminder. The Notes panel's Trash button lists it, with Restore, Delete forever and Empty trash, and shows when each note will be removed for good from this setting. Over HTTP, `GET /api/notes/trash` lists it, `POST /api/notes/{id}/restore` brings a note back, `DELETE /api/notes/{id}/purge` removes it for good, and the agent can `restore` a note it deleted.
+
+## Long pastes in chat
+
+Location: **Settings > System > Notes and documents**.
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| `paste_to_document_chars` | 5000 | Text with more characters than this, pasted into the chat box, is attached to the message as a text document (0 to 100000000). 0 keeps every paste in the message, as upstream does. A changed value applies the next time the chat box is focused. |
+
+The model gets all of a pasted document; the inline limit for other attachments does not apply to it. Only the words typed in the message count as the request when Theseus picks tools, so type what you want done, or click the attached document to put its text back in the message.
+
+Pastes always stay in the message in incognito (attachments are stored on the server), in group chat and Compare, after a slash command, and while a reply is being written.
 
 ## Document conversion
 

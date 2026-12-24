@@ -1506,3 +1506,22 @@ textarea.cmx-bridged:has(+ .cmx-host-replace) {
   width: 20px;
   border-top: 1px solid var(--fg);
 }
+
+/* A long paste attached to the chat message (static/js/fileHandler.js). The
+   chip's name is a button that puts the text back in the message. */
+.thumb .thumb-pasted-text {
+  min-width: 0;
+  padding: 0 2px;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.thumb .thumb-pasted-text:hover { text-decoration: underline; }
+@media (pointer: coarse) {
+  .thumb .thumb-pasted-text { min-height: 44px; }
+}

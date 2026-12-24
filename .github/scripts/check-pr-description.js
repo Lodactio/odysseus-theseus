@@ -118,8 +118,8 @@ module.exports = async ({ github, context, core }) => {
     descriptionProblems.push('**How to Test** — explain how a reviewer can verify this change. Numbered steps, the commands you ran, or a short code block all work — give a sentence or two of real detail (not just "tested locally").');
   }
 
-  // Classify paths from GitHub's API. This workflow runs in the privileged base
-  // context, so it must never check out or execute code from the PR branch.
+  // Classify paths from GitHub's API. The workflow runs the base branch's
+  // copy of this script, so a PR that edits it is judged by the merged version.
   const changedFiles = await github.paginate(github.rest.pulls.listFiles, {
     owner, repo, pull_number: prNum, per_page: 100,
   });
@@ -200,9 +200,20 @@ module.exports = async ({ github, context, core }) => {
   });
   const existing = comments.find(c => (c.body ?? '').includes(MARKER));
 
+  // Fork PRs run with a read-only token. A refused comment must not hide the
+  // verdict, which the failure message below also spells out.
+  async function writeComment(write) {
+    try {
+      await write();
+    } catch (e) {
+      if (e.status !== 403) throw e;
+      core.warning('Could not update the PR comment — the token is read-only, as it is for fork PRs; skipping.');
+    }
+  }
+
   if (descriptionProblems.length === 0 && evidenceGaps.length === 0) {
     if (existing) {
-      await github.rest.issues.deleteComment({ owner, repo, comment_id: existing.id });
+      await writeComment(() => github.rest.issues.deleteComment({ owner, repo, comment_id: existing.id }));
     }
   } else {
     const commentLines = [MARKER];
@@ -239,9 +250,9 @@ module.exports = async ({ github, context, core }) => {
     const commentBody = commentLines.join('\n');
 
     if (existing) {
-      await github.rest.issues.updateComment({ owner, repo, comment_id: existing.id, body: commentBody });
+      await writeComment(() => github.rest.issues.updateComment({ owner, repo, comment_id: existing.id, body: commentBody }));
     } else {
-      await github.rest.issues.createComment({ owner, repo, issue_number: prNum, body: commentBody });
+      await writeComment(() => github.rest.issues.createComment({ owner, repo, issue_number: prNum, body: commentBody }));
     }
   }
 
@@ -297,6 +308,9 @@ module.exports = async ({ github, context, core }) => {
   await setLabel('needs visual evidence', needsVisualEvidence);
 
   if (!descriptionComplete) {
-    core.setFailed(`PR description has ${descriptionProblems.length} issue(s) — see bot comment for details.`);
+    core.setFailed(
+      `PR description has ${descriptionProblems.length} issue(s):\n` +
+      descriptionProblems.map(problem => `- ${problem}`).join('\n')
+    );
   }
 };

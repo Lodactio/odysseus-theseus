@@ -1530,6 +1530,7 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
             "contacts_autocomplete_limit": (1, 100),
             "savepoint_keep_per_session": (1, 10000),
             "savepoint_git_timeout_seconds": (1, 3600),
+            "paste_to_document_chars": (0, 100_000_000),  # 0 = off
             "document_conversion_timeout_seconds": (5, 3600),
             "db_migration_backups_keep": (0, 100),
             "task_defer_minutes": (1, 1440),
