@@ -276,7 +276,7 @@ export const SETTINGS_PANELS = Object.freeze([
         adminOnly: true,
         label: 'Mail processing',
         description: 'Combined triage call, output tokens of background mail checks, and grouping mail into conversations.',
-        keywords: ['email', 'triage', 'classification', 'spam', 'combined', 'threading', 'conversation', 'references', 'subject', 'email_triage_combined', 'email_thread_max_references', 'email_thread_subject_window_days', 'tokens', 'calendar', 'urgency', 'signature', 'email_classification_max_tokens', 'email_calendar_max_tokens', 'email_urgency_max_tokens', 'email_signature_max_tokens', 'mail_worker_threads', 'threads', 'mail server'],
+        keywords: ['email', 'triage', 'classification', 'spam', 'combined', 'threading', 'conversation', 'references', 'subject', 'email_triage_combined', 'email_thread_max_references', 'email_thread_subject_window_days', 'tokens', 'calendar', 'urgency', 'signature', 'email_classification_max_tokens', 'email_calendar_max_tokens', 'email_urgency_max_tokens', 'email_signature_max_tokens', 'mail_worker_threads', 'threads', 'mail server', 'email_connections_per_account', 'connections'],
       },
     ],
   }),

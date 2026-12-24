@@ -276,6 +276,6 @@ def test_the_context_package_needs_no_feature_code():
     script = (
         "import sys, src.context.types, src.context.wire, src.context.builder, src.context.recorder\n"
         "print([m for m in sys.modules if m.startswith(('src.', 'routes', 'core', 'services', 'sqlalchemy'))"
-        " and not m.startswith(('src.context', 'src.execution'))])")
+        " and not m.startswith(('src.context', 'src.execution', 'src.information'))])")
     result = subprocess.run([sys.executable, "-c", script], cwd=ROOT, capture_output=True, text=True, check=True)
     assert result.stdout.strip() == "[]"

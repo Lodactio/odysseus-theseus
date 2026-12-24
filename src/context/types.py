@@ -12,6 +12,7 @@ from typing import Any, Mapping, Optional
 
 from src.execution.caller import Caller
 from src.execution.job import ArtifactRef
+from src.information.ref import ItemRef
 
 MANIFEST_VERSION = 1
 
@@ -104,24 +105,6 @@ class InputMeaning(str, Enum):
     EXCLUDES_CACHED = "excludes_cached"   # Anthropic ``input_tokens``
     INCLUDES_CACHED = "includes_cached"   # OpenAI ``prompt_tokens``
     UNKNOWN = "unknown"
-
-
-@dataclass(frozen=True)
-class ItemRef:
-    """Points at one piece of information. Holds no text, title or owner.
-
-    ``version`` is an opaque hash of the content that was used, compared only
-    for equality. ``part`` names a passage or range inside the item.
-    """
-
-    kind: str
-    id: str = ""                   # empty when the item has no ID yet
-    version: str = ""
-    part: str = ""
-
-    @classmethod
-    def from_artifact(cls, artifact: ArtifactRef) -> "ItemRef":
-        return cls(kind="artifact", id=artifact.id, version=artifact.sha256)
 
 
 @dataclass(frozen=True)

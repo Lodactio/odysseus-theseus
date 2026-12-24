@@ -29,7 +29,7 @@ Software owns continuity. Inference does temporary work. A context is a working 
 6. **When required items do not fit, the run stops** and names what is too large. A setting can choose shortening instead. (Step 2.)
 7. **"Found nothing" and "could not look" are different answers.** A source reports searched, degraded, unavailable or unknown.
 8. **The manifest describes the request that was sent.** It is made from the bytes handed to the network, after every cut and retry. An item counts as included only if its text is found in them.
-9. **The manifest holds references, sizes and hashes, never private text.** An item reference is a kind, an ID, a version and a part. The version is a SHA-256 of the content used and is compared only for equality. Where the code does not say why something was left out, the reason is *unknown*.
+9. **The manifest holds references, sizes and hashes, never private text.** An item reference is the `ItemRef` of [0006](0006-information-contract.md): a kind, an ID, a version and a part. The version is a SHA-256 of the content used and is compared only for equality. Where the code does not say why something was left out, the reason is *unknown*.
 10. **An assembly trace says how it was decided:** steps, sources, methods, counts, timing and small model calls. It has its own, shorter retention.
 11. **Full text is a separate choice,** off by default. It includes search queries, and secrets and image data are removed.
 12. **Records belong to a user.** Every read names an owner. Deleting a chat or an account deletes its records, also when a request is still running.
@@ -86,6 +86,6 @@ The inspector screen can follow step 1. The owner approves its design first.
 - Deep research, mail replies and external harnesses.
 - Temporary chats. They are never recorded.
 - Deleting one message leaves the records that mention it, without its text, until they expire. With full text saved, its text stays until then too.
-- A library passage is identified by its file's path, so the file name is in the record.
+- A library passage is identified by its file's path, so the file name is in the record. That ends when library files get IDs (0006, step 4).
 - A hash of a very short message can be guessed by trying likely texts.
 - Turns covered by an earlier summary are listed as left out only by the turn that summarized them. After that the chat offers the summary in their place.

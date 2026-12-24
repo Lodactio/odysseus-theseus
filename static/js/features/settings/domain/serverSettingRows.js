@@ -78,7 +78,12 @@ export const SERVER_SETTING_GROUPS = Object.freeze({
     field({
       key: 'mail_worker_threads', label: 'Mail requests at the same time',
       min: 1, max: 256, default: 16,
-      help: 'How many requests to mail servers, from the app and the agent, may wait at the same time. Further ones queue. Raise it if one slow mailbox holds up the others.',
+      help: 'How many requests to mail servers, from the app and the agent, may wait at the same time. Further ones queue. Raise it if several slow mailboxes hold up the others.',
+    }),
+    field({
+      key: 'email_connections_per_account', label: 'Connections per mail account',
+      min: 1, max: 50, default: 4,
+      help: 'How many requests one mail account may have running at once, each with its own connection. Further ones wait without holding up other accounts. Gmail allows 15 connections per account, shared with your phone and other mail apps.',
     }),
     field({
       key: 'email_thread_max_references', label: 'References read per message',

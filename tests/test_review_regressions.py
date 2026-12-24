@@ -1075,6 +1075,13 @@ def _install_admin_auth_stub(monkeypatch):
     monkeypatch.setattr(auth_mod, "AuthManager", lambda: FakeAdminAuth())
 
 
+def _agent(owner, tool):
+    """The caller that goes with an agent's mail tool call."""
+    from src.mail.contract import agent_caller
+
+    return agent_caller(owner, tool).to_dict()
+
+
 class _FakeMcpManager:
     def __init__(self):
         self.calls = []
@@ -1279,7 +1286,7 @@ async def test_plan_mode_blocks_mutating_email_aliases_without_mcp_inventory(mon
     )
     assert result["exit_code"] == 0
     assert mcp.calls == [
-        ("mcp__email__search_emails", {"query": "x", "_odysseus_owner": "admin-user"}),
+        ("mcp__email__search_emails", {"query": "x", "_odysseus_owner": "admin-user", "_odysseus_caller": _agent("admin-user", "search_emails")}),
     ]
 
     mcp.calls.clear()
@@ -1291,7 +1298,7 @@ async def test_plan_mode_blocks_mutating_email_aliases_without_mcp_inventory(mon
     )
     assert result["exit_code"] == 0
     assert mcp.calls == [
-        ("mcp__email__scan_email_unsubscribes", {"limit": 1, "_odysseus_owner": "admin-user"}),
+        ("mcp__email__scan_email_unsubscribes", {"limit": 1, "_odysseus_owner": "admin-user", "_odysseus_caller": _agent("admin-user", "scan_email_unsubscribes")}),
     ]
 
 
@@ -1313,7 +1320,7 @@ async def test_bare_email_dispatch_empty_content_calls_with_empty_args(monkeypat
     )
     assert result["exit_code"] == 0
     assert mcp.calls == [
-        ("mcp__email__list_email_accounts", {"_odysseus_owner": "admin-user"}),
+        ("mcp__email__list_email_accounts", {"_odysseus_owner": "admin-user", "_odysseus_caller": _agent("admin-user", "list_email_accounts")}),
     ]
 
 
@@ -1366,7 +1373,7 @@ async def test_email_mcp_dispatch_includes_hidden_owner(monkeypatch):
     assert desc == "mcp: mcp__email__list_emails"
     assert result["exit_code"] == 0
     assert fake.calls == [
-        ("mcp__email__list_emails", {"folder": "INBOX", "_odysseus_owner": "alice"}),
+        ("mcp__email__list_emails", {"folder": "INBOX", "_odysseus_owner": "alice", "_odysseus_caller": _agent("alice", "list_emails")}),
     ]
 
 
@@ -1388,7 +1395,7 @@ async def test_bare_email_mcp_dispatch_includes_hidden_owner(monkeypatch):
     assert desc == "email: list_emails"
     assert result["exit_code"] == 0
     assert fake.calls == [
-        ("mcp__email__list_emails", {"folder": "INBOX", "_odysseus_owner": "alice"}),
+        ("mcp__email__list_emails", {"folder": "INBOX", "_odysseus_owner": "alice", "_odysseus_caller": _agent("alice", "list_emails")}),
     ]
 
 

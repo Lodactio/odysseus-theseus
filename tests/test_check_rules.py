@@ -182,6 +182,56 @@ def test_public_allowlist_excuses_route_and_rejects_stale_or_unjustified(tmp_pat
     assert any("open_route has no reason" in p for p in problems)
 
 
+# --- mail boundary ------------------------------------------------------------
+
+
+def test_direct_mail_counts_connections_and_server_imports(tmp_path: Path) -> None:
+    _write(tmp_path, "routes/a.py", """\
+        import imaplib
+        from src.mail import interface as mail
+        from src.mail.server import connections
+        import src.mail.server.accounts
+
+        def f():
+            with _imap("a") as conn:
+                pass
+            except_type = imaplib.IMAP4.error
+            imaplib.IMAP4("host")
+            run(_send_smtp_message, 1)
+            mail.list_folders(caller)
+
+        def _imap(account):
+            return open_imap(account)
+        """)
+    _write(tmp_path, "scripts/tool", "#!/usr/bin/env python3\nimport smtplib\nsmtplib.SMTP_SSL('host')\n")
+    _write(tmp_path, "src/mail/interface.py", "from src.mail.server import connections\n")
+    _write(tmp_path, "src/mail/server/connections.py", "import imaplib\nimaplib.IMAP4('host')\n")
+    _write(tmp_path, "src/x.py", "from src.mail import server\n")
+    assert _files(cr.scan_direct_mail(tmp_path)) == [
+        ("routes/a.py", 3), ("routes/a.py", 4), ("routes/a.py", 7), ("routes/a.py", 10), ("routes/a.py", 11),
+        ("scripts/tool", 3), ("src/x.py", 1),
+    ]
+
+
+def test_a_new_rule_takes_its_first_allowance_from_the_base_commit(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _write(tmp_path, "routes/a.py", "_imap()\n")
+    cr.write_baseline(tmp_path, {"test_real_sleep": {}})
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "add", "-A")
+    _git(tmp_path, "commit", "-qm", "base")
+    args = ["--rule", "mail_direct_access"]
+    assert cr.main([*args, "--init-baseline"], root=tmp_path) == 0
+    assert cr.main([*args, "--base-ref", "HEAD"], root=tmp_path) == 0
+    _write(tmp_path, "routes/a.py", "_imap()\n_imap()\n")
+    _write(tmp_path, "routes/b.py", "_imap()\n")
+    assert cr.main([*args, "--init-baseline"], root=tmp_path) == 0
+    assert cr.main([*args, "--base-ref", "HEAD"], root=tmp_path) == 1
+    out = capsys.readouterr().out
+    assert "routes/a.py: 2 > 1" in out and "routes/b.py: 1 > 0" in out
+
+
 # --- ratchet and baseline -----------------------------------------------------
 
 

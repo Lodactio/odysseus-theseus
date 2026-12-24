@@ -35,7 +35,11 @@ def routes(monkeypatch, tmp_path, server):
     monkeypatch.setattr(email_helpers, "ATTACHMENTS_DIR", tmp_path / "attachments")
     email_helpers._init_scheduled_db()
     monkeypatch.setattr(er, "_start_poller", lambda: None)
-    monkeypatch.setattr(er, "_imap_session", session_factory(server))
+    monkeypatch.setattr("routes.email.email_helpers._imap_session", session_factory(server))
+    # The folder list is already read by the mail server.
+    monkeypatch.setattr("src.mail.server.accounts.config_for", lambda *a, **k: {})
+    monkeypatch.setattr("src.mail.server.connections.open_imap", lambda config: None)
+    monkeypatch.setattr("src.mail.server.connections.as_session", session_factory(server))
     router = er.setup_email_routes()
     endpoints = {getattr(r, "name", ""): r.endpoint for r in router.routes}
 
@@ -397,7 +401,7 @@ def send(routes, monkeypatch):
         def sendmail(self, *_args):
             pass
 
-    monkeypatch.setattr(email_helpers, "_PolicySMTP", _SMTP)
+    monkeypatch.setattr("src.email_imap.PolicySMTP", _SMTP)
     monkeypatch.setattr(er, "_assert_owns_account", lambda *_args: None)
     monkeypatch.setattr(er, "_record_sent_recipients", lambda *_args: None)
     monkeypatch.setattr(er, "_get_email_config", lambda account_id=None, owner="": {
