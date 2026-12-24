@@ -363,8 +363,9 @@ class FakeImapServer:
             self.connections += 1
             self._client_socks.append(sock)
             thread = threading.Thread(target=self._serve, args=(sock,), daemon=True)
-            self._threads.append(thread)
+            # Started first: close() may join from another thread.
             thread.start()
+            self._threads.append(thread)
 
     # ── protocol ──
     def _serve(self, sock: socket.socket):

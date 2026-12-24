@@ -316,7 +316,8 @@ Everything below is merged on `dev`. Upstream features are unchanged unless list
 - Moving mail to a folder that does not exist is refused. Names that merely contain "bin", "trash", "spam" or "archive" (such as "Cabinet") no longer send it to Trash, Junk or Archive.
 - Filtering by a sender works with accents and other non-ASCII characters, and also narrows tag filters.
 - With sign-in on, admins can send from the compose window through a mail server on the local network, as the connection test already allowed.
-- A message just sent appears in Sent without a manual refresh.
+- A message just sent, or a scheduled one just delivered, appears in Sent without a manual refresh.
+- When a mail search fails, the library says so instead of leaving the loading placeholder up.
 - Permanently deleting a message removes only that message, not others marked deleted in the same folder. The same holds for moves on servers without IMAP MOVE and for draft and reminder cleanup. A server that cannot delete by message (no UIDPLUS) reports an error instead.
 
 **Email: threaded conversation list**

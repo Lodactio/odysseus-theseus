@@ -4548,7 +4548,6 @@ async function _doSearch() {
   // useful. Surface progress in the stats badge instead so the user knows
   // the server search is still grinding.
   const stats = document.getElementById('email-lib-stats');
-  const originalStatsText = stats?.textContent || '';
   if (stats) stats.textContent = 'Searching…';
   _libSearchInFlight = true;
   _setEmailSyncStatus({ loading: true });
@@ -4616,6 +4615,7 @@ async function _doSearch() {
     return out.concat(additions);
   };
   let paintedInterimResults = false;
+  let searchError = '';
   const paintSearchData = (data, interim = false) => {
     if (!stillCurrent()) return false;
     if (data.error) throw new Error(data.error);
@@ -4677,6 +4677,7 @@ async function _doSearch() {
       const res = await fetch(folderListUrl());
       const data = await res.json();
       if (!stillCurrent()) return;
+      if (data.error) throw new Error(data.error);
       paintSearchData({
         emails: (data.emails || []).map(em => ({ ...em, folder: folderAtStart })),
         total: data.total || (data.emails || []).length,
@@ -4701,7 +4702,7 @@ async function _doSearch() {
     if (!stillCurrent()) return;
     paintSearchData(data, false);
   } catch (e) {
-    if (stats) stats.textContent = originalStatsText || 'Search failed';
+    searchError = (e && e.message) || 'Search failed';
     try { console.error('[email-search] fetch failed:', e); } catch {}
   } finally {
     _libSearchInFlight = false;
@@ -4713,6 +4714,17 @@ async function _doSearch() {
     if (openReader && stats && /searching/i.test(stats.textContent || '')) {
       const count = state._libTotal || (state._libEmails || []).length;
       stats.textContent = `${count} cached match${count === 1 ? '' : 'es'}`;
+    }
+    if (searchError && stillCurrent()) {
+      // Redraw without the in-flight placeholder. Matches already painted
+      // stay; with none, say why the list is empty.
+      if (stats) stats.textContent = 'Search failed';
+      _renderGrid();
+      const grid = document.getElementById('email-lib-grid');
+      if (grid && !(state._libEmails || []).length) {
+        const msg = searchError === 'Search failed' ? searchError : `Search failed: ${searchError}`;
+        grid.innerHTML = `<div class="email-loading">${_esc(msg)}</div>`;
+      }
     }
   }
 }

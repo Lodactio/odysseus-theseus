@@ -1934,6 +1934,19 @@ def _detect_sent_folder(conn):
     )
 
 
+def _find_uid_by_message_id(conn, folder: str, message_id: str) -> str | None:
+    """The newest UID in ``folder`` with this Message-ID, for servers that do
+    not report the UID of an appended message. None when it is not found."""
+    try:
+        if conn.try_select(folder, readonly=True) is None:
+            return None
+        mid = (message_id or "").strip().lstrip("<").rstrip(">").replace('"', '\\"')
+        found = conn.try_search(f'HEADER Message-ID "{mid}"')
+        return str(found[-1]) if found else None
+    except Exception:
+        return None
+
+
 def _detect_drafts_folder(conn):
     """Find the server's Drafts folder name. Gmail usually exposes
     "[Gmail]/Drafts"; other servers often use "Drafts"."""

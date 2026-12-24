@@ -359,3 +359,60 @@ def test_email_list_renders_sync_age_from_a_successful_response():
         timeout=40,
     )
     assert result.returncode == 0, result.stderr
+
+def test_failed_mail_search_shows_an_error_and_stops_the_spinner():
+    """A server error ends the search instead of leaving the loading
+    placeholder up or restoring the text from before the search (#96)."""
+    script = r'''
+      import assert from 'node:assert/strict';
+      import { chromium } from 'playwright';
+      const origin = process.env.ODYSSEUS_TEST_STATIC_ORIGIN;
+      const browser = await chromium.launch({ headless: true });
+      try {
+        const page = await browser.newPage();
+        await page.goto(`${origin}/static/js/documentStats.js`);
+        await page.setContent('<div id="toast"></div><div id="chat-container"></div><div id="sidebar"></div>');
+        let local = [];
+        await page.route('**/api/email/**', route => {
+          const url = new URL(route.request().url());
+          if (url.pathname === '/api/email/search') {
+            return route.fulfill({ json: url.searchParams.get('local_only')
+              ? { emails: local, total: local.length, source: 'index' }
+              : { emails: [], total: 0, error: 'The mail server refused the search' } });
+          }
+          if (url.pathname === '/api/email/list') return route.fulfill({ json: { emails: [], total: 0 } });
+          return route.fulfill({ json: {} });
+        });
+        await page.evaluate(async () => {
+          const { openEmailLibrary } = await import('/static/js/emailLibrary/index.js');
+          await openEmailLibrary();
+        });
+        const search = page.locator('#email-lib-search');
+        const stats = page.locator('#email-lib-stats', { hasText: 'Search failed' });
+        const grid = page.locator('#email-lib-grid');
+
+        await search.fill('budget');
+        await search.press('Enter');
+        await stats.waitFor({ timeout: 5000 });
+        assert.equal((await grid.textContent()).trim(), 'Search failed: The mail server refused the search');
+
+        // Cached matches stay on screen, without a "searching" row.
+        local = [{ uid: '7', subject: 'Cached budget', from_name: 'Ann', from_address: 'a@x.org',
+                   folder: 'INBOX', date: '2026-06-01T10:00:00+00:00', date_epoch: 1780308000, is_read: true }];
+        await search.fill('budget plan');
+        await search.press('Enter');
+        await grid.getByText('Cached budget').waitFor({ timeout: 5000 });
+        await stats.waitFor({ timeout: 5000 });
+        assert.doesNotMatch(await grid.textContent(), /Searching/);
+      } finally {
+        await browser.close();
+      }
+    '''
+    result = subprocess.run(
+        ["node", "--input-type=module", "-e", script],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        timeout=40,
+    )
+    assert result.returncode == 0, result.stderr

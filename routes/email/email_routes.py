@@ -65,7 +65,7 @@ from .email_helpers import (
     _assert_owns_account,
     _account_visible_to_owner,
     _confine_compose_upload_path, _compose_upload_attachments, _cleanup_compose_uploads,
-    _load_settings, _save_settings, _get_email_config,
+    _load_settings, _save_settings, _get_email_config, _find_uid_by_message_id,
     _send_smtp_message, _smtp_security_mode,
     _IMAP_TIMEOUT_SECONDS, _open_imap_connection,
     _get_valid_google_token, _xoauth2_raw,
@@ -102,7 +102,9 @@ _SERVER_OWNED_OAUTH_FIELDS = {
     "oauth_refresh_token",
     "oauth_token_expiry",
 }
-_CACHE_HOOKS: dict = {"invalidate_list": None}
+# "sent_saved" (owner, account_id, folder, uid, raw) lets the scheduled-send
+# poller refresh the Sent list; None until setup_email_routes() has run.
+_CACHE_HOOKS: dict = {"invalidate_list": None, "sent_saved": None}
 
 
 # Ports Google OAuth IMAP accepts: implicit TLS or STARTTLS.
@@ -2508,6 +2510,8 @@ def setup_email_routes():
                 if row and _email_index_uids(owner, acct, folder):
                     _email_index_upsert(owner, acct, folder, [dict(row)])
                 _invalidate_list_cache(acct)
+
+    _CACHE_HOOKS["sent_saved"] = _note_sent_message
 
     def _update_list_cache_seen(account_id, folder, uid, seen: bool):
         uid_s = str(uid)
@@ -6885,14 +6889,7 @@ def setup_email_routes():
                                 raise
                             logger.warning(f"IMAP APPEND to {sent_folder!r} refused: {append_exc}")
                         if not sent_uid:
-                            try:
-                                if imap.try_select(sent_folder, readonly=True) is not None:
-                                    mid = (_message_id or "").strip().lstrip("<").rstrip(">").replace('"', '\\"')
-                                    sent_matches = _search_uids(imap, f'HEADER Message-ID "{mid}"')
-                                    if sent_matches:
-                                        sent_uid = sent_matches[-1]
-                            except Exception:
-                                pass
+                            sent_uid = _find_uid_by_message_id(imap, sent_folder, _message_id)
                         try:
                             _note_sent_message(owner, _account_id, sent_folder, sent_uid, outer_bytes)
                         except Exception:
