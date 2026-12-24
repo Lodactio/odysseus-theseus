@@ -992,3 +992,10 @@ describe('URL scheme security policies for links and images', () => {
     assert.ok(markdownToVisualHtml(imgMd).includes('src="/api/upload/image123.png"'));
   });
 });
+
+it('keeps a paragraph lossless when formatted text ends a line', () => {
+  for (const md of ['**Name**\nmore', '**Name**\n*Role*', '`code`\nmore', 'see [link](https://example.com)\nmore', '~~old~~  text\nnew']) {
+    const result = serializeVisualNodesWithFidelity(parseCodecHtml(markdownToVisualHtml(md)));
+    assert.equal(result.lossless, true, md);
+  }
+});

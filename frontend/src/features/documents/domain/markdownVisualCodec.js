@@ -1158,6 +1158,13 @@ function _extractNodeRuns(nodes, current = { b: false, i: false, s: false, c: fa
   return runs;
 }
 
+// Parsing a fragment on its own drops its leading whitespace; the line break
+// after formatted text ("**Name**\nmore") is part of the comparison.
+function _runPlainText(html) {
+  const [leading] = html.match(/^[ \t\n]*/);
+  return leading + _htmlToPlainText(html.slice(leading.length));
+}
+
 function _extractHtmlRuns(html) {
   const stack = [];
   const runs = [];
@@ -1173,7 +1180,7 @@ function _extractHtmlRuns(html) {
       const c = stack.some(s => s.tag === 'code');
       const aNode = stack.find(s => s.tag === 'a');
       const a = aNode ? aNode.href : '';
-      runs.push({ text: _htmlToPlainText(text), b, i, s, c, a });
+      runs.push({ text: _runPlainText(text), b, i, s, c, a });
     }
     last = tagRe.lastIndex;
     const [, closing, tag, rawAttrs] = match;
@@ -1207,7 +1214,7 @@ function _extractHtmlRuns(html) {
     const c = stack.some(s => s.tag === 'code');
     const aNode = stack.find(s => s.tag === 'a');
     const a = aNode ? aNode.href : '';
-    runs.push({ text: _htmlToPlainText(trailing), b, i, s, c, a });
+    runs.push({ text: _runPlainText(trailing), b, i, s, c, a });
   }
   if (stack.length > 0) return null;
   return runs;
