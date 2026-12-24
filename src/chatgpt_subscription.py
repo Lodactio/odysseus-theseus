@@ -16,9 +16,10 @@ import re
 import threading
 import time
 import unicodedata
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Iterator, List, Optional
 
 import httpx
 from fastapi import HTTPException
@@ -478,11 +479,10 @@ def _renewal_failure(auth_id: str, sign_in_updated: Optional[datetime]) -> Optio
     return failure if failure and failure.sign_in_updated == sign_in_updated else None
 
 
-def _renew_tokens(
-    auth_id: str, access_token: str, refresh_token: str, sign_in_updated: Optional[datetime],
-) -> Dict[str, Any]:
+@contextmanager
+def _remember_failure(auth_id: str, sign_in_updated: Optional[datetime]) -> Iterator[None]:
     try:
-        renewed = refresh_oauth_tokens(access_token, refresh_token)
+        yield
     except Exception as exc:
         last = _renewal_failure(auth_id, sign_in_updated)
         error_type = type(exc) if isinstance(exc, ChatGPTSubscriptionError) else ChatGPTSubscriptionError
@@ -490,7 +490,6 @@ def _renew_tokens(
             sign_in_updated, error_type, _monotonic(), last.count + 1 if last else 1)
         raise
     _RENEWAL_FAILURES.pop(auth_id, None)
-    return renewed
 
 
 def _on_event_loop() -> bool:
@@ -543,13 +542,13 @@ def resolve_runtime_credentials(
         access_token = row.access_token or ""
         early = renew_early and _renewal_is_due(access_token)
         if force_refresh or early or _must_renew_now(auth_id, access_token, row.updated_at):
-            with _refresh_lock_for(auth_id):
+            with _refresh_lock_for(auth_id), _remember_failure(auth_id, row.updated_at):
                 db.refresh(row)
                 access_token = row.access_token or ""
                 refresh_token = row.refresh_token or ""
                 early = renew_early and _renewal_is_due(access_token)
                 if force_refresh or early or access_token_is_expiring(access_token):
-                    refreshed = _renew_tokens(auth_id, access_token, refresh_token, row.updated_at)
+                    refreshed = refresh_oauth_tokens(access_token, refresh_token)
                     row.access_token = refreshed["access_token"]
                     if refreshed.get("refresh_token"):
                         row.refresh_token = refreshed["refresh_token"]
