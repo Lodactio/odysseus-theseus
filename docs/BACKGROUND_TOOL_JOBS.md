@@ -1,15 +1,16 @@
 # Background research → originating chat
 
 Chat `trigger_research` calls carry a **dispatcher-supplied** `origin_chat_id`.
-The research start route verifies chat ownership before registering a durable
-`background_tool_jobs` row and starting the existing research service. Panel
+The research start route verifies chat ownership before starting research with
+that chat as its origin. The research job in `src/job_store.py` holds the origin
+and the delivery state; the old `background_tool_jobs` table was moved into it. Panel
 jobs have no origin and never inject a chat reply.
 
 - Chat default: **2 rounds**, 120-second *soft* research budget. Explicit
   deeper/Auto rounds regain the normal research time budget. Panel defaults
   remain unchanged. This is not a guaranteed two-minute wall-clock deadline.
-- A completion callback stores the report and sources. A startup worker also
-  reconciles missed callbacks and research errors/restarts.
+- A finished job waits for delivery, also across restarts. Interrupted research
+  resumes and is delivered when it is done.
 - When the origin has no active foreground/detached run, its model summarizes
   the report with thinking off and no tools. An outer 75-second deadline also
   bounds model-slot waits. If synthesis is unavailable, deliver an honest

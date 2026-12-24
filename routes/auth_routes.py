@@ -1536,6 +1536,11 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
             "task_retry_base_seconds": (1, 86400),
             "task_retry_max_seconds": (1, 86400),
             "task_run_retention_days": (0, 36_500),  # 0 = keep forever
+            # Same ranges as src/job_store.py SETTING_RANGES.
+            "job_claim_seconds": (10, 3600),
+            "job_claim_renew_seconds": (1, 1800),
+            "job_recovery_attempts": (0, 100),  # 0 = never resume
+            "job_history_retention_days": (0, 36_500),  # 0 = keep forever
             "webhook_delivery_timeout_seconds": (1, 300),
             "webhook_retry_max_attempts": (0, 10),  # 0 = no retries
             "webhook_retry_base_seconds": (1, 3600),

@@ -30,10 +30,11 @@ from typing import Any, Collection
 from sqlalchemy import delete, func, inspect as sa_inspect
 
 from core.database import (
-    BackgroundToolJob as DbBackgroundToolJob,
     ChatMessage as DbChatMessage,
     CrewMember as DbCrewMember,
     Document as DbDocument,
+    ExecutionJob as DbExecutionJob,
+    ExecutionTask as DbExecutionTask,
     Memory as DbMemory,
     ScheduledTask as DbScheduledTask,
     Session as DbSession,
@@ -146,10 +147,13 @@ def delete_session_rows_in_tx(
                 db.query(ref_model).filter(ref_model.session_id == sid).update(
                     {ref_model.session_id: None}, synchronize_session=False
                 )
-        if _has_table(DbBackgroundToolJob.__tablename__):
-            db.query(DbBackgroundToolJob).filter(
-                DbBackgroundToolJob.session_id == sid
-            ).delete(synchronize_session=False)
+        if getattr(row, "is_incognito", False) and _has_table(DbExecutionJob.__tablename__):
+            # The question and the report's notes are chat content. A run that
+            # is still going loses its claim with the row, and stops. For other
+            # chats the job stays and only loses its chat (ON DELETE SET NULL).
+            db.query(DbExecutionTask).filter(DbExecutionTask.id.in_(
+                db.query(DbExecutionJob.task_id).filter(DbExecutionJob.chat_id == sid)
+            )).delete(synchronize_session=False)
         if _has_table(DbChatMessage.__tablename__):
             db.query(DbChatMessage).filter(DbChatMessage.session_id == sid).delete(
                 synchronize_session=False

@@ -127,7 +127,7 @@ def test_research_handler_persists_action_trace(tmp_path, monkeypatch):
         def _source_coverage(self):
             return {"sources_analyzed": 0, "useful_findings": 0}
 
-    handler._save_result("action-trace-save", {
+    data = handler._report_data({
         "query": "q",
         "status": "done",
         "result": "r",
@@ -135,13 +135,13 @@ def test_research_handler_persists_action_trace(tmp_path, monkeypatch):
         "researcher": _Researcher(),
     })
 
-    data = json.loads((data_dir / "action-trace-save.json").read_text(encoding="utf-8"))
     assert data["action_trace"] == [{
         "round": 1,
         "source": "planner",
         "tool": "web_search",
         "query": "official docs",
     }]
+    (data_dir / "action-trace-save.json").write_text(json.dumps(data), encoding="utf-8")
     assert handler.get_action_trace("action-trace-save") == data["action_trace"]
 
 

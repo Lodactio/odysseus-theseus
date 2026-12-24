@@ -43,7 +43,7 @@ def test_default_max_time_follows_run_timeout():
     assert rh.default_max_time(None) == rh._UNCAPPED_RUN_MAX_TIME_SECONDS
 
 
-def test_start_research_without_max_time_uses_run_timeout(use_settings, monkeypatch, tmp_path):
+def test_start_research_without_max_time_uses_run_timeout(use_settings, monkeypatch, tmp_path, job_database):
     use_settings({"research_run_timeout_seconds": 7200})
     monkeypatch.setattr(rh, "RESEARCH_DATA_DIR", tmp_path)
     seen = {}
@@ -53,7 +53,6 @@ def test_start_research_without_max_time_uses_run_timeout(use_settings, monkeypa
         return "report"
 
     monkeypatch.setattr(rh.ResearchHandler, "call_research_service", fake_service)
-    monkeypatch.setattr(rh.ResearchHandler, "_save_result", lambda *a, **k: None)
     handler = rh.ResearchHandler.__new__(rh.ResearchHandler)
     handler._active_tasks = {}
 
@@ -105,6 +104,7 @@ def _app(started):
     class ResearchService:
         def start_research(self, **kwargs):
             started.append(kwargs)
+            return {"session_id": kwargs["session_id"], "status": "running"}
 
     app = FastAPI()
 

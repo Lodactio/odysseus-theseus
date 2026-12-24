@@ -123,6 +123,12 @@ DEFAULT_SETTINGS = {
     # unbounded model/API bill. Other values are bounded to [60, 86400].
     # Tune via Settings or by editing data/settings.json.
     "research_run_timeout_seconds": 1800,
+    # Work that survives a restart (src/job_store.py). A runner renews its claim
+    # on a job; when a claim runs out, the job is picked up again.
+    "job_claim_seconds": 60,
+    "job_claim_renew_seconds": 15,
+    "job_recovery_attempts": 5,  # in a row without progress; 0 = never resume
+    "job_history_retention_days": 90,  # 0 = keep forever
     "agent_max_tool_calls": 0,
     "tool_approval_mode": "ask",
     "agent_max_rounds": DEFAULT_AGENT_ROUNDS,  # per-message agent step cap

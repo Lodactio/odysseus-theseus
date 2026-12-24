@@ -372,20 +372,125 @@ class ChatMessage(Base):
         Index('ix_messages_session_time', 'session_id', 'timestamp'),  # Composite for efficient message retrieval
     )
 
-class BackgroundToolJob(Base):
-    """Durable origin and once-only chat delivery for background tool work."""
-    __tablename__ = "background_tool_jobs"
+# --- Execution contract: tasks, jobs and attempts ---------------------------
+# docs/theseus/decisions/0004-execution-contract.md. Write to these tables only
+# through src/job_store.py, which checks the claim number in the statement that
+# writes. The owner columns are read by account rename and account deletion.
+
+
+class ExecutionTask(TimestampMixin, Base):
+    """A lasting goal. It outlives its jobs. Not a ScheduledTask, which is a schedule."""
+    __tablename__ = "execution_tasks"
     id = Column(String, primary_key=True)
-    session_id = Column(String, ForeignKey("sessions.id", ondelete="CASCADE"), nullable=False, index=True)
+    owner = Column(String, nullable=False, index=True)  # "" when sign-in is off
+    kind = Column(String, nullable=False)
+    # What the task is about in its own area, for example a research ID. Later
+    # jobs about the same subject join the same task.
+    subject = Column(String, nullable=False)
+    objective = Column(Text, nullable=False)
+    requirements = Column(JSON(none_as_null=True), nullable=True)
+    progress = Column(JSON(none_as_null=True), nullable=True)
+
+    __table_args__ = (Index("ix_execution_tasks_subject", "kind", "subject"),)
+
+
+class ExecutionJob(TimestampMixin, Base):
+    """One piece of work for a task. It may take several attempts."""
+    __tablename__ = "execution_jobs"
+    id = Column(String, primary_key=True)
+    task_id = Column(String, ForeignKey("execution_tasks.id", ondelete="CASCADE"), nullable=False, index=True)
     owner = Column(String, nullable=False, index=True)
-    tool = Column(String, nullable=False)
-    query = Column(Text, nullable=False)
-    rounds = Column(Integer, nullable=True)
-    status = Column(String, nullable=False, default="running", index=True)
-    payload = Column(Text, nullable=True)
-    summary = Column(Text, nullable=True)
+    kind = Column(String, nullable=False)
+    kind_version = Column(Integer, nullable=False)
+    subject = Column(String, nullable=False)
+    # Who asked: src.execution.caller.Caller without its user, which is `owner`.
+    caller = Column(JSON, nullable=False)
+    caller_kind = Column(String, nullable=False)
+    input = Column(JSON, nullable=False)      # src.execution.job.JobInput
+    input_hash = Column(String, nullable=False)
+    repeat_key = Column(String, nullable=True)
+    phase = Column(String, nullable=False, index=True)  # src.run_status.RunPhase
+
+    # The current claim. The number only rises.
+    claim_number = Column(Integer, nullable=False, default=0)
+    claim_owner = Column(String, nullable=True)
+    claim_expires_at = Column(DateTime, nullable=True)
+    # Times it was picked up again since its last checkpoint.
+    recoveries = Column(Integer, nullable=False, default=0)
+    not_before = Column(DateTime, nullable=True)
+
+    progress = Column(JSON(none_as_null=True), nullable=True)
+    event_number = Column(Integer, nullable=False, default=0)
+    checkpoint = deferred(Column(JSON(none_as_null=True), nullable=True))
+    result = Column(JSON(none_as_null=True), nullable=True)   # src.execution.job.JobResult
+    error = Column(JSON(none_as_null=True), nullable=True)    # ExecutionError.to_dict()
+
+    # The chat that asked, and how its answer goes back there: "summary" (a
+    # message about the report) or "reply" (the report itself).
+    chat_id = Column(String, ForeignKey("sessions.id", ondelete="SET NULL"), nullable=True, index=True)
+    delivery = Column(String, nullable=True)
+    delivery_status = Column(String, nullable=True)  # ready, delivered, discarded
+    delivery_text = Column(Text, nullable=True)
     message_id = Column(String, nullable=True)
-    created_at = Column(DateTime, default=utcnow_naive)
+    finished_at = Column(DateTime, nullable=True)
+
+    __table_args__ = (
+        Index("ix_execution_jobs_subject", "kind", "subject"),
+        Index("uq_execution_jobs_repeat", "owner", "caller_kind", "kind", "repeat_key", unique=True),
+    )
+
+
+class ExecutionAttempt(Base):
+    """One try at a job by one runner."""
+    __tablename__ = "execution_attempts"
+    job_id = Column(String, ForeignKey("execution_jobs.id", ondelete="CASCADE"), primary_key=True)
+    number = Column(Integer, primary_key=True)  # its claim number
+    runner = Column(String, nullable=False)
+    phase = Column(String, nullable=False)
+    harness = Column(String, nullable=True)
+    provider = Column(String, nullable=True)
+    model = Column(String, nullable=True)
+    # As the provider reported them (src/llm_usage.py). input_tokens includes
+    # the cached ones.
+    model_calls = Column(Integer, nullable=False, default=0)
+    calls_without_usage = Column(Integer, nullable=False, default=0)
+    input_tokens = Column(Integer, nullable=False, default=0)
+    output_tokens = Column(Integer, nullable=False, default=0)
+    cache_read_tokens = Column(Integer, nullable=False, default=0)
+    cache_write_tokens = Column(Integer, nullable=False, default=0)
+    # The versions of its job's inputs that it read, as references like those in
+    # the job's input.
+    inputs_read = Column(JSON(none_as_null=True), nullable=True)
+    # Reference to the manifest of the context it was given.
+    context_manifest = Column(String, nullable=True)
+    started_at = Column(DateTime, nullable=False, default=utcnow_naive)
+    ended_at = Column(DateTime, nullable=True)
+
+
+class ExecutionEvent(Base):
+    """A numbered progress event, so a reader can catch up. Never model text."""
+    __tablename__ = "execution_events"
+    job_id = Column(String, ForeignKey("execution_jobs.id", ondelete="CASCADE"), primary_key=True)
+    number = Column(Integer, primary_key=True)
+    data = Column(JSON, nullable=False)
+    created_at = Column(DateTime, nullable=False, default=utcnow_naive)
+
+
+class ExecutionArtifact(Base):
+    """A reference to a file or record. The bytes stay where they are."""
+    __tablename__ = "execution_artifacts"
+    id = Column(String, primary_key=True)
+    task_id = Column(String, ForeignKey("execution_tasks.id", ondelete="CASCADE"), nullable=False, index=True)
+    # Empty for something that existed before the job store did.
+    job_id = Column(String, ForeignKey("execution_jobs.id", ondelete="CASCADE"), nullable=True, index=True)
+    owner = Column(String, nullable=False, index=True)
+    kind = Column(String, nullable=False)
+    media_type = Column(String, nullable=False)
+    # As saved. Theseus may change flags in the file later, such as "archived".
+    size = Column(Integer, nullable=False)
+    sha256 = Column(String, nullable=False)
+    location = Column(String, nullable=False)  # its name in the store that holds it
+    created_at = Column(DateTime, nullable=False, default=utcnow_naive)
 
 
 class Document(TimestampMixin, Base):
@@ -4446,11 +4551,61 @@ def archive_session(session_id: str):
             return True
     return False
 
+def _move_background_tool_jobs(conn):
+    """Move research started from a chat into the job tables.
+
+    Every old row becomes a finished job, so the chat keeps its card and an
+    answer that was waiting is still delivered. The old table is then dropped,
+    because two records of one job could disagree.
+    """
+    if "background_tool_jobs" not in inspect(conn).get_table_names():
+        return
+    chats = {row[0] for row in conn.execute(text("SELECT id FROM sessions"))}
+    rows = conn.execute(text(
+        "SELECT id, session_id, owner, tool, query, rounds, status, payload, summary, "
+        "message_id, created_at FROM background_tool_jobs"
+    )).mappings().all()
+    for row in rows:
+        try:
+            payload = json.loads(row["payload"] or "{}")
+        except ValueError:
+            payload = {}
+        status, error = row["status"], None
+        if status == "running":
+            # It lived in the memory of the process that is gone.
+            error = "Research was interrupted by a server restart."
+        elif payload.get("error"):
+            error = str(payload.get("report") or "Research failed.")
+        phase = "interrupted" if status == "running" else "failed" if error else (
+            "cancelled" if status == "discarded" else "succeeded")
+        created = row["created_at"] or utcnow_naive()
+        if isinstance(created, str):
+            created = datetime.fromisoformat(created)
+        objective = row["query"] or "(not recorded)"
+        job_input = {"objective": objective, "options": {"max_rounds": row["rounds"]}}
+        task_id = f"task-{row['id']}"
+        stamps = {"created_at": created, "updated_at": created}
+        conn.execute(ExecutionTask.__table__.insert().values(
+            id=task_id, owner=row["owner"], kind=row["tool"], subject=row["id"],
+            objective=objective, **stamps))
+        conn.execute(ExecutionJob.__table__.insert().values(
+            id=row["id"], task_id=task_id, owner=row["owner"], kind=row["tool"], kind_version=1,
+            subject=row["id"], caller={"kind": "agent", "permissions": []}, caller_kind="agent",
+            input=job_input, input_hash="", phase=phase, claim_number=0, recoveries=0, event_number=0,
+            result={"data": {"source_count": len(payload.get("sources") or [])}, "unavailable": []},
+            error={"code": "unavailable", "message": error, "area": None, "detail": None} if error else None,
+            chat_id=row["session_id"] if row["session_id"] in chats else None, delivery="summary",
+            delivery_status="ready" if status == "running" else status,
+            delivery_text=row["summary"], message_id=row["message_id"], finished_at=created, **stamps))
+    conn.execute(text("DROP TABLE background_tool_jobs"))
+
+
 # Record migrations in a versioned ledger (schema_migrations), refuse to open
 # a database written by a newer build, back up before pending migrations and
 # stop startup on a failed one. Must run after every _migrate_* is defined.
-from core.migrations import install_ledger as _install_migration_ledger  # noqa: E402
+from core.migrations import install_ledger as _install_migration_ledger, register_migration  # noqa: E402
 
+register_migration("2026_12_24_background_tool_jobs_to_execution_jobs")(_move_background_tool_jobs)
 _install_migration_ledger(globals())
 
 # Initialize the database by creating all tables

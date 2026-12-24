@@ -287,6 +287,28 @@ export const SERVER_SETTING_GROUPS = Object.freeze({
       help: 'Finished runs older than this are deleted, checked once an hour. Each task\'s latest run and queued or running runs are always kept.',
     }),
   ]),
+  'deep-research': Object.freeze([
+    field({
+      key: 'job_recovery_attempts', label: 'Resume attempts',
+      min: 0, max: 100, default: 5, zeroMeans: 'Off',
+      help: 'After a restart: how many times in a row interrupted research is tried again without finishing another round. If its model does not answer, the waits between tries grow from 30 seconds to 10 minutes. After the last try it ends with what it had found.',
+    }),
+    field({
+      key: 'job_claim_seconds', label: 'Notice a crash after', unit: 'seconds',
+      min: 10, max: 3600, default: 60,
+      help: 'Research whose app has not reported for this long is resumed. After a normal restart it resumes at once.',
+    }),
+    field({
+      key: 'job_claim_renew_seconds', label: 'Report every', unit: 'seconds',
+      min: 1, max: 1800, default: 15,
+      help: 'How often running research reports that it is alive. At most a third of the time above is used.',
+    }),
+    field({
+      key: 'job_history_retention_days', label: 'Keep records for', unit: 'days',
+      min: 0, max: 36500, default: 90, zeroMeans: 'Forever',
+      help: 'Progress and token counts of finished research. Reports are kept until you delete them.',
+    }),
+  ]),
   'notes-documents': Object.freeze([
     field({
       key: 'note_versions_max', label: 'Versions kept per note',

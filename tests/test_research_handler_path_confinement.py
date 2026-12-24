@@ -68,7 +68,6 @@ def test_handler_mutations_reject_invalid_ids_without_touching_outside_files(tmp
     assert handler.hide_image("../escape", "https://example.com/image.png") is False
     assert handler.unhide_all_images("../escape") is False
     handler.clear_result("../escape")
-    handler._save_result("../escape", {"query": "q", "status": "done", "result": "r", "started_at": 1})
 
     assert json.loads(outside.read_text(encoding="utf-8")) == {
         "result": "secret",

@@ -311,6 +311,23 @@ def _isolated_effects_store(_effects_store_root):
         effect_log.EFFECTS_DIR = previous
 
 
+@pytest.fixture
+def job_database(tmp_path, monkeypatch):
+    """An empty database on disk behind core.database.SessionLocal."""
+    from sqlalchemy import create_engine, event
+    from sqlalchemy.orm import sessionmaker
+
+    from core import database
+
+    engine = create_engine(f"sqlite:///{tmp_path / 'jobs.db'}", connect_args={"timeout": 20})
+    event.listen(engine, "connect", lambda connection, _: connection.execute("PRAGMA foreign_keys=ON"))
+    database.Base.metadata.create_all(engine)
+    factory = sessionmaker(bind=engine)
+    monkeypatch.setattr(database, "SessionLocal", factory)
+    yield factory
+    engine.dispose()
+
+
 @pytest.fixture(autouse=True)
 def _no_leaked_app_key_cache():
     """Keep tests that replace the app-key path from poisoning later tests."""

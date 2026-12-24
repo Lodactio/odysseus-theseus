@@ -133,3 +133,7 @@ Verified from `git log` and merged pull requests on `dev` through `d1c7f02b748ef
 - Audit of the mail code on `dev` at `6b2ff811`, with live IMAP, SMTP and CalDAV servers: [validation report](validation/2026-12-24-mail-kase-evaluation.md). No code was changed.
 - Filed [#78](https://github.com/Lodactio/odysseus-theseus/issues/78) to [#87](https://github.com/Lodactio/odysseus-theseus/issues/87). [#78](https://github.com/Lodactio/odysseus-theseus/issues/78) comes first: mail could not be read on Python 3.14, which the Docker image ships.
 - [#89](https://github.com/Lodactio/odysseus-theseus/pull/89), [#90](https://github.com/Lodactio/odysseus-theseus/pull/90) and [#91](https://github.com/Lodactio/odysseus-theseus/pull/91) fixed [#78](https://github.com/Lodactio/odysseus-theseus/issues/78) and [#80](https://github.com/Lodactio/odysseus-theseus/issues/80) to [#86](https://github.com/Lodactio/odysseus-theseus/issues/86) the same day. [#79](https://github.com/Lodactio/odysseus-theseus/issues/79) (permanent delete can remove other messages) and [#87](https://github.com/Lodactio/odysseus-theseus/issues/87) (mail limits and timeouts) were fixed after that.
+
+## 2026-12-24 — Job store, with deep research as its first user
+
+- Step 3 of [decision 0004](decisions/0004-execution-contract.md): tables for tasks, jobs, attempts, progress events and artifacts, and deep research that resumes after a crash or restart. Checked by killing (`kill -9`) and restarting the real app during the third round: `tests/test_research_restart_live.py`.

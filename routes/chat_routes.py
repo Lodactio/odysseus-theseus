@@ -52,6 +52,7 @@ from src.foreground_model_routing import (
 )
 from src.session_search import search_session_messages
 from src.prompt_security import untrusted_context_message
+from src.research_jobs import DELIVER_REPLY
 from core.exceptions import SessionNotFoundError
 from src.auth_helpers import (
     effective_user,
@@ -4172,27 +4173,6 @@ def setup_chat_routes(
 
                 if not _skip_research:
                     # Phase 2: Start actual research
-                    def _on_research_done(_sid, _result, _sources, _findings):
-                        """Persist research to DB when background task finishes."""
-                        if incognito:
-                            return
-                        try:
-                            _s = session_manager.get_session(_sid)
-                            if not _s:
-                                logger.warning(f"Session {_sid} expired before research completed")
-                                return
-                            _md = {"research": True, "model": _s.model}
-                            if _sources:
-                                _md["research_sources"] = _sources
-                            if _findings:
-                                _md["research_findings"] = _findings
-                            _clean_res, _md = clean_thinking_for_save(_result, _md)
-                            _s.add_message(ChatMessage("assistant", _clean_res, metadata=_md))
-                            session_manager.save_sessions()
-                            logger.info(f"Research result persisted to DB for session {_sid}")
-                        except Exception as _e:
-                            logger.error(f"Failed to persist research to DB: {_e}")
-
                     # Check for prior research to continue from
                     _prior_report = ""
                     _prior_findings = None
@@ -4218,8 +4198,11 @@ def setup_chat_routes(
                         prior_report=_prior_report,
                         prior_findings=_prior_findings,
                         prior_urls=_prior_urls,
-                        on_complete=_on_research_done,
                         owner=_user,
+                        chat_id=session,
+                        # The report is saved to the chat when it is ready, also
+                        # after a restart. An incognito chat keeps nothing.
+                        delivery=None if incognito else DELIVER_REPLY,
                     )
 
                     _heartbeat_counter = 0
@@ -4245,6 +4228,11 @@ def setup_chat_routes(
                             _heartbeat_counter += 1
                             yield f": heartbeat {_heartbeat_counter}\n\n"
                         await asyncio.sleep(1.0)
+
+                    if research_handler.is_running(session):
+                        # The app is restarting. The research goes on afterwards.
+                        _active_streams.pop(session, None)
+                        return
 
                     research_sources = research_handler.get_sources(session)
                     if research_sources:

@@ -33,7 +33,7 @@ This spec covers deep research behavior in:
 
 ## Job Ownership
 
-`src.research_handler.ResearchHandler` owns panel and chat-stream active research jobs: validation, query synthesis, model probing, endpoint/model selection inputs, task registry state, cancellation, progress, raw findings, result persistence, average-duration caching, owner stamping, and owner rename for active/disk-backed task state.
+`src.research_handler.ResearchHandler` owns panel and chat-stream active research jobs: validation, query synthesis, model probing, endpoint/model selection inputs, the job's claim and checkpoints, cancellation, progress, raw findings, result persistence, average-duration caching, owner stamping, and owner rename for active/disk-backed task state.
 
 `routes.research.research_routes` owns the browser/API surface: auth and privileges, active/status/cancel/result/result-peek/stream routes, report HTML, hide/unhide images, library/detail/archive/delete, endpoint resolution for panel launch, and spinoff chat creation. Top-level `routes.research_routes` is a `sys.modules` compatibility shim.
 
@@ -44,6 +44,18 @@ Internal-tool owner forwarding rejects only request sentinel identities. The res
 The built-in `tidy_research` action removes only empty or unparseable report JSON. Because those broken files have no readable owner stamp, `src.builtin_actions` refuses the sweep unless the stored task owner is an admin or the app is in explicit auth-disabled single-user mode; refusal happens before file enumeration.
 
 Agent tools and the CLI read and mutate persisted research JSON directly. They are separate policy surfaces and must not be assumed to inherit browser route owner gates.
+
+Panel and chat-stream runs are jobs in `src.job_store.JobStore` (tables `execution_*`; rules in `docs/theseus/decisions/0004-execution-contract.md`):
+
+- `start_research()` saves the job and claims it. `subject` is the research id, so a follow-up is a second job of the same task. A `repeat_key` in `POST /api/research/start` returns the research an earlier request started; other input with that key is 400.
+- `_active_tasks` is only what this process shows and runs. Every write goes through the claim, and a refused write (`ClaimLost`) ends the run without touching the report.
+- `DeepResearcher` calls `checkpoint_callback` after each round, and `research(resume_state=...)` goes on after that round.
+- `recover()` runs at startup and every few seconds after it. It lists all unfinished jobs as running (progress phase `resuming`) and takes over those whose claim ran out. `shutdown()` releases the claims.
+- `src.research_jobs.resolve_model_access()` checks the account, model policy and endpoint again and builds fresh headers. The job stores the endpoint URL without credentials.
+- `GET /api/research/events/{id}?after=N` returns the saved progress events above N.
+- Results carry `unavailable_sources`: searches and pages that failed. `collect_search_failures()` in `services/search/providers.py` tells a failed search from an empty one.
+
+Scheduled research is not a job yet.
 
 ## Research Runtime
 

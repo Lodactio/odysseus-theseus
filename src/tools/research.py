@@ -78,8 +78,11 @@ async def do_manage_research(content: str, owner: Optional[str] = None) -> Dict:
             return {"error": "Provide the research id to delete (from action='list')."}
         p = data_dir / f"{rid}.json"
         if p.exists():
+            report_owner = (_load(p) or {}).get("owner")
             try:
                 p.unlink()
+                from src.research_jobs import forget_research
+                forget_research(rid, report_owner)
             except Exception as e:
                 return {"error": f"Failed to delete: {e}"}
             return {"output": f"Deleted research '{rid}'.", "exit_code": 0}
