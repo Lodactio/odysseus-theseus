@@ -24,6 +24,9 @@ from src.research_handler import (
     RESEARCH_STATUS_RUNNING,
 )
 from src import shutdown as _shutdown
+from src.execution.caller import CallerKind
+from src.execution.errors import ErrorCode, ExecutionError
+from src.research_jobs import DELIVER_SUMMARY, forget_research
 from src.deep_research import (
     DEFAULT_MIN_ROUNDS,
     MAX_EXTRACTION_CONCURRENCY,
@@ -44,6 +47,7 @@ _MIN_MAX_TIME_SECONDS = 60
 _MAX_MAX_TIME_SECONDS = MAX_RUN_TIMEOUT_SECONDS
 _POLL_DELAY_SECONDS = 1.5
 _MAX_TITLE_QUERY_CHARS = 60
+_MAX_REPEAT_KEY_CHARS = 200
 
 
 def _validate_session_id(session_id: str) -> str:
@@ -369,6 +373,7 @@ def setup_research_routes(research_handler, session_manager=None) -> APIRouter:
         source_coverage = research_handler.get_source_coverage(session_id)
         navigation_trace = research_handler.get_navigation_trace(session_id)
         action_trace = research_handler.get_action_trace(session_id)
+        unavailable_sources = research_handler.get_unavailable_sources(session_id)
         category = research_handler.get_category(session_id)
         mode = research_handler.get_mode(session_id)
         research_handler.clear_result(session_id)
@@ -381,6 +386,7 @@ def setup_research_routes(research_handler, session_manager=None) -> APIRouter:
             "source_coverage": source_coverage,
             "navigation_trace": navigation_trace,
             "action_trace": action_trace,
+            "unavailable_sources": unavailable_sources,
             "category": category,
             "mode": mode,
         }
@@ -548,6 +554,7 @@ def setup_research_routes(research_handler, session_manager=None) -> APIRouter:
             except Exception:
                 raise HTTPException(404, "Research not found")
             json_path.unlink()
+            forget_research(session_id, user)
             deleted = True
         return {"deleted": deleted}
 
@@ -568,12 +575,16 @@ def setup_research_routes(research_handler, session_manager=None) -> APIRouter:
         extraction_timeout: Optional[int] = Field(default=None, ge=MIN_STAGE_TIMEOUT_SECONDS, le=MAX_STAGE_TIMEOUT_SECONDS)
         extraction_concurrency: Optional[int] = Field(default=None, ge=1, le=MAX_EXTRACTION_CONCURRENCY)
         category: Optional[Literal["product", "comparison", "howto", "factcheck"]] = None
+        # Chosen by the client. Sending the same request again with the same key
+        # returns the research that the first one started.
+        repeat_key: Optional[str] = Field(default=None, min_length=1, max_length=_MAX_REPEAT_KEY_CHARS)
 
     @router.post("/api/research/start")
     async def research_start(body: ResearchStartRequest, request: Request):
         """Launch a research job from the dedicated panel."""
         from src.auth_helpers import require_privilege
         user = require_privilege(request, "can_use_research")
+        caller_kind = CallerKind.AGENT if user == INTERNAL_TOOL_USER else CallerKind.APP
         if user == INTERNAL_TOOL_USER:
             tool_owner = (request.headers.get("X-Odysseus-Owner") or "").strip().lower()
             if tool_owner and tool_owner not in REQUEST_SENTINEL_OWNERS:
@@ -589,14 +600,13 @@ def setup_research_routes(research_handler, session_manager=None) -> APIRouter:
                         pass
                 user = tool_owner
         session_id = f"rp-{uuid.uuid4().hex[:12]}"
-        delivery = getattr(request.app.state, 'background_tool_jobs', None)
         if body.origin_chat_id:
             from core.database import SessionLocal, Session as DbSession
             with SessionLocal() as db:
                 origin = db.get(DbSession, body.origin_chat_id)
-                if origin is None or origin.owner != user:
+                if origin is None or (origin.owner or '') != (user or ''):
                     raise HTTPException(404, 'Origin chat not found')
-            if delivery is None:
+            if getattr(request.app.state, 'background_tool_jobs', None) is None:
                 raise HTTPException(503, 'Background chat delivery is unavailable')
 
         if body.endpoint_id:
@@ -662,28 +672,32 @@ def setup_research_routes(research_handler, session_manager=None) -> APIRouter:
         if body.origin_chat_id and 'max_rounds' not in body.model_fields_set:
             effective_max_rounds = _CHAT_ORIGIN_DEFAULT_ROUNDS
             effective_min_rounds = None
-        if body.origin_chat_id:
-            delivery.register(session_id, body.origin_chat_id, user, 'research', body.query, effective_max_rounds)
-        research_handler.start_research(
-            session_id=session_id,
-            query=body.query,
-            llm_endpoint=ep_url,
-            llm_model=ep_model,
-            max_time=body.max_time,
-            llm_headers=ep_headers,
-            max_rounds=effective_max_rounds,
-            min_rounds=effective_min_rounds,
-            search_provider=body.search_provider or None,
-            category=body.category or None,
-            extraction_timeout=body.extraction_timeout,
-            extraction_concurrency=body.extraction_concurrency,
-            owner=user,
-            on_complete=(lambda sid, result, sources, findings: delivery.complete(sid, result, sources))
-                if body.origin_chat_id else None,
-        )
+        try:
+            started = research_handler.start_research(
+                session_id=session_id,
+                query=body.query,
+                llm_endpoint=ep_url,
+                llm_model=ep_model,
+                max_time=body.max_time,
+                llm_headers=ep_headers,
+                max_rounds=effective_max_rounds,
+                min_rounds=effective_min_rounds,
+                search_provider=body.search_provider or None,
+                category=body.category or None,
+                extraction_timeout=body.extraction_timeout,
+                extraction_concurrency=body.extraction_concurrency,
+                owner=user,
+                chat_id=body.origin_chat_id or None,
+                delivery=DELIVER_SUMMARY if body.origin_chat_id else None,
+                caller_kind=caller_kind,
+                repeat_key=body.repeat_key,
+            )
+        except ExecutionError as e:
+            raise HTTPException(400 if e.code is ErrorCode.INVALID_REQUEST else 404, e.message)
         return {
-            "session_id": session_id,
-            "status": RESEARCH_STATUS_RUNNING,
+            # With a repeat key this can be research that an earlier request started.
+            "session_id": started["session_id"],
+            "status": started["status"],
             "query": body.query,
             "category": body.category or "",
             "mode": "research",
@@ -694,6 +708,19 @@ def setup_research_routes(research_handler, session_manager=None) -> APIRouter:
         user = _require_user(request)
         delivery = getattr(request.app.state, 'background_tool_jobs', None)
         return {'jobs': delivery.list_for_chat(chat_id, user) if delivery else []}
+
+    @router.get("/api/research/events/{session_id}")
+    async def research_events(session_id: str, request: Request, after: int = Query(default=0, ge=0)):
+        """Saved progress of the newest run, for a reader that was away.
+
+        Pass the last number seen as ``after``. The numbers go on after a restart.
+        """
+        user = _require_user(request)
+        _validate_session_id(session_id)
+        events = research_handler.events_after(session_id, after, user)
+        if events is None:
+            raise HTTPException(404, "No research found for this session")
+        return events
 
     @router.get("/api/research/stream/{session_id}")
     async def research_stream(session_id: str, request: Request):
@@ -789,6 +816,7 @@ def setup_research_routes(research_handler, session_manager=None) -> APIRouter:
             "source_coverage": source_coverage,
             "navigation_trace": navigation_trace,
             "action_trace": action_trace,
+            "unavailable_sources": research_handler.get_unavailable_sources(session_id),
             "category": research_handler.get_category(session_id),
             "mode": research_handler.get_mode(session_id),
         }

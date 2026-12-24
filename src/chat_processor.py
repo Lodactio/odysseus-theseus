@@ -9,6 +9,9 @@ from typing import List, Dict, Any, Optional, Tuple
 from src.llm_timeouts import quick_llm_timeout
 from src.chat_helpers import extract_urls
 from src.youtube_handler import is_youtube_url
+from src.context.builder import FoundItem
+from src.context.types import ItemRef, Reason, SourceReport, SourceState
+from src.context.wire import digest
 from src.search import comprehensive_web_search, fetch_webpage_content
 from src.prompt_security import UNTRUSTED_CONTEXT_POLICY, untrusted_context_message
 from src.skill_catalog import format_skill_catalog, skill_context_message
@@ -185,10 +188,23 @@ def memory_recall_count(owner: Optional[str] = None) -> int:
 
 @dataclass
 class MemoryUse:
-    """The memories one context build injected."""
+    """The memories one context build injected, and what else it found.
+
+    ``found`` and ``sources`` are for the record of the request.
+    """
 
     memories: List[Dict[str, Any]] = field(default_factory=list)
     ids: List[str] = field(default_factory=list)
+    found: List[FoundItem] = field(default_factory=list)
+    # Each report with its search query, which is empty when there is none.
+    sources: List[Tuple[SourceReport, str]] = field(default_factory=list)
+
+    def add_found(self, kind: str, item_id: Any, text: str, *, part: str = "", **details: Any) -> None:
+        self.found.append(FoundItem(
+            ItemRef(kind, str(item_id or ""), digest(text), part), text, reason=Reason.RELEVANT, **details))
+
+    def searched(self, name: str, *, state: SourceState, query: str = "", **details: Any) -> None:
+        self.sources.append((SourceReport(name, state, **details), query))
 
 
 class ChatProcessor:
@@ -409,7 +425,7 @@ class ChatProcessor:
 
         Blocking: it can wait for a model, a search engine, linked pages and
         the embedding server, so async callers run it in a thread. They pass
-        ``memory_use`` to learn which memories this call injected, and then
+        ``memory_use`` to learn what this call found and injected, and then
         call ``count_memory_use`` back on the event loop.
 
         Returns:
@@ -466,6 +482,8 @@ class ChatProcessor:
             extended = [m for m in mem_entries if not m.get("pinned")]
 
             _used_ids = memory_use.ids
+            has_vectors = bool(self.memory_vector and self.memory_vector.healthy)
+            memory_method = "words and vectors" if has_vectors else "words"
             selected_pinned = self._select_pinned_memories(message, pinned, memory_limit)
             if selected_pinned:
                 pinned_text = "\n- ".join([m["text"] for m in selected_pinned])
@@ -480,6 +498,9 @@ class ChatProcessor:
                     used.append({"text": m["text"], "category": m.get("category", "fact"), "type": "pinned"})
                     if m.get("id"):
                         _used_ids.append(m["id"])
+                    memory_use.add_found(
+                        "memory", m.get("id"), m["text"], source="saved memory",
+                        label="saved memory: pinned context", method=memory_method)
 
             remaining_memory_slots = max(memory_limit - len(used), 0)
             if extended and remaining_memory_slots:
@@ -497,6 +518,17 @@ class ChatProcessor:
                         used.append({"text": m["text"], "category": m.get("category", "fact"), "type": "recalled"})
                         if m.get("id"):
                             _used_ids.append(m["id"])
+                        memory_use.add_found(
+                            "memory", m.get("id"), m["text"], source="saved memory",
+                            label="saved memory: retrieved context", method=memory_method)
+
+            # The vector search returns nothing when it fails, so finding
+            # nothing doesn't show whether it worked.
+            memory_use.searched(
+                "saved memory", method=memory_method, used=len(used),
+                state=(SourceState.DEGRADED if self.memory_vector and not has_vectors
+                       else SourceState.UNKNOWN if has_vectors and not used
+                       else SourceState.SEARCHED))
 
             # Bump usage counters for the memories that were actually injected.
             if count_here:
@@ -513,6 +545,22 @@ class ChatProcessor:
                     results = rag_manager.search(message, k=5, owner=owner)
                     # Filter by similarity threshold
                     relevant = [r for r in results if r.get("similarity", 0) >= self.RAG_SIMILARITY_THRESHOLD]
+                    by_words = any(r.get("search_type") == "keyword_fallback" for r in results)
+                    rag_method = "words" if by_words else "words and vectors"
+                    # The search returns nothing when it fails, too.
+                    memory_use.searched(
+                        "retrieved documents", method=rag_method,
+                        found=len(results), used=len(relevant),
+                        state=(SourceState.UNAVAILABLE if getattr(rag_manager, "healthy", True) is False
+                               else SourceState.DEGRADED if by_words
+                               else SourceState.SEARCHED if results else SourceState.UNKNOWN))
+                    for r in relevant:
+                        chunk = r["metadata"].get("chunk_id")
+                        memory_use.add_found(
+                            "library_file", r["metadata"].get("source"), r["document"],
+                            part="" if chunk is None else str(chunk),
+                            source="retrieved documents", label="retrieved documents",
+                            method=rag_method)
                     if relevant:
                         logger.info(f"RAG: {len(relevant)}/{len(results)} results above threshold {self.RAG_SIMILARITY_THRESHOLD}")
                         rag_sources = [
@@ -543,6 +591,8 @@ class ChatProcessor:
                         ))
             except Exception as e:
                 logger.warning(f"RAG retrieval failed: {e}")
+                memory_use.searched(
+                    "retrieved documents", state=SourceState.UNAVAILABLE, detail=type(e).__name__)
 
         # Add web search if enabled
         web_sources = []
@@ -600,8 +650,14 @@ class ChatProcessor:
                         search_query, time_filter=time_filter, return_sources=True
                     )
                     preface.append(untrusted_context_message("web search results", web_context))
+                    memory_use.searched(
+                        "web search results", query=search_query, found=len(web_sources),
+                        state=SourceState.SEARCHED if web_sources else SourceState.UNKNOWN,
+                        model_calls=1)
             except Exception as e:
                 logger.error(f"Web search failed: {e}")
+                memory_use.searched(
+                    "web search results", state=SourceState.UNAVAILABLE, detail=type(e).__name__)
                 preface.append({"role": "system", "content": "Web search encountered an error and could not retrieve results."})
 
         # Process non-YouTube URLs in message (YouTube handled by preprocess_message)
@@ -630,6 +686,7 @@ class ChatProcessor:
                         f"Content from {url}:\n\n{content}",
                         provenance_origin="external",
                     ))
+                    memory_use.searched("web page", state=SourceState.SEARCHED, found=1, used=1)
                     # Automatic exact-URL reads are real network evidence even
                     # though they happen before the agent loop.  Publish the
                     # source through the same provenance channel as web search
@@ -659,6 +716,7 @@ class ChatProcessor:
                         "web page fetch failure",
                         f"A linked page was not read: {status}.",
                     ))
+                    memory_use.searched("web page", state=SourceState.UNAVAILABLE, detail=status)
 
         # Skills index — progressive disclosure. Only injected when the
         # model has the `manage_skills` tool available (agent_mode), and
@@ -672,5 +730,6 @@ class ChatProcessor:
                     preface.append(skill_context_message(catalog))
             except Exception as e:
                 logger.debug(f"Skills index unavailable: {e}")
+                memory_use.searched("skills", state=SourceState.UNAVAILABLE, detail=type(e).__name__)
 
         return preface, rag_sources, web_sources

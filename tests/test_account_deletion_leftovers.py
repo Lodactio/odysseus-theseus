@@ -7,9 +7,10 @@ client that implements the calls the purge makes.
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime, timezone
 import json
 import sqlite3
-import threading
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -23,9 +24,12 @@ from core.database import Document, EmailAccount, GalleryImage, Session
 from routes import auth_routes, personal_routes
 from services.memory.skills import SkillsManager
 from src import chroma_client, constants, index_purge, memory as memory_module
+from src.execution.job import Claim
+from src.job_store import ClaimLost
 from src.memory import MemoryManager
 from src.personal_docs import PersonalDocsManager
 from src.research_handler import ResearchHandler
+from src.run_status import RunPhase
 from tests.helpers.database import disposable_database
 
 PASSWORD = "a-long-password-1"
@@ -256,6 +260,20 @@ def test_mail_and_reminder_files_are_removed(env, monkeypatch):
     assert set(json.loads(blocked.read_text())["owners"]) == {"bob"}
 
 
+def test_records_of_model_requests_are_removed(env, monkeypatch):
+    from src import context_records
+    store = context_records.RecordStore(str(env.data / "context_records.db"))
+    monkeypatch.setattr(context_records, "store", store)
+    for owner in ("alice", "bob"):
+        store.save(context_records.SavedRecord(
+            id=owner, owner=owner, chat_id=f"chat-{owner}", run_id="run", run_started_at=1.0,
+            sent_at=time.time(), manifest={}, trace={}))
+    assert env.delete("alice").status_code == 200
+    assert store.load("alice", "alice") is None
+    assert store.load("bob", "bob") is not None
+    store.close()
+
+
 def test_gallery_files_without_a_chat_are_removed(env):
     images = env.data / "generated_images"
     for name in ("aaaaaaaa.png", "bbbbbbbb.png"):
@@ -450,32 +468,60 @@ def test_extraction_that_outlives_its_account_stores_nothing(env, monkeypatch, k
     assert len(run()) == 1, "extraction must still work for an account that stays"
 
 
-def test_running_research_is_cancelled_and_cannot_save_its_report(env):
+def test_running_research_is_removed_and_no_restart_resumes_it(env, monkeypatch):
+    monkeypatch.setattr("src.research_handler.resolve_model_access", lambda job: ("http://m", "m", None))
     handler = env.app.state.research_handler
-    started = threading.Event()
-    entries = {}
+    resumed, claims = [], {}
 
     async def scenario():
-        async def research(*_args, **_kwargs):
-            started.set()
+        saved = {owner: asyncio.Event() for owner in ("alice", "bob")}
+
+        async def research(*_args, checkpoint_callback, session_id, **_kwargs):
+            owner = session_id.removeprefix("rp-")
+            await checkpoint_callback({"round": 1, "report": f"secret of {owner}", "findings": [],
+                                       "urls_fetched": [], "elapsed_seconds": 1.0})
+            saved[owner].set()
             await asyncio.sleep(60)
 
         handler.call_research_service = research
-        for owner in ("alice", "bob"):
+        for owner in saved:
             handler.start_research(f"rp-{owner}", "q", "http://m", "m", owner=owner)
-            entries[owner] = handler._active_tasks[f"rp-{owner}"]
-        await asyncio.sleep(0)
+        running = handler._active_tasks["rp-alice"]["task"]
+        for event in saved.values():
+            await asyncio.wait_for(event.wait(), 10)
+        with env.factory() as db:
+            for job in db.query(cdb.ExecutionJob).all():
+                claims[job.owner] = Claim(job.id, job.claim_number, job.claim_owner, datetime.now(timezone.utc))
+
         assert (await asyncio.to_thread(env.delete, "alice")).status_code == 200
-        with pytest.raises(asyncio.CancelledError):
-            await entries["alice"]["task"]
+        await asyncio.wait([running], timeout=10)
+        assert running.done()
         assert list(handler._active_tasks) == ["rp-bob"]
-        assert not entries["bob"]["task"].done()
-        entries["bob"]["task"].cancel()
+        assert not handler._active_tasks["rp-bob"]["task"].done()
+        await handler.shutdown()
+
+        restarted = ResearchHandler()
+
+        async def finish(*_args, session_id, resume_state, **_kwargs):
+            resumed.append((session_id, resume_state["report"]))
+            return "report"
+
+        restarted.call_research_service = finish
+        await restarted.recover()
+        await asyncio.wait([e["task"] for e in restarted._active_tasks.values()], timeout=10)
 
     asyncio.run(scenario())
-    for owner, entry in entries.items():
-        entry["result"] = "report"
-        handler._save_result(f"rp-{owner}", entry)
+    assert resumed == [("rp-bob", "secret of bob")]
+    with env.factory() as db:
+        for table in (cdb.ExecutionTask, cdb.ExecutionJob, cdb.ExecutionArtifact):
+            assert {row.owner for row in db.query(table).all()} == {"bob"}, table.__tablename__
+        for table in (cdb.ExecutionAttempt, cdb.ExecutionEvent):
+            assert {row.job_id for row in db.query(table).all()} <= {claims["bob"].job_id}, table.__tablename__
+
+    # The run that belonged to the deleted account comes back late.
+    path = env.data / "deep_research" / "rp-alice.json"
+    with pytest.raises(ClaimLost):
+        handler.jobs.finish(claims["alice"], RunPhase.SUCCEEDED, publish=lambda: path.write_text("{}"))
     assert [p.stem for p in (env.data / "deep_research").glob("*.json")] == ["rp-bob"]
 
 

@@ -7933,7 +7933,9 @@ import { invalidateSettings } from './appConfig.js';
       function updateSpinnerFromProgress(progress) {
         if (!progress || !progress.phase) return;
         const rp = progress;
-        if (rp.phase === 'probing') {
+        if (rp.phase === 'resuming') {
+          spinner.updateMessage('Resuming research after an interruption');
+        } else if (rp.phase === 'probing') {
           spinner.updateMessage(`Verifying model: ${rp.model || '?'}`);
         } else if (rp.phase === 'planning') {
           spinner.updateMessage('Analyzing question & planning research strategy');

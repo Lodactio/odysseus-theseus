@@ -275,6 +275,10 @@ def _assert_responsive(app, feature):
 
 @local_work
 def test_image_sharpening_does_not_freeze_the_app(app, client):
-    image = base64.b64encode(_png(3000, 2000)).decode()
+    # One flat colour: a small file, so that the time is spent on the sharpening
+    # and not on the upload and download, which do not hold up the app.
+    out = io.BytesIO()
+    Image.new("RGB", (6000, 4000), "gray").save(out, "PNG")
+    image = base64.b64encode(out.getvalue()).decode()
     _assert_responsive(app, lambda: client.post(
         "/api/image/sharpen", json={"image": image, "amount": 50}).raise_for_status())

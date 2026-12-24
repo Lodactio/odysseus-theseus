@@ -42,7 +42,7 @@ import time
 import uuid
 from collections import deque
 from datetime import datetime, timezone
-from typing import Any, AsyncGenerator, Dict, List, Optional
+from typing import Any, AsyncGenerator, Callable, Dict, List, Optional
 
 from src.run_status import (
     AGENT_RUN_DONE,
@@ -592,14 +592,17 @@ def _turn_already_answered(history: list, user_message_id: Optional[str]) -> boo
     return any(getattr(m, "role", None) == "assistant" for m in history[start + 1:])
 
 
-def recover_interrupted_turns(session_manager) -> List[Dict[str, Any]]:
+def recover_interrupted_turns(
+    session_manager, *, goes_on: Callable[[str], bool] = lambda session_id: False,
+) -> List[Dict[str, Any]]:
     """Startup sweep: record turns a crashed process left unfinished.
 
     For each leftover marker whose session still exists, is not incognito and
     has no reply after the turn's user message, append a stopped assistant
     message (``metadata.stopped`` + ``interrupted``) that the chat renders as
     "[Message interrupted]" with Resume. Every processed marker is removed.
-    Markers of runs live in this process are left alone. Returns one entry per
+    Markers of runs live in this process are left alone. ``goes_on`` names the
+    sessions whose answer a background job still brings. Returns one entry per
     marker with the action taken. Never raises.
     """
     results: List[Dict[str, Any]] = []
@@ -623,6 +626,8 @@ def recover_interrupted_turns(session_manager) -> List[Dict[str, Any]]:
                 elif _turn_already_answered(list(getattr(sess, "history", None) or []),
                                             rec.get("user_message_id")):
                     action = "already_answered"
+                elif goes_on(session_id):
+                    action = "goes_on"
                 else:
                     from core.models import ChatMessage
 

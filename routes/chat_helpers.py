@@ -18,9 +18,14 @@ from src.llm_timeouts import quick_llm_timeout
 from src.llm_core import normalize_model_id
 from src.endpoint_resolver import normalize_base
 from src.chat_processor import MemoryUse
+from src.context.recorder import ContextRun
+from src.context.types import LeftOutWhy, Purpose
 from src.context_compactor import maybe_compact, trim_for_context
+from src.context_records import start_run
+from src.execution.caller import CallerKind
 from src.model_context import estimate_tokens, get_context_length
 from src.provider_wait import provider_wait
+from src.agent_runtime.authority import is_internal_tool_request
 from src.auth_helpers import effective_user
 from src.prompt_security import untrusted_context_message
 from src.prompt_footprint import log_prompt_footprint
@@ -479,6 +484,8 @@ class ChatContext:
     # ``volatile_context_placement`` is ``before_latest_user`` (else empty;
     # they then stay in ``preface``).
     volatile_context: list = field(default_factory=list)
+    # Records this turn's model requests. None when that is off.
+    context_run: Optional[ContextRun] = None
 
 
 # ── Helpers ────────────────────────────────────────────────────────────── #
@@ -1257,6 +1264,32 @@ def selected_notes_context_message(selected_notes_context: str, *, arm_tool_gate
     )
 
 
+def _start_context_run(request, user, session_id, history, memory_use, *, agent_mode) -> Optional[ContextRun]:
+    """Begin recording this turn's model requests, with what was found for it.
+
+    Recording must never break a reply, so any failure means no record."""
+    try:
+        if agent_mode or is_internal_tool_request(request):
+            kind = CallerKind.AGENT
+        elif getattr(request.state, "api_token", False) is True:
+            kind = CallerKind.TOKEN
+        else:
+            kind = CallerKind.APP
+        metadata = (history[-1].get("metadata") if history else None) or {}
+        run = start_run(
+            owner=user, chat_id=session_id, kind=kind, step_id=str(metadata.get("_db_id") or ""),
+            purpose=Purpose.AGENT_STEP if agent_mode else Purpose.CHAT_REPLY,
+        )
+        if run is not None:
+            run.found(memory_use.found)
+            for report, query in memory_use.sources:
+                run.source(report, query=query)
+        return run
+    except Exception as error:
+        logger.warning("[context-record] could not start: %s", type(error).__name__)
+        return None
+
+
 async def build_chat_context(
     sess,
     request,
@@ -1508,6 +1541,11 @@ async def build_chat_context(
         except Exception:
             logger.debug("Failed to add current date/time context", exc_info=True)
 
+    context_run = None if incognito or getattr(sess, "is_incognito", False) else _start_context_run(
+        request, user, session_id, history_messages, memory_use, agent_mode=agent_mode)
+    if context_run is not None:
+        context_run.offer(messages)
+
     route_messages = list(messages)
     # Explicit fallback routing must shape from the same route-neutral prompt
     # for every candidate. Running selected-model compaction here would mutate
@@ -1524,14 +1562,22 @@ async def build_chat_context(
         )
         was_compacted = False
     else:
+        _compaction_started = time.time()
         messages, context_length, was_compacted = await maybe_compact(
             sess, sess.endpoint_url, sess.model, messages, sess.headers, owner=user,
             **prepared_window,
         )
+        if context_run is not None and was_compacted:
+            context_run.stage(
+                "summarize", route_messages, messages, why=LeftOutWhy.SUMMARIZED,
+                ms=(time.time() - _compaction_started) * 1000, model_calls=1)
     _before_trim_messages = len(messages)
     _before_trim_tokens = estimate_tokens(messages)
     if not defer_context_shaping:
+        _untrimmed = messages
         messages = trim_for_context(messages, context_length)
+        if context_run is not None:
+            context_run.stage("trim", _untrimmed, messages, why=LeftOutWhy.SPACE)
     _after_trim_messages = len(messages)
     _after_trim_tokens = estimate_tokens(messages)
     _context_trimmed = _after_trim_messages < _before_trim_messages or _after_trim_tokens < _before_trim_tokens
@@ -1570,6 +1616,7 @@ async def build_chat_context(
         uploaded_files=uploaded_files,
         route_messages=route_messages,
         volatile_context=volatile_context,
+        context_run=context_run,
     )
 
 

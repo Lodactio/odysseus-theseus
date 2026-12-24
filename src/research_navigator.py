@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import urllib.parse
 from dataclasses import dataclass
 from typing import Any
@@ -19,6 +20,8 @@ from src.tool_output_limit import tool_output_chars
 logger = logging.getLogger(__name__)
 
 
+# Reasons kept for one failed search.
+_MAX_FAILURE_CHARS = 500
 _DEFAULT_SEARCH_COUNT = 10
 _DEFAULT_FETCH_TIMEOUT_SECONDS = 10
 _BROWSER_READ_TIMEOUT_SECONDS = 45
@@ -136,6 +139,13 @@ def assess_source(url: str, *, title: str = "", retrieval: str = "", summary: st
     return ResearchSourceAssessment(kind=kind, score=score, reason=reason)
 
 
+def _failure_text(failures: list[str]) -> str:
+    # An HTTP error quotes the request URL, and some providers take the API key
+    # in its query string.
+    text = "; ".join(dict.fromkeys(failures))
+    return re.sub(r"\?[^\s'\"]+", "", text)[:_MAX_FAILURE_CHARS]
+
+
 class ResearchNavigator:
     """Small web-navigation facade used by Deep Research.
 
@@ -155,12 +165,16 @@ class ResearchNavigator:
         self.search_provider = (search_provider or "").strip()
         self.providers_used: list[str] = []
         self.last_search_error = ""
+        # Why a query got no answer, for the searches that failed. A search that
+        # worked and found nothing is not in it.
+        self.failed_searches: dict[str, str] = {}
         self.browser_fetches = 0
 
     async def search(self, query: str, *, count: int = _DEFAULT_SEARCH_COUNT) -> list[dict[str, Any]]:
         """Run a provider-chain web search and return structured results."""
+        self.failed_searches.pop(query, None)
         try:
-            from src.search.providers import _get_search_settings
+            from src.search.providers import _get_search_settings, collect_search_failures
             from src.search.core import _build_provider_chain, _call_provider
 
             settings = _get_search_settings()
@@ -169,13 +183,19 @@ class ResearchNavigator:
                 provider = settings.get("search_provider", "searxng")
             if provider == "disabled":
                 logger.info("Search is disabled for research")
+                self.failed_searches[query] = "web search is turned off"
                 return []
 
             chain = _build_provider_chain(provider)
             raised = False
+            failures: list[str] = []
             for prov in chain:
                 try:
-                    results = await asyncio.to_thread(_call_provider, prov, query, count)
+                    with collect_search_failures() as provider_failures:
+                        try:
+                            results = await asyncio.to_thread(_call_provider, prov, query, count)
+                        finally:
+                            failures.extend(provider_failures)
                     if results:
                         if prov not in self.providers_used:
                             self.providers_used.append(prov)
@@ -184,6 +204,9 @@ class ResearchNavigator:
                     raised = True
                     logger.warning("Research search provider %s failed: %s", prov, e)
                     self.last_search_error = f"{prov}: {e}"
+                    failures.append(self.last_search_error)
+            if failures:
+                self.failed_searches[query] = _failure_text(failures)
             if not raised:
                 self.last_search_error = (
                     "no results from search provider(s): "
@@ -193,6 +216,7 @@ class ResearchNavigator:
         except Exception as e:
             logger.error("Research search failed for %r: %s", query, e)
             self.last_search_error = str(e)
+            self.failed_searches[query] = str(e)
             return []
 
     async def fetch(self, url: str, *, timeout: int = _DEFAULT_FETCH_TIMEOUT_SECONDS, max_bytes: int | None = None) -> ResearchPage:

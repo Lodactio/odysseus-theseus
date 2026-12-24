@@ -66,6 +66,9 @@ from src.context_compactor import (
     apply_compaction_state_for_session,
     maybe_compact,
 )
+from src.context.types import LeftOutWhy, Purpose
+from src.context_records import NEW_RUN, start_run
+from src.execution.caller import CallerKind
 from src.settings import DEFAULT_SETTINGS, get_setting
 from src.tool_schemas import BUILTIN_TOOL_CONTRACTS
 from src.message_text import content_text
@@ -21118,6 +21121,7 @@ async def stream_agent_loop(
     _parent_run_id: Optional[str] = None,
     request_authority=MISSING_AUTHORITY,
     context_resolution=None,
+    context_run=NEW_RUN,
 ) -> AsyncGenerator[str, None]:
     """Streaming agent loop generator.
 
@@ -21192,6 +21196,14 @@ async def stream_agent_loop(
         yield 'data: [DONE]\n\n'
         return
 
+    if context_run is NEW_RUN:
+        context_run = None if getattr(history_session, "is_incognito", False) else start_run(
+            owner=owner, chat_id=session_id, purpose=Purpose.AGENT_STEP,
+            kind=CallerKind.TASK if workload == "background" else CallerKind.AGENT,
+        )
+    if context_run is not None:
+        context_run.offer(messages)
+
     if is_compact_preview_contract(turn_contract):
         from src.clean_agent_preview import stream_preview
         async for chunk in stream_preview(
@@ -21213,6 +21225,7 @@ async def stream_agent_loop(
             # The route's prepared, typed context window; the compact runtime
             # must not resolve it a second time.
             context_resolution=context_resolution,
+            context_run=context_run,
         ):
             yield chunk
         return
@@ -22271,6 +22284,8 @@ async def stream_agent_loop(
                 )
             return f'data: {json.dumps({"type": "agent_terminal", "data": terminal_metadata})}\n\n'
 
+        if context_run is not None:
+            context_run.begin("agent", 1)
         try:
             async for chunk in stream_llm_with_fallback(
                 [(endpoint_url, model, headers)] + list(fallbacks or []),
@@ -22288,6 +22303,7 @@ async def stream_agent_loop(
                 fallback_on_empty=fallback_on_empty,
                 candidate_request_factory=_direct_candidate_request,
                 candidate_route_descriptors=route_descriptors,
+                **({"context_run": context_run} if context_run is not None else {}),
             ):
                 if chunk.startswith("data: ") and not chunk.startswith("data: [DONE]"):
                     try:
@@ -24137,6 +24153,8 @@ async def stream_agent_loop(
                     *_trimmed_visual_evidence,
                 ]
             after_trim_tokens = estimate_tokens(trimmed_messages)
+            if context_run is not None:
+                context_run.stage("trim", route_messages, trimmed_messages, why=LeftOutWhy.SPACE)
             if after_trim_tokens < before_trim_tokens:
                 logger.info(
                     "[agent] soft-trimmed route model=%s context: %s -> %s tokens "
@@ -24197,6 +24215,7 @@ async def stream_agent_loop(
             _compaction_options = (
                 {"deterministic": True} if _deterministic_compaction else {}
             )
+            _uncompacted_source, _compaction_started = compacted_source, time.time()
             compacted_source, _candidate_context, was_compacted = await maybe_compact(
                 None,
                 candidate_url,
@@ -24208,6 +24227,13 @@ async def stream_agent_loop(
                 compaction_state=compaction_state,
                 **_compaction_options,
             )
+            if context_run is not None and was_compacted:
+                context_run.stage(
+                    "trim" if _deterministic_compaction else "summarize",
+                    _uncompacted_source, compacted_source,
+                    why=LeftOutWhy.SPACE if _deterministic_compaction else LeftOutWhy.SUMMARIZED,
+                    ms=(time.time() - _compaction_started) * 1000,
+                    model_calls=0 if _deterministic_compaction else 1)
         (
             is_ody,
             doc_mode,
@@ -25950,6 +25976,7 @@ async def stream_agent_loop(
     _last_round_num = 0
     _overflow_replay_used = False
     _overflow_replay_pending = False
+    _refused_messages: Optional[List[Dict]] = None
 
     for round_num in (
         count(1) if _round_limit is None else range(1, _round_limit + 1)
@@ -26071,7 +26098,14 @@ async def stream_agent_loop(
         # selected candidate emits a model event, just like initial fallback
         # compaction.
         _round_compaction_state: Dict = {}
+        if context_run is not None:
+            context_run.begin("agent", round_num)
+            if _refused_messages is not None:
+                context_run.stage("trim_after_refusal", _refused_messages, messages,
+                                  why=LeftOutWhy.SPACE)
+        _refused_messages = None
         if round_num > 1:
+            _round_compaction_started = time.time()
             _round_compaction_options = (
                 {"deterministic": True} if _deterministic_compaction else {}
             )
@@ -26087,6 +26121,13 @@ async def stream_agent_loop(
                 **_round_compaction_options,
             )
             if _round_was_compacted:
+                if context_run is not None:
+                    context_run.stage(
+                        "trim" if _deterministic_compaction else "summarize",
+                        messages, _compacted_messages,
+                        why=LeftOutWhy.SPACE if _deterministic_compaction else LeftOutWhy.SUMMARIZED,
+                        ms=(time.time() - _round_compaction_started) * 1000,
+                        model_calls=0 if _deterministic_compaction else 1)
                 messages = _compacted_messages
                 logger.info(
                     "[agent] deferred compaction prepared for round %s",
@@ -27164,6 +27205,7 @@ async def stream_agent_loop(
             candidate_capability_recovery_factory=_candidate_capability_recovery,
             candidate_route_descriptors=_candidate_route_descriptors,
             retry_degenerate_stream_once=_terminal_completion_contract,
+            **({"context_run": context_run} if context_run is not None else {}),
         ):
             if not _round_first_event_logged:
                 _round_first_event_logged = True
@@ -27245,6 +27287,9 @@ async def stream_agent_loop(
                         len(messages),
                         len(_overflow_replay),
                     )
+                    if context_run is not None:
+                        context_run.too_big()
+                    _refused_messages = messages
                     messages = _overflow_replay
                     break
                 # Let the completion gate retain the original failure even
@@ -38268,6 +38313,7 @@ async def stream_agent_loop(
             client_runtime_context=client_runtime_context,
             plan_mode=plan_mode,
             delegated_credential=delegated_credential,
+            **({"context_run": None} if context_run is None else {}),
         )
 
     yield "data: [DONE]\n\n"

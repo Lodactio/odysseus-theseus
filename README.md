@@ -205,6 +205,11 @@ Everything below is merged on `dev`. Upstream features are unchanged unless list
 **Utility model health monitoring** ([#8](https://github.com/lodactio/odysseus-theseus/pull/8))
 - Background utility models are tracked per model. Failing models are marked degraded or isolated, tried last until they recover, and reported once per episode. State is available at `GET /api/diagnostics/utility-models`.
 
+**A record of what each model request contained** ([settings](docs/theseus/CONFIGURATION.md#runtime-behaviour), [decision 0005](docs/theseus/decisions/0005-context-assembly-contract.md))
+
+- For chat and agent requests, Theseus records which messages, memories and documents were sent, which were cut or summarized, which sources could not be searched, and the provider's token counts including cached ones. It keeps references, sizes and hashes, not the text. There is no screen for it yet; `GET /api/context-records` returns your own records.
+- Recording can be turned off. Saving the full text is a separate setting, off by default. Temporary chats are never recorded, and deleting a chat deletes its records.
+
 **Safer retries and tool execution** ([#8](https://github.com/lodactio/odysseus-theseus/pull/8))
 - Model requests retry with error-aware, jittered backoff. Rate limits wait longer, quota and billing errors are not retried, and nothing is retried once output has started.
 - Failed or timed-out MCP calls are never repeated automatically, because a write could run twice, and every MCP call has a timeout.
@@ -367,6 +372,10 @@ Everything below is merged on `dev`. Upstream features are unchanged unless list
 - ChatGPT subscription sign-ins are renewed in the background before they end, so a chat does not wait for it.
 - How many such calls may wait at once is a setting (`provider_wait_threads`, default 40, in **Settings > Agent Tools > Timeouts**).
 - Speech, web search, memory import and reading scanned PDFs follow the timeouts of the services they call, not the general request timeout.
+
+**Deep Research survives a restart** ([design](docs/theseus/decisions/0004-execution-contract.md))
+- Research is saved after every round. After a crash or a restart it goes on from the last finished round instead of being lost, and its answer still reaches the chat that asked. If it cannot go on, you get what it had found, marked as incomplete. The limits are [settings](docs/theseus/CONFIGURATION.md#resuming-research-after-a-restart).
+- A report says how many searches and pages could not be reached or read. Research that found nothing because its sources were down no longer reads as "nothing found".
 
 **Token counts and cost estimates include cached input**
 - With Anthropic's API, the input count, total and context percentage cover the whole prompt. Upstream leaves out the part read from or written to the prompt cache, which is usually most of it.

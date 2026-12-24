@@ -80,13 +80,14 @@ test('each row group has an admin-only registry section that only admins can fin
     'calendar-limits': ['integrations', 'calendar-limits'],
     'webhook-delivery': ['integrations', 'webhook-delivery'],
     'scheduled-tasks': ['tools', 'scheduled-tasks'],
+    'deep-research': ['search', 'deep-research'],
     'notes-documents': ['system', 'notes-documents'],
   };
   assert.deepEqual(Object.keys(SERVER_SETTING_GROUPS).sort(), Object.keys(groupSection).sort());
   for (const [group, [panel, section]] of Object.entries(groupSection)) {
     const entry = getSettingsSection(panel, section);
     assert.ok(entry, group);
-    if (group !== 'email-ai-admin') assert.equal(entry.adminOnly, true, group);
+    if (!['email-ai-admin', 'deep-research'].includes(group)) assert.equal(entry.adminOnly, true, group);
     for (const f of SERVER_SETTING_GROUPS[group]) {
       assert.ok(entry.keywords.includes(f.key), `${f.key} missing from ${panel}/${section} search keywords`);
     }

@@ -9,6 +9,7 @@ Every setting below is stored in `data/settings.json`, defaults to the value sho
 - [Model limits: output, reasoning and context](#model-limits-output-reasoning-and-context)
 - [Agent and tool limits](#agent-and-tool-limits)
 - [Timeouts](#timeouts)
+- [Resuming research after a restart](#resuming-research-after-a-restart)
 - [Model request retries](#model-request-retries)
 - [MCP tool calls](#mcp-tool-calls)
 - [Tool approval](#tool-approval)
@@ -67,6 +68,21 @@ Location: **Settings > Agent Tools > Timeouts**.
 | `agent_command_timeout_seconds` | 120 | Wall clock for one agent bash or host shell command. Python commands keep at least one hour. |
 | `research_run_timeout_seconds` | 1800 | Deep Research run budget. Now honoured throughout; it used to be capped at 120 to 3600 seconds depending on the path. |
 | `mcp_call_timeout_seconds` | 1800 | See [MCP tool calls](#mcp-tool-calls). |
+
+## Resuming research after a restart
+
+Location: **Settings > Search > Deep Research**.
+
+Deep Research is saved after every round. After a restart it goes on from the last finished round, and its answer still reaches the chat that asked. A normal restart resumes at once. After a crash or a power cut, the app first waits until the old claim runs out.
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| `job_recovery_attempts` | 5 | How many times in a row interrupted research is tried again without finishing another round. If its model does not answer yet, the waits between tries grow from 30 seconds to 10 minutes. After the last try it ends with what it had found, marked as incomplete. 0 never resumes. |
+| `job_claim_seconds` | 60 | How long research may be silent before it counts as crashed and is picked up again (10 to 3600). |
+| `job_claim_renew_seconds` | 15 | How often running research reports that it is alive. At most a third of `job_claim_seconds` is used. |
+| `job_history_retention_days` | 90 | How long the progress and token counts of finished research are kept. 0 keeps them forever. Reports are kept until you delete them. |
+
+The time limit in `research_run_timeout_seconds` counts the time spent on research, not the interruption. No API key is stored with a run: resuming looks up the endpoint again and checks that the account may still use research and the model.
 
 ## Model request retries
 
@@ -333,6 +349,11 @@ Settings live in **Settings > Agent Tools > Runtime behaviour** (`data/settings.
 | `agent_run_event_buffer_max` | 200000 | Stream events kept per running chat turn for reconnecting-tab replay (0 to 10000000; 0 = unlimited). Older events are dropped and replay is flagged as incomplete. |
 | `tool_output_store_max_mb` | 256 | Disk space for full text of truncated tool results readable via `read_tool_output` (0 to 8192; 0 = off). Oldest removed first. |
 | `tool_output_store_ttl_minutes` | 1440 | Minutes full text of a truncated tool result is kept after it was last read (5 to 10080). |
+| `context_record_enabled` | true | Keep a record of what each chat and agent request held and what was left out: references, sizes, hashes and the provider's token counts, not the text. Temporary chats are never recorded. |
+| `context_record_full_text` | false | Also save the text of each recorded request and its web search query, with secrets and images removed. |
+| `context_record_days` | 30 | Days a request record is kept (1 to 3650). Deleting a chat or an account removes its records at once. Deleting one message of a chat does not. |
+| `context_record_trace_days` | 7 | Days the step-by-step part of a record is kept: searches, trimming and timings (1 to 3650). |
+| `context_record_max_mb` | 256 | Disk space for request records in `data/context_records.db` (1 to 102400). Oldest removed first. |
 | `failover_on_invalid_request` | false | On HTTP 400/422 errors that are not auth, missing-model, or unsupported-parameter errors, try the next fallback model instead of surfacing the error. |
 | `log_prompt_part_sizes` | false | Log byte and estimated-token sizes of each request part at INFO (never logs text). Off: DEBUG only. |
 | `volatile_context_placement` | `before_history` | Where recalled memory, retrieved documents, web results and notes are placed. Choices: `before_history` (before conversation; invalidates cached history prefix on change), `before_latest_user` (keeps prefix stable for prompt caching). |

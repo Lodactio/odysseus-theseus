@@ -26,6 +26,23 @@ def _assert_fast(fn, *args, limit_s: float = 0.5, **kwargs):
     return res
 
 
+def _assert_linear(fn, unit: str, repeats: int):
+    """Four times the input may take four times as long, but not sixteen.
+
+    For parsers whose normal cost is close to a fixed limit, so that the speed
+    of the machine does not decide the result.
+    """
+    def cost(count: int) -> float:
+        start = time.thread_time()
+        fn(unit * count)
+        return time.thread_time() - start
+
+    cost(1)  # compiles the patterns
+    small = min(cost(repeats // 4) for _ in range(3))
+    large = min(cost(repeats) for _ in range(2))
+    assert large < small * 8, f"{fn.__name__} went from {small:.3f}s to {large:.3f}s CPU for 4x the input"
+
+
 def test_chat_helpers_extract_urls_alerts_1217_1218():
     # Valid URL punctuation preservation and unbalanced paren stripping
     assert chat_helpers.extract_urls("See (https://en.wikipedia.org/wiki/Python_(programming_language)).") == [
@@ -123,7 +140,7 @@ def test_tool_routing_turn_contract_and_agent_loop_leaf_parsers_are_linear():
     assert tool_routing_experiment.WEB_REFERENCE.search("read /tmp/foo.txt") is None
     assert tool_routing_experiment.WEB_REFERENCE.search("user@example.com") is None
 
-    _assert_fast(turn_contract._clause_capabilities, "solve the task efficiently before timeout (" * 1_000)
+    _assert_linear(turn_contract._clause_capabilities, "solve the task efficiently before timeout (", 1_000)
     assert turn_contract._clause_capabilities("Please solve this task efficiently before the timeout (30s)") == set()
 
     _assert_fast(

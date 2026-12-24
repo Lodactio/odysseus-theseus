@@ -2,18 +2,21 @@
 import asyncio
 import json
 import logging
-import re
-import uuid
 
 from core import database
+from src.execution.caller import Caller, CallerKind
+from src.job_store import JobStore
 from src.llm_timeouts import background_llm_timeout
 from src.prompts import render_prompt
 from src.prompt_security import untrusted_context_message
+from src.research_jobs import DELIVER_REPLY, DELIVER_SUMMARY
+from src.run_status import RunPhase
 
 logger = logging.getLogger(__name__)
 
 
 _MAX_REPORT_EXCERPT_CHARS = 18000
+_MAX_UNAVAILABLE_CHARS = 2000
 # Background job summary call. The LLM timeout is a floor for
 # background_llm_timeout_seconds; the outer wait keeps the 15 s margin above it.
 _SUMMARY_TIMEOUT_SECONDS = 75
@@ -33,17 +36,50 @@ def background_result_context(metadata):
     if len(report) > _MAX_REPORT_EXCERPT_CHARS:
         text += '\n[Report excerpt truncated; use the research ID to read the saved full report.]'
     sources = json.dumps(payload.get('sources') or [], ensure_ascii=False)[:4000]
+    unavailable = payload.get('unavailable') or []
+    if unavailable:
+        names = json.dumps([item.get('name') for item in unavailable], ensure_ascii=False)
+        sources += (f'\nIncomplete coverage: {len(unavailable)} searches or pages could not be reached or read. '
+            f'Missing information may exist there:\n{names[:_MAX_UNAVAILABLE_CHARS]}')
     return [untrusted_context_message('completed background research',
         f'Research ID: {payload.get("job_id", "")}\nReport:\n{text}\nSources:\n{sources}')]
 
 
+def deliver_reply(store, job, report) -> bool:
+    """Put research that was started in a chat's research mode into that chat.
+
+    ``report`` is the saved report as a dict. Safe to call again: the message
+    is added once.
+    """
+    if job.phase is RunPhase.SUCCEEDED and (report or {}).get('result'):
+        metadata = {'research': True}
+        if report.get('sources'):
+            metadata['research_sources'] = report['sources']
+        if report.get('raw_findings'):
+            metadata['research_findings'] = report['raw_findings']
+        return store.deliver(job, report['result'], metadata)
+    # The open chat shows Stop and errors itself. After a restart nothing is
+    # open any more, so an error needs a message.
+    if job.error and job.phase is not RunPhase.CANCELLED and job.claim_number > 1:
+        return store.deliver(job, job.error.message, {'research': True})
+    store.discard_delivery(job.id)
+    return False
+
+
 class BackgroundToolJobs:
-    def __init__(self, *, is_busy, summarize=None, session_manager=None, research_handler=None, summary_timeout=None):
+    """Brings finished research back to the chat it was started from.
+
+    The jobs themselves are in ``src/job_store.py``; there is no second record.
+    """
+
+    def __init__(self, *, is_busy, summarize=None, session_manager=None, research_handler=None,
+                 summary_timeout=None, store=None):
         self.is_busy = is_busy
         self.summarize = summarize or self._summarize
         self.session_manager = session_manager
         self.research_handler = research_handler
         self.summary_timeout = summary_timeout
+        self.store = store or JobStore()
         self._lock = asyncio.Lock()
 
     def _summary_wait_seconds(self, session) -> float:
@@ -53,63 +89,53 @@ class BackgroundToolJobs:
         llm = background_llm_timeout(_SUMMARY_LLM_TIMEOUT_SECONDS, getattr(session, "endpoint_url", None))
         return llm + (_SUMMARY_TIMEOUT_SECONDS - _SUMMARY_LLM_TIMEOUT_SECONDS)
 
-    def register(self, job_id, session_id, owner, tool, query, rounds):
-        if not re.fullmatch(r'[A-Za-z0-9_-]+', job_id):
-            raise ValueError('Invalid job ID')
-        with database.SessionLocal() as db:
-            session = db.get(database.Session, session_id)
-            if session is None or session.owner != owner:
-                raise ValueError('Origin chat not found')
-            previous = db.get(database.BackgroundToolJob, job_id)
-            if previous:
-                if previous.session_id != session_id or previous.owner != owner:
-                    raise ValueError('Job is already bound to another chat')
-                return
-            db.add(database.BackgroundToolJob(id=job_id, session_id=session_id, owner=owner,
-                tool=tool, query=query, rounds=rounds, status='running'))
-            db.commit()
-
-    def complete(self, job_id, report, sources, *, error=False):
-        with database.SessionLocal() as db:
-            job = db.get(database.BackgroundToolJob, job_id)
-            if not job or job.status != 'running':
-                return
-            if not str(report or '').strip():
-                report, error = 'Research finished without a usable report.', True
-            job.payload = json.dumps({'job_id': job_id, 'query': job.query,
-                'report': str(report or ''), 'sources': sources or [], 'error': error,
-                'rounds': job.rounds}, ensure_ascii=False)
-            job.status = 'ready'
-            db.commit()
-
     def list_for_chat(self, session_id, owner):
-        with database.SessionLocal() as db:
-            session = db.get(database.Session, session_id)
-            if session is None or session.owner != owner:
-                return []
-            rows = db.query(database.BackgroundToolJob).filter_by(session_id=session_id, owner=owner).order_by(database.BackgroundToolJob.created_at).all()
-            result = []
-            for job in rows:
-                item = {'id': job.id, 'tool': job.tool, 'query': job.query, 'status': job.status, 'rounds': job.rounds}
-                payload = json.loads(job.payload or '{}')
-                if job.status in {'ready', 'delivered'}:
-                    item['source_count'] = len(payload.get('sources') or [])
-                    item['outcome'] = ('error' if payload.get('error') else
-                        'no_sources' if not item['source_count'] else 'complete')
-                elif job.status == 'running' and self.research_handler:
-                    state = self.research_handler.get_status(job.id) or {}
-                    progress = state.get('progress') or {}
-                    item['progress'] = {key: progress[key] for key in
-                        ('phase', 'round', 'queries', 'total_sources', 'total_findings') if key in progress}
-                if job.message_id:
+        caller = Caller(owner, CallerKind.APP)
+        jobs = self.store.for_chat(session_id, caller, DELIVER_SUMMARY)
+        result = []
+        for job in jobs:
+            item = {'id': job.subject, 'tool': job.kind, 'query': job.input.objective,
+                    'status': job.delivery_status if job.finished else 'running',
+                    'rounds': job.input.options.get('max_rounds')}
+            if job.finished:
+                data = job.result.data if job.result else {}
+                unavailable = len(job.result.unavailable) if job.result else 0
+                item['source_count'] = data.get('source_count') or 0
+                if unavailable:
+                    item['unavailable_count'] = unavailable
+                item['outcome'] = ('error' if job.phase is not RunPhase.SUCCEEDED else
+                    'complete' if item['source_count'] else
+                    'sources_unavailable' if unavailable else 'no_sources')
+            else:
+                item['progress'] = {key: job.progress[key] for key in
+                    ('phase', 'round', 'queries', 'total_sources', 'total_findings') if key in job.progress}
+            if job.message_id:
+                with database.SessionLocal() as db:
                     message = db.get(database.ChatMessage, job.message_id)
                     if message:
                         meta = json.loads(message.meta_data or '{}')
                         meta.pop('background_tool_result', None)  # polling needs no report-sized payload
                         item['message'] = {'role': message.role, 'content': message.content,
                             'metadata': {**meta, '_db_id': message.id}}
-                result.append(item)
-            return result
+            result.append(item)
+        return result
+
+    def _saved_report(self, job):
+        return (self.research_handler.load_report(job.subject) if self.research_handler else None) or {}
+
+    def _payload(self, job):
+        """What the chat's model and later turns read about the finished job."""
+        saved = self._saved_report(job) if job.phase is RunPhase.SUCCEEDED else {}
+        report = str(saved.get('result') or '')
+        error = not report.strip()
+        if error:
+            report = job.error.message if job.error else 'Research finished without a usable report.'
+        return {
+            'job_id': job.subject, 'query': job.input.objective, 'report': report,
+            'sources': saved.get('sources') or [], 'error': error,
+            'rounds': job.input.options.get('max_rounds'),
+            'unavailable': job.result.to_dict()['unavailable'] if job.result else [],
+        }
 
     async def _summarize(self, session, payload):
         from src.llm_core import llm_call_async
@@ -132,68 +158,49 @@ class BackgroundToolJobs:
 
     async def tick(self):
         async with self._lock:
-            with database.SessionLocal() as db:
-                ids = [j.id for j in db.query(database.BackgroundToolJob).filter(
-                    database.BackgroundToolJob.status.in_(['running', 'ready'])).order_by(database.BackgroundToolJob.created_at).all()]
-            for job_id in ids:
-                with database.SessionLocal() as db:
-                    job = db.get(database.BackgroundToolJob, job_id)
-                    if not job:
-                        continue
-                    if job.status == 'running' and job.tool == 'research' and self.research_handler:
-                        status = self.research_handler.get_status(job_id) or {}
-                        state = status.get('status')
-                        if state == 'done':
-                            self.complete(job_id, self.research_handler.get_result(job_id),
-                                self.research_handler.get_sources(job_id) or [])
-                        elif state in {'error', 'cancelled'} or not state:
-                            self.complete(job_id, f'Research {state or "was interrupted by a server restart"}.', [], error=True)
-                        db.expire_all()
-                    if job.status != 'ready' or self.is_busy(job.session_id):
-                        continue
-                    session = db.get(database.Session, job.session_id)
-                    if not session or session.owner != job.owner:
-                        job.status = 'discarded'
-                        db.commit()
-                        continue
-                    payload = json.loads(job.payload)
-                    summary = job.summary
-                    if not summary:
-                        if payload.get('error'):
-                            summary = payload['report']
-                        else:
-                            try:
-                                summary = await asyncio.wait_for(self.summarize(session, payload), timeout=self._summary_wait_seconds(session))
-                            except Exception:
-                                logger.warning('Background result summary unavailable for job %s', job_id)
-                                summary = 'Research finished, but I could not generate its chat summary. The report is available below.'
-                        if not str(summary or '').strip():
-                            summary = 'Research finished; open the report below to read its findings.'
-                        from src.research_utils import strip_thinking
-                        job.summary = strip_thinking(str(summary)).strip() or 'The report is available below.'
-                        db.commit()
-                    # A foreground reply may have started during inference.
-                    if self.is_busy(job.session_id):
-                        continue
-                    db.expire_all()
-                    session = db.get(database.Session, job.session_id)
-                    if not session or session.owner != job.owner:
-                        continue
-                    message_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f'odysseus:background:{job.id}:{job.session_id}'))
-                    if not db.get(database.ChatMessage, message_id):
-                        content = job.summary
-                        if not payload.get('error'):
-                            content += f'\n\n[Open research report](#research-{job.id})'
-                        now = database.utcnow_naive()
-                        meta = {'background_job_id': job.id, 'model': session.model,
-                            'timestamp': now.isoformat() + 'Z', 'background_tool_result': payload}
-                        db.add(database.ChatMessage(id=message_id, session_id=job.session_id,
-                            role='assistant', content=content, meta_data=json.dumps(meta), timestamp=now))
-                        session.message_count = (session.message_count or 0) + 1
-                        session.last_message_at = now
-                    job.message_id = message_id
-                    job.status = 'delivered'
-                    db.commit()  # message + delivery marker are one transaction
+            for job in self.store.undelivered():
+                try:
+                    if job.delivery == DELIVER_REPLY:
+                        if not (job.chat_id and self.is_busy(job.chat_id)):
+                            deliver_reply(self.store, job, self._saved_report(job))
+                    else:
+                        await self._deliver_summary(job)
+                except Exception:
+                    logger.exception('Could not deliver job %s to its chat', job.id)
+
+    async def _deliver_summary(self, job):
+        if job.chat_id is None:
+            self.store.discard_delivery(job.id)
+            return
+        if self.is_busy(job.chat_id):
+            return
+        with database.SessionLocal() as db:
+            session = db.get(database.Session, job.chat_id)
+            if not session or (session.owner or '') != job.owner:
+                self.store.discard_delivery(job.id)
+                return
+            payload = self._payload(job)
+            summary = job.delivery_text
+            if not summary:
+                if payload['error']:
+                    summary = payload['report']
+                else:
+                    try:
+                        summary = await asyncio.wait_for(self.summarize(session, payload), timeout=self._summary_wait_seconds(session))
+                    except Exception:
+                        logger.warning('Background result summary unavailable for job %s', job.id)
+                        summary = 'Research finished, but I could not generate its chat summary. The report is available below.'
+                if not str(summary or '').strip():
+                    summary = 'Research finished; open the report below to read its findings.'
+                from src.research_utils import strip_thinking
+                summary = strip_thinking(str(summary)).strip() or 'The report is available below.'
+                self.store.save_delivery_text(job.id, summary)
+        # A foreground reply may have started during inference.
+        if self.is_busy(job.chat_id):
+            return
+        if not payload['error']:
+            summary += f'\n\n[Open research report](#research-{job.subject})'
+        self.store.deliver(job, summary, {'background_job_id': job.subject, 'background_tool_result': payload})
 
     async def run(self):
         while True:

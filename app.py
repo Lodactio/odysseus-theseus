@@ -1042,6 +1042,10 @@ app.include_router(setup_prefs_routes())
 from routes.backup_routes import setup_backup_routes
 app.include_router(setup_backup_routes(memory_manager, preset_manager, skills_manager))
 
+# Records of what each model request held
+from routes.context_record_routes import setup_context_record_routes
+app.include_router(setup_context_record_routes())
+
 from routes.font_routes import setup_font_routes
 app.include_router(setup_font_routes())
 
@@ -1376,11 +1380,17 @@ async def _startup_event():
         )
     except Exception as e:
         logger.debug("Incognito purge skipped (%s)", type(e).__name__)
+    # Unfinished research shows as running from the first request on. It resumes
+    # below, once nobody can still be working on it.
+    try:
+        await research_handler.recover(resume=False)
+    except Exception:
+        logger.exception("Unfinished research could not be read")
     # Turns a crash cut off (in-flight markers left on disk) are recorded as
     # interrupted so the chat shows them with Resume. Never auto-resumed.
     try:
         from src.agent_runs import recover_interrupted_turns
-        recover_interrupted_turns(session_manager)
+        recover_interrupted_turns(session_manager, goes_on=research_handler.is_running)
     except Exception as e:
         logger.warning("Interrupted-turn recovery skipped (%s)", type(e).__name__)
     # Strong refs to fire-and-forget startup tasks. Without this, Python may
@@ -1396,6 +1406,8 @@ async def _startup_event():
     )
     app.state.background_tool_delivery_task = asyncio.create_task(app.state.background_tool_jobs.run())
     _startup_tasks.append(app.state.background_tool_delivery_task)
+    app.state.research_recovery_task = asyncio.create_task(research_handler.run_recovery())
+    _startup_tasks.append(app.state.research_recovery_task)
     if upload_cleanup_func:
         upload_cleanup_task = asyncio.create_task(upload_cleanup_func())
     # Always-on monitor that auto-continues the agent when a background bash
@@ -1636,13 +1648,18 @@ async def _startup_event():
 
 async def _shutdown_event():
     logger.info("Application shutting down...")
-    background_delivery = getattr(app.state, 'background_tool_delivery_task', None)
-    if background_delivery:
-        background_delivery.cancel()
-        try:
-            await background_delivery
-        except asyncio.CancelledError:
-            pass
+    for name in ('background_tool_delivery_task', 'research_recovery_task'):
+        background_task = getattr(app.state, name, None)
+        if background_task:
+            background_task.cancel()
+            try:
+                await background_task
+            except asyncio.CancelledError:
+                pass
+    try:
+        await research_handler.shutdown()
+    except Exception as e:
+        logger.warning(f"Research shutdown error: {e}")
     try:
         from src.agent_tools.web_tools import shutdown_private_browser_sessions
         await shutdown_private_browser_sessions()
