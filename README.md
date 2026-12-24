@@ -345,6 +345,10 @@ Everything below is merged on `dev`. Upstream features are unchanged unless list
 - Visual mode for Markdown documents runs on ProseMirror. Undo and redo cover typing, toolbar actions, pasting and AI edits as separate steps, and survive switching tabs. Several selected paragraphs become one list or one code block, Tab in the last table cell adds a row, a table column keeps one alignment, and pasted content is reduced to what Markdown can hold instead of blocking the save. The Markdown is still written the same way, so untouched blocks keep their exact source. **Visual editor** in the same settings card switches back to the browser's own rich-text editing.
 - A document with bold, italic or code text at the end of a line, followed by another line in the same paragraph, can be edited visually. It used to block saving.
 
+**Chat: messages with images and attachments**
+- Sending an image no longer freezes the app while Theseus works out which tools the message needs. It now reads the words you typed, not the encoded image.
+- A follow-up sent with an image, such as "do that again", keeps the previous turn's tools like a text-only one. Text inside an attached document no longer counts as your request when a later message refers back to it.
+
 **Behaviour changes to know when switching from upstream**
 - On first start, calendar reminder notes the app made for you become the event's own reminder and the notes are deleted. A reminder note you edited by hand is kept as an ordinary note with its own due date.
 - Primary accent buttons (send, confirm, admin add) use CSS `contrast-color()` where supported, choosing black or white text automatically for higher legibility against the active theme accent.

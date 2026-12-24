@@ -21,7 +21,8 @@ from src.model_context import estimate_tokens, get_context_length
 from src.auth_helpers import effective_user
 from src.prompt_security import untrusted_context_message
 from src.prompt_footprint import log_prompt_footprint
-from src.attachment_refs import attachment_ref
+from src.attachment_refs import attachment_ref, persistable_message_content
+from src.message_text import REQUEST_TEXT_KEY
 from routes.prefs_routes import _load_for_user as load_prefs_for_user
 
 from fastapi import HTTPException
@@ -199,7 +200,11 @@ def _json_safe(value: Any) -> Any:
 def _last_user_message_for_trace(sess) -> str:
     for msg in reversed(getattr(sess, "history", []) or []):
         if getattr(msg, "role", None) == "user":
-            return str(getattr(msg, "content", "") or "").strip()
+            # The same text as the stored row: deleting a turn finds its trace
+            # records by comparing the two.
+            return persistable_message_content(
+                getattr(msg, "content", None) or "", getattr(msg, "metadata", None)
+            ).strip()
     return ""
 
 
@@ -887,8 +892,11 @@ def add_user_message(
     interaction_mode: str | None = None,
     auto_escalated: bool = False,
     context_notes: list | None = None,
+    request_text: str | None = None,
 ):
     """Add user message to session history and update session name.
+    ``request_text`` is what the user typed. It is recorded on turns with
+    attachments, whose content also holds file data the server added.
     Incognito messages must not mutate persistent session history, even in
     memory, because a later normal turn can persist the same session object."""
     if incognito:
@@ -896,6 +904,8 @@ def add_user_message(
     user_meta = {}
     if preprocessed.attachment_meta:
         user_meta["attachments"] = preprocessed.attachment_meta
+        if request_text is not None:
+            user_meta[REQUEST_TEXT_KEY] = strip_tui_local_context(request_text)
     if interaction_mode in {"chat", "agent", "research"}:
         user_meta["interaction_mode"] = interaction_mode
     if auto_escalated:
@@ -1304,6 +1314,7 @@ async def build_chat_context(
         user_meta = {}
         if preprocessed.attachment_meta:
             user_meta["attachments"] = preprocessed.attachment_meta
+            user_meta[REQUEST_TEXT_KEY] = strip_tui_local_context(message)
         if interaction_mode in {"chat", "agent", "research"}:
             user_meta["interaction_mode"] = interaction_mode
         if auto_escalated:
@@ -1320,6 +1331,7 @@ async def build_chat_context(
             interaction_mode=interaction_mode,
             auto_escalated=auto_escalated,
             context_notes=context_notes,
+            request_text=message,
         )
 
     # Fire events

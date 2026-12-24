@@ -17,6 +17,7 @@ from typing import Iterable, Mapping
 
 from src.action_intents import classify_tool_intent
 from src.tool_policy import ToolPolicy
+from src.message_text import content_text, request_text
 from src.text_scanning import has_prefixed_token_match
 
 
@@ -675,6 +676,18 @@ _MEDIA_REQUESTS = tuple(
 )
 
 
+# Starts once per run of non-space characters. Starting at every word boundary
+# instead makes the search quadratic on long runs such as base64.
+_MEDIA_FILE_NAME = re.compile(
+    r"(?<![^\s<>\"'])[^\w\s<>\"']*\w[^\s<>\"']*\.(?:pdf|png|jpe?g|webp|tiff?)\b", re.I,
+)
+
+
+def _names_media_file(text: str) -> bool:
+    """Whether the text names a PDF or image file."""
+    return bool(_MEDIA_FILE_NAME.search(text))
+
+
 def _damerau_distance(left: str, right: str) -> int:
     """Small unrestricted-enough edit metric for human trigger-word typos."""
     rows = [[0] * (len(right) + 1) for _ in range(len(left) + 1)]
@@ -1049,7 +1062,7 @@ def selected_tools_for_request(message: str) -> frozenset[str] | None:
     Full matching intentionally excludes compound instructions, sends, and
     mailbox-content requests. Account discovery needs only local metadata.
     """
-    message = _routing_email_scope(editor_request_instructions(message))
+    message = _routing_email_scope(editor_request_instructions(content_text(message)))
     raw_text = str(message or "").strip()
     if inline_text_transformation(raw_text):
         return frozenset()
@@ -1285,7 +1298,7 @@ def selected_tools_for_request(message: str) -> frozenset[str] | None:
         # repeated DOM searches where web_fetch can supply source text.
         return frozenset({"web_fetch"})
     if (
-        re.search(r"\b[^\s<>\"']+\.(?:pdf|png|jpe?g|webp|tiff?)\b", raw_text, re.I)
+        _names_media_file(raw_text)
         and re.search(r"\b(?:ocr|extract|inspect|read)\b", text, re.I)
         and re.search(r"\b(?:write|save|create)\b[^.!?\n]{0,100}\b(?:report|file|markdown|json|csv)\b", text, re.I)
         and re.search(r"\b(?:read|verify|check|inspect)\b[^.!?\n]{0,100}\b(?:saved|output|file|report|it)\b", text, re.I)
@@ -2745,7 +2758,7 @@ def _prior_visible_collection_ids(history: Iterable) -> tuple[str, list[str]]:
         role = row.get("role") if isinstance(row, dict) else getattr(row, "role", "")
         if role != "assistant":
             continue
-        content = row.get("content", "") if isinstance(row, dict) else getattr(row, "content", "")
+        content = request_text(row)
         text = str(content or "")
         for family, prefix in (("notes", "note"), ("documents", "document")):
             ids = re.findall(rf"\]\(#(?:{prefix})-([A-Za-z0-9_-]+)\)", text, re.I)
@@ -3081,6 +3094,7 @@ def required_read_operation_for_request(message: str, history: Iterable = ()) ->
     Do not invent identifiers, resolve relative dates, extract a read from a
     compound request, or turn a summary/search into an obligatory operation.
     """
+    message = content_text(message)
     normalized_text = _normalize_request_lead(message)
     text, maximum = _read_request_and_limit(message)
     rows = list(history)
@@ -3519,7 +3533,7 @@ def required_read_operation_for_request(message: str, history: Iterable = ()) ->
             role = row.get("role") if isinstance(row, dict) else getattr(row, "role", "")
             if role != "user":
                 continue
-            content = row.get("content", "") if isinstance(row, dict) else getattr(row, "content", "")
+            content = request_text(row)
             prior = required_read_operation_for_request(content, rows[:index])
             if prior is not None:
                 combined_maximum = prior.max_items
@@ -3551,7 +3565,7 @@ def required_read_operation_for_request(message: str, history: Iterable = ()) ->
                 role = row.get("role") if isinstance(row, dict) else getattr(row, "role", "")
                 if role != "user":
                     continue
-                content = row.get("content", "") if isinstance(row, dict) else getattr(row, "content", "")
+                content = request_text(row)
                 prior = required_read_operation_for_request(content, rows[:index])
                 if prior is not None and canonical_tool(prior.tool) == "manage_calendar":
                     inherited_maximum = prior.max_items
@@ -4052,7 +4066,7 @@ def required_read_operation_for_request(message: str, history: Iterable = ()) ->
                 for index in range(len(rows) - 1, -1, -1):
                     row = rows[index]
                     role = row.get("role") if isinstance(row, dict) else getattr(row, "role", "")
-                    content = row.get("content", "") if isinstance(row, dict) else getattr(row, "content", "")
+                    content = request_text(row)
                     if role != "user":
                         continue
                     prior = required_read_operation_for_request(content, rows[:index])
@@ -4071,7 +4085,7 @@ def required_read_operation_for_request(message: str, history: Iterable = ()) ->
         for index in range(len(rows) - 1, -1, -1):
             row = rows[index]
             role = row.get("role") if isinstance(row, dict) else getattr(row, "role", "")
-            content = row.get("content", "") if isinstance(row, dict) else getattr(row, "content", "")
+            content = request_text(row)
             if role == "user" and content != text:
                 text, inherited_maximum = _read_request_and_limit(content)
                 if maximum is None:
@@ -4602,7 +4616,7 @@ def _immediate_prior_user_subject_tokens(history: Iterable) -> frozenset[str]:
             seen_assistant = True
             continue
         if seen_assistant and role == "user":
-            content = row.get("content", "") if isinstance(row, dict) else getattr(row, "content", "")
+            content = request_text(row)
             return _subject_tokens(content)
     return frozenset()
 
@@ -4654,7 +4668,7 @@ def immediately_established_family(message: str, history: Iterable) -> str | Non
     for row in reversed(rows[:assistant_index]):
         role = row.get("role") if isinstance(row, dict) else getattr(row, "role", "")
         if role == "user":
-            prior_user_text = row.get("content", "") if isinstance(row, dict) else getattr(row, "content", "")
+            prior_user_text = request_text(row)
             break
     if not prior_user_text:
         return None
@@ -4857,9 +4871,7 @@ def corrected_browser_target(message: str, history: Iterable = ()) -> dict | Non
         role = row.get('role') if isinstance(row, dict) else getattr(row, 'role', '')
         if role != 'user':
             continue
-        content = row.get('content', '') if isinstance(row, dict) else getattr(row, 'content', '')
-        if not isinstance(content, str):
-            return None
+        content = request_text(row)
         turns += 1
         if turns > 4:
             break
@@ -4876,7 +4888,7 @@ def corrected_browser_target(message: str, history: Iterable = ()) -> dict | Non
 
 def requested_capabilities(message: str, history: Iterable = (), *, active_document=False, workspace=False, image_attachment=False) -> frozenset[str]:
     """Classify once; inherit a prior capability only for a referential follow-up."""
-    message = _routing_email_scope(editor_request_instructions(message))
+    message = _routing_email_scope(editor_request_instructions(content_text(message)))
     raw_text = str(message or "").strip()
     text = _normalize_request_lead(message)
     if lead := _CONVERSATIONAL_ACTION_LEAD.fullmatch(text):
@@ -5150,7 +5162,7 @@ def requested_capabilities(message: str, history: Iterable = (), *, active_docum
             if role != "user":
                 continue
             prior_user_turns += 1
-            prior_text = row.get("content", "") if isinstance(row, dict) else getattr(row, "content", "")
+            prior_text = request_text(row)
             prior_selected = selected_tools_for_request(prior_text)
             if prior_selected:
                 prior_families = frozenset().union(
@@ -5274,7 +5286,7 @@ def requested_capabilities(message: str, history: Iterable = (), *, active_docum
             role = row.get("role") if isinstance(row, dict) else getattr(row, "role", "")
             if role != "user":
                 continue
-            content = row.get("content", "") if isinstance(row, dict) else getattr(row, "content", "")
+            content = request_text(row)
             inherited = requested_capabilities(content, history[:index])
             if inherited == frozenset({"calendar"}):
                 return inherited
@@ -6049,7 +6061,7 @@ def requested_capabilities(message: str, history: Iterable = (), *, active_docum
         for index in range(len(history) - 1, -1, -1):
             row = history[index]
             role = row.get("role") if isinstance(row, dict) else getattr(row, "role", "")
-            content = row.get("content", "") if isinstance(row, dict) else getattr(row, "content", "")
+            content = request_text(row)
             if role == "user" and content != text:
                 inherited = requested_capabilities(content, history[:index])
                 if inherited and "unknown" not in inherited:
@@ -6382,7 +6394,7 @@ def requested_capabilities(message: str, history: Iterable = (), *, active_docum
             for index in range(len(rows) - 1, -1, -1):
                 row = rows[index]
                 role = row.get("role") if isinstance(row, dict) else getattr(row, "role", "")
-                content = row.get("content", "") if isinstance(row, dict) else getattr(row, "content", "")
+                content = request_text(row)
                 if role == "user" and content != message:
                     families.update(requested_capabilities(content, rows[:index]))
                     break
@@ -6391,7 +6403,7 @@ def requested_capabilities(message: str, history: Iterable = (), *, active_docum
         for index in range(len(rows) - 1, -1, -1):
             row = rows[index]
             role = row.get("role") if isinstance(row, dict) else getattr(row, "role", "")
-            content = row.get("content", "") if isinstance(row, dict) else getattr(row, "content", "")
+            content = request_text(row)
             if role != "user" or content == message:
                 continue
             inherited = set(requested_capabilities(content, rows[:index]))

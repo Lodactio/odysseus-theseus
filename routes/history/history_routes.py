@@ -12,6 +12,7 @@ from fastapi import APIRouter, Request, HTTPException, Depends
 from core.models import ChatMessage
 from core.database import SessionLocal, ChatMessage as DbChatMessage, Session as DbSession
 from src.auth_helpers import effective_user, require_chat_api_token_scope
+from src.message_text import REQUEST_TEXT_KEY
 from src.topic_analyzer import analyze_topics
 from src.upload_handler import reserve_message_upload_references
 from src.tool_approval_scopes import sanitize_client_message_metadata
@@ -596,6 +597,8 @@ def setup_history_routes(session_manager, upload_handler=None) -> APIRouter:
                     try: meta = json.loads(db_msg.meta_data)
                     except (json.JSONDecodeError, ValueError): pass
                 meta['edited'] = True
+                # The text typed originally no longer describes this message.
+                meta.pop(REQUEST_TEXT_KEY, None)
                 db_msg.meta_data = json.dumps(meta)
 
                 # Update in-memory history by matching _db_id
@@ -605,9 +608,11 @@ def setup_history_routes(session_manager, upload_handler=None) -> APIRouter:
                         if isinstance(hmsg, ChatMessage):
                             hmsg.content = content
                             hmsg.metadata['edited'] = True
+                            hmsg.metadata.pop(REQUEST_TEXT_KEY, None)
                         elif isinstance(hmsg, dict):
                             hmsg['content'] = content
                             hmsg['metadata']['edited'] = True
+                            hmsg['metadata'].pop(REQUEST_TEXT_KEY, None)
                         break
 
                 db.commit()

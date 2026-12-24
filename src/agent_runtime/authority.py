@@ -19,6 +19,7 @@ from src.agent_runtime.resources import (
     BrowserSessionResource, BrowserPageResource,
     backend_from_dict, intersect_roots, seal_owned_scopes,
 )
+from src.message_text import content_text, request_text as message_request_text
 from src.tool_policy import ToolPolicy, build_effective_tool_policy
 from src.turn_contract import (
     FAMILY_TOOLS, canonical_tool, requested_capabilities,
@@ -402,7 +403,10 @@ def interpret_request(request_text, *, history=(), workspace=None, active_docume
                 metadata = {}
         if (get("role") == "user" and isinstance(metadata, dict)
                 and metadata.get("trusted") is not False and not metadata.get("tool_gate_untrusted")):
-            trusted_history.append({"role": "user", "content": get("content", "")})
+            content = content_text(get("content"))
+            if content != request_text:
+                content = message_request_text(row)
+            trusted_history.append({"role": "user", "content": content})
     families = requested_capabilities(request_text, trusted_history,
         active_document=active_document, workspace=bool(workspace), image_attachment=image_attachment)
     selected = selected_tools_for_request(request_text)

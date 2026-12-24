@@ -6,6 +6,8 @@ Used by /api/conversations/topics and /api/memory/extract fallback.
 import re
 from typing import Dict, Any, List
 
+from src.message_text import content_text
+
 TOPIC_KEYWORDS: Dict[str, List[str]] = {
     "Technology": ["ai", "machine learning", "python", "code", "programming", "computer", "software", "hardware", "algorithm"],
     "Science": ["science", "physics", "chemistry", "biology", "math", "mathematics", "research", "experiment"],
@@ -58,11 +60,13 @@ def analyze_topics(session_manager, owner: str = None) -> Dict[str, Any]:
             history = session_data.get("history", [])
 
         for msg in history:
-            content_raw = msg.get("content") if isinstance(msg, dict) else getattr(msg, "content", None)
+            content_raw = content_text(
+                msg.get("content") if isinstance(msg, dict) else getattr(msg, "content", None)
+            )
             if not content_raw:
                 continue
 
-            content = str(content_raw).lower()
+            content = content_raw.lower()
             role = msg.get("role") if isinstance(msg, dict) else getattr(msg, "role", "")
             session_name = session_data.get("name", f"Session {session_id[:6]}")
 
@@ -70,7 +74,7 @@ def analyze_topics(session_manager, owner: str = None) -> Dict[str, Any]:
                 for kw in keywords:
                     if re.search(rf"\b{re.escape(kw)}\b", content):
                         topic_counts[topic] += 1
-                        sentences = re.split(r'[.!?]', str(content_raw))
+                        sentences = re.split(r'[.!?]', content_raw)
                         for sentence in sentences:
                             if re.search(rf"\b{re.escape(kw)}\b", sentence.lower()):
                                 topic_matches[topic].append({
