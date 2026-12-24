@@ -1,8 +1,13 @@
-"""Foreground activity gate for background work.
+"""Optional pause of background work while someone uses Theseus.
 
-Background tasks are allowed to run only after normal UI/API traffic has
-settled. This keeps scheduled jobs and email pollers from competing with the
-user opening Odysseus, Cookbook, email, documents, notes, or other panels.
+Off by default: background work runs while the app is in use, and only a chat
+that needs the same local model server goes ahead of it (src/model_workload.py).
+
+With the ``pause_background_while_active`` setting on, background tasks run
+only after normal UI/API traffic has settled, and a running one is stopped and
+pushed back when someone opens the app. ``BACKGROUND_TASK_FOREGROUND_GATE``
+overrides the setting when it is set; the other ``BACKGROUND_TASK_*`` variables
+tune the pause.
 """
 
 from __future__ import annotations
@@ -21,8 +26,17 @@ _COND: asyncio.Condition | None = None
 _COND_LOOP: asyncio.AbstractEventLoop | None = None
 
 
-def _enabled() -> bool:
-    return os.getenv("BACKGROUND_TASK_FOREGROUND_GATE", "true").lower() not in FALSY_VALUES
+PAUSE_SETTING = "pause_background_while_active"
+
+
+def pause_enabled() -> bool:
+    """Whether background work pauses while Theseus is in use."""
+    override = os.getenv("BACKGROUND_TASK_FOREGROUND_GATE", "").strip().lower()
+    if override:
+        return override not in FALSY_VALUES
+    from src.settings import get_setting
+
+    return get_setting(PAUSE_SETTING, False) is True
 
 
 def _quiet_seconds() -> float:
@@ -84,7 +98,7 @@ async def maybe_stop_background_tasks_for_heartbeat(stop_background) -> bool:
     ``stop_background`` is injected by the application boundary so this policy
     remains independently testable without importing the full FastAPI app.
     """
-    if not _enabled():
+    if not pause_enabled():
         return False
 
     await stop_background(reason="browser heartbeat")
@@ -92,7 +106,7 @@ async def maybe_stop_background_tasks_for_heartbeat(stop_background) -> bool:
 
 
 def should_track_interactive_request(path: str, method: str = "GET") -> bool:
-    if not _enabled():
+    if not pause_enabled():
         return False
     if (method or "").upper() == "OPTIONS":
         return False
@@ -106,7 +120,7 @@ def should_track_interactive_request(path: str, method: str = "GET") -> bool:
 async def mark_browser_activity() -> None:
     """Record that an authenticated browser tab is visibly using Odysseus."""
     global _LAST_BROWSER_ACTIVITY
-    if not _enabled():
+    if not pause_enabled():
         return
     cond = _condition()
     async with cond:
@@ -129,7 +143,7 @@ def has_foreground_activity(now: float | None = None) -> bool:
     initial page load: the heartbeat may not have landed yet, but the user is
     already waiting on real UI requests.
     """
-    if not _enabled():
+    if not pause_enabled():
         return False
     t = now if now is not None else time.monotonic()
     if _ACTIVE_REQUESTS > 0:
@@ -165,7 +179,7 @@ def _has_active_chat_stream() -> bool:
 @asynccontextmanager
 async def track_interactive_request(path: str = "", method: str = ""):
     global _ACTIVE_REQUESTS, _LAST_ACTIVITY
-    if not _enabled():
+    if not pause_enabled():
         yield
         return
 
@@ -189,7 +203,7 @@ async def wait_for_interactive_quiet(label: str = "") -> bool:
     Returns True if the caller had to wait at all. The label is intentionally
     only for future logging/debugging so callers can keep their code simple.
     """
-    if not _enabled():
+    if not pause_enabled():
         return False
 
     quiet = _quiet_seconds()
@@ -199,6 +213,8 @@ async def wait_for_interactive_quiet(label: str = "") -> bool:
     waited = False
 
     while True:
+        if not pause_enabled():
+            return waited  # turned off while waiting
         async with cond:
             now = time.monotonic()
             quiet_remaining = quiet - (now - _LAST_ACTIVITY)

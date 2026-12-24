@@ -129,14 +129,14 @@ async def test_scheduled_email_summary_uses_background_fallback_chain(monkeypatc
 
 
 @pytest.mark.asyncio
-async def test_scheduled_local_summary_is_preempted_by_foreground_call(monkeypatch):
+async def test_scheduled_local_summary_gives_way_to_foreground_call_and_completes(monkeypatch):
     import routes.email_helpers as email_helpers
     import src.llm_core as llm_core
     import src.task_endpoint as task_endpoint
 
     local_url = "http://127.0.0.1:11434/v1/chat/completions"
     background_started = asyncio.Event()
-    never_release = asyncio.Event()
+    release = asyncio.Event()
     observed_workloads = []
 
     monkeypatch.setenv("ODYSSEUS_LOCAL_MODEL_GATE", "true")
@@ -144,6 +144,8 @@ async def test_scheduled_local_summary_is_preempted_by_foreground_call(monkeypat
     monkeypatch.setattr(llm_core, "_LOCAL_MODEL_LOCKS", {})
     monkeypatch.setattr(llm_core, "_LOCAL_MODEL_CURRENT", {})
     monkeypatch.setattr(llm_core, "_LOCAL_MODEL_WAITING_FOREGROUND", {})
+    monkeypatch.setattr(llm_core, "_LOCAL_MODEL_LAST_FOREGROUND", {})
+    monkeypatch.setattr(llm_core, "idle_seconds", lambda: 0.0)
     monkeypatch.setattr(
         task_endpoint,
         "resolve_task_candidates",
@@ -157,10 +159,13 @@ async def test_scheduled_local_summary_is_preempted_by_foreground_call(monkeypat
         assert messages
         workload = kwargs.get("workload")
         observed_workloads.append(workload)
-        async with llm_core._local_model_slot(url, model, workload=workload):
+
+        async def reply():
             background_started.set()
-            await never_release.wait()
-        return "unreachable"
+            await release.wait()
+            return "the summary"
+
+        return await llm_core._run_model_call(url, model, workload, reply)
 
     monkeypatch.setattr(task_endpoint, "wait_for_interactive_quiet", fake_wait_for_interactive_quiet)
     monkeypatch.setattr(llm_core, "llm_call_async", gated_llm_call)
@@ -186,9 +191,10 @@ async def test_scheduled_local_summary_is_preempted_by_foreground_call(monkeypat
                 return True
 
         foreground_task = asyncio.create_task(run_foreground())
-        with pytest.raises(asyncio.CancelledError):
-            await asyncio.wait_for(background_task, timeout=1)
         assert await asyncio.wait_for(foreground_task, timeout=1) is True
+        assert not background_task.done()
+        release.set()
+        assert "the summary" in str(await asyncio.wait_for(background_task, timeout=5))
         assert observed_workloads == ["background"]
     finally:
         for task in (background_task, foreground_task):
