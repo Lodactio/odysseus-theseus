@@ -41,6 +41,7 @@ from src.email_content_sanitizer import sanitize_text_for_model
 from src.email_imap import MailDeliveryUnknown
 from src.email_mime import build_outbound as _mime_build_outbound
 from src.email_mime import clean_header_value as _mime_clean_header_value
+from src.email_mime import envelope_recipients as _mime_envelope_recipients
 from src.email_mime import message_id_for as _mime_message_id_for
 from .email_triage import (
     COMBINED_SETTING as TRIAGE_COMBINED_SETTING,
@@ -1778,11 +1779,7 @@ def _scheduled_poll_once() -> dict:
                     outer["In-Reply-To"] = r[6]
                 if r[7]:
                     outer["References"] = r[7]
-                recipients = [a.strip() for a in (r[1] or "").split(",") if a.strip()]
-                if r[2]:
-                    recipients.extend([a.strip() for a in r[2].split(",") if a.strip()])
-                if r[3]:
-                    recipients.extend([a.strip() for a in r[3].split(",") if a.strip()])
+                recipients = _mime_envelope_recipients(r[1], r[2], r[3])
 
                 message = outer.as_string()
                 if not account_generation_is_current(row_owner, generation):
