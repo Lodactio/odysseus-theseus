@@ -20,6 +20,9 @@ let sortOrder = 'newest';
 let selectMode = false;
 let selectedIds = new Set();
 let memoriesLoading = false;
+let memoriesFailed = false;
+// Set while the list shows what tidying put away and what edits replaced.
+let pastMemories = null;
 let activeMemoryModalMode = 'memory';
 
 
@@ -212,6 +215,10 @@ async function syncToggles() {
     v => (v === 0 ? 'No skills injected' : `Max injected skills: ${v}`));
   await syncPrefNumber('memory-recall-input', 'memory_recall_count', 5,
     v => (v === 0 ? 'No memories recalled' : `Memories per message: ${v}`));
+  await syncPrefNumber('memory-history-keep-input', 'memory_history_keep', 0,
+    v => (v === 0 ? 'All history kept' : `Past memories kept: ${v}`));
+  await syncPrefNumber('memory-history-days-input', 'memory_history_days', 0,
+    v => (v === 0 ? 'History kept without a time limit' : `History kept for ${v} ${v === 1 ? 'day' : 'days'}`));
 
   // Reflect the header toggle into the sidebar dim + modal body opacity.
   const headerToggle = document.getElementById('memory-enabled-header-toggle');
@@ -302,6 +309,7 @@ function _resetMemoryDeepLinkFilters() {
 // intentional here.
 export async function openMemory(memoryId, attempt = 0) {
   _resetMemoryDeepLinkFilters();
+  if (pastMemories) showPastMemories(null);
   await openMemoryModal('browse');
   if (renderMemoryList) renderMemoryList();
   const wanted = _decodeMemoryAnchorId(memoryId);
@@ -481,6 +489,7 @@ async function syncPrefToggle(elementId, prefKey, onMsg, offMsg, dimBelow = true
 export async function loadMemories() {
   _ensureNewMemoryCategorySelect();
   memoriesLoading = true;
+  memoriesFailed = false;
   renderMemoryList();
   updateMemoryCount();
   try {
@@ -490,6 +499,7 @@ export async function loadMemories() {
       console.error('Memory fetch failed with status:', response.status);
       memories = [];
       memoriesLoading = false;
+      memoriesFailed = true;
       buildCategoryChips();
       renderMemoryList();
       updateMemoryCount();
@@ -515,6 +525,7 @@ export async function loadMemories() {
     console.error('Failed to load memories:', error);
     memories = [];
     memoriesLoading = false;
+    memoriesFailed = true;
     buildCategoryChips();
     renderMemoryList();
     updateMemoryCount();
@@ -789,12 +800,124 @@ function getFilteredMemories() {
   return filtered;
 }
 
+// ---- Bringing back ----
+
+async function togglePastMemories() {
+  if (pastMemories) {
+    showPastMemories(null);
+    return;
+  }
+  if (selectMode) exitSelectMode();
+  try {
+    showPastMemories(await fetchPastMemories());
+  } catch (e) {
+    console.error('Failed to load past memories:', e);
+    showError('Failed to load past memories');
+  }
+}
+
+async function fetchPastMemories() {
+  const res = await fetch(`${window.location.origin}/api/memory/past`);
+  if (!res.ok) throw new Error(`status ${res.status}`);
+  return (await res.json()).past;
+}
+
+function showPastMemories(past) {
+  pastMemories = past;
+  const button = document.getElementById('memory-past-btn');
+  if (button) {
+    button.classList.toggle('active', !!past);
+    button.setAttribute('aria-pressed', String(!!past));
+  }
+  ['memory-tidy-btn', 'memory-sort-btn'].forEach(id => {
+    const control = document.getElementById(id);
+    if (control) control.disabled = !!past;
+  });
+  const chips = document.getElementById('memory-category-filters');
+  if (chips) chips.style.display = past ? 'none' : '';
+  renderMemoryList();
+}
+
+async function bringBackMemory(entry, button) {
+  button.disabled = true;
+  const body = new FormData();
+  if (entry.revision) body.append('revision', entry.revision);
+  try {
+    const res = await fetch(`${window.location.origin}/api/memory/${encodeURIComponent(entry.id)}/bring-back`, {
+      method: 'POST', body,
+    });
+    if (!res.ok) throw new Error(`status ${res.status}`);
+    const past = await fetchPastMemories();
+    if (pastMemories) pastMemories = past;
+    await loadMemories();
+    showToast('Memory brought back');
+  } catch (e) {
+    console.error('Failed to bring back memory:', e);
+    button.disabled = false;
+    showError('Failed to bring back memory');
+  }
+}
+
+function renderPastMemories(memoryList) {
+  const selectBtn = document.getElementById('memory-select-btn');
+  if (selectBtn) selectBtn.disabled = true;
+  const wanted = (document.getElementById('memory-search')?.value || '').trim().toLowerCase();
+  const shown = pastMemories.filter(entry => entry.text.toLowerCase().includes(wanted));
+  if (!shown.length) {
+    const empty = document.createElement('div');
+    empty.className = 'memory-empty';
+    empty.textContent = wanted ? 'No matches.' : 'Nothing was tidied away or edited.';
+    memoryList.appendChild(empty);
+    return;
+  }
+  shown.forEach(entry => {
+    const item = document.createElement('div');
+    item.className = 'memory-item';
+
+    const content = document.createElement('div');
+    content.className = 'memory-item-content';
+    const text = document.createElement('span');
+    text.className = 'memory-item-text';
+    text.textContent = entry.text;
+    const meta = document.createElement('div');
+    meta.className = 'memory-item-meta';
+    const category = document.createElement('span');
+    category.className = `memory-cat-badge memory-cat-${entry.category}`;
+    category.textContent = entry.category;
+    const when = document.createElement('span');
+    when.className = 'memory-item-time';
+    when.textContent = `${entry.revision ? 'changed' : 'tidied away'} ${relativeTime(entry.ended_at)}`;
+    when.title = new Date(entry.ended_at * 1000).toLocaleString();
+    meta.append(category, when);
+    if (entry.revision && entry.current_text !== entry.text) {
+      const now = document.createElement('span');
+      now.className = 'memory-item-time';
+      now.textContent = `now: ${entry.current_text}`;
+      meta.appendChild(now);
+    }
+    content.append(text, meta);
+
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'memory-toolbar-btn memory-bring-back-btn';
+    button.textContent = 'Bring back';
+    button.addEventListener('click', () => bringBackMemory(entry, button));
+    item.append(content, button);
+    memoryList.appendChild(item);
+  });
+}
+
 // ---- Render ----
 
 export function renderMemoryList() {
   const memoryList = document.getElementById('memory-list');
   if (!memoryList) {
     console.error('Memory list element not found');
+    return;
+  }
+  if (pastMemories) {
+    memoryList.replaceChildren();
+    renderPastMemories(memoryList);
     return;
   }
 
@@ -809,6 +932,10 @@ export function renderMemoryList() {
       const row = spinnerModule.createLoadingRow('Loading memories...', 14);
       row.classList.add('memory-empty');
       memoryList.replaceChildren(row);
+      return;
+    }
+    if (memoriesFailed) {
+      memoryList.innerHTML = `<div class="memory-empty">Memories could not be loaded.</div>`;
       return;
     }
     const searchTerm = document.getElementById('memory-search')?.value?.trim() || '';
@@ -1601,6 +1728,8 @@ document.addEventListener('DOMContentLoaded', () => {
 
   const tidyBtn = document.getElementById('memory-tidy-btn');
   if (tidyBtn) tidyBtn.addEventListener('click', tidyMemories);
+
+  document.getElementById('memory-past-btn')?.addEventListener('click', togglePastMemories);
 
   const selectBtn = document.getElementById('memory-select-btn');
   if (selectBtn) selectBtn.addEventListener('click', () => {

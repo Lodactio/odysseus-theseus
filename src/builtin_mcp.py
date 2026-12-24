@@ -171,7 +171,7 @@ _VECTOR_ENV = (
 _MODEL_ENV = ("DATABASE_URL", "LLM_HOST", "LLM_HOSTS", "LLM_CA_BUNDLE")
 _BUILTIN_SERVICE_ENV = {
     "rag": _VECTOR_ENV,
-    "memory": _VECTOR_ENV + ("ODYSSEUS_MCP_MEMORY_OWNER", "ODYSSEUS_MEMORY_OWNER"),
+    "memory": ("DATABASE_URL", "ODYSSEUS_MCP_MEMORY_OWNER", "ODYSSEUS_MEMORY_OWNER"),
     "image_gen": _MODEL_ENV + ("IMAGE_BLOCK_PRIVATE_IPS", "MODELENDPOINT_BLOCK_PRIVATE_IPS"),
 }
 
@@ -213,7 +213,7 @@ def builtin_python_env(base_dir: str, *, server_id: str | None = None) -> dict[s
                 env[key] = os.environ[key]
         # Chroma and model-cache downloads use operator-owned service settings.
         # The embedding HTTP transport itself still pins destinations directly.
-        if server_id in {"rag", "memory"}:
+        if server_id == "rag":
             env.update(operator_proxy_env())
     return env
 

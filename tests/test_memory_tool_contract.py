@@ -3,27 +3,18 @@
 import pytest
 
 import mcp_servers.memory_server as memory_server
-
-
-class _MemoryManager:
-    def __init__(self, entries):
-        self.entries = entries
-
-    def load_all(self):
-        return list(self.entries)
-
-    def get_relevant_memories(self, query, memories, threshold=0.05, max_items=20):
-        return [m for m in memories if query.lower() in m["text"].lower()][:max_items]
+from tests.helpers.memory_store import install_memory_store
 
 
 @pytest.fixture
-def memory_state(monkeypatch):
-    entries = [
-        {"id": "coffee_roaster-01", "owner": "maya", "category": "fact", "text": "Harbor Guji arrives Friday."},
-        {"id": "other-owner-01", "owner": "other", "category": "fact", "text": "Private other-owner memory."},
-    ]
-    monkeypatch.setattr(memory_server, "_memory_manager", _MemoryManager(entries))
-    monkeypatch.setattr(memory_server, "_memory_vector", None)
+def memory_state(tmp_path, monkeypatch):
+    store = install_memory_store(tmp_path / "store", monkeypatch, users=("maya", "other"))
+    for memory_id, owner, text in (
+        ("coffee_roaster-01", "maya", "Harbor Guji arrives Friday."),
+        ("other-owner-01", "other", "Private other-owner memory."),
+    ):
+        store.memories.add_many([{"id": memory_id, "text": text}], owner=owner)
+    monkeypatch.setattr(memory_server, "_memory_manager", store.memories)
     monkeypatch.setattr(memory_server, "_initialized", True)
     monkeypatch.setenv("ODYSSEUS_MCP_MEMORY_OWNER", "maya")
 

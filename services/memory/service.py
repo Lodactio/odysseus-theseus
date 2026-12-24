@@ -3,12 +3,9 @@
 
 from dataclasses import dataclass, field
 from typing import List, Optional, Dict, Any
-import os
 
 from .memory import MemoryManager
-from .memory_vector import MemoryVectorStore
 from src.memory_provider import MemoryRecord, NativeMemoryProvider
-from src.constants import DATA_DIR
 
 
 _DEFAULT_RECALL_TOP_K = 5
@@ -43,15 +40,9 @@ class MemoryService:
         results = await service.recall("preferences")
     """
 
-    def __init__(self, data_dir: str = DATA_DIR):
-        self.manager = MemoryManager(data_dir)
-        self.vector_store = MemoryVectorStore(data_dir) if os.path.exists(
-            os.path.join(data_dir, "memory_vectors")
-        ) else None
-        self.provider = NativeMemoryProvider(self.manager, self.vector_store)
-
-    def _sync_provider(self) -> None:
-        self.provider.memory_vector = self.vector_store
+    def __init__(self, manager: Optional[MemoryManager] = None):
+        self.manager = manager or MemoryManager()
+        self.provider = NativeMemoryProvider(self.manager)
 
     @staticmethod
     def _to_memory(entry: Dict[str, Any], metadata: Optional[Dict[str, Any]] = None) -> Memory:
@@ -87,7 +78,6 @@ class MemoryService:
         Returns:
             Created Memory object
         """
-        self._sync_provider()
         record = await self.provider.remember(text, session_id=session_id)
         return self._record_to_memory(record)
 
@@ -102,7 +92,6 @@ class MemoryService:
         Returns:
             MemorySearchResult with matching memories
         """
-        self._sync_provider()
         results = await self.provider.recall(query, top_k=top_k)
         memories = [
             self._record_to_memory(hit.memory, metadata={"score": hit.score})
@@ -114,17 +103,9 @@ class MemoryService:
 
     def get_all(self, limit: int = _DEFAULT_LIST_LIMIT) -> List[Memory]:
         """Get all memories."""
-        records = self.manager.load_all()[:limit]
+        records = self.manager.load()[:limit]
         return [self._to_memory(m) for m in records]
 
     def delete(self, memory_id: str) -> bool:
         """Delete a memory by ID."""
-        memories = self.manager.load_all()
-        remaining = [m for m in memories if m.get("id") != memory_id]
-        if len(remaining) == len(memories):
-            return False
-
-        self.manager.save(remaining)
-        if self.vector_store and self.vector_store.healthy:
-            self.vector_store.remove(memory_id)
-        return True
+        return self.manager.delete(memory_id) is not None

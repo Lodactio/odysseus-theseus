@@ -10,7 +10,7 @@ reach while an account is deleted. Three cases:
 - Never reached by this process (an install without ChromaDB, or one whose
   ChromaDB is stopped): a library purge is recorded in ``PENDING_FILE``, and
   ``VectorRAG`` applies it before it serves or accepts any passage. The memory
-  index needs no record: startup removes every entry whose memory is gone.
+  index needs no record: it is compared with the store when it is reachable.
 """
 from __future__ import annotations
 
@@ -172,40 +172,22 @@ def _apply_pending(client) -> int:
 
 # ---- Memory vectors ----
 
-def delete_memory_vectors(memory_ids: Iterable[str]) -> None:
-    """Remove the given memories from every memory collection."""
+def delete_memory_vectors(memory_ids: Iterable[str], account_id: str = "") -> None:
+    """Remove these memories, and all others of the account, from every memory collection."""
     from src.chroma_client import get_client_for_deletion
     from src.memory_vector import MemoryVectorStore
 
     ids = [i for i in memory_ids if isinstance(i, str) and i]
-    if not ids:
+    if not ids and not account_id:
         return
     client = get_client_for_deletion()
     if client is None:
-        logger.warning("Memory index not reachable; startup will remove the stale entries")
+        logger.warning("Memory index not reachable; its next comparison will remove the stale entries")
         return
     for collection in collections_of(client, MemoryVectorStore.COLLECTION_NAME):
+        # Before the memories moved to the database, an entry's key was the memory's ID.
         _delete_ids(collection, ids)
-
-
-def remove_orphaned_memory_vectors(load_memories) -> int:
-    """Delete memory vectors whose memory no longer exists.
-
-    ``load_memories`` returns the authoritative entries and must raise when it
-    cannot read them. It is called after the index is listed: memories are
-    stored before they are indexed, so a new one is never taken for an orphan.
-    """
-    from src.chroma_client import get_chroma_client
-    from src.memory_vector import MemoryVectorStore
-
-    listed = [
-        (collection, collection.get(include=[]).get("ids") or [])
-        for collection in collections_of(get_chroma_client(), MemoryVectorStore.COLLECTION_NAME)
-    ]
-    known = {entry.get("id") for entry in load_memories()}
-    orphans: Set[str] = set()
-    for collection, ids in listed:
-        stale = [i for i in ids if i not in known]
-        _delete_ids(collection, stale)
-        orphans.update(stale)
-    return len(orphans)
+        for start in range(0, len(ids), _BATCH):
+            collection.delete(where={"item_id": {"$in": ids[start:start + _BATCH]}})
+        if account_id:
+            collection.delete(where={"account_id": account_id})

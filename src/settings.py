@@ -362,6 +362,14 @@ DEFAULT_SETTINGS = {
     # Memories recalled into one chat turn. A user's Memory-panel preference
     # overrides this server default (src/chat_processor.memory_recall_count).
     "memory_recall_count": MEMORY_RECALL_COUNT,
+    # Earlier versions of memories, and memories put away by tidying, kept for
+    # each account, and for how many days. 0 keeps everything. A user's
+    # Memory-panel preference overrides these (src/memory.py).
+    "memory_history_keep": 0,
+    "memory_history_days": 0,
+    # Hours between full comparisons of the memory search index with the
+    # memories. Edits reach it at once; this catches what went wrong otherwise.
+    "memory_index_compare_hours": 24,
     # Times the agent is told to finish a promised file it has not written.
     "agent_artifact_completion_nudges": 3,
     # Reply size when nothing else sets one and the model doesn't report its

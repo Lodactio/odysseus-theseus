@@ -87,7 +87,6 @@ def test_audit_session_fallback_uses_resolver_without_manual_default(monkeypatch
     import src.task_endpoint as task_endpoint
 
     memory_manager = MagicMock()
-    memory_vector = MagicMock()
     session_headers = {"Authorization": "Bearer session"}
     session_manager = MagicMock()
     session_manager.get_session.return_value = SimpleNamespace(
@@ -96,7 +95,7 @@ def test_audit_session_fallback_uses_resolver_without_manual_default(monkeypatch
         model="session-model",
         headers=session_headers,
     )
-    router = mr.setup_memory_routes(memory_manager, session_manager, memory_vector)
+    router = mr.setup_memory_routes(memory_manager, session_manager)
     audit_route = _route(router, "/api/memory/audit", "POST")
 
     resolver_calls = []
@@ -113,8 +112,8 @@ def test_audit_session_fallback_uses_resolver_without_manual_default(monkeypatch
             return fallback_url, fallback_model, fallback_headers
         return None, None, {}
 
-    async def fake_audit_memories(memory_manager_arg, memory_vector_arg, endpoint_url, model, headers, owner=None):
-        audit_calls.append((memory_manager_arg, memory_vector_arg, endpoint_url, model, headers, owner))
+    async def fake_audit_memories(memory_manager_arg, endpoint_url, model, headers, owner=None):
+        audit_calls.append((memory_manager_arg, endpoint_url, model, headers, owner))
         return {"before": 2, "after": 1}
 
     fake_model_routes = types.ModuleType("routes.model_routes")
@@ -145,7 +144,6 @@ def test_audit_session_fallback_uses_resolver_without_manual_default(monkeypatch
     )]
     assert audit_calls == [(
         memory_manager,
-        memory_vector,
         "http://session.example/v1/chat/completions",
         "session-model",
         session_headers,
@@ -159,12 +157,7 @@ def test_add_memory_rejects_other_users_session(monkeypatch):
     _allow_memory_management(monkeypatch)
     memory_manager = MagicMock()
     session_manager = MagicMock()
-    memory_vector = MagicMock(healthy=True)
-    router = mr.setup_memory_routes(
-        memory_manager=memory_manager,
-        session_manager=session_manager,
-        memory_vector=memory_vector,
-    )
+    router = mr.setup_memory_routes(memory_manager, session_manager)
     add_memory = _route(router, "/api/memory/add", "POST")
 
     memory_manager.load.return_value = []
@@ -187,9 +180,7 @@ def test_add_memory_rejects_other_users_session(monkeypatch):
     assert exc.value.status_code == 404
     assert exc.value.detail == "Session not found"
     session_manager.get_session.assert_called_once_with("bob-session")
-    memory_manager.add_entry.assert_not_called()
-    memory_manager.save.assert_not_called()
-    memory_vector.add.assert_not_called()
+    memory_manager.add.assert_not_called()
 
 
 def test_timeline_does_not_expose_other_users_session_name():

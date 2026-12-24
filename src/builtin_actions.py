@@ -68,7 +68,6 @@ _TRANSLATE_BODY_MAX_CHARS = 16000
 _TRANSLATE_TEMPERATURE = 0.2
 # Calendar event classification: memory context, horizon and LLM call.
 _MEMORY_CONTEXT_MAX_LINES = 40
-_MEMORY_CONTEXT_QUERY_LIMIT = 60
 _CALENDAR_CLASSIFY_HORIZON_DAYS = 30
 _CALENDAR_CLASSIFY_TEMPERATURE = 0.1
 _CALENDAR_CLASSIFY_MAX_TOKENS = 16384
@@ -678,33 +677,24 @@ async def action_consolidate_memory(owner: str, **kwargs) -> Tuple[str, bool]:
     try:
         import re
         from difflib import SequenceMatcher
-        from src.constants import DATA_DIR
         from src.llm_core import llm_call_async_with_fallback
-        from src.memory import MemoryManager
+        from src.memory import MemoriesChanged, MemoryManager
         from src.memory_action_prompts import parse_tidy, tidy_messages
 
-        manager = MemoryManager(DATA_DIR)
-        original = manager.load_all_for_update()
-        all_memories = original
-
-        _owner_clean = (owner or "").strip()
+        manager = MemoryManager()
         text_limit = _MEMORY_TIDY_TEXT_LIMIT_CHARS
 
-        def _memory_owner(mem: dict) -> str:
-            return (mem.get("owner") or "").strip()
-
-        # Built-in housekeeping can run without an owner. In that case scan all
-        # memories, but keep every AI prompt/apply step owner-local.
-        if _owner_clean:
-            memory_groups = {
-                _owner_clean: [m for m in all_memories if _memory_owner(m) == _owner_clean]
-            }
-        else:
-            memory_groups = {}
-            for mem in all_memories:
-                memory_groups.setdefault(_memory_owner(mem), []).append(mem)
-
-        memory_groups = {group_owner: group for group_owner, group in memory_groups.items() if group}
+        # Built-in housekeeping can run without an owner. In that case tidy
+        # everyone's, each apart.
+        name = (owner or "").strip()
+        accounts = [(name, name)] if name else manager.accounts_with_memories()
+        memory_groups = []
+        for group_owner, scope in accounts:
+            loaded = manager.load(scope)
+            # A memory that a person brought back is left alone.
+            tidyable = [m for m in loaded if not m.get("keep")]
+            if tidyable:
+                memory_groups.append((group_owner, scope, loaded, tidyable))
         if not memory_groups:
             raise TaskNoop("no memories to consolidate")
 
@@ -746,37 +736,33 @@ async def action_consolidate_memory(owner: str, **kwargs) -> Tuple[str, bool]:
                 return True
             return SequenceMatcher(None, a_text, b_text).ratio() >= _MEMORY_DUP_SIMILARITY
 
-        def _dedupe_group(group_memories: list) -> tuple[list, int]:
-            kept = []
-            removed = 0
-            for mem in group_memories:
+        def _example(mem: dict) -> None:
+            if len(removed_examples) < _MAX_REMOVED_EXAMPLES:
                 text = (mem.get("text") or "").strip()
-                if not text:
-                    removed += 1
-                    if len(removed_examples) < _MAX_REMOVED_EXAMPLES:
-                        removed_examples.append("(empty)")
-                    continue
-                duplicate_idx = next(
-                    (idx for idx, kept_mem in enumerate(kept) if _same_memory_fact(mem, kept_mem)),
-                    None,
-                )
+                removed_examples.append(text[:_REMOVED_EXAMPLE_PREVIEW_CHARS] + ("..." if len(text) > _REMOVED_EXAMPLE_PREVIEW_CHARS else ""))
+
+        def _dedupe_group(group_memories: list, same) -> tuple[list, dict]:
+            """The memories to keep, and the others with the one that says the same."""
+            kept = []
+            put_away = {}
+            for mem in group_memories:
+                duplicate_idx = next((idx for idx, kept_mem in enumerate(kept) if same(mem, kept_mem)), None)
                 if duplicate_idx is None:
                     kept.append(mem)
                     continue
-                removed += 1
-                if _memory_rank(mem) > _memory_rank(kept[duplicate_idx]):
-                    if len(removed_examples) < _MAX_REMOVED_EXAMPLES:
-                        old_text = (kept[duplicate_idx].get("text") or "").strip()
-                        removed_examples.append(old_text[:_REMOVED_EXAMPLE_PREVIEW_CHARS] + ("..." if len(old_text) > _REMOVED_EXAMPLE_PREVIEW_CHARS else ""))
-                    kept[duplicate_idx] = mem
-                elif len(removed_examples) < _MAX_REMOVED_EXAMPLES:
-                    removed_examples.append(text[:_REMOVED_EXAMPLE_PREVIEW_CHARS] + ("..." if len(text) > _REMOVED_EXAMPLE_PREVIEW_CHARS else ""))
-            return kept, removed
+                better, other = mem, kept[duplicate_idx]
+                if _memory_rank(mem) <= _memory_rank(other):
+                    better, other = other, mem
+                kept[duplicate_idx] = better
+                put_away = {old: better["id"] if new == other["id"] else new for old, new in put_away.items()}
+                put_away[other["id"]] = better["id"]
+                _example(other)
+            return kept, put_away
 
-        async def _try_ai_tidy_group(group_owner: str, group_memories: list) -> bool:
-            nonlocal all_memories, total_removed, total_cleaned, total_scanned, ai_used
+        async def _ai_tidy_group(group_owner: str, group_memories: list):
+            """``(rewritten, dropped)`` by ID, or None when no model gave a usable answer."""
             if len(group_memories) < 2:
-                return False
+                return None
 
             from src.task_endpoint import resolve_task_candidates
             candidates = resolve_task_candidates(
@@ -785,7 +771,7 @@ async def action_consolidate_memory(owner: str, **kwargs) -> Tuple[str, bool]:
                 override_model=kwargs.get("model"),
             )
             if not candidates:
-                return False
+                return None
 
             try:
                 items = [
@@ -796,10 +782,7 @@ async def action_consolidate_memory(owner: str, **kwargs) -> Tuple[str, bool]:
                         "truncated": len((m.get("text") or "").strip()) > text_limit,
                     }
                     for m in group_memories
-                    if m.get("id") and (m.get("text") or "").strip()
                 ]
-                if len(items) < 2:
-                    return False
                 await wait_for_interactive_quiet("memory consolidation action")
                 raw = await llm_call_async_with_fallback(
                     candidates,
@@ -815,80 +798,46 @@ async def action_consolidate_memory(owner: str, **kwargs) -> Tuple[str, bool]:
                 raw = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw, flags=re.MULTILINE).strip()
                 # Validate before touching the store. Omission never implies deletion.
                 keep, drops = parse_tidy(raw, items)
-                group_ref_ids = {id(m) for m in group_memories}
-                kept_all = []
-                removed = cleaned = 0
-                for mem in all_memories:
-                    if id(mem) in group_ref_ids:
-                        mid = mem.get("id")
-                        if mid in drops:
-                            removed += 1
-                            continue
-                        row = keep.get(mid)
-                        if row and (row.text != mem.get("text") or row.category != mem.get("category")):
-                            mem = {**mem, "text": row.text, "category": row.category}
-                            cleaned += 1
-                    kept_all.append(mem)
-
-                if removed or cleaned:
-                    all_memories = kept_all
-                    total_removed += removed
-                    total_cleaned += cleaned
-                    ai_used = True
-                    ai_reasons.extend(drops.values())
-                return True
+                by_id = {m["id"]: m for m in group_memories}
+                rewritten = {
+                    mid: (row.text, row.category) for mid, row in keep.items()
+                    if (row.text, row.category) != (by_id[mid]["text"], by_id[mid]["category"])
+                }
+                return rewritten, drops
             except Exception as ai_err:
                 logger.warning("AI memory tidy failed (%s), using duplicate cleanup", type(ai_err).__name__)
-            return False
+            return None
 
-        for group_owner, group_memories in memory_groups.items():
+        changed = False
+        for group_owner, scope, loaded, group_memories in memory_groups:
             total_scanned += len(group_memories)
-            deduped_group, group_removed = _dedupe_group(group_memories)
-            if group_removed:
-                group_ref_ids = {id(m) for m in group_memories}
-                keep_ref_ids = {id(m) for m in deduped_group}
-                all_memories = [
-                    m for m in all_memories
-                    if id(m) not in group_ref_ids or id(m) in keep_ref_ids
-                ]
-                total_removed += group_removed
-                group_memories = deduped_group
-
-            if await _try_ai_tidy_group(group_owner, group_memories):
+            group_memories, put_away = _dedupe_group(group_memories, _same_memory_fact)
+            rewritten = {}
+            answer = await _ai_tidy_group(group_owner, group_memories)
+            if answer is not None:
+                rewritten, dropped = answer
+                put_away.update(dict.fromkeys(dropped))
+                reasons = list(dropped.values())
+            else:
+                # The same words in another category.
+                reasons = []
+                put_away.update(_dedupe_group(
+                    group_memories, lambda a, b: a["text"].lower().split() == b["text"].lower().split())[1])
+            if not put_away and not rewritten:
                 continue
-
-            seen = {}
-            keep_refs = set()
-            for mem in group_memories:
-                text = (mem.get("text") or "").strip()
-                key = " ".join(text.lower().split())
-                if not key:
-                    if len(removed_examples) < _MAX_REMOVED_EXAMPLES:
-                        removed_examples.append("(empty)")
-                    continue
-                if key in seen:
-                    if len(removed_examples) < _MAX_REMOVED_EXAMPLES:
-                        removed_examples.append(text[:_REMOVED_EXAMPLE_PREVIEW_CHARS] + ("..." if len(text) > _REMOVED_EXAMPLE_PREVIEW_CHARS else ""))
-                    continue
-                seen[key] = mem
-                keep_refs.add(id(mem))
-
-            group_removed = len(group_memories) - len(keep_refs)
-            if group_removed == 0:
+            try:
+                # Inference can take minutes. This refuses if anything changed meanwhile.
+                manager.tidy(scope, loaded, rewritten, put_away)
+            except MemoriesChanged:
+                changed = True
                 continue
-
-            group_ref_ids = {id(m) for m in group_memories}
-            all_memories = [
-                m for m in all_memories
-                if id(m) not in group_ref_ids or id(m) in keep_refs
-            ]
-            total_removed += group_removed
+            total_removed += len(put_away)
+            total_cleaned += len(rewritten)
+            if answer is not None and (reasons or rewritten):
+                ai_used = True
+                ai_reasons.extend(reasons)
 
         if total_removed or total_cleaned:
-            # Inference can take minutes. The save replaces every owner's rows.
-            if manager.load_all_for_update() != original:
-                return "Memories changed during consolidation. No changes saved.", False
-            manager.save(all_memories)
             if ai_used:
                 reasons = ai_reasons[:3]
                 reason_text = f": {'; '.join(reasons)}" if reasons else ""
@@ -900,6 +849,8 @@ async def action_consolidate_memory(owner: str, **kwargs) -> Tuple[str, bool]:
             preview = "; ".join(removed_examples)
             extra = f" (+{total_removed - len(removed_examples)} more)" if total_removed > len(removed_examples) else ""
             return f"Removed {total_removed} duplicate(s) of {total_scanned}: {preview}{extra}", True
+        if changed:
+            return "Memories changed during consolidation. No changes saved.", False
 
         raise TaskNoop(f"scanned {total_scanned} memories, no duplicates")
     except Exception as e:
@@ -1509,16 +1460,10 @@ def _classify_event_heuristic(summary: str) -> tuple:
 
 
 def _memory_context_lines(mems, limit: int = _MEMORY_CONTEXT_MAX_LINES) -> list:
-    """Render Memory rows into short personal-context bullets for event classify.
-
-    Reads the Memory ORM `text` column. The previous inline code read a
-    non-existent `content` attribute, so it raised AttributeError on the first
-    row, the surrounding except swallowed it, and the classifier ran with no
-    personal context at all. getattr keeps it robust to future schema drift.
-    """
+    """Render memories into short personal-context bullets for event classify."""
     lines: list = []
     for m in mems:
-        c = (getattr(m, "text", "") or "").strip()
+        c = m["text"].strip()
         if c:
             lines.append(f"- {c[:200]}")
         if len(lines) >= limit:
@@ -1561,8 +1506,10 @@ async def action_classify_events(owner: str, **kwargs) -> Tuple[str, bool]:
             # events are personal/social, not work.
             _memory_context = ""
             try:
-                from core.database import Memory as _Mem
-                _mems = db.query(_Mem).filter(_Mem.owner == owner).limit(_MEMORY_CONTEXT_QUERY_LIMIT).all() if owner else []
+                from src.memory import MemoryManager
+                _mems = sorted(
+                    MemoryManager().load(owner or None),
+                    key=lambda m: (m["pinned"], m["timestamp"]), reverse=True)
                 _lines = _memory_context_lines(_mems)
                 if _lines:
                     _memory_context = "USER CONTEXT (relationships, work, life):\n" + "\n".join(_lines) + "\n\n"

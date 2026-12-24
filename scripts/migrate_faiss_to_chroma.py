@@ -4,9 +4,8 @@ migrate_faiss_to_chroma.py
 
 One-time migration of existing FAISS data to ChromaDB.
 
-Migrates:
-  - Memory vectors: data/memory_vectors/ -> odysseus_memories collection
-  - RAG vectors:    data/rag/            -> odysseus_rag collection
+Migrates the RAG vectors in data/rag/ to the odysseus_rag collection. The app
+builds its memory index by itself.
 
 Usage:
     python scripts/migrate_faiss_to_chroma.py
@@ -34,19 +33,6 @@ def _load_json(path, default):
         return default
 
 
-def _memory_map(rows):
-    memories = {}
-    if not isinstance(rows, list):
-        return memories
-    for row in rows:
-        if not isinstance(row, dict):
-            continue
-        memory_id = row.get("id", "")
-        if memory_id:
-            memories[memory_id] = row
-    return memories
-
-
 def _rag_docstore(data):
     if not isinstance(data, dict):
         return [], [], []
@@ -57,68 +43,6 @@ def _rag_docstore(data):
         return [], [], []
     count = min(len(ids), len(documents), len(metadatas))
     return ids[:count], documents[:count], metadatas[:count]
-
-
-def migrate_memories():
-    """Migrate memory vectors from FAISS to ChromaDB."""
-    from src.chroma_client import get_chroma_client
-    from src.embeddings import get_embedding_client
-    from src.constants import MEMORY_VECTORS_DIR, MEMORY_FILE
-
-    ids_path = os.path.join(MEMORY_VECTORS_DIR, "ids.json")
-    memory_path = MEMORY_FILE
-
-    if not os.path.exists(ids_path):
-        logger.info("No memory FAISS index found, skipping memory migration")
-        return
-
-    ids = _load_json(ids_path, [])
-    if not isinstance(ids, list):
-        ids = []
-    if not ids:
-        logger.info("Memory FAISS index is empty, skipping")
-        return
-
-    # Load memory texts
-    memories = {}
-    if os.path.exists(memory_path):
-        memories = _memory_map(_load_json(memory_path, []))
-
-    embed = get_embedding_client()
-    if not embed:
-        logger.error("No embedding client available")
-        return
-
-    client = get_chroma_client()
-    collection = client.get_or_create_collection(
-        name="odysseus_memories",
-        metadata={"hnsw:space": "cosine"},
-    )
-
-    batch_ids, batch_texts, batch_metas = [], [], []
-    for mid in ids:
-        mem = memories.get(mid)
-        if not mem:
-            continue
-        text = mem.get("text", "").strip()
-        if not text:
-            continue
-        batch_ids.append(mid)
-        batch_texts.append(text)
-        batch_metas.append({"source": "memory", "category": mem.get("category", "fact")})
-
-    if batch_texts:
-        vecs = embed.encode(batch_texts, normalize_embeddings=True).tolist()
-        for i in range(0, len(batch_texts), 100):
-            collection.add(
-                ids=batch_ids[i:i+100],
-                embeddings=vecs[i:i+100],
-                documents=batch_texts[i:i+100],
-                metadatas=batch_metas[i:i+100],
-            )
-        logger.info(f"Migrated {len(batch_texts)} memories to ChromaDB")
-    else:
-        logger.info("No memory entries to migrate")
 
 
 def migrate_rag():
@@ -168,6 +92,5 @@ if __name__ == "__main__":
     load_dotenv()
 
     logger.info("Starting FAISS -> ChromaDB migration")
-    migrate_memories()
     migrate_rag()
     logger.info("Migration complete")

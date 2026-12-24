@@ -1,14 +1,12 @@
 from unittest.mock import MagicMock
 
 import routes.memory_routes as memory_routes
-from src.memory import MemoryManager
 
 
-def test_memory_search_returns_only_callers_memories(monkeypatch, tmp_path):
-    manager = MemoryManager(str(tmp_path))
-    alice_memory = manager.add_entry("Project codename is Odyssey", owner="alice")
-    bob_memory = manager.add_entry("Project codename is Odyssey", owner="bob")
-    manager.save([alice_memory, bob_memory])
+def test_memory_search_returns_only_callers_memories(monkeypatch, memory_store):
+    manager = memory_store.memories
+    manager.add("Project codename is Odyssey", owner="alice")
+    bob_memory = manager.add("Project codename is Odyssey", owner="bob")
 
     monkeypatch.setattr(memory_routes, "get_current_user", lambda request: "bob")
     router = memory_routes.setup_memory_routes(manager, MagicMock())

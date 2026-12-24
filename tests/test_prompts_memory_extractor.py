@@ -1,12 +1,11 @@
-"""Exercise guarded background requests and real file-backed persistence."""
+"""Exercise guarded background requests and real persistence."""
 import json
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock
 
 import pytest
 
 from services.memory import memory_extractor as extractor
-from src.memory import MemoryManager
 from src.preset_manager import PresetManager
 from src.prompt_security import GUARD_CLOSE, GUARD_OPEN, UNTRUSTED_CONTEXT_POLICY
 
@@ -40,8 +39,8 @@ def _check_request(llm):
 
 
 @pytest.mark.asyncio
-async def test_fact_evidence_and_transcript_boundaries(session, llm, tmp_path):
-    manager = MemoryManager(str(tmp_path))
+async def test_fact_evidence_and_transcript_boundaries(session, llm, memory_store):
+    manager = memory_store.memories
     llm.return_value = json.dumps([
         {"text": "User likes soccer.", "evidence": "I really like soccer."},
         {"text": "Home city is Lisbon.", "category": "fact", "evidence": "My home is in Lisbon."},
@@ -109,14 +108,13 @@ async def test_newer_persona_edit_wins(session, presets, llm):
 
 
 @pytest.fixture
-def memories(tmp_path):
-    manager = MemoryManager(str(tmp_path))
-    manager.save([
-        {"id": "a", "text": "Lives in Lisbon.", "owner": "alice", "pinned": True},
-        {"id": "b", "text": "Home in Lisbon.", "owner": "alice"},
-        {"id": "c", "text": "Bob only.", "owner": "bob"},
-    ])
-    return manager
+def memories(memory_store):
+    memory_store.memories.add_many([
+        {"id": "a", "text": "Lives in Lisbon.", "pinned": True},
+        {"id": "b", "text": "Home in Lisbon."},
+    ], owner="alice")
+    memory_store.memories.add_many([{"id": "c", "text": "Bob only."}], owner="bob")
+    return memory_store.memories
 
 
 KEEP = {"id": "a", "text": "Lives in Lisbon.", "category": "fact"}
@@ -131,26 +129,22 @@ REMOVE = {"id": "b", "remove": True}
 ])
 async def test_invalid_audit_is_atomic(memories, llm, result):
     before = memories.load_all()
-    vector = Mock(healthy=True)
     llm.return_value = json.dumps(result)
-    status = await extractor.audit_memories(memories, vector, "http://fixture", "fixture", owner="alice")
+    status = await extractor.audit_memories(memories, "http://fixture", "fixture", owner="alice")
     assert status["error"] and status["before"] == status["after"] == 2
     assert memories.load_all() == before
-    vector.rebuild.assert_not_called()
 
 
 @pytest.mark.asyncio
 async def test_audit_only_removes_explicit_duplicate_and_caches(memories, llm):
     llm.return_value = json.dumps([KEEP, REMOVE])
-    vector = Mock(healthy=True)
-    args = (memories, vector, "http://fixture", "fixture")
+    args = (memories, "http://fixture", "fixture")
     assert await extractor.audit_memories(*args, owner="alice") == {"before": 2, "after": 1}
     _, data = _check_request(llm)
     assert "Lisbon" in data and "Bob only" not in data
-    saved = memories.load_all()
-    assert [item["id"] for item in saved] == ["a", "c"]
-    assert saved[0]["pinned"]
-    vector.rebuild.assert_called_once_with(saved)
+    assert {item["id"] for item in memories.load_all()} == {"a", "c"}
+    assert memories.get("a", "alice")["pinned"]
+    assert [item["id"] for item in memories.past("alice")] == ["b"]
     assert (await extractor.audit_memories(*args, owner="alice"))["already_tidy"]
     llm.assert_awaited_once()
 
@@ -158,13 +152,11 @@ async def test_audit_only_removes_explicit_duplicate_and_caches(memories, llm):
 @pytest.mark.asyncio
 async def test_audit_preserves_concurrent_change(memories, llm):
     def edit(*args, **kwargs):
-        rows = memories.load_all()
-        rows[0]["pinned"] = False
-        memories.save(rows)
+        memories.edit("b", owner="alice", text="Home in Porto.")
         return json.dumps([KEEP, REMOVE])
 
     llm.side_effect = edit
-    status = await extractor.audit_memories(memories, None, "http://fixture", "fixture", owner="alice")
+    status = await extractor.audit_memories(memories, "http://fixture", "fixture", owner="alice")
     assert status["error"] == "stale_audit"
     assert len(memories.load_all()) == 3
-    assert not memories.load_all()[0]["pinned"]
+    assert memories.get("b", "alice")["text"] == "Home in Porto."

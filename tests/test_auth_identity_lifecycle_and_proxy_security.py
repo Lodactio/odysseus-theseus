@@ -14,8 +14,9 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from core.auth import AuthManager
-from core.database import Base, EmailAccount, Session as DbSession
+from core.database import Base, EmailAccount, MemoryItem, Session as DbSession
 from routes.auth_routes import SESSION_COOKIE, setup_auth_routes
+from src.memory import MemoryManager
 from src.rate_limiter import extract_client_ip
 
 
@@ -124,13 +125,6 @@ def test_delete_user_purges_owned_data_preserving_shared_and_other_users(tmp_pat
     dr_dir.mkdir()
     (dr_dir / "rp-alice.json").write_text(json.dumps({"owner": "alice", "query": "secret"}))
     (dr_dir / "rp-bob.json").write_text(json.dumps({"owner": "bob", "query": "keep"}))
-    mem_file = tmp_path / "memory.json"
-    mem_file.write_text(json.dumps([
-        {"owner": "alice", "text": "alice private"},
-        {"owner": "bob", "text": "bob private"},
-        {"owner": None, "text": "shared"},
-    ]))
-
     mgr = AuthManager(str(tmp_path / "auth.json"))
     mgr.setup("admin", "AdminPass12345!")
     mgr.create_user("alice", "AlicePass12345!", is_admin=False)
@@ -147,7 +141,14 @@ def test_delete_user_purges_owned_data_preserving_shared_and_other_users(tmp_pat
 
     monkeypatch.setattr("core.database.SessionLocal", TestSessionLocal)
     monkeypatch.setattr("routes.auth_routes.DEEP_RESEARCH_DIR", str(dr_dir))
-    monkeypatch.setattr("routes.auth_routes.MEMORY_FILE", str(mem_file))
+    monkeypatch.setattr("src.constants.MEMORY_FILE", str(tmp_path / "memory.json"))
+    memories = MemoryManager(auth=mgr)
+    for owner in ("alice", "bob", None):
+        with TestSessionLocal() as db:
+            account = mgr.account_for_username(owner) if owner else None
+            db.add(MemoryItem(id=f"m-{owner}", text=f"{owner} private", source="user", category="fact", timestamp=1, added_at=1.0,
+                              account_id=account.id if account else ""))
+            db.commit()
     monkeypatch.setattr("core.notes_sharing.purge_notes_owned_by", lambda u, db=None: {})
     monkeypatch.setattr("core.auth.delete_api_tokens_for_user", lambda db, u: 0)
 
@@ -172,8 +173,7 @@ def test_delete_user_purges_owned_data_preserving_shared_and_other_users(tmp_pat
 
     assert not (dr_dir / "rp-alice.json").exists()
     assert (dr_dir / "rp-bob.json").exists()
-    remaining_mem = json.loads(mem_file.read_text())
-    assert [m["owner"] for m in remaining_mem] == ["bob", None]
+    assert {m["id"] for m in memories.load_all()} == {"m-bob", "m-None"}
 
 
 def test_constant_time_verify_password_and_overlength_rejection(tmp_path):

@@ -328,6 +328,14 @@ def job_database(tmp_path, monkeypatch):
     engine.dispose()
 
 
+@pytest.fixture
+def memory_store(tmp_path, monkeypatch):
+    """The memory store on a database of its own, for ``alice``, ``bob`` and ``admin``."""
+    from tests.helpers.memory_store import install_memory_store
+
+    return install_memory_store(tmp_path / "memory-store", monkeypatch)
+
+
 @pytest.fixture(autouse=True)
 def _no_leaked_app_key_cache():
     """Keep tests that replace the app-key path from poisoning later tests."""

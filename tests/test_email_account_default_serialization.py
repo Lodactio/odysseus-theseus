@@ -399,7 +399,7 @@ def test_rename_serializes_old_and_new_owner_and_stale_set_default_fails_closed(
     monkeypatch.setattr(
         auth_routes, "DEEP_RESEARCH_DIR", str(tmp_path / "deep_research")
     )
-    monkeypatch.setattr(auth_routes, "MEMORY_FILE", str(tmp_path / "memory.json"))
+    monkeypatch.setattr("src.constants.MEMORY_FILE", str(tmp_path / "memory.json"))
     monkeypatch.setattr(auth_routes, "SKILLS_DIR", str(tmp_path / "skills"))
 
     auth_manager = mock.MagicMock()

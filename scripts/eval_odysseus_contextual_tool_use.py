@@ -607,22 +607,12 @@ def _cleanup_crud_fixtures() -> None:
             db.close()
 
     try:
-        from src.constants import MEMORY_FILE
-        memory_path = Path(MEMORY_FILE)
-        if memory_path.exists():
-            entries = json.loads(memory_path.read_text(encoding="utf-8"))
-            if isinstance(entries, list):
-                filtered = [
-                    entry
-                    for entry in entries
-                    if not (
-                        isinstance(entry, dict)
-                        and "ODY-EVAL-CRUD-MEMORY-" in str(entry.get("text") or "")
-                        and (not owner or entry.get("owner") == owner)
-                    )
-                ]
-                if len(filtered) != len(entries):
-                    memory_path.write_text(json.dumps(filtered, indent=2, ensure_ascii=True) + "\n", encoding="utf-8")
+        from src.memory import EVERYONE, MemoryManager
+        memories = MemoryManager()
+        scope = owner or EVERYONE
+        for entry in memories.load(scope):
+            if "ODY-EVAL-CRUD-MEMORY-" in entry["text"]:
+                memories.delete(entry["id"], owner=scope)
     except Exception as exc:
         print(json.dumps({"cleanup_warning": f"memory cleanup failed: {exc!r}"}), flush=True)
 

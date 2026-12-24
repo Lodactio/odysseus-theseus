@@ -13,17 +13,6 @@ def _load_module():
     return module
 
 
-def test_memory_map_skips_invalid_rows():
-    mod = _load_module()
-
-    assert mod._memory_map([
-        {"id": "m1", "text": "hello"},
-        "bad-row",
-        None,
-        {"text": "missing id"},
-    ]) == {"m1": {"id": "m1", "text": "hello"}}
-
-
 def test_rag_docstore_requires_matching_lists():
     mod = _load_module()
 

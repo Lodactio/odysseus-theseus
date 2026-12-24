@@ -17,7 +17,8 @@ load_dotenv(ROOT / ".env")
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from core.database import CalendarCal, CalendarEvent, Document, Memory, Note, ScheduledTask, Session, SessionLocal, UserTool  # noqa: E402
+from core.database import CalendarCal, CalendarEvent, Document, MemoryItem, Note, ScheduledTask, Session, SessionLocal, UserTool  # noqa: E402
+from src.memory import MemoryManager  # noqa: E402
 from src.constants import DATA_DIR  # noqa: E402
 from scripts.sft_email_overseer import PROFILES  # noqa: E402
 OWNERS = ["sft_maya_ops", "sft_jules_research", "sft_nora_design", "sft_omar_finance"]
@@ -61,7 +62,7 @@ def main() -> None:
             calendar_ids = [cal.id for cal in calendars]
             events = db.query(CalendarEvent).filter(CalendarEvent.calendar_id.in_(calendar_ids)).order_by(CalendarEvent.dtstart).all() if calendar_ids else []
             notes = db.query(Note).filter(Note.owner == owner, Note.archived.is_(False)).order_by(Note.updated_at.desc()).all()
-            memories = db.query(Memory).filter(Memory.owner == owner).order_by(Memory.timestamp.desc()).all()
+            memories = db.query(MemoryItem).filter_by(**MemoryManager().owner_columns(owner)).order_by(MemoryItem.timestamp.desc()).all()
             documents = db.query(Document).filter(Document.owner == owner, Document.archived.is_(False)).order_by(Document.updated_at.desc()).all()
             tasks = db.query(ScheduledTask).filter(ScheduledTask.owner == owner).order_by(ScheduledTask.updated_at.desc()).all()
             sessions = db.query(Session).filter(Session.owner == owner, Session.archived.is_(False)).order_by(Session.updated_at.desc()).all()

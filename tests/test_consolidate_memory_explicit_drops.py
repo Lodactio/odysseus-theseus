@@ -1,4 +1,4 @@
-"""Memory consolidation must delete only memories the model explicitly drops.
+"""Memory consolidation must put away only memories the model explicitly drops.
 
 The AI tidy path computed deletions as the complement of the model's `keep`
 list, so any memory the model simply omitted (a common LLM lapse) was silently
@@ -8,32 +8,16 @@ import asyncio
 import json
 
 import src.builtin_actions as ba
+import src.llm_core
+import src.task_endpoint
 
 
-class _FakeMM:
-    saved = None
-
-    def __init__(self, *args, **kwargs):
-        pass
-
-    def load_all_for_update(self):
-        return [
-            {"id": "a", "owner": "alice", "text": "Likes dark roast coffee", "category": "preference"},
-            {"id": "b", "owner": "alice", "text": "Likes dark roast coffee too", "category": "preference"},
-            {"id": "c", "owner": "alice", "text": "Lives in Cairo", "category": "fact"},
-        ]
-
-    def save(self, entries):
-        _FakeMM.saved = list(entries)
-
-
-def test_omitted_memory_survives_only_explicit_drop(monkeypatch):
-    import src.memory
-    import src.llm_core
-    import src.task_endpoint
-
-    _FakeMM.saved = None
-    monkeypatch.setattr(src.memory, "MemoryManager", _FakeMM)
+def test_omitted_memory_survives_only_explicit_drop(memory_store, monkeypatch):
+    memory_store.memories.add_many([
+        {"id": "a", "text": "Likes dark roast coffee", "category": "preference"},
+        {"id": "b", "text": "Enjoys an espresso", "category": "preference"},
+        {"id": "c", "text": "Lives in Cairo", "category": "fact"},
+    ], owner="alice")
     monkeypatch.setattr(
         src.task_endpoint, "resolve_task_candidates",
         lambda owner=None, **kwargs: [("http://x/v1", "model", {})],
@@ -51,7 +35,4 @@ def test_omitted_memory_survives_only_explicit_drop(monkeypatch):
     msg, ok = asyncio.run(ba.action_consolidate_memory("alice"))
 
     assert ok, msg
-    ids = {m["id"] for m in _FakeMM.saved}
-    assert "c" in ids, "omitted memory must NOT be deleted"
-    assert "a" in ids
-    assert "b" not in ids, "explicitly dropped memory should be removed"
+    assert {m["id"] for m in memory_store.memories.load("alice")} == {"a", "c"}
