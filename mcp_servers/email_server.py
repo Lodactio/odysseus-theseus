@@ -4,9 +4,11 @@ email_server.py
 MCP server exposing email tools: list unread/unresponded emails,
 read email content, and draft replies as email documents.
 Connects to local Dovecot IMAP and reads from the AI summary cache.
+
+It runs inside the Theseus process: src/builtin_mcp.py connects ``server`` to
+the MCP manager in memory. Tools block, so they run on the mail threads.
 """
 
-import asyncio
 import smtplib
 import ssl
 import email
@@ -15,8 +17,9 @@ import email.utils
 from email.message import EmailMessage
 import re
 import json
+import logging
 import sqlite3
-import sys
+import threading
 import os
 import os.path
 import time
@@ -27,10 +30,7 @@ from contextvars import ContextVar
 from urllib.parse import parse_qs, unquote, urlparse
 
 from mcp.server import Server
-from mcp.server.stdio import stdio_server
 from mcp.types import Tool, TextContent
-
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from src.llm_timeouts import background_llm_timeout, first_candidate_url
 from src.email_mime import decode_text_part as _decode_text_part
@@ -45,6 +45,7 @@ from src.email_mime import build_outbound as _mime_build_outbound
 from src.email_mime import envelope_recipients as _mime_envelope_recipients
 from src.email_mime import message_id_for as _mime_message_id_for
 from src.email_mime import safe_attachment_name as _mime_safe_attachment_name
+from src.email_mime import write_attachment as _write_attachment
 from src import email_imap as _email_imap
 from src import email_imap_search as _email_imap_search
 from src.email_folder_names import FOLDER_ROLE_CANDIDATES, FOLDER_ROLE_FLAGS
@@ -58,6 +59,11 @@ from src.email_limits import (
 from src.email_reply_stream import email_reply_temperature
 from src.context_share import tool_output_share_chars
 from src.email_content_sanitizer import sanitize_text_for_model
+from core.atomic_io import atomic_write_text, store_transaction
+from src.fixture_email import one_writer as _one_fixture_writer
+from src.mail_workers import CACHE_HOOKS, run_mail
+
+logger = logging.getLogger(__name__)
 server = Server("email")
 _IMAP_TIMEOUT_SECONDS = agent_imap_timeout_seconds()
 _SMTP_TIMEOUT_SECONDS = agent_smtp_timeout_seconds()
@@ -130,6 +136,9 @@ _MOVED_UIDS_SHOWN = 20
 _ACCOUNT_CACHE: dict = {}  # key = normalized account selector -> config dict
 _EMAIL_LIST_CACHE_TTL_SECONDS = float(os.environ.get("EMAIL_LIST_CACHE_TTL_SECONDS", "20"))
 _EMAIL_LIST_CACHE: dict = {}
+_EMAIL_LIST_LOCK = threading.Lock()
+# Raised by every clear, so a list read before a change is not kept after it.
+_EMAIL_LIST_EPOCH = [0]
 _MCP_OWNER_ARG = "_odysseus_owner"
 _MCP_SESSION_ARG = "_odysseus_session_id"
 _CURRENT_OWNER: ContextVar[str | None] = ContextVar("email_mcp_owner", default=None)
@@ -170,7 +179,34 @@ def _current_session_id() -> str:
 
 
 def _clear_email_list_cache() -> None:
-    _EMAIL_LIST_CACHE.clear()
+    with _EMAIL_LIST_LOCK:
+        _EMAIL_LIST_EPOCH[0] += 1
+        _EMAIL_LIST_CACHE.clear()
+
+
+def _keep_email_list(key, epoch: int, results: list, errors: list) -> None:
+    with _EMAIL_LIST_LOCK:
+        if epoch == _EMAIL_LIST_EPOCH[0]:
+            _EMAIL_LIST_CACHE[key] = {
+                "created": time.monotonic(),
+                "results": [dict(item) for item in results],
+                "errors": list(errors),
+            }
+
+
+# A change in the web app also ends the agent's recent lists.
+CACHE_HOOKS["invalidate_list"] = lambda _account_id=None, _folder=None: _clear_email_list_cache()
+
+
+def _note_mail_changed() -> None:
+    """Drop recent lists after a change, the agent's and the web app's."""
+    _clear_email_list_cache()
+    hook = CACHE_HOOKS.get("mail_changed")
+    if hook:
+        try:
+            hook()
+        except Exception:
+            logger.debug("web mail lists not refreshed", exc_info=True)
 
 
 def _account_owner(row: dict) -> str:
@@ -240,9 +276,9 @@ def _writing_style_guidance(account: str | None = None) -> str:
 def _default_document_owner() -> str | None:
     """Best-effort owner for MCP-created documents.
 
-    MCP stdio tools do not receive the browser request's authenticated user,
-    but the document library is owner-filtered. Stamp drafts to the configured
-    single/default admin so assistant-created email drafts are visible.
+    Used when a call carries no owner. The document library is owner-filtered,
+    so stamp drafts to the configured single/default admin to keep
+    assistant-created email drafts visible.
     """
     owner = os.environ.get("ODYSSEUS_DOCUMENT_OWNER", "").strip()
     if owner:
@@ -325,9 +361,9 @@ def _read_accounts_from_db() -> list:
                 """)).mappings().all()
                 return [dict(row) for row in rows]
         except Exception as exc:
-            # Fail closed, but leave an operator diagnostic on stderr (stdout
-            # is the MCP protocol). The type only: no URL or credentials.
-            print(f"email MCP: configured database unavailable ({type(exc).__name__})", file=sys.stderr)
+            # Fail closed, but leave an operator diagnostic. The type only: no
+            # URL or credentials.
+            logger.warning("email MCP: configured database unavailable (%s)", type(exc).__name__)
             return []
         finally:
             if engine is not None:
@@ -1058,9 +1094,7 @@ def _blocked_senders_payload() -> dict:
 
 
 def _write_blocked_senders_payload(payload: dict) -> None:
-    path = _blocked_senders_file()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    atomic_write_text(str(_blocked_senders_file()), json.dumps(payload, indent=2, ensure_ascii=False) + "\n")
 
 
 def _blocked_sender_entries(owner: str | None = None) -> list[dict]:
@@ -1087,6 +1121,7 @@ def _sender_is_blocked(sender: str | None, owner: str | None = None) -> bool:
     return bool(addr and addr in _blocked_sender_set(owner))
 
 
+@store_transaction(_blocked_senders_file)
 def _add_blocked_sender(sender: str, reason: str = "", account: str | None = None) -> tuple[bool, str]:
     addr = _normalize_email_address(sender)
     if not addr or "@" not in addr:
@@ -1138,6 +1173,7 @@ def _list_blocked_senders(account: str | None = None) -> dict:
     return {"success": True, "blocked_senders": entries}
 
 
+@store_transaction(_blocked_senders_file)
 def _unblock_sender(sender: str, account: str | None = None) -> dict:
     addr = _normalize_email_address(sender)
     if not addr or "@" not in addr:
@@ -1597,6 +1633,7 @@ def _fixture_email_action_target(uid=None, folder="INBOX", account=None) -> dict
     return item
 
 
+@_one_fixture_writer
 def _fixture_update_email(uid=None, source_folder="INBOX", account=None, **updates) -> bool:
     if not _fixture_email_enabled():
         return False
@@ -1986,6 +2023,7 @@ def _list_emails_across_accounts(folder="INBOX", max_results=_DEFAULT_MAX_RESULT
         str(date_to or ""),
         tuple(str(row.get("id") or row.get("name") or row.get("imap_user") or "") for row in rows),
     )
+    epoch = _EMAIL_LIST_EPOCH[0]
     cached = _EMAIL_LIST_CACHE.get(cache_key)
     now = time.monotonic()
     if cached and now - float(cached.get("created") or 0) <= _EMAIL_LIST_CACHE_TTL_SECONDS:
@@ -2000,11 +2038,7 @@ def _list_emails_across_accounts(folder="INBOX", max_results=_DEFAULT_MAX_RESULT
         date_to=date_to,
     )
     if indexed is not None:
-        _EMAIL_LIST_CACHE[cache_key] = {
-            "created": time.monotonic(),
-            "results": [dict(item) for item in indexed],
-            "errors": [],
-        }
+        _keep_email_list(cache_key, epoch, indexed, [])
         return indexed, []
 
     def _list_one_account(row: dict) -> tuple[list[dict], str | None]:
@@ -2050,11 +2084,7 @@ def _list_emails_across_accounts(folder="INBOX", max_results=_DEFAULT_MAX_RESULT
                     errors.append(error)
     combined.sort(key=_result_sort_time, reverse=True)
     results = combined[:max_results]
-    _EMAIL_LIST_CACHE[cache_key] = {
-        "created": time.monotonic(),
-        "results": [dict(item) for item in results],
-        "errors": list(errors),
-    }
+    _keep_email_list(cache_key, epoch, results, errors)
     return results, errors
 
 
@@ -2108,8 +2138,8 @@ def _index_account_keys(account: str | None) -> list[str]:
 
 def _email_index_change(account: str | None, folder: str, uids, apply) -> None:
     """Run ``apply(conn, where, params)`` on the index rows of ``uids``. The
-    mail server has already made the change, so a failure here is reported on
-    stderr (stdout is the MCP protocol) and not raised."""
+    mail server has already made the change, so a failure here is logged and
+    not raised."""
     values = [str(uid).strip() for uid in (uids or []) if str(uid).strip()]
     if not values or not Path(SCHEDULED_EMAILS_DB).exists():
         return
@@ -2131,7 +2161,7 @@ def _email_index_change(account: str | None, folder: str, uids, apply) -> None:
         finally:
             conn.close()
     except Exception as exc:
-        print(f"email MCP: mail index not updated ({type(exc).__name__})", file=sys.stderr)
+        logger.warning("email MCP: mail index not updated (%s)", type(exc).__name__)
 
 
 def _email_index_delete_uids(account: str | None, folder: str, uids) -> None:
@@ -2475,11 +2505,7 @@ def _extract_attachment_to_disk(msg, index, target_dir):
     if not payload:
         return None
     safe_name = _mime_safe_attachment_name(_mime_attachment_filename(part, index))
-    os.makedirs(target_dir, exist_ok=True)
-    filepath = os.path.join(target_dir, safe_name)
-    with open(filepath, "wb") as f:
-        f.write(payload)
-    return filepath
+    return str(_write_attachment(target_dir, safe_name, payload))
 
 
 def _read_email(uid=None, message_id=None, folder="INBOX", account=None):
@@ -3113,7 +3139,7 @@ def _draft_reply_to_email(uid, body, folder="INBOX", reply_all=False, account=No
 
 async def _ai_draft_reply_to_email(uid, folder="INBOX", reply_all=False, account=None, title=None):
     """Generate a reply with Odysseus' AI-reply prompt/style, then create a compose doc."""
-    read_result = _read_email(uid=uid, folder=folder, account=account)
+    read_result = await run_mail(_read_email, uid=uid, folder=folder, account=account)
     if "error" in read_result:
         return read_result
 
@@ -3141,37 +3167,38 @@ async def _ai_draft_reply_to_email(uid, folder="INBOX", reply_all=False, account
     except Exception as exc:
         return {"error": f"AI reply helpers unavailable: {exc}"}
 
-    style = _load_email_writing_style(account)
-    candidates = []
-    seen = set()
+    def _prepare():
+        """Model candidates and messages. Reads settings and the database, and
+        may ask a model server for its context size."""
+        style = _load_email_writing_style(account)
+        candidates = []
+        seen = set()
 
-    def _add(url, model, headers):
-        key = (url or "", model or "")
-        if not url or not model or key in seen:
-            return
-        seen.add(key)
-        candidates.append((url, model, headers))
+        def _add(url, model, headers):
+            key = (url or "", model or "")
+            if not url or not model or key in seen:
+                return
+            seen.add(key)
+            candidates.append((url, model, headers))
 
-    try:
-        _add(*resolve_endpoint("utility", owner=None))
-    except Exception:
-        pass
-    try:
-        _add(*resolve_endpoint("default", owner=None))
-    except Exception:
-        pass
-    try:
-        utility_fallbacks = resolve_utility_fallback_candidates(owner=None) or []
-    except TypeError:
-        utility_fallbacks = resolve_utility_fallback_candidates() or []
-    for cand in utility_fallbacks:
-        _add(*cand)
-    if not candidates:
-        return {"error": "No LLM endpoint configured for AI reply"}
-
-    # The excerpt scales with the first candidate's context window.
-    try:
-        messages = _build_email_reply_messages(
+        try:
+            _add(*resolve_endpoint("utility", owner=None))
+        except Exception:
+            pass
+        try:
+            _add(*resolve_endpoint("default", owner=None))
+        except Exception:
+            pass
+        try:
+            utility_fallbacks = resolve_utility_fallback_candidates(owner=None) or []
+        except TypeError:
+            utility_fallbacks = resolve_utility_fallback_candidates() or []
+        for cand in utility_fallbacks:
+            _add(*cand)
+        if not candidates:
+            return [], []
+        # The excerpt scales with the first candidate's context window.
+        return candidates, _build_email_reply_messages(
             original_body=original_body,
             subject=reply_subject,
             recipient=to_addr,
@@ -3179,6 +3206,11 @@ async def _ai_draft_reply_to_email(uid, folder="INBOX", reply_all=False, account
             body_limit=_AI_REPLY_ORIGINAL_MAX_CHARS,
             context_tokens=email_context_tokens(candidates[0][0], candidates[0][1]),
         )
+
+    try:
+        candidates, messages = await run_mail(_prepare)
+        if not candidates:
+            return {"error": "No LLM endpoint configured for AI reply"}
         raw_reply = await llm_call_async_with_fallback(
             candidates,
             messages=messages,
@@ -3193,7 +3225,8 @@ async def _ai_draft_reply_to_email(uid, folder="INBOX", reply_all=False, account
     if not reply:
         return {"error": "AI reply generation returned an empty response"}
 
-    return _draft_reply_to_email(
+    return await run_mail(
+        _draft_reply_to_email,
         uid=uid,
         body=reply,
         folder=folder,
@@ -3612,7 +3645,7 @@ def _download_attachment(uid, index, folder="INBOX", account=None):
             # Fixture attachment content is the authoritative test data. If a
             # stale container-created file blocks local writes, still return
             # the inline content so agents can answer attachment questions.
-            print(f"fixture attachment write failed for {path}: {exc}", file=sys.stderr)
+            logger.warning("fixture attachment write failed for %s: %s", path, exc)
         return {
             "path": str(path),
             "filename": safe_name,
@@ -4099,13 +4132,62 @@ async def list_tools() -> list[Tool]:
     ]
 
 
+# Tools that change a mailbox or send mail.
+_CHANGING_TOOLS = frozenset({
+    "unsubscribe_email", "send_email", "reply_to_email", "archive_email", "delete_email",
+    "mark_email_read", "manage_email_state", "bulk_email", "block_sender",
+})
+
+
 @server.call_tool()
 async def call_tool(name: str, arguments: dict) -> list[TextContent]:
+    """Run one tool. Blocking mail work goes to the mail threads, so a slow
+    provider holds up only this call. A model call stays on the event loop."""
     arguments = dict(arguments) if isinstance(arguments, dict) else {}
     owner = str(arguments.pop(_MCP_OWNER_ARG, "") or "").strip()
     session_id = str(arguments.pop(_MCP_SESSION_ARG, "") or "").strip()
     owner_token = _CURRENT_OWNER.set(owner or None)
     session_token = _CURRENT_SESSION_ID.set(session_id or None)
+    try:
+        if name == "ai_draft_email_reply":
+            return await _ai_draft_tool(arguments)
+        return await run_mail(_run_tool, name, arguments)
+    except Exception as e:
+        return [TextContent(type="text", text=f"Error: {e}")]
+    finally:
+        _CURRENT_OWNER.reset(owner_token)
+        _CURRENT_SESSION_ID.reset(session_token)
+
+
+async def _ai_draft_tool(arguments: dict) -> list[TextContent]:
+    if await run_mail(_mcp_owner_required):
+        return [TextContent(type="text", text=_OWNER_SCOPE_ERROR)]
+    uid = arguments.get("uid")
+    if not uid:
+        return [TextContent(type="text", text="Error: uid is required")]
+    result = await _ai_draft_reply_to_email(
+        uid=uid,
+        folder=arguments.get("folder", "INBOX"),
+        reply_all=bool(arguments.get("reply_all", False)),
+        account=arguments.get("account"),
+        title=arguments.get("title"),
+    )
+    if "error" in result:
+        return [TextContent(type="text", text=f"Error: {result['error']}")]
+    acct_note = f" from {result['account']}" if result.get("account") else ""
+    return [TextContent(
+        type="text",
+        text=(
+            f"Generated AI reply and created Odysseus compose draft "
+            f"[{result['title']}](#document-{result['doc_id']}) for UID {uid} "
+            f"(document ID: {result['doc_id']}){acct_note}. "
+            "It has not been sent; open the document in Odysseus to review and send."
+        ),
+    )]
+
+
+def _run_tool(name: str, arguments: dict) -> list[TextContent]:
+    """The blocking part of ``call_tool``, for a mail thread."""
     try:
         all_db_accounts = _read_accounts_from_db()
         if _mcp_owner_required(all_db_accounts):
@@ -4399,7 +4481,7 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
                     date_to=arguments.get("date_to"),
                 )
             except Exception as e:
-                # Text-only stdio MCP results use the explicit Error: prefix
+                # Text-only MCP results use the explicit Error: prefix
                 # so the host normalizes this to exit_code=1 instead of
                 # treating an outage as successful search evidence.
                 return [TextContent(type="text", text=f"Error: Search failed: {e}")]
@@ -4468,7 +4550,6 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
             return [TextContent(type="text", text=text)]
 
         elif name == "send_email":
-            _clear_email_list_cache()
             to = arguments.get("to")
             subject = arguments.get("subject")
             body = arguments.get("body")
@@ -4521,7 +4602,6 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
             )]
 
         elif name == "reply_to_email":
-            _clear_email_list_cache()
             uid = arguments.get("uid")
             body = arguments.get("body")
             if not uid or body is None:
@@ -4567,32 +4647,7 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
                 ),
             )]
 
-        elif name == "ai_draft_email_reply":
-            uid = arguments.get("uid")
-            if not uid:
-                return [TextContent(type="text", text="Error: uid is required")]
-            result = await _ai_draft_reply_to_email(
-                uid=uid,
-                folder=arguments.get("folder", "INBOX"),
-                reply_all=bool(arguments.get("reply_all", False)),
-                account=acct,
-                title=arguments.get("title"),
-            )
-            if "error" in result:
-                return [TextContent(type="text", text=f"Error: {result['error']}")]
-            acct_note = f" from {result['account']}" if result.get("account") else ""
-            return [TextContent(
-                type="text",
-                text=(
-                    f"Generated AI reply and created Odysseus compose draft "
-                    f"[{result['title']}](#document-{result['doc_id']}) for UID {uid} "
-                    f"(document ID: {result['doc_id']}){acct_note}. "
-                    "It has not been sent; open the document in Odysseus to review and send."
-                ),
-            )]
-
         elif name == "archive_email":
-            _clear_email_list_cache()
             uid = arguments.get("uid")
             if not uid:
                 return [TextContent(type="text", text="Error: uid is required")]
@@ -4600,7 +4655,6 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
             return [TextContent(type="text", text=f"{'Archived' if ok else 'Failed to archive'} UID {uid}")]
 
         elif name == "delete_email":
-            _clear_email_list_cache()
             uid = arguments.get("uid")
             if not uid:
                 return [TextContent(type="text", text="Error: uid is required")]
@@ -4613,7 +4667,6 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
             return [TextContent(type="text", text=f"{'Deleted' if ok else 'Failed to delete'} UID {uid}")]
 
         elif name == "mark_email_read":
-            _clear_email_list_cache()
             uid = arguments.get("uid")
             if not uid:
                 return [TextContent(type="text", text="Error: uid is required")]
@@ -4623,7 +4676,6 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
             return [TextContent(type="text", text=f"{'Marked' if ok else 'Failed to mark'} UID {uid} as {state}")]
 
         elif name == "manage_email_state":
-            _clear_email_list_cache()
             action = str(arguments.get("action") or "").strip()
             folder = arguments.get("folder") or ("Archive" if action == "unarchive" else "INBOX")
             uid = arguments.get("uid")
@@ -4677,7 +4729,6 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
             return [TextContent(type="text", text=f"Unknown email state action: {action!r}")]
 
         elif name == "bulk_email":
-            _clear_email_list_cache()
             action = arguments.get("action", "")
             folder = arguments.get("folder", "INBOX")
             all_unread = bool(arguments.get("all_unread", False))
@@ -4731,7 +4782,6 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
             return [TextContent(type="text", text=f"Done — {changed_n} email(s) {verb}{suffix}.")]
 
         elif name == "block_sender":
-            _clear_email_list_cache()
             result = _block_sender(
                 sender=arguments.get("sender"),
                 uids=arguments.get("uids") or [],
@@ -4759,18 +4809,7 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
     except Exception as e:
         return [TextContent(type="text", text=f"Error: {e}")]
     finally:
-        _CURRENT_OWNER.reset(owner_token)
-        _CURRENT_SESSION_ID.reset(session_token)
-
-
-# ── Main ──
-
-async def run():
-    async with stdio_server() as (read_stream, write_stream):
-        await server.run(
-            read_stream, write_stream, server.create_initialization_options()
-        )
-
-
-if __name__ == "__main__":
-    asyncio.run(run())
+        # Here, on the thread, so that it also happens when the caller has
+        # stopped waiting before the change is made.
+        if name in _CHANGING_TOOLS:
+            _note_mail_changed()

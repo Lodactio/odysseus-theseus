@@ -50,6 +50,7 @@ from src.email_mime import (
     extract_text as _mime_extract_text,
     list_attachments as _mime_list_attachments,
     safe_attachment_name as _mime_safe_attachment_name,
+    write_attachment as _write_attachment,
 )
 from src.auth_helpers import _auth_disabled, get_current_user
 from src.prompts import PromptAssembler, render_messages
@@ -2114,11 +2115,7 @@ def _extract_attachment_to_disk(msg, index, target_dir):
     payload = _mime_attachment_payload(part)
     if payload is None:
         return None
-    target_dir.mkdir(parents=True, exist_ok=True)
-    filepath = target_dir / safe_name
-    with open(filepath, "wb") as f:
-        f.write(payload)
-    return filepath
+    return _write_attachment(target_dir, safe_name, payload)
 
 
 def _extract_html(msg):

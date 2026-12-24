@@ -1625,6 +1625,9 @@ async def _startup_event():
     from src.cookbook_serve_lifecycle import cookbook_serve_lifecycle_loop
     _startup_tasks.append(asyncio.create_task(cookbook_serve_lifecycle_loop()))
 
+    from src.chatgpt_sign_in_renewal import renewal_loop
+    _startup_tasks.append(asyncio.create_task(renewal_loop()))
+
     # Reconcile the processes a previous run left behind: tear down orphaned
     # containment grants, and stop trusting background-job records whose pid the
     # kernel has since reassigned. Runs once, and deliberately runs *here* —

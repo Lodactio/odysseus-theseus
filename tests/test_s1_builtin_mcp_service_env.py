@@ -36,16 +36,20 @@ def test_builtin_registration_scopes_service_configuration(monkeypatch):
     monkeypatch.setattr(builtin_mcp, "_find_npx", lambda: "npx")
 
     launches = {}
+    in_process = {}
     tasks = []
 
     class RecordingManager:
         async def connect_server(self, **kwargs):
+            if kwargs["transport"] == "in_process":
+                in_process[kwargs["server_id"]] = kwargs
+                return True
             assert kwargs["describe_env_identity"] is False
             launches[kwargs["server_id"]] = kwargs["env"]
             return True
 
         async def hold_owned_connection(self, server_id):
-            pass
+            assert server_id in launches
 
     def spawn(coro):
         task = asyncio.create_task(coro)
@@ -59,27 +63,24 @@ def test_builtin_registration_scopes_service_configuration(monkeypatch):
         await asyncio.gather(*tasks)
 
     asyncio.run(run())
-    assert set(launches) == {"rag", "memory", "email", "image_gen"}
+    # Mail runs inside Theseus: no process, so nothing to hand over.
+    assert set(in_process) == {"email"}
+    assert not {"command", "env"} & set(in_process["email"])
+    assert set(launches) == {"rag", "memory", "image_gen"}
     for server_id in ("rag", "memory"):
         for key in ("CHROMADB_HOST", "CHROMADB_PORT", "EMBEDDING_URL", "EMBEDDING_API_KEY"):
             assert launches[server_id].get(key) == values[key], (server_id, key)
     assert launches["memory"].get("ODYSSEUS_MCP_MEMORY_OWNER") == values["ODYSSEUS_MCP_MEMORY_OWNER"]
-    for key in ("DATABASE_URL", "ODYSSEUS_MCP_EMAIL_OWNER", "IMAP_PASSWORD", "SMTP_PASSWORD",
-                "GOOGLE_OAUTH_CLIENT_ID", "GOOGLE_OAUTH_CLIENT_SECRET"):
-        assert launches["email"].get(key) == values[key], key
     assert launches["image_gen"].get("DATABASE_URL") == values["DATABASE_URL"]
     for server_id, env in launches.items():
         for key in ("NODE_TLS_REJECT_UNAUTHORIZED", "LD_PRELOAD", "OPENAI_API_KEY"):
             assert key not in env, (server_id, key)
-        if server_id != "email":
-            assert "IMAP_PASSWORD" not in env and "SMTP_PASSWORD" not in env
-            assert "GOOGLE_OAUTH_CLIENT_SECRET" not in env
+        for key in ("IMAP_PASSWORD", "SMTP_PASSWORD", "GOOGLE_OAUTH_CLIENT_SECRET", "ODYSSEUS_MCP_EMAIL_OWNER"):
+            assert key not in env, (server_id, key)
         if server_id not in ("rag", "memory"):
             assert "EMBEDDING_API_KEY" not in env
         if server_id != "memory":
             assert "ODYSSEUS_MCP_MEMORY_OWNER" not in env
-        if server_id != "email":
-            assert "ODYSSEUS_MCP_EMAIL_OWNER" not in env
         for key in ("HTTP_PROXY", "https_proxy", "NO_PROXY"):
             if server_id in ("rag", "memory"):
                 assert env.get(key) == values[key]
