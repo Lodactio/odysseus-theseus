@@ -114,6 +114,21 @@ def test_a_reader_catches_up_and_another_account_does_not(client):
     assert client.get("/api/research/events/rp-1").status_code == 404
 
 
+def test_a_reader_gets_no_event_twice_when_one_is_saved_meanwhile(client, monkeypatch):
+    store = JobStore()
+    claim = store.claim(_job(), "r")
+    read = JobStore.latest
+
+    def saved_just_after(self, *args):
+        job = read(self, *args)
+        store.renew(claim, events=[{"phase": "planning"}])
+        return job
+
+    monkeypatch.setattr(JobStore, "latest", saved_just_after)
+    seen = client.get("/api/research/events/rp-1").json()
+    assert [seen["last"]] == [event["number"] for event in seen["events"]]
+
+
 def test_deleting_a_report_deletes_its_jobs(client, job_database, tmp_path):
     store = JobStore()
     store.finish(store.claim(_job(), "r"), RunPhase.SUCCEEDED)

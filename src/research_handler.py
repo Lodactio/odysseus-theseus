@@ -1073,10 +1073,12 @@ class ResearchHandler:
         job = self.jobs.latest(RESEARCH_KIND.name, session_id, caller)
         if job is None:
             return None
+        events = self.jobs.events_after(job.id, number, caller)
         return {
             "status": _STATUS_OF_PHASE.get(job.phase, RESEARCH_STATUS_ERROR),
-            "last": job.event_number,
-            "events": [{"number": n, **event} for n, event in self.jobs.events_after(job.id, number, caller)],
+            # More events may have been saved since the job was read.
+            "last": max(job.event_number, events[-1][0]) if events else job.event_number,
+            "events": [{"number": n, **event} for n, event in events],
         }
 
     def load_report(self, session_id: str) -> Optional[dict]:
