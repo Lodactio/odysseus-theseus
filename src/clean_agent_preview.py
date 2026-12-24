@@ -28,6 +28,7 @@ from src.context_compactor import (
 from src.agent_runtime.runtime_selection import COMPACT_PREVIEW_MODE
 from src import agent_runs
 from src.model_customization import apply_sampling
+from src.harness.usage import cache_counts_from_provider
 from src.agent_evidence import command_has_mutation_effect, workspace_artifact_is_usable
 from src.tool_capabilities import ToolEffect, ToolRunSecurityContext, capabilities_for_action
 from src.tool_execution import execute_tool_block
@@ -6134,6 +6135,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
     # draft that completion/research checks subsequently replace.
     finalize_search_answer = broad_current_web_request(direct_user_text) or requested_web_source_links(direct_user_text)
     usage_in = usage_out = 0
+    cache_usage = {}  # reported prompt-cache counts; an absent key means not reported
     intent_accounting = {}
     source_dependencies = ()
     source_requires_content = False
@@ -6912,6 +6914,12 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                         prompt_tokens = usage.get('prompt_tokens', 0)
                         usage_in += prompt_tokens
                         usage_out += usage.get('completion_tokens', 0)
+                        for key, count in zip(
+                            ('cache_read_tokens', 'cache_write_tokens'),
+                            cache_counts_from_provider(usage),
+                        ):
+                            if count is not None:
+                                cache_usage[key] = cache_usage.get(key, 0) + count
                         if prompt_tokens:
                             last_request_tokens = prompt_tokens
                             if not first_request_tokens:
@@ -9204,6 +9212,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
     yield event({'type': 'metrics', 'data': {
         'email_task_scope': {**intent_accounting, 'failed': intent_scope_failed},
         'model': model, 'input_tokens': usage_in, 'output_tokens': usage_out,
+        **cache_usage,
         **context_metrics(context_resolution, last_request_tokens),
         'total_tokens': usage_in + usage_out, 'response_time': round(elapsed, 3),
         'time_to_first_token': round(ttft, 3) if ttft is not None else None,

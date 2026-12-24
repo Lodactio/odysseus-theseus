@@ -1020,6 +1020,34 @@ const MODEL_INFO = {
   'hermes':               { input: 0.20,  output: 0.20,  ctx: 131072 },
 };
 
+// What cached input costs, as [read, write] multiples of the input price.
+// Keep in sync with CACHE_PRICING in src/model_pricing.py, which has the
+// sources. A model without an entry pays the ordinary input price.
+const CACHE_PRICING = {
+  'claude-sonnet-4-5':    [0.10, 1.25],
+  'claude-sonnet-4-6':    [0.10, 1.25],
+  'claude-sonnet-4':      [0.10, 1.25],
+  'claude-opus-4':        [0.10, 1.25],
+  'claude-opus-4-6':      [0.10, 1.25],
+  'claude-haiku-4':       [0.10, 1.25],
+  'claude-haiku-3-5':     [0.10, 1.25],
+  'claude-3-5-sonnet':    [0.10, 1.25],
+  'claude-3-5-haiku':     [0.10, 1.25],
+  'claude-3-opus':        [0.10, 1.25],
+  'claude-3-sonnet':      [0.10, 1.25],
+  'claude-3-haiku':       [0.10, 1.25],
+  'gpt-5':                [0.10, 1.25],
+  'gpt-4.1':              [0.25, 1],
+  'gpt-4.1-mini':         [0.25, 1],
+  'gpt-4o':               [0.50, 1],
+  'gpt-4o-mini':          [0.50, 1],
+  'o1':                   [0.50, 1],
+  'o1-mini':              [0.50, 1],
+  'o3':                   [0.25, 1],
+  'o3-mini':              [0.50, 1],
+  'o4-mini':              [0.25, 1],
+};
+
 // Compat alias
 const MODEL_PRICING = MODEL_INFO;
 
@@ -1267,12 +1295,21 @@ export function applyModelColor(roleEl, modelName) {
   }
 }
 
-export function getModelCost(modelName, inputTokens, outputTokens) {
+/**
+ * Estimated USD cost. inputTokens is the full input; `usage` is the metrics
+ * payload (or round bucket) it came from, whose cache counts are parts of it.
+ */
+export function getModelCost(modelName, inputTokens, outputTokens, usage) {
   if (!modelName) return null;
   const key = matchModelKey(modelName, Object.keys(MODEL_PRICING));
   if (!key) return null;
   const price = MODEL_PRICING[key];
-  return (inputTokens * price.input + outputTokens * price.output) / 1_000_000;
+  const cacheRead = Number(usage?.cache_read_tokens) || 0;
+  const cacheWrite = Number(usage?.cache_write_tokens) || 0;
+  const [readRate, writeRate] = CACHE_PRICING[key] || [1, 1];
+  const plain = Math.max(inputTokens - cacheRead - cacheWrite, 0);
+  const billedInput = plain + cacheRead * readRate + cacheWrite * writeRate;
+  return (billedInput * price.input + outputTokens * price.output) / 1_000_000;
 }
 
 /**
@@ -1328,7 +1365,7 @@ export function isCostTrackedEndpoint(url) {
 }
 
 /** Cost for the current turn, returning null for non-billable endpoints. */
-function _billableCost(model, inputTokens, outputTokens, endpointCostTracked, selectedEndpointUrl) {
+function _billableCost(model, inputTokens, outputTokens, endpointCostTracked, selectedEndpointUrl, usage) {
   // Foreground fallback can answer on a different endpoint than the session's
   // selected route. Prefer the backend's non-secret actual-route
   // classification; retain the selected-endpoint check for older history.
@@ -1339,7 +1376,7 @@ function _billableCost(model, inputTokens, outputTokens, endpointCostTracked, se
   if (endpointCostTracked !== true && !isCostTrackedEndpoint(selectedUrl)) {
     return null;
   }
-  return getModelCost(model, inputTokens, outputTokens);
+  return getModelCost(model, inputTokens, outputTokens, usage);
 }
 
 /** Sum cost using the route/model that produced each Agent round. */
@@ -1352,6 +1389,7 @@ function _metricsBillableCost(metrics, model, inputTokens, outputTokens, selecte
       outputTokens,
       metrics.endpoint_cost_tracked,
       selectedEndpointUrl,
+      metrics,
     );
   }
   let total = 0;
@@ -1364,6 +1402,7 @@ function _metricsBillableCost(metrics, model, inputTokens, outputTokens, selecte
       Number(bucket.output_tokens) || 0,
       bucket.endpoint_cost_tracked,
       selectedEndpointUrl,
+      bucket,
     );
     if (bucketCost === null) continue;
     total += bucketCost;

@@ -108,7 +108,7 @@ function _saveVote(winnerIdx) {
   const costs = state._selectedModels.map((m, i) => {
     const pm = state._paneMetrics[i];
     if (!pm) return null;
-    return getModelCost(pm.model || m.model, pm.input_tokens || 0, pm.output_tokens || 0);
+    return getModelCost(pm.model || m.model, pm.input_tokens || 0, pm.output_tokens || 0, pm);
   });
   const record = {
     models: modelNames,
