@@ -16,8 +16,10 @@ from core.database import Session as DBSession, ModelEndpoint
 from src.llm_timeouts import quick_llm_timeout
 from src.llm_core import normalize_model_id
 from src.endpoint_resolver import normalize_base
+from src.chat_processor import MemoryUse
 from src.context_compactor import maybe_compact, trim_for_context
 from src.model_context import estimate_tokens, get_context_length
+from src.provider_wait import provider_wait
 from src.auth_helpers import effective_user
 from src.prompt_security import untrusted_context_message
 from src.prompt_footprint import log_prompt_footprint
@@ -1431,10 +1433,12 @@ async def build_chat_context(
         incognito=incognito,
         use_skills=skills_enabled,
     )
-    preface, rag_sources, web_sources = chat_processor.build_context_preface(**_preface_kwargs)
-
-    # Capture used memories immediately
-    used_memories = getattr(chat_processor, '_last_used_memories', [])
+    memory_use = MemoryUse()
+    preface, rag_sources, web_sources = await provider_wait(
+        chat_processor.build_context_preface, **_preface_kwargs, memory_use=memory_use)
+    used_memories = memory_use.memories
+    if memory_use.ids:
+        chat_processor.count_memory_use(memory_use.ids)
 
     # Inject pre-fetched search context (compare mode)
     if search_context and allow_tool_preprocessing and not casual_low_signal:
@@ -1457,12 +1461,15 @@ async def build_chat_context(
 
     # Normalize model ID. Prefer cached endpoint models so group chat does not
     # re-hit slow local /models endpoints on every participant turn.
-    norm = _normalize_model_id_from_cache(sess) or normalize_model_id(
+    requested_model = sess.model
+    norm = _normalize_model_id_from_cache(sess) or await provider_wait(
+        normalize_model_id,
         sess.endpoint_url,
-        sess.model,
+        requested_model,
         owner=getattr(sess, "owner", None),
     )
-    if norm:
+    # The chat's model may have been switched during the lookup.
+    if norm and sess.model == requested_model:
         sess.model = norm
 
     # Build messages. In Nobody/incognito mode, never read saved session
@@ -1512,7 +1519,7 @@ async def build_chat_context(
     if defer_context_shaping:
         context_length = (
             prepared_window.get("context_length")
-            or get_context_length(sess.endpoint_url, sess.model)
+            or await provider_wait(get_context_length, sess.endpoint_url, sess.model)
         )
         was_compacted = False
     else:

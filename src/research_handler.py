@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Optional, Dict
 
 from src.llm_timeouts import quick_llm_timeout
+from src.provider_wait import provider_wait
 from src.research_utils import normalize_report_markdown, strip_thinking, is_low_quality
 from src.constants import DEEP_RESEARCH_DIR
 from src.settings import DEFAULT_SETTINGS
@@ -1225,7 +1226,7 @@ class ResearchHandler:
                 logger.error(f"Legacy engine also failed: {e}")
 
         # Fall back to basic web search
-        return self._handle_research_failure(query, primary_error)
+        return await provider_wait(self._handle_research_failure, query, primary_error)
 
     def _get_legacy_stats(self) -> dict:
         """Get statistics from the legacy research engine."""

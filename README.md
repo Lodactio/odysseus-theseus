@@ -349,6 +349,11 @@ Everything below is merged on `dev`. Upstream features are unchanged unless list
 - Sending an image no longer freezes the app while Theseus works out which tools the message needs. It now reads the words you typed, not the encoded image.
 - A follow-up sent with an image, such as "do that again", keeps the previous turn's tools like a text-only one. Text inside an attached document no longer counts as your request when a later message refers back to it.
 
+**A slow provider no longer freezes the app**
+- While a search engine, speech service, vision model or model server is slow to answer, only the request that needs it waits. In upstream, the whole app stops answering everyone until it replies.
+- How many such calls may wait at once is a setting (`provider_wait_threads`, default 40, in **Settings > Agent Tools > Timeouts**).
+- Speech, web search, memory import and reading scanned PDFs follow the timeouts of the services they call, not the general request timeout.
+
 **Behaviour changes to know when switching from upstream**
 - On first start, calendar reminder notes the app made for you become the event's own reminder and the notes are deleted. A reminder note you edited by hand is kept as an ordinary note with its own due date.
 - Primary accent buttons (send, confirm, admin add) use CSS `contrast-color()` where supported, choosing black or white text automatically for higher legibility against the active theme accent.

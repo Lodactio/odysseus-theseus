@@ -14,6 +14,7 @@ from typing import Any, Awaitable, Callable, Dict, Tuple
 
 from core.auth import RESERVED_USERNAMES
 from src.llm_timeouts import background_llm_timeout, quick_llm_timeout
+from src.provider_wait import provider_wait
 from src.owner_identity import REQUEST_SENTINEL_OWNERS, auth_disabled
 from src.task_states import (
     TASK_MISFIRE_COALESCE_ALL, TASK_MISFIRE_COALESCE_LATEST, TASK_MISFIRE_COALESCE_POLICIES,
@@ -2534,7 +2535,7 @@ class TaskScheduler:
             from src.tool_index import get_tool_index, ASSISTANT_ALWAYS_AVAILABLE
             tool_idx = get_tool_index()
             if tool_idx:
-                rag_tools = tool_idx.get_tools_for_query(task.prompt or "", k=8)
+                rag_tools = await provider_wait(tool_idx.get_tools_for_query, task.prompt or "", k=8)
                 relevant_tools = compose_task_relevant_tools(
                     rag_tools, ASSISTANT_ALWAYS_AVAILABLE, disabled_tools
                 )

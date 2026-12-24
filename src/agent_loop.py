@@ -27,6 +27,7 @@ from src.email_limits import (
     UNSUBSCRIBE_MAX_SCAN as _UNSUBSCRIBE_SCAN_MAX_SCAN,
 )
 from src.llm_timeouts import background_llm_timeout
+from src.provider_wait import provider_wait
 from src.web_recovery import WebRecoveryBudget
 from itertools import count
 from datetime import date, datetime, timedelta
@@ -21097,7 +21098,7 @@ async def stream_agent_loop(
         try:
             from src.model_output_limit import max_output_tokens as _model_max_output
 
-            max_tokens = _model_max_output(endpoint_url, model, headers)
+            max_tokens = await provider_wait(_model_max_output, endpoint_url, model, headers)
         except Exception:
             max_tokens = DEFAULT_SETTINGS["default_max_output_tokens"]
 
@@ -23955,7 +23956,7 @@ async def stream_agent_loop(
         and client_runtime_context.get("deterministic_compaction") is True
     )
 
-    def _trim_route_request_messages(candidate_url, candidate_model, route_messages):
+    async def _trim_route_request_messages(candidate_url, candidate_model, route_messages):
         """Apply the candidate route's own context budget to its request."""
 
         def _without_protection(items):
@@ -23974,7 +23975,8 @@ async def stream_agent_loop(
             )
             from src.model_context import budget_context_for_model
 
-            candidate_context = budget_context_for_model(
+            candidate_context = await provider_wait(
+                budget_context_for_model,
                 candidate_url,
                 candidate_model,
                 fallback=context_length,
@@ -24726,7 +24728,7 @@ async def stream_agent_loop(
     prep_timings["prompt_build"] = time.time() - _t2
 
     _t3 = time.time()
-    _initial_route_request_messages = _trim_route_request_messages(
+    _initial_route_request_messages = await _trim_route_request_messages(
         endpoint_url,
         model,
         messages,
@@ -26314,7 +26316,7 @@ async def stream_agent_loop(
                 )
             request_messages = state.get("request_messages")
             if request_messages is None:
-                request_messages = _trim_route_request_messages(
+                request_messages = await _trim_route_request_messages(
                     candidate_url,
                     candidate_model,
                     state["messages"],
@@ -26428,7 +26430,7 @@ async def stream_agent_loop(
                 else {},
                 force_textual_tools=True,
             )
-            request_messages = _trim_route_request_messages(
+            request_messages = await _trim_route_request_messages(
                 candidate_url,
                 candidate_model,
                 state["messages"],
@@ -27069,7 +27071,7 @@ async def stream_agent_loop(
         if _model_request_capture_enabled():
             _snapshot_messages = _active_route_state.get("request_messages")
             if _snapshot_messages is None:
-                _snapshot_messages = _trim_route_request_messages(
+                _snapshot_messages = await _trim_route_request_messages(
                     endpoint_url,
                     model,
                     _active_route_state["messages"],
@@ -27580,7 +27582,7 @@ async def stream_agent_loop(
                                     messages,
                                     _pinned_fallback_route or {},
                                 )
-                                answering_state["request_messages"] = _trim_route_request_messages(
+                                answering_state["request_messages"] = await _trim_route_request_messages(
                                     endpoint_url,
                                     model,
                                     answering_state["messages"],

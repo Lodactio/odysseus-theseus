@@ -13,6 +13,7 @@ from pydantic import BaseModel
 from core.database import SessionLocal, ScheduledTask, TaskRun, NotificationLog
 from core.constants import internal_api_base
 from src.llm_timeouts import background_llm_timeout, quick_llm_timeout
+from src.provider_wait import provider_wait
 from src.auth_helpers import get_current_user, storage_owner_for_request
 from src.constants import DATA_DIR, EMAIL_URGENCY_CACHE_DIR
 from src.endpoint_resolver import resolve_owner_registered_endpoint_url
@@ -1067,7 +1068,9 @@ def setup_task_routes(task_scheduler) -> APIRouter:
             # in the schedule modal). If so, delete the calendar event
             # too so the calendar doesn't end up holding a phantom event
             # for a task that no longer exists.
-            _maybe_cascade_calendar_event(task)
+            # It calls this server's own calendar API, so the event loop must
+            # stay free to answer it.
+            await provider_wait(_maybe_cascade_calendar_event, task)
             db.delete(task)
             db.commit()
             return {"ok": True}
