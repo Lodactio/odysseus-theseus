@@ -7,6 +7,7 @@ and resolves a fresh bearer token at request time.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import math
@@ -15,6 +16,7 @@ import re
 import threading
 import time
 import unicodedata
+from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
 import httpx
@@ -49,6 +51,32 @@ CHATGPT_OAUTH_REDIRECT_URI = f"{CHATGPT_OAUTH_ISSUER}/deviceauth/callback"
 CHATGPT_ACCESS_TOKEN_REFRESH_SKEW_SECONDS = 120
 _AUTH_REFRESH_LOCKS: dict[str, threading.Lock] = {}
 _AUTH_REFRESH_LOCKS_GUARD = threading.Lock()
+
+# The background renewal (src/chatgpt_sign_in_renewal.py) starts this long
+# before a token ends, or in the last quarter of the life of a short one.
+CHATGPT_RENEW_EARLY_SECONDS = 6 * 3600
+# Waits between failed background renewals: doubled each time, up to the maximum.
+CHATGPT_RENEWAL_RETRY_SECONDS = 60
+CHATGPT_RENEWAL_RETRY_MAX_SECONDS = 900
+# On the event loop, a token is used until it is this close to its end.
+CHATGPT_ACCESS_TOKEN_LAST_USE_SECONDS = 5
+_monotonic = time.monotonic
+
+
+@dataclass(frozen=True)
+class _RenewalFailure:
+    refresh_token: str = field(repr=False)
+    error: Exception
+    at: float
+    count: int
+
+    def retry_at(self) -> float:
+        wait = CHATGPT_RENEWAL_RETRY_SECONDS * 2 ** min(self.count - 1, 10)
+        return self.at + min(wait, CHATGPT_RENEWAL_RETRY_MAX_SECONDS)
+
+
+# The last failed renewal of each sign-in, until one succeeds.
+_RENEWAL_FAILURES: dict[str, _RenewalFailure] = {}
 
 
 def _database_handles():
@@ -413,7 +441,86 @@ def access_token_is_expiring(access_token: str, skew_seconds: int = CHATGPT_ACCE
     return exp <= int(time.time()) + int(skew_seconds)
 
 
-def resolve_runtime_credentials(auth_id: str, owner: Optional[str] = None, *, force_refresh: bool = False) -> Dict[str, Any]:
+def _renewal_is_due(access_token: str) -> bool:
+    """Whether the background renewal should renew this token now."""
+    try:
+        claims = _decode_jwt_payload(access_token)
+        ends, issued = int(claims["exp"]), int(claims.get("iat") or 0)
+    except Exception:
+        return False  # no known end: renewed on use, as before
+    early = CHATGPT_RENEW_EARLY_SECONDS
+    if 0 < issued < ends:
+        early = min(early, (ends - issued) // 4)
+    return ends <= time.time() + max(early, CHATGPT_ACCESS_TOKEN_REFRESH_SKEW_SECONDS)
+
+
+def sign_ins_due_for_renewal() -> List[tuple[str, Optional[str]]]:
+    """``(auth id, owner)`` of each sign-in to renew now."""
+    ProviderAuthSession, SessionLocal, _now = _database_handles()
+    due = []
+    with SessionLocal() as db:
+        rows = db.query(ProviderAuthSession).filter(
+            ProviderAuthSession.provider == CHATGPT_SUBSCRIPTION_PROVIDER)
+        for row in rows:
+            if not row.refresh_token or not _renewal_is_due(row.access_token or ""):
+                continue
+            failure = _renewal_failure(row.id, row.refresh_token)
+            if failure is None or _monotonic() >= failure.retry_at():
+                due.append((row.id, row.owner))
+    return due
+
+
+def _renewal_failure(auth_id: str, refresh_token: str) -> Optional[_RenewalFailure]:
+    """The last failure with this refresh token. Signing in again clears it."""
+    failure = _RENEWAL_FAILURES.get(auth_id)
+    return failure if failure and failure.refresh_token == refresh_token else None
+
+
+def _renew_tokens(auth_id: str, access_token: str, refresh_token: str) -> Dict[str, Any]:
+    try:
+        renewed = refresh_oauth_tokens(access_token, refresh_token)
+    except Exception as exc:
+        last = _renewal_failure(auth_id, refresh_token)
+        _RENEWAL_FAILURES[auth_id] = _RenewalFailure(
+            refresh_token, exc, _monotonic(), last.count + 1 if last else 1)
+        raise
+    _RENEWAL_FAILURES.pop(auth_id, None)
+    return renewed
+
+
+def _on_event_loop() -> bool:
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return False
+    return True
+
+
+def _must_renew_now(auth_id: str, access_token: str, refresh_token: str) -> bool:
+    """Whether a caller has to wait for a new token.
+
+    A caller on the event loop holds up every other request while it waits. It
+    uses the current token to its end, because the background renewal replaces
+    it, and does not wait for a sign-in server that has just failed.
+    """
+    if not _on_event_loop():
+        return access_token_is_expiring(access_token)
+    if not access_token_is_expiring(access_token, CHATGPT_ACCESS_TOKEN_LAST_USE_SECONDS):
+        return False
+    failure = _renewal_failure(auth_id, refresh_token)
+    if failure and _monotonic() < failure.at + CHATGPT_RENEWAL_RETRY_SECONDS:
+        raise failure.error.with_traceback(None)
+    return True
+
+
+def resolve_runtime_credentials(
+    auth_id: str, owner: Optional[str] = None, *, force_refresh: bool = False, renew_early: bool = False,
+) -> Dict[str, Any]:
+    """The base URL and a current access token for one sign-in.
+
+    ``renew_early`` is for the background renewal, which must not run on the
+    event loop.
+    """
     ProviderAuthSession, SessionLocal, utcnow_naive = _database_handles()
     db = SessionLocal()
     try:
@@ -427,13 +534,15 @@ def resolve_runtime_credentials(auth_id: str, owner: Optional[str] = None, *, fo
             raise ChatGPTSubscriptionAuthNotFound("ChatGPT Subscription credentials were not found for this user.")
 
         access_token = row.access_token or ""
-        if force_refresh or access_token_is_expiring(access_token):
+        early = renew_early and _renewal_is_due(access_token)
+        if force_refresh or early or _must_renew_now(auth_id, access_token, row.refresh_token or ""):
             with _refresh_lock_for(auth_id):
                 db.refresh(row)
                 access_token = row.access_token or ""
                 refresh_token = row.refresh_token or ""
-                if force_refresh or access_token_is_expiring(access_token):
-                    refreshed = refresh_oauth_tokens(access_token, refresh_token)
+                early = renew_early and _renewal_is_due(access_token)
+                if force_refresh or early or access_token_is_expiring(access_token):
+                    refreshed = _renew_tokens(auth_id, access_token, refresh_token)
                     row.access_token = refreshed["access_token"]
                     if refreshed.get("refresh_token"):
                         row.refresh_token = refreshed["refresh_token"]
