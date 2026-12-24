@@ -519,3 +519,29 @@ def test_resaving_a_draft_keeps_other_drafts_marked_deleted(routes, server, send
 
     assert routes("save_draft", req, owner="alice")["success"] is True
     assert server.uids("Drafts") == [8, 10]
+
+
+@pytest.mark.parametrize("account_id", ["acct", None])
+@pytest.mark.parametrize("cached_only", [0, 1])
+def test_sent_list_shows_a_scheduled_message_once_delivered(
+    routes, server, send, monkeypatch, tmp_path, account_id, cached_only,
+):
+    import sqlite3
+
+    from routes.email import email_pollers
+
+    monkeypatch.setattr(email_pollers, "SCHEDULED_DB", tmp_path / "email.db")
+    monkeypatch.setattr(email_pollers, "_get_email_config", er._get_email_config)
+    monkeypatch.setattr(email_pollers, "_imap_session", session_factory(server))
+    server.add_message("Sent", simple_message("Earlier"), uid=1)
+    assert [e["subject"] for e in _list(routes, folder="Sent", account_id=account_id)["emails"]] == ["Earlier"]
+    with sqlite3.connect(tmp_path / "email.db") as db:
+        db.execute(
+            "INSERT INTO scheduled_emails (id, to_addr, subject, body, send_at, created_at, status, owner, account_id) "
+            "VALUES ('s1', 'bob@example.com', 'Later', 'Hi', '2026-01-01T00:00:00', '2026-01-01T00:00:00', "
+            "'pending', 'alice', ?)", (account_id,))
+
+    assert email_pollers._scheduled_poll_once()["sent"] == ["s1"]
+
+    listed = _list(routes, folder="Sent", account_id=account_id, cached_only=cached_only)
+    assert [e["subject"] for e in listed["emails"]] == ["Later", "Earlier"]

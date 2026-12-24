@@ -47,7 +47,7 @@ from .email_helpers import (
     _account_visible_to_owner,
     _send_smtp_message,
     _imap_session, _decode_header,
-    _detect_sent_folder, _detect_spam_folder, _imap_move,
+    _detect_sent_folder, _detect_spam_folder, _find_uid_by_message_id, _imap_move,
     _extract_attachment_text, _extract_text,
     _pre_retrieve_context,
     _compose_upload_attachments, _cleanup_compose_uploads,
@@ -1739,7 +1739,13 @@ def _scheduled_poll_once() -> dict:
                         imap = _imap_session(row_account_id, owner=row_owner)
                         try:
                             sent_folder = _detect_sent_folder(imap)
-                            imap.append_message(sent_folder, outer.as_bytes(), flags=("\\Seen",))
+                            sent_raw = outer.as_bytes()
+                            sent_uid = imap.append_message(sent_folder, sent_raw, flags=("\\Seen",))
+                            if not sent_uid:
+                                sent_uid = _find_uid_by_message_id(imap, sent_folder, str(outer["Message-ID"]))
+                            _notify_sent_saved(
+                                row_owner, cfg.get("account_id") or row_account_id, sent_folder, sent_uid, sent_raw,
+                            )
                         finally:
                             try:
                                 imap.logout()
@@ -1775,6 +1781,19 @@ def _scheduled_poll_once() -> dict:
         logger.error(f"Scheduled poller error: {e}")
         return {"sent": sent, "failed": failed, "error": str(e)}
     return {"sent": sent, "failed": failed}
+
+
+def _notify_sent_saved(owner, account_id, folder, uid, raw) -> None:
+    """Let the web app's list caches show a message just saved to Sent.
+    Does nothing where the mail routes are not running (the CLI)."""
+    try:
+        from .email_routes import _CACHE_HOOKS
+
+        hook = _CACHE_HOOKS.get("sent_saved")
+        if hook:
+            hook(owner or "", account_id, folder, uid, raw)
+    except Exception:
+        logger.debug("Sent list refresh skipped", exc_info=True)
 
 
 async def _scheduled_email_poller():
