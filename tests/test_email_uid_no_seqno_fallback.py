@@ -86,7 +86,7 @@ def test_move_present_uid_uses_uid_move(mailbox):
 
 
 def test_move_without_move_capability_copies_then_expunges_by_uid():
-    with FakeImapServer(capabilities=("IMAP4rev1",)) as server:
+    with FakeImapServer(capabilities=("IMAP4rev1", "UIDPLUS")) as server:
         server.add_folder("Archive")
         server.add_message("INBOX", simple_message("unrelated"), uid=7)
         server.add_message("INBOX", simple_message("target"), uid=5031)
