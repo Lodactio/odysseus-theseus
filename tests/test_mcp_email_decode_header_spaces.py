@@ -8,12 +8,16 @@ between two adjacent encoded-words to be dropped.
 """
 import json
 import sqlite3
+from datetime import datetime
 
 import pytest
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
 
 pytest.importorskip("mcp")
 
 import mcp_servers.email_server as es
+from core.database import Base, EmailAccount
 
 
 @pytest.fixture(autouse=True)
@@ -22,9 +26,6 @@ def _clear_mcp_email_owner_env(monkeypatch):
     monkeypatch.delenv("DATABASE_URL", raising=False)
     for key in es._OWNER_ENV_KEYS:
         monkeypatch.delenv(key, raising=False)
-    es._ACCOUNT_CACHE.clear()
-    yield
-    es._ACCOUNT_CACHE.clear()
 
 
 def _init_accounts_db(path, rows=None):
@@ -32,43 +33,22 @@ def _init_accounts_db(path, rows=None):
         ("acct-alice", "alice", "Alice Mail", 1, "alice@example.com", "alice@example.com", "alice@example.com", "2026-01-01"),
         ("acct-bob", "bob", "Bob Mail", 1, "bob@example.com", "bob@example.com", "bob@example.com", "2026-01-02"),
     ]
-    conn = sqlite3.connect(path)
-    conn.execute(
-        """
-        CREATE TABLE email_accounts (
-            id TEXT PRIMARY KEY,
-            owner TEXT,
-            name TEXT NOT NULL,
-            is_default INTEGER NOT NULL DEFAULT 0,
-            enabled INTEGER NOT NULL DEFAULT 1,
-            imap_host TEXT,
-            imap_port INTEGER,
-            imap_user TEXT,
-            imap_password TEXT,
-            imap_starttls INTEGER,
-            smtp_host TEXT,
-            smtp_port INTEGER,
-            smtp_security TEXT,
-            smtp_user TEXT,
-            smtp_password TEXT,
-            from_address TEXT,
-            created_at TEXT
-        )
-        """
-    )
-    conn.executemany(
-        """
-        INSERT INTO email_accounts
-        (id, owner, name, is_default, enabled, imap_host, imap_port, imap_user,
-         imap_password, imap_starttls, smtp_host, smtp_port, smtp_security,
-         smtp_user, smtp_password, from_address, created_at)
-        VALUES (?, ?, ?, ?, 1, 'imap.example.com', 993, ?, '', 1,
-                'smtp.example.com', 465, 'ssl', ?, '', ?, ?)
-        """,
-        rows,
-    )
-    conn.commit()
-    conn.close()
+    engine = create_engine(f"sqlite:///{path}")
+    Base.metadata.create_all(engine)
+    with sessionmaker(bind=engine).begin() as db:
+        for id_, owner, name, is_default, imap_user, smtp_user, from_address, created in rows:
+            db.add(EmailAccount(
+                id=id_, owner=owner, name=name, is_default=bool(is_default), enabled=True,
+                imap_host="imap.example.com", imap_port=993, imap_user=imap_user, imap_password="",
+                imap_starttls=True, smtp_host="smtp.example.com", smtp_port=465, smtp_security="ssl",
+                smtp_user=smtp_user, smtp_password="", from_address=from_address,
+                created_at=datetime.fromisoformat(created),
+            ))
+    engine.dispose()
+
+
+def _use_accounts_db(monkeypatch, path):
+    monkeypatch.setattr("core.database.SessionLocal", sessionmaker(bind=create_engine(f"sqlite:///{path}")))
 
 
 def test_prefix_then_encoded_word_single_space():
@@ -110,8 +90,7 @@ async def test_legacy_account_listing_explains_default_email_tool_fallback(monke
 async def test_mcp_email_accounts_are_filtered_by_hidden_owner(tmp_path, monkeypatch):
     db_path = tmp_path / "app.db"
     _init_accounts_db(db_path)
-    monkeypatch.setattr(es, "APP_DB", str(db_path))
-    es._ACCOUNT_CACHE.clear()
+    _use_accounts_db(monkeypatch, db_path)
 
     out = await es.call_tool("list_email_accounts", {"_odysseus_owner": "alice"})
     text = out[0].text
@@ -124,8 +103,7 @@ async def test_mcp_email_accounts_are_filtered_by_hidden_owner(tmp_path, monkeyp
 async def test_mcp_email_requires_owner_when_multiple_account_owners_exist(tmp_path, monkeypatch):
     db_path = tmp_path / "app.db"
     _init_accounts_db(db_path)
-    monkeypatch.setattr(es, "APP_DB", str(db_path))
-    es._ACCOUNT_CACHE.clear()
+    _use_accounts_db(monkeypatch, db_path)
 
     out = await es.call_tool("list_email_accounts", {})
 
@@ -141,7 +119,7 @@ async def test_mcp_email_requires_owner_when_any_account_owner_exists(tmp_path, 
             ("acct-alice", "alice", "Alice Mail", 1, "alice@example.com", "alice@example.com", "alice@example.com", "2026-01-01"),
         ],
     )
-    monkeypatch.setattr(es, "APP_DB", str(db_path))
+    _use_accounts_db(monkeypatch, db_path)
 
     out = await es.call_tool("list_email_accounts", {})
 
@@ -153,7 +131,7 @@ async def test_mcp_email_requires_owner_when_any_account_owner_exists(tmp_path, 
 async def test_mcp_email_configured_owner_filters_accounts(tmp_path, monkeypatch):
     db_path = tmp_path / "app.db"
     _init_accounts_db(db_path)
-    monkeypatch.setattr(es, "APP_DB", str(db_path))
+    _use_accounts_db(monkeypatch, db_path)
     monkeypatch.setenv("ODYSSEUS_MCP_EMAIL_OWNER", "alice")
 
     out = await es.call_tool("list_email_accounts", {})
@@ -181,9 +159,8 @@ def test_mcp_email_scoped_owner_without_visible_account_skips_legacy_fallback(tm
         ),
         encoding="utf-8",
     )
-    monkeypatch.setattr(es, "APP_DB", str(db_path))
+    _use_accounts_db(monkeypatch, db_path)
     monkeypatch.setattr(es, "_SETTINGS_FILE", str(settings_path))
-    es._ACCOUNT_CACHE.clear()
 
     token = es._CURRENT_OWNER.set("charlie")
     try:
@@ -191,7 +168,6 @@ def test_mcp_email_scoped_owner_without_visible_account_skips_legacy_fallback(tm
             es._load_config()
     finally:
         es._CURRENT_OWNER.reset(token)
-        es._ACCOUNT_CACHE.clear()
 
 
 @pytest.mark.asyncio
@@ -201,7 +177,7 @@ async def test_mcp_email_owner_cannot_use_other_owner_account_for_list_read_send
     db_path = tmp_path / "app.db"
     scheduled_path = tmp_path / "scheduled_emails.db"
     _init_accounts_db(db_path)
-    monkeypatch.setattr(es, "APP_DB", str(db_path))
+    _use_accounts_db(monkeypatch, db_path)
     monkeypatch.setattr(constants, "SCHEDULED_EMAILS_DB", str(scheduled_path))
     monkeypatch.setattr(es, "_read_agent_email_confirm_setting", lambda: True)
 
@@ -237,7 +213,7 @@ async def test_mcp_send_email_stages_with_visible_owner_account_id(tmp_path, mon
     app_db_path = tmp_path / "app.db"
     scheduled_path = tmp_path / "scheduled_emails.db"
     _init_accounts_db(app_db_path)
-    monkeypatch.setattr(es, "APP_DB", str(app_db_path))
+    _use_accounts_db(monkeypatch, app_db_path)
     monkeypatch.setattr(constants, "SCHEDULED_EMAILS_DB", str(scheduled_path))
     monkeypatch.setattr(es, "_read_agent_email_confirm_setting", lambda: True)
 
@@ -268,7 +244,7 @@ async def test_mcp_send_email_without_owned_mailbox_refuses_to_stage(tmp_path, m
     import src.constants as constants
 
     db_path = tmp_path / "scheduled_emails.db"
-    monkeypatch.setattr(es, "APP_DB", str(tmp_path / "missing-app.db"))
+    _use_accounts_db(monkeypatch, tmp_path / "missing-app.db")
     monkeypatch.setattr(constants, "SCHEDULED_EMAILS_DB", str(db_path))
     monkeypatch.setattr(es, "_read_agent_email_confirm_setting", lambda: True)
 

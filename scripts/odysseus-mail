@@ -75,7 +75,8 @@ try:
     from routes.email_pollers import (
         _scheduled_poll_once, _run_auto_summarize_once,
     )
-    from core.database import SessionLocal, EmailAccount
+    from src.mail import interface as mail
+    from src.mail.contract import command_line_caller
     from src.email_mime import envelope_recipients
     # Re-apply: some submodules call basicConfig during their own
     # import, which raises root level back to INFO. Quench again.
@@ -247,34 +248,15 @@ def cmd_folders(args) -> None:
 def cmd_accounts(args) -> None:
     """List configured email accounts (passwords masked). Output: array
     of {id, name, is_default, enabled, imap_host, smtp_host, from_address}."""
-    db = SessionLocal()
-    try:
-        from sqlalchemy import func
-        from src.owner_identity import auth_disabled
-        query = db.query(EmailAccount)
-        if args.owner:
-            query = query.filter(func.lower(func.trim(EmailAccount.owner)) == args.owner.strip().lower())
-        elif not auth_disabled():
-            fail("Specify --owner when authentication is enabled")
-        rows = query.order_by(
-            EmailAccount.is_default.desc(),
-            EmailAccount.created_at.asc(),
-        ).all()
-        out = [{
-            "id": r.id,
-            "name": r.name,
-            "is_default": bool(r.is_default),
-            "enabled": bool(r.enabled),
-            "imap_host": r.imap_host or "",
-            "imap_user": r.imap_user or "",
-            "smtp_host": r.smtp_host or "",
-            "smtp_user": r.smtp_user or "",
-            "from_address": r.from_address or "",
-            "has_password": bool(r.imap_password) or bool(r.smtp_password),
-        } for r in rows]
-        emit(out, args)
-    finally:
-        db.close()
+    from src.owner_identity import auth_disabled
+    if not args.owner and not auth_disabled():
+        fail("Specify --owner when authentication is enabled")
+    emit([{
+        **{key: getattr(account, key) for key in (
+            "id", "name", "is_default", "enabled", "imap_host", "imap_user",
+            "smtp_host", "smtp_user", "from_address")},
+        "has_password": account.has_imap_password or account.has_smtp_password,
+    } for account in mail.list_accounts(command_line_caller(args.owner or ""))], args)
 
 
 # ─── poll-scheduled ──────────────────────────────────────────────────

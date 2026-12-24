@@ -190,16 +190,16 @@ class _RecordingTLS:
 
 @pytest.mark.parametrize("tls", [False, True])
 def test_imap_connects_to_the_checked_address_only(rebinding_dns, tls):
-    from routes.email.email_helpers import _PolicyIMAP4, _PolicyIMAP4_SSL
+    from src.email_imap import PolicyIMAP4, PolicyIMAP4_SSL
 
     server = _LineServer("imap")
     try:
         if tls:
             context = _RecordingTLS()
-            conn = _PolicyIMAP4_SSL("rebind.test", server.port, block_private=False, timeout=5, ssl_context=context)
+            conn = PolicyIMAP4_SSL("rebind.test", server.port, block_private=False, timeout=5, ssl_context=context)
             assert context.server_hostname == "rebind.test"
         else:
-            conn = _PolicyIMAP4("rebind.test", server.port, block_private=False, timeout=5)
+            conn = PolicyIMAP4("rebind.test", server.port, block_private=False, timeout=5)
         assert conn.sock.getpeername()[0] == "127.0.0.1"
         conn.logout()
     finally:
@@ -209,16 +209,16 @@ def test_imap_connects_to_the_checked_address_only(rebinding_dns, tls):
 
 @pytest.mark.parametrize("tls", [False, True])
 def test_smtp_connects_to_the_checked_address_only(rebinding_dns, tls):
-    from routes.email.email_helpers import _PolicySMTP, _PolicySMTP_SSL
+    from src.email_imap import PolicySMTP, PolicySMTP_SSL
 
     server = _LineServer("smtp")
     try:
         if tls:
             context = _RecordingTLS()
-            smtp = _PolicySMTP_SSL("rebind.test", server.port, block_private=False, timeout=5, context=context)
+            smtp = PolicySMTP_SSL("rebind.test", server.port, block_private=False, timeout=5, context=context)
             assert context.server_hostname == "rebind.test"
         else:
-            smtp = _PolicySMTP("rebind.test", server.port, block_private=False, timeout=5)
+            smtp = PolicySMTP("rebind.test", server.port, block_private=False, timeout=5)
         assert smtp.sock.getpeername()[0] == "127.0.0.1"
         assert smtp.ehlo()[0] == 250
         smtp.quit()
@@ -231,9 +231,7 @@ def test_smtp_connects_to_the_checked_address_only(rebinding_dns, tls):
 @pytest.mark.parametrize("tls", [False, True])
 @pytest.mark.parametrize("ipv6_first", [False, True])
 def test_mail_connects_to_dual_stack_localhost(monkeypatch, protocol, tls, ipv6_first):
-    from routes.email.email_helpers import (
-        _PolicyIMAP4, _PolicyIMAP4_SSL, _PolicySMTP, _PolicySMTP_SSL,
-    )
+    from src.email_imap import PolicyIMAP4, PolicyIMAP4_SSL, PolicySMTP, PolicySMTP_SSL
 
     real = socket.getaddrinfo
     lookups = []
@@ -251,10 +249,10 @@ def test_mail_connects_to_dual_stack_localhost(monkeypatch, protocol, tls, ipv6_
     context = _RecordingTLS()
     try:
         if protocol == "imap":
-            cls = _PolicyIMAP4_SSL if tls else _PolicyIMAP4
+            cls = PolicyIMAP4_SSL if tls else PolicyIMAP4
             kwargs = {"ssl_context": context} if tls else {}
         else:
-            cls = _PolicySMTP_SSL if tls else _PolicySMTP
+            cls = PolicySMTP_SSL if tls else PolicySMTP
             kwargs = {"context": context} if tls else {}
         conn = cls("localhost", server.port, block_private=False, timeout=5, **kwargs)
         try:
@@ -393,23 +391,23 @@ def test_public_mail_servers_are_always_allowed(fake_sockets, ip):
 ])
 def test_private_mail_destination_principal_matrix(monkeypatch, trusted, env, owner, blocked):
     import src.tool_security as tool_security
-    from routes.email.email_helpers import _mail_private_blocked
+    from src.email_imap import mail_private_blocked
 
     for key in ("EMAIL_ALLOW_PRIVATE_IPS", "EMAIL_BLOCK_PRIVATE_IPS"):
         monkeypatch.delenv(key, raising=False)
     for key, value in env.items():
         monkeypatch.setenv(key, value)
     monkeypatch.setattr(tool_security, "owner_is_admin_or_single_user", lambda o: trusted)
-    assert _mail_private_blocked(owner) is blocked
+    assert mail_private_blocked(owner) is blocked
 
 
 def test_single_user_mode_allows_lan_mail_servers(monkeypatch):
-    from routes.email.email_helpers import _mail_private_blocked
+    from src.email_imap import mail_private_blocked
 
     for key in ("EMAIL_ALLOW_PRIVATE_IPS", "EMAIL_BLOCK_PRIVATE_IPS"):
         monkeypatch.delenv(key, raising=False)
     monkeypatch.setenv("AUTH_ENABLED", "false")
-    assert _mail_private_blocked("") is False
+    assert mail_private_blocked("") is False
 
 
 @pytest.mark.parametrize("host", ["127.0.0.1", "::1", "localhost"])
@@ -449,7 +447,7 @@ def test_connection_test_does_not_block_the_event_loop(monkeypatch):
         time.sleep(1.0)  # a mail server that never answers within the timeout
         raise socket.timeout("timed out")
 
-    monkeypatch.setattr(email_routes, "_open_imap_connection", _slow_open)
+    monkeypatch.setattr("src.mail.server.connections.dial_imap", _slow_open)
     endpoint = _accounts_test_endpoint(email_routes)
 
     class _Request:

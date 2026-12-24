@@ -55,23 +55,21 @@ def _submit(call):
         return _pool.submit(call)
 
 
+def submit_mail(func, /, *args, context: contextvars.Context | None = None, **kwargs):
+    """Start blocking work on a mail thread; returns its Future. ``context``
+    is what it runs in, a copy of the caller's by default."""
+    context = context or contextvars.copy_context()
+    return _submit(functools.partial(context.run, func, *args, **kwargs))
+
+
 async def run_mail(func, /, *args, **kwargs):
     """Run blocking mail work on a mail thread and return its result.
 
     Like ``asyncio.to_thread``: context variables are copied, and cancelling
     the caller does not stop work that has started. A mail thread must not
     wait for another ``run_mail`` call, or a full pool would deadlock.
+
+    Work that talks to a mail server goes through ``src.mail.interface``
+    instead, which first waits for one of the mailbox's places.
     """
-    context = contextvars.copy_context()
-    return await asyncio.wrap_future(_submit(functools.partial(context.run, func, *args, **kwargs)))
-
-
-def on_mail_thread(handler):
-    """Turn a blocking route handler into an async one that runs on a mail
-    thread. FastAPI still sees the handler's own parameters."""
-
-    @functools.wraps(handler)
-    async def run(*args, **kwargs):
-        return await run_mail(handler, *args, **kwargs)
-
-    return run
+    return await asyncio.wrap_future(submit_mail(func, *args, **kwargs))

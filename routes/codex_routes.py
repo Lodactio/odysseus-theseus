@@ -363,9 +363,9 @@ def setup_codex_routes(
         limit = max(1, min(int(limit or _EMAIL_LIST_DEFAULT_LIMIT), _EMAIL_LIST_MAX_LIMIT))
         offset = max(0, int(offset or 0))
         if account_id:
-            from routes.email_helpers import _assert_owns_account
+            from routes.email_helpers import check_mail_account, mail_caller
 
-            _assert_owns_account(account_id, owner)
+            check_mail_account(mail_caller(request, owner), account_id)
         return await email_list_endpoint(
             folder=folder,
             limit=limit,
@@ -390,9 +390,9 @@ def setup_codex_routes(
         if email_read_endpoint is None:
             raise HTTPException(503, "Email integration is not available")
         if account_id:
-            from routes.email_helpers import _assert_owns_account
+            from routes.email_helpers import check_mail_account, mail_caller
 
-            _assert_owns_account(account_id, owner)
+            check_mail_account(mail_caller(request, owner), account_id)
         return await email_read_endpoint(
             uid=uid,
             folder=folder,

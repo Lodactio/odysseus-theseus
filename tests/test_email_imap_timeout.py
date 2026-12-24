@@ -114,12 +114,12 @@ async def test_account_config_uses_shared_imap_timeout(monkeypatch):
                 "imap_starttls": False,
             }
 
-    monkeypatch.setattr(email_routes, "_open_imap_connection", fake_open)
+    monkeypatch.setattr("src.mail.server.connections.dial_imap", fake_open)
 
     router = email_routes.setup_email_routes()
     endpoint = next(route.endpoint for route in router.routes if route.path == "/api/email/accounts/test")
 
-    result = await endpoint(_Req(), owner="")
+    result = await endpoint(_Req(), owner="alice")
 
     assert result["imap"] == {"ok": True}
     assert captured["open"] == ("imap.one.com", 993, False, _IMAP_TIMEOUT_SECONDS)

@@ -207,7 +207,7 @@ def test_email_refresh_uses_explicit_server_refresh_contract():
     assert "refresh: int = Query(0)" in backend
     assert "manual_refresh = bool(refresh)" in backend
     assert "_invalidate_list_cache(account_id, folder)" in backend
-    assert "_invalidate_imap_pool, account_id, owner)" in backend
+    assert "mail.drop_sessions(account_id, owner)" in backend
     assert "_refresh_cached_row_flags(" in backend
 
 
@@ -339,7 +339,6 @@ def _create_test_app(monkeypatch, mailbox: _MockImapConn | None = None, assert_o
         yield _ImaplibShapedSession(conn)
 
     monkeypatch.setattr(routes, "_start_poller", lambda: None)
-    monkeypatch.setattr(routes, "_POOL_HOOKS", {})
     monkeypatch.setattr(routes, "_imap", mock_imap)
     if assert_owns_fn:
         monkeypatch.setattr(routes, "_assert_owns_account", assert_owns_fn)
@@ -503,7 +502,6 @@ def test_messages_download_bulk_mid_batch_failure_accounting(monkeypatch):
         yield _ImaplibShapedSession(MidBatchFailImap())
 
     monkeypatch.setattr(routes, "_start_poller", lambda: None)
-    monkeypatch.setattr(routes, "_POOL_HOOKS", {})
     monkeypatch.setattr(routes, "_imap", mock_imap)
 
     app = FastAPI()
@@ -555,7 +553,6 @@ def test_messages_download_bulk_size_cap_413_boundary(monkeypatch):
         yield _ImaplibShapedSession(LargeMessageImap())
 
     monkeypatch.setattr(routes, "_start_poller", lambda: None)
-    monkeypatch.setattr(routes, "_POOL_HOOKS", {})
     monkeypatch.setattr(routes, "_imap", mock_imap)
 
     app = FastAPI()
@@ -594,7 +591,6 @@ def test_messages_download_bulk_per_message_limit_413(monkeypatch):
         yield _ImaplibShapedSession(HugeSingleMsgImap())
 
     monkeypatch.setattr(routes, "_start_poller", lambda: None)
-    monkeypatch.setattr(routes, "_POOL_HOOKS", {})
     monkeypatch.setattr(routes, "_imap", mock_imap)
 
     app = FastAPI()

@@ -26,7 +26,7 @@ def _routes(monkeypatch, tmp_path, server):
     monkeypatch.setattr(email_helpers, "ATTACHMENTS_DIR", tmp_path / "attachments")
     email_helpers._init_scheduled_db()
     monkeypatch.setattr(er, "_start_poller", lambda: None)
-    monkeypatch.setattr(er, "_imap_session", session_factory(server))
+    monkeypatch.setattr("routes.email.email_helpers._imap_session", session_factory(server))
     router = er.setup_email_routes()
     endpoints = {getattr(r, "name", ""): r.endpoint for r in router.routes}
 
