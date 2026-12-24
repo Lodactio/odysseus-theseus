@@ -169,7 +169,7 @@ async def test_test_connection_admin_may_use_loopback(monkeypatch):
     test_conn = _route(router, "/api/email/accounts/test", "POST")
 
     body = {"imap_host": "127.0.0.1", "imap_port": 31143, "imap_user": "x", "imap_password": "x", "imap_starttls": False}
-    with mock.patch("routes.email_routes._open_imap_connection", return_value=mock.MagicMock()) as imap_open:
+    with mock.patch("src.mail.server.connections.dial_imap", return_value=mock.MagicMock()) as imap_open:
         result = await test_conn(req=_Req(body), owner="admin")
     assert result["imap"]["ok"] is True
     imap_open.assert_called_once()
@@ -372,14 +372,14 @@ def test_email_block_private_ips_env_overrides_admin(monkeypatch):
 
 
 def test_tls_sni_preserved_during_safe_connection():
-    import routes.email_helpers as email_helpers
+    from src import email_imap
     mock_sock = mock.MagicMock()
     mock_ssl_sock = mock.MagicMock()
     mock_ctx = mock.MagicMock()
     mock_ctx.wrap_socket.return_value = mock_ssl_sock
 
     with mock.patch("src.email_imap.connect_outbound_tcp", return_value=mock_sock):
-        imap = email_helpers._PolicyIMAP4_SSL.__new__(email_helpers._PolicyIMAP4_SSL)
+        imap = email_imap.PolicyIMAP4_SSL.__new__(email_imap.PolicyIMAP4_SSL)
         imap._block_private = False
         imap.host = "imap.secure.example.com"
         imap.port = 993
@@ -391,7 +391,7 @@ def test_tls_sni_preserved_during_safe_connection():
     mock_smtp_sock = mock.MagicMock()
     mock_ctx.wrap_socket.return_value = mock_smtp_sock
     with mock.patch("src.email_imap.connect_outbound_tcp", return_value=mock_sock):
-        smtp = email_helpers._PolicySMTP_SSL.__new__(email_helpers._PolicySMTP_SSL)
+        smtp = email_imap.PolicySMTP_SSL.__new__(email_imap.PolicySMTP_SSL)
         smtp._block_private = False
         smtp._host = "smtp.secure.example.com"
         smtp.context = mock_ctx
@@ -494,13 +494,14 @@ assert original == (imaplib.IMAP4, imaplib.IMAP4_SSL, smtplib.SMTP, smtplib.SMTP
 async def test_save_host_resolution_runs_off_the_event_loop(monkeypatch, route_name):
     import threading
     import routes.email_routes as routes
+    from src.execution.errors import ErrorCode, ExecutionError
 
     event_loop_thread = threading.get_ident()
     def guard(*args):
         assert threading.get_ident() != event_loop_thread
-        return "Host rejected"
+        raise ExecutionError(ErrorCode.INVALID_REQUEST, "Host rejected")
 
-    monkeypatch.setattr(routes, "_check_mail_host", guard)
+    monkeypatch.setattr("src.mail.server.accounts.check_hosts", guard)
     monkeypatch.setattr(routes, "_assert_owns_account", lambda *args: None)
     router = routes.setup_email_routes()
     payload = {"name": "Pending DNS", "imap_host": "pending.example.invalid"}

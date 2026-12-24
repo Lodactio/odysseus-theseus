@@ -7,6 +7,7 @@ paths:
   - app.py
   - companion/**/*.py
   - scripts/check_rules.py
+  - src/mail/**/*.py
   - scripts/check_rules_baseline.json
   - scripts/check_rules_public_routes.json
 ---
@@ -151,3 +152,21 @@ and named prompt arguments. Generic variable names and dynamically assembled
 fragments can escape detection. Long non-instruction literals with similar
 names can be flagged. The first CI run against a base predating the rule
 calculates allowances directly from those files in the base commit.
+
+### `mail_direct_access` (ratchet)
+
+Only `src/mail/server/` may reach a mail provider, and only
+`src/mail/interface.py` may import it. Everything else calls the interface,
+which checks who is asking and limits how much one mailbox has running. The
+rule counts, in application Python and the command line tools in `scripts/`,
+imports of `src.mail.server` and uses of anything that opens a connection:
+the `imaplib`, `smtplib` and IMAPClient classes, the `Policy*` classes and
+`open_imap4` of `src/email_imap.py`, the old helpers such as `_imap` and
+`_send_smtp_message`, and the openers that the interface still offers to
+them. Passing an opener to another function counts too. The body of a helper that
+is itself on that list does not, because its callers are counted. Each step of the mail
+interface work moves callers over and lowers the counts.
+
+`src/mail/` and `src/email_imap.py`, the transport under the server, are not
+checked. A connection opened through another name is missed. As with
+`inline_prompt`, the first allowances come from the base commit.

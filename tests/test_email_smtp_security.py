@@ -52,11 +52,9 @@ def _cfg(security, port=2525):
 
 
 def test_send_smtp_message_supports_plain_smtp(monkeypatch):
-    import routes.email_helpers as helpers
-
     _FakeSMTP.calls = []
-    monkeypatch.setattr(helpers, "_PolicySMTP", _FakeSMTP)
-    monkeypatch.setattr(helpers, "_PolicySMTP_SSL", _FakeSMTPSSL)
+    monkeypatch.setattr("src.email_imap.PolicySMTP", _FakeSMTP)
+    monkeypatch.setattr("src.email_imap.PolicySMTP_SSL", _FakeSMTPSSL)
 
     _send_smtp_message(_cfg("none"), "from@example.com", ["to@example.com"], "hello")
 
@@ -66,11 +64,9 @@ def test_send_smtp_message_supports_plain_smtp(monkeypatch):
 
 
 def test_send_smtp_message_supports_explicit_starttls(monkeypatch):
-    import routes.email_helpers as helpers
-
     _FakeSMTP.calls = []
-    monkeypatch.setattr(helpers, "_PolicySMTP", _FakeSMTP)
-    monkeypatch.setattr(helpers, "_PolicySMTP_SSL", _FakeSMTPSSL)
+    monkeypatch.setattr("src.email_imap.PolicySMTP", _FakeSMTP)
+    monkeypatch.setattr("src.email_imap.PolicySMTP_SSL", _FakeSMTPSSL)
 
     _send_smtp_message(_cfg("starttls", port=2525), "from@example.com", ["to@example.com"], "hello")
 
@@ -80,11 +76,9 @@ def test_send_smtp_message_supports_explicit_starttls(monkeypatch):
 
 
 def test_send_smtp_message_defaults_587_to_starttls(monkeypatch):
-    import routes.email_helpers as helpers
-
     _FakeSMTP.calls = []
-    monkeypatch.setattr(helpers, "_PolicySMTP", _FakeSMTP)
-    monkeypatch.setattr(helpers, "_PolicySMTP_SSL", _FakeSMTPSSL)
+    monkeypatch.setattr("src.email_imap.PolicySMTP", _FakeSMTP)
+    monkeypatch.setattr("src.email_imap.PolicySMTP_SSL", _FakeSMTPSSL)
 
     cfg = _cfg("", port=587)
     _send_smtp_message(cfg, "from@example.com", ["to@example.com"], "hello")
@@ -94,11 +88,9 @@ def test_send_smtp_message_defaults_587_to_starttls(monkeypatch):
 
 
 def test_send_smtp_message_uses_ssl_when_configured(monkeypatch):
-    import routes.email_helpers as helpers
-
     _FakeSMTP.calls = []
-    monkeypatch.setattr(helpers, "_PolicySMTP", _FakeSMTP)
-    monkeypatch.setattr(helpers, "_PolicySMTP_SSL", _FakeSMTPSSL)
+    monkeypatch.setattr("src.email_imap.PolicySMTP", _FakeSMTP)
+    monkeypatch.setattr("src.email_imap.PolicySMTP_SSL", _FakeSMTPSSL)
 
     _send_smtp_message(_cfg("ssl", port=465), "from@example.com", ["to@example.com"], "hello")
 

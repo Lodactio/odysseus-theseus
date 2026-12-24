@@ -13,6 +13,7 @@ This spec covers mail and contacts in:
   plus shims at the old flat paths;
 - shared IMAP layer in `src/email_imap.py` and `src/email_imap_search.py`;
 - email threading in `src/email_thread_parser.py`;
+- the mail interface in `src/mail/interface.py`, its data in `src/mail/contract.py`, and the mail server behind it in `src/mail/server/`;
 - email MCP tools in `mcp_servers/email_server.py`;
 - canonical contact/CardDAV routes in `routes/contacts/contacts_routes.py`,
   with `routes/contacts_routes.py` as a compatibility shim;
@@ -41,18 +42,27 @@ This spec covers mail and contacts in:
 
 Exactly one default account per owner is enforced as a serialized database transition. Startup normalizes legacy duplicate defaults and installs a unique per-owner default constraint/index; first create, delete/promotion, set-default, demo teardown, and owner rename lock the relevant owner rows and commit atomically. Multi-owner rename acquires locks in canonical order so stale concurrent writers fail closed.
 
+The app, agent tools, scheduled tasks, API tokens and the command line reach mail through one interface, and only it reaches the mail server:
+
+- `src/mail/contract.py`: plain data only. Permissions (`mail.read`, `mail.draft`, `mail.send`, `mail.change`, `mail.approve`, `mail.manage_accounts`), the callers built from them, error names and answers. An app user holds every permission, a token what its email scopes allow, an agent what the one tool call needs, a task everything except approving and managing accounts. No agent caller ever holds `mail.approve`;
+- `src/mail/interface.py`: the only module callers import besides the contract. Every function takes the caller first, checks its permission, and raises `ExecutionError` with a shared name;
+- `src/mail/server/accounts.py`: the one account lookup, account changes, and the check of who may use an account. A named account that is missing, disabled or somebody else's is refused, never replaced by the default;
+- `src/mail/server/google.py`: Google OAuth2 state signing/verification, sign-in and token refresh;
+- `src/mail/server/connections.py` and `slots.py`: opening connections, keeping them for reuse, connection tests, SMTP security modes (`ssl`, `starttls`, `none`), and the limit on work per mailbox;
+- `src/mail/server/folders.py`: which folder is Trash, Archive, Sent, Junk or Drafts;
+- `src/mail/server/user_data.py`: moving or deleting a user's mail data when the user is renamed or removed.
+
+So far the interface owns accounts, sign-in, connections, folder lists and user changes. Reading, changing, sending and background work still live in the routes, the pollers and the MCP server, and open connections through a transitional section of the interface. The `mail_direct_access` rule in `scripts/check_rules.py` counts those uses; the counts may only go down.
+
 `routes.email.email_helpers` owns (flat imports remain compatibility aliases):
 
-- account owner assertions and config fallback order;
-- IMAP/SMTP connection helpers and related transport utilities;
-- Google OAuth2 state signing/verification, token refresh, and XOAUTH2 framing;
-- SMTP security modes (`ssl`, `starttls`, `none`);
+- short forwarding functions to the mail interface for code that has not moved;
 - envelope recipients and Odysseus headers;
 - attachment extraction helpers;
 - email pre-retrieval context for AI reply drafting;
 - scheduled email, summary, reply, tag, calendar extraction, urgency, and signature-boundary side databases.
 
-Email config can fall back to legacy `data/settings.json` or environment variables when no scoped account is configured. Account discovery now owner-scopes the default/first-enabled fallback and can still match legacy account rows by IMAP username or from-address. That fallback remains compatibility-sensitive in multi-user contexts.
+Email config falls back to legacy `data/settings.json`, then environment variables, only when sign-in is off, no user is named and no account is configured. A signed-in user never receives those shared credentials. Account discovery owner-scopes the default/first-enabled fallback and can still match legacy account rows by IMAP username or from-address.
 
 Email owner semantics are route-local and compatibility-sensitive:
 
@@ -78,7 +88,7 @@ Google OAuth behavior is account-owned:
 
 - `/api/email/oauth/google/authorize` requires an authenticated owner, checks account ownership, HMAC-signs state with account id, owner, and nonce, and redirects to Google with mail/userinfo scopes;
 - `/api/email/oauth/google/callback` verifies signed state before token exchange, re-checks the target account owner before writing tokens, stores access/refresh tokens encrypted, stores token expiry as a timestamp, and redirects with generic success/error codes rather than raw provider errors;
-- token refresh uses `GOOGLE_OAUTH_CLIENT_ID` and `GOOGLE_OAUTH_CLIENT_SECRET`, stores refreshed access tokens encrypted, and logs only generic/account-id context on failures;
+- token refresh uses `GOOGLE_OAUTH_CLIENT_ID` and `GOOGLE_OAUTH_CLIENT_SECRET`, stores refreshed access tokens encrypted, and logs only generic/account-id context on failures. Connections of one account that find its token expired at the same time cause one refresh, and a refresh never overwrites an account that was connected again meanwhile;
 - SMTP and IMAP use XOAUTH2 when `oauth_provider == "google"`; OAuth accounts are send-capable without an SMTP password when host and user are configured;
 - outbound mail formats the `From` header with `display_name` when present.
 - authorize/callback redirect URIs derive their scheme and host from the mounted request unless `GOOGLE_OAUTH_REDIRECT_URI` explicitly pins a value; the browser preserves the selected SMTP security mode during connect and reopens Settings after the callback.
@@ -89,7 +99,7 @@ IMAP helpers quote mailbox names, read replies through one buffer shared by `rea
 
 A refused or broken list fetch or search returns `error` and is not cached. The sender filter accepts non-ASCII text and combines with every list filter, including tags. A composer send adds the message to an already indexed Sent folder and drops the account's cached lists. Browser and MCP moves treat a destination as Trash, Junk or Archive only when its whole name is a conventional one, optionally under a provider prefix; a move to any other missing folder is refused.
 
-The MCP email server signs in to Google-connected accounts with their OAuth token for IMAP and SMTP, refreshing it through the web helper. If no valid token can be obtained it asks for the account to be reconnected. Its live search covers INBOX and the account's own sent, archive and All Mail folders, requires every word or quoted phrase, and lists a message once. The local index is tried first, and a match there ends the search.
+The MCP email server signs in to Google-connected accounts with their OAuth token for IMAP and SMTP, refreshed by the mail server. If no valid token can be obtained it asks for the account to be reconnected. Its live search covers INBOX and the account's own sent, archive and All Mail folders, requires every word or quoted phrase, and lists a message once. The local index is tried first, and a match there ends the search.
 
 ## Runtime And Pollers
 
@@ -137,7 +147,7 @@ When the email reader is active, browser chat sends selected-message metadata. `
 
 ## MCP Email
 
-`mcp_servers/email_server.py` exposes email tools for MCP/agent use. It has its own account discovery, IMAP/SMTP, attachment, cache, and send paths, but account visibility now mirrors the HTTP owner policy. The active owner comes from a hidden `_odysseus_owner` argument when the caller provides one, or from `ODYSSEUS_MCP_EMAIL_OWNER` / `ODYSSEUS_EMAIL_OWNER`. If any enabled account is owner-scoped and no current/configured owner exists, email MCP returns an owner-scope error instead of listing global accounts.
+`mcp_servers/email_server.py` exposes email tools for MCP/agent use. It has its own attachment, cache, and send paths; accounts, connections and folder roles come from the mail interface, as for the web app. `src/tool_execution.py` passes the caller in a hidden `_odysseus_caller` argument that the model cannot set, and a tool the caller may not use is refused. The active owner comes from a hidden `_odysseus_owner` argument when the caller provides one, or from `ODYSSEUS_MCP_EMAIL_OWNER` / `ODYSSEUS_EMAIL_OWNER`. If any enabled account is owner-scoped and no current/configured owner exists, email MCP returns an owner-scope error instead of listing global accounts.
 
 MCP email account filtering includes owner-owned rows and legacy ownerless rows whose mailbox/from-address matches the owner. Confirmation-first `send_email` resolves the selected account before stashing an `agent_draft`, so drafts cannot be staged against another owner's account. MCP-created draft documents use the resolved hidden/configured owner when available, with `ODYSSEUS_DOCUMENT_OWNER` and single-admin fallback only as document-visibility compatibility.
 
@@ -205,7 +215,9 @@ The library adds owner-scoped unread-state, attachment metadata caches, bulk att
 
 ## Mailbox State And Delivery Boundaries
 
-The email server is a built-in that runs inside the app process (see `specs/shell-mcp.md`), with the app's environment. `src/mail_workers.py` owns the threads that wait on mail servers: `run_mail()` runs one blocking call there and `@on_mail_thread` does the same for a whole route handler. The size is `mail_worker_threads`. HTTP mail handlers and MCP tool calls use these threads, never the event loop; the model call of `ai_draft_email_reply` stays on the event loop. Code already on a mail thread must not wait for another `run_mail()` call, or a full pool would wait on itself. A mailbox that hangs can still occupy every mail thread until its timeouts pass.
+The email server is a built-in that runs inside the app process (see `specs/shell-mcp.md`), with the app's environment. `src/mail_workers.py` owns the threads that wait on mail servers: `run_mail()` runs one blocking call there. The size is `mail_worker_threads`. Work that talks to a mail server goes through `run_for_mailbox()` in the interface, or `@on_mail_thread` for a whole route handler: it first waits on the event loop for one of the mailbox's places (`email_connections_per_account`), then takes a thread, and gives the place back when the work ends, even if its caller has gone. HTTP mail handlers and MCP tool calls use these threads, never the event loop; the model call of `ai_draft_email_reply` stays on the event loop. Code already on a mail thread must not wait for another `run_mail()` call, or a full pool would wait on itself. A mailbox that hangs occupies at most as many threads as it has places; several of them together can still fill the pool. Agent lists over all accounts take each mailbox's place in turn. Background jobs use their own threads and are not counted yet.
+
+Delete and Archive use the folder named by `trash_folder` / `archive_folder`, then `TRASH_FOLDER` / `ARCHIVE_FOLDER`, then `Trash` / `Archive`. An account without that folder uses the one its server marks for the role, then a usual name. The web app creates a missing Trash folder under the configured name; the agent does not yet.
 
 `src.mail_workers.CACHE_HOOKS` keeps the short list caches of both sides current: a changing MCP tool clears the web app's lists, whether or not it succeeded, and a web change clears the agent's. A list that was being fetched while a change happened is not cached. Changes made elsewhere, such as in another mail client, still take up to the cache lifetime to appear.
 

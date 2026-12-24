@@ -224,7 +224,7 @@ async def dispatch_reminder(
     email_error = ""
     if channel == "email":
         try:
-            from routes.email_routes import _get_email_config, _smtp_ready
+            from routes.email_routes import _get_email_config, _resolve_send_config, _smtp_ready
             from src.email_mime import build_outbound, message_id_for
             from datetime import datetime as _dt
             # `reminder_email_account_id` lets the user pick WHICH email
@@ -235,21 +235,8 @@ async def dispatch_reminder(
             cfg = _get_email_config(account_id=_acc_id, owner=owner or "")
             if not _smtp_ready(cfg):
                 try:
-                    from core.database import SessionLocal as _SL, EmailAccount as _EA
-                    from sqlalchemy import func
-                    db = _SL()
-                    try:
-                        q = db.query(_EA).filter(_EA.enabled == True)  # noqa: E712
-                        if owner:
-                            owner_norm = str(owner).strip().lower()
-                            q = q.filter(func.lower(func.trim(_EA.owner)) == owner_norm)
-                        for row in q.order_by(_EA.is_default.desc(), _EA.created_at.asc()).all():
-                            trial = _get_email_config(account_id=row.id, owner=owner or "")
-                            if _smtp_ready(trial):
-                                cfg = trial
-                                break
-                    finally:
-                        db.close()
+                    # Another of the owner's accounts, even when one was chosen.
+                    cfg = _resolve_send_config(owner=owner or "")
                 except Exception as _fallback_error:
                     logger.debug(f"Reminder SMTP fallback lookup failed: {_fallback_error}")
             from_addr = (cfg.get("from_address") or cfg.get("smtp_user") or "").strip()

@@ -1331,6 +1331,22 @@ _MCP_TOOL_MAP = {
 }
 _EMAIL_MCP_OWNER_ARG = "_odysseus_owner"
 _EMAIL_MCP_SESSION_ARG = "_odysseus_session_id"
+_EMAIL_MCP_CALLER_ARG = "_odysseus_caller"
+
+
+def _email_mcp_identity(tool: str, owner, session_id) -> dict:
+    """The arguments that tell the mail tools who is calling. Used after the
+    request's ``RequestAuthority``, which is bound to this owner and session,
+    has allowed the call: the caller gets what this one tool needs."""
+    from src.mail.contract import agent_caller
+
+    identity = {_EMAIL_MCP_CALLER_ARG: agent_caller(
+        owner or "", tool.removeprefix("mcp__email__"), session_id).to_dict()}
+    if owner:
+        identity[_EMAIL_MCP_OWNER_ARG] = owner
+    if session_id:
+        identity[_EMAIL_MCP_SESSION_ARG] = session_id
+    return identity
 
 
 def _parse_qualified_mcp_args(tool: str, content: str) -> tuple[Dict, Optional[str]]:
@@ -2493,10 +2509,7 @@ async def _execute_tool_block_impl(
                 args = dict(args)
                 args.pop(_EMAIL_MCP_OWNER_ARG, None)
                 args.pop(_EMAIL_MCP_SESSION_ARG, None)
-                if owner:
-                    args[_EMAIL_MCP_OWNER_ARG] = owner
-                if session_id:
-                    args[_EMAIL_MCP_SESSION_ARG] = session_id
+                args.update(_email_mcp_identity(tool, owner, session_id))
                 result = await dispatched(mcp.call_tool(qualified, args))
         else:
             result = {"error": "MCP manager not available", "exit_code": 1}
@@ -2512,11 +2525,9 @@ async def _execute_tool_block_impl(
                 args = dict(args)
                 args.pop("_odysseus_owner", None)
                 args.pop("_odysseus_session_id", None)
+                args.pop(_EMAIL_MCP_CALLER_ARG, None)
                 if tool.startswith("mcp__email__"):
-                    if owner:
-                        args[_EMAIL_MCP_OWNER_ARG] = owner
-                    if session_id:
-                        args[_EMAIL_MCP_SESSION_ARG] = session_id
+                    args.update(_email_mcp_identity(tool, owner, session_id))
                 elif tool == "mcp__image_gen__generate_image" or tool.startswith("mcp__image_gen__"):
                     if owner:
                         args["_odysseus_owner"] = owner

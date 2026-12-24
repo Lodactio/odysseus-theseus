@@ -155,9 +155,11 @@ def test_uidvalidity_change_keeps_links_and_reindexed_messages_rejoin(scheduled_
 
 
 def test_owner_rename_moves_thread_links(scheduled_db):
-    assert "email_thread_ref" in email_helpers.OWNER_SCOPED_SCHEDULED_TABLES
+    from src.mail.server import user_data
+
+    assert "email_thread_ref" in user_data.SCHEDULED_TABLES
     _index("INBOX", _msg(1, "<a@x>"), owner="alice")
-    email_helpers.rename_scheduled_email_owner("alice", "carol", db_path=scheduled_db)
+    user_data.rename_scheduled("alice", "carol", db_path=scheduled_db)
     conn = sqlite3.connect(scheduled_db)
     try:
         owners = {r[0] for r in conn.execute("SELECT owner FROM email_thread_ref")}
@@ -197,7 +199,7 @@ def test_imap_list_response_carries_thread_fields_not_raw_references(scheduled_d
         uid=1,
     )
     monkeypatch.setattr(er, "_start_poller", lambda: None)
-    monkeypatch.setattr(er, "_imap_session", session_factory(imap_server))
+    monkeypatch.setattr("routes.email.email_helpers._imap_session", session_factory(imap_server))
     monkeypatch.setattr(er, "_email_index_list", lambda *a, **k: ([], 0, None))
     router = er.setup_email_routes()
     endpoint = next(r.endpoint for r in router.routes if getattr(r, "name", "") == "list_emails")

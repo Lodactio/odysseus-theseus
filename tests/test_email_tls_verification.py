@@ -18,6 +18,8 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import NameOID
 
+from src import email_imap
+
 _tmp_data = Path(tempfile.mkdtemp(prefix="odysseus-email-tls-verify-"))
 os.environ.setdefault("DATA_DIR", str(_tmp_data))
 os.environ.setdefault("DATABASE_URL", f"sqlite:///{_tmp_data / 'app.db'}")
@@ -230,7 +232,7 @@ def test_email_helpers_imap_rejects_untrusted_and_mismatched_certs(monkeypatch, 
     try:
         with pytest.raises(ssl.SSLCertVerificationError):
             if mode == "ssl":
-                email_helpers._PolicyIMAP4_SSL("localhost", srv.port, block_private=False, timeout=5)
+                email_imap.PolicyIMAP4_SSL("localhost", srv.port, block_private=False, timeout=5)
             else:
                 email_helpers._open_imap_connection("localhost", srv.port, starttls=True, timeout=5, owner=None)
         assert srv.received_credentials == []
@@ -244,7 +246,7 @@ def test_email_helpers_imap_rejects_untrusted_and_mismatched_certs(monkeypatch, 
     try:
         with pytest.raises(ssl.SSLCertVerificationError):
             if mode == "ssl":
-                email_helpers._PolicyIMAP4_SSL("localhost", srv.port, block_private=False, timeout=5)
+                email_imap.PolicyIMAP4_SSL("localhost", srv.port, block_private=False, timeout=5)
             else:
                 email_helpers._open_imap_connection("localhost", srv.port, starttls=True, timeout=5, owner=None)
         assert srv.received_credentials == []
@@ -257,7 +259,7 @@ def test_email_helpers_imap_rejects_untrusted_and_mismatched_certs(monkeypatch, 
     srv = _LocalMailServer("imap", mode, cert, key)
     try:
         if mode == "ssl":
-            conn = email_helpers._PolicyIMAP4_SSL("localhost", srv.port, block_private=False, timeout=5)
+            conn = email_imap.PolicyIMAP4_SSL("localhost", srv.port, block_private=False, timeout=5)
         else:
             conn = email_helpers._open_imap_connection("localhost", srv.port, starttls=True, timeout=5, owner=None)
         conn.login("alice", "pw")
