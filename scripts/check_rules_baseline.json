@@ -81,7 +81,7 @@
     "test_source_read": {
       "tests/helpers/notes_source.py": 1,
       "tests/helpers/stylesheets.py": 1,
-      "tests/test_action_menu_order.py": 17,
+      "tests/test_action_menu_order.py": 15,
       "tests/test_active_document_mutation_guard.py": 1,
       "tests/test_active_document_visibility_contract.py": 7,
       "tests/test_active_email_reply_guard.py": 1,
