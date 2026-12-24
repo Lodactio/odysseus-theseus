@@ -32,6 +32,7 @@ from src.task_endpoint import resolve_task_candidates, task_llm_call_async
 
 from src.email_calendar_settlement import CalendarSettlement, pending_messages
 from src.email_limits import (
+    CALENDAR_TIMEOUT_SECONDS, CLASSIFICATION_TIMEOUT_SECONDS,
     SUMMARY_TIMEOUT_SECONDS, URGENCY_TIMEOUT_SECONDS,
     calendar_max_tokens, classification_max_tokens, urgency_max_tokens,
 )
@@ -84,17 +85,15 @@ _DEFAULT_MAX_PROCESS = 5
 # Attachment text at a 128,000-token window; scales with the task model's
 # window (src/context_share.py).
 _ATTACHMENT_TEXT_MAX_CHARS = 6000
-# Auto-reply draft, calendar extraction and spam calls. Output budgets and the
-# summary and urgency timeouts are in src/email_limits.py.
+# Model calls. The output budgets of the calendar, spam, urgency and summary
+# calls, and their shortest timeouts, are in src/email_limits.py.
 # Auto-reply drafts send the model email_helpers._DEFAULT_BODY_LIMIT characters
 # of the body (scaled to the model), the same as the other reply paths, and
 # use the email_reply_max_tokens output budget.
 _REPLY_TIMEOUT_SECONDS = 90
 _CALENDAR_TEMPERATURE = 0.1
-_CALENDAR_TIMEOUT_SECONDS = 75
 _NOTIFY_BODY_PREVIEW_CHARS = 800
 _SPAM_TEMPERATURE = 0.1
-_SPAM_TIMEOUT_SECONDS = 120
 # Body characters for calendar extraction, urgency and spam triage at a
 # 128,000-token window; each scales with the task model's window.
 _CALENDAR_BODY_MAX_CHARS = 4000
@@ -1341,7 +1340,7 @@ async def _auto_summarize_pass_single(days_back: int = 1, account_id: str | None
                             owner=account_owner or None,
                             temperature=min(_CALENDAR_TEMPERATURE, _SPAM_TEMPERATURE),
                             max_tokens=max(calendar_max_tokens(), classification_max_tokens()),
-                            timeout=background_llm_timeout(max(_CALENDAR_TIMEOUT_SECONDS, _SPAM_TIMEOUT_SECONDS), url),
+                            timeout=background_llm_timeout(max(CALENDAR_TIMEOUT_SECONDS, CLASSIFICATION_TIMEOUT_SECONDS), url),
                         )
                         require_current_owner()
                         _combined = parse_combined_triage(_combined_raw or "", classify=True, calendar=True)
@@ -1369,7 +1368,7 @@ async def _auto_summarize_pass_single(days_back: int = 1, account_id: str | None
                                     )),
                                     fallback_url=url, fallback_model=model, fallback_headers=headers,
                                     owner=account_owner or None,
-                                    temperature=_CALENDAR_TEMPERATURE, max_tokens=calendar_max_tokens(), timeout=background_llm_timeout(_CALENDAR_TIMEOUT_SECONDS, url),
+                                    temperature=_CALENDAR_TEMPERATURE, max_tokens=calendar_max_tokens(), timeout=background_llm_timeout(CALENDAR_TIMEOUT_SECONDS, url),
                                 )
                                 _raw_original = cal_extract or ""
                                 cal_extract = _strip_think(_raw_original)
@@ -1521,7 +1520,7 @@ async def _auto_summarize_pass_single(days_back: int = 1, account_id: str | None
                                 ),
                                 fallback_url=url, fallback_model=model, fallback_headers=headers,
                                 owner=account_owner or None,
-                                temperature=_SPAM_TEMPERATURE, max_tokens=classification_max_tokens(), timeout=background_llm_timeout(_SPAM_TIMEOUT_SECONDS, url),
+                                temperature=_SPAM_TEMPERATURE, max_tokens=classification_max_tokens(), timeout=background_llm_timeout(CLASSIFICATION_TIMEOUT_SECONDS, url),
                             )
                             require_current_owner()
                             raw_out = _strip_think((raw_out or "").strip())

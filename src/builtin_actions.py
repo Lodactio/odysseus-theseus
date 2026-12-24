@@ -13,7 +13,7 @@ import time
 from datetime import datetime, timezone
 from typing import Tuple
 
-from src.email_limits import SUMMARY_TIMEOUT_SECONDS, URGENCY_TIMEOUT_SECONDS, signature_max_tokens, urgency_max_tokens
+from src.email_limits import SUMMARY_TIMEOUT_SECONDS, URGENCY_TIMEOUT_SECONDS, calendar_run_timeout, signature_max_tokens, urgency_max_tokens
 from src.llm_timeouts import background_llm_timeout, first_candidate_url, quick_llm_timeout
 from src.auth_helpers import owner_filter
 from core.note_tags import has_tag
@@ -72,7 +72,8 @@ _CALENDAR_CLASSIFY_HORIZON_DAYS = 30
 _CALENDAR_CLASSIFY_TEMPERATURE = 0.1
 _CALENDAR_CLASSIFY_MAX_TOKENS = 16384
 _CALENDAR_CLASSIFY_TIMEOUT_SECONDS = 180
-# Email-to-calendar fallback ladder: (label, days_back, max_process, timeout_seconds).
+# Email-to-calendar fallback ladder: (label, days_back, max_process, shortest
+# time limit in seconds; see email_limits.calendar_run_timeout).
 _EMAIL_CALENDAR_ATTEMPTS = [
     ("3d window, 3 emails", 3, 3, 240),
     ("3d window, 2 emails", 3, 2, 150),
@@ -1700,6 +1701,11 @@ async def action_extract_email_events(owner: str, **kwargs) -> Tuple[str, bool]:
     try:
         from routes.email_pollers import _run_auto_summarize_once
         account_id = _email_task_account_id(kwargs)
+        from src.task_endpoint import resolve_task_candidates
+
+        model_url = first_candidate_url(resolve_task_candidates(
+            override_url=kwargs.get("endpoint_url"), override_model=kwargs.get("model"), owner=owner,
+        ))
         attempts = _EMAIL_CALENDAR_ATTEMPTS
         timed_out = []
         last_result = ""
@@ -1717,7 +1723,7 @@ async def action_extract_email_events(owner: str, **kwargs) -> Tuple[str, bool]:
                         override_model=kwargs.get("model"),
                         owner=owner,
                     ),
-                    timeout=timeout,
+                    timeout=calendar_run_timeout(timeout, model_url),
                 )
                 last_result = result or ""
                 if _result_is_config_error(result):

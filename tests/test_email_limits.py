@@ -144,3 +144,35 @@ def test_manual_and_scheduled_summaries_wait_equally_long(settings, monkeypatch)
     asyncio.run(email_helpers._generate_email_summary(**args))
     asyncio.run(email_helpers._generate_scheduled_email_summary(**args))
     assert seen == [240, 240]
+
+
+def test_a_calendar_run_lasts_at_least_as_long_as_one_model_call(settings, monkeypatch):
+    import src.task_endpoint as task_endpoint
+    from src import builtin_actions
+
+    limits = []
+
+    async def capture(coro, timeout):
+        coro.close()
+        limits.append(timeout)
+        raise asyncio.TimeoutError
+
+    async def run(**_kwargs):
+        return "never reached"
+
+    monkeypatch.setattr("routes.email_pollers._run_auto_summarize_once", run)
+    monkeypatch.setattr(asyncio, "wait_for", capture)
+
+    def limits_for(url):
+        limits.clear()
+        monkeypatch.setattr(task_endpoint, "resolve_task_candidates", lambda **_kwargs: [(url, "m", {})])
+        coro = builtin_actions.action_extract_email_events("alice")
+        with pytest.raises(builtin_actions.TaskNoop):
+            coro.send(None)
+        return list(limits)
+
+    hosted, local = "https://api.example.com/v1", "http://127.0.0.1:11434/v1"
+    assert limits_for(hosted) == [240, 210, 210]
+    assert limits_for(local) == [390, 390, 390]
+    settings["background_llm_timeout_seconds"] = 600
+    assert limits_for(hosted) == [630, 630, 630]

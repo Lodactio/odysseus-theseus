@@ -30,6 +30,12 @@ SUMMARY_TIMEOUT_SECONDS = 240
 # Shortest timeout of one urgency check, in the urgency task and the mail scan.
 # A floor for ``quick_llm_timeout``: the check is a short verdict per message.
 URGENCY_TIMEOUT_SECONDS = 30
+# Shortest timeouts of one calendar extraction and one tags-and-spam call. A
+# combined triage call gets the longer of the two.
+CALENDAR_TIMEOUT_SECONDS = 75
+CLASSIFICATION_TIMEOUT_SECONDS = 120
+# Added to a scheduled calendar run's model time for reading mail and saving.
+_CALENDAR_RUN_MARGIN_SECONDS = 30
 
 # Unsubscribe scan: candidates returned by default and at most, and newest
 # messages inspected, which keeps a synchronous scan within the request budget.
@@ -79,6 +85,17 @@ def urgency_max_tokens() -> int:
 def signature_max_tokens() -> int:
     """Answer budget for finding one sender's signature."""
     return _bounded("email_signature_max_tokens")
+
+
+def calendar_run_timeout(floor: float, url: str | None = None) -> float:
+    """Time limit of one scheduled calendar extraction batch: ``floor``, or
+    longer when one model call may take longer, so a slow model can finish at
+    least one message. Finished messages are saved, so a batch that is cut
+    short still makes progress."""
+    from src.llm_timeouts import background_llm_timeout
+
+    call = background_llm_timeout(max(CALENDAR_TIMEOUT_SECONDS, CLASSIFICATION_TIMEOUT_SECONDS), url)
+    return max(floor, call + _CALENDAR_RUN_MARGIN_SECONDS)
 
 
 def coerce_connection_timeout(raw: str | None, default: int = _DEFAULT_IMAP_TIMEOUT_SECONDS) -> int:
