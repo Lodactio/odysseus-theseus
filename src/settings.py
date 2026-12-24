@@ -199,6 +199,15 @@ DEFAULT_SETTINGS = {
     # with read_tool_output (src/tool_output_store.py). 0 MB turns it off.
     "tool_output_store_max_mb": 256,
     "tool_output_store_ttl_minutes": 1440,
+    # A record of what each model request held and what was left out
+    # (src/context_records.py): references, sizes and hashes. Full text,
+    # which includes search queries, is saved only when its own setting is on.
+    # The step-by-step details take more room and go first.
+    "context_record_enabled": True,
+    "context_record_full_text": False,
+    "context_record_days": 30,
+    "context_record_trace_days": 7,
+    "context_record_max_mb": 256,
     # Try the next fallback model on a plain invalid-request error (HTTP
     # 400/422) instead of showing it (src/llm_failover.py).
     "failover_on_invalid_request": False,

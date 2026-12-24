@@ -10,6 +10,7 @@ import asyncio
 from datetime import datetime, timezone
 import json
 import sqlite3
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -257,6 +258,20 @@ def test_mail_and_reminder_files_are_removed(env, monkeypatch):
     assert not list(env.data.glob("*_alice.json"))
     assert len(list(env.data.glob("*_bob.json"))) == 2
     assert set(json.loads(blocked.read_text())["owners"]) == {"bob"}
+
+
+def test_records_of_model_requests_are_removed(env, monkeypatch):
+    from src import context_records
+    store = context_records.RecordStore(str(env.data / "context_records.db"))
+    monkeypatch.setattr(context_records, "store", store)
+    for owner in ("alice", "bob"):
+        store.save(context_records.SavedRecord(
+            id=owner, owner=owner, chat_id=f"chat-{owner}", run_id="run", run_started_at=1.0,
+            sent_at=time.time(), manifest={}, trace={}))
+    assert env.delete("alice").status_code == 200
+    assert store.load("alice", "alice") is None
+    assert store.load("bob", "bob") is not None
+    store.close()
 
 
 def test_gallery_files_without_a_chat_are_removed(env):

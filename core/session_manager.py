@@ -789,6 +789,8 @@ class SessionManager:
                 # Commit the document-detach / message-delete above (a no-op when
                 # the ghost had no rows) together with the session delete.
                 db.commit()
+                from src.context_records import forget_chats
+                forget_chats([session_id])
                 logger.info(f"Deleted session {session_id}")
                 return True
             return False

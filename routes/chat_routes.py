@@ -37,6 +37,7 @@ from src.model_customization import resolve_temperature
 from src import shutdown as _shutdown
 from src.message_text import content_text
 from src.model_context import estimate_tokens
+from src.context.types import LeftOutWhy
 from src.context_compactor import (
     apply_compaction_state,
     maybe_compact,
@@ -1419,6 +1420,7 @@ def _chat_candidate_request_factory(
     *,
     session=None,
     owner: Optional[str] = None,
+    context_run=None,
 ):
     """Shape one route-neutral Chat prompt for each candidate window."""
 
@@ -1432,6 +1434,7 @@ def _chat_candidate_request_factory(
 
     async def factory(index, candidate_url, candidate_model, candidate_headers):
         compaction_state = {}
+        compaction_started = time.time()
         candidate_messages, context_length, was_compacted = await maybe_compact(
             session,
             candidate_url,
@@ -1445,6 +1448,13 @@ def _chat_candidate_request_factory(
         if not context_length:
             context_length = fallback_context_length
         request_messages = trim_for_context(candidate_messages, context_length)
+        if context_run is not None:
+            context_run.begin("chat")
+            if was_compacted:
+                context_run.stage(
+                    "summarize", messages, candidate_messages, why=LeftOutWhy.SUMMARIZED,
+                    ms=(time.time() - compaction_started) * 1000, model_calls=1)
+            context_run.stage("trim", candidate_messages, request_messages, why=LeftOutWhy.SPACE)
         state["requests"][index] = request_messages
         state["context_lengths"][index] = context_length
         state["compactions"][index] = compaction_state
@@ -2454,6 +2464,7 @@ def setup_chat_routes(
             "trim_stats": {},
         }
         request_messages = ctx.messages
+        context_run = getattr(ctx, "context_run", None)
         if foreground_policy.enabled:
             request_messages = getattr(ctx, "route_messages", ctx.messages)
             candidate_request_factory, candidate_request_state = _chat_candidate_request_factory(
@@ -2461,7 +2472,11 @@ def setup_chat_routes(
                 selected_context_length,
                 session=sess,
                 owner=owner,
+                context_run=context_run,
             )
+        if context_run is not None:
+            context_run.offer(request_messages)
+            context_run.begin("chat")
         requested_model = sess.model
         reply, actual_candidate, actual_model = await llm_call_async_with_route_fallback(
             foreground_candidates,
@@ -2474,6 +2489,7 @@ def setup_chat_routes(
             session_id=session,
             thinking_mode=thinking_mode,
             reasoning_effort=reasoning_effort,
+            **({"context_run": context_run} if context_run is not None else {}),
         )
         actual_index = _candidate_index(foreground_candidates, actual_candidate)
         apply_compaction_state(
@@ -4275,6 +4291,7 @@ def setup_chat_routes(
                 selected_endpoint_id=selected_endpoint_id or getattr(sess, "endpoint_id", None),
             )
             _chat_request_factory = None
+            _context_run = getattr(ctx, "context_run", None)
             _selected_context_length = getattr(ctx, "context_length", 0)
             _chat_request_state = {
                 "context_lengths": {0: _selected_context_length},
@@ -4287,6 +4304,7 @@ def setup_chat_routes(
                     _selected_context_length,
                     session=sess,
                     owner=_user,
+                    context_run=_context_run,
                 )
 
             # Send model name early so the frontend can show it during streaming
@@ -4434,6 +4452,9 @@ def setup_chat_routes(
                     )
 
                 # ── Chat mode: call stream_llm directly, NO tools, NO document access ──
+                if _context_run is not None:
+                    _context_run.offer(messages)
+                    _context_run.begin("chat")
                 try:
                     async for chunk in stream_llm_with_fallback(
                         _foreground_candidates,
@@ -4454,6 +4475,7 @@ def setup_chat_routes(
                         candidate_route_descriptors=_foreground_route_descriptors,
                         thinking_mode=thinking_mode,
                         reasoning_effort=reasoning_effort,
+                        **({"context_run": _context_run} if _context_run is not None else {}),
                     ):
                         if chunk.startswith("data: ") and not chunk.startswith("data: [DONE]"):
                             try:
@@ -4905,6 +4927,7 @@ def setup_chat_routes(
                         context_resolution=(
                             _compact_context_resolution if _clean_v3_preview else None
                         ),
+                        context_run=_context_run,
                     ):
                         if not _request_authority.owner_is_current():
                             _stream_set(session, status="error")

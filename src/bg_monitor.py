@@ -65,6 +65,7 @@ async def _drain_agent(sess, messages, request_authority=None):
     saves, so the frontend rebuilds them as standard agent-thread tool cards."""
     from src.agent_loop import stream_agent_loop
     from src.agent_runtime.authority import RequestAuthority
+    from src.context_records import NEW_RUN
     full = ""
     final_replaced = False
     tool_events = []
@@ -76,6 +77,7 @@ async def _drain_agent(sess, messages, request_authority=None):
         session_id=sess.id,
         max_rounds=_FOLLOWUP_MAX_ROUNDS,
         owner=getattr(sess, "owner", None),
+        context_run=None if getattr(sess, "is_incognito", False) else NEW_RUN,
         workspace=request_authority.workspace or None if request_authority is not None else None,
         request_authority=(request_authority or RequestAuthority.admitted_empty(
             owner=getattr(sess, "owner", None), session_id=sess.id)),

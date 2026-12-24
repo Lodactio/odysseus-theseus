@@ -78,10 +78,13 @@ def setup_admin_wipe_routes(session_manager):
         db = SessionLocal()
         try:
             if kind == "chats":
-                count = db.query(DbSession).count()
+                session_ids = [row[0] for row in db.query(DbSession.id).all()]
+                count = len(session_ids)
                 db.query(DbChatMessage).delete()
                 db.query(DbSession).delete()
                 db.commit()
+                from src.context_records import forget_chats
+                forget_chats(session_ids)
                 try:
                     session_manager.sessions.clear()
                 except Exception:

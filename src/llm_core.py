@@ -31,6 +31,8 @@ from src.constants import DEFAULT_TEMPERATURE as _DEFAULT_TEMPERATURE
 from src.constants import OLLAMA_DEFAULT_PORT
 from urllib.parse import urlparse
 from src.flag_values import FALSY_VALUES, TRUTHY_VALUES
+from src.context.recorder import ContextRun, http_hooks
+from src.context.types import LeftOutWhy
 
 logger = logging.getLogger(__name__)
 
@@ -843,8 +845,23 @@ def _get_http_client() -> httpx.AsyncClient:
             ),
             trust_env=False,
             follow_redirects=False,
+            event_hooks=http_hooks(),
         )
     return _http_client
+
+def _recorded(context_run: Optional[ContextRun]) -> Dict:
+    """Client arguments that let the HTTP hooks record this request."""
+    return {"extensions": context_run.extensions()} if context_run is not None else {}
+
+
+def _usage_api(provider: str) -> str:
+    """Whose meaning of the usage counts applies (src/context/wire.py)."""
+    return provider if provider in {"anthropic", "ollama"} else "openai"
+
+
+def _ollama_counts(data: Dict) -> Dict:
+    return {key: data[key] for key in ("prompt_eval_count", "eval_count") if data.get(key) is not None}
+
 
 def _get_cached_response(cache_key: str) -> Optional[str]:
     """Get cached response if it exists."""
@@ -3065,6 +3082,7 @@ async def llm_call_async(
     return_model_metadata: bool = False,
     thinking_mode: Optional[str] = None,
     reasoning_effort: Optional[str] = None,
+    context_run: Optional[ContextRun] = None,
 ) -> str | tuple[str, str]:
     """Asynchronous LLM call using httpx with connection pooling, timeout, retry logic, and performance logging."""
     temperature = model_customization.resolve_temperature(url, model, temperature)
@@ -3137,6 +3155,7 @@ async def llm_call_async(
             workload=workload,
             thinking_mode=thinking_mode,
             reasoning_effort=reasoning_effort,
+            **({"context_run": context_run} if context_run is not None else {}),
         ):
             event_is_error = False
             for line in str(chunk).splitlines():
@@ -3239,6 +3258,8 @@ async def llm_call_async(
     if _is_host_dead(target_url):
         raise HTTPException(503, f"Upstream {_host_key(target_url)} marked unreachable (cooldown active)")
 
+    if context_run is not None:
+        context_run.prepared(messages, provider=provider)
     call_timeout = _call_timeout(timeout)
     # max_retries is the total number of attempts; None means the setting.
     retry_policy = _llm_retry.RetryPolicy.from_settings(max_retries)
@@ -3251,7 +3272,8 @@ async def llm_call_async(
             async def post():
                 note_model_activity(target_url, model)
                 client = _get_http_client()
-                return await httpx_post_kimi_aware_async(client, target_url, h, json=payload, timeout=call_timeout)
+                return await httpx_post_kimi_aware_async(
+                    client, target_url, h, json=payload, timeout=call_timeout, **_recorded(context_run))
 
             r = await _run_model_call(target_url, model, workload, post)
             duration = time.time() - start
@@ -3270,6 +3292,9 @@ async def llm_call_async(
             _clear_host_dead(target_url)
             data = r.json()
             _llm_usage.record(data)
+            if context_run is not None and isinstance(data, dict):
+                context_run.usage(
+                    _ollama_counts(data) if provider == "ollama" else data.get("usage"), _usage_api(provider))
             if isinstance(data, dict) and data.get("error"):
                 provider_error = data["error"]
                 status = _provider_stream_error_status(provider_error, default=400)
@@ -3406,7 +3431,8 @@ async def stream_llm(url: str, model: str, messages: List[Dict], temperature: Op
                      timeout: int = LLMConfig.STREAM_TIMEOUT, prompt_type: Optional[str] = None,
                      tools: Optional[List[Dict]] = None, session_id: Optional[str] = None,
                      tool_choice_none: bool = False, workload: str = "foreground",
-                     thinking_mode: Optional[str] = None, reasoning_effort: Optional[str] = None):
+                     thinking_mode: Optional[str] = None, reasoning_effort: Optional[str] = None,
+                     context_run: Optional[ContextRun] = None):
     target_url = _stream_target_url(url)
 
     def open_stream():
@@ -3429,6 +3455,7 @@ async def stream_llm(url: str, model: str, messages: List[Dict], temperature: Op
             tool_choice_none=tool_choice_none,
             thinking_mode=thinking_mode,
             reasoning_effort=reasoning_effort,
+            **({"context_run": context_run} if context_run is not None else {}),
         )
 
     if _gives_way(target_url, workload):
@@ -3460,7 +3487,8 @@ async def _stream_llm_inner(url: str, model: str, messages: List[Dict], temperat
                             tools: Optional[List[Dict]] = None, session_id: Optional[str] = None,
                             tool_choice_none: bool = False, thinking_mode: Optional[str] = None,
                             reasoning_effort: Optional[str] = None,
-                            _retry_silent_local: bool = True):
+                            _retry_silent_local: bool = True,
+                            context_run: Optional[ContextRun] = None):
     """Stream LLM responses with improved error handling.
 
     Yields SSE chunks:
@@ -3578,6 +3606,8 @@ async def _stream_llm_inner(url: str, model: str, messages: List[Dict], temperat
         return
     note_model_activity(target_url, model)
     degenerate_guard = _DegenerateStreamGuard(model)
+    if context_run is not None:
+        context_run.prepared(messages, provider=provider)
 
     # ── ChatGPT Subscription / Codex Responses streaming ──
     if provider == "chatgpt-subscription":
@@ -3588,7 +3618,7 @@ async def _stream_llm_inner(url: str, model: str, messages: List[Dict], temperat
         _responses_model_announced = False
         try:
             client = _get_http_client()
-            async with client.stream('POST', target_url, json=payload, headers=h, timeout=stream_timeout) as r:
+            async with client.stream('POST', target_url, json=payload, headers=h, timeout=stream_timeout, **_recorded(context_run)) as r:
                 _clear_host_dead(target_url)
                 if r.status_code != 200:
                     raw = (await r.aread()).decode(errors="replace")
@@ -3637,6 +3667,8 @@ async def _stream_llm_inner(url: str, model: str, messages: List[Dict], temperat
                             yield f'data: {json.dumps({"delta": delta})}\n\n'
                     elif evt == "response.completed":
                         usage = (data.get("response") or {}).get("usage") or data.get("usage") or {}
+                        if context_run is not None:
+                            context_run.usage(usage, _usage_api(provider))
                         if isinstance(usage, dict):
                             raw_input = (
                                 usage.get("input_tokens")
@@ -3710,7 +3742,7 @@ async def _stream_llm_inner(url: str, model: str, messages: List[Dict], temperat
         _ollama_model_announced = False
         try:
             client = _get_http_client()
-            async with client.stream('POST', target_url, json=payload, headers=h, timeout=stream_timeout) as r:
+            async with client.stream('POST', target_url, json=payload, headers=h, timeout=stream_timeout, **_recorded(context_run)) as r:
                 _clear_host_dead(target_url)
                 if r.status_code != 200:
                     raw = (await r.aread()).decode(errors="replace")
@@ -3755,6 +3787,8 @@ async def _stream_llm_inner(url: str, model: str, messages: List[Dict], temperat
                                 "arguments": json.dumps(fn.get("arguments") or {}),
                             })
                     if j.get("done"):
+                        if context_run is not None:
+                            context_run.usage(_ollama_counts(j), _usage_api(provider))
                         for part, is_thinking in _harmony_router.flush():
                             yield _stream_delta_event(part, thinking=is_thinking)
                         if _ollama_tool_calls:
@@ -3809,7 +3843,7 @@ async def _stream_llm_inner(url: str, model: str, messages: List[Dict], temperat
         _anth_block_type = ""
         try:
             client = _get_http_client()
-            async with client.stream('POST', target_url, json=payload, headers=h, timeout=stream_timeout) as r:
+            async with client.stream('POST', target_url, json=payload, headers=h, timeout=stream_timeout, **_recorded(context_run)) as r:
                 _clear_host_dead(target_url)
                 if r.status_code != 200:
                     raw = (await r.aread()).decode(errors="replace")
@@ -3879,6 +3913,9 @@ async def _stream_llm_inner(url: str, model: str, messages: List[Dict], temperat
                             if "input_tokens" in _u:
                                 _anth_usage_seen = True
                             _anth_usage.update(_u)
+                            if context_run is not None and _u:
+                                # Kept even if the stream breaks off before its end.
+                                context_run.usage(_anth_usage, _usage_api(provider))
                             # Surface prompt-cache effectiveness: cache_read > 0 means the
                             # stable system+tools prefix was served from cache this round.
                             _c_read = _u.get("cache_read_input_tokens", 0)
@@ -3898,6 +3935,8 @@ async def _stream_llm_inner(url: str, model: str, messages: List[Dict], temperat
                                 {k: v for k, v in _u.items() if v is not None}
                             )
                         elif evt == "message_stop":
+                            if context_run is not None:
+                                context_run.usage(_anth_usage, _usage_api(provider))
                             # Emit accumulated tool calls in OpenAI-compatible format
                             if _anth_tool_blocks:
                                 calls = []
@@ -3996,7 +4035,7 @@ async def _stream_llm_inner(url: str, model: str, messages: List[Dict], temperat
     try:
         client = _get_http_client()
         h = await apply_kimi_code_headers_async(client, h, target_url)
-        async with client.stream('POST', target_url, json=payload, headers=h, timeout=stream_timeout) as r:
+        async with client.stream('POST', target_url, json=payload, headers=h, timeout=stream_timeout, **_recorded(context_run)) as r:
             _clear_host_dead(target_url)
             if r.status_code != 200:
                 raw = (await r.aread()).decode(errors="replace")
@@ -4158,6 +4197,8 @@ async def _stream_llm_inner(url: str, model: str, messages: List[Dict], temperat
                                         or "completion_tokens" in u
                                     )
                                 )
+                                if context_run is not None and _has_genuine_usage:
+                                    context_run.usage(u, _usage_api(provider))
                                 if _has_genuine_usage and not _delta_has_output:
                                     _usage_data = _normalize_usage_counts(
                                         u.get("prompt_tokens", 0),
@@ -4405,6 +4446,7 @@ async def _stream_llm_inner(url: str, model: str, messages: List[Dict], temperat
                 tool_choice_none=tool_choice_none,
                 thinking_mode=thinking_mode,
                 _retry_silent_local=False,
+                **({"context_run": context_run} if context_run is not None else {}),
             ):
                 yield retry_chunk
             return
@@ -4591,6 +4633,7 @@ async def _stream_candidate_with_context_recovery(
 
     candidate_messages = messages
     candidate_kwargs = dict(kwargs)
+    context_run = candidate_kwargs.get("context_run")
     context_recovery_attempts = 0
     recovery_context_limit: Optional[int] = None
     capability_recovery_attempted = False
@@ -4601,6 +4644,7 @@ async def _stream_candidate_with_context_recovery(
         emitted = False
         pending = []
         retry = False
+        refused_messages = candidate_messages
         hold_attempt = retry_degenerate_stream_once and not degenerate_recovery_attempted
         held_output = []
         candidate_stream = stream_llm(
@@ -4692,6 +4736,9 @@ async def _stream_candidate_with_context_recovery(
                             + context_safety_margin(recovery_context_limit)
                         ),
                     )
+                    if context_run is not None:
+                        context_run.stage("trim_after_refusal", refused_messages, candidate_messages,
+                                          why=LeftOutWhy.SPACE)
                     logger.warning(
                         "[context-recovery] retrying model=%s after post-overflow transport "
                         "error with no inline images attempt=%s",
@@ -4777,6 +4824,10 @@ async def _stream_candidate_with_context_recovery(
                                     + context_safety_margin(plan.context_limit)
                                 ),
                             )
+                        if context_run is not None:
+                            context_run.too_big()
+                            context_run.stage("trim_after_refusal", refused_messages, candidate_messages,
+                                              why=LeftOutWhy.SPACE)
                         logger.warning(
                             "[context-recovery] retrying model=%s max_tokens=%s -> %s "
                             "context=%s observed_input=%s attempt=%s",

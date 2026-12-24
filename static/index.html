@@ -2825,7 +2825,7 @@
           </div>
           <div data-settings-section="runtime" class="admin-card" style="margin-bottom:12px;">
             <h2><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;margin-right:5px;opacity:0.6"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>Runtime behaviour</h2>
-            <div class="admin-toggle-sub" style="margin-bottom:8px">Buffers, kept tool output, webhook queueing, failover and prompt placement.</div>
+            <div class="admin-toggle-sub" style="margin-bottom:8px">Buffers, kept tool output, request records, webhook queueing, failover and prompt placement.</div>
             <div class="settings-col">
               <div class="settings-row">
                 <label class="settings-label" for="set-agentRunBufferMax">Live run replay buffer (events)</label>
@@ -2838,6 +2838,32 @@
               <div class="settings-row">
                 <label class="settings-label" for="set-toolOutputStoreTtl">Keep cut tool output (minutes)</label>
                 <input id="set-toolOutputStoreTtl" type="text" inputmode="numeric" placeholder="1440" class="settings-select" title="How long the full text of a cut tool result is kept after it was last read.">
+              </div>
+              <div class="settings-row">
+                <label class="settings-label" for="set-contextRecordEnabled">Record model requests</label>
+                <select id="set-contextRecordEnabled" class="settings-select" title="Keep a record of what each chat and agent request sent to the model held and what was left out: references, sizes and hashes, not the text. Temporary chats are never recorded.">
+                  <option value="true">On</option>
+                  <option value="false">Off</option>
+                </select>
+              </div>
+              <div class="settings-row">
+                <label class="settings-label" for="set-contextRecordText">Save request text too</label>
+                <select id="set-contextRecordText" class="settings-select" title="Also save the full text of each recorded request and its web search query, with secrets and images removed. This keeps private chat text in a second place until the record is removed.">
+                  <option value="false">Off</option>
+                  <option value="true">On</option>
+                </select>
+              </div>
+              <div class="settings-row">
+                <label class="settings-label" for="set-contextRecordDays">Keep request records (days)</label>
+                <input id="set-contextRecordDays" type="text" inputmode="numeric" placeholder="30" class="settings-select" title="Older records are removed. Deleting a chat removes its records at once.">
+              </div>
+              <div class="settings-row">
+                <label class="settings-label" for="set-contextRecordTraceDays">Keep request details (days)</label>
+                <input id="set-contextRecordTraceDays" type="text" inputmode="numeric" placeholder="7" class="settings-select" title="How long the step-by-step part of a record is kept: searches, trimming and timings.">
+              </div>
+              <div class="settings-row">
+                <label class="settings-label" for="set-contextRecordMb">Request records limit (MB)</label>
+                <input id="set-contextRecordMb" type="text" inputmode="numeric" placeholder="256" class="settings-select" title="Disk space for these records. The oldest are removed first.">
               </div>
               <div class="settings-row">
                 <label class="settings-label" for="set-webhookQueueMax">Webhook queue size per task</label>
