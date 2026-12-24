@@ -132,6 +132,5 @@ export function highlightSpec(t) {
     { tag: [t.link, t.url], color: string, textDecoration: 'underline', textUnderlineOffset: '2px' },
     { tag: t.monospace, color: string },
     { tag: t.quote, color: comment },
-    { tag: t.list, color: keyword },
   ];
 }

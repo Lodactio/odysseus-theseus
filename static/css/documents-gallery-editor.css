@@ -1405,7 +1405,6 @@ textarea.cmx-bridged:has(+ .cmx-host-replace) {
   position: absolute;
   height: 1px;
   min-height: 0;
-  padding: 0;
   border: 0;
   overflow: hidden;
 }
@@ -1414,6 +1413,7 @@ textarea.cmx-bridged:has(+ .cmx-host-replace) {
   border-radius: 8px;
   overflow: hidden;
 }
+.note-cmx-host .cm-editor { background-color: transparent; }
 .note-cmx-host .cm-content { min-height: 240px; }
 .note-cmx-host:focus-within { border-color: color-mix(in srgb, var(--fg) 35%, var(--border)); }
 .cmx-host .cm-content { font-feature-settings: "liga" 0, "calt" 0; }
