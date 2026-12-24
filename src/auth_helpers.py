@@ -5,7 +5,7 @@ import os
 from typing import Optional
 from fastapi import Request, HTTPException
 
-from src.owner_identity import auth_disabled, effective_storage_owner
+from src.owner_identity import auth_disabled, effective_storage_owner, is_request_sentinel_owner
 
 logger = logging.getLogger(__name__)
 
@@ -58,6 +58,27 @@ def effective_user(request: Request) -> Optional[str]:
         if owner:
             return owner
     return get_current_user(request)
+
+
+def request_account_id(request: Request) -> str:
+    """The permanent ID of the account that :func:`effective_user` names.
+
+    Read from the request, where the middleware put it. "" when there is no
+    account: sign-in is turned off, or the caller is one of the anonymous or
+    internal ones. Stores pass it to ``may_see`` with ``sign_in_on``, which
+    then shows the one local user everything, or a caller without an account
+    nothing. This does not authenticate; routes still use ``require_user``.
+    A signed-in account whose ID is not known gets a 503 and never "".
+    """
+    if auth_disabled():
+        return ""
+    user = effective_user(request)
+    if not user or is_request_sentinel_owner(user):
+        return ""
+    account_id = getattr(request.state, "account_id", None)
+    if not account_id:
+        raise HTTPException(503, "Authentication service unavailable")
+    return account_id
 
 
 def _is_api_token_request(request: Request) -> bool:

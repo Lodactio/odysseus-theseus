@@ -11,6 +11,8 @@ import threading
 import time
 import logging
 import contextlib
+import uuid
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional, Dict, Any, List, Callable, Sequence
 
@@ -277,6 +279,15 @@ class _UserLifecycleLock:
                         self._readers_ok.notify_all()
 
 
+@dataclass(frozen=True)
+class Account:
+    """Which account is meant. ``active`` is False while it is being deleted."""
+
+    id: str
+    username: str
+    active: bool
+
+
 class AuthManager:
     """Manages multi-user password + session-token auth system."""
 
@@ -309,6 +320,7 @@ class AuthManager:
             self._drop_reserved_loaded_users()
             self._migrate_legacy_admin_role()
             self._ensure_account_generations()
+            self._ensure_account_ids()
         except Exception as e:
             logger.error("Initial auth load failed: %s", e)
             if not os.path.exists(self.auth_path):
@@ -561,6 +573,21 @@ class AuthManager:
                 if not isinstance(ddata, dict):
                     raise ValueError(f"Tombstone record for '{uname}' must be an object")
 
+        # Only a missing ID is ever filled in. A damaged or shared one is refused
+        # like any other broken record: replacing it would cut an account off
+        # from what it owns, and accepting it could join two accounts.
+        seen: Dict[str, str] = {}
+        for section in ("users", "deleting"):
+            for uname, record in config.get(section, {}).items():
+                account_id = record.get("id")
+                if account_id is None:
+                    continue
+                if not self._is_account_id(account_id):
+                    raise ValueError(f"Account '{uname}' has an invalid account ID")
+                name = uname.strip().lower()
+                if seen.setdefault(account_id, name) != name:
+                    raise ValueError(f"Accounts '{seen[account_id]}' and '{name}' have the same account ID")
+
         return config
 
     def _load(self):
@@ -646,7 +673,12 @@ class AuthManager:
 
     def _migrate_single_user(self):
         """Migrate old single-user format to multi-user format."""
-        if "password_hash" in self._config and "users" not in self._config:
+        if "password_hash" not in self._config or "users" in self._config:
+            return
+        with self._cross_process_lock():
+            # Another process may have migrated the file while this one waited.
+            if "password_hash" not in self._config or "users" in self._config:
+                return
             old_user = str(self._config.get("username", "admin") or "admin").strip().lower()
             if old_user in RESERVED_USERNAMES:
                 logger.warning(
@@ -654,19 +686,17 @@ class AuthManager:
                     old_user,
                 )
                 old_user = "admin"
-            old_hash = self._config["password_hash"]
-            with self._config_lock:
-                self._config = {
-                    "users": {
-                        old_user: {
-                            "password_hash": old_hash,
-                            "created": time.time(),
-                            "is_admin": True,
-                        }
+            self._config = {
+                "users": {
+                    old_user: {
+                        "password_hash": self._config["password_hash"],
+                        "created": time.time(),
+                        "is_admin": True,
                     }
                 }
-                self._save()
-            logger.info(f"Migrated single-user auth to multi-user (admin: {old_user})")
+            }
+            self._save()
+        logger.info(f"Migrated single-user auth to multi-user (admin: {old_user})")
 
     def _drop_reserved_loaded_users(self):
         """Fail closed for legacy/manual auth rows that collide with sentinels."""
@@ -705,14 +735,18 @@ class AuthManager:
 
     def _migrate_legacy_admin_role(self):
         """Normalize setup.py's old role='admin' marker to is_admin=True."""
-        changed = False
-        for username, user in self.users.items():
-            if user.get("role") == "admin" and "is_admin" not in user:
-                user["is_admin"] = True
-                changed = True
+        def _is_legacy_admin(user):
+            return user.get("role") == "admin" and "is_admin" not in user
+
+        if not any(_is_legacy_admin(user) for user in self.users.values()):
+            return
+        with self._cross_process_lock():
+            changed = [name for name, user in self.users.items() if _is_legacy_admin(user)]
+            for username in changed:
+                self.users[username]["is_admin"] = True
                 logger.info(f"Migrated legacy admin role for '{username}'")
-        if changed:
-            self._save()
+            if changed:
+                self._save()
 
     @staticmethod
     def _has_generation(record: Any) -> bool:
@@ -746,6 +780,46 @@ class AuthManager:
                 users[name]["created"] = now
             self._save()
         logger.info("Assigned account generation to %d account(s) without one", len(missing))
+        return True
+
+    @staticmethod
+    def _is_account_id(value: Any) -> bool:
+        try:
+            return isinstance(value, str) and str(uuid.UUID(value)) == value
+        except ValueError:
+            return False
+
+    def _ensure_account_ids(self) -> bool:
+        """Give every account without a permanent ID one, once.
+
+        Follows ``_ensure_account_generations``. An account being deleted is
+        included, so that it can still be named until its deletion finishes.
+        An ID that could not be saved is taken back: another process would
+        otherwise save a different one. Returns True when the store changed.
+        """
+        def _missing():
+            return [
+                record
+                for section in ("users", "deleting")
+                for record in (self._config.get(section) or {}).values()
+                if record.get("id") is None
+            ]
+
+        if not _missing():
+            return False
+        with self._cross_process_lock():
+            missing = _missing()
+            if not missing:
+                return False
+            for record in missing:
+                record["id"] = str(uuid.uuid4())
+            try:
+                self._save()
+            except Exception:
+                for record in missing:
+                    record.pop("id", None)
+                raise
+        logger.info("Assigned a permanent ID to %d account(s) without one", len(missing))
         return True
 
     def _clear_initial_admin_password_file(self) -> None:
@@ -819,6 +893,60 @@ class AuthManager:
                 if not isinstance(user, dict) or not self._has_generation(user):
                     return None
             return float(user["created"])
+
+    def account_for_username(self, username: str | None) -> Optional[Account]:
+        """The account that has this username now, or None when there is none.
+
+        Raises when the account store cannot be read, or cannot save the ID of
+        an account that has none yet. That is never reported as "no account".
+        """
+        norm = (username or "").strip().lower()
+        if not norm:
+            return None
+        with self._config_lock:
+            self._ensure_fresh_config()
+            for _attempt in range(2):
+                deleting = self._config.get("deleting", {}).get(norm)
+                record = deleting if deleting is not None else self._config.get("users", {}).get(norm)
+                if record is None:
+                    return None
+                if record.get("id") is not None:
+                    return Account(id=record["id"], username=norm, active=deleting is None)
+                # Another process wrote the record without an ID.
+                self._ensure_account_ids()
+        raise RuntimeError("Could not assign a permanent account ID")
+
+    def account_for_id(self, account_id: str | None) -> Optional[Account]:
+        """The account with this permanent ID, or None. Raises as
+        ``account_for_username`` does when the store cannot be read."""
+        if not account_id:
+            return None
+        with self._config_lock:
+            self._ensure_fresh_config()
+            for section in ("deleting", "users"):
+                for username, record in self._config.get(section, {}).items():
+                    if record.get("id") == account_id:
+                        return Account(id=account_id, username=username, active=section == "users")
+        return None
+
+    def signed_in_account_id(self, username: str, created: float | None = None) -> Optional[str]:
+        """The ID to attach to a request authenticated as ``username``.
+
+        ``created`` is the generation the cookie or token was accepted for, so
+        that a request never gets the ID of a newer account of the same name.
+        None when the ID is not known; signing in does not depend on it.
+        """
+        try:
+            with self._config_lock:
+                account = self.account_for_username(username)
+                if account is None or not account.active:
+                    return None
+                if created is not None and self.get_user_created_stamp(username) != created:
+                    return None
+                return account.id
+        except Exception as e:
+            logger.error("Could not read the permanent account ID for a request: %s", e)
+            return None
 
     def policy(self) -> dict:
         """Return public auth policy constants for the frontend."""
@@ -908,6 +1036,7 @@ class AuthManager:
                 if "users" not in self._config:
                     self._config["users"] = {}
                 self._config["users"][username] = {
+                    "id": str(uuid.uuid4()),
                     "password_hash": _hash_password(password),
                     "password_policy": _BCRYPT_PASSWORD_POLICY,
                     "created": time.time(),
@@ -1034,8 +1163,11 @@ class AuthManager:
             if username in self._config["users"]:
                 # Already active: never overwrite!
                 return True
-            if not user_data and "deleting" in self._config:
-                user_data = self._config["deleting"].get(username)
+            tombstone = self._config.get("deleting", {}).get(username)
+            if not user_data:
+                user_data = tombstone
+            elif tombstone and tombstone.get("id") is not None:
+                user_data = {**user_data, "id": tombstone["id"]}
             if user_data is not None:
                 self._config["users"][username] = user_data
             backup_deleting = None
@@ -1121,7 +1253,7 @@ class AuthManager:
     def set_privileges(self, username: str, privileges: Dict[str, Any]) -> bool:
         """Update privileges for a user. Can't modify admin privileges."""
         username = username.strip().lower()
-        with self._config_lock:
+        with self._cross_process_lock():
             if username not in self.users:
                 return False
             if self.users[username].get("is_admin"):
@@ -1166,7 +1298,7 @@ class AuthManager:
         username = (username or "").strip().lower()
         requesting_user = (requesting_user or "").strip().lower()
         is_admin = bool(is_admin)
-        with self._config_lock:
+        with self._cross_process_lock():
             target = self._config.get("users", {}).get(username)
             if target is None:
                 return SetAdminResult.USER_NOT_FOUND
@@ -1222,7 +1354,7 @@ class AuthManager:
         if len(new_password.encode("utf-8")) > _BCRYPT_MAX_PASSWORD_BYTES:
             return False
         username = username.strip().lower()
-        with self._config_lock:
+        with self._cross_process_lock():
             target = self.users.get(username)
             if not self.is_admin(requesting_user) or not target or target.get("is_admin"):
                 return False
@@ -1237,11 +1369,16 @@ class AuthManager:
         username = username.strip().lower()
         if username not in self.users or len(new_password.encode("utf-8")) > _BCRYPT_MAX_PASSWORD_BYTES:
             return False
-        if not _verify_user_password(current_password, self.users[username]):
+        verified = dict(self.users.get(username) or {})
+        if not verified or not _verify_user_password(current_password, verified):
             return False
-        with self._config_lock:
-            self._config["users"][username]["password_hash"] = _hash_password(new_password)
-            self._config["users"][username]["password_policy"] = _BCRYPT_PASSWORD_POLICY
+        new_hash = _hash_password(new_password)
+        with self._cross_process_lock():
+            record = self.users.get(username)
+            if not record or record.get("password_hash") != verified["password_hash"]:
+                return False  # deleted, recreated or changed in the meantime
+            record["password_hash"] = new_hash
+            record["password_policy"] = _BCRYPT_PASSWORD_POLICY
             self._save()
         if self.is_admin(username):
             self._clear_initial_admin_password_file()
@@ -1262,7 +1399,9 @@ class AuthManager:
         if username not in self.users:
             return None
         secret = pyotp.random_base32()
-        with self._config_lock:
+        with self._cross_process_lock():
+            if username not in self.users:
+                return None
             self._config["users"][username]["totp_secret_pending"] = secret
             self._save()
         return secret
@@ -1283,7 +1422,9 @@ class AuthManager:
         if not totp.verify(code, valid_window=1):
             return False
         # Enable 2FA
-        with self._config_lock:
+        with self._cross_process_lock():
+            if self.users.get(username, {}).get("totp_secret_pending") != secret:
+                return False
             self._config["users"][username]["totp_secret"] = secret
             self._config["users"][username]["totp_enabled"] = True
             self._config["users"][username].pop("totp_secret_pending", None)
@@ -1309,9 +1450,11 @@ class AuthManager:
         # Check backup codes first
         backup = user.get("totp_backup_codes", [])
         if code in backup:
-            with self._config_lock:
+            with self._cross_process_lock():
+                backup = self.users.get(username, {}).get("totp_backup_codes", [])
+                if code not in backup:
+                    return False  # used by another request in the meantime
                 backup.remove(code)
-                self._config["users"][username]["totp_backup_codes"] = backup
                 self._save()
             logger.info(f"Backup code used for '{username}' ({len(backup)} remaining)")
             return True
@@ -1323,7 +1466,9 @@ class AuthManager:
         username = username.strip().lower()
         if not self.verify_password(username, password):
             return False
-        with self._config_lock:
+        with self._cross_process_lock():
+            if username not in self.users:
+                return False
             self._config["users"][username].pop("totp_secret", None)
             self._config["users"][username].pop("totp_secret_pending", None)
             self._config["users"][username].pop("totp_backup_codes", None)
