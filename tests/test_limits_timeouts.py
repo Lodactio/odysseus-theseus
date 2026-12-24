@@ -97,8 +97,9 @@ def test_middleware_gives_long_llm_routes_their_llm_timeout(settings):
         assert app._request_timeout_for("/api/notes") == 45
         # 60 s compact floor < 180 background, x2 multiplier, +30 margin.
         assert app._request_timeout_for("/api/session/abc/compact") == 180 * 2 + 30
-        assert app._request_timeout_for("/api/email/summarize") == 180 * 2 + 30
-        assert app._request_timeout_for("/api/email/translate") == 180 * 2 + 30
+        assert app._request_timeout_for("/api/email/summarize") == 240 * 2 + 30
+        assert app._request_timeout_for("/api/email/translate") == 240 * 2 + 30
+        assert app._request_timeout_for("/api/email/extract-style") == 180 * 2 + 30
         # The AI reply may retry once.
         assert app._request_timeout_for("/api/email/ai-reply") == 2 * (180 * 2 + 30)
         assert app._request_timeout_for("/api/tasks/parse") == 180 * 2 + 30

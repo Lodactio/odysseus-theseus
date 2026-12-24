@@ -196,6 +196,22 @@ async def test_combined_call_matches_separate_calls(poll_env, message):
 
 
 @pytest.mark.asyncio
+async def test_output_budgets_come_from_settings(poll_env, monkeypatch):
+    import src.settings as settings_mod
+
+    chosen = {"email_calendar_max_tokens": 5000, "email_classification_max_tokens": 700}
+    real = settings_mod.get_setting
+    monkeypatch.setattr(settings_mod, "get_setting",
+                        lambda key, default=None: chosen.get(key, real(key, default)))
+    separate, combined = FakeLLM(MEETING), FakeLLM(MEETING)
+    await poll_env(MEETING, {**_ALL, "email_triage_combined": False}, separate)
+    await poll_env(MEETING, _ALL, combined)
+
+    assert separate.calls == [("calendar", 5000), ("classify", 700)]
+    assert combined.calls == [("combined", 5000)]
+
+
+@pytest.mark.asyncio
 async def test_representative_outcomes(poll_env):
     meeting = await poll_env(MEETING, _ALL, FakeLLM(MEETING))
     assert meeting["tags"] == ["work", "calendar", "action-needed"]

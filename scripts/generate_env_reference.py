@@ -664,8 +664,9 @@ VARIABLE_NOTES: dict[str, tuple[str, str, str]] = {
     # -- Email --------------------------------------------------------------
     "ODYSSEUS_IMAP_TIMEOUT_SECONDS": (
         "Email", USER,
-        "IMAP socket timeout in seconds, clamped to 5-300. A non-numeric value falls "
-        "back to 30 rather than failing.",
+        "IMAP socket timeout in seconds for the web app and the agent, clamped to 5-300. "
+        "A non-numeric value falls back to 30 rather than failing. The older "
+        "`EMAIL_SOCKET_TIMEOUT`, when set, still overrides it for the agent only.",
     ),
     "ODYSSEUS_DOCUMENT_OWNER": (
         "Email", USER,

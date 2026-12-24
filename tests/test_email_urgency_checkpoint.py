@@ -1435,3 +1435,36 @@ async def test_urgency_scan_reads_flags_headers_and_body_over_imap(monkeypatch, 
     state = json.loads((tmp_path / "email_urgency_state_alice.json").read_text(encoding="utf-8"))
     assert state["per_uid"]["acct-a:42"]["unread"] is False
     assert state["total_unread"] == 0
+
+
+@pytest.mark.asyncio
+async def test_urgency_check_uses_its_token_setting_and_the_quick_timeout(monkeypatch, tmp_path):
+    from routes import email_helpers
+    from src import llm_core, settings
+    from tests.helpers.fake_imap_server import FakeImapServer, session_factory, simple_message
+
+    builtin_actions, _runtime = _configure_action(monkeypatch, tmp_path, ["acct-a"])
+    budgets = []
+    real_get_setting = settings.get_setting
+    chosen = {"email_urgency_max_tokens": 900, "quick_llm_timeout_seconds": 45}
+
+    async def verdict(*_args, **kwargs):
+        budgets.append((kwargs["max_tokens"], kwargs["timeout"]))
+        return '{"score": 0, "reason": "small talk"}'
+
+    monkeypatch.setattr(llm_core, "llm_call_async_with_fallback", verdict)
+    monkeypatch.setattr(settings, "get_setting",
+                        lambda key, default=None: chosen.get(key, real_get_setting(key, default)))
+    monkeypatch.setattr(builtin_actions, "first_candidate_url", lambda _c: "https://api.example.com/v1")
+    with FakeImapServer() as server:
+        # No category in the metadata, so the message reaches the model.
+        server.add_message("INBOX", simple_message(
+            "Hello", sender="Sam <sam@example.com>", message_id="<hello@example.com>", body="How are you?",
+        ))
+        monkeypatch.setattr(email_helpers, "_imap_session", session_factory(server))
+        try:
+            await builtin_actions.action_check_email_urgency("alice")
+        except builtin_actions.TaskNoop:
+            pass
+
+    assert budgets == [(900, 45)]

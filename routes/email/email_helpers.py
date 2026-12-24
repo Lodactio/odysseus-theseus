@@ -33,6 +33,13 @@ from fastapi import Query, HTTPException, Request
 from pydantic import BaseModel
 from typing import Optional, List
 
+from src.email_folder_names import FOLDER_ROLE_CANDIDATES
+from src.email_limits import (
+    SMTP_TIMEOUT_SECONDS as _SMTP_TIMEOUT_SECONDS,
+    SUMMARY_TIMEOUT_SECONDS,
+    coerce_connection_timeout as _coerce_imap_timeout_seconds,
+    imap_timeout_seconds,
+)
 from src.llm_timeouts import background_llm_timeout
 from src.email_mime import decode_text_part as _decode_text_part
 from src.email_mime import (
@@ -58,7 +65,6 @@ logger = logging.getLogger(__name__)
 _CSP_NONCE_BYTES = 16
 _OAUTH_TIMEOUT_SECONDS = 10
 _DEFAULT_TOKEN_LIFETIME_SECONDS = 3600
-_SMTP_TIMEOUT_SECONDS = 30
 # Characters of model input at a 128,000-token window. Each scales with the
 # model's context window and never drops below this value
 # (src/context_share.py, email_input_chars below).
@@ -77,15 +83,10 @@ EMAIL_REPLY_MAX_TOKENS_SETTING = "email_reply_max_tokens"
 DEFAULT_EMAIL_REPLY_MAX_TOKENS = DEFAULT_SETTINGS[EMAIL_REPLY_MAX_TOKENS_SETTING]
 _MIN_EMAIL_REPLY_MAX_TOKENS = 256
 _FAST_REPLY_SHARE = 4
-# Shared summary/draft LLM calls.
+# Shared summary LLM calls.
 _LLM_TEMPERATURE = 0.3
-_LLM_TIMEOUT_SECONDS = 180
 _SQLITE_TIMEOUT_SECONDS = 10.0
 _IMAPS_PORT = 993
-# IMAP socket timeout: default and bounds (override with ODYSSEUS_IMAP_TIMEOUT_SECONDS).
-_DEFAULT_IMAP_TIMEOUT_SECONDS = 30
-_MIN_IMAP_TIMEOUT_SECONDS = 5
-_MAX_IMAP_TIMEOUT_SECONDS = 300
 # Per-connection IMAP response line limit (security guard; see src/email_imap.py).
 _IMAP_MAX_LINE_BYTES = _email_imap.IMAP_MAX_LINE_BYTES
 # Attachment text at a 128,000-token window; callers scale it to the model.
@@ -538,7 +539,7 @@ async def _generate_email_summary(
     *,
     headers: dict | None = None,
     max_tokens: int | None = None,
-    timeout: int = _LLM_TIMEOUT_SECONDS,
+    timeout: int = SUMMARY_TIMEOUT_SECONDS,
     owner: str | None = None,
 ) -> str:
     """Generate an interactive email summary through the shared LLM adapter."""
@@ -571,7 +572,7 @@ async def _generate_scheduled_email_summary(
     headers: dict | None = None,
     owner: str | None = None,
     max_tokens: int | None = None,
-    timeout: int = _LLM_TIMEOUT_SECONDS,
+    timeout: int = SUMMARY_TIMEOUT_SECONDS,
 ) -> str:
     """Generate a scheduled summary through the background task candidate chain."""
     from src.task_endpoint import task_llm_call_async
@@ -1696,15 +1697,7 @@ def _list_email_accounts() -> list[dict]:
 
 # ── IMAP helpers ──
 
-def _coerce_imap_timeout_seconds(raw: str | None) -> int:
-    try:
-        value = int(raw or str(_DEFAULT_IMAP_TIMEOUT_SECONDS))
-    except (TypeError, ValueError):
-        value = _DEFAULT_IMAP_TIMEOUT_SECONDS
-    return max(_MIN_IMAP_TIMEOUT_SECONDS, min(value, _MAX_IMAP_TIMEOUT_SECONDS))
-
-
-_IMAP_TIMEOUT_SECONDS = _coerce_imap_timeout_seconds(os.environ.get("ODYSSEUS_IMAP_TIMEOUT_SECONDS"))
+_IMAP_TIMEOUT_SECONDS = imap_timeout_seconds()
 
 
 def _open_imap_connection(
@@ -1929,7 +1922,7 @@ def _detect_sent_folder(conn):
     """
     return _detect_folder(
         conn, ("\\Sent",),
-        ("Sent", "[Gmail]/Sent Mail", "Sent Mail", "Sent Items", "INBOX.Sent"),
+        FOLDER_ROLE_CANDIDATES["sent"],
         "Sent",
     )
 
@@ -1952,7 +1945,7 @@ def _detect_drafts_folder(conn):
     "[Gmail]/Drafts"; other servers often use "Drafts"."""
     return _detect_folder(
         conn, ("\\Drafts", "\\Draft"),
-        ("Drafts", "[Gmail]/Drafts", "Draft", "INBOX.Drafts"),
+        FOLDER_ROLE_CANDIDATES["drafts"],
         "Drafts",
     )
 

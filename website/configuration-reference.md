@@ -117,7 +117,7 @@ The source tree reads **168** `ODYSSEUS_*` variables: 106 an operator may want t
 | Variable | Default | Read in | What it does |
 |---|---|---|---|
 | `ODYSSEUS_DOCUMENT_OWNER` | `''` | `mcp_servers/email_server.py` | Owner stamped on documents the email MCP server creates. Stdio MCP tools get no authenticated user, so without this a draft is invisible. |
-| `ODYSSEUS_IMAP_TIMEOUT_SECONDS` | *unset* | `routes/email/email_helpers.py` | IMAP socket timeout in seconds, clamped to 5-300. A non-numeric value falls back to 30 rather than failing. |
+| `ODYSSEUS_IMAP_TIMEOUT_SECONDS` | *unset* | `src/email_limits.py` | IMAP socket timeout in seconds for the web app and the agent, clamped to 5-300. A non-numeric value falls back to 30 rather than failing. The older `EMAIL_SOCKET_TIMEOUT`, when set, still overrides it for the agent only. |
 
 ### Calendar, notes and single-user mode
 

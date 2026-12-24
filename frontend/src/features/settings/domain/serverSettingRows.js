@@ -44,11 +44,36 @@ export const SERVER_SETTING_GROUPS = Object.freeze({
       min: 256, max: 1000000, default: 6144,
       help: 'Most tokens an AI reply draft may use: manual, automatic and agent drafts. Fast replies get a quarter of it. Lowered to the model\'s reported maximum output.',
     }),
+    field({
+      key: 'email_style_max_tokens', label: 'Writing style output tokens', unit: 'tokens',
+      min: 64, max: 1000000, default: 2048,
+      help: 'Most tokens the description of your writing style may use when it is extracted from sent mail. Lowered to the model\'s reported maximum output.',
+    }),
   ]),
   'email-processing': Object.freeze([
     field({
       key: 'email_triage_combined', label: 'Combined triage call', kind: 'bool', default: true,
       help: 'Background mail scans ask the model for tags, spam and calendar events in one call per message instead of one call each. Anything the combined answer leaves out falls back to its own call.',
+    }),
+    field({
+      key: 'email_classification_max_tokens', label: 'Tags and spam output tokens', unit: 'tokens',
+      min: 64, max: 1000000, default: 512,
+      help: 'Answer budget for tagging one message and checking it for spam. The combined triage call uses this or the calendar budget, whichever is larger.',
+    }),
+    field({
+      key: 'email_calendar_max_tokens', label: 'Calendar events output tokens', unit: 'tokens',
+      min: 64, max: 1000000, default: 16384,
+      help: 'Answer budget for finding calendar events in one message.',
+    }),
+    field({
+      key: 'email_urgency_max_tokens', label: 'Urgency check output tokens', unit: 'tokens',
+      min: 64, max: 1000000, default: 220,
+      help: 'Answer budget for judging how urgent one message is.',
+    }),
+    field({
+      key: 'email_signature_max_tokens', label: 'Signature output tokens', unit: 'tokens',
+      min: 64, max: 1000000, default: 600,
+      help: 'Answer budget for learning one sender\'s signature.',
     }),
     field({
       key: 'email_thread_max_references', label: 'References read per message',

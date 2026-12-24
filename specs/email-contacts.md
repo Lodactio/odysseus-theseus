@@ -221,15 +221,6 @@ Reader HTML snapshots use inert parsing/sanitization and sandbox/CSP constraints
 
 ## Current Gaps
 
-The mail defects below were found on 2026-12-24 at `6b2ff811` and are still open. Evidence is in the [KASE evaluation](../docs/theseus/validation/2026-12-24-mail-kase-evaluation.md). Remove each line in the pull request that fixes it.
-
-- Single-message permanent delete and the COPY/STORE fallback use a mailbox-wide EXPUNGE, so other messages flagged `\Deleted` are removed too ([#79](https://github.com/Lodactio/odysseus-theseus/issues/79)).
-- Some mail limits and timeouts differ between duplicate definitions or are not settings ([#87](https://github.com/Lodactio/odysseus-theseus/issues/87)).
-
-Other gaps:
-
-- Mail sent by the scheduled-send poller does not refresh the Sent list.
-- The mail library does not show the error the API returns for a failed search; it restores its previous status text.
 - Owner-keyed cache policy still needs an explicit decision for thread boundaries, plus continued migration/query audits for every email side table.
 - CardDAV still needs redirect/proxy policy and broader route-level tests for URL validation, private-address blocking configuration, and same-origin href enforcement.
 - MCP email needs continued route-helper parity for attachment path containment,

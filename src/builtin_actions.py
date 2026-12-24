@@ -13,6 +13,7 @@ import time
 from datetime import datetime, timezone
 from typing import Tuple
 
+from src.email_limits import SUMMARY_TIMEOUT_SECONDS, URGENCY_TIMEOUT_SECONDS, calendar_run_timeout, signature_max_tokens, urgency_max_tokens
 from src.llm_timeouts import background_llm_timeout, first_candidate_url, quick_llm_timeout
 from src.auth_helpers import owner_filter
 from core.note_tags import has_tag
@@ -64,8 +65,6 @@ _TRANSLATE_SCAN_MAX_MESSAGES = 50
 _TRANSLATE_MIN_BODY_CHARS = 80
 _TRANSLATE_BODY_MAX_CHARS = 16000
 _TRANSLATE_TEMPERATURE = 0.2
-_TRANSLATE_MAX_TOKENS = 8192
-_TRANSLATE_TIMEOUT_SECONDS = 180
 # Calendar event classification: memory context, horizon and LLM call.
 _MEMORY_CONTEXT_MAX_LINES = 40
 _MEMORY_CONTEXT_QUERY_LIMIT = 60
@@ -73,7 +72,8 @@ _CALENDAR_CLASSIFY_HORIZON_DAYS = 30
 _CALENDAR_CLASSIFY_TEMPERATURE = 0.1
 _CALENDAR_CLASSIFY_MAX_TOKENS = 16384
 _CALENDAR_CLASSIFY_TIMEOUT_SECONDS = 180
-# Email-to-calendar fallback ladder: (label, days_back, max_process, timeout_seconds).
+# Email-to-calendar fallback ladder: (label, days_back, max_process, shortest
+# time limit in seconds; see email_limits.calendar_run_timeout).
 _EMAIL_CALENDAR_ATTEMPTS = [
     ("3d window, 3 emails", 3, 3, 240),
     ("3d window, 2 emails", 3, 2, 150),
@@ -86,7 +86,6 @@ _SIG_MIN_MESSAGES_PER_SENDER = 3
 _SIG_MAX_SENDERS_PER_RUN = 20
 _SIG_BODY_MAX_CHARS = 4000
 _SIG_MIN_BODIES = 2
-_SIG_MAX_TOKENS = 600
 _SIG_TIMEOUT_SECONDS = 60
 _SIG_MIN_CHARS = 15
 _SIG_MAX_CHARS = 3000
@@ -103,8 +102,6 @@ _URGENCY_MAX_AGE_DAYS = 7
 _URGENCY_SCAN_MAX_MESSAGES = 30
 _URGENCY_BODY_SNIPPET_CHARS = 1600
 _URGENCY_TEMPERATURE = 0.1
-_URGENCY_MAX_TOKENS = 220
-_URGENCY_TIMEOUT_SECONDS = 30
 _URGENCY_REMINDER_MAX_ITEMS = 10
 _URGENCY_TAG_DETAIL_ROWS = 16
 _URGENCY_REPORT_SECTION_ROWS = 8
@@ -1248,6 +1245,7 @@ async def action_email_auto_translate(owner: str, **kwargs) -> Tuple[str, bool]:
             _extract_reply,
             _extract_text,
             _imap_session,
+            email_summary_max_tokens,
             email_translation_body_hash,
         )
         from src.settings import load_settings
@@ -1333,8 +1331,8 @@ async def action_email_auto_translate(owner: str, **kwargs) -> Tuple[str, bool]:
                 override_url=kwargs.get("endpoint_url"),
                 override_model=kwargs.get("model"),
                 temperature=_TRANSLATE_TEMPERATURE,
-                max_tokens=_TRANSLATE_MAX_TOKENS,
-                timeout=background_llm_timeout(_TRANSLATE_TIMEOUT_SECONDS, kwargs.get("endpoint_url")),
+                max_tokens=email_summary_max_tokens(),
+                timeout=background_llm_timeout(SUMMARY_TIMEOUT_SECONDS, kwargs.get("endpoint_url")),
             )
             content = (content or "").strip()
             if "<<<SAME_LANGUAGE>>>" in content:
@@ -1703,6 +1701,11 @@ async def action_extract_email_events(owner: str, **kwargs) -> Tuple[str, bool]:
     try:
         from routes.email_pollers import _run_auto_summarize_once
         account_id = _email_task_account_id(kwargs)
+        from src.task_endpoint import resolve_task_candidates
+
+        model_url = first_candidate_url(resolve_task_candidates(
+            override_url=kwargs.get("endpoint_url"), override_model=kwargs.get("model"), owner=owner,
+        ))
         attempts = _EMAIL_CALENDAR_ATTEMPTS
         timed_out = []
         last_result = ""
@@ -1720,7 +1723,7 @@ async def action_extract_email_events(owner: str, **kwargs) -> Tuple[str, bool]:
                         override_model=kwargs.get("model"),
                         owner=owner,
                     ),
-                    timeout=timeout,
+                    timeout=calendar_run_timeout(timeout, model_url),
                 )
                 last_result = result or ""
                 if _result_is_config_error(result):
@@ -1890,7 +1893,7 @@ async def action_learn_sender_signatures(owner: str, **kwargs) -> Tuple[str, boo
                 raw = await llm_call_async_with_fallback(
                     candidates,
                     messages=signature_messages(addr, bodies[:5]),
-                    temperature=0.0, max_tokens=_SIG_MAX_TOKENS,
+                    temperature=0.0, max_tokens=signature_max_tokens(),
                     timeout=background_llm_timeout(_SIG_TIMEOUT_SECONDS, first_candidate_url(candidates)),
                     health_owner=owner,
                 )
@@ -3009,7 +3012,7 @@ async def action_check_email_urgency(owner: str, **kwargs) -> Tuple[str, bool]:
                     raw = await llm_call_async_with_fallback(
                         candidates,
                         urgency_messages(item, urgency_prompt),
-                        temperature=_URGENCY_TEMPERATURE, max_tokens=_URGENCY_MAX_TOKENS, timeout=quick_llm_timeout(_URGENCY_TIMEOUT_SECONDS, first_candidate_url(candidates)),
+                        temperature=_URGENCY_TEMPERATURE, max_tokens=urgency_max_tokens(), timeout=quick_llm_timeout(URGENCY_TIMEOUT_SECONDS, first_candidate_url(candidates)),
                         health_owner=owner,
                     )
                     # Tolerant JSON-parse: strip code fences if present.

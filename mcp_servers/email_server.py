@@ -46,11 +46,20 @@ from src.email_mime import message_id_for as _mime_message_id_for
 from src.email_mime import safe_attachment_name as _mime_safe_attachment_name
 from src import email_imap as _email_imap
 from src import email_imap_search as _email_imap_search
+from src.email_folder_names import FOLDER_ROLE_CANDIDATES, FOLDER_ROLE_FLAGS
+from src.email_limits import (
+    UNSUBSCRIBE_DEFAULT_LIMIT as _UNSUBSCRIBE_DEFAULT_LIMIT,
+    UNSUBSCRIBE_MAX_LIMIT as _UNSUBSCRIBE_MAX_LIMIT,
+    UNSUBSCRIBE_MAX_SCAN as _UNSUBSCRIBE_MAX_SCAN,
+    agent_imap_timeout_seconds,
+    agent_smtp_timeout_seconds,
+)
 from src.email_reply_stream import email_reply_temperature
 from src.context_share import tool_output_share_chars
 from src.email_content_sanitizer import sanitize_text_for_model
 server = Server("email")
-EMAIL_SOCKET_TIMEOUT = float(os.environ.get("EMAIL_SOCKET_TIMEOUT", "20"))
+_IMAP_TIMEOUT_SECONDS = agent_imap_timeout_seconds()
+_SMTP_TIMEOUT_SECONDS = agent_smtp_timeout_seconds()
 from src.constants import DATA_DIR as _DATA_DIR, APP_DB, EMAIL_CACHE_DB, SETTINGS_FILE as _SETTINGS_FILE, MAIL_ATTACHMENTS_DIR, DEFAULT_IMAP_PORT, DEFAULT_SMTP_PORT
 DATA_DIR = Path(_DATA_DIR)
 try:
@@ -63,12 +72,6 @@ except Exception:
 _DEFAULT_MAX_RESULTS = 20
 # Upper bound on search results per call.
 _SEARCH_MAX_RESULTS_CAP = 100
-# Unsubscribe-candidate scan: default and maximum candidates returned.
-_UNSUBSCRIBE_DEFAULT_LIMIT = 25
-_UNSUBSCRIBE_MAX_LIMIT = 500
-# Newest messages inspected by the unsubscribe scan; keeps a synchronous
-# IMAP scan within the tool request budget.
-_UNSUBSCRIBE_MAX_SCAN = 500
 # Spam-candidate scan: default candidates returned and newest messages inspected.
 _SPAM_DEFAULT_LIMIT = 10
 _SPAM_DEFAULT_MAX_SCAN = 100
@@ -556,7 +559,7 @@ def _imap_connect(account: str | None = None) -> _email_imap.ImapSession:
         user=cfg["imap_user"],
         password=cfg["imap_password"],
         oauth_token=oauth_token,
-        timeout=EMAIL_SOCKET_TIMEOUT,
+        timeout=_IMAP_TIMEOUT_SECONDS,
         block_private=_email_imap.mail_private_blocked(cfg.get("owner")),
     )
 
@@ -575,7 +578,7 @@ def _has_flag(flags, flag: str) -> bool:
 
 def _detect_sent_folder(conn):
     """Find the account's Sent folder name; fall back to 'Sent'."""
-    candidates = ("Sent", "[Gmail]/Sent Mail", "[Google Mail]/Sent Mail", "Sent Mail", "Sent Items", "INBOX.Sent")
+    candidates = FOLDER_ROLE_CANDIDATES["sent"]
     folders = _folders(conn)
     for flags, name in folders:
         if _has_flag(flags, "\\Sent"):
@@ -594,22 +597,12 @@ def _resolve_folder(conn, preferred: str, role: str) -> str:
     if preferred and preferred in names:
         return preferred
 
-    role_flags = {
-        "trash": ("\\Trash",),
-        "archive": ("\\Archive", "\\All"),
-        "junk": ("\\Junk",),
-        "sent": ("\\Sent",),
-    }.get(role, ())
+    role_flags = FOLDER_ROLE_FLAGS.get(role, ())
     for flags, name in folders:
         if name and any(_has_flag(flags, flag) for flag in role_flags):
             return name
 
-    candidates = {
-        "trash": ("Trash", "[Gmail]/Trash", "[Google Mail]/Trash", "Bin", "Deleted Messages", "Deleted Items"),
-        "archive": ("Archive", "Archives", "[Gmail]/All Mail", "[Google Mail]/All Mail"),
-        "junk": ("Junk", "Spam", "[Gmail]/Spam", "[Google Mail]/Spam"),
-        "sent": ("Sent", "[Gmail]/Sent Mail", "[Google Mail]/Sent Mail", "Sent Mail", "Sent Items", "INBOX.Sent"),
-    }.get(role, ())
+    candidates = FOLDER_ROLE_CANDIDATES.get(role, ())
     lower_map = {n.lower(): n for n in names}
     for candidate in candidates:
         if candidate.lower() in lower_map:
@@ -2586,7 +2579,7 @@ def _smtp_connect(account=None, cfg=None):
         conn = _email_imap.PolicySMTP(
             cfg["smtp_host"],
             port,
-            timeout=EMAIL_SOCKET_TIMEOUT,
+            timeout=_SMTP_TIMEOUT_SECONDS,
             block_private=block_private,
         )
         try:
@@ -2604,14 +2597,14 @@ def _smtp_connect(account=None, cfg=None):
             cfg["smtp_host"],
             port,
             context=ssl.create_default_context(),
-            timeout=EMAIL_SOCKET_TIMEOUT,
+            timeout=_SMTP_TIMEOUT_SECONDS,
             block_private=block_private,
         )
     else:
         conn = _email_imap.PolicySMTP(
             cfg["smtp_host"],
             port,
-            timeout=EMAIL_SOCKET_TIMEOUT,
+            timeout=_SMTP_TIMEOUT_SECONDS,
             block_private=block_private,
         )
     if cfg["smtp_user"] and (oauth_token or cfg["smtp_password"]):
