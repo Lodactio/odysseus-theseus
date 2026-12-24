@@ -1,0 +1,108 @@
+"""Mail accounts on a ``FakeImapServer``, for tests that go through the mail
+interface. The accounts, the connection pool, the saved rows and the recent
+lists are the real ones; only the account table and the paths are replaced."""
+
+from __future__ import annotations
+
+import asyncio
+import re
+import threading
+from pathlib import Path
+
+from src.mail.contract import ListRequest, Message
+from src.mail.server import connections, index, recent
+
+
+def account_row(server=None, **fields) -> dict:
+    """An account the way the database stores it, on ``server`` if given."""
+    row = {
+        "id": "acct", "name": "Work", "is_default": True, "enabled": True, "owner": "alice",
+        "imap_host": "", "imap_port": 143, "imap_user": "alice@example.com", "imap_password": "",
+        "imap_starttls": False, "smtp_host": "", "smtp_port": 465, "smtp_security": "ssl",
+        "smtp_user": "", "smtp_password": "", "from_address": "alice@example.com",
+    }
+    if server is not None:
+        row.update(imap_host="127.0.0.1", imap_port=server.port, imap_user=server.user,
+                   imap_password=server.password, from_address=server.user)
+    return {**row, **fields}
+
+
+def install(monkeypatch, tmp_path, *rows) -> Path:
+    """Use only these accounts and a new mail database, whose path is returned.
+    ``rows`` may be changed afterwards: each lookup copies them."""
+    from routes.email import email_helpers, email_pollers, email_routes
+
+    database = tmp_path / "scheduled.db"
+    # The fake server listens on loopback: opt in the way a LAN deployment does.
+    monkeypatch.setenv("EMAIL_ALLOW_PRIVATE_IPS", "true")
+    monkeypatch.delenv("EMAIL_LIST_CACHE_TTL_SECONDS", raising=False)
+    monkeypatch.setattr("src.constants.SCHEDULED_EMAILS_DB", str(database))
+    for module in (email_helpers, email_routes, email_pollers):
+        monkeypatch.setattr(module, "SCHEDULED_DB", database)
+    for name in ("src.mail.server.accounts.enabled_rows", "src.mail.interface.account_rows"):
+        monkeypatch.setattr(name, lambda: [dict(row) for row in rows])
+    monkeypatch.setattr(email_routes, "_start_poller", lambda: None)
+    email_helpers._init_scheduled_db()
+    recent.clear()
+    connections.drop()
+    return database
+
+
+def finish_refreshes() -> None:
+    """Wait for list refreshes that still run: they would write into the next
+    test's database."""
+    for thread in threading.enumerate():
+        if thread.name == "email-list-refresh":
+            thread.join(timeout=10)
+    recent.clear()
+    connections.drop()
+
+
+# ── Saved rows ──
+
+ALICE = index.Box("alice", "acct")
+
+
+def save_rows(folder: str, *rows: dict, box: index.Box = ALICE) -> None:
+    """Save rows as a list from the mail server would. A row is the fields of
+    a ``Message``."""
+    index.save(box, [Message(**{"folder": folder, "message_id": "", **row}) for row in rows])
+
+
+def saved_rows(folder: str = "INBOX", box: index.Box = ALICE, **request) -> list[Message]:
+    return index.page(box, ListRequest(folder=folder, limit=1000, **request))[0]
+
+
+def mail_routes() -> dict:
+    """The mail route handlers by name, run to their end when called."""
+    from routes.email import email_routes
+
+    def runner(endpoint):
+        def call(*args, **kwargs):
+            result = endpoint(*args, **kwargs)
+            return asyncio.run(result) if asyncio.iscoroutine(result) else result
+        return call
+
+    return {getattr(route, "name", ""): runner(route.endpoint) for route in email_routes.setup_email_routes().routes}
+
+
+def list_folder(routes: dict, **parameters) -> dict:
+    """``GET /api/email/list`` with the browser's defaults."""
+    return routes["list_emails"](**{
+        "folder": "INBOX", "limit": 50, "offset": 0, "filter": "all", "from_addr": None, "account_id": "acct",
+        "has_attachments": 0, "date_from": None, "date_to": None, "cached_only": 0, "refresh": 0, "owner": "alice",
+        **parameters})
+
+
+def agent_tool(name: str, owner: str = "alice", **arguments) -> str:
+    """What the agent's mail tool ``name`` tells the model."""
+    import mcp_servers.email_server as email_server
+
+    result = asyncio.run(email_server.call_tool(name, {**arguments, email_server._MCP_OWNER_ARG: owner}))
+    return "\n".join(item.text for item in result)
+
+
+def listed(text: str, field: str = "UID") -> list[str]:
+    """One field of each message in a list or search answer of the agent."""
+    pattern = r"^\d+\. \*\*(.*)\*\*$" if field == "Subject" else rf"^\s*{field}:\s*(.*)$"
+    return re.findall(pattern, text, re.M)

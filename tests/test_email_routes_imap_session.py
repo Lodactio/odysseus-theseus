@@ -16,7 +16,9 @@ import pytest
 
 from routes.email import email_helpers
 from routes.email import email_routes as er
+from src.email_imap import ImapSession
 from tests.helpers.fake_imap_server import FakeImapServer, session_factory, simple_message
+from tests.helpers.mail_accounts import account_row, finish_refreshes, install
 
 
 @pytest.fixture
@@ -29,17 +31,8 @@ def server():
 
 @pytest.fixture
 def routes(monkeypatch, tmp_path, server):
-    database = tmp_path / "email.db"
-    monkeypatch.setattr(email_helpers, "SCHEDULED_DB", database)
-    monkeypatch.setattr(er, "SCHEDULED_DB", database)
+    install(monkeypatch, tmp_path, account_row(server))
     monkeypatch.setattr(email_helpers, "ATTACHMENTS_DIR", tmp_path / "attachments")
-    email_helpers._init_scheduled_db()
-    monkeypatch.setattr(er, "_start_poller", lambda: None)
-    monkeypatch.setattr("routes.email.email_helpers._imap_session", session_factory(server))
-    # The folder list is already read by the mail server.
-    monkeypatch.setattr("src.mail.server.accounts.config_for", lambda *a, **k: {})
-    monkeypatch.setattr("src.mail.server.connections.open_imap", lambda config: None)
-    monkeypatch.setattr("src.mail.server.connections.as_session", session_factory(server))
     router = er.setup_email_routes()
     endpoints = {getattr(r, "name", ""): r.endpoint for r in router.routes}
 
@@ -47,14 +40,15 @@ def routes(monkeypatch, tmp_path, server):
         result = endpoints[name](*args, **kwargs)
         return asyncio.run(result) if asyncio.iscoroutine(result) else result
 
-    return call
+    yield call
+    finish_refreshes()
 
 
 def _list(call, **over):
     kwargs = dict(
         folder="INBOX", limit=50, offset=0, filter="all", from_addr=None,
         account_id="acct", has_attachments=0, date_from=None, date_to=None,
-        cached_only=0, cache_bust=None, refresh=0, owner="alice",
+        cached_only=0, refresh=0, owner="alice",
     )
     kwargs.update(over)
     return call("list_emails", **kwargs)
@@ -314,17 +308,15 @@ def test_a_refused_list_is_an_error_and_is_not_cached(routes, server, verb):
 
 def test_a_fetch_that_breaks_is_an_error_and_drops_the_connection(routes, server, monkeypatch):
     server.add_message("INBOX", simple_message("hello"), uid=4)
-    real_fetch = er._fetch_uids
 
     def broken(*_args, **_kwargs):
         raise TimeoutError("timed out")
 
-    monkeypatch.setattr(er, "_fetch_uids", broken)
-    failed = _list(routes)
-    assert failed["emails"] == [] and failed["total"] == 1
-    assert failed["error"] == "Could not load messages from the mail server: timed out"
+    with monkeypatch.context() as patch:
+        patch.setattr(ImapSession, "try_fetch", broken)
+        failed = _list(routes)
+    assert failed["emails"] == [] and "timed out" in failed["error"]
 
-    monkeypatch.setattr(er, "_fetch_uids", real_fetch)
     assert [e["uid"] for e in _list(routes)["emails"]] == ["4"]
     assert server.connections == 2
 
@@ -539,12 +531,12 @@ def test_sent_list_shows_a_scheduled_message_once_delivered(
 
     from routes.email import email_pollers
 
-    monkeypatch.setattr(email_pollers, "SCHEDULED_DB", tmp_path / "email.db")
+    monkeypatch.setattr(email_pollers, "SCHEDULED_DB", tmp_path / "scheduled.db")
     monkeypatch.setattr(email_pollers, "_get_email_config", er._get_email_config)
     monkeypatch.setattr(email_pollers, "_imap_session", session_factory(server))
     server.add_message("Sent", simple_message("Earlier"), uid=1)
     assert [e["subject"] for e in _list(routes, folder="Sent", account_id=account_id)["emails"]] == ["Earlier"]
-    with sqlite3.connect(tmp_path / "email.db") as db:
+    with sqlite3.connect(tmp_path / "scheduled.db") as db:
         db.execute(
             "INSERT INTO scheduled_emails (id, to_addr, subject, body, send_at, created_at, status, owner, account_id) "
             "VALUES ('s1', 'bob@example.com', 'Later', 'Hi', '2026-01-01T00:00:00', '2026-01-01T00:00:00', "

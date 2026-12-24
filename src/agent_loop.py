@@ -6248,14 +6248,14 @@ def _collapse_repeated_email_singletons(
     return [ToolBlock("mcp__email__bulk_email", json.dumps(bulk_args))]
 
 
-def _email_list_summary_from_tool_output(
+def _email_list_summary(
     raw: str,
     max_items: int = _EMAIL_LIST_SUMMARY_MAX_ITEMS,
     *,
     attachments_only: bool = False,
     unread_requested: bool = False,
 ) -> str:
-    """Format list_emails output for chat without an LLM pass."""
+    """The list itself, for :func:`_email_list_summary_from_tool_output`."""
     if not isinstance(raw, str) or not raw.strip():
         return ""
     account_errors = bool(re.search(r"\[EMAIL ACCOUNT ERRORS:", raw, re.IGNORECASE))
@@ -6350,6 +6350,22 @@ def _email_list_summary_from_tool_output(
     if total > len(items):
         lines.append(f"- ...and {total - len(items)} more")
     return "\n".join(lines)
+
+
+def _email_list_summary_from_tool_output(
+    raw: str,
+    max_items: int = _EMAIL_LIST_SUMMARY_MAX_ITEMS,
+    *,
+    attachments_only: bool = False,
+    unread_requested: bool = False,
+) -> str:
+    """Format list_emails output for chat without an LLM pass."""
+    summary = _email_list_summary(
+        raw, max_items, attachments_only=attachments_only, unread_requested=unread_requested)
+    # Rows that stand in for a mail server that did not answer say so, because
+    # no model reads this text before the user does.
+    notes = re.findall(r"^\[SAVED EMAIL: (.*)\]$", raw, re.MULTILINE) if summary else []
+    return "\n\n".join([*notes, summary])
 
 
 def _single_email_uid_from_tool_output(raw: str) -> str:

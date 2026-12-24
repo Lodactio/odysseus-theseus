@@ -56,10 +56,10 @@ from src import email_imap as _email_imap
 from src.fixture_email import one_writer as _one_fixture_writer
 from src.execution.errors import ErrorCode, ExecutionError
 from src.mail import interface as mail
+from src.mail import contract
 from src.mail.contract import ACCOUNT_NOT_FOUND, app_caller
 from src.mail.contract import coerce_port as _coerce_port  # noqa: F401 - the name tests know
 from src.mail.interface import on_mail_thread
-from src.mail_workers import CACHE_HOOKS
 from src.email_limits import (
     SUMMARY_TIMEOUT_SECONDS, style_max_tokens,
     UNSUBSCRIBE_DEFAULT_LIMIT as _UNSUBSCRIBE_DEFAULT_LIMIT,
@@ -77,7 +77,6 @@ from .email_helpers import (
     _load_settings, _save_settings, _get_email_config, _find_uid_by_message_id,
     _send_smtp_message,
     mail_caller, mail_http_error,
-    EmailNotConfiguredError,
     _imap, _decode_header, _detect_sent_folder, _detect_drafts_folder,
     _extract_attachment_text, _list_attachments_from_msg, _has_visible_attachments, _is_likely_signature_image_attachment,
     _extract_attachment_to_disk, _extract_html, _extract_text,
@@ -90,9 +89,7 @@ from .email_helpers import (
     SendEmailRequest, ExtractStyleRequest,
     ATTACHMENTS_DIR, COMPOSE_UPLOADS_DIR, SCHEDULED_DB,
     attachment_extract_dir, _email_cache_owner_clause, email_translation_body_hash,
-    email_folder_uidvalidity_changed, email_folder_sync_state_get, email_folder_sync_state_put,
 )
-from src import email_folder_sync as _folder_sync
 from src import email_bodystructure as _bs
 from .email_pollers import _start_poller
 
@@ -100,9 +97,6 @@ logger = logging.getLogger(__name__)
 
 ODYSSEUS_MAIL_ORIGIN = "odysseus-ui"
 EMAIL_READ_ATTACHMENT_VERSION = 2
-# Shared with the agent's mail tools and the scheduled-send poller. This side's
-# hooks are None until setup_email_routes() has run.
-_CACHE_HOOKS = CACHE_HOOKS
 
 
 _MAX_EVENTS_LOGGED = 50
@@ -113,17 +107,9 @@ _UNSUBSCRIBE_SCORE_THRESHOLD = 45
 _DEFAULT_PAGE_LIMIT = 50
 _MAX_PAGE_LIMIT = 200
 # In-memory cache caps: size that triggers pruning, and entries kept.
-_LIST_STALE_CACHE_MAX = 96
-_LIST_STALE_CACHE_KEEP = 48
-_LIST_CACHE_MAX = 64
-_LIST_CACHE_KEEP = 32
 _FOLDER_CACHE_MAX = 32
 _FOLDER_CACHE_KEEP = 16
 _READ_CACHE_KEEP = 128
-# Window used for IMAP SINCE/BEFORE when listing by date.
-_FALLBACK_SEARCH_DAYS = 30
-_MIN_SCAN_WINDOW = 400
-_SCAN_WINDOW_MULTIPLIER = 8
 # Related-thread attachments: result cap, thread ids checked, UIDs per id.
 _RELATED_ATTACHMENTS_LIMIT = 12
 _RELATED_THREAD_IDS_CHECKED = 10
@@ -538,28 +524,6 @@ def _search_uids(conn, criteria) -> list[str] | None:
     return None if found is None else [str(uid) for uid in found]
 
 
-def _search_uids_from(conn, criteria: str, from_addr: str | None) -> list[str] | None:
-    """``UID SEARCH`` for ``criteria`` (may be empty), narrowed to a sender
-    when ``from_addr`` is given. A non-ASCII sender goes out as a UTF-8
-    literal, which a plain criteria string cannot carry (#85)."""
-    if not from_addr:
-        return _search_uids(conn, f"({criteria})" if criteria else "ALL")
-
-    def _ascii_criteria(terms: list[str]) -> str:
-        senders = " ".join(f"FROM {_imap_search_quote(term)}" for term in terms)
-        return f"({criteria} {senders})" if criteria else f"({senders})"
-
-    if from_addr.isascii():
-        return _search_uids(conn, _ascii_criteria([from_addr]))
-    found = conn.search_terms(
-        [from_addr],
-        keys=("FROM",),
-        ascii_criteria=_ascii_criteria,
-        extra_criteria=(criteria,) if criteria else (),
-    )
-    return None if found is None else [str(uid) for uid in found]
-
-
 def _fetch_uids(conn, uids, items) -> dict[str, dict] | None:
     """``UID FETCH`` on an ImapSession: ``{uid_text: {item: value}}`` in the
     server's response order, or None when the server refuses the fetch."""
@@ -883,109 +847,131 @@ def _dedupe_unsubscribe_candidates(candidates: list[dict]) -> list[dict]:
     return list(deduped.values())
 
 
-def _account_cache_key(account_id: str | None, owner: str = "") -> str:
-    return (account_id or "default").strip() or f"default:{owner or ''}"
+def _message_row(message: contract.Message) -> dict:
+    """A message as the list, search and conversation routes answer it."""
+    return {
+        "uid": message.uid,
+        "folder": message.folder,
+        "message_id": message.message_id,
+        "subject": message.subject,
+        "from_name": message.from_name,
+        "from_address": message.from_address,
+        "to": message.to,
+        "cc": message.cc,
+        "date": message.date,
+        "date_display": message.date_display,
+        "date_epoch": message.date_epoch,
+        "size": message.size,
+        "is_read": message.is_read,
+        "is_answered": message.is_answered,
+        "is_flagged": message.is_flagged,
+        "flags": message.flags,
+        "has_attachments": message.has_attachments,
+        "thread_id": message.thread_id,
+        "thread_size": message.thread_size,
+    }
 
 
-def _parse_email_list_record(uid, data: dict | None) -> dict | None:
-    """A list/index row from one message's ``UID FETCH (UID FLAGS
-    RFC822.HEADER RFC822.SIZE)`` data (IMAPClient's parsed form, which keeps
-    FLAGS wherever the server put it relative to the header literal)."""
+def _sync_fields(answer: contract.MessageList) -> dict:
+    """The ``sync`` part of a list: where it came from and how old it is."""
+    if answer.source == contract.FROM_PROVIDER:
+        source = "imap"
+    elif answer.source == contract.FROM_SAVED:
+        source = "index"
+    else:
+        source = "cache_stale" if answer.refreshing else "memory_cache"
+    fields = {"source": source, "indexed": answer.saved_rows, "updated_at": answer.updated_at or None}
+    if answer.sync_mode:
+        fields["mode"] = answer.sync_mode
+    if answer.refreshing or answer.problems:
+        fields["stale"] = True
+    if answer.problems:
+        fields["warning"] = f"The mail server could not be reached: {answer.problems[0].message}"
+    return fields
+
+
+def _parsed_tags(raw) -> list:
     try:
-        uid_num = _uid_key(uid) if uid is not None else ""
-        raw_header = _fetch_item(data, b"RFC822.HEADER", b"BODY[HEADER]")
-        if not uid_num or not raw_header:
-            return None
-        flags = _fetch_flags_text(data)
-        size_value = _fetch_item(data, b"RFC822.SIZE")
-        size = int(size_value) if isinstance(size_value, int) else 0
-        msg = email_mod.message_from_bytes(raw_header)
-        subject = _decode_header(msg.get("Subject", "(no subject)"))
-        sender = _decode_header(msg.get("From", "unknown"))
-        date_str = msg.get("Date", "")
-        message_id = (msg.get("Message-ID", "") or "").strip()
-        sender_name, sender_addr = email.utils.parseaddr(sender)
-        to_str = _decode_header(msg.get("To", ""))
-        cc_str = _decode_header(msg.get("Cc", ""))
-        parsed_date = email.utils.parsedate_to_datetime(date_str) if date_str else None
-        if parsed_date and parsed_date.tzinfo is None:
-            from datetime import timezone as _tz
-            parsed_date = parsed_date.replace(tzinfo=_tz.utc)
-        iso_date = parsed_date.isoformat() if parsed_date else ""
-        date_epoch = parsed_date.timestamp() if parsed_date else 0.0
-        ct = msg.get("Content-Type", "")
-        # multipart/related usually means HTML + inline signature/logo assets,
-        # not a user attachment. Real file attachments conventionally use a
-        # multipart/mixed top-level container. A later MIME metadata fetch
-        # replaces this conservative header-only estimate with an exact value.
-        has_attachments = "multipart/mixed" in ct.lower()
-        return {
-            "uid": uid_num,
-            "message_id": message_id,
-            "subject": subject,
-            "from_name": sender_name or sender_addr,
-            "from_address": sender_addr,
-            "to": to_str,
-            "cc": cc_str,
-            "date": iso_date,
-            "date_display": date_str,
-            "date_epoch": date_epoch,
-            "size": size,
-            "is_read": "\\Seen" in flags,
-            "is_answered": "\\Answered" in flags,
-            "is_flagged": "\\Flagged" in flags,
-            "flags": flags,
-            "has_attachments": has_attachments,
-            # Threading input for _email_index_upsert; popped before the
-            # list response by _email_attach_thread_fields.
-            "in_reply_to": str(msg.get("In-Reply-To", "") or ""),
-            "references": str(msg.get("References", "") or ""),
-        }
-    except Exception as e:
-        logger.warning(f"Error parsing email index entry: {e}")
-        return None
+        tags = json.loads(raw or "[]")
+    except ValueError:
+        return []
+    return tags if isinstance(tags, list) else []
 
 
-def _email_thread_payload(owner: str, account_key: str, thread_id: str, message_id: str, limit: int) -> dict:
-    from src import email_threading as _et
-    rows: list = []
+def _tagged_messages(owner: str, account_id: str | None, folder: str, tag: str) -> tuple[contract.MessageRef, ...]:
+    """The messages the AI gave this tag, or judged to be spam for ``spam``.
+    SECURITY: only rows of this owner and account count."""
+    owner_clause, owner_params = _email_tag_owner_clause(account_id, owner)
+    account_clause, account_params = _email_tag_account_clause(account_id)
+    conn = _sql3.connect(SCHEDULED_DB)
+    try:
+        rows = conn.execute(
+            f"SELECT message_id, uid, tags, spam_verdict FROM email_tags "
+            f"WHERE folder=? AND {owner_clause} AND {account_clause}",
+            [folder, *owner_params, *account_params],
+        ).fetchall()
+    finally:
+        conn.close()
+    return tuple(dict.fromkeys(
+        contract.MessageRef(str(uid or "").strip(), str(message_id or "").strip())
+        for message_id, uid, tags, spam in rows
+        if (message_id or uid) and (
+            spam == 1 if tag == "spam" else tag in _sanitize_visible_email_tags(_parsed_tags(tags)))
+    ))
+
+
+def _add_ai_data(owner: str, account_id: str | None, folder: str, emails: list[dict]) -> None:
+    """Add what the AI saved about these messages: tags, the spam verdict,
+    linked calendar events and summaries. The mail server knows none of it."""
+    for e in emails:
+        e["tags"], e["is_spam_verdict"] = [], False
+    uids = [e["uid"] for e in emails]
+    ids = [e["message_id"] for e in emails if e["message_id"]]
+    if not emails:
+        return
+    owner_clause, owner_params = _email_tag_owner_clause(account_id, owner)
+    account_clause, account_params = _email_tag_account_clause(account_id)
+    cache_clause, cache_params = _email_cache_owner_clause(owner)
+    id_marks = ",".join("?" * len(ids))
     try:
         conn = _sql3.connect(SCHEDULED_DB)
         try:
-            if not thread_id:
-                thread_id = _et.thread_id_for(conn, owner or "", account_key, message_id) or ""
-            if thread_id:
-                rows = _et.thread_member_rows(conn, owner or "", account_key, thread_id, limit)
+            tag_rows = conn.execute(
+                f"SELECT uid, message_id, tags, spam_verdict FROM email_tags "
+                f"WHERE folder=? AND {owner_clause} AND {account_clause} "
+                f"AND (uid IN ({','.join('?' * len(uids))}) OR message_id IN ({id_marks}))",
+                [folder, *owner_params, *account_params, *uids, *ids],
+            ).fetchall()
+            events = dict(conn.execute(
+                f"SELECT message_id, event_uids FROM email_calendar_extractions "
+                f"WHERE message_id IN ({id_marks}) AND {cache_clause}", [*ids, *cache_params],
+            ).fetchall())
+            summaries = dict(conn.execute(
+                f"SELECT message_id, summary FROM email_summaries "
+                f"WHERE message_id IN ({id_marks}) AND {cache_clause}", [*ids, *cache_params],
+            ).fetchall())
         finally:
             conn.close()
-    except Exception:
-        logger.debug("email thread read skipped", exc_info=True)
-    emails = []
-    for (uid, mid, subject, from_name, from_address, to_text, cc_text, date_iso, date_display,
-         date_epoch, size, flags, has_attachments, folder, in_reply_to) in rows:
-        flags = flags or ""
-        emails.append({
-            "uid": str(uid),
-            "message_id": (mid or "").strip(),
-            "in_reply_to": in_reply_to or "",
-            "subject": subject or "(no subject)",
-            "from_name": from_name or from_address or "",
-            "from_address": from_address or "",
-            "to": to_text or "",
-            "cc": cc_text or "",
-            "date": date_iso or "",
-            "date_display": date_display or "",
-            "date_epoch": float(date_epoch or 0),
-            "size": int(size or 0),
-            "is_read": "\\Seen" in flags,
-            "is_answered": "\\Answered" in flags,
-            "is_flagged": "\\Flagged" in flags,
-            "flags": flags,
-            "has_attachments": bool(has_attachments),
-            "folder": folder,
-            "thread_id": thread_id,
-        })
-    return {"thread_id": thread_id or None, "emails": emails, "total": len(emails)}
+    except _sql3.Error as e:
+        logger.warning(f"AI data left out of an email list: {e}")
+        return
+    by_uid, by_id = {}, {}
+    for uid, message_id, tags, spam in tag_rows:
+        entry = (_parsed_tags(tags), bool(spam))
+        if message_id:
+            by_id[str(message_id).strip()] = entry
+        if uid:
+            by_uid[str(uid)] = entry
+    for e in emails:
+        tags, spam = by_id.get(e["message_id"]) or by_uid.get(e["uid"]) or ([], False)
+        e["tags"] = _sanitize_visible_email_tags(tags, is_answered=e["is_answered"])
+        e["is_spam_verdict"] = spam
+        event_uids = [str(u).strip() for u in _parsed_tags(events.get(e["message_id"])) if str(u).strip()]
+        if event_uids:
+            e["calendar_event_uids"] = event_uids
+        if summaries.get(e["message_id"]):
+            e["cached_summary"] = summaries[e["message_id"]]
+    _hide_unlinked_calendar_tags(emails)
 
 
 def _email_thread_context_members(owner: str, account_id: str | None, message_id: str, limit: int) -> list[tuple[str, str]]:
@@ -994,587 +980,22 @@ def _email_thread_context_members(owner: str, account_id: str | None, message_id
     mid = (message_id or "").strip()
     if not mid or limit <= 0:
         return []
-    payload = _email_thread_payload(owner, _account_cache_key(account_id, owner), "", mid, _MAX_PAGE_LIMIT)
+    try:
+        _thread_id, members = mail.conversation(app_caller(owner), account_id, message_id=mid, limit=_MAX_PAGE_LIMIT)
+    except ExecutionError as exc:
+        logger.debug("no conversation for the reply context: %s", exc)
+        return []
     out: list[tuple[str, str]] = []
     seen = {mid}
-    for e in reversed(payload.get("emails") or []):
-        key = e.get("message_id") or f"{e.get('folder')}/{e.get('uid')}"
+    for member in reversed(members):
+        key = member.message_id or f"{member.folder}/{member.uid}"
         if key in seen:
             continue
         seen.add(key)
-        out.append((e["folder"], e["uid"]))
+        out.append((member.folder, member.uid))
         if len(out) >= limit:
             break
     return out
-
-
-def _drop_unthreaded_index_rows(owner: str, account_id: str | None, rows: list) -> list:
-    """Leave out cached rows (``row[1]`` = Message-ID) that were indexed before
-    threading existed, so the caller refetches their headers once and links
-    them. Keeps every row if the thread table cannot be read."""
-    mids = [str(r[1] or "").strip() for r in rows if str(r[1] or "").strip()]
-    if not mids:
-        return rows
-    from src import email_threading as _et
-    try:
-        conn = _sql3.connect(SCHEDULED_DB)
-        try:
-            known = _et.linked_message_ids(conn, owner or "", _account_cache_key(account_id, owner), mids)
-        finally:
-            conn.close()
-    except Exception:
-        logger.debug("email thread backfill check skipped", exc_info=True)
-        return rows
-    return [r for r in rows if not str(r[1] or "").strip() or str(r[1]).strip() in known]
-
-
-def _email_index_rows(owner: str, account_id: str | None, folder: str, uids: list[str]) -> dict[str, dict]:
-    if not uids:
-        return {}
-    try:
-        conn = _sql3.connect(SCHEDULED_DB)
-        try:
-            placeholders = ",".join("?" * len(uids))
-            rows = conn.execute(
-                f"""
-                SELECT uid, message_id, subject, from_name, from_address, to_text, cc_text,
-                       date_iso, date_display, date_epoch, size, flags, has_attachments
-                FROM email_message_index
-                WHERE owner=? AND account_key=? AND folder=? AND uid IN ({placeholders})
-                """,
-                [owner or "", _account_cache_key(account_id, owner), folder, *uids],
-            ).fetchall()
-        finally:
-            conn.close()
-    except Exception as e:
-        logger.debug(f"email index read skipped: {e}")
-        return {}
-    rows = _drop_unthreaded_index_rows(owner, account_id, rows)
-    out: dict[str, dict] = {}
-    for row in rows:
-        uid, message_id, subject, from_name, from_address, to_text, cc_text, date_iso, date_display, date_epoch, size, flags, has_attachments = row
-        flags = flags or ""
-        out[str(uid)] = {
-            "uid": str(uid),
-            "message_id": (message_id or "").strip(),
-            "subject": subject or "(no subject)",
-            "from_name": from_name or from_address or "",
-            "from_address": from_address or "",
-            "to": to_text or "",
-            "cc": cc_text or "",
-            "date": date_iso or "",
-            "date_display": date_display or "",
-            "date_epoch": float(date_epoch or 0),
-            "size": int(size or 0),
-            "is_read": "\\Seen" in flags,
-            "is_answered": "\\Answered" in flags,
-            "is_flagged": "\\Flagged" in flags,
-            "flags": flags,
-            "has_attachments": bool(has_attachments),
-        }
-    return out
-
-
-def _email_index_list(owner: str, account_id: str | None, folder: str, filter_: str, limit: int, offset: int, has_attachments: bool = False) -> tuple[list[dict], int, str | None]:
-    """Return a newest-first page from the durable local email index.
-
-    This is intentionally a paint-fast cache path for the UI, not the source of
-    truth. The normal IMAP list still runs after this in the browser to refresh
-    flags/new mail.
-    """
-    limit = max(1, min(int(limit or _DEFAULT_PAGE_LIMIT), _MAX_PAGE_LIMIT))
-    offset = max(0, int(offset or 0))
-    account_key = _account_cache_key(account_id, owner)
-    clauses = ["owner=?", "account_key=?", "folder=?"]
-    params: list = [owner or "", account_key, folder]
-    if filter_ == "unread":
-        clauses.append("(flags IS NULL OR instr(flags, '\\Seen') = 0)")
-    elif filter_ in {"unanswered", "undone"}:
-        clauses.append("(flags IS NULL OR instr(flags, '\\Answered') = 0)")
-    elif filter_ == "favorites":
-        clauses.append("instr(COALESCE(flags, ''), '\\Flagged') > 0")
-    elif filter_ not in {"all", "", None}:
-        return [], 0, None
-    if has_attachments:
-        clauses.append("has_attachments=1")
-    where = " AND ".join(clauses)
-    try:
-        conn = _sql3.connect(SCHEDULED_DB)
-        try:
-            total_row = conn.execute(
-                f"SELECT COUNT(*), MAX(updated_at) FROM email_message_index WHERE {where}",
-                params,
-            ).fetchone()
-            total = int((total_row or [0])[0] or 0)
-            if not total:
-                return [], 0, (total_row or [None, None])[1]
-            rows = conn.execute(
-                f"""
-                SELECT uid, message_id, subject, from_name, from_address, to_text, cc_text,
-                       date_iso, date_display, date_epoch, size, flags, has_attachments
-                FROM email_message_index
-                WHERE {where}
-                ORDER BY date_epoch DESC
-                LIMIT ? OFFSET ?
-                """,
-                [*params, limit, offset],
-            ).fetchall()
-        finally:
-            conn.close()
-    except Exception:
-        logger.debug("email index list skipped", exc_info=True)
-        return [], 0, None
-
-    emails: list[dict] = []
-    for row in rows:
-        uid, message_id, subject, from_name, from_address, to_text, cc_text, date_iso, date_display, date_epoch, size, flags, has_attachments_raw = row
-        flags = flags or ""
-        emails.append({
-            "uid": str(uid),
-            "message_id": (message_id or "").strip(),
-            "subject": subject or "(no subject)",
-            "from_name": from_name or from_address or "",
-            "from_address": from_address or "",
-            "to": to_text or "",
-            "cc": cc_text or "",
-            "date": date_iso or "",
-            "date_display": date_display or "",
-            "date_epoch": float(date_epoch or 0),
-            "size": int(size or 0),
-            "is_read": "\\Seen" in flags,
-            "is_answered": "\\Answered" in flags,
-            "is_flagged": "\\Flagged" in flags,
-            "flags": flags,
-            "has_attachments": bool(has_attachments_raw),
-            "folder": folder,
-        })
-    _email_attach_thread_fields(owner, account_id, emails)
-    return emails, total, (total_row or [None, None])[1]
-
-
-def _email_index_search(owner: str, account_id: str | None, folder: str, query: str, limit: int, global_search: bool = True) -> tuple[list[dict], int, str | None]:
-    q = (query or "").strip()
-    if not q:
-        return [], 0, None
-    limit = max(1, min(int(limit or _DEFAULT_PAGE_LIMIT), _MAX_PAGE_LIMIT))
-    account_key = _account_cache_key(account_id, owner)
-    folder_clause = ""
-    params: list = [owner or "", account_key]
-    # Searching from INBOX should feel global for Gmail-style accounts,
-    # because users expect archived/labelled mail to show up too. The
-    # local index only contains folders that have been warmed/listed, so
-    # this remains a best-effort fast path; IMAP is still the fallback.
-    if not global_search or (folder or "").upper() != "INBOX":
-        folder_clause = "AND folder=?"
-        params.append(folder)
-    terms = _email_search_terms(q)
-    if not terms:
-        return [], 0, None
-    term_clause = " AND ".join([
-        """(
-                    subject LIKE ? ESCAPE '\\' OR
-                    from_name LIKE ? ESCAPE '\\' OR
-                    from_address LIKE ? ESCAPE '\\' OR
-                    to_text LIKE ? ESCAPE '\\' OR
-                    cc_text LIKE ? ESCAPE '\\' OR
-                    attachment_names LIKE ? ESCAPE '\\'
-                  )"""
-        for _ in terms
-    ])
-    for term in terms:
-        like = "%" + term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
-        params.extend([like, like, like, like, like, like])
-    try:
-        conn = _sql3.connect(SCHEDULED_DB)
-        try:
-            total_row = conn.execute(
-                f"""
-                SELECT COUNT(*), MAX(updated_at)
-                FROM email_message_index
-                WHERE owner=? AND account_key=? {folder_clause}
-                  AND {term_clause}
-                """,
-                params,
-            ).fetchone()
-            total = int((total_row or [0])[0] or 0)
-            if not total:
-                return [], 0, (total_row or [None, None])[1]
-            rows = conn.execute(
-                f"""
-                SELECT uid, message_id, subject, from_name, from_address, to_text, cc_text,
-                       date_iso, date_display, date_epoch, size, flags, has_attachments,
-                       folder
-                FROM email_message_index
-                WHERE owner=? AND account_key=? {folder_clause}
-                  AND {term_clause}
-                ORDER BY date_epoch DESC
-                LIMIT ?
-                """,
-                [*params, limit],
-            ).fetchall()
-        finally:
-            conn.close()
-    except Exception:
-        logger.debug("email index search skipped", exc_info=True)
-        return [], 0, None
-
-    emails: list[dict] = []
-    for row in rows:
-        uid, message_id, subject, from_name, from_address, to_text, cc_text, date_iso, date_display, date_epoch, size, flags, has_attachments, row_folder = row
-        flags = flags or ""
-        emails.append({
-            "uid": str(uid),
-            "message_id": (message_id or "").strip(),
-            "subject": subject or "(no subject)",
-            "from_name": from_name or from_address or "",
-            "from_address": from_address or "",
-            "to": to_text or "",
-            "cc": cc_text or "",
-            "date": date_iso or "",
-            "date_display": date_display or "",
-            "date_epoch": float(date_epoch or 0),
-            "size": int(size or 0),
-            "is_read": "\\Seen" in flags,
-            "is_answered": "\\Answered" in flags,
-            "is_flagged": "\\Flagged" in flags,
-            "flags": flags,
-            "has_attachments": bool(has_attachments),
-            "folder": row_folder or folder,
-        })
-    _email_attach_thread_fields(owner, account_id, emails)
-    return emails, total, (total_row or [None, None])[1]
-
-
-def _email_search_terms(query: str) -> list[str]:
-    q = (query or "").strip()
-    if not q:
-        return []
-    # Preserve quoted phrases, then split the rest. This makes:
-    #   honda insurance -> honda AND insurance
-    #   "Yoko Honda" insurance -> "Yoko Honda" AND insurance
-    # The cap avoids creating huge IMAP expressions from pasted paragraphs.
-    parts = []
-    consumed = []
-    for m in re.finditer(r'"([^"]{1,120})"', q):
-        phrase = m.group(1).strip()
-        if phrase:
-            parts.append(phrase)
-        consumed.append((m.start(), m.end()))
-    remainder = q
-    for start, end in reversed(consumed):
-        remainder = remainder[:start] + " " + remainder[end:]
-    parts.extend(re.findall(r"[^\s,;]+", remainder))
-    out = []
-    seen = set()
-    for p in parts:
-        p = p.strip().strip('"').strip()
-        if len(p) < 2:
-            continue
-        key = p.lower()
-        if key in seen:
-            continue
-        seen.add(key)
-        out.append(p)
-        if len(out) >= 6:
-            break
-    return out
-
-
-def _imap_or_many(keys: list[str]) -> str:
-    if not keys:
-        return "ALL"
-    expr = keys[0]
-    for key in keys[1:]:
-        expr = f"OR ({expr}) ({key})"
-    return expr
-
-
-# Search both sides of the conversation, plus subject and body. The older
-# route only searched FROM/SUBJECT/TEXT, so recipient searches and many
-# sent-message searches felt broken. Some providers do not include MIME part
-# headers in TEXT searches. Explicitly search both standard filename-bearing
-# MIME headers so attachment-name lookup works even when the body does not
-# mention it.
-_EMAIL_IMAP_SEARCH_KEYS = (
-    "FROM", "TO", "CC", "SUBJECT", "TEXT",
-    "HEADER Content-Disposition", "HEADER Content-Type",
-)
-
-
-def _email_imap_criteria_for_terms(terms: list[str]) -> str:
-    if not terms:
-        return "ALL"
-    term_exprs = []
-    for term in terms:
-        q = _imap_search_quote(term)
-        term_exprs.append(f"({_imap_or_many([f'{key} {q}' for key in _EMAIL_IMAP_SEARCH_KEYS])})")
-    return "(" + " ".join(term_exprs) + ")"
-
-
-def _email_imap_search_criteria(query: str) -> str:
-    return _email_imap_criteria_for_terms(_email_search_terms(query))
-
-
-def _email_imap_search(conn, query: str) -> list[str] | None:
-    """UID SEARCH for the reader's search box on an ImapSession; UIDs as text,
-    or None when the server refuses the search. Non-ASCII terms are sent as
-    UTF-8 literals (Gmail: one X-GM-RAW search); ASCII queries are unchanged."""
-    terms = _email_search_terms(query)
-    if not terms:
-        return _search_uids(conn, "ALL")
-    found = conn.search_terms(
-        terms,
-        keys=_EMAIL_IMAP_SEARCH_KEYS,
-        ascii_criteria=_email_imap_criteria_for_terms,
-        gmail_raw=query,
-    )
-    return None if found is None else [str(uid) for uid in found]
-
-
-def _email_index_upsert(owner: str, account_id: str | None, folder: str, emails: list[dict]):
-    if not emails:
-        return
-    now = datetime.utcnow().isoformat() + "Z"
-    rows = []
-    for e in emails:
-        uid = str(e.get("uid") or "").strip()
-        if not uid:
-            continue
-        rows.append((
-            owner or "",
-            _account_cache_key(account_id, owner),
-            folder,
-            uid,
-            (e.get("message_id") or "").strip(),
-            e.get("subject") or "",
-            e.get("from_name") or "",
-            e.get("from_address") or "",
-            e.get("to") or "",
-            e.get("cc") or "",
-            e.get("date") or "",
-            e.get("date_display") or "",
-            float(e.get("date_epoch") or 0),
-            int(e.get("size") or 0),
-            e.get("flags") or "",
-            1 if e.get("has_attachments") else 0,
-            now,
-        ))
-    if not rows:
-        return
-    try:
-        conn = _sql3.connect(SCHEDULED_DB)
-        try:
-            conn.executemany(
-                """
-                INSERT INTO email_message_index
-                (owner, account_key, folder, uid, message_id, subject, from_name,
-                 from_address, to_text, cc_text, date_iso, date_display, date_epoch,
-                 size, flags, has_attachments, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(owner, account_key, folder, uid) DO UPDATE SET
-                    message_id=excluded.message_id,
-                    subject=excluded.subject,
-                    from_name=excluded.from_name,
-                    from_address=excluded.from_address,
-                    to_text=excluded.to_text,
-                    cc_text=excluded.cc_text,
-                    date_iso=excluded.date_iso,
-                    date_display=excluded.date_display,
-                    date_epoch=excluded.date_epoch,
-                    size=excluded.size,
-                    flags=excluded.flags,
-                    has_attachments=excluded.has_attachments,
-                    updated_at=excluded.updated_at
-                """,
-                rows,
-            )
-            conn.commit()
-            _email_thread_link(conn, owner, account_id, emails)
-        finally:
-            conn.close()
-    except Exception as e:
-        logger.debug(f"email index write skipped: {e}")
-
-
-def _email_thread_settings() -> tuple[int, float]:
-    from src import email_threading as _et
-    try:
-        from src.settings import get_setting
-        max_refs = int(get_setting(_et.MAX_REFERENCES_SETTING, _et.DEFAULT_MAX_REFERENCES))
-        window = float(get_setting(_et.SUBJECT_WINDOW_DAYS_SETTING, _et.DEFAULT_SUBJECT_WINDOW_DAYS))
-    except Exception:
-        max_refs, window = _et.DEFAULT_MAX_REFERENCES, float(_et.DEFAULT_SUBJECT_WINDOW_DAYS)
-    return max(1, max_refs), max(0.0, window)
-
-
-def _email_thread_link(conn, owner: str, account_id: str | None, emails: list[dict]) -> None:
-    """Thread freshly indexed headers (src/email_threading.py). Best effort:
-    a failure never blocks the header index write."""
-    from src import email_threading as _et
-    try:
-        max_refs, window = _email_thread_settings()
-        _et.ensure_thread_ref_table(conn)
-        _et.link_messages(
-            conn, owner or "", _account_cache_key(account_id, owner), emails,
-            max_refs=max_refs, subject_window_days=window,
-        )
-        conn.commit()
-    except Exception:
-        conn.rollback()
-        logger.debug("email thread link skipped", exc_info=True)
-
-
-def _email_attach_thread_fields(owner: str, account_id: str | None, emails: list[dict]) -> None:
-    """Add ``thread_id`` and ``thread_size`` to list rows (additive fields;
-    ``thread_id`` is None for a message with no Message-ID or not yet
-    threaded) and drop the raw threading headers from the response."""
-    for e in emails:
-        e.pop("in_reply_to", None)
-        e.pop("references", None)
-    ids = [(e.get("message_id") or "").strip() for e in emails if (e.get("message_id") or "").strip()]
-    info: dict = {}
-    if ids:
-        from src import email_threading as _et
-        try:
-            conn = _sql3.connect(SCHEDULED_DB)
-            try:
-                info = _et.thread_info(conn, owner or "", _account_cache_key(account_id, owner), ids)
-            finally:
-                conn.close()
-        except Exception:
-            logger.debug("email thread info skipped", exc_info=True)
-    for e in emails:
-        tid, size = info.get((e.get("message_id") or "").strip(), (None, 1))
-        e["thread_id"] = tid
-        e["thread_size"] = size
-
-
-def _email_index_update_flags(owner: str, account_id: str | None, folder: str, uid: str, flag: str, add: bool):
-    try:
-        conn = _sql3.connect(SCHEDULED_DB)
-        try:
-            row = conn.execute(
-                "SELECT flags FROM email_message_index WHERE owner=? AND account_key=? AND folder=? AND uid=?",
-                (owner or "", _account_cache_key(account_id, owner), folder, str(uid)),
-            ).fetchone()
-            if not row:
-                return
-            parts = {p for p in (row[0] or "").split() if p}
-            if add:
-                parts.add(flag)
-            else:
-                parts.discard(flag)
-            conn.execute(
-                "UPDATE email_message_index SET flags=?, updated_at=? WHERE owner=? AND account_key=? AND folder=? AND uid=?",
-                (" ".join(sorted(parts)), datetime.utcnow().isoformat() + "Z", owner or "", _account_cache_key(account_id, owner), folder, str(uid)),
-            )
-            conn.commit()
-        finally:
-            conn.close()
-    except Exception:
-        logger.debug("email index flag update skipped", exc_info=True)
-
-
-def _email_index_delete(owner: str, account_id: str | None, folder: str | None, uid: str):
-    try:
-        conn = _sql3.connect(SCHEDULED_DB)
-        try:
-            if folder:
-                conn.execute(
-                    "DELETE FROM email_message_index WHERE owner=? AND account_key=? AND folder=? AND uid=?",
-                    (owner or "", _account_cache_key(account_id, owner), folder, str(uid)),
-                )
-            else:
-                conn.execute(
-                    "DELETE FROM email_message_index WHERE owner=? AND account_key=? AND uid=?",
-                    (owner or "", _account_cache_key(account_id, owner), str(uid)),
-                )
-            conn.commit()
-        finally:
-            conn.close()
-    except Exception:
-        logger.debug("email index delete skipped", exc_info=True)
-
-
-# List filters answered by their own UID SEARCH (see _list_emails_from_server).
-_SEARCH_FILTERS = frozenset({
-    "unread", "favorites", "unanswered", "undone", "reminders", "pending_30d", "stale_30d",
-})
-
-
-def _email_index_uids(owner: str, account_id: str | None, folder: str) -> list[int]:
-    """Every numeric UID the header index holds for a folder."""
-    try:
-        conn = _sql3.connect(SCHEDULED_DB)
-        try:
-            rows = conn.execute(
-                "SELECT uid FROM email_message_index WHERE owner=? AND account_key=? AND folder=?",
-                (owner or "", _account_cache_key(account_id, owner), folder),
-            ).fetchall()
-        finally:
-            conn.close()
-    except Exception:
-        logger.debug("email index uid read skipped", exc_info=True)
-        return []
-    return [int(r[0]) for r in rows if str(r[0] or "").isdigit()]
-
-
-def _email_index_order(owner: str, account_id: str | None, folder: str, uids: list[str]) -> list[str] | None:
-    """``uids`` newest first by the index's message date (UID breaks ties),
-    or None when the index does not hold every one of them yet (the caller
-    then keeps UID order)."""
-    if not uids:
-        return []
-    wanted = {str(u) for u in uids}
-    try:
-        conn = _sql3.connect(SCHEDULED_DB)
-        try:
-            rows = conn.execute(
-                "SELECT uid, date_epoch FROM email_message_index WHERE owner=? AND account_key=? AND folder=?",
-                (owner or "", _account_cache_key(account_id, owner), folder),
-            ).fetchall()
-        finally:
-            conn.close()
-    except Exception:
-        logger.debug("email index order skipped", exc_info=True)
-        return None
-    dates = {str(uid): float(epoch or 0) for uid, epoch in rows if str(uid) in wanted}
-    if len(dates) < len(wanted):
-        return None
-    return sorted(wanted, key=lambda u: (dates[u], int(u) if u.isdigit() else 0), reverse=True)
-
-
-def _email_index_apply_sync(owner: str, account_id: str | None, folder: str, flags: dict, vanished) -> None:
-    """Write an incremental sync's deltas to the index: new FLAGS for rows
-    it holds, and drop expunged UIDs."""
-    if not flags and not vanished:
-        return
-    key = (owner or "", _account_cache_key(account_id, owner), folder)
-    now = datetime.utcnow().isoformat() + "Z"
-    try:
-        conn = _sql3.connect(SCHEDULED_DB)
-        try:
-            conn.executemany(
-                "UPDATE email_message_index SET flags=?, updated_at=? "
-                "WHERE owner=? AND account_key=? AND folder=? AND uid=? AND COALESCE(flags, '')<>?",
-                [(text, now, *key, str(uid), text) for uid, text in (flags or {}).items()],
-            )
-            conn.executemany(
-                "DELETE FROM email_message_index WHERE owner=? AND account_key=? AND folder=? AND uid=?",
-                [(*key, str(uid)) for uid in (vanished or ())],
-            )
-            conn.commit()
-        finally:
-            conn.close()
-    except Exception:
-        logger.debug("email index sync write skipped", exc_info=True)
-
-
-def _apply_flags_to_row(row: dict, flags: str) -> None:
-    row["flags"] = flags
-    row["is_read"] = "\\Seen" in flags
-    row["is_answered"] = "\\Answered" in flags
-    row["is_flagged"] = "\\Flagged" in flags
 
 
 def _email_preview_cache_get(owner: str, account_id: str | None, folder: str, uid: str) -> dict | None:
@@ -1587,7 +1008,7 @@ def _email_preview_cache_get(owner: str, account_id: str | None, folder: str, ui
                 FROM email_body_preview_cache
                 WHERE owner=? AND account_key=? AND folder=? AND uid=?
                 """,
-                (owner or "", _account_cache_key(account_id, owner), folder, str(uid)),
+                (*mail.saved_under(owner, account_id), folder, str(uid)),
             ).fetchone()
         finally:
             conn.close()
@@ -1624,8 +1045,7 @@ def _email_preview_cache_put(owner: str, account_id: str | None, folder: str, ui
                     updated_at=excluded.updated_at
                 """,
                 (
-                    owner or "",
-                    _account_cache_key(account_id, owner),
+                    *mail.saved_under(owner, account_id),
                     folder,
                     str(uid),
                     message_id,
@@ -1650,19 +1070,8 @@ def _email_attachment_meta_cache_get(owner: str, account_id: str | None, folder:
                 FROM email_attachment_metadata_cache
                 WHERE owner=? AND account_key=? AND folder=? AND uid=?
                 """,
-                (owner or "", _account_cache_key(account_id, owner), folder, str(uid)),
+                (*mail.saved_under(owner, account_id), folder, str(uid)),
             ).fetchone()
-            if not row:
-                row = conn.execute(
-                    """
-                    SELECT attachments_json
-                    FROM email_attachment_metadata_cache
-                    WHERE owner=? AND folder=? AND uid=?
-                    ORDER BY updated_at DESC
-                    LIMIT 1
-                    """,
-                    (owner or "", folder, str(uid)),
-                ).fetchone()
         finally:
             conn.close()
         if not row:
@@ -1692,8 +1101,7 @@ def _email_attachment_meta_cache_put(owner: str, account_id: str | None, folder:
                     updated_at=excluded.updated_at
                 """,
                 (
-                    owner or "",
-                    _account_cache_key(account_id, owner),
+                    *mail.saved_under(owner, account_id),
                     folder,
                     str(uid),
                     (message_id or "").strip(),
@@ -1701,34 +1109,16 @@ def _email_attachment_meta_cache_put(owner: str, account_id: str | None, folder:
                     datetime.utcnow().isoformat() + "Z",
                 ),
             )
-            visible = [
-                att for att in (attachments or [])
-                if not _is_likely_signature_image_attachment(att)
-            ]
-            attachment_names = "\n".join(
-                str(att.get("filename") or "") for att in visible
-            )
-            conn.execute(
-                """
-                UPDATE email_message_index
-                SET has_attachments=?, attachment_names=?, updated_at=?
-                WHERE owner=? AND account_key=? AND folder=? AND uid=?
-                """,
-                (
-                    1 if visible else 0,
-                    attachment_names,
-                    datetime.utcnow().isoformat() + "Z",
-                    owner or "",
-                    _account_cache_key(account_id, owner),
-                    folder,
-                    str(uid),
-                ),
-            )
             conn.commit()
         finally:
             conn.close()
     except Exception:
         logger.debug("email attachment metadata cache write skipped", exc_info=True)
+    # The list's attachment icon, and search by file name.
+    mail.note_attachments(owner, account_id, folder, uid, [
+        str(att.get("filename") or "") for att in (attachments or [])
+        if not _is_likely_signature_image_attachment(att)
+    ])
 
 
 _smtp_ready = mail.can_send
@@ -1967,21 +1357,14 @@ def setup_email_routes():
     router = APIRouter(prefix="/api/email", tags=["email"])
 
     # ── In-memory cache + prefetch ──
-    # Three layers stacked because every cold click was hitting Dovecot
-    # over a fresh TCP+TLS+LOGIN handshake plus a full RFC822 fetch.
-    #   1. _LIST_CACHE: list-emails responses keyed by (account, folder, filter,
-    #      limit, offset). 45s TTL — short enough that flag changes show up
-    #      quickly but long enough to absorb burst polls and tab switches.
-    #   2. _READ_CACHE: per-(account, folder, uid) parsed email bodies.
-    #      60s TTL — bodies don't change.
-    #   3. Prefetch task: after a list load, kick off background reads of
+    # Recent lists are the mail server's (src/mail/server/recent.py). Kept here:
+    #   1. _READ_CACHE: per-(account, folder, uid) parsed email bodies.
+    #      30 min TTL: bodies don't change.
+    #   2. Prefetch task: after a list load, kick off background reads of
     #      the top-N visible UIDs so clicks land in the read cache.
     import asyncio as _asyncio
     import time as _time
-    import threading as _threading
 
-    _LIST_CACHE = {}  # key → (expires_at, response_dict)
-    _LIST_TTL = 45.0
     _FOLDER_CACHE = {}  # (account_id, owner) -> (expires_at, response_dict)
     _FOLDER_TTL = 5 * 60.0
     _READ_CACHE = {}  # key → (expires_at, response_dict)
@@ -1991,85 +1374,11 @@ def setup_email_routes():
     _WARM_MAX_BYTES = 192 * 1024
     _WARM_RECENT_SECONDS = 7 * 24 * 60 * 60
 
-    def _list_cache_key(account_id, folder, filter_, limit, offset, from_addr=""):
-        return (account_id or "", folder, filter_, int(limit), int(offset), from_addr or "")
-
     def _read_cache_key(account_id, folder, uid, owner=""):
         # SECURITY: include owner so two users with `account_id == ""` /
         # None (i.e. resolved through the per-user default) don't share
         # a cached message body.
         return (account_id or "", folder, str(uid), owner)
-
-    _LIST_STALE = {}
-    _LIST_LOCK = _threading.RLock()
-    _LIST_CACHE_LOCK = _LIST_LOCK
-    # Invalidation fences reads already in flight, including background refresh.
-    _LIST_EPOCH = [0]
-    _LIST_CACHE_GENERATION = _LIST_EPOCH
-
-    def _list_cache_get(key):
-        with _LIST_LOCK:
-            v = _LIST_CACHE.get(key)
-            if not v: return None
-            if v[0] < _time.monotonic():
-                _LIST_CACHE.pop(key, None)
-                return None
-            return v[1]
-
-    def _list_stale_get(key):
-        with _LIST_LOCK:
-            return _LIST_STALE.get(key)
-
-    def _list_stale_put(key, value):
-        _LIST_STALE[key] = value
-        if len(_LIST_STALE) > _LIST_STALE_CACHE_MAX:
-            for k in list(_LIST_STALE.keys())[:-_LIST_STALE_CACHE_KEEP]:
-                _LIST_STALE.pop(k, None)
-
-    _LIST_REFRESHING = set()
-
-    def _list_cache_put(key, value):
-        with _LIST_LOCK:
-            _LIST_CACHE[key] = (_time.monotonic() + _LIST_TTL, value)
-            # Also snapshot the last-good response for stale-while-revalidate.
-            _list_stale_put(key, value)
-            if len(_LIST_CACHE) > _LIST_CACHE_MAX:
-                for k in list(_LIST_CACHE.keys())[:-_LIST_CACHE_KEEP]:
-                    _LIST_CACHE.pop(k, None)
-
-    def _schedule_list_refresh(sync_args, cache_key, folder, account_id, owner):
-        """Refresh a list snapshot off the event loop, at most once per key.
-
-        Runs the blocking IMAP fetch in a daemon thread, then repopulates both
-        the TTL cache and the stale snapshot so the next list view is warm.
-        """
-        with _LIST_LOCK:
-            if cache_key in _LIST_REFRESHING:
-                return
-            _LIST_REFRESHING.add(cache_key)
-            epoch = _LIST_EPOCH[0]
-
-        def _run():
-            try:
-                with mail.background_place(owner, account_id):
-                    refreshed = _list_emails_sync(*sync_args)
-                if refreshed and not refreshed.get("error"):
-                    with _LIST_LOCK:
-                        if epoch != _LIST_EPOCH[0]:
-                            return
-                        _list_cache_put(cache_key, refreshed)
-                    try:
-                        _schedule_recent_email_warm(
-                            refreshed.get("emails") or [], folder, account_id, owner)
-                    except Exception:
-                        pass
-            except Exception as exc:  # pragma: no cover - background best effort
-                logger.debug("email list background refresh failed: %s", exc)
-            finally:
-                with _LIST_LOCK:
-                    _LIST_REFRESHING.discard(cache_key)
-
-        _threading.Thread(target=_run, daemon=True, name="email-list-refresh").start()
 
     def _folder_cache_get(account_id, owner):
         key = (account_id or "", owner or "")
@@ -2091,195 +1400,13 @@ def setup_email_routes():
             for k in list(_FOLDER_CACHE.keys())[:-_FOLDER_CACHE_KEEP]:
                 _FOLDER_CACHE.pop(k, None)
 
-    def _invalidate_list_cache(account_id=None, folder=None):
-        """Drop list cache entries that the caller's mutation may have stale-ed.
+    def _forget_read_messages(account_id, folder):
+        """The folder's UIDs now name other messages."""
+        for k in list(_READ_CACHE.keys()):
+            if k[0] in ("", account_id) and k[1] == folder:
+                _READ_CACHE.pop(k, None)
 
-        Called from flag-mutating endpoints (mark-read/unread/answered, archive,
-        delete, move) so the UI doesn't show stale read/unread counts for up to
-        the list TTL (_LIST_TTL) after a manual flag change. With no args, clears everything.
-        """
-        hook = _CACHE_HOOKS.get("invalidate_list")
-        if hook:
-            try:
-                hook(account_id, folder)
-            except Exception:
-                pass
-        with _LIST_LOCK:
-            _LIST_EPOCH[0] += 1
-            if account_id is None and folder is None:
-                _LIST_CACHE.clear()
-                _LIST_STALE.clear()
-                return
-            for cache in (_LIST_CACHE, _LIST_STALE):
-                for k in list(cache.keys()):
-                    k_acct = k[0] if len(k) > 0 else ""
-                    k_folder = k[1] if len(k) > 1 else ""
-                    if (account_id is None or k_acct == (account_id or "")) and \
-                       (folder is None or k_folder == folder):
-                        cache.pop(k, None)
-
-    def _note_folder_uidvalidity(select_info, owner, account_id, folder):
-        """Check the just-selected folder's UIDVALIDITY (from the SELECT
-        response ``select_info``) against the stored one.
-
-        On a change the folder's UID-keyed caches (durable index, previews,
-        attachment metadata, list and read caches) describe other messages,
-        so they are dropped before anything is served from them. Returns
-        True when that happened.
-        """
-        try:
-            changed = email_folder_uidvalidity_changed(
-                owner or "", _account_cache_key(account_id, owner), folder,
-                _email_imap.ImapSession.uidvalidity(select_info),
-            )
-        except Exception:
-            logger.debug("email folder UIDVALIDITY check skipped", exc_info=True)
-            return False
-        if changed:
-            logger.info("UIDVALIDITY changed for account=%s folder=%s; dropped cached UIDs", account_id or "", folder)
-            with _LIST_LOCK:
-                _invalidate_list_cache(account_id, folder)
-                for k in list(_READ_CACHE.keys()):
-                    if len(k) > 1 and k[0] == (account_id or "") and k[1] == folder:
-                        _READ_CACHE.pop(k, None)
-        return changed
-
-    _FOLDER_SYNC_LOCKS: dict = {}
-
-    def _sync_folder_index(conn, select_info, owner, account_id, folder, index_generation, *, need_uids):
-        """Incremental sync of the just-selected folder against its stored
-        state (src/email_folder_sync.py). Applies flag changes and expunges
-        to the header index and stores the new state, unless a cache
-        invalidation happened meanwhile (generation fence). Returns the
-        SyncResult, or None when the old path should run instead.
-
-        ``need_uids`` is True for a plain listing, which needs the folder's
-        UID list anyway; otherwise the sync only runs when it is cheap
-        (CONDSTORE and a stored UID list)."""
-        try:
-            if not isinstance(select_info, dict):
-                return None
-            current = _folder_sync.FolderState.from_select(select_info)
-            if current.uidvalidity is None:
-                return None
-            has_condstore = getattr(conn, "has_condstore", None)
-            condstore = current.highestmodseq is not None and bool(has_condstore and has_condstore())
-            account_key = _account_cache_key(account_id, owner)
-            lock_key = (owner or "", account_key, folder)
-            with _LIST_LOCK:
-                lock = _FOLDER_SYNC_LOCKS.setdefault(lock_key, _threading.Lock())
-            with lock:
-                stored = email_folder_sync_state_get(owner or "", account_key, folder)
-                valid = _folder_sync.can_sync(current, stored)
-                if not need_uids and not (condstore and valid):
-                    return None
-                if valid and (
-                    (stored.uidnext or 0) > (current.uidnext or 0)
-                    or (
-                        stored.highestmodseq is not None and current.highestmodseq is not None
-                        and stored.highestmodseq > current.highestmodseq
-                    )
-                ):
-                    # This SELECT is older than the stored state.
-                    return None
-                result = _folder_sync.synchronize(
-                    conn, current, stored, condstore=condstore,
-                    indexed_uids=lambda: _email_index_uids(owner, account_id, folder),
-                )
-                if result is None:
-                    return None
-                with _LIST_CACHE_LOCK:
-                    if index_generation != _LIST_CACHE_GENERATION[0]:
-                        result.flags_fresh = False
-                        return result
-                    _email_index_apply_sync(owner, account_id, folder, result.flags, result.vanished)
-                    email_folder_sync_state_put(owner or "", account_key, folder, result.state)
-                return result
-        except (_sql3.Error, ValueError, TypeError):
-            logger.debug("email folder sync skipped", exc_info=True)
-            return None
-
-    def _index_update_flags(owner, account_id, folder, uid, flag, add):
-        with _LIST_LOCK:
-            _email_index_update_flags(owner, account_id, folder, uid, flag, add)
-            _invalidate_list_cache(account_id, folder)
-
-    def _index_delete(owner, account_id, folder, uid):
-        with _LIST_LOCK:
-            _email_index_delete(owner, account_id, folder, uid)
-            _invalidate_list_cache(account_id, folder)
-
-    def _note_sent_message(owner, account_id, folder, uid, raw):
-        """Show a message just saved to Sent in the next Sent view (#86).
-
-        Drops the account's cached lists, and adds the message to the header
-        index where the folder is already indexed: list views paint from the
-        index first, so clearing the caches alone would still show the old
-        list. An unindexed folder is left alone, or it would look as if it
-        held only this message."""
-        accounts = {account_id or ""}
-        try:
-            # The default account's lists are also cached without an id.
-            if (_get_email_config(None, owner=owner).get("account_id") or "") == (account_id or ""):
-                accounts.add("")
-        except Exception:
-            logger.debug("default account lookup skipped", exc_info=True)
-        row = _parse_email_list_record(uid, {
-            b"FLAGS": (b"\\Seen",), b"RFC822.HEADER": raw, b"RFC822.SIZE": len(raw),
-        }) if uid else None
-        with _LIST_LOCK:
-            for acct in accounts:
-                if row and _email_index_uids(owner, acct, folder):
-                    _email_index_upsert(owner, acct, folder, [dict(row)])
-                _invalidate_list_cache(acct)
-
-    _CACHE_HOOKS["sent_saved"] = _note_sent_message
-    _CACHE_HOOKS["mail_changed"] = _invalidate_list_cache
-
-    def _update_list_cache_seen(account_id, folder, uid, seen: bool):
-        uid_s = str(uid)
-        with _LIST_LOCK:
-            for key, (expires_at, value) in list(_LIST_CACHE.items()):
-                if key[0] != (account_id or "") or key[1] != folder:
-                    continue
-                emails = list((value or {}).get("emails") or [])
-                changed = False
-                if seen and key[2] == "unread":
-                    kept = [e for e in emails if str((e or {}).get("uid") or "") != uid_s]
-                    if len(kept) != len(emails):
-                        value = dict(value)
-                        value["emails"] = kept
-                        value["total"] = max(0, int(value.get("total") or 0) - (len(emails) - len(kept)))
-                        changed = True
-                else:
-                    for e in emails:
-                        if str((e or {}).get("uid") or "") == uid_s:
-                            e["is_read"] = bool(seen)
-                            changed = True
-                if changed:
-                    _LIST_CACHE[key] = (expires_at, value)
-                    if key in _LIST_STALE:
-                        _LIST_STALE[key] = value
-
-            for key, value in list(_LIST_STALE.items()):
-                if key[0] != (account_id or "") or key[1] != folder:
-                    continue
-                emails = list((value or {}).get("emails") or [])
-                changed = False
-                if seen and key[2] == "unread":
-                    kept = [e for e in emails if str((e or {}).get("uid") or "") != uid_s]
-                    if len(kept) != len(emails):
-                        value = dict(value)
-                        value["emails"] = kept
-                        value["total"] = max(0, int(value.get("total") or 0) - (len(emails) - len(kept)))
-                        changed = True
-                else:
-                    for e in emails:
-                        if str((e or {}).get("uid") or "") == uid_s:
-                            e["is_read"] = bool(seen)
-                            changed = True
-                if changed:
-                    _LIST_STALE[key] = value
+    mail.on_renumbered(_forget_read_messages)
 
     def _read_cache_get(key):
         v = _READ_CACHE.get(key)
@@ -2630,533 +1757,6 @@ def setup_email_routes():
         # callers must fall through to the real mailbox operation.
         return None
 
-    def _refresh_cached_row_flags(conn, owner, account_id, folder, cached_rows, index_generation):
-        """``UID FETCH (FLAGS)`` for index rows about to be served; updates
-        them in place and in the index. A row the server no longer has was
-        expunged and is dropped. Keeps the rows as they are when the fetch
-        is refused. Returns the dropped UIDs."""
-        found = conn.flags_for(list(cached_rows))
-        if found is None:
-            return set()
-        changed: dict = {}
-        vanished = []
-        for uid in list(cached_rows):
-            uid_int = int(uid) if str(uid).isdigit() else None
-            if uid_int not in found:
-                vanished.append(uid)
-                cached_rows.pop(uid, None)
-                continue
-            text = _folder_sync.flags_text(found[uid_int])
-            if text != cached_rows[uid].get("flags", ""):
-                _apply_flags_to_row(cached_rows[uid], text)
-                changed[uid] = text
-        with _LIST_CACHE_LOCK:
-            if index_generation == _LIST_CACHE_GENERATION[0]:
-                _email_index_apply_sync(owner, account_id, folder, changed, vanished)
-        return set(vanished)
-
-    def _list_emails_from_server(folder, limit, offset, filter_, account_id, from_addr=None, has_attachments_only=False, owner="", refresh=False, date_from="", date_to=""):
-        """Sync IMAP work — call from async handler via _on_mail_thread so
-        it doesn't block the event loop.
-
-        When `has_attachments_only` is True, IMAP doesn't have a portable
-        HASATTACH keyword, so we widen the fetch (up to ~400 most-recent
-        UIDs in the folder slice) and post-filter by Content-Type. Total
-        count then reflects matches in that scanned window, not the whole
-        folder.
-
-        SECURITY: `owner` is propagated so when `account_id` is missing,
-        the fallback config lookup is scoped to this user's accounts only.
-        """
-        with _LIST_CACHE_LOCK:
-            index_generation = _LIST_CACHE_GENERATION[0]
-        with _imap(account_id, owner=owner) as conn:
-            select_info = conn.try_select(folder, readonly=True)
-            if select_info is None:
-                resolved_folder = _resolve_mail_folder(conn, folder, role=_mail_folder_role_hint(folder))
-                if resolved_folder != folder:
-                    retry_info = conn.try_select(resolved_folder, readonly=True)
-                    if retry_info is not None:
-                        folder = resolved_folder
-                        select_info = retry_info
-            if select_info is None:
-                return {"emails": [], "total": 0, "folder": folder, "error": f"Folder not found: {folder}"}
-            if _note_folder_uidvalidity(select_info, owner, account_id, folder):
-                with _LIST_CACHE_LOCK:
-                    index_generation = _LIST_CACHE_GENERATION[0]
-
-            # A plain listing needs the folder's whole UID list, which the
-            # incremental sync keeps; filtered listings still SEARCH but get
-            # the sync's flag deltas when CONDSTORE makes them cheap.
-            plain_listing = not from_addr and filter_ not in _SEARCH_FILTERS and not (filter_ or "").startswith("tag:")
-            folder_sync = _sync_folder_index(
-                conn, select_info, owner, account_id, folder, index_generation, need_uids=plain_listing,
-            )
-
-            if filter_ == "unread":
-                uids = _search_uids_from(conn, "UNSEEN", from_addr)
-            elif filter_ == "favorites":
-                # Flagged/favorited emails (the star toggle sets the \Flagged flag).
-                uids = _search_uids_from(conn, "FLAGGED", from_addr)
-            elif filter_ == "unanswered":
-                uids = _search_uids_from(conn, "UNSEEN UNANSWERED", from_addr)
-            elif filter_ == "undone":
-                # All emails NOT marked as answered/done (read or unread).
-                uids = _search_uids_from(conn, "UNANSWERED", from_addr)
-            elif filter_ == "reminders":
-                # Prefer the Odysseus marker header, but include the subject
-                # fallback too. The fallback uses a distinct Odysseus prefix
-                # so ordinary emails containing "Reminder" don't get mixed in.
-                uids = _search_uids_from(
-                    conn,
-                    'OR HEADER X-Odysseus-Kind "reminder" SUBJECT "Reminder (Odysseus):"',
-                    from_addr,
-                )
-            elif filter_ == "pending_30d":
-                # "What's pending in the last month" — UNANSWERED + delivered
-                # within the last 30 days. SINCE takes a DD-Mon-YYYY date.
-                from datetime import datetime as _dt, timedelta as _td
-                _since = (_dt.utcnow() - _td(days=_FALLBACK_SEARCH_DAYS)).strftime("%d-%b-%Y")
-                uids = _search_uids_from(conn, f'UNANSWERED SINCE "{_since}"', from_addr)
-            elif filter_ == "stale_30d":
-                # "What's been sitting too long" — UNANSWERED + delivered
-                # MORE than 30 days ago. BEFORE excludes the cutoff date itself.
-                from datetime import datetime as _dt, timedelta as _td
-                _before = (_dt.utcnow() - _td(days=_FALLBACK_SEARCH_DAYS)).strftime("%d-%b-%Y")
-                uids = _search_uids_from(conn, f'UNANSWERED BEFORE "{_before}"', from_addr)
-            elif filter_ and filter_.startswith("tag:"):
-                # Tag-based filter — resolve UIDs from email_tags first, then
-                # ask IMAP for those messages by Message-ID. `tag:spam` reads
-                # spam_verdict=1; any other tag matches JSON-array membership
-                # in `tags`.
-                _tag_name = filter_[len("tag:"):].strip().lower()
-                _tag_message_ids = []
-                _tag_seq_fallback = []
-                try:
-                    import sqlite3 as _sql3t
-                    _ct = _sql3t.connect(SCHEDULED_DB)
-                    _owner_clause, _owner_params = _email_tag_owner_clause(account_id, owner)
-                    _account_clause, _account_params = _email_tag_account_clause(account_id)
-                    # SECURITY: owner-scope the lookup (review C2/H8). Without
-                    # this, user A's `tag:urgent` filter would surface UIDs
-                    # written by user B and IMAP would return whatever
-                    # happens to live at those UIDs in A's mailbox. Account
-                    # mailbox aliases are included because the background
-                    # urgency task may be owned by the mailbox address while
-                    # the UI is owned by the app user.
-                    if _tag_name == "spam":
-                        rows_t = _ct.execute(
-                            "SELECT message_id, uid FROM email_tags "
-                            "WHERE folder=? AND spam_verdict=1 "
-                            f"AND {_owner_clause} AND {_account_clause}",
-                            (folder, *_owner_params, *_account_params),
-                        ).fetchall()
-                        for mid, uid in rows_t:
-                            if uid:
-                                _tag_seq_fallback.append(str(uid).strip())
-                            elif mid:
-                                _tag_message_ids.append(str(mid).strip())
-                    else:
-                        rows_t = _ct.execute(
-                            "SELECT message_id, uid, tags FROM email_tags "
-                            "WHERE folder=? AND tags IS NOT NULL AND tags != '' "
-                            f"AND {_owner_clause} AND {_account_clause}",
-                            (folder, *_owner_params, *_account_params),
-                        ).fetchall()
-                        _idx_flags_by_uid = {}
-                        _idx_flags_by_mid = {}
-                        try:
-                            _uid_vals = [str(r[1]).strip() for r in rows_t if r[1]]
-                            _mid_vals = [str(r[0]).strip() for r in rows_t if r[0]]
-                            _idx_clauses = []
-                            _idx_params = [owner or "", _account_cache_key(account_id, owner), folder]
-                            if _uid_vals:
-                                _idx_clauses.append("uid IN (" + ",".join("?" * len(_uid_vals)) + ")")
-                                _idx_params.extend(_uid_vals)
-                            if _mid_vals:
-                                _idx_clauses.append("message_id IN (" + ",".join("?" * len(_mid_vals)) + ")")
-                                _idx_params.extend(_mid_vals)
-                            if _idx_clauses:
-                                for _uid_i, _mid_i, _flags_i in _ct.execute(
-                                    "SELECT uid, message_id, flags FROM email_message_index "
-                                    "WHERE owner=? AND account_key=? AND folder=? AND (" + " OR ".join(_idx_clauses) + ")",
-                                    _idx_params,
-                                ).fetchall():
-                                    if _uid_i:
-                                        _idx_flags_by_uid[str(_uid_i)] = _flags_i or ""
-                                    if _mid_i:
-                                        _idx_flags_by_mid[str(_mid_i).strip()] = _flags_i or ""
-                        except Exception as _idx_e:
-                            logger.debug(f"tag filter index flag lookup skipped: {_idx_e}")
-                        for r in rows_t:
-                            try:
-                                tg = json.loads(r[2] or "[]")
-                                flags = _idx_flags_by_mid.get(str(r[0] or "").strip()) or _idx_flags_by_uid.get(str(r[1] or "").strip()) or ""
-                                row_tags = set(_sanitize_visible_email_tags(tg, is_answered="\\Answered" in flags))
-                                if _tag_name in row_tags:
-                                    if r[1]:
-                                        _tag_seq_fallback.append(str(r[1]).strip())
-                                    elif r[0]:
-                                        _tag_message_ids.append(str(r[0]).strip())
-                            except Exception:
-                                continue
-                    _ct.close()
-                except Exception as _te:
-                    logger.warning(f"tag filter lookup failed: {_te}")
-                if not _tag_message_ids and not _tag_seq_fallback:
-                    return {"emails": [], "total": 0, "folder": folder}
-                # Exact account/folder-scoped UIDs avoid one remote IMAP search
-                # per tagged message (especially costly on Gmail). Message-ID
-                # lookup is retained only for legacy rows that have no UID.
-                def _imap_search_quote(value: str) -> str:
-                    return '"' + str(value or "").replace("\\", "\\\\").replace('"', '\\"') + '"'
-                _uids = set()
-                _refused = False
-                for _mid in dict.fromkeys(_tag_message_ids):
-                    if not _mid:
-                        continue
-                    _mid_uids = _search_uids(conn, f'(HEADER Message-ID {_imap_search_quote(_mid)})')
-                    if _mid_uids is None:
-                        _refused = True
-                    elif _mid_uids:
-                        _uids.update(_mid_uids)
-                for _uid in _tag_seq_fallback:
-                    if _uid:
-                        _uids.add(str(_uid))
-                if _uids and from_addr:
-                    # The tagged UIDs come from the local table, so the
-                    # sender has to be matched separately.
-                    _sender_uids = _search_uids_from(conn, "", from_addr)
-                    if _sender_uids is None:
-                        _refused = True
-                        _uids = set()
-                    else:
-                        _uids &= set(_sender_uids)
-                uids = (
-                    None if _refused and not _uids
-                    else sorted(_uids, key=lambda x: int(x) if x.isdigit() else 0)
-                )
-            elif from_addr:
-                uids = _search_uids_from(conn, "", from_addr)
-            elif folder_sync is not None:
-                uids = [str(uid) for uid in folder_sync.uids]
-            else:
-                uids = _search_uids(conn, "ALL")
-
-            # Intersect the selected filter with an IMAP-native date range.
-            # Search dates separately rather than sending the entire mailbox's
-            # UID set back to IMAP (large Gmail inboxes can exceed command limits).
-            if uids and (date_from or date_to):
-                current_uids = set(uids)
-                for value, keyword, add_day in ((date_from, "SINCE", False), (date_to, "BEFORE", True)):
-                    if not value:
-                        continue
-                    try:
-                        parsed_date = datetime.strptime(value, "%Y-%m-%d")
-                        if add_day:
-                            from datetime import timedelta as _date_delta
-                            parsed_date += _date_delta(days=1)
-                        dated_uids = _search_uids(
-                            conn, f'{keyword} {parsed_date.strftime("%d-%b-%Y")}'
-                        )
-                        if dated_uids is None:
-                            uids = None
-                            break
-                        current_uids &= set(dated_uids)
-                    except ValueError:
-                        continue
-                if uids is not None:
-                    uids = sorted(current_uids, key=lambda value: int(value))
-
-            if uids is None:
-                # A refused search is a failure, not an empty mailbox. The
-                # ``error`` also keeps it out of the list caches (#83).
-                return {"emails": [], "total": 0, "folder": folder, "offset": offset,
-                        "error": "The mail server refused the search"}
-            if not uids:
-                return {"emails": [], "total": 0, "folder": folder}
-
-            uid_list = list(uids)
-            total = len(uid_list)
-            # Newest first: by the index's message dates once it holds every
-            # UID, else by UID (arrival order). Then paginate.
-            index_order = _email_index_order(owner, account_id, folder, uid_list)
-            uid_list = index_order if index_order is not None else list(reversed(uid_list))
-            if has_attachments_only:
-                # Can't filter via IMAP — widen the window so post-filter
-                # still yields enough rows to fill `limit` after dropping
-                # rows without attachments.
-                scan_window = max(_MIN_SCAN_WINDOW, offset + limit * _SCAN_WINDOW_MULTIPLIER)
-                uid_list = uid_list[:scan_window]
-            else:
-                uid_list = uid_list[offset:offset + limit]
-
-            # Preload tag rows once — keyed by uid (as str) for the emails we'll render
-            _tag_by_uid = {}
-            try:
-                import sqlite3 as _sql3
-                _c = _sql3.connect(SCHEDULED_DB)
-                _uid_strs = list(uid_list)
-                if _uid_strs:
-                    placeholders = ",".join("?" * len(_uid_strs))
-                    _owner_clause, _owner_params = _email_tag_owner_clause(account_id, owner)
-                    _account_clause, _account_params = _email_tag_account_clause(account_id)
-                    rows = _c.execute(
-                        f"SELECT uid, tags, spam_verdict FROM email_tags "
-                        f"WHERE folder=? AND {_owner_clause} AND {_account_clause} AND uid IN ({placeholders})",
-                        [folder, *_owner_params, *_account_params, *_uid_strs],
-                    ).fetchall()
-                    for r in rows:
-                        try:
-                            tg = json.loads(r[1] or "[]")
-                        except Exception:
-                            tg = []
-                        if isinstance(tg, list):
-                            tg = _sanitize_visible_email_tags(tg)
-                        _tag_by_uid[r[0]] = {"tags": tg, "spam": bool(r[2])}
-                _c.close()
-            except Exception as e:
-                logger.warning(f"Tag preload failed: {e}")
-
-            # Batch fetch ALL requested UIDs in a single IMAP round-trip.
-            # Per-UID fetch was the dominant cost — N round-trips × (~5-20ms
-            # each on localhost) made 50-message lists take 250ms-1s+. The
-            # batched form trades a slightly bigger response for one round-trip.
-            emails = []
-            if uid_list:
-                uid_order = list(uid_list)
-                cached_rows = _email_index_rows(owner, account_id, folder, uid_order)
-                if refresh and cached_rows and not (folder_sync is not None and folder_sync.flags_fresh):
-                    # Headers of a UID never change; only flags can. A refresh
-                    # re-reads just the FLAGS of the indexed rows (the
-                    # incremental sync already did when flags_fresh).
-                    gone = _refresh_cached_row_flags(conn, owner, account_id, folder, cached_rows, index_generation)
-                    if gone:
-                        uid_order = [u for u in uid_order if u not in gone]
-                missing_uids = [u for u in uid_order if u and u not in cached_rows]
-                fetched_emails = []
-                fetched: dict | None = {}
-                fetch_error = "The mail server refused to return the messages"
-                if missing_uids:
-                    try:
-                        fetched = _fetch_uids(conn, missing_uids, ["UID", "FLAGS", "RFC822.HEADER", "RFC822.SIZE"])
-                    except Exception as e:
-                        logger.warning(f"Email list header fetch failed: {e}")
-                        fetched = None
-                        # The rest of the reply may still arrive on this
-                        # connection, so it must not go back to the pool.
-                        mail.hang_up(conn)  # not to be used again
-                        detail = str(e).strip()[:180]
-                        fetch_error = "Could not load messages from the mail server" + (f": {detail}" if detail else "")
-                # IMAPClient parses each message's items into one dict, so
-                # FLAGS is kept whether the server sends it before (Dovecot)
-                # or after (Gmail) the header literal.
-                grouped = [
-                    (uid_key, data, _fetch_item(data, b"RFC822.HEADER", b"BODY[HEADER]"))
-                    for uid_key, data in (fetched or {}).items()
-                ]
-
-                if fetched is None:
-                    return {"emails": [], "total": total, "folder": folder, "offset": offset, "error": fetch_error}
-
-                _tag_by_message_id = {}
-                try:
-                    header_ids = []
-                    for _uid_key_h, _data_h, raw_header in grouped:
-                        if not raw_header:
-                            continue
-                        mid = (email_mod.message_from_bytes(raw_header).get("Message-ID", "") or "").strip()
-                        if mid:
-                            header_ids.append(mid)
-                    if header_ids:
-                        import sqlite3 as _sql3m
-                        _cm = _sql3m.connect(SCHEDULED_DB)
-                        _owner_clause_m, _owner_params_m = _email_tag_owner_clause(account_id, owner)
-                        _account_clause_m, _account_params_m = _email_tag_account_clause(account_id)
-                        _mid_ph = ",".join("?" * len(header_ids))
-                        rows_m = _cm.execute(
-                            f"SELECT message_id, tags, spam_verdict FROM email_tags "
-                            f"WHERE folder=? AND {_owner_clause_m} AND {_account_clause_m} "
-                            f"AND message_id IN ({_mid_ph})",
-                            [folder, *_owner_params_m, *_account_params_m, *header_ids],
-                        ).fetchall()
-                        _cm.close()
-                        for mid, tags_raw, spam_raw in rows_m:
-                            try:
-                                tags = json.loads(tags_raw or "[]")
-                            except Exception:
-                                tags = []
-                            if isinstance(tags, list):
-                                tags = _sanitize_visible_email_tags(tags)
-                            _tag_by_message_id[(mid or "").strip()] = {
-                                "tags": tags if isinstance(tags, list) else [],
-                                "spam": bool(spam_raw),
-                            }
-                except Exception as e:
-                    logger.warning(f"Message-ID tag preload failed: {e}")
-
-                for uid_key, data, _raw_header in grouped:
-                    parsed = _parse_email_list_record(uid_key, data)
-                    if parsed:
-                        fetched_emails.append(parsed)
-                        cached_rows[parsed["uid"]] = parsed
-                with _LIST_CACHE_LOCK:
-                    if index_generation == _LIST_CACHE_GENERATION[0]:
-                        _email_index_upsert(owner, account_id, folder, fetched_emails)
-                for uid_num in uid_order:
-                    row = cached_rows.get(uid_num)
-                    if not row:
-                        continue
-                    tag_entry = _tag_by_message_id.get((row.get("message_id") or "").strip()) or _tag_by_uid.get(uid_num, {})
-                    item = dict(row)
-                    item["tags"] = _sanitize_visible_email_tags(tag_entry.get("tags", []), is_answered=bool(item.get("is_answered")))
-                    item["is_spam_verdict"] = tag_entry.get("spam", False)
-                    emails.append(item)
-                # IMAP returns batched results in seq-set order, not the
-                # newest-first order we want. Sort by the parsed UTC epoch
-                # so cross-timezone dates compare chronologically (ISO-string
-                # sort had `+02:00` beating `+00:00` at the same local time).
-                emails.sort(key=lambda x: x.get("date_epoch") or 0.0, reverse=True)
-
-            if emails:
-                try:
-                    import sqlite3 as _sql3i
-                    _ci = _sql3i.connect(SCHEDULED_DB)
-                    _owner_clause_i, _owner_params_i = _email_tag_owner_clause(account_id, owner)
-                    _account_clause_i, _account_params_i = _email_tag_account_clause(account_id)
-                    uid_vals = [str(e.get("uid") or "") for e in emails if e.get("uid")]
-                    mid_vals = [(e.get("message_id") or "").strip() for e in emails if e.get("message_id")]
-                    clauses = []
-                    params = [folder, *_owner_params_i, *_account_params_i]
-                    if uid_vals:
-                        clauses.append("uid IN (" + ",".join("?" * len(uid_vals)) + ")")
-                        params.extend(uid_vals)
-                    if mid_vals:
-                        clauses.append("message_id IN (" + ",".join("?" * len(mid_vals)) + ")")
-                        params.extend(mid_vals)
-                    tag_by_uid = {}
-                    tag_by_mid = {}
-                    if clauses:
-                        rows_i = _ci.execute(
-                            f"SELECT uid, message_id, tags, spam_verdict FROM email_tags "
-                            f"WHERE folder=? AND {_owner_clause_i} AND {_account_clause_i} AND ({' OR '.join(clauses)})",
-                            params,
-                        ).fetchall()
-                        for uid_i, mid_i, tags_raw_i, spam_i in rows_i:
-                            try:
-                                tags_i = json.loads(tags_raw_i or "[]")
-                            except Exception:
-                                tags_i = []
-                            if isinstance(tags_i, list):
-                                tags_i = _sanitize_visible_email_tags(tags_i)
-                            entry_i = {"tags": tags_i if isinstance(tags_i, list) else [], "spam": bool(spam_i)}
-                            if uid_i:
-                                tag_by_uid[str(uid_i)] = entry_i
-                            if mid_i:
-                                tag_by_mid[str(mid_i).strip()] = entry_i
-                    _ci.close()
-                    for e in emails:
-                        tag_entry = tag_by_mid.get((e.get("message_id") or "").strip()) or tag_by_uid.get(str(e.get("uid") or ""))
-                        if tag_entry:
-                            e["tags"] = _sanitize_visible_email_tags(tag_entry.get("tags", []), is_answered=bool(e.get("is_answered")))
-                            e["is_spam_verdict"] = tag_entry.get("spam", False)
-                except Exception as e:
-                    logger.debug(f"email index tag merge skipped: {e}")
-
-                try:
-                    import sqlite3 as _sql3c
-                    ids = [(e.get("message_id") or "").strip() for e in emails if e.get("message_id")]
-                    if ids:
-                        _ccal = _sql3c.connect(SCHEDULED_DB)
-                        owner_clause, owner_params = _email_cache_owner_clause(owner)
-                        ph = ",".join("?" * len(ids))
-                        cal_rows = _ccal.execute(
-                            f"SELECT message_id, event_uids FROM email_calendar_extractions "
-                            f"WHERE message_id IN ({ph}) AND {owner_clause}",
-                            (*ids, *owner_params),
-                        ).fetchall()
-                        _ccal.close()
-                        by_mid = {}
-                        for mid, raw_uids in cal_rows:
-                            try:
-                                uids = json.loads(raw_uids or "[]")
-                            except Exception:
-                                uids = []
-                            if isinstance(uids, list):
-                                by_mid[(mid or "").strip()] = [str(u).strip() for u in uids if str(u).strip()]
-                        for e in emails:
-                            event_uids = by_mid.get((e.get("message_id") or "").strip()) or []
-                            if event_uids:
-                                e["calendar_event_uids"] = event_uids
-                except Exception as e:
-                    logger.debug(f"email calendar event link attach skipped: {e}")
-
-                _hide_unlinked_calendar_tags(emails)
-                if filter_ and filter_.startswith("tag:") and filter_ != "tag:spam":
-                    _final_tag = filter_[len("tag:"):].strip().lower().replace("_", "-")
-                    emails = [e for e in emails if _final_tag in (e.get("tags") or [])]
-                    total = len(emails)
-
-            if has_attachments_only:
-                emails = [e for e in emails if e.get("has_attachments")]
-                # Total now reflects matches inside the scanned window, not
-                # the whole folder — see scan_window above.
-                total = len(emails)
-                emails = emails[offset:offset + limit]
-
-            _email_attach_thread_fields(owner, account_id, emails)
-            # Bulk-attach cached AI summaries by Message-ID so the frontend
-            # can show them on hover (avoids a per-card round-trip).
-            try:
-                ids = [e.get("message_id", "") for e in emails if e.get("message_id")]
-                if ids:
-                    import sqlite3 as _sql3
-                    _c = _sql3.connect(SCHEDULED_DB)
-                    placeholders = ",".join("?" * len(ids))
-                    owner_clause, owner_params = _email_cache_owner_clause(owner)
-                    rows = _c.execute(
-                        f"SELECT message_id, summary FROM email_summaries "
-                        f"WHERE message_id IN ({placeholders}) AND {owner_clause}",
-                        (*ids, *owner_params),
-                    ).fetchall()
-                    _c.close()
-                    by_id = {r[0]: r[1] for r in rows}
-                    for e in emails:
-                        s = by_id.get(e.get("message_id", ""))
-                        if s:
-                            e["cached_summary"] = s
-            except Exception as _summary_err:
-                logger.debug(f"Bulk summary attach skipped: {_summary_err}")
-
-            return {
-                "emails": emails,
-                "total": total,
-                "folder": folder,
-                "offset": offset,
-                "sync": {
-                    "source": "imap",
-                    "indexed": len(cached_rows) if uid_list else 0,
-                    "updated_at": datetime.utcnow().isoformat() + "Z",
-                    **({"mode": folder_sync.mode} if folder_sync is not None else {}),
-                },
-            }
-
-    def _list_emails_sync(folder, *args, **kwargs):
-        """:func:`_list_emails_from_server` for the list views: a failure is
-        an answer with an ``error``."""
-        offset = args[1]
-        try:
-            return _list_emails_from_server(folder, *args, **kwargs)
-        except EmailNotConfiguredError:
-            # Send-only (SMTP-only) account: there is no inbox to read, so the
-            # poll returns an empty list instead of a per-minute error. SMTP
-            # send is unaffected.
-            return {"emails": [], "total": 0, "folder": folder, "offset": offset}
-        except Exception as e:
-            logger.error(f"Failed to list emails: {e}")
-            detail = str(e).strip()
-            return {"emails": [], "total": 0, "error": f"Mail operation failed: {detail[:180]}" if detail else "Mail operation failed"}
-
     def _related_thread_attachments_sync(
         folder: str,
         account_id: str | None,
@@ -3215,146 +1815,108 @@ def setup_email_routes():
             logger.debug(f"related thread attachment lookup failed uid={current_uid}: {e}")
         return related
 
+    def _list_failure(folder: str, offset: int, exc: Exception) -> dict:
+        """What the list views are told when nothing can be shown."""
+        empty = {"emails": [], "total": 0, "folder": folder, "offset": offset}
+        if not isinstance(exc, ExecutionError):
+            logger.error(f"Failed to list emails: {exc}")
+        elif exc.detail in (contract.SEND_ONLY, ACCOUNT_NOT_FOUND):
+            # An account that only sends has no inbox to read. Its views stay
+            # empty instead of failing once a minute.
+            return empty
+        elif exc.detail == contract.FOLDER_MISSING or exc.code == ErrorCode.REFUSED_BY_PROVIDER:
+            return {**empty, "error": exc.message}
+        detail = str(exc).strip()
+        return {**empty, "error": f"Mail operation failed: {detail[:180]}" if detail else "Mail operation failed"}
+
     @router.get("/list")
     async def list_emails(
         folder: str = Query("INBOX"),
         limit: int = Query(_DEFAULT_PAGE_LIMIT),
         offset: int = Query(0),
-        filter: str = Query("all"),  # all, unread, unanswered
+        filter: str = Query("all"),  # see contract.FILTERS, or tag:<name>
         from_addr: str | None = Query(None, alias="from"),
         account_id: str | None = Query(None),
         has_attachments: int = Query(0),
         date_from: str | None = Query(None),
         date_to: str | None = Query(None),
         cached_only: int = Query(0),
-        cache_bust: str | None = Query(None, alias="_"),
         refresh: int = Query(0),
         owner: str = Depends(require_email_read),
+        request: Request = None,
     ):
-        """List emails. Uses a short in-memory cache (_LIST_TTL) + offloads blocking IMAP
-        calls to a worker thread so the event loop never stalls."""
+        """List emails. A page load gets a recent or a saved list at once,
+        while a newer one is fetched; ``refresh`` asks the mail server."""
         started_at = _time.monotonic()
+        days = {}
         for field_name, value in (("date_from", date_from), ("date_to", date_to)):
             if value:
                 try:
-                    datetime.strptime(value, "%Y-%m-%d")
+                    days[field_name] = datetime.strptime(value, "%Y-%m-%d").date()
                 except ValueError:
                     raise HTTPException(status_code=400, detail=f"Invalid {field_name}")
-        if date_from and date_to and date_from > date_to:
+        if len(days) == 2 and days["date_from"] > days["date_to"]:
             raise HTTPException(status_code=400, detail="date_from must not be after date_to")
         fixture_result = _fixture_email_list(folder, limit, offset, filter, from_addr, owner, bool(has_attachments))
         if fixture_result is not None:
             return fixture_result
-        manual_refresh = bool(refresh)
+        limit, offset, filter = max(1, limit), max(0, offset), filter or "all"
+        only = None
+        if filter.startswith("tag:"):
+            tag = filter[len("tag:"):].strip().lower().replace("_", "-")
+            try:
+                only = await _asyncio.to_thread(_tagged_messages, owner, account_id, folder, tag)
+            except _sql3.Error as e:
+                logger.warning(f"tag filter lookup failed: {e}")
+            if not only:
+                return {"emails": [], "total": 0, "folder": folder, "offset": offset}
+            # Such a tag is hidden once the message was answered.
+            filter = "undone" if tag in _DONE_RESPONSE_TAGS else "all"
+        elif filter not in contract.FILTERS:
+            filter = "all"
         if cached_only and not from_addr:
-            indexed_emails, indexed_total, indexed_at = _email_index_list(
-                owner, account_id, folder, filter, limit, offset, bool(has_attachments),
-            )
-            if indexed_total:
-                _hide_unlinked_calendar_tags(indexed_emails)
-                return {
-                    "emails": indexed_emails,
-                    "total": indexed_total,
-                    "folder": folder,
-                    "offset": offset,
-                    "sync": {
-                        "source": "index",
-                        "indexed": indexed_total,
-                        "updated_at": indexed_at,
-                        "cached_only": True,
-                    },
-                }
-            return {
-                "emails": [],
-                "total": 0,
-                "folder": folder,
-                "offset": offset,
-                "sync": {"source": "index", "cached_only": True},
-            }
-        _deferred = getattr(_start_poller, '_deferred', None)
-        if _deferred:
-            await _deferred()
-        # SECURITY: include `owner` in the cache key so two users with
-        # different account scopes don't share a cached list.
-        ck = _list_cache_key(account_id, folder, filter, limit, offset, from_addr or "") + (int(bool(has_attachments)), date_from or "", date_to or "", owner)
-        if manual_refresh:
-            _invalidate_list_cache(account_id, folder)
+            freshness = contract.SAVED_ONLY
+        elif refresh:
+            freshness = contract.ASK_PROVIDER
+            mail.forget_lists(account_id, folder)
             # A connection with the folder already open may be behind the server.
             mail.drop_sessions(account_id, owner)
-        if not cache_bust and not manual_refresh:
-            cached = _list_cache_get(ck)
-            if cached is not None:
-                _schedule_recent_email_warm(cached.get("emails") or [], folder, account_id, owner)
-                cached = dict(cached)
-                sync_meta = dict(cached.get("sync") or {})
-                sync_meta["source"] = "memory_cache"
-                cached["sync"] = sync_meta
-                elapsed_ms = int((_time.monotonic() - started_at) * 1000)
-                if elapsed_ms > 500:
-                    logger.info(
-                        "email list cache hit slow owner=%s account=%s folder=%s filter=%s limit=%s offset=%s total=%sms",
-                        owner, account_id or "", folder, filter, limit, offset, elapsed_ms,
-                    )
-                return cached
-        # Stale-while-revalidate: never block a plain list view on IMAP while
-        # we already hold a recent snapshot or a durable index. Serve it now
-        # with a `stale` marker and refresh in the background so the next view
-        # is warm. Blocking IMAP only remains for a genuine cold start with no
-        # snapshot and no indexed rows (e.g. a brand-new account/folder).
-        if not manual_refresh and not from_addr and not has_attachments and not (date_from or date_to):
-            snapshot = _list_stale_get(ck)
-            if snapshot is None:
-                try:
-                    indexed_emails, indexed_total, indexed_at = _email_index_list(
-                        owner, account_id, folder, filter, limit, offset, False,
-                    )
-                except Exception:
-                    indexed_emails, indexed_total, indexed_at = [], 0, None
-                if indexed_total:
-                    snapshot = {
-                        "emails": indexed_emails,
-                        "total": indexed_total,
-                        "folder": folder,
-                        "offset": offset,
-                        "sync": {
-                            "source": "index",
-                            "indexed": indexed_total,
-                            "updated_at": indexed_at,
-                        },
-                    }
-            if snapshot is not None:
-                payload = dict(snapshot)
-                payload["emails"] = list(payload.get("emails") or [])
-                _hide_unlinked_calendar_tags(payload["emails"])
-                sync_meta = dict(payload.get("sync") or {})
-                sync_meta["source"] = "cache_stale" if _list_stale_get(ck) is not None else "index"
-                sync_meta["stale"] = True
-                payload["sync"] = sync_meta
-                _schedule_list_refresh(
-                    (folder, limit, offset, filter, account_id, from_addr,
-                     bool(has_attachments), owner, True, date_from or "", date_to or ""),
-                    ck, folder, account_id, owner,
-                )
-                return payload
-        with _LIST_CACHE_LOCK:
-            cache_generation = _LIST_CACHE_GENERATION[0]
-        result = await _on_mail_thread(
-            owner, account_id, _list_emails_sync, folder, limit, offset, filter, account_id, from_addr,
-            bool(has_attachments), owner, manual_refresh, date_from or "", date_to or "",
+        else:
+            freshness = contract.RECENT_IS_FINE
+        if freshness != contract.SAVED_ONLY:
+            _deferred = getattr(_start_poller, '_deferred', None)
+            if _deferred:
+                await _deferred()
+        wanted = contract.ListRequest(
+            folder=folder, filter=filter, limit=limit, offset=offset, sender=from_addr or "",
+            with_attachments=bool(has_attachments), received_from=days.get("date_from"),
+            received_to=days.get("date_to"), only=only,
         )
-        if result and not result.get("error"):
-            if offset == 0 and not from_addr and not has_attachments and filter in ("all", "unread", "unanswered", "undone"):
-                _record_email_received_events(owner, account_id, folder, result.get("emails") or [])
-                _schedule_recent_email_warm(result.get("emails") or [], folder, account_id, owner)
-            with _LIST_CACHE_LOCK:
-                if cache_generation == _LIST_CACHE_GENERATION[0]:
-                    _list_cache_put(ck, result)
+        try:
+            answer = await mail.list_messages(mail_caller(request, owner), wanted, account_id, freshness)
+        except Exception as e:
+            return _list_failure(folder, offset, e)
+        emails = [_message_row(message) for message in answer.messages]
+        await _asyncio.to_thread(_add_ai_data, owner, account_id, folder, emails)
+        result = {
+            "emails": emails,
+            "total": answer.total,
+            "folder": answer.folder or folder,
+            "offset": offset,
+            "sync": {**_sync_fields(answer), **({"cached_only": True} if cached_only else {})},
+        }
+        if answer.source == contract.FROM_PROVIDER:
+            if offset == 0 and not from_addr and not has_attachments and filter in ("all", "unread", "unanswered", "undone") and only is None:
+                _record_email_received_events(owner, account_id, folder, emails)
+                _schedule_recent_email_warm(emails, folder, account_id, owner)
+        elif answer.source == contract.FROM_RECENT and not answer.refreshing:
+            _schedule_recent_email_warm(emails, folder, account_id, owner)
         elapsed_ms = int((_time.monotonic() - started_at) * 1000)
         if elapsed_ms > _SLOW_LIST_LOG_MS:
             logger.warning(
-                "Slow email list owner=%s account=%s folder=%s filter=%s limit=%s offset=%s cache_bust=%s emails=%s total=%s elapsed=%sms",
-                owner, account_id or "", folder, filter, limit, offset, bool(cache_bust),
-                len((result or {}).get("emails") or []), (result or {}).get("total"), elapsed_ms,
+                "Slow email list owner=%s account=%s folder=%s filter=%s limit=%s offset=%s source=%s emails=%s total=%s elapsed=%sms",
+                owner, account_id or "", folder, filter, limit, offset, answer.source,
+                len(emails), answer.total, elapsed_ms,
             )
         return result
 
@@ -3365,6 +1927,7 @@ def setup_email_routes():
         account_id: str | None = Query(None),
         limit: int = Query(_MAX_PAGE_LIMIT),
         owner: str = Depends(require_email_read),
+        request: Request = None,
     ):
         """Every indexed message (headers only) of one conversation, across
         folders, oldest first. Name it by ``thread_id`` (from /list) or by a
@@ -3375,15 +1938,21 @@ def setup_email_routes():
         mid = (message_id or "").strip()
         if not tid and not mid:
             raise HTTPException(400, "message_id or thread_id is required")
-        account_key = _account_cache_key(account_id, owner)
         limit = max(1, min(int(limit or _MAX_PAGE_LIMIT), _MAX_PAGE_LIMIT))
-        return _email_thread_payload(owner, account_key, tid, mid, limit)
+        try:
+            tid, members = mail.conversation(
+                mail_caller(request, owner), account_id, thread_id=tid, message_id=mid, limit=limit)
+        except ExecutionError as exc:
+            raise mail_http_error(exc) from exc
+        emails = [{**_message_row(member), "in_reply_to": member.in_reply_to} for member in members]
+        return {"thread_id": tid or None, "emails": emails, "total": len(emails)}
 
     @router.get("/unread-state")
     async def unread_state(
         folder: str = Query("INBOX"),
         account_id: str | None = Query(None),
         owner: str = Depends(require_email_read),
+        request: Request = None,
     ):
         """Cheap unread summary for notification dots.
 
@@ -3400,55 +1969,24 @@ def setup_email_routes():
                 "folder": folder,
                 "sync": {"source": "local"},
             }
+        caller = mail_caller(request, owner)
         try:
-            account_key = _account_cache_key(account_id, owner)
-            conn = _sql3.connect(SCHEDULED_DB)
-            try:
-                row = conn.execute(
-                    """
-                    SELECT COUNT(*),
-                           MAX(CASE WHEN uid GLOB '[0-9]*' THEN CAST(uid AS INTEGER) ELSE 0 END),
-                           MAX(updated_at)
-                    FROM email_message_index
-                    WHERE owner=? AND account_key=? AND folder=?
-                      AND (flags IS NULL OR instr(flags, '\\Seen') = 0)
-                    """,
-                    (owner or "", account_key, folder),
-                ).fetchone()
-                total_row = conn.execute(
-                    "SELECT COUNT(*), MAX(updated_at) FROM email_message_index WHERE owner=? AND account_key=? AND folder=?",
-                    (owner or "", account_key, folder),
-                ).fetchone()
-            finally:
-                conn.close()
-            indexed_total = int((total_row or [0])[0] or 0)
-            if indexed_total:
+            summary = await _asyncio.to_thread(mail.unread_summary, caller, folder, account_id)
+            if summary is not None:
                 return {
-                    "unread_count": int((row or [0])[0] or 0),
-                    "max_uid": int((row or [0, 0])[1] or 0),
+                    "unread_count": summary.unread,
+                    "max_uid": summary.newest_uid,
                     "folder": folder,
-                    "sync": {
-                        "source": "index",
-                        "indexed": indexed_total,
-                        "updated_at": (total_row or [None, None])[1],
-                    },
+                    "sync": {"source": "index", "indexed": summary.saved_rows, "updated_at": summary.updated_at},
                 }
-        except Exception:
-            logger.debug("unread-state index lookup skipped", exc_info=True)
-
-        result = await _on_mail_thread(
-            owner, account_id, _list_emails_sync, folder, 1, 0, "unread", account_id, None, False, owner,
-        )
-        emails = (result or {}).get("emails") or []
-        max_uid = 0
-        if emails:
-            try:
-                max_uid = max(int(e.get("uid") or 0) for e in emails)
-            except Exception:
-                max_uid = 0
+            answer = await mail.list_messages(
+                caller, contract.ListRequest(folder=folder, filter="unread", limit=1), account_id)
+        except Exception as exc:
+            logger.debug("unread-state lookup failed: %s", exc)
+            answer = contract.MessageList()
         return {
-            "unread_count": int((result or {}).get("total") or len(emails) or 0),
-            "max_uid": max_uid,
+            "unread_count": answer.total,
+            "max_uid": max((int(message.uid) for message in answer.messages), default=0),
             "folder": folder,
             "sync": {"source": "imap_fallback"},
         }
@@ -3715,8 +2253,8 @@ def setup_email_routes():
                         conn.try_select(folder)
                         moved = _move_email_message(conn, uid, "Junk", role="junk")
                     if moved:
-                        _index_delete(owner, account_id, folder, uid)
-                        _invalidate_list_cache(account_id)
+                        mail.note_removed(owner, account_id, folder, [uid])
+                        mail.forget_lists(account_id)
                 except Exception:
                     logger.debug("unsubscribe move-to-spam skipped", exc_info=True)
             else:
@@ -3730,8 +2268,8 @@ def setup_email_routes():
                         if not deleted:
                             deleted = _uid_exists(conn, uid) and conn.delete_uids([uid])
                     if deleted:
-                        _index_delete(owner, account_id, folder, uid)
-                        _invalidate_list_cache(account_id)
+                        mail.note_removed(owner, account_id, folder, [uid])
+                        mail.forget_lists(account_id)
                 except Exception as exc:
                     delete_error = "Email was unsubscribed but could not be moved to Trash"
                     logger.debug("unsubscribe delete skipped uid=%s: %s", uid, exc, exc_info=True)
@@ -3816,14 +2354,14 @@ def setup_email_routes():
                         if moved:
                             changed += 1
                             cleaned_uids.append(uid)
-                            _index_delete(owner, account_id, folder, uid)
+                            mail.note_removed(owner, account_id, folder, [uid])
                         else:
                             failed += 1
                     except Exception:
                         failed += 1
                         logger.debug("unsubscribe cleanup failed for uid=%s", uid, exc_info=True)
             if changed:
-                _invalidate_list_cache(account_id)
+                mail.forget_lists(account_id)
             return {
                 "success": True,
                 "action": action,
@@ -3887,8 +2425,7 @@ def setup_email_routes():
             return {"contacts": [], "error": "Mail operation failed"}
 
     @router.get("/search")
-    @on_mail_thread
-    def search_emails(
+    async def search_emails(
         q: str = Query(""),
         folder: str = Query("INBOX"),
         limit: int = Query(_DEFAULT_PAGE_LIMIT),
@@ -3896,15 +2433,15 @@ def setup_email_routes():
         local_only: bool = Query(False),
         scope: str = Query("all"),
         owner: str = Depends(require_email_read),
+        request: Request = None,
     ):
-        """Search emails server-side via IMAP SEARCH. Matches subject, from, or body text.
+        """Search emails server-side via IMAP SEARCH: sender, recipients,
+        subject, body text and attachment names.
 
         When the caller asks for INBOX and the account has an "All Mail"
         folder (Gmail does), we transparently swap to All Mail so the
         search surfaces archived / labelled emails too. Plain IMAP
         accounts fall back to whatever folder the caller specified."""
-        with _LIST_CACHE_LOCK:
-            index_generation = _LIST_CACHE_GENERATION[0]
         if not q or len(q) < _MIN_SEARCH_CHARS:
             return {"emails": [], "total": 0, "query": q}
         # CRLF in q would terminate the IMAP command early — reject defensively.
@@ -3930,134 +2467,31 @@ def setup_email_routes():
                 "source": "local",
                 "sync": fixture_result.get("sync") or {"source": "local"},
             }
-        indexed_response = None
+        folder = "INBOX" if (folder or "INBOX").upper() == "INBOX" else folder
+        wanted = contract.SearchRequest(query=q, folders=(folder,), widen_inbox=global_search, limit=max(1, limit))
         try:
-            indexed_emails, indexed_total, indexed_at = _email_index_search(owner, account_id, folder, q, limit, global_search=global_search)
-            indexed_response = {
-                "emails": indexed_emails,
-                "total": indexed_total,
-                "query": q,
-                "folder": folder,
-                "source": "index",
-                "sync": {
-                    "source": "index",
-                    "updated_at": indexed_at,
-                },
-            }
-            if local_only:
-                return indexed_response
-
-            with _imap(account_id, owner=owner) as conn:
-                # If the user asked for INBOX, try to upgrade to All Mail —
-                # one folder == every email on Gmail-class servers.
-                effective_folder = folder
-                if global_search and (folder or "").upper() == "INBOX":
-                    try:
-                        for flags, name in conn.folders():
-                            flag_text = " ".join(flags).lower()
-                            if "\\all" in flag_text or "all mail" in name.lower():
-                                effective_folder = name
-                                break
-                    except Exception:
-                        pass
-                select_info = conn.try_select(effective_folder, readonly=True)
-                if select_info is None:
-                    resolved_folder = _resolve_mail_folder(conn, effective_folder, role=_mail_folder_role_hint(effective_folder))
-                    if resolved_folder != effective_folder:
-                        retry_info = conn.try_select(resolved_folder, readonly=True)
-                        if retry_info is not None:
-                            effective_folder = resolved_folder
-                            select_info = retry_info
-                if select_info is None:
-                    return {"emails": [], "total": 0, "query": q, "folder": effective_folder, "error": f"Folder not found: {effective_folder}"}
-                if _note_folder_uidvalidity(select_info, owner, account_id, effective_folder):
-                    with _LIST_CACHE_LOCK:
-                        index_generation = _LIST_CACHE_GENERATION[0]
-
-                found_uids = _email_imap_search(conn, q)
-                if not found_uids:
-                    if indexed_response and indexed_response.get("emails"):
-                        indexed_response["fallback"] = True
-                        indexed_response["source"] = "index"
-                        indexed_response["sync"] = {
-                            **(indexed_response.get("sync") or {}),
-                            "fallback_reason": "imap_empty" if found_uids is not None else "imap_search_failed",
-                        }
-                        return indexed_response
-                    return {
-                        "emails": [],
-                        "total": 0,
-                        "query": q,
-                        "folder": effective_folder,
-                        "source": "imap",
-                        "sync": {
-                            "source": "imap",
-                            "updated_at": datetime.utcnow().isoformat() + "Z",
-                        },
-                        **({"error": "The mail server refused the search"} if found_uids is None else {}),
-                    }
-
-                total = len(found_uids)
-                uid_order = list(reversed(found_uids))[:limit]
-                cached_rows = _email_index_rows(owner, account_id, effective_folder, uid_order)
-                emails = []
-                fetched_emails = []
-                failed_fetches = 0
-                for uid in uid_order:
-                    cached = cached_rows.get(uid)
-                    if cached:
-                        item = dict(cached)
-                        item["folder"] = effective_folder
-                        emails.append(item)
-                        continue
-                    try:
-                        fetched = _fetch_uids(conn, [uid], ["UID", "FLAGS", "RFC822.HEADER"])
-                        if fetched is None:
-                            failed_fetches += 1
-                            continue
-                        parsed = None
-                        for uid_key, data in fetched.items():
-                            parsed = _parse_email_list_record(uid_key, data)
-                            if parsed:
-                                break
-                        if not parsed:
-                            continue
-                        parsed["folder"] = effective_folder
-                        emails.append(parsed)
-                        fetched_emails.append(parsed)
-                    except (imaplib.IMAP4.abort, OSError):
-                        # The connection is unusable: report the failure (or
-                        # the index's matches) below instead of waiting for
-                        # every remaining message to time out too.
-                        raise
-                    except Exception as e:
-                        failed_fetches += 1
-                        logger.warning(f"Error parsing search result {uid}: {e}")
-                        continue
-                with _LIST_CACHE_LOCK:
-                    if index_generation == _LIST_CACHE_GENERATION[0]:
-                        _email_index_upsert(owner, account_id, effective_folder, fetched_emails)
-                if failed_fetches and not emails:
-                    raise RuntimeError(f"none of the {total} matching messages could be loaded")
-                _email_attach_thread_fields(owner, account_id, emails)
-
-                return {
-                    "emails": emails,
-                    "total": total,
-                    "query": q,
-                    "folder": effective_folder,
-                    "source": "imap",
-                    "sync": {
-                        "source": "imap",
-                        "updated_at": datetime.utcnow().isoformat() + "Z",
-                    },
-                }
+            answer = await mail.search_messages(
+                mail_caller(request, owner), wanted, account_id,
+                contract.SAVED_ONLY if local_only else contract.ASK_PROVIDER)
         except Exception as e:
             logger.error(f"Search failed: {e}")
-            if indexed_response and indexed_response.get("emails"):
-                indexed_response["fallback"] = True
-                return indexed_response
-            return {"emails": [], "total": 0, "error": "Mail operation failed"}
+            told = isinstance(e, ExecutionError) and (
+                e.detail == contract.FOLDER_MISSING or e.code == ErrorCode.REFUSED_BY_PROVIDER)
+            return {"emails": [], "total": 0, "query": q, "folder": folder,
+                    "error": e.message if told else "Mail operation failed"}
+        saved = answer.source == contract.FROM_SAVED
+        result = {
+            "emails": [_message_row(message) for message in answer.messages],
+            "total": answer.total,
+            "query": q,
+            "folder": answer.folder or folder,
+            "source": "index" if saved else "imap",
+            "sync": _sync_fields(answer),
+        }
+        if saved and not local_only:
+            result["fallback"] = True
+            result["sync"]["fallback_reason"] = "imap_empty" if answer.provider_found_nothing else "imap_search_failed"
+        return result
 
     def _read_email_sync(uid, folder, account_id, owner, mark_seen=False, full=False):
         """Sync IMAP read — put on a mail thread by the async handler.
@@ -4120,7 +2554,7 @@ def setup_email_routes():
                         return {"error": f"Could not open email folder: {folder}"}
                     selected_folder = folder
                     mark_seen_failed = True
-                _note_folder_uidvalidity(select_info, owner, account_id, selected_folder)
+                mail.check_numbering(owner, account_id, selected_folder, select_info)
                 _t_select = _t.monotonic() - _t0
                 preview_items = ["BODY.PEEK[HEADER]", f"BODY.PEEK[TEXT]<0.{preview_bytes}>"]
                 # BODYSTRUCTURE and the size come with the preview, so a body
@@ -4205,7 +2639,7 @@ def setup_email_routes():
             # accepted it, so the index and list cache cannot drift ahead of
             # the mailbox.
             if mark_seen and not mark_seen_failed:
-                _index_update_flags(owner, account_id, folder, uid, "\\Seen", True)
+                mail.note_flag(owner, account_id, folder, [uid], "\\Seen", True)
 
             related_attachments = []
             if full and not _has_visible_attachments(msg):
@@ -4345,7 +2779,7 @@ def setup_email_routes():
                 conn.try_select(folder, readonly=False)
                 if conn.try_store([uid], ["\\Seen"], add=True) is None:
                     return False
-            _index_update_flags(owner, account_id, folder, uid, "\\Seen", True)
+            mail.note_flag(owner, account_id, folder, [uid], "\\Seen", True)
             return True
         except Exception as e:
             logger.warning(f"mark-seen after cached read failed uid={uid}: {e}")
@@ -5543,8 +3977,7 @@ def setup_email_routes():
                 conn.try_select(folder)
                 if not _store_email_flag(conn, uid, "\\Seen", add=False):
                     return {"success": False, "error": "Email not found"}
-            _index_update_flags(owner, account_id, folder, uid, "\\Seen", False)
-            _invalidate_list_cache(account_id, folder)
+            mail.note_flag(owner, account_id, folder, [uid], "\\Seen", False)
             return {"success": True}
         except Exception as e:
             logger.error(f"Failed to mark unread {uid}: {e}")
@@ -5564,8 +3997,7 @@ def setup_email_routes():
                 conn.try_select(folder)
                 if not _store_email_flag(conn, uid, "\\Flagged", add=bool(on)):
                     return {"success": False, "error": "Email not found"}
-            _index_update_flags(owner, account_id, folder, uid, "\\Flagged", bool(on))
-            _invalidate_list_cache(account_id, folder)
+            mail.note_flag(owner, account_id, folder, [uid], "\\Flagged", bool(on))
             return {"success": True, "flagged": bool(on)}
         except Exception as e:
             logger.error(f"Failed to flag {uid}: {e}")
@@ -5583,8 +4015,7 @@ def setup_email_routes():
                 conn.try_select(folder)
                 if not _store_email_flag(conn, uid, "\\Seen", add=True):
                     return {"success": False, "error": "Email not found"}
-            _index_update_flags(owner, account_id, folder, uid, "\\Seen", True)
-            _invalidate_list_cache(account_id, folder)
+            mail.note_flag(owner, account_id, folder, [uid], "\\Seen", True)
             return {"success": True}
         except Exception as e:
             logger.error(f"Failed to mark read {uid}: {e}")
@@ -5602,8 +4033,8 @@ def setup_email_routes():
                 conn.try_select(folder)
                 if not _move_email_message(conn, uid, mail.configured_folder("archive"), role="archive"):
                     return {"success": False, "error": "Email not found"}
-            _index_delete(owner, account_id, folder, uid)
-            _invalidate_list_cache(account_id)
+            mail.note_removed(owner, account_id, folder, [uid])
+            mail.forget_lists(account_id)
             return {"success": True}
         except Exception as e:
             logger.error(f"Failed to archive email {uid}: {e}")
@@ -5633,8 +4064,7 @@ def setup_email_routes():
                     # click or by another mailbox client; it is already gone
                     # from the requested folder, so do not trap the UI on a
                     # permanent “Email not found” error.
-                    _index_delete(owner, account_id, folder, str(uid))
-                    _invalidate_list_cache(account_id, folder)
+                    mail.note_removed(owner, account_id, folder, [str(uid)])
                     return {"success": True, "already_deleted": True}
                 # Created when the account has none, so that Delete always means
                 # "move to Trash" and never "delete for good".
@@ -5642,10 +4072,10 @@ def setup_email_routes():
                 if not _move_email_message(conn, resolved_uid, trash_folder, role="trash"):
                     logger.warning("Email delete Trash move failed uid=%s resolved_uid=%s folder=%s trash=%s", uid, resolved_uid, folder, trash_folder)
                     return {"success": False, "error": "Could not move email to Trash"}
-            _index_delete(owner, account_id, folder, resolved_uid)
+            mail.note_removed(owner, account_id, folder, [resolved_uid])
             if resolved_uid != str(uid):
-                _index_delete(owner, account_id, folder, str(uid))
-            _invalidate_list_cache(account_id)
+                mail.note_removed(owner, account_id, folder, [str(uid)])
+            mail.forget_lists(account_id)
             return {"success": True}
         except Exception as e:
             logger.error(f"Failed to delete email {uid}: {e}")
@@ -5664,8 +4094,7 @@ def setup_email_routes():
                     return {"success": False, "error": _NO_UID_EXPUNGE_ERROR}
                 if not conn.delete_uids([uid]):
                     return {"success": False, "error": "The mail server refused to delete the email"}
-            _index_delete(owner, account_id, folder, uid)
-            _invalidate_list_cache(account_id, folder)
+            mail.note_removed(owner, account_id, folder, [uid])
             return {"success": True}
         except Exception as e:
             logger.error(f"Failed to permanently delete email {uid}: {e}")
@@ -5722,7 +4151,7 @@ def setup_email_routes():
                             pending_expunge.append(uid)
                             continue
                         deleted_uids.append(uid)
-                        _index_delete(owner, account_id, folder, uid)
+                        mail.note_removed(owner, account_id, folder, [uid])
                     except Exception:
                         failed_uids.append(uid)
                         logger.debug("Bulk email delete failed for uid=%s", uid, exc_info=True)
@@ -5742,7 +4171,7 @@ def setup_email_routes():
                     if expunge_ok:
                         for uid in pending_expunge:
                             deleted_uids.append(uid)
-                            _index_delete(owner, account_id, folder, uid)
+                            mail.note_removed(owner, account_id, folder, [uid])
                     else:
                         # Prioritize preservation over cleanup: unflag \Deleted from our
                         # copied messages so future EXPUNGE operations do not destroy them.
@@ -5771,9 +4200,9 @@ def setup_email_routes():
             }
         finally:
             if deleted_uids:
-                _invalidate_list_cache(account_id, folder)
+                mail.forget_lists(account_id, folder)
                 if trash_folder:
-                    _invalidate_list_cache(account_id, trash_folder)
+                    mail.forget_lists(account_id, trash_folder)
 
     @router.delete("/odysseus/reminders")
     @on_mail_thread
@@ -5847,7 +4276,7 @@ def setup_email_routes():
                             failed += len(ordered)
                     except Exception as e:
                         logger.warning(f"Skipped reminder cleanup in {folder_name!r}: {e}")
-            _invalidate_list_cache(account_id)
+            mail.forget_lists(account_id)
             if failed and not deleted:
                 return {"success": False, "error": "The mail server could not delete the reminder emails",
                         "deleted": 0, "failed": failed, "folders_checked": folders_checked}
@@ -5869,8 +4298,8 @@ def setup_email_routes():
                 conn.try_select(folder)
                 if not _move_email_message(conn, uid, dest):
                     return {"success": False, "error": f"Failed to move to {dest}"}
-            _index_delete(owner, account_id, folder, uid)
-            _invalidate_list_cache(account_id)
+            mail.note_removed(owner, account_id, folder, [uid])
+            mail.forget_lists(account_id)
             return {"success": True}
         except Exception as e:
             logger.error(f"Failed to move email {uid} to {dest}: {e}")
@@ -5956,9 +4385,8 @@ def setup_email_routes():
                 conn.try_select(folder)
                 if not _store_email_flag(conn, uid, "\\Answered", add=True):
                     return {"success": False, "error": "Email not found"}
-            _index_update_flags(owner, account_id, folder, uid, "\\Answered", True)
+            mail.note_flag(owner, account_id, folder, [uid], "\\Answered", True)
             _clear_done_response_tags(owner, account_id, folder, uid)
-            _invalidate_list_cache(account_id, folder)
             return {"success": True}
         except Exception as e:
             logger.error(f"Failed to mark answered {uid}: {e}")
@@ -5973,8 +4401,7 @@ def setup_email_routes():
                 conn.try_select(folder)
                 if not _store_email_flag(conn, uid, "\\Answered", add=False):
                     return {"success": False, "error": "Email not found"}
-            _index_update_flags(owner, account_id, folder, uid, "\\Answered", False)
-            _invalidate_list_cache(account_id, folder)
+            mail.note_flag(owner, account_id, folder, [uid], "\\Answered", False)
             return {"success": True}
         except Exception as e:
             logger.error(f"Failed to clear answered {uid}: {e}")
@@ -6623,7 +5050,7 @@ def setup_email_routes():
                         if not sent_uid:
                             sent_uid = _find_uid_by_message_id(imap, sent_folder, _message_id)
                         try:
-                            _note_sent_message(owner, _account_id, sent_folder, sent_uid, outer_bytes)
+                            mail.note_saved_copy(owner, _account_id, sent_folder, sent_uid, outer_bytes)
                         except Exception:
                             logger.debug("Sent list refresh skipped", exc_info=True)
                         # Auto-mark the source email as Answered/done so it
@@ -6632,9 +5059,8 @@ def setup_email_routes():
                             try:
                                 source_selected = imap.try_select(_source_folder, readonly=False) is not None
                                 if source_selected and _store_email_flag(imap, _source_uid, "\\Answered", add=True):
-                                    _index_update_flags(owner, _account_id, _source_folder, _source_uid, "\\Answered", True)
+                                    mail.note_flag(owner, _account_id, _source_folder, [_source_uid], "\\Answered", True)
                                     _clear_done_response_tags(owner, _account_id, _source_folder, _source_uid)
-                                    _invalidate_list_cache(_account_id, _source_folder)
                                     logger.info(f"Marked source UID {_source_uid} as \\Answered in {_source_folder}")
                                 else:
                                     logger.warning(f"Failed to mark source UID {_source_uid} as answered in {_source_folder}")

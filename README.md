@@ -326,6 +326,9 @@ Everything below is merged on `dev`. Upstream features are unchanged unless list
 - A mail server that is slow or not answering holds up only mail. Every request to it waits on separate threads (`mail_worker_threads`, default 16), so chat and other pages keep answering.
 - One mail account that stops answering no longer holds up the others. Each account may have `email_connections_per_account` requests running at once (default 4), each with its own connection, and further ones wait without taking a mail thread.
 - Accounts, Google sign-in and mail connections have one implementation for the web app and the agent. The Trash and Archive folders named in `TRASH_FOLDER` and `ARCHIVE_FOLDER`, or in the settings `trash_folder` and `archive_folder`, now apply in the web app as well.
+- The agent asks the mail server every time it lists or searches mail, so it finds a message that arrived a moment ago or that Theseus has never listed. Without a named account it searches all of them.
+- When a mail server cannot be reached, the web app, the agent and `odysseus-mail list` show the mail saved from the last time, and say so with its age. One setting, `email_list_cache_seconds` (default 45), says how long the web app may reuse a list.
+- Blocking a sender through the agent moves only messages from that exact address to Junk, not others that mention it.
 - The agent's mail tools run inside the app instead of in a separate process. What the agent moves, deletes or marks shows in the Email window at the next refresh, and what you change there shows in the agent's next list.
 - Permanently deleting a message, in the app or through the agent, removes only that message, not others marked deleted in the same folder. The same holds for moves on servers without IMAP MOVE and for draft and reminder cleanup. A server that cannot delete by message (no UIDPLUS) reports an error instead.
 

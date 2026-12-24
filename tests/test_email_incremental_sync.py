@@ -7,46 +7,25 @@ rcube_imap_cache::synchronize and Mailspring syncFolderChangesViaCondstore).
 Every test drives the real list route over the in-memory IMAP server.
 """
 
-import asyncio
-
 import pytest
 
-from routes.email import email_helpers
-from routes.email import email_routes as er
 from src import email_folder_sync as fs
-from tests.helpers.fake_imap_server import FakeImapServer, fetch_uid_sets, session_factory, simple_message
+from src.mail.server import index
+from tests.helpers.fake_imap_server import FakeImapServer, fetch_uid_sets, simple_message
+from tests.helpers.mail_accounts import ALICE, account_row, install, list_folder, mail_routes, saved_rows
 
 CONDSTORE_CAPS = ("IMAP4rev1", "MOVE", "UIDPLUS", "ENABLE", "CONDSTORE")
 PLAIN_CAPS = ("IMAP4rev1", "MOVE", "UIDPLUS")
 
 
 def _routes(monkeypatch, tmp_path, server):
-    database = tmp_path / "email.db"
-    monkeypatch.setattr(email_helpers, "SCHEDULED_DB", database)
-    monkeypatch.setattr(er, "SCHEDULED_DB", database)
-    email_helpers._init_scheduled_db()
-    monkeypatch.setattr(er, "_start_poller", lambda: None)
-    monkeypatch.setattr("routes.email.email_helpers._imap_session", session_factory(server))
-    router = er.setup_email_routes()
-    endpoints = {getattr(r, "name", ""): r.endpoint for r in router.routes}
-
-    def call(name, *args, **kwargs):
-        result = endpoints[name](*args, **kwargs)
-        return asyncio.run(result) if asyncio.iscoroutine(result) else result
-
-    return call
+    install(monkeypatch, tmp_path, account_row(server))
+    return mail_routes()
 
 
-def _list(call, **over):
-    # A manual refresh: always reaches IMAP in the foreground (no response
-    # cache, no stale-while-revalidate snapshot), as the refresh button does.
-    kwargs = dict(
-        folder="INBOX", limit=50, offset=0, filter="all", from_addr=None,
-        account_id="acct", has_attachments=0, date_from=None, date_to=None,
-        cached_only=0, cache_bust="x", refresh=1, owner="alice",
-    )
-    kwargs.update(over)
-    return call("list_emails", **kwargs)
+def _list(routes, **over):
+    # A manual refresh always asks the mail server, as the refresh button does.
+    return list_folder(routes, refresh=1, **over)
 
 
 def _mailbox(server, count):
@@ -120,8 +99,8 @@ def test_flag_change_elsewhere_is_fetched_with_changedsince_only(monkeypatch, tm
     fetches = _fetches(cmds)
     assert len(fetches) == 1 and b"CHANGEDSINCE" in fetches[0] and b"RFC822.HEADER" not in fetches[0]
     # The durable index (paint-fast path) has the new flags too.
-    rows, _, _ = er._email_index_list("alice", "acct", "INBOX", "all", 50, 0)
-    assert {r["uid"]: r["is_flagged"] for r in rows} == {"3": False, "2": True, "1": False}
+    rows = saved_rows()
+    assert {row.uid: row.is_flagged for row in rows} == {"3": False, "2": True, "1": False}
 
 
 def test_new_mail_fetches_only_the_new_headers(monkeypatch, tmp_path, condstore_server):
@@ -153,8 +132,7 @@ def test_expunge_elsewhere_is_dropped_from_list_and_index(monkeypatch, tmp_path,
 
     assert [e["uid"] for e in result["emails"]] == ["3", "1"]
     assert result["total"] == 2
-    rows, total, _ = er._email_index_list("alice", "acct", "INBOX", "all", 50, 0)
-    assert total == 2 and [r["uid"] for r in rows] == ["3", "1"]
+    assert [row.uid for row in saved_rows()] == ["3", "1"]
 
 
 def test_expunge_and_new_mail_together_keep_counts_exact(monkeypatch, tmp_path, condstore_server):
@@ -208,8 +186,8 @@ def test_filtered_list_picks_up_flag_changes_from_the_sync(monkeypatch, tmp_path
     result = _list(call, filter="unread")
 
     assert [e["uid"] for e in result["emails"]] == ["2"]
-    rows, _, _ = er._email_index_list("alice", "acct", "INBOX", "all", 50, 0)
-    assert {r["uid"]: r["is_read"] for r in rows} == {"2": False, "1": True}
+    rows = saved_rows()
+    assert {row.uid: row.is_read for row in rows} == {"2": False, "1": True}
 
 
 def test_local_mark_read_during_sync_is_fenced(monkeypatch, tmp_path, condstore_server):
@@ -225,7 +203,7 @@ def test_local_mark_read_during_sync_is_fenced(monkeypatch, tmp_path, condstore_
 
     def racing(*args, **kwargs):
         result = real(*args, **kwargs)
-        er_invalidate = call("mark_read", "2", folder="INBOX", account_id="acct", owner="alice")
+        er_invalidate = call["mark_read"]("2", folder="INBOX", account_id="acct", owner="alice")
         assert er_invalidate["success"] is True
         return result
 
@@ -233,7 +211,7 @@ def test_local_mark_read_during_sync_is_fenced(monkeypatch, tmp_path, condstore_
     _list(call)
     monkeypatch.setattr(fs, "synchronize", real)
 
-    state = email_helpers.email_folder_sync_state_get("alice", er._account_cache_key("acct", "alice"), "INBOX")
+    state = index.folder_state(ALICE, "INBOX")
     assert state.highestmodseq is not None
     assert state.highestmodseq < server.folders["INBOX"].highestmodseq
     # The next refresh catches up on both changes.

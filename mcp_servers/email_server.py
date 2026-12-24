@@ -17,14 +17,13 @@ import re
 import json
 import logging
 import sqlite3
-import threading
 import os
 import os.path
-import time
+from dataclasses import replace
 from pathlib import Path
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 import uuid
-from contextvars import ContextVar, copy_context
+from contextvars import ContextVar
 from urllib.parse import parse_qs, unquote, urlparse
 
 from mcp.server import Server
@@ -45,9 +44,8 @@ from src.email_mime import message_id_for as _mime_message_id_for
 from src.email_mime import safe_attachment_name as _mime_safe_attachment_name
 from src.email_mime import write_attachment as _write_attachment
 from src import email_imap as _email_imap
-from src import email_imap_search as _email_imap_search
 from src.execution.caller import Caller
-from src.mail import interface as _mail
+from src.mail import contract, interface as _mail
 from src.mail.contract import agent_caller, agent_may_run
 from src.email_limits import (
     UNSUBSCRIBE_DEFAULT_LIMIT as _UNSUBSCRIBE_DEFAULT_LIMIT,
@@ -61,7 +59,7 @@ from src.context_share import tool_output_share_chars
 from src.email_content_sanitizer import sanitize_text_for_model
 from core.atomic_io import atomic_write_text, store_transaction
 from src.fixture_email import one_writer as _one_fixture_writer
-from src.mail_workers import CACHE_HOOKS, run_mail
+from src.mail_workers import run_mail
 
 logger = logging.getLogger(__name__)
 server = Server("email")
@@ -70,10 +68,6 @@ _SMTP_TIMEOUT_SECONDS = agent_smtp_timeout_seconds()
 from src.constants import APP_DB  # noqa: F401 - a test proves that this file is not read
 from src.constants import DATA_DIR as _DATA_DIR, EMAIL_CACHE_DB, SETTINGS_FILE as _SETTINGS_FILE, MAIL_ATTACHMENTS_DIR
 DATA_DIR = Path(_DATA_DIR)
-try:
-    from src.constants import SCHEDULED_EMAILS_DB
-except Exception:
-    SCHEDULED_EMAILS_DB = str(DATA_DIR / "scheduled_emails.db")
 
 
 # Default number of emails returned by the list and search tools (also their schema default).
@@ -93,13 +87,6 @@ _CANDIDATE_MAX_REASONS = 5
 _UNSUBSCRIBE_CANDIDATE_SPAM_SCORE = 5
 # UIDs per IMAP header FETCH in the unsubscribe scan
 _HEADER_FETCH_BATCH_SIZE = 100
-# UIDs per header page when listing emails
-_LIST_HEADER_PAGE_SIZE = 50
-# Parallel accounts when listing across accounts
-_ACCOUNT_LIST_MAX_WORKERS = 4
-# Search query splitting: shortest term kept and most terms used
-_SEARCH_TERM_MIN_CHARS = 2
-_SEARCH_MAX_TERMS = 6
 # Fixture mail: summary length and row caps for scans and searches
 _FIXTURE_SUMMARY_MAX_CHARS = 240
 _FIXTURE_UNBOUNDED_SCAN_ROWS = 1000000
@@ -127,11 +114,6 @@ _MOVED_UIDS_SHOWN = 20
 # inbox; None resolves to the default row. Falls back to env vars / settings.json
 # flat keys when no DB row matches (legacy single-account behaviour).
 
-_EMAIL_LIST_CACHE_TTL_SECONDS = float(os.environ.get("EMAIL_LIST_CACHE_TTL_SECONDS", "20"))
-_EMAIL_LIST_CACHE: dict = {}
-_EMAIL_LIST_LOCK = threading.Lock()
-# Raised by every clear, so a list read before a change is not kept after it.
-_EMAIL_LIST_EPOCH = [0]
 _MCP_OWNER_ARG = "_odysseus_owner"
 _MCP_SESSION_ARG = "_odysseus_session_id"
 _MCP_CALLER_ARG = "_odysseus_caller"
@@ -166,37 +148,6 @@ def _current_owner() -> str:
 
 def _current_session_id() -> str:
     return str(_CURRENT_SESSION_ID.get() or "").strip()
-
-
-def _clear_email_list_cache() -> None:
-    with _EMAIL_LIST_LOCK:
-        _EMAIL_LIST_EPOCH[0] += 1
-        _EMAIL_LIST_CACHE.clear()
-
-
-def _keep_email_list(key, epoch: int, results: list, errors: list) -> None:
-    with _EMAIL_LIST_LOCK:
-        if epoch == _EMAIL_LIST_EPOCH[0]:
-            _EMAIL_LIST_CACHE[key] = {
-                "created": time.monotonic(),
-                "results": [dict(item) for item in results],
-                "errors": list(errors),
-            }
-
-
-# A change in the web app also ends the agent's recent lists.
-CACHE_HOOKS["invalidate_list"] = lambda _account_id=None, _folder=None: _clear_email_list_cache()
-
-
-def _note_mail_changed() -> None:
-    """Drop recent lists after a change, the agent's and the web app's."""
-    _clear_email_list_cache()
-    hook = CACHE_HOOKS.get("mail_changed")
-    if hook:
-        try:
-            hook()
-        except Exception:
-            logger.debug("web mail lists not refreshed", exc_info=True)
 
 
 def _account_owner(row: dict) -> str:
@@ -381,16 +332,6 @@ def _detect_sent_folder(conn):
 
 
 _resolve_folder = _mail.resolve_folder
-
-
-def _default_search_folders(conn) -> list[str]:
-    """INBOX, Sent, Archive and All Mail under the account's own names. All
-    Mail comes last, so mail that is also in another folder is reported
-    there, with a UID the other tools can use on that folder."""
-    archive = _resolve_folder(conn, _mail.configured_folder("archive"), "archive")
-    folders = ["INBOX", _detect_sent_folder(conn), archive]
-    folders.extend(name for flags, name in _folders(conn) if "\\all" in {str(flag).lower() for flag in flags})
-    return list(dict.fromkeys(folders))
 
 
 def _folder_role_from_name(name: str) -> str:
@@ -1401,514 +1342,18 @@ def _fixture_update_email(uid=None, source_folder="INBOX", account=None, **updat
 # ── Tool implementations ──
 
 
-def _indexed_list_rows_by_uids(account, folder: str, uids: list[str]) -> dict[str, dict]:
-    """Return locally indexed headers for a live IMAP UID page."""
-    owner = _current_owner()
-    if not owner or not uids or not Path(SCHEDULED_EMAILS_DB).exists():
-        return {}
+def _account_id(account: str | None) -> str | None:
+    """The id of the account that ``account`` means, or of the default."""
+    return _load_config(account).get("account_id")
+
+
+def _note_change(note, account: str | None, folder: str, uids, *change) -> None:
+    """Tell the mail server what was changed. The change is already made, so
+    a failure here is logged and not raised."""
     try:
-        account_key = _account_key(account, owner)
-        placeholders = ",".join("?" for _ in uids)
-        conn = sqlite3.connect(str(SCHEDULED_EMAILS_DB))
-        try:
-            rows = conn.execute(
-                f"""
-                SELECT uid, message_id, subject, from_name, from_address,
-                       date_iso, date_display, attachment_names
-                FROM email_message_index
-                WHERE owner=? AND account_key=? AND folder=?
-                  AND uid IN ({placeholders})
-                """,
-                [owner, account_key, str(folder or "INBOX"), *uids],
-            ).fetchall()
-        finally:
-            conn.close()
-    except Exception:
-        return {}
-    return {
-        str(uid): {
-            "uid": str(uid),
-            "message_id": message_id or "",
-            "subject": subject or "(no subject)",
-            "from": from_name or from_address or "unknown",
-            "from_address": from_address or "",
-            "date": date_display or date_iso or "",
-            "attachments": [
-                {"filename": name.strip()}
-                for name in str(attachment_names or "").split("\n")
-                if name.strip()
-            ],
-        }
-        for uid, message_id, subject, from_name, from_address,
-        date_iso, date_display, attachment_names in rows
-    }
-
-
-def _indexed_latest_emails(
-    folder="INBOX",
-    max_results=_DEFAULT_MAX_RESULTS,
-    unresponded_only=False,
-    unread_only=False,
-    account=None,
-    date_from=None,
-    date_to=None,
-) -> list[dict] | None:
-    """Read the UI-maintained header index for a paint-fast inbox listing."""
-    owner = _current_owner()
-    if not owner or not Path(SCHEDULED_EMAILS_DB).exists():
-        return None
-    try:
-        if account:
-            account_rows = [
-                row for row in _list_accounts_raw()
-                if str(row.get("id") or row.get("name") or row.get("imap_user") or "").strip()
-                == str(_account_key(account, owner)).strip()
-            ]
-            account_keys = [
-                str(row.get("id") or row.get("name") or row.get("imap_user") or "").strip()
-                for row in account_rows
-            ]
-        else:
-            account_rows = _list_accounts_raw()
-            account_keys = [
-                str(row.get("id") or row.get("name") or row.get("imap_user") or "").strip()
-                for row in account_rows
-                if str(row.get("id") or row.get("name") or row.get("imap_user") or "").strip()
-            ]
-        if not account_keys:
-            return None
-        labels = {
-            str(row.get("id") or row.get("name") or row.get("imap_user") or "").strip():
-            (row.get("name") or row.get("imap_user") or "Mailbox")
-            for row in account_rows
-        }
-        addresses = {
-            str(row.get("id") or row.get("name") or row.get("imap_user") or "").strip():
-            (row.get("imap_user") or row.get("from_address") or "")
-            for row in account_rows
-        }
-        clauses = [
-            "owner=?",
-            "account_key IN (" + ",".join("?" for _ in account_keys) + ")",
-            "folder=?",
-        ]
-        params: list = [owner, *account_keys, str(folder or "INBOX")]
-        if unread_only:
-            clauses.append("(flags IS NULL OR instr(flags, '\\Seen') = 0)")
-        if unresponded_only:
-            clauses.append("(flags IS NULL OR instr(flags, '\\Answered') = 0)")
-        start, end = _search_date_bounds(date_from, date_to)
-        if start is not None:
-            clauses.append("date_epoch >= ?")
-            params.append(start.timestamp())
-        if end is not None:
-            clauses.append("date_epoch < ?")
-            params.append(end.timestamp())
-        conn = sqlite3.connect(str(SCHEDULED_EMAILS_DB))
-        try:
-            rows = conn.execute(
-                f"""
-                SELECT account_key, uid, message_id, subject, from_name,
-                       from_address, date_iso, date_display, attachment_names
-                FROM email_message_index
-                WHERE {' AND '.join(clauses)}
-                ORDER BY date_epoch DESC
-                LIMIT ?
-                """,
-                [*params, max(1, int(max_results or _DEFAULT_MAX_RESULTS))],
-            ).fetchall()
-        finally:
-            conn.close()
-    except Exception:
-        return None
-    if not rows:
-        return None
-    results = []
-    for account_key, uid, message_id, subject, from_name, from_address, date_iso, date_display, attachment_names in rows:
-        subject = subject or "(no subject)"
-        results.append({
-            "uid": str(uid),
-            "message_id": message_id or "",
-            "subject": subject,
-            "from": from_name or from_address or "unknown",
-            "from_address": from_address or "",
-            "date": date_display or date_iso or "",
-            # Listing must stay independent of account decryption and the
-            # optional AI-summary database. A later read/summary action can
-            # load body-derived summaries when the user actually requests it.
-            "summary": "",
-            "attachments": [
-                {"filename": name.strip()}
-                for name in str(attachment_names or "").split("\n")
-                if name.strip()
-            ],
-            "_account": labels.get(str(account_key), str(account_key)),
-            "_account_email": addresses.get(str(account_key), ""),
-            "_account_id": str(account_key),
-            "_source": "index",
-        })
-    return results
-
-
-def _list_header_page(conn, account, folder, uid_list):
-    """Reuse indexed headers, batch remote misses, leave per-UID fallback to caller."""
-    indexed_rows = _indexed_list_rows_by_uids(account, folder, [str(uid) for uid in uid_list])
-    headers_by_uid = {}
-    missing_uids = [uid for uid in uid_list if str(uid) not in indexed_rows]
-    if missing_uids:
-        try:
-            fetched = conn.fetch_headers(missing_uids)
-        except Exception:
-            fetched = None
-        for fetched_uid, raw in (fetched or {}).items():
-            headers_by_uid[str(fetched_uid)] = raw
-    return indexed_rows, headers_by_uid
-
-
-def _header_date_in_bounds(value, start, end):
-    if start is None and end is None:
-        return True
-    try:
-        try:
-            sent = email.utils.parsedate_to_datetime(str(value or ""))
-        except (ValueError, TypeError):
-            sent = datetime.fromisoformat(str(value or "").replace("Z", "+00:00"))
-        if sent is None:
-            return False
-        if sent.tzinfo is None:
-            sent = sent.replace(tzinfo=timezone.utc)
-        return (start is None or sent >= start) and (end is None or sent < end)
-    except (ValueError, TypeError, OverflowError):
-        return False
-
-
-def _list_emails(folder="INBOX", max_results=_DEFAULT_MAX_RESULTS, unresponded_only=False,
-                 unread_only=False, account=None, date_from=None, date_to=None):
-    """List emails newest-first. By default returns the latest messages,
-    including read mail, so it matches normal inbox UI expectations.
-    Pass unread_only=True and/or unresponded_only=True for attention scans.
-    account selects mailbox (None = default).
-    """
-    start, end = _search_date_bounds(date_from, date_to)
-    max_results = max(1, int(max_results or _DEFAULT_MAX_RESULTS))
-    fixture = _fixture_list_emails(
-        folder,
-        max_results,
-        unresponded_only,
-        unread_only,
-        account,
-        date_from=date_from,
-        date_to=date_to,
-    )
-    if fixture is not None:
-        return fixture
-    indexed = _indexed_latest_emails(
-        folder=folder,
-        max_results=max_results,
-        unresponded_only=unresponded_only,
-        unread_only=unread_only,
-        account=account,
-        date_from=date_from,
-        date_to=date_to,
-    )
-    if indexed is not None:
-        return indexed
-    conn = None
-    try:
-        conn = _imap_connect(account)
-        if conn.try_select(folder, readonly=True) is None:
-            raise ValueError(f"IMAP folder not found: {folder}")
-
-        if unread_only and unresponded_only:
-            search_cmd = "(UNSEEN UNANSWERED)"
-        elif unread_only:
-            search_cmd = "(UNSEEN)"
-        elif unresponded_only:
-            # Was missing — unresponded_only=True (without unread_only) fell through
-            # to "ALL" and returned answered mail too, despite the documented
-            # "emails without replies" behaviour.
-            search_cmd = "(UNANSWERED)"
-        else:
-            # Include read too — IMAP search "ALL" returns the entire folder
-            search_cmd = "ALL"
-        found = conn.try_search(search_cmd + _imap_sent_date_criteria(start, end))
-        if not found:
-            return []
-
-        uid_list = list(reversed(found))
-        if start is None and end is None:
-            uid_list = uid_list[:max_results]
-        cache = _get_cached_summaries()
-        results = []
-        page_size = min(_LIST_HEADER_PAGE_SIZE, max_results)
-        for offset, uid in enumerate(uid_list):
-            if len(results) >= max_results:
-                break
-            if offset % page_size == 0:
-                indexed_rows, headers_by_uid = _list_header_page(
-                    conn, account, folder, uid_list[offset:offset + page_size])
-            uid_text = str(uid)
-            indexed = indexed_rows.get(uid_text)
-            if indexed is not None:
-                item = dict(indexed)
-                if not _header_date_in_bounds(item.get("date"), start, end):
-                    continue
-                item["summary"] = cache.get(item.get("subject") or "", {}).get("summary", "")
-                results.append(item)
-                continue
-            raw_header = headers_by_uid.get(uid_text)
-            if raw_header is None:
-                try:
-                    raw_header = (conn.fetch_headers([uid]) or {}).get(uid)
-                except Exception:
-                    continue
-                if raw_header is None:
-                    continue
-            try:
-                msg = email.message_from_bytes(raw_header)
-
-                subject = _decode_header(msg.get("Subject", "(no subject)"))
-                sender = _decode_header(msg.get("From", "unknown"))
-                date_str = msg.get("Date", "")
-                message_id = msg.get("Message-ID", "")
-
-                if not _header_date_in_bounds(date_str, start, end):
-                    continue
-
-                # Parse sender name
-                sender_name, sender_addr = email.utils.parseaddr(sender)
-                sender_display = sender_name or sender_addr
-
-                # Check cache for summary
-                cached = cache.get(subject, {})
-                summary = cached.get("summary", "")
-
-                results.append({
-                    "uid": uid_text,
-                    "message_id": message_id,
-                    "subject": subject,
-                    "from": sender_display,
-                    "from_address": sender_addr,
-                    "date": date_str,
-                    "summary": summary,
-                })
-            except Exception:
-                continue
-
-        return results
-    finally:
-        if conn:
-            try: conn.logout()
-            except Exception: pass
-
-
-def _result_sort_time(result: dict) -> datetime:
-    try:
-        parsed = email.utils.parsedate_to_datetime(result.get("date") or "")
-        if parsed:
-            if parsed.tzinfo:
-                parsed = parsed.astimezone().replace(tzinfo=None)
-            return parsed
-    except Exception:
-        pass
-    return datetime.min
-
-
-def _list_emails_across_accounts(folder="INBOX", max_results=_DEFAULT_MAX_RESULTS,
-                                 unresponded_only=False, unread_only=False,
-                                 date_from=None, date_to=None):
-    fixture = _fixture_list_emails(
-        folder,
-        max_results,
-        unresponded_only,
-        unread_only,
-        None,
-        date_from=date_from,
-        date_to=date_to,
-    )
-    if fixture is not None:
-        for item in fixture:
-            item["_account"] = item.get("account") or "Primary Inbox"
-            item["_account_email"] = item.get("account_email") or _current_owner()
-            item["_account_id"] = item.get("account_id") or "primary-inbox"
-        return fixture, []
-    rows = _list_accounts_raw()
-    combined = []
-    errors = []
-    owner = _current_owner()
-    cache_key = (
-        owner,
-        str(folder or "INBOX"),
-        int(max_results or _DEFAULT_MAX_RESULTS),
-        bool(unresponded_only),
-        bool(unread_only),
-        str(date_from or ""),
-        str(date_to or ""),
-        tuple(str(row.get("id") or row.get("name") or row.get("imap_user") or "") for row in rows),
-    )
-    epoch = _EMAIL_LIST_EPOCH[0]
-    cached = _EMAIL_LIST_CACHE.get(cache_key)
-    now = time.monotonic()
-    if cached and now - float(cached.get("created") or 0) <= _EMAIL_LIST_CACHE_TTL_SECONDS:
-        return [dict(item) for item in cached.get("results") or []], list(cached.get("errors") or [])
-
-    indexed = _indexed_latest_emails(
-        folder=folder,
-        max_results=max_results,
-        unresponded_only=unresponded_only,
-        unread_only=unread_only,
-        date_from=date_from,
-        date_to=date_to,
-    )
-    if indexed is not None:
-        _keep_email_list(cache_key, epoch, indexed, [])
-        return indexed, []
-
-    def _list_one_account(row: dict) -> tuple[list[dict], str | None]:
-        account_selector = row.get("id") or row.get("name") or row.get("imap_user")
-        account_name = row.get("name") or row.get("imap_user") or row.get("id") or "unknown"
-        account_email = row.get("imap_user") or row.get("from_address") or ""
-        owner_token = _CURRENT_OWNER.set(owner or None)
-        try:
-            with _mail.one_of_many(owner, account_selector, _list_accounts_raw):
-                account_results = _list_emails(
-                    folder=folder,
-                    max_results=max_results,
-                    unresponded_only=unresponded_only,
-                    unread_only=unread_only,
-                    account=account_selector,
-                    date_from=date_from,
-                    date_to=date_to,
-                )
-            for item in account_results:
-                item["_account"] = account_name
-                item["_account_email"] = account_email
-                item["_account_id"] = row.get("id")
-            return account_results, None
-        except Exception as exc:
-            return [], f"{account_name} ({account_email}): {exc}"
-        finally:
-            _CURRENT_OWNER.reset(owner_token)
-
-    if len(rows) <= 1:
-        for row in rows:
-            account_results, error = _list_one_account(row)
-            combined.extend(account_results)
-            if error:
-                errors.append(error)
-    else:
-        from concurrent.futures import ThreadPoolExecutor, as_completed
-
-        with ThreadPoolExecutor(max_workers=min(len(rows), _ACCOUNT_LIST_MAX_WORKERS)) as executor:
-            futures = [executor.submit(copy_context().run, _list_one_account, row) for row in rows]
-            for future in as_completed(futures):
-                account_results, error = future.result()
-                combined.extend(account_results)
-                if error:
-                    errors.append(error)
-    combined.sort(key=_result_sort_time, reverse=True)
-    results = combined[:max_results]
-    _keep_email_list(cache_key, epoch, results, errors)
-    return results, errors
-
-
-def _email_search_terms(query: str) -> list[str]:
-    q = (query or "").strip()
-    if not q:
-        return []
-    parts: list[str] = []
-    consumed: list[tuple[int, int]] = []
-    for match in re.finditer(r'"([^"]{1,120})"', q):
-        phrase = match.group(1).strip()
-        if phrase:
-            parts.append(phrase)
-        consumed.append((match.start(), match.end()))
-    remainder = q
-    for start, end in reversed(consumed):
-        remainder = remainder[:start] + " " + remainder[end:]
-    parts.extend(re.findall(r"[^\s,;]+", remainder))
-    out: list[str] = []
-    seen: set[str] = set()
-    for part in parts:
-        part = part.strip().strip('"').strip()
-        if len(part) < _SEARCH_TERM_MIN_CHARS:
-            continue
-        key = part.lower()
-        if key in seen:
-            continue
-        seen.add(key)
-        out.append(part)
-        if len(out) >= _SEARCH_MAX_TERMS:
-            break
-    return out
-
-
-def _account_key(account: str | None, owner: str = "") -> str:
-    if account:
-        try:
-            return str(_load_config(account).get("account_id") or account).strip() or "default"
-        except Exception:
-            return str(account).strip() or "default"
-    return "default"
-
-
-def _index_account_keys(account: str | None) -> list[str]:
-    """Every key the index may hold this account's rows under: its id, and
-    "default" for rows the web app stored without naming the default account."""
-    default_id = str(_load_config(None).get("account_id") or "default")
-    key = _account_key(account) if account else default_id
-    return [key, "default"] if key == default_id and key != "default" else [key]
-
-
-def _email_index_change(account: str | None, folder: str, uids, apply) -> None:
-    """Run ``apply(conn, where, params)`` on the index rows of ``uids``. The
-    mail server has already made the change, so a failure here is logged and
-    not raised."""
-    values = [str(uid).strip() for uid in (uids or []) if str(uid).strip()]
-    if not values or not Path(SCHEDULED_EMAILS_DB).exists():
-        return
-    folder = str(folder or "INBOX")
-    if folder.upper() == "INBOX":  # the one name IMAP matches in any case
-        folder = "INBOX"
-    try:
-        keys = _index_account_keys(account)
-        conn = sqlite3.connect(str(SCHEDULED_EMAILS_DB))
-        try:
-            for uid in values:
-                where = (
-                    "owner=? AND folder=? AND uid=? AND account_key IN ("
-                    + ",".join("?" for _ in keys) + ")"
-                )
-                # Rows of a single-user install have an empty owner.
-                apply(conn, where, [_current_owner() or "", folder, uid, *keys])
-            conn.commit()
-        finally:
-            conn.close()
+        note(_current_owner(), _account_id(account), folder, uids, *change)
     except Exception as exc:
-        logger.warning("email MCP: mail index not updated (%s)", type(exc).__name__)
-
-
-def _email_index_delete_uids(account: str | None, folder: str, uids) -> None:
-    """Remove moved or deleted messages from the UI-maintained index."""
-    _email_index_change(account, folder, uids, lambda conn, where, params: conn.execute(
-        f"DELETE FROM email_message_index WHERE {where}", params))
-
-
-def _email_index_set_flag(account: str | None, folder: str, uids, flag: str, add: bool) -> None:
-    """Record a flag change in the UI-maintained index."""
-    def apply(conn, where, params):
-        rows = conn.execute(
-            f"SELECT account_key, flags FROM email_message_index WHERE {where}", params).fetchall()
-        for account_key, flags in rows:
-            parts = set(str(flags or "").split())
-            (parts.add if add else parts.discard)(flag)
-            conn.execute(
-                "UPDATE email_message_index SET flags=?, updated_at=? "
-                "WHERE owner=? AND folder=? AND uid=? AND account_key=?",
-                [" ".join(sorted(parts)), datetime.utcnow().isoformat() + "Z", *params[:3], account_key],
-            )
-
-    _email_index_change(account, folder, uids, apply)
+        logger.warning("email MCP: saved mail rows not updated (%s)", type(exc).__name__)
 
 
 def _search_date_bounds(date_from=None, date_to=None):
@@ -1928,286 +1373,216 @@ def _search_date_bounds(date_from=None, date_to=None):
     return tuple(bounds)
 
 
-def _imap_sent_date_criteria(start, end):
-    """Conservative header-date search; exact instant filtering follows FETCH."""
-    criteria = ""
-    # SENT* keys ignore time and timezone. Padding avoids excluding a header
-    # whose local calendar date differs from the UTC date at a boundary.
-    for boundary, key, padding in ((start, "SENTSINCE", -1), (end, "SENTBEFORE", 2)):
-        if boundary is not None:
-            try:
-                day = boundary + timedelta(days=padding)
-            except OverflowError:
-                continue  # Extreme dates still receive exact filtering locally.
-            month = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()[day.month - 1]
-            criteria += f' {key} {day.day:02d}-{month}-{day.year:04d}'
-    return criteria
+def _one_line(text: str) -> str:
+    """Text a sender chose, which must not add lines of its own to an answer."""
+    return " ".join(text.split())
 
 
-def _indexed_search_emails(query, folders=None, max_results=_DEFAULT_MAX_RESULTS, account=None,
-                           date_from=None, date_to=None) -> list[dict] | None:
-    """Search the UI-maintained email header index before falling back to IMAP."""
-    terms = _email_search_terms(str(query or ""))
-    if not terms:
-        return []
-    db_path = Path(SCHEDULED_EMAILS_DB)
-    if not db_path.exists():
-        return None
-
-    owner = _current_owner()
-    max_results = max(1, min(int(max_results or _DEFAULT_MAX_RESULTS), _SEARCH_MAX_RESULTS_CAP))
-    visible_rows = _list_accounts_raw()
-    account_labels = {
-        str(row.get("id") or ""): (
-            row.get("name") or row.get("imap_user") or row.get("from_address") or row.get("id") or ""
-        )
-        for row in visible_rows
+def _message_result(message: contract.Message, accounts: dict, summaries: dict, saved_accounts: set) -> dict:
+    """A message as the list and search tools write it out."""
+    row = accounts.get(message.account_id) or {}
+    return {
+        "uid": message.uid,
+        "message_id": message.message_id,
+        "subject": _one_line(message.subject),
+        "from": _one_line(message.from_name or message.from_address) or "unknown",
+        "from_address": _one_line(message.from_address),
+        "to": _one_line(message.to),
+        "date": message.date_display or message.date,
+        "summary": summaries.get(message.subject, {}).get("summary", ""),
+        "attachments": [{"filename": _one_line(name)} for name in message.attachment_names],
+        "_folder": message.folder,
+        "_account": row.get("name") or row.get("imap_user") or "",
+        "_account_email": row.get("imap_user") or row.get("from_address") or "",
+        "_source": "index" if message.account_id in saved_accounts else "",
     }
-    account_emails = {
-        str(row.get("id") or ""): (row.get("imap_user") or row.get("from_address") or "")
-        for row in visible_rows
-    }
-    if account:
-        account_keys = [_account_key(account, owner)]
+
+
+def _age_words(answer: contract.MessageList) -> str:
+    seconds = answer.age_seconds()
+    if seconds is None:
+        return "an unknown time ago"
+    for size, unit in ((86400, "day"), (3600, "hour"), (60, "minute")):
+        if seconds >= size:
+            count = int(seconds // size)
+            return f"{count} {unit}{'' if count == 1 else 's'} ago"
+    return "less than a minute ago"
+
+
+def _account_label(problem: contract.AccountProblem, accounts: dict) -> str:
+    row = accounts.get(problem.account_id) or {}
+    address = row.get("imap_user") or row.get("from_address") or ""
+    name = problem.account_name or row.get("name") or "The default account"
+    return f"{name} ({address})" if address else name
+
+
+def _answer_notes(answer: contract.MessageList, accounts: dict) -> list[str]:
+    """What has to be known before the rows can be trusted: which accounts
+    could not be asked, and how old their saved rows are. The list renderer in
+    src/agent_loop.py repeats the saved-mail notes to the user."""
+    notes = [
+        f"[SAVED EMAIL: {_account_label(problem, accounts)} could not be reached ({problem.message}). Its emails "
+        f"below are a saved copy, last checked {_age_words(replace(answer, updated_at=problem.saved_at))}, "
+        "so newer mail may be missing.]\n"
+        for problem in answer.problems if problem.saved_at
+    ]
+    if answer.provider_found_nothing:
+        notes.append(
+            "[SAVED EMAIL: The mail server found nothing. The emails below are from a saved copy, last checked "
+            f"{_age_words(answer)}, and may have been moved or deleted since.]\n")
+    errors = [f"{_account_label(problem, accounts)}: {problem.message}"
+              for problem in answer.problems if not problem.saved_at]
+    if errors:
+        notes.append("[EMAIL ACCOUNT ERRORS: " + "; ".join(errors) + "]\n")
+    return notes
+
+
+async def _find_messages(caller: Caller, account: str | None, accounts: list[dict], every_account, one_account,
+                         request) -> tuple[list[dict], list[str]]:
+    """The rows and the notes for ``request``, from the account the model
+    named or else from all of them."""
+    if len(accounts) >= 2 and not account:
+        answer = await every_account(caller, request)
     else:
-        account_keys = [
-            str(row.get("id") or row.get("name") or row.get("imap_user") or "").strip()
-            for row in visible_rows
-            if str(row.get("id") or row.get("name") or row.get("imap_user") or "").strip()
-        ]
-        if not account_keys:
-            account_keys = [_account_key(None, owner)]
-
-    params: list[Any] = [owner or "", *account_keys]
-    account_clause = "account_key IN (" + ",".join("?" for _ in account_keys) + ")"
-    folder_values = [str(folder or "").strip() for folder in (folders or []) if str(folder or "").strip()]
-    folder_clause = ""
-    if folder_values:
-        folder_clause = "AND folder IN (" + ",".join("?" for _ in folder_values) + ")"
-        params.extend(folder_values)
-    date_clause = ""
-    start, end = _search_date_bounds(date_from, date_to)
-    if start is not None:
-        date_clause += " AND date_epoch >= ?"
-        params.append(start.timestamp())
-    if end is not None:
-        date_clause += " AND date_epoch < ?"
-        params.append(end.timestamp())
-
-    try:
-        conn = sqlite3.connect(str(db_path))
-        try:
-            columns = {
-                str(row[1]) for row in conn.execute("PRAGMA table_info(email_message_index)").fetchall()
-            }
-            searchable = [
-                column for column in (
-                    "subject", "from_name", "from_address", "to_text", "cc_text",
-                    "attachment_names",
-                ) if column in columns
-            ]
-            if not searchable:
-                return None
-            term_clauses = []
-            query_params = list(params)
-            for term in terms:
-                like = "%" + term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
-                term_clauses.append("(" + " OR ".join(
-                    f"{column} LIKE ? ESCAPE '\\'" for column in searchable
-                ) + ")")
-                query_params.extend([like] * len(searchable))
-            rows = conn.execute(
-                f"""
-                SELECT account_key, folder, uid, message_id, subject, from_name,
-                       from_address, to_text, cc_text, date_iso, date_display,
-                       date_epoch
-                FROM email_message_index
-                WHERE owner=? AND {account_clause} {folder_clause} {date_clause}
-                  AND {' AND '.join(term_clauses)}
-                ORDER BY date_epoch DESC
-                LIMIT ?
-                """,
-                [*query_params, max_results],
-            ).fetchall()
-        finally:
-            conn.close()
-    except sqlite3.OperationalError:
-        return None
-    except Exception:
-        return None
-
-    out: list[dict] = []
-    seen: set[tuple[str, str]] = set()
-    cache = _get_cached_summaries()
-    for row in rows:
-        (
-            account_key,
-            folder,
-            uid,
-            message_id,
-            subject,
-            from_name,
-            from_address,
-            to_text,
-            cc_text,
-            date_iso,
-            date_display,
-            _date_epoch,
-        ) = row
-        key = (str(account_key or ""), str(message_id or uid or ""))
-        if key in seen:
-            continue
-        seen.add(key)
-        subject = subject or "(no subject)"
-        cached = cache.get(subject, {})
-        out.append({
-            "uid": str(uid or ""),
-            "message_id": message_id or "",
-            "subject": subject,
-            "from": from_name or from_address or "",
-            "from_address": from_address or "",
-            "to": to_text or "",
-            "cc": cc_text or "",
-            "date": date_display or date_iso or "",
-            "_folder": folder or "INBOX",
-            "_account": account_labels.get(str(account_key or ""), str(account_key or "")),
-            "_account_email": account_emails.get(str(account_key or ""), ""),
-            "summary": cached.get("summary", ""),
-            "_source": "index",
-        })
-    return out
+        answer = await one_account(caller, request, await run_mail(_account_id, account))
+    by_id = {str(row.get("id") or ""): row for row in accounts}
+    if answer.source == contract.FROM_SAVED:
+        saved_accounts = {message.account_id for message in answer.messages}
+    else:
+        saved_accounts = {problem.account_id for problem in answer.problems if problem.saved_at}
+    summaries = await run_mail(_get_cached_summaries) if answer.messages else {}
+    return ([_message_result(message, by_id, summaries, saved_accounts) for message in answer.messages],
+            _answer_notes(answer, by_id))
 
 
-_MCP_IMAP_SEARCH_KEYS = (
-    "FROM", "SUBJECT", "TEXT", "HEADER Content-Disposition", "HEADER Content-Type",
-)
+# (unread only, without a reply only) -> the list filter
+_LIST_FILTERS = {(False, False): "all", (True, False): "unread", (False, True): "undone", (True, True): "unanswered"}
 
 
-def _search_emails(query, folders=None, max_results=_DEFAULT_MAX_RESULTS, account=None,
-                   date_from=None, date_to=None):
-    """IMAP-search emails by free-text query. Every word (or "quoted phrase")
-    must match FROM, SUBJECT, body TEXT or an attachment name. Walks multiple
-    folders so older threads outside INBOX (sent, archived) are still
-    findable; a message found in several folders is returned once. Returns
-    the same shape as _list_emails plus an `_folder` tag."""
-    if not query or not str(query).strip():
+async def _list_tool(caller: Caller, arguments: dict) -> list[TextContent]:
+    # Reject invalid ranges once, before anything is looked up; they are
+    # argument errors, not an empty inbox or an account that is down.
+    start, end = _search_date_bounds(arguments.get("date_from"), arguments.get("date_to"))
+    account = arguments.get("account")
+    folder = str(arguments.get("folder") or "INBOX")
+    max_results = max(1, int(arguments.get("max_results", arguments.get("limit")) or _DEFAULT_MAX_RESULTS))
+    unread_only, unresponded_only = bool(arguments.get("unread_only")), bool(arguments.get("unresponded_only"))
+    accounts = await run_mail(_fixture_account_rows if _fixture_email_enabled() else _list_accounts_raw)
+    notes: list[str] = []
+    results = await run_mail(
+        _fixture_list_emails, folder, max_results, unresponded_only, unread_only, account,
+        date_from=arguments.get("date_from"), date_to=arguments.get("date_to"))
+    if results is not None:
+        chosen = _chosen_account(accounts, account)
+        for item in results:
+            item["_account"] = item.get("account") or chosen.get("name") or "Primary Inbox"
+            item["_account_email"] = item.get("account_email") or chosen.get("imap_user") or _current_owner()
+    else:
+        results, notes = await _find_messages(
+            caller, account, accounts, _mail.list_every_account, _mail.list_messages, contract.ListRequest(
+                folder=folder, filter=_LIST_FILTERS[unread_only, unresponded_only], limit=max_results,
+                sent_from=start, sent_before=end))
+    header_lines = [*await run_mail(_account_context, accounts, account), *notes]
+    if not results:
+        return [TextContent(type="text", text="\n".join([*header_lines, "No unread/unresponded emails found."]))]
+
+    lines = header_lines + [f"Found {len(results)} email(s):\n"]
+    for i, em in enumerate(results, 1):
+        line = f"{i}. **{em['subject']}**\n   From: {em['from']} ({em['from_address']})\n   Date: {em['date']}\n   UID: {em['uid']}"
+        lines.append("\n".join([line, *_result_details(em)]))
+    return [TextContent(type="text", text="\n\n".join(lines))]
+
+
+def _chosen_account(accounts: list[dict], account: str | None) -> dict:
+    wanted = str(account or "").strip().lower()
+    return next((row for row in accounts if wanted in {
+        str(row.get(field) or "").strip().lower() for field in ("id", "name", "imap_user")}), {})
+
+
+def _account_context(accounts: list[dict], account: str | None) -> list[str]:
+    """Which accounts a list is from and which others exist, so that a model
+    does not have to ask the user which of two inboxes was meant."""
+    if len(accounts) < 2:
         return []
-    start, end = _search_date_bounds(date_from, date_to)
-    max_results = max(1, min(int(max_results or _DEFAULT_MAX_RESULTS), _SEARCH_MAX_RESULTS_CAP))
-    fixture = _fixture_search_emails(
-        query,
-        folders=folders,
-        max_results=max_results,
-        account=account,
-        date_from=date_from,
-        date_to=date_to,
-    )
-    if fixture is not None:
-        return fixture
-    indexed = _indexed_search_emails(query, folders=folders, max_results=max_results,
-                                     account=account, date_from=date_from, date_to=date_to)
-    if indexed:
-        return indexed
-    date_criteria = _imap_sent_date_criteria(start, end)
+    if not account:
+        names = [f"{a.get('name') or a.get('imap_user')} <{a.get('imap_user') or a.get('from_address') or '?'}>"
+                 for a in accounts]
+        return [
+            f"[EMAIL ACCOUNT CONTEXT: No `account` was provided, so this result is merged across configured accounts: "
+            f"{', '.join(names)}. Each row includes its source account.]\n"
+        ]
+    if _fixture_email_enabled():
+        active = _chosen_account(accounts, account)
+        active_id = active.get("account_id")
+    else:
+        active = _load_config(account)
+        active_id = active.get("account_id")
+    others = [f"{a['name']} <{a.get('imap_user') or a.get('from_address') or '?'}>"
+              for a in accounts if a["id"] != active_id]
+    return [
+        f"[EMAIL ACCOUNT CONTEXT: This result is ONLY from account "
+        f"`{active.get('name') or active.get('account_name') or 'default'}` ({active.get('imap_user') or ''}). "
+        f"Other configured accounts: {', '.join(others)}. "
+        f"If the user asks for Gmail/another inbox, call list_emails again with `account` set to that account name or email.]\n"
+    ]
 
-    # One line: a line break inside a quoted phrase would end the IMAP command.
-    query = " ".join(str(query).split())
-    terms = _email_search_terms(query) or [query]
 
-    def _term_criteria(term):
-        q = _email_imap_search.quote(term)
-        # MIME filenames live in Content-Disposition or Content-Type parameters.
-        # Several providers omit those part headers from TEXT searches, so include
-        # both explicitly. IMAP OR is binary, hence the nested expression.
-        return (
-            f"(OR (OR (OR FROM {q} SUBJECT {q}) TEXT {q}) "
-            f"(OR HEADER Content-Disposition {q} HEADER Content-Type {q}))"
-        )
+def _result_details(em: dict) -> list[str]:
+    lines = []
+    if em.get("_account"):
+        address = f" <{em['_account_email']}>" if em.get("_account_email") else ""
+        lines.append(f"   Account: {em['_account']}{address}")
+    if em.get("_source") == "index":
+        lines.append("   Source: cached index")
+    if em.get("summary"):
+        lines.append("   Summary: " + re.sub(r"\s+", " ", str(em["summary"])).strip())
+    if em.get("attachments"):
+        names = ", ".join(str(a.get("filename") or f"attachment-{a.get('index')}") for a in em["attachments"])
+        lines.append(f"   Attachments: {names}")
+    return lines
 
-    def _ascii_search_cmd(terms):
-        return " ".join(_term_criteria(term) for term in terms) + date_criteria
 
-    cache = _get_cached_summaries()
-    out = []
-    opened = 0
-    seen_message_ids = set()
-    conn = _imap_connect(account)
+async def _search_tool(caller: Caller, arguments: dict) -> list[TextContent]:
+    query = str(arguments.get("query") or "")
+    folders = arguments.get("folders") or None
+    # The compact native schema exposes one folder; MCP also supports a list.
+    if folders is None and arguments.get("folder"):
+        folders = [arguments["folder"]]
+    account = arguments.get("account")
+    notes: list[str] = []
     try:
-        requested = list(folders or [])
-        folders = [
-            _resolve_folder(conn, folder, _folder_role_from_name(folder)) for folder in requested
-        ] if requested else _default_search_folders(conn)
-        folders = list(dict.fromkeys(folders))
-        for folder in folders:
-            try:
-                if conn.try_select(folder, readonly=True) is None:
-                    continue
-                opened += 1
-                # Non-ASCII queries go as UTF-8 literals (Gmail: X-GM-RAW).
-                found = conn.search_terms(
-                    terms,
-                    keys=_MCP_IMAP_SEARCH_KEYS,
-                    ascii_criteria=_ascii_search_cmd,
-                    extra_criteria=date_criteria.split(),
-                    gmail_raw=query,
-                )
-                if not found:
-                    continue
-                uid_list = list(reversed(found))
-                folder_matches = 0
-                for uid in uid_list:
-                    try:
-                        raw_header = (conn.fetch_headers([uid]) or {}).get(uid)
-                        if raw_header is None:
-                            continue
-                        msg = email.message_from_bytes(raw_header)
-                        subject = _decode_header(msg.get("Subject", "(no subject)"))
-                        sender = _decode_header(msg.get("From", "unknown"))
-                        date_str = msg.get("Date", "")
-                        if start is not None or end is not None:
-                            # Unknown dates cannot establish range membership.
-                            sent = email.utils.parsedate_to_datetime(date_str)
-                            if sent is None:
-                                continue
-                            if sent.tzinfo is None:
-                                sent = sent.replace(tzinfo=timezone.utc)
-                            if (start is not None and sent < start) or (end is not None and sent >= end):
-                                continue
-                        message_id = msg.get("Message-ID", "")
-                        if message_id and message_id in seen_message_ids:
-                            continue
-                        seen_message_ids.add(message_id)
-                        to_str = _decode_header(msg.get("To", ""))
-                        cc_str = _decode_header(msg.get("Cc", ""))
-                        sender_name, sender_addr = email.utils.parseaddr(sender)
-                        sender_display = sender_name or sender_addr
-                        cached = cache.get(subject, {})
-                        out.append({
-                            "uid": str(uid),
-                            "message_id": message_id,
-                            "subject": subject,
-                            "from": sender_display,
-                            "from_address": sender_addr,
-                            "to": to_str,
-                            "cc": cc_str,
-                            "date": date_str,
-                            "_folder": folder,
-                            "summary": cached.get("summary", ""),
-                        })
-                        folder_matches += 1
-                        if folder_matches >= max_results:
-                            break
-                    except Exception:
-                        continue
-            except Exception:
-                continue
-        if requested and not opened:
-            raise ValueError(f"Folder not found: {', '.join(map(str, requested))}")
-    finally:
-        try: conn.logout()
-        except Exception: pass
-    # Cap total across folders.
-    return out[: max_results * len(folders)]
+        start, end = _search_date_bounds(arguments.get("date_from"), arguments.get("date_to"))
+        limit = int(arguments.get("max_results") or _DEFAULT_MAX_RESULTS)
+        limit = max(1, min(limit, _SEARCH_MAX_RESULTS_CAP))
+        hits = [] if not query.strip() else await run_mail(
+            _fixture_search_emails, query, folders=folders, max_results=limit, account=account,
+            date_from=arguments.get("date_from"), date_to=arguments.get("date_to"))
+        if hits is None:
+            accounts = await run_mail(_list_accounts_raw)
+            hits, notes = await _find_messages(
+                caller, account, accounts, _mail.search_every_account, _mail.search_messages,
+                contract.SearchRequest(query=query, folders=tuple(map(str, folders or ())), limit=limit,
+                                       sent_from=start, sent_before=end))
+    except Exception as e:
+        # Text-only MCP results use the explicit Error: prefix
+        # so the host normalizes this to exit_code=1 instead of
+        # treating an outage as successful search evidence.
+        return [TextContent(type="text", text=f"Error: Search failed: {e}")]
+    if not hits:
+        return [TextContent(type="text", text="\n".join([*notes, f'No emails matched "{query}".']))]
+    lines = [*notes, f'Found {len(hits)} email(s) matching "{query}":\n']
+    for i, em in enumerate(hits, 1):
+        lines.append(
+            f"{i}. **{em['subject']}**\n"
+            f"   From: {em['from']} ({em['from_address']})\n"
+            f"   Date: {em['date']}\n"
+            f"   Folder: {em.get('_folder', 'INBOX')}\n"
+            f"   UID: {em['uid']}"
+        )
+        if em.get("to"):
+            lines.append(f"   To: {em['to']}")
+        lines.extend(_result_details(em))
+    return [TextContent(type="text", text="\n".join(lines))]
 
 
 def _list_attachments_from_msg(msg):
@@ -3004,7 +2379,7 @@ def _set_flag(uid, folder, flag, add=True, account=None):
         try: conn.logout()
         except Exception: pass
     if changed:
-        _email_index_set_flag(account, folder, [uid], flag, add)
+        _note_change(_mail.note_flag, account, folder, [uid], flag, add)
     return changed
 
 
@@ -3049,9 +2424,9 @@ def _bulk_set_flag(uids, folder, flag, add=True, account=None):
         try: conn.logout()
         except Exception: pass
     if add and flag == "\\Deleted":
-        _email_index_delete_uids(account, folder, touched)
+        _note_change(_mail.note_removed, account, folder, touched)
     else:
-        _email_index_set_flag(account, folder, touched, flag, add)
+        _note_change(_mail.note_flag, account, folder, touched, flag, add)
     return len(touched)
 
 
@@ -3111,7 +2486,7 @@ def _bulk_move(uids, source_folder, dest_folder, account=None, role: str = ""):
         conn.select(source_folder)
         moved_uids = {str(uid) for uid in existing_uids - (conn.existing_uids(uids) or set())}
         moved = len(moved_uids)
-        _email_index_delete_uids(account, source_folder, moved_uids)
+        _note_change(_mail.note_removed, account, source_folder, moved_uids)
     finally:
         try: conn.logout()
         except Exception: pass
@@ -3160,7 +2535,7 @@ def _move_message(uid, source_folder, dest_folder, account=None, role: str = "")
         try: conn.logout()
         except Exception: pass
     if moved:
-        _email_index_delete_uids(account, source_folder, [uid])
+        _note_change(_mail.note_removed, account, source_folder, [uid])
     return moved
 
 
@@ -3257,10 +2632,14 @@ def _block_sender(sender=None, uids=None, folder="INBOX", account=None, reason="
             if not candidate_uids:
                 for addr in senders:
                     try:
-                        hits = _search_emails(addr, folders=[folder], max_results=_BLOCK_SENDER_SEARCH_MAX_RESULTS, account=account)
+                        found = _mail.list_now(
+                            agent_caller(_current_owner(), "block_sender"),
+                            contract.ListRequest(folder=folder, sender=addr, limit=_BLOCK_SENDER_SEARCH_MAX_RESULTS),
+                            _account_id(account)).messages
                     except Exception:
-                        hits = []
-                    candidate_uids.extend(str(hit.get("uid")) for hit in hits if hit.get("uid"))
+                        found = ()
+                    # FROM also matches part of an address or a name.
+                    candidate_uids.extend(m.uid for m in found if _normalize_email_address(m.from_address) == addr)
             seen = set()
             candidate_uids = [uid for uid in candidate_uids if not (uid in seen or seen.add(uid))]
             if candidate_uids:
@@ -3805,8 +3184,12 @@ _CHANGING_TOOLS = frozenset({
 })
 
 
+# Tools that ask the mail interface, which does the waiting itself.
+_FINDING_TOOLS = {"list_emails": _list_tool, "search_emails": _search_tool}
+
+
 # Tools that go through all of the user's mailboxes when no account is named.
-_TOOLS_ACROSS_ACCOUNTS = frozenset({"list_emails", "read_email"})
+_TOOLS_ACROSS_ACCOUNTS = frozenset({"read_email"})
 
 
 @server.call_tool()
@@ -3827,6 +3210,10 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
     try:
         if name == "ai_draft_email_reply":
             return await _ai_draft_tool(arguments)
+        if name in _FINDING_TOOLS:
+            if await run_mail(_mcp_owner_required):
+                return [TextContent(type="text", text=_OWNER_SCOPE_ERROR)]
+            return await _FINDING_TOOLS[name](replace(caller, user=_current_owner()), arguments)
         if name == "list_email_accounts":
             return await run_mail(_run_tool, name, arguments)  # asks no mail server
         if name in _TOOLS_ACROSS_ACCOUNTS and not arguments.get("account"):
@@ -3913,119 +3300,7 @@ def _run_tool(name: str, arguments: dict) -> list[TextContent]:
 
         acct = arguments.get("account")  # consumed by all email ops
 
-        if name == "list_emails":
-            # Reject invalid ranges once, before fixture/cache/account dispatch;
-            # they are argument errors, not an empty inbox or per-account outage.
-            _search_date_bounds(arguments.get("date_from"), arguments.get("date_to"))
-            max_results = arguments.get("max_results", arguments.get("limit", _DEFAULT_MAX_RESULTS))
-            unresponded_only = arguments.get("unresponded_only", False)
-            unread_only = arguments.get("unread_only", False)
-            # Build a header note so the LLM always knows which account was hit
-            # AND what other accounts exist. Prevents "I can see emails" →
-            # user: "I have 2 inboxes" → "which one?" loop.
-            all_accounts = _fixture_account_rows() if _fixture_email_enabled() else _list_accounts_raw()
-            header_lines = []
-            errors = []
-            if len(all_accounts) >= 2 and not acct:
-                results, errors = _list_emails_across_accounts(
-                    folder=arguments.get("folder", "INBOX"),
-                    max_results=max_results,
-                    unresponded_only=unresponded_only,
-                    unread_only=unread_only,
-                    date_from=arguments.get("date_from"),
-                    date_to=arguments.get("date_to"),
-                )
-                account_names = [
-                    f"{a.get('name') or a.get('imap_user')} <{a.get('imap_user') or a.get('from_address') or '?'}>"
-                    for a in all_accounts
-                ]
-                header_lines.append(
-                    f"[EMAIL ACCOUNT CONTEXT: No `account` was provided, so this result is merged across configured accounts: "
-                    f"{', '.join(account_names)}. Each row includes its source account.]\n"
-                )
-            else:
-                results = _list_emails(
-                    folder=arguments.get("folder", "INBOX"),
-                    max_results=max_results,
-                    unresponded_only=unresponded_only,
-                    unread_only=unread_only,
-                    account=acct,
-                    date_from=arguments.get("date_from"),
-                    date_to=arguments.get("date_to"),
-                )
-                if _fixture_email_enabled():
-                    active_cfg = next(
-                        (
-                            row for row in _fixture_account_rows()
-                            if str(acct or "").strip().lower() in {
-                                str(row.get("id") or "").strip().lower(),
-                                str(row.get("name") or "").strip().lower(),
-                                str(row.get("imap_user") or "").strip().lower(),
-                            }
-                        ),
-                        {},
-                    )
-                else:
-                    active_cfg = _load_config(acct)
-                if active_cfg.get("name") or active_cfg.get("account_name") or active_cfg.get("imap_user"):
-                    for item in results:
-                        item["_account"] = active_cfg.get("name") or active_cfg.get("account_name") or active_cfg.get("imap_user") or "default"
-                        item["_account_email"] = active_cfg.get("imap_user") or ""
-
-            if len(all_accounts) >= 2 and acct:
-                if _fixture_email_enabled():
-                    active_cfg = next(
-                        (
-                            row for row in _fixture_account_rows()
-                            if str(acct or "").strip().lower() in {
-                                str(row.get("id") or "").strip().lower(),
-                                str(row.get("name") or "").strip().lower(),
-                                str(row.get("imap_user") or "").strip().lower(),
-                            }
-                        ),
-                        {},
-                    )
-                else:
-                    active_cfg = _load_config(acct)
-                active_name = active_cfg.get("name") or active_cfg.get("account_name") or "default"
-                active_email = active_cfg.get("imap_user") or ""
-                other = [
-                    f"{a['name']} <{a.get('imap_user') or a.get('from_address') or '?'}>"
-                    for a in all_accounts
-                    if a['id'] != active_cfg.get("account_id")
-                ]
-                header_lines.append(
-                    f"[EMAIL ACCOUNT CONTEXT: This result is ONLY from account `{active_name}` ({active_email}). "
-                    f"Other configured accounts: {', '.join(other)}. "
-                    f"If the user asks for Gmail/another inbox, call list_emails again with `account` set to that account name or email.]\n"
-                )
-            if errors:
-                header_lines.append("[EMAIL ACCOUNT ERRORS: " + "; ".join(errors) + "]\n")
-
-            if not results:
-                msg = "No unread/unresponded emails found."
-                if header_lines:
-                    msg = "\n".join(header_lines) + msg
-                return [TextContent(type="text", text=msg)]
-
-            lines = header_lines + [f"Found {len(results)} email(s):\n"]
-            for i, em in enumerate(results, 1):
-                line = f"{i}. **{em['subject']}**\n   From: {em['from']} ({em['from_address']})\n   Date: {em['date']}\n   UID: {em['uid']}"
-                if em.get("_account"):
-                    account_label = em.get("_account")
-                    if em.get("_account_email"):
-                        account_label += f" <{em['_account_email']}>"
-                    line += f"\n   Account: {account_label}"
-                if em.get("summary"):
-                    summary = re.sub(r"\s+", " ", str(em["summary"])).strip()
-                    line += f"\n   Summary: {summary}"
-                if em.get("attachments"):
-                    names = ", ".join(str(a.get("filename") or f"attachment-{a.get('index')}") for a in em.get("attachments") or [])
-                    line += f"\n   Attachments: {names}"
-                lines.append(line)
-            return [TextContent(type="text", text="\n\n".join(lines))]
-
-        elif name == "scan_email_unsubscribes":
+        if name == "scan_email_unsubscribes":
             try:
                 result = _scan_unsubscribe_candidates(
                     folder=arguments.get("folder", "INBOX"),
@@ -4153,55 +3428,6 @@ def _run_tool(name: str, arguments: dict) -> list[TextContent]:
             if result.get('content_note'):
                 text += '\n' + result['content_note']
             return [TextContent(type="text", text=text)]
-
-        elif name == "search_emails":
-            q = arguments.get("query", "")
-            folders = arguments.get("folders") or None
-            # The compact native schema exposes one folder; MCP also supports a list.
-            if folders is None and arguments.get("folder"):
-                folders = [arguments["folder"]]
-            max_results = arguments.get("max_results", _DEFAULT_MAX_RESULTS)
-            try:
-                hits = _search_emails(
-                    q,
-                    folders=folders,
-                    max_results=max_results,
-                    account=acct,
-                    date_from=arguments.get("date_from"),
-                    date_to=arguments.get("date_to"),
-                )
-            except Exception as e:
-                # Text-only MCP results use the explicit Error: prefix
-                # so the host normalizes this to exit_code=1 instead of
-                # treating an outage as successful search evidence.
-                return [TextContent(type="text", text=f"Error: Search failed: {e}")]
-            if not hits:
-                return [TextContent(type="text", text=f'No emails matched "{q}".')]
-            lines = [f'Found {len(hits)} email(s) matching "{q}":\n']
-            for i, em in enumerate(hits, 1):
-                lines.append(
-                    f"{i}. **{em['subject']}**\n"
-                    f"   From: {em['from']} ({em['from_address']})\n"
-                    f"   Date: {em['date']}\n"
-                    f"   Folder: {em.get('_folder', 'INBOX')}\n"
-                    f"   UID: {em['uid']}"
-                )
-                if em.get("_account"):
-                    account_label = em.get("_account")
-                    if em.get("_account_email"):
-                        account_label += f" <{em['_account_email']}>"
-                    lines.append(f"   Account: {account_label}")
-                if em.get("_source") == "index":
-                    lines.append("   Source: cached index")
-                if em.get('to'):
-                    lines.append(f"   To: {em['to']}")
-                if em.get('summary'):
-                    summary = re.sub(r"\s+", " ", str(em["summary"])).strip()
-                    lines.append(f"   Summary: {summary}")
-                if em.get("attachments"):
-                    names = ", ".join(str(a.get("filename") or f"attachment-{a.get('index')}") for a in em.get("attachments") or [])
-                    lines.append(f"   Attachments: {names}")
-            return [TextContent(type="text", text="\n".join(lines))]
 
         elif name == "read_email":
             all_accounts = _list_accounts_raw()
@@ -4500,4 +3726,4 @@ def _run_tool(name: str, arguments: dict) -> list[TextContent]:
         # Here, on the thread, so that it also happens when the caller has
         # stopped waiting before the change is made.
         if name in _CHANGING_TOOLS:
-            _note_mail_changed()
+            _mail.forget_lists()

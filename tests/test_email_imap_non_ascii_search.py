@@ -5,9 +5,18 @@ raised ``UnicodeEncodeError`` before reaching the server. These tests drive
 the real ``imaplib`` client against a scripted server and check the bytes it
 sends.
 """
+import asyncio
+from datetime import datetime, timezone
+
 import pytest
 
+from src.email_imap import ImapSession
+from src.mail import interface as mail
+from src.mail.contract import SearchRequest, app_caller
+from src.mail.server import lists
+from src.mail.server.lists import _any_key
 from tests.helpers.fake_imap import fake_imap
+from tests.helpers.mail_accounts import account_row, install
 
 # A tiny mailbox: uid -> searchable text per key.
 MAILBOX = {
@@ -37,115 +46,77 @@ def utf8_server(criteria, literal):
 
 
 def test_plain_imaplib_cannot_send_a_non_ascii_search():
-    from routes.email.email_routes import _email_imap_search_criteria
-
     with fake_imap(utf8_server) as (conn, _):
         with pytest.raises(UnicodeEncodeError):
-            conn.uid("SEARCH", None, _email_imap_search_criteria("Müller"))
+            conn.uid("SEARCH", None, _any_key("Müller"))
 
 
-def _session(conn):
-    """The web routes search through ImapSession (IMAPClient) over the
-    same imaplib connection."""
-    from src.email_imap import ImapSession
+def _search(monkeypatch, tmp_path, conn, query, **request) -> list[str]:
+    """Search INBOX over ``conn``: the UIDs the server found, not the rows."""
+    install(monkeypatch, tmp_path, account_row())
+    monkeypatch.setattr(conn, "logout", lambda: ("BYE", []))
+    monkeypatch.setattr("src.mail.server.connections.open_imap", lambda *_args: ImapSession(conn, timeout=5))
+    monkeypatch.setattr("src.mail.server.connections.as_session", lambda connection, *_args: connection)
+    found = []
 
-    return ImapSession(conn, timeout=5)
+    def rows(_session, _box, _folder, uids, _epoch, **_known):
+        found.extend(uids)
+        return []
+
+    monkeypatch.setattr(lists, "_rows", rows)
+    asyncio.run(mail.search_messages(
+        app_caller("alice"), SearchRequest(query=query, folders=("INBOX",), **request), "acct"))
+    return sorted(found, key=int)
 
 
-def test_web_search_sends_non_ascii_terms_as_utf8_literals():
-    from routes.email.email_routes import _EMAIL_IMAP_SEARCH_KEYS, _email_imap_search
+def _searches(commands):
+    return [(criteria, literal) for criteria, literal in commands if criteria.startswith(b"UID SEARCH")]
 
+
+def test_search_sends_non_ascii_terms_as_utf8_literals(monkeypatch, tmp_path):
     with fake_imap(utf8_server) as (conn, commands):
-        uids = _email_imap_search(_session(conn), "Müller")
-
-    assert uids == ["3", "5"]
-    assert {literal for _, literal in commands} == {"Müller".encode("utf-8")}
-    assert [_key_of(c) for c, _ in commands] == list(_EMAIL_IMAP_SEARCH_KEYS)
+        assert _search(monkeypatch, tmp_path, conn, "Müller") == ["3", "5"]
+    assert {literal for _, literal in _searches(commands)} == {"Müller".encode("utf-8")}
+    assert [_key_of(criteria) for criteria, _ in _searches(commands)] == list(lists._SEARCH_KEYS)
 
 
-def test_web_search_intersects_terms_and_keeps_ascii_terms_inline():
-    from routes.email.email_routes import _email_imap_search
-
+def test_search_intersects_terms_and_keeps_ascii_terms_inline(monkeypatch, tmp_path):
     with fake_imap(utf8_server) as (conn, commands):
-        uids = _email_imap_search(_session(conn), "Müller Grüße report")
-
-    # Every term must match: only uid 5 has Müller, Grüße and "report".
-    # The fake ignores inline criteria, so the ASCII term is checked on the wire.
-    assert uids == ["5"]
-    assert all(b'"report"' in criteria for criteria, _ in commands)
+        # Every term must match: only uid 5 has Müller, Grüße and "report".
+        # The fake ignores inline criteria, so the ASCII term is checked on the wire.
+        assert _search(monkeypatch, tmp_path, conn, "Müller Grüße report") == ["5"]
+    assert all(b'"report"' in criteria for criteria, _ in _searches(commands))
 
 
-def test_ascii_search_is_unchanged():
-    from routes.email.email_routes import _email_imap_search, _email_imap_search_criteria
-
+def test_ascii_search_is_one_command(monkeypatch, tmp_path):
     with fake_imap(lambda c, l: [7]) as (conn, commands):
-        uids = _email_imap_search(_session(conn), "invoice")
-
-    assert uids == ["7"]
-    assert commands == [(b"UID SEARCH " + _email_imap_search_criteria("invoice").encode(), None)]
+        assert _search(monkeypatch, tmp_path, conn, "invoice") == ["7"]
+    assert _searches(commands) == [(f'UID SEARCH ({_any_key("invoice")})'.encode(), None)]
 
 
-def test_badcharset_falls_back_to_us_ascii_criteria():
-    from routes.email.email_routes import _email_imap_search, _email_imap_search_criteria
-
+def test_badcharset_falls_back_to_us_ascii_criteria(monkeypatch, tmp_path):
     def server(criteria, literal):
         if literal is not None:
             return "NO [BADCHARSET (US-ASCII)] charset not supported"
         return [3]
 
     with fake_imap(server) as (conn, commands):
-        uids = _email_imap_search(_session(conn), "Müller")
-
-    assert uids == ["3"]
-    last_criteria, last_literal = commands[-1]
-    assert last_literal is None
-    assert last_criteria == b"UID SEARCH " + _email_imap_search_criteria("Muller").encode()
+        assert _search(monkeypatch, tmp_path, conn, "Müller") == ["3"]
+    assert _searches(commands)[-1] == (f'UID SEARCH ({_any_key("Muller")})'.encode(), None)
 
 
-def test_gmail_uses_one_x_gm_raw_search():
-    from routes.email.email_routes import _email_imap_search
-
+def test_gmail_uses_one_x_gm_raw_search(monkeypatch, tmp_path):
     with fake_imap(lambda c, l: [9, 2], capabilities=("IMAP4rev1", "X-GM-EXT-1")) as (conn, commands):
-        uids = _email_imap_search(_session(conn), "from:Müller Grüße")
-
-    assert uids == ["2", "9"]
-    assert commands == [(b"UID SEARCH CHARSET UTF-8 X-GM-RAW", "from:Müller Grüße".encode("utf-8"))]
-
-
-def _mcp_search(monkeypatch, tmp_path, conn, query, **kwargs):
-    from mcp_servers import email_server as srv
-
-    # Single-user mode with no stored accounts and a throwaway summary cache.
-    monkeypatch.setenv("AUTH_ENABLED", "false")
-    monkeypatch.setenv("EMAIL_CACHE_DB", str(tmp_path / "cache.db"))
-    monkeypatch.setattr(srv, "_read_accounts_from_db", lambda: [])
-    monkeypatch.setattr(srv, "_indexed_search_emails", lambda *a, **k: None)
-    from src.email_imap import ImapSession
-
-    monkeypatch.setattr(srv, "_imap_connect", lambda *a, **k: ImapSession(conn, timeout=5))
-    monkeypatch.setattr(conn, "logout", lambda: ("BYE", []))
-    return srv._search_emails(query, folders=["INBOX"], **kwargs)
+        assert _search(monkeypatch, tmp_path, conn, "from:Müller Grüße") == ["2", "9"]
+    assert _searches(commands) == [
+        (b"UID SEARCH CHARSET UTF-8 X-GM-RAW", "from:Müller Grüße".encode("utf-8"))]
 
 
-def test_mcp_search_sends_utf8_literal_with_date_criteria(monkeypatch, tmp_path):
+def test_non_ascii_search_keeps_the_date_criteria(monkeypatch, tmp_path):
     with fake_imap(lambda c, l: []) as (conn, commands):
-        result = _mcp_search(monkeypatch, tmp_path, conn, "Müller", date_from="2026-01-01")
-
-    assert result == []
-    searches = [(c, l) for c, l in commands if c.startswith(b"UID SEARCH")]
-    assert searches, commands
-    for criteria, literal in searches:
+        start = datetime(2026, 1, 1, tzinfo=timezone.utc)
+        assert _search(monkeypatch, tmp_path, conn, "Müller", sent_from=start) == []
+    assert _searches(commands)
+    for criteria, literal in _searches(commands):
         assert literal == "Müller".encode("utf-8")
-        assert criteria.startswith(b"UID SEARCH CHARSET UTF-8 ")
-        assert b"SINCE" in criteria
-
-
-def test_mcp_search_falls_back_to_folded_ascii(monkeypatch, tmp_path):
-    def server(criteria, literal):
-        return "NO [BADCHARSET (US-ASCII)] no" if literal is not None else []
-
-    with fake_imap(server) as (conn, commands):
-        _mcp_search(monkeypatch, tmp_path, conn, "Müller")
-
-    ascii_searches = [c for c, l in commands if c.startswith(b"UID SEARCH") and l is None]
-    assert ascii_searches and b'FROM "Muller"' in ascii_searches[-1]
+        assert criteria.startswith(b"UID SEARCH CHARSET UTF-8 ") and b"SENTSINCE" in criteria

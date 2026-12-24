@@ -14,7 +14,10 @@ flags, size and header of each message either way.
 
 from imapclient.response_parser import parse_fetch_response
 
-from routes.email_routes import _parse_email_list_record
+from src.mail.server.index import Box
+from src.mail.server.lists import from_fetch
+
+BOX = Box("alice", "acct")
 
 
 def _literal(meta: bytes, body: bytes) -> tuple[bytes, bytes]:
@@ -41,39 +44,38 @@ DOVECOT_RESPONSE = [
 
 def _rows(response):
     parsed = parse_fetch_response(response, uid_is_key=True)
-    return [_parse_email_list_record(uid, data) for uid, data in parsed.items()]
+    return [from_fetch(BOX, "INBOX", uid, data) for uid, data in parsed.items()]
 
 
 def test_gmail_post_literal_flags_attach_to_their_own_message():
     first, second = _rows(GMAIL_RESPONSE)
 
-    assert first["uid"] == "18723"
-    assert first["flags"] == r"\Seen"
-    assert first["is_read"] is True
-    assert first["subject"] == "read one"
+    assert first.uid == "18723"
+    assert first.flags == r"\Seen"
+    assert first.is_read is True
+    assert first.subject == "read one"
 
-    assert second["uid"] == "18724"
-    assert second["flags"] == ""
-    assert second["is_read"] is False
-    assert second["subject"] == "unread one"
+    assert second.uid == "18724"
+    assert second.flags == ""
+    assert second.is_read is False
+    assert second.subject == "unread one"
 
 
 def test_dovecot_pre_literal_flags_unchanged():
     first, second = _rows(DOVECOT_RESPONSE)
 
-    assert first["flags"] == r"\Seen"
-    assert second["flags"] == ""
-    assert second["subject"] == "new"
+    assert first.flags == r"\Seen"
+    assert second.flags == ""
+    assert second.subject == "new"
 
 
 def test_size_and_uid_survive_parsing():
     rows = _rows(GMAIL_RESPONSE)
-    assert [r["size"] for r in rows] == [54308, 124310]
-    assert [r["uid"] for r in rows] == ["18723", "18724"]
+    assert [r.size for r in rows] == [54308, 124310]
+    assert [r.uid for r in rows] == ["18723", "18724"]
 
 
 def test_empty_and_headerless_inputs():
-    assert _parse_email_list_record("1", None) is None
-    assert _parse_email_list_record("1", {}) is None
+    assert from_fetch(BOX, "INBOX", "1", {}) is None
     # FLAGS without a header literal makes no row and must not crash.
-    assert _parse_email_list_record("1", {b"FLAGS": (b"\\Seen",)}) is None
+    assert from_fetch(BOX, "INBOX", "1", {b"FLAGS": (b"\\Seen",)}) is None

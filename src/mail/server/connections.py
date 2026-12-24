@@ -22,7 +22,7 @@ from src import email_imap, mail_workers
 from src.constants import DEFAULT_IMAP_PORT, DEFAULT_SMTP_PORT
 from src.email_limits import SMTP_TIMEOUT_SECONDS, imap_timeout_seconds
 from src.execution.errors import ErrorCode
-from src.mail.contract import coerce_port, mail_error, smtp_security_mode
+from src.mail.contract import SEND_ONLY, coerce_port, mail_error, smtp_security_mode
 from src.mail.server.slots import Slots
 from src.url_safety import OutboundAddressBlocked
 
@@ -85,7 +85,8 @@ def open_imap(config: Mapping, timeout: Optional[float] = None, *, dial: Optiona
     if not config.get("imap_host"):
         # An empty host would silently mean this machine.
         raise mail_error(ErrorCode.INVALID_REQUEST,
-                         f"IMAP is not configured for account {config.get('account_name') or 'default'!r}")
+                         f"IMAP is not configured for account {config.get('account_name') or 'default'!r}",
+                         SEND_ONLY)
     timeout = imap_timeout_seconds() if timeout is None else timeout
     extra = {"implicit_tls": True} if config.get("imap_ssl") else {}
     connection = (dial or dial_imap)(

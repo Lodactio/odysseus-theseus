@@ -159,8 +159,8 @@ def bulk_delete(monkeypatch):
     monkeypatch.setattr(routes, "_start_poller", lambda: None)
     monkeypatch.setattr(routes, "_imap", imap)
     monkeypatch.setattr(routes, "_resolve_mail_folder", lambda *args: "Trash")
-    monkeypatch.setattr(routes, "_email_index_delete", index_delete)
-    monkeypatch.setitem(routes._CACHE_HOOKS, "invalidate_list", invalidate_cache)
+    monkeypatch.setattr("src.mail.interface.note_removed", index_delete)
+    monkeypatch.setattr("src.mail.interface.forget_lists", invalidate_cache)
     app = FastAPI()
 
     @app.middleware("http")
@@ -210,7 +210,7 @@ def test_mixed_batch_only_deletes_messages_copied_to_trash(bulk_delete):
     assert bulk_delete.mailbox.trash == {"101", "103"}
     assert result["deleted_uids"] == ["101", "103"]
     assert result["failed_uids"] == ["102"]
-    assert [call.args[-1] for call in bulk_delete.index_delete.call_args_list] == ["101", "103"]
+    assert [call.args[-1] for call in bulk_delete.index_delete.call_args_list] == [["101"], ["103"]]
 
 
 @pytest.mark.parametrize("expunge_status", ["NO", "BAD", RuntimeError("Disconnected")])
@@ -284,7 +284,7 @@ def test_completed_native_move_is_retained_when_fallback_expunge_fails(bulk_dele
     assert result["failed_uids"] == ["102"]
     assert bulk_delete.mailbox.inbox == {"102", "103"}
     assert bulk_delete.mailbox.trash == {"101", "102"}
-    bulk_delete.index_delete.assert_called_once_with("alice", None, "INBOX", "101")
+    bulk_delete.index_delete.assert_called_once_with("alice", None, "INBOX", ["101"])
 
 
 def test_absent_uid_is_reported_failed_without_deleting_another_message(bulk_delete):
@@ -304,7 +304,7 @@ def test_duplicate_and_invalid_uids_do_not_repeat_mail_operations(bulk_delete):
     assert result["deleted_uids"] == ["101"]
     assert result["failed_uids"] == []
     assert bulk_delete.mailbox.calls.count(("COPY", "101")) == 1
-    bulk_delete.index_delete.assert_called_once_with("alice", None, "INBOX", "101")
+    bulk_delete.index_delete.assert_called_once_with("alice", None, "INBOX", ["101"])
 
 
 def test_bulk_delete_invalidates_source_and_trash_caches(bulk_delete):
@@ -438,7 +438,7 @@ def test_preexisting_deleted_flag_expunged_on_success(bulk_delete):
     assert "101" not in bulk_delete.mailbox.inbox
     assert "101" not in bulk_delete.mailbox.deleted
     assert "101" in bulk_delete.mailbox.trash
-    bulk_delete.index_delete.assert_called_once_with("alice", None, "INBOX", "101")
+    bulk_delete.index_delete.assert_called_once_with("alice", None, "INBOX", ["101"])
 
 
 @pytest.mark.parametrize("status", ["NO", "BAD"])
@@ -512,7 +512,7 @@ def test_disconnect_with_partial_move_success(bulk_delete):
     assert "101" not in bulk_delete.mailbox.inbox
     assert "102" in bulk_delete.mailbox.inbox
     assert ("EXPUNGE", None) not in bulk_delete.mailbox.calls
-    bulk_delete.index_delete.assert_called_once_with("alice", None, "INBOX", "101")
+    bulk_delete.index_delete.assert_called_once_with("alice", None, "INBOX", ["101"])
     bulk_delete.invalidate_cache.assert_any_call(None, "INBOX")
     bulk_delete.invalidate_cache.assert_any_call(None, "Trash")
 

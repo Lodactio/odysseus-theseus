@@ -86,6 +86,11 @@ export const SERVER_SETTING_GROUPS = Object.freeze({
       help: 'How many requests one mail account may have running at once, each with its own connection. Further ones wait without holding up other accounts. Gmail allows 15 connections per account, shared with your phone and other mail apps.',
     }),
     field({
+      key: 'email_list_cache_seconds', label: 'Reuse a mail list for', unit: 'seconds',
+      min: 0, max: 3600, default: 45, zeroMeans: 'Always ask the mail server',
+      help: 'How long opening a folder shows the list fetched last instead of asking the mail server again. The refresh button and the agent always ask it. The environment variable EMAIL_LIST_CACHE_TTL_SECONDS, when set, wins.',
+    }),
+    field({
       key: 'email_thread_max_references', label: 'References read per message',
       min: 1, max: 10000, default: 50,
       help: 'Most References IDs read from one message when grouping mail into conversations. The nearest ancestors are kept. Guards against huge or hostile headers.',

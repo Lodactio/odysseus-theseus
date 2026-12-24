@@ -16,6 +16,8 @@ import tempfile
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 _TMP = Path(tempfile.mkdtemp(prefix="odysseus-imap-leak-fixes-"))
 os.environ.setdefault("DATA_DIR", str(_TMP))
 os.environ.setdefault("DATABASE_URL", f"sqlite:///{_TMP / 'app.db'}")
@@ -113,45 +115,24 @@ def test_pre_retrieve_context_logs_out_on_search_failure(monkeypatch):
 
 # ── email_server ───────────────────────────────────────────────────────────────
 
-def test_mcp_list_emails_logs_out_on_select_failure(monkeypatch):
-    import mcp_servers.email_server as srv
+@pytest.mark.parametrize("step", ["try_select", "try_search"])
+def test_a_list_that_breaks_closes_its_connection(monkeypatch, tmp_path, step):
+    from src.email_imap import ImapSession
+    from src.mail.server import connections
+    from tests.helpers.fake_imap_server import FakeImapServer
+    from tests.helpers.mail_accounts import account_row, agent_tool, install
 
-    captured = {}
-    conn = _make_failing_conn(captured, raises_on="select")
-    monkeypatch.setattr(srv, "_imap_connect", lambda *a, **kw: conn)
+    def broken(*_args, **_kwargs):
+        raise RuntimeError("simulated failure")
 
-    try:
-        srv._list_emails()
-    except Exception:
-        pass
-
-    assert captured.get("logout_calls", 0) == 1, (
-        f"conn.logout() must be called after select raises. "
-        f"Got logout_calls={captured.get('logout_calls')}"
-    )
-
-
-def test_mcp_list_emails_logs_out_on_search_failure(monkeypatch):
-    import mcp_servers.email_server as srv
-
-    captured = {}
-    conn = MagicMock()
-    conn.select.return_value = ("OK", [])
-    conn.uid.side_effect = RuntimeError("simulated search failure")
-    conn.logout = MagicMock(side_effect=lambda: captured.__setitem__(
-        "logout_calls", captured.get("logout_calls", 0) + 1
-    ))
-    monkeypatch.setattr(srv, "_imap_connect", lambda *a, **kw: conn)
-
-    try:
-        srv._list_emails()
-    except Exception:
-        pass
-
-    assert captured.get("logout_calls", 0) == 1, (
-        f"conn.logout() must be called after uid search raises. "
-        f"Got logout_calls={captured.get('logout_calls')}"
-    )
+    with FakeImapServer() as server:
+        install(monkeypatch, tmp_path, account_row(server))
+        monkeypatch.setattr(ImapSession, step, broken)
+        opened, closed, as_session, hang_up = [], [], connections.as_session, connections.hang_up
+        monkeypatch.setattr(connections, "as_session", lambda *a: opened.append(as_session(*a)) or opened[-1])
+        monkeypatch.setattr(connections, "hang_up", lambda one: closed.append(one) or hang_up(one))
+        assert "simulated failure" in agent_tool("list_emails")
+        assert len(opened) == 1 and closed == opened
 
 
 def test_mcp_read_email_logs_out_on_select_failure(monkeypatch):

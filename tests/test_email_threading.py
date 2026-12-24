@@ -4,23 +4,22 @@ Messages are linked by Message-ID through References / In-Reply-To
 (notmuch-style reference union with ghost rows), per owner and account,
 across folders.
 """
-import asyncio
 import sqlite3
 
 import pytest
 
 from routes.email import email_helpers
 from routes.email import email_routes as er
+from src.mail.server import index
 from tests.helpers.fake_imap_server import FakeImapServer, session_factory, simple_message
+from tests.helpers.mail_accounts import (
+    ALICE, account_row, install, list_folder, mail_routes, save_rows, saved_rows,
+)
 
 
 @pytest.fixture
 def scheduled_db(monkeypatch, tmp_path):
-    database = tmp_path / "email.db"
-    monkeypatch.setattr(email_helpers, "SCHEDULED_DB", database)
-    monkeypatch.setattr(er, "SCHEDULED_DB", database)
-    email_helpers._init_scheduled_db()
-    return database
+    return install(monkeypatch, tmp_path, account_row())
 
 
 def _msg(uid, mid, *, subject="Plan", irt="", refs="", date=1_000_000.0):
@@ -32,20 +31,17 @@ def _msg(uid, mid, *, subject="Plan", irt="", refs="", date=1_000_000.0):
 
 
 def _index(folder, *messages, owner="alice", account_id="acct"):
-    er._email_index_upsert(owner, account_id, folder, list(messages))
+    save_rows(folder, *messages, box=index.Box(owner, account_id))
 
 
 def _threads(folder, owner="alice", account_id="acct"):
-    emails, _total, _at = er._email_index_list(owner, account_id, folder, "all", 50, 0)
-    return {e["message_id"]: (e["thread_id"], e["thread_size"]) for e in emails}
+    rows = saved_rows(folder, box=index.Box(owner, account_id))
+    return {row.message_id: (row.thread_id, row.thread_size) for row in rows}
 
 
 def _thread_endpoint(**kwargs):
-    router = er.setup_email_routes()
-    endpoint = next(r.endpoint for r in router.routes if getattr(r, "name", "") == "get_email_thread")
     params = {"message_id": None, "thread_id": None, "account_id": "acct", "limit": 200, "owner": "alice"}
-    params.update(kwargs)
-    return endpoint(**params)
+    return mail_routes()["get_email_thread"](**{**params, **kwargs})
 
 
 def test_reply_in_sent_joins_inbox_thread_and_endpoint_lists_both_folders(scheduled_db, monkeypatch):
@@ -147,8 +143,8 @@ def test_uidvalidity_change_keeps_links_and_reindexed_messages_rejoin(scheduled_
     _index("INBOX", _msg(1, "<a@x>", date=100))
     _index("Sent", _msg(5, "<b@x>", irt="<a@x>", date=200))
     tid = _threads("Sent")["<b@x>"][0]
-    email_helpers.email_folder_uidvalidity_changed("alice", er._account_cache_key("acct", "alice"), "INBOX", "1")
-    email_helpers.email_folder_uidvalidity_changed("alice", er._account_cache_key("acct", "alice"), "INBOX", "2")
+    index.renumbered(ALICE, "INBOX", "1")
+    index.renumbered(ALICE, "INBOX", "2")
     assert _threads("Sent")["<b@x>"] == (tid, 1)  # the INBOX row is gone
     _index("INBOX", _msg(40, "<a@x>", date=100))
     assert _threads("INBOX")["<a@x>"] == (tid, 2)
@@ -179,9 +175,9 @@ def test_rows_indexed_before_threading_are_refetched_once(scheduled_db):
         conn.commit()
     finally:
         conn.close()
-    assert set(er._email_index_rows("alice", "acct", "INBOX", ["9", "10"])) == {"10"}
+    assert set(index.by_uid(ALICE, "INBOX", ["9", "10"])) == {"10"}
     _index("INBOX", _msg(9, "<old@x>"))
-    assert set(er._email_index_rows("alice", "acct", "INBOX", ["9", "10"])) == {"9", "10"}
+    assert set(index.by_uid(ALICE, "INBOX", ["9", "10"])) == {"9", "10"}
 
 
 @pytest.fixture
@@ -190,7 +186,8 @@ def imap_server():
         yield server
 
 
-def test_imap_list_response_carries_thread_fields_not_raw_references(scheduled_db, monkeypatch, imap_server):
+def test_imap_list_response_carries_thread_fields_not_raw_references(monkeypatch, tmp_path, imap_server):
+    install(monkeypatch, tmp_path, account_row(imap_server))
     _index("Sent", _msg(5, "<a@x>", date=100))
     parent_thread = _threads("Sent")["<a@x>"][0]
     imap_server.add_message(
@@ -198,16 +195,7 @@ def test_imap_list_response_carries_thread_fields_not_raw_references(scheduled_d
         b"Subject: Re: Plan\r\nMessage-ID: <b@x>\r\nIn-Reply-To: <a@x>\r\nReferences: <a@x>\r\n\r\nbody\r\n",
         uid=1,
     )
-    monkeypatch.setattr(er, "_start_poller", lambda: None)
-    monkeypatch.setattr("routes.email.email_helpers._imap_session", session_factory(imap_server))
-    monkeypatch.setattr(er, "_email_index_list", lambda *a, **k: ([], 0, None))
-    router = er.setup_email_routes()
-    endpoint = next(r.endpoint for r in router.routes if getattr(r, "name", "") == "list_emails")
-    result = asyncio.run(endpoint(
-        folder="INBOX", limit=50, offset=0, filter="all", from_addr=None,
-        account_id="acct", has_attachments=0, date_from=None, date_to=None,
-        cached_only=0, cache_bust=None, refresh=0, owner="alice",
-    ))
+    result = list_folder(mail_routes())
     [row] = result["emails"]
     assert row["thread_size"] == 2
     assert row["thread_id"] == parent_thread

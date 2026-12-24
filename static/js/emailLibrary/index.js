@@ -1527,6 +1527,7 @@ let _libSyncStatus = {
   warming: false,
   loading: false,
   stale: false,
+  warning: '',  // why saved mail is shown instead of the server's
 };
 let _libSyncTicker = null;
 let _libStaleRefetchTimer = null;
@@ -1551,6 +1552,8 @@ function _renderEmailSyncStatus() {
   const parts = [];
   const rel = _libRelativeTime(_libSyncStatus.updatedAt);
   if (rel) parts.push(`Last: ${rel}`);
+  if (_libSyncStatus.warning) parts.push('Saved copy');
+  el.title = _libSyncStatus.warning;
   if (_libSyncStatus.loading) {
     if (state._libEmails.length) parts.push('Updating...');
     el.textContent = parts.join(' · ');
@@ -1572,6 +1575,7 @@ function _setEmailSyncStatus(next = {}) {
   }
   if (Object.prototype.hasOwnProperty.call(next, 'source')) {
     _libSyncStatus.source = next.source || '';
+    _libSyncStatus.warning = next.warning || '';
   }
   if (Object.prototype.hasOwnProperty.call(next, 'warming')) {
     _libSyncStatus.warming = Boolean(next.warming);
@@ -1776,7 +1780,7 @@ export function _resetEmailListForFreshLoad({ useCache = true, refreshAfterCache
     _renderGrid();
     const stats = document.getElementById('email-lib-stats');
     if (stats) stats.textContent = `${state._libTotal} emails`;
-    _setEmailSyncStatus({ updatedAt: cached.sync?.updated_at || '', source: cached.sync?.source || 'client_cache', loading: refreshAfterCache });
+    _setEmailSyncStatus({ updatedAt: cached.sync?.updated_at || '', source: cached.sync?.source || 'client_cache', warning: cached.sync?.warning, loading: refreshAfterCache });
     _libRenderedViewKey = ck;
     return;
   }
@@ -2263,6 +2267,7 @@ async function _prewarmEmailViews({ signal, generation } = {}) {
     _setEmailSyncStatus({
       updatedAt: sync.updated_at || new Date().toISOString(),
       source: sync.source || '',
+      warning: sync.warning,
       warming: true,
     });
     return true;
@@ -4631,6 +4636,7 @@ async function _doSearch() {
       _setEmailSyncStatus({
         updatedAt: data.sync?.updated_at || '',
         source: data.sync?.source || data.source || '',
+        warning: data.sync?.warning,
         loading: false,
       });
       return true;
@@ -4666,6 +4672,7 @@ async function _doSearch() {
     _setEmailSyncStatus({
       updatedAt: interim ? '' : (data.sync?.updated_at || ''),
       source: data.sync?.source || data.source || '',
+      warning: data.sync?.warning,
       loading: interim,
     });
     if (interim && results.length) paintedInterimResults = true;
@@ -5126,6 +5133,7 @@ export async function _loadEmails({ force = false, useCache = true, skipFastPath
     _setEmailSyncStatus({
       updatedAt: sync.updated_at || '',
       source: sync.source || (cacheSource ? 'client_cache' : ''),
+      warning: sync.warning,
       loading: false,
       stale: _isStale,
     });

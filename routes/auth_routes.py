@@ -1407,6 +1407,7 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
             "email_reply_max_tokens": (256, 1_000_000),
             "mail_worker_threads": MAIL_WORKER_THREADS_RANGE,
             "email_connections_per_account": mail.CONNECTIONS_PER_ACCOUNT_RANGE,
+            "email_list_cache_seconds": mail.LIST_CACHE_SECONDS_RANGE,  # 0 = no reuse
             # Conversation grouping (src/email_threading.py); the upper bounds
             # only stop typos.
             "email_thread_max_references": (1, 10_000),
