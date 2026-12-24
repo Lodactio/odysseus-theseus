@@ -158,7 +158,7 @@ def world(monkeypatch, tmp_path):
     monkeypatch.setattr(ep, "_get_email_config", lambda *a, **k: dict(web_config))
     monkeypatch.setattr(er, "_record_sent_recipients", lambda *a, **k: None)
     monkeypatch.setattr("src.contact_usage.record_recipients", lambda *a, **k: None)
-    for module in (er, ep):
+    for module in (email_helpers, ep):
         monkeypatch.setattr(module, "_imap_session", session_factory(server))
 
     sent = []  # (envelope recipients, From header)
@@ -305,11 +305,41 @@ def test_bulk_delete_checks_that_the_server_moved_the_messages(client, world, in
     assert world.server.uids("INBOX") == inbox[2:]
 
 
-@only("web", "#103: the web app ignores the configured folder names")
-def test_delete_uses_the_configured_trash_folder(client, world, inbox):
+def _name_folder(monkeypatch, role, name, where):
+    """Name the Trash or Archive folder in the settings or the environment."""
+    if where == "environment":
+        monkeypatch.setenv(f"{role.upper()}_FOLDER", name)
+        return
+    from src import settings
+
+    saved = settings.get_setting
+    monkeypatch.setattr(settings, "get_setting",
+                        lambda key, *rest: name if key == f"{role}_folder" else saved(key, *rest))
+
+
+@pytest.mark.parametrize("where", ["environment", "settings"])
+def test_delete_uses_the_configured_trash_folder(client, world, inbox, monkeypatch, where):
     world.server.add_folder("Discarded")
-    world.monkeypatch.setenv("TRASH_FOLDER", "Discarded")
+    _name_folder(monkeypatch, "trash", "Discarded", where)
     assert client.delete(inbox[0])
+    assert client.bulk_delete(inbox[1:2])
+    assert len(world.server.uids("Discarded")) == 2
+    assert world.server.uids("Trash") == []
+
+
+@pytest.mark.parametrize("where", ["environment", "settings"])
+def test_archive_uses_the_configured_archive_folder(client, world, inbox, monkeypatch, where):
+    world.server.add_folder("Kept")
+    _name_folder(monkeypatch, "archive", "Kept", where)
+    assert client.archive(inbox[0])
+    assert len(world.server.uids("Kept")) == 1
+    assert world.server.uids("Archive") == []
+
+
+def test_the_web_app_creates_a_missing_trash_folder_under_its_configured_name(web, world, inbox, monkeypatch):
+    del world.server.folders["Trash"]
+    monkeypatch.setenv("TRASH_FOLDER", "Discarded")
+    assert web.delete(inbox[0])
     assert len(world.server.uids("Discarded")) == 1
 
 

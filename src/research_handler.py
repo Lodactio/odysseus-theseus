@@ -460,6 +460,25 @@ class ResearchHandler:
                 changed += 1
         return changed
 
+    def purge_owner(self, owner: str) -> int:
+        """Stop and forget a deleted account's research.
+
+        ``owner`` is the normalized username. Called from a worker thread, after
+        the account's jobs were deleted. Without its job a run can save nothing
+        any more, neither progress nor a report, and no restart resumes it.
+        """
+        owned = [
+            (sid, entry) for sid, entry in list(self._active_tasks.items())
+            if isinstance(entry, dict) and str(entry.get("owner") or "").strip().lower() == owner
+        ]
+        for sid, entry in owned:
+            entry["stop"] = "claim_lost"
+            task = entry.get("task")
+            if task is not None and not task.done():
+                task.get_loop().call_soon_threadsafe(task.cancel)
+            self._active_tasks.pop(sid, None)
+        return len(owned)
+
     @property
     def jobs(self) -> JobStore:
         return self.__dict__.setdefault("_job_store", JobStore())

@@ -38,7 +38,6 @@ def _client(monkeypatch, header: bytes, sent: list):
         yield _Conn()
 
     monkeypatch.setattr(routes, "_start_poller", lambda: None)
-    monkeypatch.setattr(routes, "_POOL_HOOKS", {})
     monkeypatch.setattr(routes, "_imap", fake_imap)
     monkeypatch.setattr(routes, "_fetch_uids", lambda conn, uids, items: {"7": {b"RFC822.HEADER": header}})
     monkeypatch.setattr(routes, "_fetch_item", lambda data, key: data.get(key))

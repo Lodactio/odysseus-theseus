@@ -64,6 +64,9 @@ class Rule:
     description: str
     scan: Callable[[Path], list[Finding]]
     hint: str = ""
+    # Lines of the findings in one file's text, given its path. A new ratchet
+    # rule needs it, so that its first allowances come from the base commit.
+    scan_text: Callable[[str, str], Iterable[int]] | None = None
 
 
 @dataclass
@@ -553,6 +556,78 @@ def scan_public_route_allowlist(root: Path) -> list[Finding]:
 
 
 # ---------------------------------------------------------------------------
+# Mail boundary rule
+# ---------------------------------------------------------------------------
+
+_MAIL_CALLER_ROOTS = ("app.py", "launcher.py", "core", "src", "routes", "services", "companion", "integrations",
+                      "mcp_servers", "scripts")
+# The mail server, its interface, and the transport under the server.
+_MAIL_INSIDE = ("src/mail/", "src/email_imap.py")
+_MAIL_SERVER = "src.mail.server"
+_MAIL_OPENERS = {
+    # The libraries and the transport
+    "IMAP4", "IMAP4_SSL", "SMTP", "SMTP_SSL", "IMAPClient",
+    "PolicyIMAP4", "PolicyIMAP4_SSL", "PolicySMTP", "PolicySMTP_SSL", "open_imap4",
+    # The old helpers, and what the interface offers them until they are gone
+    "_open_imap_connection", "_imap_connect", "_imap_session", "_imap", "_smtp_connect", "_send_smtp_message",
+    "dial_imap", "open_imap", "open_smtp", "lease_session",
+}
+_MAIL_WORDS = re.compile(r"mail\.server|mail import|\b(" + "|".join(sorted(_MAIL_OPENERS)) + r")\b")
+
+
+def _is_mail_server(module: str) -> bool:
+    return module == _MAIL_SERVER or module.startswith(_MAIL_SERVER + ".")
+
+
+def direct_mail_lines(file: str, text: str) -> Iterable[int]:
+    """Lines in ``file`` that import the mail server or open a connection to a
+    mail provider, directly or by handing an opener to another function. The
+    body of an opener is left out, because whatever calls it is counted."""
+    if file.startswith(_MAIL_INSIDE) or not _MAIL_WORDS.search(text):
+        return
+    try:
+        tree = ast.parse(text, filename=file)
+    except SyntaxError:
+        return
+    pending: list[ast.AST] = [tree]
+    while pending:
+        node = pending.pop()
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name in _MAIL_OPENERS:
+            continue
+        pending.extend(ast.iter_child_nodes(node))
+        if isinstance(node, ast.Import):
+            if any(_is_mail_server(alias.name) for alias in node.names):
+                yield node.lineno
+        elif isinstance(node, ast.ImportFrom):
+            module = node.module or ""
+            if any(_is_mail_server(name) for name in (module, *(f"{module}.{alias.name}" for alias in node.names))):
+                yield node.lineno
+        elif isinstance(node, ast.Call):
+            for ref in (node.func, *node.args, *(keyword.value for keyword in node.keywords)):
+                if (ref.attr if isinstance(ref, ast.Attribute) else getattr(ref, "id", "")) in _MAIL_OPENERS:
+                    yield ref.lineno
+
+
+def scan_direct_mail(root: Path) -> list[Finding]:
+    """Code outside the mail server that reaches a mail provider itself."""
+    paths = [path for rel_dir in _MAIL_CALLER_ROOTS for path in _iter_py(root, rel_dir)]
+    # Command line tools have no extension.
+    scripts = root / "scripts"
+    if scripts.is_dir():
+        paths += [path for path in sorted(scripts.iterdir()) if path.is_file() and not path.suffix]
+    findings = []
+    for path in paths:
+        file = _rel(root, path)
+        try:
+            text = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
+        findings += [Finding(file, line, "reaches a mail provider without the mail interface")
+                     for line in direct_mail_lines(file, text)]
+    return findings
+
+
+# ---------------------------------------------------------------------------
 # Rule registry
 # ---------------------------------------------------------------------------
 
@@ -572,7 +647,11 @@ RULES: list[Rule] = [
     Rule("prompt_library", STRICT, "Prompt authoring and liveness", scan_prompt_library,
          "Follow ADR 0003 and reference each prompt ID in application code."),
     Rule("inline_prompt", RATCHET, "Long inline prompts", scan_inline_prompts,
-         "Move the prompt to resources/prompts/."),
+         "Move the prompt to resources/prompts/.",
+         lambda file, text: check_prompts.inline_lines(Path(file), text)),
+    Rule("mail_direct_access", RATCHET, "Mail connections opened outside src/mail/server/", scan_direct_mail,
+         "Call src/mail/interface.py, which checks the caller and limits the work per mailbox.",
+         direct_mail_lines),
     Rule("test_real_sleep", RATCHET, "Real time.sleep() in tests", scan_real_sleep,
          "Use a fake clock or an event; justify a real wait with '# real-wait: <reason>'."),
     Rule("test_sys_modules_patch", RATCHET, "Uncontrolled sys.modules writes in tests", scan_sys_modules_patch,
@@ -736,15 +815,17 @@ def main(argv: list[str] | None = None, root: Path = REPO_ROOT) -> int:
         trusted, source = load_trusted_baseline(root, args.base_ref)
         if trusted is None:
             print(f"note: {source}; using the working-tree baseline only")
-    # Bootstrap this new ratchet against actual base-commit source. Never trust
-    # a PR-supplied count just because the old baseline predates this rule.
-    if trusted is not None and "inline_prompt" not in trusted and any(r.id == "inline_prompt" for r in rules):
-        trusted["inline_prompt"] = {}
-        for file in (local or {}).get("inline_prompt", {}):
+    # Bootstrap a new ratchet against actual base-commit source. Never trust a
+    # PR-supplied count just because the old baseline predates the rule.
+    for rule in rules if trusted is not None else ():
+        if rule.scan_text is None or rule.id in trusted:
+            continue
+        trusted[rule.id] = {}
+        for file in (local or {}).get(rule.id, {}):
             old = subprocess.run(["git", "show", f"{args.base_ref}:{file}"], cwd=root,
                                  capture_output=True, text=True, timeout=30)
             if old.returncode == 0:
-                trusted["inline_prompt"][file] = len(list(check_prompts.inline_lines(Path(file), old.stdout)))
+                trusted[rule.id][file] = len(list(rule.scan_text(file, old.stdout)))
     report = evaluate(root, rules, local, trusted)
     report.trusted_source = source if trusted is not None else ""
 

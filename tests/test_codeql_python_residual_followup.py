@@ -134,11 +134,12 @@ def test_imap_and_smtp_helpers_refuse_metadata_hosts_before_any_socket(monkeypat
     metadata address before a socket is even created. Policy matrix and DNS
     rebinding coverage live in test_codeql_python_residual_closure.py."""
     import routes.email.email_helpers as helpers
+    from src.url_safety import OutboundAddressBlocked
 
     monkeypatch.delenv("EMAIL_BLOCK_PRIVATE_IPS", raising=False)
-    with pytest.raises(helpers.MailServerAddressBlocked):
+    with pytest.raises(OutboundAddressBlocked):
         helpers._open_imap_connection("169.254.169.254", 993, starttls=False, owner="alice")
-    with pytest.raises(helpers.MailServerAddressBlocked):
+    with pytest.raises(OutboundAddressBlocked):
         helpers._send_smtp_message(
             {"smtp_host": "169.254.169.254", "smtp_port": 587, "owner": "alice"}, "a@b", ["c@d"], "x",
         )
@@ -157,21 +158,21 @@ def test_imap_and_smtp_helpers_refuse_metadata_hosts_before_any_socket(monkeypat
      "IMAP TLS handshake failed; check the port and security setting", "nginx"),
 ])
 def test_connection_test_errors_never_echo_peer_bytes(error, expected, leak):
-    from routes.email.email_helpers import _mail_connection_test_error
+    from src.mail.server.connections import failure_text
 
     protocol = expected.split()[0]
-    message = _mail_connection_test_error(protocol, "10.0.0.5", error)
+    message = failure_text(protocol, "10.0.0.5", error)
     assert message == expected
     assert leak not in message
 
 
 def test_connection_test_keeps_mail_server_auth_responses():
-    from routes.email.email_helpers import _mail_connection_test_error
+    from src.mail.server.connections import failure_text
 
-    assert _mail_connection_test_error(
+    assert failure_text(
         "IMAP", "imap.example.com", imaplib.IMAP4.error("[AUTHENTICATIONFAILED] Invalid credentials"),
     ) == "[AUTHENTICATIONFAILED] Invalid credentials"
-    microsoft = _mail_connection_test_error(
+    microsoft = failure_text(
         "SMTP", "smtp.office365.com",
         smtplib.SMTPAuthenticationError(535, b"5.7.139 Authentication unsuccessful"),
     )

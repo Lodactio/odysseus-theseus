@@ -299,7 +299,7 @@ def test_account_deletion_fk_integrity_calendar_user_tools_and_background_jobs(t
     monkeypatch.setattr("routes.auth_routes.DEEP_RESEARCH_DIR", str(tmp_path / "deep_research"))
     monkeypatch.setattr("routes.auth_routes.MEMORY_FILE", str(tmp_path / "memory.json"))
     monkeypatch.setattr("routes.prefs_routes.PREFS_FILE", str(tmp_path / "prefs.json"))
-    monkeypatch.setattr("routes.email.email_helpers.SCHEDULED_DB", str(tmp_path / "scheduled.db"))
+    monkeypatch.setattr("src.constants.SCHEDULED_EMAILS_DB", str(tmp_path / "scheduled.db"))
 
     _engine, factory = _make_isolated_db(tmp_path, enforce_foreign_keys=True)
     monkeypatch.setattr("core.database.SessionLocal", factory)
@@ -429,7 +429,7 @@ def test_account_deletion_fails_closed_on_non_sql_error_preserves_tombstone_and_
     monkeypatch.setattr("routes.prefs_routes.PREFS_FILE", str(prefs_path))
     monkeypatch.setattr("routes.auth_routes.DEEP_RESEARCH_DIR", str(dr_dir))
     monkeypatch.setattr("routes.auth_routes.MEMORY_FILE", str(mem_file))
-    monkeypatch.setattr("routes.email.email_helpers.SCHEDULED_DB", str(sched_db))
+    monkeypatch.setattr("src.constants.SCHEDULED_EMAILS_DB", str(sched_db))
 
     auth_path = tmp_path / "auth.json"
     mgr = AuthManager(str(auth_path))
@@ -504,7 +504,7 @@ def test_account_deletion_upload_index_synchronization_concurrent_writes_and_bac
     monkeypatch.setattr("routes.prefs_routes.PREFS_FILE", str(tmp_path / "prefs.json"))
     monkeypatch.setattr("routes.auth_routes.DEEP_RESEARCH_DIR", str(tmp_path / "deep_research"))
     monkeypatch.setattr("routes.auth_routes.MEMORY_FILE", str(tmp_path / "memory.json"))
-    monkeypatch.setattr("routes.email.email_helpers.SCHEDULED_DB", str(tmp_path / "scheduled.db"))
+    monkeypatch.setattr("src.constants.SCHEDULED_EMAILS_DB", str(tmp_path / "scheduled.db"))
 
     base_dir = tmp_path / "base"
     upload_dir = tmp_path / "uploads"

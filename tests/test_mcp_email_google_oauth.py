@@ -7,10 +7,14 @@ import threading
 import time
 
 import pytest
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
 
 pytest.importorskip("mcp")
 
 import mcp_servers.email_server as es
+from core import database
+from core.database import Base, EmailAccount
 from routes import email_helpers
 from src.secret_storage import encrypt
 from tests.helpers.fake_imap_server import FakeImapServer, simple_message
@@ -69,25 +73,25 @@ def google_account(monkeypatch, tmp_path):
     smtp = FakeSmtpServer("live-token")
     db_path = tmp_path / "app.db"
 
+    engine = create_engine(f"sqlite:///{db_path}")
+    Base.metadata.create_all(engine)
+    sessions = sessionmaker(bind=engine)
+
     def store(access_token="live-token", expires_in=3600):
-        conn = sqlite3.connect(db_path)
-        conn.execute("DROP TABLE IF EXISTS email_accounts")
-        conn.execute("""CREATE TABLE email_accounts (
-            id, owner, name, is_default, enabled, imap_host, imap_port, imap_user, imap_password,
-            imap_starttls, smtp_host, smtp_port, smtp_security, smtp_user, smtp_password, from_address,
-            oauth_provider, oauth_access_token, oauth_refresh_token, oauth_token_expiry, created_at)""")
-        conn.execute(
-            "INSERT INTO email_accounts VALUES (" + ",".join("?" * 21) + ")",
-            ("acct-g", "alice", "Gmail", 1, 1, "127.0.0.1", imap.port, USER, "",
-             0, "127.0.0.1", smtp.port, "none", USER, "", USER,
-             "google", encrypt(access_token), encrypt("refresh"), str(int(time.time()) + expires_in), "2026-01-01"),
-        )
-        conn.commit()
-        conn.close()
+        with sessions.begin() as db:
+            db.query(EmailAccount).delete()
+            db.add(EmailAccount(
+                id="acct-g", owner="alice", name="Gmail", is_default=True, enabled=True,
+                imap_host="127.0.0.1", imap_port=imap.port, imap_user=USER, imap_password="",
+                imap_starttls=False, smtp_host="127.0.0.1", smtp_port=smtp.port, smtp_security="none",
+                smtp_user=USER, smtp_password="", from_address=USER, oauth_provider="google",
+                oauth_access_token=encrypt(access_token), oauth_refresh_token=encrypt("refresh"),
+                oauth_token_expiry=str(int(time.time()) + expires_in),
+            ))
 
     store()
     monkeypatch.delenv("DATABASE_URL", raising=False)
-    monkeypatch.setattr(es, "APP_DB", str(db_path))
+    monkeypatch.setattr("core.database.SessionLocal", sessions)
     monkeypatch.setattr(es, "_fixture_email_enabled", lambda: False)
     monkeypatch.setattr(es, "_read_agent_email_confirm_setting", lambda: False)
     monkeypatch.setenv("EMAIL_ALLOW_PRIVATE_IPS", "true")
@@ -147,19 +151,21 @@ def test_accounts_load_from_a_database_without_oauth_columns(monkeypatch, tmp_pa
     db_path = tmp_path / "old.db"
     conn = sqlite3.connect(db_path)
     conn.execute("""CREATE TABLE email_accounts (
-        id, name, is_default, enabled, imap_host, imap_port, imap_user, imap_password,
-        imap_starttls, smtp_host, smtp_port, smtp_user, smtp_password, from_address, created_at)""")
+        id, owner, name, is_default, enabled, imap_host, imap_port, imap_user, imap_password,
+        imap_starttls, smtp_host, smtp_port, smtp_user, smtp_password, from_address, created_at, updated_at)""")
     conn.execute(
-        "INSERT INTO email_accounts VALUES ('a','Old',1,1,'h',993,'u','',0,'','465','','','','2020')"
+        "INSERT INTO email_accounts VALUES ('a',NULL,'Old',1,1,'h',993,'u','',0,'','465','','','','2020-01-01 00:00:00.000000','2020-01-01 00:00:00.000000')"
     )
     conn.commit()
     conn.close()
-    monkeypatch.setattr(es, "APP_DB", str(db_path))
+    # The app adds the missing columns when it starts.
+    engine = create_engine(f"sqlite:///{db_path}")
+    monkeypatch.setattr(database, "DATABASE_URL", f"sqlite:///{db_path}")
+    monkeypatch.setattr(database, "engine", engine)
+    monkeypatch.setattr(database, "SessionLocal", sessionmaker(bind=engine))
+    database._migrate_add_email_oauth_columns()
+    database._migrate_add_email_smtp_security()
 
-    for url in (None, f"sqlite:///{db_path}"):
-        monkeypatch.delenv("DATABASE_URL", raising=False)
-        if url:
-            monkeypatch.setenv("DATABASE_URL", url)
-        (row,) = es._read_accounts_from_db()
-        assert row["name"] == "Old"
-        assert row["owner"] is None and row["oauth_provider"] is None and row["smtp_security"] == ""
+    (row,) = es._read_accounts_from_db()
+    assert row["name"] == "Old"
+    assert row["owner"] is None and row["oauth_provider"] is None and row["smtp_security"] == "ssl"

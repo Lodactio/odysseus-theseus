@@ -23,6 +23,7 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+import shutil
 import threading
 import time
 from dataclasses import dataclass
@@ -101,8 +102,20 @@ def current_scope() -> Optional[str]:
         session = "request:" + str(getattr(authority, "request_id", "") or "")
         if session == "request:":
             return None
-    digest = hashlib.sha256(f"{owner}\0{session}".encode("utf-8")).hexdigest()
-    return digest[:32]
+    return _scope_name(owner, session)
+
+
+def _scope_name(owner: str, session: str) -> str:
+    return hashlib.sha256(f"{owner}\0{session}".encode("utf-8")).hexdigest()[:32]
+
+
+def remove_session_results(owner: str, session_id: str) -> None:
+    """Delete every result kept for one chat."""
+    with _lock:
+        try:
+            shutil.rmtree(_scope_dir(_scope_name(owner, session_id)))
+        except FileNotFoundError:
+            pass
 
 
 def _scope_dir(scope: str) -> str:

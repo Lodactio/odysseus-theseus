@@ -76,6 +76,33 @@ def admitted_account_operation(owner):
             _cond.notify_all()
 
 
+def current_account_generation(owner):
+    """The owner's durable generation, or None when it has no active account."""
+    if not _key(owner):
+        return None
+    from core.auth import get_auth_manager
+
+    try:
+        return get_auth_manager().get_user_created_stamp(owner)
+    except Exception:
+        return None
+
+
+@contextlib.contextmanager
+def account_write(owner, generation):
+    """Admit one write for the account that ``generation`` was captured from.
+
+    For work that outlives its request: capture ``current_account_generation``
+    when the work is queued and wrap only the final store in this. Raises
+    AccountBusy when the account is being deleted or renamed, is gone, or is a
+    new account with the same name.
+    """
+    with admitted_account_operation(owner):
+        if _key(owner) and not account_generation_is_current(owner, generation):
+            raise AccountBusy("The account this work was started for no longer exists")
+        yield
+
+
 @contextlib.contextmanager
 def draining_account(owner, *, timeout: float):
     """Refuse new admissions for ``owner`` and wait for admitted work.

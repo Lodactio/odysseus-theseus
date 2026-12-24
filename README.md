@@ -225,6 +225,10 @@ Everything below is merged on `dev`. Upstream features are unchanged unless list
 - MCP tool results preserve `structuredContent`, resource links, embedded resource metadata and `_meta`.
 - Schema migrations record into `schema_migrations` (`core/migrations.py`) and keep pre-migration `.pre-migration-*.bak` backups (`db_migration_backups_keep`).
 
+**Account deletion** ([recovery guide](docs/account-deletion-recovery.md))
+- Deleting an account also removes its library uploads and indexed passages, skills, memory vectors, extracted mail attachments and per-account state files. Research and extraction still running for it can no longer save results.
+- Creating or renaming an account to an unused name first removes any data still stored under that name.
+
 **Contacts autocomplete for every user** ([#26](https://github.com/lodactio/odysseus-theseus/pull/26))
 - Compose autocomplete works for non-admin users and suggests the people each user has sent mail to, ranked by how well the name or address matches and then by how often and how recently they were mailed. One user's sent-to addresses are never shown to another. The shared address book is shown to admins, and to other users only when `contacts_shared_book_for_users` is on. Editing contacts and the CardDAV settings stay admin only.
 - CardDAV timeouts, the contacts cache lifetime and retry backoff, and the number of suggestions are settings.
@@ -324,6 +328,8 @@ Everything below is merged on `dev`. Upstream features are unchanged unless list
 - Scheduled mail is sent after a restart without opening a mail folder first, and the Scheduled folder shows send times in your time zone.
 - Mail limits and timeouts have one value for the web app, the background jobs and the agent. The agent waits 30 seconds for the mail server, as the web app does, and `ODYSSEUS_IMAP_TIMEOUT_SECONDS` now applies to it too. The output budgets for writing style, tags and spam, calendar events, urgency and signatures are [settings](docs/theseus/CONFIGURATION.md#email-and-memory). Extracting a writing style is no longer cut off after 45 seconds.
 - A mail server that is slow or not answering holds up only mail. Every request to it waits on separate threads (`mail_worker_threads`, default 16), so chat and other pages keep answering.
+- One mail account that stops answering no longer holds up the others. Each account may have `email_connections_per_account` requests running at once (default 4), each with its own connection, and further ones wait without taking a mail thread.
+- Accounts, Google sign-in and mail connections have one implementation for the web app and the agent. The Trash and Archive folders named in `TRASH_FOLDER` and `ARCHIVE_FOLDER`, or in the settings `trash_folder` and `archive_folder`, now apply in the web app as well.
 - The agent's mail tools run inside the app instead of in a separate process. What the agent moves, deletes or marks shows in the Email window at the next refresh, and what you change there shows in the agent's next list.
 - Permanently deleting a message, in the app or through the agent, removes only that message, not others marked deleted in the same folder. The same holds for moves on servers without IMAP MOVE and for draft and reminder cleanup. A server that cannot delete by message (no UIDPLUS) reports an error instead.
 

@@ -25,6 +25,19 @@
       "src/user_time.py": 1,
       "static/js/emailLibrary/unsubscribe.js": 1
     },
+    "mail_direct_access": {
+      "mcp_servers/email_server.py": 15,
+      "routes/document/document_routes.py": 1,
+      "routes/email/email_helpers.py": 4,
+      "routes/email/email_pollers.py": 6,
+      "routes/email/email_routes.py": 41,
+      "scripts/demo_email/seed_demo_emails.py": 1,
+      "scripts/odysseus-mail": 4,
+      "src/builtin_actions.py": 5,
+      "src/reminders/delivery.py": 1,
+      "src/service_health.py": 1,
+      "src/task_scheduler.py": 1
+    },
     "route_privilege": {
       "app.py": 5,
       "routes/assistant_routes.py": 1,
@@ -571,7 +584,7 @@
       "tests/test_research_endpoint_owner_scope.py": 1,
       "tests/test_review_regressions.py": 3,
       "tests/test_sanitize_preserves_reasoning.py": 1,
-      "tests/test_security_regressions.py": 18,
+      "tests/test_security_regressions.py": 17,
       "tests/test_session_ghost_delete.py": 2,
       "tests/test_session_owner_attribution.py": 1,
       "tests/test_set_admin.py": 1,

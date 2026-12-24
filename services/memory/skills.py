@@ -22,6 +22,8 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
+import shutil
 import time
 from typing import Dict, Iterable, List, Optional
 
@@ -634,6 +636,51 @@ class SkillsManager:
                 self._save_usage(usage)
             return True
         return False
+
+    def purge_owner(self, owner: str) -> int:
+        """Delete every skill and usage record of a removed account.
+
+        ``owner`` is the normalized (trimmed, lowercase) username. Unlike
+        ``delete_skill`` this raises when a skill cannot be removed.
+        """
+        removed = 0
+        for path in list(self._iter_skill_files()):
+            sk = self._read_skill(path)
+            if sk is not None:
+                skill_owner = sk.owner or ""
+            else:
+                # Unparseable: hidden from every listing, but still a file of
+                # the account if its owner line says so.
+                with open(path, encoding="utf-8", errors="replace") as f:
+                    match = re.search(r"(?m)^owner:[ \t]*(.*)$", f.read())
+                skill_owner = match.group(1).strip("\"' \t\r") if match else ""
+            if skill_owner.strip().lower() == owner:
+                folder = os.path.dirname(path)
+                nested = [
+                    p for p in self._iter_skill_files()
+                    if p != path and p.startswith(folder + os.sep)
+                ]
+                if nested:  # a misplaced SKILL.md above other skills
+                    os.remove(path)
+                else:
+                    shutil.rmtree(folder)
+                removed += 1
+        usage = self._load_usage()
+        kept = {k: v for k, v in usage.items() if k.rpartition("::")[0].strip().lower() != owner}
+        if len(kept) != len(usage):
+            self._save_usage(kept)
+        if os.path.exists(self.legacy_file):
+            with open(self.legacy_file, encoding="utf-8") as f:
+                rows = json.load(f)
+            if isinstance(rows, list):
+                kept_rows = [
+                    r for r in rows
+                    if not (isinstance(r, dict) and str(r.get("owner") or "").strip().lower() == owner)
+                ]
+                if len(kept_rows) != len(rows):
+                    from core.atomic_io import atomic_write_json
+                    atomic_write_json(self.legacy_file, kept_rows, indent=2)
+        return removed
 
     def record_use(self, skill_id: str, owner: Optional[str] = None) -> None:
         usage = self._load_usage()

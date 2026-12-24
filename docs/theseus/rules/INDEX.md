@@ -26,6 +26,7 @@ is current. To find the rules for files you are about to change, run
 | `scripts/check_rules_baseline.json` | [Engineering guards (strict and ratchet rules)](engineering-guards.md) |
 | `scripts/check_rules_public_routes.json` | [Engineering guards (strict and ratchet rules)](engineering-guards.md) |
 | `scripts/rules_for.py` | [Rule documents and the rules index](rule-docs.md) |
+| `src/mail/**/*.py` | [Engineering guards (strict and ratchet rules)](engineering-guards.md) |
 | `static/css/**/*.css` | [UI design language and frontend guardrails](ui-design-language.md) |
 | `static/index.html` | [UI design language and frontend guardrails](ui-design-language.md) |
 | `static/js/**/*.js` | [UI design language and frontend guardrails](ui-design-language.md) |

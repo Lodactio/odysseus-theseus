@@ -92,6 +92,14 @@ def initialize_managers(base_dir: str, rag_manager=None) -> Dict[str, Any]:
         embedding_model = getattr(rag_manager, '_model', None) if rag_manager else None
         memory_vector = MemoryVectorStore(DATA_DIR, embedding_model=embedding_model)
         if memory_vector.healthy:
+            # Entries of deleted memories and accounts that the index still holds
+            try:
+                from src.index_purge import remove_orphaned_memory_vectors
+                orphans = remove_orphaned_memory_vectors(memory_manager.load_all_for_update)
+                if orphans:
+                    logger.info("Removed %d memory index entries without a memory", orphans)
+            except Exception as e:
+                logger.warning("Stale memory index entries were not removed: %s", e)
             # Rebuild index from existing memories if empty
             if memory_vector.count() == 0:
                 existing = memory_manager.load()

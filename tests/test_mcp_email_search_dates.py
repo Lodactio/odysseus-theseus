@@ -15,7 +15,6 @@ from tests.helpers.fake_imap_server import (
 def indexed_mailbox(monkeypatch, tmp_path):
     monkeypatch.setenv('ODYSSEUS_EMAIL_FIXTURE', '0')
     monkeypatch.setenv('EMAIL_CACHE_DB', str(tmp_path / 'missing-cache.db'))
-    monkeypatch.setattr(es, '_ACCOUNT_CACHE', {})
     account_defaults = dict.fromkeys((
         'imap_host', 'imap_port', 'imap_password', 'imap_starttls',
         'smtp_host', 'smtp_port', 'smtp_security', 'smtp_user', 'smtp_password', 'from_address'), '')

@@ -343,6 +343,28 @@ class PersonalDocsManager:
         else:
             logger.info(f"Directory not in index: {directory}")
 
+    def forget_files(self, files=(), *, directory: str = None):
+        """Drop deleted files, or a whole deleted directory, from the listing."""
+        files = {os.path.abspath(f) for f in files}
+        directory = os.path.abspath(directory) if directory else None
+
+        def gone(path: str) -> bool:
+            path = os.path.abspath(path)
+            return path in files or (
+                directory is not None
+                and (path == directory or path.startswith(directory + os.sep))
+            )
+
+        self.index = [f for f in self.index if not gone(f.get("path", ""))]
+        kept_dirs = [d for d in self.indexed_directories if not gone(d)]
+        if len(kept_dirs) != len(self.indexed_directories):
+            self.indexed_directories = kept_dirs
+            self.save_directories()
+        kept_excluded = {p for p in self.excluded_files if not gone(p)}
+        if len(kept_excluded) != len(self.excluded_files):
+            self.excluded_files = kept_excluded
+            self._save_excluded()
+
     def rename_directory(self, old_directory: str, new_directory: str, *, path_map: Dict[str, str] = None):
         """Rewrite tracked directory and excluded-file paths after an owner rename."""
         old_directory = os.path.abspath(old_directory)

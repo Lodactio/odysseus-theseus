@@ -15,12 +15,9 @@ handlers need. The split is mechanical — no behavior change.
 import asyncio
 import os
 import sqlite3 as _sql3
-import time
 import email as email_mod
 import email.header
 import email.utils
-import smtplib
-import ssl
 import json
 import re
 import html
@@ -37,11 +34,10 @@ from pathlib import Path
 from email.message import EmailMessage
 from email import policy as email_policy
 
-from starlette.concurrency import run_in_threadpool
 from fastapi import APIRouter, Query, UploadFile, File, BackgroundTasks, HTTPException, Depends, Request, Response
 from fastapi.responses import FileResponse, StreamingResponse
 from src.llm_timeouts import background_llm_timeout, first_candidate_url
-from src.constants import DATA_DIR, DEFAULT_IMAP_PORT, DEFAULT_SMTP_PORT
+from src.constants import DATA_DIR
 from src import shutdown as _shutdown
 from src.path_confinement import confine
 
@@ -58,8 +54,12 @@ from src.email_mime import (
 )
 from src import email_imap as _email_imap
 from src.fixture_email import one_writer as _one_fixture_writer
-from src.mail_workers import CACHE_HOOKS, on_mail_thread, run_mail
-from src.email_folder_names import FOLDER_ROLE_CANDIDATES, FOLDER_ROLE_FLAGS
+from src.execution.errors import ErrorCode, ExecutionError
+from src.mail import interface as mail
+from src.mail.contract import ACCOUNT_NOT_FOUND, app_caller
+from src.mail.contract import coerce_port as _coerce_port  # noqa: F401 - the name tests know
+from src.mail.interface import on_mail_thread
+from src.mail_workers import CACHE_HOOKS
 from src.email_limits import (
     SUMMARY_TIMEOUT_SECONDS, style_max_tokens,
     UNSUBSCRIBE_DEFAULT_LIMIT as _UNSUBSCRIBE_DEFAULT_LIMIT,
@@ -73,24 +73,19 @@ from .email_helpers import (
     require_email_browser_session, require_email_browser_session_owner,
     require_email_read, require_email_draft, require_email_send,
     _assert_owns_account,
-    _account_visible_to_owner,
     _confine_compose_upload_path, _compose_upload_attachments, _cleanup_compose_uploads,
     _load_settings, _save_settings, _get_email_config, _find_uid_by_message_id,
-    _send_smtp_message, _smtp_security_mode,
-    _IMAP_TIMEOUT_SECONDS, _open_imap_connection,
-    _OAUTH_TIMEOUT_SECONDS, _DEFAULT_TOKEN_LIFETIME_SECONDS,
-    _get_valid_google_token, _xoauth2_raw,
-    make_oauth_state, verify_oauth_state,
+    _send_smtp_message,
+    mail_caller, mail_http_error,
     EmailNotConfiguredError,
-    _imap_session, _imap, _decode_header, _detect_sent_folder, _detect_drafts_folder,
+    _imap, _decode_header, _detect_sent_folder, _detect_drafts_folder,
     _extract_attachment_text, _list_attachments_from_msg, _has_visible_attachments, _is_likely_signature_image_attachment,
     _extract_attachment_to_disk, _extract_html, _extract_text,
     _fetch_sender_thread_context, _pre_retrieve_context,
-    _build_email_reply_messages, _POOL_HOOKS,
+    _build_email_reply_messages,
     email_summary_max_tokens, email_reply_max_tokens, email_context_tokens, email_input_chars,
     _CONTEXT_MAX_CHARS_PER_EMAIL, _CONTEXT_MAX_ATTACHMENT_CHARS,
-    _friendly_email_auth_error, _email_summary_failure_log_detail,
-    _mail_connection_test_error, _mail_private_blocked, _PolicySMTP, _PolicySMTP_SSL,
+    _email_summary_failure_log_detail,
     _generate_email_summary, EMAIL_SUMMARY_ERROR_CODE, EMAIL_SUMMARY_ERROR_MESSAGE,
     SendEmailRequest, ExtractStyleRequest,
     ATTACHMENTS_DIR, COMPOSE_UPLOADS_DIR, SCHEDULED_DB,
@@ -105,25 +100,11 @@ logger = logging.getLogger(__name__)
 
 ODYSSEUS_MAIL_ORIGIN = "odysseus-ui"
 EMAIL_READ_ATTACHMENT_VERSION = 2
-_GOOGLE_OAUTH_IMAP_HOST = "imap.gmail.com"
-_GOOGLE_OAUTH_SMTP_HOST = "smtp.gmail.com"
-_SERVER_OWNED_OAUTH_FIELDS = {
-    "oauth_provider",
-    "oauth_access_token",
-    "oauth_refresh_token",
-    "oauth_token_expiry",
-}
 # Shared with the agent's mail tools and the scheduled-send poller. This side's
 # hooks are None until setup_email_routes() has run.
 _CACHE_HOOKS = CACHE_HOOKS
 
 
-# Ports Google OAuth IMAP accepts: implicit TLS or STARTTLS.
-_IMAPS_PORT = 993
-_IMAP_STARTTLS_PORT = 143
-# Gmail server ports filled in after Google OAuth.
-_GMAIL_IMAP_PORT = 993
-_GMAIL_SMTP_PORT = 587
 _MAX_EVENTS_LOGGED = 50
 _MAX_EVENTS_PROCESSED = 5
 # A sender needs at least this score (and an unsubscribe header) to be listed.
@@ -199,7 +180,6 @@ _RETRY_TEMPERATURE = 0.3
 _FAST_RETRY_SHARE = 3
 _FAST_RETRY_TIMEOUT_SECONDS = 90
 _FULL_RETRY_TIMEOUT_SECONDS = 120
-_MAIL_TEST_TIMEOUT_SECONDS = 10
 
 
 def _translate_body(body: str, candidates) -> str:
@@ -219,29 +199,6 @@ def _retry_reply_max_tokens(fast_reply: bool) -> int:
         return full
     return max(email_reply_max_tokens(fast=True), full // _FAST_RETRY_SHARE)
 
-
-def _check_mail_host(host, owner: str, label: str) -> str | None:
-    """Reject unsafe or unresolved mail hosts before saving or testing them."""
-    from src.url_safety import check_outbound_host
-    ok, reason = check_outbound_host(host, block_private=_mail_private_blocked(owner))
-    if ok:
-        return None
-    logger.warning("Rejected %s mail host for owner=%r: %s", label, owner, reason)
-    # Resolver and exception details belong in server logs, never the response.
-    return f"Rejected {label} host: server address is not allowed or does not resolve"
-
-
-def _normalized_mail_host(value) -> str:
-    """Normalize a mail hostname for exact provider-bound comparisons."""
-    return str(value or "").strip().lower().rstrip(".")
-
-
-def _google_oauth_imap_transport_allowed(port: int, starttls: bool) -> bool:
-    return (port == _IMAPS_PORT and not starttls) or (port == _IMAP_STARTTLS_PORT and starttls)
-
-
-def _google_oauth_smtp_transport_allowed(port: int, security: str) -> bool:
-    return (port == 465 and security == "ssl") or (port == 587 and security == "starttls")
 
 def _email_style_key(account_id: str | None) -> str:
     return str(account_id or "").strip()
@@ -356,79 +313,6 @@ def _safe_attachment_zip_name(name: str, fallback: str) -> str:
     base = re.sub(r"[\x00-\x1f\x7f]+", "_", base)
     base = base.replace("/", "_").replace("\\", "_").strip(". ") or fallback
     return base[:180] or fallback
-
-
-def _coerce_port(value, default):
-    """Coerce a user-supplied port to int.
-
-    Returns ``(port, error)``. A missing or blank value yields ``default``; a
-    non-numeric value yields ``(None, message)`` so callers can return a clean
-    error instead of letting ``int()`` raise and surface as an HTTP 500.
-    """
-    if value in (None, ""):
-        return default, None
-    try:
-        return int(value), None
-    except (TypeError, ValueError):
-        return None, f"Invalid port {value!r}; must be a whole number"
-
-
-def _lock_email_account_owner_mutation(db, *owners: str) -> None:
-    """Delegate account/default serialization to the shared DB primitive."""
-    from core.database import lock_email_account_owner_mutations
-
-    lock_email_account_owner_mutations(db, *owners)
-
-
-def _email_account_owner_scope(query, owner: str):
-    """Restrict a query to one normalized EmailAccount owner partition."""
-    from core.database import EmailAccount
-    from sqlalchemy import or_
-
-    if owner:
-        return query.filter(EmailAccount.owner == owner)
-    return query.filter(or_(EmailAccount.owner == None, EmailAccount.owner == ""))  # noqa: E711
-
-
-def _discover_email_account_mutation_scope(account_id: str, owner: str) -> str:
-    """Read the initial lock key and fail closed before a mutation session."""
-    from core.database import EmailAccount, SessionLocal
-
-    db = SessionLocal()
-    try:
-        row = db.get(EmailAccount, account_id)
-        if row is None or (owner and not _account_visible_to_owner(row, owner)):
-            raise HTTPException(404, "Account not found")
-        return row.owner or ""
-    except HTTPException:
-        raise
-    except Exception as exc:
-        logger.error("Account-owner mutation check failed: %s", exc)
-        raise HTTPException(503, "Account check failed")
-    finally:
-        db.close()
-
-
-def _lock_and_reload_email_account(db, account_id: str, owner: str, scope: str):
-    """Lock, reload, and revalidate an account, retrying if its owner moved."""
-    from core.database import EmailAccount
-
-    owner_scopes = {scope or ""}
-    while True:
-        _lock_email_account_owner_mutation(db, *owner_scopes)
-        row = db.get(EmailAccount, account_id, populate_existing=True)
-        if row is None or (owner and not _account_visible_to_owner(row, owner)):
-            raise HTTPException(404, "Account not found")
-
-        current_scope = row.owner or ""
-        if current_scope in owner_scopes or db.get_bind().dialect.name == "sqlite":
-            return row
-
-        # The account changed owner after discovery but before lock acquisition.
-        # Release the partial lock set and reacquire all observed scopes in the
-        # shared helper's canonical order, then validate from the database again.
-        db.rollback()
-        owner_scopes.add(current_scope)
 
 
 def _email_tag_owner_aliases(account_id: str | None, owner: str = "") -> list[str]:
@@ -620,67 +504,19 @@ def _record_email_received_events(owner: str, account_id: str | None, folder: st
         logger.debug("email_received event detection skipped", exc_info=True)
 
 
-def _list_imap_folders(conn) -> tuple[list, list[str]]:
-    """``([(flags, name)], [name])`` from LIST; empty when LIST fails."""
-    try:
-        folders = conn.folders()
-    except Exception:
-        return [], []
-    return folders, [name for _flags, name in folders if name]
+_resolve_mail_folder = mail.resolve_folder
+_mail_folder_role_hint = mail.folder_role_from_name
 
 
-def _resolve_mail_folder(conn, preferred: str, role: str = "") -> str:
-    """Resolve provider-specific names such as Gmail's [Gmail]/Bin/Spam."""
-    folders, names = _list_imap_folders(conn)
-    if preferred and preferred in names:
-        return preferred
-    role_flags = FOLDER_ROLE_FLAGS.get(role, ())
-    for flags, name in folders:
-        flag_text = " ".join(flags)
-        if name and any(flag in flag_text for flag in role_flags):
-            return name
-    candidates = FOLDER_ROLE_CANDIDATES.get(role, ())
-    lower_map = {n.lower(): n for n in names}
-    for candidate in candidates:
-        found = lower_map.get(candidate.lower())
-        if found:
-            return found
-    return preferred
-
-
-def _mail_folder_role_hint(name: str) -> str:
-    lower = (name or "").strip().lower()
-    if lower in {"archive", "archives", "all mail", "archive / all mail"}:
-        return "archive"
-    if lower in {"sent", "sent mail", "sent items", "outbox"}:
-        return "sent"
-    if lower in {"draft", "drafts"}:
-        return "drafts"
-    if lower in {"starred", "favorites", "flagged"}:
-        return "starred"
-    if lower in {"junk", "spam", "junk email", "junk e-mail", "bulk mail"}:
-        return "junk"
-    if lower in {"trash", "bin", "deleted", "deleted items", "deleted messages"}:
-        return "trash"
-    return ""
-
-
-_PROVIDER_FOLDER_PREFIXES = ("[gmail]/", "[google mail]/", "inbox.", "inbox/")
-
-
-def _folder_role_from_name(name: str) -> str:
-    """The Trash/Junk/Archive role a move destination names, or "".
-
-    Only a whole conventional name counts, optionally under a provider prefix
-    (``[Gmail]/Bin``, ``INBOX.Trash``). A substring test sent mail for a
-    missing "Cabinet" or "Robin" to Trash (#80)."""
-    lower = (name or "").strip().lower()
-    for prefix in _PROVIDER_FOLDER_PREFIXES:
-        if lower.startswith(prefix):
-            lower = lower[len(prefix):]
-            break
-    role = _mail_folder_role_hint(lower)
+def _move_target(name: str) -> str:
+    """The Trash/Junk/Archive role a move destination names, or ""."""
+    role = _mail_folder_role_hint(name)
     return role if role in {"trash", "junk", "archive"} else ""
+
+
+async def _on_mail_thread(owner: str, account_id: str | None, work, /, *args, **kwargs):
+    """Run blocking mail work for one account of ``owner``."""
+    return await mail.run_for_mailbox(app_caller(owner), account_id, work, *args, **kwargs)
 
 
 class _MessageMissing(LookupError):
@@ -1660,7 +1496,7 @@ def _email_index_delete(owner: str, account_id: str | None, folder: str | None, 
         logger.debug("email index delete skipped", exc_info=True)
 
 
-# List filters answered by their own UID SEARCH (see _list_emails_sync).
+# List filters answered by their own UID SEARCH (see _list_emails_from_server).
 _SEARCH_FILTERS = frozenset({
     "unread", "favorites", "unanswered", "undone", "reminders", "pending_30d", "stale_30d",
 })
@@ -1895,43 +1731,17 @@ def _email_attachment_meta_cache_put(owner: str, account_id: str | None, folder:
         logger.debug("email attachment metadata cache write skipped", exc_info=True)
 
 
-def _smtp_ready(cfg: dict) -> bool:
-    if not cfg.get("smtp_host") or not cfg.get("smtp_user"):
-        return False
-    return bool(cfg.get("smtp_password") or cfg.get("oauth_provider"))
+_smtp_ready = mail.can_send
 
 
 def _resolve_send_config(account_id: str | None = None, owner: str = "") -> dict:
-    """Resolve an account for outbound SMTP.
-
-    If the caller explicitly picked an account, use only that account and
-    return a clear error when it cannot send. If no account was picked and
-    the default is receive-only, fall back to the first SMTP-capable account
-    owned by the same user.
-    """
-    cfg = _get_email_config(account_id, owner=owner)
-    if _smtp_ready(cfg):
-        return cfg
-    if account_id:
-        raise ValueError(f"Email account {cfg.get('account_name') or account_id} has no SMTP configured")
+    """Settings of the account to send from: the named one, or the first of
+    the owner's accounts that can send."""
     try:
-        from core.database import SessionLocal as _SL, EmailAccount as _EA
-        from sqlalchemy import func
-        db = _SL()
-        try:
-            q = db.query(_EA).filter(_EA.enabled == True)  # noqa: E712
-            if owner:
-                owner_norm = str(owner).strip().lower()
-                q = q.filter(func.lower(func.trim(_EA.owner)) == owner_norm)
-            for row in q.order_by(_EA.is_default.desc(), _EA.created_at.asc()).all():
-                trial = _get_email_config(account_id=row.id, owner=owner)
-                if _smtp_ready(trial):
-                    return trial
-        finally:
-            db.close()
-    except Exception as e:
-        logger.debug(f"SMTP-capable account fallback failed: {e}")
-    raise ValueError("No SMTP-capable email account configured")
+        return mail.send_config(owner, account_id,
+                                config=lambda user, account: _get_email_config(account, owner=user))
+    except ExecutionError as exc:
+        raise ValueError(exc.message) from exc
 
 
 def _store_email_flag(conn, uid: str, flag: str, add: bool = True) -> bool:
@@ -1952,7 +1762,7 @@ _NO_UID_EXPUNGE_ERROR = (
 
 
 def _move_email_message(conn, uid: str, dest: str, role: str = "") -> bool:
-    dest = _resolve_mail_folder(conn, dest, role or _folder_role_from_name(dest))
+    dest = _resolve_mail_folder(conn, dest, role or _move_target(dest))
     # Treating a UID as a sequence number (the old COPY/STORE fallback)
     # copied + \Deleted-flagged the wrong message and then EXPUNGE removed
     # it. Fail safe when the UID is absent.
@@ -1964,7 +1774,7 @@ def _move_email_message(conn, uid: str, dest: str, role: str = "") -> bool:
 
 def _copy_and_delete_email_message(conn, uid: str, dest: str, role: str = "") -> bool:
     """Keep a Junk copy while removing the original from the current folder."""
-    dest = _resolve_mail_folder(conn, dest, role or _folder_role_from_name(dest))
+    dest = _resolve_mail_folder(conn, dest, role or _move_target(dest))
     if not _uid_exists(conn, uid):
         return False
     return conn.copy_and_delete([uid], dest)
@@ -2156,7 +1966,7 @@ def setup_email_routes():
     _start_poller()
     router = APIRouter(prefix="/api/email", tags=["email"])
 
-    # ── In-memory cache + prefetch + IMAP connection pool ──
+    # ── In-memory cache + prefetch ──
     # Three layers stacked because every cold click was hitting Dovecot
     # over a fresh TCP+TLS+LOGIN handshake plus a full RFC822 fetch.
     #   1. _LIST_CACHE: list-emails responses keyed by (account, folder, filter,
@@ -2164,9 +1974,7 @@ def setup_email_routes():
     #      quickly but long enough to absorb burst polls and tab switches.
     #   2. _READ_CACHE: per-(account, folder, uid) parsed email bodies.
     #      60s TTL — bodies don't change.
-    #   3. _IMAP_POOL: per-account live IMAP connection reused across
-    #      requests. Recycled if NOOP fails or it's been idle >60s.
-    #   4. Prefetch task: after a list load, kick off background reads of
+    #   3. Prefetch task: after a list load, kick off background reads of
     #      the top-N visible UIDs so clicks land in the read cache.
     import asyncio as _asyncio
     import time as _time
@@ -2178,92 +1986,10 @@ def setup_email_routes():
     _FOLDER_TTL = 5 * 60.0
     _READ_CACHE = {}  # key → (expires_at, response_dict)
     _READ_TTL = 30 * 60.0
-    _IMAP_POOL = {}   # (account_id, owner) → (ImapSession, last_used_at)
-    _IMAP_IDLE_MAX = 60.0
     _WARMING_READS = set()
     _WARM_READ_LIMIT = 6
     _WARM_MAX_BYTES = 192 * 1024
     _WARM_RECENT_SECONDS = 7 * 24 * 60 * 60
-    _pool_lock = _threading.Lock()
-
-    def _close_quietly(conn, failed=False):
-        """Log out, or only close the socket after a failure: saying goodbye
-        to a server that has stopped answering waits for another timeout."""
-        try:
-            hang_up = getattr(conn, "shutdown", None) if failed else None
-            (hang_up or conn.logout)()
-        except Exception:
-            pass
-
-    def _pooled_connect(account_id, owner=""):
-        """Reuse a live IMAP connection if one is in the pool and still
-        responsive. Otherwise open fresh and store it. Caller must release
-        via _pooled_release after use (not strictly required — the pool
-        holds the same conn handle, and we lock to serialize access).
-
-        SECURITY: `owner` is forwarded to `_imap_session` so the fallback
-        config lookup (when `account_id` is None) is scoped to this user's
-        accounts only. The pool key is (account_id, owner) so two users
-        with `account_id=None` don't share a pooled connection.
-        """
-        # Never talk to a server while holding the lock: one that does not
-        # answer would block every other mailbox.
-        with _pool_lock:
-            entry = _IMAP_POOL.pop((account_id, owner), None)
-        if entry:
-            conn, last_used = entry
-            if (_time.monotonic() - last_used) < _IMAP_IDLE_MAX:
-                try:
-                    conn.noop()
-                    return conn, True  # reused
-                except Exception:
-                    _close_quietly(conn, failed=True)
-            else:
-                _close_quietly(conn)
-        # Fresh connection: a logged-in ImapSession (IMAPClient) on the
-        # policy socket. CONDSTORE is enabled while no folder is selected so
-        # every SELECT reports HIGHESTMODSEQ for the incremental list sync.
-        session = _imap_session(account_id, owner=owner)
-        enable = getattr(session, "enable_condstore", None)
-        if enable is not None:
-            try:
-                enable()
-            except Exception:
-                logger.debug("ENABLE CONDSTORE skipped", exc_info=True)
-        return session, False
-
-    def _pooled_release(account_id, conn, ok=True, owner=""):
-        # SECURITY: match the (account_id, owner) key used by _pooled_connect
-        # so a pooled handle is returned to the same per-user slot.
-        if not ok:
-            _close_quietly(conn, failed=True)
-            return
-        with _pool_lock:
-            replaced = _IMAP_POOL.get((account_id, owner))
-            _IMAP_POOL[(account_id, owner)] = (conn, _time.monotonic())
-        if replaced:
-            _close_quietly(replaced[0])
-
-    def _invalidate_imap_pool(account_id=None, owner=""):
-        """Close pooled IMAP handles for a manual refresh.
-
-        The list route's cache-buster already bypasses the short response
-        cache, but a user-visible refresh should also make a fresh IMAP
-        connection instead of reusing a selected mailbox handle that may be
-        behind the provider's latest state.
-        """
-        closing = []
-        with _pool_lock:
-            for key, (conn, _last_used) in list(_IMAP_POOL.items()):
-                key_account, key_owner = key if isinstance(key, tuple) and len(key) == 2 else (key, "")
-                if account_id is not None and key_account != (account_id or ""):
-                    continue
-                if owner and key_owner != owner:
-                    continue
-                _IMAP_POOL.pop(key, None)
-                closing.append(conn)
-        for conn in closing:
-            _close_quietly(conn)
 
     def _list_cache_key(account_id, folder, filter_, limit, offset, from_addr=""):
         return (account_id or "", folder, filter_, int(limit), int(offset), from_addr or "")
@@ -2325,7 +2051,8 @@ def setup_email_routes():
 
         def _run():
             try:
-                refreshed = _list_emails_sync(*sync_args)
+                with mail.background_place(owner, account_id):
+                    refreshed = _list_emails_sync(*sync_args)
                 if refreshed and not refreshed.get("error"):
                     with _LIST_LOCK:
                         if epoch != _LIST_EPOCH[0]:
@@ -2567,23 +2294,6 @@ def setup_email_routes():
         if len(_READ_CACHE) > 256:
             for k in list(_READ_CACHE.keys())[:-_READ_CACHE_KEEP]:
                 _READ_CACHE.pop(k, None)
-
-    # Expose helpers in the closure to be used by handlers below
-    router._email_pool = {
-        "connect": _pooled_connect,
-        "release": _pooled_release,
-        "list_cache_get": _list_cache_get,
-        "list_cache_put": _list_cache_put,
-        "list_cache_key": _list_cache_key,
-        "read_cache_get": _read_cache_get,
-        "read_cache_put": _read_cache_put,
-        "read_cache_key": _read_cache_key,
-    }
-    # Wire the module-level _imap() context manager into the pool so every
-    # `with _imap(account_id, owner=owner) as conn:` reuses an existing connection
-    # instead of paying TCP+TLS+LOGIN per request.
-    _POOL_HOOKS["connect"] = _pooled_connect
-    _POOL_HOOKS["release"] = _pooled_release
 
     def _fixture_email_file() -> Path:
         return Path(DATA_DIR) / "fixture_email_messages.json"
@@ -2945,8 +2655,8 @@ def setup_email_routes():
                 _email_index_apply_sync(owner, account_id, folder, changed, vanished)
         return set(vanished)
 
-    def _list_emails_sync(folder, limit, offset, filter_, account_id, from_addr=None, has_attachments_only=False, owner="", refresh=False, date_from="", date_to=""):
-        """Sync IMAP work — call from async handler via run_mail so
+    def _list_emails_from_server(folder, limit, offset, filter_, account_id, from_addr=None, has_attachments_only=False, owner="", refresh=False, date_from="", date_to=""):
+        """Sync IMAP work — call from async handler via _on_mail_thread so
         it doesn't block the event loop.
 
         When `has_attachments_only` is True, IMAP doesn't have a portable
@@ -2960,11 +2670,7 @@ def setup_email_routes():
         """
         with _LIST_CACHE_LOCK:
             index_generation = _LIST_CACHE_GENERATION[0]
-        conn = None
-        conn_ok = False
-        try:
-            conn, _reused_conn = _pooled_connect(account_id, owner=owner)
-            conn_ok = True
+        with _imap(account_id, owner=owner) as conn:
             select_info = conn.try_select(folder, readonly=True)
             if select_info is None:
                 resolved_folder = _resolve_mail_folder(conn, folder, role=_mail_folder_role_hint(folder))
@@ -3239,7 +2945,7 @@ def setup_email_routes():
                         fetched = None
                         # The rest of the reply may still arrive on this
                         # connection, so it must not go back to the pool.
-                        conn_ok = False
+                        mail.hang_up(conn)  # not to be used again
                         detail = str(e).strip()[:180]
                         fetch_error = "Could not load messages from the mail server" + (f": {detail}" if detail else "")
                 # IMAPClient parses each message's items into one dict, so
@@ -3434,19 +3140,22 @@ def setup_email_routes():
                     **({"mode": folder_sync.mode} if folder_sync is not None else {}),
                 },
             }
+
+    def _list_emails_sync(folder, *args, **kwargs):
+        """:func:`_list_emails_from_server` for the list views: a failure is
+        an answer with an ``error``."""
+        offset = args[1]
+        try:
+            return _list_emails_from_server(folder, *args, **kwargs)
         except EmailNotConfiguredError:
             # Send-only (SMTP-only) account: there is no inbox to read, so the
             # poll returns an empty list instead of a per-minute error. SMTP
             # send is unaffected.
             return {"emails": [], "total": 0, "folder": folder, "offset": offset}
         except Exception as e:
-            conn_ok = False
             logger.error(f"Failed to list emails: {e}")
             detail = str(e).strip()
             return {"emails": [], "total": 0, "error": f"Mail operation failed: {detail[:180]}" if detail else "Mail operation failed"}
-        finally:
-            if conn:
-                _pooled_release(account_id, conn, ok=conn_ok, owner=owner)
 
     def _related_thread_attachments_sync(
         folder: str,
@@ -3570,7 +3279,8 @@ def setup_email_routes():
         ck = _list_cache_key(account_id, folder, filter, limit, offset, from_addr or "") + (int(bool(has_attachments)), date_from or "", date_to or "", owner)
         if manual_refresh:
             _invalidate_list_cache(account_id, folder)
-            await run_mail(_invalidate_imap_pool, account_id, owner)
+            # A connection with the folder already open may be behind the server.
+            mail.drop_sessions(account_id, owner)
         if not cache_bust and not manual_refresh:
             cached = _list_cache_get(ck)
             if cached is not None:
@@ -3628,8 +3338,8 @@ def setup_email_routes():
                 return payload
         with _LIST_CACHE_LOCK:
             cache_generation = _LIST_CACHE_GENERATION[0]
-        result = await run_mail(
-            _list_emails_sync, folder, limit, offset, filter, account_id, from_addr,
+        result = await _on_mail_thread(
+            owner, account_id, _list_emails_sync, folder, limit, offset, filter, account_id, from_addr,
             bool(has_attachments), owner, manual_refresh, date_from or "", date_to or "",
         )
         if result and not result.get("error"):
@@ -3726,8 +3436,8 @@ def setup_email_routes():
         except Exception:
             logger.debug("unread-state index lookup skipped", exc_info=True)
 
-        result = await run_mail(
-            _list_emails_sync, folder, 1, 0, "unread", account_id, None, False, owner,
+        result = await _on_mail_thread(
+            owner, account_id, _list_emails_sync, folder, 1, 0, "unread", account_id, None, False, owner,
         )
         emails = (result or {}).get("emails") or []
         max_uid = 0
@@ -3937,7 +3647,7 @@ def setup_email_routes():
         if _fixture_email_enabled():
             return {"success": True, "candidates": [], "total": 0, "scanned": 0, "folder": folder, "sync": {"source": "local"}}
         try:
-            return await run_mail(_scan_unsubscribe_candidates_sync, folder, account_id, owner, limit, max_scan)
+            return await _on_mail_thread(owner, account_id, _scan_unsubscribe_candidates_sync, folder, account_id, owner, limit, max_scan)
         except Exception as e:
             logger.error(f"unsubscribe scan failed: {e}")
             return {"success": False, "error": "Mail operation failed", "candidates": []}
@@ -4016,7 +3726,7 @@ def setup_email_routes():
                 try:
                     with _imap(account_id, owner=owner) as conn:
                         conn.try_select(folder)
-                        deleted = _move_email_message(conn, uid, "Trash", role="trash")
+                        deleted = _move_email_message(conn, uid, mail.configured_folder("trash"), role="trash")
                         if not deleted:
                             deleted = _uid_exists(conn, uid) and conn.delete_uids([uid])
                     if deleted:
@@ -4089,7 +3799,7 @@ def setup_email_routes():
                 }
             return {"success": False, "error": "No email UIDs provided", "changed": 0, "failed": 0}
         role = "junk" if action in {"junk", "junk_delete"} else "trash"
-        target = "Junk" if action in {"junk", "junk_delete"} else "Trash"
+        target = mail.configured_folder(role)
         changed = 0
         failed = 0
         cleaned_uids: list[str] = []
@@ -4350,7 +4060,7 @@ def setup_email_routes():
             return {"emails": [], "total": 0, "error": "Mail operation failed"}
 
     def _read_email_sync(uid, folder, account_id, owner, mark_seen=False, full=False):
-        """Sync IMAP read — wrapped in run_mail by the async handler.
+        """Sync IMAP read — put on a mail thread by the async handler.
 
         The normal reader path fetches the headers plus a bounded body prefix.
         That avoids downloading multi-megabyte attachments just to open a
@@ -4673,8 +4383,8 @@ def setup_email_routes():
             # A cache hit already holds a complete, valid message. Await the
             # STORE so the response reports the real flag state, but never let
             # a failed STORE withhold a body we are holding in memory.
-            if mark_seen and not await run_mail(
-                _mark_email_seen_sync, uid, folder, account_id, owner
+            if mark_seen and not await _on_mail_thread(
+                owner, account_id, _mark_email_seen_sync, uid, folder, account_id, owner
             ):
                 return {**cached, "mark_seen_failed": True}
             return cached
@@ -4682,12 +4392,12 @@ def setup_email_routes():
             persisted = _email_preview_cache_get(owner, account_id, folder, uid)
             if persisted and persisted.get("attachment_version") == EMAIL_READ_ATTACHMENT_VERSION:
                 _read_cache_put(ck, persisted)
-                if mark_seen and not await run_mail(
-                    _mark_email_seen_sync, uid, folder, account_id, owner
+                if mark_seen and not await _on_mail_thread(
+                    owner, account_id, _mark_email_seen_sync, uid, folder, account_id, owner
                 ):
                     return {**persisted, "mark_seen_failed": True}
                 return persisted
-        result = await run_mail(_read_email_sync, uid, folder, account_id, owner, mark_seen, full)
+        result = await _on_mail_thread(owner, account_id, _read_email_sync, uid, folder, account_id, owner, mark_seen, full)
         if result and not result.get("error"):
             # `mark_seen_failed` describes this request, not the message, so it
             # must not enter either cache — a later reader would otherwise be
@@ -4736,7 +4446,7 @@ def setup_email_routes():
                     _WARMING_READS.discard(ck)
                     continue
                 try:
-                    result = await run_mail(_read_email_sync, uid, folder, account_id, owner, False, False)
+                    result = await _on_mail_thread(owner, account_id, _read_email_sync, uid, folder, account_id, owner, False, False)
                     if result and not result.get("error"):
                         _read_cache_put(ck, result)
                 except Exception as e:
@@ -4878,7 +4588,7 @@ def setup_email_routes():
             payload = await request.json()
         except Exception:
             raise HTTPException(status_code=400, detail="Invalid JSON body")
-        return await run_mail(_bulk_attachments_zip, payload, owner)
+        return await mail.run_for_every_mailbox(app_caller(owner), _bulk_attachments_zip, payload, owner)
 
     def _bulk_attachments_zip(payload, owner: str):
         messages = payload.get("messages") if isinstance(payload, dict) else None
@@ -5019,7 +4729,7 @@ def setup_email_routes():
             payload = await request.json()
         except Exception:
             raise HTTPException(status_code=400, detail="Invalid JSON body")
-        return await run_mail(_bulk_messages_zip, payload, owner)
+        return await mail.run_for_every_mailbox(app_caller(owner), _bulk_messages_zip, payload, owner)
 
     def _bulk_messages_zip(payload, owner: str):
         messages = payload.get("messages") if isinstance(payload, dict) else None
@@ -5890,7 +5600,7 @@ def setup_email_routes():
         try:
             with _imap(account_id, owner=owner) as conn:
                 conn.try_select(folder)
-                if not _move_email_message(conn, uid, "Archive", role="archive"):
+                if not _move_email_message(conn, uid, mail.configured_folder("archive"), role="archive"):
                     return {"success": False, "error": "Email not found"}
             _index_delete(owner, account_id, folder, uid)
             _invalidate_list_cache(account_id)
@@ -5926,18 +5636,9 @@ def setup_email_routes():
                     _index_delete(owner, account_id, folder, str(uid))
                     _invalidate_list_cache(account_id, folder)
                     return {"success": True, "already_deleted": True}
-                trash_folder = _resolve_mail_folder(conn, "Trash", "trash")
-                # A few providers expose no special-use Trash mailbox. Create
-                # the conventional folder before attempting the move so the
-                # kebab action still means “move to Trash”, never “delete
-                # permanently as a fallback”.
-                _, folder_names = _list_imap_folders(conn)
-                if trash_folder not in folder_names:
-                    try:
-                        conn.create_folder("Trash")
-                        trash_folder = "Trash"
-                    except Exception:
-                        pass
+                # Created when the account has none, so that Delete always means
+                # "move to Trash" and never "delete for good".
+                trash_folder = mail.ensure_folder(conn, "trash")
                 if not _move_email_message(conn, resolved_uid, trash_folder, role="trash"):
                     logger.warning("Email delete Trash move failed uid=%s resolved_uid=%s folder=%s trash=%s", uid, resolved_uid, folder, trash_folder)
                     return {"success": False, "error": "Could not move email to Trash"}
@@ -5995,16 +5696,9 @@ def setup_email_routes():
             with _imap(account_id, owner=owner) as conn:
                 if conn.try_select(folder, readonly=False) is None:
                     return {"success": False, "error": "Could not open email folder", "deleted_uids": [], "failed_uids": uids}
-                trash_folder = _resolve_mail_folder(conn, "Trash", "trash")
-                # Some accounts have no special-use Trash mailbox. Create a
-                # normal Trash folder when the provider permits it.
-                _, folder_names = _list_imap_folders(conn)
-                if trash_folder not in folder_names:
-                    try:
-                        conn.create_folder("Trash")
-                        trash_folder = "Trash"
-                    except Exception:
-                        pass
+                # Created when the account has none, so that Delete always means
+                # "move to Trash" and never "delete for good".
+                trash_folder = mail.ensure_folder(conn, "trash")
                 pending_expunge = []
                 preexisting_deleted = set()
                 for uid in uids:
@@ -6142,10 +5836,11 @@ def setup_email_routes():
                             continue
                         ordered = sorted(uids, key=lambda b: int(b))
                         if not permanent:
+                            trash_folder = mail.ensure_folder(conn, "trash")
                             for uid in ordered:
                                 # Keep a Trash copy when the server allows it;
                                 # the original is removed either way, as before.
-                                conn.try_copy([uid], "Trash")
+                                conn.try_copy([uid], trash_folder)
                         if conn.delete_uids(ordered):
                             deleted += len(ordered)
                         else:
@@ -6181,8 +5876,17 @@ def setup_email_routes():
             logger.error(f"Failed to move email {uid} to {dest}: {e}")
             return {"success": False, "error": "Mail operation failed"}
 
+    async def _folder_names(caller, account_id) -> tuple[list[str], str]:
+        try:
+            return [folder.name for folder in await mail.list_folders(caller, account_id)], "OK"
+        except ExecutionError as exc:
+            if exc.code != ErrorCode.REFUSED_BY_PROVIDER:
+                raise
+            return [], "NO"
+
     @router.get("/folders")
     async def list_folders(
+        request: Request = None,
         account_id: str | None = Query(None),
         cached_only: int = Query(0),
         owner: str = Depends(require_email_read),
@@ -6210,31 +5914,18 @@ def setup_email_routes():
                 "sync": {"source": "folder_cached_only_fallback"},
             }
 
-        def _list_folders_sync():
-            status = "OK"
-            with _imap(account_id, owner=owner) as conn:
-                try:
-                    listing = conn.list_folders()
-                except _email_imap.IMAPClientError as exc:
-                    if isinstance(exc, imaplib.IMAP4.abort):
-                        raise
-                    listing, status = [], "NO"
-            result = []
-            for _flags, _delimiter, name in listing:
-                name = name.decode("utf-8", "replace") if isinstance(name, bytes) else str(name)
-                if name:
-                    result.append(name)
-            return {
-                "folders": result,
+        try:
+            # The time spent waiting for a free place counts too.
+            names, status = await _asyncio.wait_for(
+                _folder_names(mail_caller(request, owner), account_id), timeout=_LIST_FOLDERS_TIMEOUT_SECONDS)
+            payload = {
+                "folders": names,
                 "sync": {
                     "source": "imap",
                     "updated_at": datetime.utcnow().isoformat() + "Z",
                     "status": status,
                 },
             }
-
-        try:
-            payload = await _asyncio.wait_for(run_mail(_list_folders_sync), timeout=_LIST_FOLDERS_TIMEOUT_SECONDS)
             _folder_cache_put(account_id, owner, payload)
             return payload
         except _asyncio.TimeoutError:
@@ -7001,12 +6692,12 @@ def setup_email_routes():
                 return {"success": False, "error": str(e) or "Failed to send email"}
 
         if req.wait_for_delivery:
-            result = await run_mail(_deliver)
+            result = await _on_mail_thread(owner, _account_id, _deliver)
             if result.get("success"):
                 return {"success": True, "queued": False, "message": f"Email sent to {req.to}", **result}
             return result
 
-        background_tasks.add_task(run_mail, _deliver)
+        background_tasks.add_task(_on_mail_thread, owner, _account_id, _deliver)
         return {
             "success": True,
             "queued": True,
@@ -7018,7 +6709,7 @@ def setup_email_routes():
     async def save_draft(req: SendEmailRequest, owner: str = Depends(require_email_draft)):
         """Save email as draft in IMAP Drafts folder.
 
-        IMAP append is sync; offload via run_mail so the event loop
+        IMAP append is sync; offload it so the event loop
         stays responsive on slow remote IMAP servers.
         """
         if req.account_id:
@@ -7076,7 +6767,7 @@ def setup_email_routes():
             except Exception as e:
                 return (str(e), None, None)
 
-        err, draft_folder, draft_uid = await run_mail(_do_append)
+        err, draft_folder, draft_uid = await _on_mail_thread(owner, _draft_acct, _do_append)
         if err:
             logger.error(f"Failed to save draft: {err}")
             return {"success": False, "error": err}
@@ -7136,7 +6827,7 @@ def setup_email_routes():
                 return [], str(e)
 
         try:
-            samples, err = await run_mail(_gather_samples)
+            samples, err = await _on_mail_thread(owner, account_id, _gather_samples)
             if err and not samples:
                 return {"success": False, "error": err}
 
@@ -7229,7 +6920,7 @@ def setup_email_routes():
                                 return ""
                             msg_obj = email_mod.message_from_bytes(raw)
                             return _extract_attachment_text(msg_obj, max_chars=attachment_text_max_chars)
-                    att_text = await run_mail(_fetch_atts)
+                    att_text = await _on_mail_thread(owner, account_id, _fetch_atts)
                 except Exception as _ae:
                     logger.debug(f"on-demand summarize attachment fetch failed for uid={uid}: {_ae}")
 
@@ -7599,8 +7290,8 @@ def setup_email_routes():
             # Owner-scoped so pre-retrieval never crosses tenants.
             context_snippets, _terms = ([], [])
             if not fast_reply:
-                context_snippets, _terms = await run_mail(
-                    _pre_retrieve_context, original_body, to, owner=owner,
+                context_snippets, _terms = await _on_mail_thread(
+                    owner, None, _pre_retrieve_context, original_body, to, owner=owner,
                     context_tokens=reply_context_tokens,
                 )
 
@@ -7618,7 +7309,8 @@ def setup_email_routes():
                     thread_members = await asyncio.to_thread(
                         _email_thread_context_members, owner, account_id, message_id, _REPLY_CONTEXT_LIMIT,
                     )
-                    referenced = await run_mail(_fetch_sender_thread_context,
+                    referenced = await _on_mail_thread(
+                        owner, account_id, _fetch_sender_thread_context,
                         sender_addr=from_addr_for_ctx,
                         exclude_uid=source_uid,
                         exclude_folder=source_folder,
@@ -7868,11 +7560,11 @@ def setup_email_routes():
         if account_id:
             _assert_owns_account(account_id, owner)
 
-        for field, label in (("imap_host", "IMAP"), ("smtp_host", "SMTP")):
-            if data.get(field):
-                host_error = await run_in_threadpool(_check_mail_host, data[field], owner, label)
-                if host_error:
-                    return {"ok": False, "error": host_error}
+        caller = app_caller(owner)
+        try:
+            await mail.check_hosts(caller, data)
+        except ExecutionError as exc:
+            return {"ok": False, "error": exc.message}
 
         # Non-reply automation flags stay global. Away/auto-reply settings are
         # account-scoped when an account_id is supplied by the Email Settings UI.
@@ -7889,43 +7581,7 @@ def setup_email_routes():
         _save_settings(settings)
 
         # Credentials go into the default account row
-        from core.database import SessionLocal, EmailAccount
-        import uuid as _uuid
-        db = SessionLocal()
-        try:
-            _lock_email_account_owner_mutation(db, owner)
-            q = db.query(EmailAccount).filter(EmailAccount.is_default == True)  # noqa: E712
-            q = _email_account_owner_scope(q, owner)
-            row = q.first()
-            if row is None:
-                row = EmailAccount(id=_uuid.uuid4().hex, owner=owner, name="Default", is_default=True, enabled=True)
-                db.add(row)
-            field_map = {
-                "smtp_host": "smtp_host", "smtp_port": "smtp_port", "smtp_user": "smtp_user",
-                "smtp_security": "smtp_security", "imap_host": "imap_host", "imap_port": "imap_port", "imap_user": "imap_user",
-                "imap_starttls": "imap_starttls", "email_from": "from_address",
-            }
-            for in_key, col_name in field_map.items():
-                if in_key in data:
-                    val = data[in_key]
-                    if col_name.endswith("_port") and val in (None, ""):
-                        continue
-                    if col_name.endswith("_port"):
-                        val = int(val)
-                    setattr(row, col_name, val)
-            # Passwords: only update when a non-empty value is given.
-            # Stored encrypted; see src/secret_storage.py.
-            from src.secret_storage import encrypt as _enc
-            if data.get("imap_password"):
-                row.imap_password = _enc(data["imap_password"])
-            if data.get("smtp_password"):
-                row.smtp_password = _enc(data["smtp_password"])
-            clear_q = db.query(EmailAccount).filter(EmailAccount.id != row.id)
-            clear_q = _email_account_owner_scope(clear_q, owner)
-            clear_q.update({EmailAccount.is_default: False})
-            db.commit()
-        finally:
-            db.close()
+        mail.change_default_account(caller, data)
         return {"success": True}
 
     # ═══════════════ Urgency state ═══════════════
@@ -7962,434 +7618,81 @@ def setup_email_routes():
     @router.get("/accounts")
     async def list_email_accounts(owner: str = Depends(require_email_browser_session)):
         """List all email accounts with credentials masked."""
-        from core.database import SessionLocal, EmailAccount
-        from sqlalchemy import func
-        db = SessionLocal()
-        try:
-            out = []
-            # SECURITY: scope to this user's accounts. Previously returned
-            # every row in the EmailAccount table, leaking IMAP/SMTP hosts +
-            # usernames across users. Unresolved legacy rows are kept private
-            # until their owner is established by migration or offline recovery.
-            q = db.query(EmailAccount)
-            if owner:
-                owner_norm = str(owner).strip().lower()
-                q = q.filter(func.lower(func.trim(EmailAccount.owner)) == owner_norm)
-            for r in q.order_by(
-                EmailAccount.is_default.desc(), EmailAccount.created_at.asc()
-            ).all():
-                out.append({
-                    "id": r.id,
-                    "name": r.name,
-                    "is_default": bool(r.is_default),
-                    "enabled": bool(r.enabled),
-                    "imap_host": r.imap_host or "",
-                    "imap_port": int(r.imap_port or DEFAULT_IMAP_PORT),
-                    "imap_user": r.imap_user or "",
-                    "imap_starttls": bool(r.imap_starttls),
-                    "smtp_host": r.smtp_host or "",
-                    "smtp_port": int(r.smtp_port or DEFAULT_SMTP_PORT),
-                    "smtp_security": _smtp_security_mode({"smtp_security": getattr(r, "smtp_security", ""), "smtp_port": r.smtp_port}),
-                    "smtp_user": r.smtp_user or "",
-                    "from_address": r.from_address or "",
-                    "has_imap_password": bool(r.imap_password),
-                    "has_smtp_password": bool(r.smtp_password),
-                    "oauth_provider": r.oauth_provider or "",
-                    "display_name": r.display_name or "",
-                })
-            return {"accounts": out}
-        finally:
-            db.close()
+        return {"accounts": [account.to_dict() for account in mail.list_accounts(app_caller(owner))]}
+
+    def _refused(exc: ExecutionError) -> dict:
+        """The answer to an account form: what is wrong with it. Other
+        refusals become an HTTP error."""
+        if exc.code == ErrorCode.INVALID_REQUEST and exc.detail != ACCOUNT_NOT_FOUND:
+            return {"ok": False, "error": exc.message}
+        raise mail_http_error(exc) from exc
 
     @router.post("/accounts")
     async def create_email_account(data: dict, owner: str = Depends(require_email_browser_session)):
         """Create a new email account."""
-        from core.database import SessionLocal, EmailAccount
-        from src.secret_storage import encrypt as _enc
-        import uuid as _uuid
-        name = (data.get("name") or "").strip()
-        if not name:
-            return {"ok": False, "error": "name required"}
-        imap_port, port_err = _coerce_port(data.get("imap_port"), DEFAULT_IMAP_PORT)
-        if port_err:
-            return {"ok": False, "error": port_err}
-        smtp_port, port_err = _coerce_port(data.get("smtp_port"), 465)
-        if port_err:
-            return {"ok": False, "error": port_err}
-        for field, label in (("imap_host", "IMAP"), ("smtp_host", "SMTP")):
-            if data.get(field):
-                host_error = await run_in_threadpool(_check_mail_host, data[field], owner, label)
-                if host_error:
-                    return {"ok": False, "error": host_error}
-        db = SessionLocal()
         try:
-            _lock_email_account_owner_mutation(db, owner)
-            row = EmailAccount(
-                id=_uuid.uuid4().hex,
-                name=name,
-                is_default=bool(data.get("is_default", False)),
-                enabled=bool(data.get("enabled", True)),
-                imap_host=(data.get("imap_host") or "").strip(),
-                imap_port=imap_port,
-                imap_user=(data.get("imap_user") or "").strip(),
-                imap_password=_enc(data.get("imap_password") or ""),
-                imap_starttls=bool(data.get("imap_starttls", True)),
-                smtp_host=(data.get("smtp_host") or "").strip(),
-                smtp_port=smtp_port,
-                smtp_security=_smtp_security_mode({"smtp_security": data.get("smtp_security"), "smtp_port": smtp_port}),
-                smtp_user=(data.get("smtp_user") or "").strip(),
-                smtp_password=_enc(data.get("smtp_password") or ""),
-                from_address=(data.get("from_address") or "").strip(),
-                display_name=(data.get("display_name") or "").strip(),
-                # SECURITY: stamp the creator so all subsequent reads / mutations
-                # can filter by user. Without this every new account leaks to
-                # every other user.
-                owner=owner,
-            )
-            # If there are no accounts yet OR caller asked for default, enforce
-            # the one-default invariant — but scope it to THIS user's accounts,
-            # otherwise creating a default would clear every other user's
-            # default flag too.
-            scope_q = _email_account_owner_scope(db.query(EmailAccount), owner)
-            existing_count = scope_q.count()
-            if row.is_default or existing_count == 0:
-                scope_q.update({EmailAccount.is_default: False})
-                row.is_default = True
-            db.add(row)
-            db.commit()
-            return {"ok": True, "id": row.id}
-        finally:
-            db.close()
+            return {"ok": True, "id": await mail.add_account(app_caller(owner), data)}
+        except ExecutionError as exc:
+            return _refused(exc)
 
     @router.put("/accounts/{account_id}")
     async def update_email_account(account_id: str, data: dict, owner: str = Depends(require_email_browser_session)):
         """Update an email account. Passwords only overwrite if non-empty."""
-        # Path param account_id — dep validated via Query, re-check the path-param value.
-        _assert_owns_account(account_id, owner)
-        for field, label in (("imap_host", "IMAP"), ("smtp_host", "SMTP")):
-            if data.get(field):
-                host_error = await run_in_threadpool(_check_mail_host, data[field], owner, label)
-                if host_error:
-                    return {"ok": False, "error": host_error}
-        from core.database import SessionLocal, EmailAccount
-        db = SessionLocal()
         try:
-            row = db.get(EmailAccount, account_id)
-            if not row:
-                return {"ok": False, "error": "Account not found"}
-            # Simple fields
-            for key in ("name", "imap_host", "imap_user", "smtp_host", "smtp_user", "from_address", "display_name"):
-                if key in data:
-                    setattr(row, key, (data[key] or "").strip())
-            for key in ("imap_port", "smtp_port"):
-                if data.get(key) not in (None, ""):
-                    port, port_err = _coerce_port(data.get(key), None)
-                    if port_err:
-                        return {"ok": False, "error": port_err}
-                    setattr(row, key, port)
-            if "smtp_security" in data:
-                row.smtp_security = _smtp_security_mode({"smtp_security": data.get("smtp_security"), "smtp_port": data.get("smtp_port") or row.smtp_port})
-            for key in ("imap_starttls", "enabled"):
-                if key in data:
-                    setattr(row, key, bool(data[key]))
-            # Passwords — only overwrite when a non-empty value is
-            # provided. Stored encrypted; see src/secret_storage.py.
-            from src.secret_storage import encrypt as _enc
-            if data.get("imap_password"):
-                row.imap_password = _enc(data["imap_password"])
-            if data.get("smtp_password"):
-                row.smtp_password = _enc(data["smtp_password"])
-            db.commit()
-            return {"ok": True, "id": row.id}
-        finally:
-            db.close()
+            await mail.change_account(app_caller(owner), account_id, data)
+        except ExecutionError as exc:
+            return _refused(exc)
+        return {"ok": True, "id": account_id}
 
     @router.delete("/accounts/{account_id}")
     async def delete_email_account(account_id: str, owner: str = Depends(require_email_browser_session)):
-        initial_scope = _discover_email_account_mutation_scope(account_id, owner)
-        from core.database import SessionLocal, EmailAccount
-        db = SessionLocal()
         try:
-            row = _lock_and_reload_email_account(
-                db, account_id, owner, initial_scope
-            )
-            row_scope = row.owner or ""
-            was_default = bool(row.is_default)
-            db.delete(row)
-            # Flush the removal before staging a replacement default.  The
-            # partial unique index is checked statement-by-statement, and the
-            # ORM is otherwise free to UPDATE the promoted row before DELETE.
-            db.flush()
-            # If the deleted row was default, promote the next-oldest enabled
-            # row owned by THIS user. Without the owner filter we'd promote
-            # another user's account and the deleter would silently inherit
-            # it as their default.
-            if was_default:
-                promote_q = db.query(EmailAccount).filter(
-                    EmailAccount.id != account_id,
-                    EmailAccount.enabled == True,  # noqa: E712
-                )
-                promote_q = _email_account_owner_scope(promote_q, row_scope)
-                promote = promote_q.order_by(
-                    EmailAccount.created_at.asc(), EmailAccount.id.asc()
-                ).first()
-                if promote:
-                    promote.is_default = True
-            # Deletion and any replacement promotion are one durable state
-            # transition, so another worker can never observe or race the old
-            # split-commit gap.
-            db.commit()
-            return {"ok": True}
-        finally:
-            db.close()
-
-    def _test_mail_connections(body: dict, owner: str) -> dict:
-        """Blocking IMAP/SMTP connection test for /accounts/test.
-
-        Runs in the threadpool: each probe can block for its full socket
-        timeout, which on the event loop stalled every other request. The
-        connections go through the outbound mail address policy for `owner`
-        (the user who chose the hosts)."""
-        imap_result = {"ok": False}
-        smtp_result = None
-
-        imap_host = (body.get("imap_host") or "").strip()
-        imap_port, imap_port_err = _coerce_port(body.get("imap_port"), DEFAULT_IMAP_PORT)
-        imap_user = (body.get("imap_user") or "").strip()
-        imap_pass = body.get("imap_password") or ""
-        imap_starttls = bool(body.get("imap_starttls"))
-        oauth_provider = body.get("oauth_provider") or ""
-
-        google_token = None
-        google_token_loaded = False
-        tls_ssl_context = ssl.create_default_context()
-
-        def _google_token():
-            nonlocal google_token, google_token_loaded
-            if not google_token_loaded:
-                google_token = _get_valid_google_token(body.get("account_id"), body)
-                google_token_loaded = True
-            if not google_token:
-                raise RuntimeError("Google OAuth token unavailable — reconnect the account")
-            return google_token
-
-        if imap_port_err:
-            imap_result = {"ok": False, "error": imap_port_err}
-        elif not (imap_host and imap_user and (imap_pass or oauth_provider == "google")):
-            imap_result = {"ok": False, "error": "Need IMAP host, username, and password"}
-        elif oauth_provider == "google" and _normalized_mail_host(imap_host) != _GOOGLE_OAUTH_IMAP_HOST:
-            imap_result = {"ok": False, "error": "Google OAuth IMAP requires imap.gmail.com"}
-        elif oauth_provider == "google" and not _google_oauth_imap_transport_allowed(imap_port, imap_starttls):
-            imap_result = {"ok": False, "error": "Google OAuth IMAP requires TLS on port 993 or STARTTLS on port 143"}
-        else:
-            # Connection mode resolution:
-            #   STARTTLS on  → plain IMAP4 + .starttls() (upgrade)
-            #   STARTTLS off + port 993 → IMAP4_SSL (implicit SSL, "IMAPS")
-            #   STARTTLS off + any other port → plain IMAP4 (no encryption)
-            # Without the last branch, local servers exposed on a non-993
-            # port (Dovecot on 31143, etc.) would always fail the SSL
-            # handshake because they're not actually wrapped in TLS.
-            try:
-                imap_kwargs = {
-                    "starttls": imap_starttls,
-                    "timeout": _IMAP_TIMEOUT_SECONDS,
-                    "owner": owner,
-                    "ssl_context": tls_ssl_context,
-                }
-                conn = _open_imap_connection(
-                    imap_host,
-                    imap_port,
-                    **imap_kwargs,
-                )
-                try:
-                    token = _google_token() if oauth_provider == "google" else None
-                    _email_imap.authenticate(conn, imap_user, password=imap_pass, oauth_token=token)
-                    imap_result = {"ok": True}
-                finally:
-                    try: conn.logout()
-                    except Exception: pass
-            except Exception as e:
-                imap_result = {"ok": False, "error": _mail_connection_test_error("IMAP", imap_host, e)}
-
-        smtp_host = (body.get("smtp_host") or "").strip()
-        smtp_port, smtp_port_err = _coerce_port(body.get("smtp_port"), 465)
-        if smtp_host and smtp_port_err:
-            smtp_result = {"ok": False, "error": smtp_port_err}
-        elif oauth_provider == "google" and smtp_host and _normalized_mail_host(smtp_host) != _GOOGLE_OAUTH_SMTP_HOST:
-            smtp_result = {"ok": False, "error": "Google OAuth SMTP requires smtp.gmail.com"}
-        elif (
-            oauth_provider == "google"
-            and smtp_host
-            and not _google_oauth_smtp_transport_allowed(
-                smtp_port,
-                _smtp_security_mode({"smtp_security": body.get("smtp_security"), "smtp_port": smtp_port}),
-            )
-        ):
-            smtp_result = {"ok": False, "error": "Google OAuth SMTP requires TLS on port 465 or STARTTLS on port 587"}
-        elif smtp_host:
-            smtp_security = _smtp_security_mode({"smtp_security": body.get("smtp_security"), "smtp_port": smtp_port})
-            smtp_user = (body.get("smtp_user") or imap_user).strip()
-            smtp_pass = body.get("smtp_password") or imap_pass
-            smtp = None
-            try:
-                if smtp_security == "ssl":
-                    smtp = _PolicySMTP_SSL(
-                        smtp_host,
-                        smtp_port,
-                        timeout=_MAIL_TEST_TIMEOUT_SECONDS,
-                        block_private=_mail_private_blocked(owner),
-                        context=tls_ssl_context,
-                    )
-                else:
-                    smtp = _PolicySMTP(smtp_host, smtp_port, timeout=_MAIL_TEST_TIMEOUT_SECONDS, block_private=_mail_private_blocked(owner))
-                    if smtp_security == "starttls":
-                        try:
-                            smtp.starttls(context=tls_ssl_context)
-                        except Exception:
-                            # STARTTLS failed before the auth cleanup block.
-                            # Close the still-open plaintext socket explicitly.
-                            try:
-                                smtp.close()
-                            except Exception:
-                                pass
-                            smtp = None
-                            raise
-                if oauth_provider == "google":
-                    token = _google_token()
-                    smtp.ehlo()
-                    smtp.auth("XOAUTH2", lambda challenge=None: _xoauth2_raw(smtp_user, token), initial_response_ok=True)
-                else:
-                    smtp.login(smtp_user, smtp_pass)
-                smtp_result = {"ok": True}
-            except Exception as e:
-                smtp_result = {"ok": False, "error": _mail_connection_test_error("SMTP", smtp_host, e)}
-            finally:
-                if smtp is not None:
-                    try:
-                        smtp.quit()
-                    except Exception:
-                        try:
-                            smtp.close()
-                        except Exception:
-                            pass
-
-        return {
-            "ok": imap_result["ok"] and (smtp_result is None or smtp_result["ok"]),
-            "imap": imap_result,
-            "smtp": smtp_result,
-        }
+            mail.remove_account(app_caller(owner), account_id)
+        except ExecutionError as exc:
+            return _refused(exc)
+        return {"ok": True}
 
     @router.post("/accounts/test")
     async def test_account_config(req: Request, owner: str = Depends(require_email_browser_session)):
-        """Try to actually connect to the provided IMAP (and optionally SMTP)
-        server with the given credentials. Lets the user verify a config
-        BEFORE saving it. Returns per-protocol status so the UI can show
-        which half failed.
+        """Connect to the given IMAP (and optionally SMTP) server, so that the
+        user can check a config before saving it. Returns the result of each,
+        so the UI can show which half failed.
 
-        If `account_id` is provided (instead of inline credentials), load
-        the saved row's stored creds and test those — used by the
-        clickable test-dot in the integrations list, where the form has
-        no live values."""
+        With an `account_id`, the saved settings fill in what the form leaves
+        out: a changed host can be tested without typing the password again,
+        and the test dot in the integrations list sends no fields at all."""
         try:
             body = await req.json()
         except Exception:
             return {"ok": False, "imap": {"ok": False, "error": "invalid request body"}}
-
-        # Saved-account shortcut — hydrate missing credentials from the DB row,
-        # while keeping any edited form fields from the request. This lets the UI
-        # test unsaved host/port changes without forcing the user to retype the
-        # stored password.
-        # `imap_password` / `smtp_password` are Fernet-encrypted at rest
-        # (see _migrate_encrypt_email_passwords); decrypt before use so
-        # the test actually sends the real password to the server.
-        acc_id = body.get("account_id")
-        if acc_id:
-            _assert_owns_account(acc_id, owner)
-            from core.database import SessionLocal, EmailAccount
-            from src.secret_storage import decrypt as _decrypt
-            db = SessionLocal()
-            try:
-                row = db.get(EmailAccount, acc_id)
-                if not row:
-                    return {"ok": False, "imap": {"ok": False, "error": "Account not found"}}
-                saved_body = {
-                    "imap_host": row.imap_host or "",
-                    "imap_port": row.imap_port or DEFAULT_IMAP_PORT,
-                    "imap_user": row.imap_user or "",
-                    "imap_password": _decrypt(row.imap_password or ""),
-                    "imap_starttls": bool(row.imap_starttls),
-                    "smtp_host": row.smtp_host or "",
-                    "smtp_port": row.smtp_port or DEFAULT_SMTP_PORT,
-                    "smtp_security": _smtp_security_mode({"smtp_security": getattr(row, "smtp_security", ""), "smtp_port": row.smtp_port}),
-                    "smtp_user": row.smtp_user or "",
-                    "smtp_password": _decrypt(row.smtp_password or ""),
-                    "oauth_provider": row.oauth_provider or "",
-                    "oauth_access_token": row.oauth_access_token or "",
-                    "oauth_refresh_token": row.oauth_refresh_token or "",
-                    "oauth_token_expiry": row.oauth_token_expiry or "",
-                    "account_id": acc_id,
-                }
-                for key, value in body.items():
-                    if key == "account_id" or key in _SERVER_OWNED_OAUTH_FIELDS:
-                        continue
-                    if value not in (None, ""):
-                        saved_body[key] = value
-                body = saved_body
-            finally:
-                db.close()
-        else:
-            # OAuth state belongs to a saved, owner-checked account. Do not let
-            # inline test payloads select the OAuth branch or supply token data.
-            body = {key: value for key, value in body.items() if key not in _SERVER_OWNED_OAUTH_FIELDS}
-
-        return await run_in_threadpool(_test_mail_connections, body, owner)
+        try:
+            return await mail.test_account(app_caller(owner), body)
+        except ExecutionError as exc:
+            raise mail_http_error(exc) from exc
 
     @router.post("/accounts/{account_id}/set-default")
     async def set_default_account(account_id: str, owner: str = Depends(require_email_browser_session)):
-        initial_scope = _discover_email_account_mutation_scope(account_id, owner)
-        from core.database import SessionLocal, EmailAccount
-        db = SessionLocal()
         try:
-            row = _lock_and_reload_email_account(
-                db, account_id, owner, initial_scope
-            )
-            # Scope the sweep to the target row's normalized owner partition;
-            # this also handles visible legacy NULL/empty-owner accounts.
-            clear_q = _email_account_owner_scope(
-                db.query(EmailAccount), row.owner or ""
-            )
-            clear_q.update({EmailAccount.is_default: False})
-            row.is_default = True
-            db.commit()
-            return {"ok": True}
-        finally:
-            db.close()
+            mail.set_default_account(app_caller(owner), account_id)
+        except ExecutionError as exc:
+            return _refused(exc)
+        return {"ok": True}
 
     # ── Google OAuth2 routes ──
 
-    @router.get("/oauth/google/authorize")
-    async def google_oauth_authorize(account_id: str = Query(...), request: Request = None, owner: str = Depends(require_email_browser_session_owner)):
-        import urllib.parse
-        _assert_owns_account(account_id, owner)
-        client_id = os.environ.get("GOOGLE_OAUTH_CLIENT_ID", "")
-        if not client_id:
-            raise HTTPException(400, "GOOGLE_OAUTH_CLIENT_ID not set — add it to .env")
-        redirect_uri = (
+    def _google_redirect_uri(request: Request) -> str:
+        return (
             os.environ.get("GOOGLE_OAUTH_REDIRECT_URI")
             or f"{request.url.scheme}://{request.headers.get('host', 'localhost:7000')}/api/email/oauth/google/callback"
         )
-        state = make_oauth_state(account_id, owner)
-        params = urllib.parse.urlencode({
-            "client_id": client_id,
-            "redirect_uri": redirect_uri,
-            "response_type": "code",
-            "scope": "https://mail.google.com/ email",
-            "access_type": "offline",
-            "prompt": "consent",
-            "state": state,
-        })
+
+    @router.get("/oauth/google/authorize")
+    async def google_oauth_authorize(account_id: str = Query(...), request: Request = None, owner: str = Depends(require_email_browser_session_owner)):
         from fastapi.responses import RedirectResponse as _RR
-        return _RR(f"https://accounts.google.com/o/oauth2/v2/auth?{params}")
+        try:
+            return _RR(mail.start_google_sign_in(app_caller(owner), account_id, _google_redirect_uri(request)))
+        except ExecutionError as exc:
+            raise mail_http_error(exc) from exc
 
     @router.get("/oauth/google/callback")
     async def google_oauth_callback(
@@ -8398,116 +7701,15 @@ def setup_email_routes():
         error: str = Query(None),
         request: Request = None,
     ):
-        import urllib.parse
         from fastapi.responses import RedirectResponse as _RR
-        if error:
-            return _RR("/?section=integrations&email_oauth_error=google_error")
-        if not code or not state:
-            return _RR("/?section=integrations&email_oauth_error=missing_code")
-        state_data = verify_oauth_state(state)
-        if not state_data:
-            return _RR("/?section=integrations&email_oauth_error=invalid_state")
-        account_id = state_data.get("a", "")
-        owner = state_data.get("o", "")
-        client_id = os.environ.get("GOOGLE_OAUTH_CLIENT_ID", "")
-        client_secret = os.environ.get("GOOGLE_OAUTH_CLIENT_SECRET", "")
-        redirect_uri = (
-            os.environ.get("GOOGLE_OAUTH_REDIRECT_URI")
-            or f"{request.url.scheme}://{request.headers.get('host', 'localhost:7000')}/api/email/oauth/google/callback"
-        )
-        import httpx as _httpx
-        try:
-            resp = _httpx.post("https://oauth2.googleapis.com/token", data={
-                "code": code,
-                "client_id": client_id,
-                "client_secret": client_secret,
-                "redirect_uri": redirect_uri,
-                "grant_type": "authorization_code",
-            }, timeout=_OAUTH_TIMEOUT_SECONDS)
-            resp.raise_for_status()
-            data = resp.json()
-        except Exception:
-            logger.warning("Google token exchange failed")
-            return _RR("/?section=integrations&email_oauth_error=token_exchange_failed")
-        access_token = data.get("access_token", "")
-        refresh_token = data.get("refresh_token", "")
-        if not access_token or not refresh_token:
-            logger.warning("Google token exchange omitted required offline credentials")
-            return _RR("/?section=integrations&email_oauth_error=token_exchange_failed")
-        expiry = str(int(time.time()) + data.get("expires_in", _DEFAULT_TOKEN_LIFETIME_SECONDS))
-        # Fetch the email address from userinfo so we can auto-fill imap_user.
-        email_addr = ""
-        display_name = ""
-        try:
-            ui = _httpx.get("https://www.googleapis.com/oauth2/v1/userinfo",
-                            headers={"Authorization": f"Bearer {access_token}"}, timeout=_OAUTH_TIMEOUT_SECONDS)
-            if ui.is_success:
-                ui_data = ui.json()
-                email_addr = ui_data.get("email", "")
-                display_name = ui_data.get("name", "")
-        except Exception:
-            pass
-        from core.database import SessionLocal, EmailAccount
-        from src.secret_storage import encrypt as _enc
-        db = SessionLocal()
-        try:
-            row = db.query(EmailAccount).filter(EmailAccount.id == account_id).first()
-            if not row:
-                return _RR("/?section=integrations&email_oauth_error=account_not_found")
-            # SECURITY: verify the account belongs to the initiating user (including legacy ownerless rows).
-            if owner and not _account_visible_to_owner(row, owner):
-                logger.warning("OAuth callback owner mismatch - rejecting token write")
-                return _RR("/?section=integrations&email_oauth_error=ownership_error")
-
-            # A reconnect must prove that the token belongs to the mailbox
-            # already configured on this row. Otherwise authenticating a
-            # different Google account leaves the saved IMAP/SMTP usernames
-            # paired with credentials for another identity.
-            verified_email = (
-                email_addr.strip().casefold()
-                if isinstance(email_addr, str)
-                else ""
-            )
-            configured_logins = {
-                value.strip().casefold()
-                for value in (row.imap_user or "", row.smtp_user or "")
-                if value.strip()
-            }
-            if not verified_email or any(
-                login != verified_email for login in configured_logins
-            ):
-                logger.warning(
-                    "Google OAuth mailbox identity verification failed for account %s",
-                    account_id,
-                )
-                return _RR("/?section=integrations&email_oauth_error=identity_verification_failed")
-
-            row.oauth_provider = "google"
-            row.oauth_access_token = _enc(access_token)
-            row.oauth_refresh_token = _enc(refresh_token)
-            row.oauth_token_expiry = expiry
-            # Auto-fill Google IMAP/SMTP settings if not already configured.
-            if not row.imap_host:
-                row.imap_host = "imap.gmail.com"
-                row.imap_port = _GMAIL_IMAP_PORT
-                row.imap_starttls = False
-            if not row.smtp_host:
-                row.smtp_host = "smtp.gmail.com"
-                row.smtp_port = _GMAIL_SMTP_PORT
-            if email_addr:
-                if not row.imap_user:
-                    row.imap_user = email_addr
-                if not row.smtp_user:
-                    row.smtp_user = email_addr
-                if not row.from_address:
-                    row.from_address = email_addr
-                if not row.name or row.name == row.id:
-                    row.name = email_addr
-            if display_name and not row.display_name:
-                row.display_name = display_name
-            db.commit()
-        finally:
-            db.close()
+        reason = "google_error" if error else "missing_code" if not (code and state) else ""
+        if not reason:
+            try:
+                await mail.finish_google_sign_in(code, state, _google_redirect_uri(request))
+            except ExecutionError as exc:
+                reason = exc.detail or "failed"
+        if reason:
+            return _RR(f"/?section=integrations&email_oauth_error={reason}")
         return _RR("/?section=integrations&email_oauth_success=1")
 
     from routes.email.email_reminder_routes import register_reply_reminder_routes

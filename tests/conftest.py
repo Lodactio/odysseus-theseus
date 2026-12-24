@@ -490,3 +490,13 @@ def pytest_collection_finish(session):
             nodeid="tests/smoke", outcome="failed", longrepr=message, result=[],
         ))
         session.items.clear()
+
+
+@pytest.fixture(autouse=True)
+def _no_mail_connections_left_open():
+    """Mail sessions are kept for the next request, which would be the next
+    test's."""
+    yield
+    connections = sys.modules.get("src.mail.server.connections")
+    if connections is not None:
+        connections.drop()

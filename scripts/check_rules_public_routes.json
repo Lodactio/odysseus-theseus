@@ -100,6 +100,11 @@
       "file": "routes/task/task_routes.py",
       "function": "webhook_trigger",
       "reason": "AUTH_EXEMPT_PATTERNS in app.py: the per-task webhook token in the path is the credential and the handler verifies it"
+    },
+    {
+      "file": "routes/email/email_routes.py",
+      "function": "google_oauth_callback",
+      "reason": "Google sends the browser here: the signed state in the address is the credential, and src/mail/server/google.py verifies it and that its user owns the account"
     }
   ]
 }

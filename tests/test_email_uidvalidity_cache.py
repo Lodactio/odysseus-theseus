@@ -83,7 +83,7 @@ class FakeMailbox:
 
 def _list(monkeypatch, mailbox, owner="alice", account_id="acct"):
     monkeypatch.setattr(er, "_start_poller", lambda: None)
-    monkeypatch.setattr(er, "_imap_session", session_factory(mailbox))
+    monkeypatch.setattr("routes.email.email_helpers._imap_session", session_factory(mailbox))
     # Force the blocking IMAP path (no stale-while-revalidate snapshot).
     monkeypatch.setattr(er, "_email_index_list", lambda *a, **k: ([], 0, None))
     router = er.setup_email_routes()
