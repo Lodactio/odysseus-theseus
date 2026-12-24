@@ -24,7 +24,8 @@ const REPO_ROOT = resolve(join(fileURLToPath(import.meta.url), '..', '..', '..')
 const CANDIDATE_ROOT = process.env.CANDIDATE_ROOT || REPO_ROOT;
 const BASE_REF = process.env.BASE_REF || '360f6e9b112c5c28e2f1c6197f9a25d070ac1a7e';
 const SCRATCH_BASE = process.env.TMPDIR || tmpdir();
-const CACHE_NAME_PATTERN = /^odysseus-v\d+-pr40-editor-precache$/;
+const BASE_CACHE_NAME_PATTERN = /^odysseus-v\d+-pr40-editor-precache$/;
+const CACHE_NAME_PATTERN = /^odysseus-v\d+-email-search-error$/;
 
 const results = [];
 const servers = [];
@@ -174,7 +175,7 @@ async function main() {
   const baseCacheName = getCacheName(baseRoot);
   const candidateCacheName = getCacheName(CANDIDATE_ROOT);
 
-  check('base cache name follows repository convention', CACHE_NAME_PATTERN.test(baseCacheName), baseCacheName);
+  check('base cache name follows repository convention', BASE_CACHE_NAME_PATTERN.test(baseCacheName), baseCacheName);
   check('candidate cache name follows repository convention', CACHE_NAME_PATTERN.test(candidateCacheName), candidateCacheName);
   check('candidate version differs from baseline', candidateCacheName !== baseCacheName, `${candidateCacheName} vs ${baseCacheName}`);
 
