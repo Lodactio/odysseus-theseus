@@ -8,6 +8,7 @@ over a socket.
 
 import asyncio
 import io
+import threading
 import zipfile
 from email.message import EmailMessage
 
@@ -90,6 +91,10 @@ def test_list_filters_run_as_uid_searches(routes, server):
     assert [e["uid"] for e in _list(routes)["emails"]] == ["2", "1"]
     assert [e["uid"] for e in _list(routes, filter="unread")["emails"]] == ["2"]
     assert [e["uid"] for e in _list(routes, filter="favorites")["emails"]] == []
+    # These two views are painted from the index and refreshed on a thread.
+    for thread in threading.enumerate():
+        if thread.name == "email-list-refresh":
+            thread.join(timeout=10)
     assert b"UID SEARCH (UNSEEN)" in server.commands
 
 

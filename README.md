@@ -323,6 +323,8 @@ Everything below is merged on `dev`. Upstream features are unchanged unless list
 - A scheduled message or approved agent draft whose sending is interrupted stays in the Scheduled folder, marked "may have been sent". It is never sent again automatically; you can send it again or remove it, as you can one that failed. `odysseus-mail poll-scheduled` reports these under `unknown`.
 - Scheduled mail is sent after a restart without opening a mail folder first, and the Scheduled folder shows send times in your time zone.
 - Mail limits and timeouts have one value for the web app, the background jobs and the agent. The agent waits 30 seconds for the mail server, as the web app does, and `ODYSSEUS_IMAP_TIMEOUT_SECONDS` now applies to it too. The output budgets for writing style, tags and spam, calendar events, urgency and signatures are [settings](docs/theseus/CONFIGURATION.md#email-and-memory). Extracting a writing style is no longer cut off after 45 seconds.
+- A mail server that is slow or not answering holds up only mail. Every request to it waits on separate threads (`mail_worker_threads`, default 16), so chat and other pages keep answering.
+- The agent's mail tools run inside the app instead of in a separate process. What the agent moves, deletes or marks shows in the Email window at the next refresh, and what you change there shows in the agent's next list.
 - Permanently deleting a message, in the app or through the agent, removes only that message, not others marked deleted in the same folder. The same holds for moves on servers without IMAP MOVE and for draft and reminder cleanup. A server that cannot delete by message (no UIDPLUS) reports an error instead.
 
 **Email: threaded conversation list**
