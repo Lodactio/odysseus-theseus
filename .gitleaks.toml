@@ -47,3 +47,39 @@ regexTarget = "secret"
 regexes = [
   '''^sk-123456789$''',
 ]
+
+[[allowlists]]
+description = "Prose in a research note: 'cancellation/expiry' after the word token"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = [
+  '''(?:^|/)docs/theseus/research/2026-12-19-public-forks/interaction-runtime-forks\.md$''',
+]
+regexTarget = "secret"
+regexes = [
+  '''^cancellation/expiry$''',
+]
+
+[[allowlists]]
+description = "Synthetic JWT (payload {\"sub\":\"1234\"}) in the log redaction tests"
+targetRules = ["jwt"]
+condition = "AND"
+paths = [
+  '''(?:^|/)tests/test_log_safety\.py$''',
+]
+regexTarget = "secret"
+regexes = [
+  '''^eyJhbGciOiJIUzI1NiJ9\.eyJzdWIiOiIxMjM0In0\.dBjftJeZ4CVPmB92K27uhbUJU1p1r_wW1gFWFOEjXk$''',
+]
+
+[[allowlists]]
+description = "Truncated OpenSSH key stub with no key material in the log redaction tests"
+targetRules = ["private-key"]
+condition = "AND"
+paths = [
+  '''(?:^|/)tests/test_log_safety\.py$''',
+]
+regexTarget = "secret"
+regexes = [
+  '''^-----BEGIN OPENSSH PRIVATE KEY-----\\nb3BlbnNzaC1rZXktdjEAAAAA\\nAAAA==\\n"\s+"-----END OPENSSH PRIVATE KEY-----$''',
+]
