@@ -19,7 +19,9 @@ the web routes, pollers, helpers and the MCP server goes through
 Login and XOAUTH2 run on that ``imaplib`` object exactly as before (same wire
 framing, same error text), and a failed connect or login always closes the
 socket. The response line limit is per connection: the process-wide
-``imaplib._MAXLINE`` is no longer changed.
+``imaplib._MAXLINE`` is no longer changed. Replies are read through one buffer
+(:class:`_BufferedReplies`) that ``read`` and ``readline`` share, because what
+``imaplib`` buffers internally differs between Python versions.
 
 Folder names are sent as given (``folder_encode`` is off): the app stores and
 passes the server's own wire names, which are already modified UTF-7.
@@ -45,6 +47,8 @@ IMAPS_PORT = 993
 # model. Large mailboxes answer ``UID SEARCH ALL`` with one multi-megabyte
 # line, which the stdlib's 1 MB default rejects (#2883).
 IMAP_MAX_LINE_BYTES = 50_000_000
+# Most bytes taken from the socket at once. Not a limit on reply size.
+_RECV_BYTES = 65_536
 
 SECURITY_SSL = "ssl"
 SECURITY_STARTTLS = "starttls"
@@ -139,15 +143,76 @@ def security_mode(port, *, starttls: bool, implicit_tls: bool | None = None) -> 
 
 # ── Transport ────────────────────────────────────────────────────────────────
 
-class PolicyIMAP4(imaplib.IMAP4):
+class _BufferedReplies:
+    """``read`` and ``readline`` for an ``imaplib`` connection, over one buffer.
+
+    ``imaplib`` calls ``readline`` for each reply line and ``read`` for the
+    literal (message data) a line announces, so both must take bytes from the
+    same buffer. Up to Python 3.13 the stdlib pair shares ``self.file``; since
+    3.14 it reads the socket directly and ``self.file`` is unsupported.
+    Overriding only ``readline`` therefore loses literals on one or the other.
+    Owning both keeps the line limit and works on every version.
+
+    A timeout leaves the bytes received so far in the buffer.
+    """
+
+    max_line = IMAP_MAX_LINE_BYTES
+    _reply_sock = None
+    _reply_buffer = b""
+
+    def _received(self) -> bytearray:
+        """The unread bytes of the current socket.
+
+        STARTTLS replaces ``self.sock``. Bytes that arrived before the
+        handshake are dropped: anyone on the network could have added them.
+        """
+        if self._reply_sock is not self.sock:
+            self._reply_sock = self.sock
+            self._reply_buffer = bytearray()
+        return self._reply_buffer
+
+    def _receive_more(self, buffer: bytearray) -> bool:
+        """Append what the socket has next; False once the server has closed."""
+        chunk = self.sock.recv(_RECV_BYTES)
+        buffer += chunk
+        return bool(chunk)
+
+    def read(self, size):
+        """``size`` bytes, or fewer if the server closes first."""
+        buffer = self._received()
+        while len(buffer) < size and self._receive_more(buffer):
+            pass
+        data = bytes(buffer[:size])
+        del buffer[:size]
+        return data
+
+    def readline(self):
+        """One line, at most ``max_line`` bytes; what is left if the server
+        closes first."""
+        buffer = self._received()
+        searched = 0
+        while True:
+            end = buffer.find(b"\n", searched) + 1
+            if (end or len(buffer)) > self.max_line:
+                raise self.error("got more than %d bytes" % self.max_line)
+            if end:
+                break
+            searched = len(buffer)
+            if not self._receive_more(buffer):
+                end = len(buffer)
+                break
+        line = bytes(buffer[:end])
+        del buffer[:end]
+        return line
+
+
+class PolicyIMAP4(_BufferedReplies, imaplib.IMAP4):
     """IMAP4 whose socket comes from connect_outbound_tcp.
 
     The mail host is resolved once and connected to only at the addresses the
     address policy approved, so DNS rebinding between check and connect is
     impossible. STARTTLS still verifies against ``self.host``.
     """
-
-    max_line = IMAP_MAX_LINE_BYTES
 
     def __init__(self, host, port, *, block_private: bool, timeout=None):
         self._block_private = block_private
@@ -165,18 +230,9 @@ class PolicyIMAP4(imaplib.IMAP4):
             ssl_context = default_ssl_context()
         return super().starttls(ssl_context=ssl_context)
 
-    def readline(self):
-        """imaplib's readline with this connection's line limit."""
-        line = self.file.readline(self.max_line + 1)
-        if len(line) > self.max_line:
-            raise self.error("got more than %d bytes" % self.max_line)
-        return line
 
-
-class PolicyIMAP4_SSL(imaplib.IMAP4_SSL):
+class PolicyIMAP4_SSL(_BufferedReplies, imaplib.IMAP4_SSL):
     """IMAP4_SSL over a policy-checked socket; TLS SNI/verification use the hostname."""
-
-    max_line = IMAP_MAX_LINE_BYTES
 
     def __init__(self, host, port, *, block_private: bool, timeout=None, ssl_context=None):
         self._block_private = block_private
@@ -187,8 +243,6 @@ class PolicyIMAP4_SSL(imaplib.IMAP4_SSL):
     def _create_socket(self, timeout):
         sock = PolicyIMAP4._create_socket(self, timeout)
         return self.ssl_context.wrap_socket(sock, server_hostname=self.host)
-
-    readline = PolicyIMAP4.readline
 
 
 def _close_quietly(conn) -> None:
