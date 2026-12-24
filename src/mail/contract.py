@@ -86,6 +86,8 @@ ATTACHMENT_NOT_FOUND = "attachment_not_found"
 NOT_AN_IMAGE = "not_an_image"
 TOO_LARGE = "too_large"
 SIZE_UNKNOWN = "size_unknown"  # the provider did not say how large a message is
+ALREADY_THERE = "already_there"  # a message is to be moved to the folder it is in
+NOT_SUPPORTED = "not_supported"  # this mail server or folder does not allow it
 
 
 def mail_error(code: ErrorCode, message: str, detail: Optional[str] = None) -> ExecutionError:
@@ -374,6 +376,50 @@ class OriginalFile:
     path: str
     uid: str
     size: int
+
+
+# ── Changes ──
+
+SEEN, FLAGGED, ANSWERED = "\\Seen", "\\Flagged", "\\Answered"
+SETTABLE_FLAGS = frozenset({SEEN, FLAGGED, ANSWERED})
+
+UNKNOWN_CHANGE = ("The mail server did not confirm the change. It may or may not have been made, so check before "
+                  "repeating it.")
+
+
+def refs(uids: Iterable) -> list[MessageRef]:
+    """Messages that are only known by their UIDs."""
+    return [MessageRef(str(uid)) for uid in uids]
+
+
+@dataclass(frozen=True)
+class UnchangedMessage:
+    """A message that was not changed, or perhaps not, and why."""
+
+    uid: str
+    code: str  # an ErrorCode value
+    message: str
+    detail: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class ChangeResult:
+    """What became of each message. They are named by the UID that the caller
+    gave, or by the Message-ID when there was none."""
+
+    folder: str = ""
+    done: tuple[str, ...] = ()
+    # Certainly not changed. A message that is not in the folder has the
+    # detail MESSAGE_NOT_FOUND.
+    failed: tuple[UnchangedMessage, ...] = ()
+    # The connection was lost partway. Never repeat these without asking.
+    unknown: tuple[UnchangedMessage, ...] = ()
+    moved_to: str = ""
+
+    @property
+    def missing(self) -> tuple[str, ...]:
+        """The messages that are not in the folder (any more)."""
+        return tuple(item.uid for item in self.failed if item.detail == MESSAGE_NOT_FOUND)
 
 
 @dataclass(frozen=True)

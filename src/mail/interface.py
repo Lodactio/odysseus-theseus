@@ -18,18 +18,18 @@ import inspect
 import logging
 import threading
 from contextlib import contextmanager
-from typing import Any, Callable, Iterable, Mapping, Optional, Sequence
+from typing import Any, Callable, Mapping, Optional, Sequence
 
 from src.email_limits import agent_imap_timeout_seconds
 from src.execution.caller import Caller, CallerKind
 from src.execution.errors import ErrorCode, ExecutionError
 from src.mail import contract
 from src.mail.contract import (
-    Account, AttachmentFile, AttachmentList, Contact, Folder, ListRequest, Message, MessageList, MessageRef,
+    Account, AttachmentFile, AttachmentList, ChangeResult, Contact, Folder, ListRequest, Message, MessageList, MessageRef,
     OpenedMessage, OriginalFile, RenameReceipt, SearchRequest, UnreadSummary, mail_error,
 )
 from src.mail.server import (
-    accounts, connections, contacts, folders, google, index, lists, messages, recent, user_data,
+    accounts, changes, connections, contacts, folders, google, index, lists, messages, recent, user_data,
 )
 
 logger = logging.getLogger(__name__)
@@ -409,6 +409,45 @@ async def find_contacts(caller: Caller, name: str, account_id: Optional[str] = N
     return await _work(caller, account_id, contacts.find, name)
 
 
+# ── Changes ──
+#
+# What cannot be started is raised as an error, and nothing was changed. After
+# that the answer says for each message whether it was done, failed or is not
+# known. A change goes on when its caller stops waiting, and the saved rows and
+# recent lists are updated with it.
+
+
+async def _change(caller: Caller, account_id: Optional[str], work: Callable, /, *args) -> ChangeResult:
+    _require(caller, contract.CHANGE)
+    mailbox = await asyncio.to_thread(_find_mailbox, caller, account_id)
+    return await connections.run(_place(mailbox), work, mailbox, *args)
+
+
+async def set_flag(caller: Caller, refs: Sequence[MessageRef], flag: str, on: bool = True, folder: str = "INBOX",
+                   account_id: Optional[str] = None) -> ChangeResult:
+    """Set or clear ``SEEN``, ``FLAGGED`` or ``ANSWERED``."""
+    return await _change(caller, account_id, changes.set_flag, refs, folder, flag, on)
+
+
+async def move_messages(caller: Caller, refs: Sequence[MessageRef], to: str, folder: str = "INBOX",
+                        account_id: Optional[str] = None) -> ChangeResult:
+    """Move messages to another folder. A usual name, such as "Junk", also
+    finds the folder that has that role under another name."""
+    return await _change(caller, account_id, changes.move, refs, folder, to)
+
+
+async def archive_messages(caller: Caller, refs: Sequence[MessageRef], folder: str = "INBOX",
+                           account_id: Optional[str] = None) -> ChangeResult:
+    return await _change(caller, account_id, changes.move, refs, folder, "", "archive")
+
+
+async def delete_messages(caller: Caller, refs: Sequence[MessageRef], folder: str = "INBOX",
+                          account_id: Optional[str] = None, *, permanent: bool = False) -> ChangeResult:
+    """Move messages to the Trash, which is created when there is none. With
+    ``permanent`` they are gone for good."""
+    return await _change(caller, account_id, changes.delete, refs, folder, permanent)
+
+
 # ── Work that has not moved here yet ──
 #
 # Mail routes, background jobs and agent tools still open connections
@@ -477,10 +516,6 @@ def on_mail_thread(handler):
     return run
 
 
-# Changes are not made here yet. Whoever makes one says so with these, so that
-# saved rows and recent lists never show the time before.
-
-
 def _changed_box(owner: str, account_id: Optional[str]) -> Optional[index.Box]:
     try:
         return index.box_for(owner, account_id)
@@ -489,21 +524,6 @@ def _changed_box(owner: str, account_id: Optional[str]) -> Optional[index.Box]:
         # failure. The next list corrects the rows.
         logger.warning("Saved mail rows were not updated after a change: %s", exc)
         return None
-
-
-def note_flag(owner: str, account_id: Optional[str], folder: str, uids: Iterable, flag: str, add: bool) -> None:
-    box, folder = _changed_box(owner, account_id), folders.saved_name(folder)
-    with recent.changing(box and box.account, folder):
-        if box:
-            index.set_flag(box, folder, uids, flag, add)
-
-
-def note_removed(owner: str, account_id: Optional[str], folder: str, uids: Iterable) -> None:
-    """These messages were deleted, or moved out of ``folder``."""
-    box, folder = _changed_box(owner, account_id), folders.saved_name(folder)
-    with recent.changing(box and box.account, folder):
-        if box:
-            index.remove(box, folder, uids)
 
 
 def note_saved_copy(owner: str, account_id: Optional[str], folder: str, uid: Optional[str], raw: bytes) -> None:
@@ -533,6 +553,27 @@ def headers_now(caller: Caller, ref: MessageRef, folder: str = "INBOX", account_
     return messages.headers(_find_mailbox(caller, account_id), ref, folder)
 
 
+def set_flag_now(caller: Caller, refs: Sequence[MessageRef], flag: str, on: bool = True, folder: str = "INBOX",
+                 account_id: Optional[str] = None) -> ChangeResult:
+    """:func:`set_flag` for work that already holds its mailbox's place."""
+    _require(caller, contract.CHANGE)
+    return changes.set_flag(_find_mailbox(caller, account_id), refs, folder, flag, on)
+
+
+def move_now(caller: Caller, refs: Sequence[MessageRef], to: str, folder: str = "INBOX",
+             account_id: Optional[str] = None) -> ChangeResult:
+    """:func:`move_messages` for work that already holds its mailbox's place."""
+    _require(caller, contract.CHANGE)
+    return changes.move(_find_mailbox(caller, account_id), refs, folder, to)
+
+
+def delete_now(caller: Caller, refs: Sequence[MessageRef], folder: str = "INBOX", account_id: Optional[str] = None, *,
+               permanent: bool = False) -> ChangeResult:
+    """:func:`delete_messages` for work that already holds its mailbox's place."""
+    _require(caller, contract.CHANGE)
+    return changes.delete(_find_mailbox(caller, account_id), refs, folder, permanent)
+
+
 prepare_saved_mail = index.prepare
 account_rows = accounts.enabled_rows
 account_visible = accounts.visible_to
@@ -555,8 +596,5 @@ lease_session = connections.POOL.lease
 drop_sessions = connections.drop
 login_error_text = connections.friendly_login_error
 configured_folder = folders.configured
-folder_role_from_name = folders.role_from_name
 folder_listing = folders.listing
 match_folder = folders.match
-resolve_folder = folders.resolve
-ensure_folder = folders.ensure

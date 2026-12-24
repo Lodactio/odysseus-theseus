@@ -494,24 +494,9 @@ def _record_email_received_events(owner: str, account_id: str | None, folder: st
         logger.debug("email_received event detection skipped", exc_info=True)
 
 
-_resolve_mail_folder = mail.resolve_folder
-_mail_folder_role_hint = mail.folder_role_from_name
-
-
-def _move_target(name: str) -> str:
-    """The Trash/Junk/Archive role a move destination names, or ""."""
-    role = _mail_folder_role_hint(name)
-    return role if role in {"trash", "junk", "archive"} else ""
-
-
 async def _on_mail_thread(owner: str, account_id: str | None, work, /, *args, **kwargs):
     """Run blocking mail work for one account of ``owner``."""
     return await mail.run_for_mailbox(app_caller(owner), account_id, work, *args, **kwargs)
-
-
-def _uid_key(uid) -> str:
-    """A UID as the text the routes use (``b"12"`` / ``12`` → ``"12"``)."""
-    return uid.decode(errors="ignore") if isinstance(uid, (bytes, bytearray)) else str(uid)
 
 
 def _search_uids(conn, criteria) -> list[str] | None:
@@ -534,62 +519,6 @@ def _fetch_item(data: dict | None, *keys: bytes):
         if data and key in data:
             return data[key]
     return None
-
-
-def _fetch_flags_text(data: dict | None) -> str:
-    """FLAGS as the space-separated text the index and list rows store."""
-    flags = _fetch_item(data, b"FLAGS") or ()
-    return " ".join(f.decode(errors="replace") if isinstance(f, bytes) else str(f) for f in flags)
-
-
-def _uid_exists(conn, uid: str, *, strict: bool = False) -> bool:
-    try:
-        key = _uid_key(uid)
-        found = conn.existing_uids([uid])
-        if found and key.isdigit() and int(key) in found:
-            return True
-        # A few IMAP servers do not return UID metadata for a FETCH probe,
-        # while their UID SEARCH implementation is reliable.
-        matches = _search_uids(conn, f"UID {uid}")
-        if strict and matches is None:
-            raise RuntimeError("Email UID lookup failed")
-        return matches is not None and _uid_key(uid) in matches
-    except Exception:
-        if strict:
-            raise
-        return False
-
-
-def _uid_has_deleted_flag(conn, uid: str) -> bool:
-    r"""Return True if message already carries \Deleted flag."""
-    try:
-        found = _fetch_uids(conn, [uid], ["FLAGS"])
-        for data in (found or {}).values():
-            if "\\Deleted" in _fetch_flags_text(data).split():
-                return True
-    except Exception:
-        pass
-    return False
-
-
-def _resolve_current_email_uid(conn, uid: str, message_id: str | None = None) -> str:
-    """Resolve a stale cached UID by the message's stable RFC Message-ID."""
-    uid = str(uid or "").strip()
-    if uid and _uid_exists(conn, uid, strict=True):
-        return uid
-    message_id = str(message_id or "").strip()
-    if not message_id:
-        return ""
-    try:
-        matches = _search_uids(conn, f"(HEADER Message-ID {_imap_search_quote(message_id)})")
-        if matches is None:
-            raise RuntimeError("Email Message-ID lookup failed")
-        if matches:
-            return matches[-1]
-    except Exception:
-        logger.debug("Could not resolve stale email UID by Message-ID", exc_info=True)
-        raise
-    return ""
 
 
 def _imap_search_quote(value: str) -> str:
@@ -998,40 +927,77 @@ def _resolve_send_config(account_id: str | None = None, owner: str = "") -> dict
         raise ValueError(exc.message) from exc
 
 
-def _store_email_flag(conn, uid: str, flag: str, add: bool = True) -> bool:
-    # Flags are always set by UID (UID STORE). The old sequence-number
-    # fallback flagged whichever message happened to occupy sequence position
-    # == the UID value. When the UID isn't present, fail safe (callers
-    # surface "Email not found") rather than touch an unrelated message.
-    if not _uid_exists(conn, uid):
-        return False
-    return conn.try_store([uid], [flag], add=add) is not None
+def _mark_original_answered(owner: str, account_id: str | None, folder: str, uid: str, message_id: str,
+                            sent_folder: str) -> None:
+    """Mark the message that was replied to as answered, so that it leaves the
+    "undone" filters. Never raises: the reply has been sent."""
+    def mark(ref: contract.MessageRef, where: str) -> bool:
+        return bool(mail.set_flag_now(app_caller(owner), [ref], contract.ANSWERED, True, where, account_id).done)
+
+    if uid:
+        try:
+            if mark(contract.MessageRef(uid), folder):
+                _clear_done_response_tags(owner, account_id, folder, uid)
+            else:
+                logger.warning("The message that was replied to was not marked as answered in %s", folder)
+        except Exception as exc:
+            logger.warning("The message that was replied to was not marked as answered: %s", exc)
+    if not message_id:
+        return
+    for where in dict.fromkeys(("INBOX", sent_folder, "Sent", "[Gmail]/Sent Mail", "Archive", "All Mail",
+                                "[Gmail]/All Mail")):
+        try:
+            if mark(contract.MessageRef(message_id=message_id), where):
+                return
+        except ExecutionError as exc:
+            if exc.detail != contract.FOLDER_MISSING:
+                logger.warning("The original of a reply was not looked for in %s: %s", where, exc)
+            if exc.code in {ErrorCode.PROVIDER_UNREACHABLE, ErrorCode.TIMED_OUT, ErrorCode.NEEDS_SIGN_IN}:
+                return
+        except Exception as exc:
+            logger.warning("The original of a reply was not looked for in %s: %s", where, exc)
+            return
 
 
-# Without UIDPLUS only a folder-wide EXPUNGE exists, which would also erase
-# other messages marked \Deleted (#79).
-_NO_UID_EXPUNGE_ERROR = (
-    "This mail server cannot permanently delete a single message (it lacks UIDPLUS)"
-)
+def _remove_draft(owner: str, account_id: str | None, folder: str, uid: str) -> None:
+    """Delete a draft that was sent or saved again. Never raises."""
+    try:
+        removed = mail.delete_now(app_caller(owner), contract.refs([uid]), folder, account_id, permanent=True).done
+        problem = "" if removed else "it was not deleted"
+    except Exception as exc:
+        problem = str(exc)
+    if problem:
+        logger.warning("An old draft in %s was not removed: %s", folder, problem)
 
 
-def _move_email_message(conn, uid: str, dest: str, role: str = "") -> bool:
-    dest = _resolve_mail_folder(conn, dest, role or _move_target(dest))
-    # Treating a UID as a sequence number (the old COPY/STORE fallback)
-    # copied + \Deleted-flagged the wrong message and then EXPUNGE removed
-    # it. Fail safe when the UID is absent.
-    if not _uid_exists(conn, uid):
-        return False
-    # UID MOVE when the server offers it, else UID COPY + \Deleted + UID EXPUNGE.
-    return conn.move_or_copy([uid], dest)
+def _refused_change(exc: ExecutionError) -> str:
+    """Why nothing was changed. The provider's own words stay in the log."""
+    return exc.message if exc.detail else "Mail operation failed"
 
 
-def _copy_and_delete_email_message(conn, uid: str, dest: str, role: str = "") -> bool:
-    """Keep a Junk copy while removing the original from the current folder."""
-    dest = _resolve_mail_folder(conn, dest, role or _move_target(dest))
-    if not _uid_exists(conn, uid):
-        return False
-    return conn.copy_and_delete([uid], dest)
+async def _change_one(work, uid: str, *, failed: str = "", **more) -> dict:
+    """The answer to a request that changes one message. ``failed`` replaces
+    the reason when the message was certainly not changed."""
+    try:
+        result = await work
+    except ExecutionError as exc:
+        logger.error("Failed to change email %s: %s", uid, exc)
+        return {"success": False, "error": failed if failed and exc.detail else _refused_change(exc)}
+    except Exception as exc:
+        logger.error("Failed to change email %s: %s", uid, exc)
+        return {"success": False, "error": "Mail operation failed"}
+    if result.done:
+        return {"success": True, **more}
+    if result.unknown:
+        return {"success": False, "error": result.unknown[0].message, "outcome_unknown": True}
+    return {"success": False, "error": failed or result.failed[0].message}
+
+
+def _removed_uids(result: contract.ChangeResult) -> tuple[list[str], list[str], list[str]]:
+    """What a change of many messages did: those that left the folder, those
+    that did not or perhaps did not, and of these the ones that are unknown."""
+    unknown = [item.uid for item in result.unknown]
+    return list(result.done), [item.uid for item in result.failed] + unknown, unknown
 
 
 def _apply_odysseus_headers(msg, kind: str | None = None, ref_id: str | None = None):
@@ -2022,32 +1988,18 @@ def setup_email_routes():
             moved = False
             deleted = False
             delete_error = ""
-            if move_to_spam:
-                try:
-                    with _imap(account_id, owner=owner) as conn:
-                        conn.try_select(folder)
-                        moved = _move_email_message(conn, uid, "Junk", role="junk")
-                    if moved:
-                        mail.note_removed(owner, account_id, folder, [uid])
-                        mail.forget_lists(account_id)
-                except Exception:
-                    logger.debug("unsubscribe move-to-spam skipped", exc_info=True)
-            else:
-                # A successful unsubscribe should not be rediscovered on the
-                # next scan. Keep the message in Trash when possible, with the
-                # same permanent-delete fallback used by the normal delete API.
-                try:
-                    with _imap(account_id, owner=owner) as conn:
-                        conn.try_select(folder)
-                        deleted = _move_email_message(conn, uid, mail.configured_folder("trash"), role="trash")
-                        if not deleted:
-                            deleted = _uid_exists(conn, uid) and conn.delete_uids([uid])
-                    if deleted:
-                        mail.note_removed(owner, account_id, folder, [uid])
-                        mail.forget_lists(account_id)
-                except Exception as exc:
-                    delete_error = "Email was unsubscribed but could not be moved to Trash"
-                    logger.debug("unsubscribe delete skipped uid=%s: %s", uid, exc, exc_info=True)
+            # A successful unsubscribe should not be rediscovered on the next
+            # scan. The message is never deleted for good here.
+            refs = contract.refs([uid])
+            try:
+                if move_to_spam:
+                    moved = bool(mail.move_now(app_caller(owner), refs, "Junk", folder, account_id).done)
+                else:
+                    deleted = bool(mail.delete_now(app_caller(owner), refs, folder, account_id).done)
+            except Exception as exc:
+                logger.debug("unsubscribe cleanup skipped uid=%s: %s", uid, exc, exc_info=True)
+            if not move_to_spam and not deleted:
+                delete_error = "Email was unsubscribed but could not be moved to Trash"
             return {
                 "success": True,
                 "method": method,
@@ -2111,48 +2063,31 @@ def setup_email_routes():
                     "cleaned_uids": [],
                 }
             return {"success": False, "error": "No email UIDs provided", "changed": 0, "failed": 0}
-        role = "junk" if action in {"junk", "junk_delete"} else "trash"
-        target = mail.configured_folder(role)
-        changed = 0
-        failed = 0
-        cleaned_uids: list[str] = []
         try:
-            with _imap(account_id, owner=owner) as conn:
-                conn.try_select(folder)
-                for uid in uids:
-                    try:
-                        moved = (
-                            _copy_and_delete_email_message(conn, uid, target, role=role)
-                            if action == "junk_delete"
-                            else _move_email_message(conn, uid, target, role=role)
-                        )
-                        if moved:
-                            changed += 1
-                            cleaned_uids.append(uid)
-                            mail.note_removed(owner, account_id, folder, [uid])
-                        else:
-                            failed += 1
-                    except Exception:
-                        failed += 1
-                        logger.debug("unsubscribe cleanup failed for uid=%s", uid, exc_info=True)
-            if changed:
-                mail.forget_lists(account_id)
-            return {
-                "success": True,
-                "action": action,
-                "changed": changed,
-                "failed": failed,
-                "cleaned_uids": cleaned_uids,
-            }
+            # Moving to Junk also removes the original, which is all that
+            # "junk_delete" adds to "junk".
+            if action == "delete":
+                result = mail.delete_now(app_caller(owner), contract.refs(uids), folder, account_id)
+            else:
+                result = mail.move_now(app_caller(owner), contract.refs(uids), "Junk", folder, account_id)
         except Exception as e:
             logger.error(f"unsubscribe cleanup failed: {e}")
             return {
                 "success": False,
-                "error": "Mail operation failed",
-                "changed": changed,
-                "failed": failed,
-                "cleaned_uids": cleaned_uids,
+                "error": _refused_change(e) if isinstance(e, ExecutionError) else "Mail operation failed",
+                "changed": 0,
+                "failed": len(uids),
+                "cleaned_uids": [],
             }
+        cleaned_uids, failed_uids, unknown_uids = _removed_uids(result)
+        return {
+            "success": True,
+            "action": action,
+            "changed": len(cleaned_uids),
+            "failed": len(failed_uids),
+            "cleaned_uids": cleaned_uids,
+            **({"unknown_uids": unknown_uids} if unknown_uids else {}),
+        }
 
     @router.get("/contacts")
     async def list_contacts(
@@ -3113,80 +3048,43 @@ def setup_email_routes():
         return {"path": saved.path, "filename": saved.filename, "size": saved.size}
 
     @router.post("/mark-unread/{uid}")
-    @on_mail_thread
-    def mark_unread(uid: str, folder: str = Query("INBOX"), account_id: str | None = Query(None), owner: str = Depends(require_email_browser_session_owner)):
+    async def mark_unread(uid: str, folder: str = Query("INBOX"), account_id: str | None = Query(None), owner: str = Depends(require_email_browser_session_owner), request: Request = None):
         """Mark an email as unread (clear \\Seen flag)."""
-        try:
-            with _imap(account_id, owner=owner) as conn:
-                conn.try_select(folder)
-                if not _store_email_flag(conn, uid, "\\Seen", add=False):
-                    return {"success": False, "error": "Email not found"}
-            mail.note_flag(owner, account_id, folder, [uid], "\\Seen", False)
-            return {"success": True}
-        except Exception as e:
-            logger.error(f"Failed to mark unread {uid}: {e}")
-            return {"success": False, "error": "Mail operation failed"}
+        return await _change_one(mail.set_flag(
+            mail_caller(request, owner), contract.refs([uid]), contract.SEEN, False, folder, account_id), uid)
 
     @router.post("/flag/{uid}")
-    @on_mail_thread
-    def flag_email(uid: str, folder: str = Query("INBOX"), account_id: str | None = Query(None),
-                         on: bool = Query(True), owner: str = Depends(require_email_browser_session_owner)):
+    async def flag_email(uid: str, folder: str = Query("INBOX"), account_id: str | None = Query(None),
+                         on: bool = Query(True), owner: str = Depends(require_email_browser_session_owner), request: Request = None):
         """Toggle the \\Flagged flag (a.k.a. favorite / star) on an email.
         Pass `on=true` to favorite, `on=false` to unfavorite."""
         fixture_ok = _fixture_email_update(uid, owner, source_folder=folder, favorite=bool(on))
         if fixture_ok is not None:
             return {"success": bool(fixture_ok), "flagged": bool(on), **({} if fixture_ok else {"error": "Email not found"})}
-        try:
-            with _imap(account_id, owner=owner) as conn:
-                conn.try_select(folder)
-                if not _store_email_flag(conn, uid, "\\Flagged", add=bool(on)):
-                    return {"success": False, "error": "Email not found"}
-            mail.note_flag(owner, account_id, folder, [uid], "\\Flagged", bool(on))
-            return {"success": True, "flagged": bool(on)}
-        except Exception as e:
-            logger.error(f"Failed to flag {uid}: {e}")
-            return {"success": False, "error": "Mail operation failed"}
+        return await _change_one(mail.set_flag(
+            mail_caller(request, owner), contract.refs([uid]), contract.FLAGGED, bool(on), folder, account_id),
+            uid, flagged=bool(on))
 
     @router.post("/mark-read/{uid}")
-    @on_mail_thread
-    def mark_read(uid: str, folder: str = Query("INBOX"), account_id: str | None = Query(None), owner: str = Depends(require_email_browser_session_owner)):
+    async def mark_read(uid: str, folder: str = Query("INBOX"), account_id: str | None = Query(None), owner: str = Depends(require_email_browser_session_owner), request: Request = None):
         """Mark an email as read (set \\Seen flag)."""
         fixture_ok = _fixture_email_update(uid, owner, source_folder=folder, read=True)
         if fixture_ok is not None:
             return {"success": bool(fixture_ok), **({} if fixture_ok else {"error": "Email not found"})}
-        try:
-            with _imap(account_id, owner=owner) as conn:
-                conn.try_select(folder)
-                if not _store_email_flag(conn, uid, "\\Seen", add=True):
-                    return {"success": False, "error": "Email not found"}
-            mail.note_flag(owner, account_id, folder, [uid], "\\Seen", True)
-            return {"success": True}
-        except Exception as e:
-            logger.error(f"Failed to mark read {uid}: {e}")
-            return {"success": False, "error": "Mail operation failed"}
+        return await _change_one(mail.set_flag(
+            mail_caller(request, owner), contract.refs([uid]), contract.SEEN, True, folder, account_id), uid)
 
     @router.post("/archive/{uid}")
-    @on_mail_thread
-    def archive_email(uid: str, folder: str = Query("INBOX"), account_id: str | None = Query(None), owner: str = Depends(require_email_browser_session_owner)):
+    async def archive_email(uid: str, folder: str = Query("INBOX"), account_id: str | None = Query(None), owner: str = Depends(require_email_browser_session_owner), request: Request = None):
         """Move email to Archive folder."""
         fixture_ok = _fixture_email_update(uid, owner, source_folder=folder, folder="Archive")
         if fixture_ok is not None:
             return {"success": bool(fixture_ok), **({} if fixture_ok else {"error": "Email not found"})}
-        try:
-            with _imap(account_id, owner=owner) as conn:
-                conn.try_select(folder)
-                if not _move_email_message(conn, uid, mail.configured_folder("archive"), role="archive"):
-                    return {"success": False, "error": "Email not found"}
-            mail.note_removed(owner, account_id, folder, [uid])
-            mail.forget_lists(account_id)
-            return {"success": True}
-        except Exception as e:
-            logger.error(f"Failed to archive email {uid}: {e}")
-            return {"success": False, "error": "Mail operation failed"}
+        return await _change_one(mail.archive_messages(
+            mail_caller(request, owner), contract.refs([uid]), folder, account_id), uid)
 
     @router.delete("/delete/{uid}")
-    @on_mail_thread
-    def delete_email(uid: str, folder: str = Query("INBOX"), account_id: str | None = Query(None), message_id: str | None = Query(None), owner: str = Depends(require_email_browser_session_owner)):
+    async def delete_email(uid: str, folder: str = Query("INBOX"), account_id: str | None = Query(None), message_id: str | None = Query(None), owner: str = Depends(require_email_browser_session_owner), request: Request = None):
         """Move email to Trash."""
         logger.info(
             "Email delete requested uid=%s folder=%s account=%s message_id=%s fixture=%s",
@@ -3196,157 +3094,54 @@ def setup_email_routes():
         if fixture_ok is not None:
             logger.info("Email delete fixture result uid=%s success=%s", uid, fixture_ok)
             return {"success": bool(fixture_ok), **({} if fixture_ok else {"error": "Email not found"})}
-        try:
-            with _imap(account_id, owner=owner) as conn:
-                if conn.try_select(folder, readonly=False) is None:
-                    return {"success": False, "error": "Could not open email folder"}
-                resolved_uid = _resolve_current_email_uid(conn, uid, message_id)
-                if not resolved_uid:
-                    logger.info("Email delete already absent uid=%s folder=%s message_id=%s", uid, folder, bool(message_id))
-                    # Delete is intentionally idempotent. A stale library row
-                    # can point at a UID that was already moved by a previous
-                    # click or by another mailbox client; it is already gone
-                    # from the requested folder, so do not trap the UI on a
-                    # permanent “Email not found” error.
-                    mail.note_removed(owner, account_id, folder, [str(uid)])
-                    return {"success": True, "already_deleted": True}
-                # Created when the account has none, so that Delete always means
-                # "move to Trash" and never "delete for good".
-                trash_folder = mail.ensure_folder(conn, "trash")
-                if not _move_email_message(conn, resolved_uid, trash_folder, role="trash"):
-                    logger.warning("Email delete Trash move failed uid=%s resolved_uid=%s folder=%s trash=%s", uid, resolved_uid, folder, trash_folder)
-                    return {"success": False, "error": "Could not move email to Trash"}
-            mail.note_removed(owner, account_id, folder, [resolved_uid])
-            if resolved_uid != str(uid):
-                mail.note_removed(owner, account_id, folder, [str(uid)])
-            mail.forget_lists(account_id)
-            return {"success": True}
-        except Exception as e:
-            logger.error(f"Failed to delete email {uid}: {e}")
-            return {"success": False, "error": "Mail operation failed"}
+
+        async def delete():
+            nonlocal already_deleted
+            result = await mail.delete_messages(
+                mail_caller(request, owner), [contract.MessageRef(uid, message_id or "")], folder, account_id)
+            already_deleted = bool(result.missing)
+            return result
+
+        already_deleted = False
+        answer = await _change_one(delete(), uid)
+        # A stale library row can point at a message that an earlier click or
+        # another mail program already moved. It is gone from this folder, so
+        # do not trap the UI on a permanent "Email not found" error.
+        return {"success": True, "already_deleted": True} if already_deleted else answer
 
     @router.delete("/delete-permanent/{uid}")
-    @on_mail_thread
-    def delete_email_permanent(uid: str, folder: str = Query("INBOX"), account_id: str | None = Query(None), owner: str = Depends(require_email_browser_session_owner)):
+    async def delete_email_permanent(uid: str, folder: str = Query("INBOX"), account_id: str | None = Query(None), owner: str = Depends(require_email_browser_session_owner), request: Request = None):
         """Permanently delete an email (no Trash)."""
-        try:
-            with _imap(account_id, owner=owner) as conn:
-                conn.try_select(folder)
-                if not _uid_exists(conn, uid):
-                    return {"success": False, "error": "Email not found"}
-                if not conn.can_expunge_uids():
-                    return {"success": False, "error": _NO_UID_EXPUNGE_ERROR}
-                if not conn.delete_uids([uid]):
-                    return {"success": False, "error": "The mail server refused to delete the email"}
-            mail.note_removed(owner, account_id, folder, [uid])
-            return {"success": True}
-        except Exception as e:
-            logger.error(f"Failed to permanently delete email {uid}: {e}")
-            return {"success": False, "error": "Mail operation failed"}
+        return await _change_one(mail.delete_messages(
+            mail_caller(request, owner), contract.refs([uid]), folder, account_id, permanent=True), uid)
 
     @router.post("/delete-bulk")
-    @on_mail_thread
-    def delete_email_bulk(data: dict, owner: str = Depends(require_email_browser_session)):
-        """Move a selected batch to Trash using one IMAP connection."""
+    async def delete_email_bulk(data: dict, owner: str = Depends(require_email_browser_session), request: Request = None):
+        """Move a selected batch to Trash."""
         payload = data or {}
         folder = str(payload.get("folder") or "INBOX").strip() or "INBOX"
         account_id = payload.get("account_id") or None
         if account_id:
             _assert_owns_account(account_id, owner)
-        uids = []
-        seen = set()
-        for raw_uid in payload.get("uids") or []:
-            uid = str(raw_uid or "").strip()
-            if uid and uid not in seen and uid.isdigit():
-                seen.add(uid)
-                uids.append(uid)
+        uids = [uid for uid in dict.fromkeys(str(raw or "").strip() for raw in payload.get("uids") or [])
+                if uid.isdigit()]
         if not uids:
             return {"success": False, "error": "No email UIDs provided", "deleted_uids": [], "failed_uids": []}
-        deleted_uids = []
-        failed_uids = []
-        trash_folder = None
         try:
-            with _imap(account_id, owner=owner) as conn:
-                if conn.try_select(folder, readonly=False) is None:
-                    return {"success": False, "error": "Could not open email folder", "deleted_uids": [], "failed_uids": uids}
-                # Created when the account has none, so that Delete always means
-                # "move to Trash" and never "delete for good".
-                trash_folder = mail.ensure_folder(conn, "trash")
-                pending_expunge = []
-                preexisting_deleted = set()
-                for uid in uids:
-                    try:
-                        if not _uid_exists(conn, uid):
-                            failed_uids.append(uid)
-                            continue
-                        if not conn.try_move([uid], trash_folder):
-                            if not conn.try_copy([uid], trash_folder):
-                                # Bulk Delete means move to Trash. Never remove
-                                # the original without a recoverable Trash copy.
-                                failed_uids.append(uid)
-                                continue
-                            if _uid_has_deleted_flag(conn, uid):
-                                preexisting_deleted.add(uid)
-                            if conn.try_store([uid], ["\\Deleted"], add=True) is None:
-                                failed_uids.append(uid)
-                                continue
-                            # Keep the local index until the server confirms
-                            # that the copied originals have been removed.
-                            pending_expunge.append(uid)
-                            continue
-                        deleted_uids.append(uid)
-                        mail.note_removed(owner, account_id, folder, [uid])
-                    except Exception:
-                        failed_uids.append(uid)
-                        logger.debug("Bulk email delete failed for uid=%s", uid, exc_info=True)
-                if pending_expunge:
-                    expunge_ok = False
-                    # Attempt selective RFC 4315 UID EXPUNGE so unrelated messages
-                    # carrying \Deleted in the selected mailbox are never expunged.
-                    # Mailbox-wide EXPUNGE is strictly avoided to eliminate TOCTOU races
-                    # where concurrent clients mark unrelated messages \Deleted.
-                    try:
-                        conn.expunge(pending_expunge)
-                        expunge_ok = True
-                    except Exception:
-                        logger.debug("Selective UID EXPUNGE failed", exc_info=True)
-                        expunge_ok = False
-
-                    if expunge_ok:
-                        for uid in pending_expunge:
-                            deleted_uids.append(uid)
-                            mail.note_removed(owner, account_id, folder, [uid])
-                    else:
-                        # Prioritize preservation over cleanup: unflag \Deleted from our
-                        # copied messages so future EXPUNGE operations do not destroy them.
-                        # Do not remove a pre-existing \Deleted flag present before this operation.
-                        for uid in pending_expunge:
-                            if uid not in preexisting_deleted:
-                                try:
-                                    conn.try_store([uid], ["\\Deleted"], add=False)
-                                except Exception:
-                                    pass
-                        failed_uids.extend(pending_expunge)
-            if not deleted_uids:
-                return {"success": False, "error": "Failed to delete requested emails", "deleted_uids": [], "failed_uids": failed_uids}
-            res = {"success": True, "deleted_uids": deleted_uids, "failed_uids": failed_uids}
-            if failed_uids:
-                res["error"] = "Mail operation partially failed"
-            return res
+            result = await mail.delete_messages(mail_caller(request, owner), contract.refs(uids), folder, account_id)
         except Exception as e:
             logger.error(f"Failed to bulk delete emails: {e}")
-            failed_all = [u for u in uids if u not in deleted_uids]
-            return {
-                "success": bool(deleted_uids),
-                "error": "Mail operation failed" if not deleted_uids else "Mail operation partially failed",
-                "deleted_uids": deleted_uids,
-                "failed_uids": failed_all,
-            }
-        finally:
-            if deleted_uids:
-                mail.forget_lists(account_id, folder)
-                if trash_folder:
-                    mail.forget_lists(account_id, trash_folder)
+            return {"success": False, "deleted_uids": [], "failed_uids": uids,
+                    "error": _refused_change(e) if isinstance(e, ExecutionError) else "Mail operation failed"}
+        deleted_uids, failed_uids, unknown_uids = _removed_uids(result)
+        answer = {"success": bool(deleted_uids), "deleted_uids": deleted_uids, "failed_uids": failed_uids}
+        if unknown_uids:
+            # Also in failed_uids: a page must not show them as deleted.
+            answer["unknown_uids"] = unknown_uids
+        if failed_uids:
+            answer["error"] = ("Mail operation partially failed" if deleted_uids else
+                               contract.UNKNOWN_CHANGE if unknown_uids else "Failed to delete requested emails")
+        return answer
 
     @router.delete("/odysseus/reminders")
     @on_mail_thread
@@ -3379,6 +3174,7 @@ def setup_email_routes():
             with _imap(account_id, owner=owner) as conn:
                 sent_folder = _detect_sent_folder(conn)
                 candidates = ["INBOX", sent_folder, "All Mail", "[Gmail]/All Mail"]
+                found: dict[str, list[str]] = {}
                 seen = set()
                 for folder_name in candidates:
                     if not folder_name or folder_name in seen:
@@ -3402,25 +3198,22 @@ def setup_email_routes():
                             # "Reminder: ..."; include them in Clear without
                             # sweeping unrelated external reminder emails.
                             uids.update(_reminder_uids(conn, f'(FROM {addr_q} SUBJECT {_search_quote("Reminder:")})'))
-                        if not uids:
-                            continue
-                        if not conn.can_expunge_uids():
-                            failed += len(uids)
-                            continue
-                        ordered = sorted(uids, key=lambda b: int(b))
-                        if not permanent:
-                            trash_folder = mail.ensure_folder(conn, "trash")
-                            for uid in ordered:
-                                # Keep a Trash copy when the server allows it;
-                                # the original is removed either way, as before.
-                                conn.try_copy([uid], trash_folder)
-                        if conn.delete_uids(ordered):
-                            deleted += len(ordered)
-                        else:
-                            failed += len(ordered)
+                        if uids:
+                            found[folder_name] = sorted(uids, key=int)
                     except Exception as e:
                         logger.warning(f"Skipped reminder cleanup in {folder_name!r}: {e}")
-            mail.forget_lists(account_id)
+            for folder_name, uids in found.items():
+                try:
+                    result = mail.delete_now(app_caller(owner), contract.refs(uids), folder_name, account_id,
+                                             permanent=permanent)
+                except ExecutionError as e:
+                    logger.warning(f"Skipped reminder cleanup in {folder_name!r}: {e}")
+                    failed += len(uids)
+                    continue
+                deleted += len(result.done)
+                # With Gmail, deleting a message in one folder removes it from
+                # the next one too.
+                failed += len(result.failed) + len(result.unknown) - len(result.missing)
             if failed and not deleted:
                 return {"success": False, "error": "The mail server could not delete the reminder emails",
                         "deleted": 0, "failed": failed, "folders_checked": folders_checked}
@@ -3431,23 +3224,14 @@ def setup_email_routes():
             return {"success": False, "error": "Mail operation failed"}
 
     @router.post("/move/{uid}")
-    @on_mail_thread
-    def move_email(uid: str, folder: str = Query("INBOX"), dest: str = Query(...), account_id: str | None = Query(None), owner: str = Depends(require_email_browser_session_owner)):
+    async def move_email(uid: str, folder: str = Query("INBOX"), dest: str = Query(...), account_id: str | None = Query(None), owner: str = Depends(require_email_browser_session_owner), request: Request = None):
         """Move an email to another folder."""
         fixture_ok = _fixture_email_update(uid, owner, source_folder=folder, folder=dest)
         if fixture_ok is not None:
             return {"success": bool(fixture_ok), **({} if fixture_ok else {"error": f"Failed to move to {dest}"})}
-        try:
-            with _imap(account_id, owner=owner) as conn:
-                conn.try_select(folder)
-                if not _move_email_message(conn, uid, dest):
-                    return {"success": False, "error": f"Failed to move to {dest}"}
-            mail.note_removed(owner, account_id, folder, [uid])
-            mail.forget_lists(account_id)
-            return {"success": True}
-        except Exception as e:
-            logger.error(f"Failed to move email {uid} to {dest}: {e}")
-            return {"success": False, "error": "Mail operation failed"}
+        return await _change_one(mail.move_messages(
+            mail_caller(request, owner), contract.refs([uid]), dest, folder, account_id),
+            uid, failed=f"Failed to move to {dest}")
 
     async def _folder_names(caller, account_id) -> tuple[list[str], str]:
         try:
@@ -3521,35 +3305,19 @@ def setup_email_routes():
             return {"folders": [], "error": "Mail operation failed"}
 
     @router.post("/mark-answered/{uid}")
-    @on_mail_thread
-    def mark_answered(uid: str, folder: str = Query("INBOX"), account_id: str | None = Query(None), owner: str = Depends(require_email_browser_session_owner)):
+    async def mark_answered(uid: str, folder: str = Query("INBOX"), account_id: str | None = Query(None), owner: str = Depends(require_email_browser_session_owner), request: Request = None):
         """Mark an email as answered (set \\Answered flag)."""
-        try:
-            with _imap(account_id, owner=owner) as conn:
-                conn.try_select(folder)
-                if not _store_email_flag(conn, uid, "\\Answered", add=True):
-                    return {"success": False, "error": "Email not found"}
-            mail.note_flag(owner, account_id, folder, [uid], "\\Answered", True)
-            _clear_done_response_tags(owner, account_id, folder, uid)
-            return {"success": True}
-        except Exception as e:
-            logger.error(f"Failed to mark answered {uid}: {e}")
-            return {"success": False, "error": "Mail operation failed"}
+        answer = await _change_one(mail.set_flag(
+            mail_caller(request, owner), contract.refs([uid]), contract.ANSWERED, True, folder, account_id), uid)
+        if answer["success"]:
+            await _asyncio.to_thread(_clear_done_response_tags, owner, account_id, folder, uid)
+        return answer
 
     @router.post("/clear-answered/{uid}")
-    @on_mail_thread
-    def clear_answered(uid: str, folder: str = Query("INBOX"), account_id: str | None = Query(None), owner: str = Depends(require_email_browser_session_owner)):
+    async def clear_answered(uid: str, folder: str = Query("INBOX"), account_id: str | None = Query(None), owner: str = Depends(require_email_browser_session_owner), request: Request = None):
         """Clear the \\Answered flag from an email."""
-        try:
-            with _imap(account_id, owner=owner) as conn:
-                conn.try_select(folder)
-                if not _store_email_flag(conn, uid, "\\Answered", add=False):
-                    return {"success": False, "error": "Email not found"}
-            mail.note_flag(owner, account_id, folder, [uid], "\\Answered", False)
-            return {"success": True}
-        except Exception as e:
-            logger.error(f"Failed to clear answered {uid}: {e}")
-            return {"success": False, "error": "Mail operation failed"}
+        return await _change_one(mail.set_flag(
+            mail_caller(request, owner), contract.refs([uid]), contract.ANSWERED, False, folder, account_id), uid)
 
     @router.post("/compose-upload")
     async def compose_upload(file: UploadFile = File(...), owner: str = Depends(require_email_browser_session)):
@@ -4145,55 +3913,6 @@ def setup_email_routes():
                             mail.note_saved_copy(owner, _account_id, sent_folder, sent_uid, outer_bytes)
                         except Exception:
                             logger.debug("Sent list refresh skipped", exc_info=True)
-                        # Auto-mark the source email as Answered/done so it
-                        # disappears from "undone" filters.
-                        if _source_uid:
-                            try:
-                                source_selected = imap.try_select(_source_folder, readonly=False) is not None
-                                if source_selected and _store_email_flag(imap, _source_uid, "\\Answered", add=True):
-                                    mail.note_flag(owner, _account_id, _source_folder, [_source_uid], "\\Answered", True)
-                                    _clear_done_response_tags(owner, _account_id, _source_folder, _source_uid)
-                                    logger.info(f"Marked source UID {_source_uid} as \\Answered in {_source_folder}")
-                                else:
-                                    logger.warning(f"Failed to mark source UID {_source_uid} as answered in {_source_folder}")
-                            except Exception as e:
-                                logger.warning(f"Failed to mark exact source UID as answered: {e}")
-                        if _in_reply_to:
-                            try:
-                                # Strip any angle brackets and quote for IMAP
-                                mid = _in_reply_to.strip().lstrip("<").rstrip(">").replace('"', '\\"')
-                                # Search common folders for the source message.
-                                folder_candidates = (
-                                    "INBOX",
-                                    sent_folder,
-                                    "Sent",
-                                    "[Gmail]/Sent Mail",
-                                    "Archive",
-                                    "All Mail",
-                                    "[Gmail]/All Mail",
-                                )
-                                for folder_name in dict.fromkeys(folder_candidates):
-                                    try:
-                                        if imap.try_select(folder_name, readonly=False) is None:
-                                            continue
-                                        source_matches = _search_uids(imap, f'HEADER Message-ID "{mid}"')
-                                        if source_matches:
-                                            imap.try_store(source_matches, ["\\Answered"], add=True)
-                                            logger.info(f"Marked source {mid[:60]!r} as \\Answered in {folder_name}")
-                                            break
-                                    except Exception:
-                                        continue
-                            except Exception as e:
-                                logger.warning(f"Failed to auto-mark source as answered: {e}")
-                        if _draft_uid and _draft_folder and sent_append_ok:
-                            try:
-                                draft_selected = imap.try_select(_draft_folder, readonly=False) is not None
-                                if draft_selected and _uid_exists(imap, _draft_uid) and imap.delete_uids([_draft_uid]):
-                                    logger.info(f"Removed sent draft UID {_draft_uid} from {_draft_folder}")
-                                else:
-                                    logger.warning(f"Failed to remove sent draft UID {_draft_uid} from {_draft_folder}")
-                            except Exception as e:
-                                logger.warning(f"Failed to remove sent draft UID {_draft_uid}: {e}")
                         delivery_result = {
                             "success": True,
                             "account_id": cfg.get("account_id") or _account_id,
@@ -4201,6 +3920,10 @@ def setup_email_routes():
                             "sent_uid": sent_uid,
                             "message_id": _message_id,
                         }
+                    # Part of sending, so it needs no permission of its own.
+                    _mark_original_answered(owner, _account_id, _source_folder, _source_uid, _in_reply_to, sent_folder)
+                    if _draft_uid and _draft_folder and sent_append_ok:
+                        _remove_draft(owner, _account_id, _draft_folder, _draft_uid)
                 except Exception as e:
                     logger.warning(f"Failed to append to Sent: {e}")
                 _cleanup_compose_uploads(_atts)
@@ -4268,19 +3991,14 @@ def setup_email_routes():
                         if isinstance(append_exc, imaplib.IMAP4.abort):
                             raise
                         return ("IMAP APPEND failed: NO", None, None)
-                    # Resaving an already-open draft creates a new IMAP
-                    # message. Remove the previous copy only after the new
-                    # append succeeded, so a transient IMAP failure cannot
-                    # destroy the user's recovery copy.
-                    old_uid = (req.draft_uid or "").strip()
-                    old_folder = (req.draft_folder or "").strip()
-                    if old_uid and old_folder and old_uid != (draft_uid or ""):
-                        try:
-                            old_selected = imap.try_select(old_folder, readonly=False) is not None
-                            if not (old_selected and _uid_exists(imap, old_uid) and imap.delete_uids([old_uid])):
-                                logger.warning(f"Failed to replace previous draft UID {old_uid} in {old_folder}")
-                        except Exception as e:
-                            logger.warning(f"Failed to replace previous draft UID {old_uid}: {e}")
+                # Resaving an already-open draft creates a new IMAP message.
+                # Remove the previous copy only after the new append succeeded,
+                # so a transient IMAP failure cannot destroy the user's
+                # recovery copy.
+                old_uid = (req.draft_uid or "").strip()
+                old_folder = (req.draft_folder or "").strip()
+                if old_uid and old_folder and old_uid != (draft_uid or ""):
+                    _remove_draft(owner, _draft_acct, old_folder, old_uid)
                 return (None, drafts_folder, draft_uid)
             except Exception as e:
                 return (str(e), None, None)

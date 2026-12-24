@@ -5,8 +5,8 @@ also holds the header index) and one account, as they do in an install. The
 web side calls the route handlers and the agent side calls the MCP tools by
 name, so each test checks what a user or a model would be told.
 
-A scenario that only one side gets right today is marked ``xfail(strict)``
-with its issue. The change that fixes the issue has to remove the mark.
+A scenario that is known to fail is marked ``xfail(strict)`` with its issue.
+The change that fixes the issue has to remove the mark.
 """
 
 import asyncio
@@ -214,14 +214,6 @@ def client(request, web, agent):
     return {"web": web, "agent": agent}[request.param]
 
 
-def only(which, reason):
-    """Run a scenario on both sides, expecting ``which`` to fail for now."""
-    marks = pytest.mark.xfail(strict=True, raises=AssertionError, reason=reason)
-    return pytest.mark.parametrize(
-        "client", [pytest.param(name, marks=marks if name == which else ()) for name in ("web", "agent")],
-        indirect=True)
-
-
 @pytest.fixture
 def inbox(world, web):
     """Three unread messages that the web app has already listed, so the
@@ -303,18 +295,52 @@ def test_search_finds_mail_the_index_lacks(client, world, inbox):
     assert client.search("two") == {"two", "two again"}
 
 
-@only("agent", "#106: the agent does not create a missing Trash folder")
-def test_delete_without_a_trash_folder_creates_one(client, world, inbox):
+@pytest.fixture(params=["one", "many"])
+def delete(request, client, inbox):
+    """Delete the first message, or the first two in one request."""
+    if request.param == "one":
+        return inbox[:1], lambda: client.delete(inbox[0])
+    return inbox[:2], lambda: client.bulk_delete(inbox[:2])
+
+
+def test_delete_without_a_trash_folder_creates_one(client, world, delete):
+    """#106"""
+    uids, run = delete
     del world.server.folders["Trash"]
-    assert client.delete(inbox[0])
-    assert len(world.server.uids("Trash")) == 1
+    assert run()
+    assert len(world.server.uids("Trash")) == len(uids)
+    assert not set(uids) & set(world.server.uids("INBOX"))
 
 
-@only("web", "#108: the web app trusts the server's OK without checking")
-def test_bulk_delete_checks_that_the_server_moved_the_messages(client, world, inbox):
+def test_delete_checks_that_the_server_moved_the_messages(client, world, delete):
+    """#108"""
+    uids, run = delete
     world.server.refuse = {"UID MOVE": "OK done"}  # answers OK and moves nothing
-    assert client.bulk_delete(inbox[:2])
-    assert world.server.uids("INBOX") == inbox[2:]
+    assert run()
+    assert not set(uids) & set(world.server.uids("INBOX"))
+    assert len(world.server.uids("Trash")) == len(uids)
+
+
+def test_a_delete_that_only_seems_to_work_is_reported(client, world, delete):
+    """#108: neither way moves anything, though the server says it did."""
+    world.server.refuse = {"UID MOVE": "OK done", "UID EXPUNGE": "OK done"}
+    assert not delete[1]()
+    assert client.list() == {"one", "two", "three"}
+
+
+@pytest.mark.parametrize("after", [False, True], ids=["before", "after"])
+def test_a_delete_cut_off_partway_is_not_reported_as_done(client, world, delete, after):
+    def cut_off(_args):
+        world.server.drop_at, world.server.drop_after = len(world.server.commands) + 1, after
+
+    world.server.refuse = {"LIST": cut_off}  # The next command moves the messages.
+    assert not delete[1]()
+    assert len([c for c in world.server.commands if c.startswith(b"UID MOVE")]) == 1
+    world.server.refuse = {}
+    # The web app first shows the saved rows, and what the server says after.
+    listed = client.list(refresh=1) if isinstance(client, Web) else client.list()
+    assert listed == ({"one", "two", "three"} if not after else
+                             {"two", "three"} if len(delete[0]) == 1 else {"three"})
 
 
 def _said(client):

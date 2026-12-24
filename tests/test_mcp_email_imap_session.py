@@ -1,5 +1,7 @@
 """The email MCP server's IMAP calls, end to end through src/email_imap.py
 against an in-memory IMAP server."""
+import json
+
 import pytest
 
 pytest.importorskip("mcp")
@@ -55,19 +57,6 @@ def test_detect_sent_folder_prefers_the_special_use_flag(mailbox):
         assert es._detect_sent_folder(conn) == "Gesendete Objekte"
     finally:
         conn.logout()
-
-
-def test_delete_moves_to_trash_and_permanent_delete_expunges(mailbox):
-    mailbox.add_folder("Trash", flags=("\\Trash",))
-    first = mailbox.add_message("INBOX", simple_message("one"))
-    second = mailbox.add_message("INBOX", simple_message("two"))
-
-    assert es._delete_email(str(first)) is True
-    assert mailbox.uids("INBOX") == [second]
-    assert len(mailbox.uids("Trash")) == 1
-
-    assert es._delete_email(str(second), permanent=True) is True
-    assert mailbox.uids("INBOX") == []
 
 
 def test_wrong_password_is_an_error(mailbox, monkeypatch):
@@ -137,79 +126,116 @@ def test_named_folder_is_resolved_and_a_missing_one_is_reported(gmail):
     assert missing == "Error: Search failed: Folder not found: Cabinet"
 
 
-# ── moves ──
+# ── changes (tests/test_mail_changes.py covers how they are made) ──
 
-@pytest.mark.parametrize("move", [
-    lambda uid, dest: es._move_message(uid, "INBOX", dest),
-    lambda uid, dest: es._bulk_move([uid], "INBOX", dest),
-], ids=["single", "bulk"])
-@pytest.mark.parametrize("dest", ["Cabinet", "Robin", "Old spam reports", "Projects/Archive"])
-def test_move_to_a_missing_folder_leaves_the_message_in_place(gmail, move, dest):
-    gmail.add_folder("[Gmail]/Spam", flags=("\\Junk",))
-    uid = gmail.add_message("INBOX", simple_message("keep me"))
-
-    assert not move(str(uid), dest)
-    assert gmail.uids("INBOX") == [uid]
-    assert not any(gmail.uids(name) for name in gmail.folders if name != "INBOX")
-
-
-@pytest.mark.parametrize("dest", ["Trash", "Bin", "Deleted Items", "INBOX.Trash", "[Gmail]/Bin"])
-def test_conventional_trash_names_still_find_the_real_folder(gmail, dest):
-    uid = gmail.add_message("INBOX", simple_message("bye"))
-
-    assert es._move_message(str(uid), "INBOX", dest) is True
-    assert len(gmail.uids("[Gmail]/Trash")) == 1
-
-
-# ── permanent delete ──
-
-@pytest.fixture
-def marked_by_another_client(mailbox):
-    """INBOX holding one message that another mail client marked deleted."""
-    return mailbox, mailbox.add_message("INBOX", simple_message("marked elsewhere"), flags=("\\Deleted",))
-
-
-def test_permanent_delete_removes_only_the_chosen_messages(marked_by_another_client):
-    mailbox, other = marked_by_another_client
-    first, second, third = (mailbox.add_message("INBOX", simple_message(f"m{n}")) for n in range(3))
-
-    assert es._delete_email(str(first), permanent=True) is True
-    assert mailbox.uids("INBOX") == [other, second, third]
-
-    assert es._bulk_set_flag([str(second), str(third), "999"], "INBOX", "\\Deleted") == 2
-    assert mailbox.uids("INBOX") == [other]
-    assert es._delete_email("999", permanent=True) is False
-    assert mailbox.uids("INBOX") == [other]
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("tool,args", [
-    ("delete_email", lambda uid: {"uid": uid, "permanent": True}),
-    ("bulk_email", lambda uid: {"uids": [uid], "action": "delete", "permanent": True}),
+@pytest.mark.parametrize("tool,arguments", [
+    ("delete_email", {"uid": "2", "permanent": True}),
+    ("bulk_email", {"uids": ["2"], "action": "delete", "permanent": True}),
 ])
-async def test_permanent_delete_without_uidplus_explains_and_changes_nothing(
-    marked_by_another_client, monkeypatch, tool, args,
-):
-    mailbox, other = marked_by_another_client
-    monkeypatch.setattr(es, "_read_accounts_from_db", lambda: [])
-    monkeypatch.setattr(es, "_mcp_owner_required", lambda *a: False)
-    mailbox.capabilities = ("IMAP4rev1", "MOVE")
-    uid = mailbox.add_message("INBOX", simple_message("keep"))
+def test_permanent_delete_without_uidplus_explains_and_changes_nothing(gmail, tool, arguments):
+    gmail.capabilities = ("IMAP4rev1", "MOVE")
+    gmail.add_message("INBOX", simple_message("marked elsewhere"), flags=("\\Deleted",))
+    gmail.add_message("INBOX", simple_message("keep"))
 
-    text = (await es.call_tool(tool, args(str(uid))))[0].text
+    text = agent_tool(tool, **arguments)
 
     assert "Nothing was deleted" in text and "Trash" in text
-    assert mailbox.uids("INBOX") == [other, uid]
-    assert mailbox.flags("INBOX", uid) == set()
+    assert gmail.uids("INBOX") == [1, 2]
+    assert gmail.flags("INBOX", 2) == set()
 
 
-def test_bulk_move_retry_expunges_only_the_moved_message(marked_by_another_client):
-    """A server that answers OK to MOVE without moving falls back to copying."""
-    mailbox, other = marked_by_another_client
-    mailbox.add_folder("Archive")
-    uid = mailbox.add_message("INBOX", simple_message("move me"))
-    mailbox.refuse["UID MOVE"] = "OK done"
+@pytest.mark.parametrize("action,said,flags", [
+    ("favorite", "Marked UID 1 as favorite", {"\\Flagged"}),
+    ("mark_read", "Marked UID 1 as read", {"\\Seen"}),
+    ("mark_done", "Marked UID 1 as done", {"\\Answered"}),
+])
+def test_a_state_is_set_and_taken_back(gmail, action, said, flags):
+    gmail.add_message("INBOX", simple_message("one"))
 
-    assert es._bulk_move([str(uid)], "INBOX", "Archive") == 1
-    assert mailbox.uids("INBOX") == [other]
-    assert len(mailbox.uids("Archive")) == 1
+    assert agent_tool("manage_email_state", uid="1", action=action) == said
+    assert gmail.flags("INBOX", 1) == flags
+    back = {"favorite": "unfavorite", "mark_read": "mark_unread", "mark_done": "mark_undone"}[action]
+    assert agent_tool("manage_email_state", uid="1", action=back).startswith("Marked UID 1 as ")
+    assert gmail.flags("INBOX", 1) == set()
+
+
+def test_archived_mail_can_be_put_back(gmail):
+    gmail.add_message("INBOX", simple_message("one"))
+
+    assert agent_tool("archive_email", uid="1") == "Archived UID 1"
+    assert gmail.uids("[Gmail]/All Mail") == [1]
+    assert agent_tool("manage_email_state", uid="1", action="unarchive",
+                      folder="[Gmail]/All Mail") == "Unarchived UID 1"
+    assert len(gmail.uids("INBOX")) == 1
+
+
+def test_bulk_says_which_messages_were_not_changed(gmail):
+    for subject in ("one", "two", "three"):
+        gmail.add_message("INBOX", simple_message(subject))
+    gmail.capabilities = ("IMAP4rev1", "UIDPLUS")
+    gmail.refuse["UID COPY"] = lambda args: "NO quota" if b"2" in args[0].split(b",") else None
+
+    text = agent_tool("bulk_email", action="delete", uids=["1", "2", "3", "99"])
+
+    assert text.startswith("Done — 2 email(s) moved to Trash (2 of 4 requested UIDs).")
+    assert "Not moved to Trash: UIDs 2." in text
+    assert "Not found in INBOX: UIDs 99." in text
+    assert agent_tool("bulk_email", action="delete", uids=["99"]) == (
+        "No matching UIDs found in INBOX; 0 of 1 email(s) moved to Trash.")
+
+
+@pytest.mark.parametrize("tool,arguments", [
+    ("delete_email", {"uid": "1"}), ("bulk_email", {"uids": ["1"], "action": "delete"})])
+def test_a_lost_answer_is_neither_success_nor_failure(gmail, tool, arguments):
+    gmail.add_message("INBOX", simple_message("one"))
+
+    # The next command moves the message.
+    gmail.refuse["LIST"] = lambda _args: setattr(gmail, "drop_at", len(gmail.commands) + 1)
+    gmail.drop_after = True
+
+    text = agent_tool(tool, **arguments)
+
+    assert not text.startswith(("Done", "Deleted"))
+    assert "may or may not have been made" in text and "check before" in text
+
+
+def test_blocking_a_sender_moves_their_mail_to_junk(gmail):
+    gmail.add_folder("[Gmail]/Spam", flags=("\\Junk",))
+    gmail.add_message("INBOX", simple_message("buy", sender="Shop <news@shop.example>"))
+    gmail.add_message("INBOX", simple_message("hello"))
+
+    text = agent_tool("block_sender", sender="news@shop.example")
+
+    assert "Moved 1 current message(s) to Junk." in text and "Moved UIDs: 1" in text
+    assert gmail.uids("INBOX") == [2]
+    assert len(gmail.uids("[Gmail]/Spam")) == 1
+
+
+def test_blocking_a_sender_says_why_their_mail_was_not_moved(gmail):
+    gmail.add_message("INBOX", simple_message("buy", sender="Shop <news@shop.example>"))
+
+    text = agent_tool("block_sender", sender="news@shop.example")
+
+    assert "Moved 0 current message(s) to Junk." in text
+    assert "1 message(s) were not moved to Junk: Folder not found: Junk" in text
+    assert gmail.uids("INBOX") == [1]
+
+
+# ── the local test mailbox ──
+
+def test_changes_in_the_test_mailbox_never_reach_a_mail_server(mailbox, monkeypatch, tmp_path):
+    rows = [{"owner": "alice", "uid": str(n), "folder": "INBOX", "from": "bob@x.example", "subject": f"m{n}",
+             "body": "hello"} for n in range(1, 5)]
+    (tmp_path / "fixture_email_messages.json").write_text(json.dumps({"messages": rows}))
+    monkeypatch.setattr(es, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(es, "_fixture_email_enabled", lambda: True)
+
+    assert agent_tool("delete_email", uid="1") == "Deleted UID 1"
+    assert agent_tool("bulk_email", uids=["2", "99"], action="archive").startswith("Done — 1 email(s) archived")
+    assert agent_tool("archive_email", uid="99").startswith("Failed to archive UID 99")
+    assert agent_tool("manage_email_state", uid="3", action="mark_done") == "Marked UID 3 as done"
+
+    saved = {row["uid"]: row for row in json.loads((tmp_path / "fixture_email_messages.json").read_text())["messages"]}
+    assert [saved[uid]["folder"] for uid in "1234"] == ["Trash", "Archive", "INBOX", "INBOX"]
+    assert saved["3"]["answered"] and not saved["4"].get("answered")
+    assert mailbox.commands == []

@@ -22,7 +22,7 @@ from routes.email import email_routes as er
 from src import builtin_mcp, mail_workers
 from src.email_imap import ImapSession
 from src.execution.errors import ErrorCode
-from src.mail.contract import Message, mail_error
+from src.mail.contract import ChangeResult, Message, mail_error
 from src.mcp_manager import McpManager
 from tests.helpers.fake_imap_server import FakeImapServer, simple_message
 from tests.helpers.mail_accounts import (
@@ -275,7 +275,12 @@ async def test_an_approval_given_before_a_reconnect_is_not_used_after_it(manager
     from src.tool_types import ToolBlock
 
     ran = []
-    monkeypatch.setattr(es, "_delete_email", lambda uid, *a, **k: ran.append((es._current_owner(), uid)) or True)
+
+    async def delete(_caller, action, uids, *_a):
+        ran.append((action, es._current_owner(), *uids))
+        return ChangeResult("INBOX", tuple(uids))
+
+    monkeypatch.setattr(es, "_change_mail", delete)
     monkeypatch.setattr(tool_execution, "get_mcp_manager", lambda: manager)
     monkeypatch.setattr(tool_execution, "_owner_is_admin", lambda owner: True)
     tool, content = "delete_email", '{"uid": "7"}'
@@ -301,7 +306,7 @@ async def test_an_approval_given_before_a_reconnect_is_not_used_after_it(manager
     assert ran == []
     # Approved again on the new connection, it runs once, as the right user.
     assert (await run(*approve()))["exit_code"] == 0
-    assert ran == [("alice", "7")]
+    assert ran == [("delete", "alice", "7")]
 
 
 async def test_a_connection_opened_by_one_task_is_closed_by_another(manager):
@@ -352,15 +357,11 @@ def test_a_list_read_before_a_change_is_not_kept_after_it(monkeypatch, tmp_path)
     ("send_email", {"to": "b@x.example", "subject": "s", "body": "b"}),
     ("reply_to_email", {"uid": "1", "body": "b"}),
     ("unsubscribe_email", {"uid": "1"}),
-    ("archive_email", {"uid": "1"}),
-    ("delete_email", {"uid": "1"}),
-    ("mark_email_read", {"uid": "1"}),
-    ("manage_email_state", {"uid": "1", "action": "favorite"}),
-    ("bulk_email", {"uids": ["1"], "action": "archive"}),
     ("block_sender", {"uids": ["1"]}),
 ])
-async def test_every_changing_tool_refreshes_the_web_lists_even_when_it_fails(monkeypatch, tool, arguments):
-    """A failed change may have been made in part."""
+async def test_a_tool_that_sends_refreshes_the_web_lists_even_when_it_fails(monkeypatch, tool, arguments):
+    """It may have failed partway. The mail server itself does this for the
+    tools that only change messages (tests/test_mail_changes.py)."""
     refreshed = []
     monkeypatch.setattr("src.mail.interface.forget_lists", lambda *_a: refreshed.append(tool))
     monkeypatch.setattr(es, "_read_accounts_from_db", lambda: [_account("alice")])
