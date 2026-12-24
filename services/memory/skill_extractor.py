@@ -6,10 +6,13 @@ When the agent takes >= 2 rounds or >= 2 tool calls to complete a task,
 we ask the LLM to distill the approach into a reusable skill.
 """
 
-from src.llm_timeouts import quick_llm_timeout
+import contextlib
 import json
 import logging
 from typing import Optional
+
+from core.account_operations import AccountBusy
+from src.llm_timeouts import quick_llm_timeout
 
 logger = logging.getLogger(__name__)
 
@@ -140,8 +143,13 @@ async def maybe_extract_skill(
     round_count: int,
     tool_count: int,
     owner: Optional[str] = None,
+    write_guard=contextlib.nullcontext,
 ):
-    """Extract a skill if the agent run was complex enough."""
+    """Extract a skill if the agent run was complex enough.
+
+    ``write_guard()`` is entered around the store and raises when the owner's
+    account is gone by then.
+    """
     if not model:
         logger.debug("[skill-extract] No model provided, skipping")
         return None
@@ -277,18 +285,19 @@ async def maybe_extract_skill(
         # extraction begins as a draft so it cannot enter chat context early.
         _initial_status = "draft"
 
-        entry = skills_manager.add_skill(
-            title=title,
-            problem=data.get("problem", ""),
-            solution=data.get("solution", ""),
-            steps=data.get("steps", []),
-            tags=data.get("tags", []),
-            source="learned",
-            confidence=data.get("confidence", _DEFAULT_EXTRACTED_CONFIDENCE),
-            session_id=getattr(session, "session_id", None),
-            owner=owner,
-            status=_initial_status,
-        )
+        with write_guard():
+            entry = skills_manager.add_skill(
+                title=title,
+                problem=data.get("problem", ""),
+                solution=data.get("solution", ""),
+                steps=data.get("steps", []),
+                tags=data.get("tags", []),
+                source="learned",
+                confidence=data.get("confidence", _DEFAULT_EXTRACTED_CONFIDENCE),
+                session_id=getattr(session, "session_id", None),
+                owner=owner,
+                status=_initial_status,
+            )
         try:
             from src.event_bus import fire_event
             fire_event("skill_added", owner)
@@ -299,6 +308,9 @@ async def maybe_extract_skill(
 
     except json.JSONDecodeError as e:
         logger.debug("[skill-extract] non-JSON LLM response, dropping: %s", e)
+        return None
+    except AccountBusy as e:
+        logger.info("[skill-extract] dropped: %s", e)
         return None
     except Exception as e:
         # Real exceptions stay INFO+warning so they don't get lost when

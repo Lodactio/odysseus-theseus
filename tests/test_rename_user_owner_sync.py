@@ -648,6 +648,8 @@ def test_owner_migration_failure_rolls_back_auth_rename(monkeypatch, tmp_path):
     import routes.auth_routes as ar
 
     db = _force_sql_owner_migration_failure(monkeypatch)
+    # The database double fails the migration; the new name has no leftovers.
+    monkeypatch.setattr(ar, "_purge_unclaimed_data", lambda *a, **k: None)
     am = _auth_manager_for_rollback_test(monkeypatch, tmp_path)
     admin_token = am.create_session_trusted("admin")
     alice_token = am.create_session_trusted("alice")
@@ -677,6 +679,8 @@ def test_self_rename_owner_migration_failure_rolls_back_auth_session(monkeypatch
     import routes.auth_routes as ar
 
     db = _force_sql_owner_migration_failure(monkeypatch)
+    # The database double fails the migration; the new name has no leftovers.
+    monkeypatch.setattr(ar, "_purge_unclaimed_data", lambda *a, **k: None)
     am = _auth_manager_for_rollback_test(monkeypatch, tmp_path)
     admin_token = am.create_session_trusted("admin")
     endpoint = _route(ar.setup_auth_routes(am), "rename_user")

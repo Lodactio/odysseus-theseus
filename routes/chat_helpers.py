@@ -1,6 +1,7 @@
 """Shared helpers for chat routes — context building, post-response tasks, auth resolution."""
 
 import asyncio
+import functools
 import json
 import logging
 import math
@@ -2003,6 +2004,12 @@ def run_post_response_tasks(
     """
     _extraction_jobs: list = []
 
+    def _write_guard(job_owner):
+        # The jobs store results long after this request, when the account may
+        # have been deleted, or recreated by someone else.
+        from core.account_operations import account_write, current_account_generation
+        return functools.partial(account_write, job_owner, current_account_generation(job_owner))
+
     # Memory extraction — only every 4th message pair to avoid excess LLM calls
     _msg_count = len(sess.history) if hasattr(sess, 'history') else 0
     _should_extract = (_msg_count >= _MEMORY_EXTRACT_EVERY_N_MESSAGES) and (_msg_count % _MEMORY_EXTRACT_EVERY_N_MESSAGES == 0)
@@ -2016,6 +2023,7 @@ def run_post_response_tasks(
         _extraction_jobs.append(("memory", extract_and_store(
             sess, memory_manager, memory_vector,
             t_url, t_model, t_headers,
+            write_guard=_write_guard(getattr(sess, "owner", None)),
         )))
 
     if (
@@ -2082,6 +2090,7 @@ def run_post_response_tasks(
                 s_url, s_model, s_headers,
                 agent_rounds, agent_tool_calls,
                 owner=owner,
+                write_guard=_write_guard(owner),
             )))
 
     if _extraction_jobs:

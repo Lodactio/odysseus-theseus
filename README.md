@@ -225,6 +225,10 @@ Everything below is merged on `dev`. Upstream features are unchanged unless list
 - MCP tool results preserve `structuredContent`, resource links, embedded resource metadata and `_meta`.
 - Schema migrations record into `schema_migrations` (`core/migrations.py`) and keep pre-migration `.pre-migration-*.bak` backups (`db_migration_backups_keep`).
 
+**Account deletion** ([recovery guide](docs/account-deletion-recovery.md))
+- Deleting an account also removes its library uploads and indexed passages, skills, memory vectors, extracted mail attachments and per-account state files. Research and extraction still running for it can no longer save results.
+- Creating or renaming an account to an unused name first removes any data still stored under that name.
+
 **Contacts autocomplete for every user** ([#26](https://github.com/lodactio/odysseus-theseus/pull/26))
 - Compose autocomplete works for non-admin users and suggests the people each user has sent mail to, ranked by how well the name or address matches and then by how often and how recently they were mailed. One user's sent-to addresses are never shown to another. The shared address book is shown to admins, and to other users only when `contacts_shared_book_for_users` is on. Editing contacts and the CardDAV settings stay admin only.
 - CardDAV timeouts, the contacts cache lifetime and retry backoff, and the number of suggestions are settings.
@@ -363,6 +367,10 @@ Everything below is merged on `dev`. Upstream features are unchanged unless list
 - ChatGPT subscription sign-ins are renewed in the background before they end, so a chat does not wait for it.
 - How many such calls may wait at once is a setting (`provider_wait_threads`, default 40, in **Settings > Agent Tools > Timeouts**).
 - Speech, web search, memory import and reading scanned PDFs follow the timeouts of the services they call, not the general request timeout.
+
+**Token counts and cost estimates include cached input**
+- With Anthropic's API, the input count, total and context percentage cover the whole prompt. Upstream leaves out the part read from or written to the prompt cache, which is usually most of it.
+- Cost estimates price cached input at the provider's own cache rates for Claude and OpenAI models. Models whose cache rates Theseus doesn't know pay the ordinary input price. Messages saved before this change keep their old counts.
 
 **Using the app no longer stops background work**
 - Scheduled tasks, including scheduled research, keep running while you use Theseus. In upstream, almost any page visit cancels them and pushes them back 15 minutes.
