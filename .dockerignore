@@ -24,6 +24,9 @@ secrets.env~
 /logs/
 .git/
 .claude/
+.codegraph/
+.mcp.json
+codegraph.json
 .playwright-mcp/
 .pytest_cache/
 .vscode/

@@ -36,3 +36,24 @@ Use the applicable KASE (Knowledge-Accumulating Software Engineering) skill when
 When a change adds or alters user-facing behaviour, update the "Differences from upstream Odysseus" section of [README.md](README.md) in the same PR, listing only merged work, and document any new setting in [docs/theseus/CONFIGURATION.md](docs/theseus/CONFIGURATION.md).
 
 For Theseus contributions, follow [CONTRIBUTING.md](CONTRIBUTING.md). For upstream contributions, use the upstream route labeled in that guide. The Theseus integration branch is `dev`.
+
+## Finding code
+
+This repository has a [CodeGraph](https://github.com/colbymchenry/codegraph) setup: a local index of symbols and the calls between them. Query it before searching with grep or reading whole files. `src/agent_loop.py` alone is about 38,000 lines.
+
+- With MCP: call `codegraph_explore` with a question or symbol names. [.mcp.json](.mcp.json) registers the server for clients that read that file.
+- From a shell, including subagents without MCP: `npx -y @colbymchenry/codegraph@1.6.7 <command>`.
+
+| Question | Command |
+| --- | --- |
+| How does this work, or how does X reach Y? | `explore "<question or symbols>"` |
+| Show one symbol's source, callers and callees | `node <symbol>` |
+| What calls this? | `callers <symbol> --limit 500` (the default stops at 20) |
+| What could this change break? | `impact <symbol>` |
+| Is the index current? | `status` |
+
+Name symbols or files when you can: broad questions can return unrelated matches.
+
+If there is no index, run `npx -y @colbymchenry/codegraph@1.6.7 init --yes` once per checkout. It takes about a minute, and the index stays in the ignored `.codegraph/` directory. The MCP server picks up edits by itself; when using only the shell, run `sync` after editing or switching branches.
+
+Use grep for text the graph does not model: string literals, setting keys, event names, CSS selectors, prompts and docs. The graph is static analysis, so an empty caller list does not prove code is unused. Confirm with a text search before deleting or renaming anything.
