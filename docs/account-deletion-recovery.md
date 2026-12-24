@@ -27,6 +27,7 @@ Besides the SQL data and uploads, deletion removes the account's:
   every library collection of the vector index;
 - memories, with their vectors;
 - skills, with their usage and audit records;
+- records of what each model request contained;
 - research reports. Running research is cancelled and cannot save any more;
 - gallery image files that no chat links to;
 - extracted mail attachments that the mail cache lists, urgent-mail and

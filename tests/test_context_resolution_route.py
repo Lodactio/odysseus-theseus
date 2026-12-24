@@ -71,7 +71,7 @@ def _install_model(monkeypatch, *responses):
         async def __aexit__(self, *args):
             return False
 
-        def stream(self, method, url, headers=None, json=None):
+        def stream(self, method, url, headers=None, json=None, extensions=None):
             sent.append(json)
             return queue.pop(0) if queue else _answer()
 
