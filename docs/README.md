@@ -40,7 +40,7 @@ The execution plan describes intended architecture. It is not a claim that the w
 
 Theseus changes go to `dev` of [Lodactio/odysseus-theseus](https://github.com/Lodactio/odysseus-theseus). Follow [CONTRIBUTING.md](../CONTRIBUTING.md) for the fork workflow first.
 
-GitHub Issues and Discussions are currently disabled on this fork. Pull requests are enabled. Search [existing Theseus pull requests](https://github.com/Lodactio/odysseus-theseus/pulls) before starting work.
+GitHub Issues are enabled on this fork. Discussions are disabled. Search [existing Theseus issues](https://github.com/Lodactio/odysseus-theseus/issues) and [pull requests](https://github.com/Lodactio/odysseus-theseus/pulls) before starting work.
 
 Changes meant for upstream Odysseus belong on [odysseus-dev/odysseus](https://github.com/odysseus-dev/odysseus), including modularization coordinated through upstream issue [#4071](https://github.com/odysseus-dev/odysseus/issues/4071). Those routes are labeled as upstream contributions in the contributing guide.
 

@@ -1,4 +1,4 @@
-> **Inherited upstream guidance.** GitHub Issues are currently disabled on Lodactio/odysseus-theseus. The issue-triage steps below are upstream process. See [CONTRIBUTING.md](../../CONTRIBUTING.md).
+> **Inherited upstream guidance.** The issue-triage steps below are upstream process. Theseus issues are tracked at [Lodactio/odysseus-theseus](https://github.com/Lodactio/odysseus-theseus/issues). See [CONTRIBUTING.md](../../CONTRIBUTING.md).
 
 # Triage
 
