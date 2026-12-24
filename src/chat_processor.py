@@ -4,6 +4,7 @@ import math
 import re
 import time
 from collections import Counter
+from dataclasses import dataclass, field
 from typing import List, Dict, Any, Optional, Tuple
 from src.llm_timeouts import quick_llm_timeout
 from src.chat_helpers import extract_urls
@@ -180,6 +181,14 @@ def memory_recall_count(owner: Optional[str] = None) -> int:
         return max(_MIN_MEMORY_RECALL_COUNT, int(value))
     except (TypeError, ValueError):
         return MEMORY_RECALL_COUNT
+
+
+@dataclass
+class MemoryUse:
+    """The memories one context build injected."""
+
+    memories: List[Dict[str, Any]] = field(default_factory=list)
+    ids: List[str] = field(default_factory=list)
 
 
 class ChatProcessor:
@@ -370,6 +379,15 @@ class ChatProcessor:
         scored.sort(key=lambda x: x[0], reverse=True)
         return [mem for _, mem in scored[:k]]
 
+    def count_memory_use(self, memory_ids: List[str]) -> None:
+        """Bump the usage counters. Rewrites the memory store without a lock, so
+        call it on the event loop, like the other writers."""
+        if memory_ids and hasattr(self.memory_manager, "increment_uses"):
+            try:
+                self.memory_manager.increment_uses(memory_ids)
+            except Exception as _e:
+                logger.warning("Failed to increment memory uses: %s", _e)
+
     def build_context_preface(
         self,
         message: str,
@@ -385,8 +403,14 @@ class ChatProcessor:
         agent_mode: bool = False,
         incognito: bool = False,
         use_skills: bool = True,
+        memory_use: Optional[MemoryUse] = None,
     ) -> Tuple[List[Dict[str, str]], List[Dict[str, Any]], List[Dict[str, str]]]:
         """Build the context preface for LLM calls.
+
+        Blocking: it can wait for a model, a search engine, linked pages and
+        the embedding server, so async callers run it in a thread. They pass
+        ``memory_use`` to learn which memories this call injected, and then
+        call ``count_memory_use`` back on the event loop.
 
         Returns:
             Tuple of (preface messages, rag_sources list)
@@ -430,7 +454,10 @@ class ChatProcessor:
             ))
 
         # Memory: core pinned facts + relevant pinned/extended recall.
-        self._last_used_memories = []  # track what was injected
+        # Track what was injected.
+        count_here = memory_use is None
+        memory_use = MemoryUse() if memory_use is None else memory_use
+        used = self._last_used_memories = memory_use.memories
         if use_memory and not self._is_memory_management_request(message):
             mem_entries = self.memory_manager.load(owner=owner)
             memory_limit = memory_recall_count(owner)
@@ -438,7 +465,7 @@ class ChatProcessor:
             pinned = [m for m in mem_entries if m.get("pinned")]
             extended = [m for m in mem_entries if not m.get("pinned")]
 
-            _used_ids: list = []
+            _used_ids = memory_use.ids
             selected_pinned = self._select_pinned_memories(message, pinned, memory_limit)
             if selected_pinned:
                 pinned_text = "\n- ".join([m["text"] for m in selected_pinned])
@@ -450,11 +477,11 @@ class ChatProcessor:
                     ),
                 ))
                 for m in selected_pinned:
-                    self._last_used_memories.append({"text": m["text"], "category": m.get("category", "fact"), "type": "pinned"})
+                    used.append({"text": m["text"], "category": m.get("category", "fact"), "type": "pinned"})
                     if m.get("id"):
                         _used_ids.append(m["id"])
 
-            remaining_memory_slots = max(memory_limit - len(self._last_used_memories), 0)
+            remaining_memory_slots = max(memory_limit - len(used), 0)
             if extended and remaining_memory_slots:
                 relevant = self._hybrid_retrieve(message, extended, k=remaining_memory_slots)
                 if relevant:
@@ -467,16 +494,13 @@ class ChatProcessor:
                         ),
                     ))
                     for m in relevant:
-                        self._last_used_memories.append({"text": m["text"], "category": m.get("category", "fact"), "type": "recalled"})
+                        used.append({"text": m["text"], "category": m.get("category", "fact"), "type": "recalled"})
                         if m.get("id"):
                             _used_ids.append(m["id"])
 
             # Bump usage counters for the memories that were actually injected.
-            if _used_ids and hasattr(self.memory_manager, "increment_uses"):
-                try:
-                    self.memory_manager.increment_uses(_used_ids)
-                except Exception as _e:
-                    logger.warning("Failed to increment memory uses: %s", _e)
+            if count_here:
+                self.count_memory_use(_used_ids)
 
             # (skills index injection moved out — see below; only fires in
             # agent mode so chat mode and incognito stay clean.)

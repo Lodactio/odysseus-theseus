@@ -9,7 +9,7 @@ def test_chat_context_uses_cached_models_before_live_model_probe():
 
     assert "def _normalize_model_id_from_cache" in source
     assert "cached_models" in source
-    assert "norm = _normalize_model_id_from_cache(sess) or normalize_model_id" in source
+    assert "norm = _normalize_model_id_from_cache(sess) or await provider_wait(\n        normalize_model_id," in source
 
 
 def test_cached_model_match_keeps_basename_normalization():

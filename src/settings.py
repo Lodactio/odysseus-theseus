@@ -155,6 +155,9 @@ DEFAULT_SETTINGS = {
     # (summaries, drafts, merges). A call never gets less than its old value.
     "quick_llm_timeout_seconds": 30,
     "background_llm_timeout_seconds": 180,
+    # Calls to other servers (search, speech, vision, model details) that may
+    # wait at the same time; more of them queue (src/provider_wait.py).
+    "provider_wait_threads": 40,
     # Both LLM timeouts are multiplied by this for local endpoints.
     "local_llm_timeout_multiplier": 2.0,
     # Wall clock for one agent bash command (python keeps at least 1 hour).

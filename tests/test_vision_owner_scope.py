@@ -1,3 +1,4 @@
+import ast
 from pathlib import Path
 
 from src import ai_interaction
@@ -87,6 +88,20 @@ def test_vision_analysis_uses_owner_scoped_primary_and_fallback(monkeypatch, tmp
     )
 
 
+def _owners_passed_to(function, source):
+    """The ``owner`` of each call, made directly or through ``provider_wait``."""
+    owners = []
+    for node in ast.walk(ast.parse(source)):
+        if not isinstance(node, ast.Call):
+            continue
+        called = node.func
+        if isinstance(called, ast.Name) and called.id == "provider_wait":
+            called = node.args[0]
+        if isinstance(called, ast.Name) and called.id == function:
+            owners.append(next((ast.unparse(k.value) for k in node.keywords if k.arg == "owner"), None))
+    return owners
+
+
 def test_request_vision_call_sites_pass_owner():
     chat_source = (ROOT / "src" / "chat_handler.py").read_text()
     processor_source = (ROOT / "src" / "document_processor.py").read_text()
@@ -95,10 +110,10 @@ def test_request_vision_call_sites_pass_owner():
     gallery_source = (ROOT / "routes" / "gallery" / "gallery_routes.py").read_text()
     memory_source = (ROOT / "routes" / "memory" / "memory_routes.py").read_text()
 
-    assert 'analyze_image_with_vl_result(file_info["path"], owner=owner)' in chat_source
-    assert "analyze_image_with_vl(path, owner=current_user)" in upload_source
+    assert _owners_passed_to("analyze_image_with_vl_result", chat_source) == ["owner"]
+    assert _owners_passed_to("analyze_image_with_vl", upload_source) == ["current_user"]
     assert "_process_pdf(path, owner=owner)" in processor_source
-    assert "_process_pdf(pdf_path, owner=user)" in document_source
+    assert _owners_passed_to("_process_pdf", document_source) == ["user", "user"]
     assert "_resolve_vl_model(vl_model, owner=user)" in document_source
     assert "_resolve_vl_model(configured, owner=user)" in gallery_source
-    assert "_process_pdf(tmp_path, owner=_owner(request))" in memory_source
+    assert _owners_passed_to("_process_pdf", memory_source) == ["_owner(request)"]

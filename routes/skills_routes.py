@@ -18,6 +18,7 @@ from pydantic import BaseModel, Field
 from services.memory.skill_format import DEFAULT_SKILL_CONFIDENCE, slugify
 from services.memory.skills import SkillsManager
 from src.auth_helpers import get_current_user
+from src.provider_wait import provider_wait
 from services.skills import evaluation as _evaluation
 from services.skills import agent_runner as _agent_runner
 from services.skills import audit_workflow as _audit_workflow
@@ -472,7 +473,7 @@ def setup_skills_routes(skills_manager: SkillsManager) -> APIRouter:
         )
 
         try:
-            files, _src = fetch_skill_bundle(body.url.strip())
+            files, _src = await provider_wait(fetch_skill_bundle, body.url.strip())
             entry = skills_manager.import_bundle_from_files(
                 files,
                 owner=user,
@@ -647,7 +648,7 @@ def setup_skills_routes(skills_manager: SkillsManager) -> APIRouter:
         # Normalize against the endpoint's served models (avoids 404 model drift).
         try:
             from src.llm_core import list_model_ids
-            _avail = list_model_ids(url, headers=headers)
+            _avail = await provider_wait(list_model_ids, url, headers=headers)
             if _avail and model not in _avail:
                 import os as _os
                 _base = _os.path.basename((model or "").rstrip("/"))
@@ -746,18 +747,29 @@ def setup_skills_routes(skills_manager: SkillsManager) -> APIRouter:
         requested_model = str(body.get("model") or "").strip() or None
 
         key = (user or "",)
-        existing = _skill_audit_jobs.get(key)
-        if existing and existing.get("status") == "running":
+        def running_audit():
+            existing = _skill_audit_jobs.get(key)
+            if not existing or existing.get("status") != "running":
+                return None
             return {
                 "ok": True, "status": "running", "total": existing.get("total", 0),
                 "done": existing.get("done", 0), "model": existing.get("model"),
             }
 
+        running = running_audit()
+        if running:
+            return running
+
         # Worker model (Default, normalized) + optional teacher — shared resolver.
         try:
-            url, model, headers, teacher = _resolve_audit_models(owner=user, model_spec=requested_model)
+            url, model, headers, teacher = await provider_wait(
+                _resolve_audit_models, owner=user, model_spec=requested_model)
         except ValueError as e:
             raise HTTPException(400, str(e))
+        # Another request may have started one while the model was looked up.
+        running = running_audit()
+        if running:
+            return running
 
         names, scope = _job_coordinator.select_audit_names(
             skills_manager, user, scope, requested_names, skip_audited,

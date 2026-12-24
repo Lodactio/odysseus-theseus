@@ -23,6 +23,7 @@ import time
 from typing import Any, Awaitable, Callable, Dict, Optional, Tuple
 
 from src.llm_timeouts import background_llm_timeout
+from src.provider_wait import provider_wait
 from src.constants import GENERATED_IMAGES_DIR
 from src.memory import MemoryStoreUnreadable
 from src.flag_values import TRUTHY_VALUES, TRUTHY_VALUES_WITH_ENABLE
@@ -465,7 +466,7 @@ async def do_manage_memory(content: str, session_id: Optional[str] = None, owner
         # Update vector index if available
         if _memory_vector and hasattr(_memory_vector, 'healthy') and _memory_vector.healthy:
             try:
-                _memory_vector.add(entry["id"], text)
+                await provider_wait(_memory_vector.add, entry["id"], text)
             except Exception:
                 pass
         try:
@@ -524,9 +525,9 @@ async def do_manage_memory(content: str, session_id: Optional[str] = None, owner
         ):
             try:
                 if action == "edit":
-                    _memory_vector.add(full_id, new_text)
+                    await provider_wait(_memory_vector.add, full_id, new_text)
                 else:
-                    _memory_vector.remove(full_id)
+                    await provider_wait(_memory_vector.remove, full_id)
             except Exception:
                 pass
         return {"action": action, "memory_id": full_id, "results": result}
