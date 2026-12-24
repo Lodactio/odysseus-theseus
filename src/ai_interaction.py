@@ -19,13 +19,12 @@ import json
 import logging
 import re
 import uuid
-import time
 from typing import Any, Awaitable, Callable, Dict, Optional, Tuple
 
 from src.llm_timeouts import background_llm_timeout
-from src.provider_wait import provider_wait
 from src.constants import GENERATED_IMAGES_DIR
-from src.memory import MemoryStoreUnreadable
+from src.information.access import Origin
+from src.memory import MemoryOwnerUnknown, MemoryStoreUnreadable
 from src.flag_values import TRUTHY_VALUES, TRUTHY_VALUES_WITH_ENABLE
 
 logger = logging.getLogger(__name__)
@@ -53,7 +52,6 @@ _IMAGE_PROGRESS_TIMEOUT_SECONDS = 5.0
 # the authoritative singleton in core.models.
 _session_manager = None
 _memory_manager = None
-_memory_vector = None
 _rag_manager = None
 _personal_docs_manager = None
 
@@ -71,10 +69,9 @@ def get_session_manager():
     return _session_manager
 
 
-def set_memory_manager(mgr, vector=None):
-    global _memory_manager, _memory_vector
+def set_memory_manager(mgr):
+    global _memory_manager
     _memory_manager = mgr
-    _memory_vector = vector
 
 
 def set_rag_manager(rag_mgr, personal_docs_mgr=None):
@@ -412,7 +409,14 @@ async def do_manage_memory(content: str, session_id: Optional[str] = None, owner
     """
     if not _memory_manager:
         return {"error": "Memory manager not available"}
+    try:
+        return await _manage_memory(content, owner)
+    except MemoryStoreUnreadable as e:
+        logger.error("manage_memory failed: %s", e)
+        return {"error": "The memory store is not available. Nothing was changed."}
 
+
+async def _manage_memory(content: str, owner: Optional[str]) -> Dict:
     from src.agent_runtime.owned_resources import active_owned_operation
     bound = active_owned_operation()
     if bound is not None:
@@ -450,25 +454,11 @@ async def do_manage_memory(content: str, session_id: Optional[str] = None, owner
         if not text:
             return {"error": "Memory text cannot be empty"}
 
-        entry = _memory_manager.add_entry(text, source="ai_agent", category=category, owner=owner)
-        # Strict load: this is a read-modify-write, and it is the path an
-        # ordinary "remember that I prefer X" takes. Degrading to [] here would
-        # save just this one entry over a store we only failed to read,
-        # atomically destroying every memory in it (issue #5673).
         try:
-            memories = _memory_manager.load_all_for_update()
-        except MemoryStoreUnreadable as e:
-            logger.error("Refusing to add memory, store unreadable: %s", e)
-            return {"error": "Memory store is temporarily unreadable — nothing was saved."}
-        memories.append(entry)
-        _memory_manager.save(memories)
-
-        # Update vector index if available
-        if _memory_vector and hasattr(_memory_vector, 'healthy') and _memory_vector.healthy:
-            try:
-                await provider_wait(_memory_vector.add, entry["id"], text)
-            except Exception:
-                pass
+            entry = _memory_manager.add(text, owner=owner, source="ai_agent", category=category)
+        except MemoryOwnerUnknown as e:
+            logger.error("Memory not added: %s", e)
+            return {"error": f"Nothing was saved. {e}"}
         try:
             from src.event_bus import fire_event
             fire_event("memory_added", owner)
@@ -491,45 +481,27 @@ async def do_manage_memory(content: str, session_id: Optional[str] = None, owner
 
         if bound is not None and (owner != bound.owner or content != bound.execution_input):
             return {"error": "Memory operation differs from its approved target."}
-        try:
-            memories = _memory_manager.load_all_for_update()
-        except MemoryStoreUnreadable:
-            return {"error": "Memory store is temporarily unreadable — nothing was saved."}
-
+        rows = _memory_manager.load(owner=owner)
         # The dispatcher expands legacy prefixes before binding. Direct
         # callers may still use a unique prefix within their own records.
         matches = [
-            index for index, row in enumerate(memories)
-            if row.get("owner") == owner and isinstance(row.get("id"), str)
-            and (row["id"] == memory_id if bound is not None else row["id"].startswith(memory_id))
+            row["id"] for row in rows
+            if (row["id"] == memory_id if bound is not None else row["id"].startswith(memory_id))
         ]
         if not matches:
             return {"error": f"Memory '{memory_id}' not found"}
         if len(matches) != 1:
             return {"error": "Ambiguous memory ID. List memories and use a unique full ID."}
-        index = matches[0]
-        full_id = memories[index]["id"]
+        full_id = matches[0]
         if action == "edit":
-            memories[index]["text"] = new_text
-            memories[index]["timestamp"] = int(time.time())
+            # The person asked for it in the chat, but the words are the model's.
+            done = _memory_manager.edit(full_id, owner=owner, text=new_text, origin=Origin.MODEL)
             result = f"Memory updated: {new_text}"
         else:
-            del memories[index]
+            done = _memory_manager.delete(full_id, owner=owner)
             result = f"Memory '{full_id}' deleted"
-        _memory_manager.save(memories)
-
-        # The vector index has no owner dimension. Never overwrite or remove
-        # another owner's vector if an imported store reuses an ID.
-        if _memory_vector and getattr(_memory_vector, "healthy", False) and not any(
-            row.get("id") == full_id and row.get("owner") != owner for row in memories
-        ):
-            try:
-                if action == "edit":
-                    await provider_wait(_memory_vector.add, full_id, new_text)
-                else:
-                    await provider_wait(_memory_vector.remove, full_id)
-            except Exception:
-                pass
+        if done is None:
+            return {"error": f"Memory '{memory_id}' not found"}
         return {"action": action, "memory_id": full_id, "results": result}
 
     elif action == "search":

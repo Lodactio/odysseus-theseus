@@ -1,10 +1,10 @@
 # 0006: Information contract: identity, versions, representations, eligibility, history and links
 
-- **Status:** Accepted for implementation, 2026-12-24, for steps 1 to 3 of the order of work below. Later steps follow this design but each needs its own go-ahead. The shared types and permanent account IDs exist. Library upload folders are named by account ID; no store uses the types yet.
+- **Status:** Accepted for implementation, 2026-12-24, for steps 1 to 3 of the order of work below. Later steps follow this design but each needs its own go-ahead. The shared types and permanent account IDs exist. Library upload folders are named by account ID. Memories are in the main database and are the first store to use the types.
 - **Decided by:** the owner adopted the proposal, chose to move memories from `memory.json` into the main database, and then approved it in principle with refinements, which this record includes. The owner also chose permanent account IDs before the memory move.
 - **Sources:** a reading of every store on `dev` on 2026-12-24, with probes of the file library, memory editing and search against Chroma 1.5.9 and the default embedding model. Related research: [#65](https://github.com/Lodactio/odysseus-theseus/issues/65) and [#66](https://github.com/Lodactio/odysseus-theseus/issues/66).
 - **Builds on:** [0004](0004-execution-contract.md) (artifact references, claims, jobs, and the boundary with context assembly).
-- **Code:** `src/information/ref.py`, `representation.py`, `access.py` and `change.py`; tests `tests/test_information_contract.py`. Account IDs: `core/auth.py` (`account_for_username`, `account_for_id`) and `request_account_id` in `src/auth_helpers.py`; tests `tests/test_account_ids.py`. Library folders: `src/library_folders.py`; tests `tests/test_library_folders.py`.
+- **Code:** `src/information/ref.py`, `representation.py`, `access.py` and `change.py`; tests `tests/test_information_contract.py`. Account IDs: `core/auth.py` (`account_for_username`, `account_for_id`) and `request_account_id` in `src/auth_helpers.py`; tests `tests/test_account_ids.py`. Library folders: `src/library_folders.py`; tests `tests/test_library_folders.py`. Memories: `src/memory.py`, `src/memory_vector.py`, `src/index_state.py`, `core/memory_move.py`; tests `tests/test_memory_store.py`, `test_memory_index.py`, `test_memory_move.py`.
 
 ## Context
 
@@ -174,10 +174,25 @@ On 2026-12-24, with a real Chroma 1.5.9 server, the default all-MiniLM-L6-v2 mod
 
 All three searches found the same ten results as an exact comparison. #141, #142 and #144 happen on the real server too, and limiting the search to the owner finds the memory that #135 misses. These are starting points for later comparison, not limits.
 
+The memory store of step 3, measured the same way on the same day, with 4,000 memories of about 130 characters among 20 accounts:
+
+| | Result |
+| --- | --- |
+| Embedding | 603 texts a second |
+| Building the index, besides embedding | 1,529 entries a second, in batches of 100 |
+| An edit reaching the index, with embedding, median | 29 ms, plus 1.4 ms for the edit itself |
+| Search limited to one account with 200 memories, ten results, median | 28.6 ms, of which 5.3 ms embed the query |
+| Search among all 4,000, ten results, median | 13.0 ms, embedding included |
+| Exact comparison of 200 or 4,000 entries, when the index left something out | 24 ms or 383 ms |
+| Change log | About 7 µs for each row written (59 ms instead of 32 ms for 4,000 rows) |
+| Full comparison when nothing changed | 0.31 seconds |
+
+All of 40 searches found the same ten results as an exact comparison. Chroma's own search is approximate, though. Among many nearly equal short texts of other accounts, it sometimes returned none of an account's own entries, filter or not, and reported no error. A search therefore asks for all entries of an account with up to 200 memories, checks each result against the store, and compares exactly when something is missing. That makes the filtered search slower than the 7.8 ms above. Step 4 needs the same for library passages.
+
 ## Not verified
 
 - Other vector databases, image embeddings, and libraries much larger than 4,000 entries.
-- The cost of triggers and of a full comparison.
+- The cost of triggers and of a full comparison on PostgreSQL.
 - How often real mail has missing or repeated Message-IDs.
 
 ## Deferred

@@ -58,8 +58,18 @@ class EmbeddingLane:
         }
 
 
+_generation = 0
+
+
+def embedding_generation() -> int:
+    """Rises when the embedding endpoint changes. Lanes built before are outdated."""
+    return _generation
+
+
 def reset_embedding_lane_state() -> None:
     """Reset process-local embedding lane state after endpoint config changes."""
+    global _generation
+    _generation += 1
     try:
         from src.embeddings import reset_http_embed_state
         reset_http_embed_state()
@@ -116,7 +126,13 @@ def _encode_with_client(client: Any, texts: Sequence[str]) -> List[List[float]]:
     return vecs.tolist() if hasattr(vecs, "tolist") else [list(v) for v in vecs]
 
 
-def _get_or_reset_collection(chroma_client, name: str, metadata: Dict[str, Any], client: Any):
+def _get_or_reset_collection(chroma_client, name: str, metadata: Dict[str, Any], client: Any,
+                             keep_rows: bool = True):
+    """The collection for this embedding model, made anew when the model changed.
+
+    ``keep_rows`` embeds the old rows again. An index that is filled from its
+    own store, and holds no texts to embed, passes False.
+    """
     try:
         collection = chroma_client.get_collection(name)
     except Exception:
@@ -136,6 +152,10 @@ def _get_or_reset_collection(chroma_client, name: str, metadata: Dict[str, Any],
         current.get("embedding_fingerprint"),
         metadata["embedding_fingerprint"],
     )
+    if not keep_rows:
+        chroma_client.delete_collection(name)
+        return chroma_client.get_or_create_collection(name=name, metadata=metadata)
+
     preserved = {"ids": [], "documents": [], "metadatas": [], "embeddings": []}
     try:
         preserved = collection.get(include=["documents", "metadatas", "embeddings"]) or preserved
@@ -212,14 +232,15 @@ def _get_or_reset_collection(chroma_client, name: str, metadata: Dict[str, Any],
     return collection
 
 
-def _create_lane(chroma_client, base_name: str, lane_name: str, client: Any) -> EmbeddingLane:
+def _create_lane(chroma_client, base_name: str, lane_name: str, client: Any,
+                 keep_rows: bool = True) -> EmbeddingLane:
     dimension = int(client.get_sentence_embedding_dimension())
     model = getattr(client, "model", "")
     url = getattr(client, "url", "")
     fp = _fingerprint(lane_name, url, model, dimension)
     name = collection_name(base_name, lane_name)
     metadata = _metadata(lane_name, url, model, dimension, fp)
-    collection = _get_or_reset_collection(chroma_client, name, metadata, client)
+    collection = _get_or_reset_collection(chroma_client, name, metadata, client, keep_rows)
     return EmbeddingLane(
         name=lane_name,
         client=client,
@@ -232,7 +253,7 @@ def _create_lane(chroma_client, base_name: str, lane_name: str, client: Any) -> 
     )
 
 
-def build_embedding_lanes(base_name: str) -> List[EmbeddingLane]:
+def build_embedding_lanes(base_name: str, *, keep_rows: bool = True) -> List[EmbeddingLane]:
     """Return healthy lanes in retrieval preference order: custom, fastembed."""
     from src.chroma_client import get_chroma_client
 
@@ -242,13 +263,13 @@ def build_embedding_lanes(base_name: str) -> List[EmbeddingLane]:
     try:
         custom = _build_custom_client()
         if custom is not None:
-            lanes.append(_create_lane(chroma_client, base_name, LANE_CUSTOM, custom))
+            lanes.append(_create_lane(chroma_client, base_name, LANE_CUSTOM, custom, keep_rows))
     except Exception as e:
         logger.warning("Custom embedding lane unavailable for %s: %s", base_name, e)
 
     try:
         fastembed = _build_fastembed_client()
-        lanes.append(_create_lane(chroma_client, base_name, LANE_FASTEMBED, fastembed))
+        lanes.append(_create_lane(chroma_client, base_name, LANE_FASTEMBED, fastembed, keep_rows))
     except Exception as e:
         logger.warning("FastEmbed lane unavailable for %s: %s", base_name, e)
 

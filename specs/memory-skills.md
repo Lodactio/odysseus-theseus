@@ -25,13 +25,13 @@ This spec covers persistent memory and user skills in:
 
 `src.app_initializer.initialize_managers()` creates the active `src.memory.MemoryManager` and `src.memory_vector.MemoryVectorStore` used by app startup. `routes.memory.memory_routes` imports through `services.memory` but is passed the startup manager instances; top-level `routes.memory_routes` is a `sys.modules` compatibility shim.
 
-`MemoryManager` owns JSON-backed memory storage in `data/memory.json`, validation, owner fields, pinned state, use counts, and text/keyword similarity. Read-only `load_all()` remains lenient and can degrade an unreadable store to no memories. Mutating read-modify-write paths use `load_all_for_update()`, which raises `MemoryStoreUnreadable` rather than letting a corrupt or unreadable file be overwritten with an empty list. Agent/MCP/native-provider adds, extraction, backup import, and owner migration preserve that distinction; legacy `memory.txt` migration remains allowed. `MemoryVectorStore` owns semantic lookup when Chroma and embeddings are reachable.
+`MemoryManager` owns the memories in the main database: accounts, history, tidying and bringing back, pinned state, use counts, and text/keyword similarity. A memory belongs to an account ID. With sign-in on, one without an account is hidden until an administrator assigns it. Every change is one transaction on one memory or one tidy, and a tidy is refused when the memories changed since it began. Only a person changes what a person wrote: automatic extraction passes `automatic=True`, which is refused for such rows. Tidying may still reword or put them away, and `past` and `bring_back` undo it. `MemoryVectorStore` follows the change log in its own thread, so no writer updates the index. `search` limits by account before ranking, checks each hit against the store, compares exactly when the approximate index left something out, and raises `MemoryIndexUnavailable` when it cannot answer.
 
 Chat memory behavior:
 
 - chat preferences and incognito state gate memory preface use;
 - pinned memories are loaded for the owner;
-- retrieved memories use keyword matching plus optional vector scoring;
+- retrieved memories use keyword matching plus vector scoring, and the request record says when the index could not answer;
 - inserted memory is wrapped as untrusted context;
 - memory use counts are incremented after insertion.
 
@@ -57,7 +57,7 @@ Agent skill behavior:
 
 ## Tools, MCP, And Backup
 
-Native `manage_memory` and `manage_skills` tool paths pass owner context and use in-process policy gates. `manage_skills` requires an explicit action instead of silently defaulting a malformed call. Manual memory add can choose a category, and route-side manual add validates the source session owner before attaching session-derived memories. `mcp_servers/memory_server.py` lazy-initializes `src` managers and exposes list/add/edit/delete/search. It can scope to `ODYSSEUS_MCP_MEMORY_OWNER` or `ODYSSEUS_MEMORY_OWNER`; if the JSON store contains owner-bearing entries and no owner env is configured, it returns an owner-scope error instead of listing or mutating across owners. Ownerless stores remain ownerless compatibility mode.
+Native `manage_memory` and `manage_skills` tool paths pass owner context and use in-process policy gates. `manage_skills` requires an explicit action instead of silently defaulting a malformed call. Manual memory add can choose a category, and route-side manual add validates the source session owner before attaching session-derived memories. `mcp_servers/memory_server.py` lazy-initializes `src` managers and exposes list/add/edit/delete/search on the same database; the app keeps the index. It can scope to `ODYSSEUS_MCP_MEMORY_OWNER` or `ODYSSEUS_MEMORY_OWNER`; if sign-in is on and no owner env is configured, or no account has that name, it returns an error instead of listing or changing anything. With sign-in off it serves the one user.
 
 The direct `odysseus-memory add` CLI tolerates non-object legacy/corrupt rows when checking whether its newly added entry is already present; it ignores those rows instead of calling mapping methods on them and crashing the add.
 

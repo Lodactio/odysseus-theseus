@@ -1,4 +1,5 @@
 """Actual stdio transport and owner-context checks using disposable local state."""
+import os
 import asyncio
 import json
 import socket
@@ -74,15 +75,12 @@ async def test_custom_stdio_child_does_not_inherit_builtin_service_configuration
 
 
 @pytest.mark.asyncio
-async def test_real_builtin_memory_reconnect_preserves_owner_and_data_dir(monkeypatch, tmp_path):
-    from src.memory import MemoryManager
-
-    store = MemoryManager(str(tmp_path))
-    store.save([
-        store.add_entry("alice fixture entry", owner="alice"),
-        store.add_entry("bob fixture entry", owner="bob"),
-    ])
-    monkeypatch.setenv("ODYSSEUS_DATA_DIR", str(tmp_path))
+async def test_real_builtin_memory_reconnect_preserves_owner_and_data_dir(monkeypatch, memory_store):
+    store = memory_store.memories
+    for owner in ("alice", "bob"):
+        store.add(f"{owner} fixture entry", owner=owner)
+    monkeypatch.setenv("ODYSSEUS_DATA_DIR", os.path.dirname(memory_store.manager.auth_path))
+    monkeypatch.setenv("DATABASE_URL", str(memory_store.engine.url))
     # Bind without listening so no external/host Chroma instance is touched.
     with socket.socket() as unused:
         unused.bind(("127.0.0.1", 0))

@@ -50,7 +50,7 @@ class TimestampMixin:
         return Column(DateTime, default=utcnow_naive, onupdate=utcnow_naive, nullable=False)
 
 # Ensure the writable data directory exists before SQLite connects.
-from src.constants import DATA_DIR, AUTH_FILE, MEMORY_FILE, USER_PREFS_FILE, SETTINGS_FILE
+from src.constants import DATA_DIR, AUTH_FILE, USER_PREFS_FILE, SETTINGS_FILE
 from src.constants import DEFAULT_IMAP_PORT as _DEFAULT_IMAP_PORT, DEFAULT_SMTP_PORT as _DEFAULT_SMTP_PORT
 from src.task_states import TASK_RUN_STATUS_RUNNING, TASK_RUN_STATUS_SUCCESS, TASK_STATUS_ACTIVE
 Path(DATA_DIR).mkdir(parents=True, exist_ok=True)
@@ -1155,40 +1155,153 @@ class NotificationLog(Base):
     )
 
 
-class Memory(Base):
+class MemoryItem(Base):
+    """One saved memory (src/memory.py). Every write goes through MemoryManager.
+
+    Every change to this table is recorded in ``information_changes`` by
+    triggers, so the search index hears of an edit whichever code made it.
     """
-    SQLAlchemy model for Memory table.
-    Represents persistent memory entries with metadata.
-    """
-    __tablename__ = "memories"
-    
-    # Primary key
-    id = Column(String, primary_key=True, index=True)
-    
-    # Memory content
+    __tablename__ = "memory_items"
+
+    id = Column(String, primary_key=True)
+    # The permanent account ID, never a username. "" when no account is known;
+    # `unclaimed_name` is then the owner name it was saved under, if it had one.
+    account_id = Column(String, nullable=False, default="", index=True)
+    unclaimed_name = Column(String, nullable=True)
+
     text = Column(Text, nullable=False)
-    
-    # Categorization
-    category = Column(String, default='fact')
-    source = Column(String, default='user')
+    category = Column(String, nullable=False, default="fact")
+    source = Column(String, nullable=False, default="user")
+    # Who said it: src.information.access.Origin. Tidying does not change it.
+    origin = Column(String, nullable=False, default="unknown")
+    # Counts edits of what a reader sees. Earlier ones are in memory_versions.
+    revision = Column(Integer, nullable=False, default=1)
 
-    # Owner (username)
-    owner = Column(String, nullable=True, index=True)
+    timestamp = Column(Integer, nullable=False)      # last edit, Unix time
+    added_at = Column(Float, nullable=False)         # only gives lists a steady order
+    # NULL means unknown. The last two are ISO dates and can be just a year.
+    learned_at = Column(Integer, nullable=True)
+    true_from = Column(String, nullable=True)
+    true_until = Column(String, nullable=True)
 
-    # Reference to session (nullable)
-    session_id = Column(String, ForeignKey("sessions.id", ondelete="SET NULL"), nullable=True, index=True)
+    # Set when tidying put it away. It can be brought back until deleted.
+    replaced_at = Column(Integer, nullable=True)
+    replaced_by = Column(String, nullable=True)      # the memory that says it now, if known
+    keep = Column(Boolean, nullable=False, default=False)  # brought back: tidying leaves it alone
 
-    # Timestamp as Unix timestamp
-    timestamp = Column(Integer, default=lambda: int(utcnow_naive().timestamp()))
+    pinned = Column(Boolean, nullable=False, default=False)
+    uses = Column(Integer, nullable=False, default=0)
+    # The chat it came from. Not a foreign key: older entries hold a chat's name.
+    session_id = Column(String, nullable=True)
+    extra = Column(JSON(none_as_null=True), nullable=True)
 
-    # Relationship to Session
-    session = relationship("Session", backref="memories")
+    __table_args__ = (Index("ix_memory_items_account_order", "account_id", "added_at"),)
 
-    # Indexes - optimized composites
+
+class MemoryVersion(Base):
+    """What a memory said before an edit."""
+    __tablename__ = "memory_versions"
+
+    memory_id = Column(String, ForeignKey("memory_items.id", ondelete="CASCADE"), primary_key=True)
+    revision = Column(Integer, primary_key=True)
+    text = Column(Text, nullable=False)
+    category = Column(String, nullable=False)
+    origin = Column(String, nullable=False)
+    # Why there is a newer form: src.information.change.HistoryKind.
+    kind = Column(String, nullable=False)
+    timestamp = Column(Integer, nullable=False)      # when it was written
+    ended_at = Column(Integer, nullable=False, index=True)
+    true_from = Column(String, nullable=True)
+    true_until = Column(String, nullable=True)
+
+
+class MemoryTidyMark(Base):
+    """A fingerprint of an account's memories after the last tidy, to skip repeats."""
+    __tablename__ = "memory_tidy_marks"
+
+    account_id = Column(String, primary_key=True)
+    fingerprint = Column(String, nullable=False)
+
+
+class InformationChange(Base):
+    """The change log of decision 0006. Written by triggers; holds no text."""
+    __tablename__ = "information_changes"
+
+    number = Column(Integer, primary_key=True, autoincrement=True)  # only rises
+    kind = Column(String, nullable=False)
+    item_id = Column(String, nullable=False)
+    account_id = Column(String, nullable=False)
+    change = Column(String, nullable=False)          # src.information.change.Change
+
     __table_args__ = (
-        Index('ix_memories_lookup', 'category', 'timestamp'),  # Composite for category-based queries
-        Index('ix_memories_session', 'session_id', 'timestamp'),  # Composite for session-based queries
+        Index("ix_information_changes_kind", "kind", "number"),
+        {"sqlite_autoincrement": True},              # never reuse a number
     )
+
+
+class IndexState(Base):
+    """How far one search index has followed the change log."""
+    __tablename__ = "index_states"
+
+    name = Column(String, primary_key=True)          # the kind of item and the configuration
+    # The collection it was compared with. Another one starts with a comparison.
+    collection = Column(String, nullable=True)
+    position = Column(Integer, nullable=False, default=0)
+    compared_at = Column(Float, nullable=True)
+    # The current claim, as for jobs (0004, decision 7). The number only rises.
+    claim_number = Column(Integer, nullable=False, default=0)
+    claim_expires_at = Column(Float, nullable=True)
+
+
+# What a reader sees of a memory, plus whether it was put away.
+_MEMORY_SEEN = ("text", "category", "replaced_at")
+
+
+def _memory_log_ddl() -> list[DDL]:
+    log = "INSERT INTO information_changes (kind, item_id, account_id, change) VALUES ('memory', {0}.id, {0}.account_id, '{1}');"
+    seen_differs = " OR ".join(f"OLD.{c} IS NOT NEW.{c}" for c in _MEMORY_SEEN)
+    sqlite = [
+        ("ai", "INSERT", "", log.format("NEW", "content")),
+        ("au", f"UPDATE OF {', '.join(_MEMORY_SEEN)}", f"WHEN {seen_differs}", log.format("NEW", "content")),
+        ("ao", "UPDATE OF account_id", "WHEN OLD.account_id IS NOT NEW.account_id", log.format("NEW", "access")),
+        ("ad", "DELETE", "", log.format("OLD", "deleted")),
+    ]
+    statements = [
+        DDL(f"CREATE TRIGGER IF NOT EXISTS memory_items_log_{name} AFTER {event_} ON memory_items "
+            f"{when} BEGIN {body} END").execute_if(dialect="sqlite")
+        for name, event_, when, body in sqlite
+    ]
+    pg_differs = seen_differs.replace("IS NOT", "IS DISTINCT FROM")
+    statements += [
+        # The lock makes numbers become visible in order, so that a reader never
+        # passes one that is still to be committed. SQLite has one writer anyway.
+        DDL(f"""CREATE OR REPLACE FUNCTION memory_items_log() RETURNS trigger AS $$
+BEGIN
+  PERFORM pg_advisory_xact_lock(hashtext('information_changes'));
+  IF TG_OP = 'DELETE' THEN
+    {log.format('OLD', 'deleted')}
+  ELSIF TG_OP = 'INSERT' THEN
+    {log.format('NEW', 'content')}
+  ELSE
+    IF {pg_differs} THEN
+      {log.format('NEW', 'content')}
+    END IF;
+    IF OLD.account_id IS DISTINCT FROM NEW.account_id THEN
+      {log.format('NEW', 'access')}
+    END IF;
+  END IF;
+  RETURN NULL;
+END $$ LANGUAGE plpgsql""").execute_if(dialect="postgresql"),
+        DDL("CREATE TRIGGER memory_items_log AFTER INSERT OR DELETE OR UPDATE OF "
+            f"{', '.join(_MEMORY_SEEN)}, account_id ON memory_items "
+            "FOR EACH ROW EXECUTE FUNCTION memory_items_log()").execute_if(dialect="postgresql"),
+    ]
+    return statements
+
+
+for _statement in _memory_log_ddl():
+    event.listen(MemoryItem.__table__, "after_create", _statement)
+
 
 def _migrate_add_last_message_at_column():
     """Add last_message_at to sessions + backfill from the latest message
@@ -2298,8 +2411,7 @@ def _migrate_add_owner_to_table(table_name: str, index_name: str):
             pass
 
 def _migrate_add_multiuser_owner_columns():
-    """Add owner column to memories, gallery_images, user_tools, comparisons."""
-    _migrate_add_owner_to_table("memories", "ix_memories_owner")
+    """Add owner column to gallery_images, user_tools, comparisons."""
     _migrate_add_owner_to_table("gallery_images", "ix_gallery_images_owner")
     _migrate_add_owner_to_table("user_tools", "ix_user_tools_owner")
     _migrate_add_owner_to_table("comparisons", "ix_comparisons_owner")
@@ -2410,7 +2522,7 @@ def _migrate_assign_legacy_owner():
         # picked up automatically because we only UPDATE when the column
         # exists; the explicit list documents intent.
         tables = [
-            "sessions", "memories", "gallery_images", "user_tools",
+            "sessions", "gallery_images", "user_tools",
             "comparisons", "documents", "signatures", "notes",
             "calendars", "calendar_events", "integrations",
             "scheduled_tasks", "task_runs", "crew_members",
@@ -2436,23 +2548,15 @@ def _migrate_assign_legacy_owner():
         except Exception:
             pass
 
-    # Also migrate memory.json
-    mem_path = MEMORY_FILE
+    # Memories without an owner. Not on an upgrade's first start, where the
+    # table is still empty: they get the same owner when they are moved.
     try:
-        if os.path.exists(mem_path):
-            with open(mem_path, "r", encoding="utf-8") as f:
-                memories = _json.load(f)
-            changed = False
-            for m in memories:
-                if not m.get("owner"):
-                    m["owner"] = admin_user
-                    changed = True
-            if changed:
-                with open(mem_path, "w", encoding="utf-8") as f:
-                    _json.dump(memories, f, ensure_ascii=False, indent=2)
-                logger.info(f"Assigned {sum(1 for _ in memories)} legacy memories in memory.json to '{admin_user}'")
+        from core.memory_move import give_ownerless_to
+        claimed = give_ownerless_to(admin_user)
+        if claimed:
+            logger.info("Assigned %d memories without an owner to '%s'", claimed, admin_user)
     except Exception as e:
-        logger.warning(f"memory.json legacy migration failed: {e}")
+        logger.warning("Assigning memories without an owner failed: %s", e)
 
     # Also migrate user_prefs.json to per-user format
     prefs_path = USER_PREFS_FILE
@@ -4451,7 +4555,7 @@ def get_session_stats():
             'active_sessions': db.query(Session).filter(Session.archived == False).count(),
             'archived_sessions': db.query(Session).filter(Session.archived == True).count(),
             'total_messages': db.query(ChatMessage).count(),
-            'total_memories': db.query(Memory).count()
+            'total_memories': db.query(MemoryItem).filter(MemoryItem.replaced_at.is_(None)).count()
         }
         return stats
 
@@ -4606,6 +4710,9 @@ def _move_background_tool_jobs(conn):
 from core.migrations import install_ledger as _install_migration_ledger, register_migration  # noqa: E402
 
 register_migration("2026_12_24_background_tool_jobs_to_execution_jobs")(_move_background_tool_jobs)
+from core.memory_move import move_memories  # noqa: E402
+
+register_migration("2026_12_25_memories_from_memory_json")(move_memories)
 _install_migration_ledger(globals())
 
 # Initialize the database by creating all tables

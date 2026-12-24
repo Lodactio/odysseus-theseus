@@ -23,10 +23,10 @@ from core.auth import AuthManager
 from core.database import Document, EmailAccount, GalleryImage, Session
 from routes import auth_routes, personal_routes
 from services.memory.skills import SkillsManager
-from src import chroma_client, constants, index_purge, memory as memory_module
+from src import chroma_client, constants, index_purge
 from src.execution.job import Claim
 from src.job_store import ClaimLost
-from src.memory import MemoryManager
+from src.memory import MemoryManager, MemoryOwnerUnknown
 from src.personal_docs import PersonalDocsManager
 from src.research_handler import ResearchHandler
 from src.run_status import RunPhase
@@ -49,7 +49,10 @@ class FakeCollection:
         for row_id, change in zip(ids, metadatas):
             self.rows[row_id].update(change)
 
-    def delete(self, ids):
+    def delete(self, ids=(), where=None):
+        for key, wanted in (where or {}).items():
+            wanted = wanted["$in"] if isinstance(wanted, dict) else [wanted]
+            ids = [*ids, *(i for i, meta in self.rows.items() if meta.get(key) in wanted)]
         for row_id in ids:
             self.rows.pop(row_id, None)
 
@@ -81,12 +84,11 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(constants, "SCHEDULED_EMAILS_DB", str(data / "scheduled_emails.db"))
     monkeypatch.setattr("routes.prefs_routes.PREFS_FILE", str(data / "user_prefs.json"))
     monkeypatch.setattr("src.research_handler.RESEARCH_DATA_DIR", data / "deep_research")
-    monkeypatch.setattr(auth_routes, "MEMORY_FILE", str(data / "memory.json"))
+    monkeypatch.setattr("src.constants.MEMORY_FILE", str(data / "memory.json"))
     monkeypatch.setattr(auth_routes, "SKILLS_DIR", str(data / "skills"))
     monkeypatch.setattr(auth_routes, "DEEP_RESEARCH_DIR", str(data / "deep_research"))
     monkeypatch.setattr(constants, "PERSONAL_UPLOADS_DIR", str(data / "personal_uploads"))
     monkeypatch.setattr(index_purge, "PENDING_FILE", str(data / "library_index_purges.json"))
-    monkeypatch.setattr(memory_module, "_purged_ids", set())
 
     chroma = FakeChroma("odysseus_rag", LIBRARY, "odysseus_rag_custom", MEMORIES, "odysseus_memories")
     monkeypatch.setattr(chroma_client, "_client", chroma)
@@ -108,7 +110,7 @@ def env(tmp_path, monkeypatch):
             yield SimpleNamespace(
                 data=data, chroma=chroma, mgr=mgr, factory=factory, app=app, client=client,
                 docs=app.state.personal_docs_manager, skills=SkillsManager(str(data)),
-                memories=MemoryManager(str(data)),
+                memories=MemoryManager(),
                 delete=lambda name: client.request("DELETE", "/api/auth/users", json={"username": name}),
                 create=lambda name: client.post(
                     "/api/auth/users", json={"username": name, "password": PASSWORD}),
@@ -134,9 +136,17 @@ def add_library_file(env, owner, text="same words", *, stamp=True):
 
 
 def add_memory(env, owner, text):
-    entry = env.memories.add_entry(text, owner=owner)
-    env.memories.save([*env.memories.load_all(), entry])
-    env.chroma.collections[MEMORIES].rows[entry["id"]] = {"source": "memory"}
+    """A memory with its index entry; for a name without an account, one it left behind."""
+    if env.mgr.account_for_username(owner):
+        entry = env.memories.add(text, owner=owner)
+    else:
+        with env.factory() as db:
+            db.add(cdb.MemoryItem(id=f"m-{owner}", unclaimed_name=owner, text=text, source="user", category="fact", timestamp=1, added_at=1.0))
+            db.commit()
+        entry = {"id": f"m-{owner}"}
+    account = env.mgr.account_for_username(owner)
+    env.chroma.collections[MEMORIES].rows[f"{entry['id']}:0:0"] = {
+        "item_id": entry["id"], "account_id": account.id if account else ""}
     return entry
 
 
@@ -208,23 +218,46 @@ def test_a_misplaced_skill_file_does_not_take_other_skills_with_it(env):
 
 def test_memories_and_their_vectors_are_removed(env):
     gone, kept = add_memory(env, "alice", "allergic to walnuts"), add_memory(env, "bob", "allergic to walnuts")
+    env.memories.edit(gone["id"], owner="alice", text="allergic to nuts")
+    account = env.mgr.account_for_username("alice").id
+    # Keyed as before the memories moved, and one whose memory went earlier.
     env.chroma.collections["odysseus_memories"].rows[gone["id"]] = {}
+    env.chroma.collections[MEMORIES].rows["earlier:0:0"] = {"item_id": "earlier", "account_id": account}
+    env.memories.set_tidy_mark("alice", "mark")
 
     assert env.delete("alice").status_code == 200
 
     assert [m["id"] for m in env.memories.load_all()] == [kept["id"]]
-    assert list(env.chroma.collections[MEMORIES].rows) == [kept["id"]]
+    assert list(env.chroma.collections[MEMORIES].rows) == [f"{kept['id']}:0:0"]
     assert not env.chroma.collections["odysseus_memories"].rows
+    with env.factory() as db:
+        assert db.query(cdb.MemoryVersion).filter_by(memory_id=gone["id"]).count() == 0
+        assert db.query(cdb.MemoryTidyMark).count() == 0
 
 
-def test_a_writer_that_loaded_memories_before_the_deletion_cannot_restore_them(env):
-    add_memory(env, "alice", "allergic to walnuts")
-    loaded_before = env.memories.load_all_for_update()
+def test_the_file_the_memories_moved_from_forgets_a_deleted_account(env):
+    gone, kept = add_memory(env, "alice", "allergic to walnuts"), add_memory(env, "bob", "likes tea")
+    backup = env.data / "memory.json"
+    backup.write_text(json.dumps([{"id": gone["id"], "text": "allergic to walnuts", "owner": "alice"},
+                                  {"id": kept["id"], "text": "likes tea", "owner": "bob"}]), encoding="utf-8")
 
     assert env.delete("alice").status_code == 200
-    env.memories.save([*loaded_before, env.memories.add_entry("likes tea", owner="bob")])
 
-    assert [m["owner"] for m in env.memories.load_all()] == ["bob"]
+    assert [row["id"] for row in json.loads(backup.read_text(encoding="utf-8"))] == [kept["id"]]
+
+
+def test_a_writer_cannot_add_a_memory_once_the_deletion_began(env):
+    entry = add_memory(env, "alice", "allergic to walnuts")
+    whose = env.memories.scope("alice")
+
+    assert env.delete("alice").status_code == 200
+
+    with pytest.raises(MemoryOwnerUnknown):
+        env.memories.add("allergic to walnuts", owner=whose)
+    with pytest.raises(MemoryOwnerUnknown):
+        env.memories.add("allergic to walnuts", owner="alice")
+    assert env.memories.edit(entry["id"], owner=whose, text="allergic") is None
+    assert env.memories.load_all() == []
 
 
 def test_mail_and_reminder_files_are_removed(env, monkeypatch):
@@ -344,19 +377,6 @@ def test_an_index_never_reached_is_purged_before_it_serves_anything(env, monkeyp
     assert index_purge.apply_pending_library_purges(env.chroma) == 0
 
 
-def test_startup_removes_memory_vectors_without_a_memory(env):
-    kept = add_memory(env, "bob", "likes tea")
-    env.chroma.collections[MEMORIES].rows["orphan"] = {}
-
-    assert index_purge.remove_orphaned_memory_vectors(env.memories.load_all_for_update) == 1
-    assert list(env.chroma.collections[MEMORIES].rows) == [kept["id"]]
-
-    (env.data / "memory.json").write_text("not json", encoding="utf-8")
-    with pytest.raises(memory_module.MemoryStoreUnreadable):
-        index_purge.remove_orphaned_memory_vectors(env.memories.load_all_for_update)
-    assert list(env.chroma.collections[MEMORIES].rows) == [kept["id"]]
-
-
 # ---- Data left by deletions before this purge existed ----
 
 def seed_leftovers(env, name):
@@ -371,7 +391,7 @@ def seed_leftovers(env, name):
 
 def leftovers(env, name):
     with env.factory() as db:
-        rows = [db.get(Session, f"chat-{name}"), db.get(Document, f"doc-{name}")]
+        rows = [db.get(Session, f"chat-{name}"), db.get(Document, f"doc-{name}"), db.get(cdb.MemoryItem, f"m-{name}")]
     return [
         *(r for r in rows if r is not None), *env.memories.load(owner=name),
         *(s for s in env.skills.load_all() if s.get("owner") == name),

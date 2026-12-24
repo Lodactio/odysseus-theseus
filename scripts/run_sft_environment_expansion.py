@@ -29,7 +29,7 @@ from core.database import (  # noqa: E402
     CalendarEvent,
     Document,
     DocumentVersion,
-    Memory,
+    MemoryItem,
     Note,
     ScheduledTask,
     SessionLocal,
@@ -40,7 +40,9 @@ from scripts.eval_odysseus_tool_use import (  # noqa: E402
     _visible_event_text,
 )
 
+from core.memory_move import row_values  # noqa: E402
 from src.constants import DATA_DIR as CONFIGURED_DATA_DIR  # noqa: E402
+from src.memory import MemoryManager  # noqa: E402
 
 DATA_DIR = Path(CONFIGURED_DATA_DIR)
 BAD_ANSWER_RE = re.compile(
@@ -103,7 +105,7 @@ def install_fixture_environments(path: Path) -> dict[str, int]:
                 ).delete(synchronize_session=False)
             db.query(Document).filter(Document.owner == owner).delete(synchronize_session=False)
             db.query(Note).filter(Note.owner == owner).delete(synchronize_session=False)
-            db.query(Memory).filter(Memory.owner == owner).delete(synchronize_session=False)
+            owned_by(db, MemoryItem, owner).delete(synchronize_session=False)
             db.query(ScheduledTask).filter(ScheduledTask.owner == owner).delete(synchronize_session=False)
             db.query(CalendarCal).filter(CalendarCal.owner == owner).delete(synchronize_session=False)
 
@@ -120,11 +122,11 @@ def install_fixture_environments(path: Path) -> dict[str, int]:
                 ))
                 counts["notes"] += 1
             for row in environment.get("memories") or []:
-                db.add(Memory(
-                    id=str(row.get("id") or uuid.uuid4()), owner=owner,
-                    text=str(row.get("text") or ""),
-                    category=str(row.get("category") or "fact"), source="user",
-                ))
+                db.add(MemoryItem(**row_values(
+                    {"id": str(row.get("id") or uuid.uuid4()), "text": str(row.get("text") or ""),
+                     "category": row.get("category"), "source": "user"},
+                    now=time.time(), **MemoryManager().owner_columns(owner),
+                )))
                 counts["memories"] += 1
             for row in environment.get("documents") or []:
                 document_id = str(row.get("id") or uuid.uuid4())
@@ -433,12 +435,18 @@ def score_turn(turn: dict[str, Any], events: list[dict[str, Any]], answer: str) 
     return failures
 
 
+def owned_by(db, model, owner: str):
+    if model is MemoryItem:
+        return db.query(model).filter_by(**MemoryManager().owner_columns(owner))
+    return db.query(model).filter(model.owner == owner)
+
+
 def row_dict(row: Any) -> dict[str, Any]:
     return {column.name: getattr(row, column.name) for column in row.__table__.columns}
 
 
 class OwnerSnapshot:
-    MODELS = (Note, Memory, ScheduledTask, Document)
+    MODELS = (Note, MemoryItem, ScheduledTask, Document)
 
     def __init__(self, owner: str, tools: set[str], marker: str):
         self.owner = owner
@@ -457,7 +465,7 @@ class OwnerSnapshot:
             if "manage_notes" in self.tools:
                 selected.append(Note)
             if "manage_memory" in self.tools:
-                selected.append(Memory)
+                selected.append(MemoryItem)
             if "manage_tasks" in self.tools:
                 selected.append(ScheduledTask)
             if has_email_tools or {
@@ -465,7 +473,7 @@ class OwnerSnapshot:
             } & self.tools:
                 selected.append(Document)
             for model in selected:
-                values = db.query(model).filter(model.owner == self.owner).all()
+                values = owned_by(db, model, self.owner).all()
                 self.rows[model.__tablename__] = [row_dict(row) for row in values]
             document_ids = [row["id"] for row in self.rows.get(Document.__tablename__, [])]
             versions = db.query(DocumentVersion).filter(DocumentVersion.document_id.in_(document_ids)).all() if document_ids else []
@@ -505,8 +513,8 @@ class OwnerSnapshot:
                 db.query(Document).filter(Document.owner == self.owner).delete(synchronize_session=False)
             if Note.__tablename__ in self.rows:
                 db.query(Note).filter(Note.owner == self.owner).delete(synchronize_session=False)
-            if Memory.__tablename__ in self.rows:
-                db.query(Memory).filter(Memory.owner == self.owner).delete(synchronize_session=False)
+            if MemoryItem.__tablename__ in self.rows:
+                owned_by(db, MemoryItem, self.owner).delete(synchronize_session=False)
             if ScheduledTask.__tablename__ in self.rows:
                 db.query(ScheduledTask).filter(ScheduledTask.owner == self.owner).delete(synchronize_session=False)
             if CalendarCal.__tablename__ in self.rows:
@@ -515,7 +523,7 @@ class OwnerSnapshot:
                     db.query(CalendarEvent).filter(CalendarEvent.calendar_id.in_(calendar_ids)).delete(synchronize_session=False)
                 db.query(CalendarCal).filter(CalendarCal.owner == self.owner).delete(synchronize_session=False)
             db.flush()
-            for model in (Note, Memory, ScheduledTask, Document, DocumentVersion, CalendarCal, CalendarEvent):
+            for model in (Note, MemoryItem, ScheduledTask, Document, DocumentVersion, CalendarCal, CalendarEvent):
                 for values in self.rows.get(model.__tablename__, []):
                     db.add(model(**values))
             db.commit()

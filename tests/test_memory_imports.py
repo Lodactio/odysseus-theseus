@@ -1,4 +1,5 @@
 """Regression tests for memory import-path compatibility."""
+from tests.helpers.memory_store import install_memory_store
 
 
 def test_services_memory_manager_is_canonical_src_class():
@@ -21,12 +22,13 @@ def test_services_memory_vector_is_canonical_src_class():
     assert package_vector_store is canonical_vector_store
 
 
-def test_memory_service_uses_canonical_manager_api(tmp_path):
+def test_memory_service_uses_canonical_manager_api(tmp_path, monkeypatch):
     import asyncio
 
     from services.memory import MemoryService
 
-    service = MemoryService(str(tmp_path))
+    install_memory_store(tmp_path / "solo", monkeypatch, sign_in=False)
+    service = MemoryService()
 
     remembered = asyncio.run(service.remember("User prefers dark mode", session_id="sess-1"))
     assert remembered.text == "User prefers dark mode"
@@ -43,14 +45,10 @@ def test_memory_service_uses_canonical_manager_api(tmp_path):
     assert service.get_all() == []
 
 
-def test_canonical_manager_keeps_ownerless_claim_helper(tmp_path):
-    from src.memory import MemoryManager
+def test_canonical_manager_keeps_ownerless_claim_helper(memory_store):
+    memory_store.leave_behind("m1", None, "User likes compact code reviews")
+    assert memory_store.memories.load("alice") == []
 
-    manager = MemoryManager(str(tmp_path))
-    entry = manager.add_entry("User likes compact code reviews")
-    manager.save([entry])
+    memory_store.memories.claim_ownerless("alice")
 
-    manager.claim_ownerless("alice")
-
-    memories = manager.load_all()
-    assert memories[0]["owner"] == "alice"
+    assert memory_store.memories.load("alice")[0]["owner"] == "alice"

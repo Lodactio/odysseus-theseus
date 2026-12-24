@@ -75,6 +75,17 @@
 .memory-item-time::before {
   content: '\00b7  ';
 }
+.memory-sort-btn:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+.memory-bring-back-btn {
+  flex-shrink: 0;
+  align-self: center;
+}
+@media (pointer: coarse) {
+  .memory-bring-back-btn { min-height: 44px; }
+}
 .adm-check-dot::after {
   content: '';
   position: absolute;

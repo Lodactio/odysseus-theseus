@@ -1,39 +1,30 @@
 """Tests for the memory provider interface and native adapter."""
 
 import asyncio
+from types import SimpleNamespace
 
+import pytest
 
-class FakeVectorStore:
-    healthy = True
-
-    def __init__(self):
-        self.added = []
-        self.removed = []
-        self.results = []
-
-    def add(self, memory_id, text):
-        self.added.append((memory_id, text))
-
-    def remove(self, memory_id):
-        self.removed.append(memory_id)
-
-    def search(self, query, k=5):
-        return self.results[:k]
+from tests.helpers.memory_store import install_memory_index
 
 
 def run(coro):
     return asyncio.run(coro)
 
 
-def test_native_provider_remember_writes_native_memory_and_vector(tmp_path):
-    from src.memory import MemoryManager
+@pytest.fixture
+def env(memory_store, monkeypatch):
     from src.memory_provider import NativeMemoryProvider
+    from src.memory_vector import MemoryVectorStore
 
-    manager = MemoryManager(str(tmp_path))
-    vector = FakeVectorStore()
-    provider = NativeMemoryProvider(manager, vector)
+    client, _embedder = install_memory_index(monkeypatch)
+    index = MemoryVectorStore(memory_store.memories)
+    return SimpleNamespace(memories=memory_store.memories, client=client, index=index,
+                           provider=NativeMemoryProvider(memory_store.memories, index))
 
-    record = run(provider.remember(
+
+def test_native_provider_remember_writes_native_memory_and_index(env):
+    record = run(env.provider.remember(
         "User prefers concise responses",
         owner="alice",
         session_id="session-1",
@@ -41,64 +32,34 @@ def test_native_provider_remember_writes_native_memory_and_vector(tmp_path):
         metadata={"confidence": 0.9},
     ))
 
-    stored = manager.load(owner="alice")
-    assert len(stored) == 1
-    assert stored[0]["id"] == record.id
-    assert stored[0]["text"] == "User prefers concise responses"
-    assert stored[0]["category"] == "preference"
-    assert stored[0]["session_id"] == "session-1"
+    stored, = env.memories.load(owner="alice")
+    assert stored["id"] == record.id
+    assert stored["text"] == "User prefers concise responses"
+    assert stored["category"] == "preference"
+    assert stored["session_id"] == "session-1"
     assert record.metadata["confidence"] == 0.9
-    assert vector.added == [(record.id, "User prefers concise responses")]
+    env.index.catch_up()
+    assert [hit["memory_id"] for hit in env.index.search("concise", 5, "alice")] == [record.id]
 
 
-def test_native_provider_recall_filters_vector_hits_by_owner(tmp_path):
-    from src.memory import MemoryManager
-    from src.memory_provider import NativeMemoryProvider
+def test_native_provider_recall_finds_ones_own_among_closer_ones_of_others(env):
+    """#135: the filter ran after the ranking, on a handful of results."""
+    mine = run(env.provider.remember("green tea in the evening", owner="alice"))
+    for i in range(40):
+        env.memories.add(f"green tea {i}", owner="bob")
+    env.index.catch_up()
 
-    manager = MemoryManager(str(tmp_path))
-    vector = FakeVectorStore()
-    provider = NativeMemoryProvider(manager, vector)
+    hits = run(env.provider.recall("green tea", owner="alice", top_k=5))
 
-    alice = run(provider.remember("Alice likes green tea", owner="alice"))
-    bob = run(provider.remember("Bob likes espresso", owner="bob"))
-    vector.results = [
-        {"memory_id": bob.id, "score": 0.99},
-        {"memory_id": alice.id, "score": 0.75},
-    ]
-
-    hits = run(provider.recall("what does Alice like?", owner="alice", top_k=5))
-
-    assert [hit.memory.id for hit in hits] == [alice.id]
+    assert [hit.memory.id for hit in hits] == [mine.id]
     assert hits[0].provider_id == "native"
-    assert hits[0].score == 0.75
+    assert hits[0].score is not None
 
 
-def test_native_provider_recall_accepts_legacy_vector_rows(tmp_path):
-    from src.memory import MemoryManager
+def test_native_provider_recall_falls_back_to_keyword_search(memory_store):
     from src.memory_provider import NativeMemoryProvider
 
-    manager = MemoryManager(str(tmp_path))
-    vector = FakeVectorStore()
-    provider = NativeMemoryProvider(manager, vector)
-
-    vector.results = [
-        {"id": "legacy-1", "text": "real memory", "timestamp": 5},
-        "corrupt-row",
-        None,
-    ]
-
-    hits = run(provider.recall("anything", top_k=5))
-
-    assert [hit.memory.id for hit in hits] == ["legacy-1"]
-    assert hits[0].memory.text == "real memory"
-
-
-def test_native_provider_recall_falls_back_to_keyword_search(tmp_path):
-    from src.memory import MemoryManager
-    from src.memory_provider import NativeMemoryProvider
-
-    manager = MemoryManager(str(tmp_path))
-    provider = NativeMemoryProvider(manager)
+    provider = NativeMemoryProvider(memory_store.memories)
     saved = run(provider.remember(
         "Alice prefers markdown notes",
         owner="alice",
@@ -109,6 +70,20 @@ def test_native_provider_recall_falls_back_to_keyword_search(tmp_path):
 
     assert [hit.memory.id for hit in hits] == [saved.id]
     assert hits[0].score is None
+
+
+def test_native_provider_recall_says_when_the_index_is_out_of_reach(env, monkeypatch):
+    from src.memory_vector import MemoryIndexUnavailable
+
+    def down(*args, **kwargs):
+        raise MemoryIndexUnavailable("down")
+
+    monkeypatch.setattr(env.index, "search", down)
+    assert run(env.provider.recall("tea", owner="alice")) == [], "nothing is saved, so nothing is missing"
+    saved = run(env.provider.remember("Alice drinks tea", owner="alice"))
+    assert [hit.memory.id for hit in run(env.provider.recall("tea", owner="alice"))] == [saved.id]
+    with pytest.raises(MemoryIndexUnavailable):
+        run(env.provider.recall("beverages", owner="alice"))
 
 
 def test_memory_provider_registry_exposes_only_active_provider_tools():

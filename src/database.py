@@ -24,7 +24,7 @@ from core.database import (  # explicit re-exports for IDE/type-checker visibili
     CrewMember,
     ScheduledTask,
     TaskRun,
-    Memory,
+    MemoryItem,
     init_db,
     get_db,
     get_db_session,

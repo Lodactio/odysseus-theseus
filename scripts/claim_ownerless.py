@@ -13,7 +13,7 @@ import json
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from src.constants import MEMORY_FILE, SKILLS_FILE
+from src.constants import SKILLS_FILE
 
 
 def claim_json_entries(entries, owner):
@@ -41,9 +41,11 @@ def main():
 
     print(f"Claiming all ownerless data for: {owner}\n")
 
-    # 1. Memories (JSON files)
+    # 1. Memories, then skills (a JSON file)
+    from src.memory import MemoryManager
+
+    print(f"  memories: claimed {MemoryManager().claim_ownerless(owner)}")
     for label, path in [
-        ("memory.json", MEMORY_FILE),
         ("skills.json", SKILLS_FILE),
     ]:
         if not os.path.exists(path):

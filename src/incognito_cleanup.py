@@ -35,7 +35,7 @@ from core.database import (
     Document as DbDocument,
     ExecutionJob as DbExecutionJob,
     ExecutionTask as DbExecutionTask,
-    Memory as DbMemory,
+    MemoryItem as DbMemory,
     ScheduledTask as DbScheduledTask,
     Session as DbSession,
     SessionLocal,

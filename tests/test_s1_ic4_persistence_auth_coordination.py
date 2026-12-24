@@ -37,6 +37,7 @@ from core.database import (
 )
 from routes.auth_routes import setup_auth_routes
 from src.incognito_cleanup import purge_incognito_sessions
+from src.memory import MemoryManager
 from src.upload_handler import UploadHandler
 
 
@@ -297,7 +298,7 @@ def test_account_deletion_fk_integrity_calendar_user_tools_and_background_jobs(t
     monkeypatch.setattr("src.constants.GENERATED_IMAGES_DIR", str(img_dir))
     monkeypatch.setattr("src.session_image_cleanup.GENERATED_IMAGES_DIR", str(img_dir))
     monkeypatch.setattr("routes.auth_routes.DEEP_RESEARCH_DIR", str(tmp_path / "deep_research"))
-    monkeypatch.setattr("routes.auth_routes.MEMORY_FILE", str(tmp_path / "memory.json"))
+    monkeypatch.setattr("src.constants.MEMORY_FILE", str(tmp_path / "memory.json"))
     monkeypatch.setattr("routes.prefs_routes.PREFS_FILE", str(tmp_path / "prefs.json"))
     monkeypatch.setattr("src.constants.SCHEDULED_EMAILS_DB", str(tmp_path / "scheduled.db"))
 
@@ -412,12 +413,6 @@ def test_account_deletion_fails_closed_on_non_sql_error_preserves_tombstone_and_
     dr_dir.mkdir()
     (dr_dir / "alice_report.json").write_text(json.dumps({"owner": "alice", "q": "secret"}), encoding="utf-8")
     (dr_dir / "bob_report.json").write_text(json.dumps({"owner": "bob", "q": "keep"}), encoding="utf-8")
-    mem_file = tmp_path / "memory.json"
-    mem_file.write_text(json.dumps([
-        {"owner": "alice", "text": "alice private"},
-        {"owner": "bob", "text": "bob private"},
-    ]), encoding="utf-8")
-
     sched_db = tmp_path / "scheduled.db"
     sconn = sqlite3.connect(sched_db)
     sconn.execute("CREATE TABLE email_summaries (id TEXT PRIMARY KEY, owner TEXT, body TEXT)")
@@ -428,7 +423,7 @@ def test_account_deletion_fails_closed_on_non_sql_error_preserves_tombstone_and_
 
     monkeypatch.setattr("routes.prefs_routes.PREFS_FILE", str(prefs_path))
     monkeypatch.setattr("routes.auth_routes.DEEP_RESEARCH_DIR", str(dr_dir))
-    monkeypatch.setattr("routes.auth_routes.MEMORY_FILE", str(mem_file))
+    monkeypatch.setattr("src.constants.MEMORY_FILE", str(tmp_path / "memory.json"))
     monkeypatch.setattr("src.constants.SCHEDULED_EMAILS_DB", str(sched_db))
 
     auth_path = tmp_path / "auth.json"
@@ -437,6 +432,9 @@ def test_account_deletion_fails_closed_on_non_sql_error_preserves_tombstone_and_
     mgr.signup_enabled = True
     mgr.create_user("alice", "AlicePass12345!", is_admin=False)
     mgr.create_user("bob", "BobPass12345!", is_admin=False)
+    memories = MemoryManager(auth=mgr)
+    for owner in ("alice", "bob"):
+        memories.add(f"{owner} private", owner=owner)
 
     # Simulate a transient failure in prefs purge while other stores run.
     import routes.prefs_routes as prefs_routes_mod
@@ -483,7 +481,7 @@ def test_account_deletion_fails_closed_on_non_sql_error_preserves_tombstone_and_
     assert "alice" not in restarted_mgr.deleting_users
     assert restarted_mgr.is_username_available("alice") is True
     assert json.loads(prefs_path.read_text(encoding="utf-8")) == {"_users": {"bob": {"theme": "light"}}}
-    assert json.loads(mem_file.read_text(encoding="utf-8")) == [{"owner": "bob", "text": "bob private"}]
+    assert [(m["owner"], m["text"]) for m in memories.load_all()] == [("bob", "bob private")]
     sconn = sqlite3.connect(sched_db)
     try:
         rows = sconn.execute("SELECT id, owner FROM email_summaries ORDER BY id").fetchall()
@@ -503,7 +501,7 @@ def test_account_deletion_upload_index_synchronization_concurrent_writes_and_bac
     monkeypatch.setattr("core.database.SessionLocal", factory)
     monkeypatch.setattr("routes.prefs_routes.PREFS_FILE", str(tmp_path / "prefs.json"))
     monkeypatch.setattr("routes.auth_routes.DEEP_RESEARCH_DIR", str(tmp_path / "deep_research"))
-    monkeypatch.setattr("routes.auth_routes.MEMORY_FILE", str(tmp_path / "memory.json"))
+    monkeypatch.setattr("src.constants.MEMORY_FILE", str(tmp_path / "memory.json"))
     monkeypatch.setattr("src.constants.SCHEDULED_EMAILS_DB", str(tmp_path / "scheduled.db"))
 
     base_dir = tmp_path / "base"

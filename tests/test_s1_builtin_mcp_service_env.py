@@ -67,9 +67,11 @@ def test_builtin_registration_scopes_service_configuration(monkeypatch):
     assert set(in_process) == {"email"}
     assert not {"command", "env"} & set(in_process["email"])
     assert set(launches) == {"rag", "memory", "image_gen"}
-    for server_id in ("rag", "memory"):
-        for key in ("CHROMADB_HOST", "CHROMADB_PORT", "EMBEDDING_URL", "EMBEDDING_API_KEY"):
-            assert launches[server_id].get(key) == values[key], (server_id, key)
+    for key in ("CHROMADB_HOST", "CHROMADB_PORT", "EMBEDDING_URL", "EMBEDDING_API_KEY"):
+        assert launches["rag"].get(key) == values[key], key
+        # Memories are in the database, and the app keeps their index.
+        assert key not in launches["memory"], key
+    assert launches["memory"].get("DATABASE_URL") == values["DATABASE_URL"]
     assert launches["memory"].get("ODYSSEUS_MCP_MEMORY_OWNER") == values["ODYSSEUS_MCP_MEMORY_OWNER"]
     assert launches["image_gen"].get("DATABASE_URL") == values["DATABASE_URL"]
     for server_id, env in launches.items():
@@ -77,12 +79,12 @@ def test_builtin_registration_scopes_service_configuration(monkeypatch):
             assert key not in env, (server_id, key)
         for key in ("IMAP_PASSWORD", "SMTP_PASSWORD", "GOOGLE_OAUTH_CLIENT_SECRET", "ODYSSEUS_MCP_EMAIL_OWNER"):
             assert key not in env, (server_id, key)
-        if server_id not in ("rag", "memory"):
+        if server_id != "rag":
             assert "EMBEDDING_API_KEY" not in env
         if server_id != "memory":
             assert "ODYSSEUS_MCP_MEMORY_OWNER" not in env
         for key in ("HTTP_PROXY", "https_proxy", "NO_PROXY"):
-            if server_id in ("rag", "memory"):
+            if server_id == "rag":
                 assert env.get(key) == values[key]
             else:
                 assert key not in env
@@ -262,12 +264,12 @@ def test_reconnect_rebuilds_builtin_service_configuration(monkeypatch):
 
     monkeypatch.setattr(manager, "disconnect_server", disconnect)
     monkeypatch.setattr(manager, "connect_server", connect)
-    monkeypatch.setenv("CHROMADB_HOST", "reconnect-test")
+    monkeypatch.setenv("DATABASE_URL", "sqlite:///reconnect-test.db")
     monkeypatch.setenv("ODYSSEUS_MCP_MEMORY_OWNER", "memory-owner-test")
     monkeypatch.setenv("IMAP_PASSWORD", "mail-test-sentinel")
     assert asyncio.run(manager._reconnect_builtin("memory"))
     assert launches[0]["describe_env_identity"] is False
     env = launches[0]["env"]
-    assert env["CHROMADB_HOST"] == "reconnect-test"
+    assert env["DATABASE_URL"] == "sqlite:///reconnect-test.db"
     assert env["ODYSSEUS_MCP_MEMORY_OWNER"] == "memory-owner-test"
     assert "IMAP_PASSWORD" not in env

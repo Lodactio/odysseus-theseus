@@ -6,6 +6,7 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from typing import Any, Dict, Iterable, List, Optional
 from src.constants import MEMORY_RECALL_COUNT
+from src.provider_wait import provider_wait
 
 
 _DEFAULT_TOP_K = MEMORY_RECALL_COUNT
@@ -151,28 +152,9 @@ class NativeMemoryProvider(MemoryProvider):
         source: str = "user",
         metadata: Optional[Dict[str, Any]] = None,
     ) -> MemoryRecord:
-        entry = self.memory_manager.add_entry(
-            text,
-            source=source,
-            category=category,
-            owner=owner,
-        )
-        if session_id:
-            entry["session_id"] = session_id
-        if metadata:
-            entry["metadata"] = dict(metadata)
-
-        # Strict load: read-modify-write. `load_all` degrades an unreadable
-        # store to [], which would save this single entry over everything
-        # already stored (issue #5673). The provider API has no error channel,
-        # so MemoryStoreUnreadable propagates to the caller.
-        memories = self.memory_manager.load_all_for_update()
-        memories.append(entry)
-        self.memory_manager.save(memories)
-
-        if self._vector_available():
-            self.memory_vector.add(entry["id"], entry["text"])
-
+        entry = await provider_wait(
+            self.memory_manager.add, text, owner=owner, source=source, category=category,
+            session_id=session_id, metadata=metadata)
         return self._to_record(entry)
 
     async def recall(
@@ -182,35 +164,30 @@ class NativeMemoryProvider(MemoryProvider):
         owner: Optional[str] = None,
         top_k: int = _DEFAULT_TOP_K,
     ) -> List[MemorySearchHit]:
-        memories = self.memory_manager.load(owner=owner)
-        by_id = {m.get("id"): m for m in memories}
-
-        if self._vector_available():
-            hits: List[MemorySearchHit] = []
-            for result in self.memory_vector.search(query, k=top_k):
-                if not isinstance(result, dict):
-                    continue
-                memory_id = result.get("memory_id")
-                entry = by_id.get(memory_id) if memory_id else result
-                if not entry:
-                    continue
-                if owner is not None and entry.get("owner") != owner:
-                    continue
-                hits.append(
-                    MemorySearchHit(
-                        memory=self._to_record(entry),
-                        provider_id=self.provider_id,
-                        score=result.get("score"),
-                    )
-                )
-            if hits:
-                return hits
+        memories = await provider_wait(self.memory_manager.load, owner)
+        unavailable = None
+        if self.memory_vector is not None:
+            by_id = {m["id"]: m for m in memories}
+            try:
+                found = await provider_wait(self.memory_vector.search, query, top_k, owner)
+            except Exception as e:
+                unavailable = e
+            else:
+                hits = [
+                    MemorySearchHit(self._to_record(by_id[hit["memory_id"]]), self.provider_id, hit["score"])
+                    for hit in found if hit["memory_id"] in by_id
+                ]
+                if hits:
+                    return hits
 
         fallback = self.memory_manager.get_relevant_memories(
             query,
             memories,
             max_items=top_k,
         )
+        if unavailable is not None and memories and not fallback:
+            # Nothing has these words. Whether something means the same is unknown.
+            raise unavailable
         return [
             MemorySearchHit(
                 memory=self._to_record(entry),
@@ -228,36 +205,11 @@ class NativeMemoryProvider(MemoryProvider):
     ) -> List[MemoryRecord]:
         return [
             self._to_record(entry)
-            for entry in self.memory_manager.load(owner=owner)[:limit]
+            for entry in (await provider_wait(self.memory_manager.load, owner))[:limit]
         ]
 
     async def delete(self, memory_id: str, *, owner: Optional[str] = None) -> bool:
-        # Strict load for the same reason: `remaining` is derived from this
-        # list and saved back, so it must never be built from a store we
-        # failed to read.
-        memories = self.memory_manager.load_all_for_update()
-        remaining = []
-        deleted_id = None
-
-        for entry in memories:
-            if entry.get("id") != memory_id:
-                remaining.append(entry)
-                continue
-            if owner is not None and entry.get("owner") != owner:
-                remaining.append(entry)
-                continue
-            deleted_id = entry.get("id")
-
-        if deleted_id is None:
-            return False
-
-        self.memory_manager.save(remaining)
-        if self._vector_available():
-            self.memory_vector.remove(deleted_id)
-        return True
-
-    def _vector_available(self) -> bool:
-        return bool(self.memory_vector and getattr(self.memory_vector, "healthy", True))
+        return await provider_wait(self.memory_manager.delete, memory_id, owner=owner) is not None
 
 
 class MemoryProviderRegistry:

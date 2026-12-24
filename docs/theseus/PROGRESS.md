@@ -137,3 +137,7 @@ Verified from `git log` and merged pull requests on `dev` through `d1c7f02b748ef
 ## 2026-12-24 — Job store, with deep research as its first user
 
 - Step 3 of [decision 0004](decisions/0004-execution-contract.md): tables for tasks, jobs, attempts, progress events and artifacts, and deep research that resumes after a crash or restart. Checked by killing (`kill -9`) and restarting the real app during the third round: `tests/test_research_restart_live.py`.
+
+## 2026-12-24 — Memories move into the main database
+
+- Step 3 of [decision 0006](decisions/0006-information-contract.md): memories in `memory_items` with history, a change log written by triggers, and a search index that follows it. The move from `memory.json`: [memory-store.md](../memory-store.md). Checked with SQLite, PostgreSQL 16 and a real Chroma 1.5.9 server, and by killing the app during the move: `tests/test_memory_move.py`.

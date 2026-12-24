@@ -74,7 +74,7 @@ def initialize_managers(base_dir: str, rag_manager=None) -> Dict[str, Any]:
     create_directories()
 
     # Initialize core managers
-    memory_manager = MemoryManager(DATA_DIR)
+    memory_manager = MemoryManager()
     skills_manager = SkillsManager(DATA_DIR)
     session_manager = SessionManager(SESSIONS_FILE)
     set_session_manager(session_manager)  # Enable Session.add_message() persistence
@@ -85,36 +85,11 @@ def initialize_managers(base_dir: str, rag_manager=None) -> Dict[str, Any]:
     api_key_manager = APIKeyManager(DATA_DIR)
     preset_manager = PresetManager(DATA_DIR)
 
-    # Initialize memory vector store (share embedding model with RAG if available)
-    memory_vector = None
-    try:
-        from src.memory_vector import MemoryVectorStore
-        embedding_model = getattr(rag_manager, '_model', None) if rag_manager else None
-        memory_vector = MemoryVectorStore(DATA_DIR, embedding_model=embedding_model)
-        if memory_vector.healthy:
-            # Entries of deleted memories and accounts that the index still holds
-            try:
-                from src.index_purge import remove_orphaned_memory_vectors
-                orphans = remove_orphaned_memory_vectors(memory_manager.load_all_for_update)
-                if orphans:
-                    logger.info("Removed %d memory index entries without a memory", orphans)
-            except Exception as e:
-                logger.warning("Stale memory index entries were not removed: %s", e)
-            # Rebuild index from existing memories if empty
-            if memory_vector.count() == 0:
-                existing = memory_manager.load()
-                if existing:
-                    memory_vector.rebuild(existing)
-                    logger.info(f"Rebuilt memory vector index from {len(existing)} existing entries")
-            logger.info("MemoryVectorStore initialized")
-        else:
-            # Keep the unhealthy object (do NOT reset to None): consumers gate on
-            # `.healthy`, and service_health.chromadb_health() needs a present
-            # object to report DEGRADED/DOWN instead of DISABLED ("not configured").
-            logger.warning("MemoryVectorStore DEGRADED: ChromaDB vector memory unavailable")
-    except Exception as e:
-        logger.warning(f"MemoryVectorStore DEGRADED: {e}")
-        memory_vector = None
+    # The memory index. app.py starts following the change log at startup.
+    from src.memory_vector import MemoryVectorStore
+    # Out of reach is no error here: it connects when ChromaDB is back, and
+    # service_health.chromadb_health() reports it meanwhile.
+    memory_vector = MemoryVectorStore(memory_manager)
 
     memory_provider_registry = MemoryProviderRegistry([
         NativeMemoryProvider(memory_manager, memory_vector),
