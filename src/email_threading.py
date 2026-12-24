@@ -120,7 +120,7 @@ def _new_thread_id(owner: str, account_key: str, message_id: str) -> str:
     # Seeded by the message that opens the thread; that ID is unused in this
     # scope at creation time, so the ID is unique and stable across reruns.
     seed = f"{owner}\0{account_key}\0{message_id}".encode("utf-8", errors="ignore")
-    return hashlib.sha1(seed).hexdigest()[:20]
+    return hashlib.sha256(seed).hexdigest()[:20]
 
 
 def _chunks(items: list, size: int = _SQL_CHUNK):

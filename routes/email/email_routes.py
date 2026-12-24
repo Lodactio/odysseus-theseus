@@ -666,22 +666,29 @@ def _mail_folder_role_hint(name: str) -> str:
         return "drafts"
     if lower in {"starred", "favorites", "flagged"}:
         return "starred"
-    if lower in {"junk", "spam"}:
+    if lower in {"junk", "spam", "junk email", "junk e-mail", "bulk mail"}:
         return "junk"
     if lower in {"trash", "bin", "deleted", "deleted items", "deleted messages"}:
         return "trash"
     return ""
 
 
+_PROVIDER_FOLDER_PREFIXES = ("[gmail]/", "[google mail]/", "inbox.", "inbox/")
+
+
 def _folder_role_from_name(name: str) -> str:
-    lower = (name or "").lower()
-    if "trash" in lower or "bin" in lower or "deleted" in lower:
-        return "trash"
-    if "spam" in lower or "junk" in lower:
-        return "junk"
-    if "archive" in lower or "all mail" in lower:
-        return "archive"
-    return ""
+    """The Trash/Junk/Archive role a move destination names, or "".
+
+    Only a whole conventional name counts, optionally under a provider prefix
+    (``[Gmail]/Bin``, ``INBOX.Trash``). A substring test sent mail for a
+    missing "Cabinet" or "Robin" to Trash (#80)."""
+    lower = (name or "").strip().lower()
+    for prefix in _PROVIDER_FOLDER_PREFIXES:
+        if lower.startswith(prefix):
+            lower = lower[len(prefix):]
+            break
+    role = _mail_folder_role_hint(lower)
+    return role if role in {"trash", "junk", "archive"} else ""
 
 
 class _MessageMissing(LookupError):
@@ -700,6 +707,28 @@ def _search_uids(conn, criteria) -> list[str] | None:
     """``UID SEARCH`` on an ImapSession; UIDs as text in server order, or
     None when the server refuses the search."""
     found = conn.try_search(criteria)
+    return None if found is None else [str(uid) for uid in found]
+
+
+def _search_uids_from(conn, criteria: str, from_addr: str | None) -> list[str] | None:
+    """``UID SEARCH`` for ``criteria`` (may be empty), narrowed to a sender
+    when ``from_addr`` is given. A non-ASCII sender goes out as a UTF-8
+    literal, which a plain criteria string cannot carry (#85)."""
+    if not from_addr:
+        return _search_uids(conn, f"({criteria})" if criteria else "ALL")
+
+    def _ascii_criteria(terms: list[str]) -> str:
+        senders = " ".join(f"FROM {_imap_search_quote(term)}" for term in terms)
+        return f"({criteria} {senders})" if criteria else f"({senders})"
+
+    if from_addr.isascii():
+        return _search_uids(conn, _ascii_criteria([from_addr]))
+    found = conn.search_terms(
+        [from_addr],
+        keys=("FROM",),
+        ascii_criteria=_ascii_criteria,
+        extra_criteria=(criteria,) if criteria else (),
+    )
     return None if found is None else [str(uid) for uid in found]
 
 
@@ -2156,7 +2185,7 @@ def setup_email_routes():
     # Three layers stacked because every cold click was hitting Dovecot
     # over a fresh TCP+TLS+LOGIN handshake plus a full RFC822 fetch.
     #   1. _LIST_CACHE: list-emails responses keyed by (account, folder, filter,
-    #      limit, offset). 8s TTL — short enough that flag changes show up
+    #      limit, offset). 45s TTL — short enough that flag changes show up
     #      quickly but long enough to absorb burst polls and tab switches.
     #   2. _READ_CACHE: per-(account, folder, uid) parsed email bodies.
     #      60s TTL — bodies don't change.
@@ -2360,7 +2389,7 @@ def setup_email_routes():
 
         Called from flag-mutating endpoints (mark-read/unread/answered, archive,
         delete, move) so the UI doesn't show stale read/unread counts for up to
-        the 8s TTL after a manual flag change. With no args, clears everything.
+        the list TTL (_LIST_TTL) after a manual flag change. With no args, clears everything.
         """
         hook = _CACHE_HOOKS.get("invalidate_list")
         if hook:
@@ -2472,6 +2501,30 @@ def setup_email_routes():
         with _LIST_LOCK:
             _email_index_delete(owner, account_id, folder, uid)
             _invalidate_list_cache(account_id, folder)
+
+    def _note_sent_message(owner, account_id, folder, uid, raw):
+        """Show a message just saved to Sent in the next Sent view (#86).
+
+        Drops the account's cached lists, and adds the message to the header
+        index where the folder is already indexed: list views paint from the
+        index first, so clearing the caches alone would still show the old
+        list. An unindexed folder is left alone, or it would look as if it
+        held only this message."""
+        accounts = {account_id or ""}
+        try:
+            # The default account's lists are also cached without an id.
+            if (_get_email_config(None, owner=owner).get("account_id") or "") == (account_id or ""):
+                accounts.add("")
+        except Exception:
+            logger.debug("default account lookup skipped", exc_info=True)
+        row = _parse_email_list_record(uid, {
+            b"FLAGS": (b"\\Seen",), b"RFC822.HEADER": raw, b"RFC822.SIZE": len(raw),
+        }) if uid else None
+        with _LIST_LOCK:
+            for acct in accounts:
+                if row and _email_index_uids(owner, acct, folder):
+                    _email_index_upsert(owner, acct, folder, [dict(row)])
+                _invalidate_list_cache(acct)
 
     def _update_list_cache_seen(account_id, folder, uid, seen: bool):
         uid_s = str(uid)
@@ -2950,42 +3003,37 @@ def setup_email_routes():
                 conn, select_info, owner, account_id, folder, index_generation, need_uids=plain_listing,
             )
 
-            from_clause = ""
-            if from_addr:
-                # Escape quotes/backslashes for IMAP SEARCH FROM
-                _safe = from_addr.replace("\\", "\\\\").replace('"', '\\"')
-                from_clause = f' FROM "{_safe}"'
-
             if filter_ == "unread":
-                uids = _search_uids(conn, f"(UNSEEN{from_clause})")
+                uids = _search_uids_from(conn, "UNSEEN", from_addr)
             elif filter_ == "favorites":
                 # Flagged/favorited emails (the star toggle sets the \Flagged flag).
-                uids = _search_uids(conn, f"(FLAGGED{from_clause})")
+                uids = _search_uids_from(conn, "FLAGGED", from_addr)
             elif filter_ == "unanswered":
-                uids = _search_uids(conn, f"(UNSEEN UNANSWERED{from_clause})")
+                uids = _search_uids_from(conn, "UNSEEN UNANSWERED", from_addr)
             elif filter_ == "undone":
                 # All emails NOT marked as answered/done (read or unread).
-                uids = _search_uids(conn, f"(UNANSWERED{from_clause})")
+                uids = _search_uids_from(conn, "UNANSWERED", from_addr)
             elif filter_ == "reminders":
                 # Prefer the Odysseus marker header, but include the subject
                 # fallback too. The fallback uses a distinct Odysseus prefix
                 # so ordinary emails containing "Reminder" don't get mixed in.
-                uids = _search_uids(
+                uids = _search_uids_from(
                     conn,
-                    f'(OR HEADER X-Odysseus-Kind "reminder" SUBJECT "Reminder (Odysseus):"{from_clause})',
+                    'OR HEADER X-Odysseus-Kind "reminder" SUBJECT "Reminder (Odysseus):"',
+                    from_addr,
                 )
             elif filter_ == "pending_30d":
                 # "What's pending in the last month" — UNANSWERED + delivered
                 # within the last 30 days. SINCE takes a DD-Mon-YYYY date.
                 from datetime import datetime as _dt, timedelta as _td
                 _since = (_dt.utcnow() - _td(days=_FALLBACK_SEARCH_DAYS)).strftime("%d-%b-%Y")
-                uids = _search_uids(conn, f'(UNANSWERED SINCE "{_since}"{from_clause})')
+                uids = _search_uids_from(conn, f'UNANSWERED SINCE "{_since}"', from_addr)
             elif filter_ == "stale_30d":
                 # "What's been sitting too long" — UNANSWERED + delivered
                 # MORE than 30 days ago. BEFORE excludes the cutoff date itself.
                 from datetime import datetime as _dt, timedelta as _td
                 _before = (_dt.utcnow() - _td(days=_FALLBACK_SEARCH_DAYS)).strftime("%d-%b-%Y")
-                uids = _search_uids(conn, f'(UNANSWERED BEFORE "{_before}"{from_clause})')
+                uids = _search_uids_from(conn, f'UNANSWERED BEFORE "{_before}"', from_addr)
             elif filter_ and filter_.startswith("tag:"):
                 # Tag-based filter — resolve UIDs from email_tags first, then
                 # ask IMAP for those messages by Message-ID. `tag:spam` reads
@@ -3073,20 +3121,33 @@ def setup_email_routes():
                 def _imap_search_quote(value: str) -> str:
                     return '"' + str(value or "").replace("\\", "\\\\").replace('"', '\\"') + '"'
                 _uids = set()
+                _refused = False
                 for _mid in dict.fromkeys(_tag_message_ids):
                     if not _mid:
                         continue
-                    _mid_uids = _search_uids(conn, f'(HEADER Message-ID {_imap_search_quote(_mid)}{from_clause})')
-                    if _mid_uids:
+                    _mid_uids = _search_uids(conn, f'(HEADER Message-ID {_imap_search_quote(_mid)})')
+                    if _mid_uids is None:
+                        _refused = True
+                    elif _mid_uids:
                         _uids.update(_mid_uids)
                 for _uid in _tag_seq_fallback:
                     if _uid:
                         _uids.add(str(_uid))
-                if not _uids:
-                    return {"emails": [], "total": 0, "folder": folder}
-                uids = sorted(_uids, key=lambda x: int(x) if x.isdigit() else 0)
-            elif from_clause:
-                uids = _search_uids(conn, f"({from_clause.strip()})")
+                if _uids and from_addr:
+                    # The tagged UIDs come from the local table, so the
+                    # sender has to be matched separately.
+                    _sender_uids = _search_uids_from(conn, "", from_addr)
+                    if _sender_uids is None:
+                        _refused = True
+                        _uids = set()
+                    else:
+                        _uids &= set(_sender_uids)
+                uids = (
+                    None if _refused and not _uids
+                    else sorted(_uids, key=lambda x: int(x) if x.isdigit() else 0)
+                )
+            elif from_addr:
+                uids = _search_uids_from(conn, "", from_addr)
             elif folder_sync is not None:
                 uids = [str(uid) for uid in folder_sync.uids]
             else:
@@ -3117,6 +3178,11 @@ def setup_email_routes():
                 if uids is not None:
                     uids = sorted(current_uids, key=lambda value: int(value))
 
+            if uids is None:
+                # A refused search is a failure, not an empty mailbox. The
+                # ``error`` also keeps it out of the list caches (#83).
+                return {"emails": [], "total": 0, "folder": folder, "offset": offset,
+                        "error": "The mail server refused the search"}
             if not uids:
                 return {"emails": [], "total": 0, "folder": folder}
 
@@ -3180,12 +3246,18 @@ def setup_email_routes():
                 missing_uids = [u for u in uid_order if u and u not in cached_rows]
                 fetched_emails = []
                 fetched: dict | None = {}
+                fetch_error = "The mail server refused to return the messages"
                 if missing_uids:
                     try:
                         fetched = _fetch_uids(conn, missing_uids, ["UID", "FLAGS", "RFC822.HEADER", "RFC822.SIZE"])
                     except Exception as e:
-                        logger.warning(f"Batch fetch failed, falling back to per-UID: {e}")
+                        logger.warning(f"Email list header fetch failed: {e}")
                         fetched = None
+                        # The rest of the reply may still arrive on this
+                        # connection, so it must not go back to the pool.
+                        conn_ok = False
+                        detail = str(e).strip()[:180]
+                        fetch_error = "Could not load messages from the mail server" + (f": {detail}" if detail else "")
                 # IMAPClient parses each message's items into one dict, so
                 # FLAGS is kept whether the server sends it before (Dovecot)
                 # or after (Gmail) the header literal.
@@ -3195,7 +3267,7 @@ def setup_email_routes():
                 ]
 
                 if fetched is None:
-                    return {"emails": [], "total": total, "folder": folder, "offset": offset}
+                    return {"emails": [], "total": total, "folder": folder, "offset": offset, "error": fetch_error}
 
                 _tag_by_message_id = {}
                 try:
@@ -3466,7 +3538,7 @@ def setup_email_routes():
         refresh: int = Query(0),
         owner: str = Depends(require_email_read),
     ):
-        """List emails. Uses an 8s in-memory cache + offloads blocking IMAP
+        """List emails. Uses a short in-memory cache (_LIST_TTL) + offloads blocking IMAP
         calls to a worker thread so the event loop never stalls."""
         started_at = _time.monotonic()
         for field_name, value in (("date_from", date_from), ("date_to", date_to)):
@@ -4230,6 +4302,7 @@ def setup_email_routes():
                             "source": "imap",
                             "updated_at": datetime.utcnow().isoformat() + "Z",
                         },
+                        **({"error": "The mail server refused the search"} if found_uids is None else {}),
                     }
 
                 total = len(found_uids)
@@ -4237,6 +4310,7 @@ def setup_email_routes():
                 cached_rows = _email_index_rows(owner, account_id, effective_folder, uid_order)
                 emails = []
                 fetched_emails = []
+                failed_fetches = 0
                 for uid in uid_order:
                     cached = cached_rows.get(uid)
                     if cached:
@@ -4247,6 +4321,7 @@ def setup_email_routes():
                     try:
                         fetched = _fetch_uids(conn, [uid], ["UID", "FLAGS", "RFC822.HEADER"])
                         if fetched is None:
+                            failed_fetches += 1
                             continue
                         parsed = None
                         for uid_key, data in fetched.items():
@@ -4258,12 +4333,20 @@ def setup_email_routes():
                         parsed["folder"] = effective_folder
                         emails.append(parsed)
                         fetched_emails.append(parsed)
+                    except (imaplib.IMAP4.abort, OSError):
+                        # The connection is unusable: report the failure (or
+                        # the index's matches) below instead of waiting for
+                        # every remaining message to time out too.
+                        raise
                     except Exception as e:
+                        failed_fetches += 1
                         logger.warning(f"Error parsing search result {uid}: {e}")
                         continue
                 with _LIST_CACHE_LOCK:
                     if index_generation == _LIST_CACHE_GENERATION[0]:
                         _email_index_upsert(owner, account_id, effective_folder, fetched_emails)
+                if failed_fetches and not emails:
+                    raise RuntimeError(f"none of the {total} matching messages could be loaded")
                 _email_attach_thread_fields(owner, account_id, emails)
 
                 return {
@@ -6754,10 +6837,6 @@ def setup_email_routes():
         outer_str = outer.as_string()
         _from = cfg["from_address"]
         _smtp_host = cfg["smtp_host"]
-        _smtp_port = cfg["smtp_port"]
-        _smtp_security = cfg.get("smtp_security")
-        _smtp_user = cfg["smtp_user"]
-        _smtp_pw = cfg["smtp_password"]
         _recipients = list(recipients)
         _to_label = req.to
         _cc_label = req.cc
@@ -6772,26 +6851,13 @@ def setup_email_routes():
         _source_folder = (req.source_folder or "INBOX").strip() or "INBOX"
         _draft_uid = (req.draft_uid or "").strip()
         _draft_folder = (req.draft_folder or "").strip()
-        _oauth_provider = cfg.get("oauth_provider") or ""
-        _oauth_access_token = cfg.get("oauth_access_token") or ""
-        _oauth_refresh_token = cfg.get("oauth_refresh_token") or ""
-        _oauth_token_expiry = cfg.get("oauth_token_expiry") or ""
 
         def _deliver():
             try:
                 _send_smtp_message(
-                    {
-                        "smtp_host": _smtp_host,
-                        "smtp_port": _smtp_port,
-                        "smtp_security": _smtp_security,
-                        "smtp_user": _smtp_user,
-                        "smtp_password": _smtp_pw,
-                        "account_id": _account_id,
-                        "oauth_provider": _oauth_provider,
-                        "oauth_access_token": _oauth_access_token,
-                        "oauth_refresh_token": _oauth_refresh_token,
-                        "oauth_token_expiry": _oauth_token_expiry,
-                    },
+                    # The whole resolved config: its ``owner`` decides whether
+                    # a private (LAN) mail server is allowed (#84).
+                    {**cfg, "account_id": _account_id},
                     _from,
                     _recipients,
                     outer_str,
@@ -6833,6 +6899,10 @@ def setup_email_routes():
                                         sent_uid = sent_matches[-1]
                             except Exception:
                                 pass
+                        try:
+                            _note_sent_message(owner, _account_id, sent_folder, sent_uid, outer_bytes)
+                        except Exception:
+                            logger.debug("Sent list refresh skipped", exc_info=True)
                         # Auto-mark the source email as Answered/done so it
                         # disappears from "undone" filters.
                         if _source_uid:

@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import base64
 import email
+import email.policy
 import email.utils
 import re
 import socket
@@ -651,7 +652,9 @@ class FakeImapServer:
         upper = bytes(key).upper()
 
         def header(name: str) -> str:
-            return email.message_from_bytes(msg.header_bytes()).get(name, "")
+            # Decoded, as servers match: RFC 2047 words and raw UTF-8.
+            text = msg.header_bytes().decode("utf-8", "replace")
+            return str(email.message_from_string(text, policy=email.policy.default).get(name, ""))
 
         def contains(value: str, needle) -> bool:
             return _text(needle).lower() in str(value or "").lower()
