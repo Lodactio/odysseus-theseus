@@ -5,7 +5,7 @@ Unlike ``tests.helpers.fake_imap`` (a scripted socket pair for one
 connect path runs unchanged: the policy socket, LOGIN or AUTHENTICATE
 XOAUTH2, then IMAPClient or ``imaplib`` commands. It keeps a small mailbox
 model and answers the subset of IMAP4rev1 the email code uses: CAPABILITY,
-LOGIN, AUTHENTICATE XOAUTH2, ENABLE, LIST, SELECT/EXAMINE, UID SEARCH, UID
+LOGIN, AUTHENTICATE XOAUTH2, ENABLE, LIST, CREATE, SELECT/EXAMINE, UID SEARCH, UID
 FETCH, UID STORE, UID COPY, UID MOVE, EXPUNGE, UID EXPUNGE, APPEND, NOOP,
 CLOSE and LOGOUT.
 
@@ -481,6 +481,9 @@ class FakeImapServer:
                     + f"* OK [UIDNEXT {folder.uidnext}] Predicted next UID\r\n".encode()
                     + tag + b" OK [" + mode + b"] " + verb + b" completed\r\n"
                 )
+        elif verb == b"CREATE":
+            self.add_folder(_text(args[0]))
+            send(ok)
         elif verb == b"CLOSE":
             state["folder"] = None
             send(ok)

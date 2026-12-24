@@ -42,6 +42,7 @@ from src.email_mime import (
     list_attachments as _mime_list_attachments,
 )
 from src.email_mime import build_outbound as _mime_build_outbound
+from src.email_mime import envelope_recipients as _mime_envelope_recipients
 from src.email_mime import message_id_for as _mime_message_id_for
 from src.email_mime import safe_attachment_name as _mime_safe_attachment_name
 from src import email_imap as _email_imap
@@ -2097,29 +2098,63 @@ def _account_key(account: str | None, owner: str = "") -> str:
     return "default"
 
 
-def _email_index_delete_uids(account: str | None, folder: str, uids) -> None:
-    """Remove successfully moved source rows from the UI-maintained index."""
-    owner = _current_owner()
+def _index_account_keys(account: str | None) -> list[str]:
+    """Every key the index may hold this account's rows under: its id, and
+    "default" for rows the web app stored without naming the default account."""
+    default_id = str(_load_config(None).get("account_id") or "default")
+    key = _account_key(account) if account else default_id
+    return [key, "default"] if key == default_id and key != "default" else [key]
+
+
+def _email_index_change(account: str | None, folder: str, uids, apply) -> None:
+    """Run ``apply(conn, where, params)`` on the index rows of ``uids``. The
+    mail server has already made the change, so a failure here is reported on
+    stderr (stdout is the MCP protocol) and not raised."""
     values = [str(uid).strip() for uid in (uids or []) if str(uid).strip()]
-    if not owner or not values:
+    if not values or not Path(SCHEDULED_EMAILS_DB).exists():
         return
+    folder = str(folder or "INBOX")
+    if folder.upper() == "INBOX":  # the one name IMAP matches in any case
+        folder = "INBOX"
     try:
+        keys = _index_account_keys(account)
         conn = sqlite3.connect(str(SCHEDULED_EMAILS_DB))
         try:
-            placeholders = ",".join("?" for _ in values)
-            conn.execute(
-                f"""
-                DELETE FROM email_message_index
-                WHERE owner=? AND account_key=? AND folder=?
-                  AND uid IN ({placeholders})
-                """,
-                [owner, _account_key(account, owner), str(folder or "INBOX"), *values],
-            )
+            for uid in values:
+                where = (
+                    "owner=? AND folder=? AND uid=? AND account_key IN ("
+                    + ",".join("?" for _ in keys) + ")"
+                )
+                # Rows of a single-user install have an empty owner.
+                apply(conn, where, [_current_owner() or "", folder, uid, *keys])
             conn.commit()
         finally:
             conn.close()
-    except Exception:
-        pass
+    except Exception as exc:
+        print(f"email MCP: mail index not updated ({type(exc).__name__})", file=sys.stderr)
+
+
+def _email_index_delete_uids(account: str | None, folder: str, uids) -> None:
+    """Remove moved or deleted messages from the UI-maintained index."""
+    _email_index_change(account, folder, uids, lambda conn, where, params: conn.execute(
+        f"DELETE FROM email_message_index WHERE {where}", params))
+
+
+def _email_index_set_flag(account: str | None, folder: str, uids, flag: str, add: bool) -> None:
+    """Record a flag change in the UI-maintained index."""
+    def apply(conn, where, params):
+        rows = conn.execute(
+            f"SELECT account_key, flags FROM email_message_index WHERE {where}", params).fetchall()
+        for account_key, flags in rows:
+            parts = set(str(flags or "").split())
+            (parts.add if add else parts.discard)(flag)
+            conn.execute(
+                "UPDATE email_message_index SET flags=?, updated_at=? "
+                "WHERE owner=? AND folder=? AND uid=? AND account_key=?",
+                [" ".join(sorted(parts)), datetime.utcnow().isoformat() + "Z", *params[:3], account_key],
+            )
+
+    _email_index_change(account, folder, uids, apply)
 
 
 def _search_date_bounds(date_from=None, date_to=None):
@@ -2723,6 +2758,13 @@ def _send_email(to, subject, body, in_reply_to=None, references=None, cc=None, b
     `agent_draft` row and the user reviews + approves it from the chat
     UI. This closes the auto-send hole that let earlier models invent
     signatures and ship them to real recipients without confirmation."""
+    # Checked before staging too, so the agent hears about a bad address now
+    # rather than the user when the approved draft fails to send.
+    recipients = _mime_envelope_recipients(*(
+        entry
+        for field in (to, cc, bcc) if field
+        for entry in ([field] if isinstance(field, str) else field)
+    ))
     if _read_agent_email_confirm_setting():
         # Even confirmation-first sends must resolve the selected account now.
         # Otherwise a caller could stage a pending draft against another
@@ -2751,16 +2793,6 @@ def _send_email(to, subject, body, in_reply_to=None, references=None, cc=None, b
         msg["Date"] = email.utils.formatdate(localtime=True)
     if "Message-ID" not in msg:
         msg["Message-ID"] = _mime_message_id_for(cfg["from_address"])
-
-    recipients = []
-    if isinstance(to, str):
-        recipients.extend([a.strip() for a in to.split(",") if a.strip()])
-    else:
-        recipients.extend(to)
-    if cc:
-        recipients.extend([a.strip() for a in cc.split(",")] if isinstance(cc, str) else cc)
-    if bcc:
-        recipients.extend([a.strip() for a in bcc.split(",")] if isinstance(bcc, str) else bcc)
 
     conn = _smtp_connect(send_account, cfg=cfg)
     try:
@@ -3264,12 +3296,15 @@ def _set_flag(uid, folder, flag, add=True, account=None):
     conn = _imap_connect(account)
     try:
         conn.select(folder)
-        return bool(conn.try_store([uid], [flag], add=add))
+        changed = bool(conn.try_store([uid], [flag], add=add))
     except Exception:
         return False
     finally:
         try: conn.logout()
         except Exception: pass
+    if changed:
+        _email_index_set_flag(account, folder, [uid], flag, add)
+    return changed
 
 
 def _bulk_set_flag(uids, folder, flag, add=True, account=None):
@@ -3312,6 +3347,10 @@ def _bulk_set_flag(uids, folder, flag, add=True, account=None):
     finally:
         try: conn.logout()
         except Exception: pass
+    if add and flag == "\\Deleted":
+        _email_index_delete_uids(account, folder, touched)
+    else:
+        _email_index_set_flag(account, folder, touched, flag, add)
     return len(touched)
 
 
@@ -3415,10 +3454,13 @@ def _move_message(uid, source_folder, dest_folder, account=None, role: str = "")
                 return False
         except Exception:
             return False
-        return conn.move_or_copy([uid], dest_folder)
+        moved = conn.move_or_copy([uid], dest_folder)
     finally:
         try: conn.logout()
         except Exception: pass
+    if moved:
+        _email_index_delete_uids(account, source_folder, [uid])
+    return moved
 
 
 def _delete_email(uid, folder="INBOX", permanent=False, account=None):
