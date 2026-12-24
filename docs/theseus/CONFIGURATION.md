@@ -128,12 +128,21 @@ Compaction is non-destructive in Theseus. It inserts a summary record at the bou
 | Setting | Default | Location | What it does |
 | --- | --- | --- | --- |
 | `email_reply_temperature` | 0.7 | Settings > Email > Email AI | Temperature for AI email replies (0 to 2). |
-| `email_summary_max_tokens` | 8192 | Settings > Email > Email AI | Output tokens for inbox summaries and email synthesis (at least 256). |
+| `email_summary_max_tokens` | 8192 | Settings > Email > Email AI | Output tokens for inbox summaries, email translation (manual and scheduled) and email synthesis (at least 256). |
 | `email_reply_max_tokens` | 6144 | Settings > Email > Email AI (admins) | Output tokens for an AI email reply draft: manual, automatic and agent drafts (at least 256). Fast replies get a quarter of it. Every email budget is lowered to the model's reported maximum output. |
+| `email_style_max_tokens` | 2048 | Settings > Email > Email AI (admins) | Output tokens for the description of your writing style, extracted from sent mail (at least 64). |
+| `email_classification_max_tokens` | 512 | Settings > Email > Mail processing (admins) | Output tokens for tagging one message and checking it for spam (at least 64). A combined triage call uses this or the calendar budget, whichever is larger. |
+| `email_calendar_max_tokens` | 16384 | Settings > Email > Mail processing (admins) | Output tokens for finding calendar events in one message (at least 64). |
+| `email_urgency_max_tokens` | 220 | Settings > Email > Mail processing (admins) | Output tokens for one urgency check (at least 64). |
+| `email_signature_max_tokens` | 600 | Settings > Email > Mail processing (admins) | Output tokens for learning one sender's signature (at least 64). |
 | `email_triage_combined` | true | Settings > Email > Mail processing (admins) | Background mail scans ask the model for classification (tags and spam) and calendar events in one call per message instead of one call each. A part the combined answer leaves out or garbles falls back to its own call. `false` restores separate calls. Must be `true` or `false`. |
 | `email_thread_max_references` | 50 | Settings > Email > Mail processing (admins) | Most `References` IDs read from one message when grouping mail into conversations (the nearest ancestors are kept; 1 to 10000). Guards against huge or hostile headers. |
 | `email_thread_subject_window_days` | 0 | Settings > Email > Mail processing (admins) | Join a message that has no `References`/`In-Reply-To` to a conversation by subject, within this many days (0 to 3650). Only exact matches after stripping `Re:`/`Fwd:`-style prefixes, and only when one side has such a prefix. 0 turns subject joining off. |
 | `memory_recall_count` | 5 | Memory > Settings | Memories recalled into one chat turn. A user's own Memory-panel value overrides it. 0 recalls none. |
+
+Email model calls use `background_llm_timeout_seconds`, and the short urgency check uses `quick_llm_timeout_seconds` (see [Timeouts](#timeouts)). Summaries and translations, manual or scheduled, wait at least 240 seconds, and an urgency check at least 30; both double by default for a local model. These minimums and the shared mail limits live in [`src/email_limits.py`](../../src/email_limits.py).
+
+Connections to the mail server time out after 30 seconds, in the web app and in the agent's email tools. The `ODYSSEUS_IMAP_TIMEOUT_SECONDS` environment variable changes this for IMAP in both (5 to 300). The older `EMAIL_SOCKET_TIMEOUT` still works: when set, it overrides the IMAP and SMTP timeouts of the agent's tools only, within the same range.
 
 The Email window's threaded list is a per-browser choice, not a server setting: Search options › View › Conversations, stored in `localStorage` as `odysseus.email.threadedList` (`1` threaded, the default; `0` flat). Threading itself follows `email_thread_max_references` and `email_thread_subject_window_days`.
 

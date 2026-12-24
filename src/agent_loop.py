@@ -21,6 +21,11 @@ import shlex
 import shutil
 import time
 import hashlib
+from src.email_limits import (
+    UNSUBSCRIBE_DEFAULT_LIMIT as _UNSUBSCRIBE_SCAN_DEFAULT_LIMIT,
+    UNSUBSCRIBE_MAX_LIMIT as _UNSUBSCRIBE_SCAN_MAX_LIMIT,
+    UNSUBSCRIBE_MAX_SCAN as _UNSUBSCRIBE_SCAN_MAX_SCAN,
+)
 from src.llm_timeouts import background_llm_timeout
 from src.web_recovery import WebRecoveryBudget
 from itertools import count
@@ -136,9 +141,6 @@ _EMAIL_DATE_LIST_MAX_RESULTS = 50
 _SPAM_SCAN_DEFAULT_LIMIT = 10
 _SPAM_SCAN_MAX_LIMIT = 20
 _SPAM_SCAN_MAX_SCAN = 100
-_UNSUBSCRIBE_SCAN_DEFAULT_LIMIT = 25
-_UNSUBSCRIBE_SCAN_MAX_LIMIT = 500
-_UNSUBSCRIBE_SCAN_MAX_SCAN = 500
 _TEST_RUNNER_TIMEOUT_SECONDS = 120
 # Client runtime context value lengths and counts.
 _SAFE_RUNTIME_VALUE_DEFAULT_CHARS = 240

@@ -252,6 +252,8 @@ _TIMEOUT_EXEMPT_PREFIXES = (
 )
 
 
+from src.email_limits import SUMMARY_TIMEOUT_SECONDS as _EMAIL_SUMMARY_TIMEOUT_SECONDS
+
 # Non-streaming routes that wait on an LLM call. Each gets the timeout of that
 # call (its kind of LLM timeout, at least the old fixed value, times the local
 # multiplier) plus a margin, instead of the request timeout, so the request
@@ -262,7 +264,8 @@ _LONG_LLM_ROUTES = tuple(
     for pattern, kind, floor, calls in (
         (r"^/api/session/[^/]+/compact$", "background", 60, 1),
         (r"^/api/sessions/auto-sort$", "background", 120, 1),
-        (r"^/api/email/(summarize|translate)$", "background", 180, 1),
+        (r"^/api/email/(summarize|translate)$", "background", _EMAIL_SUMMARY_TIMEOUT_SECONDS, 1),
+        (r"^/api/email/extract-style$", "background", 0, 1),
         (r"^/api/email/ai-reply$", "background", 180, 2),  # reply, then one retry
         (r"^/api/tasks$", "quick", 15, 1),                  # task name
         (r"^/api/tasks/parse$", "background", 45, 1),

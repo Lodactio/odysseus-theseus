@@ -56,6 +56,13 @@ from src.email_mime import (
     message_id_for as _mime_message_id_for,
 )
 from src import email_imap as _email_imap
+from src.email_folder_names import FOLDER_ROLE_CANDIDATES, FOLDER_ROLE_FLAGS
+from src.email_limits import (
+    SUMMARY_TIMEOUT_SECONDS, style_max_tokens,
+    UNSUBSCRIBE_DEFAULT_LIMIT as _UNSUBSCRIBE_DEFAULT_LIMIT,
+    UNSUBSCRIBE_MAX_LIMIT as _UNSUBSCRIBE_MAX_LIMIT,
+    UNSUBSCRIBE_MAX_SCAN as _UNSUBSCRIBE_MAX_SCAN,
+)
 from src.upload_limits import read_upload_limited, EMAIL_COMPOSE_UPLOAD_MAX_BYTES
 
 from .email_helpers import (
@@ -68,6 +75,7 @@ from .email_helpers import (
     _load_settings, _save_settings, _get_email_config, _find_uid_by_message_id,
     _send_smtp_message, _smtp_security_mode,
     _IMAP_TIMEOUT_SECONDS, _open_imap_connection,
+    _OAUTH_TIMEOUT_SECONDS, _DEFAULT_TOKEN_LIFETIME_SECONDS,
     _get_valid_google_token, _xoauth2_raw,
     make_oauth_state, verify_oauth_state,
     EmailNotConfiguredError,
@@ -139,9 +147,6 @@ _RELATED_UIDS_PER_ID = 3
 _SLOW_LIST_LOG_MS = 1500
 # Unsubscribe scan (same values as mcp_servers/email_server.py, which runs
 # as a separate process).
-_UNSUBSCRIBE_DEFAULT_LIMIT = 25
-_UNSUBSCRIBE_MAX_LIMIT = 500
-_UNSUBSCRIBE_MAX_SCAN = 500
 _UNSUBSCRIBE_FETCH_BATCH = 100
 _UNSUBSCRIBE_UID_BATCH = 200
 _CONTACTS_PAGE_SIZE = 20
@@ -164,15 +169,13 @@ _CONVERT_ERROR_TAIL_CHARS = 500
 _LIST_FOLDERS_TIMEOUT_SECONDS = 8.0
 _CONTACT_RESOLVE_SCAN = 200
 _CONTACT_RESOLVE_MAX_MATCHES = 10
-# Writing-style extraction: minimum body length, minimum samples, output budget.
+# Writing-style extraction: minimum body length, minimum samples.
 _STYLE_MIN_BODY_CHARS = 20
 _STYLE_MIN_SAMPLES = 3
-_STYLE_MAX_TOKENS = 2048
 # Attachment text at a 128,000-token window; scales with the summary model's
 # window (src/context_share.py).
 _ATTACHMENT_TEXT_MAX_CHARS = 6000
-# Summary and translation calls.
-_SUMMARY_TIMEOUT_SECONDS = 180
+# Translation call.
 _TRANSLATE_TEMPERATURE = 0.2
 # AI reply: replies under 4 words are retried unless the original is 3 words or fewer.
 _MIN_REPLY_WORDS = 4
@@ -194,8 +197,6 @@ _FAST_RETRY_SHARE = 3
 _FAST_RETRY_TIMEOUT_SECONDS = 90
 _FULL_RETRY_TIMEOUT_SECONDS = 120
 _MAIL_TEST_TIMEOUT_SECONDS = 10
-_OAUTH_TIMEOUT_SECONDS = 10
-_DEFAULT_TOKEN_LIFETIME_SECONDS = 3600
 
 
 def _translate_body(body: str, candidates) -> str:
@@ -630,26 +631,12 @@ def _resolve_mail_folder(conn, preferred: str, role: str = "") -> str:
     folders, names = _list_imap_folders(conn)
     if preferred and preferred in names:
         return preferred
-    role_flags = {
-        "trash": ("\\Trash",),
-        "archive": ("\\Archive", "\\All"),
-        "junk": ("\\Junk",),
-        "sent": ("\\Sent",),
-        "drafts": ("\\Drafts",),
-        "starred": ("\\Flagged",),
-    }.get(role, ())
+    role_flags = FOLDER_ROLE_FLAGS.get(role, ())
     for flags, name in folders:
         flag_text = " ".join(flags)
         if name and any(flag in flag_text for flag in role_flags):
             return name
-    candidates = {
-        "trash": ("Trash", "[Gmail]/Trash", "[Google Mail]/Trash", "Bin", "[Gmail]/Bin", "Deleted Messages", "Deleted Items"),
-        "archive": ("Archive", "Archives", "[Gmail]/All Mail", "[Google Mail]/All Mail", "All Mail"),
-        "junk": ("Junk", "Spam", "[Gmail]/Spam", "[Google Mail]/Spam"),
-        "sent": ("Sent", "[Gmail]/Sent Mail", "[Google Mail]/Sent Mail", "Sent Mail", "Sent Items", "INBOX.Sent"),
-        "drafts": ("Drafts", "[Gmail]/Drafts", "[Google Mail]/Drafts", "Draft", "INBOX.Drafts"),
-        "starred": ("Starred", "[Gmail]/Starred", "[Google Mail]/Starred", "Flagged"),
-    }.get(role, ())
+    candidates = FOLDER_ROLE_CANDIDATES.get(role, ())
     lower_map = {n.lower(): n for n in names}
     for candidate in candidates:
         found = lower_map.get(candidate.lower())
@@ -7118,7 +7105,8 @@ def setup_email_routes():
             from src.utility_effort import effort_for_call
 
             style = await llm_call_async(
-                url, model, messages, headers=headers, max_tokens=_STYLE_MAX_TOKENS,
+                url, model, messages, headers=headers, max_tokens=style_max_tokens(),
+                timeout=background_llm_timeout(0, url),
                 reasoning_effort=effort_for_call(url, model, owner),
             )
             style = _strip_think(style or "")
@@ -7207,7 +7195,7 @@ def setup_email_routes():
                     body_for_llm=body_for_llm,
                     headers=req_headers,
                     max_tokens=email_summary_max_tokens(),
-                    timeout=_SUMMARY_TIMEOUT_SECONDS,
+                    timeout=SUMMARY_TIMEOUT_SECONDS,
                     owner=owner,
                 )
             except Exception as e:
@@ -7340,7 +7328,7 @@ def setup_email_routes():
                 ),
                 temperature=_TRANSLATE_TEMPERATURE,
                 max_tokens=email_summary_max_tokens(),
-                timeout=background_llm_timeout(_SUMMARY_TIMEOUT_SECONDS, first_candidate_url(candidates)),
+                timeout=background_llm_timeout(SUMMARY_TIMEOUT_SECONDS, first_candidate_url(candidates)),
                 candidate_request_factory=candidate_effort_factory(owner),
                 health_owner=owner,
             )

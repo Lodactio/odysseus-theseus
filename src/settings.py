@@ -354,6 +354,13 @@ DEFAULT_SETTINGS = {
     # Output tokens for an AI email reply draft (manual, automatic and agent).
     # Fast replies get a quarter of it. Lowered to the model's maximum output.
     "email_reply_max_tokens": 6144,
+    # Output tokens of the other mail model calls (src/email_limits.py):
+    # writing style, tags and spam, calendar events, urgency check, signature.
+    "email_style_max_tokens": 2048,
+    "email_classification_max_tokens": 512,
+    "email_calendar_max_tokens": 16384,
+    "email_urgency_max_tokens": 220,
+    "email_signature_max_tokens": 600,
     # Background mail triage: one model call returns classification and
     # calendar labels together (routes/email/email_triage.py). False makes
     # one call per feature.
