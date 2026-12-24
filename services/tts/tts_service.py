@@ -6,6 +6,7 @@ import os
 import wave
 import logging
 import hashlib
+import threading
 import httpx
 from pathlib import Path
 from typing import Optional, Dict, Any
@@ -50,6 +51,8 @@ class TTSService:
         self.cache_dir = Path(cache_dir)
         self.cache_dir.mkdir(parents=True, exist_ok=True)
         self._kokoro = None  # lazy-init
+        # Requests run in threads: load the local pipeline once.
+        self._load_lock = threading.Lock()
         
         try:
             self.max_cache_bytes = int(os.getenv("ODYSSEUS_TTS_CACHE_MAX_BYTES", _DEFAULT_CACHE_MAX_BYTES))
@@ -161,7 +164,9 @@ class TTSService:
 
     def _get_kokoro(self):
         if self._kokoro is None:
-            self._kokoro = _KokoroPipeline()
+            with self._load_lock:
+                if self._kokoro is None:
+                    self._kokoro = _KokoroPipeline()
         return self._kokoro
 
     # ── API endpoint ──
@@ -296,6 +301,7 @@ class _KokoroPipeline:
         self.pipeline = None
         self.available = False
         self.device = None
+        self._lock = threading.Lock()  # one synthesis at a time
         self._init()
 
     def _init(self):
@@ -327,7 +333,7 @@ class _KokoroPipeline:
             import torch
             import numpy as np
 
-            with torch.cuda.device(self.device):
+            with self._lock, torch.cuda.device(self.device):
                 chunks = []
                 for _, _, audio in self.pipeline(text, voice=voice):
                     chunks.append(audio)

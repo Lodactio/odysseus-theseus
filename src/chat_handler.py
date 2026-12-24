@@ -17,6 +17,7 @@ from core.models import ChatMessage
 from src.chat_helpers import extract_urls, model_supports_vision
 from src.context_share import model_context_tokens, scaled_chars
 from src.document_processor import build_user_content, analyze_image_with_vl_result
+from src.provider_wait import provider_wait
 from src.youtube_handler import (
     is_youtube_url,
     extract_youtube_id,
@@ -151,9 +152,10 @@ class ChatHandler:
         # The chat model's window, looked up only when a budget needs it.
         _window: List[int] = []
 
-        def context_tokens() -> int:
+        async def context_tokens() -> int:
             if not _window:
-                _window.append(model_context_tokens(
+                _window.append(await provider_wait(
+                    model_context_tokens,
                     getattr(sess, "endpoint_url", None), getattr(sess, "model", None)))
             return _window[0]
 
@@ -172,7 +174,7 @@ class ChatHandler:
                 # Fetch transcript and comments in parallel
                 transcript_task = extract_transcript_async(
                     url, video_id,
-                    max_chars=scaled_chars(context_tokens(), _TRANSCRIPT_MAX_CHARS),
+                    max_chars=scaled_chars(await context_tokens(), _TRANSCRIPT_MAX_CHARS),
                 )
                 comments_task = fetch_youtube_comments(video_id)
                 transcript_data, comments_data = await asyncio.gather(
@@ -184,12 +186,12 @@ class ChatHandler:
                 youtube_transcripts.append(
                     format_transcript_for_context(
                         transcript_data, url, title, channel,
-                        max_chars=scaled_chars(context_tokens(), _TIMESTAMPED_CONTEXT_MAX_CHARS),
+                        max_chars=scaled_chars(await context_tokens(), _TIMESTAMPED_CONTEXT_MAX_CHARS),
                     )
                 )
                 comments_ctx = format_comments_for_context(
                     comments_data, url,
-                    max_chars=scaled_chars(context_tokens(), _COMMENTS_CONTEXT_MAX_CHARS),
+                    max_chars=scaled_chars(await context_tokens(), _COMMENTS_CONTEXT_MAX_CHARS),
                 )
                 if comments_ctx:
                     youtube_transcripts.append(comments_ctx)
@@ -236,7 +238,7 @@ class ChatHandler:
                 sess_owner = getattr(sess, "owner", None)
                 if not sess_owner and not auth_disabled():
                     sess_owner = ""
-                main_is_vision = await asyncio.to_thread(
+                main_is_vision = await provider_wait(
                     model_supports_vision,
                     sess.model or "",
                     getattr(sess, "endpoint_url", "") or "",
@@ -292,7 +294,8 @@ class ChatHandler:
                             except Exception:
                                 vl_desc = None
                         if not vl_desc:
-                            vl_result = analyze_image_with_vl_result(file_info["path"], owner=owner)
+                            vl_result = await provider_wait(
+                                analyze_image_with_vl_result, file_info["path"], owner=owner)
                             vl_desc = vl_result.get("text", "")
                             vl_model = vl_result.get("model", "")
                             if vl_desc and not vl_desc.startswith("["):
@@ -318,13 +321,15 @@ class ChatHandler:
                             _m["vision"] = vl_desc
                             _m["vision_model"] = vl_model
 
-        user_content = build_user_content(
+        # Scanned PDF pages are read by the vision model.
+        user_content = await provider_wait(
+            build_user_content,
             enhanced_message, effective_att_ids, UPLOAD_DIR, self.upload_handler,
             session_id=getattr(sess, "id", None),
             auto_opened_docs=auto_opened_docs,
             owner=owner,
             resolved_uploads=files_by_id,
-            context_tokens=context_tokens() if effective_att_ids else 0,
+            context_tokens=await context_tokens() if effective_att_ids else 0,
         )
 
         # Strip image_url entries for text-only models (VL description is already in the text)

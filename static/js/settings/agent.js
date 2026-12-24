@@ -157,6 +157,7 @@ var TIMEOUT_FIELDS = [
   { id: 'set-streamTimeout', key: 'agent_stream_timeout_seconds', lo: 5, hi: 86400, dflt: 300 },
   { id: 'set-quickLlmTimeout', key: 'quick_llm_timeout_seconds', lo: 5, hi: 86400, dflt: 30 },
   { id: 'set-backgroundLlmTimeout', key: 'background_llm_timeout_seconds', lo: 5, hi: 86400, dflt: 180 },
+  { id: 'set-providerWaitThreads', key: 'provider_wait_threads', lo: 1, hi: 1000, dflt: 40 },
   { id: 'set-localLlmMultiplier', key: 'local_llm_timeout_multiplier', lo: 1, hi: 10, dflt: 2, decimal: true },
   { id: 'set-agentCommandTimeout', key: 'agent_command_timeout_seconds', lo: 5, hi: 86400, dflt: 120 },
   { id: 'set-mcpCallTimeout', key: 'mcp_call_timeout_seconds', lo: 0, hi: 86400, dflt: 1800 },

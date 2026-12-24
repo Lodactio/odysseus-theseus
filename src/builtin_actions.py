@@ -21,6 +21,7 @@ from core.platform_compat import IS_WINDOWS, find_bash
 from core.constants import internal_api_base
 from src.constants import DATA_DIR, DEEP_RESEARCH_DIR, TIDY_CALENDAR_STATE_FILE, EMAIL_URGENCY_CACHE_DIR, COOKBOOK_STATE_FILE
 from src.interactive_gate import wait_for_interactive_quiet
+from src.provider_wait import provider_wait
 from src.flag_values import TRUTHY_VALUES_WITH_Y
 from src.email_action_prompts import (
     EMAIL_URGENCY_CATEGORY_TAGS,
@@ -2154,7 +2155,7 @@ async def action_test_skills(owner: str, **kwargs) -> Tuple[str, bool]:
             selected = None
             mismatch_notes = []
             for cand_url, cand_model, cand_headers in candidates:
-                avail = list_model_ids(cand_url, headers=cand_headers)
+                avail = await provider_wait(list_model_ids, cand_url, headers=cand_headers)
                 if not avail or cand_model in avail:
                     selected = (cand_url, cand_model, cand_headers)
                     break
@@ -2270,7 +2271,8 @@ async def action_audit_skills(owner: str, **kwargs) -> Tuple[str, bool]:
             raise TaskNoop("no unaudited skills")
 
         try:
-            url, model, headers, teacher = _resolve_audit_models(
+            url, model, headers, teacher = await provider_wait(
+                _resolve_audit_models,
                 owner=owner,
                 model_spec=kwargs.get("model"),
                 endpoint_url=kwargs.get("endpoint_url"),

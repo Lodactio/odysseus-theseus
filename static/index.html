@@ -2772,6 +2772,10 @@
                 <input id="set-backgroundLlmTimeout" type="text" inputmode="numeric" placeholder="180" class="settings-select" title="Summaries, drafts, merges, translations and other longer calls. A call never gets less than it had before.">
               </div>
               <div class="settings-row">
+                <label class="settings-label" for="set-providerWaitThreads">Provider calls at once</label>
+                <input id="set-providerWaitThreads" type="text" inputmode="numeric" placeholder="40" class="settings-select" title="Search, speech, vision and model lookups that may wait for another server at the same time. More of them queue.">
+              </div>
+              <div class="settings-row">
                 <label class="settings-label" for="set-localLlmMultiplier">Local model multiplier</label>
                 <input id="set-localLlmMultiplier" type="text" inputmode="decimal" placeholder="2" class="settings-select" title="Quick and background timeouts are multiplied by this for models on this machine or the local network (1 to 10).">
               </div>

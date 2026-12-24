@@ -28,6 +28,7 @@ from src.owner_identity import auth_disabled, is_request_sentinel_owner
 from src.attachment_refs import attachment_refs_from_metadata
 from src.constants import GENERATED_IMAGES_DIR
 from src.path_confinement import PathEscape, canonical_root, confine, is_inside
+from src.provider_wait import provider_wait
 from src.upload_handler import (
     UploadCleanupSafetyError,
     count_recent_uploads,
@@ -725,7 +726,7 @@ def setup_upload_routes(upload_handler):
                 logger.warning(f"Vision cache read failed for {file_id}: {e}")
         from src.document_processor import analyze_image_with_vl
         try:
-            text = analyze_image_with_vl(path, owner=current_user) or ""
+            text = await provider_wait(analyze_image_with_vl, path, owner=current_user) or ""
         except Exception as e:
             logger.error(f"Vision analysis failed for {file_id}: {e}")
             raise HTTPException(500, f"Vision analysis failed: {e}")

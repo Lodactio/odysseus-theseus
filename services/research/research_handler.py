@@ -16,6 +16,7 @@ from typing import Optional, Dict
 
 from src.research_utils import is_low_quality
 from src.constants import DEEP_RESEARCH_DIR
+from src.provider_wait import provider_wait
 from src.research_handler import (
     RESEARCH_STATUS_CANCELLED, RESEARCH_STATUS_DONE, RESEARCH_STATUS_ERROR, RESEARCH_STATUS_RUNNING,
 )
@@ -326,7 +327,7 @@ class ResearchHandler:
                 logger.error(f"Legacy engine also failed: {e}")
 
         # Fall back to basic web search
-        return self._handle_research_failure(query, primary_error)
+        return await provider_wait(self._handle_research_failure, query, primary_error)
 
     def _get_legacy_stats(self) -> dict:
         """Get statistics from the legacy research engine."""

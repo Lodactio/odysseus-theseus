@@ -249,6 +249,14 @@ _TIMEOUT_EXEMPT_PREFIXES = (
     "/api/image",           # diffusion proxies (inpaint/harmonize/upscale/etc.) — own 120s httpx timeout
     "/api/editor",          # editor agent/bridge: generative steps can take 30-110s (SAM + local diffusion)
     "/api/memory/audit",    # retains own 120s LLM inactivity timeout
+    "/api/stt",             # own 60s httpx timeout; first local use downloads the model
+    "/api/tts",             # same
+    "/api/search",          # tries several providers, then pages; each has its own timeout
+    "/api/skills/import-from-url",  # one download per file, each with its own timeout
+    "/api/memory/import",   # one vision call per scanned page, then an LLM call; own timeouts
+)
+_TIMEOUT_EXEMPT_PATTERN = _re_routes.compile(
+    r"^/api/document/[^/]+/extract-pdf-text$"  # one vision call per scanned page; own timeouts
 )
 
 
@@ -273,10 +281,14 @@ _LONG_LLM_ROUTES = tuple(
         (r"^/api/documents/ai-tidy$", "quick", 30, 1),
         (r"^/api/notes/fire-reminder$", "quick", 30, 1),
         (r"^/api/v1/chat$", "background", 120, 1),
-        (r"^/api/memory/import$", "background", 0, 1),
         (r"^/api/auth/settings/document-style/extract$", "background", 0, 1),
     )
 )
+
+
+def _has_own_timeouts(path: str) -> bool:
+    """Whether ``path`` is left out of the request timeout."""
+    return path.startswith(_TIMEOUT_EXEMPT_PREFIXES) or bool(_TIMEOUT_EXEMPT_PATTERN.match(path))
 
 
 def _request_timeout_for(path: str) -> float:
@@ -293,7 +305,7 @@ def _request_timeout_for(path: str) -> float:
 class _RequestTimeoutMiddleware(_BaseHTTPMiddleware):
     async def dispatch(self, request, call_next):
         path = request.url.path or ""
-        if any(path.startswith(p) for p in _TIMEOUT_EXEMPT_PREFIXES):
+        if _has_own_timeouts(path):
             return await call_next(request)
         timeout = _request_timeout_for(path)
         try:

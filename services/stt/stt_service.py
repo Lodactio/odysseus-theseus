@@ -5,6 +5,7 @@ import io
 import logging
 import httpx
 import tempfile
+import threading
 from pathlib import Path
 from typing import Optional, Dict, Any
 
@@ -27,6 +28,9 @@ class STTService:
 
     def __init__(self):
         self._whisper_model = None  # lazy-init
+        # Requests run in threads: load the local model once, use it one at a time.
+        self._load_lock = threading.Lock()
+        self._transcribe_lock = threading.Lock()
 
     # ── Settings ──
 
@@ -59,6 +63,12 @@ class STTService:
     # ── Local Whisper ──
 
     def _get_whisper(self):
+        if self._whisper_model is None:
+            with self._load_lock:
+                return self._load_whisper()
+        return self._whisper_model
+
+    def _load_whisper(self):
         if self._whisper_model is None:
             try:
                 from faster_whisper import WhisperModel
@@ -105,8 +115,9 @@ class STTService:
             if language:
                 kwargs["language"] = language
 
-            segments, info = model.transcribe(tmp_path, **kwargs)
-            text = " ".join(seg.text.strip() for seg in segments)
+            with self._transcribe_lock:
+                segments, info = model.transcribe(tmp_path, **kwargs)
+                text = " ".join(seg.text.strip() for seg in segments)
 
             logger.info(f"Local STT: {len(text)} chars, lang={info.language}, prob={info.language_probability:.2f}")
             return text

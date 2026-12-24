@@ -18,6 +18,7 @@ from src.tool_approval_scopes import sanitize_client_message_metadata
 from routes.session_routes import _verify_session_owner
 from routes.chat_helpers import strip_tui_local_context
 from src.flag_values import FALSY_VALUES
+from src.provider_wait import provider_wait
 
 logger = logging.getLogger(__name__)
 
@@ -930,7 +931,7 @@ def setup_history_routes(session_manager, upload_handler=None) -> APIRouter:
 
             messages = session.get_context_messages()
             used = int(estimate_tokens(messages))
-            ctx_len = int(get_context_length(session.endpoint_url, session.model) or 0)
+            ctx_len = int(await provider_wait(get_context_length, session.endpoint_url, session.model) or 0)
             thinking_supported = supports_user_thinking_toggle(session.model)
             stored_temperature = (lookup(session.endpoint_url, session.model) or {}).get("temperature")
             override_temperature = getattr(session, "temperature_override", None)

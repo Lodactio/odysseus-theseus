@@ -41,6 +41,7 @@ from src.request_models import MemoryAddRequest
 from core.database import SessionLocal
 from src.llm_core import llm_call_async
 from src.memory_action_prompts import extract_messages, import_messages
+from src.provider_wait import provider_wait
 from services.memory.memory_extractor import audit_memories
 from src.auth_helpers import get_current_user, require_user
 from src.endpoint_resolver import resolve_endpoint
@@ -188,7 +189,7 @@ def setup_memory_routes(memory_manager: MemoryManager, session_manager: SessionM
         memory_manager.save(all_mem)
         # Sync vector index
         if memory_vector and memory_vector.healthy:
-            memory_vector.add(new_entry["id"], text)
+            await provider_wait(memory_vector.add, new_entry["id"], text)
         try:
             from src.event_bus import fire_event
             fire_event("memory_added", user)
@@ -425,7 +426,8 @@ def setup_memory_routes(memory_manager: MemoryManager, session_manager: SessionM
                 tmp.write(content)
                 tmp_path = tmp.name
             try:
-                text = _process_pdf(tmp_path, owner=_owner(request))
+                # Pages without text are read by the vision model.
+                text = await provider_wait(_process_pdf, tmp_path, owner=_owner(request))
             finally:
                 os.unlink(tmp_path)
         else:
@@ -470,7 +472,8 @@ def setup_memory_routes(memory_manager: MemoryManager, session_manager: SessionM
         # Truncate very long documents
         from src.context_share import model_context_tokens, scaled_chars
 
-        import_max_chars = scaled_chars(model_context_tokens(endpoint_url, model), _IMPORT_MAX_CHARS)
+        context_tokens = await provider_wait(model_context_tokens, endpoint_url, model)
+        import_max_chars = scaled_chars(context_tokens, _IMPORT_MAX_CHARS)
         if len(text) > import_max_chars:
             text = text[:import_max_chars] + "\n[Truncated]"
 
