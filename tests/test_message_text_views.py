@@ -88,6 +88,18 @@ def test_long_unbroken_text_is_classified_in_bounded_time():
     assert time.monotonic() - started < 10
 
 
+@pytest.mark.parametrize("scan, text", [
+    (content_text, "data:" * 200_000 + ";base64,"),
+    (_names_media_file, "!" * 1_000_000),
+    (_names_media_file, "0" * 1_000_000),
+    (_names_media_file, "0." * 500_000),
+], ids=["data-prefixes", "punctuation", "digits", "dots"])
+def test_repetitive_text_is_scanned_in_bounded_time(scan, text):
+    started = time.monotonic()
+    scan(text)
+    assert time.monotonic() - started < 10
+
+
 def test_media_file_name_pattern_matches_the_same_text_as_before():
     previous = re.compile(r"\b[^\s<>\"']+\.(?:pdf|png|jpe?g|webp|tiff?)\b", re.I)
     samples = [

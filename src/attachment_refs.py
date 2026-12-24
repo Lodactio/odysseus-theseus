@@ -12,8 +12,10 @@ import re
 from typing import Any, Iterable
 
 
+# A media type has no colon. Excluding it stops each attempt at the next
+# "data:", so repeated prefixes cannot make the search quadratic.
 DATA_URL_RE = re.compile(
-    r"data:[^;,\s\"']+;base64,[A-Za-z0-9+/=]+",
+    r"data:[^:;,\s\"']+;base64,[A-Za-z0-9+/=]+",
     re.IGNORECASE,
 )
 

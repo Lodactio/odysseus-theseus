@@ -676,16 +676,21 @@ _MEDIA_REQUESTS = tuple(
 )
 
 
-# Starts once per run of non-space characters. Starting at every word boundary
-# instead makes the search quadratic on long runs such as base64.
-_MEDIA_FILE_NAME = re.compile(
-    r"(?<![^\s<>\"'])[^\w\s<>\"']*\w[^\s<>\"']*\.(?:pdf|png|jpe?g|webp|tiff?)\b", re.I,
-)
+_UNBROKEN_TEXT = re.compile(r"[^\s<>\"']+")
+_MEDIA_FILE_EXTENSION = re.compile(r"\.(?:pdf|png|jpe?g|webp|tiff?)\b", re.I)
 
 
 def _names_media_file(text: str) -> bool:
-    """Whether the text names a PDF or image file."""
-    return bool(_MEDIA_FILE_NAME.search(text))
+    """Whether the text names a PDF or image file.
+
+    Scans each unbroken run once. A single pattern that retries from every word
+    boundary is quadratic on long runs such as base64.
+    """
+    for run in _UNBROKEN_TEXT.finditer(text):
+        name = re.search(r"\w", run[0])
+        if name and _MEDIA_FILE_EXTENSION.search(run[0], name.end()):
+            return True
+    return False
 
 
 def _damerau_distance(left: str, right: str) -> int:
