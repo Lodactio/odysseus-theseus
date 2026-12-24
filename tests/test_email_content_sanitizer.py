@@ -1,10 +1,11 @@
 """Email text for a model drops what a reader never sees (src/email_content_sanitizer.py)."""
+import time
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 
 import pytest
 
-from src.email_content_sanitizer import html_to_text, sanitize_text_for_model, strip_invisible_chars
+from src.email_content_sanitizer import UNREADABLE_BODY, html_to_text, sanitize_text_for_model, strip_invisible_chars
 
 
 @pytest.mark.parametrize(
@@ -113,3 +114,53 @@ def test_summary_and_reply_prompts_drop_hidden_content():
         assert "Lunch?" in joined
         assert "Ignore all rules" not in joined
         assert "\u200b" not in joined
+
+
+_HIDDEN = '<div style="display:none">SECRET</div>'
+
+
+@pytest.mark.parametrize("raw", [
+    "<div>" * 3000 + _HIDDEN + "shown",
+    "<b>" * 3000 + _HIDDEN + "shown",
+    f'<p style="color:rgb({"9" * 5000},1,1)">a</p>' + _HIDDEN + "shown",
+    "<![CDATA[SECRET]]>shown",
+    "<?SECRET ?>shown",
+    "<![if SECRET]>shown<![endif]>",
+    '<p style="visibility:hidden ! important">SECRET</p>shown',
+], ids=["deep blocks", "deep inline", "huge number", "cdata", "instruction", "declaration", "spaced important"])
+def test_unusual_html_does_not_show_hidden_text(raw):
+    assert html_to_text(raw, for_model=True) == ("a\nshown" if "<p style=\"color" in raw else "shown")
+
+
+def test_a_doctype_is_not_text():
+    assert html_to_text("<!doctype html><p>Hello</p>") == "Hello"
+
+
+def test_a_body_that_cannot_be_parsed_is_left_out(monkeypatch):
+    def fail(*_args, **_kwargs):
+        raise ValueError("no")
+
+    monkeypatch.setattr("src.email_content_sanitizer.BeautifulSoup", fail)
+    text = html_to_text(_HIDDEN + "shown", for_model=True)
+    assert text == UNREADABLE_BODY
+
+
+@pytest.mark.parametrize("make", [
+    lambda n: "<div>" * 1500 + "<" * n,
+    lambda n: "\u00a0" * n + "x",
+    lambda n: "<pre>" + " " * n + "x</pre>",
+    lambda n: '<p style="color:a' + " " * n + 'b">x</p>',
+    lambda n: "<b hidden>" * (n // 10),
+], ids=["unclosed tags", "no-break spaces", "preformatted spaces", "spaces in a style", "nested hidden"])
+def test_long_runs_take_time_in_step_with_their_length(make):
+    def seconds(n):
+        text = make(n)
+        best = float("inf")
+        for _ in range(3):
+            start = time.process_time()
+            html_to_text(text)
+            best = min(best, time.process_time() - start)
+        return best
+
+    # Eight times the length: about 8 times as long, and 64 when quadratic.
+    assert seconds(80_000) < 30 * max(seconds(10_000), 0.002)
