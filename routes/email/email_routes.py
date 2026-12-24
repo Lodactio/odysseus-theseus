@@ -3599,7 +3599,7 @@ def setup_email_routes():
             saved = await mail.save_draft(mail_caller(request, owner), _outgoing(req, draft=True), req.account_id or None)
         except Exception as e:
             logger.error(f"Failed to save draft: {e}")
-            return {"success": False, "error": e.message if isinstance(e, ExecutionError) else str(e)}
+            return {"success": False, "error": e.message if isinstance(e, ExecutionError) else "Mail operation failed"}
         return {"success": True, "message": "Draft saved", "draft_folder": saved.folder, "draft_uid": saved.uid}
 
     @router.post("/extract-style")
