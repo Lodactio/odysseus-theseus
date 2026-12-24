@@ -2298,6 +2298,34 @@ export function _libCacheWriteBack() {
   }
 }
 
+// Take rows out of the list before the server has answered. The returned
+// function puts back the ones that were not removed after all. It returns false
+// when another list is open by then: the saved copy of the old list is dropped,
+// so that opening it again asks the server.
+export function _libRemoveRows(uids) {
+  const key = _libCacheKey();
+  const search = state._libSearch;
+  const before = state._libEmails;
+  const removed = new Set(uids.map(String));
+  state._libEmails = before.filter(e => !removed.has(String(e.uid)));
+  _libCacheWriteBack();
+  return (failedUids) => {
+    if (_libCacheKey() !== key || state._libSearch !== search) {
+      _libDropCacheKey(key);
+      return false;
+    }
+    const known = new Set(before.map(e => String(e.uid)));
+    const current = new Map(state._libEmails.map(e => [String(e.uid), e]));
+    const failed = new Set(failedUids.map(String));
+    state._libEmails = [
+      ...state._libEmails.filter(e => !known.has(String(e.uid))),
+      ...before.map(e => current.get(String(e.uid)) || (failed.has(String(e.uid)) ? e : null)).filter(Boolean),
+    ];
+    _libCacheWriteBack();
+    return true;
+  };
+}
+
 // Expose the active account id to other modules (document.js uses this when sending).
 // Simple global rather than cross-module import to keep coupling minimal.
 export function _publishActiveAccount() {

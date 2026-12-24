@@ -1,4 +1,4 @@
-"""The Email reader's Spam action only removes confirmed successful moves."""
+"""The Email reader's Spam and Archive actions only remove confirmed successful moves."""
 import json
 from pathlib import Path
 import subprocess
@@ -11,22 +11,23 @@ from tests.helpers.js_modules import js_function_source
 RUNNER = Path(__file__).parent / 'helpers' / 'email_move_menu_runner.cjs'
 
 
-def run(mode):
+def run(mode, label='Move to Spam'):
     source = '\n'.join(js_function_source(name) for name in [
-        '_showReaderMoreMenu', '_requireSuccessfulEmailMutation',
+        '_showReaderMoreMenu', '_archiveEmail', '_requireSuccessfulEmailMutation',
     ])
     result = subprocess.run(['node', str(RUNNER)],
-                            input=json.dumps({'source': source, 'mode': mode}),
+                            input=json.dumps({'source': source, 'mode': mode, 'label': label}),
                             text=True, capture_output=True, timeout=15)
     assert result.returncode == 0, result.stderr
     return json.loads(result.stdout)
 
 
+@pytest.mark.parametrize('label', ['Move to Spam', 'Move to Archive'])
 @pytest.mark.parametrize('mode', [
     'http-error', 'success-false', 'invalid-json', 'missing-success', 'network-error', 'pending',
 ])
-def test_rejected_spam_move_keeps_message_and_cache_and_shows_error(mode):
-    result = run(mode)
+def test_rejected_move_keeps_message_and_cache_and_shows_error(mode, label):
+    result = run(mode, label)
 
     if mode == 'pending':
         assert result['while_pending'] == {
@@ -55,3 +56,13 @@ def test_confirmed_spam_move_removes_message_and_updates_cache():
     assert '/move/42?' in request['url']
     assert 'folder=INBOX' in request['url']
     assert 'dest=Junk' in request['url']
+
+
+def test_confirmed_archive_removes_message_and_updates_cache():
+    result = run('success', 'Move to Archive')
+
+    assert result['uids'] == []
+    assert result['calls']['cache_writes'] == 1
+    assert result['calls']['errors'] == []
+    request, = result['calls']['requests']
+    assert '/archive/42?' in request['url']
