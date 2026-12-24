@@ -14,7 +14,7 @@ import re
 from pathlib import Path
 
 from core.atomic_io import atomic_write_json, atomic_write_text
-from core.auth import AuthManager, RESERVED_USERNAMES, SetAdminResult, TOKEN_TTL, username_error
+from core.auth import Account, AuthManager, RESERVED_USERNAMES, SetAdminResult, TOKEN_TTL, username_error
 from src.llm_timeouts import background_llm_timeout
 from src.model_workload import FLOAT_RANGES as MODEL_WORKLOAD_FLOAT_RANGES, INT_RANGES as MODEL_WORKLOAD_INT_RANGES
 from src.interactive_gate import PAUSE_SETTING
@@ -313,7 +313,7 @@ def _purge_owned_user_data_non_sql(
     deleted_session_pairs: list[tuple[str, str | None]] | None = None,
     files_to_unlink: list[Path] | None = None,
     *,
-    other_owners: tuple[str, ...] = (),
+    accounts: tuple[Account, ...] = (),
 ) -> list[str]:
     """Purge non-SQL owner-scoped artifacts for a deleted account so
     subsequent username reuse cannot inherit prior user data.
@@ -414,12 +414,8 @@ def _purge_owned_user_data_non_sql(
         failed_stages.append("skills")
 
     try:
-        from routes.personal_routes import purge_personal_upload_owner
-        purge_personal_upload_owner(
-            target_owner,
-            other_owners,
-            personal_docs_manager=getattr(app_state, "personal_docs_manager", None),
-        )
+        from src.library_folders import purge_library
+        purge_library(target_owner, accounts, getattr(app_state, "personal_docs_manager", None))
     except Exception as exc:
         logger.error("Failed to purge library files for deleted user %s: %s", target_owner, exc)
         failed_stages.append("library")
@@ -475,7 +471,7 @@ def _purge_owned_user_data_non_sql(
     return failed_stages
 
 
-def _purge_unclaimed_data(app_state, username: str, other_owners: tuple[str, ...]) -> None:
+def _purge_unclaimed_data(app_state, username: str, accounts: tuple[Account, ...]) -> None:
     """Remove everything stored under a username that no account holds.
 
     Raises when any of it cannot be removed.
@@ -494,7 +490,7 @@ def _purge_unclaimed_data(app_state, username: str, other_owners: tuple[str, ...
             logger.warning("Removed %d leftover rows stored under the unused username %s",
                            removed + sum(notes.values()), username)
         failed = _purge_owned_user_data_non_sql(
-            app_state, username, session_pairs, files, other_owners=other_owners,
+            app_state, username, session_pairs, files, accounts=accounts,
         )
     if failed:
         raise RuntimeError(f"Leftover data could not be removed: {', '.join(failed)}")
@@ -511,15 +507,15 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
         token = request.cookies.get(SESSION_COOKIE)
         return auth_manager.get_username_for_token(token)
 
-    def _other_accounts(username: str) -> tuple[str, ...]:
-        names = {*(getattr(auth_manager, "users", {}) or {}), *(getattr(auth_manager, "deleting_users", {}) or {})}
-        return tuple(sorted(names - {username}))
+    def _accounts() -> tuple[Account, ...]:
+        listed = getattr(auth_manager, "accounts", None)
+        return tuple(listed()) if callable(listed) else ()
 
     def _clear_unused_name(app_state, username: str) -> None:
         """Remove data stored under ``username`` unless an account holds it."""
         with auth_manager.account_deletion_guard(username):
             if auth_manager.is_username_available(username):
-                _purge_unclaimed_data(app_state, username, _other_accounts(username))
+                _purge_unclaimed_data(app_state, username, _accounts())
 
     def _create_account(app_state, username: str, password: str, *, is_admin: bool = False) -> bool:
         """Create an account that starts with nothing under its name.
@@ -1046,22 +1042,17 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
         except Exception as e:
             logger.warning("Failed to rename upload owner references %s -> %s: %s", old_username, new_username, e)
 
-        # direct personal RAG uploads live in per-owner directories and the
-        # vector metadata also carries the username used for owner-filtered
-        # search. Keep both in sync with the auth rename.
+        # Library files are in a folder named by the permanent account ID and
+        # stay there. Their passages carry the username that search filters on.
         try:
-            from routes.personal_routes import rename_personal_upload_owner
+            from src.library_folders import library_lock
             personal_docs_manager = getattr(request.app.state, "personal_docs_manager", None)
-            if personal_docs_manager is not None:
-                rag_manager = getattr(personal_docs_manager, "rag_manager", None)
-                rename_personal_upload_owner(
-                    old_username,
-                    new_username,
-                    personal_docs_manager=personal_docs_manager,
-                    rag_manager=rag_manager,
-                )
+            rag_manager = getattr(personal_docs_manager, "rag_manager", None)
+            if rag_manager is not None:
+                with library_lock:
+                    rag_manager.rename_owner(old_username, new_username)
         except Exception as e:
-            logger.warning("Failed to rename personal RAG upload owner references %s -> %s: %s", old_username, new_username, e)
+            logger.warning("Failed to rename the owner of library passages %s -> %s: %s", old_username, new_username, e)
 
         # skills: SKILL.md frontmatter carries owner: <username>; the usage
         # sidecar (_usage.json) keys entries as owner::skill-name. Both must
@@ -1272,7 +1263,7 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
                 if was_deleting:
                     failed_stages = _purge_owned_user_data_non_sql(
                         app_state, norm_name, deleted_session_pairs, files_to_unlink,
-                        other_owners=_other_accounts(norm_name),
+                        accounts=_accounts(),
                     )
                     if failed_stages:
                         _invalidate_api_token_cache()
@@ -1351,7 +1342,7 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
             # retry completes cleanup cleanly.
             failed_stages = _purge_owned_user_data_non_sql(
                         app_state, norm_name, deleted_session_pairs, files_to_unlink,
-                        other_owners=_other_accounts(norm_name),
+                        accounts=_accounts(),
                     )
             if failed_stages:
                 _invalidate_api_token_cache()

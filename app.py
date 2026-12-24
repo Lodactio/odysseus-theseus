@@ -1343,6 +1343,19 @@ async def _lifespan(app):
 app.router.lifespan_context = _lifespan
 
 
+def _settle_library_folders():
+    """Move library uploads to folders named by the permanent account ID."""
+    from src import library_folders
+    from src.chroma_client import get_chroma_client
+
+    try:
+        accounts = auth_manager.accounts()
+        if library_folders.unsettled(accounts):
+            library_folders.settle(get_chroma_client(), accounts, personal_docs_mgr)
+    except Exception as e:
+        logger.warning("Library files wait to be moved to the folders of their accounts: %s", e)
+
+
 async def _startup_event():
     global upload_cleanup_task
     logger.info("Application starting up...")
@@ -1367,6 +1380,9 @@ async def _startup_event():
             raise RuntimeError(
                 f"Concurrent writer deployment detected on {_writer_lock_path}; another process is running. Aborting startup."
             ) from e
+
+    # Before the first request: afterwards accounts can be renamed or removed.
+    await asyncio.to_thread(_settle_library_folders)
 
     webhook_manager.set_loop(asyncio.get_running_loop())
     # Setting up the mail routes can't start the scheduled-mail poller when the

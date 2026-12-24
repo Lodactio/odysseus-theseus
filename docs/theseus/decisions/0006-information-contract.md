@@ -1,10 +1,10 @@
 # 0006: Information contract: identity, versions, representations, eligibility, history and links
 
-- **Status:** Accepted for implementation, 2026-12-24, for steps 1 to 3 of the order of work below. Later steps follow this design but each needs its own go-ahead. The shared types and permanent account IDs exist; no store uses them yet.
+- **Status:** Accepted for implementation, 2026-12-24, for steps 1 to 3 of the order of work below. Later steps follow this design but each needs its own go-ahead. The shared types and permanent account IDs exist. Library upload folders are named by account ID; no store uses the types yet.
 - **Decided by:** the owner adopted the proposal, chose to move memories from `memory.json` into the main database, and then approved it in principle with refinements, which this record includes. The owner also chose permanent account IDs before the memory move.
 - **Sources:** a reading of every store on `dev` on 2026-12-24, with probes of the file library, memory editing and search against Chroma 1.5.9 and the default embedding model. Related research: [#65](https://github.com/Lodactio/odysseus-theseus/issues/65) and [#66](https://github.com/Lodactio/odysseus-theseus/issues/66).
 - **Builds on:** [0004](0004-execution-contract.md) (artifact references, claims, jobs, and the boundary with context assembly).
-- **Code:** `src/information/ref.py`, `representation.py`, `access.py` and `change.py`; tests `tests/test_information_contract.py`. Account IDs: `core/auth.py` (`account_for_username`, `account_for_id`) and `request_account_id` in `src/auth_helpers.py`; tests `tests/test_account_ids.py`.
+- **Code:** `src/information/ref.py`, `representation.py`, `access.py` and `change.py`; tests `tests/test_information_contract.py`. Account IDs: `core/auth.py` (`account_for_username`, `account_for_id`) and `request_account_id` in `src/auth_helpers.py`; tests `tests/test_account_ids.py`. Library folders: `src/library_folders.py`; tests `tests/test_library_folders.py`.
 
 ## Context
 
@@ -126,6 +126,7 @@ Tidying memories also replaces them with nothing to bring back ([#135](https://g
 | --- | --- | --- |
 | 1 | This record and the shared types | The types have tests, and no behavior changes |
 | 2 | Permanent account IDs | A renamed account keeps its ID, a recreated one gets another, and nothing else changes |
+| 2b | Library upload folders named by account ID, before step 3 by the owner's choice | No two accounts share a folder, and a rename moves no file |
 | 3 | Memories in the main database with history; the change log starts; index entries follow decisions 5 and 8 | #135 is a passing test, an edit from any path reaches the index even after a crash, a late job cannot bring back old or deleted text, and a tidied memory can be brought back |
 | 4 | A record with a real ID for each library file; passages belong to a file | After an edit only the new text is found, and deleting one file leaves the others whole |
 | 5 | The shared embedding capability, when a second store needs it | Changing the model rebuilds beside the old index while search keeps working |
