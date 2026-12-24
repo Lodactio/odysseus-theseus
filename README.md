@@ -353,6 +353,9 @@ Everything below is merged on `dev`. Upstream features are unchanged unless list
 - Looking up a person by name finds them when the name holds a comma ("Smith, John"), and looks in the account's real Sent folder, also when it is not called "Sent", as in Gmail. The agent's lookup reads the email history too when sign-in is on, and says so when it could not.
 - When the mail server cannot be reached, the agent and `odysseus-mail read` show a message that was opened before, and say how old the copy is.
 - The agent's mail tools run inside the app instead of in a separate process. What the agent moves, deletes or marks shows in the Email window at the next refresh, and what you change there shows in the agent's next list.
+- Deleting, archiving, moving and flagging mail work the same in the app, for the agent and for the spam filter. After a move or delete the source folder is checked, and a message that is still there is reported as not moved, even when the mail server said it was. When the connection breaks partway, the answer says that the outcome is not known, and nothing is repeated.
+- Deleting creates a Trash folder when the account has none, also for the agent.
+- Unsubscribing and reminder cleanup move mail to Trash and leave it in place when that fails. They no longer delete the original instead.
 - Permanently deleting a message, in the app or through the agent, removes only that message, not others marked deleted in the same folder. The same holds for moves on servers without IMAP MOVE and for draft and reminder cleanup. A server that cannot delete by message (no UIDPLUS) reports an error instead.
 
 **Email: threaded conversation list**

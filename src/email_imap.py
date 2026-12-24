@@ -564,13 +564,6 @@ class ImapSession(IMAPClient):
                 raise
             return False
 
-    def copy_and_delete(self, uids, folder: str) -> bool:
-        """The portable move: COPY, then :meth:`delete_uids`. False, before
-        anything is copied, when the server cannot expunge by UID."""
-        if not self.can_expunge_uids():
-            return False
-        return self.try_copy(uids, folder) and self.delete_uids(uids)
-
     def can_expunge_uids(self) -> bool:
         """Whether the server offers ``UID EXPUNGE`` (UIDPLUS, RFC 4315)."""
         try:
@@ -586,30 +579,30 @@ class ImapSession(IMAPClient):
         A plain EXPUNGE would also remove every other message flagged
         \\Deleted, such as one another mail client marked, so it is never
         used (#79). False when the server lacks UIDPLUS (nothing is changed)
-        or refuses a step; a \\Deleted flag set here is then taken back, so a
-        later EXPUNGE by another client does not remove the message."""
+        or refuses a step, or a message is still there afterwards; a \\Deleted
+        flag set here is then taken back, so a later EXPUNGE by another client
+        does not remove the message."""
         uids = _uid_list(uids)
         if not uids or not self.can_expunge_uids():
             return False
         before = self.flags_for(uids)
         if before is None or self.try_store(uids, ["\\Deleted"], add=True) is None:
             return False
+        refused = False
         try:
             self.uid_expunge(uids)
-            return True
         except IMAPClientError as exc:
             if isinstance(exc, imaplib.IMAP4.abort):
                 raise
+            refused = True
         ours = [
             uid for uid, flags in before.items()
             if "\\deleted" not in {_text(flag).lower() for flag in flags}
         ]
-        if ours:
-            self.try_store(ours, ["\\Deleted"], add=False)
-        return False
-
-    def move_or_copy(self, uids, folder: str) -> bool:
-        return self.try_move(uids, folder) or self.copy_and_delete(uids, folder)
+        kept = ours if refused else list(self.flags_for(ours) or ())
+        if kept:
+            self.try_store(kept, ["\\Deleted"], add=False)
+        return not refused and not kept
 
     def append_message(self, folder: str, message: bytes, flags=("\\Seen",)) -> str | None:
         """APPEND; returns the new UID when the server reports APPENDUID."""

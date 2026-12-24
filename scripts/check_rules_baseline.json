@@ -26,10 +26,10 @@
       "static/js/emailLibrary/unsubscribe.js": 1
     },
     "mail_direct_access": {
-      "mcp_servers/email_server.py": 9,
-      "routes/email/email_helpers.py": 4,
+      "mcp_servers/email_server.py": 5,
+      "routes/email/email_helpers.py": 3,
       "routes/email/email_pollers.py": 6,
-      "routes/email/email_routes.py": 24,
+      "routes/email/email_routes.py": 11,
       "scripts/demo_email/seed_demo_emails.py": 1,
       "scripts/odysseus-mail": 1,
       "src/builtin_actions.py": 5,

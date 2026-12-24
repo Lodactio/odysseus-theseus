@@ -120,6 +120,8 @@ def ensure(connection, role: str) -> str:
     name = configured(role)
     try:
         connection.create_folder(name)
+    except (imaplib.IMAP4.abort, OSError):
+        raise
     except Exception:
         pass  # Moving a message there reports the failure.
     return name

@@ -326,15 +326,6 @@ def _detect_sent_folder(conn):
     return _mail.match_folder(_folders(conn), "", "sent") or "Sent"
 
 
-_resolve_folder = _mail.resolve_folder
-
-
-def _folder_role_from_name(name: str) -> str:
-    """The Trash, Junk, Archive or Sent role a folder name stands for, or ""."""
-    role = _mail.folder_role_from_name(name)
-    return role if role in {"trash", "junk", "archive", "sent"} else ""
-
-
 def _decode_header(raw):
     """Decode MIME encoded header."""
     if not raw:
@@ -687,7 +678,11 @@ def _unsubscribe_email(uid, folder="INBOX", account=None, method_index=0, allow_
     if not result.get("pending"):
         # Do not leave a successfully handled newsletter in the scan source
         # folder. Pending confirmation drafts are intentionally left alone.
-        deleted = bool(_delete_email(uid, folder=folder, account=account))
+        try:
+            deleted = bool(_mail.delete_now(agent_caller(_current_owner(), "unsubscribe_email"), [_ref(uid)], folder,
+                                            _account_id(account)).done)
+        except ExecutionError as exc:
+            logger.warning("email MCP: an unsubscribed message was not moved to Trash: %s", exc)
     return {
         "success": True,
         "method": method,
@@ -1335,15 +1330,6 @@ def _fixture_update_email(uid=None, source_folder="INBOX", account=None, **updat
 def _account_id(account: str | None) -> str | None:
     """The id of the account that ``account`` means, or of the default."""
     return _load_config(account).get("account_id")
-
-
-def _note_change(note, account: str | None, folder: str, uids, *change) -> None:
-    """Tell the mail server what was changed. The change is already made, so
-    a failure here is logged and not raised."""
-    try:
-        note(_current_owner(), _account_id(account), folder, uids, *change)
-    except Exception as exc:
-        logger.warning("email MCP: saved mail rows not updated (%s)", type(exc).__name__)
 
 
 def _search_date_bounds(date_from=None, date_to=None):
@@ -2249,163 +2235,108 @@ def _send_reply(uid, folder: str, account: str | None, **fields) -> dict:
         result = _send_email(**fields, account=account)
         if "error" not in result:
             try:
-                _set_flag(uid, folder, "\\Answered", account=account)
+                marked = _mail.set_flag_now(agent_caller(_current_owner(), "reply_to_email"), [_ref(uid)],
+                                            contract.ANSWERED, True, folder, _account_id(account)).done
+                problem = "" if marked else "not changed"
             except Exception as exc:
-                logger.warning("email MCP: the original was not marked as answered (%s)", type(exc).__name__)
+                problem = type(exc).__name__
+            if problem:
+                logger.warning("email MCP: the original was not marked as answered (%s)", problem)
         return result
     finally:
         _mail.forget_lists()
 
 
-def _delete_selected(conn, uids) -> bool:
-    """Permanently remove ``uids``, and only those, from the selected folder."""
-    if not conn.can_expunge_uids():
-        raise RuntimeError(
-            "this mail server cannot permanently delete chosen messages only (no UIDPLUS support), "
-            "and doing it anyway would erase other messages marked deleted. Nothing was deleted; "
-            "move the messages to Trash instead."
-        )
-    return conn.delete_uids(uids)
+# What the tools can do to messages: the change to the local test mailbox, the
+# words for it, and the flag when it is one.
+_CHANGES = {
+    "mark_read": ({"read": True}, "marked read", (contract.SEEN, True)),
+    "mark_unread": ({"read": False}, "marked unread", (contract.SEEN, False)),
+    "favorite": ({"favorite": True}, "marked as favorite", (contract.FLAGGED, True)),
+    "unfavorite": ({"favorite": False}, "marked as not favorite", (contract.FLAGGED, False)),
+    "mark_done": ({"answered": True, "done": True}, "marked as done", (contract.ANSWERED, True)),
+    "mark_undone": ({"answered": False, "done": False}, "marked as undone", (contract.ANSWERED, False)),
+    "archive": ({"folder": "Archive"}, "archived", None),
+    "unarchive": ({"folder": "INBOX"}, "moved to the inbox", None),
+    "junk": ({"folder": "Junk"}, "moved to Junk", None),
+    "delete": ({"folder": "Trash"}, "moved to Trash", None),
+    "delete_permanently": ({"deleted": True}, "permanently deleted", None),
+}
 
 
-def _set_flag(uid, folder, flag, add=True, account=None):
-    """Add or remove an IMAP flag (e.g. \\Seen, \\Answered, \\Deleted)."""
-    if _fixture_email_enabled():
-        if _fixture_email_action_target(uid=uid, folder=folder, account=account) is None:
-            return False
-        if flag == "\\Seen":
-            return _fixture_update_email(uid=uid, source_folder=folder, account=account, read=bool(add))
-        if flag == "\\Answered":
-            return _fixture_update_email(uid=uid, source_folder=folder, account=account, answered=bool(add), done=bool(add))
-        if flag == "\\Flagged":
-            return _fixture_update_email(uid=uid, source_folder=folder, account=account, favorite=bool(add))
-        if flag == "\\Deleted" and add:
-            return _fixture_update_email(uid=uid, source_folder=folder, account=account, folder="Trash")
-        return True
-    if add and flag == "\\Deleted":
-        return _bulk_set_flag([uid], folder, flag, account=account) > 0
-    conn = _imap_connect(account)
+async def _change_mail(caller: Caller, action: str, uids, folder: str, account: str | None) -> contract.ChangeResult:
+    """Make one of ``_CHANGES`` to messages."""
+    uids = [str(uid).strip() for uid in uids]
+    fixture = await run_mail(_change_fixture_mail, action, uids, folder, account)
+    if fixture is not None:
+        return fixture
+    refs, account_id = contract.refs(uids), await run_mail(_account_id, account)
+    flag = _CHANGES[action][-1]
+    if flag:
+        return await _mail.set_flag(caller, refs, *flag, folder, account_id)
+    if action == "archive":
+        return await _mail.archive_messages(caller, refs, folder, account_id)
+    if action in ("junk", "unarchive"):
+        return await _mail.move_messages(caller, refs, "Junk" if action == "junk" else "INBOX", folder, account_id)
+    return await _mail.delete_messages(caller, refs, folder, account_id, permanent=action == "delete_permanently")
+
+
+def _change_fixture_mail(action: str, uids, folder: str, account: str | None) -> contract.ChangeResult | None:
+    if not _fixture_email_enabled():
+        return None
+    done = [uid for uid in uids if _fixture_update_email(
+        uid=uid, source_folder=folder, account=account, **_CHANGES[action][0])]
+    return contract.ChangeResult(folder, tuple(done), tuple(
+        contract.UnchangedMessage(uid, "invalid_request", "Email not found", contract.MESSAGE_NOT_FOUND)
+        for uid in uids if uid not in done))
+
+
+async def _change_one(caller: Caller, action: str, uid, folder: str, account: str | None, done: str, failed: str) -> str:
+    """Change one message and say what became of it."""
     try:
-        conn.select(folder)
-        changed = bool(conn.try_store([uid], [flag], add=add))
-    except Exception:
-        return False
-    finally:
-        try: conn.logout()
-        except Exception: pass
-    if changed:
-        _note_change(_mail.note_flag, account, folder, [uid], flag, add)
-    return changed
+        result = await _change_mail(caller, action, [uid], folder, account)
+    except ExecutionError as exc:
+        return f"{failed}: {exc.message}"
+    if result.done:
+        return done
+    if result.unknown:
+        return f"Not known whether UID {uid} was {_CHANGES[action][1]}. {result.unknown[0].message}"
+    if result.missing:
+        return f"{failed}: Email not found in {folder}. UIDs are folder-specific."
+    return f"{failed}: {result.failed[0].message}"
 
 
-def _bulk_set_flag(uids, folder, flag, add=True, account=None):
-    """Add/remove an IMAP flag on MANY messages in one connection.
-    `uids` is a list; we issue a single STORE over the comma-joined set
-    (IMAP supports message-set syntax). Returns count attempted."""
-    if not uids:
-        return 0
-    if _fixture_email_enabled():
-        changed = 0
-        for uid in uids:
-            if flag == "\\Seen":
-                if _fixture_update_email(uid=uid, source_folder=folder, account=account, read=bool(add)):
-                    changed += 1
-            elif flag == "\\Answered":
-                if _fixture_update_email(uid=uid, source_folder=folder, account=account, answered=bool(add), done=bool(add)):
-                    changed += 1
-            elif flag == "\\Flagged":
-                if _fixture_update_email(uid=uid, source_folder=folder, account=account, favorite=bool(add)):
-                    changed += 1
-            elif add and flag == "\\Deleted":
-                if _fixture_update_email(uid=uid, source_folder=folder, account=account, deleted=True):
-                    changed += 1
-        return changed
-    conn = _imap_connect(account)
+async def _change_many(caller: Caller, action: str, uids, folder: str, account: str | None) -> str:
+    """Change messages and say how many were changed, and which were not."""
+    verb = _CHANGES[action][1]
+    uids = list(dict.fromkeys(str(uid).strip() for uid in uids))
     try:
-        if conn.try_select(folder) is None:
-            return 0
-        try:
-            touched = conn.existing_uids(uids)
-        except Exception:
-            return 0
-        if not touched:
-            return 0
-        if add and flag == "\\Deleted":
-            if not _delete_selected(conn, sorted(touched)):
-                return 0
-        elif conn.try_store(uids, [flag], add=add) is None:
-            return 0
-    finally:
-        try: conn.logout()
-        except Exception: pass
-    if add and flag == "\\Deleted":
-        _note_change(_mail.note_removed, account, folder, touched)
+        result = await _change_mail(caller, action, uids, folder, account)
+    except ExecutionError as exc:
+        return f"Error: 0 of {len(uids)} email(s) {verb}. {exc.message}"
+    refused = [item for item in result.failed if item.uid not in result.missing]
+    lines = []
+    if result.done:
+        part = "" if len(result.done) == len(uids) else f" ({len(result.done)} of {len(uids)} requested UIDs)"
+        lines.append(f"Done — {len(result.done)} email(s) {verb}{part}.")
+    elif not refused and not result.unknown:
+        return f"No matching UIDs found in {folder}; 0 of {len(uids)} email(s) {verb}."
     else:
-        _note_change(_mail.note_flag, account, folder, touched, flag, add)
-    return len(touched)
+        lines.append(f"Error: 0 of {len(uids)} email(s) {verb} for certain.")
+    if result.unknown:
+        lines.append(f"Not known for UIDs {_some_uids(item.uid for item in result.unknown)}: "
+                     f"{result.unknown[0].message}")
+    if refused:
+        lines.append(f"Not {verb}: UIDs {_some_uids(item.uid for item in refused)}. {refused[0].message}.")
+    if result.missing:
+        lines.append(f"Not found in {folder}: UIDs {_some_uids(result.missing)}.")
+    return "\n".join(lines)
 
 
-def _bulk_move(uids, source_folder, dest_folder, account=None, role: str = ""):
-    """Move MANY messages between folders in one connection."""
-    if not uids:
-        return 0
-    if _fixture_email_enabled():
-        changed = 0
-        fixture_dest = dest_folder
-        if role == "junk":
-            fixture_dest = "Junk"
-        elif role == "archive":
-            fixture_dest = "Archive"
-        elif role == "trash":
-            fixture_dest = "Trash"
-        for uid in uids:
-            if _fixture_update_email(
-                uid=uid,
-                source_folder=source_folder,
-                account=account,
-                folder=fixture_dest,
-            ):
-                changed += 1
-        return changed
-    conn = _imap_connect(account)
-    moved = 0
-    try:
-        if conn.try_select(source_folder) is None:
-            return 0
-        dest_folder = _resolve_folder(conn, dest_folder, role or _folder_role_from_name(dest_folder))
-        try:
-            existing_uids = conn.existing_uids(uids)
-        except Exception:
-            return 0
-        if not existing_uids:
-            return 0
-        if not conn.move_or_copy(uids, dest_folder):
-            return 0
-
-        # Some IMAP servers return OK for a multi-UID MOVE without applying it.
-        # Verify the source folder and retry only the remaining UIDs one by one.
-        conn.select(source_folder)
-        remaining_uids = conn.existing_uids(uids) or set()
-        for uid in sorted(remaining_uids):
-            conn.try_move([uid], dest_folder)
-
-        # An individual MOVE can also return OK without changing the source.
-        # Verify again before using the portable COPY + delete fallback, which
-        # needs a server that can expunge just the copied messages.
-        conn.select(source_folder)
-        remaining_uids = conn.existing_uids(uids) or set()
-        if remaining_uids and conn.can_expunge_uids():
-            copied = [uid for uid in sorted(remaining_uids) if conn.try_copy([uid], dest_folder)]
-            conn.delete_uids(copied)
-
-        conn.select(source_folder)
-        moved_uids = {str(uid) for uid in existing_uids - (conn.existing_uids(uids) or set())}
-        moved = len(moved_uids)
-        _note_change(_mail.note_removed, account, source_folder, moved_uids)
-    finally:
-        try: conn.logout()
-        except Exception: pass
-    return moved
+def _some_uids(uids) -> str:
+    uids = list(uids)
+    more = len(uids) - _MOVED_UIDS_SHOWN
+    return ", ".join(uids[:_MOVED_UIDS_SHOWN]) + (f" and {more} more" if more > 0 else "")
 
 
 def _search_uids(folder="INBOX", criteria="UNSEEN", account=None):
@@ -2431,52 +2362,6 @@ def _search_uids(folder="INBOX", criteria="UNSEEN", account=None):
     finally:
         try: conn.logout()
         except Exception: pass
-
-
-def _move_message(uid, source_folder, dest_folder, account=None, role: str = ""):
-    """Move a message between folders. Tries IMAP MOVE, falls back to copy+delete."""
-    conn = _imap_connect(account)
-    try:
-        if conn.try_select(source_folder) is None:
-            return False
-        dest_folder = _resolve_folder(conn, dest_folder, role or _folder_role_from_name(dest_folder))
-        try:
-            if not conn.existing_uids([uid]):
-                return False
-        except Exception:
-            return False
-        moved = conn.move_or_copy([uid], dest_folder)
-    finally:
-        try: conn.logout()
-        except Exception: pass
-    if moved:
-        _note_change(_mail.note_removed, account, source_folder, [uid])
-    return moved
-
-
-def _delete_email(uid, folder="INBOX", permanent=False, account=None):
-    """Delete an email. By default moves to Trash; permanent=True expunges."""
-    if _fixture_email_action_target(uid=uid, folder=folder, account=account) is not None:
-        if permanent:
-            return _fixture_update_email(uid=uid, source_folder=folder, account=account, deleted=True)
-        return _fixture_update_email(uid=uid, source_folder=folder, account=account, folder="Trash")
-    if permanent:
-        return _set_flag(uid, folder, "\\Deleted", add=True, account=account)
-    return _move_message(uid, folder, _mail.configured_folder("trash"), account=account, role="trash")
-
-
-def _archive_email(uid, folder="INBOX", account=None):
-    """Move an email to the archive folder."""
-    if _fixture_email_action_target(uid=uid, folder=folder, account=account) is not None:
-        return _fixture_update_email(uid=uid, source_folder=folder, account=account, folder="Archive")
-    return _move_message(uid, folder, _mail.configured_folder("archive"), account=account, role="archive")
-
-
-def _unarchive_email(uid, folder="Archive", account=None):
-    """Move an archived email back to the inbox."""
-    if _fixture_email_action_target(uid=uid, folder=folder, account=account) is not None:
-        return _fixture_update_email(uid=uid, source_folder=folder, account=account, folder="INBOX")
-    return _move_message(uid, folder, "INBOX", account=account, role="inbox")
 
 
 def _block_sender(sender=None, uids=None, folder="INBOX", account=None, reason="", move_existing=True) -> dict:
@@ -2515,6 +2400,7 @@ def _block_sender(sender=None, uids=None, folder="INBOX", account=None, reason="
 
     moved = 0
     moved_uids: list[str] = []
+    not_moved = ""
     if move_existing:
         if _fixture_email_enabled():
             path = _fixture_email_file()
@@ -2547,8 +2433,6 @@ def _block_sender(sender=None, uids=None, folder="INBOX", account=None, reason="
             if changed:
                 path.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
         else:
-            cfg = _load_config(account)
-            junk_folder = cfg.get("junk_folder") or "Junk"
             candidate_uids = list(selected_uids)
             if not candidate_uids:
                 for addr in senders:
@@ -2564,8 +2448,16 @@ def _block_sender(sender=None, uids=None, folder="INBOX", account=None, reason="
             seen = set()
             candidate_uids = [uid for uid in candidate_uids if not (uid in seen or seen.add(uid))]
             if candidate_uids:
-                moved = _bulk_move(candidate_uids, folder, junk_folder, account=account, role="junk")
-                moved_uids = candidate_uids[:moved]
+                try:
+                    result = _mail.move_now(agent_caller(_current_owner(), "block_sender"),
+                                            contract.refs(candidate_uids), "Junk", folder, _account_id(account))
+                    moved_uids, kept = list(result.done), result.failed + result.unknown
+                    problem = kept[0].message if kept else ""
+                except ExecutionError as exc:
+                    problem = exc.message
+                if problem:
+                    not_moved = f"{len(candidate_uids) - len(moved_uids)} message(s) were not moved to Junk: {problem}"
+                moved = len(moved_uids)
 
     return {
         "success": not errors,
@@ -2574,6 +2466,7 @@ def _block_sender(sender=None, uids=None, folder="INBOX", account=None, reason="
         "errors": errors,
         "moved_to_junk": moved,
         "moved_uids": moved_uids,
+        "not_moved": not_moved,
     }
 
 
@@ -3091,11 +2984,9 @@ async def list_tools() -> list[Tool]:
     ]
 
 
-# Tools that change a mailbox or send mail.
-_CHANGING_TOOLS = frozenset({
-    "unsubscribe_email", "send_email", "archive_email", "delete_email",
-    "mark_email_read", "manage_email_state", "bulk_email", "block_sender",
-})
+# Tools that send mail or do so as part of their work. Those that only change
+# messages leave the lists to the mail server.
+_CHANGING_TOOLS = frozenset({"unsubscribe_email", "send_email", "block_sender"})
 
 
 async def _read_tool(caller: Caller, arguments: dict) -> list[TextContent]:
@@ -3270,11 +3161,99 @@ async def _ai_draft_tool(caller: Caller, arguments: dict) -> list[TextContent]:
     )]
 
 
+def _text(answer: str) -> list[TextContent]:
+    return [TextContent(type="text", text=answer)]
+
+
+async def _archive_tool(caller: Caller, arguments: dict) -> list[TextContent]:
+    uid = arguments.get("uid")
+    if not uid:
+        return _text("Error: uid is required")
+    return _text(await _change_one(caller, "archive", uid, arguments.get("folder", "INBOX"), arguments.get("account"),
+                                   f"Archived UID {uid}", f"Failed to archive UID {uid}"))
+
+
+async def _delete_tool(caller: Caller, arguments: dict) -> list[TextContent]:
+    uid = arguments.get("uid")
+    if not uid:
+        return _text("Error: uid is required")
+    action = "delete_permanently" if arguments.get("permanent", False) else "delete"
+    return _text(await _change_one(caller, action, uid, arguments.get("folder", "INBOX"), arguments.get("account"),
+                                   f"Deleted UID {uid}", f"Failed to delete UID {uid}"))
+
+
+async def _mark_read_tool(caller: Caller, arguments: dict) -> list[TextContent]:
+    uid = arguments.get("uid")
+    if not uid:
+        return _text("Error: uid is required")
+    state = "read" if arguments.get("read", True) else "unread"
+    return _text(await _change_one(caller, f"mark_{state}", uid, arguments.get("folder", "INBOX"),
+                                   arguments.get("account"), f"Marked UID {uid} as {state}",
+                                   f"Failed to mark UID {uid} as {state}"))
+
+
+# How manage_email_state names each change.
+_STATE_WORDS = {
+    "favorite": "favorite", "unfavorite": "not favorite", "mark_read": "read", "mark_unread": "unread",
+    "mark_done": "done", "mark_undone": "undone",
+}
+
+
+async def _state_tool(caller: Caller, arguments: dict) -> list[TextContent]:
+    action, uid = str(arguments.get("action") or "").strip(), arguments.get("uid")
+    account = arguments.get("account")
+    if action == "list_blocked":
+        return _text(_blocked_senders_text(await run_mail(_list_blocked_senders, account=account)))
+    if action == "unblock_sender":
+        result = await run_mail(_unblock_sender, sender=arguments.get("sender", ""), account=account)
+        if not result.get("success"):
+            return _text(f"Unblock sender failed: {result.get('error', 'unknown error')}")
+        return _text(f"Unblocked sender {result.get('sender')} ({result.get('removed', 1)} rule(s) removed).")
+    if not uid:
+        return _text(f"Error: uid is required for {action}")
+    folder = arguments.get("folder") or ("Archive" if action == "unarchive" else "INBOX")
+    if action == "unarchive":
+        done, failed = f"Unarchived UID {uid}", f"Failed to unarchive UID {uid}"
+    elif action in _STATE_WORDS:
+        done, failed = (f"{word} UID {uid} as {_STATE_WORDS[action]}" for word in ("Marked", "Failed to mark"))
+    else:
+        return _text(f"Unknown email state action: {action!r}")
+    return _text(await _change_one(caller, action, uid, folder, account, done, failed))
+
+
+def _blocked_senders_text(result: dict) -> str:
+    entries = result.get("blocked_senders") or []
+    if not entries:
+        return "No blocked email senders."
+    lines = [f"Blocked email senders ({len(entries)}):"]
+    for i, entry in enumerate(entries, 1):
+        details = [f"{label}: {entry[key]}" for label, key in (
+            ("account", "account"), ("reason", "reason"), ("blocked", "created_at")) if entry.get(key)]
+        line = f"{i}. {entry.get('sender') or '(unknown sender)'}"
+        lines.append(line + (" — " + "; ".join(details) if details else ""))
+    return "\n".join(lines)
+
+
+async def _bulk_tool(caller: Caller, arguments: dict) -> list[TextContent]:
+    action, folder = arguments.get("action", ""), arguments.get("folder", "INBOX")
+    account, uids = arguments.get("account"), arguments.get("uids") or []
+    if arguments.get("all_unread", False):
+        uids = await _for_mailbox(account, _search_uids, folder, "UNSEEN", account=account)
+    if not uids:
+        return _text("No messages selected (pass uids or all_unread=true).")
+    if action not in ("mark_read", "mark_unread", "archive", "junk", "delete"):
+        return _text(f"Unknown bulk action: {action!r}. Use mark_read/mark_unread/archive/delete/junk.")
+    if action == "delete" and arguments.get("permanent", False):
+        action = "delete_permanently"
+    return _text(await _change_many(caller, action, uids, folder, account))
+
+
 # Tools that ask the mail interface, which does the waiting itself.
 _ASKING_TOOLS = {
     "list_emails": _list_tool, "search_emails": _search_tool, "read_email": _read_tool,
     "download_attachment": _download_tool, "reply_to_email": _reply_tool, "draft_email_reply": _draft_reply_tool,
-    "ai_draft_email_reply": _ai_draft_tool,
+    "ai_draft_email_reply": _ai_draft_tool, "archive_email": _archive_tool, "delete_email": _delete_tool,
+    "mark_email_read": _mark_read_tool, "manage_email_state": _state_tool, "bulk_email": _bulk_tool,
 }
 
 
@@ -3469,138 +3448,6 @@ def _run_tool(name: str, arguments: dict) -> list[TextContent]:
                 ),
             )]
 
-        elif name == "archive_email":
-            uid = arguments.get("uid")
-            if not uid:
-                return [TextContent(type="text", text="Error: uid is required")]
-            ok = _archive_email(uid, arguments.get("folder", "INBOX"), account=acct)
-            return [TextContent(type="text", text=f"{'Archived' if ok else 'Failed to archive'} UID {uid}")]
-
-        elif name == "delete_email":
-            uid = arguments.get("uid")
-            if not uid:
-                return [TextContent(type="text", text="Error: uid is required")]
-            ok = _delete_email(
-                uid,
-                arguments.get("folder", "INBOX"),
-                permanent=bool(arguments.get("permanent", False)),
-                account=acct,
-            )
-            return [TextContent(type="text", text=f"{'Deleted' if ok else 'Failed to delete'} UID {uid}")]
-
-        elif name == "mark_email_read":
-            uid = arguments.get("uid")
-            if not uid:
-                return [TextContent(type="text", text="Error: uid is required")]
-            read = bool(arguments.get("read", True))
-            ok = _set_flag(uid, arguments.get("folder", "INBOX"), "\\Seen", add=read, account=acct)
-            state = "read" if read else "unread"
-            return [TextContent(type="text", text=f"{'Marked' if ok else 'Failed to mark'} UID {uid} as {state}")]
-
-        elif name == "manage_email_state":
-            action = str(arguments.get("action") or "").strip()
-            folder = arguments.get("folder") or ("Archive" if action == "unarchive" else "INBOX")
-            uid = arguments.get("uid")
-            if action == "list_blocked":
-                result = _list_blocked_senders(account=acct)
-                entries = result.get("blocked_senders") or []
-                if not entries:
-                    return [TextContent(type="text", text="No blocked email senders.")]
-                lines = [f"Blocked email senders ({len(entries)}):"]
-                for i, entry in enumerate(entries, 1):
-                    line = f"{i}. {entry.get('sender') or '(unknown sender)'}"
-                    details = []
-                    if entry.get("account"):
-                        details.append(f"account: {entry['account']}")
-                    if entry.get("reason"):
-                        details.append(f"reason: {entry['reason']}")
-                    if entry.get("created_at"):
-                        details.append(f"blocked: {entry['created_at']}")
-                    if details:
-                        line += " — " + "; ".join(details)
-                    lines.append(line)
-                return [TextContent(type="text", text="\n".join(lines))]
-            if action == "unblock_sender":
-                result = _unblock_sender(sender=arguments.get("sender", ""), account=acct)
-                if not result.get("success"):
-                    return [TextContent(type="text", text=f"Unblock sender failed: {result.get('error', 'unknown error')}")]
-                return [TextContent(type="text", text=f"Unblocked sender {result.get('sender')} ({result.get('removed', 1)} rule(s) removed).")]
-            if not uid:
-                return [TextContent(type="text", text=f"Error: uid is required for {action}")]
-            if action == "favorite":
-                ok = _set_flag(uid, folder, "\\Flagged", add=True, account=acct)
-                return [TextContent(type="text", text=f"{'Marked' if ok else 'Failed to mark'} UID {uid} as favorite")]
-            if action == "unfavorite":
-                ok = _set_flag(uid, folder, "\\Flagged", add=False, account=acct)
-                return [TextContent(type="text", text=f"{'Marked' if ok else 'Failed to mark'} UID {uid} as not favorite")]
-            if action == "mark_read":
-                ok = _set_flag(uid, folder, "\\Seen", add=True, account=acct)
-                return [TextContent(type="text", text=f"{'Marked' if ok else 'Failed to mark'} UID {uid} as read")]
-            if action == "mark_unread":
-                ok = _set_flag(uid, folder, "\\Seen", add=False, account=acct)
-                return [TextContent(type="text", text=f"{'Marked' if ok else 'Failed to mark'} UID {uid} as unread")]
-            if action == "mark_done":
-                ok = _set_flag(uid, folder, "\\Answered", add=True, account=acct)
-                return [TextContent(type="text", text=f"{'Marked' if ok else 'Failed to mark'} UID {uid} as done")]
-            if action == "mark_undone":
-                ok = _set_flag(uid, folder, "\\Answered", add=False, account=acct)
-                return [TextContent(type="text", text=f"{'Marked' if ok else 'Failed to mark'} UID {uid} as undone")]
-            if action == "unarchive":
-                ok = _unarchive_email(uid, folder, account=acct)
-                return [TextContent(type="text", text=f"{'Unarchived' if ok else 'Failed to unarchive'} UID {uid}")]
-            return [TextContent(type="text", text=f"Unknown email state action: {action!r}")]
-
-        elif name == "bulk_email":
-            action = arguments.get("action", "")
-            folder = arguments.get("folder", "INBOX")
-            all_unread = bool(arguments.get("all_unread", False))
-            uids = arguments.get("uids") or []
-            if all_unread:
-                uids = _search_uids(folder, "UNSEEN", account=acct)
-            if not uids:
-                return [TextContent(type="text", text="No messages selected (pass uids or all_unread=true).")]
-            requested_n = len(uids)
-            changed_n = 0
-            try:
-                if action == "mark_read":
-                    changed_n = _bulk_set_flag(uids, folder, "\\Seen", add=True, account=acct)
-                    verb = "marked read"
-                elif action == "mark_unread":
-                    changed_n = _bulk_set_flag(uids, folder, "\\Seen", add=False, account=acct)
-                    verb = "marked unread"
-                elif action == "archive":
-                    changed_n = _bulk_move(uids, folder, _mail.configured_folder("archive"), account=acct, role="archive")
-                    verb = "archived"
-                elif action == "junk":
-                    cfg = _load_config(acct)
-                    junk_folder = cfg.get("junk_folder") or "Junk"
-                    changed_n = _bulk_move(uids, folder, junk_folder, account=acct, role="junk")
-                    verb = "moved to Junk"
-                elif action == "delete":
-                    permanent = bool(arguments.get("permanent", False))
-                    if permanent:
-                        changed_n = _bulk_set_flag(uids, folder, "\\Deleted", add=True, account=acct)
-                        verb = "permanently deleted"
-                    else:
-                        changed_n = _bulk_move(uids, folder, _mail.configured_folder("trash"), account=acct, role="trash")
-                        verb = "moved to Trash"
-                else:
-                    return [TextContent(type="text", text=f"Unknown bulk action: {action!r}. Use mark_read/mark_unread/archive/delete/junk.")]
-            except Exception as e:
-                return [TextContent(type="text", text=f"Bulk {action} failed, possibly after partial work: {e}")]
-            if changed_n <= 0:
-                return [TextContent(type="text", text=f"No matching UIDs found in {folder}; 0 of {requested_n} email(s) {verb}.")]
-            if requested_n and changed_n == 0:
-                return [TextContent(
-                    type="text",
-                    text=(
-                        f"Error: no requested emails were {verb}. "
-                        f"The {requested_n} UIDs may be stale, in another folder, or the mail server rejected the change."
-                    ),
-                )]
-            suffix = "" if changed_n == requested_n else f" ({changed_n} of {requested_n} requested UIDs matched)"
-            return [TextContent(type="text", text=f"Done — {changed_n} email(s) {verb}{suffix}.")]
-
         elif name == "block_sender":
             result = _block_sender(
                 sender=arguments.get("sender"),
@@ -3620,6 +3467,8 @@ def _run_tool(name: str, arguments: dict) -> list[TextContent]:
             lines.append(f"Moved {result.get('moved_to_junk', 0)} current message(s) to Junk.")
             if result.get("moved_uids"):
                 lines.append("Moved UIDs: " + ", ".join(result["moved_uids"][:_MOVED_UIDS_SHOWN]))
+            if result.get("not_moved"):
+                lines.append(result["not_moved"])
             lines.append("Future matching fixture mail will appear in Junk; real IMAP routing depends on provider-side filters or Odysseus polling.")
             return [TextContent(type="text", text="\n".join(lines))]
 
