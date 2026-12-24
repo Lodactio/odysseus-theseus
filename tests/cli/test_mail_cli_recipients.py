@@ -1,6 +1,8 @@
 import sys
 from types import ModuleType
 
+import pytest
+
 from tests.helpers.cli_loader import load_script
 from tests.helpers.db_stubs import make_core_db_stub
 
@@ -37,6 +39,23 @@ def test_recipient_list_trims_to_cc_and_bcc(monkeypatch):
         "b@example.com",
         "c@example.com",
     ]
+
+
+def test_recipient_list_keeps_a_quoted_name_with_a_comma_whole(monkeypatch):
+    cli = _load_mail_cli(monkeypatch)
+
+    assert cli._recipient_list('"Smith, John" <john@corp.example>, b@example.com') == [
+        "john@corp.example",
+        "b@example.com",
+    ]
+
+
+def test_recipient_list_reports_an_unreadable_address(monkeypatch, capsys):
+    cli = _load_mail_cli(monkeypatch)
+
+    with pytest.raises(SystemExit):
+        cli._recipient_list("a@example.com; b@example.com")
+    assert "No valid email address" in capsys.readouterr().err
 
 
 def test_recipient_list_rejects_empty_envelope(monkeypatch):

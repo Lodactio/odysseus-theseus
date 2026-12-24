@@ -240,6 +240,23 @@ def address_pairs(*fields: str) -> list[tuple[str, str]]:
     return [(name, addr) for name, addr in email.utils.getaddresses(raw) if addr]
 
 
+def envelope_recipients(*fields: str) -> list[str]:
+    """Bare SMTP envelope addresses from To/Cc/Bcc strings, so a quoted
+    ``"Smith, John" <john@corp.example>`` is one recipient. Stray commas
+    around a field are ignored. Raises ``ValueError`` for a field that names
+    no readable address, rather than sending to only some of the recipients."""
+    out: list[str] = []
+    for value in fields:
+        text = clean_header_value(value).strip(", \t")
+        if not text:
+            continue
+        found = [addr for _name, addr in address_pairs(text)]
+        if not found:
+            raise ValueError(f"No valid email address in recipients: {text}")
+        out.extend(found)
+    return out
+
+
 def address_header_value(value: str):
     """A To/Cc/Bcc string as ``Address`` objects, so a non-ASCII display name
     is encoded on its own and the address stays readable to servers. Input

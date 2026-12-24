@@ -76,6 +76,7 @@ try:
         _scheduled_poll_once, _run_auto_summarize_once,
     )
     from core.database import SessionLocal, EmailAccount
+    from src.email_mime import envelope_recipients
     # Re-apply: some submodules call basicConfig during their own
     # import, which raises root level back to INFO. Quench again.
     quiet_logs()
@@ -110,7 +111,10 @@ def _q(name: str) -> str:
 def _split_recipients(value: str) -> list[str]:
     if not isinstance(value, str):
         return []
-    return [r.strip() for r in (value or "").split(",") if r.strip()]
+    try:
+        return envelope_recipients(value)
+    except ValueError as exc:
+        fail(str(exc))
 
 
 def _recipient_list(to: str, cc: str = "", bcc: str = "") -> list[str]:
