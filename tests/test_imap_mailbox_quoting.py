@@ -60,7 +60,7 @@ def test_mcp_move_message_falls_back_to_copy_when_move_is_refused(mailbox):
 
 
 def test_mcp_move_message_copies_when_server_lacks_move(mailbox):
-    server = mailbox(capabilities=("IMAP4rev1",))
+    server = mailbox(capabilities=("IMAP4rev1", "UIDPLUS"))
     uid = server.add_message("INBOX", simple_message("Archive me"))
 
     assert es._move_message(str(uid), "INBOX", "[Gmail]/All Mail") is True

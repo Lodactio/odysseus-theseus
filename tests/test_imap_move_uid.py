@@ -18,7 +18,7 @@ def email_helpers(monkeypatch, tmp_path):
     return eh
 
 
-@pytest.mark.parametrize("capabilities", [("IMAP4rev1", "MOVE"), ("IMAP4rev1",)])
+@pytest.mark.parametrize("capabilities", [("IMAP4rev1", "MOVE"), ("IMAP4rev1", "UIDPLUS")])
 def test_move_addresses_the_uid_not_the_sequence_number(email_helpers, monkeypatch, capabilities):
     from tests.helpers.fake_imap_server import FakeImapServer, imaplib_factory, simple_message
 
@@ -40,7 +40,7 @@ def test_move_addresses_the_uid_not_the_sequence_number(email_helpers, monkeypat
 def test_move_reports_failure_for_a_missing_folder(email_helpers, monkeypatch):
     from tests.helpers.fake_imap_server import FakeImapServer, imaplib_factory, simple_message
 
-    with FakeImapServer(capabilities=("IMAP4rev1",)) as server:
+    with FakeImapServer(capabilities=("IMAP4rev1", "UIDPLUS")) as server:
         server.add_message("INBOX", simple_message("spam"), uid=3)
         monkeypatch.setattr(email_helpers, "_imap_connect", imaplib_factory(server))
 

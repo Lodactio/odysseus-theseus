@@ -540,13 +540,48 @@ class ImapSession(IMAPClient):
             return False
 
     def copy_and_delete(self, uids, folder: str) -> bool:
-        """The portable move: COPY, flag \\Deleted, EXPUNGE."""
-        if not self.try_copy(uids, folder):
+        """The portable move: COPY, then :meth:`delete_uids`. False, before
+        anything is copied, when the server cannot expunge by UID."""
+        if not self.can_expunge_uids():
             return False
-        if self.try_store(uids, ["\\Deleted"], add=True) is None:
+        return self.try_copy(uids, folder) and self.delete_uids(uids)
+
+    def can_expunge_uids(self) -> bool:
+        """Whether the server offers ``UID EXPUNGE`` (UIDPLUS, RFC 4315)."""
+        try:
+            return self.has_capability("UIDPLUS")
+        except IMAPClientError as exc:
+            if isinstance(exc, imaplib.IMAP4.abort):
+                raise
             return False
-        self.expunge()
-        return True
+
+    def delete_uids(self, uids) -> bool:
+        """Permanently remove ``uids``, and only those, from the selected folder.
+
+        A plain EXPUNGE would also remove every other message flagged
+        \\Deleted, such as one another mail client marked, so it is never
+        used (#79). False when the server lacks UIDPLUS (nothing is changed)
+        or refuses a step; a \\Deleted flag set here is then taken back, so a
+        later EXPUNGE by another client does not remove the message."""
+        uids = _uid_list(uids)
+        if not uids or not self.can_expunge_uids():
+            return False
+        before = self.flags_for(uids)
+        if before is None or self.try_store(uids, ["\\Deleted"], add=True) is None:
+            return False
+        try:
+            self.uid_expunge(uids)
+            return True
+        except IMAPClientError as exc:
+            if isinstance(exc, imaplib.IMAP4.abort):
+                raise
+        ours = [
+            uid for uid, flags in before.items()
+            if "\\deleted" not in {_text(flag).lower() for flag in flags}
+        ]
+        if ours:
+            self.try_store(ours, ["\\Deleted"], add=False)
+        return False
 
     def move_or_copy(self, uids, folder: str) -> bool:
         return self.try_move(uids, folder) or self.copy_and_delete(uids, folder)

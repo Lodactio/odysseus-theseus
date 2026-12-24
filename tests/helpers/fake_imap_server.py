@@ -6,7 +6,8 @@ connect path runs unchanged: the policy socket, LOGIN or AUTHENTICATE
 XOAUTH2, then IMAPClient or ``imaplib`` commands. It keeps a small mailbox
 model and answers the subset of IMAP4rev1 the email code uses: CAPABILITY,
 LOGIN, AUTHENTICATE XOAUTH2, ENABLE, LIST, SELECT/EXAMINE, UID SEARCH, UID
-FETCH, UID STORE, UID COPY, UID MOVE, EXPUNGE, APPEND, NOOP, CLOSE and LOGOUT.
+FETCH, UID STORE, UID COPY, UID MOVE, EXPUNGE, UID EXPUNGE, APPEND, NOOP,
+CLOSE and LOGOUT.
 
 With ``CONDSTORE`` in ``capabilities`` every change bumps a per-folder
 HIGHESTMODSEQ (RFC 7162): SELECT reports it once ``ENABLE CONDSTORE`` was
@@ -560,9 +561,12 @@ class FakeImapServer:
                     del folder.messages[uid]
                     folder.touch()
             send(bytes(out) + ok)
-        elif verb == b"EXPUNGE":
+        elif verb in (b"EXPUNGE", b"UID EXPUNGE"):
+            if verb == b"UID EXPUNGE" and "UIDPLUS" not in self.capabilities:
+                send(tag + b" BAD unknown command\r\n")
+                return True
             out = bytearray()
-            for uid in folder.uids():
+            for uid in _uid_set(args[0], folder.uids()) if verb == b"UID EXPUNGE" else folder.uids():
                 if "\\Deleted" in folder.messages[uid].flags:
                     out += b"* %d EXPUNGE\r\n" % folder.seq(uid)
                     del folder.messages[uid]

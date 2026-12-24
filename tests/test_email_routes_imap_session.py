@@ -441,3 +441,81 @@ def test_first_view_of_sent_after_sending_lists_the_whole_folder(routes, server,
     assert send()["success"] is True
 
     assert [e["subject"] for e in _list(routes, folder="Sent")["emails"]] == ["Fresh", "Earlier"]
+
+
+# ── Deleting removes only the chosen message (#79) ───────────────────────────
+
+def _marked_and_target(server, folder="INBOX"):
+    """UID 8 was marked deleted by another client; UID 9 is the target."""
+    server.add_message(folder, simple_message("marked elsewhere"), uid=8, flags=("\\Deleted",))
+    server.add_message(folder, simple_message("target"), uid=9)
+
+
+def test_permanent_delete_keeps_messages_marked_deleted_elsewhere(routes, server):
+    _marked_and_target(server)
+
+    assert routes("delete_email_permanent", "9", folder="INBOX", account_id="acct", owner="alice") == {"success": True}
+    assert server.uids("INBOX") == [8]
+
+
+@pytest.mark.parametrize("capabilities, refuse", [
+    (("IMAP4rev1",), {}),
+    (("IMAP4rev1", "UIDPLUS"), {"UID EXPUNGE": "NO not allowed"}),
+])
+def test_permanent_delete_that_cannot_be_selective_changes_nothing(routes, server, capabilities, refuse):
+    server.capabilities = capabilities
+    server.refuse.update(refuse)
+    _marked_and_target(server)
+
+    result = routes("delete_email_permanent", "9", folder="INBOX", account_id="acct", owner="alice")
+
+    assert result["success"] is False and "mail server" in result["error"]
+    assert server.uids("INBOX") == [8, 9]
+    assert server.flags("INBOX", 9) == set() and server.flags("INBOX", 8) == {"\\Deleted"}
+
+
+def test_move_without_imap_move_keeps_messages_marked_deleted_elsewhere(routes, server):
+    server.capabilities = ("IMAP4rev1", "UIDPLUS")
+    _marked_and_target(server)
+
+    assert routes("archive_email", "9", folder="INBOX", account_id="acct", owner="alice")["success"] is True
+    assert server.uids("INBOX") == [8] and len(server.uids("Archive")) == 1
+
+
+def test_move_is_refused_before_copying_without_move_or_uidplus(routes, server):
+    server.capabilities = ("IMAP4rev1",)
+    _marked_and_target(server)
+
+    assert routes("archive_email", "9", folder="INBOX", account_id="acct", owner="alice")["success"] is False
+    assert server.uids("INBOX") == [8, 9] and server.uids("Archive") == []
+
+
+def test_reminder_cleanup_keeps_messages_marked_deleted_elsewhere(routes, server, monkeypatch):
+    monkeypatch.setattr(er, "_get_email_config", lambda *_args, **_kwargs: {})
+    _marked_and_target(server)
+    server.add_message("INBOX", simple_message("r", extra_headers="X-Odysseus-Kind: reminder\r\n"), uid=10)
+
+    result = routes("delete_odysseus_reminder_emails", account_id=None, permanent=True, owner="alice")
+
+    assert result["success"] is True and result["deleted"] == 1
+    assert server.uids("INBOX") == [8, 9]
+
+
+def test_sending_a_draft_keeps_other_drafts_marked_deleted(routes, server, send):
+    server.add_folder("Drafts", flags=("\\Drafts",))
+    _marked_and_target(server, "Drafts")
+    req = er.SendEmailRequest(to="bob@example.com", subject="s", body="b", account_id="acct",
+                              wait_for_delivery=True, draft_uid="9", draft_folder="Drafts")
+
+    assert routes("send_email", req, None, owner="alice")["success"] is True
+    assert server.uids("Drafts") == [8]
+
+
+def test_resaving_a_draft_keeps_other_drafts_marked_deleted(routes, server, send):
+    server.add_folder("Drafts", flags=("\\Drafts",))
+    _marked_and_target(server, "Drafts")
+    req = er.SendEmailRequest(to="bob@example.com", subject="s", body="b", account_id="acct",
+                              draft_uid="9", draft_folder="Drafts")
+
+    assert routes("save_draft", req, owner="alice")["success"] is True
+    assert server.uids("Drafts") == [8, 10]

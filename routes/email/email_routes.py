@@ -843,19 +843,6 @@ def _reader_message_from_structure(conn, uid, bodystructure, header: bytes) -> t
     return _bs.assemble(root, bodies), cut
 
 
-def _try_expunge(conn) -> bool:
-    """Mailbox-wide EXPUNGE; False (not an exception) when the server
-    refuses it, as imaplib's status return did. A dropped connection still
-    raises."""
-    try:
-        conn.expunge()
-        return True
-    except _email_imap.IMAPClientError as exc:
-        if isinstance(exc, imaplib.IMAP4.abort):
-            raise
-        return False
-
-
 def _uid_exists(conn, uid: str, *, strict: bool = False) -> bool:
     try:
         key = _uid_key(uid)
@@ -1965,6 +1952,13 @@ def _store_email_flag(conn, uid: str, flag: str, add: bool = True) -> bool:
     return conn.try_store([uid], [flag], add=add) is not None
 
 
+# Without UIDPLUS only a folder-wide EXPUNGE exists, which would also erase
+# other messages marked \Deleted (#79).
+_NO_UID_EXPUNGE_ERROR = (
+    "This mail server cannot permanently delete a single message (it lacks UIDPLUS)"
+)
+
+
 def _move_email_message(conn, uid: str, dest: str, role: str = "") -> bool:
     dest = _resolve_mail_folder(conn, dest, role or _folder_role_from_name(dest))
     # Treating a UID as a sequence number (the old COPY/STORE fallback)
@@ -1972,19 +1966,8 @@ def _move_email_message(conn, uid: str, dest: str, role: str = "") -> bool:
     # it. Fail safe when the UID is absent.
     if not _uid_exists(conn, uid):
         return False
-    # UID MOVE when the server offers it, else UID COPY + \Deleted + EXPUNGE.
-    if conn.try_move([uid], dest):
-        return True
-    return _copy_and_flag_deleted(conn, uid, dest)
-
-
-def _copy_and_flag_deleted(conn, uid: str, dest: str) -> bool:
-    if not conn.try_copy([uid], dest):
-        return False
-    if conn.try_store([uid], ["\\Deleted"], add=True) is None:
-        return False
-    _try_expunge(conn)
-    return True
+    # UID MOVE when the server offers it, else UID COPY + \Deleted + UID EXPUNGE.
+    return conn.move_or_copy([uid], dest)
 
 
 def _copy_and_delete_email_message(conn, uid: str, dest: str, role: str = "") -> bool:
@@ -1992,7 +1975,7 @@ def _copy_and_delete_email_message(conn, uid: str, dest: str, role: str = "") ->
     dest = _resolve_mail_folder(conn, dest, role or _folder_role_from_name(dest))
     if not _uid_exists(conn, uid):
         return False
-    return _copy_and_flag_deleted(conn, uid, dest)
+    return conn.copy_and_delete([uid], dest)
 
 
 def _apply_odysseus_headers(msg, kind: str | None = None, ref_id: str | None = None):
@@ -4033,9 +4016,7 @@ def setup_email_routes():
                         conn.try_select(folder)
                         deleted = _move_email_message(conn, uid, "Trash", role="trash")
                         if not deleted:
-                            deleted = _store_email_flag(conn, uid, "\\Deleted", add=True)
-                            if deleted:
-                                _try_expunge(conn)
+                            deleted = _uid_exists(conn, uid) and conn.delete_uids([uid])
                     if deleted:
                         _index_delete(owner, account_id, folder, uid)
                         _invalidate_list_cache(account_id)
@@ -5965,9 +5946,12 @@ def setup_email_routes():
         try:
             with _imap(account_id, owner=owner) as conn:
                 conn.try_select(folder)
-                if not _store_email_flag(conn, uid, "\\Deleted", add=True):
+                if not _uid_exists(conn, uid):
                     return {"success": False, "error": "Email not found"}
-                _try_expunge(conn)
+                if not conn.can_expunge_uids():
+                    return {"success": False, "error": _NO_UID_EXPUNGE_ERROR}
+                if not conn.delete_uids([uid]):
+                    return {"success": False, "error": "The mail server refused to delete the email"}
             _index_delete(owner, account_id, folder, uid)
             _invalidate_list_cache(account_id, folder)
             return {"success": True}
@@ -6095,6 +6079,7 @@ def setup_email_routes():
         if account_id:
             _assert_owns_account(account_id, owner)
         deleted = 0
+        failed = 0
         folders_checked = []
         try:
             cfg = _get_email_config(account_id, owner=owner)
@@ -6139,18 +6124,27 @@ def setup_email_routes():
                             uids.update(_reminder_uids(conn, f'(FROM {addr_q} SUBJECT {_search_quote("Reminder:")})'))
                         if not uids:
                             continue
-                        for uid in sorted(uids, key=lambda b: int(b)):
-                            if not permanent:
+                        if not conn.can_expunge_uids():
+                            failed += len(uids)
+                            continue
+                        ordered = sorted(uids, key=lambda b: int(b))
+                        if not permanent:
+                            for uid in ordered:
                                 # Keep a Trash copy when the server allows it;
                                 # the original is removed either way, as before.
                                 conn.try_copy([uid], "Trash")
-                            conn.try_store([uid], ["\\Deleted"], add=True)
-                            deleted += 1
-                        _try_expunge(conn)
+                        if conn.delete_uids(ordered):
+                            deleted += len(ordered)
+                        else:
+                            failed += len(ordered)
                     except Exception as e:
                         logger.warning(f"Skipped reminder cleanup in {folder_name!r}: {e}")
             _invalidate_list_cache(account_id)
-            return {"success": True, "deleted": deleted, "folders_checked": folders_checked}
+            if failed and not deleted:
+                return {"success": False, "error": "The mail server could not delete the reminder emails",
+                        "deleted": 0, "failed": failed, "folders_checked": folders_checked}
+            return {"success": True, "deleted": deleted, "folders_checked": folders_checked,
+                    **({"failed": failed} if failed else {})}
         except Exception as e:
             logger.error(f"delete_odysseus_reminder_emails failed: {e}")
             return {"success": False, "error": "Mail operation failed"}
@@ -6947,8 +6941,7 @@ def setup_email_routes():
                         if _draft_uid and _draft_folder and sent_append_ok:
                             try:
                                 draft_selected = imap.try_select(_draft_folder, readonly=False) is not None
-                                if draft_selected and _store_email_flag(imap, _draft_uid, "\\Deleted", add=True):
-                                    _try_expunge(imap)
+                                if draft_selected and _uid_exists(imap, _draft_uid) and imap.delete_uids([_draft_uid]):
                                     logger.info(f"Removed sent draft UID {_draft_uid} from {_draft_folder}")
                                 else:
                                     logger.warning(f"Failed to remove sent draft UID {_draft_uid} from {_draft_folder}")
@@ -7037,9 +7030,7 @@ def setup_email_routes():
                     if old_uid and old_folder and old_uid != (draft_uid or ""):
                         try:
                             old_selected = imap.try_select(old_folder, readonly=False) is not None
-                            if old_selected and _store_email_flag(imap, old_uid, "\\Deleted", add=True):
-                                _try_expunge(imap)
-                            else:
+                            if not (old_selected and _uid_exists(imap, old_uid) and imap.delete_uids([old_uid])):
                                 logger.warning(f"Failed to replace previous draft UID {old_uid} in {old_folder}")
                         except Exception as e:
                             logger.warning(f"Failed to replace previous draft UID {old_uid}: {e}")
