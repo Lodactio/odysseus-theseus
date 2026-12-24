@@ -23,7 +23,7 @@ from src.execution.caller import Caller, CallerKind
 from src.tool_policy import ToolPolicy
 from src.tool_schemas import FUNCTION_TOOL_SCHEMAS
 from src.turn_contract import resolve_full_inventory_contract
-from tests.helpers.model_server import ModelServer, anthropic_answer, openai_answer, too_big
+from tests.helpers.model_server import ModelServer, anthropic_answer, events, openai_answer, too_big
 
 OWNER, CHAT = "ada", "chat-1"
 
@@ -224,6 +224,14 @@ def test_anthropic_input_tokens_are_labelled_as_excluding_the_cache(server, reco
                                 "cache_creation_input_tokens": 40, "output_tokens": 7}
     assert usage == {"reported": True, "input_meaning": "excludes_cached", "input_tokens": 12,
                      "output_tokens": 7, "cache_read_tokens": 900, "cache_write_tokens": 40}
+
+
+def test_anthropic_usage_survives_a_stream_that_breaks_off(server, recorder, monkeypatch):
+    server.answers = [lambda payload: events([
+        {"type": "message_start", "message": {"model": "claude", "usage": {"input_tokens": 12}}}], done=False)]
+    asyncio.run(_stream(_anthropic(server, monkeypatch), _history(1), _run_for(recorder)))
+    usage = _records(recorder)[0]["result"]["usage"]
+    assert (usage["reported"], usage["input_tokens"], usage.get("output_tokens")) == (True, 12, None)
 
 
 @pytest.mark.parametrize("stream", [True, False])

@@ -1264,23 +1264,29 @@ def selected_notes_context_message(selected_notes_context: str, *, arm_tool_gate
 
 
 def _start_context_run(request, user, session_id, history, memory_use, *, agent_mode) -> Optional[ContextRun]:
-    """Begin recording this turn's model requests, with what was found for it."""
-    if agent_mode or is_internal_tool_request(request):
-        kind = CallerKind.AGENT
-    elif getattr(getattr(request, "state", None), "api_token", False) is True:
-        kind = CallerKind.TOKEN
-    else:
-        kind = CallerKind.APP
-    metadata = (history[-1].get("metadata") if history else None) or {}
-    run = start_run(
-        owner=user, chat_id=session_id, kind=kind, step_id=str(metadata.get("_db_id") or ""),
-        purpose=Purpose.AGENT_STEP if agent_mode else Purpose.CHAT_REPLY,
-    )
-    if run is not None:
-        run.found(memory_use.found)
-        for report, query in memory_use.sources:
-            run.source(report, query=query)
-    return run
+    """Begin recording this turn's model requests, with what was found for it.
+
+    Recording must never break a reply, so any failure means no record."""
+    try:
+        if agent_mode or is_internal_tool_request(request):
+            kind = CallerKind.AGENT
+        elif getattr(request.state, "api_token", False) is True:
+            kind = CallerKind.TOKEN
+        else:
+            kind = CallerKind.APP
+        metadata = (history[-1].get("metadata") if history else None) or {}
+        run = start_run(
+            owner=user, chat_id=session_id, kind=kind, step_id=str(metadata.get("_db_id") or ""),
+            purpose=Purpose.AGENT_STEP if agent_mode else Purpose.CHAT_REPLY,
+        )
+        if run is not None:
+            run.found(memory_use.found)
+            for report, query in memory_use.sources:
+                run.source(report, query=query)
+        return run
+    except Exception as error:
+        logger.warning("[context-record] could not start: %s", type(error).__name__)
+        return None
 
 
 async def build_chat_context(

@@ -3806,6 +3806,9 @@ async def _stream_llm_inner(url: str, model: str, messages: List[Dict], temperat
                             if "input_tokens" in _u:
                                 _anth_usage_seen = True
                             _anth_raw_usage = dict(_u)
+                            if context_run is not None and _u:
+                                # Kept even if the stream breaks off before its end.
+                                context_run.usage(_anth_raw_usage, _usage_api(provider))
                             _anth_input_tokens = _u.get("input_tokens", 0)
                             # Surface prompt-cache effectiveness: cache_read > 0 means the
                             # stable system+tools prefix was served from cache this round.

@@ -86,5 +86,6 @@ The inspector screen can follow step 1. The owner approves its design first.
 - Deep research, mail replies and external harnesses.
 - Temporary chats. They are never recorded.
 - Deleting one message leaves the records that mention it, without its text, until they expire. With full text saved, its text stays until then too.
+- A library passage is identified by its file's path, so the file name is in the record.
 - A hash of a very short message can be guessed by trying likely texts.
 - Turns covered by an earlier summary are listed as left out only by the turn that summarized them. After that the chat offers the summary in their place.
