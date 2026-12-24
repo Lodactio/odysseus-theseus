@@ -14,7 +14,6 @@ import contextlib
 from typing import Any, Dict, List, Optional, Set, Tuple
 from src.database import McpServer, SessionLocal
 
-from src.runtime_paths import get_app_root
 from src.mcp_result import normalize_call_result, tool_ui_resource_uri
 
 logger = logging.getLogger(__name__)
@@ -220,12 +219,14 @@ class McpManager:
         url: Optional[str] = None,
         *,
         describe_env_identity: bool = True,
+        in_process_server: Any = None,
     ) -> bool:
-        """Connect to an MCP server via stdio, SSE, or Streamable HTTP transport."""
+        """Connect to an MCP server via stdio, SSE, or Streamable HTTP transport,
+        or in memory to a built-in server object (``in_process``)."""
         try:
             from src.agent_runtime.remote_resources import endpoint_identity, configuration_incarnation
             self._resource_endpoints[server_id] = (
-                endpoint_identity(url) if transport in {"sse", "http"} else f"stdio:{server_id}",
+                endpoint_identity(url) if transport in {"sse", "http"} else f"{transport}:{server_id}",
                 configuration_incarnation((transport, url, command, args, env)))
             if server_id == "memory":
                 effective_env = env or {}
@@ -238,6 +239,8 @@ class McpManager:
                     server_id, name, command, args or [], env or {},
                     describe_env_identity=describe_env_identity,
                 )
+            elif transport == "in_process" and in_process_server is not None:
+                res = await self._connect_in_process(server_id, name, in_process_server)
             elif transport == "sse":
                 res = await self._connect_sse(server_id, name, url)
             elif transport == "http":
@@ -340,6 +343,59 @@ class McpManager:
                 "name": name,
             }
             return False
+
+    async def _connect_in_process(self, server_id: str, name: str, server: Any) -> bool:
+        """Connect in memory to an MCP server object running on this loop.
+
+        A task of its own opens, holds and closes the connection, so any task
+        may connect or disconnect. It starts with an empty context, so tool
+        calls inherit nothing from whoever connected.
+        """
+        import contextvars
+        from mcp.shared.memory import create_connected_server_and_client_session
+
+        ready = asyncio.get_running_loop().create_future()
+        shutdown = asyncio.Event()
+
+        async def _own():
+            try:
+                async with create_connected_server_and_client_session(server) as session:
+                    result = (session, (await session.list_tools()).tools)
+                    if not ready.done():
+                        ready.set_result(result)
+                    await shutdown.wait()
+            except Exception as e:
+                if ready.done():
+                    logger.warning("In-process MCP server %s stopped: %s", server_id, e)
+                else:
+                    ready.set_exception(e)
+
+        task = asyncio.create_task(_own(), context=contextvars.Context())
+        try:
+            session, listed = await ready
+        except BaseException:
+            shutdown.set()
+            raise
+        self._owner_shutdown_events[server_id] = shutdown
+        self._owner_tasks[server_id] = task
+        self._sessions[server_id] = session
+        self._register_resource_connection(server_id, session)
+        self._tools[server_id] = [{
+            "name": tool.name,
+            "description": tool.description or "",
+            "input_schema": tool.inputSchema or {},
+            "annotations": tool.annotations,
+            "ui_resource_uri": tool_ui_resource_uri(tool),
+        } for tool in listed]
+        self._connections[server_id] = {
+            "status": "connected",
+            "name": name,
+            "transport": "in_process",
+            "tool_count": len(listed),
+            "identity": "",
+        }
+        logger.info(f"MCP server connected: {name} ({server_id}) - {len(listed)} tools in process")
+        return True
 
     async def _connect_sse(self, server_id: str, name: str, url: str) -> bool:
         """Connect to an MCP server via SSE transport."""
@@ -793,29 +849,18 @@ class McpManager:
 
     async def _reconnect_builtin(self, server_id: str) -> bool:
         """Tear down and reconnect a crashed builtin MCP server."""
-        import sys
-        from src.builtin_mcp import _BUILTIN_SERVERS, builtin_python_env
+        from src.builtin_mcp import builtin_connect_arguments
 
-        if server_id not in _BUILTIN_SERVERS:
+        arguments = builtin_connect_arguments(server_id)
+        if arguments is None:
             return False
-
-        script_rel, name = _BUILTIN_SERVERS[server_id]
-        base_dir = get_app_root()
-        script_path = os.path.join(base_dir, script_rel)
 
         # Clean up old connection
         await self.disconnect_server(server_id)
 
+        name = arguments["name"]
         try:
-            ok = await self.connect_server(
-                server_id=server_id,
-                name=name,
-                transport="stdio",
-                command=sys.executable,
-                args=[script_path],
-                env=builtin_python_env(base_dir, server_id=server_id),
-                describe_env_identity=False,
-            )
+            ok = await self.connect_server(**arguments)
             if ok:
                 logger.info(f"Reconnected builtin MCP server: {name}")
             return ok

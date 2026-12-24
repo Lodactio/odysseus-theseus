@@ -2,11 +2,28 @@
 
 from __future__ import annotations
 
+import functools
 import json
+import threading
 from pathlib import Path
 from typing import Any
 
 from src.constants import DATA_DIR
+
+
+# The test mailbox is one file that the web app and the agent's tools rewrite
+# from different threads.
+_WRITE_LOCK = threading.RLock()
+
+
+def one_writer(function):
+    """Run ``function``, which reads, changes and rewrites the test mailbox,
+    with no other such function in between."""
+    @functools.wraps(function)
+    def locked(*args, **kwargs):
+        with _WRITE_LOCK:
+            return function(*args, **kwargs)
+    return locked
 
 
 def _messages() -> list[dict[str, Any]]:
@@ -110,6 +127,7 @@ def _matches(message: dict[str, Any], query: str) -> bool:
     return query in haystack
 
 
+@one_writer
 def execute_fixture_email(tool: str, args: dict[str, Any], owner: str | None = None) -> dict[str, Any]:
     """Return MCP-shaped deterministic results for fixture email calls."""
     messages = _messages()
