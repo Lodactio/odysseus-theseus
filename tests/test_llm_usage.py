@@ -15,6 +15,8 @@ from src.llm_usage import collect_usage, record
     ({"input_tokens": 10, "output_tokens": 5, "cache_read_input_tokens": 80, "cache_creation_input_tokens": 20},
      (110, 5, 80, 20)),
     ({"prompt_tokens": 100, "completion_tokens": 5, "prompt_cache_hit_tokens": 60}, (100, 5, 60, 0)),
+    # A usage event of the model client, which already counts all input.
+    ({"input_tokens": 110, "output_tokens": 5, "cache_read_tokens": 80, "cache_write_tokens": 20}, (110, 5, 80, 20)),
 ])
 def test_providers_count_input_the_same_way(usage, expected):
     with collect_usage() as total:

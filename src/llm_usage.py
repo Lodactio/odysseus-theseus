@@ -19,6 +19,8 @@ from contextvars import ContextVar
 from dataclasses import asdict, dataclass
 from typing import Any, Iterator, Mapping, Optional
 
+from src.harness.usage import cache_counts_from_provider, cached_tokens_outside_input
+
 
 @dataclass
 class Usage:
@@ -65,24 +67,13 @@ def record(response: Any) -> None:
     usage.model_calls += 1
     body = response if isinstance(response, Mapping) else {}
     counts = body.get("usage") if isinstance(body.get("usage"), Mapping) else body
-    details = counts.get("prompt_tokens_details") or counts.get("input_tokens_details") or {}
-    if not isinstance(details, Mapping):
-        details = {}
-
-    total = _count(counts.get("prompt_tokens"), counts.get("prompt_eval_count"))
-    plain = _count(counts.get("input_tokens"))
+    total = _count(counts.get("prompt_tokens"), counts.get("input_tokens"), counts.get("prompt_eval_count"))
     output = _count(counts.get("completion_tokens"), counts.get("output_tokens"), counts.get("eval_count"))
-    if total is None and plain is None and output is None:
+    if total is None and output is None:
         usage.calls_without_usage += 1
         return
-    anthropic_read = _count(counts.get("cache_read_input_tokens"))
-    anthropic_write = _count(counts.get("cache_creation_input_tokens"))
-    read = _count(anthropic_read, details.get("cached_tokens"), counts.get("prompt_cache_hit_tokens")) or 0
-    write = _count(anthropic_write, details.get("cache_write_tokens")) or 0
-    if total is None:
-        # Anthropic reports cached input beside input_tokens, not inside it.
-        total = (plain or 0) + (anthropic_read or 0) + (anthropic_write or 0)
-    usage.input_tokens += total
+    read, write = cache_counts_from_provider(counts)
+    usage.input_tokens += (total or 0) + cached_tokens_outside_input(counts)
     usage.output_tokens += output or 0
-    usage.cache_read_tokens += read
-    usage.cache_write_tokens += write
+    usage.cache_read_tokens += _count(read, counts.get("prompt_cache_hit_tokens")) or 0
+    usage.cache_write_tokens += write or 0

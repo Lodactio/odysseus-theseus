@@ -4811,7 +4811,8 @@ async def test_whole_email_draft_is_protocol_bound_to_update_document(monkeypatc
         },
         {
             'choices': [{'delta': {'content': 'Draft ready.'}}],
-            'usage': {'prompt_tokens': 400, 'completion_tokens': 9},
+            'usage': {'prompt_tokens': 400, 'completion_tokens': 9,
+                      'prompt_tokens_details': {'cached_tokens': 300}},
         },
     ])
 
@@ -4881,6 +4882,9 @@ async def test_whole_email_draft_is_protocol_bound_to_update_document(monkeypatc
     assert tool_output['document_content'].endswith('Tomorrow works.')
     metrics = next(e['data'] for e in events if e.get('type') == 'metrics')
     assert metrics['injected_tokens'] == 321
+    assert metrics['input_tokens'] == 721
+    assert metrics['cache_read_tokens'] == 300
+    assert 'cache_write_tokens' not in metrics
     assert metrics['tool_schema_count'] == 1
     assert metrics['agent_rounds'] == 2
     assert metrics['tool_calls'] == 1

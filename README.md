@@ -369,6 +369,10 @@ Everything below is merged on `dev`. Upstream features are unchanged unless list
 - Research is saved after every round. After a crash or a restart it goes on from the last finished round instead of being lost, and its answer still reaches the chat that asked. If it cannot go on, you get what it had found, marked as incomplete. The limits are [settings](docs/theseus/CONFIGURATION.md#resuming-research-after-a-restart).
 - A report says how many searches and pages could not be reached or read. Research that found nothing because its sources were down no longer reads as "nothing found".
 
+**Token counts and cost estimates include cached input**
+- With Anthropic's API, the input count, total and context percentage cover the whole prompt. Upstream leaves out the part read from or written to the prompt cache, which is usually most of it.
+- Cost estimates price cached input at the provider's own cache rates for Claude and OpenAI models. Models whose cache rates Theseus doesn't know pay the ordinary input price. Messages saved before this change keep their old counts.
+
 **Using the app no longer stops background work**
 - Scheduled tasks, including scheduled research, keep running while you use Theseus. In upstream, almost any page visit cancels them and pushes them back 15 minutes.
 - A chat still goes first on a local model. The background request it interrupts is made again afterwards instead of ending the task. How often that may happen (`background_model_restarts_max`, default 3) and how long the model must be free first (`background_model_idle_seconds`, default 1.5) are settings.

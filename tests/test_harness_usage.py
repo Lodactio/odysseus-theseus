@@ -14,7 +14,7 @@ def test_reads_anthropic_and_openai_usage_shapes():
         "input_tokens": 100, "output_tokens": 20,
         "cache_read_input_tokens": 80, "cache_creation_input_tokens": 10,
     })
-    assert (anthropic.input_tokens, anthropic.output_tokens, anthropic.cache_read_tokens, anthropic.cache_write_tokens, anthropic.requests) == (100, 20, 80, 10, 1)
+    assert (anthropic.input_tokens, anthropic.output_tokens, anthropic.cache_read_tokens, anthropic.cache_write_tokens, anthropic.requests) == (190, 20, 80, 10, 1)
     openai = usage_from_provider({
         "prompt_tokens": 50, "completion_tokens": 7,
         "prompt_tokens_details": {"cached_tokens": 40},

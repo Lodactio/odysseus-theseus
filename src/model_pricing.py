@@ -102,6 +102,37 @@ MODEL_PRICING: dict[str, tuple[float, float]] = {
     "hermes": (0.20, 0.20),
 }
 
+# What cached input costs, as (read, write) multiples of the model's input price.
+# Same keys as MODEL_PRICING. A model without an entry pays the ordinary input
+# price for cached tokens: we never guess a discount. Keep in sync with CACHE_PRICING in chatRenderer.js.
+# Anthropic writes use the 5-minute rate, the only lifetime llm_core requests.
+# https://platform.claude.com/docs/en/about-claude/pricing
+# https://developers.openai.com/api/docs/pricing
+CACHE_PRICING: dict[str, tuple[float, float]] = {
+    "claude-sonnet-4-5": (0.10, 1.25),
+    "claude-sonnet-4-6": (0.10, 1.25),
+    "claude-sonnet-4": (0.10, 1.25),
+    "claude-opus-4": (0.10, 1.25),
+    "claude-opus-4-6": (0.10, 1.25),
+    "claude-haiku-4": (0.10, 1.25),
+    "claude-haiku-3-5": (0.10, 1.25),
+    "claude-3-5-sonnet": (0.10, 1.25),
+    "claude-3-5-haiku": (0.10, 1.25),
+    "claude-3-opus": (0.10, 1.25),
+    "claude-3-sonnet": (0.10, 1.25),
+    "claude-3-haiku": (0.10, 1.25),
+    "gpt-5": (0.10, 1.25),
+    "gpt-4.1": (0.25, 1.0),
+    "gpt-4.1-mini": (0.25, 1.0),
+    "gpt-4o": (0.50, 1.0),
+    "gpt-4o-mini": (0.50, 1.0),
+    "o1": (0.50, 1.0),
+    "o1-mini": (0.50, 1.0),
+    "o3": (0.25, 1.0),
+    "o3-mini": (0.50, 1.0),
+    "o4-mini": (0.25, 1.0),
+}
+
 _CGNAT_RE = re.compile(r"^100\.(\d+)\.")
 _PRIVATE_172_RE = re.compile(r"^172\.(1[6-9]|2\d|3[01])\.")
 
@@ -170,8 +201,14 @@ def estimate_cost_usd(
     input_tokens: int | float | None,
     output_tokens: int | float | None,
     endpoint_url: str | None = None,
+    *,
+    cache_read_tokens: int | float | None = None,
+    cache_write_tokens: int | float | None = None,
 ) -> float | None:
     """Estimated USD cost for a turn, or None when it can't be priced.
+
+    ``input_tokens`` is the full input; the cache counts are the parts of it
+    that were read from or written to the provider's prompt cache.
 
     None cases: unknown model (never guess), local/subscription/unknown
     endpoint, or no token counts.
@@ -183,10 +220,15 @@ def estimate_cost_usd(
     try:
         in_tok = int(input_tokens or 0)
         out_tok = int(output_tokens or 0)
+        read_tok = int(cache_read_tokens or 0)
+        write_tok = int(cache_write_tokens or 0)
     except (TypeError, ValueError):
         return None
     key = match_model_key(model, MODEL_PRICING.keys())
     if not key:
         return None
     price_in, price_out = MODEL_PRICING[key]
-    return (in_tok * price_in + out_tok * price_out) / 1_000_000
+    read_rate, write_rate = CACHE_PRICING.get(key, (1.0, 1.0))
+    plain_tok = max(in_tok - read_tok - write_tok, 0)
+    billed_in = plain_tok + read_tok * read_rate + write_tok * write_rate
+    return (billed_in * price_in + out_tok * price_out) / 1_000_000
