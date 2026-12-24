@@ -1732,3 +1732,125 @@ button.cal-btn.cal-btn-danger:hover { background:var(--accent, var(--red)); colo
   .email-thread-msg-head,
   .email-thread-msg-chevron { transition: none; }
 }
+
+
+/* ── Calendar: recurring-event edit scope dialog (cal-recur-scope-*) ──
+   "This event / This and following events / All events". A native modal
+   <dialog> built like styledConfirm (frontend/src/features/calendar/ui/
+   recurrenceScopeDialog.js); stays centred on phones like the confirm box. */
+dialog.cal-recur-scope-dialog:not([open]) {
+  display: none;
+}
+dialog.cal-recur-scope-dialog {
+  width: fit-content;
+  height: fit-content;
+  max-width: 92vw;
+  max-height: 92vh;
+  margin: auto;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--fg);
+  color-scheme: inherit;
+  overflow: visible;
+  overscroll-behavior: contain;
+}
+dialog.cal-recur-scope-dialog::backdrop {
+  background: rgb(0 0 0 / 0.5);
+  backdrop-filter: blur(4px);
+}
+/* Browsers without showModal(): a fixed overlay at topPortalZ(). */
+dialog.cal-recur-scope-dialog.cal-recur-scope-fallback-open {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  background: rgb(0 0 0 / 0.5);
+}
+.styled-confirm-box.cal-recur-scope-box {
+  width: min(380px, 92vw);
+}
+/* .modal-body scrolls (and so clips); let the option focus ring show. The
+   box itself still scrolls if the dialog outgrows the viewport. */
+.cal-recur-scope-box .cal-recur-scope-body {
+  overflow: visible;
+}
+.cal-recur-scope-box .cal-recur-scope-body p {
+  margin: 6px 0 10px;
+}
+.cal-recur-scope-options {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+.cal-recur-scope-options .cal-recur-scope-option {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  width: 100%;
+  height: auto;
+  min-height: 44px;
+  margin: 0;
+  padding: 8px 12px;
+  text-align: left;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--fg) 4%, var(--panel));
+  color: var(--fg);
+  font: inherit;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+.cal-recur-scope-options .cal-recur-scope-option:hover {
+  background: color-mix(in srgb, var(--red) 10%, var(--panel));
+  border-color: color-mix(in srgb, var(--red) 45%, var(--border));
+}
+.cal-recur-scope-options .cal-recur-scope-option.is-danger:hover {
+  background: color-mix(in srgb, var(--color-danger) 14%, var(--panel));
+  border-color: color-mix(in srgb, var(--color-danger) 55%, var(--border));
+}
+.cal-recur-scope-options .cal-recur-scope-option:focus-visible {
+  outline: 2px solid var(--red);
+  outline-offset: 2px;
+}
+.cal-recur-scope-option-label {
+  font-size: 0.88rem;
+  font-weight: 600;
+}
+.cal-recur-scope-option-hint {
+  font-size: 0.76rem;
+  color: color-mix(in srgb, var(--fg) 62%, transparent);
+}
+@media (prefers-reduced-motion: reduce) {
+  .cal-recur-scope-options .cal-recur-scope-option {
+    transition: none;
+  }
+}
+@media (max-width: 768px) {
+  .styled-confirm-box.cal-recur-scope-box {
+    width: min(420px, 92vw);
+  }
+  .cal-recur-scope-options {
+    gap: 8px;
+  }
+  .cal-recur-scope-options .cal-recur-scope-option {
+    min-height: 48px;
+    padding: 10px 14px;
+  }
+  .cal-recur-scope-option-label {
+    font-size: 0.95rem;
+  }
+}
+@media (pointer: coarse) {
+  .cal-recur-scope-options .cal-recur-scope-option,
+  .cal-recur-scope-box .cal-recur-scope-cancel {
+    min-height: 44px;
+  }
+}

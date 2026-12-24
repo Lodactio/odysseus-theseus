@@ -238,6 +238,16 @@ def test_following_delete_from_the_first_occurrence_deletes_the_series():
     assert _row(uid) is None
 
 
+def test_occurrence_delete_never_falls_back_to_the_series():
+    uid = _weekly()
+
+    with pytest.raises(cr.HTTPException) as err:
+        _delete(uid, "occurrence")
+
+    assert err.value.status_code == 400
+    assert _row(uid) is not None
+
+
 # ── CalDAV write-back ──
 
 def _caldav_calendar():

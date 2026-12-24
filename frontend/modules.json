@@ -722,6 +722,18 @@
     {
       "source": "features/settings/index.js",
       "deployment": "js/features/settings/index.js"
+    },
+    {
+      "source": "features/calendar/domain/recurrenceScope.js",
+      "deployment": "js/features/calendar/domain/recurrenceScope.js"
+    },
+    {
+      "source": "features/calendar/ui/recurrenceScopeDialog.js",
+      "deployment": "js/features/calendar/ui/recurrenceScopeDialog.js"
+    },
+    {
+      "source": "features/calendar/index.js",
+      "deployment": "js/features/calendar/index.js"
     }
   ]
 }

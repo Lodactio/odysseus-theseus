@@ -70,3 +70,6 @@ static/js/spinner.js text eol=lf
 static/js/tourHintDismiss.js text eol=lf
 static/js/windowDrag.js text eol=lf
 static/js/windowResize.js text eol=lf
+
+# Calendar feature deployment modules.
+static/js/features/calendar/** text eol=lf

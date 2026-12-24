@@ -18,6 +18,10 @@ import {
   _calReadableTextColor,
   _ds, _addDays, _shiftDT, _localDateOf,
 } from './calendar/utils.js';
+import {
+  SCOPE as _SCOPE, affectsOtherOccurrences, changedSeriesOnlyFields, chooseRecurrenceScope,
+  deleteQuery, isRecurringOccurrence, scopedUpdate,
+} from './features/calendar/index.js';
 
 const API_BASE = window.location.origin;
 // Open a file picker, upload the chosen image, return the URL string.
@@ -286,10 +290,27 @@ async function _createEvent(data) {
   return { uid: tempUid };
 }
 
-// Drag and resize act on the occurrence under the pointer. The server
-// ignores the scope for non-recurring events; the event form leaves it out
-// and edits the series.
-const _DRAG_SCOPE = Object.freeze({ scope: 'occurrence' });
+// Edits of one occurrence of a repeating event (drag, resize, the form,
+// delete) ask "This event / This and following events / All events"
+// (frontend/src/features/calendar). Resolves to the scope, or null when the
+// user cancels. Anything that is not an expanded occurrence edits itself
+// without asking (the server ignores the scope there).
+async function _askRecurrenceScope(ev, action, { seriesOnlyChanged = false } = {}) {
+  if (!isRecurringOccurrence(ev)) return _SCOPE.SERIES;
+  return chooseRecurrenceScope({ action, summary: ev.summary, seriesOnlyChanged, topZ: topPortalZ });
+}
+
+// Undo re-sends the old times to the same uid. That only holds for one
+// occurrence (or a plain event): a series shift re-keys every occurrence and
+// a split creates a new series.
+function _scopeHasUndo(ev, scope) {
+  return !isRecurringOccurrence(ev) || scope === _SCOPE.OCCURRENCE;
+}
+
+const _SCOPE_TOAST = Object.freeze({
+  [_SCOPE.FOLLOWING]: 'this and following events',
+  [_SCOPE.SERIES]: 'all events',
+});
 
 async function _updateEvent(uid, data) {
   const merged = { ...(_allEvents[uid] || {}), ...data };
@@ -307,7 +328,11 @@ async function _updateEvent(uid, data) {
     });
     if (!r.ok) throw new Error('HTTP ' + r.status);
     const d = await r.json().catch(() => ({}));
-    if (d.event && d.event.uid) _allEvents[d.event.uid] = d.event;
+    // A series or split edit answers with a series row, not an occurrence:
+    // the refetch below brings the occurrences.
+    const scopeWide = isRecurring && affectsOtherOccurrences(data.scope || _SCOPE.SERIES);
+    if (scopeWide) delete _allEvents[uid];
+    else if (d.event && d.event.uid) _allEvents[d.event.uid] = d.event;
     if (isRecurring) {
       _fetchedRanges = [];
       localStorage.removeItem(LS_KEY);
@@ -331,12 +356,17 @@ async function _deleteEvent(uid, { scope = 'series' } = {}) {
   //      and selected "This event only", only hide that occurrence.
   //   3. If the user clicked the master, strip every "master::*"
   //      expansion (same prefix scan) only for an intentional series delete.
-  const deleteOccurrenceOnly = scope === 'occurrence';
+  //   4. "This and following": the clicked occurrence and later ones.
+  const deleteOccurrenceOnly = scope === _SCOPE.OCCURRENCE;
   const masterUid = uid.includes('::') ? uid.split('::')[0] : uid;
+  const fromStart = _allEvents[uid]?.dtstart || '';
   const backups = {};
+  const _sameSeries = (k) => k === uid || k === masterUid || k.startsWith(masterUid + '::');
   const _matches = deleteOccurrenceOnly
     ? (k) => k === uid
-    : (k) => k === uid || k === masterUid || k.startsWith(masterUid + '::');
+    : scope === _SCOPE.FOLLOWING
+      ? (k) => k === uid || (k.startsWith(masterUid + '::') && new Date(_allEvents[k]?.dtstart || 0) >= new Date(fromStart))
+      : _sameSeries;
 
   for (const k of Object.keys(_allEvents)) {
     if (_matches(k)) {
@@ -350,7 +380,7 @@ async function _deleteEvent(uid, { scope = 'series' } = {}) {
   if (_open) _render();
   _updateBadge && _updateBadge();
   const isRecurring = uid.includes('::');
-  const scopeParam = scope === 'occurrence' ? '?scope=occurrence' : '';
+  const scopeParam = deleteQuery(scope);
   fetch(`${API_BASE}/api/calendar/events/${encodeURIComponent(uid)}${scopeParam}`, {
     method: 'DELETE', credentials: 'same-origin',
   }).then(r => {
@@ -531,6 +561,9 @@ async function _fetchEventByUid(uid, { force = false } = {}) {
     if (!res.ok) return null;
     const data = await res.json();
     const ev = data && data.event;
+    // An occurrence uid resolves to its series row; caching that row would
+    // add a stray copy of the series start to the pool.
+    if (ev && ev.uid && ev.uid !== id && id.includes('::')) return ev;
     if (ev && ev.uid) {
       _allEvents[ev.uid] = ev;
       if (typeof _saveCache === 'function') _saveCache();
@@ -540,57 +573,26 @@ async function _fetchEventByUid(uid, { force = false } = {}) {
   return null;
 }
 
-function _isRecurringEvent(ev) {
-  return !!(ev && (ev.is_recurrence || ev.uid?.includes('::') || ev.rrule));
+function _pick(obj, keys) {
+  const out = {};
+  for (const k of keys) if (obj && k in obj) out[k] = obj[k];
+  return out;
 }
 
-function _chooseRecurringDeleteScope(ev) {
-  return new Promise(resolve => {
-    const name = ev?.summary ? `"${ev.summary}"` : 'this event';
-    const overlay = document.createElement('div');
-    overlay.className = 'modal';
-    overlay.style.display = '';
-    overlay.innerHTML = `
-      <div class="modal-content styled-confirm-box" role="dialog" aria-modal="true" aria-labelledby="cal-delete-choice-title">
-        <div class="modal-header"><h4 id="cal-delete-choice-title">Delete recurring event</h4></div>
-        <div class="modal-body"><p>Delete ${_e(name)}?</p></div>
-        <div class="modal-footer" style="gap:8px;flex-wrap:wrap;">
-          <button class="confirm-btn confirm-btn-secondary" data-choice="cancel">Cancel</button>
-          <button class="confirm-btn confirm-btn-danger" data-choice="occurrence">This event only</button>
-          <button class="confirm-btn confirm-btn-danger" data-choice="series">All recurring events</button>
-        </div>
-      </div>`;
-    document.body.appendChild(overlay);
-    const close = (value) => {
-      document.removeEventListener('keydown', onKey);
-      overlay.remove();
-      resolve(value);
-    };
-    const onKey = (e) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        close(null);
-      }
-    };
-    overlay.addEventListener('click', (e) => {
-      if (e.target === overlay) return close(null);
-      const btn = e.target.closest('[data-choice]');
-      if (!btn) return;
-      const choice = btn.dataset.choice;
-      close(choice === 'cancel' ? null : choice);
-    });
-    document.addEventListener('keydown', onKey);
-    overlay.querySelector('[data-choice="occurrence"]')?.focus();
-  });
+function _isRecurringEvent(ev) {
+  return !!(ev && (ev.is_recurrence || ev.uid?.includes('::') || ev.rrule));
 }
 
 async function _confirmAndDeleteEvent(ev) {
   if (!ev) return;
   const name = ev.summary ? `"${ev.summary}"` : 'this event';
-  let scope = 'series';
-  if (_isRecurringEvent(ev)) {
-    scope = await _chooseRecurringDeleteScope(ev);
+  let scope = _SCOPE.SERIES;
+  if (isRecurringOccurrence(ev)) {
+    scope = await _askRecurrenceScope(ev, 'delete');
     if (!scope) return;
+  } else if (_isRecurringEvent(ev)) {
+    const ok = await uiModule.styledConfirm(`Delete every occurrence of ${name}?`, { title: 'Delete recurring event', confirmText: 'Delete all', danger: true });
+    if (!ok) return;
   } else {
     const ok = await uiModule.styledConfirm(`Delete ${name}?`, { confirmText: 'Delete', danger: true });
     if (!ok) return;
@@ -1796,12 +1798,15 @@ async function _renderWeek() {
         const _tz = _tzOffsetForDate(newDtstartDate);
         const newDtstart = `${nextDs}T${hh}:${mm}:00${_tz}`;
         const newDtend = _addMinutesToLocalIso(newDtstart, durationMin);
+        const scope = await _askRecurrenceScope(ev, 'move');
+        if (!scope) { _render(); return; }
         try {
-          await _updateEvent(uid, { dtstart: newDtstart, dtend: newDtend, ..._DRAG_SCOPE });
+          await _updateEvent(uid, scopedUpdate({ dtstart: newDtstart, dtend: newDtend }, scope));
           _render();
+          if (!_scopeHasUndo(ev, scope)) { uiModule.showToast?.(`Moved ${_SCOPE_TOAST[scope]}`); return; }
           _showCalUndoToast('Moved event', async () => {
             try {
-              await _updateEvent(uid, { dtstart: prevDtstart, dtend: prevDtend, ..._DRAG_SCOPE });
+              await _updateEvent(uid, scopedUpdate({ dtstart: prevDtstart, dtend: prevDtend }, scope));
               _render();
             } catch (err) { console.error('Undo failed:', err); }
           });
@@ -1854,12 +1859,15 @@ async function _renderWeek() {
         const prevDtend = ev.dtend;
         const durationMin = newEndMin - startMin;
         const newDtend = _addMinutesToLocalIso(ev.dtstart, durationMin);
+        const scope = await _askRecurrenceScope(ev, 'resize');
+        if (!scope) { _render(); return; }
         try {
-          await _updateEvent(uid, { dtend: newDtend, ..._DRAG_SCOPE });
+          await _updateEvent(uid, scopedUpdate({ dtend: newDtend }, scope));
           _render();
+          if (!_scopeHasUndo(ev, scope)) { uiModule.showToast?.(`Resized ${_SCOPE_TOAST[scope]}`); return; }
           _showCalUndoToast('Resized event', async () => {
             try {
-              await _updateEvent(uid, { dtend: prevDtend, ..._DRAG_SCOPE });
+              await _updateEvent(uid, scopedUpdate({ dtend: prevDtend }, scope));
               _render();
             } catch (err) { console.error('Undo failed:', err); }
           });
@@ -2948,10 +2956,14 @@ function _wireAll(body) {
       const diff = Math.round((new Date(nd + 'T00:00:00') - new Date(od + 'T00:00:00')) / 86400000);
       // Snapshot the original times for undo BEFORE we mutate.
       const undoSnap = { uid: ev.uid, dtstart: ev.dtstart, dtend: ev.dtend };
-      _pushCalUndo({ label: 'move', run: () => _updateEvent(undoSnap.uid, { dtstart: undoSnap.dtstart, dtend: undoSnap.dtend || undefined, ..._DRAG_SCOPE }).then(_render) });
-      await _updateEvent(ev.uid, { dtstart: _shiftDT(ev.dtstart, diff), dtend: ev.dtend ? _shiftDT(ev.dtend, diff) : undefined, ..._DRAG_SCOPE });
+      const scope = await _askRecurrenceScope(ev, 'move');
+      if (!scope) return;
+      const hasUndo = _scopeHasUndo(ev, scope);
+      if (hasUndo) _pushCalUndo({ label: 'move', run: () => _updateEvent(undoSnap.uid, scopedUpdate({ dtstart: undoSnap.dtstart, dtend: undoSnap.dtend || undefined }, scope)).then(_render) });
+      await _updateEvent(ev.uid, scopedUpdate({ dtstart: _shiftDT(ev.dtstart, diff), dtend: ev.dtend ? _shiftDT(ev.dtend, diff) : undefined }, scope));
       _render();
-      uiModule.showToast?.('Moved', { duration: 4000, action: 'Undo', actionHint: 'Ctrl+Z', onAction: _popAndRunCalUndo });
+      if (hasUndo) uiModule.showToast?.('Moved', { duration: 4000, action: 'Undo', actionHint: 'Ctrl+Z', onAction: _popAndRunCalUndo });
+      else uiModule.showToast?.(`Moved ${_SCOPE_TOAST[scope]}`);
     });
   });
 }
@@ -3310,6 +3322,14 @@ function _showEventForm(existing, defaultDate, defaultEndDate) {
     const uid = existing.uid;
     _fetchEventByUid(uid, { force: true }).then(fresh => {
       if (!fresh || fresh === existing) return;
+      // An occurrence uid answers with its series row: keep the occurrence's
+      // own identity, times and text, take the series details.
+      if (isRecurringOccurrence(existing) && fresh.uid !== uid) {
+        fresh = {
+          ...fresh,
+          ..._pick(existing, ['uid', 'series_uid', 'is_recurrence', 'dtstart', 'dtend', 'is_utc', 'summary', 'description', 'location']),
+        };
+      }
       fresh.__detailFresh = true;
       if (document.querySelector('.cal-form') && document.getElementById('cal-f-sum')?.value === (existing.summary || '')) {
         _showEventForm(fresh, defaultDate, defaultEndDate);
@@ -3408,6 +3428,8 @@ function _showEventForm(existing, defaultDate, defaultEndDate) {
         <option value="FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR" ${existing?.rrule === 'FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR' ? 'selected' : ''}>Weekdays</option>
         <option value="FREQ=MONTHLY" ${existing?.rrule === 'FREQ=MONTHLY' ? 'selected' : ''}>Monthly</option>
         <option value="FREQ=YEARLY" ${existing?.rrule === 'FREQ=YEARLY' ? 'selected' : ''}>Yearly</option>
+        ${existing?.rrule && !['FREQ=DAILY', 'FREQ=WEEKLY', 'FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR', 'FREQ=MONTHLY', 'FREQ=YEARLY'].includes(existing.rrule)
+          ? `<option value="${_e(existing.rrule)}" selected>Custom repeat (unchanged)</option>` : ''}
       </select>
       <textarea id="cal-f-desc" placeholder="Description" class="cal-input" rows="2">${_e(existing?.description || '')}</textarea>
       ${(() => {
@@ -3767,8 +3789,15 @@ function _showEventForm(existing, defaultDate, defaultEndDate) {
     } else if (isEdit && !remindVal && existing?.has_reminder) {
       payload.reminder_minutes = null;
     }
+    let editPayload = payload;
+    if (isEdit && isRecurringOccurrence(existing)) {
+      const seriesOnlyChanged = changedSeriesOnlyFields(existing, payload).length > 0;
+      const scope = await _askRecurrenceScope(existing, 'edit', { seriesOnlyChanged });
+      if (!scope) return; // keep the form open with the user's changes
+      editPayload = scopedUpdate(payload, scope);
+    }
     try {
-      if (isEdit) await _updateEvent(existing.uid, payload); else await _createEvent(payload);
+      if (isEdit) await _updateEvent(existing.uid, editPayload); else await _createEvent(payload);
       _selectedDay = dv; _render();
     } catch (e) { uiModule.showToast('Failed to save'); }
   });
