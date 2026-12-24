@@ -48,6 +48,50 @@ function mount(rich, doc, pm, onChange) {
   captureVisualBaseline(rich, doc);
 }
 
+const typedText = element => element.textContent.replace(/\u00a0/g, ' ').replace(/\n/g, '');
+
+/**
+ * Whether Markdown can hold what is being typed. A space at the end of a line or
+ * a new empty paragraph cannot be written yet, so replacing the body from
+ * Markdown at that moment would take it away.
+ */
+function holdsTypedText(rich, doc, blockIndex) {
+  const rendered = document.createElement('template');
+  rendered.innerHTML = markdownToVisualHtml(doc.content || '');
+  const next = rendered.content.children;
+  if (next.length !== rich.children.length) return false;
+  const block = rich.children[blockIndex];
+  return !block || typedText(block) === typedText(next[blockIndex]);
+}
+
+function upgradeWhenSafe(rich, doc, pm, onChange) {
+  if (!isVisualSurfaceBoundTo(rich, doc) || visualSurfaceFor(rich)) return;
+  const retry = () => {
+    const events = ['input', 'compositionend', 'focusout'];
+    const again = () => {
+      events.forEach(name => rich.removeEventListener(name, again));
+      // After the browser and the other listeners have finished with the event.
+      setTimeout(() => upgradeWhenSafe(rich, doc, pm, onChange));
+    };
+    events.forEach(name => rich.addEventListener(name, again));
+  };
+  if (rich._isComposing) {
+    retry();
+    return;
+  }
+  const caret = document.activeElement === rich ? getVisualCaretBlockInfo(rich) : null;
+  syncVisualMarkdownToDoc(rich, { doc });
+  if (doc._visualSyncBlocked) return;
+  if (caret && !holdsTypedText(rich, doc, caret.blockIndex)) {
+    retry();
+    return;
+  }
+  const { scrollTop } = rich;
+  mount(rich, doc, pm, onChange);
+  if (caret) restoreVisualCaret(rich, caret.blockIndex, caret.offsetInBlock);
+  rich.scrollTop = scrollTop;
+}
+
 /**
  * Upgrade the visual body showing `doc` to ProseMirror: at once when the bundle
  * is loaded, otherwise as soon as it is, keeping the caret and anything typed.
@@ -59,14 +103,7 @@ export function upgradeVisualSurface(rich, doc, onChange) {
     mount(rich, doc, pm, onChange);
     return;
   }
-  loadProseMirror().then(loaded => {
-    if (!isVisualSurfaceBoundTo(rich, doc) || visualSurfaceFor(rich) || rich._isComposing) return;
-    const caret = document.activeElement === rich ? getVisualCaretBlockInfo(rich) : null;
-    syncVisualMarkdownToDoc(rich, { doc });
-    if (doc._visualSyncBlocked) return;
-    const { scrollTop } = rich;
-    mount(rich, doc, loaded, onChange);
-    if (caret) restoreVisualCaret(rich, caret.blockIndex, caret.offsetInBlock);
-    rich.scrollTop = scrollTop;
-  }).catch(error => console.warn('The modern visual editor is unavailable:', error));
+  loadProseMirror()
+    .then(loaded => upgradeWhenSafe(rich, doc, loaded, onChange))
+    .catch(error => console.warn('The modern visual editor is unavailable:', error));
 }

@@ -216,3 +216,45 @@ def test_a_rich_text_document_after_a_markdown_one_stays_editable():
     assert data["editable"] is True
     assert data["live"] is False
     assert data["rich"] == "<p>Rich text</p>"
+
+
+def test_typing_while_the_editor_loads_loses_nothing():
+    data = _run(r"""
+      await boot('pm-late');
+      let release;
+      const held = new Promise(resolve => { release = resolve; });
+      await page.route('**/static/lib/prosemirror/**', async route => { await held; await route.fallback(); });
+      await open({ id: 'late', title: 'late', language: 'markdown', current_content: 'Original' });
+      await caretAtEnd();
+      await keys.type(' ');
+      release();
+      await page.waitForTimeout(400);
+      const whileSpace = await live();
+      await keys.type('A');
+      await waitLive();
+      await keys.type(' B');
+      await finish({ whileSpace, text: await content(), live: await live() });
+    """)
+    assert data["whileSpace"] is False
+    assert data["text"] == "Original A B"
+    assert data["live"] is True
+
+
+def test_leaving_the_document_body_finishes_a_postponed_editor():
+    data = _run(r"""
+      await boot('pm-late-blur');
+      let release;
+      const held = new Promise(resolve => { release = resolve; });
+      await page.route('**/static/lib/prosemirror/**', async route => { await held; await route.fallback(); });
+      await open({ id: 'late', title: 'late', language: 'markdown', current_content: 'Original' });
+      await caretAtEnd();
+      await keys.press('Enter');
+      release();
+      await page.waitForTimeout(400);
+      const whileEmpty = await live();
+      await page.evaluate(() => document.getElementById('doc-email-richbody').blur());
+      await waitLive();
+      await finish({ whileEmpty, text: await content() });
+    """)
+    assert data["whileEmpty"] is False
+    assert data["text"] == "Original"
