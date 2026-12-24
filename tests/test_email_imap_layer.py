@@ -1,6 +1,7 @@
 """src/email_imap.py: the one IMAP layer behind the web app, the pollers and
 the email MCP server, driven end to end against an in-memory IMAP server."""
 import imaplib
+import socket
 
 import pytest
 
@@ -170,3 +171,84 @@ def test_fetch_section_returns_header_fields_and_partial_text(server):
     assert text == b"012345678901234"
     assert missing is None
     assert server.flags("INBOX", uid) == set(), "a PEEK fetch must leave \\Seen alone"
+
+
+# ── Reply buffering ──
+# imaplib alternates readline (reply lines) and read (literals). Both have to
+# drain one buffer whatever the Python version does internally (issue #78).
+
+class _Wire(email_imap._BufferedReplies):
+    error = imaplib.IMAP4.error
+
+    def __init__(self, sock):
+        self.sock = sock
+
+
+@pytest.fixture
+def wire():
+    """``(reply reader, server_socket)``, with no login or greeting."""
+    ours, theirs = socket.socketpair()
+    ours.settimeout(5)
+    yield _Wire(ours), theirs
+    ours.close()
+    theirs.close()
+
+
+def test_a_literal_that_arrives_with_its_line_is_read_whole(wire):
+    conn, server = wire
+    server.sendall(b"* 1 FETCH (BODY[] {5}\r\nab\ncd)\r\nA1 OK done\r\n")
+
+    assert conn.readline() == b"* 1 FETCH (BODY[] {5}\r\n"
+    assert conn.read(5) == b"ab\ncd"
+    assert conn.readline() == b")\r\n"
+    assert conn.readline() == b"A1 OK done\r\n"
+
+
+def test_a_timeout_keeps_the_bytes_already_received(wire):
+    conn, server = wire
+    conn.sock.settimeout(0.01)
+    server.sendall(b"* 2 EX")
+    with pytest.raises(TimeoutError):
+        conn.readline()
+    server.sendall(b"ISTS\r\nabc")
+    assert conn.readline() == b"* 2 EXISTS\r\n"
+    with pytest.raises(TimeoutError):
+        conn.read(5)
+    server.sendall(b"de")
+    assert conn.read(5) == b"abcde"
+
+
+def test_a_closed_connection_returns_what_was_sent(wire):
+    conn, server = wire
+    server.sendall(b"line\r\nabc")
+    server.shutdown(socket.SHUT_WR)
+
+    assert conn.readline() == b"line\r\n"
+    assert conn.read(10) == b"abc"
+    assert conn.readline() == b""
+
+
+@pytest.mark.parametrize("too_long", [b"12345678\n", b"123456789"], ids=["ended", "unended"])
+def test_a_line_over_the_limit_is_refused(wire, too_long):
+    conn, server = wire
+    conn.max_line = 8
+    server.sendall(b"1234567\n" + too_long)
+
+    assert conn.readline() == b"1234567\n"
+    with pytest.raises(imaplib.IMAP4.error, match="more than 8 bytes"):
+        conn.readline()
+
+
+def test_replies_sent_before_the_tls_handshake_are_dropped(wire):
+    conn, server = wire
+    secure, secure_server = socket.socketpair()
+    server.sendall(b"line\r\n* CAPABILITY INJECTED\r\n")
+    assert conn.readline() == b"line\r\n"
+
+    conn.sock = secure  # what imaplib's starttls() does
+    try:
+        secure_server.sendall(b"* CAPABILITY IMAP4rev1\r\n")
+        assert conn.readline() == b"* CAPABILITY IMAP4rev1\r\n"
+    finally:
+        secure.close()
+        secure_server.close()
