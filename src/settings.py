@@ -123,6 +123,12 @@ DEFAULT_SETTINGS = {
     # unbounded model/API bill. Other values are bounded to [60, 86400].
     # Tune via Settings or by editing data/settings.json.
     "research_run_timeout_seconds": 1800,
+    # Work that survives a restart (src/job_store.py). A runner renews its claim
+    # on a job; when a claim runs out, the job is picked up again.
+    "job_claim_seconds": 60,
+    "job_claim_renew_seconds": 15,
+    "job_recovery_attempts": 5,  # in a row without progress; 0 = never resume
+    "job_history_retention_days": 90,  # 0 = keep forever
     "agent_max_tool_calls": 0,
     "tool_approval_mode": "ask",
     "agent_max_rounds": DEFAULT_AGENT_ROUNDS,  # per-message agent step cap
@@ -193,6 +199,15 @@ DEFAULT_SETTINGS = {
     # with read_tool_output (src/tool_output_store.py). 0 MB turns it off.
     "tool_output_store_max_mb": 256,
     "tool_output_store_ttl_minutes": 1440,
+    # A record of what each model request held and what was left out
+    # (src/context_records.py): references, sizes and hashes. Full text,
+    # which includes search queries, is saved only when its own setting is on.
+    # The step-by-step details take more room and go first.
+    "context_record_enabled": True,
+    "context_record_full_text": False,
+    "context_record_days": 30,
+    "context_record_trace_days": 7,
+    "context_record_max_mb": 256,
     # Try the next fallback model on a plain invalid-request error (HTTP
     # 400/422) instead of showing it (src/llm_failover.py).
     "failover_on_invalid_request": False,

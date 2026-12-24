@@ -12,6 +12,7 @@ actionable reason, while the existing raise path keeps surfacing the
 provider's own error.
 """
 import asyncio
+import contextlib
 import sys
 import types
 
@@ -29,6 +30,7 @@ def _make_researcher():
 def _install_search_fakes(monkeypatch, *, chain, call_provider):
     providers_mod = types.ModuleType("src.search.providers")
     providers_mod._get_search_settings = lambda: {"search_provider": chain[0]}
+    providers_mod.collect_search_failures = lambda: contextlib.nullcontext([])
     core_mod = types.ModuleType("src.search.core")
     core_mod._build_provider_chain = lambda provider: list(chain)
     core_mod._call_provider = call_provider

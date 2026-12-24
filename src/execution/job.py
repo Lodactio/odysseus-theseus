@@ -9,10 +9,10 @@ These are types and rules only. Nothing here stores or runs a job.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
-from typing import Optional
+from typing import Any, Mapping, Optional
 
 from src.execution.caller import Caller
 
@@ -136,6 +136,117 @@ class ArtifactRef:
     size: int
     sha256: str
     job_id: Optional[str] = None
+
+
+def _texts(value: Any, name: str) -> tuple[str, ...]:
+    if isinstance(value, str):
+        raise ValueError(f"{name} must be a collection of strings")
+    return tuple(str(item) for item in value or ())
+
+
+def item_ref(kind: str, id: str, version: str = "") -> dict[str, str]:
+    """A reference to any item, as it is stored. ``version`` may be empty.
+
+    For an artifact it is the sha256 of its bytes.
+    """
+    if not kind or not id:
+        raise ValueError("a reference needs a kind and an ID")
+    return {"kind": str(kind), "id": str(id), "version": str(version or "")}
+
+
+@dataclass(frozen=True)
+class JobInput:
+    """What a job was asked to do. It does not change once the job exists.
+
+    The task keeps the lasting objective and requirements. These are the ones
+    of this job, for example a follow-up question about a finished report.
+    """
+
+    objective: str
+    # What this job must respect in addition to its task's requirements.
+    requirements: tuple[str, ...] = ()
+    # What it starts from: plain ``{"kind", "id", "version"}`` references, made
+    # with item_ref(). The items are read at run time, with a fresh access check.
+    inputs: tuple[Mapping[str, str], ...] = ()
+    expected_output: str = ""
+    # What must be available before it can run, by name.
+    prerequisites: tuple[str, ...] = ()
+    # Settings of the job's kind, as JSON data. Never a password or an API key.
+    options: Mapping[str, Any] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.objective, str) or not self.objective.strip():
+            raise ValueError("a job needs an objective")
+        for name in ("requirements", "prerequisites"):
+            object.__setattr__(self, name, _texts(getattr(self, name), name))
+        object.__setattr__(self, "inputs", tuple(
+            item_ref(ref["kind"], ref["id"], ref.get("version") or "") for ref in self.inputs or ()))
+        object.__setattr__(self, "options", dict(self.options or {}))
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "objective": self.objective,
+            "requirements": list(self.requirements),
+            "inputs": [dict(ref) for ref in self.inputs],
+            "expected_output": self.expected_output,
+            "prerequisites": list(self.prerequisites),
+            "options": dict(self.options),
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> "JobInput":
+        return cls(
+            objective=data["objective"],
+            requirements=data.get("requirements") or (),
+            inputs=data.get("inputs") or (),
+            expected_output=data.get("expected_output") or "",
+            prerequisites=data.get("prerequisites") or (),
+            options=data.get("options") or {},
+        )
+
+
+@dataclass(frozen=True)
+class UnavailableSource:
+    """Something a job tried to use and could not reach or read."""
+
+    name: str        # a URL, a search query, the name of an index
+    reason: str
+    kind: str = ""   # for example "web_search" or "web_fetch"
+
+
+@dataclass(frozen=True)
+class JobResult:
+    """What a finished job reports.
+
+    ``unavailable`` is part of the result because an empty answer means
+    something else when half of the sources could not be read. A reader must not
+    report that as "found nothing".
+    """
+
+    data: Mapping[str, Any] = field(default_factory=dict)
+    unavailable: tuple[UnavailableSource, ...] = ()
+
+    @property
+    def partial(self) -> bool:
+        return bool(self.unavailable)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "data": dict(self.data),
+            "unavailable": [
+                {"name": s.name, "reason": s.reason, "kind": s.kind} for s in self.unavailable
+            ],
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> "JobResult":
+        return cls(
+            data=data.get("data") or {},
+            unavailable=tuple(
+                UnavailableSource(s["name"], s.get("reason") or "", s.get("kind") or "")
+                for s in data.get("unavailable") or ()
+            ),
+        )
 
 
 class RecoveryAction(str, Enum):

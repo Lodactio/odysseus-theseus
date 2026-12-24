@@ -19,6 +19,39 @@ the tombstone to make the username available.
 - A missing confined file is a valid interrupted-deletion outcome. An old
   external path alone does not prove that the private bytes are gone.
 
+## What deletion removes
+
+Besides the SQL data and uploads, deletion removes the account's:
+
+- library uploads, their entry in the library listing and their passages in
+  every library collection of the vector index;
+- memories, with their vectors;
+- skills, with their usage and audit records;
+- records of what each model request contained;
+- research reports and the saved progress of research. Running research is cancelled, cannot save any more and is not resumed after a restart;
+- gallery image files that no chat links to;
+- extracted mail attachments that the mail cache lists, urgent-mail and
+  reminder state, blocked senders, and stored tool output of its chats.
+
+Backups are not edited, including the `.pre-migration-*.bak` database copies.
+Files that an administrator indexed from the server's personal documents
+folder stay. Only their passages are removed. If two usernames share one
+upload directory (names that differ only in accents, for example), only
+the files indexed for the deleted account are removed.
+
+The failed stage `library` or `memory` usually means that ChromaDB, which was
+running before, cannot be reached. Start it and retry the deletion. When
+ChromaDB has not been reached since Theseus started, deletion succeeds and
+records the purge in `library_index_purges.json` in the data directory. The
+purge runs before the library index is next used. Do not delete that file.
+Memory vectors without a memory are removed at every start.
+
+Creating an account, signing up, or renaming an account to a new name first
+removes any data still stored under that name when no account holds it. This
+covers accounts deleted by versions that left data behind. **To get such data
+back, restore the original account record in `auth.json` from a backup; do not
+create the account again.** First-run setup does not run this cleanup.
+
 ## Restricted operator recovery
 
 The configured upload directory contains the ordinary `uploads.json` and
@@ -96,7 +129,8 @@ assigned one once, durably, under the auth file lock. Notes, upload and
 agent writes, and email calendar settlement compare the generation they were
 admitted with against the current one and refuse stale work.
 
-Email poll passes, scheduled deliveries, running scheduled tasks and
+Email poll passes, scheduled deliveries, running scheduled tasks, library
+indexing, the storing of automatically extracted memories and skills, and
 individual agent tool and image operations register with the in-process
 account operation registry. They check the account generation before
 dispatch. Before changing account state, deletion closes admission for

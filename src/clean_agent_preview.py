@@ -20,6 +20,8 @@ from pathlib import Path
 import httpx
 import jsonschema
 
+from src.context.recorder import http_hooks
+from src.context.types import LeftOutWhy
 from src.context_compactor import (
     keep_recent_image_turns,
     prune_multimodal_images,
@@ -28,6 +30,7 @@ from src.context_compactor import (
 from src.agent_runtime.runtime_selection import COMPACT_PREVIEW_MODE
 from src import agent_runs
 from src.model_customization import apply_sampling
+from src.harness.usage import cache_counts_from_provider
 from src.agent_evidence import command_has_mutation_effect, workspace_artifact_is_usable
 from src.tool_capabilities import ToolEffect, ToolRunSecurityContext, capabilities_for_action
 from src.tool_execution import execute_tool_block
@@ -5712,6 +5715,7 @@ async def preview_model_response(client, endpoint_url, headers, request, recover
         estimate_tool_schema_tokens, plan_context_recovery,
     )
     transport_attempts = 0
+    context_run = recovery.get('context_run')
     while True:
         # A provider-stated limit learned this turn overrides the window
         # resolved at turn preparation.
@@ -5720,9 +5724,12 @@ async def preview_model_response(client, endpoint_url, headers, request, recover
             message_context = max(1, limit
                 - estimate_tool_schema_tokens(request.get('tools'))
                 - estimate_multimodal_image_tokens(request['messages']))
+            untrimmed = request['messages']
             request['messages'] = trim_for_context(
-                request['messages'], max(1, int(message_context * recovery.get('scale', 1))),
+                untrimmed, max(1, int(message_context * recovery.get('scale', 1))),
                 reserve_tokens=request['max_tokens'] + context_safety_margin(limit))
+            if context_run is not None:
+                context_run.stage('trim', untrimmed, request['messages'], why=LeftOutWhy.SPACE)
         # Server-only provenance guides trimming, not the model's wire schema.
         provider_request = {
             **request,
@@ -5730,9 +5737,13 @@ async def preview_model_response(client, endpoint_url, headers, request, recover
         }
         apply_sampling(provider_request, endpoint_url, request.get('model'))
         response_started = False
+        recorded = {}
+        if context_run is not None:
+            context_run.prepared(request['messages'], provider='openai')
+            recorded = {'extensions': context_run.extensions()}
         try:
             async with client.stream(
-                'POST', endpoint_url, headers=headers or {}, json=provider_request,
+                'POST', endpoint_url, headers=headers or {}, json=provider_request, **recorded,
             ) as response:
                 if (getattr(response, 'status_code', 200) in (400, 413)
                         and recovery.get('attempts', 0) < _PROVIDER_CONTEXT_RECOVERY_ATTEMPTS):
@@ -5745,6 +5756,8 @@ async def preview_model_response(client, endpoint_url, headers, request, recover
                     plan = plan_context_recovery(
                         response.text, request['max_tokens'], request['messages'], request.get('tools'))
                     if plan is not None:
+                        if context_run is not None:
+                            context_run.too_big()
                         recovery['attempts'] = recovery.get('attempts', 0) + 1
                         recovery['context_limit'] = plan.context_limit
                         recovery['scale'] = 1 if recovery['attempts'] == 1 else _SECOND_RECOVERY_SCALE
@@ -5808,7 +5821,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                          client_runtime_context=None, max_tokens=_PREVIEW_DEFAULT_MAX_TOKENS, max_rounds=_DEFAULT_MAX_ROUNDS,
                          max_tool_calls=0,
                          external_tool_schemas=None, temperature=0.0,
-                         context_resolution=None,
+                         context_resolution=None, context_run=None,
                          request_authority=MISSING_AUTHORITY, **ignored):
     if spec_driver_active(endpoint_url, model, owner, headers):
         yield event({'delta': 'Spec driver mode is unavailable because its authority and completion checks are not supported. No action was performed.'})
@@ -5968,6 +5981,11 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
     history = [{'role': 'system', 'content': system}] + conversation(
         history_session, messages, owner=owner, diagnostics=conversation_diagnostics,
     )
+    if context_run is not None:
+        # Older turns go to save space. Added context goes because
+        # conversation() passes on nothing but recalled memory.
+        context_run.stage('compact_history', messages, history,
+                          why=LeftOutWhy.SPACE, context_why=LeftOutWhy.NOT_CARRIED)
     from src.turn_contract import corrected_browser_target
     browser_correction = corrected_browser_target(direct_user_text, history)
     if browser_correction:
@@ -6092,7 +6110,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
             endpoint_url, model, headers=headers,
             client_runtime_context=client_runtime_context,
         )
-    context_recovery = {'budget_limit': context_resolution.budget_limit}
+    context_recovery = {'budget_limit': context_resolution.budget_limit, 'context_run': context_run}
     successful_write = False
     editor_batch_pending = False
     editor_suggested_finds = []
@@ -6134,6 +6152,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
     # draft that completion/research checks subsequently replace.
     finalize_search_answer = broad_current_web_request(direct_user_text) or requested_web_source_links(direct_user_text)
     usage_in = usage_out = 0
+    cache_usage = {}  # reported prompt-cache counts; an absent key means not reported
     intent_accounting = {}
     source_dependencies = ()
     source_requires_content = False
@@ -6254,6 +6273,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                 native_workspace_enabled=native_workspace_enabled,
             ),
             limits=preview_http_limits(),
+            event_hooks=http_hooks(),
         ) as client:
             if (any(canonical(s['function']['name']) in {
                     'list_emails', 'search_emails', 'read_email', 'draft_email',
@@ -6887,6 +6907,8 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                     # established budget/error semantics.
                     round_offered = list(request.get('tools') or [])
                 finish_during_stream = False
+                if context_run is not None:
+                    context_run.begin('compact_agent', round_number)
                 async with preview_model_response(client, endpoint_url, headers, request, context_recovery) as response:
                     response.raise_for_status()
                     finish_event = (
@@ -6907,11 +6929,19 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                             detail = str(provider_error or 'Unknown provider error').strip()
                             raise ProviderStreamError(detail)
                         usage = payload.get('usage') or {}
+                        if usage and context_run is not None:
+                            context_run.usage(usage, 'openai')
                         if usage:
                             has_real_usage = True
                         prompt_tokens = usage.get('prompt_tokens', 0)
                         usage_in += prompt_tokens
                         usage_out += usage.get('completion_tokens', 0)
+                        for key, count in zip(
+                            ('cache_read_tokens', 'cache_write_tokens'),
+                            cache_counts_from_provider(usage),
+                        ):
+                            if count is not None:
+                                cache_usage[key] = cache_usage.get(key, 0) + count
                         if prompt_tokens:
                             last_request_tokens = prompt_tokens
                             if not first_request_tokens:
@@ -9204,6 +9234,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
     yield event({'type': 'metrics', 'data': {
         'email_task_scope': {**intent_accounting, 'failed': intent_scope_failed},
         'model': model, 'input_tokens': usage_in, 'output_tokens': usage_out,
+        **cache_usage,
         **context_metrics(context_resolution, last_request_tokens),
         'total_tokens': usage_in + usage_out, 'response_time': round(elapsed, 3),
         'time_to_first_token': round(ttft, 3) if ttft is not None else None,

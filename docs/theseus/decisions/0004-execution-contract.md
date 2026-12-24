@@ -1,10 +1,10 @@
 # 0004: Execution contract: tasks, jobs, attempts and workers
 
-- **Status:** Accepted for implementation, 2026-12-24, for steps 1 to 3 of the order of work below. Steps 4 to 8 follow this design but each needs its own go-ahead. Only the shared types exist; nothing uses them yet.
+- **Status:** Accepted for implementation, 2026-12-24, for steps 1 to 3 of the order of work below. Steps 4 to 8 follow this design but each needs its own go-ahead. Steps 1 and 3 are built: deep research runs on the job store.
 - **Decided by:** the owner approved the proposal with clarifications: tasks separate from harness sessions, logical boundaries before process boundaries, scheduling of all shared resources, and claim numbers, scoped permissions and defined repeats as conditions for recovery.
 - **Sources:** an investigation of `dev` at `375b798e` on 2026-12-24, which ran two copies of the app, killed and restarted it, and measured threads, processes and SQLite. Related research: [#65](https://github.com/Lodactio/odysseus-theseus/issues/65) and [#66](https://github.com/Lodactio/odysseus-theseus/issues/66).
 - **Builds on:** [0001](0001-harness-contract.md) (harness sessions and close reasons), [0002](0002-transcript-and-handoff.md) (transcript and handoff).
-- **Code:** `src/execution/caller.py`, `src/execution/errors.py`, `src/execution/job.py`; tests `tests/test_execution_contract.py`.
+- **Code:** `src/execution/caller.py`, `src/execution/errors.py`, `src/execution/job.py`, `src/job_store.py`, `src/llm_usage.py`, `src/research_jobs.py`, and the `Execution*` tables in `core/database.py`; tests `tests/test_execution_contract.py`, `tests/test_job_store.py`, `tests/test_research_recovery.py`, `tests/test_research_restart_live.py`.
 
 ## Context
 
@@ -22,8 +22,13 @@ Theseus is meant to be an environment in which tasks, information, harnesses and
 4. **Calls and jobs.** A *call* is short and someone waits for it; it leaves no record. A *job* outlives its request, or can be watched, stopped or found after a restart; it always has a record. Live model text is not written to the job table.
 5. **Logical boundaries come before process boundaries.** Harnesses, embedding, application services, inference, retrieval and compute tools each have one interface, whether they run in-process, in a subprocess, in a container or remotely. Requests and results are plain data, files travel as references, and no live object or database session crosses an interface. A placement must pass the same tests before it is offered. A kind may rule out a placement, because a thread cannot be killed and a remote worker can lose contact while it keeps working.
 6. **One app process is a deployment choice.** The lock stays for now. No part of this contract may rely on it. Several app servers would also need shared approvals, sign-ins and live streams.
-7. **Claims carry a rising number.** Each claim on a job gets a higher number than the last, and an expiry that its runner renews. Every write of progress, checkpoint, artifact, result or end state compares the number in the same statement, and a refused write tells the runner to stop. Files go to a folder for that attempt and become artifacts only through such a write. Recovery touches only jobs whose claim has run out.
-8. **Permissions are scoped to an attempt.** A worker gets a `Grant`: the claim, the caller narrowed to what the job needs, and the artifacts it may read. The app checks each request against it. Workers do not open the main database, and receive no secrets beyond those the job needs. A service worker may own tables that nothing else writes.
+7. **Claims carry a rising number.** Each claim on a job gets a higher number than the last, and an expiry that its runner renews. Every write of progress, checkpoint, artifact, result or end state compares the number in the same statement, and a refused write tells the runner to stop. A file becomes an artifact only through such a write. Recovery touches only jobs whose claim has run out.
+   - The number protects the job, not the clock. A claim that ran out but was not taken over, for example on a laptop that slept, can still be renewed.
+   - Stop raises the number and ends the job in one statement. The runner's next write is refused, wherever it runs.
+   - A finished file is put in place inside the transaction that ends the job, after the number was checked. A crash between the two repeats the finish.
+   - A normal shutdown releases its claims, so the next start resumes at once. After a crash that takes at most the length of a claim.
+   - Taking over a job counts as a recovery, and a checkpoint sets the count back to zero. At the limit the job ends with what it had, marked as incomplete.
+8. **Permissions are scoped to an attempt.** A worker gets a `Grant`: the claim, the caller narrowed to what the job needs, and the artifacts it may read. The app checks each request against it. The grant is a ceiling and a snapshot, not the only check: each read compares the claim and the current owners again, and a resumed job checks its owner's access and looks its credentials up again. A job stores none. Workers do not open the main database, and receive no secrets beyond those the job needs. A service worker may own tables that nothing else writes.
 9. **Repeats are defined.**
    - Starting: the same caller, kind and repeat key returns the existing job. The same key with different input is `invalid_request`.
    - Running: a job may run more than once, and one result is accepted.
@@ -41,7 +46,13 @@ Theseus is meant to be an environment in which tasks, information, harnesses and
     - Context assembly reports how full and how stale a context is. This contract decides when to replace it: at the end of a phase, when too little room is left for the answer, when tool output is stale, on a change of model or harness, or when a provider's allowance runs out. Context assembly decides what the handoff contains.
     - Embedding and indexing are jobs. Assembly is a call, and any model call it makes counts under the attempt that asked.
     - For an external harness, context assembly supplies the starting brief and answers later lookups. It cannot see what that harness does with its own context.
-14. **`src/execution/` imports no feature code, routes or database.** `Caller` does not replace `RequestAuthority`, which still decides what an agent request may do.
+14. **What the records hold.**
+    - The task holds the lasting objective, requirements and progress. The job holds its own objective, extra requirements, input references, expected output, named prerequisites, and the options of its kind. A follow-up is a second job of the same task.
+    - An input reference is a plain `{kind, id, version}`. The version may be empty; for an artifact it is the SHA-256 of its bytes. Repeat keys compare references as given. The attempt records the versions it really read.
+    - The attempt records its runner, harness, provider and model, and the tokens the provider reported: input, output, cache reads and cache writes, plus the number of calls that reported none. It has room for one context manifest reference.
+    - A result names the sources that could not be reached or read. A reader must not report partial coverage as "nothing found".
+    - Progress events are numbered through all attempts, so that a reader can catch up.
+15. **`src/execution/` imports no feature code, routes or database.** `Caller` does not replace `RequestAuthority`, which still decides what an agent request may do.
 
 ## Order of work
 
@@ -56,6 +67,8 @@ Theseus is meant to be an environment in which tasks, information, harnesses and
 | 6 | Resource scheduling | A chat reply waits for one batch at most during a large embedding backfill |
 | 7 | Remaining kinds, one at a time | The old record for each is gone |
 | 8 | Harness runs as jobs, external first, then native | One harness starts a task and another finishes it from its artifacts alone |
+
+Finished jobs, their events and repeat keys are kept for `job_history_retention_days`. A job shown in a chat stays as long as the chat. Deleting a report deletes its jobs, and deleting an incognito chat deletes the jobs it started.
 
 ## Alternatives considered
 
@@ -75,11 +88,12 @@ Theseus is meant to be an environment in which tasks, information, harnesses and
 
 ## Not verified
 
-There is no prototype of the store, the claim checks, the grants or the scheduler. Windows, Docker, GPU memory contention, local speech, crashes in native libraries and slow or network disks were not tested. Pipes and process stopping differ on Windows, so step 4 must be tested there.
+There is no prototype of worker grants or the scheduler. The store was tested on SQLite with threads of one process and by killing and restarting the app, not with two app processes at once and not on PostgreSQL. Windows, Docker, GPU memory contention, local speech, crashes in native libraries and slow or network disks were not tested. Pipes and process stopping differ on Windows, so step 4 must be tested there.
 
 ## Deferred
 
 - The shape of a job's resource declaration, and how capacity is measured (step 6).
 - Remote workers: transport, credentials and clock differences.
 - Several app servers for one data folder.
-- How long finished tasks, jobs and their repeat keys are kept (step 3, as a setting).
+- Scheduled research still runs inside the task scheduler and is lost with it (step 7).
+- Usage numbers are recorded but not shown anywhere yet.

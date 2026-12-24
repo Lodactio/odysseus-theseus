@@ -5,6 +5,12 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from core import database
+from src.execution.caller import Caller, CallerKind
+from src.execution.errors import ErrorCode, ExecutionError
+from src.execution.job import JobInput, JobResult, UnavailableSource
+from src.job_store import JobStore
+from src.research_jobs import DELIVER_REPLY, DELIVER_SUMMARY, RESEARCH_KIND
+from src.run_status import RunPhase
 
 
 @pytest.fixture
@@ -21,6 +27,33 @@ def store(tmp_path, monkeypatch):
     engine.dispose()
 
 
+class _Reports:
+    """The saved reports, as ResearchHandler.load_report() returns them."""
+
+    def __init__(self):
+        self.saved = {}
+
+    def load_report(self, research_id):
+        return self.saved.get(research_id)
+
+
+def _start(research_id, query='query', *, delivery=DELIVER_SUMMARY, runner='test'):
+    store = JobStore()
+    job, _ = store.start(
+        RESEARCH_KIND, Caller('alice', CallerKind.AGENT, chat_id='origin'),
+        JobInput(query, options={'max_rounds': 2}), subject=research_id, delivery=delivery)
+    return store.claim(job, runner)
+
+
+def _finish(claim, research_id, report='', sources=(), *, reports=None, error=None, unavailable=()):
+    if error:
+        JobStore().finish(claim, RunPhase.FAILED, error=ExecutionError(ErrorCode.TIMED_OUT, error))
+        return
+    reports.saved[research_id] = {'result': report, 'sources': list(sources)}
+    JobStore().finish(claim, RunPhase.SUCCEEDED,
+                      result=JobResult({'source_count': len(sources)}, tuple(unavailable)))
+
+
 @pytest.mark.asyncio
 async def test_background_result_returns_once_to_origin_after_foreground_finishes(store):
     from src.background_tool_jobs import BackgroundToolJobs
@@ -29,9 +62,10 @@ async def test_background_result_returns_once_to_origin_after_foreground_finishe
     async def summarize(session, payload):
         calls.append(payload)
         return 'The trial measured a 17% improvement.'
-    jobs = BackgroundToolJobs(is_busy=lambda sid: sid in busy, summarize=summarize)
-    jobs.register('rp-fixture', 'origin', 'alice', 'research', 'trial findings', 2)
-    jobs.complete('rp-fixture', 'Results: 17% improvement.', [{'url': 'https://example.org/trial'}])
+    reports = _Reports()
+    jobs = BackgroundToolJobs(is_busy=lambda sid: sid in busy, summarize=summarize, research_handler=reports)
+    claim = _start('rp-fixture', 'trial findings')
+    _finish(claim, 'rp-fixture', 'Results: 17% improvement.', [{'url': 'https://example.org/trial'}], reports=reports)
     await jobs.tick()
     assert jobs.list_for_chat('origin', 'alice')[0]['status'] == 'ready'
     assert not calls
@@ -45,29 +79,68 @@ async def test_background_result_returns_once_to_origin_after_foreground_finishe
     assert '#research-rp-fixture' in result[0]['message']['content']
     assert jobs.list_for_chat('other', 'alice') == []
     assert jobs.list_for_chat('origin', 'bob') == []
-    # Recreated worker models a server restart / repeated completion notice.
-    again = BackgroundToolJobs(is_busy=lambda sid: False, summarize=summarize)
-    again.complete('rp-fixture', 'duplicate notice', [])
+    # A new worker models a server restart.
+    again = BackgroundToolJobs(is_busy=lambda sid: False, summarize=summarize, research_handler=reports)
     await again.tick()
     assert again.list_for_chat('origin', 'alice') == result
 
 
 def test_chat_cards_expose_small_progress_and_honest_outcomes(store):
     from src.background_tool_jobs import BackgroundToolJobs
-    class ResearchService:
-        def get_status(self, job_id):
-            return {'progress': {'phase': 'reading', 'round': 1, 'total_sources': 3,
-                'private_internal_data': 'must not be polled'}}
-    jobs = BackgroundToolJobs(is_busy=lambda sid: False, research_handler=ResearchService())
-    jobs.register('rp-card', 'origin', 'alice', 'research', 'topic', 2)
+    reports = _Reports()
+    jobs = BackgroundToolJobs(is_busy=lambda sid: False, research_handler=reports)
+    claim = _start('rp-card', 'topic')
+    JobStore().renew(claim, events=[{'phase': 'reading', 'round': 1, 'total_sources': 3,
+                                     'private_internal_data': 'must not be polled'}])
     result = jobs.list_for_chat('origin', 'alice')[0]
+    assert (result['status'], result['query'], result['rounds']) == ('running', 'topic', 2)
     assert result['progress'] == {'phase': 'reading', 'round': 1, 'total_sources': 3}
-    jobs.complete('rp-card', 'No information could be gathered.', [])
+    _finish(claim, 'rp-card', 'No information could be gathered.', reports=reports)
     result = jobs.list_for_chat('origin', 'alice')[0]
     assert result['outcome'] == 'no_sources'
     assert result['source_count'] == 0
     assert 'payload' not in result
     assert jobs.list_for_chat('origin', 'bob') == []
+
+
+@pytest.mark.asyncio
+async def test_unreachable_sources_are_not_reported_as_nothing_found(store):
+    from src.background_tool_jobs import BackgroundToolJobs, background_result_context
+    seen = []
+    async def summarize(session, payload):
+        seen.append(payload)
+        return 'Two searches failed.'
+    reports = _Reports()
+    jobs = BackgroundToolJobs(is_busy=lambda sid: False, summarize=summarize, research_handler=reports)
+    _finish(_start('rp-down'), 'rp-down', 'No information could be gathered.', reports=reports,
+            unavailable=[UnavailableSource('first query', 'timed out', 'web_search'),
+                         UnavailableSource('https://example.org/page', 'HTTP 503', 'web_fetch')])
+    row = jobs.list_for_chat('origin', 'alice')[0]
+    assert (row['outcome'], row['unavailable_count']) == ('sources_unavailable', 2)
+    await jobs.tick()
+    context = str(background_result_context({'background_tool_result': seen[0]}))
+    assert 'Incomplete coverage: 2 searches or pages' in context
+    assert 'https://example.org/page' in context
+
+
+@pytest.mark.asyncio
+async def test_research_mode_report_becomes_the_reply_once(store):
+    from src.background_tool_jobs import BackgroundToolJobs
+    reports = _Reports()
+    busy = {'origin'}
+    jobs = BackgroundToolJobs(is_busy=lambda sid: sid in busy, research_handler=reports)
+    _finish(_start('origin', delivery=DELIVER_REPLY), 'origin', 'The full report.',
+            [{'url': 'https://example.org/a'}], reports=reports)
+    assert jobs.list_for_chat('origin', 'alice') == []  # it is no card
+    await jobs.tick()
+    busy.clear()
+    await jobs.tick()
+    await jobs.tick()
+    with store() as db:
+        message = db.query(database.ChatMessage).filter_by(session_id='origin').one()
+        assert message.content == 'The full report.'
+        assert json.loads(message.meta_data)['research_sources'] == [{'url': 'https://example.org/a'}]
+        assert db.get(database.Session, 'origin').message_count == 1
 
 
 @pytest.mark.asyncio
@@ -79,9 +152,10 @@ async def test_foreground_can_start_during_summary_and_delivery_waits(store):
     async def summarize(session, payload):
         busy.add('origin')
         return 'Quick findings.'
-    jobs = BackgroundToolJobs(is_busy=lambda sid: sid in busy, summarize=summarize)
-    jobs.register('rp-second', 'origin', 'alice', 'research', 'evidence', 2)
-    jobs.complete('rp-second', 'The hidden measurement is 314.', [{'url': 'https://example.org/evidence'}])
+    reports = _Reports()
+    jobs = BackgroundToolJobs(is_busy=lambda sid: sid in busy, summarize=summarize, research_handler=reports)
+    _finish(_start('rp-second', 'evidence'), 'rp-second', 'The hidden measurement is 314.',
+            [{'url': 'https://example.org/evidence'}], reports=reports)
     await jobs.tick()
     assert jobs.list_for_chat('origin', 'alice')[0]['status'] == 'ready'
     busy.clear()
@@ -102,11 +176,13 @@ async def test_foreground_can_start_during_summary_and_delivery_waits(store):
 async def test_foreign_or_deleted_chat_never_receives_result(store):
     from src.background_tool_jobs import BackgroundToolJobs
     async def summarize(*args): raise AssertionError('must not run')
-    jobs = BackgroundToolJobs(is_busy=lambda sid: False, summarize=summarize)
-    with pytest.raises(ValueError):
-        jobs.register('rp-foreign', 'foreign', 'alice', 'research', 'query', 2)
-    jobs.register('rp-deleted', 'origin', 'alice', 'research', 'query', 2)
-    jobs.complete('rp-deleted', 'body', [])
+    reports = _Reports()
+    jobs = BackgroundToolJobs(is_busy=lambda sid: False, summarize=summarize, research_handler=reports)
+    with pytest.raises(ExecutionError) as refused:
+        JobStore().start(RESEARCH_KIND, Caller('alice', CallerKind.AGENT, chat_id='foreign'),
+                         JobInput('query'), delivery=DELIVER_SUMMARY)
+    assert refused.value.code is ErrorCode.NOT_ALLOWED
+    _finish(_start('rp-deleted'), 'rp-deleted', 'body', reports=reports)
     with store() as db:
         db.delete(db.get(database.Session, 'origin'))
         db.commit()
@@ -125,7 +201,9 @@ async def test_research_start_binds_owner_and_uses_quick_chat_default_only(store
     monkeypatch.setattr(research_routes, 'resolve_endpoint', lambda *a, **kw: ('http://model.test', 'test', {}))
     started = []
     class ResearchService:
-        def start_research(self, **kwargs): started.append(kwargs)
+        def start_research(self, **kwargs):
+            started.append(kwargs)
+            return {'session_id': kwargs['session_id'], 'status': 'running'}
     app = FastAPI()
     app.state.background_tool_jobs = BackgroundToolJobs(is_busy=lambda sid: False)
     @app.middleware('http')
@@ -140,9 +218,8 @@ async def test_research_start_binds_owner_and_uses_quick_chat_default_only(store
         response = await client.post('/api/research/start', json=body)
         assert response.status_code == 200, response.text
         assert started[0]['max_rounds'] == expected
-        assert bool(started[0]['on_complete']) == bool(origin)
-        rows = (await client.get('/api/research/chat-jobs/origin')).json()['jobs']
-        assert len(rows) == (1 if origin else 0)
+        assert started[0]['chat_id'] == origin
+        assert started[0]['delivery'] == (DELIVER_SUMMARY if origin else None)
         blocked = await client.post('/api/research/start', json={'query': 'fixture', 'origin_chat_id': 'foreign'})
         assert blocked.status_code == 404
         assert len(started) == 1
@@ -199,8 +276,7 @@ async def test_failed_job_returns_honest_notice_without_model_summary(store):
     from src.background_tool_jobs import BackgroundToolJobs
     async def summarize(*args): raise AssertionError('No report to summarize')
     jobs = BackgroundToolJobs(is_busy=lambda sid: False, summarize=summarize)
-    jobs.register('rp-error', 'origin', 'alice', 'research', 'query', 2)
-    jobs.complete('rp-error', 'Research timed out before collecting evidence.', [], error=True)
+    _finish(_start('rp-error'), 'rp-error', error='Research timed out before collecting evidence.')
     await jobs.tick()
     row = jobs.list_for_chat('origin', 'alice')[0]
     assert row['status'] == 'delivered'
@@ -213,9 +289,10 @@ async def test_unavailable_summary_model_cannot_stall_delivery_forever(store):
     import asyncio
     from src.background_tool_jobs import BackgroundToolJobs
     async def hanging_model(*args): await asyncio.Future()
-    jobs = BackgroundToolJobs(is_busy=lambda sid: False, summarize=hanging_model, summary_timeout=0.01)
-    jobs.register('rp-timeout', 'origin', 'alice', 'research', 'query', 2)
-    jobs.complete('rp-timeout', 'The preserved source report.', [])
+    reports = _Reports()
+    jobs = BackgroundToolJobs(is_busy=lambda sid: False, summarize=hanging_model, summary_timeout=0.01,
+                              research_handler=reports)
+    _finish(_start('rp-timeout'), 'rp-timeout', 'The preserved source report.', reports=reports)
     await jobs.tick()
     row = jobs.list_for_chat('origin', 'alice')[0]
     assert row['status'] == 'delivered'

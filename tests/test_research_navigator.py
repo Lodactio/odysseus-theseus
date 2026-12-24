@@ -1,4 +1,5 @@
 import asyncio
+import contextlib
 import json
 import sys
 import types
@@ -32,6 +33,7 @@ def test_parse_research_actions_accepts_strict_actions_array():
 def test_research_navigator_search_records_provider(monkeypatch):
     providers_mod = types.ModuleType("src.search.providers")
     providers_mod._get_search_settings = lambda: {"search_provider": "searxng"}
+    providers_mod.collect_search_failures = lambda: contextlib.nullcontext([])
     core_mod = types.ModuleType("src.search.core")
     core_mod._build_provider_chain = lambda provider: ["searxng", "duckduckgo"]
     core_mod._call_provider = lambda provider, query, count: (

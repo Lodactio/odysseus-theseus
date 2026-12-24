@@ -37,6 +37,7 @@ from src.model_customization import resolve_temperature
 from src import shutdown as _shutdown
 from src.message_text import content_text
 from src.model_context import estimate_tokens
+from src.context.types import LeftOutWhy
 from src.context_compactor import (
     apply_compaction_state,
     maybe_compact,
@@ -51,6 +52,7 @@ from src.foreground_model_routing import (
 )
 from src.session_search import search_session_messages
 from src.prompt_security import untrusted_context_message
+from src.research_jobs import DELIVER_REPLY
 from core.exceptions import SessionNotFoundError
 from src.auth_helpers import (
     effective_user,
@@ -1307,6 +1309,8 @@ def _annotate_chat_cost(metrics: Optional[dict], sess) -> None:
             metrics.get("input_tokens"),
             metrics.get("output_tokens"),
             getattr(sess, "endpoint_url", None),
+            cache_read_tokens=metrics.get("cache_read_tokens"),
+            cache_write_tokens=metrics.get("cache_write_tokens"),
         )
     except Exception:
         est = None
@@ -1416,6 +1420,7 @@ def _chat_candidate_request_factory(
     *,
     session=None,
     owner: Optional[str] = None,
+    context_run=None,
 ):
     """Shape one route-neutral Chat prompt for each candidate window."""
 
@@ -1429,6 +1434,7 @@ def _chat_candidate_request_factory(
 
     async def factory(index, candidate_url, candidate_model, candidate_headers):
         compaction_state = {}
+        compaction_started = time.time()
         candidate_messages, context_length, was_compacted = await maybe_compact(
             session,
             candidate_url,
@@ -1442,6 +1448,13 @@ def _chat_candidate_request_factory(
         if not context_length:
             context_length = fallback_context_length
         request_messages = trim_for_context(candidate_messages, context_length)
+        if context_run is not None:
+            context_run.begin("chat")
+            if was_compacted:
+                context_run.stage(
+                    "summarize", messages, candidate_messages, why=LeftOutWhy.SUMMARIZED,
+                    ms=(time.time() - compaction_started) * 1000, model_calls=1)
+            context_run.stage("trim", candidate_messages, request_messages, why=LeftOutWhy.SPACE)
         state["requests"][index] = request_messages
         state["context_lengths"][index] = context_length
         state["compactions"][index] = compaction_state
@@ -2451,6 +2464,7 @@ def setup_chat_routes(
             "trim_stats": {},
         }
         request_messages = ctx.messages
+        context_run = getattr(ctx, "context_run", None)
         if foreground_policy.enabled:
             request_messages = getattr(ctx, "route_messages", ctx.messages)
             candidate_request_factory, candidate_request_state = _chat_candidate_request_factory(
@@ -2458,7 +2472,11 @@ def setup_chat_routes(
                 selected_context_length,
                 session=sess,
                 owner=owner,
+                context_run=context_run,
             )
+        if context_run is not None:
+            context_run.offer(request_messages)
+            context_run.begin("chat")
         requested_model = sess.model
         reply, actual_candidate, actual_model = await llm_call_async_with_route_fallback(
             foreground_candidates,
@@ -2471,6 +2489,7 @@ def setup_chat_routes(
             session_id=session,
             thinking_mode=thinking_mode,
             reasoning_effort=reasoning_effort,
+            **({"context_run": context_run} if context_run is not None else {}),
         )
         actual_index = _candidate_index(foreground_candidates, actual_candidate)
         apply_compaction_state(
@@ -4154,27 +4173,6 @@ def setup_chat_routes(
 
                 if not _skip_research:
                     # Phase 2: Start actual research
-                    def _on_research_done(_sid, _result, _sources, _findings):
-                        """Persist research to DB when background task finishes."""
-                        if incognito:
-                            return
-                        try:
-                            _s = session_manager.get_session(_sid)
-                            if not _s:
-                                logger.warning(f"Session {_sid} expired before research completed")
-                                return
-                            _md = {"research": True, "model": _s.model}
-                            if _sources:
-                                _md["research_sources"] = _sources
-                            if _findings:
-                                _md["research_findings"] = _findings
-                            _clean_res, _md = clean_thinking_for_save(_result, _md)
-                            _s.add_message(ChatMessage("assistant", _clean_res, metadata=_md))
-                            session_manager.save_sessions()
-                            logger.info(f"Research result persisted to DB for session {_sid}")
-                        except Exception as _e:
-                            logger.error(f"Failed to persist research to DB: {_e}")
-
                     # Check for prior research to continue from
                     _prior_report = ""
                     _prior_findings = None
@@ -4200,8 +4198,11 @@ def setup_chat_routes(
                         prior_report=_prior_report,
                         prior_findings=_prior_findings,
                         prior_urls=_prior_urls,
-                        on_complete=_on_research_done,
                         owner=_user,
+                        chat_id=session,
+                        # The report is saved to the chat when it is ready, also
+                        # after a restart. An incognito chat keeps nothing.
+                        delivery=None if incognito else DELIVER_REPLY,
                     )
 
                     _heartbeat_counter = 0
@@ -4227,6 +4228,11 @@ def setup_chat_routes(
                             _heartbeat_counter += 1
                             yield f": heartbeat {_heartbeat_counter}\n\n"
                         await asyncio.sleep(1.0)
+
+                    if research_handler.is_running(session):
+                        # The app is restarting. The research goes on afterwards.
+                        _active_streams.pop(session, None)
+                        return
 
                     research_sources = research_handler.get_sources(session)
                     if research_sources:
@@ -4285,6 +4291,7 @@ def setup_chat_routes(
                 selected_endpoint_id=selected_endpoint_id or getattr(sess, "endpoint_id", None),
             )
             _chat_request_factory = None
+            _context_run = getattr(ctx, "context_run", None)
             _selected_context_length = getattr(ctx, "context_length", 0)
             _chat_request_state = {
                 "context_lengths": {0: _selected_context_length},
@@ -4297,6 +4304,7 @@ def setup_chat_routes(
                     _selected_context_length,
                     session=sess,
                     owner=_user,
+                    context_run=_context_run,
                 )
 
             # Send model name early so the frontend can show it during streaming
@@ -4444,6 +4452,9 @@ def setup_chat_routes(
                     )
 
                 # ── Chat mode: call stream_llm directly, NO tools, NO document access ──
+                if _context_run is not None:
+                    _context_run.offer(messages)
+                    _context_run.begin("chat")
                 try:
                     async for chunk in stream_llm_with_fallback(
                         _foreground_candidates,
@@ -4464,6 +4475,7 @@ def setup_chat_routes(
                         candidate_route_descriptors=_foreground_route_descriptors,
                         thinking_mode=thinking_mode,
                         reasoning_effort=reasoning_effort,
+                        **({"context_run": _context_run} if _context_run is not None else {}),
                     ):
                         if chunk.startswith("data: ") and not chunk.startswith("data: [DONE]"):
                             try:
@@ -4915,6 +4927,7 @@ def setup_chat_routes(
                         context_resolution=(
                             _compact_context_resolution if _clean_v3_preview else None
                         ),
+                        context_run=_context_run,
                     ):
                         if not _request_authority.owner_is_current():
                             _stream_set(session, status="error")

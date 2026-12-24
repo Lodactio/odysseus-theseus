@@ -66,6 +66,9 @@ from src.context_compactor import (
     apply_compaction_state_for_session,
     maybe_compact,
 )
+from src.context.types import LeftOutWhy, Purpose
+from src.context_records import NEW_RUN, start_run
+from src.execution.caller import CallerKind
 from src.settings import DEFAULT_SETTINGS, get_setting
 from src.tool_schemas import BUILTIN_TOOL_CONTRACTS
 from src.message_text import content_text
@@ -15980,6 +15983,7 @@ def _compute_final_metrics(
     backend_prefill_tps: float = 0,
     real_cost_usd: float = 0.0,
     endpoint_url: Optional[str] = None,
+    cache_usage: Optional[Dict[str, int]] = None,
 ) -> dict:
     """Compute token counts, TPS, and build the final metrics dict."""
     if has_real_usage:
@@ -16031,6 +16035,8 @@ def _compute_final_metrics(
         "usage_source": "real" if has_real_usage else "estimated",
         "model": model,
     }
+    if has_real_usage and cache_usage:
+        metrics.update(cache_usage)
     if backend_prefill_tps and backend_prefill_tps > 0:
         metrics["prefill_tps"] = round(backend_prefill_tps, 2)
     if prep_timings:
@@ -16053,7 +16059,9 @@ def _compute_final_metrics(
             from src.model_pricing import estimate_cost_usd
 
             _est = estimate_cost_usd(
-                model, input_tokens, output_tokens, endpoint_url
+                model, input_tokens, output_tokens, endpoint_url,
+                cache_read_tokens=metrics.get("cache_read_tokens"),
+                cache_write_tokens=metrics.get("cache_write_tokens"),
             )
         except Exception:
             _est = None
@@ -16068,6 +16076,17 @@ def _compute_final_metrics(
     return metrics
 
 
+_CACHE_USAGE_KEYS = ("cache_read_tokens", "cache_write_tokens")
+
+
+def _add_cache_usage(total: Dict[str, int], usage: dict) -> None:
+    """Add reported prompt-cache counts; an unreported count stays absent."""
+
+    for key in _CACHE_USAGE_KEYS:
+        if key in usage:
+            total[key] = total.get(key, 0) + usage[key]
+
+
 def _usage_bucket(
     *,
     round_num: int,
@@ -16078,6 +16097,7 @@ def _usage_bucket(
     input_tokens: int,
     output_tokens: int,
     usage_source: str,
+    cache_usage: Optional[Dict[str, int]] = None,
 ) -> dict:
     """Build non-secret usage attribution for one concrete Agent round."""
 
@@ -16090,6 +16110,8 @@ def _usage_bucket(
         "output_tokens": max(int(output_tokens or 0), 0),
         "usage_source": "real" if usage_source == "real" else "estimated",
     }
+    if usage_source == "real" and cache_usage:
+        bucket.update(cache_usage)
     # Persist the owner-resolved route classification so saved usage remains
     # stable even if the session later selects a different endpoint.
     if isinstance(endpoint_cost_tracked, bool):
@@ -16106,7 +16128,11 @@ def _usage_bucket_summary(usage_buckets: list) -> dict:
     output_tokens = sum(bucket.get("output_tokens", 0) or 0 for bucket in usage_buckets)
     sources = {bucket.get("usage_source") for bucket in usage_buckets}
     usage_source = next(iter(sources)) if len(sources) == 1 else "mixed"
+    cache_usage: Dict[str, int] = {}
+    for bucket in usage_buckets:
+        _add_cache_usage(cache_usage, bucket)
     return {
+        **cache_usage,
         "input_tokens": input_tokens,
         "output_tokens": output_tokens,
         "total_tokens": input_tokens + output_tokens,
@@ -21079,6 +21105,7 @@ async def stream_agent_loop(
     _parent_run_id: Optional[str] = None,
     request_authority=MISSING_AUTHORITY,
     context_resolution=None,
+    context_run=NEW_RUN,
 ) -> AsyncGenerator[str, None]:
     """Streaming agent loop generator.
 
@@ -21153,6 +21180,14 @@ async def stream_agent_loop(
         yield 'data: [DONE]\n\n'
         return
 
+    if context_run is NEW_RUN:
+        context_run = None if getattr(history_session, "is_incognito", False) else start_run(
+            owner=owner, chat_id=session_id, purpose=Purpose.AGENT_STEP,
+            kind=CallerKind.TASK if workload == "background" else CallerKind.AGENT,
+        )
+    if context_run is not None:
+        context_run.offer(messages)
+
     if is_compact_preview_contract(turn_contract):
         from src.clean_agent_preview import stream_preview
         async for chunk in stream_preview(
@@ -21174,6 +21209,7 @@ async def stream_agent_loop(
             # The route's prepared, typed context window; the compact runtime
             # must not resolve it a second time.
             context_resolution=context_resolution,
+            context_run=context_run,
         ):
             yield chunk
         return
@@ -22135,6 +22171,7 @@ async def stream_agent_loop(
         real_input_tokens = 0
         real_output_tokens = 0
         real_cost_usd = 0.0
+        real_cache_usage: Dict[str, int] = {}
         direct_has_real_usage = False
         # The merged tools model has a clean native stream; do not hold its
         # visible answer until the full completion has finished.
@@ -22197,6 +22234,7 @@ async def stream_agent_loop(
                     else max(len(direct_response + direct_reasoning) // 4, 0)
                 ),
                 usage_source="real" if direct_has_real_usage else "estimated",
+                cache_usage=real_cache_usage,
             )
             failure_note = f"[Agent stopped: {failure_message}]"
             terminal_round = (
@@ -22230,6 +22268,8 @@ async def stream_agent_loop(
                 )
             return f'data: {json.dumps({"type": "agent_terminal", "data": terminal_metadata})}\n\n'
 
+        if context_run is not None:
+            context_run.begin("agent", 1)
         try:
             async for chunk in stream_llm_with_fallback(
                 [(endpoint_url, model, headers)] + list(fallbacks or []),
@@ -22247,6 +22287,7 @@ async def stream_agent_loop(
                 fallback_on_empty=fallback_on_empty,
                 candidate_request_factory=_direct_candidate_request,
                 candidate_route_descriptors=route_descriptors,
+                **({"context_run": context_run} if context_run is not None else {}),
             ):
                 if chunk.startswith("data: ") and not chunk.startswith("data: [DONE]"):
                     try:
@@ -22267,12 +22308,14 @@ async def stream_agent_loop(
                         normalized_usage = _normalize_usage_counts(
                             usage.get("input_tokens", 0),
                             usage.get("output_tokens", 0),
+                            usage,
                         )
                         if normalized_usage is None:
                             logger.warning("[agent] ignoring malformed direct usage event")
                             continue
                         real_input_tokens += normalized_usage["input_tokens"]
                         real_output_tokens += normalized_usage["output_tokens"]
+                        _add_cache_usage(real_cache_usage, normalized_usage)
                         direct_has_real_usage = True
                         try:
                             real_cost_usd += float(usage.get("cost_usd") or 0.0)
@@ -22411,6 +22454,7 @@ async def stream_agent_loop(
                 else max(len(direct_response) // 4, 1)
             ),
             usage_source="real" if direct_has_real_usage else "estimated",
+            cache_usage=real_cache_usage,
         )
         metrics = {
             "model": direct_actual_model,
@@ -22443,6 +22487,8 @@ async def stream_agent_loop(
                     metrics.get("input_tokens"),
                     metrics.get("output_tokens"),
                     endpoint_url,
+                    cache_read_tokens=metrics.get("cache_read_tokens"),
+                    cache_write_tokens=metrics.get("cache_write_tokens"),
                 )
             except Exception:
                 _direct_est = None
@@ -24091,6 +24137,8 @@ async def stream_agent_loop(
                     *_trimmed_visual_evidence,
                 ]
             after_trim_tokens = estimate_tokens(trimmed_messages)
+            if context_run is not None:
+                context_run.stage("trim", route_messages, trimmed_messages, why=LeftOutWhy.SPACE)
             if after_trim_tokens < before_trim_tokens:
                 logger.info(
                     "[agent] soft-trimmed route model=%s context: %s -> %s tokens "
@@ -24151,6 +24199,7 @@ async def stream_agent_loop(
             _compaction_options = (
                 {"deterministic": True} if _deterministic_compaction else {}
             )
+            _uncompacted_source, _compaction_started = compacted_source, time.time()
             compacted_source, _candidate_context, was_compacted = await maybe_compact(
                 None,
                 candidate_url,
@@ -24162,6 +24211,13 @@ async def stream_agent_loop(
                 compaction_state=compaction_state,
                 **_compaction_options,
             )
+            if context_run is not None and was_compacted:
+                context_run.stage(
+                    "trim" if _deterministic_compaction else "summarize",
+                    _uncompacted_source, compacted_source,
+                    why=LeftOutWhy.SPACE if _deterministic_compaction else LeftOutWhy.SUMMARIZED,
+                    ms=(time.time() - _compaction_started) * 1000,
+                    model_calls=0 if _deterministic_compaction else 1)
         (
             is_ody,
             doc_mode,
@@ -24841,6 +24897,7 @@ async def stream_agent_loop(
     _declared_verifier_force_command = ""
     real_input_tokens = 0   # Accumulated real usage from API
     real_output_tokens = 0
+    real_cache_usage: Dict[str, int] = {}  # reported prompt-cache reads and writes
     last_round_input_tokens = 0  # Last round's input tokens (for context % peak)
     has_real_usage = False
     backend_gen_tps = 0      # backend-reported true gen speed (llama.cpp timings)
@@ -25903,6 +25960,7 @@ async def stream_agent_loop(
     _last_round_num = 0
     _overflow_replay_used = False
     _overflow_replay_pending = False
+    _refused_messages: Optional[List[Dict]] = None
 
     for round_num in (
         count(1) if _round_limit is None else range(1, _round_limit + 1)
@@ -26024,7 +26082,14 @@ async def stream_agent_loop(
         # selected candidate emits a model event, just like initial fallback
         # compaction.
         _round_compaction_state: Dict = {}
+        if context_run is not None:
+            context_run.begin("agent", round_num)
+            if _refused_messages is not None:
+                context_run.stage("trim_after_refusal", _refused_messages, messages,
+                                  why=LeftOutWhy.SPACE)
+        _refused_messages = None
         if round_num > 1:
+            _round_compaction_started = time.time()
             _round_compaction_options = (
                 {"deterministic": True} if _deterministic_compaction else {}
             )
@@ -26040,6 +26105,13 @@ async def stream_agent_loop(
                 **_round_compaction_options,
             )
             if _round_was_compacted:
+                if context_run is not None:
+                    context_run.stage(
+                        "trim" if _deterministic_compaction else "summarize",
+                        messages, _compacted_messages,
+                        why=LeftOutWhy.SPACE if _deterministic_compaction else LeftOutWhy.SUMMARIZED,
+                        ms=(time.time() - _round_compaction_started) * 1000,
+                        model_calls=0 if _deterministic_compaction else 1)
                 messages = _compacted_messages
                 logger.info(
                     "[agent] deferred compaction prepared for round %s",
@@ -26497,6 +26569,7 @@ async def stream_agent_loop(
         _round_actual_endpoint_label = actual_endpoint_label
         _round_real_input_tokens = 0
         _round_real_output_tokens = 0
+        _round_cache_usage: Dict[str, int] = {}
         _round_has_real_usage = False
         _round_usage_finalized = False
         # Some API models (notably DeepSeek) stream DSML/XML tool calls as
@@ -26539,6 +26612,7 @@ async def stream_agent_loop(
                 input_tokens=round_input_tokens,
                 output_tokens=round_output_tokens,
                 usage_source=usage_source,
+                cache_usage=_round_cache_usage,
             ))
         if (
             round_num == 1
@@ -27115,6 +27189,7 @@ async def stream_agent_loop(
             candidate_capability_recovery_factory=_candidate_capability_recovery,
             candidate_route_descriptors=_candidate_route_descriptors,
             retry_degenerate_stream_once=_terminal_completion_contract,
+            **({"context_run": context_run} if context_run is not None else {}),
         ):
             if not _round_first_event_logged:
                 _round_first_event_logged = True
@@ -27196,6 +27271,9 @@ async def stream_agent_loop(
                         len(messages),
                         len(_overflow_replay),
                     )
+                    if context_run is not None:
+                        context_run.too_big()
+                    _refused_messages = messages
                     messages = _overflow_replay
                     break
                 # Let the completion gate retain the original failure even
@@ -27521,6 +27599,7 @@ async def stream_agent_loop(
                         normalized_usage = _normalize_usage_counts(
                             u.get("input_tokens", 0),
                             u.get("output_tokens", 0),
+                            u,
                         )
                         if normalized_usage is None:
                             logger.warning(
@@ -27534,6 +27613,8 @@ async def stream_agent_loop(
                         real_output_tokens += round_output
                         _round_real_input_tokens += round_input
                         _round_real_output_tokens += round_output
+                        _add_cache_usage(real_cache_usage, normalized_usage)
+                        _add_cache_usage(_round_cache_usage, normalized_usage)
                         last_round_input_tokens = round_input
                         has_real_usage = True
                         _round_has_real_usage = True
@@ -28042,6 +28123,7 @@ async def stream_agent_loop(
                 tool_events, round_texts, model=model,
                 round_models=round_models, round_endpoint_ids=round_endpoint_ids,
                 round_endpoint_labels=round_endpoint_labels,
+                cache_usage=real_cache_usage,
             )
             _required_metrics.update({
                 "requested_model": requested_model,
@@ -38139,6 +38221,7 @@ async def stream_agent_loop(
         backend_prefill_tps=backend_prefill_tps,
         real_cost_usd=real_cost_usd,
         endpoint_url=endpoint_url,
+        cache_usage=real_cache_usage,
     )
     metrics["requested_model"] = requested_model
     metrics["endpoint_id"] = actual_endpoint_id
@@ -38214,6 +38297,7 @@ async def stream_agent_loop(
             client_runtime_context=client_runtime_context,
             plan_mode=plan_mode,
             delegated_credential=delegated_credential,
+            **({"context_run": None} if context_run is None else {}),
         )
 
     yield "data: [DONE]\n\n"

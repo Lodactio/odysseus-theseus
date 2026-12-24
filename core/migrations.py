@@ -168,7 +168,9 @@ def register_migration(migration_id: str, *, optional: bool = False):
     registration order. Ids must be unique and never reused."""
 
     def decorator(fn):
-        if migration_id in _REGISTRY and _REGISTRY[migration_id].fn is not fn:
+        known = _REGISTRY.get(migration_id)
+        # The same function again is a module that was loaded a second time.
+        if known and (known.fn.__module__, known.fn.__qualname__) != (fn.__module__, fn.__qualname__):
             raise ValueError(f"duplicate migration id {migration_id!r}")
         _REGISTRY[migration_id] = RegisteredMigration(migration_id, fn, optional)
         return fn

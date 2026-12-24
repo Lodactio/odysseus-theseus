@@ -427,6 +427,13 @@ that takes each request and stays silent until the test releases it, and
 
 - A feature that calls another server gets a case in
   `tests/test_slow_provider_responsiveness.py`.
+
+### `tests.helpers.model_server`
+
+Use when a test must see the exact request a model server receives.
+`ModelServer` keeps each body in `bodies` and answers from a list of scripted
+replies: `openai_answer`, `anthropic_answer`, or `too_big` for a request over
+the window. It can stand in for the provider of a `LiveApp`.
 - In an `async def`, make a blocking provider call through
   `src.provider_wait.provider_wait`.
 - Hold the provider instead of sleeping: the test then ends as soon as it has

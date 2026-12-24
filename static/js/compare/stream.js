@@ -817,7 +817,7 @@ async function streamToPane(paneIdx, sessionId, message, aiMsgEl, opts) {
       }
       // Add per-request cost and cost per 1000
       const _model = metrics.model || (state._selectedModels[paneIdx] && state._selectedModels[paneIdx].model) || '';
-      const _cost = getModelCost(_model, metrics.input_tokens || 0, metrics.output_tokens || 0);
+      const _cost = getModelCost(_model, metrics.input_tokens || 0, metrics.output_tokens || 0, metrics);
       _setPaneSummary(paneIdx, metrics, _cost);
       // Build the metrics span with optional cost and context
       span.textContent = parts.join(' | ');

@@ -21,11 +21,12 @@ export function deliveryMessages(jobs, existingIds) {
 
 export function researchCardState(job) {
   if (job.outcome === 'error') return { tone: 'error', label: 'Research failed', detail: 'Open research for details.' };
+  if (job.outcome === 'sources_unavailable') return { tone: 'error', label: 'Sources could not be reached', detail: `${job.unavailable_count} searches or pages failed, so this run found nothing.` };
   if (job.outcome === 'no_sources') return { tone: 'error', label: 'No sources found', detail: 'This run did not return source-backed findings.' };
   if (job.status === 'delivered') return { tone: 'done', label: 'Research finished', detail: `${job.source_count ?? '—'} sources · See the update in chat.` };
   if (job.status === 'ready') return { tone: 'running', label: 'Preparing chat update', detail: 'The report is ready. You can keep chatting.' };
   const p = job.progress || {};
-  const phase = { probing: 'Checking model', planning: 'Planning', searching: 'Searching', reading: 'Reading sources', analyzing: 'Analyzing findings', writing: 'Writing report' }[p.phase] || 'Starting research';
+  const phase = { resuming: 'Resuming after an interruption', probing: 'Checking model', planning: 'Planning', searching: 'Searching', reading: 'Reading sources', analyzing: 'Analyzing findings', writing: 'Writing report' }[p.phase] || 'Starting research';
   const round = p.round ? `Round ${p.round}${job.rounds ? `/${job.rounds}` : ''} · ` : '';
   return { tone: 'running', label: phase, detail: `${round}${p.total_sources ?? 0} sources · You can keep chatting.` };
 }
