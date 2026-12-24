@@ -24,7 +24,7 @@ import re
 import html
 import logging
 import inspect
-from datetime import datetime
+from datetime import datetime, timedelta
 
 
 from src.llm_timeouts import background_llm_timeout, quick_llm_timeout
@@ -32,12 +32,13 @@ from src.task_endpoint import resolve_task_candidates, task_llm_call_async
 
 from src.email_calendar_settlement import CalendarSettlement, pending_messages
 from src.email_limits import (
-    CALENDAR_TIMEOUT_SECONDS, CLASSIFICATION_TIMEOUT_SECONDS,
+    CALENDAR_TIMEOUT_SECONDS, CLASSIFICATION_TIMEOUT_SECONDS, SMTP_TIMEOUT_SECONDS,
     SUMMARY_TIMEOUT_SECONDS, URGENCY_TIMEOUT_SECONDS,
     calendar_max_tokens, classification_max_tokens, urgency_max_tokens,
 )
 from src.email_reply_stream import email_reply_temperature
 from src.email_content_sanitizer import sanitize_text_for_model
+from src.email_imap import MailDeliveryUnknown
 from src.email_mime import build_outbound as _mime_build_outbound
 from src.email_mime import clean_header_value as _mime_clean_header_value
 from src.email_mime import envelope_recipients as _mime_envelope_recipients
@@ -104,6 +105,13 @@ _SPAM_BODY_MAX_CHARS = 4000
 _AUTO_REPLY_POLL_SECONDS = 60
 _POLL_SECONDS = 1800
 _SCHEDULED_SEND_POLL_SECONDS = 30
+# A row claimed for sending this long ago is taken to be interrupted. Reaching
+# it stops nothing: a sender that is only slow still records its own result.
+_INTERRUPTED_SEND_SECONDS = 10 * SMTP_TIMEOUT_SECONDS
+_UNKNOWN_DELIVERY_MESSAGE = (
+    "Sending was interrupted, so this message may already have been delivered. "
+    "It will not be sent again automatically."
+)
 
 
 def _extract_json_array_from_text(text: str):
@@ -1634,11 +1642,61 @@ async def _auto_summarize_poller():
             logger.error(f"Auto-summarize poller crash: {e}")
 
 
+def _mark_interrupted_sends(now: datetime) -> list[str]:
+    """Mark rows whose sender ended during delivery as ``unknown``.
+
+    They stay in the scheduled list and are never picked up again: the mail
+    server may have accepted the message before the sender ended. Another
+    process may be sending a recently claimed row, so those are left alone.
+    Rows claimed before ``claimed_at`` existed have no claim time.
+    """
+    import sqlite3
+
+    cutoff = (now - timedelta(seconds=_INTERRUPTED_SEND_SECONDS)).isoformat()
+    stale = "status='sending' AND (claimed_at IS NULL OR claimed_at < ?)"
+    marked = []
+    conn = sqlite3.connect(SCHEDULED_DB)
+    try:
+        for (sid,) in conn.execute(f"SELECT id FROM scheduled_emails WHERE {stale}", (cutoff,)).fetchall():
+            cur = conn.execute(
+                f"UPDATE scheduled_emails SET status='unknown', error=? WHERE id=? AND {stale}",
+                (_UNKNOWN_DELIVERY_MESSAGE, sid, cutoff),
+            )
+            if cur.rowcount:
+                logger.error(f"Sending scheduled email {sid} was interrupted; it may have been delivered")
+                marked.append(sid)
+        conn.commit()
+    finally:
+        conn.close()
+    return marked
+
+
+def _finish_scheduled_send(sid: str, claimed_at: str, status: str, error: str | None = None) -> None:
+    """Record the result of one claim. A slow send may have been marked
+    ``unknown`` meanwhile; a row removed or queued again since is left alone."""
+    import sqlite3
+
+    conn = sqlite3.connect(SCHEDULED_DB)
+    try:
+        conn.execute(
+            "UPDATE scheduled_emails SET status=?, error=? "
+            "WHERE id=? AND claimed_at=? AND status IN ('sending', 'unknown')",
+            (status, error, sid, claimed_at),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
 def _scheduled_poll_once() -> dict:
     """One pass of the scheduled-email queue: pick up any rows whose
     `send_at` is past, deliver via SMTP, append to Sent, update status.
     Returns a small summary dict — useful for the CLI wrapper. Safe to
     invoke from a cron job (single-shot) or the long-running poller.
+
+    Row states: ``pending`` -> ``sending`` (claimed) -> ``sent``, ``failed``
+    (certainly not delivered) or ``unknown`` (may have been delivered).
+    Neither ``failed`` nor ``unknown`` is ever sent again by the poller.
     """
     import sqlite3
     from contextlib import ExitStack
@@ -1646,8 +1704,11 @@ def _scheduled_poll_once() -> dict:
     from src.email_calendar_settlement import StaleSettlementOwner, admitted_owner_generation
     sent = []
     failed = []
+    unknown = []
     try:
-        now_iso = datetime.utcnow().isoformat()
+        now = datetime.utcnow()
+        now_iso = now.isoformat()
+        unknown.extend(_mark_interrupted_sends(now))
         conn = sqlite3.connect(SCHEDULED_DB)
         cols = [row[1] for row in conn.execute("PRAGMA table_info(scheduled_emails)").fetchall()]
         kind_expr = "odysseus_kind" if "odysseus_kind" in cols else "'scheduled' AS odysseus_kind"
@@ -1663,6 +1724,7 @@ def _scheduled_poll_once() -> dict:
             sid = r[0]
             admission = ExitStack()
             claimed = False
+            delivered = False
             try:
                 row_account_id, odysseus_kind, recorded_owner = r[9:]
                 row_owner = recorded_owner or _owner_for_email_account(row_account_id)
@@ -1681,8 +1743,9 @@ def _scheduled_poll_once() -> dict:
                 # a loser sees rowcount == 0 and skips it instead of sending
                 # a duplicate.
                 claim_conn = sqlite3.connect(SCHEDULED_DB)
-                claim_sql = "UPDATE scheduled_emails SET status='sending' WHERE id=? AND status='pending'"
-                claim_args = (sid,)
+                claim_sql = "UPDATE scheduled_emails SET status='sending', claimed_at=? WHERE id=? AND status='pending'"
+                claimed_at = datetime.utcnow().isoformat()
+                claim_args = (claimed_at, sid)
                 if "owner" in cols:
                     claim_sql += " AND coalesce(owner, '')=?"
                     claim_args += (recorded_owner or "",)
@@ -1722,6 +1785,10 @@ def _scheduled_poll_once() -> dict:
                 if not account_generation_is_current(row_owner, generation):
                     raise StaleSettlementOwner("Scheduled mail owner changed before SMTP delivery")
                 _send_smtp_message(cfg, cfg["from_address"], recipients, message)
+                delivered = True
+                # Recorded before the slower steps below, so that ending here
+                # does not leave a delivered message in doubt.
+                _finish_scheduled_send(sid, claimed_at, "sent")
                 try:
                     from src.contact_usage import record_recipients
                     record_recipients(row_owner, r[1] or "", r[2] or "", r[3] or "")
@@ -1751,31 +1818,26 @@ def _scheduled_poll_once() -> dict:
 
                 _cleanup_compose_uploads(attachments)
 
-                conn2 = sqlite3.connect(SCHEDULED_DB)
-                conn2.execute("UPDATE scheduled_emails SET status='sent' WHERE id=? AND status='sending'", (sid,))
-                conn2.commit()
-                conn2.close()
                 logger.info(f"Sent scheduled email {sid}")
                 sent.append(sid)
             except AccountBusy:
                 continue
             except Exception as e:
+                if delivered or isinstance(e, MailDeliveryUnknown):
+                    logger.error(f"Result of sending scheduled {sid} is not known: {e}")
+                    unknown.append(sid)
+                    _finish_scheduled_send(sid, claimed_at, "unknown", _UNKNOWN_DELIVERY_MESSAGE)
+                    continue
                 logger.error(f"Failed to send scheduled {sid}: {e}")
                 if claimed:
-                    conn2 = sqlite3.connect(SCHEDULED_DB)
-                    conn2.execute(
-                        "UPDATE scheduled_emails SET status='failed', error=? WHERE id=? AND status='sending'",
-                        (str(e), sid),
-                    )
-                    conn2.commit()
-                    conn2.close()
+                    _finish_scheduled_send(sid, claimed_at, "failed", str(e))
                 failed.append({"id": sid, "error": str(e)})
             finally:
                 admission.close()
     except Exception as e:
         logger.error(f"Scheduled poller error: {e}")
-        return {"sent": sent, "failed": failed, "error": str(e)}
-    return {"sent": sent, "failed": failed}
+        return {"sent": sent, "failed": failed, "unknown": unknown, "error": str(e)}
+    return {"sent": sent, "failed": failed, "unknown": unknown}
 
 
 def _notify_sent_saved(owner, account_id, folder, uid, raw) -> None:

@@ -66,6 +66,7 @@ from src.context_compactor import (
 )
 from src.settings import DEFAULT_SETTINGS, get_setting
 from src.tool_schemas import BUILTIN_TOOL_CONTRACTS
+from src.message_text import content_text
 from src.prompt_security import untrusted_context_message
 from src.prompts import render_prompt
 from src.skill_catalog import format_skill_catalog, skill_context_message
@@ -3254,7 +3255,7 @@ def _parse_qwen_explicit_session_send(text: str, messages: List[Dict]) -> Option
             links = [
                 target
                 for _start, _end, _label, target in iter_markdown_links(
-                    str(prior.get("content") or ""),
+                    content_text(prior.get("content")),
                     target_prefix="#session-",
                     target_re=re.compile(r"[A-Za-z0-9_-]+"),
                 )
@@ -11493,7 +11494,7 @@ def _minimal_recent_notes_tool_context_message(messages: List[Dict]) -> Optional
         role = str(message.get("role") or "")
         if role not in {"user", "assistant"}:
             continue
-        content = str(message.get("content") or "").strip()
+        content = content_text(message.get("content")).strip()
         if not content:
             continue
         if role == "user" and not skipped_latest and content == latest_user:
@@ -11576,7 +11577,7 @@ def _has_recent_email_tool_context(messages: List[Dict], *, max_messages: int = 
                 for event in raw_events:
                     if isinstance(event, dict) and _resolved_tool_event_name(event) in _EMAIL_CONTEXT_TOOL_NAMES:
                         return True
-        text = str(message.get("content") or "")
+        text = content_text(message.get("content"))
         if re.search(r"\bUID:\s*\d+\b", text) and re.search(r"\b(?:From|Subject):\b", text):
             return True
         if re.search(r"\(#email-\d+\)|#email-\d+\b", text):
@@ -12285,7 +12286,7 @@ def _inherited_contextual_email_action_request(messages: List[Dict], text: str) 
     for message in reversed(messages or []):
         if not isinstance(message, dict) or message.get("role") != "user":
             continue
-        action = _contextual_email_action_request(str(message.get("content") or ""))
+        action = _contextual_email_action_request(content_text(message.get("content")))
         if action:
             return action
     return ""
@@ -12437,10 +12438,10 @@ def _recent_odysseus_anchor_refs(messages: List[Dict], history_session: Any = No
         fields: list[str] = []
         metadata = None
         if isinstance(message, dict):
-            fields.append(str(message.get("content") or ""))
+            fields.append(content_text(message.get("content")))
             metadata = message.get("metadata")
         else:
-            fields.append(str(getattr(message, "content", "") or ""))
+            fields.append(content_text(getattr(message, "content", None)))
             metadata = getattr(message, "metadata", None)
         if isinstance(metadata, dict):
             for event in metadata.get("tool_events") or []:
@@ -12650,7 +12651,7 @@ def _recent_odysseus_note_title(messages: List[Dict], history_session: Any = Non
             candidates.extend(list(getattr(history_session, "history", None) or [])[-_RECENT_NOTE_TITLE_LOOKBACK_MESSAGES:])
     skipped_latest_user = False
     for message in reversed(candidates):
-        content = str(message.get("content") or "") if isinstance(message, dict) else str(getattr(message, "content", "") or "")
+        content = content_text(message.get("content")) if isinstance(message, dict) else content_text(getattr(message, "content", None))
         role = str(message.get("role") or "") if isinstance(message, dict) else str(getattr(message, "role", "") or "")
         if role == "user":
             if not skipped_latest_user:
@@ -17802,7 +17803,7 @@ def _private_browser_uses_unrequested_placeholder(
     placeholders = {"example.com", "www.example.com", "example.org", "www.example.org", "example.net", "www.example.net"}
     requested_parts = [str(user_text or "")]
     requested_parts.extend(
-        str(row.get("content") or "")
+        content_text(row.get("content"))
         for row in history
         if isinstance(row, Mapping) and row.get("role") == "user"
     )
@@ -19738,7 +19739,7 @@ def _artifact_recovery_messages(
         ]
 
     recovery_text = "\n".join(
-        str(message.get("content") or "")
+        content_text(message.get("content"))
         for message in messages
         if isinstance(message, dict)
     )
@@ -25491,13 +25492,13 @@ async def stream_agent_loop(
             and not _approval_request_text
         ):
             _user_history_text = "\n".join(
-                str(item.get("content") or "")
+                content_text(item.get("content"))
                 for item in messages
                 if isinstance(item, dict) and item.get("role") == "user"
             )
             if history_session is not None:
                 _history_user_messages = [
-                    str(getattr(item, "content", "") or "")
+                    content_text(getattr(item, "content", None))
                     for item in (getattr(history_session, "history", None) or [])
                     if str(getattr(item, "role", "") or "").lower() == "user"
                 ]
@@ -25519,16 +25520,16 @@ async def stream_agent_loop(
             and not _approval_request_text
         ):
             _approval_context_users = [
-                str(item.get("content") or "")
+                content_text(item.get("content"))
                 for item in messages
                 if isinstance(item, dict)
                 and item.get("role") == "user"
-                and not str(item.get("content") or "").lstrip().lower().startswith(
+                and not content_text(item.get("content")).lstrip().lower().startswith(
                     "approved the exact "
                 )
             ]
             _history_user_messages = [
-                str(getattr(item, "content", "") or "")
+                content_text(getattr(item, "content", None))
                 for item in (getattr(history_session, "history", None) or [])
                 if str(getattr(item, "role", "") or "").lower() == "user"
             ]
@@ -25554,7 +25555,7 @@ async def stream_agent_loop(
         )
         if _approved_title_lookup and not _qwen_note_delete_title:
             _user_history_text = "\n".join(
-                str(item.get("content") or "")
+                content_text(item.get("content"))
                 for item in messages
                 if isinstance(item, dict) and item.get("role") == "user"
             )

@@ -11,7 +11,7 @@ import pytest
 
 import mcp_servers.email_server as agent_mail
 from routes.email import email_helpers, email_routes
-from src import agent_loop, builtin_mcp, email_limits
+from src import agent_loop, email_limits
 from src.settings import DEFAULT_SETTINGS
 from tests.helpers.fake_imap_server import FakeImapServer, session_factory
 
@@ -98,8 +98,7 @@ def test_the_older_agent_timeout_variable_still_wins_for_the_agent_only(no_timeo
 
 
 def test_the_shared_timeout_variable_reaches_the_agents_mail_server(tmp_path):
-    """The agent's server is a separate process that only gets listed variables."""
-    assert "ODYSSEUS_IMAP_TIMEOUT_SECONDS" in builtin_mcp._BUILTIN_SERVICE_ENV["email"]
+    """Read when the module loads, so a fresh interpreter is needed."""
     env = {k: v for k, v in os.environ.items() if k != "EMAIL_SOCKET_TIMEOUT"}
     env.update(ODYSSEUS_IMAP_TIMEOUT_SECONDS="75", DATA_DIR=str(tmp_path))
     result = subprocess.run(

@@ -282,10 +282,11 @@ def cmd_accounts(args) -> None:
 def cmd_poll_scheduled(args) -> None:
     """One pass of the scheduled-email queue. Cron-friendly: idempotent,
     exits 0 on success even if zero rows were due. Output: {sent: [ids],
-    failed: [{id, error}]}."""
+    failed: [{id, error}], unknown: [ids]}, where unknown messages may have
+    been delivered and are not sent again."""
     result = _scheduled_poll_once()
     emit(result, args)
-    if result.get("failed"):
+    if result.get("failed") or result.get("unknown"):
         sys.exit(1)
 
 

@@ -364,6 +364,9 @@ DEFAULT_SETTINGS = {
     "email_calendar_max_tokens": 16384,
     "email_urgency_max_tokens": 220,
     "email_signature_max_tokens": 600,
+    # Threads for blocking mail work (src/mail_workers.py): how many requests to
+    # mail servers, from the web app and the agent, may wait at the same time.
+    "mail_worker_threads": 16,
     # Background mail triage: one model call returns classification and
     # calendar labels together (routes/email/email_triage.py). False makes
     # one call per feature.

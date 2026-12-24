@@ -26,9 +26,9 @@ def _request(*, api_token=False, scopes=None, owner="alice", current_user=None):
     )
 
 
-# Exhaustive capability matrix for all 65 routes in routes/email/email_routes.py
+# Exhaustive capability matrix for all 66 routes in routes/email/email_routes.py
 # (the 4 reply-reminder routes come from routes/email/email_reminder_routes.py).
-# Any new or modified route not listed here causes test_all_60_email_routes_explicitly_bound to fail.
+# Any new or modified route not listed here causes test_all_61_email_routes_explicitly_bound to fail.
 EXPECTED_EMAIL_ROUTE_DEPS = {
     ("GET", "/api/email/list"): email_helpers.require_email_read,
     ("GET", "/api/email/thread"): email_helpers.require_email_read,
@@ -68,6 +68,7 @@ EXPECTED_EMAIL_ROUTE_DEPS = {
     ("POST", "/api/email/schedule"): email_helpers.require_email_send,
     ("GET", "/api/email/scheduled"): email_helpers.require_email_read,
     ("DELETE", "/api/email/scheduled/{sid}"): email_helpers.require_email_send,
+    ("POST", "/api/email/scheduled/{sid}/send-again"): email_helpers.require_email_send,
     ("GET", "/api/email/pending"): email_helpers.require_email_read,
     ("POST", "/api/email/pending/{sid}/approve"): email_helpers.require_email_browser_session,
     ("DELETE", "/api/email/pending/{sid}"): email_helpers.require_email_draft,
@@ -108,7 +109,7 @@ def test_core_lazy_session_manager_attribute():
         getattr(core, "DoesNotExistAttribute123")
 
 
-def test_all_60_email_routes_explicitly_bound(monkeypatch):
+def test_all_61_email_routes_explicitly_bound(monkeypatch):
     monkeypatch.setattr(email_routes, "_start_poller", lambda: None)
     router = email_routes.setup_email_routes()
     observed = {}
@@ -122,7 +123,7 @@ def test_all_60_email_routes_explicitly_bound(monkeypatch):
                     break
             observed[(method, route.path)] = owner_dep
 
-    assert len(observed) == 65
+    assert len(observed) == 66
     assert set(observed.keys()) == set(EXPECTED_EMAIL_ROUTE_DEPS.keys())
     for key, expected in EXPECTED_EMAIL_ROUTE_DEPS.items():
         assert observed[key] is expected, f"Mismatch for {key}: got {observed[key]}, expected {expected}"

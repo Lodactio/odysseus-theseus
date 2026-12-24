@@ -2,10 +2,12 @@
 builtin_mcp.py
 
 Auto-registration of built-in MCP servers on startup.
-Each server runs as a stdio subprocess managed by McpManager.
+Each server runs as a stdio subprocess managed by McpManager, except email,
+which runs inside this process.
 """
 
 import asyncio
+import importlib
 import json
 import logging
 import os
@@ -71,14 +73,20 @@ def _find_npx() -> str:
 # execution (src/tool_execution.py:_direct_fallback). Those trivial subprocess
 # wrappers are gone.
 #
-# image_gen / memory / rag / email still run as stdio MCP servers — each
-# carries hundreds of LOC of unique IMAP / HTTP / manager logic not worth
-# duplicating into the native path right now.
+# image_gen / memory / rag still run as stdio MCP servers — each carries
+# hundreds of LOC of unique HTTP / manager logic not worth duplicating into
+# the native path right now.
 _BUILTIN_SERVERS = {
     "image_gen":  ("mcp_servers/image_gen_server.py",  "Built-in: Image Generation"),
     "memory":     ("mcp_servers/memory_server.py",     "Built-in: Memory"),
     "rag":        ("mcp_servers/rag_server.py",        "Built-in: RAG"),
-    "email":      ("mcp_servers/email_server.py",      "Built-in: Email"),
+}
+
+# Servers connected in memory instead of started as a process: id -> (module
+# holding the MCP ``server``, display name). Email shares the web app's
+# mailbox state, credentials and mail threads.
+_IN_PROCESS_SERVERS = {
+    "email": ("mcp_servers.email_server", "Built-in: Email"),
 }
 
 # NPX-based built-in servers (run via npx, not Python)
@@ -165,19 +173,6 @@ _BUILTIN_SERVICE_ENV = {
     "rag": _VECTOR_ENV,
     "memory": _VECTOR_ENV + ("ODYSSEUS_MCP_MEMORY_OWNER", "ODYSSEUS_MEMORY_OWNER"),
     "image_gen": _MODEL_ENV + ("IMAGE_BLOCK_PRIVATE_IPS", "MODELENDPOINT_BLOCK_PRIVATE_IPS"),
-    "email": _MODEL_ENV + (
-        "ODYSSEUS_MCP_EMAIL_OWNER", "ODYSSEUS_EMAIL_OWNER", "ODYSSEUS_DOCUMENT_OWNER",
-        "ODYSSEUS_MAIL_ATTACHMENTS_DIR", "EMAIL_CACHE_DB",
-        "ODYSSEUS_IMAP_TIMEOUT_SECONDS", "EMAIL_SOCKET_TIMEOUT", "EMAIL_LIST_CACHE_TTL_SECONDS",
-        "EMAIL_ALLOW_PRIVATE_IPS", "EMAIL_BLOCK_PRIVATE_IPS",
-        "IMAP_HOST", "IMAP_PORT", "IMAP_USER", "IMAP_PASSWORD",
-        "IMAP_SSL", "IMAP_STARTTLS",
-        "SMTP_HOST", "SMTP_PORT", "SMTP_USER", "SMTP_PASSWORD",
-        "SMTP_SECURITY", "SMTP_STARTTLS", "SMTP_SSL", "EMAIL_FROM",
-        "ARCHIVE_FOLDER", "TRASH_FOLDER",
-        # Refreshing the access token of an account connected with Google sign-in.
-        "GOOGLE_OAUTH_CLIENT_ID", "GOOGLE_OAUTH_CLIENT_SECRET",
-    ),
 }
 
 
@@ -223,6 +218,36 @@ def builtin_python_env(base_dir: str, *, server_id: str | None = None) -> dict[s
     return env
 
 
+def builtin_connect_arguments(server_id: str) -> dict | None:
+    """``McpManager.connect_server`` arguments for a built-in Python server,
+    or None when it is unknown or its script is missing."""
+    if server_id in _IN_PROCESS_SERVERS:
+        module, name = _IN_PROCESS_SERVERS[server_id]
+        return dict(
+            server_id=server_id,
+            name=name,
+            transport="in_process",
+            in_process_server=importlib.import_module(module).server,
+        )
+    if server_id not in _BUILTIN_SERVERS:
+        return None
+    script, name = _BUILTIN_SERVERS[server_id]
+    base_dir = get_app_root()
+    script_path = os.path.join(base_dir, script)
+    if not os.path.exists(script_path):
+        logger.warning(f"Built-in MCP server script not found: {script_path}")
+        return None
+    return dict(
+        server_id=server_id,
+        name=name,
+        transport="stdio",
+        command=sys.executable,
+        args=[script_path],
+        env=builtin_python_env(base_dir, server_id=server_id),
+        describe_env_identity=False,
+    )
+
+
 async def register_builtin_servers(mcp_manager):
     """Connect all built-in MCP servers to the manager."""
     if MCP_DISABLED:
@@ -230,22 +255,17 @@ async def register_builtin_servers(mcp_manager):
         return
 
     base_dir = get_app_root()
-    python = sys.executable
 
-    async def _connect_python_server(server_id: str, script_path: str, name: str):
+    async def _connect_python_server(server_id: str, name: str):
         try:
-            ok = await mcp_manager.connect_server(
-                server_id=server_id,
-                name=name,
-                transport="stdio",
-                command=python,
-                args=[script_path],
-                env=builtin_python_env(base_dir, server_id=server_id),
-                describe_env_identity=False,
-            )
+            arguments = builtin_connect_arguments(server_id)
+            if arguments is None:
+                return
+            ok = await mcp_manager.connect_server(**arguments)
             if ok:
                 logger.info(f"Built-in MCP server registered: {name}")
-                await mcp_manager.hold_owned_connection(server_id)
+                if arguments["transport"] == "stdio":
+                    await mcp_manager.hold_owned_connection(server_id)
             else:
                 logger.warning(f"Built-in MCP server failed to connect: {name}")
         except asyncio.CancelledError:
@@ -254,12 +274,8 @@ async def register_builtin_servers(mcp_manager):
         except BaseException as e:
             logger.warning(f"Built-in MCP server {name} error: {type(e).__name__}: {e}")
 
-    for server_id, (script, name) in _BUILTIN_SERVERS.items():
-        script_path = os.path.join(base_dir, script)
-        if not os.path.exists(script_path):
-            logger.warning(f"Built-in MCP server script not found: {script_path}")
-            continue
-        _spawn_bg(_connect_python_server(server_id, script_path, name))
+    for server_id, (_source, name) in {**_BUILTIN_SERVERS, **_IN_PROCESS_SERVERS}.items():
+        _spawn_bg(_connect_python_server(server_id, name))
 
     # Register NPX-based servers in the background (they take longer to start)
     npx_path = _find_npx()

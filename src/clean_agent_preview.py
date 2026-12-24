@@ -53,6 +53,7 @@ from src.turn_contract import (
     targets_bound_editor_request, inline_text_transformation, editor_request_instructions,
     _bound_editor_requests_web_verification, scheduled_automation_request, creation_container_tool,
 )
+from src.message_text import content_text
 from src.prompt_security import untrusted_context_message
 from src.provider_wait import provider_wait
 from src.model_profiles import (
@@ -2129,7 +2130,7 @@ def prior_workspace_path_answer(user_text, history):
     ):
         return ''
     for message in reversed(list(history or ())):
-        content = str(message.get('content') or '').strip()
+        content = content_text(message.get('content')).strip()
         for match in re.finditer(r'(?m)^(/workspace(?:/[^\s]*)?)$', content):
             return f'The workspace folder is `{match.group(1)}`.'
         match = re.search(r'\b(?:directory|folder)(?:\s+is|:)\s*`?(/workspace(?:/[^\s`]*)?)', content, re.I)
@@ -3760,7 +3761,7 @@ def youtube_reference_error(name, args, *, user_text='', history=()):
             continue
         if role == 'user' and (message.get('metadata') or {}).get('trusted') is False:
             continue
-        content = str(message.get('content') or '')
+        content = content_text(message.get('content'))
         if role == 'tool':
             try:
                 parsed = json.loads(content)
@@ -4295,7 +4296,7 @@ def recent_source_reference_context(group):
         return None
     return untrusted_context_message(
         'previous turn source references',
-        'Previous request: ' + str(group[0].get('content') or '')[:_PREVIOUS_REQUEST_MAX_CHARS]
+        'Previous request: ' + content_text(group[0].get('content'))[:_PREVIOUS_REQUEST_MAX_CHARS]
         + '\nObserved sources (references, not page-content evidence):\n'
         + '\n'.join(list(links.values())[:12]),
     )
