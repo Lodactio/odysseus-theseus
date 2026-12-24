@@ -108,9 +108,10 @@ same bytes, so the capture:
 - canonicalizes only the `BlinkMacSystemFont` family token to `"system-ui"`,
   the spelling Chromium uses for that alias on macOS. Other family names and
   their order remain significant;
-- measures the `custom-system-prompt` element's `max-height` in `lh`, as opted
-  into by its inventory entry. Its authored `30lh` resolves to different pixel
-  heights with different fallback fonts; the line count remains significant;
+- measures the `custom-system-prompt` element's `min-height` and `max-height` in
+  `lh`, as opted into by `lineRelativeProperties` in its inventory entry. Its
+  authored `4lh` and `16lh` resolve to different pixel heights with different
+  fallback fonts; the line counts remain significant;
 - aborts images, fonts and media, which cost time and change nothing in the
   pinned property set;
 - hides scrollbars, so a platform's scrollbar width cannot change the width
@@ -154,5 +155,5 @@ existing cascade-order self-test still detects a reordered declaration.
 
 The PR #40 canonical baseline and its exact justification are documented in
 [`pr40-validation.md`](pr40-validation.md). All 122 properties and 676 inventory
-elements remain covered; only one element/property opts into line-relative
-measurement.
+elements remain covered; only one element, `custom-system-prompt`, opts into
+line-relative measurement, for its `min-height` and `max-height`.
