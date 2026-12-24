@@ -2,7 +2,6 @@
 from datetime import datetime
 
 import pytest
-from mcp_servers import email_server as es
 from tests.helpers.fake_imap_server import FakeImapServer, fetch_uid_sets, search_commands
 from tests.helpers.mail_accounts import ALICE, account_row, agent_tool, install, listed, save_rows
 

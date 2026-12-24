@@ -78,7 +78,6 @@ _MIN_EMAIL_REPLY_MAX_TOKENS = 256
 _FAST_REPLY_SHARE = 4
 # Shared summary LLM calls.
 _LLM_TEMPERATURE = 0.3
-_SQLITE_TIMEOUT_SECONDS = 10.0
 # Attachment text at a 128,000-token window; callers scale it to the model.
 _ATTACHMENT_TEXT_MAX_CHARS = 6000
 # Security guards: largest attachment payload parsed for text and largest
