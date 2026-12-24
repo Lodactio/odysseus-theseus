@@ -510,6 +510,15 @@ def test_resaving_a_draft_keeps_other_drafts_marked_deleted(routes, server, send
     assert server.uids("Drafts") == [8, 10]
 
 
+def test_an_unexpected_draft_error_does_not_show_its_text(routes, server, monkeypatch):
+    def broken(*_args, **_kwargs):
+        raise RuntimeError("/srv/private/path")
+
+    monkeypatch.setattr("src.mail.server.sending.save_draft", broken)
+    req = er.SendEmailRequest(to="bob@example.com", subject="s", body="b", account_id="acct")
+    assert routes("save_draft", req, owner="alice") == {"success": False, "error": "Mail operation failed"}
+
+
 @pytest.mark.parametrize("account_id", ["acct", None])
 @pytest.mark.parametrize("cached_only", [0, 1])
 def test_sent_list_shows_a_scheduled_message_once_delivered(routes, server, database, account_id, cached_only):
