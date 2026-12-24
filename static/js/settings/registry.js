@@ -426,8 +426,8 @@ export const SETTINGS_PANELS = Object.freeze([
         id: 'scheduled-tasks',
         adminOnly: true,
         label: 'Scheduled tasks',
-        description: 'Missed runs after downtime, deferral, research rounds, retries and run history.',
-        keywords: ['tasks', 'scheduled', 'schedule', 'missed', 'misfire', 'catch up', 'grace', 'coalesce', 'defer', 'research rounds', 'retry', 'retries', 'history', 'retention', 'task_misfire_grace_seconds', 'task_misfire_coalesce', 'task_defer_minutes', 'scheduled_research_max_rounds', 'task_retry_max_attempts', 'task_retry_base_seconds', 'task_retry_max_seconds', 'task_run_retention_days'],
+        description: 'Missed runs after downtime, pausing while you use Theseus, chats going first at a local model, research rounds, retries and run history.',
+        keywords: ['tasks', 'scheduled', 'schedule', 'missed', 'misfire', 'catch up', 'grace', 'coalesce', 'defer', 'pause', 'idle', 'background', 'interrupt', 'priority', 'local model', 'research rounds', 'retry', 'retries', 'history', 'retention', 'task_misfire_grace_seconds', 'task_misfire_coalesce', 'pause_background_while_active', 'task_defer_minutes', 'background_model_restarts_max', 'background_model_idle_seconds', 'scheduled_research_max_rounds', 'task_retry_max_attempts', 'task_retry_base_seconds', 'task_retry_max_seconds', 'task_run_retention_days'],
       },
       {
         id: 'builtin-tools',
