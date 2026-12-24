@@ -309,6 +309,13 @@ Everything below is merged on `dev`. Upstream features are unchanged unless list
 **Notes Trash view**
 - The Notes panel has a Trash button next to Archive. It lists your deleted notes with when each was deleted and when it will be removed for good (from `note_trash_retention_days`), with Restore, Delete forever and Empty trash. Escape or the button goes back to your notes.
 
+**Email: failures, moves and sending**
+- A mail folder or search that the server fails to load shows an error instead of an empty mailbox, and the failure is not cached.
+- Moving mail to a folder that does not exist is refused. Names that merely contain "bin", "trash", "spam" or "archive" (such as "Cabinet") no longer send it to Trash, Junk or Archive.
+- Filtering by a sender works with accents and other non-ASCII characters, and also narrows tag filters.
+- With sign-in on, admins can send from the compose window through a mail server on the local network, as the connection test already allowed.
+- A message just sent appears in Sent without a manual refresh.
+
 **Email: threaded conversation list**
 - The Email list shows one row per conversation: the newest message, its participants, a message count and an unread mark when any message is unread. Opening it shows the whole conversation in the reader, older messages collapsed (unread ones open) above the newest, and your replies from Sent included; each older message has its own Reply and Forward. Search options › View › Conversations switches back to the flat list (stored in the browser). Bulk select picks every loaded message of a conversation; Drafts and Scheduled stay flat.
 

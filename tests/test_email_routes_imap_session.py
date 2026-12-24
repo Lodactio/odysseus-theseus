@@ -256,3 +256,188 @@ def test_folders_lists_server_names(routes, server):
 
     assert set(result["folders"]) == {"INBOX", "Archive", "Trash", "Sent"}
     assert result["sync"]["status"] == "OK"
+
+
+# ── Moves to a folder that does not exist (#80) ──────────────────────────────
+
+@pytest.mark.parametrize("dest", ["Cabinet", "Robin", "Undeleted", "Projects/Archive", "Not spam"])
+def test_move_to_a_missing_folder_is_refused_and_keeps_the_message(routes, server, dest):
+    server.add_folder("Junk", flags=("\\Junk",))
+    server.add_message("INBOX", simple_message("keep"), uid=5)
+
+    result = routes("move_email", "5", folder="INBOX", dest=dest, account_id="acct", owner="alice")
+
+    assert result == {"success": False, "error": f"Failed to move to {dest}"}
+    assert server.uids("INBOX") == [5]
+    assert server.uids("Trash") == server.uids("Archive") == server.uids("Junk") == []
+
+
+@pytest.mark.parametrize("dest, real, flag", [
+    ("Junk", "[Gmail]/Spam", "\\Junk"),
+    ("[Gmail]/Bin", "Papierkorb", "\\Trash"),
+    ("INBOX.Trash", "Papierkorb", "\\Trash"),
+    ("Deleted Items", "Papierkorb", "\\Trash"),
+])
+def test_move_still_maps_conventional_names_to_the_providers_folder(routes, server, dest, real, flag):
+    del server.folders["Trash"]
+    server.add_folder(real, flags=(flag,))
+    server.add_message("INBOX", simple_message("go"), uid=5)
+
+    assert routes("move_email", "5", folder="INBOX", dest=dest, account_id="acct", owner="alice") == {"success": True}
+    assert server.uids("INBOX") == [] and len(server.uids(real)) == 1
+
+
+# ── Failed fetches and searches (#83) ────────────────────────────────────────
+
+@pytest.mark.parametrize("verb", ["UID FETCH", "UID SEARCH"])
+def test_a_refused_list_is_an_error_and_is_not_cached(routes, server, verb):
+    server.add_message("INBOX", simple_message("hello"), uid=4)
+    server.refuse[verb] = "NO try later"
+
+    failed = _list(routes, filter="unread")
+    assert failed["emails"] == [] and "mail server" in failed["error"]
+
+    server.refuse.clear()
+    again = _list(routes, filter="unread")
+    assert "error" not in again
+    assert [e["uid"] for e in again["emails"]] == ["4"]
+
+
+def test_a_fetch_that_breaks_is_an_error_and_drops_the_connection(routes, server, monkeypatch):
+    server.add_message("INBOX", simple_message("hello"), uid=4)
+    real_fetch = er._fetch_uids
+
+    def broken(*_args, **_kwargs):
+        raise TimeoutError("timed out")
+
+    monkeypatch.setattr(er, "_fetch_uids", broken)
+    failed = _list(routes)
+    assert failed["emails"] == [] and failed["total"] == 1
+    assert failed["error"] == "Could not load messages from the mail server: timed out"
+
+    monkeypatch.setattr(er, "_fetch_uids", real_fetch)
+    assert [e["uid"] for e in _list(routes)["emails"]] == ["4"]
+    assert server.connections == 2
+
+
+@pytest.mark.parametrize("verb", ["UID FETCH", "UID SEARCH"])
+def test_a_failed_search_is_an_error(routes, server, verb):
+    server.add_message("INBOX", simple_message("hello"), uid=4)
+    server.refuse[verb] = "NO try later"
+
+    result = routes("search_emails", q="hello", folder="INBOX", limit=50, account_id="acct",
+                    local_only=False, scope="folder", owner="alice")
+
+    assert result["emails"] == [] and result["error"]
+
+
+# ── Sender filter with accents (#85) ─────────────────────────────────────────
+
+@pytest.mark.parametrize("filter_, expected", [
+    ("all", ["4", "3"]), ("unread", ["3"]), ("favorites", ["4"]), ("unanswered", ["3"]),
+    ("undone", ["4", "3"]), ("reminders", ["3"]), ("pending_30d", ["4", "3"]), ("stale_30d", ["4", "3"]),
+])
+@pytest.mark.parametrize("sender", ["Jörg", "joerg@example.de"])
+def test_sender_filter_combines_with_every_list_filter(routes, server, filter_, expected, sender):
+    who = "Jörg <joerg@example.de>"
+    day = "Mon, {:02d} Jun 2026 10:00:00 +0000".format
+    server.add_message("INBOX", simple_message(
+        "a", sender=who, date=day(1), extra_headers="X-Odysseus-Kind: reminder\r\n"), uid=3)
+    server.add_message("INBOX", simple_message("b", sender=who, date=day(2)), uid=4, flags=("\\Seen", "\\Flagged"))
+    server.add_message("INBOX", simple_message(
+        "c", date=day(3), extra_headers="X-Odysseus-Kind: reminder\r\n"), uid=5, flags=("\\Flagged",))
+
+    result = _list(routes, from_addr=sender, filter=filter_)
+
+    assert "error" not in result
+    assert [e["uid"] for e in result["emails"]] == expected
+
+
+def test_sender_filter_applies_to_tagged_mail(routes, server):
+    import sqlite3
+
+    server.add_message("INBOX", simple_message("a", sender="Jörg <joerg@example.de>"), uid=3)
+    server.add_message("INBOX", simple_message("b"), uid=4)
+    with sqlite3.connect(er.SCHEDULED_DB) as db:
+        for uid in ("3", "4"):
+            db.execute(
+                "INSERT INTO email_tags (message_id, uid, folder, owner, account_id, spam_verdict, created_at) "
+                "VALUES (?, ?, 'INBOX', 'alice', 'acct', 1, '2026-06-01')", (f"<{uid}@x>", uid))
+
+    assert {e["uid"] for e in _list(routes, filter="tag:spam")["emails"]} == {"3", "4"}
+    assert [e["uid"] for e in _list(routes, filter="tag:spam", from_addr="Jörg")["emails"]] == ["3"]
+
+
+# ── Sending: LAN servers (#84) and the Sent list (#86) ───────────────────────
+
+@pytest.fixture
+def send(routes, monkeypatch):
+    """Send through /send with a stubbed SMTP connection; returns the
+    ``block_private`` each connection was opened with."""
+    opened = []
+
+    class _SMTP:
+        def __init__(self, host, port, *, block_private, **_kwargs):
+            opened.append(block_private)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            return False
+
+        def login(self, *_args):
+            pass
+
+        def sendmail(self, *_args):
+            pass
+
+    monkeypatch.setattr(email_helpers, "_PolicySMTP", _SMTP)
+    monkeypatch.setattr(er, "_assert_owns_account", lambda *_args: None)
+    monkeypatch.setattr(er, "_record_sent_recipients", lambda *_args: None)
+    monkeypatch.setattr(er, "_get_email_config", lambda account_id=None, owner="": {
+        "account_id": "acct", "owner": owner, "from_address": "alice@example.com",
+        "smtp_host": "192.168.1.10", "smtp_port": 25, "smtp_security": "none",
+        "smtp_user": "alice", "smtp_password": "pw",
+    })
+
+    def _send(owner="alice", subject="Fresh"):
+        req = er.SendEmailRequest(to="bob@example.com", subject=subject, body="Hi",
+                                  account_id="acct", wait_for_delivery=True)
+        return routes("send_email", req, None, owner=owner)
+
+    _send.opened = opened
+    return _send
+
+
+def test_send_applies_the_private_address_rule_to_the_signed_in_user(send, monkeypatch):
+    import src.tool_security as tool_security
+
+    for name in ("EMAIL_BLOCK_PRIVATE_IPS", "EMAIL_ALLOW_PRIVATE_IPS"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(tool_security, "owner_is_admin_or_single_user", lambda owner: owner == "admin")
+
+    assert send(owner="admin")["success"] is True
+    assert send(owner="bob")["success"] is True  # the stub records, it does not refuse
+    assert send.opened == [False, True]
+
+
+@pytest.mark.parametrize("account_id", ["acct", None])
+@pytest.mark.parametrize("cached_only", [0, 1])
+def test_sent_list_shows_a_message_just_sent(routes, server, send, account_id, cached_only):
+    server.add_message("Sent", simple_message("Earlier"), uid=1)
+    assert [e["subject"] for e in _list(routes, folder="Sent", account_id=account_id)["emails"]] == ["Earlier"]
+
+    assert send()["success"] is True
+
+    listed = _list(routes, folder="Sent", account_id=account_id, cached_only=cached_only)
+    assert [e["subject"] for e in listed["emails"]] == ["Fresh", "Earlier"]
+    assert listed["total"] == 2
+
+
+def test_first_view_of_sent_after_sending_lists_the_whole_folder(routes, server, send):
+    server.add_message("Sent", simple_message("Earlier"), uid=1)
+
+    assert send()["success"] is True
+
+    assert [e["subject"] for e in _list(routes, folder="Sent")["emails"]] == ["Fresh", "Earlier"]
