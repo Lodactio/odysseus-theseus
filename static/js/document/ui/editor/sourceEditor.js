@@ -22,6 +22,7 @@ import {
   _setMarkdownPreviewActive
 } from '../previewModes.js';
 import { uiModule } from '../host.js';
+import { syncCodeMirrorSource } from './codeMirrorSource.js';
 
 export let _hlDebounce = null;
 
@@ -98,6 +99,10 @@ export function syncHighlighting() {
     const codeEl = document.getElementById('doc-editor-code');
     const pre = document.getElementById('doc-editor-highlight');
     if (!textarea || !codeEl) return;
+
+    // CodeMirror (when mounted and not suspended) draws its own highlighting,
+    // gutter and find marks.
+    if (syncCodeMirrorSource(document.getElementById('doc-language-select')?.value)) return;
 
     // Don't overwrite inline diff markers
     if (codeEl.dataset.hasDiff) return;

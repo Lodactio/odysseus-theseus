@@ -76,3 +76,12 @@ static/js/windowResize.js text eol=lf
 
 # Calendar feature deployment modules.
 static/js/features/calendar/** text eol=lf
+# Modern editors (CodeMirror bridge, find options, editor settings).
+static/js/shared/domain/editorSettings.js text eol=lf
+static/js/shared/domain/textChange.js text eol=lf
+static/js/shared/domain/textSearch.js text eol=lf
+static/js/shared/platform/editorBundles.js text eol=lf
+static/js/shared/platform/editorSettingsStore.js text eol=lf
+static/js/shared/ui/codeMirrorTextarea.js text eol=lf
+static/js/shared/ui/codeMirrorTheme.js text eol=lf
+static/js/shared/ui/editorSettingsPanel.js text eol=lf

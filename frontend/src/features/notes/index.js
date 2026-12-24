@@ -28,6 +28,7 @@ import { createRichBody } from './ui/richBody.js';
 import { watchNoteImages } from './ui/noteImages.js';
 import { createNoteTags } from './ui/noteTags.js';
 import { createNoteWindow } from './ui/noteWindow.js';
+import { mountNoteSourceEditor } from './ui/sourceEditor.js';
 import { createSharePopover } from './ui/sharePopover.js';
 import { createNoteAgentUi } from './ui/noteAgent.js';
 import { createContextStrip, openNoteOverChat } from './ui/contextStrip.js';
@@ -616,6 +617,7 @@ const noteWindow = createNoteWindow({
   makeWindowDraggable,
   bindMenuDismiss,
   dismissOrRemove,
+  mountSourceEditor: mountNoteSourceEditor,
   richBody,
   noteTags,
   sharePopover,

@@ -324,6 +324,11 @@ Everything below is merged on `dev`. Upstream features are unchanged unless list
 - Cron schedules are described in words ("Every weekday at 08:30") in the form and the task list, with errors shown under the field as you type.
 - The task list can sort by urgency, using Taskwarrior's formula. The weights are yours to change next to the sort menu, and both the sort and the weights are saved per user.
 
+**Documents and Notes: a modern source editor**
+- Source and Markdown editing in Documents, and the Markdown source mode of a note, now run on CodeMirror 6: syntax highlighting for more than 20 languages, several cursors, bracket matching and line numbers. Undo covers AI edits and other programmatic changes, and each open document keeps its own undo history. The editor is served from the app itself and works offline once loaded.
+- Find in Documents gains match case, whole word and regular expression. In regular expression mode a replacement can use groups (`$1`, `$<name>`).
+- **Settings > Appearance > Editors** switches back to the classic text box and sets the document sizes above which highlighting is dropped or the classic text box is used. The email composer and documents under review keep the classic text box.
+
 **Behaviour changes to know when switching from upstream**
 - On first start, calendar reminder notes the app made for you become the event's own reminder and the notes are deleted. A reminder note you edited by hand is kept as an ordinary note with its own due date.
 - Primary accent buttons (send, confirm, admin add) use CSS `contrast-color()` where supported, choosing black or white text automatically for higher legibility against the active theme accent.

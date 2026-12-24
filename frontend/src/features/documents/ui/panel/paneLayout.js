@@ -2,6 +2,7 @@ import { closePanel } from '../../application/documentCommands.js';
 // ui/panel/paneLayout.js
 
 import { syncHighlighting, updateLineNumbers } from '../editor/sourceEditor.js';
+import { isTypingField } from '/static/js/shared/ui/codeMirrorTextarea.js';
 
 export function _wireSwipeDismiss(el) {
     if (!el) return;
@@ -152,7 +153,7 @@ export function bindPaneLayoutPointerSupport({ pane }) {
         const btn = e.target.closest && e.target.closest('button');
         if (!btn) return;
         const ae = document.activeElement;
-        if (!(ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA'))) return;
+        if (!isTypingField(ae)) return;
         e.preventDefault();   // keep focus; this cancels the native touch click
         _kbBtn = btn;
       }, true);

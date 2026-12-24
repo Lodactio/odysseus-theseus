@@ -54,6 +54,7 @@ import { _diffModeActive, exitDiffMode } from '../diffViewer.js';
 import { _hasPendingPdfPaneSave } from '../pdfTools.js';
 import { saveCurrentToMap, switchToDoc } from './documentPresenter.js';
 import { suspendSuggestions } from '../suggestions.js';
+import { isEditorFocused, isTypingField } from '/static/js/shared/ui/codeMirrorTextarea.js';
 
 let _hasMountedPanel = false;
 
@@ -228,7 +229,7 @@ if (options.restore) pane.classList.add('doc-pane-restoring');
       if (_footer) _footer.addEventListener('pointerdown', (e) => {
         if (!e.target.closest('button, select')) return;
         const _ta = document.getElementById('doc-editor-textarea');
-        if (_ta && document.activeElement === _ta) _ta.blur();
+        if (isEditorFocused(_ta)) _ta.blur();
       });
     }
 
@@ -406,7 +407,7 @@ export function closePanel(direction) {
     if (direction !== 'down' && (('ontouchstart' in window) || (navigator.maxTouchPoints || 0) > 0)) {
       const _dropKb = () => {
         const ae = document.activeElement;
-        if (ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA')) { try { ae.blur(); } catch (_) {} }
+        if (isTypingField(ae)) { try { ae.blur(); } catch (_) {} }
       };
       _dropKb();
       requestAnimationFrame(_dropKb);

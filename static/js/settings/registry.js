@@ -342,6 +342,12 @@ export const SETTINGS_PANELS = Object.freeze([
         description: 'Choose which buttons appear in the message composer.',
         keywords: ['chat bar', 'composer', 'buttons', 'web search', 'shell', 'attach', 'personas', 'agent mode'],
       },
+      {
+        id: 'editors',
+        label: 'Editors',
+        description: 'Editor engine for Documents and Notes, highlighting and size limits.',
+        keywords: ['editor', 'codemirror', 'engine', 'classic', 'textarea', 'syntax', 'highlighting', 'line numbers', 'large documents'],
+      },
     ],
   }),
   definePanel({

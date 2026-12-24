@@ -1375,3 +1375,94 @@ body.ge-editor-open .ge-channel-name {
 body.ge-editor-open .ge-channel-eye {
   color: var(--color-muted);
 }
+
+/* ── Modern editors: CodeMirror 6 over the source textarea ──────────────────
+   shared/ui/codeMirrorTextarea.js keeps #doc-editor-textarea (and the Notes
+   source textarea) as the integration contract; the textarea stays in the
+   layout, invisible and out of the tab order, while .cmx-host draws the
+   editor. Colors come from the editor theme (shared/ui/codeMirrorTheme.js),
+   built only from :root tokens. */
+textarea.cmx-bridged {
+  opacity: 0;
+  pointer-events: none;
+}
+.cmx-host {
+  min-width: 0;
+  min-height: 0;
+  color-scheme: inherit;
+  font-family: var(--font-family, 'Fira Code', monospace);
+}
+.cmx-host[hidden] { display: none !important; }
+.cmx-host-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+}
+.cmx-host .cm-editor { height: 100%; }
+/* In-flow layout (Notes): the editor stands where the textarea stood, wearing
+   its frame, and grows with the text inside the note's own scroll area. */
+textarea.cmx-bridged:has(+ .cmx-host-replace) {
+  position: absolute;
+  height: 1px;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  overflow: hidden;
+}
+.note-cmx-host {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow: hidden;
+}
+.note-cmx-host .cm-content { min-height: 240px; }
+.note-cmx-host:focus-within { border-color: color-mix(in srgb, var(--fg) 35%, var(--border)); }
+.cmx-host .cm-content { font-feature-settings: "liga" 0, "calt" 0; }
+/* The classic gutter, hljs overlay and find rectangles yield to CodeMirror's own. */
+.doc-editor-wrap.doc-editor-wrap:has(> .cmx-host:not([hidden])) .doc-line-numbers,
+.doc-editor-wrap.doc-editor-wrap:has(> .cmx-host:not([hidden])) .doc-editor-highlight,
+.doc-editor-wrap.doc-editor-wrap:has(> .cmx-host:not([hidden])) .doc-find-rect,
+.doc-editor-wrap.doc-editor-wrap:has(> .cmx-host:not([hidden])) .doc-selection-overlay,
+.doc-editor-wrap.doc-editor-wrap:has(> .cmx-host:not([hidden])) .doc-suggestion-highlight {
+  display: none !important;
+}
+/* Same narrow-editor rule as the classic gutter (see .doc-line-numbers). */
+@container doceditor (max-width: 360px) {
+  .doc-cmx-host .cm-gutters { display: none; }
+}
+.doc-cmx-host .cm-scroller { padding-right: 0; }
+
+/* Find bar options: Match case / Whole word / Regular expression. */
+.doc-find-opts {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  flex-shrink: 0;
+}
+.doc-find-opt {
+  font-family: var(--font-family, 'Fira Code', monospace);
+  font-size: 11px;
+  min-width: 24px;
+  min-height: 22px;
+  line-height: 1;
+  transition: opacity 120ms ease, background-color 120ms ease, color 120ms ease;
+}
+.doc-find-opt[aria-pressed="true"] {
+  opacity: 1;
+  color: var(--red);
+  background: color-mix(in srgb, var(--red) 14%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--red) 45%, transparent);
+}
+.doc-find-opt:focus-visible {
+  outline: 2px solid var(--red);
+  outline-offset: 1px;
+}
+.doc-find-input[aria-invalid="true"] {
+  border-color: color-mix(in srgb, var(--red) 70%, var(--border));
+  background: color-mix(in srgb, var(--red) 6%, var(--bg));
+}
+@media (pointer: coarse) {
+  .doc-find-opt { min-width: 44px; min-height: 44px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .doc-find-opt { transition: none; }
+}

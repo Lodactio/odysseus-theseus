@@ -14,11 +14,18 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 
+# Documents imports shared modules by their served /static/js path.
+STATIC_JS_LOADER = (
+    'data:text/javascript,import { register } from "node:module"; '
+    'import { pathToFileURL } from "node:url"; '
+    'register("./tests/helpers/static_js_loader.mjs", pathToFileURL("./"));'
+)
+
 
 def _run_node_script(script: str) -> dict:
     """Execute a Node ESM script and parse JSON output."""
     res = subprocess.run(
-        ["node", "--input-type=module", "-e", script],
+        ["node", "--import", STATIC_JS_LOADER, "--input-type=module", "-e", script],
         cwd=ROOT,
         check=False,
         capture_output=True,

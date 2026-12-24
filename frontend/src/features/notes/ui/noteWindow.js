@@ -7,6 +7,7 @@ import { mountHistoryPanel } from './historyPanel.js';
 import { taskFlips } from '../application/noteSession.js';
 import { isImeEvent } from '../../../shared/platform/ime.js';
 import { parseTaskLines } from '../domain/markdownTasks.js';
+import { isEditorFocused } from '../../../shared/ui/codeMirrorTextarea.js';
 
 /** Whether two copies of a note tick different tasks (same lines, other boxes). */
 function taskStatesDiffer(a, b) {
@@ -49,6 +50,7 @@ export function createNoteWindow({
   bindMenuDismiss,
   dismissOrRemove,
   richBody,
+  mountSourceEditor = () => null,
   noteTags,
   sharePopover,
   agentUi,
@@ -462,6 +464,7 @@ export function createNoteWindow({
       },
     });
     ctx.editor.setContent(note ? note.content || '' : content);
+    ctx.sourceEditor = mountSourceEditor(els.source, { getKey: () => ctx.session?.id || note?.id || null });
     ctx.caretWatch = watchCaret(els);
     ctx.session = createSession({
       note,
@@ -709,6 +712,7 @@ export function createNoteWindow({
     ctx.caretWatch?.disconnect();
     sharePopover.close();
     agentUi.closeAsk();
+    ctx.sourceEditor?.destroy();
     ctx.editor.destroy();
     ctx.tags.destroy();
     document.querySelectorAll('.note-reminder-menu').forEach(dismissOrRemove);
@@ -917,7 +921,7 @@ export function createNoteWindow({
     // Taken when focus leaves (blur, focusout) or the window comes back.
     // With the caret in the body, the window takes it and keeps the caret.
     const active = document.activeElement;
-    const inBody = !!active && (ctx.els.body.contains(active) || ctx.els.source.contains(active));
+    const inBody = !!active && (ctx.els.body.contains(active) || isEditorFocused(ctx.els.source));
     if (active && !inBody && (active === ctx.els.title || ctx.els.modal?.contains?.(active))) {
       ctx.pendingSync = true;
       return;

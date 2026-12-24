@@ -82,6 +82,7 @@ Vendored in `static/lib/` and served directly:
 | [DOMPurify](https://github.com/cure53/DOMPurify) v3.5.1 (`dompurify/purify.es.mjs`) | HTML sanitization | Apache-2.0 OR MPL-2.0 (used under Apache-2.0; [`licenses/DOMPurify-Apache-2.0.txt`](licenses/DOMPurify-Apache-2.0.txt)) |
 | [jsdiff](https://github.com/kpdecker/jsdiff) v9.0.0 (`diff.min.js`) | Document diff review and version summaries | BSD-3-Clause ([`licenses/jsdiff-BSD-3-Clause.txt`](licenses/jsdiff-BSD-3-Clause.txt)) |
 | [Papa Parse](https://github.com/mholt/PapaParse) v5.7.2 (`papaparse.min.js`) | CSV table view parsing | MIT ([`licenses/PapaParse-MIT-LICENSE.txt`](licenses/PapaParse-MIT-LICENSE.txt)) |
+| [CodeMirror](https://codemirror.net/) 6 (`codemirror/`) | Source and Markdown editing in Documents and Notes | MIT ([full notices](licenses/CodeMirror-NOTICES.txt)) |
 
 KaTeX and Mermaid are loaded on first use by `static/js/markdown.js` rather than
 from `index.html`, so a session that renders no math and no diagram never fetches
@@ -90,6 +91,9 @@ either. Only the `.woff2` KaTeX fonts are shipped, matching `static/fonts/`; the
 browser that supports `woff2`. The bundles are the published npm artifacts,
 unmodified — `.gitattributes` turns the whitespace check off for `static/lib/`
 so they can stay byte-identical to upstream.
+CodeMirror publishes ES modules without a browser bundle, so `static/lib/codemirror/`
+is built from the npm versions pinned in `package-lock.json` by
+`scripts/build_editor_bundles.mjs`; `--check` rebuilds it and compares every byte.
 
 Exact artifact hashes, upstream archive members, local filename mappings and
 notice sources are recorded in [THIRD_PARTY_PROVENANCE.json](THIRD_PARTY_PROVENANCE.json).

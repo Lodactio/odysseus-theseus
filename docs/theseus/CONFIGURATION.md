@@ -216,6 +216,20 @@ Location: the weights button beside the **Tasks** sort menu, shown while the lis
 | `failed` | 0 | The last run failed. Not part of Taskwarrior. |
 | `ageMaxDays` | 365 | Days after which age stops growing (1 to 36500). |
 
+## Editors
+
+Location: **Settings > Appearance > Editors**. Saved on this device (browser storage), because what a device edits smoothly depends on its hardware.
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| Editor engine | Modern | Modern edits source and Markdown with CodeMirror 6. Classic uses the plain text box, as upstream does. The change applies to open editors straight away. |
+| Highlight up to (characters) | 1000000 | Longer documents stay in the modern editor without syntax highlighting, bracket matching and match highlighting. 0 turns highlighting off. |
+| Classic editor above (characters) | 20000000 | Longer documents open in the classic text box. 0 means no limit. |
+| Line numbers in Documents | On | Shows the line-number gutter of the modern editor. |
+| Highlight the current line | On | Marks the line the cursor is on, in Documents and Notes. |
+
+The find bar's match case, whole word and regular expression buttons are remembered on the device too.
+
 ## Outgoing webhooks
 
 Location: **Settings > Integrations > Outgoing webhook delivery** (admins only). Settings are read when a message is first sent, so a change applies to the next event.

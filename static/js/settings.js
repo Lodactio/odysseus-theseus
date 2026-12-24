@@ -45,6 +45,7 @@ import {
 import { initDocumentWritingStyle } from './settings/writingStyle.js';
 import { postSettings } from './settings/api.js';
 import { mountServerSettingRows } from './features/settings/index.js';
+import { initEditorSettingsPanel } from './shared/ui/editorSettingsPanel.js';
 
 let initialized = false;
 let modalEl = null;
@@ -169,6 +170,7 @@ function initAll() {
   }).catch(function(error) {
     console.warn('Could not load the server setting rows', error);
   });
+  initEditorSettingsPanel(modalEl);
 }
 
 /* ═══════════════════════════════════════════

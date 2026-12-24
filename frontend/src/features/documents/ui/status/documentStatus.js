@@ -6,6 +6,7 @@
 import { activeDocId, docs, _closingDocs } from '../../application/documentState.js';
 import { _DOC_SAVE_STATE, _isRichTextLang } from '../../domain/documentKinds.js';
 import { isMarkdownVisualModeActive } from '../richEditor/markdownVisualSync.js';
+import { activeSourceBridge } from '../editor/codeMirrorSource.js';
 import {
   bindMenuDismiss,
   getDocumentStats,
@@ -80,12 +81,24 @@ export function _syncDocumentHistoryControlsNow() {
     }
     let canUndo = false;
     let canRedo = false;
-    try {
-      canUndo = document.queryCommandEnabled('undo');
-      canRedo = document.queryCommandEnabled('redo');
-    } catch (_) {}
+    const bridge = activeSourceBridge();
+    if (bridge && !_emailRichbodyVisible()) {
+      // CodeMirror keeps its own history; the browser's undo stack is not involved.
+      canUndo = bridge.canUndo();
+      canRedo = bridge.canRedo();
+    } else {
+      try {
+        canUndo = document.queryCommandEnabled('undo');
+        canRedo = document.queryCommandEnabled('redo');
+      } catch (_) {}
+    }
     _setDocumentHistoryControlState(canUndo, canRedo);
   }
+
+function _emailRichbodyVisible() {
+  const rich = document.getElementById('doc-email-richbody');
+  return !!rich && rich.style.display !== 'none';
+}
 
 export function _scheduleDocumentHistoryControls() {
     if (_docHistoryStateFrame) return;

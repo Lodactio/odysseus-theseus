@@ -3533,7 +3533,7 @@ div.md-island { display: block; }
 @media (max-width: 768px) {
   /* The shared mobile rule pins every markdown toolbar at 40px with !important. */
   #note-window-modal .note-window-toolbar { height: auto !important; }
-  #note-window-modal .note-window-content:has(.note-window-body:focus, .note-window-source:focus) .note-window-footer {
+  #note-window-modal .note-window-content:has(.note-window-body:focus, .note-window-source:focus, .note-cmx-host .cm-focused) .note-window-footer {
     height: 0; min-height: 0; padding-top: 0; padding-bottom: 0; border-top: 0; overflow: hidden;
   }
 }

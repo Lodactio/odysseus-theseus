@@ -362,6 +362,26 @@ const PRECACHE = [
   '/static/lib/katex/katex.min.js',
   '/static/lib/katex/katex.min.css',
   ...KATEX_FONTS,
+  // Modern editors (CodeMirror 6): the shared bridge modules and the bundle
+  // core the source editor needs before first paint of a document. Language
+  // grammars (static/lib/codemirror/chunks/dist-*, legacy modes) are cached
+  // on first use like Mermaid.
+  '/static/js/shared/domain/textSearch.js',
+  '/static/js/shared/domain/textChange.js',
+  '/static/js/shared/domain/editorSettings.js',
+  '/static/js/shared/platform/editorSettingsStore.js',
+  '/static/js/shared/platform/editorBundles.js',
+  '/static/js/shared/ui/codeMirrorTheme.js',
+  '/static/js/shared/ui/codeMirrorTextarea.js',
+  '/static/js/shared/ui/editorSettingsPanel.js',
+  '/static/js/document/ui/editor/codeMirrorSource.js',
+  '/static/js/features/notes/ui/sourceEditor.js',
+  '/static/lib/codemirror/codemirror.min.js?v=6.44.3',
+  '/static/lib/codemirror/chunks/chunk-5IGQVFAO.js',
+  '/static/lib/codemirror/chunks/chunk-7C36DPMM.js',
+  '/static/lib/codemirror/chunks/chunk-DFPCLVLA.js',
+  '/static/lib/codemirror/chunks/chunk-E4NPG6VP.js',
+  '/static/lib/codemirror/chunks/chunk-O7V2DB32.js',
   '/static/manifest.json',
   '/static/icons/icon-192.png',
   '/static/icons/icon-512.png',

@@ -10,7 +10,8 @@ import { _autoCreateFromInput, _creatingDoc, deleteActiveDocument } from '../doc
 
 import { _uploadMarkdownImages } from './markdownImages.js';
 
-import { _replaceRange, scheduleSourceEditorWork, syncGutterScroll, updateLineNumbers } from './sourceEditor.js';
+import { _replaceRange, scheduleSourceEditorWork, syncGutterScroll, syncHighlighting, updateLineNumbers } from './sourceEditor.js';
+import { activeSourceBridge, mountCodeMirrorSource } from './codeMirrorSource.js';
 
 import { _uploadComposeFiles } from '../email/attachments.js';
 
@@ -111,17 +112,20 @@ if (ta && pre) {
         }
         _markDocumentDirty(activeDocId);
         saveCurrentToMap();
-        // Sync text content immediately (prevents visual duplication from scroll desync)
-        const codeEl = document.getElementById('doc-editor-code');
-        if (codeEl && !codeEl.dataset.hasDiff) {
-          codeEl.textContent = ta.value + '\n';
-          codeEl.style.minHeight = ta.scrollHeight + 'px';
+        // Sync text content immediately (prevents visual duplication from scroll desync).
+        // CodeMirror draws its own text and gutter, so the overlay work is skipped.
+        if (!activeSourceBridge()) {
+          const codeEl = document.getElementById('doc-editor-code');
+          if (codeEl && !codeEl.dataset.hasDiff) {
+            codeEl.textContent = ta.value + '\n';
+            codeEl.style.minHeight = ta.scrollHeight + 'px';
+          }
+          if (pre) {
+            pre.scrollTop = ta.scrollTop;
+            pre.scrollLeft = ta.scrollLeft;
+          }
+          updateLineNumbers(ta.value);
         }
-        if (pre) {
-          pre.scrollTop = ta.scrollTop;
-          pre.scrollLeft = ta.scrollLeft;
-        }
-        updateLineNumbers(ta.value);
         // Debounce expensive operations (syntax highlighting, auto-detect, auto-save)
         scheduleSourceEditorWork(ta.value);
         _scheduleAutoSave(activeDocId, 2000);
@@ -158,6 +162,7 @@ if (ta && pre) {
         _uploadMarkdownImages(files);
       });
       ta.addEventListener('scroll', () => {
+        if (activeSourceBridge()) return;
         const code = document.getElementById('doc-editor-code');
         if (code) code.style.minHeight = ta.scrollHeight + 'px';
         pre.scrollTop = ta.scrollTop;
@@ -211,6 +216,14 @@ if (ta && pre) {
           else if (e.key === 'i') { e.preventDefault(); applyMdFormat('italic', formatOptions); }
           else if (e.key === 'k') { e.preventDefault(); applyMdFormat('link', formatOptions); }
         }
+      });
+
+      // CodeMirror 6 source editor (Settings -> Appearance -> Editors). It
+      // mirrors the textarea, so everything above keeps listening there.
+      mountCodeMirrorSource({
+        paneLifetime,
+        onMounted: () => syncHighlighting(),
+        onUnmounted: () => syncHighlighting(),
       });
 
       // Find & Replace, Diff & Review, PDF tools, and Inline suggestions controllers

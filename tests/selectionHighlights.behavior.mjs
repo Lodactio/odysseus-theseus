@@ -23,6 +23,7 @@ async function load() {
    'richBodySync.js':{_emailRichbodyActive:()=>null},
    'markdownVisualSync.js':{isMarkdownVisualModeActive:()=>false},
    'documentStatus.js':{_scheduleDocumentStats(){}},
+   'codeMirrorSource.js':{activeSourceBridge:()=>null,sourceBridge:()=>null},
   };
   const exports=imports[name];
   const mod=new SyntheticModule(Object.keys(exports),function(){for(const [k,v] of Object.entries(exports))this.setExport(k,v);},{identifier:url});
