@@ -18,6 +18,10 @@ non-finite or fractional floats, strings) are treated as absent, matching
 ``src/llm_core.py::_normalize_usage_counts``. Cost is kept only when it comes
 with a currency, so amounts in different units are never added together.
 
+``input_tokens`` is always the full input, cached tokens included, whatever the
+provider's own meaning; ``cache_read_tokens`` and ``cache_write_tokens`` say how
+much of it was read from or written to the prompt cache.
+
 Wire compatibility (E37): ``to_dict``/``from_dict`` preserve unknown fields.
 """
 from __future__ import annotations
@@ -128,6 +132,45 @@ class ModelUsage:
         )
 
 
+def cache_counts_from_provider(raw: Mapping[str, Any]) -> tuple[Optional[int], Optional[int]]:
+    """(cache read, cache write) tokens in one provider ``usage`` object.
+
+    ``None`` means the provider did not report the count, which is not the
+    same as a reported zero.
+    """
+    if not isinstance(raw, Mapping):
+        return None, None
+    details: Mapping[str, Any] = {}
+    # Chat Completions and Responses name the same object differently.
+    for name in ("prompt_tokens_details", "input_tokens_details"):
+        if isinstance(raw.get(name), Mapping):
+            details = raw[name]
+            break
+
+    def first(*values: Any) -> Optional[int]:
+        return next((c for c in map(_count, values) if c is not None), None)
+
+    return (
+        first(raw.get("cache_read_input_tokens"), raw.get("cache_read_tokens"), details.get("cached_tokens")),
+        first(raw.get("cache_creation_input_tokens"), raw.get("cache_write_tokens"), details.get("cache_write_tokens")),
+    )
+
+
+def cached_tokens_outside_input(raw: Mapping[str, Any]) -> int:
+    """Cached tokens that the provider's own input count leaves out.
+
+    Anthropic's ``input_tokens`` counts only tokens neither read from nor
+    written to the cache. OpenAI-style totals already include them, even when
+    a gateway such as LiteLLM repeats Anthropic's cache fields beside
+    ``prompt_tokens``.
+    """
+    if not isinstance(raw, Mapping) or "prompt_tokens" in raw:
+        return 0
+    return (_count(raw.get("cache_read_input_tokens")) or 0) + (
+        _count(raw.get("cache_creation_input_tokens")) or 0
+    )
+
+
 def usage_from_provider(raw: Mapping[str, Any], *, estimated: bool = False) -> ModelUsage:
     """Read one provider ``usage`` object (Anthropic or OpenAI-compatible shape).
 
@@ -135,6 +178,7 @@ def usage_from_provider(raw: Mapping[str, Any], *, estimated: bool = False) -> M
     ``cache_creation_input_tokens``. OpenAI: ``prompt_tokens``,
     ``completion_tokens``, ``prompt_tokens_details.cached_tokens``,
     ``completion_tokens_details.reasoning_tokens``. Counts one request.
+    The result's ``input_tokens`` includes cached tokens for both shapes.
     """
     raw = raw if isinstance(raw, Mapping) else {}
 
@@ -145,21 +189,17 @@ def usage_from_provider(raw: Mapping[str, Any], *, estimated: bool = False) -> M
                 return value
         return 0
 
-    prompt_details = raw.get("prompt_tokens_details")
-    prompt_details = prompt_details if isinstance(prompt_details, Mapping) else {}
     completion_details = raw.get("completion_tokens_details")
     completion_details = completion_details if isinstance(completion_details, Mapping) else {}
-    cache_read = first("cache_read_input_tokens", "cache_read_tokens") or (
-        _count(prompt_details.get("cached_tokens")) or 0
-    )
+    cache_read, cache_write = cache_counts_from_provider(raw)
     reasoning = first("reasoning_tokens") or (
         _count(completion_details.get("reasoning_tokens")) or 0
     )
     return ModelUsage(
-        input_tokens=first("input_tokens", "prompt_tokens"),
+        input_tokens=first("input_tokens", "prompt_tokens") + cached_tokens_outside_input(raw),
         output_tokens=first("output_tokens", "completion_tokens"),
-        cache_read_tokens=cache_read,
-        cache_write_tokens=first("cache_creation_input_tokens", "cache_write_tokens"),
+        cache_read_tokens=cache_read or 0,
+        cache_write_tokens=cache_write or 0,
         reasoning_tokens=reasoning,
         requests=1,
         cost=raw.get("cost"),

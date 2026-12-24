@@ -15,6 +15,7 @@ from contextlib import aclosing, asynccontextmanager
 from fastapi import HTTPException
 from typing import Awaitable, Callable, Optional, Dict, List, Tuple, TypeVar
 from src.model_context import get_context_length, UnknownContextWindow, is_local_endpoint
+from src.harness.usage import cache_counts_from_provider, cached_tokens_outside_input
 from src.model_profiles import is_odysseus_merged_tools_model
 from src.model_workload import (
     BACKGROUND, FOREGROUND, BackgroundCall, idle_seconds, max_restarts, resolve_workload,
@@ -144,8 +145,14 @@ _LOCAL_MODEL_LAST_FOREGROUND: Dict[str, float] = {}
 _CallResult = TypeVar("_CallResult")
 
 
-def _normalize_usage_counts(input_value=0, output_value=0):
-    """Return safe integer token counts, or ``None`` for malformed usage."""
+def _normalize_usage_counts(input_value=0, output_value=0, provider_usage=None):
+    """Return safe integer token counts, or ``None`` for malformed usage.
+
+    With ``provider_usage`` (a provider's usage object, or an event this module
+    already normalized), ``input_tokens`` covers the full input, cached tokens
+    included, and ``cache_read_tokens`` / ``cache_write_tokens`` are added when
+    reported. A missing key means "not reported", never zero.
+    """
 
     def _count(value):
         if isinstance(value, bool) or not isinstance(value, (int, float)):
@@ -164,10 +171,16 @@ def _normalize_usage_counts(input_value=0, output_value=0):
     output_tokens = _count(output_value)
     if input_tokens is None or output_tokens is None:
         return None
-    return {
-        "input_tokens": input_tokens,
+    counts = {
+        "input_tokens": input_tokens + cached_tokens_outside_input(provider_usage),
         "output_tokens": output_tokens,
     }
+    cache_read, cache_write = cache_counts_from_provider(provider_usage)
+    if cache_read is not None:
+        counts["cache_read_tokens"] = cache_read
+    if cache_write is not None:
+        counts["cache_write_tokens"] = cache_write
+    return counts
 
 
 def _normalize_http_status(value) -> Optional[int]:
@@ -3666,6 +3679,7 @@ async def _stream_llm_inner(url: str, model: str, messages: List[Dict], temperat
                             normalized_usage = _normalize_usage_counts(
                                 raw_input,
                                 raw_output,
+                                usage,
                             )
                             if normalized_usage and (
                                 "input_tokens" in usage
@@ -3814,10 +3828,9 @@ async def _stream_llm_inner(url: str, model: str, messages: List[Dict], temperat
 
     # ── Anthropic streaming ──
     if provider == "anthropic":
-        _anth_input_tokens = 0
-        _anth_output_tokens = 0
+        # message_delta counts are cumulative, so its fields replace message_start's.
+        _anth_usage: Dict = {}
         _anth_usage_seen = False
-        _anth_raw_usage: Dict = {}
         _anth_actual_model = ""
         _anth_model_announced = False
         # Track tool_use blocks: {index: {id, name, arguments_json}}
@@ -3895,11 +3908,10 @@ async def _stream_llm_inner(url: str, model: str, messages: List[Dict], temperat
                                 _u = {}
                             if "input_tokens" in _u:
                                 _anth_usage_seen = True
-                            _anth_raw_usage = dict(_u)
+                            _anth_usage.update(_u)
                             if context_run is not None and _u:
                                 # Kept even if the stream breaks off before its end.
-                                context_run.usage(_anth_raw_usage, _usage_api(provider))
-                            _anth_input_tokens = _u.get("input_tokens", 0)
+                                context_run.usage(_anth_usage, _usage_api(provider))
                             # Surface prompt-cache effectiveness: cache_read > 0 means the
                             # stable system+tools prefix was served from cache this round.
                             _c_read = _u.get("cache_read_input_tokens", 0)
@@ -3907,7 +3919,7 @@ async def _stream_llm_inner(url: str, model: str, messages: List[Dict], temperat
                             if _c_read or _c_write:
                                 logger.info(
                                     "[anthropic-cache] read=%s write=%s fresh_input=%s",
-                                    _c_read, _c_write, _anth_input_tokens,
+                                    _c_read, _c_write, _u.get("input_tokens", 0),
                                 )
                         elif evt == "message_delta":
                             _u = j.get("usage") or {}
@@ -3915,11 +3927,12 @@ async def _stream_llm_inner(url: str, model: str, messages: List[Dict], temperat
                                 _u = {}
                             if "output_tokens" in _u:
                                 _anth_usage_seen = True
-                            _anth_output_tokens = _u.get("output_tokens", 0)
-                            _anth_raw_usage.update(_u)
+                            _anth_usage.update(
+                                {k: v for k, v in _u.items() if v is not None}
+                            )
                         elif evt == "message_stop":
                             if context_run is not None:
-                                context_run.usage(_anth_raw_usage, _usage_api(provider))
+                                context_run.usage(_anth_usage, _usage_api(provider))
                             # Emit accumulated tool calls in OpenAI-compatible format
                             if _anth_tool_blocks:
                                 calls = []
@@ -3932,8 +3945,9 @@ async def _stream_llm_inner(url: str, model: str, messages: List[Dict], temperat
                                     })
                                 yield f'data: {json.dumps({"type": "tool_calls", "calls": calls})}\n\n'
                             normalized_usage = _normalize_usage_counts(
-                                _anth_input_tokens,
-                                _anth_output_tokens,
+                                _anth_usage.get("input_tokens", 0),
+                                _anth_usage.get("output_tokens", 0),
+                                _anth_usage,
                             )
                             if normalized_usage and _anth_usage_seen:
                                 _annotate_usage_model(
@@ -4185,6 +4199,7 @@ async def _stream_llm_inner(url: str, model: str, messages: List[Dict], temperat
                                     _usage_data = _normalize_usage_counts(
                                         u.get("prompt_tokens", 0),
                                         u.get("completion_tokens", 0),
+                                        u,
                                     )
                                     if _usage_data is None:
                                         continue
