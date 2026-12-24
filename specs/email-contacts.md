@@ -85,7 +85,11 @@ Google OAuth behavior is account-owned:
 
 MCP full-message read/reply/attachment fetches use IMAP `BODY.PEEK[]` rather than bare `RFC822`, so iCloud-style servers return the full body without marking messages seen. Poller UID handling must tolerate both bytes and string UIDs. Built-in signature-learning and daily-brief actions also use UID SEARCH/FETCH rather than sequence-number commands.
 
-IMAP helpers quote mailbox names, raise the Python IMAP line cap for large messages, close sockets after connect/login failures, and preserve Gmail FETCH attributes that follow header literals so unread flag state is not lost. Browser list routes offload blocking IMAP work from async handlers; browser search runs in FastAPI's threadpool, rejects CRLF query input, tokenizes quoted phrases/terms, searches FROM/TO/CC/SUBJECT/TEXT, can search Gmail All Mail when an INBOX query should include archived or labelled messages, and supports `scope=folder` when callers intentionally want the selected folder only. The local index fallback can return indexed results when IMAP returns empty or fails.
+IMAP helpers quote mailbox names, read replies through one buffer shared by `read` and `readline` with a 50 MB line limit per connection (independent of how each Python version's `imaplib` buffers), close sockets after connect/login failures, and preserve Gmail FETCH attributes that follow header literals so unread flag state is not lost. Browser list routes offload blocking IMAP work from async handlers; browser search runs in FastAPI's threadpool, rejects CRLF query input, tokenizes quoted phrases/terms, searches FROM/TO/CC/SUBJECT/TEXT, can search Gmail All Mail when an INBOX query should include archived or labelled messages, and supports `scope=folder` when callers intentionally want the selected folder only. The local index fallback can return indexed results when IMAP returns empty or fails.
+
+A refused or broken list fetch or search returns `error` and is not cached. The sender filter accepts non-ASCII text and combines with every list filter, including tags. A composer send adds the message to an already indexed Sent folder and drops the account's cached lists. Browser and MCP moves treat a destination as Trash, Junk or Archive only when its whole name is a conventional one, optionally under a provider prefix; a move to any other missing folder is refused.
+
+The MCP email server signs in to Google-connected accounts with their OAuth token for IMAP and SMTP, refreshing it through the web helper; it receives `GOOGLE_OAUTH_CLIENT_ID` and `GOOGLE_OAUTH_CLIENT_SECRET` for that. If no valid token can be obtained it asks for the account to be reconnected. Its live search covers INBOX and the account's own sent, archive and All Mail folders, requires every word or quoted phrase, and lists a message once. The local index is tried first, and a match there ends the search.
 
 ## Runtime And Pollers
 
@@ -217,20 +221,15 @@ Reader HTML snapshots use inert parsing/sanitization and sandbox/CSP constraints
 
 ## Current Gaps
 
-The mail defects below were found on 2026-12-24 at `6b2ff811`. Evidence is in the [KASE evaluation](../docs/theseus/validation/2026-12-24-mail-kase-evaluation.md). Remove each line in the pull request that fixes it.
+The mail defects below were found on 2026-12-24 at `6b2ff811` and are still open. Evidence is in the [KASE evaluation](../docs/theseus/validation/2026-12-24-mail-kase-evaluation.md). Remove each line in the pull request that fixes it.
 
-- On Python 3.14, which the Docker image uses, IMAP header and body fetches hang and lists come back empty ([#78](https://github.com/Lodactio/odysseus-theseus/issues/78)).
 - Single-message permanent delete and the COPY/STORE fallback use a mailbox-wide EXPUNGE, so other messages flagged `\Deleted` are removed too ([#79](https://github.com/Lodactio/odysseus-theseus/issues/79)).
-- A move to a missing folder can resolve to Trash by a substring of its name ([#80](https://github.com/Lodactio/odysseus-theseus/issues/80)).
-- MCP email has no Google OAuth support ([#81](https://github.com/Lodactio/odysseus-theseus/issues/81)), and its live search does not resolve Gmail's sent and archive folders or split query words ([#82](https://github.com/Lodactio/odysseus-theseus/issues/82)).
-- A failed list fetch is returned and cached as an empty result ([#83](https://github.com/Lodactio/odysseus-theseus/issues/83)).
-- Browser send does not pass the account owner to the private-address check ([#84](https://github.com/Lodactio/odysseus-theseus/issues/84)).
-- The sender filter fails on non-ASCII text ([#85](https://github.com/Lodactio/odysseus-theseus/issues/85)).
-- Sending does not invalidate the Sent list cache ([#86](https://github.com/Lodactio/odysseus-theseus/issues/86)).
 - Some mail limits and timeouts differ between duplicate definitions or are not settings ([#87](https://github.com/Lodactio/odysseus-theseus/issues/87)).
 
 Other gaps:
 
+- Mail sent by the scheduled-send poller does not refresh the Sent list.
+- The mail library does not show the error the API returns for a failed search; it restores its previous status text.
 - Owner-keyed cache policy still needs an explicit decision for thread boundaries, plus continued migration/query audits for every email side table.
 - CardDAV still needs redirect/proxy policy and broader route-level tests for URL validation, private-address blocking configuration, and same-origin href enforcement.
 - MCP email needs continued route-helper parity for attachment path containment,

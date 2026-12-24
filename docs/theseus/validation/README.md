@@ -4,7 +4,7 @@ Retain baseline results, regression evidence, integration checks and performance
 
 ## 2026-12-24 — Mail code KASE evaluation
 
-- [Mail code: KASE evaluation](2026-12-24-mail-kase-evaluation.md): live IMAP, SMTP and CalDAV checks, architecture review and Magic Begone audit at `6b2ff811`. Mail cannot be read on Python 3.14. Findings are filed as issues #78 to #87. Audit only; not a code fix.
+- [Mail code: KASE evaluation](2026-12-24-mail-kase-evaluation.md): live IMAP, SMTP and CalDAV checks, architecture review and Magic Begone audit at `6b2ff811`. Mail could not be read on Python 3.14 at that revision. Findings are filed as issues #78 to #87; #78 and #80 to #86 were fixed the same day, #79 and #87 are open. Audit only; not a code fix.
 
 ## 2026-12-24 — orjson and Pillow advisories
 
