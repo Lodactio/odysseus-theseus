@@ -1,0 +1,85 @@
+# 0004: Execution contract: tasks, jobs, attempts and workers
+
+- **Status:** Accepted for implementation, 2026-12-24, for steps 1 to 3 of the order of work below. Steps 4 to 8 follow this design but each needs its own go-ahead. Only the shared types exist; nothing uses them yet.
+- **Decided by:** the owner approved the proposal with clarifications: tasks separate from harness sessions, logical boundaries before process boundaries, scheduling of all shared resources, and claim numbers, scoped permissions and defined repeats as conditions for recovery.
+- **Sources:** an investigation of `dev` at `375b798e` on 2026-12-24, which ran two copies of the app, killed and restarted it, and measured threads, processes and SQLite. Related research: [#65](https://github.com/Lodactio/odysseus-theseus/issues/65) and [#66](https://github.com/Lodactio/odysseus-theseus/issues/66).
+- **Builds on:** [0001](0001-harness-contract.md) (harness sessions and close reasons), [0002](0002-transcript-and-handoff.md) (transcript and handoff).
+- **Code:** `src/execution/caller.py`, `src/execution/errors.py`, `src/execution/job.py`; tests `tests/test_execution_contract.py`.
+
+## Context
+
+Theseus has eleven kinds of background work: chat turns, deep research, research started from a chat, scheduled tasks, agent background commands, Cookbook downloads and servers, skill tests, image edits, outgoing webhooks, reminders and scheduled mail. Each has its own record, stop and recovery. Killing the app during deep research loses the research. Browser requests cancel running scheduled tasks. Nothing limits the total work sent to one model server.
+
+`app.py` allows one app process for each data folder. The database is not the reason: eight processes wrote to one SQLite file without errors. The obstacles are live state in memory, and startup cleanup, which treated another running copy's work as left over from a crash.
+
+Theseus is meant to be an environment in which tasks, information, harnesses and inference are managed independently. Context must be replaceable without losing the work.
+
+## Decision
+
+1. **Five responsibilities.** Task orchestration decides what needs to happen. Context assembly decides what information is needed. Harness execution carries it out (0001). Inference is the model that reasons. Artifact and state management keeps what persists. This record covers the first and the last.
+2. **A task outlives its harness.** A *task* holds the objective, requirements, progress and artifacts. It has one or more *jobs*. Each try at a job is an *attempt*, with one runner. An attempt uses one or more *harness sessions*, each of which can be thrown away. A conversation is none of these: one chat can use many sessions, harnesses and models. The existing `ScheduledTask` is a schedule that starts tasks.
+3. **Nothing may exist only in a harness session.** The transcript and artifacts are saved as the attempt goes. A handoff is saved before a planned release. After a crash, the next attempt rebuilds it from the saved transcript and the task record. Each attempt records the harness, provider and model it used.
+4. **Calls and jobs.** A *call* is short and someone waits for it; it leaves no record. A *job* outlives its request, or can be watched, stopped or found after a restart; it always has a record. Live model text is not written to the job table.
+5. **Logical boundaries come before process boundaries.** Harnesses, embedding, application services, inference, retrieval and compute tools each have one interface, whether they run in-process, in a subprocess, in a container or remotely. Requests and results are plain data, files travel as references, and no live object or database session crosses an interface. A placement must pass the same tests before it is offered. A kind may rule out a placement, because a thread cannot be killed and a remote worker can lose contact while it keeps working.
+6. **One app process is a deployment choice.** The lock stays for now. No part of this contract may rely on it. Several app servers would also need shared approvals, sign-ins and live streams.
+7. **Claims carry a rising number.** Each claim on a job gets a higher number than the last, and an expiry that its runner renews. Every write of progress, checkpoint, artifact, result or end state compares the number in the same statement, and a refused write tells the runner to stop. Files go to a folder for that attempt and become artifacts only through such a write. Recovery touches only jobs whose claim has run out.
+8. **Permissions are scoped to an attempt.** A worker gets a `Grant`: the claim, the caller narrowed to what the job needs, and the artifacts it may read. The app checks each request against it. Workers do not open the main database, and receive no secrets beyond those the job needs. A service worker may own tables that nothing else writes.
+9. **Repeats are defined.**
+   - Starting: the same caller, kind and repeat key returns the existing job. The same key with different input is `invalid_request`.
+   - Running: a job may run more than once, and one result is accepted.
+   - Effects outside Theseus: the intent is saved before the action and the outcome after it. When the outcome is missing, a `repeatable` action is sent again with the same key. A `once_only` action ends as `outcome_unknown` and is not repeated without the user.
+   - `recovery_action` in `src/execution/job.py` holds these rules. A kind that declares nothing is treated as once only and is reported, never repeated.
+10. **Scheduling covers every shared resource.** That means GPU memory, RAM, CPU cores, heavy use of a disk, and concurrent requests to each model server or provider. Capacity is measured where the system reports it, and every figure can be changed in settings.
+    - The classes are interactive, requested, background and bulk.
+    - A job takes everything it needs at once. Bulk work gives way between small batches. Waiting work slowly moves up.
+    - Only competition for a resource delays work, so ordinary requests never cancel jobs. This replaces the foreground rule in `src/interactive_gate.py`.
+11. **One supervisor** starts, watches, restarts and stops every worker process, over private pipes. A compute worker takes one job at a time. A service worker, such as mail, stays up and handles many calls. Stopping is a request, then a grace period from settings, then a kill.
+12. **Shared error names** are the ten in `src/execution/errors.py`. An area puts its own names in `detail`. An error name a reader does not know is read as `outcome_unknown`.
+13. **Boundary with context assembly.**
+    - An attempt sends its task, job, caller, purpose, artifact references and target harness and model. Context assembly works out the token budget. A new target needs a new request.
+    - It returns the context, a manifest of what was used and left out, and a flag for untrusted text. The attempt keeps a reference to the manifest, and the flag arms the existing tool gate. Context assembly never widens permission.
+    - Context assembly reports how full and how stale a context is. This contract decides when to replace it: at the end of a phase, when too little room is left for the answer, when tool output is stale, on a change of model or harness, or when a provider's allowance runs out. Context assembly decides what the handoff contains.
+    - Embedding and indexing are jobs. Assembly is a call, and any model call it makes counts under the attempt that asked.
+    - For an external harness, context assembly supplies the starting brief and answers later lookups. It cannot see what that harness does with its own context.
+14. **`src/execution/` imports no feature code, routes or database.** `Caller` does not replace `RequestAuthority`, which still decides what an agent request may do.
+
+## Order of work
+
+| Step | What it does | Done when |
+| --- | --- | --- |
+| 1 | This record and the shared types | The types have tests, and no behavior changes |
+| 2 | Permanent responsiveness tests | They fail when a known freeze is put back |
+| 2a | Priority instead of foreground cancellation | Opening the calendar leaves a scheduled task running, and a chat reply still goes ahead of it at the model |
+| 3 | Task, job and attempt store, with deep research as first user | Killed research resumes from its last finished round, and a late write from an old claim is refused |
+| 4 | Worker supervisor, grants and local image tools | Killing the worker gives a clear error, and chat keeps answering |
+| 5 | Mail server process | The mail plan's own checks pass |
+| 6 | Resource scheduling | A chat reply waits for one batch at most during a large embedding backfill |
+| 7 | Remaining kinds, one at a time | The old record for each is gone |
+| 8 | Harness runs as jobs, external first, then native | One harness starts a task and another finishes it from its artifacts alone |
+
+## Alternatives considered
+
+- **Move every feature into worker processes now.** Rejected: most freezes came from waiting, which async calls and threads fix. A process is worth its cost for crashes, memory, a real stop, and code that never releases Python.
+- **Use an external queue such as Celery with Redis.** Rejected for now: it adds a service to a single-machine install and still needs the rules above. The interface does not prevent it later.
+- **Treat a job as a harness session.** Rejected: the work would be lost with its context.
+- **Rely on claim expiry alone.** Rejected: a paused worker can wake after its claim expired and overwrite its replacement.
+- **Keep cancelling background work when the user is active.** Rejected: it stops work that competes for nothing.
+
+## Consequences
+
+- Mail step 3 imports `Caller` and the shared error names instead of defining its own.
+- Every new kind of background work declares a `JobKind` rather than adding another mechanism.
+- Claim numbers protect only what Theseus saves. They cannot recall a request a late worker already sent; decision 9 covers that.
+- A grant is checked by the app. It does not confine a subprocess that shares the app's system account, so untrusted code needs a container or a separate account.
+- Theseus can hold back its own work, not other programs that use the same KoboldCpp or ComfyUI server.
+
+## Not verified
+
+There is no prototype of the store, the claim checks, the grants or the scheduler. Windows, Docker, GPU memory contention, local speech, crashes in native libraries and slow or network disks were not tested. Pipes and process stopping differ on Windows, so step 4 must be tested there.
+
+## Deferred
+
+- The shape of a job's resource declaration, and how capacity is measured (step 6).
+- Remote workers: transport, credentials and clock differences.
+- Several app servers for one data folder.
+- How long finished tasks, jobs and their repeat keys are kept (step 3, as a setting).
