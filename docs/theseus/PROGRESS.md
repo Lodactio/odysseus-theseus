@@ -127,3 +127,8 @@ Verified from `git log` and merged pull requests on `dev` through `d1c7f02b748ef
 - [PR #52](https://github.com/Lodactio/odysseus-theseus/pull/52) (merge `d1c7f02b`): upstream Harness V2 research doc [research/2026-12-21-upstream-harness-v2.md](research/2026-12-21-upstream-harness-v2.md). Research only; unadopted.
 - Open, not merged at this record: [PR #45](https://github.com/Lodactio/odysseus-theseus/pull/45) (test clamp bypass). It is not shipped work.
 - Outstanding product work remains governed by [EXECUTION_PLAN.md](EXECUTION_PLAN.md). Phase completion is still not asserted here beyond the merged pull requests listed above.
+
+## 2026-12-24 — Mail code KASE evaluation
+
+- Audit of the mail code on `dev` at `6b2ff811`, with live IMAP, SMTP and CalDAV servers: [validation report](validation/2026-12-24-mail-kase-evaluation.md). No code was changed.
+- Filed [#78](https://github.com/Lodactio/odysseus-theseus/issues/78) to [#87](https://github.com/Lodactio/odysseus-theseus/issues/87). [#78](https://github.com/Lodactio/odysseus-theseus/issues/78) comes first: mail cannot be read on Python 3.14, which the Docker image ships.

@@ -2,6 +2,10 @@
 
 Retain baseline results, regression evidence, integration checks and performance comparisons here. Distinguish executed checks from proposed tests and record the commit and environment when available.
 
+## 2026-12-24 — Mail code KASE evaluation
+
+- [Mail code: KASE evaluation](2026-12-24-mail-kase-evaluation.md): live IMAP, SMTP and CalDAV checks, architecture review and Magic Begone audit at `6b2ff811`. Mail cannot be read on Python 3.14. Findings are filed as issues #78 to #87. Audit only; not a code fix.
+
 ## 2026-12-24 — orjson and Pillow advisories
 
 - [Exposure check](2026-12-24-orjson-pillow-advisories.md): whether the five open `pip-audit` advisories are reachable from Theseus, at `06a0feef`. No path found. CI ignores the five IDs until a review on 2027-01-31.
