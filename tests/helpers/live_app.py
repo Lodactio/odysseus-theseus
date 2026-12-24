@@ -61,6 +61,7 @@ save_settings(settings)
 @dataclass
 class HeldRequest:
     path: str
+    body: bytes = b""
     _release: threading.Event = field(default_factory=threading.Event)
     drop: bool = False
 
@@ -76,6 +77,9 @@ class HeldProvider:
     def __init__(self) -> None:
         self.arrivals: queue.Queue[HeldRequest] = queue.Queue()
         self.holding = False
+        self.served: list[str] = []
+        # Extra answers: path -> (status, JSON value).
+        self.replies: dict[str, tuple[int, object]] = {}
         provider = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -86,14 +90,19 @@ class HeldProvider:
                 body = self.rfile.read(int(self.headers.get("content-length") or 0))
                 path = urlsplit(self.path).path
                 if provider.holding:
-                    held = HeldRequest(path)
+                    held = HeldRequest(path, body)
                     provider.arrivals.put(held)
                     held._release.wait(_HOLD_LIMIT_SECONDS)
                     if held.drop:
                         self.close_connection = True
                         self.connection.shutdown(socket.SHUT_RDWR)
                         return
-                status, kind, payload = _answer(path, body)
+                provider.served.append(path)
+                if path in provider.replies:
+                    status, value = provider.replies[path]
+                    kind, payload = "application/json", json.dumps(value).encode()
+                else:
+                    status, kind, payload = _answer(path, body)
                 try:
                     self.send_response(status)
                     self.send_header("content-type", kind)
@@ -110,12 +119,12 @@ class HeldProvider:
         self.url = f"http://127.0.0.1:{self._server.server_port}"
         threading.Thread(target=self._server.serve_forever, daemon=True).start()
 
-    def next_request(self, path: str) -> HeldRequest:
-        """The next held request to ``path``. Requests to other paths, such as
-        a chat's background work, are answered."""
+    def next_request(self, path: str, containing: str = "") -> HeldRequest:
+        """The next held request to ``path`` with ``containing`` in its body.
+        Other requests, such as a chat's background work, are answered."""
         while True:
             held = self.arrivals.get(timeout=20)
-            if held.path == path:
+            if held.path == path and containing.encode() in held.body:
                 return held
             held.release()
 
