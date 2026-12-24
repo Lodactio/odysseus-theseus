@@ -1802,7 +1802,7 @@ dialog.cal-recur-scope-dialog.cal-recur-scope-fallback-open {
   text-align: left;
   border: 1px solid var(--border);
   border-radius: 8px;
-  background: color-mix(in srgb, var(--fg) 4%, var(--panel));
+  background: color-mix(in srgb, var(--fg) 5%, var(--panel));
   color: var(--fg);
   font: inherit;
   cursor: pointer;

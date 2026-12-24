@@ -169,6 +169,27 @@
     ],
     "tests/helpers/test_shared_ui_options.mjs": [
       "tests/test_settings_shell_js_behavior.py"
+    ],
+    "tests/calendarRecurrenceScope.test.mjs": [
+      "tests/test_calendar_recurrence_scope_js.py"
+    ],
+    "tests/editorShared.test.mjs": [
+      "tests/test_editor_shared_js.py"
+    ],
+    "tests/emailThreads.test.mjs": [
+      "tests/test_email_threads_js.py"
+    ],
+    "tests/notesTrash.test.mjs": [
+      "tests/test_notes_trash_js.py"
+    ],
+    "tests/serverSettingRows.test.mjs": [
+      "tests/test_server_setting_rows.py"
+    ],
+    "tests/tasksSchedule.test.mjs": [
+      "tests/test_tasks_schedule_js.py"
+    ],
+    "tests/visualSurface.test.mjs": [
+      "tests/test_visual_surface_js.py"
     ]
   }
 }

@@ -345,6 +345,8 @@ function documentFunction(name, text) {
       const markdownModule = await import('/static/js/markdown.js');
       const _normalizeRichLinkUrl = eval('(' + functions._normalizeRichLinkUrl + ')');
       const _smartRichPasteUrl = eval('(' + functions._smartRichPasteUrl + ')');
+      // This fixture exercises the classic engine, which has no mounted surface.
+      const visualSurfaceFor = () => null;
       const insert = eval('(' + functions._insertSmartRichPasteLink + ')');
       const cleanPaste = eval('(' + functions._cleanRichTextPasteHtml + ')');
       const rejected = ['javascript:window.executed++', 'java\tscript:window.executed++',
