@@ -11,6 +11,51 @@ from src.constants import MEMORY_RECALL_COUNT
 
 logger = logging.getLogger(__name__)
 
+# Ids of memories removed with their account. save() replaces the whole file, so
+# a caller that loaded it before the purge would otherwise write them back.
+_purged_ids: set[str] = set()
+
+
+def purge_owner_memories(memory_file: str, owner: str) -> int:
+    """Delete a removed account's memories, their vectors and its audit state.
+
+    ``owner`` is the normalized (trimmed, lowercase) username. Raises when the
+    store cannot be read or the index entries cannot be deleted.
+    """
+    from core.atomic_io import atomic_write_json, store_transaction
+
+    def owned(value) -> bool:
+        return str(value or "").strip().lower() == owner
+
+    @store_transaction(lambda: memory_file)
+    def purge() -> int:
+        if not os.path.isfile(memory_file):
+            return 0
+        with open(memory_file, encoding="utf-8") as f:
+            entries = json.load(f)
+        if not isinstance(entries, list):
+            raise ValueError("Memory store root must be a JSON array")
+        gone = [e for e in entries if isinstance(e, dict) and owned(e.get("owner"))]
+        if gone:
+            from src.index_purge import delete_memory_vectors
+            ids = {e["id"] for e in gone if isinstance(e.get("id"), str)}
+            # Vectors first: their ids are only known while the entries exist.
+            delete_memory_vectors(ids)
+            _purged_ids.update(ids)
+            atomic_write_json(memory_file, [
+                e for e in entries if not (isinstance(e, dict) and owned(e.get("owner")))
+            ])
+        return len(gone)
+
+    removed = purge()
+    tidy_path = os.path.join(os.path.dirname(memory_file), "memory_tidy_state.json")
+    if os.path.exists(tidy_path):
+        with open(tidy_path, encoding="utf-8") as f:
+            state = json.load(f)
+        if isinstance(state, dict) and any(owned(k) for k in state):
+            atomic_write_json(tidy_path, {k: v for k, v in state.items() if not owned(k)}, indent=2)
+    return removed
+
 
 # General facts are included only when this similar to the message.
 _FACT_SIMILARITY_THRESHOLD = 0.4
@@ -267,6 +312,8 @@ class MemoryManager:
     
     def save(self, entries: List[Dict]):
         """Save memory entries to JSON file."""
+        if _purged_ids:
+            entries = [e for e in entries if e.get("id") not in _purged_ids]
         # Validate entries before saving
         for entry in entries:
             if "id" not in entry:

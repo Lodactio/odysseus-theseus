@@ -60,6 +60,13 @@ def get_registered_image_owner(filename: str) -> Optional[str]:
         return owner
 
 
+def forget_owner_images(owner: str) -> None:
+    """Drop the registry entries of a deleted account (normalized username)."""
+    with _RECENT_IMAGES_LOCK:
+        for name in [n for n, (o, _) in _RECENT_GENERATED_IMAGES.items() if o.strip().lower() == owner]:
+            del _RECENT_GENERATED_IMAGES[name]
+
+
 def resolve_generated_image_path(filename: str) -> Path:
     if not isinstance(filename, str) or not GENERATED_IMAGE_RE.fullmatch(filename):
         raise HTTPException(status_code=400, detail="Invalid filename")

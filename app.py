@@ -1549,7 +1549,11 @@ async def _startup_event():
         import json as _json
         auth_path = AUTH_FILE
         with open(auth_path, encoding="utf-8") as f:
-            users = _json.load(f).get("users", {})
+            auth_data = _json.load(f)
+        users = auth_data.get("users", {})
+        # An account whose deletion is still to be finished keeps its skills
+        # until the retry removes them; they must not pass to the admin.
+        pending_deletion = set(auth_data.get("deleting", {}))
         primary_owner = None
         for uname, udata in users.items():
             if udata.get("is_admin") is True:
@@ -1558,7 +1562,7 @@ async def _startup_event():
         if not primary_owner and users:
             primary_owner = next(iter(users))
         if primary_owner:
-            changed = skills_manager.backfill_owner(primary_owner, set(users.keys()))
+            changed = skills_manager.backfill_owner(primary_owner, set(users) | pending_deletion)
             if changed:
                 logger.info("Assigned %s legacy skill file(s) to %s", changed, primary_owner)
     except Exception as e:

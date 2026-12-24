@@ -12,6 +12,8 @@ import logging
 logger = logging.getLogger(__name__)
 
 _client = None
+# True once this process has connected, even if the client was reset since.
+_ever_connected = False
 
 # A short connect probe so an unreachable ChromaDB fails fast instead of
 # blocking on the OS connection timeout (~30-60s, WinError 10060 on Windows),
@@ -34,7 +36,7 @@ def get_chroma_client():
     Raises RuntimeError with a clear install hint if the `chromadb` package
     is not installed — it's an optional dependency (RAG + memory vectors).
     """
-    global _client
+    global _client, _ever_connected
     if _client is not None:
         return _client
 
@@ -63,8 +65,23 @@ def get_chroma_client():
     # client; leave _client unset so the next call retries.
     client.heartbeat()
     _client = client
+    _ever_connected = True
     logger.info(f"ChromaDB connected: {host}:{port}")
     return _client
+
+
+def get_client_for_deletion():
+    """The client, or None when this process has never reached ChromaDB.
+
+    Raises when ChromaDB was reachable before: open collection handles may
+    still serve what the caller has to delete.
+    """
+    try:
+        return get_chroma_client()
+    except Exception:
+        if _ever_connected:
+            raise
+        return None
 
 
 def reset_client():

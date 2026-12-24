@@ -5,11 +5,13 @@ import os
 import logging
 import shutil
 import uuid
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, Iterable, List, Tuple
 from fastapi import APIRouter, HTTPException, Query, Request, UploadFile, File, Depends
 from fastapi.concurrency import run_in_threadpool
 from src.request_models import DirectoryRequest
+from core.account_operations import AccountBusy, account_write, current_account_generation
 from core.constants import BASE_DIR, PERSONAL_DIR, PERSONAL_UPLOADS_DIR
+from src.index_purge import purge_library_index, unlink_sources
 from src.rag_singleton import get_rag_manager
 from src.auth_helpers import require_privilege, require_user
 from core.middleware import require_admin
@@ -23,6 +25,8 @@ logger = logging.getLogger(__name__)
 
 
 _RAG_CHUNK_SIZE = 500
+
+ACCOUNT_CHANGING_MESSAGE = "This account is being deleted or renamed"
 
 
 def _personal_upload_dir_for_owner(owner: str | None, *, create: bool = True) -> str:
@@ -125,6 +129,42 @@ def rename_personal_upload_owner(
         "path_map": path_map,
         "rag_result": rag_result,
     }
+
+
+def purge_personal_upload_owner(
+    owner: str,
+    other_owners: Iterable[str],
+    *,
+    personal_docs_manager: Any = None,
+) -> None:
+    """Delete a removed account's library uploads and their indexed passages.
+
+    Different usernames can map to one upload directory (secure_filename drops
+    accents, for example). When another account, or the local no-login library,
+    uses the directory, only files indexed for this owner are deleted.
+    """
+    upload_dir = _personal_upload_dir_for_owner(owner, create=False)
+    shared = any(
+        _personal_upload_dir_for_owner(other, create=False) == upload_dir
+        for other in (None, *other_owners)
+        if other != owner
+    )
+    # Index first: a failure leaves the files in place for the retry.
+    sources = purge_library_index(
+        owner, upload_dir, directory_is_shared=shared,
+        # Nothing was ever indexed on an install without either.
+        ever_used=os.path.isdir(upload_dir)
+        or bool(getattr(personal_docs_manager, "indexed_directories", None)),
+    )
+    if shared:
+        removed, directory = unlink_sources(sources, upload_dir), None
+    else:
+        removed, directory = (), upload_dir
+        if os.path.isdir(upload_dir):
+            shutil.rmtree(upload_dir)
+    forget = getattr(personal_docs_manager, "forget_files", None)
+    if callable(forget):
+        forget(removed, directory=directory)
 
 
 def setup_personal_routes(personal_docs_manager, rag_manager, rag_available):
@@ -234,8 +274,13 @@ def setup_personal_routes(personal_docs_manager, rag_manager, rag_available):
                 # queues behind it until it finishes (#5558). Serialize on the
                 # async job lock BEFORE offloading so a queued request parks on
                 # the loop instead of pinning a threadpool worker.
+                generation = current_account_generation(owner)
                 async with _index_job_lock:
-                    result = await run_in_threadpool(_index_directory)
+                    try:
+                        with account_write(owner, generation):
+                            result = await run_in_threadpool(_index_directory)
+                    except AccountBusy:
+                        raise HTTPException(409, ACCOUNT_CHANGING_MESSAGE)
 
                 if result["success"]:
                     return {
@@ -316,7 +361,10 @@ def setup_personal_routes(personal_docs_manager, rag_manager, rag_available):
         if not rag:
             raise HTTPException(503, "RAG system is not available — is the embedding service running?")
 
-        upload_dir = _personal_upload_dir_for_owner(user)
+        # A deletion waits for a file that is being indexed, and refuses the
+        # files after it, so nothing is stored once the account is purged.
+        generation = current_account_generation(user)
+        upload_dir = _personal_upload_dir_for_owner(user, create=False)
 
         total_indexed = 0
         total_failed = 0
@@ -341,6 +389,7 @@ def setup_personal_routes(personal_docs_manager, rag_manager, rag_available):
                         continue
 
                     def _index_upload():
+                        os.makedirs(upload_dir, exist_ok=True)
                         with open(file_path, "wb") as f:
                             f.write(content_bytes)
 
@@ -374,11 +423,14 @@ def setup_personal_routes(personal_docs_manager, rag_manager, rag_available):
                                 failed += 1
                         return indexed, failed, safe_name
 
-                    indexed, failed, uploaded_name = await run_in_threadpool(_index_upload)
+                    with account_write(user, generation):
+                        indexed, failed, uploaded_name = await run_in_threadpool(_index_upload)
                     total_indexed += indexed
                     total_failed += failed
                     if uploaded_name:
                         uploaded_files.append(uploaded_name)
+                except AccountBusy:
+                    raise HTTPException(409, ACCOUNT_CHANGING_MESSAGE)
                 except Exception as e:
                     logger.error(f"Failed to upload/index {upload.filename}: {e}")
                     total_failed += 1
@@ -386,9 +438,13 @@ def setup_personal_routes(personal_docs_manager, rag_manager, rag_available):
             # Same transition, same lock: the tracking update must not land
             # while another job is mid-write over the same state.
             if uploaded_files and hasattr(personal_docs_manager, "add_directory"):
-                await run_in_threadpool(
-                    personal_docs_manager.add_directory, upload_dir, index=False
-                )
+                try:
+                    with account_write(user, generation):
+                        await run_in_threadpool(
+                            personal_docs_manager.add_directory, upload_dir, index=False
+                        )
+                except AccountBusy:
+                    raise HTTPException(409, ACCOUNT_CHANGING_MESSAGE)
 
         return {
             "success": True,

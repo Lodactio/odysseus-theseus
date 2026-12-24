@@ -96,6 +96,10 @@ class VectorRAG:
 
     def _initialize_system(self) -> bool:
         try:
+            # Passages of accounts deleted while the index was out of reach go
+            # before anything can be searched, copied to a lane or added.
+            from src.index_purge import apply_pending_library_purges
+            apply_pending_library_purges()
             self._lanes = build_embedding_lanes(COLLECTION_NAME)
             if not self._lanes:
                 raise RuntimeError("No embedding lanes available")
