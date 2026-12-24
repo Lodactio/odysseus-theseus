@@ -20,6 +20,8 @@ def test_builtin_registration_scopes_service_configuration(monkeypatch):
         "ODYSSEUS_MCP_EMAIL_OWNER": "email-test-owner",
         "IMAP_PASSWORD": "mail-test-sentinel",
         "SMTP_PASSWORD": "smtp-test-sentinel",
+        "GOOGLE_OAUTH_CLIENT_ID": "google-client-test",
+        "GOOGLE_OAUTH_CLIENT_SECRET": "google-secret-test-sentinel",
         "OPENAI_API_KEY": "unrelated-test-sentinel",
         "HTTP_PROXY": "http://fixture-proxy:8080",
         "https_proxy": "http://fixture-secure-proxy:8080",
@@ -62,7 +64,8 @@ def test_builtin_registration_scopes_service_configuration(monkeypatch):
         for key in ("CHROMADB_HOST", "CHROMADB_PORT", "EMBEDDING_URL", "EMBEDDING_API_KEY"):
             assert launches[server_id].get(key) == values[key], (server_id, key)
     assert launches["memory"].get("ODYSSEUS_MCP_MEMORY_OWNER") == values["ODYSSEUS_MCP_MEMORY_OWNER"]
-    for key in ("DATABASE_URL", "ODYSSEUS_MCP_EMAIL_OWNER", "IMAP_PASSWORD", "SMTP_PASSWORD"):
+    for key in ("DATABASE_URL", "ODYSSEUS_MCP_EMAIL_OWNER", "IMAP_PASSWORD", "SMTP_PASSWORD",
+                "GOOGLE_OAUTH_CLIENT_ID", "GOOGLE_OAUTH_CLIENT_SECRET"):
         assert launches["email"].get(key) == values[key], key
     assert launches["image_gen"].get("DATABASE_URL") == values["DATABASE_URL"]
     for server_id, env in launches.items():
@@ -70,6 +73,7 @@ def test_builtin_registration_scopes_service_configuration(monkeypatch):
             assert key not in env, (server_id, key)
         if server_id != "email":
             assert "IMAP_PASSWORD" not in env and "SMTP_PASSWORD" not in env
+            assert "GOOGLE_OAUTH_CLIENT_SECRET" not in env
         if server_id not in ("rag", "memory"):
             assert "EMBEDDING_API_KEY" not in env
         if server_id != "memory":

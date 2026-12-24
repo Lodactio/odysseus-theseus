@@ -45,6 +45,7 @@ from src.email_mime import build_outbound as _mime_build_outbound
 from src.email_mime import message_id_for as _mime_message_id_for
 from src.email_mime import safe_attachment_name as _mime_safe_attachment_name
 from src import email_imap as _email_imap
+from src import email_imap_search as _email_imap_search
 from src.email_reply_stream import email_reply_temperature
 from src.context_share import tool_output_share_chars
 from src.email_content_sanitizer import sanitize_text_for_model
@@ -259,6 +260,25 @@ def _default_document_owner() -> str | None:
         return None
 
 
+# Columns older databases may lack, with the SQL used in their place.
+_OPTIONAL_ACCOUNT_COLUMNS = {
+    "owner": "NULL",
+    "smtp_security": "''",
+    "oauth_provider": "NULL",
+    "oauth_access_token": "NULL",
+    "oauth_refresh_token": "NULL",
+    "oauth_token_expiry": "NULL",
+}
+
+
+def _optional_account_select(columns: set[str]) -> str:
+    """SELECT list for the optional columns, given the ones that exist."""
+    return ", ".join(
+        name if name in columns else f"{default} AS {name}"
+        for name, default in _OPTIONAL_ACCOUNT_COLUMNS.items()
+    )
+
+
 def _read_accounts_from_db() -> list:
     """Return all enabled email account rows. Empty list if missing. Never raises."""
     # Honor the application's configured database instead of consulting a
@@ -290,12 +310,12 @@ def _read_accounts_from_db() -> list:
                 if not inspector.has_table("email_accounts"):
                     return []
                 columns = {column["name"] for column in inspector.get_columns("email_accounts")}
-                owner_select = "owner" if "owner" in columns else "NULL AS owner"
-                security_select = "smtp_security" if "smtp_security" in columns else "'' AS smtp_security"
+                optional_select = _optional_account_select(columns)
                 rows = conn.execute(text(f"""
-                    SELECT id, {owner_select}, name, is_default, enabled,
+                    SELECT id, name, is_default, enabled,
                            imap_host, imap_port, imap_user, imap_password, imap_starttls,
-                           smtp_host, smtp_port, {security_select}, smtp_user, smtp_password, from_address
+                           smtp_host, smtp_port, smtp_user, smtp_password, from_address,
+                           {optional_select}
                     FROM email_accounts WHERE enabled = true
                     ORDER BY is_default DESC, created_at ASC
                 """)).mappings().all()
@@ -315,12 +335,12 @@ def _read_accounts_from_db() -> list:
         conn = sqlite3.connect(str(path))
         conn.row_factory = sqlite3.Row
         columns = {r[1] for r in conn.execute("PRAGMA table_info(email_accounts)").fetchall()}
-        owner_select = "owner" if "owner" in columns else "NULL AS owner"
-        smtp_security_select = "smtp_security" if "smtp_security" in columns else "'' AS smtp_security"
+        optional_select = _optional_account_select(columns)
         rows = conn.execute(f"""
-            SELECT id, {owner_select}, name, is_default, enabled,
+            SELECT id, name, is_default, enabled,
                    imap_host, imap_port, imap_user, imap_password, imap_starttls,
-                   smtp_host, smtp_port, {smtp_security_select}, smtp_user, smtp_password, from_address
+                   smtp_host, smtp_port, smtp_user, smtp_password, from_address,
+                   {optional_select}
             FROM email_accounts WHERE enabled = 1
             ORDER BY is_default DESC, created_at ASC
         """).fetchall()
@@ -417,6 +437,9 @@ def _load_config(account: str | None = None) -> dict:
         "account_id": None,
         "account_name": None,
         "owner": _current_owner() or None,
+        "oauth_provider": "",
+        "oauth_access_token": "",
+        "oauth_token_expiry": "",
     }
 
     raw_rows = _read_accounts_from_db()
@@ -465,6 +488,9 @@ def _load_config(account: str | None = None) -> dict:
         cfg["smtp_user"] = row["smtp_user"] or cfg["smtp_user"]
         cfg["smtp_password"] = _decrypt(row["smtp_password"]) if row["smtp_password"] else cfg["smtp_password"]
         cfg["from_address"] = row["from_address"] or row["imap_user"] or cfg["from_address"]
+        # The access token stays encrypted here; _google_oauth_token decrypts it.
+        for field in ("oauth_provider", "oauth_access_token", "oauth_token_expiry"):
+            cfg[field] = row.get(field) or ""
     else:
         # Legacy fallback: settings.json flat keys
         try:
@@ -490,6 +516,23 @@ def _load_config(account: str | None = None) -> dict:
 # ── IMAP helpers ──
 
 
+def _google_oauth_token(cfg: dict) -> str | None:
+    """Access token for an account connected with Google sign-in, refreshed
+    and saved by the web app's helper when it has expired. None for a
+    password account; raises when Google sign-in has to be redone."""
+    if cfg.get("oauth_provider") != "google":
+        return None
+    from routes.email_helpers import _get_valid_google_token
+
+    token = _get_valid_google_token(cfg.get("account_id"), cfg)
+    if not token:
+        raise RuntimeError(
+            f"Google sign-in for email account {cfg.get('account_name') or cfg.get('imap_user') or 'default'} "
+            "is unavailable or has expired. Reconnect the account in Settings → Integrations."
+        )
+    return token
+
+
 def _imap_connect(account: str | None = None) -> _email_imap.ImapSession:
     """Logged-in IMAP session for ``account`` (None = default mailbox).
 
@@ -500,6 +543,7 @@ def _imap_connect(account: str | None = None) -> _email_imap.ImapSession:
     install, refused for other owners unless EMAIL_ALLOW_PRIVATE_IPS=true.
     The always-denied ranges, such as cloud metadata, are refused for all."""
     cfg = _load_config(account)
+    oauth_token = _google_oauth_token(cfg)
     security = _email_imap.security_mode(
         cfg["imap_port"],
         starttls=bool(cfg.get("imap_starttls")) and not cfg.get("imap_ssl"),
@@ -511,6 +555,7 @@ def _imap_connect(account: str | None = None) -> _email_imap.ImapSession:
         security=security,
         user=cfg["imap_user"],
         password=cfg["imap_password"],
+        oauth_token=oauth_token,
         timeout=EMAIL_SOCKET_TIMEOUT,
         block_private=_email_imap.mail_private_blocked(cfg.get("owner")),
     )
@@ -530,7 +575,7 @@ def _has_flag(flags, flag: str) -> bool:
 
 def _detect_sent_folder(conn):
     """Find the account's Sent folder name; fall back to 'Sent'."""
-    candidates = ("Sent", "[Gmail]/Sent Mail", "Sent Mail", "Sent Items", "INBOX.Sent")
+    candidates = ("Sent", "[Gmail]/Sent Mail", "[Google Mail]/Sent Mail", "Sent Mail", "Sent Items", "INBOX.Sent")
     folders = _folders(conn)
     for flags, name in folders:
         if _has_flag(flags, "\\Sent"):
@@ -553,6 +598,7 @@ def _resolve_folder(conn, preferred: str, role: str) -> str:
         "trash": ("\\Trash",),
         "archive": ("\\Archive", "\\All"),
         "junk": ("\\Junk",),
+        "sent": ("\\Sent",),
     }.get(role, ())
     for flags, name in folders:
         if name and any(_has_flag(flags, flag) for flag in role_flags):
@@ -562,6 +608,7 @@ def _resolve_folder(conn, preferred: str, role: str) -> str:
         "trash": ("Trash", "[Gmail]/Trash", "[Google Mail]/Trash", "Bin", "Deleted Messages", "Deleted Items"),
         "archive": ("Archive", "Archives", "[Gmail]/All Mail", "[Google Mail]/All Mail"),
         "junk": ("Junk", "Spam", "[Gmail]/Spam", "[Google Mail]/Spam"),
+        "sent": ("Sent", "[Gmail]/Sent Mail", "[Google Mail]/Sent Mail", "Sent Mail", "Sent Items", "INBOX.Sent"),
     }.get(role, ())
     lower_map = {n.lower(): n for n in names}
     for candidate in candidates:
@@ -570,14 +617,32 @@ def _resolve_folder(conn, preferred: str, role: str) -> str:
     return preferred
 
 
+_FOLDER_ROLE_NAMES = {
+    "trash": {"trash", "bin", "deleted", "deleted items", "deleted messages"},
+    "junk": {"junk", "junk email", "junk e-mail", "spam", "bulk mail"},
+    "archive": {"archive", "archives", "all mail", "archive / all mail"},
+    "sent": {"sent", "sent mail", "sent items", "sent messages"},
+}
+
+
+def _default_search_folders(conn) -> list[str]:
+    """INBOX, Sent, Archive and All Mail under the account's own names. All
+    Mail comes last, so mail that is also in another folder is reported
+    there, with a UID the other tools can use on that folder."""
+    folders = ["INBOX", _detect_sent_folder(conn), _resolve_folder(conn, "Archive", "archive")]
+    folders.extend(name for flags, name in _folders(conn) if _has_flag(flags, "\\All"))
+    return list(dict.fromkeys(folders))
+
+
 def _folder_role_from_name(name: str) -> str:
-    lower = (name or "").lower()
-    if "trash" in lower or "bin" in lower or "deleted" in lower:
-        return "trash"
-    if "junk" in lower or "spam" in lower:
-        return "junk"
-    if "archive" in lower or "all mail" in lower:
-        return "archive"
+    """Role of a conventional folder name, by whole name ("[Gmail]/Bin",
+    "INBOX.Trash"). A name that merely contains such a word ("Cabinet",
+    "Old spam reports") has no role: treating it as one sent mail for a
+    missing folder to Trash."""
+    leaf = re.sub(r"^(\[(gmail|google mail)\]/|inbox[./])", "", (name or "").strip().lower())
+    for role, names in _FOLDER_ROLE_NAMES.items():
+        if leaf in names:
+            return role
     return ""
 
 
@@ -2238,10 +2303,11 @@ _MCP_IMAP_SEARCH_KEYS = (
 
 def _search_emails(query, folders=None, max_results=_DEFAULT_MAX_RESULTS, account=None,
                    date_from=None, date_to=None):
-    """IMAP-search emails by free-text query. Matches FROM, SUBJECT, and
-    body TEXT. Walks multiple folders so older threads outside INBOX
-    (Sent/Archive) are still findable. Returns the same shape as
-    _list_emails plus an `_folder` tag."""
+    """IMAP-search emails by free-text query. Every word (or "quoted phrase")
+    must match FROM, SUBJECT, body TEXT or an attachment name. Walks multiple
+    folders so older threads outside INBOX (sent, archived) are still
+    findable; a message found in several folders is returned once. Returns
+    the same shape as _list_emails plus an `_folder` tag."""
     if not query or not str(query).strip():
         return []
     start, end = _search_date_bounds(date_from, date_to)
@@ -2262,34 +2328,46 @@ def _search_emails(query, folders=None, max_results=_DEFAULT_MAX_RESULTS, accoun
         return indexed
     date_criteria = _imap_sent_date_criteria(start, end)
 
-    def _ascii_search_cmd(terms):
-        q = " ".join(terms).replace("\\", "\\\\").replace('"', '\\"')
+    # One line: a line break inside a quoted phrase would end the IMAP command.
+    query = " ".join(str(query).split())
+    terms = _email_search_terms(query) or [query]
+
+    def _term_criteria(term):
+        q = _email_imap_search.quote(term)
         # MIME filenames live in Content-Disposition or Content-Type parameters.
         # Several providers omit those part headers from TEXT searches, so include
         # both explicitly. IMAP OR is binary, hence the nested expression.
         return (
-            f'(OR (OR (OR FROM "{q}" SUBJECT "{q}") TEXT "{q}") '
-            f'(OR HEADER Content-Disposition "{q}" HEADER Content-Type "{q}"))'
-        ) + date_criteria
+            f"(OR (OR (OR FROM {q} SUBJECT {q}) TEXT {q}) "
+            f"(OR HEADER Content-Disposition {q} HEADER Content-Type {q}))"
+        )
 
-    if folders is None:
-        folders = ["INBOX", "Sent", "Archive"]
+    def _ascii_search_cmd(terms):
+        return " ".join(_term_criteria(term) for term in terms) + date_criteria
+
     cache = _get_cached_summaries()
     out = []
+    opened = 0
+    seen_message_ids = set()
     conn = _imap_connect(account)
-    touched = []
     try:
+        requested = list(folders or [])
+        folders = [
+            _resolve_folder(conn, folder, _folder_role_from_name(folder)) for folder in requested
+        ] if requested else _default_search_folders(conn)
+        folders = list(dict.fromkeys(folders))
         for folder in folders:
             try:
                 if conn.try_select(folder, readonly=True) is None:
                     continue
+                opened += 1
                 # Non-ASCII queries go as UTF-8 literals (Gmail: X-GM-RAW).
                 found = conn.search_terms(
-                    [str(query)],
+                    terms,
                     keys=_MCP_IMAP_SEARCH_KEYS,
                     ascii_criteria=_ascii_search_cmd,
                     extra_criteria=date_criteria.split(),
-                    gmail_raw=str(query),
+                    gmail_raw=query,
                 )
                 if not found:
                     continue
@@ -2314,6 +2392,9 @@ def _search_emails(query, folders=None, max_results=_DEFAULT_MAX_RESULTS, accoun
                             if (start is not None and sent < start) or (end is not None and sent >= end):
                                 continue
                         message_id = msg.get("Message-ID", "")
+                        if message_id and message_id in seen_message_ids:
+                            continue
+                        seen_message_ids.add(message_id)
                         to_str = _decode_header(msg.get("To", ""))
                         cc_str = _decode_header(msg.get("Cc", ""))
                         sender_name, sender_addr = email.utils.parseaddr(sender)
@@ -2338,6 +2419,8 @@ def _search_emails(query, folders=None, max_results=_DEFAULT_MAX_RESULTS, accoun
                         continue
             except Exception:
                 continue
+        if requested and not opened:
+            raise ValueError(f"Folder not found: {', '.join(map(str, requested))}")
     finally:
         try: conn.logout()
         except Exception: pass
@@ -2468,7 +2551,8 @@ def _read_email_across_accounts(uid=None, message_id=None, folder="INBOX"):
 
 
 def _smtp_ready(cfg: dict) -> bool:
-    return bool(cfg.get("smtp_host") and cfg.get("smtp_user") and cfg.get("smtp_password"))
+    can_authenticate = cfg.get("smtp_password") or cfg.get("oauth_provider") == "google"
+    return bool(cfg.get("smtp_host") and cfg.get("smtp_user") and can_authenticate)
 
 
 def _resolve_send_config(account=None):
@@ -2490,6 +2574,7 @@ def _smtp_connect(account=None, cfg=None):
     cfg = cfg or _load_config(account)
     if not _smtp_ready(cfg):
         raise ValueError(f"Email account {cfg.get('account_name') or account or 'default'} has no SMTP configured")
+    oauth_token = _google_oauth_token(cfg)
     port = int(cfg.get("smtp_port") or DEFAULT_SMTP_PORT)
     security = str(cfg.get("smtp_security") or "").strip().lower()
     if security not in {"ssl", "starttls", "none"}:
@@ -2529,9 +2614,14 @@ def _smtp_connect(account=None, cfg=None):
             timeout=EMAIL_SOCKET_TIMEOUT,
             block_private=block_private,
         )
-    if cfg["smtp_user"] and cfg["smtp_password"]:
+    if cfg["smtp_user"] and (oauth_token or cfg["smtp_password"]):
         try:
-            conn.login(cfg["smtp_user"], cfg["smtp_password"])
+            if oauth_token:
+                conn.ehlo()
+                xoauth2 = _email_imap.xoauth2_bytes(cfg["smtp_user"], oauth_token).decode()
+                conn.auth("XOAUTH2", lambda challenge=None: xoauth2, initial_response_ok=True)
+            else:
+                conn.login(cfg["smtp_user"], cfg["smtp_password"])
         except Exception:
             # A failed login otherwise orphans the connected socket; close it
             # before propagating (SMTP has no shutdown(); close() = socket close). (#3174)
@@ -3899,8 +3989,9 @@ async def list_tools() -> list[Tool]:
             name="search_emails",
             description=(
                 "Search emails by free-text query (sender, subject, or body). "
-                "Walks INBOX + Sent + Archive by default so older threads are findable, "
-                "not just recent unread. Use this whenever the user names a person or "
+                "Every word must match; put an exact phrase in double quotes. "
+                "Walks inbox, sent and archived mail by default (Gmail's All Mail included) "
+                "so older threads are findable, not just recent unread. Use this whenever the user names a person or "
                 "topic that isn't in the most recent inbox slice — e.g. 'Sara Sotheby's', "
                 "'invoice from EY', 'last email about the property'. Returns matching "
                 "emails with their UIDs so you can read_email or reply_to_email."
@@ -3910,12 +4001,12 @@ async def list_tools() -> list[Tool]:
                 "properties": {
                     "query": {
                         "type": "string",
-                        "description": "Free-text query. Matches FROM, SUBJECT, and body TEXT.",
+                        "description": "Words to find in FROM, SUBJECT, body TEXT or attachment names. All must match; quote an exact phrase.",
                     },
                     "folders": {
                         "type": "array",
                         "items": {"type": "string"},
-                        "description": "Folders to search (default: INBOX, Sent, Archive)",
+                        "description": "Folders to search (default: inbox, sent and archived mail under the account's own folder names)",
                     },
                     "max_results": {
                         "type": "integer",
