@@ -13,7 +13,7 @@ Theseus is a fork of [Odysseus](https://github.com/odysseus-dev/odysseus). Use t
 | --- | --- |
 | **Repository** | Open pull requests on [Lodactio/odysseus-theseus](https://github.com/Lodactio/odysseus-theseus) |
 | **Branch** | Target `dev`. This fork's default branch is `dev`. There is no `main` branch on [Lodactio/odysseus-theseus](https://github.com/Lodactio/odysseus-theseus) |
-| **Issues** | GitHub Issues and Discussions are currently disabled on this fork. Pull requests are enabled. Search [existing Theseus PRs](https://github.com/Lodactio/odysseus-theseus/pulls) |
+| **Issues** | GitHub Issues are enabled on this fork. Discussions are disabled. Search [existing Theseus issues](https://github.com/Lodactio/odysseus-theseus/issues) and [pull requests](https://github.com/Lodactio/odysseus-theseus/pulls) before opening a new one |
 | **Scope** | One coherent change per PR |
 | **Validation** | Document commands, results, runtime checks, and anything not tested |
 | **Visual changes** | Run the UI, match the existing visual language, and attach screenshots or clips |
@@ -32,7 +32,7 @@ Theseus is a fork of [Odysseus](https://github.com/odysseus-dev/odysseus). Use t
 | Default / integration branch | `dev` |
 | `main` | Not present on this fork. Do not target `main` here |
 | Pull requests | Enabled |
-| Issues | Disabled |
+| Issues | Enabled |
 | Discussions | Disabled |
 | GitHub Pages | Not enabled on this fork. Setup notes still live in `website/` and are linked from the README |
 
@@ -42,7 +42,7 @@ End users cloning this repository land on `dev` by default.
 
 ## Before You Start
 
-1. Search [Theseus pull requests](https://github.com/Lodactio/odysseus-theseus/pulls) to avoid duplicate or conflicting work.
+1. Search [Theseus issues](https://github.com/Lodactio/odysseus-theseus/issues) and [pull requests](https://github.com/Lodactio/odysseus-theseus/pulls) to avoid duplicate or conflicting work.
 2. Prefer one bug fix, feature, or coherent refactor per PR. Avoid broad rewrites, formatting-only churn, and unrelated file moves.
 3. Read [AGENTS.md](AGENTS.md) and the [documentation guide](docs/README.md). Theseus direction is in [docs/theseus/EXECUTION_PLAN.md](docs/theseus/EXECUTION_PLAN.md); delivered work is in [docs/theseus/PROGRESS.md](docs/theseus/PROGRESS.md).
 4. For a change that would also help upstream Odysseus, consider the [upstream contribution route](#upstream-odysseus-contributions) as well as, or instead of, a Theseus PR.
@@ -145,7 +145,7 @@ current runners, helpers, taxonomy, and CI behavior.
 
 The [maintainer handbook](docs/maintainers/README.md) is inherited from upstream Odysseus. It records upstream roles, including a named upstream Product Owner, and upstream issue workflows. It does not by itself define Theseus GitHub settings.
 
-On this fork, live facts override inherited handbook claims: Issues are disabled, Discussions are disabled, and `dev` is the only long-lived branch listed for integration. Repository protections, if any, still apply.
+On this fork, live facts override inherited handbook claims: Issues are enabled, Discussions are disabled, and `dev` is the only long-lived branch listed for integration. Repository protections, if any, still apply.
 
 ## Pull Requests
 
@@ -154,13 +154,13 @@ Keep PRs **cohesive**. Small, focused changes are the default. Unrelated cleanup
 | Include in the PR | Why it matters |
 | --- | --- |
 | **Summary and scope** | Explain the problem, intended behavior, and areas changed |
-| **Linked work** | Connect the PR to existing Theseus work, for example `Part of #46`. GitHub Issues are disabled on this fork, so do not invent a Theseus issue number |
+| **Linked work** | Connect the PR to a Theseus issue or related PR, for example `Fixes #NNN` or `Part of #NNN`. Do not invent a number |
 | **Validation evidence** | Show manual test steps or automated results that exercise the actual behavior |
 | **Documentation impact** | Say whether docs changed. If they did, update the [documentation inventory](docs/theseus/documentation-inventory/README.md), keep relative links and heading anchors valid, and run `python scripts/check_docs.py` |
 | **UI evidence, when applicable** | Attach screenshots or short recordings from the running application |
 | **Limitations** | Clearly identify tests or environments that were not exercised |
 
-For exact required sections and attestations, follow the current [PR template](.github/pull_request_template.md). The inherited description checker still expects a `#NNN` reference in **Linked Issue**; a Theseus pull request number satisfies that pattern.
+For exact required sections and attestations, follow the current [PR template](.github/pull_request_template.md). The inherited description checker still expects a `#NNN` reference in **Linked Issue**; a Theseus issue or pull request number satisfies that pattern.
 
 When importing upstream changes, classify any new documents in the inventory and confirm that a root `plans/` directory was not reintroduced. Inherited upstream plans belong under [`docs/archive/upstream/plans/`](docs/archive/upstream/plans/README.md). When a Theseus plan closes, link the delivery evidence in [PROGRESS.md](docs/theseus/PROGRESS.md) and remove it from active navigation.
 
@@ -229,7 +229,7 @@ For any change affecting buttons, icons, typography, colors, spacing, layout, CS
 
 ## Issue Reports
 
-GitHub Issues are currently disabled on [Lodactio/odysseus-theseus](https://github.com/Lodactio/odysseus-theseus). Use a pull request for a concrete Theseus fix. For a vulnerability in this fork, follow [SECURITY.md](SECURITY.md).
+Report Theseus bugs and feature requests in [Theseus issues](https://github.com/Lodactio/odysseus-theseus/issues). If you already have a concrete fix, you can open a pull request directly. Do not open a public issue for a vulnerability in this fork; follow [SECURITY.md](SECURITY.md).
 
 If you are reporting a problem against **upstream** Odysseus, use the upstream issue tracker and include:
 
