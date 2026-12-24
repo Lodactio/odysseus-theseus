@@ -38,18 +38,16 @@ def _store(collection):
 
 
 def test_rename_owner_updates_metadata_used_by_owner_filtered_search(tmp_path):
-    old_dir = tmp_path / "alice"
-    new_dir = tmp_path / "alice2"
-    old_file = old_dir / "note.txt"
-    new_file = new_dir / "note.txt"
+    folder = tmp_path / "account-id"
+    file = folder / "note.txt"
     collection = _FakeCollection([
         (
             "doc-old",
             "private vector note",
             {
                 "owner": "alice",
-                "source": str(old_file),
-                "directory": str(old_dir),
+                "source": str(file),
+                "directory": str(folder),
             },
         ),
         (
@@ -63,12 +61,7 @@ def test_rename_owner_updates_metadata_used_by_owner_filtered_search(tmp_path):
     ])
     store = _store(collection)
 
-    result = store.rename_owner(
-        "alice",
-        "alice2",
-        path_map={str(old_file): str(new_file)},
-        path_prefixes=[(str(old_dir), str(new_dir))],
-    )
+    result = store.rename_owner("alice", "alice2")
 
     assert result["success"] is True
     assert result["updated_count"] == 1
@@ -76,6 +69,6 @@ def test_rename_owner_updates_metadata_used_by_owner_filtered_search(tmp_path):
     renamed = store._keyword_search_fallback("private", k=10, owner="alice2")
     assert [row["id"] for row in renamed] == ["doc-old"]
     assert renamed[0]["metadata"]["owner"] == "alice2"
-    assert renamed[0]["metadata"]["source"] == str(new_file)
-    assert renamed[0]["metadata"]["directory"] == str(new_dir)
+    assert renamed[0]["metadata"]["source"] == str(file)
+    assert renamed[0]["metadata"]["directory"] == str(folder)
     assert store._keyword_search_fallback("other", k=10, owner="bob")[0]["id"] == "doc-other"

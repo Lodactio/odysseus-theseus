@@ -35,9 +35,10 @@ Besides the SQL data and uploads, deletion removes the account's:
 
 Backups are not edited, including the `.pre-migration-*.bak` database copies.
 Files that an administrator indexed from the server's personal documents
-folder stay. Only their passages are removed. If two usernames share one
-upload directory (names that differ only in accents, for example), only
-the files indexed for the deleted account are removed.
+folder stay. Only their passages are removed. Library files that were left in
+an old shared folder because their account is not known stay until the last
+account they can belong to is deleted. See
+[library folders](library-folders.md).
 
 The failed stage `library` or `memory` usually means that ChromaDB, which was
 running before, cannot be reached. Start it and retry the deletion. When

@@ -916,6 +916,16 @@ class AuthManager:
                 self._ensure_account_ids()
         raise RuntimeError("Could not assign a permanent account ID")
 
+    def accounts(self) -> List[Account]:
+        """Every account, those being deleted included. Raises as
+        ``account_for_username`` does."""
+        with self._config_lock:
+            self._ensure_fresh_config()
+            deleting = self._config.get("deleting") or {}
+            names = {*(self._config.get("users") or {}), *deleting}
+            found = (self.account_for_username(name) for name in sorted(names))
+            return [account for account in found if account is not None]
+
     def account_for_id(self, account_id: str | None) -> Optional[Account]:
         """The account with this permanent ID, or None. Raises as
         ``account_for_username`` does when the store cannot be read."""

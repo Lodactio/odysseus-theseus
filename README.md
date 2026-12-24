@@ -233,7 +233,8 @@ Everything below is merged on `dev`. Upstream features are unchanged unless list
 **Account deletion** ([recovery guide](docs/account-deletion-recovery.md))
 - Deleting an account also removes its library uploads and indexed passages, skills, memory vectors, extracted mail attachments and per-account state files. Research and extraction still running for it can no longer save results.
 - Creating or renaming an account to an unused name first removes any data still stored under that name.
-- Every account has a permanent ID that a rename keeps and a new account with the same name does not get. No data uses it yet. It is stored in `data/auth.json`, so back that file up with the database.
+- Every account has a permanent ID that a rename keeps and a new account with the same name does not get. It is stored in `data/auth.json`, so back that file up with the database.
+- Each account's library uploads are in a folder named by that ID. Accounts with similar names ("josé" and "jose", or any two names without Latin letters) used to share one, so managing one account could remove files of the other. Existing files are moved once at startup ([details](docs/library-folders.md)).
 - API tokens (`ody_...`) are accepted again. Every one was refused because of a missing import.
 
 **Contacts autocomplete for every user** ([#26](https://github.com/lodactio/odysseus-theseus/pull/26))

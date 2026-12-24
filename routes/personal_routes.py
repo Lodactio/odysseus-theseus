@@ -1,25 +1,23 @@
 # routes/personal_routes.py
 """Routes for personal documents management."""
 import asyncio
+import contextlib
 import os
 import logging
-import shutil
 import uuid
-from typing import Any, Dict, Iterable, List, Tuple
+from typing import List, Tuple
 from fastapi import APIRouter, HTTPException, Query, Request, UploadFile, File, Depends
 from fastapi.concurrency import run_in_threadpool
 from src.request_models import DirectoryRequest
-from core.account_operations import AccountBusy, account_write, current_account_generation
-from core.constants import BASE_DIR, PERSONAL_DIR, PERSONAL_UPLOADS_DIR
-from src.index_purge import purge_library_index, unlink_sources
+from core.account_operations import AccountBusy, account_write, admitted_account_operation, current_account_generation
+from core.constants import PERSONAL_DIR
+from src import library_folders
 from src.rag_singleton import get_rag_manager
-from src.auth_helpers import require_privilege, require_user
+from src.auth_helpers import request_account_id, require_privilege, require_user
 from core.middleware import require_admin
 from src.path_confinement import confine
 from src.upload_handler import secure_filename
 from src.upload_limits import PERSONAL_UPLOAD_MAX_BYTES
-
-UPLOADS_DIR = PERSONAL_UPLOADS_DIR
 
 logger = logging.getLogger(__name__)
 
@@ -27,15 +25,6 @@ logger = logging.getLogger(__name__)
 _RAG_CHUNK_SIZE = 500
 
 ACCOUNT_CHANGING_MESSAGE = "This account is being deleted or renamed"
-
-
-def _personal_upload_dir_for_owner(owner: str | None, *, create: bool = True) -> str:
-    """Return the per-owner upload directory used for direct RAG uploads."""
-    owner_segment = secure_filename((owner or "local").strip())[:80] or "local"
-    upload_dir = confine(UPLOADS_DIR, owner_segment, allow_root=False)
-    if create:
-        os.makedirs(upload_dir, exist_ok=True)
-    return upload_dir
 
 
 def _unique_personal_upload_path(upload_dir: str, original_name: str | None) -> Tuple[str, str, str]:
@@ -49,122 +38,6 @@ def _unique_personal_upload_path(upload_dir: str, original_name: str | None) -> 
     filename = f"{stem}-{uuid.uuid4().hex[:10]}{ext.lower()}"
     file_path = confine(upload_dir, filename, allow_root=False)
     return file_path, filename, safe_name
-
-
-def _unique_existing_target(path: str) -> str:
-    """Return a non-existing sibling path for rename collision handling."""
-    if not os.path.exists(path):
-        return path
-    stem, ext = os.path.splitext(path)
-    while True:
-        candidate = f"{stem}-{uuid.uuid4().hex[:10]}{ext}"
-        if not os.path.exists(candidate):
-            return candidate
-
-
-def _remove_empty_tree(path: str) -> None:
-    """Best-effort removal of empty directories under ``path``."""
-    if not os.path.isdir(path):
-        return
-    for root, dirs, _files in os.walk(path, topdown=False):
-        for dirname in dirs:
-            candidate = os.path.join(root, dirname)
-            try:
-                os.rmdir(candidate)
-            except OSError:
-                pass
-    try:
-        os.rmdir(path)
-    except OSError:
-        pass
-
-
-def rename_personal_upload_owner(
-    old_owner: str,
-    new_owner: str,
-    *,
-    personal_docs_manager: Any = None,
-    rag_manager: Any = None,
-) -> Dict[str, Any]:
-    """Move direct personal uploads and rewrite RAG owner metadata on user rename."""
-    old_dir = _personal_upload_dir_for_owner(old_owner, create=False)
-    new_dir = _personal_upload_dir_for_owner(new_owner, create=False)
-    path_map: Dict[str, str] = {}
-    moved_files = 0
-
-    if os.path.isdir(old_dir) and old_dir != new_dir:
-        os.makedirs(new_dir, exist_ok=True)
-        for root, _dirs, files in os.walk(old_dir):
-            rel_root = os.path.relpath(root, old_dir)
-            target_root = new_dir if rel_root == "." else os.path.join(new_dir, rel_root)
-            os.makedirs(target_root, exist_ok=True)
-            for filename in files:
-                source = os.path.abspath(os.path.join(root, filename))
-                target = _unique_existing_target(os.path.abspath(os.path.join(target_root, filename)))
-                shutil.move(source, target)
-                path_map[source] = target
-                moved_files += 1
-        _remove_empty_tree(old_dir)
-
-    if personal_docs_manager is not None:
-        rename_directory = getattr(personal_docs_manager, "rename_directory", None)
-        if callable(rename_directory):
-            rename_directory(old_dir, new_dir, path_map=path_map)
-
-    rag_result = None
-    if rag_manager is not None:
-        rename_owner = getattr(rag_manager, "rename_owner", None)
-        if callable(rename_owner):
-            rag_result = rename_owner(
-                old_owner,
-                new_owner,
-                path_map=path_map,
-                path_prefixes=[(old_dir, new_dir)],
-            )
-
-    return {
-        "old_dir": old_dir,
-        "new_dir": new_dir,
-        "moved_files": moved_files,
-        "path_map": path_map,
-        "rag_result": rag_result,
-    }
-
-
-def purge_personal_upload_owner(
-    owner: str,
-    other_owners: Iterable[str],
-    *,
-    personal_docs_manager: Any = None,
-) -> None:
-    """Delete a removed account's library uploads and their indexed passages.
-
-    Different usernames can map to one upload directory (secure_filename drops
-    accents, for example). When another account, or the local no-login library,
-    uses the directory, only files indexed for this owner are deleted.
-    """
-    upload_dir = _personal_upload_dir_for_owner(owner, create=False)
-    shared = any(
-        _personal_upload_dir_for_owner(other, create=False) == upload_dir
-        for other in (None, *other_owners)
-        if other != owner
-    )
-    # Index first: a failure leaves the files in place for the retry.
-    sources = purge_library_index(
-        owner, upload_dir, directory_is_shared=shared,
-        # Nothing was ever indexed on an install without either.
-        ever_used=os.path.isdir(upload_dir)
-        or bool(getattr(personal_docs_manager, "indexed_directories", None)),
-    )
-    if shared:
-        removed, directory = unlink_sources(sources, upload_dir), None
-    else:
-        removed, directory = (), upload_dir
-        if os.path.isdir(upload_dir):
-            shutil.rmtree(upload_dir)
-    forget = getattr(personal_docs_manager, "forget_files", None)
-    if callable(forget):
-        forget(removed, directory=directory)
 
 
 def setup_personal_routes(personal_docs_manager, rag_manager, rag_available):
@@ -211,10 +84,16 @@ def setup_personal_routes(personal_docs_manager, rag_manager, rag_available):
         except (ValueError, OSError):
             raise HTTPException(403, "Directory must be inside personal documents")
     
+    def _accounts(request: Request):
+        auth_manager = getattr(request.app.state, "auth_manager", None)
+        return auth_manager.accounts() if auth_manager is not None else ()
+
     @router.get("")
-    def api_personal_list(owner: str = Depends(require_user), _admin: None = Depends(require_admin)):
+    def api_personal_list(request: Request, owner: str = Depends(require_user), _admin: None = Depends(require_admin)):
         """Enhanced version that includes directories"""
-        files = [{"name": f["name"], "size": f["size"], "path": f.get("path", "")} for f in personal_docs_manager.index]
+        shown = library_folders.shown_names(
+            [f["path"] for f in personal_docs_manager.index if f.get("path")], _accounts(request))
+        files = [{"name": shown.get(f.get("path"), f["name"]), "size": f["size"], "path": f.get("path", "")} for f in personal_docs_manager.index]
         directories = personal_docs_manager.get_indexed_directories() if hasattr(personal_docs_manager, "get_indexed_directories") else []
         return {"files": files, "directories": directories}
     
@@ -353,10 +232,28 @@ def setup_personal_routes(personal_docs_manager, rag_manager, rag_available):
             logger.error(f"Error removing directory from RAG: {e}")
             raise HTTPException(500, f"Failed to remove directory: {str(e)}")
     
+    def _settle_library(request: Request) -> None:
+        from src.chroma_client import get_chroma_client
+
+        try:
+            accounts = _accounts(request)
+            if not library_folders.unsettled(accounts):
+                return
+            # No account may be renamed or deleted between reading the names
+            # and comparing them with the names in the index.
+            with contextlib.ExitStack() as admitted:
+                for account in accounts:
+                    admitted.enter_context(admitted_account_operation(account.username))
+                library_folders.settle(get_chroma_client(), _accounts(request), personal_docs_manager)
+        except Exception:
+            # Nothing is lost by waiting: the files stay, and search still finds them.
+            logger.exception("Library files could not be moved to the folders of their accounts")
+
     @router.post("/upload")
     async def upload_files_to_rag(request: Request, files: List[UploadFile] = File(...)):
         """Upload files directly into RAG. Supports text and PDF."""
         user = require_privilege(request, "can_use_documents")
+        account_id = request_account_id(request)
         rag = _rag()
         if not rag:
             raise HTTPException(503, "RAG system is not available — is the embedding service running?")
@@ -364,7 +261,7 @@ def setup_personal_routes(personal_docs_manager, rag_manager, rag_available):
         # A deletion waits for a file that is being indexed, and refuses the
         # files after it, so nothing is stored once the account is purged.
         generation = current_account_generation(user)
-        upload_dir = _personal_upload_dir_for_owner(user, create=False)
+        upload_dir = library_folders.library_folder(account_id, user)
 
         total_indexed = 0
         total_failed = 0
@@ -377,6 +274,8 @@ def setup_personal_routes(personal_docs_manager, rag_manager, rag_available):
         # Read and process one capped payload at a time so a multi-file request
         # cannot retain len(files) * PERSONAL_UPLOAD_MAX_BYTES in memory.
         async with _index_job_lock:
+            # The index could have been out of reach at startup.
+            await run_in_threadpool(_settle_library, request)
             for upload in files:
                 try:
                     file_path, stored_name, safe_name = _unique_personal_upload_path(
@@ -454,7 +353,7 @@ def setup_personal_routes(personal_docs_manager, rag_manager, rag_available):
         }
 
     @router.delete("/file")
-    async def delete_file_from_rag(filepath: str = Query(...), owner: str = Depends(require_user), _admin: None = Depends(require_admin)):
+    async def delete_file_from_rag(filepath: str = Query(...), owner: str = Depends(require_user), account_id: str = Depends(request_account_id), _admin: None = Depends(require_admin)):
         """Delete a specific file from RAG index and optionally from disk."""
         try:
             def _delete_file():
@@ -468,14 +367,14 @@ def setup_personal_routes(personal_docs_manager, rag_manager, rag_available):
                         logger.warning(f"RAG removal failed for {filepath}: {e}")
 
                 # Delete file from disk if it's in the caller's own uploads dir.
-                # Scope to the per-owner subdir, not the shared uploads root, so one
+                # Scope to the account's folder, not the uploads root, so one
                 # admin can't delete another user's personal files by path.
                 deleted_from_disk = False
-                # allow_root=False: the per-owner upload directory itself is
+                # allow_root=False: the account's upload directory itself is
                 # never a deletion target, only files under it.
                 try:
                     abs_target = confine(
-                        _personal_upload_dir_for_owner(owner, create=False),
+                        library_folders.library_folder(account_id, owner),
                         filepath,
                         allow_root=False,
                     )

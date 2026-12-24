@@ -28,11 +28,11 @@ logger = logging.getLogger(__name__)
 
 PENDING_FILE = os.path.join(DATA_DIR, "library_index_purges.json")
 
-# Rows per delete call; ChromaDB rejects very large batches.
-_DELETE_BATCH = 500
+# Rows per call; ChromaDB rejects very large batches.
+_BATCH = 500
 
 
-def _collections(client, base_name: str) -> List[Any]:
+def collections_of(client, base_name: str) -> List[Any]:
     """Every collection of ``base_name``, including lanes that are not active.
 
     Listed rather than fetched by name, so that an unreachable service raises
@@ -44,8 +44,14 @@ def _collections(client, base_name: str) -> List[Any]:
 
 
 def _delete_ids(collection, ids: List[str]) -> None:
-    for start in range(0, len(ids), _DELETE_BATCH):
-        collection.delete(ids=ids[start:start + _DELETE_BATCH])
+    for start in range(0, len(ids), _BATCH):
+        collection.delete(ids=ids[start:start + _BATCH])
+
+
+def update_metadata(collection, ids: List[str], changes: List[Dict[str, Any]]) -> None:
+    """Set the given metadata keys of each row and keep its other keys."""
+    for start in range(0, len(ids), _BATCH):
+        collection.update(ids=ids[start:start + _BATCH], metadatas=changes[start:start + _BATCH])
 
 
 def _under(path: Any, directory: Optional[str]) -> bool:
@@ -66,7 +72,7 @@ def _delete_passages(client, owner: str, directory: Optional[str]) -> Set[str]:
 
     directory = os.path.abspath(directory) if directory else None
     sources: Set[str] = set()
-    for collection in _collections(client, COLLECTION_NAME):
+    for collection in collections_of(client, COLLECTION_NAME):
         rows = collection.get(include=["metadatas"])
         ids = []
         for row_id, meta in zip(rows.get("ids") or [], rows.get("metadatas") or []):
@@ -150,10 +156,14 @@ def apply_pending_library_purges(client=None) -> int:
 @store_transaction(lambda: PENDING_FILE)
 def _apply_pending(client) -> int:
     pending = _read_pending()
+    # An account can have an entry for each of several folders. The first one
+    # deletes all its passages, so their files are remembered for the others.
+    sources: Dict[str, Set[str]] = {}
     for entry in pending:
-        upload_dir = entry["upload_dir"]
-        sources = _delete_passages(client, entry["owner"], None if entry["shared"] else upload_dir)
-        unlink_sources(sources, upload_dir)
+        found = _delete_passages(client, entry["owner"], None if entry["shared"] else entry["upload_dir"])
+        sources.setdefault(entry["owner"], set()).update(found)
+    for entry in pending:
+        unlink_sources(sources[entry["owner"]], entry["upload_dir"])
     if pending:
         os.remove(PENDING_FILE)
         logger.info("Applied %d recorded library index purge(s)", len(pending))
@@ -174,7 +184,7 @@ def delete_memory_vectors(memory_ids: Iterable[str]) -> None:
     if client is None:
         logger.warning("Memory index not reachable; startup will remove the stale entries")
         return
-    for collection in _collections(client, MemoryVectorStore.COLLECTION_NAME):
+    for collection in collections_of(client, MemoryVectorStore.COLLECTION_NAME):
         _delete_ids(collection, ids)
 
 
@@ -190,7 +200,7 @@ def remove_orphaned_memory_vectors(load_memories) -> int:
 
     listed = [
         (collection, collection.get(include=[]).get("ids") or [])
-        for collection in _collections(get_chroma_client(), MemoryVectorStore.COLLECTION_NAME)
+        for collection in collections_of(get_chroma_client(), MemoryVectorStore.COLLECTION_NAME)
     ]
     known = {entry.get("id") for entry in load_memories()}
     orphans: Set[str] = set()

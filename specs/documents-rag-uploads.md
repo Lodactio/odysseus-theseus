@@ -100,7 +100,9 @@ Office/EPUB attachment extraction is optional and MarkItDown-backed for `.docx`,
 
 `src.rag_vector.VectorRAG` owns Chroma/embedding-backed indexing and owner-filtered retrieval. Chunk ids are owner-scoped so byte-identical chunks from different owners do not suppress each other. `src.rag_singleton` owns lazy initialization, retry throttling, and reset behavior.
 
-`routes/personal_routes.py` owns personal-doc and direct RAG-upload routes. Directory list/index/delete routes are admin-gated, and directory indexing runs in a worker thread so traversal/extraction does not block the async event loop. Direct RAG upload is user-authenticated, requires document privilege, forwards owner into the manager wrapper, writes unique files under per-owner subdirectories of `data/personal_uploads`, and has looser file-type validation than normal uploads.
+`routes/personal_routes.py` owns personal-doc and direct RAG-upload routes. Directory list/index/delete routes are admin-gated, and directory indexing runs in a worker thread so traversal/extraction does not block the async event loop. Direct RAG upload is user-authenticated, requires document privilege, forwards owner into the manager wrapper, writes unique files under `data/personal_uploads/<permanent account ID>` (`local` without an account), and has looser file-type validation than normal uploads.
+
+`src/library_folders.py` owns those folders: which one a caller uses, the one-time move out of the old folders named by username, how files are shown in the listing, and the deletion of an account's library. A file moves only when its passages, or an old folder that a single account can claim, say whose it is. Old folders and planned moves are recorded in `data/library_folders.json`.
 
 Current call sites include:
 
