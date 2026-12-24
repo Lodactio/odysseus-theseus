@@ -1,14 +1,13 @@
 name: Bug Report
-description: Inherited bug-report form. GitHub Issues are currently disabled on Lodactio/odysseus-theseus; Theseus fixes go through pull requests. Use this form only if Issues are enabled, or when filing against upstream Odysseus.
+description: Report a bug in Odysseus-Theseus. Bugs that also exist in upstream Odysseus can be reported upstream.
 labels: ["bug"]
 
 body:
   - type: markdown
     attributes:
       value: |
-        **Theseus:** GitHub Issues are currently disabled on
-        [Lodactio/odysseus-theseus](https://github.com/Lodactio/odysseus-theseus).
-        Search [Theseus pull requests](https://github.com/Lodactio/odysseus-theseus/pulls)
+        **Theseus:** search [existing issues](https://github.com/Lodactio/odysseus-theseus/issues)
+        and [pull requests](https://github.com/Lodactio/odysseus-theseus/pulls) first,
         and follow [CONTRIBUTING.md](https://github.com/Lodactio/odysseus-theseus/blob/dev/CONTRIBUTING.md).
 
         **Upstream Odysseus only:** search
@@ -25,7 +24,7 @@ body:
     attributes:
       label: Prerequisites
       options:
-        - label: I searched [Theseus pull requests](https://github.com/Lodactio/odysseus-theseus/pulls) and, for an upstream report, [upstream issues](https://github.com/odysseus-dev/odysseus/issues?q=is%3Aissue+is%3Aopen) and [upstream discussions](https://github.com/odysseus-dev/odysseus/discussions), and did not find an existing report of this bug.
+        - label: I searched [Theseus issues](https://github.com/Lodactio/odysseus-theseus/issues) and [pull requests](https://github.com/Lodactio/odysseus-theseus/pulls) and, for an upstream report, [upstream issues](https://github.com/odysseus-dev/odysseus/issues?q=is%3Aissue+is%3Aopen) and [upstream discussions](https://github.com/odysseus-dev/odysseus/discussions), and did not find an existing report of this bug.
           required: true
         - label: This is **not** a security vulnerability. Theseus reports follow [SECURITY.md](https://github.com/Lodactio/odysseus-theseus/blob/dev/SECURITY.md). Upstream Odysseus vulnerabilities go to [upstream Security Advisories](https://github.com/odysseus-dev/odysseus/security/advisories/new).
           required: true

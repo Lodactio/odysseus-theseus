@@ -37,4 +37,4 @@ Only `.env.example`, docs, source, tests, and static assets should be committed.
 
 ## Reporting
 
-Please report vulnerabilities privately via GitHub security advisories if available. GitHub Issues are currently disabled on [Lodactio/odysseus-theseus](https://github.com/Lodactio/odysseus-theseus). Do not open a public pull request or discussion that discloses exploit details. Upstream Odysseus advisories belong on [odysseus-dev/odysseus](https://github.com/odysseus-dev/odysseus/security/advisories/new).
+Please report vulnerabilities privately via GitHub security advisories if available. Do not open a public issue, pull request or discussion that discloses exploit details. Upstream Odysseus advisories belong on [odysseus-dev/odysseus](https://github.com/odysseus-dev/odysseus/security/advisories/new).

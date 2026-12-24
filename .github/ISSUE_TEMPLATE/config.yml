@@ -2,7 +2,7 @@ blank_issues_enabled: false
 contact_links:
   - name: Theseus pull requests
     url: https://github.com/Lodactio/odysseus-theseus/pulls
-    about: GitHub Issues and Discussions are currently disabled on Lodactio/odysseus-theseus. Search existing Theseus pull requests, then open a PR against dev if you have a concrete change. See CONTRIBUTING.md.
+    about: Search existing Theseus pull requests, then open a PR against dev if you have a concrete change. See CONTRIBUTING.md.
 
   - name: Upstream Odysseus questions
     url: https://github.com/odysseus-dev/odysseus/discussions/categories/q-a

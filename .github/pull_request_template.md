@@ -10,9 +10,9 @@
 
 ## Linked Issue
 
-<!-- GitHub Issues are currently disabled on Lodactio/odysseus-theseus.
-     Link related Theseus work with a pull request number, for example:
-     Part of #46
+<!-- Link the Theseus issue this resolves, or related Theseus work, for example:
+     Fixes #NNN
+     Part of #NNN
 
      Upstream Odysseus issues belong on odysseus-dev/odysseus, for example
      upstream modularization tracker #4071. Label those as upstream.
@@ -74,7 +74,7 @@ Part of #
   - Monospaced font (`Fira Code`) for primary UI text. Don't override.
   - Dark theme is the default; any light-mode work must be wired through the existing theme system, not hard-coded.
 - [ ] **No new component patterns.** If a similar widget already exists in the app, extend it instead of writing a parallel one.
-- [ ] **I am not an LLM agent submitting a bulk PR.** If you are, describe the problem in a focused Theseus pull request first. GitHub Issues are currently disabled on this fork. Bulk auto-generated PRs that don't match the project's visual style are closed on sight, even when the underlying fix is correct.
+- [ ] **I am not an LLM agent submitting a bulk PR.** If you are, describe the problem in a [Theseus issue](https://github.com/Lodactio/odysseus-theseus/issues) first. Bulk auto-generated PRs that don't match the project's visual style are closed on sight, even when the underlying fix is correct.
 
 ### Screenshots / clips
 
