@@ -12,6 +12,7 @@ from typing import Any, Dict, List, Optional
 
 from src.llm_timeouts import background_llm_timeout
 from src.model_context import estimate_text_tokens, get_context_length, estimate_tokens
+from src.provider_wait import provider_wait
 from src.llm_core import llm_call_async
 from src.endpoint_resolver import resolve_endpoint
 from src.utility_effort import effort_for_call
@@ -685,7 +686,7 @@ async def maybe_compact(
     Returns (messages, context_length, was_compacted).
     """
     if context_length is None:
-        context_length = get_context_length(endpoint_url, model)
+        context_length = await provider_wait(get_context_length, endpoint_url, model)
     used = estimate_tokens(messages)
     pct = (used / context_length) * 100 if context_length else 0
     threshold = auto_compact_threshold_percent()

@@ -53,6 +53,7 @@ from src.turn_contract import (
     _bound_editor_requests_web_verification, scheduled_automation_request, creation_container_tool,
 )
 from src.prompt_security import untrusted_context_message
+from src.provider_wait import provider_wait
 from src.model_profiles import (
     model_id_leaf,
     is_odysseus_merged_tools_model,
@@ -6142,33 +6143,34 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
     rounds_used = 0
     from src.model_output_limit import max_output_tokens as _model_max_output
 
-    def _model_output_budget():
+    async def _model_output_budget():
         # The model's maximum output, fitted to what its context window leaves.
-        budget = _model_max_output(endpoint_url, model, headers)
+        budget = await provider_wait(_model_max_output, endpoint_url, model, headers)
         try:
             from src.generation_budget import fit_output_token_budget
             from src.model_context import get_context_length
 
-            return fit_output_token_budget(budget, get_context_length(endpoint_url, model), messages)
+            window = await provider_wait(get_context_length, endpoint_url, model)
+            return fit_output_token_budget(budget, window, messages)
         except Exception:
             return budget
 
-    def _large_output_budget():
+    async def _large_output_budget():
         if max_tokens and int(max_tokens) > 0:
             return int(max_tokens)
-        return _model_output_budget()
+        return await _model_output_budget()
 
     request_max_tokens = int(max_tokens) if max_tokens and int(max_tokens) > 0 else _PREVIEW_DEFAULT_MAX_TOKENS
     if active_editor_target:
         # Editor payloads include exact source and replacement text. The chat
         # default truncated valid edits mid-JSON and caused repeated retries.
-        request_max_tokens = _large_output_budget()
+        request_max_tokens = await _large_output_budget()
     from src.turn_contract import standalone_code_request
     if standalone_code_request(direct_user_text) and any(
         canonical(s['function']['name']) == 'create_document' for s in offered
     ):
         # Code-bearing tool arguments need more room than short routing calls.
-        request_max_tokens = _large_output_budget()
+        request_max_tokens = await _large_output_budget()
     prior_summary_answer = (
         prior_short_answer_for_no_tool_summary(direct_user_text, history)
         or prior_collection_repeat_answer(direct_user_text, history)
@@ -6197,7 +6199,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
         try:
             request_max_tokens = (
                 max(_NATIVE_MIN_MAX_TOKENS, int(max_tokens)) if max_tokens and int(max_tokens) > 0
-                else _model_output_budget()
+                else await _model_output_budget()
             )
         except (TypeError, ValueError):
             request_max_tokens = _PREVIEW_DEFAULT_MAX_TOKENS

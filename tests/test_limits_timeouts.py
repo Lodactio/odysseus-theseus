@@ -104,12 +104,25 @@ def test_middleware_gives_long_llm_routes_their_llm_timeout(settings):
         assert app._request_timeout_for("/api/email/ai-reply") == 2 * (180 * 2 + 30)
         assert app._request_timeout_for("/api/tasks/parse") == 180 * 2 + 30
         assert app._request_timeout_for("/api/calendar/quick-parse") == 30 * 2 + 30
-        assert app._request_timeout_for("/api/memory/import") == 180 * 2 + 30
         settings["background_llm_timeout_seconds"] = 600
         assert app._request_timeout_for("/api/sessions/auto-sort") == 600 * 2 + 30
         # A larger request timeout still wins.
         settings["request_timeout_seconds"] = 5000
         assert app._request_timeout_for("/api/session/abc/compact") == 5000
+
+
+def test_waits_with_their_own_timeouts_outlast_the_request_timeout(settings):
+    with preserve_upload_handler():
+        import app
+
+        bind_app_upload_handler(app)
+        for path in (
+            "/api/stt/transcribe", "/api/tts/synthesize", "/api/search", "/api/search/query",
+            "/api/document/abc/extract-pdf-text", "/api/memory/import", "/api/skills/import-from-url",
+        ):
+            assert app._has_own_timeouts(path), path
+        for path in ("/api/notes", "/api/document/abc", "/api/memory", "/api/skills"):
+            assert not app._has_own_timeouts(path), path
 
 
 def test_first_token_timeout_follows_setting(settings, monkeypatch):
@@ -230,6 +243,7 @@ def test_timeout_settings_are_validated_on_save():
         "agent_command_timeout_seconds", "local_llm_timeout_multiplier",
     ):
         assert f'"{key}"' in source
+    assert "PROVIDER_WAIT_SETTING: PROVIDER_WAIT_RANGE" in source
 
 
 def test_timeouts_card_is_in_the_tools_panel():
@@ -239,6 +253,7 @@ def test_timeouts_card_is_in_the_tools_panel():
     for element_id in (
         "set-requestTimeout", "set-firstTokenTimeout", "set-streamTimeout", "set-quickLlmTimeout",
         "set-backgroundLlmTimeout", "set-localLlmMultiplier", "set-agentCommandTimeout",
+        "set-providerWaitThreads",
     ):
         assert f'id="{element_id}"' in tools
     registry = (ROOT / "static" / "js" / "settings" / "registry.js").read_text(encoding="utf-8")
@@ -247,6 +262,6 @@ def test_timeouts_card_is_in_the_tools_panel():
     for key in (
         "request_timeout_seconds", "first_token_timeout_seconds", "agent_stream_timeout_seconds",
         "quick_llm_timeout_seconds", "background_llm_timeout_seconds",
-        "local_llm_timeout_multiplier", "agent_command_timeout_seconds",
+        "local_llm_timeout_multiplier", "agent_command_timeout_seconds", "provider_wait_threads",
     ):
         assert f"'{key}'" in agent_js

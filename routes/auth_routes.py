@@ -16,6 +16,7 @@ from pathlib import Path
 from core.atomic_io import atomic_write_json, atomic_write_text
 from core.auth import AuthManager, RESERVED_USERNAMES, SetAdminResult, TOKEN_TTL, username_error
 from src.llm_timeouts import background_llm_timeout
+from src.provider_wait import RANGE as PROVIDER_WAIT_RANGE, SETTING as PROVIDER_WAIT_SETTING
 from src.agent_runtime.budgets import MAX_CONFIGURABLE_AGENT_ROUNDS, MIN_AGENT_ROUNDS
 from src.calendar_limits import RANGES as CALENDAR_LIMIT_RANGES
 from src.email_limits import RANGES as EMAIL_LIMIT_RANGES
@@ -1449,6 +1450,7 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
             "first_token_timeout_seconds": (0, 86400),  # 0 = watchdog off
             "quick_llm_timeout_seconds": (5, 86400),
             "background_llm_timeout_seconds": (5, 86400),
+            PROVIDER_WAIT_SETTING: PROVIDER_WAIT_RANGE,
             "agent_stream_timeout_seconds": (5, 86400),
             "agent_command_timeout_seconds": (5, 86400),
             "mcp_call_timeout_seconds": (0, 86400),  # 0 = no limit

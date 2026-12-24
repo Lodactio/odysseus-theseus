@@ -418,6 +418,20 @@ Use for small import-time `core.database` stubs with a placeholder
   `core` module stub.
 - Keep custom fake sessions and route-specific database behavior local.
 
+### `tests.helpers.live_app`
+
+Use to check that a slow provider holds up only the request that needs it.
+`LiveApp` runs the real app in a child process, `HeldProvider` is a provider
+that takes each request and stays silent until the test releases it, and
+`unrelated_request_report` says how long another request waited meanwhile.
+
+- A feature that calls another server gets a case in
+  `tests/test_slow_provider_responsiveness.py`.
+- In an `async def`, make a blocking provider call through
+  `src.provider_wait.provider_wait`.
+- Hold the provider instead of sleeping: the test then ends as soon as it has
+  its answer.
+
 ## What not to abstract yet
 
 Some remaining patterns should stay as-is for now rather than being forced into

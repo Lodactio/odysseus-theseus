@@ -8,6 +8,7 @@ from typing import Optional
 from src.llm_timeouts import background_llm_timeout
 from src.prompts import PromptAssembler, render_messages
 from src.prompts.responses import proposal_decoder
+from src.provider_wait import provider_wait
 from src.text_helpers import strip_closed_think_blocks
 from src.utility_effort import effort_for_call
 
@@ -183,7 +184,7 @@ async def evaluate_run(skill_md: str, task: str, transcript: str,
     # missing sections" because it never saw the end.
     from src.context_share import model_context_tokens, scaled_chars
 
-    clip_chars = scaled_chars(model_context_tokens(url, model), _TRANSCRIPT_CLIP_CHARS)
+    clip_chars = scaled_chars(await provider_wait(model_context_tokens, url, model), _TRANSCRIPT_CLIP_CHARS)
 
     def _clip(t: str, limit: int = clip_chars) -> str:
         t = (t or "").strip() or "(no output produced)"

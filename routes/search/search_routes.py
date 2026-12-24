@@ -13,6 +13,7 @@ import time
 from services.search import get_search_config, comprehensive_web_search, PROVIDER_INFO
 from services.search.core import _call_provider
 from services.search.providers import _get_provider_key, _get_search_instance
+from src.provider_wait import provider_wait
 
 logger = logging.getLogger(__name__)
 
@@ -163,8 +164,8 @@ def setup_search_routes(config) -> APIRouter:
         if time_filter is not None:
             time_filter = str(time_filter).strip() or None
         try:
-            context, sources = comprehensive_web_search(
-                query, return_sources=True, time_filter=time_filter,
+            context, sources = await provider_wait(
+                comprehensive_web_search, query, return_sources=True, time_filter=time_filter,
             )
             return {"context": context, "sources": sources}
         except Exception as e:
@@ -206,7 +207,7 @@ def setup_search_routes(config) -> APIRouter:
             return {"results": [], "provider": provider, "error": "Unknown provider"}
         t0 = time.time()
         try:
-            results = _call_provider(provider, query, min(count, _MAX_COUNT))
+            results = await provider_wait(_call_provider, provider, query, min(count, _MAX_COUNT))
             elapsed = round(time.time() - t0, 2)
             return {"results": results, "provider": provider, "time": elapsed}
         except Exception as e:

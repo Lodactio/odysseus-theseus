@@ -8,6 +8,8 @@ from fastapi.responses import Response
 from pydantic import BaseModel
 import logging
 
+from src.provider_wait import provider_wait
+
 logger = logging.getLogger(__name__)
 
 class TTSRequest(BaseModel):
@@ -22,7 +24,7 @@ def setup_tts_routes(tts_service):
     async def get_tts_stats():
         """Get TTS service statistics"""
         try:
-            return tts_service.get_stats()
+            return await provider_wait(tts_service.get_stats)
         except Exception as e:
             logger.error(f"Failed to get TTS stats: {e}")
             raise HTTPException(status_code=500, detail=str(e))
@@ -31,14 +33,15 @@ def setup_tts_routes(tts_service):
     async def synthesize_speech(request: TTSRequest):
         """Synthesize speech from text"""
         try:
-            if not tts_service.available:
+            # Loads the local model on first use.
+            if not await provider_wait(getattr, tts_service, "available"):
                 raise HTTPException(
                     status_code=503,
                     detail={"message": "TTS service not available"}
                 )
             
             if request.format == "base64":
-                audio_b64 = tts_service.synthesize_to_base64(request.text)
+                audio_b64 = await provider_wait(tts_service.synthesize_to_base64, request.text)
                 if not audio_b64:
                     raise HTTPException(
                         status_code=500,
@@ -47,7 +50,7 @@ def setup_tts_routes(tts_service):
                 return {"audio": audio_b64}
             
             else:  # audio format
-                audio_data = tts_service.synthesize(request.text)
+                audio_data = await provider_wait(tts_service.synthesize, request.text)
                 if not audio_data:
                     raise HTTPException(
                         status_code=500,
