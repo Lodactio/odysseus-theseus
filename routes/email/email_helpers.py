@@ -2112,9 +2112,7 @@ def _extract_attachment_to_disk(msg, index, target_dir):
     payload = _mime_attachment_payload(part)
     if payload is None:
         return None
-    filepath = target_dir / safe_name
-    _write_attachment(filepath, payload)
-    return filepath
+    return _write_attachment(target_dir, safe_name, payload)
 
 
 def _extract_html(msg):

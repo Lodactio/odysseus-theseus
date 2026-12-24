@@ -225,13 +225,19 @@ def safe_attachment_name(filename: str) -> str:
     return re.sub(r"[^\w\s\-.]", "_", filename).strip()
 
 
-def write_attachment(path, payload: bytes) -> None:
-    """Save an extracted attachment, creating its folder. Another request may
-    be sending the same file, so it is never rewritten in place."""
-    path = Path(path)
+def write_attachment(directory, name: str, payload: bytes) -> Path:
+    """Save an extracted attachment in ``directory``, creating it, and return
+    the file's path. Another request may be sending the same file, so it is
+    never rewritten in place."""
+    root = os.path.realpath(directory)
+    target = os.path.realpath(os.path.join(root, name))
+    # Written out here because CodeQL does not follow path_confinement.confine.
+    if not target.startswith(os.path.join(root, "")):
+        raise ValueError("attachment name escapes its folder")
+    path = Path(target)
     try:
         if path.read_bytes() == payload:
-            return
+            return path
     except OSError:
         pass
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -242,6 +248,7 @@ def write_attachment(path, payload: bytes) -> None:
         os.replace(temporary, path)
     finally:
         temporary.unlink(missing_ok=True)
+    return path
 
 
 # ── Outgoing messages ───────────────────────────────────────────────────────

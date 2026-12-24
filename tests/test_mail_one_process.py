@@ -376,13 +376,25 @@ async def test_every_changing_tool_refreshes_the_web_lists_even_when_it_fails(mo
 def test_an_attachment_being_sent_is_not_rewritten_in_place(tmp_path):
     from src.email_mime import write_attachment
 
-    target = tmp_path / "folder" / ("n" * 251 + ".pdf")  # the longest name most systems allow
-    write_attachment(target, b"first version")
+    name = "n" * 251 + ".pdf"  # the longest name most systems allow
+    target = write_attachment(tmp_path / "folder", name, b"first version")
     with open(target, "rb") as being_sent:
-        write_attachment(target, b"second")
+        assert write_attachment(tmp_path / "folder", name, b"second") == target
         assert being_sent.read() == b"first version"
     assert target.read_bytes() == b"second"
     assert [p.name for p in target.parent.iterdir()] == [target.name]
+
+
+@pytest.mark.parametrize("name", ["..", ".", "../outside.txt", "/tmp/outside.txt", "link.txt"])
+def test_an_attachment_cannot_leave_its_folder(tmp_path, name):
+    from src.email_mime import write_attachment
+
+    folder = tmp_path / "folder"
+    folder.mkdir()
+    (folder / "link.txt").symlink_to(tmp_path / "outside.txt")
+    with pytest.raises(ValueError):
+        write_attachment(folder, name, b"x")
+    assert not (tmp_path / "outside.txt").exists()
 
 
 def test_senders_blocked_at_the_same_time_are_all_kept(monkeypatch, tmp_path):

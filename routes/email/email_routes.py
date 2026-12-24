@@ -54,6 +54,7 @@ from src.email_mime import (
     attachment_payload as _mime_attachment_payload,
     build_outbound as _mime_build_outbound,
     message_id_for as _mime_message_id_for,
+    write_attachment,
 )
 from src import email_imap as _email_imap
 from src.fixture_email import one_writer as _one_fixture_writer
@@ -4789,10 +4790,7 @@ def setup_email_routes():
             if not safe_name or safe_name in (".", ".."):
                 safe_name = f"attachment-{index}.txt"
             target_dir = attachment_extract_dir(folder, uid, owner=owner, account_id=account_id)
-            target_dir.mkdir(parents=True, exist_ok=True)
-            from src.path_confinement import confine as _confine_path
-            filepath = Path(_confine_path(target_dir, safe_name, allow_root=False))
-            filepath.write_bytes(str(att.get("content") or "").encode("utf-8"))
+            filepath = write_attachment(target_dir, safe_name, str(att.get("content") or "").encode("utf-8"))
             return FileResponse(
                 path=str(filepath),
                 filename=filepath.name,
@@ -5807,10 +5805,7 @@ def setup_email_routes():
             if not safe_name or safe_name in (".", ".."):
                 safe_name = f"attachment-{index}.txt"
             target_dir = attachment_extract_dir(folder, uid, owner=owner, account_id=account_id)
-            target_dir.mkdir(parents=True, exist_ok=True)
-            from src.path_confinement import confine as _confine_path
-            filepath = Path(_confine_path(target_dir, safe_name, allow_root=False))
-            filepath.write_bytes(str(att.get("content") or "").encode("utf-8"))
+            filepath = write_attachment(target_dir, safe_name, str(att.get("content") or "").encode("utf-8"))
             return {"path": str(filepath), "filename": filepath.name, "size": filepath.stat().st_size}
         try:
             with _imap(account_id, owner=owner) as conn:

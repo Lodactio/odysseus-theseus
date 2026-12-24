@@ -2505,9 +2505,7 @@ def _extract_attachment_to_disk(msg, index, target_dir):
     if not payload:
         return None
     safe_name = _mime_safe_attachment_name(_mime_attachment_filename(part, index))
-    filepath = os.path.join(target_dir, safe_name)
-    _write_attachment(filepath, payload)
-    return filepath
+    return str(_write_attachment(target_dir, safe_name, payload))
 
 
 def _read_email(uid=None, message_id=None, folder="INBOX", account=None):
