@@ -76,6 +76,11 @@ export const SERVER_SETTING_GROUPS = Object.freeze({
       help: 'Answer budget for learning one sender\'s signature.',
     }),
     field({
+      key: 'mail_worker_threads', label: 'Mail requests at the same time',
+      min: 1, max: 256, default: 16,
+      help: 'How many requests to mail servers, from the app and the agent, may wait at the same time. Further ones queue. Raise it if one slow mailbox holds up the others.',
+    }),
+    field({
       key: 'email_thread_max_references', label: 'References read per message',
       min: 1, max: 10000, default: 50,
       help: 'Most References IDs read from one message when grouping mail into conversations. The nearest ancestors are kept. Guards against huge or hostile headers.',

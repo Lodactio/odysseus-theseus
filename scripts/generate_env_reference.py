@@ -670,8 +670,8 @@ VARIABLE_NOTES: dict[str, tuple[str, str, str]] = {
     ),
     "ODYSSEUS_DOCUMENT_OWNER": (
         "Email", USER,
-        "Owner stamped on documents the email MCP server creates. Stdio MCP tools "
-        "get no authenticated user, so without this a draft is invisible.",
+        "Owner stamped on documents the email MCP server creates. Used only when "
+        "a call carries no user; without either, the single admin is used.",
     ),
     "ODYSSEUS_EMAIL_FIXTURE": (
         "Email", INTERNAL,

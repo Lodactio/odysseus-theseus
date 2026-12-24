@@ -89,7 +89,7 @@ IMAP helpers quote mailbox names, read replies through one buffer shared by `rea
 
 A refused or broken list fetch or search returns `error` and is not cached. The sender filter accepts non-ASCII text and combines with every list filter, including tags. A composer send adds the message to an already indexed Sent folder and drops the account's cached lists. Browser and MCP moves treat a destination as Trash, Junk or Archive only when its whole name is a conventional one, optionally under a provider prefix; a move to any other missing folder is refused.
 
-The MCP email server signs in to Google-connected accounts with their OAuth token for IMAP and SMTP, refreshing it through the web helper; it receives `GOOGLE_OAUTH_CLIENT_ID` and `GOOGLE_OAUTH_CLIENT_SECRET` for that. If no valid token can be obtained it asks for the account to be reconnected. Its live search covers INBOX and the account's own sent, archive and All Mail folders, requires every word or quoted phrase, and lists a message once. The local index is tried first, and a match there ends the search.
+The MCP email server signs in to Google-connected accounts with their OAuth token for IMAP and SMTP, refreshing it through the web helper. If no valid token can be obtained it asks for the account to be reconnected. Its live search covers INBOX and the account's own sent, archive and All Mail folders, requires every word or quoted phrase, and lists a message once. The local index is tried first, and a match there ends the search.
 
 ## Runtime And Pollers
 
@@ -204,6 +204,10 @@ The library adds owner-scoped unread-state, attachment metadata caches, bulk att
 `src.mail_attachment_paths` hashes the full owner/account/folder/UID scope into an extraction directory so legacy ownerless paths cannot reuse another mailbox's staged attachment. `src.email_attachment_text` centralizes readable attachment extraction. Email calendar pollers apply ICS revisions through `src.email_calendar_import`; invitation state and reminder semantics are described in `calendar-tasks-notes.md`. `src.email_task_intent` supplies email-task intent helpers, and `src.email_reply_stream` handles reply-stream text behavior.
 
 ## Mailbox State And Delivery Boundaries
+
+The email server is a built-in that runs inside the app process (see `specs/shell-mcp.md`), with the app's environment. `src/mail_workers.py` owns the threads that wait on mail servers: `run_mail()` runs one blocking call there and `@on_mail_thread` does the same for a whole route handler. The size is `mail_worker_threads`. HTTP mail handlers and MCP tool calls use these threads, never the event loop; the model call of `ai_draft_email_reply` stays on the event loop. Code already on a mail thread must not wait for another `run_mail()` call, or a full pool would wait on itself. A mailbox that hangs can still occupy every mail thread until its timeouts pass.
+
+`src.mail_workers.CACHE_HOOKS` keeps the short list caches of both sides current: a changing MCP tool clears the web app's lists, whether or not it succeeded, and a web change clears the agent's. A list that was being fetched while a change happened is not cached. Changes made elsewhere, such as in another mail client, still take up to the cache lifetime to appear.
 
 MCP email binds owner and active session in request-local contexts and resets them on exit. Cross-account list caching is short-lived (20 seconds) and listing can use four concurrent workers; it does not promise single-flight freshness. Nonempty local header-index results can suppress a live lookup. MCP sent-time ISO ranges normalize missing zones to UTC and use an inclusive start/exclusive end; browser date-only received-time filters include the end date. Cached/fixture paths do not uniformly apply every date filter. Search pills combine terms; index fallback and at-most-six attachment search terms do not guarantee complete provider search.
 
