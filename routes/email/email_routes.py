@@ -1819,15 +1819,16 @@ def setup_email_routes():
         """What the list views are told when nothing can be shown."""
         empty = {"emails": [], "total": 0, "folder": folder, "offset": offset}
         if not isinstance(exc, ExecutionError):
+            # Only an ExecutionError carries a message written to be shown.
             logger.error(f"Failed to list emails: {exc}")
-        elif exc.detail in (contract.SEND_ONLY, ACCOUNT_NOT_FOUND):
+            return {**empty, "error": "Mail operation failed"}
+        if exc.detail in (contract.SEND_ONLY, ACCOUNT_NOT_FOUND):
             # An account that only sends has no inbox to read. Its views stay
             # empty instead of failing once a minute.
             return empty
-        elif exc.detail == contract.FOLDER_MISSING or exc.code == ErrorCode.REFUSED_BY_PROVIDER:
+        if exc.detail == contract.FOLDER_MISSING or exc.code == ErrorCode.REFUSED_BY_PROVIDER:
             return {**empty, "error": exc.message}
-        detail = str(exc).strip()
-        return {**empty, "error": f"Mail operation failed: {detail[:180]}" if detail else "Mail operation failed"}
+        return {**empty, "error": f"Mail operation failed: {exc.message[:180]}"}
 
     @router.get("/list")
     async def list_emails(
