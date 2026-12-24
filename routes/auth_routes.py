@@ -16,6 +16,8 @@ from pathlib import Path
 from core.atomic_io import atomic_write_json, atomic_write_text
 from core.auth import AuthManager, RESERVED_USERNAMES, SetAdminResult, TOKEN_TTL, username_error
 from src.llm_timeouts import background_llm_timeout
+from src.model_workload import FLOAT_RANGES as MODEL_WORKLOAD_FLOAT_RANGES, INT_RANGES as MODEL_WORKLOAD_INT_RANGES
+from src.interactive_gate import PAUSE_SETTING
 from src.provider_wait import RANGE as PROVIDER_WAIT_RANGE, SETTING as PROVIDER_WAIT_SETTING
 from src.agent_runtime.budgets import MAX_CONFIGURABLE_AGENT_ROUNDS, MIN_AGENT_ROUNDS
 from src.calendar_limits import RANGES as CALENDAR_LIMIT_RANGES
@@ -1437,6 +1439,7 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
             "note_trash_retention_days": (0, 36_500),  # 0 = delete at once
             # Calendar and mail limits share one table with their readers.
             **CALENDAR_LIMIT_RANGES,
+            **MODEL_WORKLOAD_INT_RANGES,
             **EMAIL_LIMIT_RANGES,
         }
         _FLOAT_RANGES = {
@@ -1450,6 +1453,7 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
             "savepoint_max_total_mb": (1.0, 102400.0),
             "carddav_read_timeout_seconds": (0.5, 600.0),
             "carddav_connect_timeout_seconds": (0.5, 600.0),
+            **MODEL_WORKLOAD_FLOAT_RANGES,
         }
         _VALID_VALUES = {
             "tool_approval_mode": {"ask", "off"},
@@ -1457,7 +1461,7 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
             "task_misfire_coalesce": {"latest", "all"},
         }
         # Settings that must be a JSON boolean (a string "false" would be truthy).
-        _BOOL_KEYS = {"contacts_shared_book_for_users", "email_triage_combined"}
+        _BOOL_KEYS = {PAUSE_SETTING, "contacts_shared_book_for_users", "email_triage_combined"}
         for key in DEFAULT_SETTINGS:
             if key in RETIRED_SETTING_KEYS:
                 continue

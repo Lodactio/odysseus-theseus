@@ -14,6 +14,7 @@ from typing import Any, Awaitable, Callable, Dict, Tuple
 
 from core.auth import RESERVED_USERNAMES
 from src.llm_timeouts import background_llm_timeout, quick_llm_timeout
+from src.model_workload import background_model_work
 from src.provider_wait import provider_wait
 from src.owner_identity import REQUEST_SENTINEL_OWNERS, auth_disabled
 from src.task_states import (
@@ -31,7 +32,7 @@ from src.task_action_policy import (
 logger = logging.getLogger(__name__)
 
 
-# How far a due task is pushed back when foreground activity defers it or a
+# How far a due task is pushed back when `pause_background_while_active` defers it or a
 # queued run is cancelled: the `task_defer_minutes` setting (task_defer_minutes()).
 _DEFER_MINUTES_KEY = "task_defer_minutes"
 _DEFAULT_DEFER_MINUTES = 15
@@ -43,7 +44,7 @@ _SCHEDULER_START_DELAY_SECONDS = 10
 _NOTE_PINGS_START_DELAY_SECONDS = 30
 # Housekeeping cadence for reminder receipts (retention is a setting).
 _REMINDER_PRUNE_INTERVAL_SECONDS = 3600
-# Background-means-background watcher while a task action runs.
+# Watcher that stops a running task while `pause_background_while_active` is on.
 _FOREGROUND_GATE_GRACE_SECONDS = 0.1
 _FOREGROUND_POLL_SECONDS = 0.25
 _MINIFLUX_TIMEOUT_SECONDS = 10
@@ -1518,11 +1519,11 @@ class TaskScheduler:
                 return
 
             if gate_foreground:
+                from src.interactive_gate import pause_enabled, wait_for_interactive_quiet
                 waiting = db.query(TaskRun).filter(TaskRun.id == run_id).first()
-                if waiting and waiting.status == TASK_RUN_STATUS_QUEUED:
+                if pause_enabled() and waiting and waiting.status == TASK_RUN_STATUS_QUEUED:
                     waiting.result = "Queued — waiting for Odysseus to be idle…"
                     db.commit()
-                from src.interactive_gate import wait_for_interactive_quiet
                 await wait_for_interactive_quiet(f"scheduled task {task.name}")
 
             if not authority.owner_is_current():
@@ -1592,6 +1593,7 @@ class TaskScheduler:
 
                 foreground_monitor = asyncio.create_task(_cancel_if_foreground_active())
             try:
+                admission.enter_context(background_model_work())
                 admission.enter_context(admitted_account_operation(task.owner))
                 if not authority.owner_is_current():
                     return
@@ -3314,8 +3316,9 @@ class TaskScheduler:
     async def stop_background_tasks_for_foreground(self, *, reason: str = "Odysseus became active") -> int:
         """Cancel all in-process scheduler tasks because the user is active.
 
-        This is intentionally blunt for scheduled/background work: when the
-        user opens or uses Odysseus, foreground interaction wins immediately.
+        Called only while `pause_background_while_active` is on. It is
+        intentionally blunt: when the user opens or uses Odysseus, foreground
+        interaction wins immediately.
         Manual force-runs can be restarted by the user; automatic jobs will be
         deferred by their cancellation path instead of stealing the app.
         """

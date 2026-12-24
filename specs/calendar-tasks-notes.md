@@ -63,7 +63,7 @@ Task webhook paths are auth-exempt at the app middleware layer only for `/api/ta
 Task runtime behavior:
 
 - task runs move through queued/running/success/error/skipped/aborted states;
-- scheduler/background execution can wait for `src.interactive_gate` to report a quiet foreground window, and running background work can use browser heartbeat/chat-stream activity as a cancellation/defer signal where implemented;
+- scheduler/background execution runs while the app is in use. Only with `pause_background_while_active` on does it wait for `src.interactive_gate` to report a quiet window and treat browser heartbeat/chat-stream activity as a signal to cancel and defer;
 - output targets include chat sessions, notifications, email, and MCP delivery paths;
 - LLM and research tasks can carry a built-in `character_id` persona prompt that the scheduler prepends at execution time;
 - task-created chat sessions can be foldered under `Tasks`, and startup migration backfills task/research folders for legacy sessions;
@@ -72,7 +72,7 @@ Task runtime behavior:
 - action tasks with `run_local`, `run_script`, `ssh_command`, or
   `cookbook_serve` are admin-only. `routes.task_routes` enforces this on create/update/manual run and hides those actions from `/meta/actions` for non-admin owners; webhook and scheduler execution pause the task and clear `next_run` if an admin-only action belongs to a non-admin owner.
 - background LLM task execution uses the background workload path, and the
-  scheduler can abort/cancel active in-process task runs when foreground browser activity appears.
+  scheduler marks everything a run does as background work (`src.model_workload.background_model_work`), so its calls give way to a chat on the same local model and are repeated;
 - `tidy_research` scans all persisted research files because broken JSON has no trustworthy owner stamp, so it runs only for admins or the explicit auth-disabled single-user operator and refuses regular/pre-setup callers before enumeration.
 
 `routes.assistant_routes.py` owns crew/assistant settings and run-status surfaces that use the scheduler. `TaskScheduler.ensure_assistant_defaults()` currently seeds the personal assistant crew member and pinned assistant session, but no longer auto-creates Morning/Midday/Evening check-in tasks. Existing crew-linked check-in tasks are still rendered and managed when present.
