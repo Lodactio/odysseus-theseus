@@ -320,6 +320,8 @@ Everything below is merged on `dev`. Upstream features are unchanged unless list
 - With sign-in on, admins can send from the compose window through a mail server on the local network, as the connection test already allowed.
 - A message just sent, or a scheduled one just delivered, appears in Sent without a manual refresh.
 - When a mail search fails, the library says so instead of leaving the loading placeholder up.
+- A scheduled message or approved agent draft whose sending is interrupted stays in the Scheduled folder, marked "may have been sent". It is never sent again automatically; you can send it again or remove it, as you can one that failed. `odysseus-mail poll-scheduled` reports these under `unknown`.
+- Scheduled mail is sent after a restart without opening a mail folder first, and the Scheduled folder shows send times in your time zone.
 - Mail limits and timeouts have one value for the web app, the background jobs and the agent. The agent waits 30 seconds for the mail server, as the web app does, and `ODYSSEUS_IMAP_TIMEOUT_SECONDS` now applies to it too. The output budgets for writing style, tags and spam, calendar events, urgency and signatures are [settings](docs/theseus/CONFIGURATION.md#email-and-memory). Extracting a writing style is no longer cut off after 45 seconds.
 - Permanently deleting a message, in the app or through the agent, removes only that message, not others marked deleted in the same folder. The same holds for moves on servers without IMAP MOVE and for draft and reminder cleanup. A server that cannot delete by message (no UIDPLUS) reports an error instead.
 

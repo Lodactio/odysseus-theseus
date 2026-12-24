@@ -416,3 +416,68 @@ def test_failed_mail_search_shows_an_error_and_stops_the_spinner():
         timeout=40,
     )
     assert result.returncode == 0, result.stderr
+
+
+def test_interrupted_scheduled_mail_is_explained_and_sent_again_only_when_confirmed():
+    """#113 and #115: the state, the local send time and the two actions."""
+    script = r'''
+      import assert from 'node:assert/strict';
+      import { chromium } from 'playwright';
+      const origin = process.env.ODYSSEUS_TEST_STATIC_ORIGIN;
+      const browser = await chromium.launch({ headless: true });
+      try {
+        const page = await browser.newPage({ timezoneId: 'America/Chicago', locale: 'en-US' });
+        await page.goto(`${origin}/static/js/documentStats.js`);
+        await page.setContent(`
+          <div id="toast"></div><div id="chat-container"></div><div id="sidebar"></div>
+          <div id="email-lib-grid"></div><div id="email-lib-stats"></div>
+          <div id="email-lib-sync-status"></div>
+        `);
+        const calls = [];
+        const mail = (id, status) => ({ id, status, to: 'bob@example.com', subject: id,
+          send_at: '2026-12-24T18:30:00', error: status === 'unknown' ? 'Interrupted' : null });
+        await page.route('**/api/email/**', route => {
+          const request = route.request();
+          const path = new URL(request.url()).pathname;
+          if (request.method() !== 'GET') calls.push(`${request.method()} ${path}`);
+          return route.fulfill({ json: path === '/api/email/scheduled'
+            ? { scheduled: [mail('waiting', 'pending'), mail('busy', 'sending'), mail('lost', 'unknown')] }
+            : { success: true } });
+        });
+        await page.evaluate(async () => {
+          const { state } = await import('/static/js/emailLibrary/state.js');
+          const { _loadEmails } = await import('/static/js/emailLibrary/index.js');
+          state._libFolder = '__scheduled__';
+          await _loadEmails();
+        });
+        const card = name => page.locator('#email-lib-grid .doclib-card', { hasText: name });
+        const titles = name => card(name).locator('button').evaluateAll(all => all.map(b => b.title));
+        assert.deepEqual(await titles('waiting'), ['Cancel scheduled send']);
+        assert.deepEqual(await titles('busy'), []);
+        assert.deepEqual(await titles('lost'), ['Send again', 'Remove from this list']);
+        assert.match(await card('lost').textContent(), /MAY HAVE BEEN SENT[^]*12:30[^]*Interrupted/);
+
+        const again = card('lost').getByTitle('Send again');
+        await again.click();
+        await page.getByText(/get it twice/).waitFor({ timeout: 5000 });
+        await page.getByRole('button', { name: 'Cancel', exact: true }).last().click();
+        await page.getByText(/get it twice/).waitFor({ state: 'hidden', timeout: 5000 });
+        assert.deepEqual(calls, []);
+
+        await again.click();
+        const posted = page.waitForRequest(request => request.method() === 'POST');
+        await page.getByRole('button', { name: 'Send again', exact: true }).last().click();
+        await posted;
+        assert.deepEqual(calls, ['POST /api/email/scheduled/lost/send-again']);
+      } finally {
+        await browser.close();
+      }
+    '''
+    result = subprocess.run(
+        ["node", "--input-type=module", "-e", script],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        timeout=40,
+    )
+    assert result.returncode == 0, result.stderr

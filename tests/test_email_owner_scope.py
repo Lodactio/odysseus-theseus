@@ -653,7 +653,7 @@ def test_scheduled_poller_resolves_config_with_row_owner(tmp_path, monkeypatch, 
 
     result = email_pollers._scheduled_poll_once()
 
-    assert result == {"sent": ["sched-1"], "failed": []}
+    assert result == {"sent": ["sched-1"], "failed": [], "unknown": []}
     assert ("config", "acct-alice", "alice") in calls
     assert ("imap", "acct-alice", "alice") in calls
     # The delivered copy is filed in the account's \\Sent folder, marked read.
