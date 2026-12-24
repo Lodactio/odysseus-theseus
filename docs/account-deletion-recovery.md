@@ -52,6 +52,14 @@ covers accounts deleted by versions that left data behind. **To get such data
 back, restore the original account record in `auth.json` from a backup; do not
 create the account again.** First-run setup does not run this cleanup.
 
+## Back up `auth.json`
+
+Each account in `auth.json` has a permanent `id`. A renamed account keeps it,
+and an account created again under an old name gets a new one. Data will be
+moved to this ID step by step, so keep `auth.json` in the same backup as
+`app.db`, and do not edit or copy an `id` by hand: Theseus refuses to read a
+file where an ID is damaged or used twice.
+
 ## Restricted operator recovery
 
 The configured upload directory contains the ordinary `uploads.json` and

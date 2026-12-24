@@ -4,6 +4,7 @@ import os
 import sys
 import asyncio
 import time
+from pathlib import Path
 import shutil
 import socket
 from src.flag_values import FALSY_VALUES, TRUTHY_VALUES
@@ -537,6 +538,7 @@ if AUTH_ENABLED:
                     _auth_mgr = getattr(request.app.state, "auth_manager", None) or auth_manager
                     if _impersonate and _impersonate in getattr(_auth_mgr, "users", {}):
                         request.state.current_user = _impersonate
+                        request.state.account_id = _auth_mgr.signed_in_account_id(_impersonate)
                     else:
                         request.state.current_user = INTERNAL_TOOL_USER
                     request.state.api_token = False
@@ -625,6 +627,7 @@ if AUTH_ENABLED:
                         request.state.api_token = True
                         request.state.api_token_id = matched_id
                         request.state.api_token_owner = matched_owner
+                        request.state.account_id = auth_mgr.signed_in_account_id(matched_owner, generation)
                         request.state.owner_created = generation
                         request.state.api_token_scopes = matched_scopes
                         return await call_next(request)
@@ -646,6 +649,7 @@ if AUTH_ENABLED:
 
             # Attach current username to request state for downstream routes
             request.state.current_user, request.state.owner_created = identity
+            request.state.account_id = auth_manager.signed_in_account_id(*identity)
             request.state.api_token = False
             return await call_next(request)
 

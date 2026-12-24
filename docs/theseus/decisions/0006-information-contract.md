@@ -1,10 +1,10 @@
 # 0006: Information contract: identity, versions, representations, eligibility, history and links
 
-- **Status:** Accepted for implementation, 2026-12-24, for steps 1 to 3 of the order of work below. Later steps follow this design but each needs its own go-ahead. Only the shared types exist; nothing uses them yet.
+- **Status:** Accepted for implementation, 2026-12-24, for steps 1 to 3 of the order of work below. Later steps follow this design but each needs its own go-ahead. The shared types and permanent account IDs exist; no store uses them yet.
 - **Decided by:** the owner adopted the proposal, chose to move memories from `memory.json` into the main database, and then approved it in principle with refinements, which this record includes. The owner also chose permanent account IDs before the memory move.
 - **Sources:** a reading of every store on `dev` on 2026-12-24, with probes of the file library, memory editing and search against Chroma 1.5.9 and the default embedding model. Related research: [#65](https://github.com/Lodactio/odysseus-theseus/issues/65) and [#66](https://github.com/Lodactio/odysseus-theseus/issues/66).
 - **Builds on:** [0004](0004-execution-contract.md) (artifact references, claims, jobs, and the boundary with context assembly).
-- **Code:** `src/information/ref.py`, `representation.py`, `access.py` and `change.py`; tests `tests/test_information_contract.py`.
+- **Code:** `src/information/ref.py`, `representation.py`, `access.py` and `change.py`; tests `tests/test_information_contract.py`. Account IDs: `core/auth.py` (`account_for_username`, `account_for_id`) and `request_account_id` in `src/auth_helpers.py`; tests `tests/test_account_ids.py`.
 
 ## Context
 

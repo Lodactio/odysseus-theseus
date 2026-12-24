@@ -42,6 +42,7 @@ Odysseus is a trusted-user private-network app. Admins intentionally have powerf
 ## Auth Ownership
 
 - `core.auth.AuthManager` owns users, password hashing, TOTP/backup codes, reserved usernames, privilege defaults, admin promote/demote state, and auth settings stored in `data/auth.json`. Auth config/setup mutations are lock-guarded, and session tokens are persisted separately in `data/sessions.json` behind their own lock.
+- Every account record has a permanent `id` (a UUID). A rename and a restore after a failed deletion keep it, an account being deleted has it until the deletion finishes, and it is never given to another account. A record without one gets it once, under the file lock. A damaged or shared ID makes the file unreadable instead of being replaced. `account_for_username()` and `account_for_id()` look it up and say whether the account is active. The middleware puts the ID on `request.state.account_id`; read it with `src.auth_helpers.request_account_id()`, which is `""` when there is no account. Every save of `auth.json` happens under the file lock.
 - `app.py` owns request-time auth middleware, token-cache rebuild/invalidation, auth exemptions, API-token verification, and internal-tool identity stamping.
 - `routes/auth_routes.py` owns HTTP endpoints for setup, signup/login/logout, 2FA, users, privileges, auth features, and integration settings.
 - `core.middleware.require_admin()` owns the normal admin gate. Local wrappers must document and test any intentional divergence from that boundary.
