@@ -40,7 +40,7 @@ import {
   _loadDeferredAttachmentsIntoReader,
   _wireEmailAttachmentWrap,
 } from './attachments.js';
-import { _safeRenderEmailBody, _wireEmailInlineImages } from './bodyRender.js';
+import { _safeRenderEmailBody, _safeWholeEmailHtml, _wireEmailInlineImages } from './bodyRender.js';
 import {
   decorateThreadCard,
   folderSupportsThreading,
@@ -49,6 +49,7 @@ import {
   openThreadConversation,
   setThreadedListEnabled,
 } from '../features/emailThreads/index.js';
+import { createHeldMailCards, loadHeldMail } from '../features/heldMail/index.js';
 import {
   _bulkAction,
   _showBulkActionsMenu,
@@ -5238,7 +5239,7 @@ export async function _loadEmails({ force = false, useCache = true, skipFastPath
   try {
     _syncUnreadWindowGlow();
     if (folderAtStart === '__scheduled__') {
-      await _loadScheduled(grid, sp);
+      await _loadScheduled(grid, sp, () => seq === _libLoadSeq && state._libFolder === folderAtStart);
     } else {
       const accountQS = accountAtStart ? `&account_id=${encodeURIComponent(accountAtStart)}` : '';
       const attQS = hasAttachmentsAtStart ? '&has_attachments=1' : '';
@@ -5300,21 +5301,65 @@ export async function _loadEmails({ force = false, useCache = true, skipFastPath
   }
 }
 
-async function _loadScheduled(grid, sp) {
+// The outbox stores UTC without a zone, which Date would read as local time.
+function _outboxTime(value) {
+  const text = String(value || '');
+  return new Date(/(Z|[+-]\d\d:?\d\d)$/i.test(text) ? text : `${text}Z`).toLocaleString([], {
+    month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit'
+  });
+}
+
+function _sendingAccountLabel(accountId) {
+  if (!accountId) return 'Default account';
+  const account = (state._libAccounts || []).find(a => a?.id === accountId);
+  return account?.from_address || account?.name || 'An account that is not in your list';
+}
+
+async function _fetchScheduled() {
   const res = await fetch(`${API_BASE}/api/email/scheduled`);
   const data = await res.json();
+  if (!res.ok || data?.error || !Array.isArray(data?.scheduled)) throw new Error(data?.error || `HTTP ${res.status}`);
+  return data.scheduled;
+}
+
+async function _loadScheduled(grid, sp, isCurrent) {
+  const [heldLoad, scheduledLoad] = await Promise.allSettled([loadHeldMail({ apiBase: API_BASE }), _fetchScheduled()]);
   if (sp) sp.destroy();
-  const items = data.scheduled || [];
+  if (!isCurrent()) return;
+  const held = heldLoad.value || [];
+  const items = scheduledLoad.value || [];
   grid.replaceChildren();
   const stats = document.getElementById('email-lib-stats');
-  if (stats) stats.textContent = `${items.length} scheduled`;
+  if (stats) stats.textContent = `${held.length ? `${held.length} to approve, ` : ''}${items.length} scheduled`;
+  for (const [load, what] of [[heldLoad, 'Mail that waits for approval'], [scheduledLoad, 'Scheduled mail']]) {
+    if (load.status === 'fulfilled') continue;
+    console.error(load.reason);
+    const notice = document.createElement('div');
+    notice.className = 'email-loading';
+    notice.setAttribute('role', 'alert');
+    notice.textContent = `${what} could not be loaded. Refresh to try again.`;
+    grid.appendChild(notice);
+  }
   _setEmailSyncStatus({
     updatedAt: new Date().toISOString(),
     source: 'local',
     loading: false,
   });
 
-  if (items.length === 0) {
+  grid.append(...createHeldMailCards(held, {
+    apiBase: API_BASE,
+    accountLabel: _sendingAccountLabel,
+    formatTime: _outboxTime,
+    renderHtml: (host, message) => {
+      host.innerHTML = _safeWholeEmailHtml(message.body_html);
+      _wireEmailInlineImages(host);
+    },
+    confirm: styledConfirm,
+    notify: showToast,
+    reload: () => { if (state._libFolder === '__scheduled__') _loadEmails(); },
+  }));
+
+  if (!grid.childElementCount && items.length === 0) {
     grid.innerHTML = '<div class="email-loading">No scheduled emails</div>';
     return;
   }
@@ -5347,12 +5392,7 @@ async function _loadScheduled(grid, sp) {
       : 'opacity:0.6;border:1px solid var(--border);';
     const stopped = it.status === 'failed' || it.status === 'unknown';
 
-    // Stored as UTC without a zone, which Date would read as local time.
-    const sendAt = String(it.send_at || '');
-    const sendDate = new Date(/(Z|[+-]\d\d:?\d\d)$/i.test(sendAt) ? sendAt : `${sendAt}Z`);
-    const dateStr = sendDate.toLocaleString([], {
-      month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit'
-    });
+    const dateStr = _outboxTime(it.send_at);
 
     const content = document.createElement('div');
     content.style.cssText = 'flex:1;min-width:0;';

@@ -53,7 +53,7 @@ export const SERVER_SETTING_GROUPS = Object.freeze({
   'email-processing': Object.freeze([
     field({
       key: 'agent_email_confirm', label: 'Approve mail the agent sends', kind: 'bool', default: true,
-      help: 'Mail that the agent writes, and results that scheduled tasks send by mail, wait until you approve them, instead of going out at once. The agent cannot approve them or turn this off.',
+      help: 'Mail that the agent writes, and results that scheduled tasks send by mail, wait in the Scheduled folder until you approve them, instead of going out at once. The agent cannot approve them or turn this off.',
     }),
     field({
       key: 'email_triage_combined', label: 'Combined triage call', kind: 'bool', default: true,
