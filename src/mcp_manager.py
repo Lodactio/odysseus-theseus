@@ -11,6 +11,7 @@ import os
 import re
 import asyncio 
 import contextlib
+from contextvars import ContextVar
 from typing import Any, Dict, List, Optional, Set, Tuple
 from src.database import McpServer, SessionLocal
 
@@ -183,6 +184,18 @@ def mcp_tool_is_readonly(tool: Dict) -> bool:
     return name.startswith(_MCP_READONLY_VERBS)
 
 
+# The endpoint that the running connect_server call is for. A slow connect must
+# not register its session under the setup of a newer one.
+_connecting_endpoint: ContextVar[Optional[tuple]] = ContextVar("mcp_connecting_endpoint", default=None)
+
+
+def server_configuration(transport, url, command, args, env) -> str:
+    """Identifies one setup of a server, within this process."""
+    from src.agent_runtime.remote_resources import configuration_incarnation
+
+    return configuration_incarnation((transport, url or "", command or "", args or [], env or {}))
+
+
 class McpManager:
     """Manages MCP server connections and tool routing."""
 
@@ -223,11 +236,14 @@ class McpManager:
     ) -> bool:
         """Connect to an MCP server via stdio, SSE, or Streamable HTTP transport,
         or in memory to a built-in server object (``in_process``)."""
+        connecting = _connecting_endpoint.set(None)
         try:
-            from src.agent_runtime.remote_resources import endpoint_identity, configuration_incarnation
-            self._resource_endpoints[server_id] = (
+            from src.agent_runtime.remote_resources import endpoint_identity
+            endpoint = (
                 endpoint_identity(url) if transport in {"sse", "http"} else f"{transport}:{server_id}",
-                configuration_incarnation((transport, url, command, args, env)))
+                server_configuration(transport, url, command, args, env))
+            self._resource_endpoints[server_id] = endpoint
+            _connecting_endpoint.set(endpoint)
             if server_id == "memory":
                 effective_env = env or {}
                 self._resource_owners[server_id] = (
@@ -257,6 +273,8 @@ class McpManager:
             self._connections[server_id] = {"status": "error", "error": error_message, "name": name}
             self._generation += 1
             return False
+        finally:
+            _connecting_endpoint.reset(connecting)
 
     async def _connect_stdio(
         self, server_id: str, name: str, command: str, args: List[str], env: Dict[str, str],
@@ -708,7 +726,7 @@ class McpManager:
 
     def _register_resource_connection(self, server_id, session):
         from uuid import uuid4
-        endpoint = self._resource_endpoints.get(server_id)
+        endpoint = _connecting_endpoint.get() or self._resource_endpoints.get(server_id)
         if endpoint:
             self._resource_connections[server_id] = (endpoint, uuid4().hex, session,
                                                      self._resource_owners.get(server_id, ""))
@@ -733,9 +751,19 @@ class McpManager:
         return ExternalResource("mcp", record[0][0], server, qualified_name, record[1],
                                 owner=record[3])
 
-    async def call_tool(self, qualified_name: str, arguments: Dict) -> Dict:
+    def connection_with(self, qualified_name: str, configuration: str):
+        """The tool on its current connection, if that connection was made with
+        this :func:`server_configuration`. Otherwise None."""
+        resource = self.resource_identity(qualified_name)
+        if resource is None or self._resource_connections[resource.server_id][0][1] != configuration:
+            return None
+        return resource
+
+    async def call_tool(self, qualified_name: str, arguments: Dict, *, expected=None) -> Dict:
         """Call an MCP tool by its qualified name (mcp__{server_id}__{tool_name}).
 
+        With ``expected``, a :meth:`resource_identity`, the call is made on that
+        very connection or not at all.
         Returns a result dict compatible with agent_tools format.
         """
         parts = qualified_name.split("__", 2)
@@ -756,7 +784,10 @@ class McpManager:
 
         from src.agent_runtime.remote_resources import active_backend_operation
         bound_backend = active_backend_operation()
-        if bound_backend is not None and self.resource_identity(qualified_name) != bound_backend.resource:
+        # Nothing may be awaited between here and the use of ``session``.
+        current = self.resource_identity(qualified_name)
+        if ((bound_backend is not None and current != bound_backend.resource)
+                or (expected is not None and current != expected)):
             return {"error": "MCP resource binding changed", "exit_code": 1,
                     "failure_kind": "resource_identity_denied"}
 

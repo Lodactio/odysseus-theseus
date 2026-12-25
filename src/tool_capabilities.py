@@ -906,6 +906,28 @@ _ALWAYS_ASK_ACTIONS: Mapping[str, frozenset[str]] = MappingProxyType(
 )
 
 
+def changes_a_way_out(tool_name: Any, content: Any = None) -> str | None:
+    """Why this change always needs a person, or None.
+
+    These changes decide what later happens without approval. So neither
+    turning tool approval off nor a grant for a task or chat covers them.
+    """
+    action = _action_from_content(tool_name, content) if isinstance(tool_name, str) else None
+    if action in _ALWAYS_ASK_ACTIONS.get(tool_name, ()):
+        return "This lets data out of Theseus or gives access to it, so it needs your approval."
+    if tool_name == "manage_settings" and action in {"set", "reset", "delete"}:
+        from src.agent_tools.admin_tools import SENSITIVE_SETTINGS, resolve_setting_key
+        from src.tool_utils import _parse_tool_args
+
+        try:
+            key = resolve_setting_key(_parse_tool_args(content).get("key"))
+        except (ValueError, AttributeError):
+            return None  # the tool refuses it too
+        if key in SENSITIVE_SETTINGS:
+            return f"This changes where your data is sent or who sees it ({key}), so it needs your approval."
+    return None
+
+
 def needs_a_person(tool_name: Any, content: Any = None) -> str | None:
     """Why this operation waits for a person whatever the run has read, or None.
 
@@ -925,20 +947,7 @@ def needs_a_person(tool_name: Any, content: Any = None) -> str | None:
         if external and not capabilities_for_tool(tool_name).known:
             return "This tool belongs to an external server and may do anything, so it needs your approval."
         return None
-    action = _action_from_content(tool_name, content)
-    if action in _ALWAYS_ASK_ACTIONS.get(tool_name, ()):
-        return "This lets data out of Theseus or gives access to it, so it needs your approval."
-    if tool_name == "manage_settings" and action in {"set", "reset", "delete"}:
-        from src.agent_tools.admin_tools import REMINDER_DESTINATION_SETTINGS, resolve_setting_key
-        from src.tool_utils import _parse_tool_args
-
-        try:
-            key = resolve_setting_key(_parse_tool_args(content).get("key"))
-        except (ValueError, AttributeError):
-            return None  # the tool refuses it too
-        if key in REMINDER_DESTINATION_SETTINGS:
-            return "This changes where your reminders are sent, so it needs your approval."
-    return None
+    return changes_a_way_out(tool_name, content)
 
 
 def tool_result_is_successful(result: Any) -> bool:
@@ -1470,6 +1479,9 @@ class ToolRunSecurityContext:
                     "It requires an interactive session."
                 ),
             )
+        reason = changes_a_way_out(tool_name, content)
+        if reason:
+            return ToolGateDecision(False, reason)
         if not TOOL_APPROVAL_GATE_ENABLED:
             return ToolGateDecision(True)
         if self.approval_gate_bypassed and (

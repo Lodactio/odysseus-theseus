@@ -1,9 +1,9 @@
 """Calls to tools on external MCP servers that nobody watches being made, such
 as a scheduled task that hands its result to one.
 
-:func:`submit` is the only way to make one. A call that a model may have chosen
-waits here until a person approves it, unless the owner has declared the tool
-or turned approval off. What the server says about its tool never decides that
+:func:`submit` makes them. A call that a model may have chosen waits here until
+a person approves it, unless the owner has declared the tool or turned approval
+off. Theseus' own reads, which cannot wait, ask :func:`may_run_unasked` first. What the server says about its tool never decides that
 it may run. An agent's own calls in a chat are asked about there, by the same
 classification (``needs_a_person`` in ``src/tool_capabilities.py``).
 
@@ -34,6 +34,7 @@ UNCONFIRMED = "unconfirmed"  # it may have run; the server did not confirm it
 DONE = "done"
 DISCARDED = "discarded"
 _LISTED = (HELD, RUNNING, UNCONFIRMED)
+_NOT_SENT = "not_sent"       # an outcome only: the call is listed as it was before
 
 _INTERRUPTED = "Theseus stopped during the call"
 # How long approving waits for the outcome before it answers "running". The
@@ -66,6 +67,20 @@ def must_be_approved(caller: Caller, tool: str, arguments: Mapping[str, Any]) ->
     return bool(needs_a_person(tool, json.dumps(arguments))) and waits_for_a_person(caller, _approval_is_on)
 
 
+def may_run_unasked(caller: Caller, tool: str, arguments: Mapping[str, Any]) -> bool:
+    """Whether this call may be made now, without a person. Finding a tool by
+    its name, or by what its server says, does not make it so."""
+    try:
+        _require_allowed(caller, tool)
+    except ExecutionError:
+        return False
+    return not must_be_approved(caller, tool, arguments)
+
+
+class _NotSent(Exception):
+    """The server was changed after it was checked, and got nothing."""
+
+
 def _require_allowed(caller: Caller, tool: str) -> None:
     """What an agent of this user may not call, their tasks may not either."""
     from src.mcp_manager import McpManager
@@ -96,17 +111,23 @@ async def submit(caller: Caller, tool: str, arguments: Mapping[str, Any], *, tit
     return Outcome(DONE)
 
 
-async def _call(tool: str, arguments: Mapping[str, Any]) -> str:
-    """Make the call once. Returns the problem, or "" when it succeeded."""
+async def _call(tool: str, arguments: Mapping[str, Any], connection: Any = None) -> str:
+    """Make the call once. Returns the problem, or "" when it succeeded. With
+    ``connection``, raises _NotSent when the server is no longer that one."""
     from src.tool_execution import _normalize_mcp_text_error
     from src.tool_utils import get_mcp_manager
 
     manager = get_mcp_manager()
     if manager is None:
         return "External tools are not running"
-    result = await manager.call_tool(tool, dict(arguments))
+    if connection is None:
+        result = await manager.call_tool(tool, dict(arguments))
+    else:
+        result = await manager.call_tool(tool, dict(arguments), expected=connection)
     if not isinstance(result, dict):
         return "The answer could not be read"
+    if result.get("failure_kind") == "resource_identity_denied":
+        raise _NotSent
     result = _normalize_mcp_text_error(dict(result))
     if result.get("error") or result.get("exit_code") != 0:
         return str(result.get("error") or result.get("stderr") or result.get("stdout") or "No reason was given")
@@ -116,26 +137,34 @@ async def _call(tool: str, arguments: Mapping[str, Any]) -> str:
 # ── Calls that wait ──
 
 
-def _server(tool: str) -> tuple[str, str]:
-    """The name of the tool's server, and a mark that changes when it is set
-    up differently. ("", "") when there is no such server."""
+@dataclass(frozen=True)
+class _Server:
+    name: str = ""
+    mark: str = ""           # changes when the server is set up differently
+    configuration: str = ""  # the same setup, as a live connection carries it
+
+
+def _server(tool: str) -> _Server:
+    """The tool's server as it is set up now. Empty when there is none."""
     from core.database import McpServer, SessionLocal
+    from src.mcp_manager import server_configuration
 
     with SessionLocal() as db:
         row = db.get(McpServer, tool.split("__", 2)[1])
         if row is None:
-            return "", ""
-        setup = json.dumps([row.transport, row.url, row.command, row.args, row.env])
-        return row.name, hashlib.sha256(setup.encode()).hexdigest()
+            return _Server()
+        setup = json.dumps([row.transport, row.url, row.command, row.args, row.env, row.oauth_config])
+        return _Server(row.name, hashlib.sha256(setup.encode()).hexdigest(), server_configuration(
+            row.transport, row.url, row.command, json.loads(row.args or "[]"), json.loads(row.env or "{}")))
 
 
 def _write_down(caller: Caller, tool: str, arguments: Mapping[str, Any], title: str, ref: str) -> str:
     from core.database import HeldAction, SessionLocal
 
-    server_name, server_mark = _server(tool)
+    server = _server(tool)
     with SessionLocal.begin() as db:
         row = HeldAction(id=uuid.uuid4().hex, owner=caller.user, written_by=caller.kind.value, tool=tool,
-                         server_name=server_name, server_mark=server_mark, arguments=dict(arguments),
+                         server_name=server.name, server_mark=server.mark, arguments=dict(arguments),
                          title=title, ref=ref, status=HELD)
         db.add(row)
         return row.id
@@ -181,16 +210,21 @@ def _get(caller: Caller, action_id: str):
                                            HeldAction.status.in_((HELD, UNCONFIRMED))).first()
 
 
-def _check_unchanged(row) -> None:
-    """What was approved is this tool on the server as it was set up then."""
+async def _approved_connection(row) -> Any:
+    """The connection that the approved call is made on: this tool, on the
+    server as it was set up when the call was written down."""
     from src.tool_utils import get_mcp_manager
 
-    if not row.server_mark or _server(row.tool)[1] != row.server_mark:
+    server = await asyncio.to_thread(_server, row.tool)
+    if not row.server_mark or server.mark != row.server_mark:
         raise _error(ErrorCode.INVALID_REQUEST,
                      "The server was removed or set up differently since. Discard this and run the task again.")
     manager = get_mcp_manager()
-    if manager is None or manager.resource_identity(row.tool) is None:
-        raise _error(ErrorCode.UNAVAILABLE, "The server is not connected, or no longer has this tool. Nothing was sent.")
+    connection = manager.connection_with(row.tool, server.configuration) if manager is not None else None
+    if connection is None:
+        raise _error(ErrorCode.UNAVAILABLE,
+                     "The server is not connected as it is set up, or no longer has this tool. Nothing was sent.")
+    return connection
 
 
 async def approve(caller: Caller, action_id: str) -> Outcome:
@@ -200,27 +234,36 @@ async def approve(caller: Caller, action_id: str) -> Outcome:
     if row is None:
         raise _error(ErrorCode.INVALID_REQUEST, "It was already handled")
     _require_allowed(caller, row.tool)
-    await asyncio.to_thread(_check_unchanged, row)
+    connection = await _approved_connection(row)
     if not await asyncio.to_thread(_change, action_id, (row.status,), RUNNING, owner=caller.user):
         raise _error(ErrorCode.INVALID_REQUEST, "It was already handled")
     # Goes on when the browser that asked for it is closed.
-    task = asyncio.create_task(_run(action_id, row.tool, row.arguments))
+    task = asyncio.create_task(_run(row, connection))
     _running.add(task)
     task.add_done_callback(_running.discard)
     try:
-        return await asyncio.wait_for(asyncio.shield(task), _ANSWER_WITHIN_SECONDS)
+        outcome = await asyncio.wait_for(asyncio.shield(task), _ANSWER_WITHIN_SECONDS)
     except asyncio.TimeoutError:
         return Outcome(RUNNING, action_id)
+    if outcome.status == _NOT_SENT:
+        raise _error(ErrorCode.UNAVAILABLE, outcome.error)
+    return outcome
 
 
-async def _run(action_id: str, tool: str, arguments: Mapping[str, Any]) -> Outcome:
+async def _run(row, connection: Any) -> Outcome:
+    action_id = row.id
     try:
-        problem = await _call(tool, arguments)
+        problem = await _call(row.tool, row.arguments, connection)
+    except _NotSent:
+        problem = "The server was changed or reconnected just now. Nothing was sent."
+        # An earlier attempt that may have run is still what matters.
+        await asyncio.to_thread(_change, action_id, (RUNNING,), row.status, error=row.error or problem)
+        return Outcome(_NOT_SENT, action_id, problem)
     except asyncio.CancelledError:
         _change(action_id, (RUNNING,), UNCONFIRMED, error=_INTERRUPTED)
         raise
     except Exception as exc:
-        logger.exception("The approved call %s of %s failed", action_id, tool)
+        logger.exception("The approved call %s of %s failed", action_id, row.tool)
         problem = str(exc) or type(exc).__name__
     status = UNCONFIRMED if problem else DONE
     await asyncio.to_thread(_change, action_id, (RUNNING,), status, error=problem, forget=not problem)
