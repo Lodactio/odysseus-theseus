@@ -153,8 +153,6 @@ Verified from `git log` and merged pull requests on `dev` through `d1c7f02b748ef
 - An indirect route closed on the way: through `app_api` an agent could change mail accounts and write away replies, which are sent without approval. Only a person can now. Still open: an agent that has a shell on the machine can run `scripts/odysseus-mail send`, and it can set where reminders go by ntfy or webhook.
 - A real provider is still to be tried ([#178](https://github.com/Lodactio/odysseus-theseus/issues/178)). `scripts/odysseus-mail-check` does most of it with messages that you send to yourself; the issue lists the rest.
 
-- A real provider is still to be tried ([#178](https://github.com/Lodactio/odysseus-theseus/issues/178)).
-
 ## 2026-12-25 — First worker process
 
 - First part of step 4 of [decision 0004](decisions/0004-execution-contract.md): a supervisor for worker processes, with image sharpening as its first user. This closes the last known freeze in `tests/test_slow_provider_responsiveness.py`. Checked by killing the worker, the app and the connection while a picture was sharpened: `tests/test_image_worker_live.py`.
