@@ -41,12 +41,12 @@ def test_daily_brief_selects_local_day_and_orders_mixed_storage(monkeypatch, zon
     monkeypatch.setattr(database, 'SessionLocal', sessions)
     from core.auth import AuthManager
     monkeypatch.setattr(AuthManager, 'is_configured', property(lambda self: True))
-    from routes import email_helpers
+    from src.mail import interface as mail
     email_owners = []
-    def no_email(*args, owner=''):
-        email_owners.append(owner)
+    async def no_email(caller, *args, **kwargs):
+        email_owners.append(caller.user)
         raise RuntimeError('No email account in this calendar-only test')
-    monkeypatch.setattr(email_helpers, '_imap_session', no_email)
+    monkeypatch.setattr(mail, 'list_messages', no_email)
     try:
         with system_timezone(zone):
             today = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)

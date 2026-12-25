@@ -10,9 +10,10 @@ import sqlite3
 import threading
 from contextlib import nullcontext
 from pathlib import Path
+from types import SimpleNamespace
 
 from src.mail.contract import ListRequest, Message, agent_caller
-from src.mail.server import connections, index, lists, opened, recent
+from src.mail.server import accounts, connections, index, lists, opened, outbox, recent
 
 
 def account_row(server=None, **fields) -> dict:
@@ -29,9 +30,25 @@ def account_row(server=None, **fields) -> dict:
     return {**row, **fields}
 
 
+def use_accounts(monkeypatch, *rows) -> None:
+    """Use only these accounts. ``rows`` may be changed afterwards: each
+    lookup copies them."""
+    def found() -> list[dict]:
+        return [{**dict.fromkeys(accounts._ROW_FIELDS), **row} for row in rows]
+
+    def listed(owner: str) -> list:
+        return [accounts._answer(SimpleNamespace(**row)) for row in found() if not owner or accounts.visible_to(row, owner)]
+
+    monkeypatch.setattr(accounts, "enabled_rows", lambda: [row for row in found() if row["enabled"] is not False])
+    monkeypatch.setattr(accounts, "list_accounts", listed)
+    monkeypatch.setattr(accounts, "all_ids", lambda: {row["id"] for row in rows})
+    monkeypatch.setattr(accounts, "owner_of", lambda account_id: next(
+        (row["owner"] or "" for row in found() if row["id"] == account_id), None))
+
+
 def install(monkeypatch, tmp_path, *rows) -> Path:
     """Use only these accounts and a new mail database, whose path is returned.
-    ``rows`` may be changed afterwards: each lookup copies them."""
+    ``rows`` may be changed afterwards."""
     from routes.email import email_helpers, email_pollers, email_routes
 
     database = tmp_path / "scheduled.db"
@@ -41,14 +58,33 @@ def install(monkeypatch, tmp_path, *rows) -> Path:
     monkeypatch.setattr("src.constants.SCHEDULED_EMAILS_DB", str(database))
     for module in (email_helpers, email_routes, email_pollers):
         monkeypatch.setattr(module, "SCHEDULED_DB", database)
-    for name in ("src.mail.server.accounts.enabled_rows", "src.mail.interface.account_rows"):
-        monkeypatch.setattr(name, lambda: [dict(row) for row in rows])
+    use_accounts(monkeypatch, *rows)
     monkeypatch.setattr(email_routes, "_start_poller", lambda: None)
     email_helpers._init_scheduled_db()
+    prepare_tables(database)
     recent.clear()
     opened.clear()
     connections.drop()
     return database
+
+
+def prepare_tables(database) -> None:
+    """Make the tables of the outbox and of the saved rows, which mail
+    otherwise does at its first use of them."""
+    with sqlite3.connect(database) as db:
+        outbox.prepare(db)
+        index.prepare(db)
+
+
+def serve(monkeypatch, server, database, **fields) -> None:
+    """Give one user an account on ``server`` and keep the rest of the test's
+    set-up. ``database`` is the mail database that the test made."""
+    monkeypatch.setenv("EMAIL_ALLOW_PRIVATE_IPS", "true")
+    monkeypatch.setattr("src.constants.SCHEDULED_EMAILS_DB", str(database))
+    use_accounts(monkeypatch, account_row(server, **{"id": "acct-alice", "from_address": "alice@example.com", **fields}))
+    recent.clear()
+    opened.clear()
+    connections.drop()
 
 
 def set_approval(monkeypatch, needed: bool) -> None:
@@ -132,16 +168,7 @@ def agent_tool(name: str, owner: str = "alice", **arguments) -> str:
 
 def agent_call(function, *args, owner: str = "alice", tool: str = "read_email", **kwargs):
     """Run one of the agent's mail functions as ``tool`` would for ``owner``."""
-    import mcp_servers.email_server as email_server
-
-    async def run():
-        token = email_server._CURRENT_OWNER.set(owner)
-        try:
-            return await function(agent_caller(owner, tool), *args, **kwargs)
-        finally:
-            email_server._CURRENT_OWNER.reset(token)
-
-    return asyncio.run(run())
+    return asyncio.run(function(agent_caller(owner, tool), *args, **kwargs))
 
 
 def listed(text: str, field: str = "UID") -> list[str]:

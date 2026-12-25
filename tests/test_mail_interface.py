@@ -112,7 +112,7 @@ def test_a_caller_without_a_user_is_refused_while_sign_in_is_on(db):
 
 async def test_the_agents_mail_tools_check_the_caller(monkeypatch):
     es = pytest.importorskip("mcp_servers.email_server")
-    monkeypatch.setattr(es, "_run_tool", lambda *a: pytest.fail("the tool ran"))
+    monkeypatch.setitem(es._TOOLS, "send_email", lambda *_a: pytest.fail("the tool ran"))
     answer = await es.call_tool("send_email", {
         "to": "bob@x.example", es._MCP_OWNER_ARG: "alice",
         es._MCP_CALLER_ARG: contract.agent_caller("alice", "read_email").to_dict()})
@@ -358,7 +358,7 @@ async def test_a_healthy_mailbox_answers_while_a_silent_one_has_more_calls_than_
 
     mailboxes.release.set()
     answers = await asyncio.wait_for(asyncio.gather(*calls, return_exceptions=True), WAIT)
-    assert all(isinstance(answer, TimeoutError) for answer in answers)
+    assert {getattr(answer, "code", None) for answer in answers} == {ErrorCode.TIMED_OUT}
     assert connections.SLOTS.running(("account", "silent")) == 0
 
 

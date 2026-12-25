@@ -18,7 +18,8 @@ from sqlalchemy.orm import sessionmaker
 
 import core.database as cdb
 from routes.email import email_triage
-from tests.helpers.fake_imap_server import FakeImapServer, session_factory
+from tests.helpers.fake_imap_server import FakeImapServer
+from tests.helpers.mail_accounts import serve
 
 _URL = "https://utility.example.invalid/v1/chat/completions"
 
@@ -133,12 +134,9 @@ def poll_env(tmp_path, monkeypatch, imap_server):
     async def no_sleep(_seconds):
         return None
 
-    monkeypatch.setattr(email_pollers, "_owner_for_email_account", lambda _aid: "alice")
-    monkeypatch.setattr(email_pollers, "_get_email_config",
-                        lambda account_id=None, owner="": {"from_address": "alice@example.com"})
     monkeypatch.setattr(email_pollers, "resolve_task_candidates",
                         lambda owner=None: [(_URL, "utility-model", {})])
-    monkeypatch.setattr(email_pollers, "_detect_spam_folder", lambda conn: "Junk")
+    imap_server.add_folder("Junk", flags=("\\Junk",))
     monkeypatch.setattr(email_pollers, "_move_to_spam", fake_move)
     monkeypatch.setattr(email_pollers, "known_contact_addresses", lambda owner: set())
     monkeypatch.setattr("asyncio.sleep", no_sleep)
@@ -159,7 +157,7 @@ def poll_env(tmp_path, monkeypatch, imap_server):
         monkeypatch.setattr(email_pollers, "_load_settings", lambda: dict(settings))
         imap_server.folders["INBOX"].messages.clear()
         imap_server.add_message("INBOX", message["raw"])
-        monkeypatch.setattr(email_pollers, "_imap_session", session_factory(imap_server))
+        serve(monkeypatch, imap_server, db_path)
         monkeypatch.setattr(email_pollers, "task_llm_call_async", llm)
         result = await email_pollers._auto_summarize_pass_single(account_id="acct-alice")
         assert not result.startswith(("Error", "Email account")), result

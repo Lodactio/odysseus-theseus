@@ -6,6 +6,9 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from core import database as cdb
+from src.execution.errors import ExecutionError
+from src.mail.server import accounts
+from tests.helpers.mail_accounts import agent_tool
 
 
 @pytest.fixture
@@ -59,27 +62,18 @@ def test_current_user_map_is_not_historical_provenance(store, users):
 
 
 def test_named_owner_never_gets_global_legacy_fallback(store, monkeypatch):
-    from routes.email import email_helpers as eh
-    monkeypatch.setattr(eh, "_load_settings", lambda: {
+    monkeypatch.setattr(accounts, "read_settings", lambda: {
         "imap_host": "private.example.test", "imap_user": "victim",
         "imap_password": "fixture",
     })
-    with pytest.raises(eh.EmailNotConfiguredError):
-        eh._get_email_config(owner="victim@example.test")
-    with pytest.raises(eh.EmailNotConfiguredError):
-        eh._get_email_config("legacy", owner="victim@example.test")
-    with pytest.raises(eh.EmailNotConfiguredError):
-        eh._get_email_config("legacy")
-    assert [row["account_id"] for row in eh._list_email_accounts()] == ["owned"]
+    for owner, account_id in (("victim@example.test", None), ("victim@example.test", "legacy"), ("", "legacy")):
+        with pytest.raises(ExecutionError):
+            accounts.config_for(owner, account_id)
+    assert [owned.account.id for owned in accounts.of_all_users()] == ["owned"]
 
 
-def test_mcp_never_claims_legacy_mailbox_by_address(monkeypatch):
-    from mcp_servers import email_server as es
-    monkeypatch.setattr(es, "_current_owner", lambda: "victim@example.test")
-    monkeypatch.setenv("AUTH_ENABLED", "true")
-    row = {"id": "legacy", "owner": None, "imap_user": "victim@example.test"}
-    assert not es._account_visible_to_owner(row, "victim@example.test")
-    assert es._filter_accounts_for_owner([row]) == []
+def test_agent_never_claims_legacy_mailbox_by_address(store):
+    assert "No email accounts" in agent_tool("list_email_accounts", "victim@example.test")
 
 
 def test_operator_resolution_is_explicit_audited_and_not_reassignable(store):
@@ -153,25 +147,13 @@ def test_first_run_anonymous_not_authorized(store, monkeypatch):
     assert eh._require_auth(None) == ""
 
 
-def test_mcp_uses_authoritative_database_not_stale_local_copy(store, monkeypatch, tmp_path):
-    from mcp_servers import email_server as es
-    eng, factory, path = store
-    stale = tmp_path / "stale.db"
-    stale_engine = create_engine(f"sqlite:///{stale}")
-    cdb.Base.metadata.create_all(stale_engine)
-    with sessionmaker(bind=stale_engine).begin() as db:
-        db.add(cdb.EmailAccount(id="stale", owner="alice", name="Stale", enabled=True))
-    stale_engine.dispose()
-    monkeypatch.setattr(es, "APP_DB", str(stale))
-    monkeypatch.setenv("DATABASE_URL", str(eng.url))
-    monkeypatch.setattr(es, "_current_owner", lambda: "alice")
-    assert [row["id"] for row in es._list_accounts_raw()] == ["owned"]
-    with pytest.raises(ValueError):
-        es._load_config("stale")
+def test_agent_sees_a_removed_account_at_once(store):
+    _eng, factory, _path = store
+    assert "Owned" in agent_tool("list_email_accounts")
     with factory.begin() as db:
         db.delete(db.get(cdb.EmailAccount, "owned"))
-    with pytest.raises(ValueError):
-        es._load_config()
+    assert "No email accounts" in agent_tool("list_email_accounts")
+    assert agent_tool("list_emails").startswith("Error:")
 
 
 def test_duplicate_legacy_auth_keys_are_not_provenance(store):

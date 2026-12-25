@@ -6,18 +6,21 @@ import pytest
 
 pytest.importorskip("mcp")
 
-import mcp_servers.email_server as es
-from tests.helpers.fake_imap_server import FakeImapServer, mcp_account_config, simple_message
+from tests.helpers.fake_imap_server import FakeImapServer, simple_message
 from tests.helpers.mail_accounts import account_row, agent_tool, install, listed
 
 
 @pytest.fixture
-def mailbox(monkeypatch):
-    server = FakeImapServer()
-    # The fake server listens on loopback: opt in the way a LAN deployment does.
-    monkeypatch.setenv("EMAIL_ALLOW_PRIVATE_IPS", "true")
-    monkeypatch.setattr(es, "_load_config", lambda account=None: mcp_account_config(server))
-    monkeypatch.setattr(es, "_fixture_email_enabled", lambda: False)
+def account():
+    return account_row(imap_host="127.0.0.1", imap_user="user", imap_password="secret")
+
+
+@pytest.fixture
+def mailbox(monkeypatch, tmp_path, account):
+    server = FakeImapServer(user=account["imap_user"], password=account["imap_password"])
+    account["imap_port"] = server.port
+    monkeypatch.setattr("src.constants.DATA_DIR", str(tmp_path))
+    install(monkeypatch, tmp_path, account)
     yield server
     server.close()
 
@@ -29,38 +32,39 @@ def test_scan_unsubscribe_candidates_reads_list_unsubscribe_headers(mailbox):
     ))
     mailbox.add_message("INBOX", simple_message("Personal note"))
 
-    result = es._scan_unsubscribe_candidates()
+    text = agent_tool("scan_email_unsubscribes")
 
-    assert result["success"] is True
-    assert result["scanned"] == 2
-    assert [c["uid"] for c in result["candidates"]] == ["1"]
+    assert text.startswith("Found 1 unsubscribe candidate(s) from 2 scanned emails.")
+    assert "UID: 1  Folder: INBOX" in text
+    assert "Method 0: mailto leave@shop.example (executable via unsubscribe_email)" in text
     assert b'EXAMINE "INBOX"' in mailbox.commands
 
 
 def test_scan_unsubscribe_reports_a_missing_folder(mailbox):
-    result = es._scan_unsubscribe_candidates(folder="Nope")
-    assert result == {"success": False, "error": "Folder not found: Nope", "candidates": []}
+    assert agent_tool("scan_email_unsubscribes", folder="Nope") == "Unsubscribe scan failed: Folder not found: Nope"
+    assert agent_tool("scan_spam", folder="Nope") == "Spam scan failed: Folder not found: Nope"
 
 
-def test_search_uids_returns_uid_strings(mailbox):
+def test_all_unread_messages_can_be_marked_at_once(mailbox):
     mailbox.add_message("INBOX", simple_message("read"), flags=("\\Seen",))
     unread = mailbox.add_message("INBOX", simple_message("unread"))
 
-    assert es._search_uids("INBOX", "UNSEEN") == [str(unread)]
+    assert agent_tool("bulk_email", action="mark_read", all_unread=True) == "Done — 1 email(s) marked read."
+    assert mailbox.flags("INBOX", unread) == {"\\Seen"}
+    assert agent_tool("bulk_email", action="mark_read", all_unread=True).startswith("No messages selected")
 
 
-def test_wrong_password_is_an_error(mailbox, monkeypatch):
-    monkeypatch.setattr(es, "_load_config", lambda account=None: mcp_account_config(mailbox, imap_password="nope"))
-    with pytest.raises(Exception, match="AUTHENTICATIONFAILED"):
-        es._imap_connect()
+def test_wrong_password_is_an_error(mailbox, account):
+    account["imap_password"] = "nope"
+    text = agent_tool("list_emails")
+    assert text.startswith("Error:") and "AUTHENTICATIONFAILED" in text
 
 
 # ── search ──
 
 @pytest.fixture
-def gmail(mailbox, monkeypatch, tmp_path):
+def gmail(mailbox):
     """Gmail's folder names."""
-    install(monkeypatch, tmp_path, account_row(mailbox))
     mailbox.add_folder("[Gmail]/Sent Mail", flags=("\\Sent",))
     mailbox.add_folder("[Gmail]/All Mail", flags=("\\All",))
     mailbox.add_folder("[Gmail]/Trash", flags=("\\Trash",))
@@ -217,8 +221,7 @@ def test_changes_in_the_test_mailbox_never_reach_a_mail_server(mailbox, monkeypa
     rows = [{"owner": "alice", "uid": str(n), "folder": "INBOX", "from": "bob@x.example", "subject": f"m{n}",
              "body": "hello"} for n in range(1, 5)]
     (tmp_path / "fixture_email_messages.json").write_text(json.dumps({"messages": rows}))
-    monkeypatch.setattr(es, "DATA_DIR", tmp_path)
-    monkeypatch.setattr(es, "_fixture_email_enabled", lambda: True)
+    monkeypatch.setenv("ODYSSEUS_EMAIL_FIXTURE", "1")
 
     assert agent_tool("delete_email", uid="1") == "Deleted UID 1"
     assert agent_tool("bulk_email", uids=["2", "99"], action="archive").startswith("Done — 1 email(s) archived")

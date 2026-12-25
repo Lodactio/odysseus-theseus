@@ -62,10 +62,10 @@ def require_email_style_account(account_id, owner):
     if local_operator:
         # The historical owner check bypasses ownerless requests. A deleted
         # account must not make its stale settings readable even in local mode.
-        from core.database import SessionLocal, EmailAccount
-        with SessionLocal() as db:
-            if db.get(EmailAccount, account_id) is None:
-                raise HTTPException(404, "Account not found")
+        from src.mail import interface as mail
+
+        if mail.account_owner(account_id) is None:
+            raise HTTPException(404, "Account not found")
     else:
         from routes.email.email_helpers import _assert_owns_account
         _assert_owns_account(account_id, owner)

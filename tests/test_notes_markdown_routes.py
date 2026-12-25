@@ -527,13 +527,13 @@ def test_calendar_reminders_write_no_notes(notes):
 
 def test_daily_brief_lists_open_tasks_from_any_note_with_task_lines(notes, monkeypatch):
     import core.auth as auth_mod
-    import routes.email_helpers as email_helpers
     from src.builtin_actions import action_daily_brief
+    from src.mail import interface as mail
 
-    def no_imap(*args, **kwargs):
+    async def no_mail(*args, **kwargs):
         raise OSError("no mail in this test")
 
-    monkeypatch.setattr(email_helpers, "_imap_session", no_imap)
+    monkeypatch.setattr(mail, "list_messages", no_mail)
     monkeypatch.setattr(auth_mod, "AuthManager", lambda: SimpleNamespace(is_configured=True))
     # It used to read only `items` JSON on `note_type == "checklist"`.
     notes.seed("mixed", title="Trip", content="Lisbon in May\n- [ ] book flights\n- [x] passport", note_type="note")

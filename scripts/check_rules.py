@@ -561,18 +561,29 @@ def scan_public_route_allowlist(root: Path) -> list[Finding]:
 
 _MAIL_CALLER_ROOTS = ("app.py", "launcher.py", "core", "src", "routes", "services", "companion", "integrations",
                       "mcp_servers", "scripts")
-# The mail server, its interface, and the transport under the server.
-_MAIL_INSIDE = ("src/mail/", "src/email_imap.py")
-_MAIL_SERVER = "src.mail.server"
-_MAIL_OPENERS = {
-    # The libraries and the transport
-    "IMAP4", "IMAP4_SSL", "SMTP", "SMTP_SSL", "IMAPClient",
-    "PolicyIMAP4", "PolicyIMAP4_SSL", "PolicySMTP", "PolicySMTP_SSL", "open_imap4",
-    # The old helpers, and what the interface offers them until they are gone
-    "_open_imap_connection", "_imap_connect", "_imap_session", "_imap",
-    "dial_imap", "open_imap", "lease_session",
+# The mail server, its interface, and what only the server is built on.
+_MAIL_INSIDE = ("src/mail/", "src/email_imap.py", "src/email_imap_search.py", "src/email_threading.py")
+_MAIL_EXEMPT = {
+    "core/database.py": "defines and migrates the accounts table",
+    "scripts/resolve_legacy_mailbox.py": "gives accounts without an owner one, with the app stopped",
+    "scripts/demo_email/": "fills a local demo mail server and adds its account",
 }
-_MAIL_WORDS = re.compile(r"mail\.server|mail import|\b(" + "|".join(sorted(_MAIL_OPENERS)) + r")\b")
+_MAIL_SERVER = "src.mail.server"
+_MAIL_LIBRARIES = {"aioimaplib", "aiosmtplib", "imapclient", "imaplib", "smtplib"}
+_MAIL_NAMES = {
+    # What opens a connection in the transport and in the server
+    "PolicyIMAP4", "PolicyIMAP4_SSL", "PolicySMTP", "PolicySMTP_SSL", "open_imap4", "open_imap", "open_smtp",
+    # The accounts table
+    "EmailAccount",
+}
+# Tables of the accounts, the index and the outbox, in a statement. The AI's
+# tables in the same database file belong to the AI features.
+_MAIL_SQL = re.compile(
+    r"\b(?:FROM|INTO|JOIN|UPDATE|TABLE(?:\s+IF\s+(?:NOT\s+)?EXISTS)?)\s+(?:email_accounts|scheduled_emails|email_message_index"
+    r"|email_body_preview_cache|email_attachment_metadata_cache|email_folder_state|email_thread_ref)\b", re.IGNORECASE)
+_MAIL_WORDS = re.compile(
+    r"mail\.server|mail import|" + _MAIL_SQL.pattern + r"|\b(" + "|".join(sorted(_MAIL_NAMES | _MAIL_LIBRARIES)) + r")\b",
+    re.IGNORECASE)
 
 
 def _is_mail_server(module: str) -> bool:
@@ -580,36 +591,33 @@ def _is_mail_server(module: str) -> bool:
 
 
 def direct_mail_lines(file: str, text: str) -> Iterable[int]:
-    """Lines in ``file`` that import the mail server or open a connection to a
-    mail provider, directly or by handing an opener to another function. The
-    body of an opener is left out, because whatever calls it is counted."""
-    if file.startswith(_MAIL_INSIDE) or not _MAIL_WORDS.search(text):
+    """Lines in ``file`` that import the mail server or a mail library, use
+    what opens a connection, or read or change a table of the mail server."""
+    if file.startswith((*_MAIL_INSIDE, *_MAIL_EXEMPT)) or not _MAIL_WORDS.search(text):
         return
     try:
         tree = ast.parse(text, filename=file)
     except SyntaxError:
         return
-    pending: list[ast.AST] = [tree]
-    while pending:
-        node = pending.pop()
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name in _MAIL_OPENERS:
-            continue
-        pending.extend(ast.iter_child_nodes(node))
+    lines = set()
+    for node in ast.walk(tree):
         if isinstance(node, ast.Import):
-            if any(_is_mail_server(alias.name) for alias in node.names):
-                yield node.lineno
+            modules = [alias.name for alias in node.names]
         elif isinstance(node, ast.ImportFrom):
-            module = node.module or ""
-            if any(_is_mail_server(name) for name in (module, *(f"{module}.{alias.name}" for alias in node.names))):
-                yield node.lineno
-        elif isinstance(node, ast.Call):
-            for ref in (node.func, *node.args, *(keyword.value for keyword in node.keywords)):
-                if (ref.attr if isinstance(ref, ast.Attribute) else getattr(ref, "id", "")) in _MAIL_OPENERS:
-                    yield ref.lineno
+            modules = [node.module or "", *(f"{node.module}.{alias.name}" for alias in node.names)]
+        else:
+            modules = []
+        name = node.attr if isinstance(node, ast.Attribute) else getattr(node, "id", "")
+        if (any(_is_mail_server(module) or module.partition(".")[0] in _MAIL_LIBRARIES
+                or module.rpartition(".")[2] in _MAIL_NAMES for module in modules)
+                or name in _MAIL_NAMES
+                or isinstance(node, ast.Constant) and isinstance(node.value, str) and _MAIL_SQL.search(node.value)):
+            lines.add(node.lineno)
+    yield from sorted(lines)
 
 
 def scan_direct_mail(root: Path) -> list[Finding]:
-    """Code outside the mail server that reaches a mail provider itself."""
+    """Code outside the mail server that does its work itself."""
     paths = [path for rel_dir in _MAIL_CALLER_ROOTS for path in _iter_py(root, rel_dir)]
     # Command line tools have no extension.
     scripts = root / "scripts"
@@ -622,7 +630,7 @@ def scan_direct_mail(root: Path) -> list[Finding]:
             text = path.read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError):
             continue
-        findings += [Finding(file, line, "reaches a mail provider without the mail interface")
+        findings += [Finding(file, line, "reaches a mail provider or the mail tables without the mail interface")
                      for line in direct_mail_lines(file, text)]
     return findings
 
@@ -649,9 +657,8 @@ RULES: list[Rule] = [
     Rule("inline_prompt", RATCHET, "Long inline prompts", scan_inline_prompts,
          "Move the prompt to resources/prompts/.",
          lambda file, text: check_prompts.inline_lines(Path(file), text)),
-    Rule("mail_direct_access", RATCHET, "Mail connections opened outside src/mail/server/", scan_direct_mail,
-         "Call src/mail/interface.py, which checks the caller and limits the work per mailbox.",
-         direct_mail_lines),
+    Rule("mail_direct_access", STRICT, "Mail connections and tables used outside src/mail/server/", scan_direct_mail,
+         "Call src/mail/interface.py, which checks the caller and limits the work per mailbox."),
     Rule("test_real_sleep", RATCHET, "Real time.sleep() in tests", scan_real_sleep,
          "Use a fake clock or an event; justify a real wait with '# real-wait: <reason>'."),
     Rule("test_sys_modules_patch", RATCHET, "Uncontrolled sys.modules writes in tests", scan_sys_modules_patch,

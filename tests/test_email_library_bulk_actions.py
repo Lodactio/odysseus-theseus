@@ -66,10 +66,9 @@ def test_email_bulk_exports_messages_and_attachments_from_selected_context():
 
     assert '@router.post("/attachments-download-bulk")' in backend
     assert "Download visible attachments from selected emails as one zip archive." in backend
-    assert "_fixture_email_read(uid, folder, owner)" in backend
 
     assert '@router.post("/messages-download-bulk")' in backend
-    assert "msg.as_bytes(policy=email_policy.SMTP)" in backend
+    assert "mail.save_originals(" in backend
     assert 'media_type="message/rfc822"' in backend
     assert '"X-Exported-Emails"' in backend
 
@@ -134,14 +133,6 @@ def test_email_eml_export_deduplicates_selection():
     assert "seen_items" in backend
 
 
-def test_fixture_tag_filter_supports_receipt_tag_flow():
-    backend = _EMAIL_ROUTES.read_text(encoding="utf-8")
-
-    assert 'row.get("tags") or row.get("category_tags") or []' in backend
-    assert 'elif str(filter_).startswith("tag:"):' in backend
-    assert 'rows = [e for e in rows if tag_name in (e.get("tags") or [])]' in backend
-
-
 def test_email_context_changes_clear_bulk_selection_state():
     """IMAP UIDs are folder/account scoped, so stale bulk selections must die.
 
@@ -187,25 +178,6 @@ def test_email_refresh_uses_explicit_server_refresh_contract():
     assert "refresh: int = Query(0)" in backend
     refresh = backend[backend.index("async def list_emails("):]
     assert "elif refresh:\n            freshness = contract.ASK_PROVIDER" in refresh
-
-
-def test_fixture_email_requires_explicit_eval_flag():
-    """A leftover fixture file must not replace a user's real mailbox.
-
-    The deterministic fixture mailbox is useful for evals, but production
-    routes and MCP tools must not activate it merely because
-    data/fixture_email_messages.json exists.
-    """
-    routes = _EMAIL_ROUTES.read_text(encoding="utf-8")
-    mcp = _EMAIL_MCP_SERVER.read_text(encoding="utf-8")
-    helper = _EMAIL_FIXTURE_HELPER.read_text(encoding="utf-8")
-
-    guard = 'os.environ.get("ODYSSEUS_EMAIL_FIXTURE") == "1" and _fixture_email_file().exists()'
-    assert guard in routes
-    assert guard in mcp
-    assert 'old_fixture_env = os.environ.get("ODYSSEUS_EMAIL_FIXTURE")' in helper
-    assert 'os.environ["ODYSSEUS_EMAIL_FIXTURE"] = "1"' in helper
-    assert 'os.environ.pop("ODYSSEUS_EMAIL_FIXTURE", None)' in helper
 
 
 def test_email_client_cache_drops_fixture_rows():
@@ -740,11 +712,10 @@ def test_fetch_uid_and_size_parsing_case_insensitivity_and_validation():
     case-insensitively and whole-word, and a size that is not a number is
     reported as missing (the export then fails safe)."""
     from imapclient.response_parser import parse_fetch_response
-    from routes.email.email_routes import _fetch_item
 
     def parsed(meta: bytes) -> tuple[str, int | None]:
         (uid, data), = parse_fetch_response([meta], uid_is_key=True).items()
-        size = _fetch_item(data, b"RFC822.SIZE")
+        size = data.get(b"RFC822.SIZE")
         return str(uid), size if isinstance(size, int) else None
 
     # 1-3. Upper, lower and mixed case.

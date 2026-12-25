@@ -8,11 +8,8 @@ _tmp_data = Path(tempfile.mkdtemp(prefix="odysseus-email-imap-test-"))
 os.environ.setdefault("DATA_DIR", str(_tmp_data))
 os.environ.setdefault("DATABASE_URL", f"sqlite:///{_tmp_data / 'app.db'}")
 
-from routes.email_helpers import (
-    _IMAP_TIMEOUT_SECONDS,
-    _coerce_imap_timeout_seconds,
-    _open_imap_connection,
-)
+from src.email_limits import coerce_connection_timeout, imap_timeout_seconds
+from src.mail.server.connections import dial_imap
 
 
 class _FakeSock:
@@ -51,38 +48,38 @@ class _FakeIMAPSSL(_FakeIMAP):
 
 
 def test_imap_timeout_defaults_and_clamps():
-    assert _coerce_imap_timeout_seconds(None) == 30
-    assert _coerce_imap_timeout_seconds("nonsense") == 30
-    assert _coerce_imap_timeout_seconds("2") == 5
-    assert _coerce_imap_timeout_seconds("999") == 300
+    assert coerce_connection_timeout(None) == 30
+    assert coerce_connection_timeout("nonsense") == 30
+    assert coerce_connection_timeout("2") == 5
+    assert coerce_connection_timeout("999") == 300
 
 
-def test_open_imap_connection_uses_shared_timeout_for_implicit_ssl(monkeypatch):
+def test_a_connection_uses_shared_timeout_for_implicit_ssl(monkeypatch):
     import src.email_imap as email_imap
 
     _FakeIMAP.calls = []
     monkeypatch.setattr(email_imap, "PolicyIMAP4", _FakeIMAP)
     monkeypatch.setattr(email_imap, "PolicyIMAP4_SSL", _FakeIMAPSSL)
 
-    conn = _open_imap_connection("imap.one.com", 993, starttls=False)
+    conn = dial_imap("imap.one.com", 993, starttls=False)
 
     assert _FakeIMAP.calls == [
-        ("connect", "_FakeIMAPSSL", "imap.one.com", 993, _IMAP_TIMEOUT_SECONDS)
+        ("connect", "_FakeIMAPSSL", "imap.one.com", 993, imap_timeout_seconds())
     ]
-    assert conn.sock.timeout == _IMAP_TIMEOUT_SECONDS
+    assert conn.sock.timeout == imap_timeout_seconds()
 
 
-def test_open_imap_connection_supports_starttls(monkeypatch):
+def test_a_connection_supports_starttls(monkeypatch):
     import src.email_imap as email_imap
 
     _FakeIMAP.calls = []
     monkeypatch.setattr(email_imap, "PolicyIMAP4", _FakeIMAP)
     monkeypatch.setattr(email_imap, "PolicyIMAP4_SSL", _FakeIMAPSSL)
 
-    _open_imap_connection("imap.local", 143, starttls=True)
+    dial_imap("imap.local", 143, starttls=True)
 
     assert _FakeIMAP.calls == [
-        ("connect", "_FakeIMAP", "imap.local", 143, _IMAP_TIMEOUT_SECONDS),
+        ("connect", "_FakeIMAP", "imap.local", 143, imap_timeout_seconds()),
         ("starttls", "imap.local", 143),
     ]
 
@@ -122,6 +119,6 @@ async def test_account_config_uses_shared_imap_timeout(monkeypatch):
     result = await endpoint(_Req(), owner="alice")
 
     assert result["imap"] == {"ok": True}
-    assert captured["open"] == ("imap.one.com", 993, False, _IMAP_TIMEOUT_SECONDS)
+    assert captured["open"] == ("imap.one.com", 993, False, imap_timeout_seconds())
     assert captured["login"] == ("user@example.com", "pw")
     assert captured["logout"] is True

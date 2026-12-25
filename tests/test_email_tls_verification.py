@@ -224,8 +224,6 @@ def cert_fixtures(tmp_path):
 
 @pytest.mark.parametrize("mode", ["ssl", "starttls"])
 def test_email_helpers_imap_rejects_untrusted_and_mismatched_certs(monkeypatch, cert_fixtures, mode):
-    from routes.email import email_helpers
-
     monkeypatch.setenv("EMAIL_ALLOW_PRIVATE_IPS", "true")
     monkeypatch.delenv("SSL_CERT_FILE", raising=False)
 
@@ -237,7 +235,7 @@ def test_email_helpers_imap_rejects_untrusted_and_mismatched_certs(monkeypatch, 
             if mode == "ssl":
                 email_imap.PolicyIMAP4_SSL("localhost", srv.port, block_private=False, timeout=5)
             else:
-                email_helpers._open_imap_connection("localhost", srv.port, starttls=True, timeout=5, owner=None)
+                connections.dial_imap("localhost", srv.port, starttls=True, timeout=5, owner=None)
         assert srv.received_credentials == []
     finally:
         srv.close()
@@ -251,7 +249,7 @@ def test_email_helpers_imap_rejects_untrusted_and_mismatched_certs(monkeypatch, 
             if mode == "ssl":
                 email_imap.PolicyIMAP4_SSL("localhost", srv.port, block_private=False, timeout=5)
             else:
-                email_helpers._open_imap_connection("localhost", srv.port, starttls=True, timeout=5, owner=None)
+                connections.dial_imap("localhost", srv.port, starttls=True, timeout=5, owner=None)
         assert srv.received_credentials == []
     finally:
         srv.close()
@@ -264,7 +262,7 @@ def test_email_helpers_imap_rejects_untrusted_and_mismatched_certs(monkeypatch, 
         if mode == "ssl":
             conn = email_imap.PolicyIMAP4_SSL("localhost", srv.port, block_private=False, timeout=5)
         else:
-            conn = email_helpers._open_imap_connection("localhost", srv.port, starttls=True, timeout=5, owner=None)
+            conn = connections.dial_imap("localhost", srv.port, starttls=True, timeout=5, owner=None)
         conn.login("alice", "pw")
         conn.logout()
         assert len(srv.received_credentials) == 1
@@ -317,15 +315,13 @@ def test_smtp_rejects_untrusted_and_mismatched_certs(monkeypatch, cert_fixtures,
 
 
 def test_starttls_downgrade_fails_closed_without_sending_credentials(monkeypatch, cert_fixtures):
-    from routes.email import email_helpers
-
     monkeypatch.setenv("EMAIL_ALLOW_PRIVATE_IPS", "true")
     _, cert, key = cert_fixtures["valid"]
 
     imap_srv = _LocalMailServer("imap", "starttls", cert, key, allow_starttls=False)
     try:
         with pytest.raises(imaplib.IMAP4.abort):
-            email_helpers._open_imap_connection("localhost", imap_srv.port, starttls=True, timeout=5, owner=None)
+            connections.dial_imap("localhost", imap_srv.port, starttls=True, timeout=5, owner=None)
         assert imap_srv.received_credentials == []
     finally:
         imap_srv.close()
@@ -348,8 +344,16 @@ def test_starttls_downgrade_fails_closed_without_sending_credentials(monkeypatch
 
 
 @pytest.mark.parametrize("mode", ["ssl", "starttls"])
-def test_mcp_email_server_enforces_tls_verification(monkeypatch, cert_fixtures, mode):
-    import mcp_servers.email_server as mcp_email
+def test_an_account_enforces_tls_verification(monkeypatch, cert_fixtures, mode):
+    def _imap_cfg(port):
+        return {
+            "imap_host": "localhost",
+            "imap_port": port,
+            "imap_ssl": mode == "ssl",
+            "imap_starttls": mode == "starttls",
+            "imap_user": "alice",
+            "imap_password": "secret",
+        }
 
     # Local IMAP/SMTP fixtures listen on loopback: opt in the way a LAN deployment does.
     monkeypatch.setenv("EMAIL_ALLOW_PRIVATE_IPS", "true")
@@ -358,20 +362,8 @@ def test_mcp_email_server_enforces_tls_verification(monkeypatch, cert_fixtures, 
 
     imap_srv = _LocalMailServer("imap", mode, ss_cert, ss_key)
     try:
-        monkeypatch.setattr(
-            mcp_email,
-            "_load_config",
-            lambda account=None: {
-                "imap_host": "localhost",
-                "imap_port": imap_srv.port,
-                "imap_ssl": mode == "ssl",
-                "imap_starttls": mode == "starttls",
-                "imap_user": "alice",
-                "imap_password": "secret",
-            },
-        )
         with pytest.raises(ssl.SSLCertVerificationError):
-            mcp_email._imap_connect()
+            connections.open_imap(_imap_cfg(imap_srv.port))
         assert imap_srv.received_credentials == []
     finally:
         imap_srv.close()
@@ -398,19 +390,7 @@ def test_mcp_email_server_enforces_tls_verification(monkeypatch, cert_fixtures, 
 
     imap_srv = _LocalMailServer("imap", mode, cert, key)
     try:
-        monkeypatch.setattr(
-            mcp_email,
-            "_load_config",
-            lambda account=None: {
-                "imap_host": "localhost",
-                "imap_port": imap_srv.port,
-                "imap_ssl": mode == "ssl",
-                "imap_starttls": mode == "starttls",
-                "imap_user": "alice",
-                "imap_password": "secret",
-            },
-        )
-        conn = mcp_email._imap_connect()
+        conn = connections.open_imap(_imap_cfg(imap_srv.port))
         conn.logout()
         assert len(imap_srv.received_credentials) == 1
     finally:

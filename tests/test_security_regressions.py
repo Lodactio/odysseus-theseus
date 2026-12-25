@@ -209,44 +209,6 @@ def test_integrations_plaintext_keys_migrate_on_load(tmp_path, monkeypatch):
     assert "legacy-secret" not in migrated_text
 
 
-# ── _q IMAP mailbox quoter ─────────────────────────────────────
-
-def _import_q():
-    sys.modules.pop("routes.email_helpers", None)
-    from routes.email_helpers import _q  # noqa: WPS433
-    return _q
-
-
-def test_q_plain_name():
-    _q = _import_q()
-    assert _q("INBOX") == '"INBOX"'
-
-
-def test_q_name_with_spaces():
-    """`[Gmail]/Sent Mail` is the kind of folder that breaks unquoted
-    `conn.select(folder)`. The helper must always quote."""
-    _q = _import_q()
-    assert _q("[Gmail]/Sent Mail") == '"[Gmail]/Sent Mail"'
-
-
-def test_q_escapes_backslash():
-    _q = _import_q()
-    assert _q("weird\\name") == '"weird\\\\name"'
-
-
-def test_q_escapes_double_quote():
-    """A folder name like `INBOX" (BODY ...` would terminate the IMAP
-    string early without quote-escaping."""
-    _q = _import_q()
-    assert _q('INBOX" injected') == '"INBOX\\" injected"'
-
-
-def test_q_empty_input():
-    _q = _import_q()
-    assert _q("") == '""'
-    assert _q(None) == '""'
-
-
 # ── provider auth error normalization ──────────────────────────
 
 def _import_friendly_email_auth_error():
@@ -967,12 +929,6 @@ def test_web_fetch_guard_blocks_redirect_into_private(monkeypatch):
 
 # ── audit fixes (2026-06-01): email XSS, attachment traversal, authz ──
 
-def _import_attachment_extract_dir():
-    sys.modules.pop("routes.email_helpers", None)
-    from routes.email_helpers import attachment_extract_dir, ATTACHMENTS_DIR
-    return attachment_extract_dir, ATTACHMENTS_DIR
-
-
 @pytest.mark.parametrize("folder,uid", [
     ("../../../../tmp/evil", "1"),
     ("INBOX", "../../etc/cron.d/x"),
@@ -980,11 +936,13 @@ def _import_attachment_extract_dir():
     ("..", ".."),
     ("/abs/path", "2"),
 ])
-def test_attachment_extract_dir_stays_contained(folder, uid):
-    """User-controlled folder/uid must never escape ATTACHMENTS_DIR — pins the
-    fix for the attachment-extraction path traversal."""
-    aed, base = _import_attachment_extract_dir()
-    target = aed(folder, uid, owner="../../owner", account_id="../acct")
+def test_attachment_extract_dir_stays_contained(tmp_path, folder, uid):
+    """User-controlled folder/uid must never escape the attachments folder — pins
+    the fix for the attachment-extraction path traversal."""
+    from src.mail_attachment_paths import attachment_scope_dir
+
+    base = tmp_path
+    target = attachment_scope_dir(base, folder, uid, owner="../../owner", account_id="../acct")
     base_r = base.resolve()
     assert target == base_r or base_r in target.parents
     # exactly one extra path segment, and no `..` component survived
@@ -992,11 +950,12 @@ def test_attachment_extract_dir_stays_contained(folder, uid):
     assert ".." not in rel.parts
 
 
-def test_attachment_extract_dir_is_stable_single_segment_per_scope():
-    aed, base = _import_attachment_extract_dir()
-    target = aed("INBOX", "123", owner="alice", account_id="acct-1")
-    assert target == aed("INBOX", "123", owner="alice", account_id="acct-1")
-    assert target.parent == base.resolve()
+def test_attachment_extract_dir_is_stable_single_segment_per_scope(tmp_path):
+    from src.mail_attachment_paths import attachment_scope_dir
+
+    target = attachment_scope_dir(tmp_path, "INBOX", "123", owner="alice", account_id="acct-1")
+    assert target == attachment_scope_dir(tmp_path, "INBOX", "123", owner="alice", account_id="acct-1")
+    assert target.parent == tmp_path.resolve()
 
 
 def test_diagnostics_routes_are_admin_gated():

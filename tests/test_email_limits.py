@@ -2,21 +2,15 @@
 mail jobs and the agent's mail server (issue #87)."""
 
 import asyncio
-import os
-import subprocess
-import sys
-from pathlib import Path
 
 import pytest
 
-import mcp_servers.email_server as agent_mail
-from routes.email import email_helpers, email_routes
+from routes.email import email_helpers
 from src import agent_loop, email_limits
-from src.mail.server import folders
+from src.mail.server import connections, folders
 from src.settings import DEFAULT_SETTINGS
 from tests.helpers.fake_imap_server import FakeImapServer, session_factory
-
-ROOT = Path(__file__).resolve().parents[1]
+from tests.helpers.mail_accounts import account_row, agent_tool, install
 
 READERS = {
     "email_style_max_tokens": email_limits.style_max_tokens,
@@ -59,19 +53,14 @@ def test_every_output_budget_is_read_from_its_setting(settings):
         assert read() == DEFAULT_SETTINGS[key], key
 
 
-def test_unsubscribe_limits_are_equal_in_the_web_app_the_agent_and_its_mail_server():
-    web = (
-        email_routes._UNSUBSCRIBE_DEFAULT_LIMIT,
-        email_routes._UNSUBSCRIBE_MAX_LIMIT,
-        email_routes._UNSUBSCRIBE_MAX_SCAN,
+def test_the_agent_offers_the_unsubscribe_limits_that_apply():
+    limits = (
+        email_limits.UNSUBSCRIBE_DEFAULT_LIMIT,
+        email_limits.UNSUBSCRIBE_MAX_LIMIT,
+        email_limits.UNSUBSCRIBE_MAX_SCAN,
     )
-    assert web == (25, 500, 500)
-    assert web == (
-        agent_mail._UNSUBSCRIBE_DEFAULT_LIMIT,
-        agent_mail._UNSUBSCRIBE_MAX_LIMIT,
-        agent_mail._UNSUBSCRIBE_MAX_SCAN,
-    )
-    assert web == (
+    assert limits == (25, 500, 500)
+    assert limits == (
         agent_loop._UNSUBSCRIBE_SCAN_DEFAULT_LIMIT,
         agent_loop._UNSUBSCRIBE_SCAN_MAX_LIMIT,
         agent_loop._UNSUBSCRIBE_SCAN_MAX_SCAN,
@@ -98,16 +87,15 @@ def test_the_older_agent_timeout_variable_still_wins_for_the_agent_only(no_timeo
         assert email_limits.agent_imap_timeout_seconds() == 75
 
 
-def test_the_shared_timeout_variable_reaches_the_agents_mail_server(tmp_path):
-    """Read when the module loads, so a fresh interpreter is needed."""
-    env = {k: v for k, v in os.environ.items() if k != "EMAIL_SOCKET_TIMEOUT"}
-    env.update(ODYSSEUS_IMAP_TIMEOUT_SECONDS="75", DATA_DIR=str(tmp_path))
-    result = subprocess.run(
-        [sys.executable, "-c", "import mcp_servers.email_server as s; print(s._IMAP_TIMEOUT_SECONDS)"],
-        cwd=ROOT, env=env, capture_output=True, text=True, timeout=120,
-    )
-    assert result.returncode == 0, result.stderr
-    assert result.stdout.strip().splitlines()[-1] == "75"
+def test_the_shared_timeout_variable_reaches_the_agents_connections(no_timeout_env, monkeypatch, tmp_path):
+    monkeypatch.setenv("ODYSSEUS_IMAP_TIMEOUT_SECONDS", "75")
+    real, timeouts = connections.open_imap, []
+    monkeypatch.setattr(connections, "open_imap", lambda config, timeout=None, **options: (
+        timeouts.append(timeout) or real(config, timeout, **options)))
+    with FakeImapServer() as server:
+        install(monkeypatch, tmp_path, account_row(server))
+        assert "Error:" not in agent_tool("list_emails")
+    assert timeouts == [75]
 
 
 @pytest.mark.parametrize("role,name", [

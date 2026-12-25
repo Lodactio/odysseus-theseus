@@ -22,6 +22,7 @@ from typing import Any, Mapping, Optional, Sequence
 from src.email_limits import SMTP_TIMEOUT_SECONDS
 from src.mail import contract
 from src.mail.contract import MessageRef, OutboxItem, OutgoingMessage, SendResult
+from src.mail.server import accounts
 from src.mail_attachment_paths import compose_upload_name
 
 logger = logging.getLogger(__name__)
@@ -123,13 +124,10 @@ def _give_old_rows_an_owner(db: sqlite3.Connection) -> None:
 
 
 def account_owner(account_id: Optional[str]) -> str:
-    from core.database import EmailAccount, SessionLocal
-
     if not account_id:
         return ""
     try:
-        with SessionLocal() as db:
-            return db.query(EmailAccount.owner).filter(EmailAccount.id == account_id).scalar() or ""
+        return accounts.owner_of(account_id) or ""
     except Exception as exc:
         logger.warning("The owner of a mail account could not be looked up: %s", exc)
         return ""

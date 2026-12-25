@@ -168,7 +168,6 @@ def world(monkeypatch, tmp_path):
     database = install(monkeypatch, tmp_path, account)
     monkeypatch.setattr("src.constants.MAIL_ATTACHMENTS_DIR", str(tmp_path / "mail-files"))
     monkeypatch.setattr("routes.contacts_routes._fetch_contacts", lambda *_a: [])
-    monkeypatch.setattr(es, "_fixture_email_enabled", lambda: False)
     set_approval(monkeypatch, False)
     monkeypatch.setattr(er, "_assert_owns_account", lambda *a, **k: None)
     monkeypatch.setattr("src.contact_usage.record_recipients", lambda *a, **k: None)

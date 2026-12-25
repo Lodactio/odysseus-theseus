@@ -263,8 +263,10 @@ def test_a_writer_cannot_add_a_memory_once_the_deletion_began(env):
 def test_mail_and_reminder_files_are_removed(env, monkeypatch):
     from routes.email import email_helpers
     from src.mail_attachment_paths import attachment_scope_dir
+    from tests.helpers.mail_accounts import prepare_tables
 
     email_helpers._init_scheduled_db()
+    prepare_tables(email_helpers.SCHEDULED_DB)
     root = env.data / "mail-attachments"
     folders = {}
     with sqlite3.connect(email_helpers.SCHEDULED_DB) as conn:

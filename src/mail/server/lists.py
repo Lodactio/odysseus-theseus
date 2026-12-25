@@ -5,13 +5,13 @@ places (see ``src/mail/interface.py``).
 """
 from __future__ import annotations
 
+import contextlib
 import email
 import email.utils
 import imaplib
 import logging
 import threading
 import time
-from contextlib import contextmanager
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from typing import NamedTuple, Optional, Sequence
@@ -25,7 +25,7 @@ from src.mail import contract
 from src.mail.contract import (
     AccountProblem, ListRequest, Message, MessageList, SearchRequest, mail_error,
 )
-from src.mail.server import accounts, connections, folders, index, opened, recent
+from src.mail.server import accounts, connections, folders, index, opened, recent, stand_in
 from src.mail.server.index import Box
 
 logger = logging.getLogger(__name__)
@@ -68,14 +68,18 @@ class Mailbox(NamedTuple):
     box: Box
     name: str
     timeout: Optional[int] = None
+    is_stand_in: bool = False  # the test mailbox, see stand_in.py
 
     @classmethod
     def find(cls, owner: str, account_id: Optional[str], timeout: Optional[int] = None) -> "Mailbox":
-        row = accounts.row_for(owner, account_id) or {}
-        return cls(owner, index.box_for_row(row), row.get("name") or row.get("imap_user") or "", timeout)
+        testing = stand_in.answers(owner)
+        row = (stand_in.account_row if testing else accounts.row_for)(owner, account_id) or {}
+        return cls(owner, index.box_for_row(row), row.get("name") or row.get("imap_user") or "", timeout, testing)
 
     def session(self):
         account_id = self.box.account_id or None
+        if self.is_stand_in:
+            return contextlib.nullcontext(stand_in.Session(self.owner, account_id or ""))
 
         def open_session():
             config = accounts.config_for(self.owner, account_id)
@@ -83,13 +87,23 @@ class Mailbox(NamedTuple):
 
         return connections.POOL.lease(account_id, self.owner, open_session)
 
+    def addresses(self) -> set[str]:
+        """The user's own addresses at this account, in lower case."""
+        if self.is_stand_in:
+            found = [account.from_address for account in stand_in.accounts(self.owner)]
+        else:
+            config = accounts.config_for(self.owner, self.box.account_id or None)
+            found = [config.get(field) for field in ("from_address", "smtp_user", "imap_user")]
+        return {email.utils.parseaddr(str(address or ""))[1].lower() for address in found} - {""}
+
 
 # ── A list ──
 
 
-def ask(mailbox: Mailbox, request: ListRequest) -> MessageList:
+def ask(mailbox: Mailbox, request: ListRequest, *, or_saved: bool = True) -> MessageList:
     """The mail server's answer. When it cannot give one, the saved rows with
-    the reason, or that reason as an error when nothing is saved."""
+    the reason, or that reason as an error when nothing is saved or
+    ``or_saved`` is off."""
     asked, epoch = time.monotonic(), recent.epoch()
     try:
         with mailbox.session() as session:
@@ -98,7 +112,7 @@ def ask(mailbox: Mailbox, request: ListRequest) -> MessageList:
         error = provider_error(exc)
         if error.code in PROVIDER_FAILED:
             recent.note_failure(mailbox.box, problem(mailbox, error))
-        answer = _stand_in(mailbox, error, saved(mailbox.box, request))
+        answer = _saved_instead(mailbox, error, saved(mailbox.box, request)) if or_saved else None
         if answer is None:
             raise error from exc
         return answer
@@ -150,7 +164,7 @@ def provider_error(exc: Exception) -> ExecutionError:
     return mail_error(code, connections.failure_text("IMAP", "", exc))
 
 
-@contextmanager
+@contextlib.contextmanager
 def provider_errors():
     """Raise what goes wrong with the mail server under its shared name."""
     try:
@@ -159,7 +173,7 @@ def provider_errors():
         raise provider_error(exc) from exc
 
 
-def _stand_in(mailbox: Mailbox, error: ExecutionError, answer: MessageList) -> Optional[MessageList]:
+def _saved_instead(mailbox: Mailbox, error: ExecutionError, answer: MessageList) -> Optional[MessageList]:
     if error.code not in PROVIDER_FAILED or not answer.total:
         return None
     return replace(answer, problems=(problem(mailbox, error, answer.updated_at),))
@@ -491,9 +505,9 @@ def from_parsed(box: Box, folder: str, uid: str, parsed, flags: str = "", size: 
 # ── Search ──
 
 
-def search(mailbox: Mailbox, request: SearchRequest) -> MessageList:
+def search(mailbox: Mailbox, request: SearchRequest, *, or_saved: bool = True) -> MessageList:
     """The mail server's matches, or else the saved rows that match, with the
-    reason."""
+    reason. Without ``or_saved``, only the mail server's."""
     epoch = recent.epoch()
     # One line: a line break inside a phrase would end the IMAP command.
     query = " ".join(request.query.split())
@@ -504,14 +518,14 @@ def search(mailbox: Mailbox, request: SearchRequest) -> MessageList:
             searched, total = _search(session, mailbox.box, request, query, terms, epoch, found)
     except (imaplib.IMAP4.error, OSError, ExecutionError) as exc:
         error = provider_error(exc)
-        answer = _stand_in(mailbox, error, search_saved(mailbox.box, request))
-        if answer is None and found:
+        answer = _saved_instead(mailbox, error, search_saved(mailbox.box, request)) if or_saved else None
+        if answer is None and found and or_saved:
             # Some folders were searched before it failed.
             answer = MessageList(tuple(found), len(found), updated_at=now(), problems=(problem(mailbox, error),))
         if answer is None:
             raise error from exc
         return answer
-    if not found:
+    if not found and or_saved:
         answer = search_saved(mailbox.box, request)
         if answer.total:
             return replace(answer, provider_found_nothing=True)

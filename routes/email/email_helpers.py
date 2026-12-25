@@ -5,20 +5,19 @@ Lower-level helpers used by both `email_routes.py` (the FastAPI route file)
 and `email_pollers.py` (the background loops):
 
     - auth dependencies (require_owner / require_user / _assert_owns_account)
-    - account config + settings persistence (`_get_email_config`, `_list_email_accounts`)
-    - IMAP connection helpers (`_imap_connect`, `_imap`, folder detection)
+    - settings persistence
     - message parsing (`_decode_header`, `_extract_text`, attachment helpers)
     - sender context retrieval for the AI-summary / AI-reply pipelines
     - Pydantic models, shared constants, scheduled-DB bootstrap
 """
 
+import asyncio
 import os  # noqa: F401 - tests replace os.environ through this module
 import email as email_mod
 import email.header
 import email.utils
 import re
 import logging
-from contextlib import contextmanager
 from pathlib import Path
 
 from fastapi import Query, HTTPException, Request
@@ -27,24 +26,24 @@ from typing import Optional, List
 
 from src.email_limits import (
     SUMMARY_TIMEOUT_SECONDS,
-    coerce_connection_timeout as _coerce_imap_timeout_seconds,
-    imap_timeout_seconds,
 )
 from src.llm_timeouts import background_llm_timeout
-from src.email_mime import decode_text_part as _decode_text_part
 from src.email_mime import (
-    extract_text as _mime_extract_text,
-    list_attachments as _mime_list_attachments,
+    decode_header as _decode_header,
+    extract_text as _extract_text,
+    list_attachments as _list_attachments_from_msg,  # noqa: F401 - used by email_routes.py
 )
 from src.auth_helpers import _auth_disabled, get_current_user
 from src.prompts import PromptAssembler, render_messages
 from src.email_content_sanitizer import sanitize_text_for_model
 from src.settings import DEFAULT_SETTINGS
-from src import email_imap as _email_imap
 from src.execution.caller import Caller
 from src.execution.errors import ErrorCode, ExecutionError
 from src.mail import interface as _mail
-from src.mail.contract import ACCOUNT_NOT_FOUND, agent_app_caller, app_caller, token_caller
+from src.mail.contract import (
+    ACCOUNT_NOT_FOUND, FOLDER_MISSING, PROVIDER_ONLY, ListRequest, SearchRequest, agent_app_caller, app_caller,
+    token_caller,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -76,22 +75,14 @@ _ATTACHMENT_TEXT_MAX_CHARS = 6000
 _MAX_ATTACHMENT_PAYLOAD_BYTES = 2_000_000
 # Related emails pulled into reply context, and their size caps.
 _CONTEXT_EMAIL_LIMIT = 3
+_CONTEXT_SPARE = 4  # times as many are listed, for those without any text
+_CONTEXT_HITS_PER_FOLDER = 2
 # Character caps are at a 128,000-token window and scale with the model's.
 _CONTEXT_MAX_CHARS_PER_EMAIL = 1500
 _CONTEXT_MAX_ATTACHMENT_CHARS = 4000
 _CONTEXT_SNIPPET_MAX_CHARS = 600
 _MIN_CONTEXT_TERM_CHARS = 5
 _STYLE_SAMPLE_COUNT = 20
-
-
-class EmailNotConfiguredError(RuntimeError):
-    """Raised when an IMAP operation is attempted on an account that has no
-    inbox configured (e.g. a send-only / SMTP-only account).
-
-    Subclasses RuntimeError so existing broad ``except Exception`` handlers
-    keep working; callers that want to treat "no inbox" as an empty result
-    rather than a failure can catch this type specifically.
-    """
 
 
 def email_summary_max_tokens() -> int:
@@ -134,22 +125,6 @@ def email_input_chars(reference_chars: int, context_tokens: int = 0) -> int:
     from src.context_share import scaled_chars
 
     return scaled_chars(context_tokens, reference_chars)
-
-
-# ── Names that moved to the mail server ──
-#
-# Older code still imports these. Each only passes the call on to
-# src/mail/interface.py, and the steps that move their callers delete them.
-
-
-make_oauth_state = _mail.make_google_state
-verify_oauth_state = _mail.read_google_state
-_xoauth2_bytes = _email_imap.xoauth2_bytes
-_refresh_google_token = _mail.refresh_google_token
-
-
-def _get_valid_google_token(account_id: str, cfg: dict) -> str | None:
-    return _mail.google_token(account_id, cfg, refresh=_refresh_google_token)
 
 
 def _strip_think(text: str) -> str:
@@ -526,16 +501,6 @@ def mail_caller(request: Request | None, owner: str) -> Caller:
     return app_caller(owner)
 
 
-_account_visible_to_owner = _mail.account_visible
-
-def _q(name: str) -> str:
-    """Quote an IMAP mailbox name. Defensive: escapes `\\` and `"` and wraps
-    in double quotes so user-supplied folder names with spaces or quotes can't
-    confuse `SELECT` / `COPY`. imaplib already rejects CRLF, but quoting also
-    handles `[Gmail]/Sent Mail`-style names that need wrapping anyway."""
-    return '"' + (name or "").replace("\\", "\\\\").replace('"', '\\"') + '"'
-
-
 from src.mail_attachment_paths import compose_uploads_dir
 from src.constants import DATA_DIR as _DATA_DIR, MAIL_ATTACHMENTS_DIR, SETTINGS_FILE as _SETTINGS_FILE, SCHEDULED_EMAILS_DB
 DATA_DIR = Path(_DATA_DIR)
@@ -669,27 +634,9 @@ def _ensure_sender_signatures_table(conn):
         _lg.getLogger(__name__).warning(f"sender_signatures owner-migration skipped: {_mig_e}")
 
 
-def attachment_extract_dir(folder: str, uid: str, *, owner: str, account_id: str | None) -> Path:
-    """Containment-safe extraction directory for one message's attachments.
-
-    IMAP UIDs are small per-mailbox counters, so `folder_uid` alone put every
-    user's and every account's "INBOX 42" in one directory, where extractions
-    overwrote each other by filename (a path handed to one user's agent could
-    then hold another user's attachment). See src.mail_attachment_paths: the
-    directory is keyed by (owner, account, folder, uid) and contained in
-    ATTACHMENTS_DIR whatever `folder`/`uid` hold."""
-    from src.mail_attachment_paths import attachment_scope_dir
-
-    try:
-        return attachment_scope_dir(ATTACHMENTS_DIR, folder, uid, owner=owner, account_id=account_id)
-    except ValueError:
-        raise HTTPException(400, "Invalid attachment location")
-
-
 def _init_scheduled_db():
     import sqlite3
     conn = sqlite3.connect(SCHEDULED_DB)
-    _mail.prepare_outbox(conn)
     # Email summary cache. SECURITY: Message-IDs are global, so AI-derived
     # cache rows must be owner-scoped just like email_tags.
     _ensure_owner_scoped_email_cache_table(conn, "email_summaries", """
@@ -845,7 +792,6 @@ def _init_scheduled_db():
             PRIMARY KEY (owner, account_key, folder, message_key)
         )
     """)
-    _mail.prepare_saved_mail(conn)
     # Boundary cache — LLM-detected sig/quote start positions in the body.
     # Stored as char offsets (-1 = no boundary found). Once cached, the
     # client uses these to fold without ever re-calling the LLM.
@@ -887,99 +833,6 @@ def _load_settings():
 def _save_settings(settings):
     from core.optional_json import write_optional_json
     write_optional_json(SETTINGS_FILE, settings, store="settings", indent=2)
-
-
-def _get_email_config(account_id: str | None = None, owner: str = "") -> dict:
-    """Connection settings of the named account, or else ``owner``'s default.
-    See ``config_for`` in src/mail/server/accounts.py."""
-    try:
-        return _mail.account_config(owner, account_id, settings=_load_settings)
-    except ExecutionError as exc:
-        raise EmailNotConfiguredError(exc.message) from exc
-
-
-def _list_email_accounts() -> list[dict]:
-    """Connection settings of every enabled account, for the background loops
-    that go through all of them."""
-    try:
-        rows = _mail.account_rows()
-    except Exception:
-        logger.debug("Email account lookup failed")
-        return [_get_email_config()] if _auth_disabled() else []
-    return [_mail.account_row_config(row) for row in rows
-            if str(row["owner"] or "").strip() or _auth_disabled()]
-
-
-# ── IMAP helpers ──
-
-_IMAP_TIMEOUT_SECONDS = imap_timeout_seconds()
-
-
-_open_imap_connection = _mail.dial_imap
-
-def _imap_connect(account_id: str | None = None, owner: str = "",
-                  timeout: int = _IMAP_TIMEOUT_SECONDS):
-    cfg = _get_email_config(account_id, owner=owner)
-    if not cfg.get("imap_host"):
-        # A send-only account: callers treat it as an empty mailbox.
-        raise EmailNotConfiguredError(
-            f"IMAP is not configured for account {cfg.get('account_name') or 'default'!r}"
-        )
-    try:
-        return _mail.open_imap(cfg, timeout, dial=_open_imap_connection, token=_get_valid_google_token)
-    except ExecutionError as exc:
-        raise RuntimeError(exc.message) from exc
-
-
-@contextmanager
-def _imap(account_id: str | None = None, owner: str = ""):
-    """A logged-in src.email_imap.ImapSession for a `with` block. It is one
-    that an earlier request left open when there is one, and is left open for
-    the next."""
-    with _mail.lease_session(account_id, owner, lambda: _imap_session(account_id, owner=owner)) as session:
-        yield session
-
-
-def _decode_header(raw):
-    if not raw:
-        return ""
-    try:
-        # make_header concatenates per RFC 2047: no spurious space between an
-        # encoded-word and adjacent plain text (plain runs keep their own
-        # whitespace), and the whitespace between two adjacent encoded-words is
-        # dropped. The old " ".join produced "Re:  Jose"-style double spaces on
-        # every non-ASCII subject or sender.
-        return str(email.header.make_header(email.header.decode_header(raw)))
-    except Exception:
-        # Malformed header or unknown/invalid MIME charset (e.g. a spam header
-        # like =?x-unknown-charset?B?...?=) makes make_header raise LookupError;
-        # fall back to a lossy per-part decode. errors="replace" only covers
-        # byte-decode errors, not codec lookup, hence the explicit utf-8 retry.
-        decoded = []
-        for data, charset in email.header.decode_header(raw):
-            if isinstance(data, bytes):
-                try:
-                    decoded.append(data.decode(charset or "utf-8", errors="replace"))
-                except (LookupError, ValueError):
-                    decoded.append(data.decode("utf-8", errors="replace"))
-            else:
-                decoded.append(data)
-        return "".join(decoded)
-
-
-def _detect_sent_folder(conn):
-    return _mail.match_folder(_mail.folder_listing(conn), "", "sent") or "Sent"
-
-
-def _detect_spam_folder(conn):
-    """The server's Junk/Spam folder name, if any."""
-    return _mail.match_folder(_mail.folder_listing(conn), "", "junk")
-
-
-def _imap_session(account_id: str | None = None, owner: str = "",
-                  timeout: int = _IMAP_TIMEOUT_SECONDS) -> "_email_imap.ImapSession":
-    """A logged-in src.email_imap.ImapSession (IMAPClient) for the account."""
-    return _mail.as_session(_imap_connect(account_id, owner=owner, timeout=timeout), timeout)
 
 
 def _extract_attachment_text(msg, max_chars: int = _ATTACHMENT_TEXT_MAX_CHARS) -> str:
@@ -1050,19 +903,22 @@ def _extract_attachment_text(msg, max_chars: int = _ATTACHMENT_TEXT_MAX_CHARS) -
     return "\n\n---\n\n".join(out_parts)
 
 
-def _list_attachments_from_msg(msg):
-    """Return a list of attachment metadata from an email message.
+async def read_originals(caller: Caller, uids, folder: str, account_id: str | None) -> dict:
+    """``{UID: parsed message}`` of whole messages. One that could not be had
+    is left out."""
+    files = await _mail.save_originals(caller, [str(uid) for uid in uids], folder, account_id)
 
-    Indexes follow ``src.email_mime.attachment_parts``, the contract the
-    download routes and the frontend address attachments by."""
-    return _mime_list_attachments(msg)
+    def take() -> dict:
+        try:
+            return {item.uid: email_mod.message_from_bytes(Path(item.path).read_bytes()) for item in files}
+        finally:
+            for item in files:
+                Path(item.path).unlink(missing_ok=True)
+
+    return await asyncio.to_thread(take)
 
 
-def _extract_text(msg):
-    return _mime_extract_text(msg)
-
-
-def _fetch_sender_thread_context(sender_addr: str,
+async def _fetch_sender_thread_context(sender_addr: str,
                                  exclude_uid: str = "",
                                  exclude_folder: str = "INBOX",
                                  limit: int = _CONTEXT_EMAIL_LIMIT,
@@ -1080,7 +936,7 @@ def _fetch_sender_thread_context(sender_addr: str,
     Used by the AI reply path so a follow-up like "regarding question 3 of the
     document you sent" can actually quote that document instead of pretending.
 
-    ``thread_members`` are (folder, IMAP UID) pairs of the conversation from
+    ``thread_members`` are (folder, UID) pairs of the conversation from
     the thread index, newest first. They are read first, so the user's own
     replies in Sent are included; the sender history fills what is left.
     """
@@ -1094,103 +950,56 @@ def _fetch_sender_thread_context(sender_addr: str,
     if exclude_uid:
         seen_uids.add((exclude_folder or "INBOX", str(exclude_uid)))
 
-    def _add_block(folder: str, uid: str, raw_bytes: bytes) -> None:
-        try:
-            msg = email_mod.message_from_bytes(raw_bytes)
-            mid = (msg.get("Message-ID") or "").strip()
-            if mid and mid in seen_mids:
-                return
-            subj = _decode_header(msg.get("Subject", "(no subject)"))
-            date_hdr = msg.get("Date", "")
-            body_text = (_extract_text(msg) or "").strip()
-            body_text = re.sub(r"\n{3,}", "\n\n", body_text)
-            if len(body_text) > max_chars_per_email:
-                body_text = body_text[:max_chars_per_email].rstrip() + "…"
-            atts_text = _extract_attachment_text(msg, max_chars=max_attachment_chars)
-        except Exception as e:
-            logger.debug(f"sender-thread-context parse fail uid={uid}: {e}")
+    def _add_block(folder: str, uid: str, msg) -> None:
+        mid = (msg.get("Message-ID") or "").strip()
+        if mid and mid in seen_mids:
             return
+        subj = _decode_header(msg.get("Subject", "(no subject)"))
+        date_hdr = msg.get("Date", "")
+        body_text = re.sub(r"\n{3,}", "\n\n", (_extract_text(msg) or "").strip())
+        if len(body_text) > max_chars_per_email:
+            body_text = body_text[:max_chars_per_email].rstrip() + "…"
+        atts_text = _extract_attachment_text(msg, max_chars=max_attachment_chars)
         if not body_text and not atts_text:
             return
         if mid:
             seen_mids.add(mid)
-        lines = [f"— {folder} · {date_hdr} · Subject: {subj}"]
-        if body_text:
-            lines.append(body_text)
-        if atts_text:
-            lines.append(atts_text)
-        blocks.append("\n".join(lines))
+        blocks.append("\n".join(filter(None, [f"— {folder} · {date_hdr} · Subject: {subj}", body_text, atts_text])))
 
-    conn = None
-    try:
-        conn = _imap_session(account_id, owner=owner)
-        selected = None
-        for folder, uid in thread_members or []:
+    caller = app_caller(owner)
+
+    async def _add(folder: str, uids: list[str]) -> None:
+        """Read the messages that were not read yet, until there are enough."""
+        for uid in uids:
             if len(blocks) >= limit:
-                break
-            uid = str(uid)
+                return
             if (folder, uid) in seen_uids:
                 continue
             seen_uids.add((folder, uid))
             try:
-                if folder != selected:
-                    if conn.try_select(folder, readonly=True) is None:
-                        selected = None
-                        continue
-                    selected = folder
-                raw_bytes = conn.fetch_message(uid)
+                for msg in (await read_originals(caller, [uid], folder, account_id)).values():
+                    await asyncio.to_thread(_add_block, folder, uid, msg)
             except Exception as e:
-                logger.debug(f"thread-context fetch fail {folder} uid={uid}: {e}")
-                continue
-            if raw_bytes:
-                _add_block(folder, uid, raw_bytes)
-        for folder in (["INBOX", "Sent", "Archive", "Drafts"] if sender_addr else []):
-            if len(blocks) >= limit:
-                break
-            try:
-                if conn.try_select(folder, readonly=True) is None:
-                    continue
-            except Exception:
-                continue
-            try:
-                uids = conn.try_search(["FROM", sender_addr])
-                if not uids:
-                    continue
-                # Most recent first.
-                uids = list(reversed(uids))
-            except Exception:
-                continue
+                logger.debug(f"thread-context read failed {folder} uid={uid}: {e}")
 
-            for raw_uid in uids:
-                if len(blocks) >= limit:
-                    break
-                uid = str(raw_uid)
-                key = (folder, uid)
-                if key in seen_uids:
-                    continue
-                seen_uids.add(key)
-
-                try:
-                    raw_bytes = conn.fetch_message(raw_uid)
-                    if not raw_bytes:
-                        continue
-                except Exception as e:
-                    logger.debug(f"sender-thread-context fetch fail uid={uid}: {e}")
-                    continue
-                _add_block(folder, uid, raw_bytes)
-    except Exception as e:
-        logger.warning(f"sender-thread-context: imap failed: {e}")
-    finally:
-        if conn:
-            try: conn.logout()
-            except Exception: pass
-
-    if not blocks:
-        return ""
+    for folder, uid in thread_members or []:
+        await _add(folder, [str(uid)])
+    for folder in (["INBOX", "Sent", "Archive", "Drafts"] if sender_addr else []):
+        if len(blocks) >= limit:
+            break
+        try:
+            # More than needed: some may have been read, or have no text.
+            found = await _mail.list_messages(
+                caller, ListRequest(folder, sender=sender_addr, limit=limit * _CONTEXT_SPARE), account_id, PROVIDER_ONLY)
+        except Exception as e:
+            level = logging.DEBUG if getattr(e, "detail", "") == FOLDER_MISSING else logging.WARNING
+            logger.log(level, "sender-thread-context: %s was not searched: %s", folder, e)
+            continue
+        await _add(found.folder or folder, [message.uid for message in found.messages])
     return "\n\n=====\n\n".join(blocks)
 
 
-def _pre_retrieve_context(
+async def _pre_retrieve_context(
     body: str,
     sender: str,
     account_id: str | None = None,
@@ -1216,6 +1025,7 @@ def _pre_retrieve_context(
                  "from", "subject", "re", "fwd", "yours", "my", "our", "your"}
     context_snippets = []
     terms_list = []
+    caller = app_caller(owner)
     try:
         # ── Known-sender check: only retrieve context for senders we already
         # have a relationship with. New / cold senders get an empty context.
@@ -1233,7 +1043,7 @@ def _pre_retrieve_context(
         if contacts_allowed:
             try:
                 from routes.contacts_routes import _fetch_contacts
-                for c in _fetch_contacts() or []:
+                for c in await asyncio.to_thread(_fetch_contacts) or []:
                     # Contacts are normalized to plural `emails` lists, but
                     # keep the legacy singular key fallback for older data.
                     contact_emails = []
@@ -1249,18 +1059,11 @@ def _pre_retrieve_context(
             except Exception:
                 pass
         if not is_known and sender_addr:
-            _ck = None
             try:
-                _ck = _imap_session(account_id, owner=owner)
-                _ck.select("INBOX", readonly=True)
-                if _ck.try_search(["FROM", sender_addr]):
-                    is_known = True
-            except Exception:
+                is_known = bool((await _mail.list_messages(
+                    caller, ListRequest("INBOX", sender=sender_addr, limit=1), account_id, PROVIDER_ONLY)).total)
+            except ExecutionError:
                 pass
-            finally:
-                if _ck:
-                    try: _ck.logout()
-                    except Exception: pass
         if not is_known:
             logger.info(f"Pre-retrieval skipped — unknown sender {sender_addr}")
             return [], []
@@ -1291,58 +1094,30 @@ def _pre_retrieve_context(
         if not terms_list:
             return context_snippets, terms_list
 
-        ctx_conn = None
-        try:
-            ctx_conn = _imap_session(account_id, owner=owner)
-            for folder in ["INBOX", "Sent", "Archive", "Drafts"]:
+        for term in terms_list:
+            for folder in ("INBOX", "Sent", "Archive", "Drafts"):
                 try:
-                    if ctx_conn.try_select(folder, readonly=True) is None:
-                        continue
-                except Exception:
-                    continue
-                for term in terms_list:
-                    try:
-                        safe_term = term.replace('"', '').replace('\\', '')
-                        # A non-ASCII term goes as a UTF-8 literal after
-                        # CHARSET (src/email_imap_search.py).
-                        all_hits = ctx_conn.search_terms(
-                            [safe_term], keys=["TEXT"],
-                            ascii_criteria=lambda ts: f'TEXT "{ts[0]}"',
-                        )
-                        if not all_hits:
-                            continue
-                        hit_uids = all_hits[-2:]
-                        logger.info(f"  [{folder}] term={term!r} hits={len(all_hits)}")
-                        for huid in hit_uids:
-                            try:
-                                raw = ctx_conn.fetch_message(huid)
-                                if not raw:
-                                    continue
-                                hmsg = email_mod.message_from_bytes(raw)
-                                hsubj = _decode_header(hmsg.get("Subject", ""))
-                                hfrom = _decode_header(hmsg.get("From", ""))
-                                hdate = hmsg.get("Date", "")
-                                hbody = _extract_text(hmsg)[:email_input_chars(
-                                    _CONTEXT_SNIPPET_MAX_CHARS, context_tokens,
-                                )]
-                                context_snippets.append(
-                                    f"[{folder} match for \"{term}\"]\nFrom: {hfrom}\nDate: {hdate}\nSubject: {hsubj}\n{hbody}"
-                                )
-                            except Exception:
-                                continue
-                    except Exception as _e:
+                    hits = await _mail.search_messages(
+                        caller, SearchRequest(f'"{term}"', (folder,), limit=_CONTEXT_HITS_PER_FOLDER), account_id,
+                        PROVIDER_ONLY)
+                    found = await read_originals(caller, [hit.uid for hit in hits.messages], hits.folder or folder, account_id)
+                except ExecutionError as _e:
+                    if _e.detail != FOLDER_MISSING:
                         logger.warning(f"  search {folder} {term!r} failed: {_e}")
+                    continue
+                for hit in hits.messages:
+                    if hit.uid not in found:
                         continue
-        except Exception as _e:
-            logger.warning(f"IMAP context search failed: {_e}")
-        finally:
-            if ctx_conn:
-                try: ctx_conn.logout()
-                except Exception: pass
+                    hmsg = found[hit.uid]
+                    hbody = _extract_text(hmsg)[:email_input_chars(_CONTEXT_SNIPPET_MAX_CHARS, context_tokens)]
+                    context_snippets.append(
+                        f"[{folder} match for \"{term}\"]\nFrom: {_decode_header(hmsg.get('From', ''))}\n"
+                        f"Date: {hmsg.get('Date', '')}\nSubject: {hit.subject}\n{hbody}"
+                    )
 
         try:
             from routes.contacts_routes import _fetch_contacts
-            all_contacts = _fetch_contacts() if contacts_allowed else []
+            all_contacts = await asyncio.to_thread(_fetch_contacts) if contacts_allowed else []
             for term in terms_list:
                 t_lower = term.lower()
                 matches = [c for c in all_contacts

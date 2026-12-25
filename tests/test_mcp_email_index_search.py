@@ -1,4 +1,3 @@
-import mcp_servers.email_server as es
 from tests.helpers.fake_imap_server import FakeImapServer, search_commands
 from tests.helpers.mail_accounts import ALICE, account_row, agent_tool, install, listed, save_rows
 
@@ -24,24 +23,3 @@ def test_the_mail_server_is_asked_even_when_nothing_is_saved(monkeypatch, tmp_pa
         server.add_message("INBOX", b"Subject: unrelated\r\n\r\nnothing here\r\n")
         assert agent_tool("search_emails", query="missing", folders=["INBOX"]) == 'No emails matched "missing".'
         assert search_commands(server)
-
-
-def test_fixture_account_selector_accepts_display_label_with_email(monkeypatch):
-    row = {
-        "account": "Research Mail",
-        "account_email": "alex.research@rowan.studio",
-        "account_id": "research-mail",
-    }
-
-    assert es._fixture_row_matches_account(row, "Research Mail (alex.research@rowan.studio)")
-
-
-def test_fixture_account_selector_accepts_primary_and_default_aliases():
-    row = {
-        "account": "Primary Inbox",
-        "account_email": "alex@example.com",
-        "account_id": "primary-inbox",
-    }
-
-    assert es._fixture_row_matches_account(row, "primary")
-    assert es._fixture_row_matches_account(row, "default")

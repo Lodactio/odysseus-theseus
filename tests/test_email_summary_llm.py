@@ -9,7 +9,8 @@ from pathlib import Path
 
 import pytest
 
-from tests.helpers.fake_imap_server import FakeImapServer, session_factory
+from tests.helpers.fake_imap_server import FakeImapServer
+from tests.helpers.mail_accounts import serve
 
 
 _TMP_DATA = Path(tempfile.mkdtemp(prefix="odysseus-email-summary-"))
@@ -421,9 +422,7 @@ async def test_scheduled_email_summary_uses_shared_helper_and_caches(imap_server
         return "- Scheduled summary"
 
     monkeypatch.setattr(email_pollers, "_load_settings", lambda: {"email_auto_summarize": True})
-    monkeypatch.setattr(email_pollers, "_owner_for_email_account", lambda _account_id: "alice")
-    monkeypatch.setattr(email_pollers, "_imap_session", session_factory(imap_server))
-    monkeypatch.setattr(email_pollers, "_get_email_config", lambda account_id=None, owner="": {"from_address": "alice@example.com"})
+    serve(monkeypatch, imap_server, db_path)
     monkeypatch.setattr(email_pollers, "resolve_task_candidates", fake_resolve_task_candidates)
     monkeypatch.setattr(email_pollers, "_generate_scheduled_email_summary", fake_generate_email_summary)
 
@@ -436,7 +435,7 @@ async def test_scheduled_email_summary_uses_shared_helper_and_caches(imap_server
     assert helper_calls["headers"]["Authorization"] == "Bearer test"
     assert helper_calls["headers"]["Content-Type"] == "application/json"
     assert helper_calls["owner"] == "alice"
-    assert imap_server.commands.count(b"LOGOUT") == 1
+    assert imap_server.connections == 1
 
     conn = sqlite3.connect(db_path)
     try:

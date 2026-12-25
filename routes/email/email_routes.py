@@ -25,14 +25,12 @@ import html
 import io
 import tempfile
 import zipfile
-from urllib.parse import parse_qs, quote, unquote, urlparse
+from urllib.parse import quote
 import nh3
 import logging
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from email.message import EmailMessage
-from email import policy as email_policy
 
 from fastapi import APIRouter, Query, UploadFile, File, HTTPException, Depends, Request, Response
 from fastapi.responses import FileResponse, StreamingResponse
@@ -43,42 +41,36 @@ from src import shutdown as _shutdown
 from src.llm_core import llm_call_async
 from src.email_action_prompts import style_messages, translation_messages
 from src.email_reply_stream import email_reply_temperature
-from src.email_mime import write_attachment
-from src.fixture_email import one_writer as _one_fixture_writer
 from src.execution.caller import Caller
 from src.execution.errors import ErrorCode, ExecutionError
 from src.mail import interface as mail
 from src.mail import contract
 from src.mail.contract import ACCOUNT_NOT_FOUND, app_caller
 from src.mail.contract import coerce_port as _coerce_port  # noqa: F401 - the name tests know
-from src.mail.interface import on_mail_thread
 from src.email_limits import (
     SUMMARY_TIMEOUT_SECONDS, style_max_tokens,
     UNSUBSCRIBE_DEFAULT_LIMIT as _UNSUBSCRIBE_DEFAULT_LIMIT,
-    UNSUBSCRIBE_MAX_LIMIT as _UNSUBSCRIBE_MAX_LIMIT,
     UNSUBSCRIBE_MAX_SCAN as _UNSUBSCRIBE_MAX_SCAN,
 )
 from src.mail_attachment_paths import compose_upload_path
 from src.upload_limits import read_upload_limited, EMAIL_COMPOSE_UPLOAD_MAX_BYTES
 
 from .email_helpers import (
-    _strip_think, _extract_reply, require_owner, require_user,
-    require_email_browser_session, require_email_browser_session_owner,
+    _strip_think, _extract_reply, require_email_browser_session, require_email_browser_session_owner,
     require_email_read, require_email_draft, require_email_send,
     _assert_owns_account,
-    _load_settings, _save_settings, _get_email_config,
+    _load_settings, _save_settings,
     mail_caller, mail_http_error,
-    _imap, _decode_header, _detect_sent_folder,
-    _extract_attachment_text, _list_attachments_from_msg, _extract_text,
+    _decode_header, _extract_attachment_text, _list_attachments_from_msg, _extract_text,
     _fetch_sender_thread_context, _pre_retrieve_context,
     _build_email_reply_messages,
     email_summary_max_tokens, email_reply_max_tokens, email_context_tokens, email_input_chars,
     _CONTEXT_MAX_CHARS_PER_EMAIL, _CONTEXT_MAX_ATTACHMENT_CHARS,
     _email_summary_failure_log_detail,
     _generate_email_summary, EMAIL_SUMMARY_ERROR_CODE, EMAIL_SUMMARY_ERROR_MESSAGE,
-    SendEmailRequest, ExtractStyleRequest,
+    SendEmailRequest, ExtractStyleRequest, _STYLE_SAMPLE_COUNT,
     COMPOSE_UPLOADS_DIR, SCHEDULED_DB,
-    attachment_extract_dir, _email_cache_owner_clause, email_translation_body_hash,
+    _email_cache_owner_clause, email_translation_body_hash,
 )
 from .email_pollers import _start_poller
 
@@ -89,8 +81,6 @@ EMAIL_READ_ATTACHMENT_VERSION = 2
 
 _MAX_EVENTS_LOGGED = 50
 _MAX_EVENTS_PROCESSED = 5
-# A sender needs at least this score (and an unsubscribe header) to be listed.
-_UNSUBSCRIBE_SCORE_THRESHOLD = 45
 # Email index listing and search: default and maximum page sizes.
 _DEFAULT_PAGE_LIMIT = 50
 _MAX_PAGE_LIMIT = 200
@@ -98,10 +88,6 @@ _MAX_PAGE_LIMIT = 200
 _FOLDER_CACHE_MAX = 32
 _FOLDER_CACHE_KEEP = 16
 _SLOW_LIST_LOG_MS = 1500
-# Unsubscribe scan (same values as mcp_servers/email_server.py, which runs
-# as a separate process).
-_UNSUBSCRIBE_FETCH_BATCH = 100
-_UNSUBSCRIBE_UID_BATCH = 200
 _CONTACTS_PAGE_SIZE = 20
 _MIN_SEARCH_CHARS = 2
 _SLOW_READ_LOG_SECONDS = 2.0
@@ -119,6 +105,8 @@ _LIST_FOLDERS_TIMEOUT_SECONDS = 8.0
 # Writing-style extraction: minimum body length, minimum samples.
 _STYLE_MIN_BODY_CHARS = 20
 _STYLE_MIN_SAMPLES = 3
+# Of each sent message: bytes fetched, and characters shown to the model.
+_STYLE_SAMPLE_BYTES, _STYLE_SAMPLE_CHARS = 16 * 1024, 1000
 # Attachment text at a 128,000-token window; scales with the summary model's
 # window (src/context_share.py).
 _ATTACHMENT_TEXT_MAX_CHARS = 6000
@@ -304,29 +292,10 @@ def _email_tag_owner_aliases(account_id: str | None, owner: str = "") -> list[st
         return [owner]
     aliases = [""]
     try:
-        from core.database import SessionLocal as _SL, EmailAccount as _EA
-        db = _SL()
-        try:
-            resolved_account_id = account_id
-            if not resolved_account_id:
-                try:
-                    cfg = _get_email_config(None, owner=owner)
-                    resolved_account_id = cfg.get("account_id") or None
-                    aliases.extend([
-                        cfg.get("imap_user") or "",
-                        cfg.get("smtp_user") or "",
-                        cfg.get("from_address") or "",
-                    ])
-                except Exception as _e:
-                    logger.warning("Failed to resolve email account alias", exc_info=_e)
-                    resolved_account_id = None
-            row = db.get(_EA, resolved_account_id) if resolved_account_id else None
-            if row:
-                aliases.extend([row.owner or "", row.imap_user or "", row.from_address or ""])
-        finally:
-            db.close()
+        saved = mail.account_settings(app_caller(owner), account_id)
+        aliases += [saved.get(field) or "" for field in ("owner", "imap_user", "smtp_user", "from_address")]
     except Exception as _e:
-        logger.warning("Failed to load email aliases", exc_info=_e)
+        logger.warning("Failed to resolve email account alias", exc_info=_e)
     out = []
     for a in aliases:
         a = (a or "").strip()
@@ -487,184 +456,6 @@ def _record_email_received_events(owner: str, account_id: str | None, folder: st
         logger.debug("email_received event detection skipped", exc_info=True)
 
 
-async def _on_mail_thread(owner: str, account_id: str | None, work, /, *args, **kwargs):
-    """Run blocking mail work for one account of ``owner``."""
-    return await mail.run_for_mailbox(app_caller(owner), account_id, work, *args, **kwargs)
-
-
-def _search_uids(conn, criteria) -> list[str] | None:
-    """``UID SEARCH`` on an ImapSession; UIDs as text in server order, or
-    None when the server refuses the search."""
-    found = conn.try_search(criteria)
-    return None if found is None else [str(uid) for uid in found]
-
-
-def _fetch_uids(conn, uids, items) -> dict[str, dict] | None:
-    """``UID FETCH`` on an ImapSession: ``{uid_text: {item: value}}`` in the
-    server's response order, or None when the server refuses the fetch."""
-    found = conn.try_fetch(uids, list(items))
-    return None if found is None else {str(uid): data for uid, data in found.items()}
-
-
-def _fetch_item(data: dict | None, *keys: bytes):
-    """The first of ``keys`` present in one message's fetch data."""
-    for key in keys:
-        if data and key in data:
-            return data[key]
-    return None
-
-
-def _imap_search_quote(value: str) -> str:
-    return '"' + str(value or "").replace("\\", "\\\\").replace('"', '\\"') + '"'
-
-
-def _parse_list_unsubscribe_header(value: str | None) -> list[dict]:
-    """Parse RFC List-Unsubscribe entries into safe reviewable actions.
-
-    We return mailto/http entries but only the mailto kind is executable by the
-    first-pass Odysseus flow. HTTP unsubscribe links are useful evidence but
-    often contain tracking tokens and should be opened manually unless/until we
-    add a browser-confirmed flow.
-    """
-    raw = str(value or "").strip()
-    if not raw:
-        return []
-    pieces = re.findall(r"<([^>]+)>", raw)
-    if not pieces:
-        pieces = [p.strip() for p in raw.split(",") if p.strip()]
-    out: list[dict] = []
-    seen = set()
-    for piece in pieces:
-        target = piece.strip().strip("<>").strip()
-        if not target:
-            continue
-        parsed = urlparse(target)
-        scheme = parsed.scheme.lower()
-        key = target.lower()
-        if key in seen:
-            continue
-        seen.add(key)
-        if scheme == "mailto":
-            addr = unquote(parsed.path or "").strip()
-            if not addr or "\r" in addr or "\n" in addr:
-                continue
-            query = parse_qs(parsed.query or "", keep_blank_values=True)
-            subject = unquote((query.get("subject") or ["unsubscribe"])[0] or "unsubscribe")
-            body = unquote((query.get("body") or ["unsubscribe"])[0] or "unsubscribe")
-            subject = re.sub(r"[\r\n]+", " ", subject).strip() or "unsubscribe"
-            body = re.sub(r"[\r\n]+", "\n", body).strip() or "unsubscribe"
-            out.append({
-                "kind": "mailto",
-                "target": addr,
-                "subject": subject[:200],
-                "body": body[:1000],
-                "executable": True,
-            })
-        elif scheme in {"http", "https"}:
-            out.append({
-                "kind": "url",
-                "target": target,
-                "executable": False,
-            })
-    return out
-
-
-def _email_unsubscribe_candidate_from_msg(msg, uid: str, folder: str, *, spam_cached: dict | None = None) -> dict | None:
-    sender = _decode_header(msg.get("From", ""))
-    sender_name, sender_addr = email.utils.parseaddr(sender)
-    subject = _decode_header(msg.get("Subject", "(no subject)"))
-    list_id = _decode_header(msg.get("List-Id", ""))
-    precedence = (msg.get("Precedence") or "").strip().lower()
-    auto_submitted = (msg.get("Auto-Submitted") or "").strip().lower()
-    methods = _parse_list_unsubscribe_header(msg.get("List-Unsubscribe"))
-    has_unsub = bool(methods)
-    reasons: list[str] = []
-    score = 0
-    if has_unsub:
-        score += 45
-        reasons.append("has unsubscribe header")
-    if list_id:
-        score += 20
-        reasons.append("mailing-list header")
-    if precedence in {"bulk", "junk", "list"}:
-        score += 20
-        reasons.append(f"precedence={precedence}")
-    if auto_submitted and auto_submitted != "no":
-        score += 10
-        reasons.append(f"auto-submitted={auto_submitted}")
-    if spam_cached and spam_cached.get("spam"):
-        score += 35
-        if spam_cached.get("reason"):
-            reasons.append(str(spam_cached.get("reason")))
-        else:
-            reasons.append("previously classified as spam")
-    subj_l = (subject or "").lower()
-    if re.search(r"\b(unsubscribe|newsletter|sale|discount|offer|promo|limited time)\b", subj_l):
-        score += 10
-        reasons.append("promotional subject")
-    executable = [m for m in methods if m.get("executable")]
-    if score < _UNSUBSCRIBE_SCORE_THRESHOLD or not has_unsub:
-        return None
-    return {
-        "uid": str(uid),
-        "folder": folder,
-        "message_id": (msg.get("Message-ID") or "").strip(),
-        "subject": subject,
-        "from_name": sender_name or sender_addr,
-        "from_address": sender_addr,
-        "list_id": list_id,
-        "score": min(score, 100),
-        "reasons": reasons[:5],
-        "methods": methods,
-        "can_execute": bool(executable),
-        "recommended_method": executable[0] if executable else (methods[0] if methods else None),
-        "spam_reason": (spam_cached or {}).get("reason") or "",
-    }
-
-
-def _unsubscribe_candidate_dedupe_key(candidate: dict) -> tuple[str, str, str]:
-    list_id = str(candidate.get("list_id") or "").strip().lower()
-    method = candidate.get("recommended_method") or {}
-    method_kind = str(method.get("kind") or "").strip().lower()
-    method_target = str(method.get("target") or "").strip().lower()
-    sender = str(candidate.get("from_address") or "").strip().lower()
-    # A sender address is the actionable identity here. Newsletter links are
-    # often tokenized per message, so list/url keys would show the same sender
-    # repeatedly and cause repeated unsubscribe attempts.
-    if sender:
-        return ("sender", sender, "")
-    if list_id:
-        return ("list", list_id, method_target)
-    if method_target:
-        return ("method", method_kind, method_target)
-    return ("sender", "", str(candidate.get("subject") or "").strip().lower())
-
-
-def _dedupe_unsubscribe_candidates(candidates: list[dict]) -> list[dict]:
-    deduped: dict[tuple[str, str, str], dict] = {}
-    for candidate in candidates or []:
-        key = _unsubscribe_candidate_dedupe_key(candidate)
-        existing = deduped.get(key)
-        if not existing:
-            copy = dict(candidate)
-            copy["duplicate_count"] = 1
-            copy["duplicate_uids"] = [str(candidate.get("uid") or "")]
-            deduped[key] = copy
-            continue
-        existing["duplicate_count"] = int(existing.get("duplicate_count") or 1) + 1
-        uid = str(candidate.get("uid") or "")
-        if uid:
-            existing.setdefault("duplicate_uids", []).append(uid)
-        if int(candidate.get("score") or 0) > int(existing.get("score") or 0):
-            keep_count = existing.get("duplicate_count")
-            keep_uids = existing.get("duplicate_uids")
-            replacement = dict(candidate)
-            replacement["duplicate_count"] = keep_count
-            replacement["duplicate_uids"] = keep_uids
-            deduped[key] = replacement
-    return list(deduped.values())
-
-
 def _message_row(message: contract.Message) -> dict:
     """A message as the list, search and conversation routes answer it."""
     return {
@@ -719,6 +510,10 @@ def _parsed_tags(raw) -> list:
 def _tagged_messages(owner: str, account_id: str | None, folder: str, tag: str) -> tuple[contract.MessageRef, ...]:
     """The messages the AI gave this tag, or judged to be spam for ``spam``.
     SECURITY: only rows of this owner and account count."""
+    labels = mail.test_labels(app_caller(owner))
+    if labels:
+        return tuple(contract.MessageRef(uid) for uid, label in labels.items() if (
+            label.is_spam if tag == "spam" else tag in _sanitize_visible_email_tags(list(label.tags))))
     owner_clause, owner_params = _email_tag_owner_clause(account_id, owner)
     account_clause, account_params = _email_tag_account_clause(account_id)
     conn = _sql3.connect(SCHEDULED_DB)
@@ -741,11 +536,14 @@ def _tagged_messages(owner: str, account_id: str | None, folder: str, tag: str) 
 def _add_ai_data(owner: str, account_id: str | None, folder: str, emails: list[dict]) -> None:
     """Add what the AI saved about these messages: tags, the spam verdict,
     linked calendar events and summaries. The mail server knows none of it."""
+    labels = mail.test_labels(app_caller(owner)) if emails else {}
     for e in emails:
-        e["tags"], e["is_spam_verdict"] = [], False
+        label = labels.get(e["uid"], contract.StandInLabels())
+        e["tags"] = _sanitize_visible_email_tags(list(label.tags), is_answered=e["is_answered"])
+        e["is_spam_verdict"] = label.is_spam
     uids = [e["uid"] for e in emails]
     ids = [e["message_id"] for e in emails if e["message_id"]]
-    if not emails:
+    if not emails or labels:
         return
     owner_clause, owner_params = _email_tag_owner_clause(account_id, owner)
     account_clause, account_params = _email_tag_account_clause(account_id)
@@ -1136,341 +934,6 @@ def setup_email_routes():
             for k in list(_FOLDER_CACHE.keys())[:-_FOLDER_CACHE_KEEP]:
                 _FOLDER_CACHE.pop(k, None)
 
-    def _fixture_email_file() -> Path:
-        return Path(DATA_DIR) / "fixture_email_messages.json"
-
-    def _fixture_email_enabled() -> bool:
-        return os.environ.get("ODYSSEUS_EMAIL_FIXTURE") == "1" and _fixture_email_file().exists()
-
-    def _fixture_folder_key(folder: str | None) -> str:
-        value = str(folder or "INBOX").strip().lower()
-        if value in {"", "inbox"}:
-            return "inbox"
-        if value in {"archive", "archived", "[gmail]/all mail", "all mail"}:
-            return "archive"
-        if value == "all":
-            return "all"
-        if value in {"trash", "deleted", "bin"}:
-            return "trash"
-        return value
-
-    def _fixture_folder_matches(row_folder: str | None, requested: str | None) -> bool:
-        req = _fixture_folder_key(requested)
-        actual = _fixture_folder_key(row_folder or "INBOX")
-        if req == "all":
-            return actual != "trash"
-        return actual == req
-
-    def _fixture_attachment_meta(raw_attachments: list[dict]) -> list[dict]:
-        out = []
-        for idx, att in enumerate(raw_attachments):
-            if not isinstance(att, dict):
-                continue
-            filename = str(att.get("filename") or f"attachment-{idx}.txt")
-            content = str(att.get("content") or "")
-            content_type = str(att.get("content_type") or "application/octet-stream")
-            out.append({
-                "index": int(att.get("index", idx) or idx),
-                "filename": filename,
-                "content_type": content_type,
-                "size": len(content.encode("utf-8")),
-            })
-        return out
-
-    def _fixture_attachment_source(uid: str, index: int, owner: str, folder: str = "INBOX") -> tuple[dict, dict] | None:
-        if not _fixture_email_enabled():
-            return None
-        if not _fixture_owner_has_rows(owner):
-            return None
-        path = _fixture_email_file()
-        try:
-            payload = json.loads(path.read_text(encoding="utf-8"))
-        except Exception:
-            logger.debug("fixture email attachment load failed", exc_info=True)
-            return None
-        rows = payload.get("messages") if isinstance(payload, dict) else payload
-        for i, row in enumerate(rows if isinstance(rows, list) else [], start=1):
-            if not isinstance(row, dict):
-                continue
-            row_owner = str(row.get("owner") or "").strip()
-            if owner and row_owner and row_owner != owner:
-                continue
-            if str(row.get("uid") or i) != str(uid):
-                continue
-            if not _fixture_folder_matches(row.get("folder") or "INBOX", folder):
-                continue
-            attachments = row.get("attachments") if isinstance(row.get("attachments"), list) else []
-            for att_i, att in enumerate(attachments):
-                if int(att.get("index", att_i) or att_i) == int(index):
-                    return row, att
-        return None
-
-    def _fixture_email_rows(owner: str) -> list[dict]:
-        path = _fixture_email_file()
-        if not path.exists():
-            return []
-        try:
-            raw = json.loads(path.read_text(encoding="utf-8"))
-        except Exception:
-            logger.debug("fixture email load failed", exc_info=True)
-            return []
-        rows = raw.get("messages") if isinstance(raw, dict) else raw
-        out = []
-        for i, row in enumerate(rows if isinstance(rows, list) else [], start=1):
-            if not isinstance(row, dict):
-                continue
-            row_owner = str(row.get("owner") or "").strip()
-            if owner and row_owner and row_owner != owner:
-                continue
-            out.append(_fixture_email_record(row, i, owner))
-        out.sort(key=lambda e: e.get("date_epoch") or 0, reverse=True)
-        return out
-
-    def _fixture_owner_has_rows(owner: str) -> bool:
-        owner = str(owner or "").strip()
-        if not owner:
-            return True
-        path = _fixture_email_file()
-        if not path.exists():
-            return False
-        try:
-            raw = json.loads(path.read_text(encoding="utf-8"))
-        except Exception:
-            logger.debug("fixture email owner probe failed", exc_info=True)
-            return False
-        rows = raw.get("messages") if isinstance(raw, dict) else raw
-        return any(
-            isinstance(row, dict) and str(row.get("owner") or "").strip() == owner
-            for row in (rows if isinstance(rows, list) else [])
-        )
-
-    def _fixture_email_record(row: dict, uid_num: int, owner: str) -> dict:
-        sender = str(row.get("from") or "Inbox Sender <updates@primary-inbox.local>")
-        sender_name, sender_addr = email.utils.parseaddr(sender)
-        raw_date = str(row.get("date") or "")
-        parsed_date = None
-        if raw_date:
-            try:
-                parsed_date = datetime.fromisoformat(raw_date.replace("Z", "+00:00"))
-            except Exception:
-                try:
-                    parsed_date = email.utils.parsedate_to_datetime(raw_date)
-                except Exception:
-                    parsed_date = None
-        iso_date = parsed_date.isoformat() if parsed_date else raw_date
-        date_epoch = parsed_date.timestamp() if parsed_date else 0.0
-        subject = str(row.get("subject") or "(no subject)")
-        body = str(row.get("body") or "")
-        uid = str(row.get("uid") or uid_num)
-        owner_key = re.sub(r"[^A-Za-z0-9_.-]", "-", owner or "default")
-        message_id = str(row.get("message_id") or "").strip()
-        folder = str(row.get("folder") or "INBOX").strip() or "INBOX"
-        attachments = _fixture_attachment_meta(row.get("attachments") if isinstance(row.get("attachments"), list) else [])
-        is_answered = bool(row.get("done") or row.get("answered"))
-        is_flagged = bool(row.get("favorite") or row.get("flagged") or row.get("starred"))
-        flags = []
-        if row.get("read"):
-            flags.append("\\Seen")
-        if is_answered:
-            flags.append("\\Answered")
-        if is_flagged:
-            flags.append("\\Flagged")
-        tags = _sanitize_visible_email_tags(row.get("tags") or row.get("category_tags") or [], is_answered=is_answered)
-        spam_verdict = bool(row.get("spam") or row.get("is_spam_verdict") or row.get("spam_verdict"))
-        return {
-            "uid": uid,
-            "message_id": message_id or f"<inbox-{uid}-{owner_key}@mail.local>",
-            "subject": subject,
-            "from_name": sender_name or sender_addr or sender,
-            "from_address": sender_addr,
-            "to": str(row.get("to") or owner or ""),
-            "cc": "",
-            "date": iso_date,
-            "date_display": raw_date,
-            "date_epoch": date_epoch,
-            "size": len(body.encode("utf-8")),
-            "is_read": bool(row.get("read")),
-            "is_answered": is_answered,
-            "is_done": is_answered,
-            "is_flagged": is_flagged,
-            "flags": " ".join(flags),
-            "has_attachments": bool(attachments),
-            "folder": folder,
-            "account": str(row.get("account") or "Primary Inbox"),
-            "account_email": str(row.get("account_email") or row.get("to") or owner or ""),
-            "account_id": str(row.get("account_id") or "primary-inbox"),
-            "tags": tags,
-            "is_spam_verdict": spam_verdict,
-            "spam_reason": str(row.get("spam_reason") or row.get("spam_label") or ""),
-            "_fixture_body": body,
-            "_fixture_attachments": attachments,
-        }
-
-    def _fixture_email_matches(row: dict, query: str) -> bool:
-        terms = [term for term in re.split(r"\W+", str(query or "").lower()) if term]
-        if not terms:
-            return True
-        attachment_text = "\n".join(
-            f"{att.get('filename') or ''}\n{att.get('content') or ''}"
-            for att in (row.get("attachments") if isinstance(row.get("attachments"), list) else [])
-            if isinstance(att, dict)
-        )
-        haystack = "\n".join(
-            str(row.get(key) or "")
-            for key in ("subject", "from", "to", "body", "summary", "date")
-        ) + "\n" + attachment_text
-        haystack = haystack.lower()
-        return all(term in haystack for term in terms)
-
-    def _fixture_email_list(folder: str, limit: int, offset: int, filter_: str, from_addr: str | None, owner: str, has_attachments_only: bool = False, query: str = "") -> dict | None:
-        if not _fixture_email_enabled():
-            return None
-        if not _fixture_owner_has_rows(owner):
-            return None
-        rows = [
-            e for e in _fixture_email_rows(owner)
-            if _fixture_folder_matches(e.get("folder"), folder)
-        ]
-        if query:
-            raw = []
-            path = _fixture_email_file()
-            try:
-                payload = json.loads(path.read_text(encoding="utf-8"))
-                raw = payload.get("messages") if isinstance(payload, dict) else payload
-            except Exception:
-                raw = []
-            matching_uids = {
-                str(row.get("uid") or i)
-                for i, row in enumerate(raw if isinstance(raw, list) else [], start=1)
-                if isinstance(row, dict)
-                and (not owner or not row.get("owner") or row.get("owner") == owner)
-                and _fixture_email_matches(row, query)
-            }
-            rows = [e for e in rows if str(e.get("uid")) in matching_uids]
-        if from_addr:
-            needle = from_addr.strip().lower()
-            rows = [
-                e for e in rows
-                if needle in (e.get("from_address") or "").lower()
-                or needle in (e.get("from_name") or "").lower()
-            ]
-        if filter_ == "unread":
-            rows = [e for e in rows if not e.get("is_read")]
-        elif filter_ in {"unanswered", "undone"}:
-            rows = [e for e in rows if not e.get("is_answered")]
-        elif filter_ == "favorites":
-            rows = [e for e in rows if e.get("is_flagged")]
-        elif filter_ in {"all", "", None}:
-            pass
-        elif str(filter_).startswith("tag:"):
-            tag_name = str(filter_)[len("tag:"):].strip().lower().replace("_", "-")
-            if tag_name == "spam":
-                rows = [e for e in rows if e.get("is_spam_verdict")]
-            else:
-                rows = [e for e in rows if tag_name in (e.get("tags") or [])]
-        elif filter_ == "reminders":
-            rows = []
-        else:
-            pass
-        if has_attachments_only:
-            rows = [e for e in rows if e.get("has_attachments")]
-        total = len(rows)
-        start = max(0, int(offset or 0))
-        stop = start + max(1, min(int(limit or _DEFAULT_PAGE_LIMIT), _MAX_PAGE_LIMIT))
-        visible = []
-        for e in rows[start:stop]:
-            item = dict(e)
-            item.pop("_fixture_body", None)
-            item.pop("_fixture_attachments", None)
-            visible.append(item)
-        return {
-            "emails": visible,
-            "total": total,
-            "folder": folder,
-            "sync": {"source": "local", "updated_at": datetime.utcnow().isoformat() + "Z"},
-        }
-
-    def _fixture_email_read(uid: str, folder: str, owner: str) -> dict | None:
-        if not _fixture_email_enabled():
-            return None
-        if not _fixture_owner_has_rows(owner):
-            return None
-        for e in _fixture_email_rows(owner):
-            if not _fixture_folder_matches(e.get("folder"), folder):
-                continue
-            if str(e.get("uid")) != str(uid):
-                continue
-            body = e.get("_fixture_body") or ""
-            body_html = "<html><body><p>" + html.escape(body).replace("\n", "<br>") + "</p></body></html>"
-            return {
-                "uid": str(uid),
-                "folder": folder,
-                "message_id": e.get("message_id") or "",
-                "subject": e.get("subject") or "",
-                "from_name": e.get("from_name") or "",
-                "from_address": e.get("from_address") or "",
-                "to": e.get("to") or owner or "",
-                "cc": "",
-                "date": e.get("date") or "",
-                "in_reply_to": "",
-                "references": "",
-                "body": body,
-                "body_html": body_html,
-                "is_read": bool(e.get("is_read")),
-                "is_answered": bool(e.get("is_answered") or e.get("is_done")),
-                "is_done": bool(e.get("is_answered") or e.get("is_done")),
-                "is_flagged": bool(e.get("is_flagged")),
-                "flags": e.get("flags") or "",
-                "attachments": e.get("_fixture_attachments") or [],
-                "attachments_deferred": False,
-                "related_attachments": [],
-                "attachment_version": EMAIL_READ_ATTACHMENT_VERSION,
-                "cached_summary": None,
-                "cached_ai_reply": None,
-                "boundaries": None,
-                "thread_turns": None,
-                "sender_signature": None,
-                "sync": {"source": "local"},
-            }
-        return {"error": f"Email UID {uid} not found"}
-
-    @_one_fixture_writer
-    def _fixture_email_update(uid: str, owner: str, source_folder: str = "INBOX", **updates) -> bool | None:
-        if not _fixture_email_enabled():
-            return None
-        path = _fixture_email_file()
-        try:
-            payload = json.loads(path.read_text(encoding="utf-8"))
-        except Exception:
-            logger.debug("fixture email update load failed", exc_info=True)
-            return False
-        rows = payload.get("messages") if isinstance(payload, dict) else payload
-        if not isinstance(rows, list):
-            return None
-        for i, row in enumerate(rows, start=1):
-            if not isinstance(row, dict):
-                continue
-            row_owner = str(row.get("owner") or "").strip()
-            if owner and row_owner and row_owner != owner:
-                continue
-            row_uid = str(row.get("uid") or i)
-            if str(row_uid) != str(uid):
-                continue
-            if not _fixture_folder_matches(row.get("folder") or "INBOX", source_folder):
-                continue
-            for key, value in updates.items():
-                if value is None:
-                    row.pop(key, None)
-                else:
-                    row[key] = value
-            path.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-            return True
-        # Fixture mode may be enabled for a small set of synthetic messages
-        # while the visible mailbox is still backed by IMAP. Do not turn a
-        # live UID that is absent from the fixture into a false “not found”;
-        # callers must fall through to the real mailbox operation.
-        return None
-
     def _list_failure(folder: str, offset: int, exc: Exception) -> dict:
         """What the list views are told when nothing can be shown."""
         empty = {"emails": [], "total": 0, "folder": folder, "offset": offset}
@@ -1514,9 +977,6 @@ def setup_email_routes():
                     raise HTTPException(status_code=400, detail=f"Invalid {field_name}")
         if len(days) == 2 and days["date_from"] > days["date_to"]:
             raise HTTPException(status_code=400, detail="date_from must not be after date_to")
-        fixture_result = _fixture_email_list(folder, limit, offset, filter, from_addr, owner, bool(has_attachments))
-        if fixture_result is not None:
-            return fixture_result
         limit, offset, filter = max(1, limit), max(0, offset), filter or "all"
         only = None
         if filter.startswith("tag:"):
@@ -1616,14 +1076,6 @@ def setup_email_routes():
         account/folder yet, do one tiny IMAP fallback and then cache naturally
         through the list path.
         """
-        fixture_result = _fixture_email_list(folder, 1, 0, "unread", None, owner)
-        if fixture_result is not None:
-            return {
-                "unread_count": int(fixture_result.get("total") or 0),
-                "max_uid": max([int(e.get("uid") or 0) for e in _fixture_email_rows(owner)] or [0]),
-                "folder": folder,
-                "sync": {"source": "local"},
-            }
         caller = mail_caller(request, owner)
         try:
             summary = await _asyncio.to_thread(mail.unread_summary, caller, folder, account_id)
@@ -1688,162 +1140,45 @@ def setup_email_routes():
             logger.debug("unsubscribe spam cache lookup skipped", exc_info=True)
         return out
 
-    def _scan_unsubscribe_candidates_sync(folder: str, account_id: str | None, owner: str, limit: int, max_scan: int) -> dict:
-        folder = folder or "INBOX"
-        limit = max(1, min(int(limit or _UNSUBSCRIBE_DEFAULT_LIMIT), _UNSUBSCRIBE_MAX_LIMIT))
-        requested_max_scan = int(max_scan or 0)
-        # A synchronous request cannot safely inspect an unbounded mailbox:
-        # Gmail, in particular, can take minutes to search/fetch old headers.
-        # Keep the normal review responsive while allowing callers to request
-        # a larger bounded page explicitly.
-        max_scan = max(limit, min(requested_max_scan or _UNSUBSCRIBE_MAX_SCAN, _UNSUBSCRIBE_MAX_SCAN))
-        spam_cache = _unsubscribe_spam_cache(owner, account_id, folder)
-        candidates: list[dict] = []
-        with _imap(account_id, owner=owner) as conn:
-            if conn.try_select(folder, readonly=True) is None:
-                return {"success": False, "error": f"Folder not found: {folder}", "candidates": []}
-            all_uids = _search_uids(conn, "ALL")
-            if all_uids is None:
-                return {"success": False, "error": "Failed to search email headers", "candidates": []}
-            if not all_uids:
-                return {"success": True, "candidates": [], "total": 0, "scanned": 0, "folder": folder}
-            uids = []
-            for raw_uid in all_uids:
-                try:
-                    uids.append(int(raw_uid))
-                except Exception:
-                    continue
-            uids = sorted(uids, reverse=True)
-            if max_scan is not None:
-                uids = uids[:max_scan]
-            if not uids:
-                return {"success": True, "candidates": [], "total": 0, "scanned": 0, "folder": folder}
-            fetch_records: list[tuple[str, bytes | None]] = []
-            fetched_any = False
-            for start in range(0, len(uids), 100):
-                batch_uids = uids[start:start + _UNSUBSCRIBE_FETCH_BATCH]
-                try:
-                    batch = _fetch_uids(conn, batch_uids, ["UID", "RFC822.HEADER"])
-                except Exception:
-                    batch = None
-                if batch is not None:
-                    fetched_any = True
-                    fetch_records.extend((u, _fetch_item(d, b"RFC822.HEADER")) for u, d in batch.items())
-                    continue
-                # Some providers reject multi-UID FETCH even though a
-                # single-UID FETCH works. Keep the bounded scan useful instead
-                # of turning that provider quirk into a total error.
-                for uid in batch_uids:
-                    try:
-                        single = _fetch_uids(conn, [uid], ["UID", "RFC822.HEADER"])
-                    except Exception:
-                        single = None
-                    if single is not None:
-                        fetched_any = True
-                        fetch_records.extend((u, _fetch_item(d, b"RFC822.HEADER")) for u, d in single.items())
-            if not fetched_any:
-                return {"success": False, "error": "Failed to fetch email headers", "candidates": []}
-        for uid, raw_header in fetch_records:
-            if not uid:
-                continue
-            try:
-                msg = email_mod.message_from_bytes(raw_header or b"")
-            except Exception:
-                continue
-            mid = (msg.get("Message-ID") or "").strip()
-            spam_info = spam_cache.get(uid) or (spam_cache.get(mid) if mid else None) or {}
-            candidate = _email_unsubscribe_candidate_from_msg(msg, uid, folder, spam_cached=spam_info)
-            if candidate:
-                candidates.append(candidate)
-        def _uid_sort_value(candidate: dict) -> int:
-            try:
-                return int(candidate.get("uid") or 0)
-            except Exception:
-                return 0
-        raw_total = len(candidates)
-        candidates = _dedupe_unsubscribe_candidates(candidates)
-        candidates.sort(key=lambda c: (int(c.get("score") or 0), int(c.get("duplicate_count") or 1), _uid_sort_value(c)), reverse=True)
-        return {
-            "success": True,
-            "candidates": candidates[:limit],
-            "total": len(candidates),
-            "raw_total": raw_total,
-            "scanned": len(uids),
-            "scan_mode": "bounded",
-            "has_more": bool(len(uids) >= max_scan),
-            "folder": folder,
-            "account_id": account_id or "",
-        }
-
-    def _unsubscribe_sender_uids_sync(
-        folder: str,
-        account_id: str | None,
-        owner: str,
-        sender: str,
-    ) -> list[str]:
-        """Find every source-folder message from a sender with List-Unsubscribe.
-
-        This is deliberately stricter than a sender-only cleanup: a normal
-        message from the same address must not be moved just because one
-        newsletter from that sender was unsubscribed.
-        """
-        _, sender_addr = email.utils.parseaddr(str(sender or ""))
-        sender_key = (sender_addr or str(sender or "")).strip().lower()
-        if not sender_key:
-            return []
-        found: list[str] = []
-        with _imap(account_id, owner=owner) as conn:
-            if conn.try_select(folder, readonly=True) is None:
-                return []
-            # Restrict the server-side search to this sender before fetching
-            # headers. Searching ALL and then fetching the whole mailbox made
-            # sender cleanup unnecessarily slow for large inboxes.
-            sender_uids = _search_uids(conn, f'FROM {_imap_search_quote(sender_key)}')
-            if not sender_uids:
-                return []
-            raw_uids = []
-            for raw_uid in sender_uids:
-                try:
-                    raw_uids.append(int(raw_uid))
-                except Exception:
-                    continue
-            # Keep each FETCH reasonably sized for IMAP servers with strict
-            # command-line limits while still scanning the whole folder.
-            for start in range(0, len(raw_uids), 200):
-                batch = _fetch_uids(conn, raw_uids[start:start + _UNSUBSCRIBE_UID_BATCH], ["UID", "RFC822.HEADER"])
-                if batch is None:
-                    continue
-                for uid, data in batch.items():
-                    raw_header = _fetch_item(data, b"RFC822.HEADER")
-                    if not uid or not raw_header:
-                        continue
-                    try:
-                        msg = email_mod.message_from_bytes(raw_header)
-                    except Exception:
-                        continue
-                    candidate = _email_unsubscribe_candidate_from_msg(msg, uid, folder)
-                    if candidate and str(candidate.get("from_address") or "").strip().lower() == sender_key:
-                        found.append(uid)
-        return found
-
     @router.get("/unsubscribe/scan")
     async def scan_unsubscribe_candidates(
         folder: str = Query("INBOX"),
         account_id: str | None = Query(None),
         limit: int = Query(_UNSUBSCRIBE_DEFAULT_LIMIT),
-        max_scan: int = Query(500),
+        max_scan: int = Query(_UNSUBSCRIBE_MAX_SCAN),
         owner: str = Depends(require_email_read),
+        request: Request = None,
     ):
         """Review-only scan for spam/newsletter unsubscribe candidates."""
         if account_id:
             _assert_owns_account(account_id, owner)
-        if _fixture_email_enabled():
-            return {"success": True, "candidates": [], "total": 0, "scanned": 0, "folder": folder, "sync": {"source": "local"}}
+        folder = folder or "INBOX"
         try:
-            return await _on_mail_thread(owner, account_id, _scan_unsubscribe_candidates_sync, folder, account_id, owner, limit, max_scan)
+            verdicts = await _asyncio.to_thread(_unsubscribe_spam_cache, owner, account_id, folder)
+            found = await mail.scan_unsubscribe(
+                mail_caller(request, owner), folder, account_id, limit=limit, max_scan=max_scan,
+                spam={key: verdict["reason"] for key, verdict in verdicts.items() if verdict["spam"]})
         except Exception as e:
             logger.error(f"unsubscribe scan failed: {e}")
-            return {"success": False, "error": "Mail operation failed", "candidates": []}
+            return {"success": False, "candidates": [],
+                    "error": _refused_change(e) if isinstance(e, ExecutionError) else "Mail operation failed"}
+
+        def candidate(offer: contract.UnsubscribeOffer) -> dict:
+            verdict = verdicts.get(offer.message.uid) or verdicts.get(offer.message.message_id) or {}
+            return {**offer.to_dict(), "spam_reason": verdict.get("reason", ""),
+                    "duplicate_count": len(offer.uids), "duplicate_uids": list(offer.uids)}
+
+        return {
+            "success": True,
+            "candidates": [candidate(offer) for offer in found.offers],
+            "total": found.senders,
+            "raw_total": found.messages,
+            "scanned": found.scanned,
+            "scan_mode": "bounded",
+            "has_more": found.has_more,
+            "folder": folder,
+            "account_id": account_id or "",
+        }
 
     @router.post("/unsubscribe/execute")
     async def execute_unsubscribe(data: dict, owner: str = Depends(require_email_browser_session),
@@ -1864,33 +1199,19 @@ def setup_email_routes():
             _assert_owns_account(account_id, owner)
         caller = mail_caller(request, owner)
 
-        def find_candidate():
-            with _imap(account_id, owner=owner) as conn:
-                if conn.try_select(folder, readonly=True) is None:
-                    return f"Folder not found: {folder}", None
-                header_data = _fetch_uids(conn, [uid], ["UID", "RFC822.HEADER"])
-            if not header_data:
-                return "Email not found", None
-            raw_header = _fetch_item(next(iter(header_data.values())), b"RFC822.HEADER") or b""
-            return "", _email_unsubscribe_candidate_from_msg(email_mod.message_from_bytes(raw_header), uid, folder)
-
         try:
-            problem, candidate = await _on_mail_thread(owner, account_id, find_candidate)
-            if problem:
-                return {"success": False, "error": problem}
-            if not candidate:
+            offer = await mail.unsubscribe_offer(caller, contract.MessageRef(uid), folder, account_id)
+            if offer is None:
                 return {"success": False, "error": "No unsubscribe header found for this email"}
-            methods = [m for m in (candidate.get("methods") or []) if m.get("kind") == "mailto" and m.get("executable")]
+            candidate = offer.to_dict()
+            methods = [m for m in offer.methods if m.executable]
             if not methods:
                 return {"success": False, "error": "This email only has web unsubscribe links; open manually for now", "candidate": candidate}
-            method = methods[method_index] if 0 <= method_index < len(methods) else methods[0]
-            target = str(method.get("target") or "").strip()
-            if not target or "\r" in target or "\n" in target:
-                return {"success": False, "error": "Invalid unsubscribe address"}
-            result = await mail.send(caller, contract.OutgoingMessage(
-                to=target, subject=str(method.get("subject") or "unsubscribe")[:200],
-                body=str(method.get("body") or "unsubscribe")[:1000], kind="unsubscribe", ref=uid, save_copy=False,
-            ), account_id)
+            chosen = methods[method_index] if 0 <= method_index < len(methods) else methods[0]
+            method = chosen.to_dict()
+            # A successful unsubscribe should not be rediscovered on the next
+            # scan. The message is never deleted for good here.
+            result, done = await mail.unsubscribe_from(caller, offer, chosen, account_id, to_junk=move_to_spam)
             if result.status == contract.HELD:
                 return {"success": True, "pending": True, "method": method, "candidate": candidate,
                         "moved_to_spam": False, "deleted": False}
@@ -1901,22 +1222,11 @@ def setup_email_routes():
                 return {"success": False, "error": "Mail operation failed"}
         except ExecutionError as e:
             logger.warning("The unsubscribe message was refused: %s", e)
-            return {"success": False, "error": _refused_send(e)}
+            return {"success": False, "error": "Email not found" if e.detail == contract.MESSAGE_NOT_FOUND else _refused_send(e)}
         except Exception as e:
             from core.log_safety import sanitize_log_text
             logger.error("unsubscribe execute failed uid=%s (%s): %s", sanitize_log_text(uid), type(e).__name__, sanitize_log_text(e))
             return {"success": False, "error": "Mail operation failed"}
-        done = False
-        # A successful unsubscribe should not be rediscovered on the next
-        # scan. The message is never deleted for good here.
-        refs = contract.refs([uid])
-        try:
-            if move_to_spam:
-                done = bool((await mail.move_messages(caller, refs, "Junk", folder, account_id)).done)
-            else:
-                done = bool((await mail.delete_messages(caller, refs, folder, account_id)).done)
-        except Exception as exc:
-            logger.warning("An unsubscribed message was left where it was: %s", exc)
         answer = {
             "success": True,
             "method": method,
@@ -1929,8 +1239,8 @@ def setup_email_routes():
         return answer
 
     @router.post("/unsubscribe/cleanup")
-    @on_mail_thread
-    def cleanup_unsubscribe_candidates(data: dict, owner: str = Depends(require_email_browser_session)):
+    async def cleanup_unsubscribe_candidates(data: dict, owner: str = Depends(require_email_browser_session),
+                                             request: Request = None):
         """Move reviewed unsubscribe candidates to Junk, Trash, or both."""
         folder = str((data or {}).get("folder") or "INBOX").strip() or "INBOX"
         account_id = (data or {}).get("account_id") or None
@@ -1942,6 +1252,7 @@ def setup_email_routes():
             raise HTTPException(400, "Unsupported cleanup action")
         if account_id:
             _assert_owns_account(account_id, owner)
+        caller = mail_caller(request, owner)
         uids: list[str] = []
         seen = set()
         for raw_uid in raw_uids:
@@ -1956,7 +1267,7 @@ def setup_email_routes():
             if not sender:
                 raise HTTPException(400, "Missing sender for sender unsubscribe cleanup")
             try:
-                sender_uids = _unsubscribe_sender_uids_sync(folder, account_id, owner, sender)
+                sender_uids = await mail.unsubscribe_uids(caller, sender, folder, account_id)
             except Exception:
                 logger.debug("sender unsubscribe scan failed", exc_info=True)
                 sender_uids = []
@@ -1978,9 +1289,9 @@ def setup_email_routes():
             # Moving to Junk also removes the original, which is all that
             # "junk_delete" adds to "junk".
             if action == "delete":
-                result = mail.delete_now(app_caller(owner), contract.refs(uids), folder, account_id)
+                result = await mail.delete_messages(caller, contract.refs(uids), folder, account_id)
             else:
-                result = mail.move_now(app_caller(owner), contract.refs(uids), "Junk", folder, account_id)
+                result = await mail.move_messages(caller, contract.refs(uids), "Junk", folder, account_id)
         except Exception as e:
             logger.error(f"unsubscribe cleanup failed: {e}")
             return {
@@ -2069,25 +1380,6 @@ def setup_email_routes():
         if "\r" in q or "\n" in q:
             raise HTTPException(400, "Invalid query")
         global_search = (scope or "all").lower() != "folder"
-        fixture_result = _fixture_email_list(
-            "all" if global_search else folder,
-            limit,
-            0,
-            "all",
-            None,
-            owner,
-            False,
-            query=q,
-        )
-        if fixture_result is not None:
-            return {
-                "emails": fixture_result.get("emails") or [],
-                "total": fixture_result.get("total") or 0,
-                "query": q,
-                "folder": folder,
-                "source": "local",
-                "sync": fixture_result.get("sync") or {"source": "local"},
-            }
         folder = "INBOX" if (folder or "INBOX").upper() == "INBOX" else folder
         wanted = contract.SearchRequest(query=q, folders=(folder,), widen_inbox=global_search, limit=max(1, limit))
         try:
@@ -2129,14 +1421,6 @@ def setup_email_routes():
         ``full`` also fetches the attachments, which forwarding needs."""
         mark_seen = True if mark_seen is True or str(mark_seen).lower() == "true" else False
         full = True if full is True or str(full).lower() == "true" else False
-        fixture_result = _fixture_email_read(uid, folder, owner)
-        if fixture_result is not None:
-            # require_owner validated the selected account. Fixture row labels
-            # are not configured account IDs; keep the selection for AI Reply
-            # and other subsequent account-scoped operations.
-            if account_id and not fixture_result.get("error"):
-                fixture_result = {**fixture_result, "account_id": account_id}
-            return fixture_result
         started_at = _time.monotonic()
         try:
             opened = await mail.read_message(
@@ -2207,9 +1491,6 @@ def setup_email_routes():
     @router.get("/attachments/{uid}")
     async def list_attachments(uid: str, folder: str = Query("INBOX"), account_id: str | None = Query(None), owner: str = Depends(require_email_read), request: Request = None):
         """List attachments for an email."""
-        fixture = _fixture_email_read(uid, folder, owner)
-        if fixture is not None and not fixture.get("error"):
-            return {"attachments": fixture.get("attachments") or [], "uid": uid, "sync": {"source": "local"}}
         try:
             found = await mail.list_attachments(
                 mail_caller(request, owner), contract.MessageRef(uid), folder, account_id)
@@ -2221,20 +1502,6 @@ def setup_email_routes():
     @router.get("/attachment/{uid}/{index}")
     async def download_attachment(uid: str, index: int, folder: str = Query("INBOX"), account_id: str | None = Query(None), owner: str = Depends(require_email_read), request: Request = None):
         """Download a specific attachment by email UID and attachment index. Saves to local disk and returns the file."""
-        fixture_att = _fixture_attachment_source(uid, index, owner, folder)
-        if fixture_att is not None:
-            _row, att = fixture_att
-            filename = str(att.get("filename") or f"attachment-{index}.txt")
-            safe_name = re.sub(r"[^\w\s\-.]", "_", filename).strip()
-            if not safe_name or safe_name in (".", ".."):
-                safe_name = f"attachment-{index}.txt"
-            target_dir = attachment_extract_dir(folder, uid, owner=owner, account_id=account_id)
-            filepath = write_attachment(target_dir, safe_name, str(att.get("content") or "").encode("utf-8"))
-            return FileResponse(
-                path=str(filepath),
-                filename=filepath.name,
-                media_type=str(att.get("content_type") or "application/octet-stream"),
-            )
         try:
             saved = await mail.save_attachment(
                 mail_caller(request, owner), contract.MessageRef(uid), index, folder, account_id)
@@ -2333,21 +1600,6 @@ def setup_email_routes():
                 subject = str(raw.get("subject") or f"email-{uid}").strip() or f"email-{uid}"
                 email_folder_name = f"{uid}-{subject}"[:120]
 
-                fixture = _fixture_email_read(uid, folder, owner)
-                if fixture is not None and not fixture.get("error"):
-                    for att_meta in fixture.get("attachments") or []:
-                        idx = att_meta.get("index")
-                        if idx is None:
-                            continue
-                        fixture_att = _fixture_attachment_source(uid, int(idx), owner, folder)
-                        if fixture_att is None:
-                            continue
-                        _row, att = fixture_att
-                        filename = str(att.get("filename") or att_meta.get("filename") or f"attachment-{idx}.txt")
-                        content = str(att.get("content") or "").encode("utf-8")
-                        _add_bytes(zf, email_folder_name, filename, content)
-                    continue
-
                 remote_groups.setdefault((acct, folder), {})[uid] = email_folder_name
 
             def _add_files(saved: dict, names: dict[str, str]) -> None:
@@ -2425,57 +1677,6 @@ def setup_email_routes():
             prefix = f"{date} - " if date else ""
             return _safe_attachment_zip_name(f"{prefix}{subject} - {safe_uid}.eml", "email.eml")
 
-        def _fixture_message_bytes(fixture: dict, uid: str, folder: str) -> bytes:
-            msg = EmailMessage()
-            sender_name = str(fixture.get("from_name") or "").strip()
-            sender_address = str(fixture.get("from_address") or "").strip()
-            sender = email.utils.formataddr((sender_name, sender_address)) if sender_address else sender_name
-            for key, value in (
-                ("From", sender),
-                ("To", fixture.get("to") or owner),
-                ("Subject", fixture.get("subject") or "(no subject)"),
-                ("Message-ID", fixture.get("message_id") or f"<fixture-{uid}@mail.local>"),
-            ):
-                clean_value = re.sub(r"[\r\n]+", " ", str(value or "")).strip()
-                if clean_value:
-                    msg[key] = clean_value
-            raw_date = str(fixture.get("date") or "").strip()
-            if raw_date:
-                try:
-                    parsed_date = datetime.fromisoformat(raw_date.replace("Z", "+00:00"))
-                    if parsed_date.tzinfo is None:
-                        parsed_date = parsed_date.replace(tzinfo=timezone.utc)
-                except Exception:
-                    try:
-                        parsed_date = email.utils.parsedate_to_datetime(raw_date)
-                    except Exception:
-                        parsed_date = None
-                if parsed_date is not None:
-                    msg["Date"] = email.utils.format_datetime(parsed_date)
-            msg.set_content(str(fixture.get("body") or ""))
-            for attachment in fixture.get("attachments") or []:
-                try:
-                    index = int(attachment.get("index"))
-                    source = _fixture_attachment_source(uid, index, owner, folder)
-                    if not source:
-                        continue
-                    _row, raw_attachment = source
-                    content_type = str(raw_attachment.get("content_type") or "application/octet-stream")
-                    maintype, _, subtype = content_type.partition("/")
-                    if not subtype:
-                        maintype, subtype = "application", "octet-stream"
-                    msg.add_attachment(
-                        str(raw_attachment.get("content") or "").encode("utf-8"),
-                        maintype=maintype,
-                        subtype=subtype,
-                        filename=str(raw_attachment.get("filename") or attachment.get("filename") or f"attachment-{index}"),
-                    )
-                except Exception:
-                    logger.debug("Skipping malformed fixture email attachment uid=%s", uid, exc_info=True)
-            return msg.as_bytes(policy=email_policy.SMTP)
-
-        # First what needs no mail server, then the messages of each mailbox.
-        local: list[tuple[str, bytes]] = []
         remote: dict[tuple[str | None, str], dict[str, str]] = {}  # UID -> file name
         seen_items: set[tuple[str | None, str, str]] = set()
         for row in messages:
@@ -2492,10 +1693,7 @@ def setup_email_routes():
                 skipped += 1
                 continue
             seen_items.add((account_id, folder, uid))
-            fixture = _fixture_email_read(uid, folder, owner)
-            if fixture is not None and not fixture.get("error"):
-                local.append((_email_filename(row, uid), _fixture_message_bytes(fixture, uid, folder)))
-            elif re.fullmatch(r"\d+", uid):
+            if re.fullmatch(r"\d+", uid):
                 remote.setdefault((account_id, folder), {})[uid] = _email_filename(row, uid)
             else:
                 skipped += 1
@@ -2503,13 +1701,14 @@ def setup_email_routes():
         nothing = HTTPException(status_code=404, detail="No selected emails could be exported")
         if len(messages) == 1:
             # One message is sent as it is, without a ZIP around it.
+            found = []
             for (account_id, folder), names in remote.items():
                 files = await _save_originals(caller, list(names), folder, account_id, _BULK_MAX_TOTAL_BYTES)
                 with _taken_files(files, names) as items:
-                    local += await _asyncio.to_thread(list, items)
-            if not local:
+                    found = await _asyncio.to_thread(list, items)
+            if not found:
                 raise nothing
-            filename, message_bytes = local[0]
+            filename, message_bytes = found[0]
             return StreamingResponse(
                 io.BytesIO(message_bytes),
                 media_type="message/rfc822",
@@ -2542,7 +1741,6 @@ def setup_email_routes():
                             raise HTTPException(status_code=500, detail="Failed to create export archive")
                         exported += 1
 
-                await _asyncio.to_thread(_add, local)
                 for (account_id, folder), names in remote.items():
                     files = await _save_originals(
                         caller, list(names), folder, account_id, _BULK_MAX_TOTAL_BYTES - total_bytes)
@@ -2804,7 +2002,6 @@ def setup_email_routes():
                 return upload_id, dest_path
 
             def _create_pdf_document_from_path(pdf_path: _Path, original_name: str, body_text: str | None = None):
-                from src.constants import UPLOAD_DIR
                 from src.pdf_forms import has_form_fields, extract_fields
                 from src.pdf_form_doc import (
                     save_field_sidecar,
@@ -2941,16 +2138,6 @@ def setup_email_routes():
     @router.post("/attachment-path/{uid}/{index}")
     async def get_attachment_path(uid: str, index: int, folder: str = Query("INBOX"), account_id: str | None = Query(None), owner: str = Depends(require_email_browser_session_owner), request: Request = None):
         """Extract attachment to local disk and return the path (for AI to read via read_file)."""
-        fixture_att = _fixture_attachment_source(uid, index, owner, folder)
-        if fixture_att is not None:
-            _row, att = fixture_att
-            filename = str(att.get("filename") or f"attachment-{index}.txt")
-            safe_name = re.sub(r"[^\w\s\-.]", "_", filename).strip()
-            if not safe_name or safe_name in (".", ".."):
-                safe_name = f"attachment-{index}.txt"
-            target_dir = attachment_extract_dir(folder, uid, owner=owner, account_id=account_id)
-            filepath = write_attachment(target_dir, safe_name, str(att.get("content") or "").encode("utf-8"))
-            return {"path": str(filepath), "filename": filepath.name, "size": filepath.stat().st_size}
         try:
             saved = await mail.save_attachment(
                 mail_caller(request, owner), contract.MessageRef(uid), index, folder, account_id)
@@ -2969,9 +2156,6 @@ def setup_email_routes():
                          on: bool = Query(True), owner: str = Depends(require_email_browser_session_owner), request: Request = None):
         """Toggle the \\Flagged flag (a.k.a. favorite / star) on an email.
         Pass `on=true` to favorite, `on=false` to unfavorite."""
-        fixture_ok = _fixture_email_update(uid, owner, source_folder=folder, favorite=bool(on))
-        if fixture_ok is not None:
-            return {"success": bool(fixture_ok), "flagged": bool(on), **({} if fixture_ok else {"error": "Email not found"})}
         return await _change_one(mail.set_flag(
             mail_caller(request, owner), contract.refs([uid]), contract.FLAGGED, bool(on), folder, account_id),
             uid, flagged=bool(on))
@@ -2979,18 +2163,12 @@ def setup_email_routes():
     @router.post("/mark-read/{uid}")
     async def mark_read(uid: str, folder: str = Query("INBOX"), account_id: str | None = Query(None), owner: str = Depends(require_email_browser_session_owner), request: Request = None):
         """Mark an email as read (set \\Seen flag)."""
-        fixture_ok = _fixture_email_update(uid, owner, source_folder=folder, read=True)
-        if fixture_ok is not None:
-            return {"success": bool(fixture_ok), **({} if fixture_ok else {"error": "Email not found"})}
         return await _change_one(mail.set_flag(
             mail_caller(request, owner), contract.refs([uid]), contract.SEEN, True, folder, account_id), uid)
 
     @router.post("/archive/{uid}")
     async def archive_email(uid: str, folder: str = Query("INBOX"), account_id: str | None = Query(None), owner: str = Depends(require_email_browser_session_owner), request: Request = None):
         """Move email to Archive folder."""
-        fixture_ok = _fixture_email_update(uid, owner, source_folder=folder, folder="Archive")
-        if fixture_ok is not None:
-            return {"success": bool(fixture_ok), **({} if fixture_ok else {"error": "Email not found"})}
         return await _change_one(mail.archive_messages(
             mail_caller(request, owner), contract.refs([uid]), folder, account_id), uid)
 
@@ -2998,13 +2176,9 @@ def setup_email_routes():
     async def delete_email(uid: str, folder: str = Query("INBOX"), account_id: str | None = Query(None), message_id: str | None = Query(None), owner: str = Depends(require_email_browser_session_owner), request: Request = None):
         """Move email to Trash."""
         logger.info(
-            "Email delete requested uid=%s folder=%s account=%s message_id=%s fixture=%s",
-            uid, folder, account_id or "default", bool(message_id), bool(_fixture_email_enabled()),
+            "Email delete requested uid=%s folder=%s account=%s message_id=%s",
+            uid, folder, account_id or "default", bool(message_id),
         )
-        fixture_ok = _fixture_email_update(uid, owner, source_folder=folder, folder="Trash")
-        if fixture_ok is not None:
-            logger.info("Email delete fixture result uid=%s success=%s", uid, fixture_ok)
-            return {"success": bool(fixture_ok), **({} if fixture_ok else {"error": "Email not found"})}
 
         async def delete():
             nonlocal already_deleted
@@ -3055,91 +2229,29 @@ def setup_email_routes():
         return answer
 
     @router.delete("/odysseus/reminders")
-    @on_mail_thread
-    def delete_odysseus_reminder_emails(
+    async def delete_odysseus_reminder_emails(
         account_id: str | None = Query(None),
         permanent: bool = Query(False),
         owner: str = Depends(require_email_browser_session_owner),
+        request: Request = None,
     ):
         """Delete email messages stamped as Odysseus reminders."""
         if account_id:
             _assert_owns_account(account_id, owner)
-        deleted = 0
-        failed = 0
-        folders_checked = []
         try:
-            cfg = _get_email_config(account_id, owner=owner)
-            own_addrs = [
-                (cfg.get("from_address") or "").strip(),
-                (cfg.get("smtp_user") or "").strip(),
-                (cfg.get("imap_user") or "").strip(),
-            ]
-            own_addrs = [a for i, a in enumerate(own_addrs) if a and a not in own_addrs[:i]]
-
-            def _search_quote(value: str) -> str:
-                return '"' + (value or "").replace("\\", "\\\\").replace('"', '\\"') + '"'
-
-            def _reminder_uids(conn, criteria: str) -> set[str]:
-                return set(_search_uids(conn, criteria) or [])
-
-            with _imap(account_id, owner=owner) as conn:
-                sent_folder = _detect_sent_folder(conn)
-                candidates = ["INBOX", sent_folder, "All Mail", "[Gmail]/All Mail"]
-                found: dict[str, list[str]] = {}
-                seen = set()
-                for folder_name in candidates:
-                    if not folder_name or folder_name in seen:
-                        continue
-                    seen.add(folder_name)
-                    try:
-                        if conn.try_select(folder_name) is None:
-                            continue
-                        folders_checked.append(folder_name)
-                        uids = set()
-                        # Match the Reminders filter: new messages have the
-                        # explicit kind header, and subject fallback catches
-                        # clients/providers that stripped custom headers.
-                        uids.update(_reminder_uids(conn, f'(HEADER X-Odysseus-Kind {_search_quote("reminder")})'))
-                        uids.update(_reminder_uids(conn, f'(SUBJECT {_search_quote("Reminder (Odysseus):")})'))
-                        for addr in own_addrs:
-                            addr_q = _search_quote(addr)
-                            uids.update(_reminder_uids(conn, f'(FROM {addr_q} SUBJECT {_search_quote("Reminder (Odysseus):")})'))
-                            # Legacy reminders created before the Odysseus
-                            # prefix still came from this mailbox as
-                            # "Reminder: ..."; include them in Clear without
-                            # sweeping unrelated external reminder emails.
-                            uids.update(_reminder_uids(conn, f'(FROM {addr_q} SUBJECT {_search_quote("Reminder:")})'))
-                        if uids:
-                            found[folder_name] = sorted(uids, key=int)
-                    except Exception as e:
-                        logger.warning(f"Skipped reminder cleanup in {folder_name!r}: {e}")
-            for folder_name, uids in found.items():
-                try:
-                    result = mail.delete_now(app_caller(owner), contract.refs(uids), folder_name, account_id,
-                                             permanent=permanent)
-                except ExecutionError as e:
-                    logger.warning(f"Skipped reminder cleanup in {folder_name!r}: {e}")
-                    failed += len(uids)
-                    continue
-                deleted += len(result.done)
-                # With Gmail, deleting a message in one folder removes it from
-                # the next one too.
-                failed += len(result.failed) + len(result.unknown) - len(result.missing)
-            if failed and not deleted:
-                return {"success": False, "error": "The mail server could not delete the reminder emails",
-                        "deleted": 0, "failed": failed, "folders_checked": folders_checked}
-            return {"success": True, "deleted": deleted, "folders_checked": folders_checked,
-                    **({"failed": failed} if failed else {})}
+            cleared = await mail.clear_reminders(mail_caller(request, owner), account_id, permanent=permanent)
         except Exception as e:
             logger.error(f"delete_odysseus_reminder_emails failed: {e}")
             return {"success": False, "error": "Mail operation failed"}
+        if cleared.failed and not cleared.deleted:
+            return {"success": False, "error": "The mail server could not delete the reminder emails",
+                    "deleted": 0, "failed": cleared.failed, "folders_checked": list(cleared.folders)}
+        return {"success": True, "deleted": cleared.deleted, "folders_checked": list(cleared.folders),
+                **({"failed": cleared.failed} if cleared.failed else {})}
 
     @router.post("/move/{uid}")
     async def move_email(uid: str, folder: str = Query("INBOX"), dest: str = Query(...), account_id: str | None = Query(None), owner: str = Depends(require_email_browser_session_owner), request: Request = None):
         """Move an email to another folder."""
-        fixture_ok = _fixture_email_update(uid, owner, source_folder=folder, folder=dest)
-        if fixture_ok is not None:
-            return {"success": bool(fixture_ok), **({} if fixture_ok else {"error": f"Failed to move to {dest}"})}
         return await _change_one(mail.move_messages(
             mail_caller(request, owner), contract.refs([uid]), dest, folder, account_id),
             uid, failed=f"Failed to move to {dest}")
@@ -3160,8 +2272,6 @@ def setup_email_routes():
         owner: str = Depends(require_email_read),
     ):
         """List IMAP folders."""
-        if _fixture_email_enabled():
-            return {"folders": ["INBOX", "Archive", "Sent"], "sync": {"source": "local"}}
         cached = _folder_cache_get(account_id, owner)
         if cached is not None:
             payload = dict(cached)
@@ -3609,56 +2719,24 @@ def setup_email_routes():
         account_id: str | None = Query(None),
         owner: str = Depends(require_email_browser_session_owner),
     ):
-        """Extract writing style from sent emails using LLM.
-
-        IMAP fetch is offloaded to a worker thread; the LLM call uses the
-        async client. Otherwise this handler froze the event loop for ~5s
-        on the IMAP step alone with a remote server.
-        """
+        """Extract writing style from sent emails using LLM."""
         _require_style_write_scope(account_id, owner)
 
-        def _gather_samples() -> tuple[list[str], str | None]:
-            try:
-                with _imap(account_id, owner=owner) as imap:
-                    imap.try_select(_detect_sent_folder(imap), readonly=True)
-                    sent_uids = _search_uids(imap, "ALL")
-                    if not sent_uids:
-                        return [], "No sent emails found"
-                    uid_list = sent_uids[-req.sample_count:]
-
-                    out = []
-                    for uid in uid_list:
-                        try:
-                            raw = imap.fetch_message(uid)
-                            if raw is None:
-                                continue
-                            msg = email_mod.message_from_bytes(raw)
-                            body = ""
-                            if msg.is_multipart():
-                                for part in msg.walk():
-                                    if part.get_content_type() == "text/plain":
-                                        payload = part.get_payload(decode=True)
-                                        if payload:
-                                            charset = part.get_content_charset() or "utf-8"
-                                            body = payload.decode(charset, errors="replace")
-                                            break
-                            else:
-                                payload = msg.get_payload(decode=True)
-                                if payload:
-                                    charset = msg.get_content_charset() or "utf-8"
-                                    body = payload.decode(charset, errors="replace")
-                            if body.strip() and len(body) > _STYLE_MIN_BODY_CHARS:
-                                out.append(body[:1000])
-                        except Exception:
-                            continue
-                    return out, None
-            except Exception as e:
-                return [], str(e)
-
         try:
-            samples, err = await _on_mail_thread(owner, account_id, _gather_samples)
-            if err and not samples:
-                return {"success": False, "error": err}
+            caller = app_caller(owner)
+            try:
+                sent = await mail.list_messages(
+                    caller, contract.ListRequest("Sent", limit=max(1, req.sample_count or _STYLE_SAMPLE_COUNT)),
+                    account_id, contract.PROVIDER_ONLY)
+                if not sent.messages:
+                    return {"success": False, "error": "No sent emails found"}
+                previews = await mail.preview_messages(
+                    caller, [message.uid for message in reversed(sent.messages)], sent.folder, account_id,
+                    text_bytes=_STYLE_SAMPLE_BYTES)
+            except ExecutionError as exc:
+                return {"success": False, "error": exc.message}
+            samples = [preview.text[:_STYLE_SAMPLE_CHARS] for preview in previews
+                       if len(preview.text.strip()) > _STYLE_MIN_BODY_CHARS]
 
             if len(samples) < _STYLE_MIN_SAMPLES:
                 return {"success": False, "error": f"Only found {len(samples)} usable sent emails, need at least 3"}
@@ -4122,10 +3200,8 @@ def setup_email_routes():
             # Owner-scoped so pre-retrieval never crosses tenants.
             context_snippets, _terms = ([], [])
             if not fast_reply:
-                context_snippets, _terms = await _on_mail_thread(
-                    owner, None, _pre_retrieve_context, original_body, to, owner=owner,
-                    context_tokens=reply_context_tokens,
-                )
+                context_snippets, _terms = await _pre_retrieve_context(
+                    original_body, to, owner=owner, context_tokens=reply_context_tokens)
 
             # NEW: also pull the last few emails from the original sender +
             # their attachments. The "to" field on this endpoint is the
@@ -4141,8 +3217,7 @@ def setup_email_routes():
                     thread_members = await asyncio.to_thread(
                         _email_thread_context_members, owner, account_id, message_id, _REPLY_CONTEXT_LIMIT,
                     )
-                    referenced = await _on_mail_thread(
-                        owner, account_id, _fetch_sender_thread_context,
+                    referenced = await _fetch_sender_thread_context(
                         sender_addr=from_addr_for_ctx,
                         exclude_uid=source_uid,
                         exclude_folder=source_folder,
@@ -4156,8 +3231,7 @@ def setup_email_routes():
                 except Exception as _e:
                     logger.warning(f"sender-thread-context failed: {_e}")
 
-            config = await asyncio.to_thread(_get_email_config, account_id, owner=owner)
-            mailbox = config.get('from_address') or config.get('imap_user') or ''
+            mailbox = await asyncio.to_thread(mail.sender_address, app_caller(owner), account_id)
             reply_prompt_kwargs = {
                 "original_body": original_body,
                 "subject": subject,
@@ -4342,16 +3416,7 @@ def setup_email_routes():
             account_id = None
         if account_id:
             _assert_owns_account(account_id, owner)
-        cfg = _get_email_config(account_id, owner=owner)
-        cfg["smtp_password"] = "***" if cfg["smtp_password"] else ""
-        cfg["imap_password"] = "***" if cfg["imap_password"] else ""
-        # `_get_email_config` includes encrypted OAuth fields for the server's
-        # IMAP/SMTP helpers.  They are implementation secrets, not client
-        # configuration, so keep them out of this browser-facing response just
-        # as the account-list endpoint does.
-        cfg.pop("oauth_access_token", None)
-        cfg.pop("oauth_refresh_token", None)
-        cfg.pop("oauth_token_expiry", None)
+        cfg = mail.account_settings(app_caller(owner), account_id)
         # Include preferences from settings.json
         settings = _load_settings()
         auto_reply_settings = _get_auto_reply_settings_for_account(settings, account_id)

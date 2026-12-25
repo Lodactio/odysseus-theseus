@@ -25,15 +25,6 @@
       "src/user_time.py": 1,
       "static/js/emailLibrary/unsubscribe.js": 1
     },
-    "mail_direct_access": {
-      "mcp_servers/email_server.py": 3,
-      "routes/email/email_helpers.py": 3,
-      "routes/email/email_pollers.py": 2,
-      "routes/email/email_routes.py": 6,
-      "scripts/demo_email/seed_demo_emails.py": 1,
-      "src/builtin_actions.py": 5,
-      "src/service_health.py": 1
-    },
     "route_privilege": {
       "app.py": 5,
       "routes/assistant_routes.py": 1,

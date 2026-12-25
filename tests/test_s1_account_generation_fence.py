@@ -20,7 +20,8 @@ from fastapi.testclient import TestClient
 
 from core.auth import AuthManager
 from tests.helpers.account_lifecycle import install_account_lifecycle
-from tests.helpers.fake_imap_server import FakeImapServer, session_factory
+from tests.helpers.fake_imap_server import FakeImapServer
+from tests.helpers.mail_accounts import prepare_tables, serve
 
 
 def _payload(summary="Appointment"):
@@ -46,6 +47,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(email_helpers, "SCHEDULED_DB", scheduled)
     monkeypatch.setattr(email_pollers, "SCHEDULED_DB", scheduled)
     email_helpers._init_scheduled_db()
+    prepare_tables(scheduled)
     monkeypatch.setattr("routes.prefs_routes.PREFS_FILE", str(tmp_path / "prefs.json"))
     monkeypatch.setattr("routes.auth_routes.DEEP_RESEARCH_DIR", str(tmp_path / "deep_research"))
     monkeypatch.setattr("src.constants.MEMORY_FILE", str(tmp_path / "memory.json"))
@@ -218,6 +220,7 @@ def test_scheduled_mail_checks_generation_after_resolving_delivery_config(tmp_pa
     monkeypatch.setattr(email_pollers, "SCHEDULED_DB", queue)
     monkeypatch.setattr("src.constants.SCHEDULED_EMAILS_DB", queue)
     email_helpers._init_scheduled_db()
+    prepare_tables(queue)
     with sqlite3.connect(queue) as db:
         db.execute(
             "INSERT INTO scheduled_emails (id, owner, to_addr, body, send_at, created_at) "
@@ -396,9 +399,7 @@ async def test_paused_extraction_drains_deletion_and_leaves_nothing_for_recreate
         return {"exit_code": 0, "uid": settlement_event_uid}
 
     monkeypatch.setattr(email_pollers, "_load_settings", lambda: {"email_auto_calendar": True})
-    monkeypatch.setattr(email_pollers, "_imap_session", session_factory(imap_server))
-    monkeypatch.setattr(email_pollers, "_get_email_config",
-                        lambda account_id=None, owner="": {"from_address": "alice@example.com"})
+    serve(monkeypatch, imap_server, env.scheduled)
     monkeypatch.setattr(email_pollers, "resolve_task_candidates",
                         lambda owner=None: [("https://utility.example.invalid/v1", "utility-model", {})])
     monkeypatch.setattr(email_pollers, "task_llm_call_async", paused_llm)

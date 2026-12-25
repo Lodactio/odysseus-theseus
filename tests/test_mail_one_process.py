@@ -17,12 +17,12 @@ pytest.importorskip("mcp")
 from fastapi import FastAPI
 
 import mcp_servers.email_server as es
-from routes.email import email_helpers
 from routes.email import email_routes as er
 from src import builtin_mcp, mail_workers
 from src.email_imap import ImapSession
 from src.execution.errors import ErrorCode
 from src.mail.contract import ChangeResult, mail_error
+from src.mail.server import blocked, connections
 from src.mcp_manager import McpManager
 from tests.helpers.fake_imap_server import FakeImapServer, simple_message
 from tests.helpers.mail_accounts import (
@@ -64,8 +64,6 @@ def provider():
 def app(monkeypatch, tmp_path, provider):
     install(monkeypatch, tmp_path, account_row())
     monkeypatch.setattr(er, "_assert_owns_account", lambda *a, **k: None)
-    # Lists, folders and search are already in the mail server.
-    monkeypatch.setattr("routes.email.email_helpers._imap_session", provider)
     monkeypatch.setattr("src.mail.server.connections.open_imap", provider)
     application = FastAPI()
     application.include_router(er.setup_email_routes())
@@ -138,10 +136,8 @@ async def test_a_silent_mailbox_does_not_hold_up_another_ones_pooled_connection(
         def logout(self):
             pass
 
-    monkeypatch.setattr("routes.email.email_helpers._imap_session", lambda account, owner="": Connection(account))
-
     def use(account):
-        with email_helpers._imap(account, owner="alice") as conn:
+        with connections.POOL.lease(account, "alice", lambda: Connection(account)) as conn:
             return conn.account
 
     assert use("slow") == "slow"
@@ -206,7 +202,6 @@ async def manager(monkeypatch, tmp_path):
 
     monkeypatch.setattr("mcp.client.stdio.stdio_client", no_process)
     install(monkeypatch, tmp_path, _account("alice"), _account("bob"))
-    monkeypatch.setattr(es, "_fixture_email_enabled", lambda: False)
     value = McpManager()
     monkeypatch.setattr(value, "_load_server_dispatch_policy", lambda server_id: (True, set()))
     assert await value.connect_server(**builtin_mcp.builtin_connect_arguments("email"))
@@ -251,7 +246,12 @@ async def test_a_call_without_an_owner_is_refused(manager):
 
 async def test_a_disabled_tool_does_not_run(manager, monkeypatch):
     ran = []
-    monkeypatch.setattr(es, "_run_tool", lambda name, arguments: ran.append(name))
+
+    async def delete(_caller, _arguments):
+        ran.append("delete_email")
+        return es._text("Deleted")
+
+    monkeypatch.setitem(es._TOOLS, "delete_email", delete)
     monkeypatch.setattr(manager, "_load_server_dispatch_policy", lambda server_id: (True, {"delete_email"}))
     result = await _call(manager, "delete_email", uid="1")
     assert result == {"error": "MCP tool is disabled: mcp__email__delete_email", "exit_code": 1}
@@ -276,8 +276,8 @@ async def test_an_approval_given_before_a_reconnect_is_not_used_after_it(manager
 
     ran = []
 
-    async def delete(_caller, action, uids, *_a):
-        ran.append((action, es._current_owner(), *uids))
+    async def delete(caller, action, uids, *_a):
+        ran.append((action, caller.user, *uids))
         return ChangeResult("INBOX", tuple(uids))
 
     monkeypatch.setattr(es, "_change_mail", delete)
@@ -381,13 +381,11 @@ def test_an_attachment_cannot_leave_its_folder(tmp_path, name):
 
 
 def test_senders_blocked_at_the_same_time_are_all_kept(monkeypatch, tmp_path):
-    monkeypatch.setattr(es, "DATA_DIR", tmp_path)
-    monkeypatch.setattr(es, "_current_owner", lambda: "alice")
+    monkeypatch.setattr("src.constants.DATA_DIR", str(tmp_path))
     names = [f"s{i}@x.example" for i in range(20)]
-    threads = [threading.Thread(target=es._add_blocked_sender, args=(name,)) for name in names]
+    threads = [threading.Thread(target=blocked.add, args=("alice", name, "", "")) for name in names]
     for thread in threads:
         thread.start()
     for thread in threads:
         thread.join(WAIT)
-    entries = es._blocked_senders_payload()["owners"]["alice"]
-    assert sorted(e["sender"] for e in entries) == sorted(names)
+    assert sorted(entry.sender for entry in blocked.listing("alice")) == sorted(names)

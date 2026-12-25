@@ -9,52 +9,41 @@ import pytest
 
 pytest.importorskip("mcp")
 
-import mcp_servers.email_server as es
 import src.email_imap as email_imap
 from src.mail.server import connections
-from src.url_safety import OutboundAddressBlocked
-from tests.helpers.fake_imap_server import FakeImapServer, mcp_account_config
+from tests.helpers.fake_imap_server import FakeImapServer
+from tests.helpers.mail_accounts import account_row, agent_tool, install
 
 
 @pytest.fixture
-def mailbox(monkeypatch):
+def mailbox(monkeypatch, tmp_path):
     server = FakeImapServer()
+    install(monkeypatch, tmp_path, account_row(server, id="a"), account_row(server, id="b", owner="bob"))
     monkeypatch.delenv("EMAIL_ALLOW_PRIVATE_IPS", raising=False)
     monkeypatch.delenv("EMAIL_BLOCK_PRIVATE_IPS", raising=False)
-    monkeypatch.setattr(es, "_fixture_email_enabled", lambda: False)
     yield server
     server.close()
 
 
-def _as_owner(monkeypatch, server, owner, *, admin):
-    monkeypatch.setattr(
-        es, "_load_config",
-        lambda account=None: mcp_account_config(server, owner=owner),
-    )
-    import src.tool_security as tool_security
-    monkeypatch.setattr(tool_security, "owner_is_admin_or_single_user", lambda o: admin)
+def _list(monkeypatch, owner, *, admin):
+    monkeypatch.setattr("src.tool_security.owner_is_admin_or_single_user", lambda _owner: admin)
+    return agent_tool("list_emails", owner)
 
 
 def test_non_admin_owner_cannot_reach_a_loopback_imap_host(mailbox, monkeypatch):
-    _as_owner(monkeypatch, mailbox, "bob", admin=False)
-    with pytest.raises(OutboundAddressBlocked):
-        es._imap_connect()
+    assert "server address is not allowed" in _list(monkeypatch, "bob", admin=False)
+    assert mailbox.connections == 0
 
 
 def test_admin_or_single_user_still_reaches_a_loopback_imap_host(mailbox, monkeypatch):
-    _as_owner(monkeypatch, mailbox, "alice", admin=True)
-    conn = es._imap_connect()
-    try:
-        assert conn.noop() is not None
-    finally:
-        conn.logout()
+    assert "Error:" not in _list(monkeypatch, "alice", admin=True)
+    assert mailbox.connections == 1
 
 
 def test_operator_opt_in_lets_every_owner_reach_a_lan_host(mailbox, monkeypatch):
-    _as_owner(monkeypatch, mailbox, "bob", admin=False)
     monkeypatch.setenv("EMAIL_ALLOW_PRIVATE_IPS", "true")
-    conn = es._imap_connect()
-    conn.logout()
+    assert "Error:" not in _list(monkeypatch, "bob", admin=False)
+    assert mailbox.connections == 1
 
 
 @pytest.mark.parametrize("security", ["ssl", "starttls", "none"])

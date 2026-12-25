@@ -479,8 +479,7 @@ def test_move_is_refused_before_copying_without_move_or_uidplus(routes, server):
     assert server.uids("INBOX") == [8, 9] and server.uids("Archive") == []
 
 
-def test_reminder_cleanup_keeps_messages_marked_deleted_elsewhere(routes, server, monkeypatch):
-    monkeypatch.setattr(er, "_get_email_config", lambda *_args, **_kwargs: {})
+def test_reminder_cleanup_keeps_messages_marked_deleted_elsewhere(routes, server):
     _marked_and_target(server)
     server.add_message("INBOX", simple_message("r", extra_headers="X-Odysseus-Kind: reminder\r\n"), uid=10)
 

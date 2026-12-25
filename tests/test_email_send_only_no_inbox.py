@@ -1,75 +1,32 @@
 """A send-only (SMTP-only) account has no inbox to read.
 
-`_imap_connect` must fail fast with a clear, typed error instead of handing an
-empty host to imaplib — `imaplib.IMAP4("", 993)` silently dials localhost:993
-and surfaces a confusing "[Errno 111] Connection refused" on every inbox poll.
+Opening its inbox must fail at once with a clear error instead of handing an
+empty host to imaplib: `imaplib.IMAP4("", 993)` silently dials localhost:993
+and shows a confusing "[Errno 111] Connection refused" on every inbox poll.
 """
-import os
-import tempfile
-from pathlib import Path
-
 import pytest
 
-_tmp_data = Path(tempfile.mkdtemp(prefix="odysseus-email-send-only-test-"))
-os.environ.setdefault("DATA_DIR", str(_tmp_data))
-os.environ.setdefault("DATABASE_URL", f"sqlite:///{_tmp_data / 'app.db'}")
-
-import routes.email_helpers as helpers
-from routes.email_helpers import EmailNotConfiguredError, _imap_connect
-
-
-_SEND_ONLY_CFG = {
-    "account_id": "acct-send-only",
-    "account_name": "send-only",
-    "smtp_host": "smtp.example.org",
-    "smtp_port": 465,
-    "smtp_user": "noreply@example.org",
-    "smtp_password": "secret",
-    "imap_host": "",          # <- the send-only marker
-    "imap_port": 993,
-    "imap_user": "",
-    "imap_password": "",
-    "imap_starttls": True,
-    "from_address": "noreply@example.org",
-}
+from src.execution.errors import ErrorCode, ExecutionError
+from src.mail.contract import SEND_ONLY
+from src.mail.server import accounts, connections
+from tests.helpers.fake_imap_server import FakeImapServer
+from tests.helpers.mail_accounts import account_row, install
 
 
-def test_not_configured_error_is_runtime_error():
-    # Subclassing RuntimeError keeps existing broad `except Exception` handlers
-    # working while letting the inbox poll catch this case specifically.
-    assert issubclass(EmailNotConfiguredError, RuntimeError)
+def test_a_send_only_account_never_opens_a_connection(monkeypatch, tmp_path):
+    install(monkeypatch, tmp_path, account_row(smtp_host="smtp.example.org", smtp_user="noreply@example.org"))
+
+    def dialled(*_args, **_kwargs):
+        raise AssertionError("a send-only account must not open an IMAP connection")
+
+    monkeypatch.setattr(connections, "dial_imap", dialled)
+    with pytest.raises(ExecutionError) as refused:
+        connections.open_imap(accounts.config_for("alice"))
+    assert (refused.value.code, refused.value.detail) == (ErrorCode.INVALID_REQUEST, SEND_ONLY)
 
 
-def test_imap_connect_send_only_raises_and_never_dials(monkeypatch):
-    monkeypatch.setattr(helpers, "_get_email_config", lambda *a, **k: dict(_SEND_ONLY_CFG))
-
-    def _boom(*a, **k):  # opening a connection means we dialed an empty host
-        raise AssertionError("send-only account must not open an IMAP connection")
-
-    monkeypatch.setattr(helpers, "_open_imap_connection", _boom)
-
-    with pytest.raises(EmailNotConfiguredError):
-        _imap_connect("acct-send-only")
-
-
-def test_imap_connect_with_host_still_connects(monkeypatch):
-    # Guard must not regress normal accounts: a configured imap_host still
-    # reaches _open_imap_connection.
-    cfg = dict(_SEND_ONLY_CFG, imap_host="imap.example.org", imap_user="u", imap_password="p")
-    monkeypatch.setattr(helpers, "_get_email_config", lambda *a, **k: cfg)
-
-    opened = {}
-
-    class _FakeConn:
-        def login(self, user, password):
-            opened["login"] = (user, password)
-
-    def _fake_open(host, port, *, starttls, timeout, **_policy):
-        opened["host"] = host
-        return _FakeConn()
-
-    monkeypatch.setattr(helpers, "_open_imap_connection", _fake_open)
-
-    conn = _imap_connect("acct-with-imap")
-    assert opened["host"] == "imap.example.org"
-    assert isinstance(conn, _FakeConn)
+def test_an_account_with_an_inbox_still_connects(monkeypatch, tmp_path):
+    with FakeImapServer() as server:
+        install(monkeypatch, tmp_path, account_row(server))
+        connections.open_imap(accounts.config_for("alice")).logout()
+        assert server.connections == 1

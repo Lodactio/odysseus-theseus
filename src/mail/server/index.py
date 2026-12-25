@@ -24,7 +24,7 @@ from src import email_threading as threads
 from src.email_folder_sync import FolderState, decode_uid_set, encode_uid_set
 from src.email_mime import is_signature_image
 from src.mail.contract import FROM_SAVED, NO_SUBJECT, Attachment, ListRequest, Message, OpenedMessage, UnreadSummary
-from src.mail.server import accounts
+from src.mail.server import accounts, stand_in
 
 logger = logging.getLogger(__name__)
 
@@ -64,7 +64,8 @@ class Box(NamedTuple):
 def box_for(owner: str, account_id: Optional[str]) -> Box:
     """The box of an account ``owner`` may use, or of their default. Refuses
     like :func:`accounts.config_for`."""
-    return box_for_row(accounts.row_for(owner, account_id))
+    find = stand_in.account_row if stand_in.answers(owner) else accounts.row_for
+    return box_for_row(find(owner, account_id))
 
 
 def box_for_row(row: Optional[Mapping]) -> Box:

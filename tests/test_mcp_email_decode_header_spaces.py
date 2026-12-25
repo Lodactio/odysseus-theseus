@@ -1,4 +1,4 @@
-"""mcp email server _decode_header must not inject spaces between parts.
+"""The mail header decoder must not inject spaces between parts.
 
 email.header.decode_header returns plain-text runs WITH their surrounding
 whitespace (e.g. (b"Re: ", None)), so joining parts with " " produced a
@@ -18,7 +18,10 @@ pytest.importorskip("mcp")
 
 import mcp_servers.email_server as es
 from core.database import Base, EmailAccount
-from tests.helpers.mail_accounts import set_approval
+from src.execution.errors import ExecutionError
+from src.email_mime import decode_header
+from src.mail.server import accounts
+from tests.helpers.mail_accounts import account_row, set_approval, use_accounts
 
 
 @pytest.fixture(autouse=True)
@@ -53,32 +56,30 @@ def _use_accounts_db(monkeypatch, path):
 
 
 def test_prefix_then_encoded_word_single_space():
-    assert es._decode_header("Re: =?utf-8?b?SsOzc2U=?=") == "Re: J\u00f3se"
+    assert decode_header("Re: =?utf-8?b?SsOzc2U=?=") == "Re: J\u00f3se"
 
 
 def test_encoded_word_then_plain_text():
-    assert es._decode_header("=?utf-8?b?SsOzc2U=?= Smith") == "J\u00f3se Smith"
+    assert decode_header("=?utf-8?b?SsOzc2U=?= Smith") == "J\u00f3se Smith"
 
 
 def test_adjacent_encoded_words_join_without_space():
-    out = es._decode_header("=?iso-8859-1?q?Caf=E9?= =?utf-8?b?5pel5pys?=")
+    out = decode_header("=?iso-8859-1?q?Caf=E9?= =?utf-8?b?5pel5pys?=")
     assert out == "Caf\u00e9\u65e5\u672c"
 
 
 def test_plain_ascii_header_unchanged():
-    assert es._decode_header("Weekly report") == "Weekly report"
+    assert decode_header("Weekly report") == "Weekly report"
 
 
 def test_empty_header():
-    assert es._decode_header("") == ""
+    assert decode_header("") == ""
 
 
 @pytest.mark.asyncio
 async def test_legacy_account_listing_explains_default_email_tool_fallback(monkeypatch):
     monkeypatch.setenv("AUTH_ENABLED", "false")
-    monkeypatch.setattr(es, "_read_accounts_from_db", lambda: [])
-    monkeypatch.setattr(es, "_fixture_email_enabled", lambda: False)
-    monkeypatch.setattr(es, "_fixture_account_rows", lambda: [])
+    use_accounts(monkeypatch)
 
     out = await es.call_tool("list_email_accounts", {})
 
@@ -161,14 +162,10 @@ def test_mcp_email_scoped_owner_without_visible_account_skips_legacy_fallback(tm
         encoding="utf-8",
     )
     _use_accounts_db(monkeypatch, db_path)
-    monkeypatch.setattr(es, "_SETTINGS_FILE", str(settings_path))
+    monkeypatch.setattr("src.constants.SETTINGS_FILE", str(settings_path))
 
-    token = es._CURRENT_OWNER.set("charlie")
-    try:
-        with pytest.raises(ValueError, match="No email account is configured"):
-            es._load_config()
-    finally:
-        es._CURRENT_OWNER.reset(token)
+    with pytest.raises(ExecutionError, match="No email account is configured"):
+        accounts.config_for("charlie")
 
 
 @pytest.mark.asyncio
@@ -291,11 +288,7 @@ async def test_mcp_draft_email_document_uses_hidden_owner(monkeypatch):
     monkeypatch.setattr(db_mod, "Document", FakeDocument)
     monkeypatch.setattr(db_mod, "DocumentVersion", FakeDocumentVersion)
     monkeypatch.setattr(db_mod, "SessionLocal", lambda: FakeDb())
-    monkeypatch.setattr(
-        es,
-        "_load_config",
-        lambda account=None: {"account_name": "Alice Mail", "account_id": "acct-alice"},
-    )
+    use_accounts(monkeypatch, account_row(id="acct-alice", name="Alice Mail"))
 
     out = await es.call_tool(
         "draft_email",

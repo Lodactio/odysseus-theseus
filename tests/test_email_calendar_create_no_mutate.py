@@ -15,7 +15,8 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 import core.database as cdb
-from tests.helpers.fake_imap_server import FakeImapServer, session_factory
+from tests.helpers.fake_imap_server import FakeImapServer
+from tests.helpers.mail_accounts import serve
 
 _EVENT_TITLE = "Board meeting"
 _EVENT_START = "2026-01-08T12:00:00"
@@ -115,13 +116,7 @@ async def test_scheduled_calendar_create_matching_existing_event_leaves_it_uncha
         )
 
     monkeypatch.setattr(email_pollers, "_load_settings", lambda: {"email_auto_calendar": True})
-    monkeypatch.setattr(email_pollers, "_owner_for_email_account", lambda _aid: "alice")
-    monkeypatch.setattr(email_pollers, "_imap_session", session_factory(imap_server))
-    monkeypatch.setattr(
-        email_pollers,
-        "_get_email_config",
-        lambda account_id=None, owner="": {"from_address": "alice@example.com"},
-    )
+    serve(monkeypatch, imap_server, db_path)
     monkeypatch.setattr(
         email_pollers,
         "resolve_task_candidates",

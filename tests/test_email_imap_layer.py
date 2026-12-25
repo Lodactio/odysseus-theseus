@@ -6,6 +6,7 @@ import socket
 import pytest
 
 from src import email_imap
+from src.mail.server import connections, google
 from tests.helpers.fake_imap_server import FakeImapServer, simple_message
 
 
@@ -29,14 +30,11 @@ def _web_account(srv, **extra):
 
 
 def test_web_connect_logs_in_with_xoauth2_for_google_accounts(server, monkeypatch):
-    import routes.email.email_helpers as helpers
-
     monkeypatch.setenv("EMAIL_ALLOW_PRIVATE_IPS", "true")
     cfg = _web_account(server, oauth_provider="google", imap_password="")
-    monkeypatch.setattr(helpers, "_get_email_config", lambda *a, **k: cfg)
-    monkeypatch.setattr(helpers, "_get_valid_google_token", lambda account_id, cfg: "ya29.token")
+    monkeypatch.setattr(google, "valid_token", lambda account_id, cfg: "ya29.token")
 
-    session = helpers._imap_session("acct-1", owner="alice")
+    session = connections.as_session(connections.open_imap(cfg))
     try:
         assert session.select("INBOX")[b"EXISTS"] == 0
     finally:
@@ -46,18 +44,15 @@ def test_web_connect_logs_in_with_xoauth2_for_google_accounts(server, monkeypatc
 
 
 def test_web_connect_rejects_a_bad_oauth_token_and_closes_the_socket(server, monkeypatch):
-    import routes.email.email_helpers as helpers
-
     monkeypatch.setenv("EMAIL_ALLOW_PRIVATE_IPS", "true")
     cfg = _web_account(server, oauth_provider="google")
-    monkeypatch.setattr(helpers, "_get_email_config", lambda *a, **k: cfg)
-    monkeypatch.setattr(helpers, "_get_valid_google_token", lambda account_id, cfg: "expired")
+    monkeypatch.setattr(google, "valid_token", lambda account_id, cfg: "expired")
     opened = []
     real_open = email_imap.open_imap4
     monkeypatch.setattr(email_imap, "open_imap4", lambda *a, **k: opened.append(real_open(*a, **k)) or opened[-1])
 
     with pytest.raises(imaplib.IMAP4.error, match="AUTHENTICATIONFAILED"):
-        helpers._imap_connect("acct-1", owner="alice")
+        connections.open_imap(cfg)
 
     assert len(opened) == 1
     assert opened[0].sock.fileno() == -1, "a failed login must close the socket"
@@ -252,3 +247,16 @@ def test_replies_sent_before_the_tls_handshake_are_dropped(wire):
     finally:
         secure.close()
         secure_server.close()
+
+
+@pytest.mark.parametrize("name", ["[Gmail]/Sent Mail", "weird\\name", 'INBOX" injected'])
+def test_a_folder_name_cannot_end_the_command_early(server, name):
+    server.add_folder(name, uidvalidity=777)
+    session = email_imap.connect(
+        "127.0.0.1", server.port, security="plain", user=server.user,
+        password=server.password, timeout=5, block_private=False,
+    )
+    try:
+        assert session.uidvalidity(session.select(name, readonly=True)) == "777"
+    finally:
+        session.logout()

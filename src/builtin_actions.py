@@ -10,7 +10,7 @@ import os
 import json
 import re
 import time
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import Tuple
 
 from src.email_limits import SUMMARY_TIMEOUT_SECONDS, URGENCY_TIMEOUT_SECONDS, calendar_run_timeout, signature_max_tokens, urgency_max_tokens
@@ -20,6 +20,8 @@ from core.note_tags import has_tag
 from core.platform_compat import IS_WINDOWS, find_bash
 from core.constants import internal_api_base
 from src.constants import DATA_DIR, DEEP_RESEARCH_DIR, TIDY_CALENDAR_STATE_FILE, EMAIL_URGENCY_CACHE_DIR, COOKBOOK_STATE_FILE
+from src.mail import interface as mail
+from src.mail.contract import PROVIDER_ONLY, ListRequest, MessageList, task_caller
 from src.interactive_gate import wait_for_interactive_quiet
 from src.provider_wait import provider_wait
 from src.flag_values import TRUTHY_VALUES_WITH_Y
@@ -101,6 +103,7 @@ _TRIAGE_MESSAGE_MAX_CHARS = 8000
 _URGENCY_MAX_AGE_DAYS = 7
 _URGENCY_SCAN_MAX_MESSAGES = 30
 _URGENCY_BODY_SNIPPET_CHARS = 1600
+_URGENCY_PREVIEW_BYTES = 800
 _URGENCY_TEMPERATURE = 0.1
 _URGENCY_REMINDER_MAX_ITEMS = 10
 _URGENCY_TAG_DETAIL_ROWS = 16
@@ -1175,6 +1178,22 @@ async def action_draft_email_replies(owner: str, **kwargs) -> Tuple[str, bool]:
         return str(e), False
 
 
+def _enabled_mail_accounts(owner: str, account_id: str | None) -> list:
+    """The mail accounts that a task of ``owner`` works on."""
+    accounts = (mail.list_accounts(task_caller(owner)) if owner
+                else [owned.account for owned in mail.accounts_of_all_users()])
+    return [account for account in accounts
+            if account.enabled and (not account_id or account.id == account_id)]
+
+
+async def _newest_inbox_messages(owner: str, account_id: str | None, limit: int, *,
+                                 since: date | None = None, unread: bool = False) -> MessageList:
+    """What the mail server has now, the newest first. Nothing that was saved
+    before stands in for a server that does not answer."""
+    request = ListRequest("INBOX", filter="unread" if unread else "all", limit=limit, received_from=since)
+    return await mail.list_messages(task_caller(owner), request, account_id, PROVIDER_ONLY)
+
+
 async def action_email_auto_translate(owner: str, **kwargs) -> Tuple[str, bool]:
     """Detect recent foreign-language emails and cache translated text.
 
@@ -1183,22 +1202,20 @@ async def action_email_auto_translate(owner: str, **kwargs) -> Tuple[str, bool]:
     small so translation never turns into a mailbox-wide background crawl.
     """
     try:
-        import email as _email_mod
         import json as _json
         import re as _re
         import sqlite3 as _sql3
         from datetime import datetime as _dt, timedelta as _td
 
-        from core.database import EmailAccount as _EA, SessionLocal as _SL
         from routes.email_helpers import (
             SCHEDULED_DB,
             _decode_header,
             _email_cache_owner_clause,
             _extract_reply,
             _extract_text,
-            _imap_session,
             email_summary_max_tokens,
             email_translation_body_hash,
+            read_originals,
         )
         from src.settings import load_settings
         from src.task_endpoint import task_llm_call_async
@@ -1219,18 +1236,7 @@ async def action_email_auto_translate(owner: str, **kwargs) -> Tuple[str, bool]:
         except Exception:
             pass
 
-        db = _SL()
-        try:
-            from sqlalchemy import func as _func
-            q = db.query(_EA).filter(_EA.enabled == True)  # noqa: E712
-            if owner:
-                owner_norm = str(owner).strip().lower()
-                q = q.filter(_func.lower(_func.trim(_EA.owner)) == owner_norm)
-            if account_id:
-                q = q.filter(_EA.id == account_id)
-            accounts = q.all()
-        finally:
-            db.close()
+        accounts = _enabled_mail_accounts(owner, account_id)
         if not accounts:
             raise TaskNoop("no email accounts configured")
 
@@ -1313,7 +1319,7 @@ async def action_email_auto_translate(owner: str, **kwargs) -> Tuple[str, bool]:
                     content = content[:midpoint].strip()
             return content, False
 
-        since = (_dt.utcnow() - _td(days=days_back)).strftime("%d-%b-%Y")
+        since = (_dt.utcnow() - _td(days=days_back)).date()
         examined = 0
         cached = 0
         translated = 0
@@ -1325,22 +1331,15 @@ async def action_email_auto_translate(owner: str, **kwargs) -> Tuple[str, bool]:
         for acct in accounts:
             if processed >= max_process:
                 break
-            imap = None
             try:
-                imap = _imap_session(acct.id, owner=owner)
-                imap.select("INBOX", readonly=True)
-                found = imap.try_search(f'(SINCE {since})')
-                if not found:
-                    continue
-                uids = list(reversed(found))[:_TRANSLATE_SCAN_MAX_MESSAGES]
-                for uid_n in uids:
+                found = await _newest_inbox_messages(owner, acct.id, _TRANSLATE_SCAN_MAX_MESSAGES, since=since)
+                for listed in found.messages:
                     if processed >= max_process:
                         break
-                    uid = str(uid_n)
-                    raw = imap.message_bytes(imap.try_fetch([uid_n], ["RFC822"]), uid_n)
-                    if not raw:
+                    uid = listed.uid
+                    msg = (await read_originals(task_caller(owner), [uid], listed.folder, acct.id)).get(uid)
+                    if msg is None:
                         continue
-                    msg = _email_mod.message_from_bytes(raw)
                     subject = _decode_header(msg.get("Subject", ""))
                     sender = _decode_header(msg.get("From", ""))
                     body = (_extract_text(msg) or "").strip()
@@ -1384,13 +1383,7 @@ async def action_email_auto_translate(owner: str, **kwargs) -> Tuple[str, bool]:
                     processed += 1
             except Exception as acct_e:
                 failures += 1
-                logger.warning(f"email_auto_translate account scan failed for {getattr(acct, 'id', '?')}: {acct_e}")
-            finally:
-                if imap:
-                    try:
-                        imap.logout()
-                    except Exception:
-                        pass
+                logger.warning(f"email_auto_translate account scan failed for {acct.id}: {acct_e}")
 
         if translated == 0 and same_language == 0:
             result = (
@@ -1716,44 +1709,14 @@ async def action_learn_sender_signatures(owner: str, **kwargs) -> Tuple[str, boo
     try:
         import sqlite3 as _sql3
         import re as _re
-        import email as _email_mod
-        import asyncio as _aio
         from datetime import datetime as _dt, timedelta as _td
-        from routes.email_helpers import _email_cache_owner_clause, _imap_session, SCHEDULED_DB
+        from routes.email_helpers import _email_cache_owner_clause, SCHEDULED_DB
         from src.llm_core import llm_call_async_with_fallback
 
-        # 1. Pull recent UIDs + From headers cheaply (header-only fetch).
-        def _pull_headers():
-            results = []
-            conn = _imap_session(None, owner=owner)
-            try:
-                conn.select("INBOX", readonly=True)
-                found = conn.try_search("ALL")
-                if not found:
-                    return results
-                uids = found[-_SIG_SCAN_MAX_MESSAGES:][::-1]  # newest 300
-                for uid in uids:
-                    try:
-                        raw = conn.fetch_section(uid, "BODY.PEEK[HEADER.FIELDS (FROM)]")
-                        if not raw:
-                            continue
-                        msg = _email_mod.message_from_bytes(raw)
-                        from_raw = msg.get("From", "")
-                        from_addr = _email_mod.utils.parseaddr(from_raw)[1].lower().strip()
-                        if not from_addr or "@" not in from_addr:
-                            continue
-                        results.append({
-                            "uid": str(uid),
-                            "from_address": from_addr,
-                        })
-                    except Exception:
-                        continue
-            finally:
-                try: conn.logout()
-                except Exception: pass
-            return results
-
-        mails = await _aio.to_thread(_pull_headers)
+        # 1. Who sent the newest messages.
+        found = await _newest_inbox_messages(owner, None, _SIG_SCAN_MAX_MESSAGES)
+        mails = [{"uid": message.uid, "from_address": message.from_address.strip().lower()}
+                 for message in found.messages if "@" in message.from_address]
         if not mails:
             return "No emails to scan", True
 
@@ -1808,28 +1771,10 @@ async def action_learn_sender_signatures(owner: str, **kwargs) -> Tuple[str, boo
         analyzed = 0
         no_sig = 0
         for addr, msgs in eligible[:_SIG_MAX_SENDERS_PER_RUN]:  # cost cap per run
-
-            def _fetch_bodies(_msgs):
-                bodies = []
-                conn2 = _imap_session(None, owner=owner)
-                try:
-                    conn2.select("INBOX", readonly=True)
-                    for mm in _msgs:
-                        try:
-                            raw = conn2.fetch_section(mm["uid"], "BODY.PEEK[TEXT]")
-                            if not raw:
-                                continue
-                            text = raw.decode("utf-8", errors="replace")
-                            bodies.append(text[:_SIG_BODY_MAX_CHARS])
-                        except Exception:
-                            continue
-                finally:
-                    try: conn2.logout()
-                    except Exception: pass
-                return bodies
-
             try:
-                bodies = await _aio.to_thread(_fetch_bodies, msgs)
+                previews = await mail.preview_messages(
+                    task_caller(owner), [m["uid"] for m in msgs], "INBOX", None, text_bytes=_SIG_BODY_MAX_CHARS)
+                bodies = [preview.text for preview in previews if preview.text]
             except Exception as e:
                 logger.warning(f"sig learner: fetch bodies failed for {addr}: {e}")
                 continue
@@ -1921,7 +1866,6 @@ async def action_daily_brief(owner: str, **kwargs) -> Tuple[str, bool]:
         import json as _json
 
         from core.database import SessionLocal, CalendarEvent, CalendarCal, Note
-        from routes.email_helpers import _imap_session, _decode_header
         from sqlalchemy import and_, or_
 
         # ----- Calendar: today's events -----
@@ -1969,37 +1913,13 @@ async def action_daily_brief(owner: str, **kwargs) -> Tuple[str, bool]:
             db.close()
 
         # ----- Email: unread count + top 5 inbox subjects (best-effort) -----
-        # Direct IMAP: cheaper than the full _list_emails_sync helper and
-        # avoids the module/import coupling that broke this once already.
         unread_count = 0
         recent_subjects: list[tuple[str, str]] = []
         try:
-            import email as _email
-            conn = _imap_session(None, owner=owner)
-            try:
-                conn.select("INBOX", readonly=True)
-                uids = conn.try_search("UNSEEN") or []
-                unread_count = len(uids)
-                # Grab headers for the most recent 5 unread (UIDs increase with arrival)
-                for uid in uids[-_UNREAD_HEADER_PREVIEW_COUNT:][::-1]:
-                    try:
-                        hdr = conn.fetch_section(uid, "BODY.PEEK[HEADER.FIELDS (FROM SUBJECT)]")
-                        if not hdr:
-                            continue
-                        parsed = _email.message_from_bytes(hdr)
-                        subject = _decode_header(parsed.get("Subject") or "") or "(no subject)"
-                        from_raw = _decode_header(parsed.get("From") or "") or "?"
-                        # Extract just the display name if "Name <addr>" form
-                        if "<" in from_raw:
-                            name = from_raw.split("<", 1)[0].strip().strip('"') or from_raw
-                        else:
-                            name = from_raw
-                        recent_subjects.append((name, subject))
-                    except Exception as fe:
-                        logger.debug(f"daily_brief: header fetch for uid {uid} failed: {fe}")
-            finally:
-                try: conn.logout()
-                except Exception: pass
+            unread = await _newest_inbox_messages(owner, None, _UNREAD_HEADER_PREVIEW_COUNT, unread=True)
+            unread_count = unread.total
+            recent_subjects = [(message.from_name or message.from_address or "?", message.subject)
+                               for message in unread.messages]
         except Exception as ee:
             logger.debug(f"daily_brief: email fetch failed: {ee}")
 
@@ -2578,6 +2498,69 @@ async def _spec_triage_email_urgency(item: dict, *, triage_version: int) -> dict
     }
 
 
+_URGENCY_HEADERS = ("From", "Subject", "List-Unsubscribe", "List-ID", "Precedence", "X-Mailchimp-Campaign-Id",
+                    "X-Campaign", "X-MC-User")
+_OWN_MAIL_HEADERS = ("X-Odysseus-Origin", "X-Odysseus-Kind")
+
+
+def _is_own_mail(subject: str, headers) -> bool:
+    """Whether Odysseus wrote the message itself. Its reminders must not be
+    called urgent and so cause new reminders. Mail that a task sends through
+    the agent's tool has no headers of ours, only the ``[Task]`` subject."""
+    return (headers.get("x-odysseus-origin", "").strip().lower() == "odysseus-ui"
+            or headers.get("x-odysseus-kind", "").strip().lower() == "reminder"
+            or subject.lower().startswith(("reminder (odysseus):", "reminder:", "[task]")))
+
+
+async def _scan_inbox_for_urgency(owner: str, account_id: str, verdicts: dict, *, since: date,
+                                  triage_version: int) -> tuple[list[dict], bool]:
+    """Recent inbox mail to triage, read and unread, the oldest first.
+
+    ``verdicts`` are the saved ones by UID: such a message is not read again,
+    but whether it is unread always comes from the mail server, or else its
+    reminder would be forgotten and sent again. The second value says whether
+    this is all recent mail. Only then may older facts be forgotten."""
+    found = await _newest_inbox_messages(owner, account_id, _URGENCY_SCAN_MAX_MESSAGES, since=since)
+    listed = sorted(found.messages, key=lambda message: int(message.uid))
+    complete = found.total <= len(listed)
+    items, new = {}, []
+    for message in listed:
+        cached = verdicts.get(message.uid)
+        known = isinstance(cached, dict) and cached.get("triage_version") == triage_version
+        items[message.uid] = {"key": f"{account_id}:{message.uid}", "uid": message.uid,
+                              "cached": cached if known else None, "unread": not message.is_read}
+        if not known:
+            new.append(message.uid)
+    previews = {}
+    if new:
+        try:
+            previews = {preview.message.uid: preview for preview in await mail.preview_messages(
+                task_caller(owner), new, "INBOX", account_id, headers=(*_URGENCY_HEADERS, *_OWN_MAIL_HEADERS),
+                text_bytes=_URGENCY_PREVIEW_BYTES)}
+        except Exception as exc:
+            logger.warning("urgency: new messages of account %s could not be read: %s", account_id, exc)
+    for uid in new:
+        preview = previews.get(uid)
+        if preview is None:
+            complete = False
+            del items[uid]
+            continue
+        subject = preview.headers.get("subject", "")
+        if _is_own_mail(subject, preview.headers):
+            del items[uid]
+            continue
+        items[uid].update({
+            "subject": subject,
+            "from": preview.headers.get("from", ""),
+            "headers": "\n".join(f"{name}: {preview.headers[name.lower()]}" for name in _URGENCY_HEADERS
+                                 if name.lower() in preview.headers),
+            "body": preview.text[:_URGENCY_BODY_SNIPPET_CHARS].strip(),
+            "message_id": preview.message.message_id,
+            "unread": not preview.message.is_read,
+        })
+    return list(items.values()), complete
+
+
 async def action_check_email_urgency(owner: str, **kwargs) -> Tuple[str, bool]:
     """Scan unread emails across all accounts, LLM-triage new ones, cache
     per-UID verdicts, tag the inbox, and fire a reminder when a previously
@@ -2595,16 +2578,12 @@ async def action_check_email_urgency(owner: str, **kwargs) -> Tuple[str, bool]:
     try:
         settings = load_settings()
         import json as _json
-        import email as _email_mod
-        import asyncio as _aio
         import os as _os
         import re as _re
         import time as _time
         import httpx
         from datetime import datetime as _dt, timedelta as _td
         from pathlib import Path as _P
-        from core.database import SessionLocal as _SL, EmailAccount as _EA
-        from routes.email_helpers import _imap_session, _decode_header
         from src.llm_core import llm_call_async_with_fallback
 
         # Per-owner state file so multi-user runs don't clobber each other's
@@ -2637,21 +2616,7 @@ async def action_check_email_urgency(owner: str, **kwargs) -> Tuple[str, bool]:
         target_account_id = _email_task_account_id(kwargs)
 
         # Enumerate only accounts explicitly assigned to this task owner.
-        def _enumerate_enabled_accounts():
-            db = _SL()
-            try:
-                from sqlalchemy import func as _func
-                q = db.query(_EA).filter(_EA.enabled == True)  # noqa: E712
-                if owner:
-                    owner_norm = str(owner).strip().lower()
-                    q = q.filter(_func.lower(_func.trim(_EA.owner)) == owner_norm)
-                if target_account_id:
-                    q = q.filter(_EA.id == target_account_id)
-                return q.all()
-            finally:
-                db.close()
-
-        initial_accounts = _enumerate_enabled_accounts()
+        initial_accounts = _enabled_mail_accounts(owner, target_account_id)
         initial_account_ids = {
             str(account.id) for account in initial_accounts
         }
@@ -2691,7 +2656,7 @@ async def action_check_email_urgency(owner: str, **kwargs) -> Tuple[str, bool]:
         # observes the absence and this action retires its own marker instead
         # of starting IMAP. Accounts newly appearing between the two reads are
         # left for the next pass rather than scanned without prior registration.
-        verified_accounts = _enumerate_enabled_accounts()
+        verified_accounts = _enabled_mail_accounts(owner, target_account_id)
         enabled_account_ids = {
             str(account.id) for account in verified_accounts
         }
@@ -2777,141 +2742,11 @@ async def action_check_email_urgency(owner: str, **kwargs) -> Tuple[str, bool]:
             except Exception:
                 cache = {"uids": {}}
 
-            def _scan_one(account=acc, cache_uids=cache.get("uids", {})):
-                """Sync IMAP work runs in a thread."""
-                results = []
-                scan_complete = True
-                conn = _imap_session(account.id, owner=owner)
-                try:
-                    if conn.try_select("INBOX", readonly=True) is None:
-                        return results, False
-                    # Tag recent inbox mail, not only unread mail. Urgency
-                    # reminders below still only notify for unread messages.
-                    since_str = AGE_CUTOFF.strftime("%d-%b-%Y")
-                    matching_uids = conn.try_search(f'(SINCE {since_str})')
-                    if matching_uids is None:
-                        return results, False
-                    if not matching_uids:
-                        return results, True
-                    if len(matching_uids) > _URGENCY_SCAN_MAX_MESSAGES:
-                        # The scale guard deliberately processes only the most
-                        # recent 30. That is a partial account snapshot, so it
-                        # cannot justify pruning older checkpoint facts.
-                        scan_complete = False
-                    uids = matching_uids[-_URGENCY_SCAN_MAX_MESSAGES:]
-                    for uid_n in uids:
-                        uid = str(uid_n)
-                        key = f"{account.id}:{uid}"
-                        cached = cache_uids.get(uid)
-                        cached_ok = isinstance(cached, dict) and cached.get("triage_version") == TRIAGE_VERSION
-                        results.append({"key": key, "uid": uid, "cached": cached if cached_ok else None})
-                        if cached_ok:
-                            # Cached verdicts still need a lightweight FLAGS
-                            # refresh. Without it a cached unread message looks
-                            # read and its successful notification checkpoint
-                            # is pruned on the next pass.
-                            try:
-                                flag_data = (conn.try_fetch([uid_n], ["FLAGS"]) or {}).get(uid_n)
-                                if not flag_data or b"FLAGS" not in flag_data:
-                                    scan_complete = False
-                                    results.pop()
-                                    continue
-                                results[-1]["unread"] = b"\\Seen" not in tuple(flag_data[b"FLAGS"])
-                            except Exception as _fe:
-                                scan_complete = False
-                                results.pop()
-                                logger.debug(
-                                    f"urgency: flag fetch for uid {uid} failed: {_fe}"
-                                )
-                            continue
-                        # Pull headers + first ~800 chars of plaintext body.
-                        try:
-                            found = conn.try_fetch([uid_n], ["FLAGS", "RFC822.HEADER", "BODY.PEEK[TEXT]<0.800>"])
-                            msg_data = (found or {}).get(uid_n)
-                            if not msg_data:
-                                scan_complete = False
-                                results.pop()
-                                continue
-                            is_unread = b"\\Seen" not in tuple(msg_data.get(b"FLAGS") or ())
-                            # Headers + body come back as separate items —
-                            # concatenate the bytes for parsing.
-                            raw = b""
-                            for part in (
-                                msg_data.get(b"RFC822.HEADER"),
-                                conn.section_bytes(found, uid_n, b"BODY[TEXT]"),
-                            ):
-                                if part:
-                                    raw += part + b"\n\n"
-                            if not raw:
-                                scan_complete = False
-                                results.pop()
-                                continue
-                            msg = _email_mod.message_from_bytes(raw)
-                            # Skip Odysseus-generated reminders so the scanner
-                            # doesn't classify its own emails as urgent and
-                            # trigger a feedback loop. Match on either the
-                            # stamped headers OR the subject prefix.
-                            _ody_origin = (msg.get("X-Odysseus-Origin") or "").strip().lower()
-                            _ody_kind = (msg.get("X-Odysseus-Kind") or "").strip().lower()
-                            _raw_subj = (msg.get("Subject") or "").lower()
-                            # MCP path drops custom headers (email_server's
-                            # schema doesn't accept them), so we ALSO match the
-                            # `[Task]` subject prefix that `_deliver_via_mcp`
-                            # always stamps. Anything that looks self-generated
-                            # is dropped before classification to prevent the
-                            # scanner from labelling its own emails "urgent".
-                            if (_ody_origin == "odysseus-ui" or _ody_kind == "reminder"
-                                    or _raw_subj.startswith("reminder (odysseus):")
-                                    or _raw_subj.startswith("reminder:")
-                                    or _raw_subj.startswith("[task]")):
-                                # Drop this candidate entirely — don't list it
-                                # in results so its UID never enters the cache
-                                # nor counts toward `scanned`.
-                                results.pop()
-                                continue
-                            subject = _decode_header(msg.get("Subject") or "")
-                            from_raw = _decode_header(msg.get("From") or "")
-                            header_blob = "\n".join(
-                                f"{name}: {msg.get(name, '')}"
-                                for name in (
-                                    "From", "Subject", "List-Unsubscribe", "List-ID",
-                                    "Precedence", "X-Mailchimp-Campaign-Id",
-                                    "X-Campaign", "X-MC-User",
-                                )
-                                if msg.get(name)
-                            )
-                            body_snippet = ""
-                            try:
-                                if msg.is_multipart():
-                                    for part in msg.walk():
-                                        if part.get_content_type() == "text/plain":
-                                            body_snippet = part.get_payload(decode=True).decode("utf-8", errors="ignore")[:_URGENCY_BODY_SNIPPET_CHARS]
-                                            break
-                                else:
-                                    body_snippet = (msg.get_payload(decode=True) or b"").decode("utf-8", errors="ignore")[:_URGENCY_BODY_SNIPPET_CHARS]
-                            except Exception:
-                                body_snippet = ""
-                            results[-1].update({
-                                "subject": subject,
-                                "from": from_raw,
-                                "headers": header_blob,
-                                "body": body_snippet.strip(),
-                                "message_id": (msg.get("Message-ID") or "").strip(),
-                                "unread": is_unread,
-                            })
-                        except Exception as _fe:
-                            scan_complete = False
-                            results.pop()
-                            logger.debug(f"urgency: header fetch for uid {uid} failed: {_fe}")
-                finally:
-                    try: conn.logout()
-                    except Exception: pass
-                return results, scan_complete
-
             try:
-                items, scan_complete = await _aio.to_thread(_scan_one)
+                items, scan_complete = await _scan_inbox_for_urgency(
+                    owner, acc.id, cache.get("uids", {}), since=AGE_CUTOFF.date(), triage_version=TRIAGE_VERSION)
             except Exception as e:
-                logger.warning(f"urgency: IMAP scan failed for account {acc.id}: {e}")
+                logger.warning(f"urgency: the mail of account {acc.id} could not be scanned: {e}")
                 continue
             if scan_complete:
                 fully_scanned_account_ids.add(str(acc.id))

@@ -10,6 +10,10 @@ from unittest import mock
 import pytest
 from fastapi import HTTPException
 
+from src.execution.errors import ExecutionError
+from src.mail.contract import ACCOUNT_NOT_FOUND
+from src.mail.server import accounts
+
 
 def _make_db():
     from sqlalchemy import create_engine
@@ -86,33 +90,29 @@ def test_assert_owns_account_noop_for_single_user_mode(monkeypatch):
 
 
 def test_get_email_config_does_not_resolve_ownerless_account_for_other_tenant(monkeypatch):
-    """`_get_email_config(account_id=..., owner=...)` must not serve an
+    """`config_for` must not serve an
     owner-less account (and its decrypted creds) to a non-matching tenant."""
-    import routes.email_helpers as eh
     Factory = _make_db()
     _make_account(Factory, "acct-legacy", owner="", imap_user="victim@corp.com", is_default=True)
 
     # Make the settings.json / env fallback empty and deterministic.
-    monkeypatch.setattr(eh, "_load_settings", lambda: {}, raising=False)
+    monkeypatch.setattr(accounts, "read_settings", dict)
     for var in ("IMAP_HOST", "SMTP_HOST", "IMAP_USER", "SMTP_USER"):
         monkeypatch.delenv(var, raising=False)
 
     with mock.patch("core.database.SessionLocal", Factory):
-        try:
-            cfg = eh._get_email_config(account_id="acct-legacy", owner="attacker")
-        except eh.EmailNotConfiguredError:
-            return
-
-    assert cfg.get("account_id") != "acct-legacy"
+        with pytest.raises(ExecutionError) as refused:
+            accounts.config_for("attacker", "acct-legacy")
+    assert refused.value.detail == ACCOUNT_NOT_FOUND
 
 
 def test_get_email_config_rejects_ownerless_account_on_mailbox_match():
-    import routes.email_helpers as eh
     Factory = _make_db()
     _make_account(Factory, "acct-legacy", owner="", imap_user="alice@corp.com")
     with mock.patch("core.database.SessionLocal", Factory):
-        with pytest.raises(eh.EmailNotConfiguredError):
-            eh._get_email_config(account_id="acct-legacy", owner="alice@corp.com")
+        with pytest.raises(ExecutionError) as refused:
+            accounts.config_for("alice@corp.com", "acct-legacy")
+    assert refused.value.detail == ACCOUNT_NOT_FOUND
 
 
 def test_ambiguous_ownerless_email_accounts_remain_unresolved(tmp_path):

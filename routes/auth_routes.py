@@ -156,7 +156,6 @@ def _purge_owned_user_data_sql(db, target_owner: str) -> tuple[int, list[tuple[s
         CalendarEvent,
         Document,
         DocumentVersion,
-        EmailAccount,
         GalleryAlbum,
         GalleryImage,
         Note,
@@ -289,10 +288,10 @@ def _purge_owned_user_data_sql(db, target_owner: str) -> tuple[int, list[tuple[s
             ).update({GalleryImage.album_id: None}, synchronize_session=False)
 
     # Mail accounts go with the rest of the mail data, after the commit.
-    skip_models = {Note, ApiToken, DbSession, EmailAccount}
+    skip_models = {Note, ApiToken, DbSession}
     for mapper in Base.registry.mappers:
         model = mapper.class_
-        if model in skip_models or not hasattr(model, "owner"):
+        if model in skip_models or model.__tablename__ in mail.OWN_TABLES or not hasattr(model, "owner"):
             continue
         if not _has_table(model.__tablename__):
             continue
@@ -422,19 +421,14 @@ def _purge_owned_user_data_non_sql(
         failed_stages.append("library")
 
     try:
-        # The cached rows are the only record of which files are whose.
-        account_files.purge_mail_attachment_files(target_owner)
         mail.remove_user(app_caller(target_owner), target_owner)
     except Exception as exc:
         logger.error("Failed to purge mail data for deleted user %s: %s", target_owner, exc)
         failed_stages.append("mail")
 
     try:
-        from core.database import EmailAccount, SessionLocal
         account_files.purge_reminder_and_mail_state(target_owner)
-        with SessionLocal() as db:
-            mailbox_ids = [row[0] for row in db.query(EmailAccount.id).all()]
-        account_files.purge_orphaned_urgency_caches(mailbox_ids)
+        account_files.purge_orphaned_urgency_caches(mail.all_account_ids())
     except Exception as exc:
         logger.error("Failed to purge reminder and mail state for deleted user %s: %s", target_owner, exc)
         failed_stages.append("reminder_and_mail_state")
@@ -920,7 +914,6 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
                 from sqlalchemy import func
                 from core.database import (
                     Base,
-                    EmailAccount,
                     SessionLocal,
                 )
                 from core.notes_sharing import rename_shared_user
@@ -928,7 +921,7 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
                 try:
                     for mapper in Base.registry.mappers:
                         model = mapper.class_
-                        if model is EmailAccount or not hasattr(model, "owner"):
+                        if model.__tablename__ in mail.OWN_TABLES or not hasattr(model, "owner"):
                             continue
                         (
                             db.query(model)
