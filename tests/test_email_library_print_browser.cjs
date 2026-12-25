@@ -238,7 +238,7 @@ async function run() {
       const mod = await import(`${base}/static/js/emailLibrary/index.js`);
       const stateMod = await import(`${base}/static/js/emailLibrary/state.js`);
 
-      stateMod.state._selectedUids = new Set(['img_test']);
+      stateMod.state._selectedKeys = new Set(['["","INBOX","img_test"]']);
       stateMod.state._libEmails = [{ uid: 'img_test', subject: 'Image Test', folder: 'INBOX' }];
 
       let iframePrintInvoked = false;
@@ -295,7 +295,7 @@ async function run() {
         { uid: 'fail_uid', subject: 'Failing Email', folder: 'INBOX' },
         { uid: 'msg2', subject: 'Email Two', folder: 'INBOX' },
       ];
-      stateMod.state._selectedUids = new Set(messages.map(m => m.uid));
+      stateMod.state._selectedKeys = new Set(messages.map(mod._emailKey));
       stateMod.state._libEmails = messages;
 
       let printInvoked = false;
@@ -340,7 +340,7 @@ async function run() {
         { uid: 'fail_uid', subject: 'Fail 1', folder: 'INBOX' },
         { uid: 'net_fail', subject: 'Fail 2', folder: 'INBOX' },
       ];
-      stateMod.state._selectedUids = new Set(messages.map(m => m.uid));
+      stateMod.state._selectedKeys = new Set(messages.map(mod._emailKey));
       stateMod.state._libEmails = messages;
 
       let printInvoked = false;
@@ -382,7 +382,7 @@ async function run() {
       const mod = await import(`${base}/static/js/emailLibrary/index.js`);
       const stateMod = await import(`${base}/static/js/emailLibrary/state.js`);
 
-      stateMod.state._selectedUids = new Set(['msg1']);
+      stateMod.state._selectedKeys = new Set(['["","INBOX","msg1"]']);
       stateMod.state._libEmails = [{ uid: 'msg1', subject: 'Cleanup Test', folder: 'INBOX' }];
 
       const observer = new MutationObserver(() => {

@@ -29,6 +29,8 @@ import {
 } from './bodyRender.js';
 import {
   _acct,
+  _emailFolder,
+  _emailKey,
   _emailReaderSkeletonHtml,
   _makeDraggable,
   _markEmailReaderActive,
@@ -144,7 +146,7 @@ function _ensureEmailTabObserver() {
 //     as the library's inline reader, so they look identical. Each
 //     reader registers its own dock chip with a number badge.
 export async function _openEmailAsTab(em, folder) {
-  const useFolder = folder || state._libFolder || 'INBOX';
+  const useFolder = folder || _emailFolder(em);
   _emailTabSeq += 1;
   const modalId = `email-reader-${em.uid}-${_emailTabSeq}`;
   _allocReaderSlot(modalId);
@@ -299,7 +301,7 @@ export async function _openEmailAsTab(em, folder) {
     _setTrustedEmailMarkup(reader, _emailReaderSkeletonHtml());
   }
   try {
-    const res = await fetch(`${API_BASE}/api/email/read/${em.uid}?folder=${encodeURIComponent(useFolder)}${_acct()}`);
+    const res = await fetch(`${API_BASE}/api/email/read/${em.uid}?folder=${encodeURIComponent(useFolder)}${_acct(em)}`);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     let data = await res.json();
     if (data.error) {
@@ -308,9 +310,9 @@ export async function _openEmailAsTab(em, folder) {
     }
     data = _normalizeEmailStateFlags({ ...em, ...data });
     Object.assign(em, data);
-    _syncEmailDoneState(em.uid, data.is_answered);
-    _syncEmailReadState(em.uid, true);
-    _stampReaderContext(reader, data, useFolder, state._libAccountId);
+    _syncEmailDoneState(em.uid, data.is_answered, { emailKey: _emailKey(em) });
+    _syncEmailReadState(em.uid, true, { emailKey: _emailKey(em) });
+    _stampReaderContext(reader, data, useFolder, em.account_id);
     const buildChips = (str) => {
       if (!str) return '';
       return _splitRecipientList(str).map(a => {
@@ -391,7 +393,7 @@ export async function _openEmailAsTab(em, folder) {
 // expanded reader.
 let _emailWindowSeq = 0;
 export async function _openEmailWindow(em, folder) {
-  const useFolder = folder || state._libFolder || 'INBOX';
+  const useFolder = folder || _emailFolder(em);
   _emailWindowSeq += 1;
   const winId = `email-window-${em.uid}-${_emailWindowSeq}`;
   const modal = document.createElement('div');
@@ -447,7 +449,7 @@ export async function _openEmailWindow(em, folder) {
       bodyEl.style.padding = '0';
       _setTrustedEmailMarkup(bodyEl, _emailReaderSkeletonHtml());
     }
-    const res = await fetch(`${API_BASE}/api/email/read/${em.uid}?folder=${encodeURIComponent(useFolder)}${_acct()}`);
+    const res = await fetch(`${API_BASE}/api/email/read/${em.uid}?folder=${encodeURIComponent(useFolder)}${_acct(em)}`);
     let data = await res.json();
     if (data.error) {
       _setTrustedEmailMarkup(bodyEl, `<div style="color:var(--red,#e55);padding:16px;">${_esc(data.error)}</div>`);
@@ -455,8 +457,8 @@ export async function _openEmailWindow(em, folder) {
     }
     data = _normalizeEmailStateFlags({ ...em, ...data });
     Object.assign(em, data);
-    _syncEmailDoneState(em.uid, data.is_answered);
-    _syncEmailReadState(em.uid, true);
+    _syncEmailDoneState(em.uid, data.is_answered, { emailKey: _emailKey(em) });
+    _syncEmailReadState(em.uid, true, { emailKey: _emailKey(em) });
     const subjEl = modal.querySelector('.email-window-subject');
     if (subjEl && data.subject) subjEl.textContent = data.subject;
     // Build recipient chips the same way the inline reader does so the
@@ -476,7 +478,7 @@ export async function _openEmailWindow(em, folder) {
     // CSS applies (sized header, action buttons in two rows, etc.).
     bodyEl.classList.add('email-card-reader');
     bodyEl.classList.remove('email-card-reader-loading');
-    _stampReaderContext(bodyEl, { ...em, ...data }, useFolder, state._libAccountId);
+    _stampReaderContext(bodyEl, { ...em, ...data }, useFolder, em.account_id);
     _markEmailReaderActive(bodyEl);
     bodyEl.style.padding = '0';
     _setTrustedEmailMarkup(bodyEl, `
@@ -643,7 +645,7 @@ async function _generateSummary(reader, data, btn) {
         // Send identifiers so the backend can fetch the raw message and
         // pull attachment text for the summary (PDFs, invoices, etc.).
         uid: data.uid || '',
-        folder: state._libFolder || 'INBOX',
+        folder: data.folder || reader.dataset.emailFolder || state._libFolder || 'INBOX',
         message_id: data.message_id || '',
         account_id: data.account_id || '',
       }),

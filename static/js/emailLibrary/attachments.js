@@ -12,15 +12,22 @@ import spinnerModule from '../spinner.js';
 import * as Modals from '../modalManager.js';
 import { state } from './state.js';
 import { _esc } from './utils.js';
-import { _acct, _openCalendarEventFromEmail, _prepareEmailWindowForDocument } from './index.js';
+import { _acct, _emailFolder, _openCalendarEventFromEmail, _prepareEmailWindowForDocument } from './index.js';
 import { _openEmailAsTab, _openEmailWindow } from './reader.js';
 
 const API_BASE = window.location.origin;
+
+// The account of the message in this reader, which can be another one than is
+// selected by now.
+function _readerAcct(reader) {
+  return _acct({ account_id: reader.closest('[data-email-account]')?.dataset.emailAccount });
+}
 
 // Wire click handlers for attachment chips + "open in editor" sub-buttons
 // inside a reader. Safe to call multiple times — uses dataset.wired flag to
 // skip nodes that already have listeners.
 function _wireAttachmentHandlers(reader, folder) {
+  const account = _readerAcct(reader);
   const useFolder = folder || state._libFolder;
   // Detect mobile here so the attachment-chip handler doesn't blow up with
   // a ReferenceError when this fn is called from contexts that don't have
@@ -54,7 +61,7 @@ function _wireAttachmentHandlers(reader, folder) {
         btn.textContent = 'All...';
       }
       try {
-        const url = `${API_BASE}/api/email/attachments-download/${encodeURIComponent(uid)}?folder=${encodeURIComponent(sourceFolder)}${_acct()}`;
+        const url = `${API_BASE}/api/email/attachments-download/${encodeURIComponent(uid)}?folder=${encodeURIComponent(sourceFolder)}${account}`;
         const res = await fetch(url, { credentials: 'same-origin' });
         if (!res.ok) {
           const msg = await res.text().catch(() => '');
@@ -104,7 +111,7 @@ function _wireAttachmentHandlers(reader, folder) {
         openBtn.textContent = '';
         openBtn.appendChild(wp.element);
         const folderQs = encodeURIComponent(sourceFolder);
-        const attachmentUrl = `${API_BASE}/api/email/attachment/${encodeURIComponent(uid)}/${encodeURIComponent(index)}?folder=${folderQs}${_acct()}`;
+        const attachmentUrl = `${API_BASE}/api/email/attachment/${encodeURIComponent(uid)}/${encodeURIComponent(index)}?folder=${folderQs}${account}`;
         const attachmentRes = await fetch(attachmentUrl, { credentials: 'same-origin' });
         if (!attachmentRes.ok) throw new Error(`HTTP ${attachmentRes.status}`);
         const blob = await attachmentRes.blob();
@@ -158,7 +165,7 @@ function _wireAttachmentHandlers(reader, folder) {
       try {
         const folderQs = encodeURIComponent(sourceFolder);
         const res = await fetch(
-          `${API_BASE}/api/email/attachment-as-doc/${encodeURIComponent(uid)}/${encodeURIComponent(index)}?folder=${folderQs}${_acct()}`,
+          `${API_BASE}/api/email/attachment-as-doc/${encodeURIComponent(uid)}/${encodeURIComponent(index)}?folder=${folderQs}${account}`,
           { method: 'POST', credentials: 'same-origin', signal: AbortSignal.timeout(55000) }
         );
         const json = await res.json().catch(() => ({}));
@@ -245,7 +252,7 @@ function _wireAttachmentHandlers(reader, folder) {
         chip.classList.add('is-expanded');
         return;
       }
-      const url = `${API_BASE}/api/email/attachment/${encodeURIComponent(uid)}/${encodeURIComponent(index)}?folder=${encodeURIComponent(sourceFolder)}${_acct()}`;
+      const url = `${API_BASE}/api/email/attachment/${encodeURIComponent(uid)}/${encodeURIComponent(index)}?folder=${encodeURIComponent(sourceFolder)}${account}`;
       if (_isMobileUA) {
         delete chip.dataset.downloadTrigger;
         window.open(url, '_blank');
@@ -390,14 +397,14 @@ export function _buildAttsHtmlFor(uid, data) {
   );
 }
 
-async function _ensureEmailAttachmentData(uid, folder, data, knownHasAttachments = false) {
+async function _ensureEmailAttachmentData(uid, folder, account, data, knownHasAttachments = false) {
   if (!data) return data;
   const current = Array.isArray(data.attachments) ? data.attachments : [];
   const related = Array.isArray(data.related_attachments) ? data.related_attachments : [];
   const shouldFetch = data.attachments_deferred || (knownHasAttachments && !current.length && !related.length);
   if (!shouldFetch) return data;
   try {
-    const metaRes = await fetch(`${API_BASE}/api/email/attachments/${encodeURIComponent(uid)}?folder=${encodeURIComponent(folder || 'INBOX')}${_acct()}`);
+    const metaRes = await fetch(`${API_BASE}/api/email/attachments/${encodeURIComponent(uid)}?folder=${encodeURIComponent(folder || 'INBOX')}${account}`);
     const meta = await metaRes.json().catch(() => ({}));
     if (metaRes.ok && Array.isArray(meta.attachments)) {
       return {
@@ -454,13 +461,14 @@ export function _loadDeferredAttachmentsIntoReader(reader, uid, folder, data, kn
   const existingWrap = reader.querySelector('.email-reader-atts-wrap');
   if (existingWrap) existingWrap.replaceWith(loading);
   else body.insertAdjacentElement('beforebegin', loading);
-  _ensureEmailAttachmentData(uid, folder, data, knownHasAttachments).then(fullData => {
+  _ensureEmailAttachmentData(uid, folder, _readerAcct(reader), data, knownHasAttachments).then(fullData => {
     if (!reader.isConnected || !fullData) return;
     loading.remove();
     try { loadingSpinner.destroy(); } catch (_) {}
     const visibleCurrent = (fullData.attachments || []).filter(a => !_isLikelySignatureImage(a));
     const matchingEmail = (state._libEmails || []).find(em => (
       String(em.uid) === String(uid)
+      && _emailFolder(em) === (folder || 'INBOX')
       && String(em.account_id || state._libAccountId || '') === String(reader.closest('[data-email-account]')?.dataset.emailAccount || state._libAccountId || '')
     ));
     if (matchingEmail) matchingEmail.has_attachments = visibleCurrent.length > 0;

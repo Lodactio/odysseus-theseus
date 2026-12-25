@@ -11,12 +11,13 @@ from tests.helpers.js_modules import js_function_source
 RUNNER = Path(__file__).parent / 'helpers' / 'email_move_menu_runner.cjs'
 
 
-def run(mode, label='Move to Spam'):
+def run(mode, label='Move to Spam', folder='INBOX'):
     source = '\n'.join(js_function_source(name) for name in [
         '_showReaderMoreMenu', '_archiveEmail', '_requireSuccessfulEmailMutation',
+        '_emailMutationQuery', '_emailFolder', '_emailKey',
     ])
     result = subprocess.run(['node', str(RUNNER)],
-                            input=json.dumps({'source': source, 'mode': mode, 'label': label}),
+                            input=json.dumps({'source': source, 'mode': mode, 'label': label, 'folder': folder}),
                             text=True, capture_output=True, timeout=15)
     assert result.returncode == 0, result.stderr
     return json.loads(result.stdout)
@@ -66,3 +67,9 @@ def test_confirmed_archive_removes_message_and_updates_cache():
     assert result['calls']['errors'] == []
     request, = result['calls']['requests']
     assert '/archive/42?' in request['url']
+
+
+@pytest.mark.parametrize('label', ['Move to Spam', 'Move to Archive'])
+def test_a_message_from_another_folder_is_changed_in_its_own_folder(label):
+    request, = run('success', label, '[Gmail]/All Mail')['calls']['requests']
+    assert 'folder=%5BGmail%5D%2FAll+Mail' in request['url']

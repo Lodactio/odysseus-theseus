@@ -22,11 +22,15 @@ import {
   _showLibRemindSubmenu,
 } from './aiReply.js';
 import {
-  _acct,
   _animateEmailCardRemoval,
   _clearDoneResponseTagsLocal,
   _emailMutationQuery,
-  _emailRowUids,
+  _emailCard,
+  _emailFolder,
+  _emailForCard,
+  _emailKey,
+  _hasActiveEmailSearchResults,
+  _emailRowMembers,
   _exportSelectedEmailPdf,
   _exportSelectedEmails,
   _exportSelectedAttachments,
@@ -49,7 +53,7 @@ const API_BASE = window.location.origin;
 async function _archiveEmail(em) {
   const failed = 'Failed to archive email';
   try {
-    const response = await fetch(`${API_BASE}/api/email/archive/${em.uid}?folder=${encodeURIComponent(state._libFolder)}${_acct()}`, { method: 'POST' });
+    const response = await fetch(`${API_BASE}/api/email/archive/${encodeURIComponent(em.uid)}?${_emailMutationQuery(em)}`, { method: 'POST' });
     await _requireSuccessfulEmailMutation(response, failed);
     return true;
   } catch (e) {
@@ -95,16 +99,13 @@ export function _showReaderMoreMenu(em, card, reader, anchor, data) {
     // jump to. Prefer the next card; fall back to the previous one if this
     // was the last card.
     const sibling = _findSiblingEmailCard(card, +1) || _findSiblingEmailCard(card, -1);
-    const nextUid = sibling ? sibling.dataset.uid : null;
-    await _animateEmailCardRemoval([em.uid]);
-    state._libEmails = state._libEmails.filter(e => String(e.uid) !== String(em.uid));
+    const nextEm = sibling ? _emailForCard(sibling) : null;
+    await _animateEmailCardRemoval([em]);
+    _libRemoveRows([em]);
     _renderGrid();
-    _libCacheWriteBack();
-    if (!nextUid) return;
+    if (!nextEm) return;
     // After _renderGrid, the card nodes are fresh — re-resolve and expand.
-    const grid = document.getElementById('email-lib-grid');
-    const nextCard = grid?.querySelector(`.doclib-card[data-uid="${CSS.escape(String(nextUid))}"]`);
-    const nextEm = state._libEmails.find(e => String(e.uid) === String(nextUid));
+    const nextCard = _emailCard(nextEm);
     if (nextCard && nextEm) {
       _toggleCardPreview(nextCard, nextEm);
       nextCard.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
@@ -139,8 +140,7 @@ export function _showReaderMoreMenu(em, card, reader, anchor, data) {
       label: 'Open in new tab',
       icon: _newTabIcon,
       action: async () => {
-        const folder = state._libFolder || 'INBOX';
-        await _openEmailAsTab(em, folder);
+        await _openEmailAsTab(em, _emailFolder(em));
       },
     },
     {
@@ -159,12 +159,12 @@ export function _showReaderMoreMenu(em, card, reader, anchor, data) {
       icon: _unreadIcon,
       action: async () => {
         const newRead = !em.is_read;
-        _syncEmailReadState(em.uid, newRead);
+        _syncEmailReadState(em.uid, newRead, { emailKey: _emailKey(em) });
         try {
           if (newRead) {
-            await fetch(`${API_BASE}/api/email/mark-read/${em.uid}?folder=${encodeURIComponent(state._libFolder)}${_acct()}`, { method: 'POST' });
+            await fetch(`${API_BASE}/api/email/mark-read/${encodeURIComponent(em.uid)}?${_emailMutationQuery(em)}`, { method: 'POST' });
           } else {
-            await fetch(`${API_BASE}/api/email/mark-unread/${em.uid}?folder=${encodeURIComponent(state._libFolder)}${_acct()}`, { method: 'POST' });
+            await fetch(`${API_BASE}/api/email/mark-unread/${encodeURIComponent(em.uid)}?${_emailMutationQuery(em)}`, { method: 'POST' });
           }
         } catch (e) { console.error(e); }
         _renderGrid();
@@ -182,7 +182,7 @@ export function _showReaderMoreMenu(em, card, reader, anchor, data) {
         em.is_flagged = next;
         _renderGrid();
         try {
-          await fetch(`${API_BASE}/api/email/flag/${em.uid}?folder=${encodeURIComponent(state._libFolder)}${_acct()}&on=${next ? 'true' : 'false'}`, { method: 'POST' });
+          await fetch(`${API_BASE}/api/email/flag/${encodeURIComponent(em.uid)}?${_emailMutationQuery(em)}&on=${next ? 'true' : 'false'}`, { method: 'POST' });
         } catch (e) {
           // Roll back the optimistic flip if the server didn't take it.
           em.is_flagged = !next;
@@ -199,14 +199,14 @@ export function _showReaderMoreMenu(em, card, reader, anchor, data) {
         em.is_answered = newState;
         if (newState) {
           _clearDoneResponseTagsLocal(em);
-          _syncEmailReadState(em.uid, true);
+          _syncEmailReadState(em.uid, true, { emailKey: _emailKey(em) });
         }
         try {
           if (newState) {
-            await fetch(`${API_BASE}/api/email/mark-answered/${em.uid}?folder=${encodeURIComponent(state._libFolder)}${_acct()}`, { method: 'POST' });
-            await fetch(`${API_BASE}/api/email/mark-read/${em.uid}?folder=${encodeURIComponent(state._libFolder)}${_acct()}`, { method: 'POST' });
+            await fetch(`${API_BASE}/api/email/mark-answered/${encodeURIComponent(em.uid)}?${_emailMutationQuery(em)}`, { method: 'POST' });
+            await fetch(`${API_BASE}/api/email/mark-read/${encodeURIComponent(em.uid)}?${_emailMutationQuery(em)}`, { method: 'POST' });
           } else {
-            await fetch(`${API_BASE}/api/email/clear-answered/${em.uid}?folder=${encodeURIComponent(state._libFolder)}${_acct()}`, { method: 'POST' });
+            await fetch(`${API_BASE}/api/email/clear-answered/${encodeURIComponent(em.uid)}?${_emailMutationQuery(em)}`, { method: 'POST' });
           }
         } catch (e) { console.error('Failed to toggle done:', e); }
         _renderGrid();
@@ -255,7 +255,7 @@ export function _showReaderMoreMenu(em, card, reader, anchor, data) {
       icon: _spamIcon,
       action: async () => {
         try {
-          const response = await fetch(`${API_BASE}/api/email/move/${em.uid}?folder=${encodeURIComponent(state._libFolder)}${_acct()}&dest=Junk`, { method: 'POST' });
+          const response = await fetch(`${API_BASE}/api/email/move/${encodeURIComponent(em.uid)}?${_emailMutationQuery(em)}&dest=Junk`, { method: 'POST' });
           await _requireSuccessfulEmailMutation(response, 'Failed to move email to Spam');
           await closeAndRemove();
         } catch (e) {
@@ -399,7 +399,7 @@ export function _showCardMenu(em, anchor) {
   const _checkIcon = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>';
   const _cardBellIcon = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>';
 
-  const isSentFolder = /sent/i.test(state._libFolder);
+  const isSentFolder = /sent/i.test(_emailFolder(em));
 
   const _newTabIcon = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>';
   const actions = [
@@ -414,8 +414,7 @@ export function _showCardMenu(em, anchor) {
       // Open this email as its own in-app modal that registers a dock
       // chip — multiple emails can be opened simultaneously, each gets
       // its own chip in the minimized dock.
-      const folder = state._libFolder || 'INBOX';
-      await _openEmailAsTab(em, folder);
+      await _openEmailAsTab(em, _emailFolder(em));
     }},
     { label: 'Remind to reply', icon: _cardBellIcon, submenu: 'remind' },
   ];
@@ -438,20 +437,20 @@ export function _showCardMenu(em, anchor) {
         em.is_answered = newState;
         if (newState) {
           _clearDoneResponseTagsLocal(em);
-          _syncEmailReadState(em.uid, true); // mark-done implies mark-read
+          _syncEmailReadState(em.uid, true, { emailKey: _emailKey(em) }); // mark-done implies mark-read
         }
         try {
           if (newState) {
-            await fetch(`${API_BASE}/api/email/mark-answered/${em.uid}?folder=${encodeURIComponent(state._libFolder)}${_acct()}`, { method: 'POST' });
-            await fetch(`${API_BASE}/api/email/mark-read/${em.uid}?folder=${encodeURIComponent(state._libFolder)}${_acct()}`, { method: 'POST' });
+            await fetch(`${API_BASE}/api/email/mark-answered/${encodeURIComponent(em.uid)}?${_emailMutationQuery(em)}`, { method: 'POST' });
+            await fetch(`${API_BASE}/api/email/mark-read/${encodeURIComponent(em.uid)}?${_emailMutationQuery(em)}`, { method: 'POST' });
           } else {
-            await fetch(`${API_BASE}/api/email/clear-answered/${em.uid}?folder=${encodeURIComponent(state._libFolder)}${_acct()}`, { method: 'POST' });
+            await fetch(`${API_BASE}/api/email/clear-answered/${encodeURIComponent(em.uid)}?${_emailMutationQuery(em)}`, { method: 'POST' });
           }
         } catch (e) { console.error('Failed to toggle done:', e); }
         if (card) {
           if (check) check.classList.toggle('active', newState);
           if (newState) {
-            _syncEmailReadState(em.uid, true);
+            _syncEmailReadState(em.uid, true, { emailKey: _emailKey(em) });
             card.querySelectorAll('.email-tag-urgent, .email-tag-reply-soon, .email-tag-action-needed').forEach(n => n.remove());
           }
         }
@@ -465,7 +464,7 @@ export function _showCardMenu(em, anchor) {
         em.is_flagged = next;
         _renderGrid();
         try {
-          await fetch(`${API_BASE}/api/email/flag/${em.uid}?folder=${encodeURIComponent(state._libFolder)}${_acct()}&on=${next ? 'true' : 'false'}`, { method: 'POST' });
+          await fetch(`${API_BASE}/api/email/flag/${encodeURIComponent(em.uid)}?${_emailMutationQuery(em)}&on=${next ? 'true' : 'false'}`, { method: 'POST' });
         } catch (e) {
           em.is_flagged = !next;
           _renderGrid();
@@ -478,10 +477,9 @@ export function _showCardMenu(em, anchor) {
       icon: _archIcon,
       action: async () => {
         if (!await _archiveEmail(em)) return;
-        await _animateEmailCardRemoval([em.uid]);
-        state._libEmails = state._libEmails.filter(e => String(e.uid) !== String(em.uid));
+        await _animateEmailCardRemoval([em]);
+        _libRemoveRows([em]);
         _renderGrid();
-        _libCacheWriteBack();
       },
     });
   } else {
@@ -493,7 +491,7 @@ export function _showCardMenu(em, anchor) {
         em.is_flagged = next;
         _renderGrid();
         try {
-          await fetch(`${API_BASE}/api/email/flag/${em.uid}?folder=${encodeURIComponent(state._libFolder)}${_acct()}&on=${next ? 'true' : 'false'}`, { method: 'POST' });
+          await fetch(`${API_BASE}/api/email/flag/${encodeURIComponent(em.uid)}?${_emailMutationQuery(em)}&on=${next ? 'true' : 'false'}`, { method: 'POST' });
         } catch (e) {
           em.is_flagged = !next;
           _renderGrid();
@@ -506,10 +504,9 @@ export function _showCardMenu(em, anchor) {
       icon: _archIcon,
       action: async () => {
         if (!await _archiveEmail(em)) return;
-        await _animateEmailCardRemoval([em.uid]);
-        state._libEmails = state._libEmails.filter(e => String(e.uid) !== String(em.uid));
+        await _animateEmailCardRemoval([em]);
+        _libRemoveRows([em]);
         _renderGrid();
-        _libCacheWriteBack();
       },
     });
   }
@@ -525,7 +522,7 @@ export function _showCardMenu(em, anchor) {
     icon: _selectIcon,
     action: () => {
       state._selectMode = true;
-      _emailRowUids(em).forEach(uid => state._selectedUids.add(uid));
+      _emailRowMembers(em).forEach(member => state._selectedKeys.add(_emailKey(member)));
       _updateBulkBar();
       _renderGrid();
     },
@@ -536,7 +533,7 @@ export function _showCardMenu(em, anchor) {
       const subject = em.subject || '(no subject)';
       const ok = await styledConfirm(`Delete "${subject}"?`, { confirmText: 'Delete', cancelText: 'Cancel', danger: true });
       if (!ok) return;
-      const card = document.querySelector(`#email-lib-grid .doclib-card[data-uid="${CSS.escape(String(em.uid))}"]`);
+      const card = _emailCard(em);
       const busy = _showEmailDeleteOverlay(card);
       await busy?.ready;
       try {
@@ -548,10 +545,9 @@ export function _showCardMenu(em, anchor) {
         return;
       }
       busy?.remove?.();
-      await _animateEmailCardRemoval([em.uid]);
-      state._libEmails = state._libEmails.filter(e => String(e.uid) !== String(em.uid));
+      await _animateEmailCardRemoval([em]);
+      _libRemoveRows([em]);
       _renderGrid();
-      _libCacheWriteBack();
     }},
   );
 
@@ -677,7 +673,7 @@ export function _showBulkActionsMenu(anchor) {
     // Cancel inside the bulk-Actions menu also exits select mode — matches the
     // documents bulk dropdown.
     state._selectMode = false;
-    state._selectedUids.clear();
+    state._selectedKeys.clear();
     _updateBulkBar();
     _renderGrid();
   });
@@ -703,159 +699,171 @@ export function _updateBulkBar() {
     selectBtn.classList.toggle('active', state._selectMode);
   }
   const count = document.getElementById('email-lib-selected-count');
-  if (count) count.textContent = `${state._selectedUids.size} Selected`;
+  if (count) count.textContent = `${state._selectedKeys.size} Selected`;
   const all = document.getElementById('email-lib-select-all');
-  if (all) all.checked = state._libEmails.length > 0 && state._libEmails.every(e => state._selectedUids.has(e.uid));
+  if (all) all.checked = state._libEmails.length > 0 && state._libEmails.every(e => state._selectedKeys.has(_emailKey(e)));
   // When something's selected, brighten Actions to the same full --fg color as
   // the "N Selected" count (the button is a dimmer 60% --fg by default).
   const actions = document.getElementById('email-lib-bulk-actions');
-  if (actions) actions.style.color = state._selectedUids.size > 0 ? 'var(--fg)' : '';
+  if (actions) actions.style.color = state._selectedKeys.size > 0 ? 'var(--fg)' : '';
   const deleteBtn = document.getElementById('email-lib-bulk-delete');
-  if (deleteBtn) deleteBtn.style.color = state._selectedUids.size > 0 ? 'var(--red)' : '';
+  if (deleteBtn) deleteBtn.style.color = state._selectedKeys.size > 0 ? 'var(--red)' : '';
+}
+
+// Ask the server to move messages to Trash, and sort them by what it said. A
+// message counts as moved only when the answer names it as moved. One that the
+// answer does not account for may have moved, so it is unconfirmed.
+async function _deleteMessages(emails) {
+  // A UID only names a message within its account and folder, and search
+  // results can come from several folders.
+  const boxes = new Map();
+  for (const em of emails) {
+    const box = JSON.stringify([em.account_id || null, _emailFolder(em)]);
+    boxes.set(box, [...(boxes.get(box) || []), em]);
+  }
+  const result = { moved: [], failed: [], unconfirmed: [], errors: [] };
+  await Promise.all(Array.from(boxes, async ([box, rows]) => {
+    const [account_id, folder] = JSON.parse(box);
+    let data = null;
+    let readable = false;
+    try {
+      const res = await fetch(`${API_BASE}/api/email/delete-bulk`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ uids: rows.map(em => em.uid), folder, account_id }),
+      });
+      data = await res.json();
+      readable = res.ok;
+      if (!readable || data?.error) result.errors.push(data?.error || `HTTP ${res.status}`);
+    } catch (error) {
+      result.errors.push(error);
+    }
+    const uids = (name) => new Set(readable && Array.isArray(data?.[name]) ? data[name].map(String) : []);
+    const unknown = uids('unknown_uids');
+    const failed = uids('failed_uids');
+    const deleted = uids('deleted_uids');
+    for (const em of rows) {
+      const uid = String(em.uid);
+      if (unknown.has(uid)) result.unconfirmed.push(em);
+      else if (failed.has(uid)) result.failed.push(em);
+      else if (deleted.has(uid)) result.moved.push(em);
+      else result.unconfirmed.push(em);
+    }
+  }));
+  return result;
 }
 
 export async function _bulkAction(action) {
-  const uids = Array.from(state._selectedUids);
-  if (uids.length === 0) return;
+  const selected = state._libEmails.filter(em => state._selectedKeys.has(_emailKey(em)));
+  if (selected.length === 0) return;
   let failedReadSync = 0;
-  const failedUids = new Set();
+  const failedKeys = new Set();
+  let unconfirmed = 0;
   if (action === 'delete') {
     const ok = await styledConfirm(
-      `Delete ${uids.length} selected email${uids.length === 1 ? '' : 's'}?`,
+      `Delete ${selected.length} selected email${selected.length === 1 ? '' : 's'}?`,
       { confirmText: 'Delete', cancelText: 'Cancel', danger: true },
     );
     if (!ok) return;
     // Deletion is intentionally optimistic. The user should not have to keep
     // the mail window open while IMAP moves a batch; refresh and restore the
     // cards only if the provider rejects the background operation.
-    const putBack = _libRemoveRows(uids);
-    state._selectedUids.clear();
+    const putBack = _libRemoveRows(selected);
+    state._selectedKeys.clear();
     state._selectMode = false;
     _updateBulkBar();
     _renderGrid();
-    showToast(`Moved ${uids.length} email${uids.length === 1 ? '' : 's'} to Trash`);
-    fetch(`${API_BASE}/api/email/delete-bulk`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ uids, folder: state._libFolder, account_id: state._libAccountId || null }),
-    }).then(async (res) => {
-      const data = await res.json().catch(() => null);
-      const failed = data?.failed_uids || [];
-      if (res.ok && data?.success !== false && !failed.length) return null;
-      return { uids: failed.length ? failed : uids, unknown: !!data?.unknown_uids?.length, error: data?.error };
-    }).catch(error => ({ uids, unknown: true, error })).then((failure) => {
-      if (!failure) return;
-      console.error('Background bulk email delete failed:', failure.error);
-      const count = `${failure.uids.length} email${failure.uids.length === 1 ? '' : 's'}`;
-      showEmailMoveError(failure.unknown
-        ? `Could not confirm that ${count} moved to Trash. Check before deleting again.`
-        : `${count} could not be deleted`);
+    const count = (n) => `${n} email${n === 1 ? '' : 's'}`;
+    showToast(`Moving ${count(selected.length)} to Trash…`);
+    _deleteMessages(selected).then(({ moved, failed, unconfirmed, errors }) => {
+      const outcome = [
+        moved.length ? `Moved ${count(moved.length)} to Trash` : '',
+        failed.length ? `${count(failed.length)} could not be deleted` : '',
+        unconfirmed.length ? `Could not confirm that ${count(unconfirmed.length)} moved to Trash. Check before deleting again.` : '',
+      ].filter(Boolean).join('. ');
+      const left = [...failed, ...unconfirmed];
+      if (!left.length) {
+        showToast(outcome);
+        return;
+      }
+      console.error('Background bulk email delete failed:', errors);
+      showEmailMoveError(outcome);
       // Put the rows back first: when the mail server is the problem, the
       // reload fails too and would leave them hidden.
-      if (!putBack(failure.uids)) return;
+      if (!putBack(left)) return;
       _renderGrid();
+      // That reload is of the folder, which is not what a search shows.
+      if (_hasActiveEmailSearchResults()) return;
       _loadEmailsFresh({ force: true, useCache: false, refreshAfterCache: false }).catch(() => {});
     });
     return;
   }
 
-  const deleteBtn = action === 'delete' ? document.getElementById('email-lib-bulk-delete') : null;
+  const deleteBtn = document.getElementById('email-lib-bulk-delete');
   const actionsBtn = document.getElementById('email-lib-bulk-actions');
   const cancelBtn = document.getElementById('email-lib-bulk-cancel');
   const selectAll = document.getElementById('email-lib-select-all');
   const countEl = document.getElementById('email-lib-selected-count');
-  const originalDeleteHtml = deleteBtn?.innerHTML || '';
   const originalCountText = countEl?.textContent || '';
   let busySpinner = null;
-  // Loading state for every bulk action, not just delete — large
-  // selections (e.g. 90+ Dones) used to silently hammer the server
-  // with sequential requests and the user got zero feedback. Now the
-  // Actions button (or Delete button) shows a whirlpool + verb-ing
-  // label, and the count surfaces progress.
+  // Loading state for every other bulk action — large selections (e.g. 90+
+  // Dones) used to silently hammer the server with sequential requests and
+  // the user got zero feedback. Now the Actions button shows a whirlpool +
+  // verb-ing label, and the count surfaces progress.
   const verbing = {
-    delete: 'Deleting',
     archive: 'Archiving',
     done: 'Marking done',
     read: 'Marking read',
     unread: 'Marking unread',
   }[action] || 'Updating';
-  const targetBtn = action === 'delete' ? deleteBtn : actionsBtn;
-  let originalTargetHtml = '';
-  if (targetBtn) {
-    originalTargetHtml = targetBtn.innerHTML;
-    targetBtn.disabled = true;
-    targetBtn.classList.add('email-bulk-loading');
-    targetBtn.innerHTML = `<span class="email-bulk-loading-label">${verbing}</span>`;
+  let originalActionsHtml = '';
+  if (actionsBtn) {
+    originalActionsHtml = actionsBtn.innerHTML;
+    actionsBtn.disabled = true;
+    actionsBtn.classList.add('email-bulk-loading');
+    actionsBtn.innerHTML = `<span class="email-bulk-loading-label">${verbing}</span>`;
     busySpinner = spinnerModule.create('', 'clean', 'whirlpool');
     const spEl = busySpinner.createElement();
     spEl.classList.add('email-bulk-whirlpool');
-    targetBtn.appendChild(spEl);
+    actionsBtn.appendChild(spEl);
     busySpinner.start();
   }
-  if (action !== 'delete' && deleteBtn) deleteBtn.disabled = true;
-  if (action === 'delete' && actionsBtn) actionsBtn.disabled = true;
+  if (deleteBtn) deleteBtn.disabled = true;
   if (cancelBtn) cancelBtn.disabled = true;
   if (selectAll) selectAll.disabled = true;
-  if (countEl) countEl.textContent = `${verbing} ${uids.length}…`;
-  const deleteOverlays = action === 'delete'
-    ? uids.map(uid => {
-        const card = document.querySelector(`#email-lib-grid .doclib-card[data-uid="${CSS.escape(String(uid))}"]`);
-        return _showEmailDeleteOverlay(card);
-      }).filter(Boolean)
-    : [];
-  if (deleteOverlays.length) {
-    await Promise.all(deleteOverlays.map(busy => busy.ready).filter(Boolean));
-  }
+  if (countEl) countEl.textContent = `${verbing} ${selected.length}…`;
 
-  // Single-uid worker.
-  const handleOne = async (uid) => {
+  // Single-message worker.
+  const handleOne = async (em) => {
+    // The row as it is now: a refresh may have replaced it meanwhile.
+    const row = () => state._libEmails.find(e => _emailKey(e) === _emailKey(em)) || em;
+    const call = (change) => fetch(`${API_BASE}/api/email/${change}/${encodeURIComponent(em.uid)}?${_emailMutationQuery(em)}`, { method: 'POST' });
     try {
       if (action === 'archive') {
-        const res = await fetch(`${API_BASE}/api/email/archive/${uid}?folder=${encodeURIComponent(state._libFolder)}${_acct()}`, { method: 'POST' });
-        const data = await res.json().catch(() => null);
-        if (!res.ok || data?.success === false) throw new Error(data?.error || `HTTP ${res.status}`);
-      } else if (action === 'delete') {
-        // Bulk Delete matches the permanent-delete behavior used by the
-        // library and albums. Moving a batch through provider Trash folders
-        // is unreliable on several IMAP implementations.
-        const res = await fetch(`${API_BASE}/api/email/delete-permanent/${uid}?folder=${encodeURIComponent(state._libFolder)}${_acct()}`, { method: 'DELETE' });
-        const data = await res.json().catch(() => null);
-        if (!res.ok || data?.success === false) throw new Error(data?.error || `HTTP ${res.status}`);
+        await _requireSuccessfulEmailMutation(await call('archive'), 'Failed to archive email');
       } else if (action === 'done') {
-        // uid may come back from the Set as a string while em.uid is
-        // numeric (or vice versa) — coerce both sides so the in-memory
-        // state actually flips and the post-loop re-render shows the
-        // done checkmark.
-        const em = state._libEmails.find(e => String(e.uid) === String(uid));
-        const readUrl = `${API_BASE}/api/email/mark-read/${uid}?folder=${encodeURIComponent(state._libFolder)}${_acct()}`;
-        const ansRes = await fetch(`${API_BASE}/api/email/mark-answered/${uid}?folder=${encodeURIComponent(state._libFolder)}${_acct()}`, { method: 'POST' });
+        const ansRes = await call('mark-answered');
         await _requireSuccessfulEmailMutation(ansRes, 'Failed to mark done');
-        if (em) {
-          em.is_answered = true;
-          _clearDoneResponseTagsLocal(em);
-        }
+        row().is_answered = true;
+        _clearDoneResponseTagsLocal(row());
         // The message is done from here on, even if it stays unread.
         try {
-          await _requireSuccessfulEmailMutation(await fetch(readUrl, { method: 'POST' }), 'Failed to mark read');
-          if (em) em.is_read = true;
+          await _requireSuccessfulEmailMutation(await call('mark-read'), 'Failed to mark read');
+          row().is_read = true;
         } catch (e) {
           failedReadSync += 1;
-          console.error(`Failed to mark ${uid} as read:`, e);
+          console.error(`Failed to mark ${em.uid} as read:`, e);
         }
       } else if (action === 'read' || action === 'unread') {
-        const endpoint = action === 'read' ? 'mark-read' : 'mark-unread';
-        const res = await fetch(`${API_BASE}/api/email/${endpoint}/${uid}?folder=${encodeURIComponent(state._libFolder)}${_acct()}`, { method: 'POST' });
-        let data = null;
-        try { data = await res.json(); } catch (_) {}
-        if (!res.ok || data?.success === false) {
-          throw new Error(data?.error || `HTTP ${res.status}`);
-        }
-        _syncEmailReadState(uid, action === 'read');
+        await _requireSuccessfulEmailMutation(
+          await call(action === 'read' ? 'mark-read' : 'mark-unread'), 'Failed to update email');
+        row().is_read = action === 'read';
       }
     } catch (e) {
       if (action === 'read' || action === 'unread') failedReadSync += 1;
-      failedUids.add(String(uid));
-      console.error(`Failed to ${action} ${uid}:`, e);
+      failedKeys.add(_emailKey(em));
+      if (!e.refused) unconfirmed += 1;
+      console.error(`Failed to ${action} ${em.uid}:`, e);
     }
   };
 
@@ -864,28 +872,16 @@ export async function _bulkAction(action) {
     // 30 seconds sequentially but we also don't open 92 simultaneous
     // connections.
     const CONCURRENCY = 6;
-    const queue = uids.slice();
+    const queue = selected.slice();
     let inFlight = 0;
     let nextSlot = 0;
     let finishedCount = 0;
-    let bulkDeletedUids = null;
-    if (action === 'delete') {
-      const res = await fetch(`${API_BASE}/api/email/delete-bulk`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ uids, folder: state._libFolder, account_id: state._libAccountId || null }),
-      });
-      const data = await res.json().catch(() => null);
-      if (!res.ok || data?.success === false) throw new Error(data?.error || `HTTP ${res.status}`);
-      for (const uid of data?.failed_uids || []) failedUids.add(String(uid));
-      bulkDeletedUids = (data?.deleted_uids || []).map(String);
-      if (countEl) countEl.textContent = `${verbing} ${bulkDeletedUids.length}/${uids.length}…`;
-    } else await new Promise((resolve) => {
+    await new Promise((resolve) => {
       const launch = () => {
         while (inFlight < CONCURRENCY && nextSlot < queue.length) {
-          const uid = queue[nextSlot++];
+          const em = queue[nextSlot++];
           inFlight++;
-          handleOne(uid).finally(() => {
+          handleOne(em).finally(() => {
             inFlight--;
             finishedCount++;
             if (countEl) countEl.textContent = `${verbing} ${finishedCount}/${queue.length}…`;
@@ -898,52 +894,42 @@ export async function _bulkAction(action) {
       launch();
     });
 
-    if (action === 'archive' || action === 'delete') {
-      const successfulUids = bulkDeletedUids || uids.filter(uid => !failedUids.has(String(uid)));
-      if (action === 'delete') {
-        deleteOverlays.forEach(busy => busy.remove?.());
-      }
-      await _animateEmailCardRemoval(successfulUids);
-      const removed = new Set(successfulUids.map(uid => String(uid)));
-      state._libEmails = state._libEmails.filter(e => !removed.has(String(e.uid)));
-    } else if (action === 'done' && state._libFilter === 'undone') {
-      // The undone filter is a "show only not-done" view — after marking
-      // selected emails done, they no longer match. Animate them out and
-      // drop them from the local list so the view reflects the filter
-      // instead of leaving freshly-done cards sitting there.
-      const doneUids = uids.filter(uid => !failedUids.has(String(uid)));
-      await _animateEmailCardRemoval(doneUids);
-      const removed = new Set(doneUids.map(uid => String(uid)));
-      state._libEmails = state._libEmails.filter(e => !removed.has(String(e.uid)));
+    // The undone filter is a "show only not-done" view — after marking
+    // selected emails done, they no longer match. Animate them out and
+    // drop them from the local list so the view reflects the filter
+    // instead of leaving freshly-done cards sitting there.
+    if (action === 'archive' || (action === 'done' && state._libFilter === 'undone')) {
+      const changed = selected.filter(em => !failedKeys.has(_emailKey(em)));
+      await _animateEmailCardRemoval(changed);
+      _libRemoveRows(changed);
     }
   } finally {
-    deleteOverlays.forEach(busy => busy.remove?.());
     if (busySpinner) busySpinner.destroy();
-    // Restore whichever button we hijacked (delete vs actions).
-    if (targetBtn) {
-      targetBtn.disabled = false;
-      targetBtn.classList.remove('email-bulk-loading');
-      targetBtn.innerHTML = originalTargetHtml || targetBtn.innerHTML;
+    if (actionsBtn) {
+      actionsBtn.disabled = false;
+      actionsBtn.classList.remove('email-bulk-loading');
+      actionsBtn.innerHTML = originalActionsHtml || actionsBtn.innerHTML;
     }
-    if (deleteBtn && deleteBtn !== targetBtn) {
-      deleteBtn.disabled = false;
-      deleteBtn.innerHTML = originalDeleteHtml || deleteBtn.innerHTML;
-    }
-    if (actionsBtn && actionsBtn !== targetBtn) actionsBtn.disabled = false;
+    if (deleteBtn) deleteBtn.disabled = false;
     if (cancelBtn) cancelBtn.disabled = false;
     if (selectAll) selectAll.disabled = false;
     if (countEl) countEl.textContent = originalCountText;
   }
-  state._selectedUids.clear();
+  state._selectedKeys.clear();
   state._selectMode = false;
   _updateBulkBar();
   _renderGrid();
   if (failedReadSync > 0) {
     showToast(`Failed to update ${failedReadSync} email${failedReadSync === 1 ? '' : 's'}`);
   }
-  const failedVerb = { delete: 'deleted', archive: 'archived', done: 'marked done' }[action];
-  if (failedUids.size > 0 && failedVerb) {
-    showToast(`${failedUids.size} email${failedUids.size === 1 ? '' : 's'} could not be ${failedVerb}`);
+  const failedVerb = { archive: 'archived', done: 'marked done' }[action];
+  if (failedKeys.size > 0 && failedVerb) {
+    const count = (n) => `${n} email${n === 1 ? '' : 's'}`;
+    const refused = failedKeys.size - unconfirmed;
+    showToast([
+      refused ? `${count(refused)} could not be ${failedVerb}` : '',
+      unconfirmed ? `Could not confirm that ${count(unconfirmed)} ${unconfirmed === 1 ? 'was' : 'were'} ${failedVerb}` : '',
+    ].filter(Boolean).join('. '));
   }
   // Sync successful local mutations into the SWR cache so reopen doesn't
   // briefly show the pre-bulk state.
