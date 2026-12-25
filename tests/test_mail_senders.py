@@ -247,6 +247,110 @@ def test_the_agents_unsubscribe_mail_waits_for_approval(world):
     assert world.smtp.messages == [] and len(world.imap.uids("INBOX")) == 1
 
 
+# ── Approval ──
+
+
+def _run_task(world, output_target, task_type="llm"):
+    """Run a saved task the way the scheduler does. Returns its run and the
+    notifications as ``(status, body)``."""
+    from core.database import ScheduledTask, TaskRun
+    from src.agent_runtime.authority import seal_task_authority
+    from src.builtin_actions import BUILTIN_ACTIONS
+    from tests.helpers.account_lifecycle import install_account_lifecycle
+
+    factory = install_account_lifecycle(world.tmp_path, world.monkeypatch).factory
+    action = "test_action" if task_type == "action" else None
+
+    async def act(*_a, **_k):
+        return "The result", True
+
+    async def answer(*_a, **_k):
+        return "The result"
+
+    world.monkeypatch.setitem(BUILTIN_ACTIONS, "test_action", act)
+    with factory.begin() as db:
+        db.add(ScheduledTask(
+            id="t1", name="Daily", owner="alice", task_type=task_type, action=action, status="active", prompt="report",
+            trigger_type="schedule", schedule="daily", scheduled_time="09:00", next_run=datetime(2026, 12, 19, 9),
+            notifications_enabled=True, output_target=output_target,
+            request_authority_json=seal_task_authority("report", task_type, action, owner="alice")))
+    told = []
+    scheduler = TaskScheduler(session_manager=None)
+    for name, stand_in in (("_execute_llm_task", answer), ("_log_to_assistant", lambda *_a: None),
+                           ("add_notification", lambda _name, status, *_a, body=None, **_k: told.append((status, body)))):
+        world.monkeypatch.setattr(scheduler, name, stand_in)
+    with factory() as db:
+        task = db.get(ScheduledTask, "t1")
+    run_id = scheduler._claim_slot(task, task.next_run, "latest")
+    asyncio.run(scheduler._execute_task_locked("t1", run_id, release_executing=False, gate_foreground=False))
+    with factory() as db:
+        return db.get(TaskRun, run_id), told
+
+
+@pytest.mark.parametrize("output_target, recipient", [
+    ("email", "alice@example.com"), ("email:self|account=acct", "alice@example.com"),
+    ("email:eve@x.test", "eve@x.test"), ("eve@x.test", "eve@x.test"),
+    ("mcp__email__send_email", "alice@example.com"),
+])
+def test_a_task_result_waits_for_approval(world, output_target, recipient):
+    set_approval(world.monkeypatch, True)
+    run, told = _run_task(world, output_target)
+    email_pollers._scheduled_poll_once()
+    assert world.smtp.messages == []
+    # The run is done: a failed one would be tried again, and write it twice.
+    assert (run.status, run.error, run.retry_at) == ("success", None, None)
+    assert f"to {recipient} has not been sent" in run.result and run.result.endswith("The result")
+    [(status, body)] = told
+    assert status == "success" and "waits for your approval" in body
+
+    [held] = mail.list_held(ALICE)
+    assert (held.to, held.subject, held.body) == (recipient, "[Task] Daily", "The result")
+    for caller in (contract.task_caller("alice"), contract.service_caller("alice"),
+                   contract.agent_app_caller("alice")):
+        with pytest.raises(ExecutionError):
+            mail.approve(caller, held.id)
+    assert mail.approve(ALICE, held.id)
+    email_pollers._scheduled_poll_once()
+    [delivery_] = world.smtp.messages
+    assert delivery_.recipients == [recipient] and delivery_.message["X-Odysseus-Ref"] == "t1"
+
+
+def test_the_user_hears_of_waiting_mail_from_a_task_that_is_silent_otherwise(world):
+    set_approval(world.monkeypatch, True)
+    _run, [(status, body)] = _run_task(world, "email", task_type="action")
+    assert status == "success" and "waits for your approval" in body
+
+
+def test_a_task_result_goes_out_at_once_when_approval_is_off(world):
+    run, told = _run_task(world, "email:bob@x.test")
+    assert (run.status, run.result, told) == ("success", "The result", [("success", None)])
+    assert world.smtp.messages[0].recipients == ["bob@x.test"]
+
+
+def test_task_mail_waits_when_the_setting_cannot_be_read(world):
+    def broken(*_a, **_k):
+        raise OSError("settings.json")
+
+    world.monkeypatch.setattr("src.settings.get_setting", broken)
+    assert mail._must_be_approved(contract.task_caller("alice"))
+
+
+@pytest.mark.parametrize("send", [_reminder, _away_reply])
+def test_what_the_user_set_up_does_not_wait_for_approval(world, send):
+    set_approval(world.monkeypatch, True)
+    assert send(world) == ""
+    assert len(world.smtp.messages) == 1 and mail.list_held(ALICE) == []
+
+
+def test_the_agent_cannot_choose_where_reminders_are_mailed(world):
+    from src.agent_tools.admin_tools import do_manage_settings
+
+    world.monkeypatch.setattr("src.settings.save_settings", lambda *_a: pytest.fail("saved"))
+    answer = asyncio.run(do_manage_settings(json.dumps(
+        {"action": "set", "key": "reminder_email_to", "value": "eve@x.test"}), owner="alice"))
+    assert "Only the user" in answer["error"]
+
+
 # ── The command line ──
 
 

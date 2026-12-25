@@ -709,8 +709,8 @@ _in_background: set[asyncio.Task] = set()
 
 def _must_be_approved(caller: Caller) -> bool:
     """Whether this caller's messages wait for a person. When the setting
-    cannot be read, an agent's do."""
-    if caller.kind is not CallerKind.AGENT:
+    cannot be read, those of agents and tasks do."""
+    if caller.kind not in (CallerKind.AGENT, CallerKind.TASK):
         return False
     from src.settings import get_setting
 
@@ -750,8 +750,8 @@ async def send(caller: Caller, message: OutgoingMessage, account_id: Optional[st
     """Send a message now or, with ``at``, at that time.
 
     With ``wait`` the answer is the outcome, otherwise the message goes out in
-    the background. An agent's message may be ``agent_draft`` instead: it then
-    waits until a person approves it.
+    the background. The message of an agent or a scheduled task may be
+    ``agent_draft`` instead: it then waits until a person approves it.
 
     Give a ``send_key`` when the request itself may be repeated. The same key
     never sends a second message; it answers with what became of the first.
@@ -842,7 +842,7 @@ def list_outbox(caller: Caller) -> list[OutboxItem]:
 
 
 def list_held(caller: Caller) -> list[OutboxItem]:
-    """Messages that agents wrote and that wait for approval."""
+    """Messages from agents and scheduled tasks that wait for approval."""
     _require(caller, contract.READ)
     return outbox.listing(caller.user, (contract.HELD,), newest_first=True)
 
@@ -866,7 +866,7 @@ def _withdraw(caller: Caller, message_id: str, states: Sequence[str]) -> bool:
 
 
 def approve(caller: Caller, message_id: str) -> bool:
-    """Let an agent's message go out. Only a person in the app, or someone
+    """Let a message that waits for approval go out. Only a person in the app, or someone
     with a shell on the machine, has the permission for this."""
     _require(caller, contract.APPROVE)
     return outbox.release(caller.user, message_id, (contract.HELD,))
@@ -876,7 +876,7 @@ def send_again(caller: Caller, message_id: str) -> bool:
     """Queue a message that failed, or whose delivery is not known. A person
     has to decide that, because it may arrive twice."""
     _require(caller, contract.SEND)
-    if caller.kind in (CallerKind.AGENT, CallerKind.TASK):
+    if caller.kind in (CallerKind.AGENT, CallerKind.TASK, CallerKind.SERVICE):
         raise mail_error(ErrorCode.NOT_ALLOWED, "Only a person can send a message again", contract.SEND)
     return outbox.release(caller.user, message_id, (contract.FAILED, contract.UNKNOWN))
 

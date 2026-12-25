@@ -35,7 +35,9 @@ from src.email_reply_stream import email_reply_temperature
 from src.email_content_sanitizer import sanitize_text_for_model
 from src.execution.errors import ErrorCode, ExecutionError
 from src.mail import interface as mail
-from src.mail.contract import PROVIDER_ONLY, ListRequest, MessageRef, OutgoingMessage, task_caller
+from src.mail.contract import (
+    PROVIDER_ONLY, ListRequest, MessageRef, OutgoingMessage, service_caller, task_caller,
+)
 from .email_triage import (
     COMBINED_SETTING as TRIAGE_COMBINED_SETTING,
     build_combined_triage_messages, calendar_email_text, calendar_messages,
@@ -617,7 +619,7 @@ async def _send_away_reply(settings: dict, account_owner: str, account_id: str |
     # Recorded first: a pass that ends while it sends must not reply again.
     _record_away_reply(settings, account_owner, account_id, message_id, sender_addr, subject)
     try:
-        result = await mail.send(task_caller(account_owner), reply, account_id)
+        result = await mail.send(service_caller(account_owner), reply, account_id)
     except ExecutionError:
         _forget_away_reply(account_owner, account_id, message_id)
         raise
@@ -680,7 +682,7 @@ async def _run_auto_summarize_once(do_summary: bool = True, do_reply: bool = Tru
 async def _move_to_spam(owner: str, account_id: str | None, uid: str, message_id: str, spam_folder: str) -> bool:
     try:
         result = await mail.move_messages(
-            task_caller(owner), [MessageRef(uid, message_id)], spam_folder, "INBOX", account_id)
+            service_caller(owner), [MessageRef(uid, message_id)], spam_folder, "INBOX", account_id)
     except ExecutionError as exc:
         logger.warning("A message was not moved to %s: %s", spam_folder, exc)
         return False
@@ -1356,7 +1358,7 @@ async def _auto_summarize_pass_single(days_back: int = 1, account_id: str | None
                             # Send alert email immediately if critical or high
                             if urgency in ("critical", "high"):
                                 try:
-                                    alert_caller = task_caller(account_owner)
+                                    alert_caller = service_caller(account_owner)
                                     sender_account = mail.sending_account(alert_caller, account_id)
 
                                     # Deep-link to open the original email in Odysseus (if public URL is configured).

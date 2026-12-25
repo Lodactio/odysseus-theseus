@@ -154,9 +154,9 @@ def _answered(owner: str, row: EmailReplyReminder) -> bool:
         return False
     try:
         from src.mail import interface as mail
-        from src.mail.contract import task_caller
+        from src.mail.contract import service_caller
 
-        return mail.is_answered(task_caller(owner or ""), message_id=row.message_id or "",
+        return mail.is_answered(service_caller(owner or ""), message_id=row.message_id or "",
                                 folder=row.folder or "INBOX", uid=row.uid or "")
     except Exception as exc:
         logger.debug("email reply reminders: answered check failed: %s", exc)

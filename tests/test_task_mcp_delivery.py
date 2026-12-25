@@ -12,10 +12,10 @@ async def test_mcp_delivery_uses_task_owner_mailbox(monkeypatch):
     calls = []
     monkeypatch.setattr('src.mail.interface.sender_address',
                         lambda caller: calls.append({'owner': caller.user}) or 'alice@example.test')
-    manager = SimpleNamespace(call_tool=AsyncMock(return_value={'exit_code': 0, 'stdout': 'Sent email to alice@example.test'}))
+    manager = SimpleNamespace(call_tool=AsyncMock(return_value={'exit_code': 0, 'stdout': 'Draft created'}))
     monkeypatch.setattr('src.tool_utils.get_mcp_manager', lambda: manager)
     task = SimpleNamespace(id='task', name='Digest', owner='alice')
-    await TaskScheduler(None)._deliver_via_mcp('mcp__email__send_email', task, 'content')
+    await TaskScheduler(None)._deliver_via_mcp('mcp__email__draft_email', task, 'content')
     assert calls == [{'owner': 'alice'}]
     assert manager.call_tool.await_args.args[1]['to'] == 'alice@example.test'
     assert manager.call_tool.await_args.args[1]['_odysseus_owner'] == 'alice'
@@ -26,7 +26,6 @@ async def test_mcp_delivery_uses_task_owner_mailbox(monkeypatch):
     {'exit_code': 1, 'stderr': 'failed'},
     {'error': 'not connected', 'exit_code': 1},
     {'exit_code': 0, 'stdout': 'Error: SMTP failed'},
-    {'exit_code': 0, 'stdout': 'Draft staged for approval. Nothing has been sent yet.'},
     {},
     None,
 ])
@@ -36,7 +35,7 @@ async def test_mcp_delivery_failure_is_reported(monkeypatch, output):
     monkeypatch.setattr('src.tool_utils.get_mcp_manager', lambda: manager)
     task = SimpleNamespace(id='task', name='Digest', owner='alice@example.test')
     with pytest.raises(RuntimeError):
-        await TaskScheduler(None)._deliver_via_mcp('mcp__email__send_email', task, 'content')
+        await TaskScheduler(None)._deliver_via_mcp('mcp__email__draft_email', task, 'content')
 
 
 @pytest.mark.asyncio

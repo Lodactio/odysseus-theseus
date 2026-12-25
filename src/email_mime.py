@@ -155,7 +155,9 @@ def _has_own_body(msg) -> bool:
 
 def extract_text(msg) -> str:
     """Plain-text body of ``msg``: every inline text/plain part joined, or the
-    first HTML part as text. Attached (forwarded) messages are not the body."""
+    first HTML part as text. Attached (forwarded) messages are not the body.
+
+    Some mail programs send a plain part that holds only blank space."""
     if not msg.is_multipart():
         text = decode_text_part(msg)
         if text and msg.get_content_type() == "text/html":
@@ -163,7 +165,7 @@ def extract_text(msg) -> str:
         return (text or "").strip()
     into = not _has_own_body(msg)
     text_parts = [t for t in (decode_text_part(p) for p in _body_text_parts(msg, "plain", into_attached_messages=into)) if t]
-    if text_parts:
+    if any(t.strip() for t in text_parts):
         return "\n".join(text_parts)
     for part in _body_text_parts(msg, "html", into_attached_messages=into):
         raw_html = decode_text_part(part)
