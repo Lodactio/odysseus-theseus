@@ -1572,6 +1572,7 @@ class TaskScheduler:
             run_ctx_token = _current_run.set(run_ctx)
             foreground_cancel = {"hit": False}
             foreground_monitor = None
+            held_note = None
             if gate_foreground:
                 current_task = asyncio.current_task()
 
@@ -1619,7 +1620,9 @@ class TaskScheduler:
                 if run_ctx.model:
                     run.model = run_ctx.model
                 if run.status == TASK_RUN_STATUS_SUCCESS:
-                    await self._deliver_task_result(task, result, db, model=run_ctx.model)
+                    held_note = await self._deliver_task_result(task, result, db, model=run_ctx.model)
+                    if held_note:
+                        run.result = f"{held_note}\n\n{result or ''}".strip()
             except TaskDeferred as defer:
                 if not authority.owner_is_current():
                     db.rollback()
@@ -1730,7 +1733,7 @@ class TaskScheduler:
             # explicitly turned them off for this task — quiets chatty
             # housekeeping cron tasks without disabling them entirely.
             should_notify = (
-                (task.task_type or "llm") in {"llm", "research"}
+                ((task.task_type or "llm") in {"llm", "research"} or held_note)
                 and getattr(task, "notifications_enabled", True)
             )
             if should_notify:
@@ -1739,7 +1742,7 @@ class TaskScheduler:
                     run.status,
                     task_id,
                     owner=task.owner,
-                    body=run.result if output == "notification" else None,
+                    body=run.result if output == "notification" else held_note,
                 )
             elif run.status == TASK_RUN_STATUS_ERROR:
                 self.add_notification(
@@ -2598,8 +2601,11 @@ class TaskScheduler:
 
         return result
 
-    async def _deliver_task_result(self, task, result: str, db, model: str = None):
+    async def _deliver_task_result(self, task, result: str, db, model: str = None) -> str | None:
         """Deliver a completed task result according to output_target.
+
+        Returns what to tell the user when the result is written as mail that
+        waits for their approval.
 
         This is intentionally shared by LLM/research/action tasks so built-in
         actions cannot drift into hidden delivery paths that disagree with the
@@ -2615,13 +2621,14 @@ class TaskScheduler:
             and (getattr(task, "action", "") or "") in self._SILENT_ACTIONS
         ):
             return
+        if output == "mcp__email__send_email":
+            output = "email"  # Theseus' own mail: the same message by the same way
         if output.startswith("mcp__"):
             await self._deliver_via_mcp(output, task, result)
             return
 
         if self._is_email_output_target(output):
-            await self._deliver_via_email(output, task, result)
-            return
+            return await self._deliver_via_email(output, task, result)
 
         if output != "session":
             return
@@ -2731,8 +2738,10 @@ class TaskScheduler:
             return True
         return bool(re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", target))
 
-    async def _deliver_via_email(self, output: str, task, result: str):
-        """Send task output through the app's configured SMTP account.
+    async def _deliver_via_email(self, output: str, task, result: str) -> str | None:
+        """Send task output through the app's configured SMTP account, or
+        leave it for the user to approve. The mail interface decides which,
+        as for the agent's mail; returns what to tell the user when it waits.
 
         Supported output_target values:
         - email / email:self: send to the account's From address
@@ -2754,7 +2763,7 @@ class TaskScheduler:
 
         try:
             from src.mail import interface as mail
-            from src.mail.contract import OutgoingMessage, task_caller
+            from src.mail.contract import HELD, OutgoingMessage, task_caller
 
             caller = task_caller(task.owner or "")
             sender = await asyncio.to_thread(mail.sending_account, caller, account_id or None)
@@ -2764,6 +2773,10 @@ class TaskScheduler:
             outcome = await mail.send(caller, OutgoingMessage(
                 to=to_addr, subject=f"[Task] {task.name}", body=result or "", kind="task", ref=str(task.id),
                 save_copy=False), sender.account_id)
+            if outcome.status == HELD:
+                logger.info("Task %s wrote mail that waits for approval", task.id)
+                return (f"The email with this result to {to_addr} has not been sent. "
+                        "It waits for your approval in the Scheduled folder of the Email window.")
             if not outcome.is_sent:
                 raise RuntimeError(outcome.error)
             logger.info("Task %s emailed result (recipient_set=%s, %sb)", task.id, bool(to_addr), len(result or ""))
@@ -3237,8 +3250,6 @@ class TaskScheduler:
                 mcp_result = _normalize_mcp_text_error(dict(mcp_result))
             if not isinstance(mcp_result, dict) or mcp_result.get("error") or mcp_result.get("exit_code") != 0:
                 raise RuntimeError("MCP task delivery failed or returned an invalid result")
-            if tool_name == "mcp__email__send_email" and not str(mcp_result.get("stdout") or "").strip().startswith("Sent email to "):
-                raise RuntimeError("MCP email delivery did not report a completed send")
             logger.info("Task %s delivered via MCP tool %s (recipient_set=%s, body=%sb)",
                         task.id, tool_name, bool(recipient), len(result or ""))
         except Exception as e:

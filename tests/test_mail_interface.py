@@ -96,7 +96,7 @@ def test_a_caller_without_the_permission_is_refused(db):
         lambda c: asyncio.run(interface.add_account(c, {"name": "x"})),
     ):
         for caller in (contract.agent_caller("alice", "send_email"), contract.token_caller("alice", ["email:read"]),
-                       contract.task_caller("alice")):
+                       contract.task_caller("alice"), contract.service_caller("alice")):
             with pytest.raises(ExecutionError) as refused:
                 call(caller)
             assert refused.value.code == ErrorCode.NOT_ALLOWED

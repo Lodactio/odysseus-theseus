@@ -691,6 +691,11 @@ async def do_manage_settings(content: str, owner: Optional[str] = None) -> Dict:
                 # Whoever can turn the approval off can send without it.
                 return {"error": "Only the user can change whether the agent's mail needs approval, in "
                                  "Settings > Email > Mail processing.", "exit_code": 1}
+            if key == "reminder_email_to":
+                # Reminder mail is not held for approval, because the user
+                # chose where it goes.
+                return {"error": "Only the user can change the address that reminders are mailed to, in "
+                                 "Settings > Reminders.", "exit_code": 1}
             # Structured settings (dicts/lists like keybinds or vision fallbacks)
             # have no safe scalar coercion; _coerce would pass a bare string
             # straight through and clobber the structure. Refuse them here; they're

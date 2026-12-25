@@ -1290,7 +1290,7 @@ def setup_task_routes(task_scheduler) -> APIRouter:
         targets = [
             {"value": "session", "label": "Session", "description": "Save result to a chat session"},
             {"value": "notification", "label": "Notification", "description": "Push a browser notification with the result (also saved to the session for history)"},
-            {"value": "email", "label": "Email me", "description": "Send result through your configured SMTP account"},
+            {"value": "email", "label": "Email me", "description": "Send result through your configured SMTP account, once you approve it"},
         ]
         # Only include tools whose NAME clearly indicates an outbound delivery
         # action — match by verb in the tool name, not by any mention of "email"
