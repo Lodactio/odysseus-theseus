@@ -55,14 +55,18 @@ The app, agent tools, scheduled tasks, API tokens and the command line reach mai
 - `src/mail/server/outbox.py`: the `scheduled_emails` table, which every message is written to before delivery;
 - `src/mail/server/sending.py`: building a message, delivering it, and the Sent copy, answered mark and draft removal that belong to it;
 - `src/mail/server/contacts.py`: finding a person's address in recent mail;
+- `src/mail/server/unsubscribe.py`: finding newsletters and how to leave them; `blocked.py`: the blocked senders of each user, in `data/email_blocked_senders.json`;
+- `src/mail/server/stand_in.py`: the test mailbox (see MCP Email);
 - `src/mail/server/folders.py`: which folder is Trash, Archive, Sent, Junk or Drafts;
 - `src/mail/server/user_data.py`: moving or deleting a user's mail data when the user is renamed or removed.
 
-So far the interface owns accounts, sign-in, connections, folder lists, message lists, search, reading, attachments, changes to messages, contact lookup, saved rows and user changes. Sending, saving drafts and background work still live in the routes, the pollers and the MCP server, and open connections through a transitional section of the interface. The `mail_direct_access` rule in `scripts/check_rules.py` counts those uses; the counts may only go down.
+Nothing outside `src/mail/server/` opens a mail connection or reads the account, index and outbox tables. The strict rule `mail_direct_access` in `scripts/check_rules.py` refuses a new use. The AI features keep their own tables (summaries, reply drafts, tags, translations, signatures).
+
+Only a person changes accounts, tests a connection, connects Google or sets away replies. These decide where mail goes and what is sent without approval, so a request with the agent's internal credential is refused with 403, whatever address it uses.
 
 `routes.email.email_helpers` owns (flat imports remain compatibility aliases):
 
-- short forwarding functions to the mail interface for code that has not moved;
+- who may use a mail route, and the interface caller for a request (`mail_caller`);
 - email pre-retrieval context for AI reply drafting;
 - scheduled email, summary, reply, tag, calendar extraction, urgency, and signature-boundary side databases.
 
@@ -121,7 +125,7 @@ Transport degraded behavior:
 - providers can use implicit SSL, STARTTLS, or plain connections;
 - poisoned IMAP sockets are reconnected around known provider failures;
 - SMTP-capable account fallback is used where supported;
-- route helpers, MCP, and CLI do not all share identical SMTP/IMAP parsing and security behavior today.
+- routes, background jobs, the agent's tools and the CLI share one implementation of connecting, reading and sending.
 
 ## Caching And Staleness
 
@@ -158,6 +162,8 @@ MCP email account filtering includes owner-owned rows and legacy ownerless rows 
 Mail that the agent sends waits for approval by default (`agent_email_confirm`): `send_email`, `reply_to_email` and a mail unsubscribe then write a row with `status='agent_draft'`, the tool says that nothing has been sent, and the browser routes list, approve or cancel it. The Scheduled folder of the Email window shows these messages, of all accounts, with the sending account, To, Cc, Bcc, attachment names and the whole body (`frontend/src/features/heldMail`); the formatted body is shown when there is one, because that is what recipients see. Approving queues the message for the next poll. An answer that is unreadable or missing is reported as unconfirmed, and a list that cannot be read is an error, not an empty folder. The original of a reply is marked as answered when the reply is really sent. Separate MCP draft tools create Odysseus compose documents for user review without sending.
 
 MCP email remains a separate local/admin trust boundary. Public and non-admin users must not see or execute email MCP tools. Global all-account behavior is no longer the current owner model.
+
+With `ODYSSEUS_EMAIL_FIXTURE=1` and `fixture_email_messages.json` in the data folder, the users that this file has messages for get a test mailbox instead of their own mail. It stands in for the provider behind the interface, so the web app, the agent and background jobs run the same code on it as on real mail. Mail sent from it is delivered nowhere.
 
 ## Contacts
 
@@ -218,7 +224,7 @@ The library adds owner-scoped unread-state, attachment metadata caches, bulk att
 
 ## Mailbox State And Delivery Boundaries
 
-The email server is a built-in that runs inside the app process (see `specs/shell-mcp.md`), with the app's environment. `src/mail_workers.py` owns the threads that wait on mail servers: `run_mail()` runs one blocking call there. The size is `mail_worker_threads`. Work that talks to a mail server goes through `run_for_mailbox()` in the interface, or `@on_mail_thread` for a whole route handler: it first waits on the event loop for one of the mailbox's places (`email_connections_per_account`), then takes a thread, and gives the place back when the work ends, even if its caller has gone. HTTP mail handlers and MCP tool calls use these threads, never the event loop; the model call of `ai_draft_email_reply` stays on the event loop. Code already on a mail thread must not wait for another `run_mail()` call, or a full pool would wait on itself. A mailbox that hangs occupies at most as many threads as it has places; several of them together can still fill the pool. Agent lists over all accounts take each mailbox's place in turn. Background jobs use their own threads and are not counted yet.
+The email server is a built-in that runs inside the app process (see `specs/shell-mcp.md`), with the app's environment. `src/mail_workers.py` owns the threads that wait on mail servers: `run_mail()` runs one blocking call there. The size is `mail_worker_threads`. Work that talks to a mail server goes through `run_for_mailbox()` in the interface, or `@on_mail_thread` for a whole route handler: it first waits on the event loop for one of the mailbox's places (`email_connections_per_account`), then takes a thread, and gives the place back when the work ends, even if its caller has gone. HTTP mail handlers and MCP tool calls use these threads, never the event loop; the model call of `ai_draft_email_reply` stays on the event loop. Code already on a mail thread must not wait for another `run_mail()` call, or a full pool would wait on itself. A mailbox that hangs occupies at most as many threads as it has places; several of them together can still fill the pool. Agent lists over all accounts take each mailbox's place in turn. Background jobs take a place like everyone else.
 
 Delete and Archive use the folder named by `trash_folder` / `archive_folder`, then `TRASH_FOLDER` / `ARCHIVE_FOLDER`, then `Trash` / `Archive`. An account without that folder uses the one its server marks for the role, then a usual name. A missing Trash folder is created under the configured name, whoever deletes; a missing Archive folder is an error.
 
@@ -232,7 +238,7 @@ Contact lookup reads the newest 200 messages of the account's Sent, INBOX and Dr
 
 Rows are saved under the owner and id of the account row, never under a "default" key; such old rows are deleted at startup and rebuild themselves. A change updates the saved rows and ends the recent lists itself. A list that was being fetched meanwhile is neither kept nor saved over the newer state. Conversations, unread counts and the check of reply reminders read saved rows through the interface. AI tags stay outside the server: a tag filter passes the Message-IDs to list, and the server pages them. Changes made elsewhere, such as in another mail client, appear at the next list that asks the provider.
 
-MCP email binds owner and active session in request-local contexts and resets them on exit. Lists and searches over all accounts ask them at the same time, each within its own connection limit. MCP sent-time ISO ranges normalize missing zones to UTC and use an inclusive start/exclusive end; browser date-only received-time filters include the end date. Cached/fixture paths do not uniformly apply every date filter. Search pills combine terms; saved rows and the limit of six search terms do not guarantee complete provider search.
+MCP email binds owner and active session in request-local contexts and resets them on exit. Lists and searches over all accounts ask them at the same time, each within its own connection limit. MCP sent-time ISO ranges normalize missing zones to UTC and use an inclusive start/exclusive end; browser date-only received-time filters include the end date. Saved rows do not uniformly apply every date filter. Search pills combine terms; saved rows and the limit of six search terms do not guarantee complete provider search.
 
 Flags, moves, archiving and deleting are in `src/mail/server/changes.py`, for one message and for many:
 
