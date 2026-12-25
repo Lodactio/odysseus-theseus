@@ -378,6 +378,23 @@ class ChatMessage(Base):
 # writes. The owner columns are read by account rename and account deletion.
 
 
+class HeldAction(TimestampMixin, Base):
+    """A call to an external tool that waits for a person. Written only by
+    src/external_actions.py."""
+    __tablename__ = "held_actions"
+    id = Column(String, primary_key=True)
+    owner = Column(String, nullable=False, index=True)  # "" when sign-in is off
+    written_by = Column(String, nullable=False)  # a src.execution.caller.CallerKind value
+    tool = Column(String, nullable=False)        # mcp__<server>__<tool>
+    server_name = Column(String, nullable=False, default="")
+    server_mark = Column(String, nullable=False, default="")  # changes with the server's setup
+    arguments = Column(JSON, nullable=False)     # emptied once the call is done or discarded
+    title = Column(String, nullable=False, default="")
+    ref = Column(String, nullable=False, default="")  # the scheduled task's ID
+    status = Column(String, nullable=False, index=True)
+    error = Column(Text, nullable=False, default="")
+
+
 class ExecutionTask(TimestampMixin, Base):
     """A lasting goal. It outlives its jobs. Not a ScheduledTask, which is a schedule."""
     __tablename__ = "execution_tasks"

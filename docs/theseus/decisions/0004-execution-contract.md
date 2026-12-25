@@ -59,7 +59,7 @@ Theseus is meant to be an environment in which tasks, information, harnesses and
     - A standing permission is a narrow capability of the task that a person can revoke. It is independent of the model, provider and harness. A material change to what was authorized ends it. An attempt's `Grant` is narrowed from it, never the other way round.
     - Agents and workers cannot create, widen or keep a permission, also not through a setting that decides where something goes.
     - A tool's description of itself is not an enforcement boundary.
-    - Built for mail only ([PR #175](https://github.com/Lodactio/odysseus-theseus/pull/175)). Task permissions are [#174](https://github.com/Lodactio/odysseus-theseus/issues/174) and external tools [#177](https://github.com/Lodactio/odysseus-theseus/issues/177); both need their own go-ahead.
+    - Built for mail ([PR #175](https://github.com/Lodactio/odysseus-theseus/pull/175)) and for external tools and the settings that open a way out ([#177](https://github.com/Lodactio/odysseus-theseus/issues/177)). Task permissions are [#174](https://github.com/Lodactio/odysseus-theseus/issues/174) and need their own go-ahead.
     - Commands that a model writes never hold a person's authority. They run in the sandbox of `src/containment.py`, which hides the app's data and refuses its HTTP port. What still runs outside it is in [#181](https://github.com/Lodactio/odysseus-theseus/issues/181).
 
 ## Order of work

@@ -2017,9 +2017,9 @@ body.theme-frosted .turg-panel {
   .tsched-day { transition: none; }
 }
 
-/* ── Mail that waits for approval (Scheduled folder) ─────────────────────
-   Prefix: .email-held-*. */
-.email-held-card.memory-item {
+/* ── What waits for approval: mail (Scheduled folder) and external calls
+   (Tasks, Activity). Prefix: .held-*. */
+.held-card.memory-item {
   flex-direction: column;
   align-items: stretch;
   gap: 0;
@@ -2027,7 +2027,7 @@ body.theme-frosted .turg-panel {
   padding: 0;
   cursor: default;
 }
-.email-held-card > .email-held-head {
+.held-card > .held-head {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -2044,11 +2044,11 @@ body.theme-frosted .turg-panel {
   text-align: left;
   cursor: pointer;
 }
-.email-held-head:focus-visible { outline: 2px solid var(--red); outline-offset: -2px; }
-.email-held-summary { flex: 1; min-width: 0; }
-.email-held-title-row { display: flex; align-items: center; gap: 6px; }
-.email-held-title-row .memory-item-title { min-width: 0; }
-.email-held-badge {
+.held-head:focus-visible { outline: 2px solid var(--red); outline-offset: -2px; }
+.held-summary { flex: 1; min-width: 0; }
+.held-title-row { display: flex; align-items: center; gap: 6px; }
+.held-title-row .memory-item-title { min-width: 0; }
+.held-badge {
   flex-shrink: 0;
   padding: 1px 4px;
   border: 1px solid var(--warn);
@@ -2057,33 +2057,33 @@ body.theme-frosted .turg-panel {
   white-space: nowrap;
   color: var(--warn);
 }
-.email-held-line {
+.held-line {
   display: block;
   margin-top: 2px;
   font-size: 10px;
   opacity: 0.7;
   overflow-wrap: anywhere;
 }
-.email-held-chevron {
+.held-chevron {
   flex-shrink: 0;
   opacity: 0.6;
   transition: transform 150ms ease;
 }
-.email-held-card.is-open .email-held-chevron { transform: rotate(180deg); }
-.email-held-panel {
+.held-card.is-open .held-chevron { transform: rotate(180deg); }
+.held-panel {
   padding: 10px;
   border-top: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
 }
-.email-held-fields {
+.held-fields {
   display: grid;
   grid-template-columns: max-content minmax(0, 1fr);
   gap: 4px 12px;
   margin: 0 0 10px;
   font-size: 11px;
 }
-.email-held-fields dt { opacity: 0.6; }
-.email-held-fields dd { margin: 0; white-space: pre-line; overflow-wrap: anywhere; }
-.email-held-body {
+.held-fields dt { opacity: 0.6; }
+.held-fields dd { margin: 0; white-space: pre-line; overflow-wrap: anywhere; }
+.held-body {
   padding: 10px 0;
   border-top: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
   font-size: 12px;
@@ -2091,7 +2091,7 @@ body.theme-frosted .turg-panel {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-.email-held-body.email-held-body-html {
+.held-body.held-body-html {
   flex: none;
   max-height: none;
   padding: 10px 0;
@@ -2100,12 +2100,16 @@ body.theme-frosted .turg-panel {
   background: transparent;
   box-shadow: none;
 }
-.email-held-actions { display: flex; justify-content: flex-end; gap: 8px; }
-.email-held-actions .confirm-btn { height: auto; min-height: 32px; }
-.email-held-actions .confirm-btn:disabled { opacity: 0.5; cursor: default; }
+.held-body-name { font-size: 11px; opacity: 0.6; }
+.tasks-held .held-card + .held-card { margin-top: 6px; }
+.tasks-held { max-height: 50%; margin: 10px 0; overflow: auto; flex-shrink: 0; }
+.tasks-held-title { margin: 0 0 6px; font-size: 12px; }
+.held-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.held-actions .confirm-btn { height: auto; min-height: 32px; }
+.held-actions .confirm-btn:disabled { opacity: 0.5; cursor: default; }
 @media (pointer: coarse) {
-  .email-held-actions .confirm-btn { min-height: 44px; }
+  .held-actions .confirm-btn { min-height: 44px; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .email-held-chevron { transition: none; }
+  .held-chevron { transition: none; }
 }

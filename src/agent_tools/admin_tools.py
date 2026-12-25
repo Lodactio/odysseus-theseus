@@ -519,6 +519,66 @@ async def do_manage_tokens(content: str, owner: Optional[str] = None) -> Dict:
 # Settings/preferences management tool
 # ---------------------------------------------------------------------------
 
+# Friendly aliases → real keys, so natural phrasing resolves.
+_SETTING_ALIASES = {
+    "voice": "tts_voice", "tts voice": "tts_voice", "tts": "tts_enabled",
+    "text to speech": "tts_enabled", "tts provider": "tts_provider",
+    "speech speed": "tts_speed", "voice speed": "tts_speed",
+    "stt": "stt_enabled", "speech to text": "stt_enabled", "transcription": "stt_enabled",
+    "search engine": "search_provider", "search provider": "search_provider",
+    "search results": "search_result_count", "result count": "search_result_count",
+    "default model": "default_model", "chat model": "default_model",
+    "default endpoint": "default_endpoint_id",
+    "task model": "task_model", "background model": "task_model",
+    "teacher model": "teacher_model", "teacher": "teacher_enabled",
+    "utility model": "utility_model", "research model": "research_model",
+    "research max tokens": "research_max_tokens",
+    "vision model": "vision_model", "vision": "vision_enabled",
+    "image model": "image_model", "image quality": "image_quality",
+    "image gen": "image_gen_enabled", "image generation": "image_gen_enabled",
+    "reminder channel": "reminder_channel", "reminders": "reminder_channel",
+    "ntfy topic": "reminder_ntfy_topic",
+    "webhook integration": "reminder_webhook_integration_id",
+    "webhook template": "reminder_webhook_payload_template", "webhook payload": "reminder_webhook_payload_template",
+    "agent tool calls": "agent_max_tool_calls", "max tool calls": "agent_max_tool_calls",
+    "agent timeout": "agent_stream_timeout_seconds", "stream timeout": "agent_stream_timeout_seconds",
+    "token budget": "agent_input_token_budget", "input budget": "agent_input_token_budget",
+    "hard max": "agent_input_token_hard_max",
+    "token budget cap": "agent_input_token_hard_max",
+    "input budget cap": "agent_input_token_hard_max",
+    "writing style": "document_writing_style", "document writing style": "document_writing_style",
+    "email writing style": "email_writing_style",
+    "reply writing style": "email_writing_style", "email reply writing style": "email_writing_style",
+}
+
+# Approval itself, and a destination that is used without it. Whoever could
+# change these could act without the user.
+_ONLY_THE_USER_SETS = {
+    "agent_email_confirm": "whether the agent's mail needs approval, in Settings > Email > Mail processing",
+    "tool_approval_mode": "whether tools need approval, in Settings > Agent Tools",
+    "tool_confirm_every_call": "which tools ask every time, in Settings > Agent Tools",
+    "reminder_email_to": "the address that reminders are mailed to, in Settings > Reminders",
+}
+
+# Where data goes, or which users see it. What is sent there later goes without
+# approval, so changing these needs it (``changes_a_way_out`` in
+# src/tool_capabilities.py).
+SENSITIVE_SETTINGS = frozenset({
+    "reminder_channel", "reminder_ntfy_topic", "reminder_email_account_id",
+    "reminder_webhook_integration_id", "reminder_webhook_payload_template",
+    "search_url", "editor_agent_base_url", "editor_caption_base_url",
+    "share_defaults_with_users", "contacts_shared_book_for_users",
+})
+
+
+def resolve_setting_key(name) -> str:
+    from src.settings import DEFAULT_SETTINGS
+
+    name = str(name or "").strip()
+    lowered = name.lower()
+    return lowered if lowered in DEFAULT_SETTINGS else _SETTING_ALIASES.get(lowered, name)
+
+
 async def do_manage_settings(content: str, owner: Optional[str] = None) -> Dict:
     """Manage user settings and preferences."""
     try:
@@ -556,43 +616,6 @@ async def do_manage_settings(content: str, owner: Optional[str] = None) -> Dict:
                 or k.endswith("token")
                 or any(t in k for t in ("api_key", "_key", "secret", "password"))
             )
-
-        # Friendly aliases → real keys, so natural phrasing resolves.
-        _ALIASES_SET = {
-            "voice": "tts_voice", "tts voice": "tts_voice", "tts": "tts_enabled",
-            "text to speech": "tts_enabled", "tts provider": "tts_provider",
-            "speech speed": "tts_speed", "voice speed": "tts_speed",
-            "stt": "stt_enabled", "speech to text": "stt_enabled", "transcription": "stt_enabled",
-            "search engine": "search_provider", "search provider": "search_provider",
-            "search results": "search_result_count", "result count": "search_result_count",
-            "default model": "default_model", "chat model": "default_model",
-            "default endpoint": "default_endpoint_id",
-            "task model": "task_model", "background model": "task_model",
-            "teacher model": "teacher_model", "teacher": "teacher_enabled",
-            "utility model": "utility_model", "research model": "research_model",
-            "research max tokens": "research_max_tokens",
-            "vision model": "vision_model", "vision": "vision_enabled",
-            "image model": "image_model", "image quality": "image_quality",
-            "image gen": "image_gen_enabled", "image generation": "image_gen_enabled",
-            "reminder channel": "reminder_channel", "reminders": "reminder_channel",
-            "ntfy topic": "reminder_ntfy_topic",
-            "webhook integration": "reminder_webhook_integration_id",
-            "webhook template": "reminder_webhook_payload_template", "webhook payload": "reminder_webhook_payload_template",
-            "agent tool calls": "agent_max_tool_calls", "max tool calls": "agent_max_tool_calls",
-            "agent timeout": "agent_stream_timeout_seconds", "stream timeout": "agent_stream_timeout_seconds",
-            "token budget": "agent_input_token_budget", "input budget": "agent_input_token_budget",
-            "hard max": "agent_input_token_hard_max",
-            "token budget cap": "agent_input_token_hard_max",
-            "input budget cap": "agent_input_token_hard_max",
-            "writing style": "document_writing_style", "document writing style": "document_writing_style",
-            "email writing style": "email_writing_style",
-            "reply writing style": "email_writing_style", "email reply writing style": "email_writing_style",
-        }
-        def _resolve(k):
-            k2 = (k or "").strip().lower()
-            if k2 in DEFAULT_SETTINGS:
-                return k2
-            return _ALIASES_SET.get(k2, (k or "").strip())
 
         def _is_managed_key(key):
             # Tool policy is not a general setting, even if a future default
@@ -669,7 +692,7 @@ async def do_manage_settings(content: str, owner: Optional[str] = None) -> Dict:
             return {"response": f"{len(shown)} settings (use get/set with a key)", "settings": shown, "exit_code": 0}
 
         elif action == "get":
-            key = _resolve(args.get("key", ""))
+            key = resolve_setting_key(args.get("key", ""))
             if not key:
                 return {"error": "key is required", "exit_code": 1}
             if not _is_managed_key(key):
@@ -682,20 +705,13 @@ async def do_manage_settings(content: str, owner: Optional[str] = None) -> Dict:
             value = args.get("value")
             if not raw:
                 return {"error": "key is required", "exit_code": 1}
-            key = _resolve(raw)
+            key = resolve_setting_key(raw)
             if not _is_managed_key(key):
                 return {"error": f"Unknown setting '{raw}'. Use action='list' to see available settings.", "exit_code": 1}
             if _is_secret(key):
                 return {"response": f"'{key}' is a credential/secret. For security I can't set it from chat. Open Settings and set it there.", "exit_code": 0}
-            if key == "agent_email_confirm":
-                # Whoever can turn the approval off can send without it.
-                return {"error": "Only the user can change whether the agent's mail needs approval, in "
-                                 "Settings > Email > Mail processing.", "exit_code": 1}
-            if key == "reminder_email_to":
-                # Reminder mail is not held for approval, because the user
-                # chose where it goes.
-                return {"error": "Only the user can change the address that reminders are mailed to, in "
-                                 "Settings > Reminders.", "exit_code": 1}
+            if key in _ONLY_THE_USER_SETS:
+                return {"error": f"Only the user can change {_ONLY_THE_USER_SETS[key]}.", "exit_code": 1}
             # Structured settings (dicts/lists like keybinds or vision fallbacks)
             # have no safe scalar coercion; _coerce would pass a bare string
             # straight through and clobber the structure. Refuse them here; they're
@@ -724,11 +740,13 @@ async def do_manage_settings(content: str, owner: Optional[str] = None) -> Dict:
             return {"response": f"Set {key} = {value}.", "exit_code": 0}
 
         elif action == "delete" or action == "reset":
-            key = _resolve(args.get("key", ""))
+            key = resolve_setting_key(args.get("key", ""))
             if not _is_managed_key(key):
                 return {"error": f"Unknown setting '{args.get('key')}'.", "exit_code": 1}
             if _is_secret(key):
                 return {"response": f"'{key}' is a credential. Reset it in the panel.", "exit_code": 0}
+            if key in _ONLY_THE_USER_SETS:
+                return {"error": f"Only the user can change {_ONLY_THE_USER_SETS[key]}.", "exit_code": 1}
             s = load_settings()
             s[key] = DEFAULT_SETTINGS[key]
             save_settings(s)

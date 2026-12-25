@@ -20,7 +20,7 @@ def scheduled(sid="s1", subject="Later"):
             "send_at": "2999-01-01T00:00:00"}
 
 
-CARD = ".email-held-card[data-held-id='{}']"
+CARD = ".held-card[data-held-id='{}']"
 FIRST = CARD.format("h1")
 
 
@@ -64,25 +64,25 @@ def answer_changes(page, status, body):
 
 
 def approve(page, card=FIRST):
-    page.click(f"{card} .email-held-head")
+    page.click(f"{card} .held-head")
     page.click(f"{card} >> text=Approve and send")
 
 
 def discard(page):
-    page.click(f"{FIRST} .email-held-head")
+    page.click(f"{FIRST} .held-head")
     page.click(f"{FIRST} >> text=Discard")
     page.locator("#styled-confirm-ok").click()
 
 
 def test_everything_is_shown_before_it_can_be_approved(waiting):
     assert not waiting.is_visible(f"{FIRST} >> text=Approve and send")
-    waiting.click(f"{FIRST} .email-held-head")
+    waiting.click(f"{FIRST} .held-head")
     names = waiting.locator(f"{FIRST} dt").all_inner_texts()
     values = waiting.locator(f"{FIRST} dd").all_text_contents()
     assert dict(zip(names, values, strict=True)) == {
         "From": "me@work.example", "To": "bob@example.com", "Cc": "ann@example.com", "Bcc": "eve@example.com",
         "Attachments": "price_list.pdf\nterms.txt"}
-    assert waiting.text_content(f"{FIRST} .email-held-body") == "Dear Bob,\n<b>two</b>"
+    assert waiting.text_content(f"{FIRST} .held-body") == "Dear Bob,\n<b>two</b>"
     assert waiting.is_visible(f"{FIRST} >> text=Approve and send")
     assert waiting.inner_text("#email-lib-stats") == "2 to approve, 1 scheduled"
     assert waiting.locator("text=Later").count() == 1
@@ -93,7 +93,7 @@ def test_a_formatted_message_is_shown_whole(waiting):
     waiting.answers["pending"] = {"pending": [held(body="other text", body_html=quoted)]}
     waiting.click("#email-lib-refresh-btn")
     waiting.wait_for_selector(f"{CARD.format('h2')}", state="detached")
-    waiting.click(f"{FIRST} .email-held-head")
+    waiting.click(f"{FIRST} .held-head")
     assert waiting.is_visible(f"{FIRST} >> text=an older secret")
     assert waiting.is_visible(f"{FIRST} >> text=Hello") and waiting.is_visible(f"{FIRST} >> text=On Monday Ann wrote")
     assert "other text" not in waiting.inner_text(FIRST)
@@ -133,7 +133,7 @@ def test_only_a_confirmed_change_is_called_done(waiting, act, verb, status, body
 
 
 def test_keeping_a_message_changes_nothing(waiting):
-    waiting.click(f"{FIRST} .email-held-head")
+    waiting.click(f"{FIRST} .held-head")
     waiting.click(f"{FIRST} >> text=Discard")
     waiting.locator("#styled-confirm-cancel").click()
     waiting.wait_for_timeout(200)
@@ -175,4 +175,4 @@ def test_a_late_answer_does_not_replace_the_folder_opened_since(waiting):
     routes[0].fulfill(body='{"scheduled": []}', content_type="application/json")
     waiting.wait_for_timeout(300)
     assert waiting.locator('.doclib-card[data-uid="1"]').count() == 1
-    assert waiting.locator(".email-held-card").count() == 0
+    assert waiting.locator(".held-card").count() == 0

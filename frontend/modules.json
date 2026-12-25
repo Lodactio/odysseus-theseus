@@ -30,6 +30,10 @@
       "deployment": "js/shared/platform/downloads.js"
     },
     {
+      "source": "shared/platform/heldItemsApi.js",
+      "deployment": "js/shared/platform/heldItemsApi.js"
+    },
+    {
       "source": "shared/platform/ime.js",
       "deployment": "js/shared/platform/ime.js"
     },
@@ -40,6 +44,10 @@
     {
       "source": "shared/ui/escMenuStack.js",
       "deployment": "js/escMenuStack.js"
+    },
+    {
+      "source": "shared/ui/heldItemCard.js",
+      "deployment": "js/shared/ui/heldItemCard.js"
     },
     {
       "source": "shared/ui/optionNavigation.js",
@@ -712,12 +720,8 @@
       "deployment": "js/features/emailThreads/index.js"
     },
     {
-      "source": "features/heldMail/infrastructure/heldMailApi.js",
-      "deployment": "js/features/heldMail/infrastructure/heldMailApi.js"
-    },
-    {
-      "source": "features/heldMail/ui/heldMailCard.js",
-      "deployment": "js/features/heldMail/ui/heldMailCard.js"
+      "source": "features/heldActions/index.js",
+      "deployment": "js/features/heldActions/index.js"
     },
     {
       "source": "features/heldMail/index.js",
