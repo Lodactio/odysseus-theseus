@@ -84,12 +84,17 @@ def open_imap(config: Mapping, timeout: Optional[float] = None, *, token: Option
         raise mail_error(ErrorCode.INVALID_REQUEST,
                          f"IMAP is not configured for account {config.get('account_name') or 'default'!r}",
                          SEND_ONLY)
-    oauth_token = _token(config, token)
     timeout = imap_timeout_seconds() if timeout is None else timeout
     extra = {"implicit_tls": True} if config.get("imap_ssl") else {}
     connection = dial_imap(
         config["imap_host"], config["imap_port"], starttls=bool(config.get("imap_starttls")),
         timeout=timeout, owner=config.get("owner"), ssl_context=ssl_context, **extra)
+    try:
+        # Only now: no token is asked for while the certificate is not trusted.
+        oauth_token = _token(config, token)
+    except Exception:
+        hang_up(connection)
+        raise
     # Closes the socket itself when the login fails (#3174).
     email_imap.authenticate(connection, config["imap_user"], password=config.get("imap_password"),
                             oauth_token=oauth_token)

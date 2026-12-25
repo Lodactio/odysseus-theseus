@@ -139,7 +139,7 @@ def test_unavailable_token_asks_to_reconnect_and_never_tries_a_password(google_a
 
     assert "reconnect the account" in agent_tool("list_emails").lower()
     assert "reconnect the account" in agent_tool("send_email", to="bob@example.com", subject="s", body="b")
-    assert imap.connections == 0
+    assert imap.logins == []
     assert smtp.commands == []
 
 
