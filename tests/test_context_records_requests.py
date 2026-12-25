@@ -174,6 +174,7 @@ def test_recording_does_not_change_the_requests(path, server, recorder, monkeypa
             return now.astimezone(tz)
 
     monkeypatch.setattr(compact, "datetime", StoppedClock)
+    monkeypatch.setattr(user_time, "datetime", StoppedClock)
     monkeypatch.setattr(user_time, "now_user_local", lambda *args, **kwargs: now)
 
     def send(run):
