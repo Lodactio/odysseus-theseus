@@ -214,6 +214,11 @@ export function _safeRenderEmailBody(data) {
   }
 }
 
+/** Mail HTML made safe and otherwise whole: no quote or signature is folded. */
+export function _safeWholeEmailHtml(html) {
+  return _prepareEmailInlineImages(_sanitizeHtml(html));
+}
+
 function _prepareEmailInlineImages(html) {
   const raw = String(html || '');
   if (!/<img[\s>]/i.test(raw)) return raw;

@@ -517,8 +517,11 @@ class OutboxItem:
     status: str
     to: str
     cc: str = ""
+    bcc: str = ""
     subject: str = ""
     body: str = ""
+    body_html: Optional[str] = None  # None for a message of plain text only
+    attachments: tuple[str, ...] = ()  # file names
     send_at: str = ""  # UTC, ISO without a time zone
     created_at: str = ""
     account_id: Optional[str] = None

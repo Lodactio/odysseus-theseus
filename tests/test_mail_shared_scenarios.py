@@ -27,7 +27,9 @@ import mcp_servers.email_server as es
 from routes.email import email_pollers as ep
 from routes.email import email_routes as er
 from src.mail import interface as mail
+from src.mail.contract import OutgoingMessage, agent_caller
 from src.mail.server import connections
+from src.mail_attachment_paths import compose_uploads_dir
 from src.tools.contacts import do_resolve_contact
 from tests.helpers.fake_imap_server import FakeImapServer, simple_message
 from tests.helpers.mail_accounts import account_row, finish_refreshes, install, list_folder, mail_routes, set_approval
@@ -694,6 +696,24 @@ def test_an_agent_cannot_get_round_the_approval(web, agent, world):
     assert "Only the user" in answer["error"]
     ep._scheduled_poll_once()
     assert world.smtp.messages == []
+
+
+def test_a_held_message_is_listed_with_all_that_would_be_sent(web, agent, world):
+    set_approval(world.monkeypatch, True)
+    agent.tool("send_email", to="bob@x.example", cc="ann@x.example", bcc="eve@x.example", subject="s", body="b")
+    [held] = web.call("list_pending_agent_drafts")["pending"]
+    assert (held["to_addr"], held["cc"], held["bcc"]) == ("bob@x.example", "ann@x.example", "eve@x.example")
+    assert (held["body"], held["body_html"], held["attachments"], held["account_id"]) == ("b", None, [], "acct")
+    web.call("cancel_agent_draft", held["id"])
+
+    folder = compose_uploads_dir()
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "0123abcd_price_list.txt").write_text("1")
+    message = OutgoingMessage(to="bob@x.example", subject="s", body="b", body_html="<p>formatted</p>",
+                              attachments=("0123abcd_price_list.txt",))
+    asyncio.run(mail.send(agent_caller(OWNER, "send_email"), message, "acct"))
+    [held] = web.call("list_pending_agent_drafts")["pending"]
+    assert (held["body_html"], held["attachments"]) == ("<p>formatted</p>", ["price_list.txt"])
 
 
 def test_a_discarded_message_is_never_sent(web, agent, world):

@@ -3527,7 +3527,8 @@ def setup_email_routes():
             return {"pending": [], "error": "Mail operation failed"}
         return {"pending": [
             {
-                "id": item.id, "to_addr": item.to, "subject": item.subject, "body": item.body,
+                "id": item.id, "to_addr": item.to, "cc": item.cc, "bcc": item.bcc, "subject": item.subject,
+                "body": item.body, "body_html": item.body_html, "attachments": list(item.attachments),
                 "created_at": item.created_at, "account_id": item.account_id,
             } for item in items
         ]}
