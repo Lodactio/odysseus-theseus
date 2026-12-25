@@ -22,6 +22,7 @@ class CallerKind(str, Enum):
     AGENT = "agent"                # a model acting in a chat or a job
     TOKEN = "token"                # an API token
     TASK = "task"                  # a scheduled task
+    SERVICE = "service"            # Theseus itself, doing what a user has set up
     COMMAND_LINE = "command_line"
 
 

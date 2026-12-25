@@ -235,9 +235,9 @@ async def dispatch_reminder(
         try:
             from src.execution.errors import ExecutionError
             from src.mail import interface as mail
-            from src.mail.contract import OutgoingMessage, task_caller
+            from src.mail.contract import OutgoingMessage, service_caller
 
-            caller = task_caller(owner or "")
+            caller = service_caller(owner or "")
             # `reminder_email_account_id` lets the user pick WHICH email
             # account to send reminders from (when they have several
             # configured in Integrations). Falls back to another of the

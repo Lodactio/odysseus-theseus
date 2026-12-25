@@ -72,8 +72,17 @@ def agent_may_run(caller: Caller, tool: str) -> bool:
 
 
 def task_caller(user: str) -> Caller:
-    """A scheduled task: it reads, files, drafts and sends its owner's mail."""
+    """A scheduled task: it reads, files, drafts and sends its owner's mail.
+    An agent may have written the task or its result, so what it sends waits
+    for approval like an agent's mail."""
     return Caller(user or "", CallerKind.TASK, frozenset({READ, DRAFT, SEND, CHANGE}))
+
+
+def service_caller(user: str) -> Caller:
+    """Theseus carrying out what the user has set up: reminders, urgency
+    alerts, away replies and the spam filter. Its mail does not wait for
+    approval, so never use it where an agent or a task chooses the recipient."""
+    return Caller(user or "", CallerKind.SERVICE, frozenset({READ, SEND, CHANGE}))
 
 
 def command_line_caller(user: str) -> Caller:
@@ -432,7 +441,7 @@ class ChangeResult:
 
 # What becomes of a message in the outbox. Neither FAILED nor UNKNOWN is ever
 # sent again unless a person asks for it.
-HELD = "agent_draft"     # written by an agent, waits for a person's approval
+HELD = "agent_draft"     # written by an agent or a task, waits for a person's approval
 PENDING = "pending"      # goes out once its time has come
 SENDING = "sending"
 SENT = "sent"
