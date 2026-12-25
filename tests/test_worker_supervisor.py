@@ -18,6 +18,7 @@ from pathlib import Path
 
 import pytest
 
+from core.platform_compat import pid_alive
 from src import process_ownership, worker_supervisor
 from src.execution import wire
 from src.execution.errors import ErrorCode, ExecutionError
@@ -115,6 +116,9 @@ def started_pid(path):
 
 
 def gone(pid):
+    if os.name == "nt":
+        # An ended process can still be looked up while anyone holds a handle to it.
+        return not pid_alive(pid)
     try:
         return process_ownership.start_token(pid) is None or worker_supervisor.process_lifecycle.is_zombie(pid)
     except process_ownership.InspectionUnavailable:
