@@ -22,6 +22,7 @@ from typing import Any, Mapping, Optional, Sequence
 from src.email_limits import SMTP_TIMEOUT_SECONDS
 from src.mail import contract
 from src.mail.contract import MessageRef, OutboxItem, OutgoingMessage, SendResult
+from src.mail_attachment_paths import compose_upload_name
 
 logger = logging.getLogger(__name__)
 
@@ -336,12 +337,15 @@ def listing(owner: str, states: Sequence[str], newest_first: bool = False) -> li
     order = "created_at DESC" if newest_first else "send_at ASC"
     with _database() as db:
         rows = db.execute(
-            "SELECT id, status, to_addr, cc, subject, body, send_at, created_at, account_id, error "
+            "SELECT id, status, to_addr, cc, bcc, subject, body, details, attachments, send_at, created_at, account_id, error "
             f"FROM scheduled_emails WHERE owner=? AND status IN ({', '.join('?' * len(states))}) ORDER BY {order}",
             [owner, *states]).fetchall()
-    return [OutboxItem(entry_id, status, to, cc or "", subject or "", body or "", send_at, created_at,
-                       account_id or None, error or "")
-            for entry_id, status, to, cc, subject, body, send_at, created_at, account_id, error in rows]
+    return [OutboxItem(entry_id, status, to, cc or "", bcc or "", subject or "", body or "",
+                       json.loads(details or "{}").get("body_html"),
+                       tuple(compose_upload_name(token) for token in json.loads(attachments or "[]")),
+                       send_at, created_at, account_id or None, error or "")
+            for (entry_id, status, to, cc, bcc, subject, body, details, attachments, send_at, created_at, account_id,
+                 error) in rows]
 
 
 def withdraw(owner: str, entry_id: str, states: Sequence[str]) -> Optional[Entry]:

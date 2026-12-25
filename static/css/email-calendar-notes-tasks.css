@@ -2016,3 +2016,96 @@ body.theme-frosted .turg-panel {
 @media (prefers-reduced-motion: reduce) {
   .tsched-day { transition: none; }
 }
+
+/* ── Mail that waits for approval (Scheduled folder) ─────────────────────
+   Prefix: .email-held-*. */
+.email-held-card.memory-item {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0;
+  max-height: none;
+  padding: 0;
+  cursor: default;
+}
+.email-held-card > .email-held-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: auto;
+  min-height: 44px;
+  margin: 0;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.email-held-head:focus-visible { outline: 2px solid var(--red); outline-offset: -2px; }
+.email-held-summary { flex: 1; min-width: 0; }
+.email-held-title-row { display: flex; align-items: center; gap: 6px; }
+.email-held-title-row .memory-item-title { min-width: 0; }
+.email-held-badge {
+  flex-shrink: 0;
+  padding: 1px 4px;
+  border: 1px solid var(--warn);
+  border-radius: 4px;
+  font-size: 9px;
+  white-space: nowrap;
+  color: var(--warn);
+}
+.email-held-line {
+  display: block;
+  margin-top: 2px;
+  font-size: 10px;
+  opacity: 0.7;
+  overflow-wrap: anywhere;
+}
+.email-held-chevron {
+  flex-shrink: 0;
+  opacity: 0.6;
+  transition: transform 150ms ease;
+}
+.email-held-card.is-open .email-held-chevron { transform: rotate(180deg); }
+.email-held-panel {
+  padding: 10px;
+  border-top: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
+}
+.email-held-fields {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 4px 12px;
+  margin: 0 0 10px;
+  font-size: 11px;
+}
+.email-held-fields dt { opacity: 0.6; }
+.email-held-fields dd { margin: 0; white-space: pre-line; overflow-wrap: anywhere; }
+.email-held-body {
+  padding: 10px 0;
+  border-top: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.email-held-body.email-held-body-html {
+  flex: none;
+  max-height: none;
+  padding: 10px 0;
+  white-space: normal;
+  overflow: auto hidden;
+  background: transparent;
+  box-shadow: none;
+}
+.email-held-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.email-held-actions .confirm-btn { height: auto; min-height: 32px; }
+.email-held-actions .confirm-btn:disabled { opacity: 0.5; cursor: default; }
+@media (pointer: coarse) {
+  .email-held-actions .confirm-btn { min-height: 44px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .email-held-chevron { transition: none; }
+}

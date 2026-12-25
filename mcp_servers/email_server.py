@@ -2897,7 +2897,7 @@ async def _reply_tool(caller: Caller, arguments: dict) -> list[TextContent]:
 def _held_text(result: dict, first: str = "") -> list[TextContent]:
     return [TextContent(type="text", text=(
         f"{first}Draft staged for approval (pending id: {result.get('pending_id')}). "
-        "Nothing has been sent yet. Review and approve it in Odysseus before delivery."))]
+        "Nothing has been sent yet. The user can read and approve it in the Scheduled folder of the Email window."))]
 
 
 def _refused_note(result: dict) -> str:
@@ -2936,7 +2936,7 @@ async def _unsubscribe_tool(caller: Caller, arguments: dict) -> list[TextContent
         target = (result.get("method") or {}).get("target")
         if result.get("pending"):
             text = (f"Unsubscribe email staged for approval to {target}. "
-                    "Nothing has been sent until the user approves the pending email.")
+                    "Nothing is sent until the user approves it in the Scheduled folder of the Email window.")
         elif result.get("deleted"):
             text = f"Unsubscribe email sent to {target}; source email moved to Trash."
         else:

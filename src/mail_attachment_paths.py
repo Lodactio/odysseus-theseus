@@ -65,7 +65,7 @@ def compose_upload_path(token) -> Optional[Path]:
 def missing_compose_uploads(tokens: Iterable[str]) -> list[str]:
     """The names of the files that are not there (any more)."""
     paths = ((token, compose_upload_path(token)) for token in tokens)
-    return [_upload_name(Path(str(token)).name) for token, path in paths if path is None or not path.is_file()]
+    return [compose_upload_name(token) for token, path in paths if path is None or not path.is_file()]
 
 
 def read_compose_uploads(tokens: Iterable[str]) -> list[tuple[str, bytes, str]]:
@@ -75,16 +75,17 @@ def read_compose_uploads(tokens: Iterable[str]) -> list[tuple[str, bytes, str]]:
     for token in tokens:
         path = compose_upload_path(token)
         if path is None or not path.is_file():
-            raise FileNotFoundError(f"The attachment {_upload_name(Path(str(token)).name)!r} is no longer available")
+            raise FileNotFoundError(f"The attachment {compose_upload_name(token)!r} is no longer available")
         kind, encoding = mimetypes.guess_type(str(path))
         if kind is None or encoding is not None:
             kind = "application/octet-stream"
-        found.append((_upload_name(path.name), path.read_bytes(), kind))
+        found.append((compose_upload_name(path.name), path.read_bytes(), kind))
     return found
 
 
-def _upload_name(name: str) -> str:
+def compose_upload_name(token: str) -> str:
     """The user's own file name: a token is ``<uuid>_<name>``."""
+    name = Path(str(token)).name
     return name.split("_", 1)[1] if "_" in name else name
 
 

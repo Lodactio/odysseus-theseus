@@ -712,6 +712,18 @@
       "deployment": "js/features/emailThreads/index.js"
     },
     {
+      "source": "features/heldMail/infrastructure/heldMailApi.js",
+      "deployment": "js/features/heldMail/infrastructure/heldMailApi.js"
+    },
+    {
+      "source": "features/heldMail/ui/heldMailCard.js",
+      "deployment": "js/features/heldMail/ui/heldMailCard.js"
+    },
+    {
+      "source": "features/heldMail/index.js",
+      "deployment": "js/features/heldMail/index.js"
+    },
+    {
       "source": "features/composer/domain/pastedText.js",
       "deployment": "js/features/composer/domain/pastedText.js"
     },

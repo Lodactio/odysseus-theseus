@@ -236,6 +236,15 @@ def test_extra_root_still_blocks_sensitive(tmp_path):
 
 # ── Integration: dispatch-level tests ────────────────────────────────
 
+@pytest.fixture(autouse=True)
+def no_accounts_yet(monkeypatch, tmp_path):
+    """The shared manager exists before a test replaces its class. Otherwise
+    the result depends on whether an earlier test file has created it."""
+    import core.auth
+
+    monkeypatch.setattr(core.auth, "_DEFAULT_AUTH_MANAGER", core.auth.AuthManager(str(tmp_path / "auth.json")))
+
+
 @pytest.mark.asyncio
 async def test_read_file_dispatch_blocks_etc_shadow(monkeypatch):
     """End-to-end: read_file dispatch must reject /etc/shadow."""
