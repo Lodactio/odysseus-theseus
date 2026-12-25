@@ -60,6 +60,18 @@ def _generate_doc_id(text: str, owner: str = "") -> str:
     return f"doc_{hashlib.sha256(key.encode('utf-8')).hexdigest()[:16]}"
 
 
+def _file_is_gone(path: str) -> bool:
+    """True only when nothing is at ``path``. A file that cannot be looked at
+    (no permission, I/O error) is not known to be gone."""
+    try:
+        os.stat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return True
+    except OSError:
+        return False
+    return False
+
+
 class VectorRAG:
     """RAG system using ChromaDB vector storage with hybrid search."""
 
@@ -485,6 +497,9 @@ class VectorRAG:
 
         indexed = 0
         failed = 0
+        # What each file holds now, for the files that were read and stored
+        # completely. Only their older passages can be told apart and removed.
+        current: Dict[str, set] = {}
 
         try:
             for root, dirs, files in os.walk(directory):
@@ -510,6 +525,10 @@ class VectorRAG:
                                 content = f.read()
 
                         if not content or not content.strip():
+                            # An emptied file has no passages left. For a PDF,
+                            # no text can also mean extraction failed.
+                            if ext != '.pdf':
+                                current[os.path.abspath(fpath)] = set()
                             continue
 
                         meta = {
@@ -521,24 +540,74 @@ class VectorRAG:
                         if owner:
                             meta['owner'] = owner
 
-                        for i, chunk in enumerate(self._split_into_chunks(content)):
+                        chunks = self._split_into_chunks(content)
+                        stored = 0
+                        for i, chunk in enumerate(chunks):
                             if self.add_document(chunk, {**meta, 'chunk_id': i}):
-                                indexed += 1
-                            else:
-                                failed += 1
+                                stored += 1
+                        indexed += stored
+                        failed += len(chunks) - stored
+                        if stored == len(chunks):
+                            current[os.path.abspath(fpath)] = set(chunks)
                     except Exception as e:
                         logger.error(f"index {fpath}: {e}")
                         failed += 1
+
+            removed = self._remove_outdated(directory, current, owner)
 
             return {
                 'success': True,
                 'indexed_count': indexed,
                 'failed_count': failed,
+                'removed_count': removed,
                 'message': f'Indexed {indexed} chunks from {directory}',
             }
         except Exception as e:
             logger.error(f"index_personal_documents {directory}: {e}")
             return {'success': False, 'indexed_count': indexed, 'failed_count': failed, 'message': str(e)}
+
+    def _remove_outdated(
+        self, directory: str, current: Dict[str, set], owner: Optional[str]
+    ) -> int:
+        """Remove the passages under ``directory`` that its files no longer hold.
+
+        A file in ``current`` loses the passages of ``owner`` (and ownerless
+        ones) whose text is not in it now. Another account's passages stay: this
+        run stored no replacement for them. A file that no longer exists loses
+        every passage, whoever owns it.
+        """
+        directory = os.path.abspath(directory)
+        # A folder that is missing as a whole may only be out of reach.
+        if not os.path.isdir(directory):
+            return 0
+        prefix = os.path.join(directory, "")
+        removed_ids = set()
+        for lane_name, collection in self._collections_for_delete():
+            try:
+                results = collection.get(include=["documents", "metadatas"])
+                ids = []
+                for doc_id, text, meta in zip(
+                    results["ids"], results["documents"], results["metadatas"]
+                ):
+                    source = meta.get("source") if isinstance(meta, dict) else None
+                    if not isinstance(source, str):
+                        continue
+                    source = os.path.abspath(source)
+                    if not source.startswith(prefix):
+                        continue
+                    if source in current:
+                        if meta.get("owner") in (None, "", owner) and text not in current[source]:
+                            ids.append(doc_id)
+                    elif _file_is_gone(source):
+                        ids.append(doc_id)
+                if ids:
+                    collection.delete(ids=ids)
+                    removed_ids.update(ids)
+            except Exception as e:
+                logger.warning("removing outdated passages failed in %s lane: %s", lane_name, e)
+        if removed_ids:
+            logger.info(f"Removed {len(removed_ids)} outdated chunks from {directory}")
+        return len(removed_ids)
 
     def remove_directory(self, directory: str) -> Dict[str, Any]:
         """Remove all chunks under ``directory`` (recursively), and nothing else.
