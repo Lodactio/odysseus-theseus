@@ -36,10 +36,8 @@ def hang(work):
 
 def hang_without_releasing_python(work):
     """The reading thread gets no turn, so neither a message nor a closed pipe is seen."""
-    import re
-
     Path(work.params["started"]).write_text(str(os.getpid()))
-    re.match(r"(a+)+$", "a" * 60 + "b")
+    sum(range(10**15))  # one call into C that runs for days
 
 
 def finish_after_stop(work):
