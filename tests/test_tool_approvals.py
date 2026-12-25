@@ -465,6 +465,33 @@ async def test_dispatcher_requires_armed_security_context_for_approval(monkeypat
 
 
 @pytest.mark.asyncio
+async def test_dispatcher_accepts_the_approval_of_an_action_that_is_always_asked_about(monkeypatch):
+    import src.tool_execution as tool_execution
+
+    content = '{"action": "set", "key": "reminder_channel", "value": "ntfy"}'
+    store = ToolApprovalStore()
+    pending = _pending(store, tool_name="manage_settings", content=content, external_untrusted_context_seen=False,
+                       capabilities=capabilities_for_action("manage_settings", content))
+    grant = store.consume(pending.approval_id, decision="approve", owner="alice", session_id="session-1")
+    ran = []
+
+    async def implementation(*args, **kwargs):
+        ran.append(args[0].content)
+        return "manage_settings", {"response": "ok", "exit_code": 0}
+
+    monkeypatch.setattr(tool_execution, "_execute_tool_block_impl", implementation)
+
+    async def dispatch():
+        return (await tool_execution.execute_tool_block(
+            ToolBlock("manage_settings", content), session_id="session-1", owner="alice", workspace=None,
+            security_context=ToolRunSecurityContext(), exact_approval=grant))[1]
+
+    assert (await dispatch())["exit_code"] == 0
+    assert (await dispatch())["blocked"] is True  # once
+    assert ran == [content]
+
+
+@pytest.mark.asyncio
 async def test_dispatcher_revalidates_sealed_workspace(monkeypatch, tmp_path):
     import src.tool_execution as tool_execution
 

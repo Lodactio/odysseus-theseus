@@ -1,14 +1,17 @@
-/** HTTP adapter for mail that waits for the user's approval (/api/email/pending). */
+/** HTTP adapter for things that wait for the user's approval. */
 
-export function createHeldMailApi({ apiBase = '', fetchImpl = (...args) => fetch(...args) } = {}) {
-  const base = `${apiBase}/api/email/pending`;
-
-  /** The messages that wait, newest first. Throws when the answer is not a list. */
+/**
+ * @param {object} opts
+ * @param {string} opts.base the list; `POST <base>/<id>/approve` approves one, `DELETE <base>/<id>` discards it
+ * @param {string} opts.key where the answer has the list
+ */
+export function createHeldItemsApi({ base, key, fetchImpl = (...args) => fetch(...args) }) {
+  /** What waits, newest first. Throws when the answer is not a list. */
   async function list() {
     const res = await fetchImpl(base);
     const data = await res.json();
-    if (!res.ok || data?.error || !Array.isArray(data?.pending)) throw new Error(data?.error || `HTTP ${res.status}`);
-    return data.pending;
+    if (!res.ok || data?.error || !Array.isArray(data?.[key])) throw new Error(data?.error || `HTTP ${res.status}`);
+    return data[key];
   }
 
   /**
@@ -22,10 +25,10 @@ export function createHeldMailApi({ apiBase = '', fetchImpl = (...args) => fetch
       res = await fetchImpl(`${base}/${path}`, { method });
       data = await res.json();
     } catch (err) {
-      console.error('held mail:', err);
+      console.error('held items:', err);
       return { outcome: 'unconfirmed' };
     }
-    if (res.ok && data?.success === true) return { outcome: 'done' };
+    if (res.ok && data?.success === true) return { outcome: 'done', status: data.status };
     const refused = data?.success === false || (res.status >= 400 && res.status < 500);
     if (!refused) return { outcome: 'unconfirmed' };
     const reason = data?.error || data?.detail;

@@ -445,7 +445,7 @@ def test_unknown_mcp_tool_fails_closed_after_external_context():
     decision = context.decision_for("mcp__third_party__surprise")
 
     assert decision.allowed is False
-    assert "unknown/high-impact" in decision.reason
+    assert "external server" in decision.reason
 
 
 def test_browser_mcp_result_taints_and_only_static_reads_remain_available():

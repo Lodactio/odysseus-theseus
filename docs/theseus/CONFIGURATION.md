@@ -126,6 +126,23 @@ Location: **Settings > Agent Tools > Timeouts**.
 | --- | --- | --- |
 | `mcp_call_timeout_seconds` | 1800 | Longest one MCP tool call may run. 0 means no limit. |
 
+Tools on external servers (every server that you add) may do anything, so they need a person's approval, whatever the server says about them:
+
+- **In a chat**, the agent can use such a tool only when you declared it.
+- **A scheduled task** that hands its result to one leaves the call in Tasks > Activity, with everything the tool will be given, until you approve or discard it (`GET /api/held-actions`, `POST /api/held-actions/{id}/approve`, `DELETE /api/held-actions/{id}`). An approved call runs once. When the server does not confirm it, only you can run it again. It goes only to the connection that was checked: if the server was set up differently or reconnected in the meantime, nothing is sent. Signing in to another account at the same server without changing its setup is not noticed.
+- **Plan mode** offers only tools that you declared as reads.
+- **Check-ins** read unread mail, messages and feeds from servers that have a fitting tool (`list_emails`, `get_feed` and others), with fixed arguments, once you declared that tool as a read. The check-in names a fitting tool that it did not read.
+- Only administrators' tasks can use external tools, like their chats.
+
+You declare tools in the environment, as a comma-separated list of `mcp__<server id>__<tool>`. A declared tool runs without approval, unless its server marks it as destructive, or as writing for one declared as a read.
+
+| Variable | Default | What it does |
+| --- | --- | --- |
+| `ODYSSEUS_LOCAL_MCP_READ_TOOLS` | empty | External tools that only read. |
+| `ODYSSEUS_LOCAL_MCP_WRITE_TOOLS` | empty | External tools that may write without asking. |
+
+With `tool_approval_mode` off, tasks call external tools at once. It does not cover changes that decide where data goes or who has access. The agent asks before each of these, also with `ODYSSEUS_TOOL_APPROVAL_GATE=0` or after a chat-wide approval: adding or turning on a webhook, MCP server or model endpoint, creating an API token, and changing the reminder destinations, `search_url`, the editor service addresses, `share_defaults_with_users` or `contacts_shared_book_for_users`.
+
 A failed or timed-out MCP call is never repeated automatically, because a write could run twice. A failed call on a built-in server still reconnects the server, and the error says the call's effect is unknown.
 
 ## Tool approval

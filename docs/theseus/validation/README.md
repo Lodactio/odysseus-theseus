@@ -5,6 +5,7 @@ Retain baseline results, regression evidence, integration checks and performance
 ## 2026-12-25 — Approval of mail from scheduled tasks
 
 - [Task mail approval](2026-12-25-task-mail-approval.md): what was run for PR #175, the IPv6 tests that cannot run in the cloud container, and the open checks with a real provider.
+- [External tool approval](2026-12-25-external-tool-approval.md): the security checks for PR #185, and the open checks with real services.
 
 ## 2026-12-24 — Mail code KASE evaluation
 

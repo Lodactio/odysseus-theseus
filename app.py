@@ -1010,6 +1010,8 @@ from src.event_bus import set_task_scheduler
 set_task_scheduler(task_scheduler)
 from routes.task.task_routes import setup_task_routes
 app.include_router(setup_task_routes(task_scheduler))
+from routes.held_action_routes import setup_held_action_routes
+app.include_router(setup_held_action_routes())
 
 from routes.assistant_routes import setup_assistant_routes
 app.include_router(setup_assistant_routes(task_scheduler))
@@ -1403,6 +1405,12 @@ async def _startup_event():
         )
     except Exception as e:
         logger.debug("Incognito purge skipped (%s)", type(e).__name__)
+    # External calls that a stop cut off may have been made. Never repeated.
+    try:
+        from src.external_actions import mark_interrupted
+        mark_interrupted()
+    except Exception:
+        logger.exception("Interrupted external calls could not be marked")
     # Unfinished research shows as running from the first request on. It resumes
     # below, once nobody can still be working on it.
     try:
