@@ -893,6 +893,13 @@ async def do_serve_model(content: str, owner: Optional[str] = None) -> Dict:
     # _buildServeCmd for the UI launch path.
     env_path = (env_cfg.get("env_path") or "").rstrip("/")
     env_type = (env_cfg.get("env_type") or env_cfg.get("env") or "").lower()
+    # Checked here and not in the route, because the route also starts the
+    # commands a person saved or scheduled.
+    from routes.cookbook_helpers import validate_agent_serve_cmd
+    try:
+        validate_agent_serve_cmd(cmd, env_path=env_path)
+    except HTTPException as refused:
+        return {"error": f"serve_model: {refused.detail}", "exit_code": 1}
     if env_type == "venv" and env_path:
         venv_bin = f"{env_path}/bin"
         # Match the FIRST shell-token: skip leading KEY=VAL env-var prefixes

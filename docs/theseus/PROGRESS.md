@@ -153,6 +153,11 @@ Verified from `git log` and merged pull requests on `dev` through `d1c7f02b748ef
 - An indirect route closed on the way: through `app_api` an agent could change mail accounts and write away replies, which are sent without approval. Only a person can now. Still open: an agent that has a shell on the machine can run `scripts/odysseus-mail send`, and it can set where reminders go by ntfy or webhook.
 - A real provider is still to be tried ([#178](https://github.com/Lodactio/odysseus-theseus/issues/178)). `scripts/odysseus-mail-check` does most of it with messages that you send to yourself; the issue lists the rest.
 
+## 2026-12-25 — The agent's shell and Theseus' own port
+
+- [#181](https://github.com/Lodactio/odysseus-theseus/issues/181) was filed from reading the code. Running it showed that `bash`, `python` and background jobs cannot reach `scripts/odysseus-mail`, the databases or the keys: the sandbox hides them. Two other routes worked. With login off, a sandboxed command could call `/api/shell/exec` and `/api/email/send` on loopback, and `serve_model` started any Python script outside the sandbox. Both are closed, for the agent's browsers and for launches it schedules too.
+- Open in [#181](https://github.com/Lodactio/odysseus-theseus/issues/181): `host_shell` on the computer that Theseus runs on, and code that a served model brings.
+
 ## 2026-12-25 — First worker process
 
 - First part of step 4 of [decision 0004](decisions/0004-execution-contract.md): a supervisor for worker processes, with image sharpening as its first user. This closes the last known freeze in `tests/test_slow_provider_responsiveness.py`. Checked by killing the worker, the app and the connection while a picture was sharpened: `tests/test_image_worker_live.py`.

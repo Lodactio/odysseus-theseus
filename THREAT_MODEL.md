@@ -99,7 +99,13 @@ Notes are untrusted input like the other surfaces above: the agent writes them, 
 
 These are open, acknowledged, and contributor help is welcome:
 
-1. **No shell/filesystem sandbox.** The agent `bash` and `read_file`/`write_file` tools run as the app process user with no network egress filtering or filesystem confinement. A successful prompt-injection reaching a shell-enabled admin session can make outbound requests to internal services. Upstream Odysseus issue `#1058` proposed a sandbox; that tracker is not a Theseus assignment. The tool approval gate above is the compensating control and is on by default; turning it off leaves this gap unmitigated beyond the untrusted-context wrapper.
+1. **The agent's shell is contained on the server, not everywhere.** `bash`, `python` and background jobs run in a bubblewrap sandbox (`src/containment.py`): they see their workspace, system programs and the Python environment, not the app folder, `data/`, stored credentials or other processes. Without bubblewrap they do not run. The network is shared with the host, so a successful prompt injection can still reach the internet and local services. The app's own HTTP port is the exception: with login off, the app trusts a loopback caller as the person at the machine, so on Linux 6.7 and later the kernel (Landlock) refuses that port to these commands and to the agent's browsers (`src/port_guard.py`). What remains, tracked in [#181](https://github.com/Lodactio/odysseus-theseus/issues/181):
+   - **Older kernels** cannot refuse the port. The tool result then lists `app_port` as degraded. Keep login on there.
+   - **A reverse proxy on the same machine** has its own port, which is not refused. Keep login on behind one.
+   - **`host_shell`** runs on the computer of the terminal client that offers it, as that user, with no sandbox. If that is the computer Theseus runs on, a command there can read its data and run `odysseus-mail send` without approval.
+   - **`serve_model`** starts processes outside the sandbox, because they need the GPU and model files. The agent may only start known model servers, with no script, program path, plug-in or package source of its own choice (`validate_agent_serve_cmd`). A model that brings its own code (`--trust-remote-code`) and a package from PyPI still run with the app's rights. Presets saved by a person are not limited.
+
+   The tool approval gate above also covers these tools after untrusted content.
 
 2. **`/api/v1/chat` `base_url` SSRF (closed in current tree).** Token-supplied direct `base_url` values now pass through `validate_public_http_url` in `routes/webhook/webhook_routes.py`. Admin-configured endpoints remain trusted. Regression coverage includes `tests/test_api_chat_security.py`. The inherited sentence that the server forwarded an arbitrary host without validation is historical; upstream PR `#1039` is not a Theseus work item.
 

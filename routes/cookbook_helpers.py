@@ -9,7 +9,9 @@ import posixpath
 import re
 import secrets
 import shlex
+import sys
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from fastapi import HTTPException
 from pydantic import BaseModel
@@ -1433,6 +1435,127 @@ def _validate_serve_cmd(
     return _canonical_serve_invocation(
         v, windows_paths=windows_paths, allow_target_expansion=allow_target_expansion,
     )
+
+
+# What the agent may start through serve_model. Cookbook runs outside the
+# sandbox that bash and python run in, so an open choice of program there would
+# hand the agent the whole account: a script it wrote, or `odysseus-mail send`.
+_AGENT_SERVE_MODULES = ("vllm", "sglang", "llama_cpp", "mlx_lm", "mlx_vlm", "lmdeploy")
+_AGENT_SERVE_SCRIPTS = frozenset({
+    "scripts/diffusion_server.py", "scripts/mlx_image_server.py", ".diffusion_server.py",
+})
+# Variables that tune the hardware or an engine. Others can point a launch at
+# files the agent wrote: PATH, PYTHONPATH, LD_LIBRARY_PATH, CC, HOME.
+_AGENT_SERVE_ENV_RE = re.compile(
+    r"(?:CUDA|GGML|HF|HIP|HSA|HUGGING_FACE|LLAMA|METAL|MKL|MLX|NCCL|NVIDIA|OLLAMA|OMP|PYTORCH|RAY|ROCM|ROCR|"
+    r"SGLANG|TOKENIZERS|TORCH|TRANSFORMERS|VLLM)_[A-Z0-9_]+|PYTHONUNBUFFERED"
+)
+_AGENT_CMAKE_ARGS_RE = re.compile(r"(?:-D(?:GGML|LLAMA)_[A-Z0-9_]+=\w+ ?)+")
+# Engine options that name Python code or a file of further options.
+_AGENT_SERVE_REFUSED_OPTIONS = (
+    "--config", "--custom-weight-loader", "--logits-processors", "--middleware",
+    "--reasoning-parser-plugin", "--tool-parser-plugin", "--worker-cls", "--worker-extension-cls",
+)
+_AGENT_SERVE_OPTIONS_WITH_REFUSED_START = frozenset({"--reasoning-parser"})
+_AGENT_PIP_INDEX_HOSTS = frozenset({
+    "abetlen.github.io", "download.pytorch.org", "files.pythonhosted.org", "pypi.org", "wheels.vllm.ai",
+})
+_AGENT_PIP_URL_OPTIONS = frozenset({"-i", "--index-url", "--extra-index-url", "-f", "--find-links"})
+_AGENT_PIP_FLAGS = frozenset({
+    "--break-system-packages", "--force-reinstall", "--no-build-isolation", "--no-cache-dir",
+    "--no-deps", "--pre", "--upgrade", "--user", "-U",
+})
+_AGENT_PIP_PACKAGE_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*(?:\[[A-Za-z0-9._,-]+\])?(?:[<>=!~]=?[A-Za-z0-9.*+,<>=!~]+)?")
+_AGENT_SERVE_ADVICE = (
+    "Model launches run outside the sandbox, so the agent may only start a known model server. "
+    "The user can save this command as a preset in Cookbook; serve_preset then starts it."
+)
+
+
+def _refuse_agent_serve(reason: str) -> None:
+    raise HTTPException(400, f"{reason} {_AGENT_SERVE_ADVICE}")
+
+
+def _check_agent_pip_install(args: list[str]) -> None:
+    """Named packages from known indexes only: a path or URL runs its own code."""
+    i = 0
+    while i < len(args):
+        option, has_value, value = args[i].partition("=")
+        if option in _AGENT_PIP_URL_OPTIONS:
+            if not has_value:
+                i += 1
+                value = args[i] if i < len(args) else ""
+            url = urlsplit(value)
+            if url.scheme != "https" or url.hostname not in _AGENT_PIP_INDEX_HOSTS:
+                _refuse_agent_serve(f"The package index '{value}' is not allowed here.")
+        elif option == "--torch-backend":
+            i += 0 if has_value else 1
+        elif args[i] not in _AGENT_PIP_FLAGS and not _AGENT_PIP_PACKAGE_RE.fullmatch(args[i]):
+            _refuse_agent_serve(f"'{args[i]}' is not allowed in a package install here.")
+        i += 1
+
+
+def _check_agent_python_launch(args: list[str]) -> None:
+    i = 0
+    while i < len(args) and args[i] in {"-u", "-I", "-s", "-E"}:
+        i += 1
+    if i < len(args) and args[i] in _AGENT_SERVE_SCRIPTS:
+        return
+    module = args[i + 1] if args[i:i + 1] == ["-m"] and i + 1 < len(args) else ""
+    if module == "pip" and args[i + 2:i + 3] == ["install"]:
+        _check_agent_pip_install(args[i + 3:])
+    elif module.split(".", 1)[0] not in _AGENT_SERVE_MODULES:
+        _refuse_agent_serve("This Python script or module is not a known model server.")
+
+
+def validate_agent_serve_cmd(cmd: str, *, env_path: str = "") -> None:
+    """Refuse a launch the agent composed that is not a known model server.
+
+    Narrower than :func:`_validate_serve_cmd`, which checks a command that a
+    person wrote. Saved presets are a person's, so they do not come here.
+    ``env_path`` is the virtual environment set for the target in Cookbook, the
+    only place besides this server's own environment where a program may be named by path.
+    """
+    text = re.sub(r"\\[ \t]*\r?\n[ \t]*", " ", cmd or "").strip()
+    prelude = _GGUF_PRELUDE_RE.match(text)
+    segments = text[prelude.end():].split("||") if prelude else [text]
+    env_path = env_path.removesuffix("/bin/activate")
+    folders = {os.path.join(root.rstrip("/"), "bin") for root in (env_path, sys.prefix) if root}
+    for segment in segments:
+        try:
+            tokens = shlex.split(segment)
+        except ValueError:
+            raise HTTPException(400, "Invalid cmd: could not parse it")
+        while tokens and re.match(r"[A-Za-z_][A-Za-z0-9_]*=", tokens[0]):
+            name, _, value = tokens[0].partition("=")
+            if not (_AGENT_SERVE_ENV_RE.fullmatch(name)
+                    or name == "CMAKE_ARGS" and _AGENT_CMAKE_ARGS_RE.fullmatch(value)):
+                _refuse_agent_serve(f"The agent may not set {name} for a model launch.")
+            tokens.pop(0)
+        if not tokens:
+            _refuse_agent_serve("The command is empty.")
+        folder, program = os.path.split(tokens[0])
+        if folder and folder not in folders:
+            _refuse_agent_serve(f"'{tokens[0]}' is outside the environment set for this server in Cookbook.")
+        args = tokens[1:]
+        if program in {"node", "npx"}:
+            _refuse_agent_serve(f"'{program}' is not a model server.")
+        if program == "uv":
+            if args[:2] != ["pip", "install"]:
+                _refuse_agent_serve("'uv' may only install packages here.")
+            _check_agent_pip_install(args[2:])
+        elif program in {"python", "python3"}:
+            _check_agent_python_launch(args)
+        if "--trust-remote-code" in (arg.replace("_", "-") for arg in args) and any(
+                arg.partition("=")[2 if "=" in arg else 0].startswith(("/", ".", "~")) for arg in args):
+            _refuse_agent_serve("--trust-remote-code runs code from the model, and this command names a local folder.")
+        for arg in args:
+            # argparse accepts "_" for "-" in these engines, and any unique prefix.
+            option = arg.partition("=")[0].replace("_", "-")
+            if len(option) > len("--") and option.startswith("--") and any(
+                    refused == option or (refused.startswith(option) and option not in _AGENT_SERVE_OPTIONS_WITH_REFUSED_START)
+                    for refused in _AGENT_SERVE_REFUSED_OPTIONS):
+                _refuse_agent_serve(f"The option '{arg.partition('=')[0]}' loads code or further options from a file.")
 
 
 def _append_serve_preflight_exit_lines(runner_lines: list[str], *, keep_shell_open: bool) -> None:

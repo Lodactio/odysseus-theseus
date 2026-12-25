@@ -66,7 +66,7 @@ from typing import Any, Awaitable, Callable, Mapping, Optional
 from core.atomic_io import atomic_write_json, store_transaction
 from core.platform_compat import IS_WINDOWS, find_bash, pid_alive
 
-from src import process_lifecycle, process_ownership
+from src import port_guard, process_lifecycle, process_ownership
 from src.constants import (
     CONTAINMENT_STATE_FILE,
     MAX_OUTPUT_CHARS,
@@ -91,9 +91,13 @@ WALL_CLOCK = "wall_clock"
 NETWORK = "network"
 MEMORY = "memory"
 PROCESS_COUNT = "process_count"
+#: No TCP connection to the ports in ``blocked_tcp_ports``: Theseus' own, where
+#: a loopback caller can count as the person at the machine.
+APP_PORT = "app_port"
 
 DIMENSIONS = frozenset({
     FILESYSTEM, PROCESS_TREE, WALL_CLOCK, NETWORK, MEMORY, PROCESS_COUNT,
+    APP_PORT,
 })
 
 #: What every model-reachable spawn must have. Filesystem scope and an
@@ -200,6 +204,7 @@ class ContainmentSpec:
     max_output_bytes: int = MAX_OUTPUT_CHARS
     max_memory_bytes: Optional[int] = None
     max_processes: Optional[int] = None
+    blocked_tcp_ports: tuple[int, ...] = ()
 
     def __post_init__(self) -> None:
         # Freeze env into a read-only view over a private copy. The child's
@@ -209,6 +214,7 @@ class ContainmentSpec:
         object.__setattr__(self, "required", frozenset(self.required or ()))
         object.__setattr__(self, "writable_extra", tuple(self.writable_extra or ()))
         object.__setattr__(self, "readonly_extra", tuple(self.readonly_extra or ()))
+        object.__setattr__(self, "blocked_tcp_ports", tuple(self.blocked_tcp_ports or ()))
 
     @property
     def requested(self) -> frozenset[str]:
@@ -225,6 +231,8 @@ class ContainmentSpec:
             asked.add(MEMORY)
         if self.max_processes is not None:
             asked.add(PROCESS_COUNT)
+        if self.blocked_tcp_ports:
+            asked.add(APP_PORT)
         return frozenset(asked)
 
 
@@ -392,13 +400,17 @@ def _rlimit_dimensions(spec: ContainmentSpec) -> set[str]:
     return provided
 
 
+def _port_dimensions(spec: ContainmentSpec) -> set[str]:
+    return {APP_PORT} if spec.blocked_tcp_ports and port_guard.available() else set()
+
+
 def _bwrap_provides(spec: ContainmentSpec) -> frozenset[str]:
     # bwrap gives the private root and the workspace bind (filesystem), a new
     # PID namespace plus --die-with-parent (process_tree), and --unshare-net when the
     # spec asked for no network. The wall clock and the resource limits are
     # ours either way, applied to the bwrap process itself so its descendants
     # inherit them.
-    provided = {FILESYSTEM, PROCESS_TREE, WALL_CLOCK} | _rlimit_dimensions(spec)
+    provided = {FILESYSTEM, PROCESS_TREE, WALL_CLOCK} | _rlimit_dimensions(spec) | _port_dimensions(spec)
     if spec.network == NETWORK_NONE:
         provided.add(NETWORK)
     return frozenset(provided)
@@ -407,7 +419,7 @@ def _bwrap_provides(spec: ContainmentSpec) -> frozenset[str]:
 def _posix_group_provides(spec: ContainmentSpec) -> frozenset[str]:
     # Groups support escalating teardown, but a descendant can call setsid()
     # and escape. They cannot truthfully establish process-tree containment.
-    return frozenset({WALL_CLOCK} | _rlimit_dimensions(spec))
+    return frozenset({WALL_CLOCK} | _rlimit_dimensions(spec) | _port_dimensions(spec))
 
 
 def _windows_provides(spec: ContainmentSpec) -> frozenset[str]:
@@ -580,6 +592,8 @@ def _validate_spec(spec: ContainmentSpec) -> ContainmentSpec:
                         ("max_processes", spec.max_processes)):
         if value is not None and (not isinstance(value, int) or value <= 0):
             raise ValueError(f"containment: {name} must be a positive int or None")
+    if any(type(port) is not int or not 0 < port < 65536 for port in spec.blocked_tcp_ports):
+        raise ValueError("containment: blocked_tcp_ports must be TCP port numbers")
     for key, value in spec.env.items():
         if not isinstance(key, str) or not isinstance(value, str):
             raise ValueError("containment: env keys and values must be str")
@@ -614,9 +628,13 @@ def agent_spec(
 
     One factory so no call site can quietly pass a weaker ``required`` set:
     ``required`` is :data:`DEFAULT_REQUIRED` and is not overridable here.
-    Widening or narrowing it is a change to this module, reviewed as one.
+    Widening or narrowing it is a change to this module, reviewed as one. The
+    same holds for ``blocked_tcp_ports``: a model-driven process never talks to
+    this server's own HTTP port. It is not in ``required`` because kernels
+    before 6.7 cannot enforce it; there the grant lists it as degraded.
     """
     overrides.pop("required", None)
+    overrides["blocked_tcp_ports"] = port_guard.app_ports()
     return ContainmentSpec(
         workspace=workspace,
         env=env,
@@ -887,7 +905,7 @@ def _bwrap_prefix(spec: ContainmentSpec) -> list[str]:
     return args
 
 
-def _rlimit_preexec(grant: ContainmentGrant) -> Optional[Callable[[], None]]:
+def _child_limits_preexec(grant: ContainmentGrant) -> Optional[Callable[[], None]]:
     """A child-side hook applying the limits the grant actually claimed, or None.
 
     Only ever applies a dimension in ``grant.enforced``, so the child cannot
@@ -901,14 +919,17 @@ def _rlimit_preexec(grant: ContainmentGrant) -> Optional[Callable[[], None]]:
     spec = grant.spec
     memory = spec.max_memory_bytes if MEMORY in grant.enforced else None
     processes = spec.max_processes if PROCESS_COUNT in grant.enforced else None
+    block_ports = port_guard.child_hook(spec.blocked_tcp_ports) if APP_PORT in grant.enforced else None
     if memory is None and processes is None:
-        return None
+        return block_ports
     try:
         import resource
     except ImportError:  # pragma: no cover - POSIX always has it
-        return None
+        return block_ports
 
     def _apply() -> None:  # pragma: no cover - runs in the forked child
+        if block_ports is not None:
+            block_ports()
         if memory is not None:
             resource.setrlimit(resource.RLIMIT_AS, (memory, memory))
         if processes is not None:
@@ -963,7 +984,7 @@ def _spawn_kwargs(grant: ContainmentGrant) -> dict[str, Any]:
     # A separate group makes ordinary tree teardown possible. The PID
     # namespace, not setsid, prevents descendants from escaping containment.
     kwargs["start_new_session"] = True
-    preexec = _rlimit_preexec(grant)
+    preexec = _child_limits_preexec(grant)
     if preexec is not None:
         kwargs["preexec_fn"] = preexec
     return kwargs
