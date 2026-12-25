@@ -71,6 +71,20 @@ def test_mcp_readonly_classification():
     assert ro({"name": "frobnicate"}) is False
 
 
+def test_plan_mode_offers_an_external_tool_only_when_the_owner_calls_it_a_read(monkeypatch):
+    from src.mcp_manager import McpManager
+
+    manager = McpManager()
+    manager._tools = {
+        "ext": [{"name": "list_a"}, {"name": "wipe", "annotations": {"readOnlyHint": True}}, {"name": "send"}],
+        "email": [{"name": "list_emails"}, {"name": "send_email"}],
+    }
+    assert manager.plan_mode_blocked_mcp()[0] == {"ext": {"list_a", "wipe", "send"}, "email": {"send_email"}}
+    # What the server or the name says can still take a declared tool away.
+    monkeypatch.setenv("ODYSSEUS_LOCAL_MCP_READ_TOOLS", "mcp__ext__list_a,mcp__ext__send")
+    assert manager.plan_mode_blocked_mcp()[0]["ext"] == {"wipe", "send"}
+
+
 def test_fail_closed_fallback_blocks_mutations(monkeypatch):
     # If the schema list can't load, we must still block (fail closed), not
     # return an empty set that would silently allow every mutating tool.

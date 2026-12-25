@@ -889,6 +889,58 @@ def _approval_gate_disabled_by_admin() -> bool:
     return str(_setting("tool_approval_mode", "ask") or "").strip().lower() == "off"
 
 
+def approval_is_off() -> bool:
+    """Whether the owner has turned tool approval off altogether."""
+    return not TOOL_APPROVAL_GATE_ENABLED or _approval_gate_disabled_by_admin()
+
+
+# Actions that open a way out of Theseus or decide where something goes: chat
+# text to a webhook or model server, tools of another server, access with a token.
+_ALWAYS_ASK_ACTIONS: Mapping[str, frozenset[str]] = MappingProxyType(
+    {
+        "manage_webhooks": frozenset({"add", "enable"}),
+        "manage_mcp": frozenset({"add", "enable"}),
+        "manage_endpoints": frozenset({"add", "enable"}),
+        "manage_tokens": frozenset({"create"}),
+    }
+)
+
+
+def needs_a_person(tool_name: Any, content: Any = None) -> str | None:
+    """Why this operation waits for a person whatever the run has read, or None.
+
+    Decided by the operation: what the owner has declared about an external
+    tool counts, what its server says about it does not. Used for the agent's
+    calls (:meth:`ToolRunSecurityContext.decision_for`) and for calls that
+    scheduled tasks make (``src/external_actions.py``).
+    """
+    if not isinstance(tool_name, str):
+        return None
+    if tool_name == "api_call":
+        return "This calls a service outside Theseus, so it needs your approval."
+    if tool_name.startswith("mcp__"):
+        from src.mcp_manager import McpManager
+
+        external = not McpManager.is_builtin(tool_name.split("__", 2)[1])
+        if external and not capabilities_for_tool(tool_name).known:
+            return "This tool belongs to an external server and may do anything, so it needs your approval."
+        return None
+    action = _action_from_content(tool_name, content)
+    if action in _ALWAYS_ASK_ACTIONS.get(tool_name, ()):
+        return "This lets data out of Theseus or gives access to it, so it needs your approval."
+    if tool_name == "manage_settings" and action in {"set", "reset", "delete"}:
+        from src.agent_tools.admin_tools import REMINDER_DESTINATION_SETTINGS, resolve_setting_key
+        from src.tool_utils import _parse_tool_args
+
+        try:
+            key = resolve_setting_key(_parse_tool_args(content).get("key"))
+        except (ValueError, AttributeError):
+            return None  # the tool refuses it too
+        if key in REMINDER_DESTINATION_SETTINGS:
+            return "This changes where your reminders are sent, so it needs your approval."
+    return None
+
+
 def tool_result_is_successful(result: Any) -> bool:
     """Return whether a result actually introduced successful tool output."""
     return bool(
@@ -1434,6 +1486,9 @@ class ToolRunSecurityContext:
         )
         if scoped is not None:
             return scoped
+        reason = needs_a_person(tool_name, content)
+        if reason:
+            return ToolGateDecision(False, reason)
         if not self.external_untrusted_context_seen:
             return ToolGateDecision(True)
 

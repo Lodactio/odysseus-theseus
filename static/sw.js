@@ -7,7 +7,7 @@
 //   - Other static assets (images/fonts/libs): cache-first with bg refresh.
 //   - API / non-GET: never cached.
 // Bump CACHE_NAME when the precache list, precached assets or SW logic changes.
-const CACHE_NAME = 'odysseus-v1227-mail-lists';
+const CACHE_NAME = 'odysseus-v1228-held-actions';
 
 // KaTeX resolves these from its own stylesheet, so caching the CSS without them
 // gives offline math fallback glyphs instead of proper typesetting.
@@ -260,10 +260,11 @@ const PRECACHE = [
   '/static/js/features/emailThreads/ui/threadCard.js',
   '/static/js/features/emailThreads/ui/conversationView.js',
   '/static/js/features/emailThreads/index.js',
-  // Mail that waits for approval (frontend/src/features/heldMail).
-  '/static/js/features/heldMail/infrastructure/heldMailApi.js',
-  '/static/js/features/heldMail/ui/heldMailCard.js',
+  // Mail and external calls that wait for approval (frontend/src/features/held*).
+  '/static/js/shared/platform/heldItemsApi.js',
+  '/static/js/shared/ui/heldItemCard.js',
   '/static/js/features/heldMail/index.js',
+  '/static/js/features/heldActions/index.js',
   '/static/js/notes.js?v=20260911notesselectioncancel1',
   '/static/js/features/notes/domain/recurrence.js',
   // Exact legacy URLs still reached by the Notes graph.

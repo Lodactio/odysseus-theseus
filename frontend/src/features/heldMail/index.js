@@ -2,15 +2,28 @@
  * Mail that an agent wrote and that waits for the user's approval: public API
  * used by the Scheduled folder of the Email window (static/js/emailLibrary).
  */
-import { createHeldMailApi } from './infrastructure/heldMailApi.js';
-import { createHeldMailCard } from './ui/heldMailCard.js';
+import { createHeldItemsApi } from '../../shared/platform/heldItemsApi.js';
+import { createHeldItemCard, createHeldItemState, element } from '../../shared/ui/heldItemCard.js';
 
-// Kept while the list is drawn anew. An id names one message of one account.
-const openIds = new Set();
-const busyIds = new Set();
+// An id names one message of one account.
+const state = createHeldItemState();
 
-export function loadHeldMail({ apiBase = '', api = createHeldMailApi({ apiBase }) } = {}) {
+const createApi = (apiBase) => createHeldItemsApi({ base: `${apiBase}/api/email/pending`, key: 'pending' });
+
+export function loadHeldMail({ apiBase = '', api = createApi(apiBase) } = {}) {
   return api.list();
+}
+
+function messageBody(item, renderHtml) {
+  const body = element('div', 'held-body');
+  if (!item.body_html) {
+    body.textContent = item.body || '(no text)';
+    return body;
+  }
+  // What the recipients will see, not the plain text that goes with it.
+  body.classList.add('email-reader-body', 'html-body', 'held-body-html');
+  renderHtml(body, item);
+  return body;
 }
 
 /**
@@ -25,42 +38,35 @@ export function loadHeldMail({ apiBase = '', api = createHeldMailApi({ apiBase }
  * @param {() => void} opts.reload shows the list as the server has it now
  */
 export function createHeldMailCards(items, opts) {
-  const { apiBase = '', api = createHeldMailApi({ apiBase }), accountLabel, formatTime, renderHtml, confirm, notify, reload } = opts;
+  const { apiBase = '', api = createApi(apiBase), accountLabel, formatTime, renderHtml, confirm } = opts;
 
-  async function change(item, act, words) {
-    if (busyIds.has(item.id)) return;
-    busyIds.add(item.id);
-    for (const card of document.querySelectorAll('.email-held-card')) {
-      if (card.dataset.heldId !== item.id) continue;
-      card.querySelectorAll('.email-held-actions button').forEach((node) => { node.disabled = true; });
-    }
-    const { outcome, error } = await act(item.id).finally(() => busyIds.delete(item.id));
-    const name = `"${item.subject || '(no subject)'}"`;
-    if (outcome === 'done') {
-      openIds.delete(item.id);
-      notify(words.done(name));
-    } else if (outcome === 'refused') {
-      notify(`${name} was not ${words.verb}${error ? `: ${error}` : ''}`);
-    } else {
-      notify(`Could not confirm that ${name} was ${words.verb}. Check this list before you try again.`);
-    }
-    reload();
-  }
-
-  return items.map((item) => createHeldMailCard(item, {
-    from: accountLabel(item.account_id),
-    written: formatTime(item.created_at),
-    isOpen: openIds.has(item.id),
-    isBusy: busyIds.has(item.id),
-    renderHtml,
-    onToggle: (open) => (open ? openIds.add(item.id) : openIds.delete(item.id)),
-    onApprove: () => change(item, api.approve, {
-      verb: 'approved', done: (name) => `${name} is approved and will be sent shortly`,
-    }),
-    onDiscard: async () => {
-      const sure = await confirm(`Discard "${item.subject || '(no subject)'}"? It will not be sent, and its text is deleted.`,
+  return items.map((item) => {
+    const title = item.subject || '(no subject)';
+    const name = `"${title}"`;
+    const files = item.attachments || [];
+    const onDiscard = async () => {
+      const sure = await confirm(`Discard ${name}? It will not be sent, and its text is deleted.`,
         { confirmText: 'Discard', cancelText: 'Keep', danger: true });
-      if (sure) await change(item, api.discard, { verb: 'discarded', done: (name) => `${name} is discarded` });
-    },
-  }));
+      if (sure) await state.change(item.id, name, api.discard, { verb: 'discarded', done: () => `${name} is discarded` }, opts);
+    };
+    const onApprove = () => state.change(item.id, name, api.approve, {
+      verb: 'approved', done: () => `${name} is approved and will be sent shortly`,
+    }, opts);
+    return createHeldItemCard({
+      id: item.id,
+      title,
+      badge: 'NEEDS APPROVAL',
+      line: `To: ${item.to_addr || '(no recipient)'} · Written ${formatTime(item.created_at)}`,
+      fields: [
+        ['From', accountLabel(item.account_id)], ['To', item.to_addr], ['Cc', item.cc], ['Bcc', item.bcc],
+        [files.length === 1 ? 'Attachment' : 'Attachments', files.join('\n')],
+      ],
+      body: [messageBody(item, renderHtml)],
+      actions: [
+        { label: 'Discard', kind: 'secondary', onClick: onDiscard },
+        { label: 'Approve and send', kind: 'primary', onClick: onApprove },
+      ],
+      ...state.cardState(item.id),
+    });
+  });
 }

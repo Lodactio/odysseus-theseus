@@ -19,9 +19,11 @@ static/js/shared/domain/relativeTime.js text eol=lf
 static/js/shared/platform/clipboard.js text eol=lf
 static/js/shared/platform/debounce.js text eol=lf
 static/js/shared/platform/downloads.js text eol=lf
+static/js/shared/platform/heldItemsApi.js text eol=lf
 static/js/shared/platform/ime.js text eol=lf
 static/js/shared/platform/sanitize.js text eol=lf
 static/js/escMenuStack.js text eol=lf
+static/js/shared/ui/heldItemCard.js text eol=lf
 static/js/shared/ui/optionNavigation.js text eol=lf
 static/js/shared/ui/portalMenu.js text eol=lf
 static/js/toolWindowZOrder.js text eol=lf
@@ -52,6 +54,7 @@ static/lib/** -whitespace linguist-vendored
 # Notes reference deployment modules.
 static/js/features/notes/** text eol=lf
 static/js/features/emailThreads/** text eol=lf
+static/js/features/heldActions/** text eol=lf
 static/js/features/heldMail/** text eol=lf
 static/js/features/composer/** text eol=lf
 static/js/features/settings/** text eol=lf

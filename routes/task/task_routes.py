@@ -1286,7 +1286,10 @@ def setup_task_routes(task_scheduler) -> APIRouter:
     @router.get("/meta/output-targets")
     async def list_output_targets(request: Request):
         """List available output targets — only delivery/send tools, not all MCP tools."""
-        _owner(request)
+        from src.mcp_manager import McpManager
+        from src.tool_security import owner_is_admin_or_single_user
+
+        may_use_external = owner_is_admin_or_single_user(_owner(request))
         targets = [
             {"value": "session", "label": "Session", "description": "Save result to a chat session"},
             {"value": "notification", "label": "Notification", "description": "Push a browser notification with the result (also saved to the session for history)"},
@@ -1311,6 +1314,8 @@ def setup_task_routes(task_scheduler) -> APIRouter:
                     if any(x in name_lower for x in _NON_DELIVERY):
                         continue
                     if not any(v in name_lower for v in _DELIVERY_VERBS):
+                        continue
+                    if not may_use_external and not McpManager.is_builtin(tool["server_id"]):
                         continue
                     targets.append({
                         "value": tool["qualified_name"],

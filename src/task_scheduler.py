@@ -2300,7 +2300,9 @@ class TaskScheduler:
         except Exception as e:
             logger.warning(f"Integrations discovery failed: {e}")
 
-        # Auto-discover MCP sources
+        # Auto-discover MCP sources. Theseus chooses the tool and its arguments
+        # here, and passes on nothing private.
+        from src.mcp_manager import mcp_tool_is_readonly
         mcp = get_mcp_manager()
         if mcp:
             discovered = set()
@@ -2320,6 +2322,9 @@ class TaskScheduler:
                         continue
                     discovered.add(key)
                     label = f"{pattern['section']} ({identity})" if identity else pattern["section"]
+                    row = next((t for t in tools if t["name"] == pattern["tool"]), None)
+                    if row is None or not mcp_tool_is_readonly(row):
+                        continue  # the server says that it does more than read
                     qualified = f"mcp__{server_id}__{pattern['tool']}"
                     args = dict(pattern.get("args", {}))
                     args["account"] = "default"
@@ -2604,8 +2609,7 @@ class TaskScheduler:
     async def _deliver_task_result(self, task, result: str, db, model: str = None) -> str | None:
         """Deliver a completed task result according to output_target.
 
-        Returns what to tell the user when the result is written as mail that
-        waits for their approval.
+        Returns what to tell the user when the result waits for their approval.
 
         This is intentionally shared by LLM/research/action tasks so built-in
         actions cannot drift into hidden delivery paths that disagree with the
@@ -2624,8 +2628,7 @@ class TaskScheduler:
         if output == "mcp__email__send_email":
             output = "email"  # Theseus' own mail: the same message by the same way
         if output.startswith("mcp__"):
-            await self._deliver_via_mcp(output, task, result)
-            return
+            return await self._deliver_via_mcp(output, task, result)
 
         if self._is_email_output_target(output):
             return await self._deliver_via_email(output, task, result)
@@ -3186,8 +3189,10 @@ class TaskScheduler:
             pass
         return None, None
 
-    async def _deliver_via_mcp(self, tool_name: str, task, result: str):
-        """Send the task result via an MCP tool (e.g. Gmail send).
+    async def _deliver_via_mcp(self, tool_name: str, task, result: str) -> str | None:
+        """Send the task result via an MCP tool (e.g. Gmail send), or leave
+        the call for the user to approve; returns what to tell them then.
+        ``src/external_actions.py`` decides which.
 
         Resolves a recipient (so email-style tools have a 'to') by trying the
         configured From address first (the `daily_brief` pattern — email
@@ -3197,17 +3202,14 @@ class TaskScheduler:
         doesn't recognise.
         """
         _require_task_owner(task.owner)
-        from src.tool_utils import get_mcp_manager
-        mcp = get_mcp_manager()
-        if not mcp:
-            raise RuntimeError("MCP manager not available for task delivery")
+        from src import external_actions
+        from src.mail.contract import task_caller
 
         # Resolve recipient — prefer the configured email From (the established
         # "email yourself" pattern from daily_brief), fall back to task.owner.
         recipient = None
         try:
             from src.mail import interface as mail
-            from src.mail.contract import task_caller
             recipient = mail.sender_address(task_caller(task.owner or "")) or None
         except Exception as _e:
             logger.debug(f"_deliver_via_mcp: email config lookup failed: {_e}")
@@ -3244,17 +3246,18 @@ class TaskScheduler:
                 "set an email From address in Settings or give the task an owner email."
             )
         try:
-            mcp_result = await mcp.call_tool(tool_name, args)
-            if isinstance(mcp_result, dict):
-                from src.tool_execution import _normalize_mcp_text_error
-                mcp_result = _normalize_mcp_text_error(dict(mcp_result))
-            if not isinstance(mcp_result, dict) or mcp_result.get("error") or mcp_result.get("exit_code") != 0:
-                raise RuntimeError("MCP task delivery failed or returned an invalid result")
-            logger.info("Task %s delivered via MCP tool %s (recipient_set=%s, body=%sb)",
-                        task.id, tool_name, bool(recipient), len(result or ""))
+            outcome = await external_actions.submit(
+                task_caller(task.owner or ""), tool_name, args, title=str(task.name or ""), ref=str(task.id))
         except Exception as e:
             logger.error(f"Task {task.id} MCP delivery failed: {e}")
             raise
+        if outcome.status == external_actions.HELD:
+            logger.info("Task %s wrote a call to %s that waits for approval", task.id, tool_name)
+            return (f"This result has not been given to the external tool {tool_name}. "
+                    "It waits for your approval in Tasks, under Activity.")
+        logger.info("Task %s delivered via MCP tool %s (recipient_set=%s, body=%sb)",
+                    task.id, tool_name, bool(recipient), len(result or ""))
+        return None
 
     async def run_task_now(self, task_id: str, *, force: bool = False):
         """Manually trigger a task execution."""

@@ -926,7 +926,11 @@ class McpManager:
         return result
 
     def plan_mode_blocked_mcp(self) -> Tuple[Dict[str, Set[str]], Set[str]]:
-        """Plan mode: block every MCP tool that isn't clearly read-only.
+        """Plan mode: block every MCP tool that isn't known to only read.
+
+        A tool on an external server counts as such only when the owner has
+        declared it (``ODYSSEUS_LOCAL_MCP_READ_TOOLS``). The server's own word,
+        or the tool's name, can only take that away.
 
         Returns (disabled_map, qualified_names):
           - disabled_map: {server_id: {tool_name, ...}} to hide write tools from
@@ -934,13 +938,17 @@ class McpManager:
           - qualified_names: {"mcp__<server>__<tool>", ...} for runtime rejection
             in execute_tool_block (which matches the qualified name).
         """
+        from src.tool_capabilities import LOCAL_MCP_READ_TOOLS_ENV, _local_mcp_tools
+
+        declared = _local_mcp_tools(LOCAL_MCP_READ_TOOLS_ENV)
         disabled_map: Dict[str, Set[str]] = {}
         qualified: Set[str] = set()
         for server_id, tools in self._tools.items():
             for tool in tools:
-                if not mcp_tool_is_readonly(tool):
+                name = f"mcp__{server_id}__{tool['name']}"
+                if not ((self.is_builtin(server_id) or name in declared) and mcp_tool_is_readonly(tool)):
                     disabled_map.setdefault(server_id, set()).add(tool["name"])
-                    qualified.add(f"mcp__{server_id}__{tool['name']}")
+                    qualified.add(name)
         return disabled_map, qualified
 
     @staticmethod

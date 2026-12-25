@@ -19,6 +19,7 @@ import {
 import { getSettings, invalidateSettings } from './appConfig.js';
 import { orderActionMenuItems, actionMenuRank, SELECT_MENU_ICON } from './actionMenuOrder.js';
 import * as taskSchedule from './features/tasks/index.js';
+import { createHeldActionCards, loadHeldActions } from './features/heldActions/index.js';
 
 const API_BASE = window.location.origin;
 let _open = false;
@@ -2396,6 +2397,32 @@ async function _renderCompletedView() {
 
 // ---- Activity view (assistant session log) ----
 
+// Results that wait for approval before they go to an external tool.
+async function _renderHeldActions() {
+  const host = document.getElementById('tasks-held');
+  if (!host) return;
+  const title = document.createElement('h3');
+  title.className = 'tasks-held-title';
+  title.textContent = 'Waiting for your approval';
+  let rows;
+  try {
+    rows = createHeldActionCards(await loadHeldActions({ apiBase: API_BASE }), {
+      apiBase: API_BASE,
+      formatTime: _relativeTime,
+      confirm: uiModule.styledConfirm,
+      notify: uiModule.showToast,
+      reload: _renderHeldActions,
+    });
+  } catch (e) {
+    const problem = document.createElement('p');
+    problem.className = 'memory-desc';
+    problem.textContent = `Could not load what waits for your approval: ${e.message || e}`;
+    rows = [problem];
+  }
+  host.replaceChildren(...(rows.length ? [title, ...rows] : []));
+  host.hidden = !rows.length;
+}
+
 async function _renderActivityView() {
   const modal = document.getElementById('tasks-modal');
   const body = modal?.querySelector('.modal-body');
@@ -2407,6 +2434,7 @@ async function _renderActivityView() {
         <button class="memory-toolbar-btn" id="tasks-activity-refresh" title="Refresh" style="margin-left:auto;"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;"><path d="M1 4v6h6"/><path d="M23 20v-6h-6"/><path d="M20.49 9A9 9 0 0 0 5.64 5.64L1 10m22 4l-4.64 4.36A9 9 0 0 1 3.51 15"/></svg></button>
       </div>
       <p class="memory-desc">Recent task runs across all scheduled tasks.</p>
+      <div class="tasks-held" id="tasks-held" hidden></div>
       <div style="display:flex;align-items:center;gap:6px;margin:6px 0 8px;">
         <input type="text" id="tasks-activity-search" placeholder="Filter activity…" class="memory-search-input" style="flex:1;" />
       </div>
@@ -2416,6 +2444,7 @@ async function _renderActivityView() {
   `;
 
   document.getElementById('tasks-activity-refresh').addEventListener('click', _renderActivityView);
+  _renderHeldActions();
 
   // Solo filter: clicking a chip shows ONLY that group (a category, or
   // Errors). Clicking the active chip again clears the filter (show all).

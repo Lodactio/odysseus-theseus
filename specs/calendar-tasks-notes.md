@@ -64,7 +64,7 @@ Task runtime behavior:
 
 - task runs move through queued/running/success/error/skipped/aborted states;
 - scheduler/background execution runs while the app is in use. Only with `pause_background_while_active` on does it wait for `src.interactive_gate` to report a quiet window and treat browser heartbeat/chat-stream activity as a signal to cancel and defer;
-- output targets include chat sessions, notifications, email, and MCP delivery paths; results sent by Theseus' own mail wait for approval like the agent's mail (see [email](email-contacts.md));
+- output targets include chat sessions, notifications, email, and MCP delivery paths; results sent by Theseus' own mail wait for approval like the agent's mail (see [email](email-contacts.md)), and results for a tool on an external MCP server wait in Tasks > Activity (`src/external_actions.py`);
 - LLM and research tasks can carry a built-in `character_id` persona prompt that the scheduler prepends at execution time;
 - task-created chat sessions can be foldered under `Tasks`, and startup migration backfills task/research folders for legacy sessions;
 - event-bus triggers persist counters and `next_run` before scheduler handoff;

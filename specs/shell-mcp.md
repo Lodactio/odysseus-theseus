@@ -110,7 +110,8 @@ Current exposure path:
 - `McpManager.get_all_openai_schemas()` and prompt descriptions filter disabled tools;
 - `src.tool_index` indexes MCP prompt descriptions by manager generation;
 - `src.tool_security` blocks all `mcp__*` tools for non-admin/public users;
-- `src.tool_execution` dispatches received `mcp__*` calls to `McpManager.call_tool()`.
+- `src.tool_execution` dispatches received `mcp__*` calls to `McpManager.call_tool()`;
+- `src.external_actions` makes the calls of scheduled tasks, and holds those that need approval.
 
 Per-server disabled MCP tools currently hide tools from prompts/schemas while listings still return tools with disabled metadata. They are not a complete execution-time gate if a disabled qualified name reaches tool execution. Plan mode additionally asks `McpManager.plan_mode_blocked_mcp()` to hide write/unknown MCP tools and add qualified names to the runtime disabled set for that turn.
 

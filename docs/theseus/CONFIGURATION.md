@@ -106,6 +106,23 @@ Location: **Settings > Agent Tools > Timeouts**.
 | --- | --- | --- |
 | `mcp_call_timeout_seconds` | 1800 | Longest one MCP tool call may run. 0 means no limit. |
 
+Tools on external servers (every server that you add) may do anything, so they need a person's approval, whatever the server says about them:
+
+- **In a chat**, the agent can use such a tool only when you declared it.
+- **A scheduled task** that hands its result to one leaves the call in Tasks > Activity, with everything the tool will be given, until you approve or discard it (`GET /api/held-actions`, `POST /api/held-actions/{id}/approve`, `DELETE /api/held-actions/{id}`). An approved call runs once. When the server does not confirm it, only you can run it again. If the server was set up differently since, the call is not made.
+- **Plan mode** offers only tools that you declared as reads.
+- **Check-ins** read unread mail, messages and feeds from servers that have a fitting tool (`list_emails`, `get_feed` and others), with fixed arguments. A tool that the server itself marks as writing is skipped.
+- Only administrators' tasks can use external tools, like their chats.
+
+You declare tools in the environment, as a comma-separated list of `mcp__<server id>__<tool>`. A declared tool runs without approval, unless its server marks it as destructive, or as writing for one declared as a read.
+
+| Variable | Default | What it does |
+| --- | --- | --- |
+| `ODYSSEUS_LOCAL_MCP_READ_TOOLS` | empty | External tools that only read. |
+| `ODYSSEUS_LOCAL_MCP_WRITE_TOOLS` | empty | External tools that may write without asking. |
+
+With `tool_approval_mode` off, tasks call external tools at once.
+
 A failed or timed-out MCP call is never repeated automatically, because a write could run twice. A failed call on a built-in server still reconnects the server, and the error says the call's effect is unknown.
 
 ## Tool approval

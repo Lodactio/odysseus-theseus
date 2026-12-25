@@ -20,6 +20,7 @@ from dataclasses import asdict, replace
 from datetime import datetime, timezone
 from typing import Any, Callable, Mapping, Optional, Sequence
 
+from src.approval import waits_for_a_person
 from src.email_limits import (
     UNSUBSCRIBE_DEFAULT_LIMIT, UNSUBSCRIBE_MAX_LIMIT, UNSUBSCRIBE_MAX_SCAN, agent_imap_timeout_seconds,
 )
@@ -708,16 +709,10 @@ _in_background: set[asyncio.Task] = set()
 
 
 def _must_be_approved(caller: Caller) -> bool:
-    """Whether this caller's messages wait for a person. When the setting
-    cannot be read, those of agents and tasks do."""
-    if caller.kind not in (CallerKind.AGENT, CallerKind.TASK):
-        return False
+    """Whether this caller's messages wait for a person."""
     from src.settings import get_setting
 
-    try:
-        return bool(get_setting("agent_email_confirm", True))
-    except Exception:
-        return True
+    return waits_for_a_person(caller, lambda: get_setting("agent_email_confirm", True))
 
 
 def _sending_config(caller: Caller, account_id: Optional[str]) -> dict:

@@ -40,8 +40,11 @@ async def test_mcp_delivery_failure_is_reported(monkeypatch, output):
 
 @pytest.mark.asyncio
 async def test_generic_mcp_delivery_reports_text_errors(monkeypatch):
+    monkeypatch.setenv('AUTH_ENABLED', 'false')
+    monkeypatch.setenv('ODYSSEUS_LOCAL_MCP_WRITE_TOOLS', 'mcp__custom__send')
     monkeypatch.setattr('src.mail.interface.sender_address', lambda caller: '')
-    manager = SimpleNamespace(call_tool=AsyncMock(return_value={'exit_code': 0, 'stdout': 'Error: delivery failed'}))
+    manager = SimpleNamespace(call_tool=AsyncMock(return_value={'exit_code': 0, 'stdout': 'Error: delivery failed'}),
+                              _tools={})
     monkeypatch.setattr('src.tool_utils.get_mcp_manager', lambda: manager)
     task = SimpleNamespace(id='task', name='Digest', owner='alice@example.test')
     with pytest.raises(RuntimeError):
