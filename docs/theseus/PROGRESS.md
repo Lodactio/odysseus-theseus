@@ -168,5 +168,5 @@ Verified from `git log` and merged pull requests on `dev` through `d1c7f02b748ef
 
 - [#181](https://github.com/Lodactio/odysseus-theseus/issues/181): each command on a connected terminal's computer, and each model server that an agent starts or schedules with its own command, needs a person's approval. No setting, earlier approval or unattended run skips it. It is part of `needs_a_person`, the rule from [#177](https://github.com/Lodactio/odysseus-theseus/issues/177).
 - Found on the way: the approval card in the browser never showed why it asks. It does now, for every approval. On a turn from the terminal client, `bash` and `python` also run on that computer, outside the sandbox. They are covered. An agent could also write a model launch into a task through `app_api`; it must now use `manage_tasks`.
-- Checked with a stand-in terminal and model. No real terminal client or model server was tried.
+- Checked in the running app with a stand-in terminal and model, with login and every approval switch off. No real terminal client or model server was tried.
 - Open in [#181](https://github.com/Lodactio/odysseus-theseus/issues/181): refusing to run when the port cannot be blocked, API tokens that may start models, and standing permissions together with [#174](https://github.com/Lodactio/odysseus-theseus/issues/174).
