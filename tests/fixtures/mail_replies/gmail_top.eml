@@ -1,0 +1,27 @@
+From: Alex Reed <alex@example.com>
+To: Sam Hill <sam@example.org>
+Subject: Re: Venue
+Date: Wed, 15 Apr 2026 10:12:00 +0200
+Message-ID: <gmail_top@example.com>
+MIME-Version: 1.0
+Content-Type: multipart/alternative; boundary="part"
+
+--part
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 8bit
+
+NEW-ONE we can take the large room.
+
+NEW-TWO see you there.
+
+On Tue, Apr 14, 2026 at 9:31 AM Sam Hill <sam@example.org> wrote:
+
+> QUOTED-ONE is the large room free?
+>
+
+--part
+Content-Type: text/html; charset="utf-8"
+Content-Transfer-Encoding: 8bit
+
+<div dir="ltr"><div>NEW-ONE we can take the large room.</div><div><br></div><div>NEW-TWO see you there.</div></div><br><div class="gmail_quote gmail_quote_container"><div dir="ltr" class="gmail_attr">On Tue, Apr 14, 2026 at 9:31 AM Sam Hill &lt;<a href="mailto:sam@example.org">sam@example.org</a>&gt; wrote:<br></div><blockquote class="gmail_quote" style="margin:0px 0px 0px 0.8ex;border-left:1px solid rgb(204,204,204);padding-left:1ex"><div dir="ltr">QUOTED-ONE is the large room free?</div></blockquote></div>
+--part--

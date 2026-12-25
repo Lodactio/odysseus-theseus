@@ -1574,13 +1574,23 @@ async def _read_email(caller: Caller, uid=None, message_id=None, folder="INBOX",
         "from_address": _one_line(message.from_address),
         "date": message.date_display,
         # Hidden text is removed from all of it, which can take a moment.
-        "body": await run_mail(
-            lambda: sanitize_text_for_model(opened.body)[:tool_output_share_chars(_READ_BODY_MAX_CHARS)]),
+        "body": await run_mail(_body_for_model, opened.body),
         # Indexed like the web app's list, so the index the user sees in the
         # UI names the same file here.
         "attachments": [item.to_dict() for item in opened.attachments or ()],
         "note": _saved_copy_note(opened),
     }
+
+
+def _body_for_model(body: str) -> str:
+    """The message as far as the model gets it. An answer can stand below a
+    long quote, so a cut is named."""
+    text = sanitize_text_for_model(body)
+    limit = tool_output_share_chars(_READ_BODY_MAX_CHARS)
+    if len(text) <= limit:
+        return text
+    return (f"{text[:limit]}\n\n[EMAIL CUT: this is the first {limit:,} of {len(text):,} characters. "
+            "The rest is not shown and may hold more of the reply.]")
 
 
 def _ref(uid=None, message_id=None) -> contract.MessageRef:

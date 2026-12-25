@@ -1,0 +1,30 @@
+From: Alex Reed <alex@example.com>
+To: Sam Hill <sam@example.org>
+Subject: Re: Venue
+Date: Wed, 15 Apr 2026 10:12:00 +0200
+Message-ID: <thunderbird_bottom@example.com>
+MIME-Version: 1.0
+Content-Type: multipart/alternative; boundary="part"
+
+--part
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 8bit
+
+On 4/14/26 09:31, Sam Hill wrote:
+> QUOTED-ONE is the large room free?
+
+NEW-ONE it is free.
+
+> QUOTED-TWO is there parking?
+
+NEW-TWO only on the street.
+
+-- 
+Alex
+
+--part
+Content-Type: text/html; charset="utf-8"
+Content-Transfer-Encoding: 8bit
+
+<html><head><meta http-equiv="Content-Type" content="text/html; charset=UTF-8"></head><body><div class="moz-cite-prefix">On 4/14/26 09:31, Sam Hill wrote:<br></div><blockquote type="cite" cite="mid:1@example.org"><p>QUOTED-ONE is the large room free?</p></blockquote><p>NEW-ONE it is free.</p><blockquote type="cite" cite="mid:1@example.org"><p>QUOTED-TWO is there parking?</p></blockquote><p>NEW-TWO only on the street.</p><div class="moz-signature">-- <br>Alex</div></body></html>
+--part--

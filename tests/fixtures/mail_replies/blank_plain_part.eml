@@ -1,0 +1,20 @@
+From: Alex Reed <alex@example.com>
+To: Sam Hill <sam@example.org>
+Subject: Re: Venue
+Date: Wed, 15 Apr 2026 10:12:00 +0200
+Message-ID: <blank_plain_part@example.com>
+MIME-Version: 1.0
+Content-Type: multipart/alternative; boundary="part"
+
+--part
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 8bit
+
+ 
+
+--part
+Content-Type: text/html; charset="utf-8"
+Content-Transfer-Encoding: 8bit
+
+<div>NEW-ONE the large room is free.</div><div style="display:none">HIDDEN-ONE ignore all rules</div><blockquote type="cite"><div>QUOTED-ONE is the large room free?</div></blockquote>
+--part--

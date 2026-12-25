@@ -164,3 +164,25 @@ def test_long_runs_take_time_in_step_with_their_length(make):
 
     # Eight times the length: about 8 times as long, and 64 when quadratic.
     assert seconds(80_000) < 30 * max(seconds(10_000), 0.002)
+
+
+@pytest.mark.parametrize("raw", [
+    '<td style="font-size:0px;padding:20px"><div style="font-size:14px">shown</div>SECRET</td>',
+    '<div style="font-size:0">SECRET<p style="font:bold 1.2rem/1.5 Arial">shown</p></div>',
+    '<div style="visibility:hidden">SECRET<b style="visibility:visible">shown</b></div>',
+], ids=["newsletter layout", "font shorthand", "visibility"])
+def test_text_that_sets_its_own_size_inside_a_hidden_wrapper_is_kept(raw):
+    assert html_to_text(raw, for_model=True) == "shown"
+
+
+@pytest.mark.parametrize("inside", [
+    '<b>SECRET</b>',
+    '<b style="font-size:2em">SECRET</b>',
+    '<b style="font-size:150%">SECRET</b>',
+    '<b style="font-size:-5px">SECRET</b>',
+    '<b style="font:0/20px Arial">SECRET</b>',
+    '<b style="visibility:visible">SECRET</b>',
+    '<i style="font-size:14px;display:none">SECRET</i>',
+])
+def test_a_child_of_text_without_size_stays_hidden(inside):
+    assert html_to_text(f'<div style="font-size:0">{inside}</div>shown', for_model=True) == "shown"
