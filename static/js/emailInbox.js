@@ -1305,11 +1305,16 @@ async function _createReplyReminder(em, dueDate) {
 
 async function _archiveEmail(em) {
   try {
-    await fetch(`${API_BASE}/api/email/archive/${em.uid}?folder=${encodeURIComponent(_currentFolder)}${_acct()}`, { method: 'POST' });
+    const res = await fetch(`${API_BASE}/api/email/archive/${em.uid}?folder=${encodeURIComponent(_currentFolder)}${_acct()}`, { method: 'POST' });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || data.success !== true) throw new Error(data.error || `HTTP ${res.status}`);
     _emails = _emails.filter(e => e.uid !== em.uid);
     _renderList();
   } catch (e) {
     console.error('Failed to archive:', e);
+    _renderList(); // A swipe has already moved the row off the screen.
+    const { showError } = await import('./ui.js?v=20260916largetoolscroll1');
+    showError('Failed to archive email');
   }
 }
 
@@ -1338,13 +1343,17 @@ async function _deleteEmail(em) {
   const busy = _showEmailDeleteOverlay(row);
   await busy?.ready;
   try {
-    await fetch(`${API_BASE}/api/email/delete/${em.uid}?folder=${encodeURIComponent(_currentFolder)}${_acct()}`, { method: 'DELETE' });
+    const res = await fetch(`${API_BASE}/api/email/delete/${em.uid}?folder=${encodeURIComponent(_currentFolder)}${_acct()}`, { method: 'DELETE' });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || data.success !== true) throw new Error(data.error || `HTTP ${res.status}`);
     busy?.remove?.();
     _emails = _emails.filter(e => e.uid !== em.uid);
     _renderList();
   } catch (e) {
     busy?.remove?.();
     console.error('Failed to delete:', e);
+    const { showError } = await import('./ui.js?v=20260916largetoolscroll1');
+    showError('Failed to delete email');
   }
 }
 

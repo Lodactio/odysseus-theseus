@@ -74,7 +74,7 @@ function response() {
   const card = new Element(), reader = new Element(), anchor = new Element();
   context._showReaderMoreMenu(original, card, reader, anchor, {});
   const dropdown = body.children[0];
-  const label = 'Move to Spam';
+  const label = job.label;
   const action = dropdown.children.find(item => item.handlers.click && text(item) === label);
   if (!action) throw new Error('Menu action not found: '+label);
   action.handlers.click({stopPropagation() {}});
