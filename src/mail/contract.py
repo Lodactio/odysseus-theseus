@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass
 from datetime import date, datetime, timezone
-from typing import Any, Iterable, Optional
+from typing import Any, Iterable, Mapping, Optional
 
 from src.constants import DEFAULT_SMTP_PORT
 from src.execution.caller import Caller, CallerKind
@@ -154,6 +154,14 @@ class Account:
 
 
 @dataclass(frozen=True)
+class OwnedAccount:
+    """An account and whose it is, for work that covers every user."""
+
+    owner: str
+    account: Account
+
+
+@dataclass(frozen=True)
 class Folder:
     name: str
     flags: tuple[str, ...] = ()
@@ -173,6 +181,7 @@ class RenameReceipt:
 
 # How new an answer has to be.
 ASK_PROVIDER = "provider"  # ask the mail server now; saved rows only if it fails
+PROVIDER_ONLY = "provider only"  # the same, but a failure is an error and nothing saved stands in
 RECENT_IS_FINE = "recent"  # a recent or saved answer at once, renewed in the background
 SAVED_ONLY = "saved"       # what is saved here; the mail server is not asked
 
@@ -255,6 +264,10 @@ class Message:
     references: str = ""
     thread_id: Optional[str] = None
     thread_size: int = 1
+
+    @property
+    def ref(self) -> MessageRef:
+        return MessageRef(self.uid, self.message_id)
 
     @property
     def is_read(self) -> bool:
@@ -393,6 +406,111 @@ class OriginalFile:
     size: int
 
 
+@dataclass(frozen=True)
+class Preview:
+    """A message as far as its first few hundred bytes of text tell."""
+
+    message: Message
+    # The headers that were asked for, under their names in lower case. One
+    # that the message does not have is left out.
+    headers: Mapping[str, str]
+    text: str
+
+
+# ── Newsletters and unwanted senders ──
+
+
+@dataclass(frozen=True)
+class UnsubscribeMethod:
+    """One way to unsubscribe that a List-Unsubscribe header offers."""
+
+    kind: str  # "mailto" or "url"
+    target: str
+    subject: str = ""
+    body: str = ""
+
+    @property
+    def executable(self) -> bool:
+        """Whether a message can do it. A web page has to be opened by a
+        person: its link may track them."""
+        return self.kind == "mailto"
+
+    def to_dict(self) -> dict[str, Any]:
+        written = {"subject": self.subject, "body": self.body} if self.executable else {}
+        return {"kind": self.kind, "target": self.target, **written, "executable": self.executable}
+
+
+@dataclass(frozen=True)
+class UnsubscribeOffer:
+    """A message that can be unsubscribed from."""
+
+    message: Message
+    list_id: str
+    methods: tuple[UnsubscribeMethod, ...]
+    score: int  # how much it looks like a newsletter, up to 100
+    reasons: tuple[str, ...]
+    # Every scanned message of the sender that has such an offer.
+    uids: tuple[str, ...] = ()
+
+    @property
+    def recommended(self) -> UnsubscribeMethod:
+        return next((method for method in self.methods if method.executable), self.methods[0])
+
+    def to_dict(self) -> dict[str, Any]:
+        """The offer as the web app and the agent's tools name its parts."""
+        message = self.message
+        return {
+            "uid": message.uid, "folder": message.folder, "message_id": message.message_id,
+            "subject": message.subject, "from_name": message.from_name, "from_address": message.from_address,
+            "list_id": self.list_id, "score": self.score, "reasons": list(self.reasons),
+            "methods": [method.to_dict() for method in self.methods],
+            "can_execute": any(method.executable for method in self.methods),
+            "recommended_method": self.recommended.to_dict(),
+        }
+
+
+@dataclass(frozen=True)
+class UnsubscribeScan:
+    offers: tuple[UnsubscribeOffer, ...] = ()  # one per sender, the best first
+    senders: int = 0   # how many there are, also beyond the limit
+    messages: int = 0  # how many messages had an offer
+    scanned: int = 0
+    has_more: bool = False  # older messages were not looked at
+
+
+@dataclass(frozen=True)
+class BlockedSender:
+    sender: str
+    reason: str = ""
+    account: str = ""
+    created_at: str = ""
+
+
+@dataclass(frozen=True)
+class BlockResult:
+    """What came of blocking senders."""
+
+    blocked: tuple[str, ...]
+    already_blocked: tuple[str, ...]
+    moved: tuple[str, ...] = ()  # UIDs of messages that are in Junk now
+    not_moved: int = 0
+    problem: str = ""  # why those were not moved
+
+
+@dataclass(frozen=True)
+class StandInLabels:
+    """What the test mailbox says the AI thinks of a message (see
+    ``src/mail/server/stand_in.py``)."""
+
+    tags: tuple[str, ...] = ()
+    is_spam: bool = False
+    spam_score: int = 0
+    spam_label: str = ""
+    spam_reason: str = ""
+    reasons: tuple[str, ...] = ()
+    summary: str = ""
+
+
 # ── Changes ──
 
 SEEN, FLAGGED, ANSWERED = "\\Seen", "\\Flagged", "\\Answered"
@@ -415,6 +533,15 @@ class UnchangedMessage:
     code: str  # an ErrorCode value
     message: str
     detail: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class ClearedReminders:
+    """What became of the reminder messages that Theseus had sent."""
+
+    deleted: int
+    failed: int
+    folders: tuple[str, ...]  # those that were looked through
 
 
 @dataclass(frozen=True)

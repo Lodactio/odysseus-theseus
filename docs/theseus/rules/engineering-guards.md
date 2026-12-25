@@ -153,20 +153,23 @@ fragments can escape detection. Long non-instruction literals with similar
 names can be flagged. The first CI run against a base predating the rule
 calculates allowances directly from those files in the base commit.
 
-### `mail_direct_access` (ratchet)
+### `mail_direct_access` (strict)
 
-Only `src/mail/server/` may reach a mail provider, and only
-`src/mail/interface.py` may import it. Everything else calls the interface,
-which checks who is asking and limits how much one mailbox has running. The
-rule counts, in application Python and the command line tools in `scripts/`,
-imports of `src.mail.server` and uses of anything that opens a connection:
-the `imaplib`, `smtplib` and IMAPClient classes, the `Policy*` classes and
-`open_imap4` of `src/email_imap.py`, the old helpers such as `_imap` and
-`_imap_session`, and the openers that the interface still offers to
-them. Passing an opener to another function counts too. The body of a helper that
-is itself on that list does not, because its callers are counted. Each step of the mail
-interface work moves callers over and lowers the counts.
+Only `src/mail/server/` may reach a mail provider or use the tables of the
+accounts, the message index and the outbox, and only `src/mail/interface.py`
+may import it. Everything else calls the interface, which checks who is asking
+and limits how much one mailbox has running.
 
-`src/mail/` and `src/email_imap.py`, the transport under the server, are not
-checked. A connection opened through another name is missed. As with
-`inline_prompt`, the first allowances come from the base commit.
+In application Python and the command line tools in `scripts/`, the rule
+reports imports of `src.mail.server` and of the mail libraries (`imaplib`,
+`smtplib`, IMAPClient), the names that open a connection in
+`src/email_imap.py`, the `EmailAccount` model, and SQL that names one of the
+tables. The tables of the AI features (summaries, tags, translations) are in
+the same database file but belong to those features.
+
+Not checked are `src/mail/` and the modules it is built on
+(`src/email_imap.py`, `src/email_imap_search.py`, `src/email_threading.py`),
+and three places that are listed with their reasons in `_MAIL_EXEMPT` in
+`scripts/check_rules.py`: the database schema, the script that assigns old
+mailboxes, and the demo mail server's scripts. SQL with a table name put
+together from pieces is missed.

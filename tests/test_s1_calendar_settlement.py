@@ -6,7 +6,8 @@ from types import SimpleNamespace
 import pytest
 
 from tests.helpers.account_lifecycle import install_account_lifecycle
-from tests.helpers.fake_imap_server import FakeImapServer, session_factory
+from tests.helpers.fake_imap_server import FakeImapServer
+from tests.helpers.mail_accounts import serve
 
 
 @pytest.fixture(autouse=True)
@@ -79,13 +80,7 @@ async def test_partial_calendar_failure_does_not_repeat_inference(tmp_path, monk
         return {"exit_code": 1, "error": "temporary database failure", "settlement_status": "retryable"}
 
     monkeypatch.setattr(email_pollers, "_load_settings", lambda: {"email_auto_calendar": True})
-    monkeypatch.setattr(email_pollers, "_owner_for_email_account", lambda _aid: "alice")
-    monkeypatch.setattr(email_pollers, "_imap_session", session_factory(imap_server))
-    monkeypatch.setattr(
-        email_pollers,
-        "_get_email_config",
-        lambda account_id=None, owner="": {"from_address": "alice@example.com"},
-    )
+    serve(monkeypatch, imap_server, db_path)
     monkeypatch.setattr(
         email_pollers,
         "resolve_task_candidates",
@@ -102,7 +97,6 @@ async def test_partial_calendar_failure_does_not_repeat_inference(tmp_path, monk
     assert write_calls == 2  # retry backoff prevents immediate repeat
     clock[0] += settlement.RETRY_SECONDS
     imap_server.folders["INBOX"].messages.clear()
-    monkeypatch.setattr(email_pollers, "_latest_inbox_fallback_uids", lambda conn, reconnect: ([], conn))
     monkeypatch.setattr(email_pollers, "resolve_task_candidates", lambda **kwargs: [])
     result = await email_pollers._auto_summarize_pass_single(account_id="acct-alice")
     assert "created 1 calendar event(s)" in result

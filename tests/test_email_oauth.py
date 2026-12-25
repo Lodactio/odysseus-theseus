@@ -3,14 +3,14 @@
 Covers the security-critical surface added for Google Workspace / .edu
 IMAP/SMTP support:
 
-- `make_oauth_state` / `verify_oauth_state` — HMAC-signed OAuth state so the
+- `make_state` / `read_state` — HMAC-signed OAuth state so the
   callback can't be CSRF'd or have its account_id/owner tampered with.
 - `can_send` — an OAuth account (no stored password) must still count as
   send-capable; a host+user-only account without password or OAuth must not.
-- `_xoauth2_bytes` — SASL XOAUTH2 framing for SMTP/IMAP.
-- `_refresh_google_token` — token refresh stores result encrypted; failure is
+- `xoauth2_bytes` — SASL XOAUTH2 framing for SMTP/IMAP.
+- `refresh_token` — token refresh stores result encrypted; failure is
   silent (no token/secret in logs or return value).
-- `_get_valid_google_token` — uses cached token when fresh; calls refresh when
+- `valid_token` — uses cached token when fresh; calls refresh when
   expired.
 - `google_oauth_callback` (real route) — invalid/tampered/missing state and
   provider errors return generic redirects with no PII; owner mismatch refuses
@@ -18,7 +18,7 @@ IMAP/SMTP support:
   account.
 - `list_email_accounts` (real route) — exposes OAuth status but never token
   values.
-- `_imap_connect` — password accounts use login(); OAuth accounts use XOAUTH2.
+- `open_imap` — password accounts use login(); OAuth accounts use XOAUTH2.
 
 Route tests pull the live endpoint out of `setup_email_routes()` and call it
 directly — they pin the real handler, not a re-implementation. The ASGI app is
@@ -37,10 +37,10 @@ import pytest
 # ── OAuth state signing ──────────────────────────────────────────
 
 def test_oauth_state_round_trips_account_and_owner():
-    from routes.email_helpers import make_oauth_state, verify_oauth_state
+    from src.mail.server.google import make_state, read_state
 
-    state = make_oauth_state("acct-123", "user@example.com")
-    payload = verify_oauth_state(state)
+    state = make_state("acct-123", "user@example.com")
+    payload = read_state(state)
 
     assert payload is not None
     assert payload["a"] == "acct-123"
@@ -49,17 +49,17 @@ def test_oauth_state_round_trips_account_and_owner():
 
 
 def test_oauth_state_nonce_is_unique_per_call():
-    from routes.email_helpers import make_oauth_state, verify_oauth_state
+    from src.mail.server.google import make_state, read_state
 
-    a = verify_oauth_state(make_oauth_state("acct", "o"))
-    b = verify_oauth_state(make_oauth_state("acct", "o"))
+    a = read_state(make_state("acct", "o"))
+    b = read_state(make_state("acct", "o"))
     assert a["n"] != b["n"]
 
 
 def test_oauth_state_rejects_tampered_account_id():
-    from routes.email_helpers import make_oauth_state, verify_oauth_state
+    from src.mail.server.google import make_state, read_state
 
-    state = make_oauth_state("acct-123", "user@example.com")
+    state = make_state("acct-123", "user@example.com")
     decoded = base64.urlsafe_b64decode(state.encode()).decode()
     payload_str, sig = decoded.rsplit("|", 1)
     payload = json.loads(payload_str)
@@ -68,25 +68,25 @@ def test_oauth_state_rejects_tampered_account_id():
         (json.dumps(payload, separators=(",", ":")) + "|" + sig).encode()
     ).decode()
 
-    assert verify_oauth_state(forged) is None
+    assert read_state(forged) is None
 
 
 def test_oauth_state_rejects_forged_signature():
-    from routes.email_helpers import make_oauth_state, verify_oauth_state
+    from src.mail.server.google import make_state, read_state
 
-    state = make_oauth_state("acct-123", "user@example.com")
+    state = make_state("acct-123", "user@example.com")
     decoded = base64.urlsafe_b64decode(state.encode()).decode()
     payload_str, _ = decoded.rsplit("|", 1)
     forged = base64.urlsafe_b64encode((payload_str + "|" + "deadbeef" * 8).encode()).decode()
 
-    assert verify_oauth_state(forged) is None
+    assert read_state(forged) is None
 
 
 @pytest.mark.parametrize("garbage", ["", "not-base64-at-all", "###", "a|b|c"])
 def test_oauth_state_rejects_garbage(garbage):
-    from routes.email_helpers import verify_oauth_state
+    from src.mail.server.google import read_state
 
-    assert verify_oauth_state(garbage) is None
+    assert read_state(garbage) is None
 
 
 # ── can_send: OAuth accounts have no password but can still send ──
@@ -136,10 +136,10 @@ def test_smtp_ready_false_without_host():
 
 # ── XOAUTH2 SASL framing ─────────────────────────────────────────
 
-def test_xoauth2_bytes_is_raw_frame_encoded():
-    from routes.email_helpers import _xoauth2_bytes
+def testxoauth2_bytes_is_raw_frame_encoded():
+    from src.email_imap import xoauth2_bytes
 
-    assert _xoauth2_bytes("me@nyu.edu", "tok123") == b"user=me@nyu.edu\x01auth=Bearer tok123\x01\x01"
+    assert xoauth2_bytes("me@nyu.edu", "tok123") == b"user=me@nyu.edu\x01auth=Bearer tok123\x01\x01"
 
 
 # ── Helpers for in-memory DB fixtures ────────────────────────────
@@ -185,7 +185,7 @@ def _make_account(session, account_id="acct-1", owner="alice", **kwargs):
 # ── Token encryption at rest ─────────────────────────────────────
 
 def test_refresh_token_stored_encrypted_not_raw():
-    """_refresh_google_token must encrypt the new access token before writing it
+    """refresh_token must encrypt the new access token before writing it
     to the DB — storing the raw token string would expose credentials at rest."""
     from src.secret_storage import encrypt as _enc, decrypt as _dec
     from core.database import EmailAccount
@@ -203,11 +203,11 @@ def test_refresh_token_stored_encrypted_not_raw():
 
     with mock.patch("httpx.post", return_value=fake_resp), \
          mock.patch("core.database.SessionLocal", Factory), \
-         mock.patch("routes.email_helpers.os.environ.get", side_effect=lambda k, d="": {
+         mock.patch("src.mail.server.google.os.environ.get", side_effect=lambda k, d="": {
              "GOOGLE_OAUTH_CLIENT_ID": "cid", "GOOGLE_OAUTH_CLIENT_SECRET": "csec"
          }.get(k, d)):
-        from routes.email_helpers import _refresh_google_token
-        result = _refresh_google_token("acct-r")
+        from src.mail.server.google import refresh_token
+        result = refresh_token("acct-r")
 
     verify_db = Factory()
     row = verify_db.query(EmailAccount).filter(EmailAccount.id == "acct-r").first()
@@ -235,11 +235,11 @@ def test_refresh_stores_encrypted_expiry_not_token():
 
     with mock.patch("httpx.post", return_value=fake_resp), \
          mock.patch("core.database.SessionLocal", Factory), \
-         mock.patch("routes.email_helpers.os.environ.get", side_effect=lambda k, d="": {
+         mock.patch("src.mail.server.google.os.environ.get", side_effect=lambda k, d="": {
              "GOOGLE_OAUTH_CLIENT_ID": "cid", "GOOGLE_OAUTH_CLIENT_SECRET": "csec"
          }.get(k, d)):
-        from routes.email_helpers import _refresh_google_token
-        _refresh_google_token("acct-e")
+        from src.mail.server.google import refresh_token
+        refresh_token("acct-e")
 
     verify_db = Factory()
     row = verify_db.query(EmailAccount).filter(EmailAccount.id == "acct-e").first()
@@ -275,6 +275,7 @@ class _FakeRequest:
     def __init__(self, scheme="http", host="localhost:7000"):
         self.headers = {"host": host}
         self.url = SimpleNamespace(scheme=scheme)
+        self.state = SimpleNamespace()
 
 
 def _location(resp):
@@ -286,10 +287,10 @@ def _location(resp):
 async def test_callback_missing_code_returns_generic_error():
     """No `code` query param → generic error redirect, with no account id, owner,
     or state echoed back into the URL."""
-    from routes.email_helpers import make_oauth_state
+    from src.mail.server.google import make_state
 
     callback = _callback_endpoint()
-    state = make_oauth_state("acct-1", "alice")
+    state = make_state("acct-1", "alice")
     resp = await callback(code=None, state=state, error=None, request=_FakeRequest())
 
     loc = _location(resp)
@@ -329,7 +330,7 @@ async def test_callback_owner_mismatch_does_not_write_tokens():
     owner must NOT write tokens — this blocks one authenticated user from
     binding their Google account onto another user's mailbox row.
     """
-    from routes.email_helpers import make_oauth_state
+    from src.mail.server.google import make_state
     from core.database import EmailAccount
 
     db, Factory = _make_db()
@@ -346,7 +347,7 @@ async def test_callback_owner_mismatch_does_not_write_tokens():
     userinfo_resp.json.return_value = {"email": "bob@evil.com", "name": "Bob"}
 
     # State is genuinely signed, but for owner "bob" — not the row owner "alice".
-    state = make_oauth_state("acct-x", "bob")
+    state = make_state("acct-x", "bob")
 
     with mock.patch("httpx.post", return_value=token_resp), \
          mock.patch("httpx.get", return_value=userinfo_resp), \
@@ -368,7 +369,7 @@ async def test_callback_owner_mismatch_does_not_write_tokens():
 async def test_callback_valid_owner_writes_encrypted_tokens_to_intended_account():
     """A signed state whose owner matches the target account writes the tokens —
     and only to that account, stored encrypted (raw token never persisted)."""
-    from routes.email_helpers import make_oauth_state
+    from src.mail.server.google import make_state
     from src.secret_storage import decrypt as _dec
     from core.database import EmailAccount
 
@@ -394,7 +395,7 @@ async def test_callback_valid_owner_writes_encrypted_tokens_to_intended_account(
     userinfo_resp.is_success = True
     userinfo_resp.json.return_value = {"email": "alice@nyu.edu", "name": "Alice"}
 
-    state = make_oauth_state("acct-v", "alice")
+    state = make_state("acct-v", "alice")
 
     with mock.patch("httpx.post", return_value=token_resp), \
          mock.patch("httpx.get", return_value=userinfo_resp), \
@@ -444,7 +445,7 @@ def _posted_redirect_uri(mock_post):
 async def test_callback_redirect_uri_follows_the_request_scheme(scheme, monkeypatch):
     """The token exchange must echo the scheme the request actually arrived on —
     `https` behind a TLS terminator, `http` on a plain origin."""
-    from routes.email_helpers import make_oauth_state
+    from src.mail.server.google import make_state
 
     monkeypatch.delenv("GOOGLE_OAUTH_REDIRECT_URI", raising=False)
 
@@ -459,7 +460,7 @@ async def test_callback_redirect_uri_follows_the_request_scheme(scheme, monkeypa
     userinfo_resp.is_success = True
     userinfo_resp.json.return_value = {"email": "alice@example.com", "name": "Alice"}
 
-    state = make_oauth_state("acct-s", "alice")
+    state = make_state("acct-s", "alice")
 
     with mock.patch("httpx.post", return_value=token_resp) as mock_post, \
          mock.patch("httpx.get", return_value=userinfo_resp), \
@@ -479,7 +480,7 @@ async def test_callback_redirect_uri_follows_the_request_scheme(scheme, monkeypa
 async def test_callback_redirect_uri_env_override_still_wins(monkeypatch):
     """An explicit GOOGLE_OAUTH_REDIRECT_URI is used verbatim — deriving the
     scheme must not override a value the operator pinned by hand."""
-    from routes.email_helpers import make_oauth_state
+    from src.mail.server.google import make_state
 
     pinned = "https://mail.example.com/api/email/oauth/google/callback"
     monkeypatch.setenv("GOOGLE_OAUTH_REDIRECT_URI", pinned)
@@ -495,7 +496,7 @@ async def test_callback_redirect_uri_env_override_still_wins(monkeypatch):
     userinfo_resp.is_success = True
     userinfo_resp.json.return_value = {"email": "alice@example.com", "name": "Alice"}
 
-    state = make_oauth_state("acct-p", "alice")
+    state = make_state("acct-p", "alice")
 
     with mock.patch("httpx.post", return_value=token_resp) as mock_post, \
          mock.patch("httpx.get", return_value=userinfo_resp), \
@@ -534,7 +535,7 @@ async def test_authorize_redirect_uri_follows_the_request_scheme(scheme, monkeyp
 async def test_callback_rejects_token_for_a_different_mailbox_identity():
     """Reconnecting with another Google identity must not replace the token
     while retaining the original IMAP/SMTP login names."""
-    from routes.email_helpers import make_oauth_state
+    from src.mail.server.google import make_state
     from src.secret_storage import encrypt as _enc, decrypt as _dec
     from core.database import EmailAccount
 
@@ -565,7 +566,7 @@ async def test_callback_rejects_token_for_a_different_mailbox_identity():
         "name": "Other User",
     }
 
-    state = make_oauth_state("acct-reconnect", "alice")
+    state = make_state("acct-reconnect", "alice")
     with mock.patch("httpx.post", return_value=token_resp), \
          mock.patch("httpx.get", return_value=userinfo_resp), \
          mock.patch("core.database.SessionLocal", Factory):
@@ -590,7 +591,7 @@ async def test_callback_rejects_token_for_a_different_mailbox_identity():
 async def test_callback_rejects_reconnect_without_a_fresh_refresh_token():
     """A same-identity access token cannot be paired with an unproven refresh
     token retained from a previously mixed row."""
-    from routes.email_helpers import make_oauth_state
+    from src.mail.server.google import make_state
     from src.secret_storage import encrypt as _enc, decrypt as _dec
     from core.database import EmailAccount
 
@@ -614,7 +615,7 @@ async def test_callback_rejects_reconnect_without_a_fresh_refresh_token():
         "expires_in": 3600,
     }
 
-    state = make_oauth_state("acct-refresh-proof", "alice")
+    state = make_state("acct-refresh-proof", "alice")
     with mock.patch("httpx.post", return_value=token_resp), \
          mock.patch("httpx.get") as userinfo_get, \
          mock.patch("core.database.SessionLocal", Factory):
@@ -640,7 +641,7 @@ async def test_callback_rejects_reconnect_without_a_fresh_refresh_token():
 @pytest.mark.parametrize("userinfo_result", [None, {}, {"email": None}])
 async def test_callback_requires_verified_mailbox_identity(userinfo_result):
     """A failed or incomplete userinfo lookup must not persist fresh tokens."""
-    from routes.email_helpers import make_oauth_state
+    from src.mail.server.google import make_state
     from core.database import EmailAccount
 
     db, Factory = _make_db()
@@ -668,7 +669,7 @@ async def test_callback_requires_verified_mailbox_identity(userinfo_result):
         userinfo_resp.json.return_value = userinfo_result
         userinfo_call = mock.Mock(return_value=userinfo_resp)
 
-    state = make_oauth_state("acct-no-identity", "alice")
+    state = make_state("acct-no-identity", "alice")
     with mock.patch("httpx.post", return_value=token_resp), \
          mock.patch("httpx.get", userinfo_call), \
          mock.patch("core.database.SessionLocal", Factory):
@@ -692,12 +693,12 @@ async def test_callback_requires_verified_mailbox_identity(userinfo_result):
 
 # ── Token refresh scenarios ───────────────────────────────────────
 
-def test_get_valid_google_token_uses_cached_when_fresh():
-    """_get_valid_google_token must NOT call refresh when the stored token is
+def test_valid_token_uses_cached_when_fresh():
+    """valid_token must NOT call refresh when the stored token is
     still valid (expiry - 60s buffer > now). Refresh is an outbound HTTP call
     that should only happen when genuinely needed."""
     from src.secret_storage import encrypt as _enc
-    from routes.email_helpers import _get_valid_google_token
+    from src.mail.server.google import valid_token
 
     future_expiry = str(int(time.time()) + 7200)  # 2 hours from now
     cfg = {
@@ -706,17 +707,17 @@ def test_get_valid_google_token_uses_cached_when_fresh():
         "oauth_token_expiry": future_expiry,
     }
 
-    with mock.patch("routes.email_helpers._refresh_google_token") as mock_refresh:
-        result = _get_valid_google_token("acct-fresh", cfg)
+    with mock.patch("src.mail.server.google.refresh_token") as mock_refresh:
+        result = valid_token("acct-fresh", cfg)
 
     assert result == "ya29.fresh_token"
     mock_refresh.assert_not_called()
 
 
-def test_get_valid_google_token_refreshes_when_expired():
-    """_get_valid_google_token must call refresh when the token is expired."""
+def test_valid_token_refreshes_when_expired():
+    """valid_token must call refresh when the token is expired."""
     from src.secret_storage import encrypt as _enc
-    from routes.email_helpers import _get_valid_google_token
+    from src.mail.server.google import valid_token
 
     past_expiry = str(int(time.time()) - 10)  # already expired
     cfg = {
@@ -725,15 +726,15 @@ def test_get_valid_google_token_refreshes_when_expired():
         "oauth_token_expiry": past_expiry,
     }
 
-    with mock.patch("routes.email_helpers._refresh_google_token", return_value="ya29.new_token") as mock_refresh:
-        result = _get_valid_google_token("acct-exp", cfg)
+    with mock.patch("src.mail.server.google.refresh_token", return_value="ya29.new_token") as mock_refresh:
+        result = valid_token("acct-exp", cfg)
 
     mock_refresh.assert_called_once_with("acct-exp")
     assert result == "ya29.new_token"
 
 
 def test_refresh_failure_returns_none_no_secret_raised():
-    """When the refresh HTTP call fails, _refresh_google_token must return None
+    """When the refresh HTTP call fails, refresh_token must return None
     silently. It must not raise an exception or surface token/secret details."""
     from src.secret_storage import encrypt as _enc
 
@@ -747,21 +748,21 @@ def test_refresh_failure_returns_none_no_secret_raised():
 
     with mock.patch("httpx.post", return_value=failing_resp), \
          mock.patch("core.database.SessionLocal", Factory), \
-         mock.patch("routes.email_helpers.os.environ.get", side_effect=lambda k, d="": {
+         mock.patch("src.mail.server.google.os.environ.get", side_effect=lambda k, d="": {
              "GOOGLE_OAUTH_CLIENT_ID": "cid", "GOOGLE_OAUTH_CLIENT_SECRET": "csec"
          }.get(k, d)):
-        from routes.email_helpers import _refresh_google_token
-        result = _refresh_google_token("acct-fail")
+        from src.mail.server.google import refresh_token
+        result = refresh_token("acct-fail")
 
     assert result is None, "failed refresh must return None, not raise"
 
 
 def test_refresh_without_credentials_returns_none():
-    """_refresh_google_token must return None immediately when the OAuth client
+    """refresh_token must return None immediately when the OAuth client
     credentials are not configured — no DB query, no HTTP call."""
-    with mock.patch("routes.email_helpers.os.environ.get", return_value=""):
-        from routes.email_helpers import _refresh_google_token
-        result = _refresh_google_token("acct-any")
+    with mock.patch("src.mail.server.google.os.environ.get", return_value=""):
+        from src.mail.server.google import refresh_token
+        result = refresh_token("acct-any")
 
     assert result is None
 
@@ -771,10 +772,9 @@ def test_refresh_without_credentials_returns_none():
 def test_imap_connect_uses_login_for_password_accounts():
     """Existing password-auth IMAP accounts must still call conn.login() and
     must NOT trigger the XOAUTH2 authenticate path."""
-    from routes.email_helpers import _imap_connect
+    from src.mail.server.connections import open_imap
 
     mock_conn = mock.MagicMock()
-    # _imap_connect calls _get_email_config internally — mock it to return our cfg.
     cfg = {
         "imap_host": "imap.gmail.com",
         "imap_port": 993,
@@ -785,9 +785,8 @@ def test_imap_connect_uses_login_for_password_accounts():
         "account_id": "acct-pw",
     }
 
-    with mock.patch("routes.email_helpers._open_imap_connection", return_value=mock_conn), \
-         mock.patch("routes.email_helpers._get_email_config", return_value=cfg):
-        _imap_connect("acct-pw", owner="alice")
+    with mock.patch("src.mail.server.connections.dial_imap", return_value=mock_conn):
+        open_imap(cfg)
 
     mock_conn.login.assert_called_once_with("me@gmail.com", "app-password-xyz")
     mock_conn.authenticate.assert_not_called()
@@ -796,7 +795,7 @@ def test_imap_connect_uses_login_for_password_accounts():
 def test_imap_connect_uses_xoauth2_for_oauth_accounts():
     """OAuth accounts must call conn.authenticate('XOAUTH2', ...) and must NOT
     call conn.login() — which would fail without a password."""
-    from routes.email_helpers import _imap_connect
+    from src.mail.server.connections import open_imap
     from src.secret_storage import encrypt as _enc
 
     mock_conn = mock.MagicMock()
@@ -813,9 +812,8 @@ def test_imap_connect_uses_xoauth2_for_oauth_accounts():
         "oauth_token_expiry": future_expiry,
     }
 
-    with mock.patch("routes.email_helpers._open_imap_connection", return_value=mock_conn), \
-         mock.patch("routes.email_helpers._get_email_config", return_value=cfg):
-        _imap_connect("acct-oauth", owner="alice")
+    with mock.patch("src.mail.server.connections.dial_imap", return_value=mock_conn):
+        open_imap(cfg)
 
     mock_conn.authenticate.assert_called_once()
     assert mock_conn.authenticate.call_args[0][0] == "XOAUTH2"
@@ -901,7 +899,7 @@ async def test_config_response_does_not_expose_oauth_storage_fields():
             break
     assert get_config is not None, "email config route not found"
 
-    with mock.patch("routes.email_routes._get_email_config", return_value=internal_cfg.copy()), \
+    with mock.patch("src.mail.server.accounts.config_for", return_value=internal_cfg.copy()), \
          mock.patch("routes.email_routes._load_settings", return_value={}):
         result = await get_config(owner="alice")
 

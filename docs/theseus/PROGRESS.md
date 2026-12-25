@@ -146,3 +146,9 @@ Verified from `git log` and merged pull requests on `dev` through `d1c7f02b748ef
 
 - [PR #175](https://github.com/Lodactio/odysseus-theseus/pull/175): results that a scheduled task sends by mail are held like the agent's mail. **Tasks that already existed changed too:** a task that mails its result, even only to its owner, no longer sends by itself. Reminders, urgency alerts and away replies do. [What was checked](validation/2026-12-25-task-mail-approval.md).
 - Open: [#174](https://github.com/Lodactio/odysseus-theseus/issues/174) (permission for one task), [#177](https://github.com/Lodactio/odysseus-theseus/issues/177) (external tools), [#178](https://github.com/Lodactio/odysseus-theseus/issues/178) (real provider).
+
+## 2026-12-25 — All mail code behind one interface
+
+- Step 8, the last that removes a second copy of the mail code: `mail_direct_access` in `scripts/check_rules.py` is at zero and strict, `mcp_servers/email_server.py` holds only tool descriptions and text, and the test mailbox stands in for a provider behind the interface.
+- An indirect route closed on the way: through `app_api` an agent could change mail accounts and write away replies, which are sent without approval. Only a person can now. Still open: an agent that has a shell on the machine can run `scripts/odysseus-mail send`, and it can set where reminders go by ntfy or webhook.
+- A real provider is still to be tried ([#178](https://github.com/Lodactio/odysseus-theseus/issues/178)).

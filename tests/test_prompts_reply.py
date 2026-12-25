@@ -57,7 +57,7 @@ def test_summary_has_one_source_and_delimited_output():
 @pytest.mark.asyncio
 async def test_mcp_reply_uses_guarded_source_and_preserves_punctuation(monkeypatch):
     from mcp_servers import email_server
-    from src import endpoint_resolver, llm_core
+    from src import email_drafts, endpoint_resolver, llm_core
 
     async def read(_caller, **_kw):
         return {"from_address": "dana@example.org", "subject": "Availability", "body": "Question from Dana"}
@@ -66,7 +66,7 @@ async def test_mcp_reply_uses_guarded_source_and_preserves_punctuation(monkeypat
         return kw
 
     monkeypatch.setattr(email_server, "_read_email", read)
-    monkeypatch.setattr(email_server, "_load_email_writing_style", lambda account: "Custom style")
+    monkeypatch.setattr(email_drafts, "writing_style", lambda caller, account: "Custom style")
     monkeypatch.setattr(email_server, "_draft_reply_to_email", draft_reply)
     monkeypatch.setattr(endpoint_resolver, "resolve_endpoint", lambda *a, **kw: ("local", "fake", {}))
     monkeypatch.setattr(endpoint_resolver, "resolve_utility_fallback_candidates", lambda **kw: [])

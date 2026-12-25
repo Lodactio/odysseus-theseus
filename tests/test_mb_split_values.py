@@ -2,12 +2,12 @@
 
 
 def test_email_reply_temperature_is_shared():
-    import mcp_servers.email_server as server
+    import src.email_drafts as drafts
     import routes.email.email_pollers as pollers
     import routes.email.email_routes as routes
     import src.email_reply_stream as stream
 
-    for module in (routes, pollers, server):
+    for module in (routes, pollers, drafts):
         assert module.email_reply_temperature is stream.email_reply_temperature
 
 

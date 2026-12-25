@@ -15,7 +15,7 @@ pytest.importorskip("mcp")
 import mcp_servers.email_server as es
 from core import database
 from core.database import Base, EmailAccount
-from routes import email_helpers
+from src.mail.server import accounts, google
 from src.secret_storage import encrypt
 from tests.helpers.fake_imap_server import FakeImapServer, simple_message
 from tests.helpers.mail_accounts import agent_call, agent_tool, set_approval
@@ -94,7 +94,6 @@ def google_account(monkeypatch, tmp_path):
     monkeypatch.delenv("DATABASE_URL", raising=False)
     monkeypatch.setattr("core.database.SessionLocal", sessions)
     monkeypatch.setattr("src.constants.SCHEDULED_EMAILS_DB", str(tmp_path / "scheduled.db"))
-    monkeypatch.setattr(es, "_fixture_email_enabled", lambda: False)
     set_approval(monkeypatch, False)
     monkeypatch.setenv("EMAIL_ALLOW_PRIVATE_IPS", "true")
     monkeypatch.setenv("ODYSSEUS_MCP_EMAIL_OWNER", "alice")
@@ -126,11 +125,9 @@ def test_expired_token_is_refreshed_for_that_account(google_account, monkeypatch
     imap, _smtp, store = google_account
     store(access_token="stale", expires_in=-10)
     refreshed = []
-    monkeypatch.setattr(
-        email_helpers, "_refresh_google_token", lambda account_id: refreshed.append(account_id) or "live-token",
-    )
+    monkeypatch.setattr(google, "refresh_token", lambda account_id: refreshed.append(account_id) or "live-token")
 
-    es._imap_connect().logout()
+    assert "Error:" not in agent_tool("list_emails")
 
     assert refreshed == ["acct-g"]
 
@@ -138,12 +135,11 @@ def test_expired_token_is_refreshed_for_that_account(google_account, monkeypatch
 def test_unavailable_token_asks_to_reconnect_and_never_tries_a_password(google_account, monkeypatch):
     imap, smtp, store = google_account
     store(access_token="stale", expires_in=-10)
-    monkeypatch.setattr(email_helpers, "_refresh_google_token", lambda account_id: None)
+    monkeypatch.setattr(google, "refresh_token", lambda account_id: None)
 
-    with pytest.raises(RuntimeError, match="Reconnect the account"):
-        es._imap_connect()
+    assert "reconnect the account" in agent_tool("list_emails").lower()
     assert "reconnect the account" in agent_tool("send_email", to="bob@example.com", subject="s", body="b")
-    assert imap.connections == 0
+    assert imap.logins == []
     assert smtp.commands == []
 
 
@@ -166,6 +162,6 @@ def test_accounts_load_from_a_database_without_oauth_columns(monkeypatch, tmp_pa
     database._migrate_add_email_oauth_columns()
     database._migrate_add_email_smtp_security()
 
-    (row,) = es._read_accounts_from_db()
+    (row,) = accounts.enabled_rows()
     assert row["name"] == "Old"
     assert row["owner"] is None and row["oauth_provider"] is None and row["smtp_security"] == "ssl"

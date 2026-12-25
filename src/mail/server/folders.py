@@ -34,9 +34,6 @@ _NAMES = {
 }
 _PROVIDER_PREFIX = re.compile(r"^(\[(gmail|google mail)\]/|inbox[./])")
 
-_LIST_NAME = re.compile(r'"([^"]*)"\s*$|(\S+)\s*$')
-_LIST_FLAGS = re.compile(r"^\s*\(([^)]*)\)")
-
 
 def configured(role: str) -> str:
     """The folder name to use for a role: the setting, the environment, or
@@ -66,23 +63,13 @@ def role_from_name(name: str) -> str:
     return next((role for role, names in _NAMES.items() if leaf in names), "")
 
 
-def listing(connection) -> list[tuple[tuple[str, ...], str]]:
+def listing(session: ImapSession) -> list[tuple[tuple[str, ...], str]]:
     """``[(flags, name)]`` of the account's folders; empty when the server
-    does not answer the question. ``connection`` is an ``ImapSession`` or,
-    for code that still has one, a plain ``imaplib`` connection."""
+    does not answer the question."""
     try:
-        if isinstance(connection, ImapSession) or hasattr(connection, "folders"):
-            return connection.folders() or []
-        status, lines = connection.list()
+        return session.folders() or []
     except Exception:
         return []
-    found = []
-    for line in (lines or []) if status == "OK" else []:
-        text = line.decode() if isinstance(line, bytes) else str(line)
-        name, flags = _LIST_NAME.search(text), _LIST_FLAGS.search(text)
-        if name:
-            found.append((tuple(flags.group(1).split()) if flags else (), name.group(1) or name.group(2)))
-    return found
 
 
 def match(folders: list, preferred: str, role: str) -> Optional[str]:
@@ -104,22 +91,22 @@ def match(folders: list, preferred: str, role: str) -> Optional[str]:
                  or role == "junk" and name.lower().endswith(("/junk", "/spam"))), None)
 
 
-def resolve(connection, preferred: str, role: str = "") -> str:
+def resolve(session: ImapSession, preferred: str, role: str = "") -> str:
     """The name on this server of the folder ``preferred`` asks for.
     ``preferred`` itself when there is none, so that opening it fails with
     the name that was asked for."""
-    return match(listing(connection), preferred, role) or preferred
+    return match(listing(session), preferred, role) or preferred
 
 
-def ensure(connection, role: str) -> str:
+def ensure(session: ImapSession, role: str) -> str:
     """The role's folder, created under its configured name when the account
     has none and the provider allows it."""
-    found = match(listing(connection), "", role)
+    found = match(listing(session), "", role)
     if found:
         return found
     name = configured(role)
     try:
-        connection.create_folder(name)
+        session.create_folder(name)
     except (imaplib.IMAP4.abort, OSError):
         raise
     except Exception:

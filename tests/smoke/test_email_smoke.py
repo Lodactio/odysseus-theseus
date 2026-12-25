@@ -1,8 +1,8 @@
 """Email: the inbox lists a seeded message, opens it, and marks it read.
 
 Email is the one area with no way to reach a real account deterministically,
-and the repo already solved that: `routes/email_routes.py` carries a
-fixture path gated on `ODYSSEUS_EMAIL_FIXTURE=1` plus a fixture file in
+and the repo already solved that: `src/mail/server/stand_in.py` is a
+test mailbox gated on `ODYSSEUS_EMAIL_FIXTURE=1` plus a fixture file in
 the data dir. This uses that mechanism rather than inventing a second
 one - which means it also only covers what the fixture covers. Real IMAP
 sync and SMTP send stay out, and say so in the table's gap list.
@@ -22,7 +22,7 @@ MARK_READ_PATH = "/api/email/mark-read"
 UNREAD_STATE_PATH = "/api/email/unread-state"
 
 # The filename the fixture path reads. Same value as
-# routes/email_routes.py's `_fixture_email_file`.
+# src/mail/server/stand_in.py's `_file`.
 FIXTURE_FILENAME = "fixture_email_messages.json"
 
 SUBJECT = "Odysseus smoke inbox message"

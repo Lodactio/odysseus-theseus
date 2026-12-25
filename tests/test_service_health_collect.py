@@ -152,13 +152,13 @@ def _boom(*_a, **_k):
 
 def test_gather_inputs_records_each_failed_source(monkeypatch):
     import core.database
-    import routes.email_helpers
+    import src.mail.interface
     import src.integrations
     import src.settings
 
     monkeypatch.setattr(src.settings, "load_settings", lambda: {"a": 1})
     monkeypatch.setattr(src.integrations, "load_integrations", _boom)
-    monkeypatch.setattr(routes.email_helpers, "_list_email_accounts", _boom)
+    monkeypatch.setattr(src.mail.interface, "accounts_of_all_users", _boom)
     monkeypatch.setattr(core.database, "SessionLocal", _boom)
 
     out = sh._gather_inputs()
@@ -171,7 +171,7 @@ def test_gather_inputs_records_each_failed_source(monkeypatch):
 
 def test_gather_inputs_reports_no_failures_when_sources_load(monkeypatch):
     import core.database
-    import routes.email_helpers
+    import src.mail.interface
     import src.integrations
     import src.settings
 
@@ -190,7 +190,7 @@ def test_gather_inputs_reports_no_failures_when_sources_load(monkeypatch):
 
     monkeypatch.setattr(src.settings, "load_settings", lambda: {})
     monkeypatch.setattr(src.integrations, "load_integrations", lambda: [])
-    monkeypatch.setattr(routes.email_helpers, "_list_email_accounts", lambda: [])
+    monkeypatch.setattr(src.mail.interface, "accounts_of_all_users", lambda: [])
     monkeypatch.setattr(core.database, "SessionLocal", lambda: _DB())
 
     assert sh._gather_inputs()["failed"] == {}

@@ -10,11 +10,12 @@ import logging
 import os
 import re
 import uuid
-from typing import Callable, Mapping, Optional
+from types import SimpleNamespace
+from typing import Mapping, Optional
 
 from src.constants import DEFAULT_IMAP_PORT, DEFAULT_SMTP_PORT
 from src.execution.errors import ErrorCode
-from src.mail.contract import Account, account_not_found, coerce_port, mail_error, smtp_security_mode
+from src.mail.contract import Account, OwnedAccount, account_not_found, coerce_port, mail_error, smtp_security_mode
 from src.mail.server import connections
 
 logger = logging.getLogger(__name__)
@@ -209,18 +210,24 @@ def row_for(owner: str, account_id: Optional[str] = None) -> Optional[dict]:
     return row
 
 
-def config_for(owner: str, account_id: Optional[str] = None,
-               settings: Optional[Callable[[], Mapping]] = None) -> dict:
+def config_for(owner: str, account_id: Optional[str] = None) -> dict:
     """Connection settings of the account that :func:`row_for` finds."""
     row = row_for(owner, account_id)
-    return row_config(row, owner) if row is not None else legacy_config((settings or read_settings)(), owner)
+    return row_config(row, owner) if row is not None else legacy_config(read_settings(), owner)
 
 
-def send_config_for(owner: str, account_id: Optional[str] = None, config=None) -> dict:
+def settings_for(owner: str, account_id: Optional[str] = None) -> dict:
+    """:func:`config_for` as the settings screen may show it: whether there is
+    a password, and no Google tokens."""
+    config = config_for(owner, account_id)
+    return {key: ("***" if value else "") if key in ("imap_password", "smtp_password") else value
+            for key, value in config.items() if not key.startswith("oauth_") or key == "oauth_provider"}
+
+
+def send_config_for(owner: str, account_id: Optional[str] = None) -> dict:
     """Settings of the account to send from. A named account must be able to
     send. Without one, the first of ``owner``'s accounts that can is used."""
-    config = config or config_for
-    chosen = config(owner, account_id)
+    chosen = config_for(owner, account_id)
     if can_send(chosen):
         return chosen
     if account_id:
@@ -232,7 +239,7 @@ def send_config_for(owner: str, account_id: Optional[str] = None, config=None) -
         logger.debug("accounts that can send could not be looked up: %s", type(exc).__name__)
         rows = []
     for row in rows:
-        other = config(owner, row["id"])
+        other = config_for(owner, row["id"])
         if can_send(other):
             return other
     raise mail_error(ErrorCode.INVALID_REQUEST, "No SMTP-capable email account configured")
@@ -268,6 +275,33 @@ def _saved_owner(account_id: str, owner: str) -> Optional[str]:
     except Exception as exc:
         logger.error("Account-owner check failed: %s", exc)
         raise mail_error(ErrorCode.UNAVAILABLE, "Account check failed") from exc
+
+
+# ── For work that covers every user ──
+
+
+def of_all_users() -> list[OwnedAccount]:
+    """Every enabled account that somebody can use. One without an owner is
+    used only when sign-in is off."""
+    return [OwnedAccount(str(row["owner"] or ""), _answer(SimpleNamespace(**row))) for row in enabled_rows()
+            if user_key(row["owner"]) or _auth_disabled()]
+
+
+def all_ids() -> set[str]:
+    from core.database import EmailAccount, SessionLocal
+
+    with SessionLocal() as db:
+        return {row[0] for row in db.query(EmailAccount.id)}
+
+
+def owner_of(account_id: str) -> Optional[str]:
+    """Whose an account is, "" when it has no owner. None when it does not
+    exist (any more)."""
+    from core.database import EmailAccount, SessionLocal
+
+    with SessionLocal() as db:
+        found = db.query(EmailAccount.owner).filter(EmailAccount.id == account_id).first()
+    return None if found is None else found[0] or ""
 
 
 # ── Settings screen ──

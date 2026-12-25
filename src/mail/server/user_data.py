@@ -1,16 +1,20 @@
 """A user's mail data as a whole: moving it to a new user name, deleting it.
 
-It lives in two databases: the accounts in the main one, and scheduled sends,
-pending calendar work and the mail caches in ``scheduled_emails.db``.
+The accounts are in the main database; scheduled sends, pending calendar work
+and the mail caches in ``scheduled_emails.db``; blocked senders in a file; and
+extracted attachments in folders of their own.
 """
 from __future__ import annotations
 
 import logging
+import shutil
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 from src.mail.contract import RenameReceipt
-from src.mail.server import accounts, connections
+from src.mail.server import accounts, blocked, connections
+from src.mail_attachment_paths import attachment_scope_dir
 
 logger = logging.getLogger(__name__)
 
@@ -83,9 +87,17 @@ def rename(old: str, new: str) -> RenameReceipt:
     except Exception:
         _return_scheduled(new, old)
         raise
-    connections.drop(owner=old)
-    connections.drop(owner=new)
-    return RenameReceipt(old, new, tuple(moved))
+    receipt = RenameReceipt(old, new, tuple(moved))
+    try:
+        blocked.rename(old, new)
+    except Exception:
+        _return_accounts(receipt)
+        _return_scheduled(new, old)
+        raise
+    finally:
+        connections.drop(owner=old)
+        connections.drop(owner=new)
+    return receipt
 
 
 def _return_scheduled(new: str, old: str) -> None:
@@ -132,9 +144,19 @@ def _rename_accounts(old: str, new: str) -> list[tuple[str, str, bool]]:
 
 def undo_rename(receipt: RenameReceipt) -> None:
     """Take back a rename whose later steps failed."""
+    _return_scheduled(receipt.new, receipt.old)
+    try:
+        blocked.rename(receipt.new, receipt.old)
+    except Exception as exc:
+        logger.error("Blocked senders renamed %s -> %s could not be moved back: %s", receipt.old, receipt.new, exc)
+    _return_accounts(receipt)
+    connections.drop(owner=receipt.old)
+    connections.drop(owner=receipt.new)
+
+
+def _return_accounts(receipt: RenameReceipt) -> None:
     from core.database import EmailAccount, SessionLocal
 
-    _return_scheduled(receipt.new, receipt.old)
     before = {account_id: (owner, was_default) for account_id, owner, was_default in receipt.accounts}
     db = SessionLocal()
     try:
@@ -148,19 +170,19 @@ def undo_rename(receipt: RenameReceipt) -> None:
         db.commit()
     finally:
         db.close()
-    connections.drop(owner=receipt.old)
-    connections.drop(owner=receipt.new)
 
 
 def remove(user: str) -> int:
-    """Delete a user's accounts, scheduled mail and mail caches. Safe to
-    repeat, so a removal that failed halfway can be finished later."""
+    """Delete a user's accounts, scheduled mail, mail caches, extracted
+    attachments and blocked senders. Safe to repeat, so a removal that failed
+    halfway can be finished later."""
     from core.database import EmailAccount, EmailAccountOwnerLock, SessionLocal
     from sqlalchemy import func
 
     owner = accounts.user_key(user)
     if not owner:
         return 0
+    _remove_attachment_files(owner)
     db = SessionLocal()
     try:
         accounts.lock(db, owner)
@@ -173,4 +195,29 @@ def remove(user: str) -> int:
     finally:
         db.close()
     connections.drop(owner=owner)
+    blocked.forget(owner)
     return removed + _for_each_table("DELETE FROM {table} WHERE LOWER(TRIM(owner)) = ?", (owner,))
+
+
+def _remove_attachment_files(owner: str) -> None:
+    """Delete what was extracted from the user's mail. The folders are named
+    by a hash of the message's place, so only the saved rows tell which are
+    whose. Call this before those are deleted."""
+    from src import constants
+
+    if not _scheduled_db().is_file():
+        return
+    messages = set()
+    with closing(sqlite3.connect(_scheduled_db(), timeout=_SQLITE_TIMEOUT_SECONDS)) as db:
+        for table in ("email_message_index", "email_attachment_metadata_cache", "email_body_preview_cache"):
+            columns = {row[1] for row in db.execute(f"PRAGMA table_info({table})")}
+            if {"owner", "account_key", "folder", "uid"} <= columns:
+                messages.update(db.execute(
+                    f"SELECT owner, account_key, folder, uid FROM {table} WHERE LOWER(TRIM(owner)) = ?", (owner,)))
+    for row_owner, account, folder, uid in messages:
+        # Extraction without a selected account is stored under an empty one.
+        for account_id in {account or "", ""}:
+            path = attachment_scope_dir(constants.MAIL_ATTACHMENTS_DIR, folder, uid, owner=row_owner,
+                                        account_id=account_id)
+            if path.is_dir():
+                shutil.rmtree(path)

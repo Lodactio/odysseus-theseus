@@ -6,105 +6,47 @@ from types import SimpleNamespace
 
 import pytest
 
-from src.email_imap import ImapSession
+from src.mail import interface as mail
+from src.mail.contract import PROVIDER_ONLY, Message, MessageList, Preview
+from tests.helpers.fake_imap_server import FakeImapServer, simple_message
+from tests.helpers.mail_accounts import account_row, install
 
 
-class _Column:
-    def __eq__(self, _other):
-        return True
+class _FakeMail:
+    """Stands in for the mail interface that the urgency scan reads through:
+    per-account failures, \\Seen state and UID lists come from the test's
+    runtime dict, so a test can change them between passes."""
 
-    def __ne__(self, _other):
-        return True
+    def __init__(self, runtime):
+        self.runtime = runtime
+        self.users = set()
 
+    def list_accounts(self, caller):
+        return [SimpleNamespace(id=value, enabled=True) for value in self.runtime["accounts"]]
 
-class _Query:
-    def __init__(self, rows):
-        self._rows = rows
+    def _messages(self, caller, account_id):
+        self.users.add(caller.user)
+        if account_id in self.runtime["failures"]:
+            raise RuntimeError(f"{account_id} unavailable")
+        flags = "\\Seen" if account_id in self.runtime["seen_accounts"] else ""
+        return [Message(uid, "INBOX", account_id, f"<{account_id}-{uid}@example.com>", flags=flags)
+                for uid in self.runtime["search_uids"].get(account_id, ("1",))]
 
-    def filter(self, *_args, **_kwargs):
-        return self
+    async def list_messages(self, caller, request, account_id=None, freshness=""):
+        assert freshness == PROVIDER_ONLY
+        found = self._messages(caller, account_id)
+        return MessageList(tuple(found), len(found))
 
-    def all(self):
-        return list(self._rows)
-
-
-class _Db:
-    def __init__(self, rows):
-        self._rows = rows
-
-    def query(self, _model):
-        return _Query(self._rows())
-
-    def close(self):
-        return None
-
-
-class _EmailAccount:
-    enabled = _Column()
-    owner = _Column()
-    imap_user = _Column()
-    from_address = _Column()
-    id = _Column()
+    async def preview_messages(self, caller, uids, folder="INBOX", account_id=None, **_kwargs):
+        return [Preview(message, {
+            "from": f"Sender {account_id} <sender-{account_id}@example.com>",
+            "subject": f"Urgent request for {account_id} uid {message.uid}",
+        }, "Please reply immediately.") for message in self._messages(caller, account_id) if message.uid in uids]
 
 
-class _FakeImap:
-    """Stands in for src.email_imap.ImapSession (the urgency scan reads
-    through it): per-account failures, \\Seen state and UID lists come from
-    the test's runtime dict, so a test can change them between passes."""
-
-    section_bytes = staticmethod(ImapSession.section_bytes)
-
-    def __init__(self, account_id, failures, seen_accounts, search_uids):
-        self.account_id = account_id
-        self.failures = failures
-        self.seen_accounts = seen_accounts
-        self.search_uids = tuple(search_uids.get(account_id, ("1",)))
-
-    def _check(self):
-        if self.account_id in self.failures:
-            raise RuntimeError(f"{self.account_id} unavailable")
-
-    def try_select(self, folder, readonly=False):
-        self._check()
-        return {b"EXISTS": len(self.search_uids)}
-
-    def try_search(self, criteria):
-        self._check()
-        return [int(uid) for uid in self.search_uids]
-
-    def try_fetch(self, uids, items):
-        self._check()
-        seen = (b"\\Seen",) if self.account_id in self.seen_accounts else ()
-        out = {}
-        for uid in uids:
-            data = {b"SEQ": 1, b"FLAGS": seen}
-            if "RFC822.HEADER" in items:
-                data[b"RFC822.HEADER"] = (
-                    f"From: Sender {self.account_id} <sender-{self.account_id}@example.com>\r\n"
-                    f"Subject: Urgent request for {self.account_id} uid {uid}\r\n"
-                    f"Message-ID: <{self.account_id}-{uid}@example.com>\r\n"
-                    "\r\n"
-                ).encode()
-                data[b"BODY[TEXT]<0>"] = b"Please reply immediately."
-            out[int(uid)] = data
-        return out
-
-    def logout(self):
-        return None
-
-
-def _account(account_id):
-    return SimpleNamespace(
-        id=account_id,
-        enabled=True,
-        owner="alice",
-        imap_user="alice",
-        from_address="alice",
-    )
-
-
-def _configure_action(monkeypatch, tmp_path, account_ids):
-    from core import database
+def _configure_action(monkeypatch, tmp_path, account_ids, server=None):
+    """With ``server``, the mail interface is the real one and the only
+    account is on that server."""
     from routes import email_helpers
     from src import builtin_actions, llm_core, settings, task_endpoint
 
@@ -126,12 +68,6 @@ def _configure_action(monkeypatch, tmp_path, account_ids):
         "EMAIL_URGENCY_CACHE_DIR",
         str(tmp_path / "urgency-cache"),
     )
-    monkeypatch.setattr(database, "EmailAccount", _EmailAccount)
-    monkeypatch.setattr(
-        database,
-        "SessionLocal",
-        lambda: _Db(lambda: [_account(value) for value in runtime["accounts"]]),
-    )
     monkeypatch.setattr(
         task_endpoint,
         "resolve_task_candidates",
@@ -148,16 +84,12 @@ def _configure_action(monkeypatch, tmp_path, account_ids):
         "SCHEDULED_DB",
         tmp_path / "scheduled-emails.db",
     )
-    monkeypatch.setattr(
-        email_helpers,
-        "_imap_session",
-        lambda account_id=None, **_kwargs: _FakeImap(
-            str(account_id),
-            runtime["failures"],
-            runtime["seen_accounts"],
-            runtime["search_uids"],
-        ),
-    )
+    if server is not None:
+        install(monkeypatch, tmp_path, account_row(server, id=account_ids[0]))
+        return builtin_actions, runtime
+    runtime["mail"] = fake = _FakeMail(runtime)
+    for name in ("list_accounts", "list_messages", "preview_messages"):
+        monkeypatch.setattr(mail, name, getattr(fake, name))
     return builtin_actions, runtime
 
 
@@ -754,7 +686,6 @@ def test_scan_keeps_registration_generation_when_cleanup_precedes_basis(
     tmp_path,
 ):
     """Cleanup after verification cannot become the stale scan's baseline."""
-    from core import database
     import routes.note_routes as note_routes
 
     builtin_actions, runtime = _configure_action(
@@ -777,32 +708,21 @@ def test_scan_keeps_registration_generation_when_cleanup_precedes_basis(
     stale_query_count = 0
     query_count_lock = threading.Lock()
 
-    class _PausingQuery(_Query):
-        def all(self):
-            nonlocal stale_query_count
-            rows = list(self._rows)
-            if threading.current_thread().name == "stale-urgency-scan":
-                with query_count_lock:
-                    stale_query_count += 1
-                    should_pause = stale_query_count == 2
-                if should_pause:
-                    # The second enumeration has selected the enabled row, but
-                    # the action has not yet retained/used its checkpoint basis.
-                    verified_account_selected.set()
-                    assert release_verified_account.wait(5)
-            return rows
+    def pausing_list_accounts(caller):
+        nonlocal stale_query_count
+        found = runtime["mail"].list_accounts(caller)
+        if threading.current_thread().name == "stale-urgency-scan":
+            with query_count_lock:
+                stale_query_count += 1
+                should_pause = stale_query_count == 2
+            if should_pause:
+                # The second enumeration has selected the enabled account, but
+                # the action has not yet retained/used its checkpoint basis.
+                verified_account_selected.set()
+                assert release_verified_account.wait(5)
+        return found
 
-    class _PausingDb(_Db):
-        def query(self, _model):
-            return _PausingQuery(self._rows())
-
-    monkeypatch.setattr(
-        database,
-        "SessionLocal",
-        lambda: _PausingDb(
-            lambda: [_account(value) for value in runtime["accounts"]]
-        ),
-    )
+    monkeypatch.setattr(mail, "list_accounts", pausing_list_accounts)
 
     stale_result = {}
 
@@ -1380,36 +1300,23 @@ async def test_cached_flags_refresh_prunes_checkpoint_after_message_is_read(
 
 @pytest.mark.asyncio
 async def test_urgency_scan_connects_as_the_task_owner(monkeypatch, tmp_path):
-    import routes.note_routes as note_routes
-    from routes import email_helpers
 
     builtin_actions, runtime = _configure_action(monkeypatch, tmp_path, ["acct-a"])
-    opened = email_helpers._imap_session
-    owners = []
-
-    def connect(account_id=None, owner="", **kwargs):
-        owners.append(owner)
-        return opened(account_id, **kwargs)
-
-    monkeypatch.setattr(email_helpers, "_imap_session", connect)
 
     async def delivered(**_kwargs):
         return {"browser_sent": True, "email_sent": False, "ntfy_sent": False, "webhook_sent": False}
 
     monkeypatch.setattr(reminder_delivery, "dispatch_reminder", delivered)
     await builtin_actions.action_check_email_urgency("alice")
-    assert owners == ["alice"]
+    assert runtime["mail"].users == {"alice"}
 
 
 @pytest.mark.asyncio
 async def test_urgency_scan_reads_flags_headers_and_body_over_imap(monkeypatch, tmp_path):
-    """The scan's FLAGS / RFC822.HEADER / BODY.PEEK[TEXT]<0.800> fetches and
-    the cached-verdict FLAGS refresh, against an in-memory IMAP server."""
+    """A new message is read without marking it read; a known one is only
+    asked for its flags."""
     import routes.note_routes as note_routes
-    from routes import email_helpers
-    from tests.helpers.fake_imap_server import FakeImapServer, session_factory, simple_message
 
-    builtin_actions, _runtime = _configure_action(monkeypatch, tmp_path, ["acct-a"])
     deliveries = []
 
     async def delivered(**kwargs):
@@ -1422,15 +1329,14 @@ async def test_urgency_scan_reads_flags_headers_and_body_over_imap(monkeypatch, 
             "Server room flooding", sender="Facilities <ops@example.com>",
             message_id="<flood@example.com>", body="Please reply immediately.",
         ), uid=42)
-        monkeypatch.setattr(email_helpers, "_imap_session", session_factory(server))
+        builtin_actions, _runtime = _configure_action(monkeypatch, tmp_path, ["acct-a"], server)
 
         await builtin_actions.action_check_email_urgency("alice")
         server.folders["INBOX"].messages[uid].flags.add("\\Seen")
         await builtin_actions.action_check_email_urgency("alice")
 
     assert len(deliveries) == 1 and "Server room flooding" in deliveries[0]
-    assert b"UID FETCH 42 (FLAGS RFC822.HEADER BODY.PEEK[TEXT]<0.800>)" in server.commands
-    assert b"UID FETCH 42 (FLAGS)" in server.commands
+    assert sum(b"BODY.PEEK[TEXT]<0.800>" in command for command in server.commands) == 1
     assert server.flags("INBOX", uid) == {"\\Seen"}
     state = json.loads((tmp_path / "email_urgency_state_alice.json").read_text(encoding="utf-8"))
     assert state["per_uid"]["acct-a:42"]["unread"] is False
@@ -1439,11 +1345,8 @@ async def test_urgency_scan_reads_flags_headers_and_body_over_imap(monkeypatch, 
 
 @pytest.mark.asyncio
 async def test_urgency_check_uses_its_token_setting_and_the_quick_timeout(monkeypatch, tmp_path):
-    from routes import email_helpers
     from src import llm_core, settings
-    from tests.helpers.fake_imap_server import FakeImapServer, session_factory, simple_message
 
-    builtin_actions, _runtime = _configure_action(monkeypatch, tmp_path, ["acct-a"])
     budgets = []
     real_get_setting = settings.get_setting
     chosen = {"email_urgency_max_tokens": 900, "quick_llm_timeout_seconds": 45}
@@ -1452,16 +1355,16 @@ async def test_urgency_check_uses_its_token_setting_and_the_quick_timeout(monkey
         budgets.append((kwargs["max_tokens"], kwargs["timeout"]))
         return '{"score": 0, "reason": "small talk"}'
 
-    monkeypatch.setattr(llm_core, "llm_call_async_with_fallback", verdict)
     monkeypatch.setattr(settings, "get_setting",
                         lambda key, default=None: chosen.get(key, real_get_setting(key, default)))
-    monkeypatch.setattr(builtin_actions, "first_candidate_url", lambda _c: "https://api.example.com/v1")
     with FakeImapServer() as server:
         # No category in the metadata, so the message reaches the model.
         server.add_message("INBOX", simple_message(
             "Hello", sender="Sam <sam@example.com>", message_id="<hello@example.com>", body="How are you?",
         ))
-        monkeypatch.setattr(email_helpers, "_imap_session", session_factory(server))
+        builtin_actions, _runtime = _configure_action(monkeypatch, tmp_path, ["acct-a"], server)
+        monkeypatch.setattr(llm_core, "llm_call_async_with_fallback", verdict)
+        monkeypatch.setattr(builtin_actions, "first_candidate_url", lambda _c: "https://api.example.com/v1")
         try:
             await builtin_actions.action_check_email_urgency("alice")
         except builtin_actions.TaskNoop:

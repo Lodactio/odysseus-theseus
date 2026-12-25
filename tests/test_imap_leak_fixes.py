@@ -1,14 +1,9 @@
 """Regression tests for IMAP connection leak fixes.
 
-Each test forces an exception after the connect succeeds and asserts
-that conn.logout() is still called exactly once (guaranteed by try/finally).
-
-Functions covered:
-  - routes/email_helpers.py: _fetch_sender_thread_context, _pre_retrieve_context
-  - mcp_servers/email_server.py: _list_emails, _read_email, _reply_to_email,
-    _download_attachment
+Whatever breaks on a connection, it is closed and not kept for the next caller.
 """
 
+import asyncio
 import imaplib
 import os
 import sys
@@ -27,76 +22,78 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 
-# ── email_helpers ──────────────────────────────────────────────────────────────
+# ── Reply context ─────────────────────────────────────────────────────────────
 
-def _fake_session(captured, key="logout_calls", **behaviour):
-    """A stand-in for src.email_imap.ImapSession that counts logouts."""
-    from src.email_imap import ImapSession
+@pytest.fixture
+def opened(monkeypatch, tmp_path):
+    """A mailbox with one message, and what was opened and closed on it."""
+    from src.mail.server import connections
+    from tests.helpers.fake_imap_server import FakeImapServer, simple_message
+    from tests.helpers.mail_accounts import account_row, install
 
-    conn = MagicMock(spec=ImapSession)
-    conn.logout.side_effect = lambda: captured.__setitem__(key, captured.get(key, 0) + 1)
-    for name, effect in behaviour.items():
-        getattr(conn, name).side_effect = effect
-    return conn
+    monkeypatch.setattr("src.tool_security.owner_is_admin_or_single_user", lambda owner: False)
+    with FakeImapServer() as server:
+        server.add_message("INBOX", simple_message("Hello", sender="Known <known@example.com>"))
+        install(monkeypatch, tmp_path, account_row(server))
+        opened, closed, as_session, hang_up = [], [], connections.as_session, connections.hang_up
+        monkeypatch.setattr(connections, "as_session", lambda *a: opened.append(as_session(*a)) or opened[-1])
+        monkeypatch.setattr(connections, "hang_up", lambda one: closed.append(one) or hang_up(one))
+        yield opened, closed
 
 
 def _boom(*a, **kw):
     raise RuntimeError("simulated IMAP failure")
 
 
-def test_fetch_sender_thread_context_logs_out_on_select_failure(monkeypatch):
-    import routes.email_helpers as helpers
+def test_sender_context_is_empty_and_closes_what_broke(opened, monkeypatch):
+    from routes.email import email_helpers
+    from src.email_imap import ImapSession
 
-    captured = {}
-    conn = _fake_session(captured, try_select=_boom)
-    monkeypatch.setattr(helpers, "_imap_session", lambda *a, **kw: conn)
-
-    result = helpers._fetch_sender_thread_context("user@example.com")
-
-    assert captured.get("logout_calls", 0) == 1, (
-        f"conn.logout() must be called on select failure. "
-        f"Got logout_calls={captured.get('logout_calls')}"
-    )
-    assert result == "", "Should return empty string on failure"
+    monkeypatch.setattr(ImapSession, "try_select", _boom)
+    assert asyncio.run(email_helpers._fetch_sender_thread_context("known@example.com", owner="alice")) == ""
+    was_opened, was_closed = opened
+    assert was_opened and was_closed == was_opened
 
 
-def test_fetch_sender_thread_context_logs_out_on_connect_failure(monkeypatch):
-    """If the connect itself raises, conn is None — no logout, no crash."""
-    import routes.email_helpers as helpers
+def test_sender_context_is_empty_when_the_server_cannot_be_reached(opened, monkeypatch):
+    from routes.email import email_helpers
+    from src.mail.server import connections
 
-    def _fail(*a, **kw):
+    def refuse(*a, **kw):
         raise ConnectionRefusedError("cannot connect")
 
-    monkeypatch.setattr(helpers, "_imap_session", _fail)
-    result = helpers._fetch_sender_thread_context("user@example.com")
-    assert result == "", "Should return empty string when connect fails"
+    monkeypatch.setattr(connections, "open_imap", refuse)
+    assert asyncio.run(email_helpers._fetch_sender_thread_context("known@example.com", owner="alice")) == ""
 
 
-def test_pre_retrieve_context_logs_out_on_search_failure(monkeypatch):
-    import routes.email_helpers as helpers
+def test_search_context_is_empty_and_closes_what_broke(opened, monkeypatch):
+    from routes.email import email_helpers
+    from src.email_imap import ImapSession
 
-    captured = {}
-    # First session: the known-sender check finds earlier mail from the sender.
-    known_check = _fake_session(captured, key="known_logouts", try_search=lambda criteria: [1])
-    # Second session: the context search raises.
-    context = _fake_session(captured, search_terms=RuntimeError("simulated search failure"))
-    sessions = iter([known_check, context])
-    monkeypatch.setattr(helpers, "_imap_session", lambda *a, **kw: next(sessions))
+    real = ImapSession.search_terms
 
-    # Provide a body with a capitalised term so terms_list is non-empty
-    snippets, terms = helpers._pre_retrieve_context(
-        body="Project Alpha update",
-        sender="Known Sender <known@example.com>",
-    )
+    def search(self, terms, **kwargs):
+        return _boom() if "Project Alpha" in str(terms) else real(self, terms, **kwargs)
 
-    assert terms == ["Project Alpha"]
-    assert snippets == []
-    # The function is best-effort and never raises; both sessions are closed.
-    assert captured.get("known_logouts", 0) == 1
-    assert captured.get("logout_calls", 0) == 1, (
-        f"ctx_conn.logout() must be called even when search raises. "
-        f"Got logout_calls={captured.get('logout_calls')}"
-    )
+    monkeypatch.setattr(ImapSession, "search_terms", search)
+    snippets, terms = asyncio.run(email_helpers._pre_retrieve_context(
+        body="Project Alpha update", sender="Known Sender <known@example.com>", owner="alice"))
+    assert (snippets, terms) == ([], ["Project Alpha"])
+    was_opened, was_closed = opened
+    assert was_closed and was_closed == was_opened
+
+
+@pytest.mark.asyncio
+async def test_the_mail_scan_reports_a_mailbox_that_broke_and_closes_it(opened, monkeypatch):
+    from routes.email import email_pollers
+    from src.email_imap import ImapSession
+
+    monkeypatch.setattr(ImapSession, "try_search", _boom)
+    monkeypatch.setattr(email_pollers, "_load_settings", lambda: {"email_auto_summarize": True})
+    result = await email_pollers._auto_summarize_pass_single(account_id="acct")
+    assert result.startswith("Error:")
+    was_opened, was_closed = opened
+    assert was_opened and was_closed == was_opened
 
 
 # ── email_server ───────────────────────────────────────────────────────────────
@@ -128,130 +125,26 @@ def test_a_tool_that_breaks_closes_its_connection(monkeypatch, tmp_path, tool, a
         assert len(opened) == 1 and closed == opened
 
 
-# ── connect-time leak: _imap_connect / _open_imap_connection (#3174) ──────────
-# The cases above all fake a connect that *succeeds*; these cover the
-# gap where the connect itself fails (bad/expired app password, rejected
-# STARTTLS) and the already-open socket would otherwise be orphaned.
+# ── A connection that cannot be used (#3174) ──────────────────────────────────
+# The cases above break after the login. Here the connection itself fails (a
+# wrong password, a refused STARTTLS), and its open socket must be closed.
 
 
-def test_imap_connect_shuts_down_socket_on_login_failure(monkeypatch):
-    """A failed login() must close the already-connected socket, not leak it."""
-    import routes.email_helpers as helpers
+@pytest.mark.parametrize("starttls, step", [(False, "login"), (True, "starttls")])
+def test_imap_connection_is_closed_when_it_cannot_be_used(monkeypatch, starttls, step):
+    from src import email_imap
+    from src.mail.server import connections
 
-    captured = {}
     conn = MagicMock()
-    conn.shutdown = MagicMock(side_effect=lambda: captured.__setitem__(
-        "shutdown_calls", captured.get("shutdown_calls", 0) + 1
-    ))
-    conn.login = MagicMock(side_effect=imaplib.IMAP4.error(b"AUTHENTICATE failed."))
+    getattr(conn, step).side_effect = imaplib.IMAP4.error("refused")
+    monkeypatch.setattr(email_imap, "PolicyIMAP4" if starttls else "PolicyIMAP4_SSL", lambda *a, **kw: conn)
 
-    monkeypatch.setattr(helpers, "_get_email_config", lambda *a, **kw: {
-        "imap_host": "imap.example.com",
-        "imap_port": 993,
-        "imap_starttls": False,
-        "imap_user": "user@example.com",
-        "imap_password": "wrong",
-    })
-    monkeypatch.setattr(helpers, "_open_imap_connection", lambda *a, **kw: conn)
-
-    raised = False
-    try:
-        helpers._imap_connect()
-    except Exception:
-        raised = True
-
-    assert raised, "login failure must propagate to the caller"
-    assert captured.get("shutdown_calls", 0) == 1, (
-        f"conn.shutdown() must be called exactly once when login fails. "
-        f"Got shutdown_calls={captured.get('shutdown_calls')}"
-    )
-
-
-def test_open_imap_connection_shuts_down_on_starttls_failure(monkeypatch):
-    """A rejected STARTTLS upgrade must close the open plain socket."""
-    import routes.email_helpers as helpers
-
-    captured = {}
-    conn = MagicMock()
-    conn.shutdown = MagicMock(side_effect=lambda: captured.__setitem__(
-        "shutdown_calls", captured.get("shutdown_calls", 0) + 1
-    ))
-    conn.starttls = MagicMock(side_effect=RuntimeError("STARTTLS rejected"))
-
-    import src.email_imap as email_imap
-
-    monkeypatch.setattr(email_imap, "PolicyIMAP4", lambda *a, **kw: conn)
-
-    raised = False
-    try:
-        helpers._open_imap_connection("imap.example.com", 143, starttls=True)
-    except Exception:
-        raised = True
-
-    assert raised, "starttls failure must propagate to the caller"
-    assert captured.get("shutdown_calls", 0) == 1, (
-        f"conn.shutdown() must be called exactly once when STARTTLS fails. "
-        f"Got shutdown_calls={captured.get('shutdown_calls')}"
-    )
-
-
-# ── connect-time leak: mcp_servers/email_server.py (folded in per review #3363) ──
-# Same connect-then-step pattern as the routes path. IMAP closes pre-auth with
-# shutdown(); SMTP has no shutdown(), so close() (socket close, no QUIT).
-
-
-def _cfg_imap(ssl=True, starttls=False):
-    return {
-        "imap_ssl": ssl, "imap_starttls": starttls,
-        "imap_host": "imap.example.com", "imap_port": 993,
-        "imap_user": "user@example.com", "imap_password": "wrong",
-    }
-
-
-def test_mcp_imap_connect_shuts_down_on_login_failure(monkeypatch):
-    import mcp_servers.email_server as srv
-
-    captured = {}
-    conn = MagicMock()
-    conn.shutdown = MagicMock(side_effect=lambda: captured.__setitem__(
-        "shutdown_calls", captured.get("shutdown_calls", 0) + 1))
-    conn.login = MagicMock(side_effect=imaplib.IMAP4.error(b"AUTHENTICATE failed."))
-    monkeypatch.setattr(srv, "_load_config", lambda *a, **kw: _cfg_imap(ssl=True))
-    import src.email_imap as email_imap
-
-    monkeypatch.setattr(email_imap, "PolicyIMAP4_SSL", lambda *a, **kw: conn)
-
-    raised = False
-    try:
-        srv._imap_connect()
-    except Exception:
-        raised = True
-    assert raised, "login failure must propagate"
-    assert captured.get("shutdown_calls", 0) == 1, (
-        f"shutdown() must be called once on MCP IMAP login failure. Got {captured.get('shutdown_calls')}")
-
-
-def test_mcp_imap_connect_shuts_down_on_starttls_failure(monkeypatch):
-    import mcp_servers.email_server as srv
-
-    captured = {}
-    conn = MagicMock()
-    conn.shutdown = MagicMock(side_effect=lambda: captured.__setitem__(
-        "shutdown_calls", captured.get("shutdown_calls", 0) + 1))
-    conn.starttls = MagicMock(side_effect=RuntimeError("STARTTLS rejected"))
-    monkeypatch.setattr(srv, "_load_config", lambda *a, **kw: _cfg_imap(ssl=False, starttls=True))
-    import src.email_imap as email_imap
-
-    monkeypatch.setattr(email_imap, "PolicyIMAP4", lambda *a, **kw: conn)
-
-    raised = False
-    try:
-        srv._imap_connect()
-    except Exception:
-        raised = True
-    assert raised, "starttls failure must propagate"
-    assert captured.get("shutdown_calls", 0) == 1, (
-        f"shutdown() must be called once on MCP IMAP STARTTLS failure. Got {captured.get('shutdown_calls')}")
+    with pytest.raises(imaplib.IMAP4.error, match="refused"):
+        connections.open_imap({
+            "imap_host": "imap.example.com", "imap_port": 143 if starttls else 993, "imap_starttls": starttls,
+            "imap_user": "user@example.com", "imap_password": "wrong",
+        })
+    conn.shutdown.assert_called_once()
 
 
 def _cfg_smtp(security):

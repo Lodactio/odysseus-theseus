@@ -15,9 +15,10 @@ from typing import Callable, Iterable, Optional, Sequence
 
 from src.email_folder_sync import encode_uid_set
 from src.email_imap import ImapSession
+from src.email_imap_search import quote
 from src.execution.errors import ErrorCode, ExecutionError
 from src.mail import contract
-from src.mail.contract import ChangeResult, MessageRef, UnchangedMessage, mail_error
+from src.mail.contract import ChangeResult, ClearedReminders, MessageRef, UnchangedMessage, mail_error
 from src.mail.server import folders, index, lists, messages, recent
 from src.mail.server.index import Box
 from src.mail.server.lists import Mailbox
@@ -86,6 +87,42 @@ def delete(mailbox: Mailbox, refs: Sequence[MessageRef], folder: str, permanent:
         return remove, ""
 
     return _apply(mailbox, refs, folder, prepare, index.remove, "The mail server did not delete the message")
+
+
+def clear_reminders(mailbox: Mailbox, permanent: bool) -> ClearedReminders:
+    """Delete the reminders that Theseus sent the user, wherever they are. A
+    folder that cannot be searched or changed hides only itself."""
+    searched: list[str] = []
+    found: dict[str, list[str]] = {}
+    # Reminders carry a header, or at least the subject when a provider took
+    # that away. Those from before there was either only count when they came
+    # from the user's own address.
+    criteria = ['HEADER X-Odysseus-Kind "reminder"', 'SUBJECT "Reminder (Odysseus):"'] + [
+        f'FROM {quote(address)} SUBJECT "Reminder:"' for address in sorted(mailbox.addresses())]
+    with lists.provider_errors(), mailbox.session() as session:
+        sent = folders.match(folders.listing(session), "", "sent") or folders.configured("sent")
+        for folder in dict.fromkeys(("INBOX", sent, "All Mail", "[Gmail]/All Mail")):
+            if session.try_select(folder) is None:
+                continue
+            searched.append(folder)
+            uids: set[int] = set()
+            for wanted in criteria:
+                uids.update(session.try_search(f"({wanted})") or ())
+            if uids:
+                found[folder] = [str(uid) for uid in sorted(uids)]
+    deleted = failed = 0
+    for folder, uids in found.items():
+        try:
+            result = delete(mailbox, contract.refs(uids), folder, permanent)
+        except ExecutionError as exc:
+            logger.warning("Reminders in %s were not deleted: %s", folder, exc)
+            failed += len(uids)
+            continue
+        deleted += len(result.done)
+        # With Gmail, deleting a message in one folder removes it from the
+        # next one too.
+        failed += len(result.failed) + len(result.unknown) - len(result.missing)
+    return ClearedReminders(deleted, failed, tuple(searched))
 
 
 def _destination(session: ImapSession, to: str, role: str) -> str:

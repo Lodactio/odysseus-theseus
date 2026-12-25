@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import pytest
 
 from tests.helpers.fake_imap_server import FakeImapServer
-from tests.helpers.mail_accounts import account_row, install, queue_row
+from tests.helpers.mail_accounts import account_row, install, prepare_tables, queue_row
 from tests.helpers.smtp_server import SmtpServer
 
 
@@ -188,12 +188,7 @@ def test_sender_signature_cache_is_owner_scoped_and_migrates_legacy_rows(tmp_pat
 
 
 def test_email_message_index_is_owner_account_folder_scoped(tmp_path, monkeypatch):
-    import routes.email_helpers as email_helpers
-
-    db_path = tmp_path / "scheduled_emails.db"
-    monkeypatch.setattr(email_helpers, "SCHEDULED_DB", db_path)
-
-    email_helpers._init_scheduled_db()
+    db_path = install(monkeypatch, tmp_path)
 
     conn = sqlite3.connect(db_path)
     try:
@@ -469,6 +464,7 @@ async def test_pending_agent_draft_routes_do_not_expose_ownerless_rows(tmp_path,
     monkeypatch.setattr(email_routes, "SCHEDULED_DB", db_path)
     monkeypatch.setattr("src.constants.SCHEDULED_EMAILS_DB", str(db_path))
     email_helpers._init_scheduled_db()
+    prepare_tables(db_path)
 
     conn = sqlite3.connect(db_path)
     conn.executemany(
@@ -518,6 +514,7 @@ async def test_pending_agent_draft_routes_block_cross_owner_actions(tmp_path, mo
     monkeypatch.setattr(email_routes, "SCHEDULED_DB", db_path)
     monkeypatch.setattr("src.constants.SCHEDULED_EMAILS_DB", str(db_path))
     email_helpers._init_scheduled_db()
+    prepare_tables(db_path)
 
     conn = sqlite3.connect(db_path)
     conn.executemany(

@@ -76,12 +76,9 @@ def _token(config: Mapping, token: Optional[Callable]) -> Optional[str]:
     return found
 
 
-def open_imap(config: Mapping, timeout: Optional[float] = None, *, dial: Optional[Callable] = None,
-              token: Optional[Callable] = None):
-    """A logged-in ``imaplib`` connection for an account's settings.
-
-    ``dial`` and ``token`` stand in for :func:`dial_imap` and the Google token
-    lookup; the old helper names pass theirs until they are deleted."""
+def open_imap(config: Mapping, timeout: Optional[float] = None, *, token: Optional[Callable] = None,
+              ssl_context=None):
+    """A logged-in ``imaplib`` connection for an account's settings."""
     if not config.get("imap_host"):
         # An empty host would silently mean this machine.
         raise mail_error(ErrorCode.INVALID_REQUEST,
@@ -89,10 +86,11 @@ def open_imap(config: Mapping, timeout: Optional[float] = None, *, dial: Optiona
                          SEND_ONLY)
     timeout = imap_timeout_seconds() if timeout is None else timeout
     extra = {"implicit_tls": True} if config.get("imap_ssl") else {}
-    connection = (dial or dial_imap)(
+    connection = dial_imap(
         config["imap_host"], config["imap_port"], starttls=bool(config.get("imap_starttls")),
-        timeout=timeout, owner=config.get("owner"), **extra)
+        timeout=timeout, owner=config.get("owner"), ssl_context=ssl_context, **extra)
     try:
+        # Only now: no token is asked for while the certificate is not trusted.
         oauth_token = _token(config, token)
     except Exception:
         hang_up(connection)
@@ -408,8 +406,7 @@ def _try_imap(config: dict, is_google: bool, token, context) -> dict:
         if error:
             return _failed(error)
     try:
-        connection = open_imap({**config, "imap_port": port}, token=token,
-                               dial=lambda *a, **k: dial_imap(*a, ssl_context=context, **k))
+        connection = open_imap({**config, "imap_port": port}, token=token, ssl_context=context)
         _log_out(connection)
         return {"ok": True}
     except Exception as exc:

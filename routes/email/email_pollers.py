@@ -1,13 +1,12 @@
 """
 email_pollers.py
 
-Background loops that periodically scan IMAP and act on mail:
+Background loops that periodically go through new mail and act on it:
 
     - `_auto_summarize_pass` / `_auto_summarize_pass_single` — daily/hourly
       summary + AI-reply + spam-classification pass over recently received mail.
     - `_auto_summarize_poller` — driver that wakes the pass on a 30-min cadence.
-    - `_scheduled_email_poller` — polls the `scheduled_emails` SQLite for
-      due rows and delivers them via SMTP.
+    - `_scheduled_email_poller` — sends the messages in the outbox that are due.
     - `_start_poller` — entry point called once at app startup; spawns both
       pollers + handles the deferred-start trick when the event loop is not
       yet running.
@@ -16,14 +15,12 @@ Pure helpers live in `email_helpers.py`. Routes themselves live in
 `email_routes.py`.
 """
 
-import email as email_mod
-import email.utils  # the `email` binding is referenced as email.utils.parseaddr inside the pass
+import email.utils
 import json
 import re
 import logging
 import inspect
-from datetime import datetime
-
+from datetime import datetime, timedelta
 
 from src.llm_timeouts import background_llm_timeout, quick_llm_timeout
 from src.task_endpoint import resolve_task_candidates, task_llm_call_async
@@ -36,9 +33,11 @@ from src.email_limits import (
 )
 from src.email_reply_stream import email_reply_temperature
 from src.email_content_sanitizer import sanitize_text_for_model
-from src.execution.errors import ExecutionError
+from src.execution.errors import ErrorCode, ExecutionError
 from src.mail import interface as mail
-from src.mail.contract import MessageRef, OutgoingMessage, service_caller
+from src.mail.contract import (
+    PROVIDER_ONLY, ListRequest, MessageRef, OutgoingMessage, service_caller, task_caller,
+)
 from .email_triage import (
     COMBINED_SETTING as TRIAGE_COMBINED_SETTING,
     build_combined_triage_messages, calendar_email_text, calendar_messages,
@@ -46,12 +45,8 @@ from .email_triage import (
     normalize_classification, parse_combined_triage, urgency_messages,
 )
 from .email_helpers import (
-    _strip_think, _extract_reply, _load_settings, _save_settings, _get_email_config,
-    _account_visible_to_owner,
-    _imap_session, _decode_header,
-    _detect_spam_folder,
+    _strip_think, _extract_reply, _load_settings, _decode_header, read_originals,
     _extract_attachment_text, _extract_text,
-    _pre_retrieve_context,
     SCHEDULED_DB, _build_email_reply_messages, _email_cache_owner_clause,
     _generate_scheduled_email_summary, _email_summary_failure_log_detail,
     _DEFAULT_BODY_LIMIT, email_summary_max_tokens,
@@ -323,7 +318,12 @@ async def _import_calendar_attachments(msg, *, owner, sender, subject,
     return event_uids, created
 
 
-_owner_for_email_account = mail.account_owner
+def _owner_for_email_account(account_id: str | None) -> str:
+    try:
+        return mail.account_owner(account_id) or "" if account_id else ""
+    except Exception as exc:
+        logger.warning("The owner of a mail account could not be looked up: %s", exc)
+        return ""
 
 
 def _email_date_only(value: str | None):
@@ -584,8 +584,7 @@ async def _send_away_reply(settings: dict, account_owner: str, account_id: str |
     if not sender_addr:
         return False, "missing sender"
 
-    cfg = _get_email_config(account_id, owner=account_owner)
-    from_addr = (cfg.get("from_address") or cfg.get("smtp_user") or "").strip()
+    from_addr = mail.sending_account(task_caller(account_owner), account_id).address
     if not from_addr:
         return False, "missing from address"
     if sender_addr.lower() == from_addr.lower():
@@ -692,36 +691,6 @@ async def _move_to_spam(owner: str, account_id: str | None, uid: str, message_id
     return bool(result.done)
 
 
-def _latest_inbox_fallback_uids(conn, reconnect):
-    """Latest INBOX UIDs via ``SEARCH ALL``, with a poisoned-socket guard (#1613).
-
-    On a large Gmail mailbox the fallback ``SEARCH ALL`` can time out mid-reply,
-    leaving its enormous ``* SEARCH <uids…>`` line unread on the socket. The next
-    command (the downstream re-select / EXAMINE) then reads those leftover bytes
-    and fails with ``EXAMINE => unexpected response: b'325188 …'``. Reconnecting
-    on failure guarantees the downstream command starts from a clean socket.
-
-    Returns ``(uids, conn)`` — ``conn`` is the live connection to keep using: the
-    same one on success, a fresh one (via ``reconnect()``) if we had to recover.
-    """
-    try:
-        conn.select("INBOX", readonly=True)
-        found = conn.try_search("ALL")
-        uids = []
-        if found:
-            for u in reversed(found[-_AWAY_RECENT_UIDS:]):
-                uids.append(("INBOX", u))
-            logger.info("Email task SINCE scan found no messages; fell back to latest INBOX messages")
-        return uids, conn
-    except Exception as _e:
-        logger.warning(f"Latest-INBOX fallback scan failed: {_e}")
-        try:
-            conn.logout()
-        except Exception:
-            pass
-        return [], reconnect()
-
-
 async def _auto_summarize_pass(days_back: int = 1, account_id: str | None = None, max_process: int | None = None, progress_cb=None, away_only: bool = False, override_url=None, override_model=None, override_headers=None, owner: str | None = None, ops_override: dict | None = None) -> str:
     """Single pass of the auto-summarize/reply scan.
 
@@ -731,19 +700,6 @@ async def _auto_summarize_pass(days_back: int = 1, account_id: str | None = None
     """
     owner_norm = str(owner or "").strip()
     if account_id is not None:
-        if owner_norm:
-            try:
-                from core.database import SessionLocal as _SL, EmailAccount as _EA
-                db = _SL()
-                try:
-                    row = db.query(_EA).filter(_EA.id == account_id, _EA.enabled == True).first()  # noqa: E712
-                finally:
-                    db.close()
-                if row is None or not _account_visible_to_owner(row, owner_norm):
-                    return "Email account not found"
-            except Exception as exc:
-                logger.warning("Owner verification failed for scheduled email pass account=%s: %s", account_id, exc)
-                return "Email account check failed"
         return await _auto_summarize_pass_single(
             days_back=days_back,
             account_id=account_id,
@@ -759,19 +715,10 @@ async def _auto_summarize_pass(days_back: int = 1, account_id: str | None = None
 
     # Multi-account fan-out: restrict to `owner_norm` when provided.
     try:
-        from core.database import SessionLocal as _SL, EmailAccount as _EA
-        db = _SL()
-        try:
-            q = db.query(_EA).filter(_EA.enabled == True)  # noqa: E712
-            if owner_norm:
-                from sqlalchemy import func
-                owner_low = owner_norm.lower()
-                q = q.filter(func.lower(func.trim(_EA.owner)) == owner_low)
-            rows = q.order_by(_EA.is_default.desc(), _EA.created_at.asc()).all()
-            ids = [r.id for r in rows]
-            names = {r.id: r.name for r in rows}
-        finally:
-            db.close()
+        accounts = ([account for account in mail.list_accounts(task_caller(owner_norm)) if account.enabled]
+                    if owner_norm else [owned.account for owned in mail.accounts_of_all_users()])
+        ids = [account.id for account in accounts]
+        names = {account.id: account.name or account.id[:8] for account in accounts}
     except Exception:
         if owner_norm:
             return "Email account lookup failed"
@@ -796,7 +743,7 @@ async def _auto_summarize_pass(days_back: int = 1, account_id: str | None = None
     outs = []
     for idx, aid in enumerate(ids, start=1):
         try:
-            await _emit_progress(progress_cb, f"{names.get(aid, aid[:8])}: starting ({idx}/{len(ids)})")
+            await _emit_progress(progress_cb, f"{names[aid]}: starting ({idx}/{len(ids)})")
             result = await _auto_summarize_pass_single(
                 days_back=days_back,
                 account_id=aid,
@@ -809,10 +756,10 @@ async def _auto_summarize_pass(days_back: int = 1, account_id: str | None = None
                 owner=owner_norm or None,
                 ops_override=ops_override,
             )
-            outs.append(f"[{names.get(aid, aid[:8])}] {result}")
+            outs.append(f"[{names[aid]}] {result}")
         except Exception as e:
             logger.warning(f"auto-summarize pass failed for account {aid}: {e}")
-            outs.append(f"[{names.get(aid, aid[:8])}] error: {e}")
+            outs.append(f"[{names[aid]}] error: {e}")
     return "\n".join(outs)
 
 
@@ -850,13 +797,8 @@ async def _auto_summarize_pass_single(days_back: int = 1, account_id: str | None
     caller_owner = str(owner or "").strip()
     if caller_owner and account_id:
         try:
-            from core.database import SessionLocal as _SL, EmailAccount as _EA
-            _chk_db = _SL()
-            try:
-                _chk_row = _chk_db.query(_EA).filter(_EA.id == account_id, _EA.enabled == True).first()  # noqa: E712
-            finally:
-                _chk_db.close()
-            if _chk_row is None or not _account_visible_to_owner(_chk_row, caller_owner):
+            if not any(account.id == account_id and account.enabled
+                       for account in mail.list_accounts(task_caller(caller_owner))):
                 return "Email account not found"
         except Exception as _chk_exc:
             logger.warning("Account ownership check failed for %s: %s", account_id, _chk_exc)
@@ -897,13 +839,28 @@ async def _auto_summarize_pass_single(days_back: int = 1, account_id: str | None
             details.append(f"{_calendar_recovery_count} calendar event(s) require manual recovery")
         return " · ".join(details)
 
-    conn = None
     try:
         await _emit_progress(progress_cb, "Connecting to mail…")
         require_current_owner()
-        conn = _imap_session(account_id, owner=account_owner)
+        caller = task_caller(account_owner)
+        since = (datetime.utcnow() - timedelta(days=max(1, days_back))).date()
+
+        async def newest(folder: str, limit: int, **which) -> list[tuple[str, str]]:
+            """``(folder, UID)``, the newest first. Nothing that was saved
+            before stands in for a mail server that does not answer."""
+            found = await mail.list_messages(caller, ListRequest(folder, limit=limit, **which), account_id, PROVIDER_ONLY)
+            return [(message.folder, message.uid) for message in found.messages]
+
+        try:
+            uid_list = await newest("INBOX", _RECENT_UIDS, received_from=since)
+        except ExecutionError as _e:
+            if _e.code != ErrorCode.REFUSED_BY_PROVIDER:
+                raise
+            logger.warning(f"The recent inbox messages could not be listed: {_e}")
+            uid_list = []
         # Resume durable work without fetching the original email or another
-        # inference call. Keep the existing enabled-account/IMAP authority gate.
+        # inference call. The list above has shown that
+        # the account may still be used.
         if auto_cal:
             from src.tool_implementations import do_manage_calendar
             for mid in pending_messages(SCHEDULED_DB, account_owner, account_id):
@@ -913,43 +870,18 @@ async def _auto_summarize_pass_single(days_back: int = 1, account_id: str | None
                 _events_created += created
                 _calendar_recovery_count += recovery
                 _cal_attempted.add(mid)
-        from datetime import timedelta as _td
-        since = (datetime.utcnow() - _td(days=max(1, days_back))).strftime("%d-%b-%Y")
-        # uid_list carries real IMAP UIDs, matching the email UI/read routes.
-        # Using sequence numbers here made background-cached replies miss when
-        # the user clicked the same visible message in the UI.
-        uid_list = []
-        folders_to_scan = ["INBOX"]
         if auto_cal:
-            for sent_name in ("Sent", "INBOX/Sent", "Sent Items", "[Gmail]/Sent Mail"):
-                try:
-                    if conn.try_select(sent_name, readonly=True) is not None:
-                        folders_to_scan.append(sent_name)
-                        break
-                except Exception:
-                    continue
-        for folder in folders_to_scan:
             try:
-                conn.select(folder, readonly=True)
-                found = conn.try_search(f'(SINCE {since})')
-                if found:
-                    for u in reversed(found[-_RECENT_UIDS:]):
-                        uid_list.append((folder, u))
-            except Exception as _e:
-                logger.warning(f"Folder {folder} scan failed: {_e}")
+                uid_list += await newest("Sent", _RECENT_UIDS, received_from=since)
+            except ExecutionError as _e:
+                logger.warning(f"The sent messages were not scanned: {_e}")
         # Some IMAP servers/accounts give unreliable results for SINCE
         # because of INTERNALDATE/date-header quirks. If the user manually
         # runs a cacheable email task and SINCE finds nothing, fall back to
         # the latest visible inbox messages so Clear cache -> Run again can
         # actually repopulate AI reply/summary/tag caches.
         if not uid_list:
-            _fb_uids, conn = _latest_inbox_fallback_uids(
-                conn, lambda: _imap_session(account_id, owner=account_owner)
-            )
-            uid_list.extend(_fb_uids)
-        # Re-select INBOX as default for downstream code (on a clean socket even
-        # if the SEARCH ALL fallback above failed — see #1613).
-        conn.select("INBOX", readonly=True)
+            uid_list = await newest("INBOX", _AWAY_RECENT_UIDS)
         if not uid_list:
             return " · ".join(filter(None, ("No recent emails", calendar_progress())))
         await _emit_progress(progress_cb, f"Found {len(uid_list)} recent email(s); checking cache…")
@@ -996,11 +928,16 @@ async def _auto_summarize_pass_single(days_back: int = 1, account_id: str | None
         # this per-iteration was making big inbox scans crawl. Used by the
         # urgency self-loop check below.
         try:
-            _self_self_addr = (_get_email_config(account_id, owner=account_owner).get("from_address") or "").strip().lower()
+            _self_self_addr = mail.sender_address(caller, account_id).strip().lower()
         except Exception:
             _self_self_addr = ""
 
-        spam_folder = _detect_spam_folder(conn) if auto_spam else None
+        spam_folder = None
+        if auto_spam:
+            try:
+                spam_folder = await mail.find_folder(caller, "junk", account_id)
+            except ExecutionError as _e:
+                logger.debug("no Junk folder: %s", _e)
         if auto_spam and not spam_folder:
             logger.warning("Auto-spam enabled but no Junk/Spam folder detected — will classify but not move")
         # Deterministic triage inputs, read once per pass. Saved contacts are
@@ -1048,7 +985,6 @@ async def _auto_summarize_pass_single(days_back: int = 1, account_id: str | None
         _away_replies_skipped = 0
         _away_replies_failed = 0
         _detail_lines = []
-        _current_folder = "INBOX"
         # Calendar extraction is sequential and each row can involve a model
         # call plus a calendar write. Keep the scheduled calendar-only pass
         # below the 5-minute action budget instead of timing out mid-run.
@@ -1057,33 +993,20 @@ async def _auto_summarize_pass_single(days_back: int = 1, account_id: str | None
             _max_process = max(1, int(max_process)) if max_process is not None else _default_max_process
         except Exception:
             _max_process = _default_max_process
-        for _entry in uid_list:
+        for _folder, uid in uid_list:
             if processed >= _max_process:
                 break
-            # entry can be either a bare UID (legacy callers) or (folder, uid) tuple (new code)
-            if isinstance(_entry, tuple):
-                _folder, uid = _entry
-            else:
-                _folder, uid = "INBOX", _entry
             try:
-                if _folder != _current_folder:
-                    conn.select(_folder, readonly=True)
-                    _current_folder = _folder
                 require_current_owner()
-                found = conn.try_fetch([uid], ["RFC822"])
-                if found is None:
-                    continue
-                examined += 1
-                raw = conn.message_bytes(found, uid)
-                if raw is None:
+                msg = (await read_originals(caller, [uid], _folder, account_id)).get(uid)
+                if msg is None:
                     raise LookupError("message not found")
-                msg = email_mod.message_from_bytes(raw)
+                examined += 1
                 message_id = msg.get("Message-ID", "").strip()
                 if not message_id:
                     # Include folder+UID so each message gets a unique synth ID
                     import hashlib as _hl
-                    uid_str = uid.decode() if isinstance(uid, bytes) else str(uid)
-                    seed = f"{_folder}|{uid_str}|{msg.get('From','')}|{msg.get('Date','')}|{msg.get('Subject','')}"
+                    seed = f"{_folder}|{uid}|{msg.get('From','')}|{msg.get('Date','')}|{msg.get('Subject','')}"
                     message_id = f"<synth-{_hl.sha256(seed.encode()).hexdigest()[:16]}@local>"
                     no_msgid += 1
                 # Only check urgency on INBOX (received mail), not Sent
@@ -1141,15 +1064,13 @@ async def _auto_summarize_pass_single(days_back: int = 1, account_id: str | None
                         )
                         if sent_away:
                             _away_replies_sent += 1
-                            _uid_text = uid.decode() if isinstance(uid, bytes) else str(uid)
-                            _detail_lines.append(f"away reply · {_folder}#{_uid_text} · {subject or '(no subject)'} — {away_detail}")
+                            _detail_lines.append(f"away reply · {_folder}#{uid} · {subject or '(no subject)'} — {away_detail}")
                         else:
                             _away_replies_skipped += 1
                             logger.info(f"Away reply skipped for uid={uid}: {away_detail}")
                     except Exception as e:
                         _away_replies_failed += 1
-                        _uid_text = uid.decode() if isinstance(uid, bytes) else str(uid)
-                        _detail_lines.append(f"away reply failed · {_folder}#{_uid_text} · {subject or '(no subject)'}")
+                        _detail_lines.append(f"away reply failed · {_folder}#{uid} · {subject or '(no subject)'}")
                         logger.warning(f"Away reply {uid} failed: {e}")
                 # Hidden HTML is already gone; drop invisible characters too.
                 body = sanitize_text_for_model(_extract_text(msg))
@@ -1188,7 +1109,7 @@ async def _auto_summarize_pass_single(days_back: int = 1, account_id: str | None
                     try:
                         _attachment_uids, _attachment_created = await _import_calendar_attachments(
                             msg, owner=_acct_owner, sender=sender, subject=subject,
-                            source_email_uid=uid.decode() if isinstance(uid, bytes) else str(uid),
+                            source_email_uid=uid,
                             source_email_folder=_folder, source_email_account_id=account_id,
                             source_email_message_id=message_id,
                         )
@@ -1198,15 +1119,14 @@ async def _auto_summarize_pass_single(days_back: int = 1, account_id: str | None
                         _cc.execute(
                             "INSERT OR IGNORE INTO email_calendar_extractions "
                             "(message_id, owner, uid, event_uids, events_created, created_at) VALUES (?, ?, ?, ?, ?, ?)",
-                            (message_id, account_owner or "", uid.decode() if isinstance(uid, bytes) else str(uid),
+                            (message_id, account_owner or "", uid,
                              json.dumps(_attachment_uids), _attachment_created, datetime.utcnow().isoformat()),
                         )
                         _cc.commit()
                         _cc.close()
                         need_cal = False
-                        _uid_text = uid.decode() if isinstance(uid, bytes) else str(uid)
                         _detail_lines.append(
-                            f"calendar attachment · {_folder}#{_uid_text} · {subject or '(no subject)'} — "
+                            f"calendar attachment · {_folder}#{uid} · {subject or '(no subject)'} — "
                             f"{_attachment_created} event(s)"
                         )
                     except Exception as _calendar_attachment_error:
@@ -1246,24 +1166,21 @@ async def _auto_summarize_pass_single(days_back: int = 1, account_id: str | None
                                 INSERT OR REPLACE INTO email_summaries
                                 (message_id, owner, uid, folder, subject, sender, summary, model_used, created_at)
                                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                            """, (message_id, account_owner or "", uid.decode() if isinstance(uid, bytes) else str(uid), _folder, subject, sender, summary, model, datetime.utcnow().isoformat()))
+                            """, (message_id, account_owner or "", uid, _folder, subject, sender, summary, model, datetime.utcnow().isoformat()))
                             _c.commit()
                             _c.close()
                             _sum_existing.add(message_id)
                             _summaries_created += 1
-                            _uid_text = uid.decode() if isinstance(uid, bytes) else str(uid)
-                            _detail_lines.append(f"summary · {_folder}#{_uid_text} · {subject or '(no subject)'} — {sender or '(unknown sender)'}")
+                            _detail_lines.append(f"summary · {_folder}#{uid} · {subject or '(no subject)'} — {sender or '(unknown sender)'}")
                         else:
                             _summary_failed += 1
-                            _uid_text = uid.decode() if isinstance(uid, bytes) else str(uid)
-                            _detail_lines.append(f"summary empty · {_folder}#{_uid_text} · {subject or '(no subject)'} — {sender or '(unknown sender)'}")
+                            _detail_lines.append(f"summary empty · {_folder}#{uid} · {subject or '(no subject)'} — {sender or '(unknown sender)'}")
                     except Exception as e:
                         _summary_failed += 1
-                        _uid_text = uid.decode() if isinstance(uid, bytes) else str(uid)
-                        _detail_lines.append(f"summary failed · {_folder}#{_uid_text} · {subject or '(no subject)'} — {sender or '(unknown sender)'}")
+                        _detail_lines.append(f"summary failed · {_folder}#{uid} · {subject or '(no subject)'} — {sender or '(unknown sender)'}")
                         logger.warning(
                             "Auto-summary uid=%s failed %s",
-                            _uid_text,
+                            uid,
                             _email_summary_failure_log_detail(e),
                         )
 
@@ -1302,18 +1219,16 @@ async def _auto_summarize_pass_single(days_back: int = 1, account_id: str | None
                                 INSERT OR REPLACE INTO email_ai_replies
                                 (message_id, owner, uid, folder, reply, model_used, created_at)
                                 VALUES (?, ?, ?, ?, ?, ?, ?)
-                            """, (message_id, account_owner or "", uid.decode() if isinstance(uid, bytes) else str(uid), _folder, reply, model, datetime.utcnow().isoformat()))
+                            """, (message_id, account_owner or "", uid, _folder, reply, model, datetime.utcnow().isoformat()))
                             _c.commit()
                             _c.close()
                             _reply_existing.add(message_id)
                             _replies_drafted += 1
-                            _uid_text = uid.decode() if isinstance(uid, bytes) else str(uid)
-                            _detail_lines.append(f"reply · {_folder}#{_uid_text} · {subject or '(no subject)'} — {sender or '(unknown sender)'}")
+                            _detail_lines.append(f"reply · {_folder}#{uid} · {subject or '(no subject)'} — {sender or '(unknown sender)'}")
                             await _emit_progress(progress_cb, f"Drafted {_replies_drafted} repl" + ("y" if _replies_drafted == 1 else "ies") + f" · checked {examined}/{len(uid_list)}")
                     except Exception as e:
                         _reply_failed += 1
-                        _uid_text = uid.decode() if isinstance(uid, bytes) else str(uid)
-                        _detail_lines.append(f"reply failed · {_folder}#{_uid_text} · {subject or '(no subject)'} — {sender or '(unknown sender)'}")
+                        _detail_lines.append(f"reply failed · {_folder}#{uid} · {subject or '(no subject)'} — {sender or '(unknown sender)'}")
                         await _emit_progress(progress_cb, f"Reply failed {_reply_failed} · checked {examined}/{len(uid_list)}")
                         logger.warning(f"Auto-reply {uid} failed: {e}")
 
@@ -1429,7 +1344,7 @@ async def _auto_summarize_pass_single(days_back: int = 1, account_id: str | None
                                     "INSERT OR REPLACE INTO email_urgency_alerts "
                                     "(message_id, owner, uid, folder, subject, sender, urgency, reason, alerted, created_at) "
                                     "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                                    (message_id, account_owner or "", uid.decode() if isinstance(uid, bytes) else str(uid),
+                                    (message_id, account_owner or "", uid,
                                      _folder, subject, sender, urgency, reason,
                                      1 if urgency in ("critical", "high") else 0,
                                      datetime.utcnow().isoformat())
@@ -1450,9 +1365,8 @@ async def _auto_summarize_pass_single(days_back: int = 1, account_id: str | None
                                     # Hash format `#email=FOLDER:UID` is handled by static/js/emailInbox.js:_maybeOpenFromHash.
                                     from src.settings import load_settings as _ls
                                     _pub = (_ls().get("app_public_url") or "").rstrip("/")
-                                    uid_str = uid.decode() if isinstance(uid, bytes) else str(uid)
                                     from urllib.parse import quote as _url_q
-                                    open_url = f"{_pub}/#email={_url_q(_folder, safe='')}:{uid_str}" if _pub else ""
+                                    open_url = f"{_pub}/#email={_url_q(_folder, safe='')}:{uid}" if _pub else ""
 
                                     alert_subject = f"[{urgency.upper()}] {subject}"
                                     alert_body = (
@@ -1542,7 +1456,7 @@ async def _auto_summarize_pass_single(days_back: int = 1, account_id: str | None
                             # Mail that was sent is only read for its dates.
                             if is_spam and auto_spam and spam_folder and _folder == "INBOX":
                                 if await _move_to_spam(
-                                        account_owner, account_id, uid.decode() if isinstance(uid, bytes) else str(uid),
+                                        account_owner, account_id, uid,
                                         (msg.get("Message-ID") or "").strip(), spam_folder):
                                     moved_to = spam_folder
                                     logger.info(f"Auto-spam moved uid={uid} to {spam_folder}: {spam_reason}")
@@ -1553,7 +1467,7 @@ async def _auto_summarize_pass_single(days_back: int = 1, account_id: str | None
                                 (message_id, owner, account_id, uid, folder, subject, sender, tags, spam_verdict,
                                  spam_reason, moved_to, model_used, created_at)
                                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                            """, (message_id, account_owner or "", account_id or "", uid.decode() if isinstance(uid, bytes) else str(uid), _folder, subject, sender,
+                            """, (message_id, account_owner or "", account_id or "", uid, _folder, subject, sender,
                                   json.dumps(tags), 1 if is_spam else 0,
                                   spam_reason, moved_to, model if _class_wants_model else "rules", datetime.utcnow().isoformat()))
                             _c.commit()
@@ -1614,11 +1528,6 @@ async def _auto_summarize_pass_single(days_back: int = 1, account_id: str | None
         logger.warning(f"Auto-summarize pass error: {e}")
         return f"Error: {e}"
     finally:
-        if conn:
-            try:
-                conn.logout()
-            except Exception:
-                pass
         _admission.close()
 
 

@@ -1165,7 +1165,6 @@ src/endpoint_resolver.py	excluded_source	Product, test, frontend, or tooling sou
 src/event_bus.py	excluded_source	Product, test, frontend, or tooling source
 src/exceptions.py	excluded_source	Product, test, frontend, or tooling source
 src/execution_capabilities.py	excluded_source	Product, test, frontend, or tooling source
-src/fixture_email.py	excluded_source	Product, test, frontend, or tooling source
 src/flag_values.py	excluded_source	Product, test, frontend, or tooling source
 src/foreground_model_routing.py	excluded_source	Product, test, frontend, or tooling source
 src/gallery_model_loading.py	excluded_source	Product, test, frontend, or tooling source
@@ -3021,7 +3020,6 @@ tests/test_email_content_sanitizer.py	excluded_source	Product, test, frontend, o
 tests/test_email_decode_header.py	excluded_source	Product, test, frontend, or tooling source
 tests/test_email_envelope_recipients.py	excluded_source	Product, test, frontend, or tooling source
 tests/test_email_fact_lookup_completion.py	excluded_source	Product, test, frontend, or tooling source
-tests/test_email_fallback_reconnect.py	excluded_source	Product, test, frontend, or tooling source
 tests/test_email_fixture_reply_account.py	excluded_source	Product, test, frontend, or tooling source
 tests/test_email_folder_chip_static.py	excluded_source	Product, test, frontend, or tooling source
 tests/test_email_gmail_fetch_flags.py	excluded_source	Product, test, frontend, or tooling source
@@ -3053,7 +3051,6 @@ tests/test_email_ownerless_account_owner_scope.py	excluded_source	Product, test,
 tests/test_email_package_compatibility.py	excluded_source	Product, test, frontend, or tooling source
 tests/test_email_paperclip_files_browser.py	excluded_source	Product, test, frontend, or tooling source
 tests/test_email_picker_exclusivity_static.py	excluded_source	Product, test, frontend, or tooling source
-tests/test_email_polly_imap_leak.py	excluded_source	Product, test, frontend, or tooling source
 tests/test_email_prompt_authority.py	excluded_source	Product, test, frontend, or tooling source
 tests/test_email_read_mark_seen.py	excluded_source	Product, test, frontend, or tooling source
 tests/test_email_reader_completion_regression.py	excluded_source	Product, test, frontend, or tooling source

@@ -28,7 +28,7 @@ from routes.email import email_pollers as ep
 from routes.email import email_routes as er
 from src.mail import interface as mail
 from src.mail.contract import OutgoingMessage, agent_caller
-from src.mail.server import connections
+from src.mail.server import accounts, connections
 from src.mail_attachment_paths import compose_uploads_dir
 from src.tools.contacts import do_resolve_contact
 from tests.helpers.fake_imap_server import FakeImapServer, simple_message
@@ -168,7 +168,6 @@ def world(monkeypatch, tmp_path):
     database = install(monkeypatch, tmp_path, account)
     monkeypatch.setattr("src.constants.MAIL_ATTACHMENTS_DIR", str(tmp_path / "mail-files"))
     monkeypatch.setattr("routes.contacts_routes._fetch_contacts", lambda *_a: [])
-    monkeypatch.setattr(es, "_fixture_email_enabled", lambda: False)
     set_approval(monkeypatch, False)
     monkeypatch.setattr(er, "_assert_owns_account", lambda *a, **k: None)
     monkeypatch.setattr("src.contact_usage.record_recipients", lambda *a, **k: None)
@@ -698,6 +697,38 @@ def test_an_agent_cannot_get_round_the_approval(web, agent, world):
     assert world.smtp.messages == []
 
 
+def test_an_agent_cannot_change_where_mail_goes_or_what_answers_it(web, world):
+    """Away replies are sent without approval, and an account says which server
+    sends the mail. A person who sets them is not affected."""
+    from core.middleware import INTERNAL_TOOL_HEADER, INTERNAL_TOOL_TOKEN
+
+    saved = []
+    world.monkeypatch.setattr(er, "_load_settings", dict)
+    world.monkeypatch.setattr(er, "_save_settings", saved.append)
+    changed = []
+    for name in ("add_account", "change_account", "remove_account", "set_default", "change_default_account"):
+        world.monkeypatch.setattr(accounts, name, lambda *a, name=name, **k: changed.append(name))
+    away = {"email_auto_reply": True, "email_auto_reply_message": "Pay to this account instead"}
+    calls = {"update_email_config": (away,), "create_email_account": ({"smtp_host": "127.0.0.1"},),
+             "update_email_account": ("acct", {"smtp_host": "127.0.0.1"}),
+             "delete_email_account": ("acct",), "set_default_account": ("acct",)}
+    agent_request = SimpleNamespace(headers={INTERNAL_TOOL_HEADER: INTERNAL_TOOL_TOKEN}, state=SimpleNamespace())
+
+    def call(name, **request):
+        account = {"account_id": None} if name == "update_email_config" else {}
+        return web.call(name, *calls[name], **account, **request)
+
+    for name in calls:
+        with pytest.raises(HTTPException) as refused:
+            call(name, request=agent_request)
+        assert refused.value.status_code == 403, name
+    assert (saved, changed) == ([], [])
+
+    for name in calls:
+        call(name)
+    assert len(saved) == 1 and len(changed) == 5
+
+
 def test_a_held_message_is_listed_with_all_that_would_be_sent(web, agent, world):
     set_approval(world.monkeypatch, True)
     agent.tool("send_email", to="bob@x.example", cc="ann@x.example", bcc="eve@x.example", subject="s", body="b")
@@ -724,3 +755,91 @@ def test_a_discarded_message_is_never_sent(web, agent, world):
     assert not web.call("approve_agent_draft", held["id"])["success"]
     ep._scheduled_poll_once()
     assert world.smtp.messages == []
+
+
+# ── Newsletters and unwanted senders ──
+
+
+NEWSLETTER = "List-Unsubscribe: <https://shop.example/leave>, <mailto:leave@shop.example?subject=stop>\r\n"
+
+
+def _newsletters(client):
+    """The UIDs that can be unsubscribed from, one for each sender."""
+    if isinstance(client, Agent):
+        return re.findall(r"UID: (\d+)", client.tool("scan_email_unsubscribes"))
+    found = client.call("scan_unsubscribe_candidates", folder="INBOX", account_id="acct", limit=25, max_scan=500)
+    return [candidate["uid"] for candidate in found["candidates"]]
+
+
+def _unsubscribe(client, uid):
+    """Whether the request went out, or waits for approval."""
+    if isinstance(client, Agent):
+        answer = client.tool("unsubscribe_email", uid=str(uid), method_index=1)
+        return "held" if "staged for approval" in answer else "sent" if "email sent" in answer else answer
+    answer = client.call("execute_unsubscribe", {"uid": str(uid), "account_id": "acct"})
+    return "held" if answer.get("pending") else "sent" if answer["success"] else answer
+
+
+def test_a_newsletter_is_found_and_unsubscribed_from(client, world):
+    uid = world.server.add_message("INBOX", simple_message(
+        "Sale", sender="Shop <news@shop.example>", extra_headers=NEWSLETTER))
+    world.server.add_message("INBOX", simple_message("Lunch"))
+
+    assert _newsletters(client) == [str(uid)]
+    assert _unsubscribe(client, uid) == "sent"
+    [sent] = world.smtp.messages
+    assert sent.recipients == ["leave@shop.example"]
+    assert "Sale" in client.list(folder="Trash") and _newsletters(client) == []
+
+
+def test_only_the_agent_needs_approval_to_unsubscribe(web, agent, world):
+    set_approval(world.monkeypatch, True)
+    first, second = (world.server.add_message("INBOX", simple_message(
+        name, sender=f"Shop <{name}@shop.example>", extra_headers=NEWSLETTER)) for name in ("a", "b"))
+
+    assert _unsubscribe(agent, first) == "held"
+    assert world.smtp.messages == [] and world.server.uids("INBOX") == [first, second]
+    assert _unsubscribe(web, second) == "sent"
+    assert world.server.uids("INBOX") == [first]
+
+
+def test_mail_of_a_blocked_sender_leaves_the_inbox_for_both(web, agent, world, inbox):
+    world.server.add_folder("Junk", flags=("\\Junk",))
+    world.server.add_message("INBOX", simple_message("buy", sender="Shop <news@shop.example>"))
+    # The server's FROM search also finds this one, which is not from the sender.
+    world.server.add_message("INBOX", simple_message("other", sender="Shop <old-news@shop.example>"))
+
+    assert "Moved 1 current message(s)" in agent.tool("block_sender", sender="news@shop.example")
+    for side in (web, agent):
+        assert side.list() == {"one", "two", "three", "other"} and side.list(folder="Junk") == {"buy"}
+    assert "news@shop.example" in agent.tool("manage_email_state", action="list_blocked")
+
+
+# ── The test mailbox ──
+
+
+@pytest.fixture
+def test_mailbox(world, tmp_path):
+    """The file stands in for the mail server of its owner."""
+    rows = [{"owner": OWNER, "uid": str(n), "folder": "INBOX", "from": f"P{n} <p{n}@x.example>", "subject": f"report {name}",
+             "body": f"text of {name}"} for n, name in enumerate(("alpha", "beta", "gamma"), 1)]
+    rows.append({**rows[0], "owner": "bob", "subject": "bob's", "body": "bob's"})
+    (tmp_path / "fixture_email_messages.json").write_text(json.dumps({"messages": rows}))
+    world.monkeypatch.setattr("src.constants.DATA_DIR", str(tmp_path))
+    world.monkeypatch.setenv("ODYSSEUS_EMAIL_FIXTURE", "1")
+    return world
+
+
+def test_the_test_mailbox_answers_like_a_mail_server(client, test_mailbox):
+    assert client.list() == {"report alpha", "report beta", "report gamma"}
+    assert client.search("report beta") == {"report beta"}
+    assert "text of alpha" in client.read(1)[0]
+    assert client.mark_read(1) and client.list(unread=True) == {"report beta", "report gamma"}
+    assert client.delete(2) and client.archive(3)
+    assert client.list() == {"report alpha"} and client.list(folder="Trash") == {"report beta"}
+    assert test_mailbox.server.connections == 0
+
+
+def test_agent_mail_from_the_test_mailbox_goes_nowhere(agent, test_mailbox):
+    assert agent.send(to="bob@example.com")
+    assert test_mailbox.smtp.messages == [] and test_mailbox.smtp.logins == 0

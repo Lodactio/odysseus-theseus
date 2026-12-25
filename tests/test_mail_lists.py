@@ -229,9 +229,7 @@ def test_a_subject_cannot_add_lines_to_the_agents_list(database, server):
 
 
 def test_blocking_a_sender_moves_only_mail_from_that_address(database, server, monkeypatch, tmp_path):
-    import mcp_servers.email_server as email_server
-
-    monkeypatch.setattr(email_server, "DATA_DIR", tmp_path)
+    monkeypatch.setattr("src.constants.DATA_DIR", str(tmp_path))
     server.add_folder("Junk", flags=("\\Junk",))
     for subject, sender in (("offer", "Spam <spam@x.example>"), ("mentions spam@x.example", "Friend <f@y.example>"),
                             ("other", "Not Spam <notspam@x.example>")):

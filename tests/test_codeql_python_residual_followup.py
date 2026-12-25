@@ -132,13 +132,12 @@ def test_imap_and_smtp_helpers_refuse_metadata_hosts_before_any_socket(monkeypat
     """Real helper paths (no stdlib patching): the policy rejects a literal
     metadata address before a socket is even created. Policy matrix and DNS
     rebinding coverage live in test_codeql_python_residual_closure.py."""
-    import routes.email.email_helpers as helpers
-    from src.mail.server.connections import open_smtp
+    from src.mail.server.connections import dial_imap, open_smtp
     from src.url_safety import OutboundAddressBlocked
 
     monkeypatch.delenv("EMAIL_BLOCK_PRIVATE_IPS", raising=False)
     with pytest.raises(OutboundAddressBlocked):
-        helpers._open_imap_connection("169.254.169.254", 993, starttls=False, owner="alice")
+        dial_imap("169.254.169.254", 993, starttls=False, owner="alice")
     with pytest.raises(OutboundAddressBlocked):
         open_smtp({"smtp_host": "169.254.169.254", "smtp_port": 587, "owner": "alice"})
 
@@ -188,6 +187,8 @@ def test_account_connection_test_route_applies_policy_to_both_protocols(monkeypa
     )
 
     class _Request:
+        headers, state = {}, None
+
         async def json(self):
             return {
                 "imap_host": "169.254.169.254", "imap_port": 993, "imap_user": "u", "imap_password": "p",
@@ -212,14 +213,13 @@ def _message_with_attachment(body: bytes) -> bytes:
     return msg.as_bytes()
 
 
-def test_attachment_extract_dir_separates_owners_and_accounts(tmp_path, monkeypatch):
-    import routes.email.email_helpers as helpers
+def test_attachment_extract_dir_separates_owners_and_accounts(tmp_path):
+    from src.mail_attachment_paths import attachment_scope_dir
 
-    monkeypatch.setattr(helpers, "ATTACHMENTS_DIR", tmp_path)
-    alice = helpers.attachment_extract_dir("INBOX", "42", owner="alice", account_id="a1")
-    assert alice != helpers.attachment_extract_dir("INBOX", "42", owner="bob", account_id="a1")
-    assert alice != helpers.attachment_extract_dir("INBOX", "42", owner="alice", account_id="a2")
-    assert alice != helpers.attachment_extract_dir("INBOX/42", "", owner="alice", account_id="a1")
+    alice = attachment_scope_dir(tmp_path, "INBOX", "42", owner="alice", account_id="a1")
+    assert alice != attachment_scope_dir(tmp_path, "INBOX", "42", owner="bob", account_id="a1")
+    assert alice != attachment_scope_dir(tmp_path, "INBOX", "42", owner="alice", account_id="a2")
+    assert alice != attachment_scope_dir(tmp_path, "INBOX/42", "", owner="alice", account_id="a1")
     assert alice.parent == tmp_path.resolve()
 
 

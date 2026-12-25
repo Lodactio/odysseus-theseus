@@ -10,6 +10,8 @@ works (it uses `RFC822.HEADER`, which iCloud honours). The modern
 The email MCP server runs here against an in-memory IMAP server that answers
 bare `RFC822` the way iCloud does.
 """
+import re
+
 import pytest
 
 pytest.importorskip("mcp")
@@ -23,7 +25,6 @@ from tests.helpers.mail_accounts import account_row, agent_call, agent_tool, ins
 def icloud(monkeypatch, tmp_path):
     server = FakeImapServer(ignore_fetch_items=("RFC822",))
     install(monkeypatch, tmp_path, account_row(server))
-    monkeypatch.setattr(es, "_fixture_email_enabled", lambda: False)
     monkeypatch.setattr("src.constants.MAIL_ATTACHMENTS_DIR", str(tmp_path / "attachments"))
     yield server
     server.close()
@@ -60,10 +61,10 @@ def test_download_attachment_reads_full_message_on_icloud(icloud):
     msg.add_attachment(b"%PDF-1.4 invoice", maintype="application", subtype="pdf", filename="invoice.pdf")
     uid = icloud.add_message("INBOX", msg.as_bytes())
 
-    result = agent_call(es._download_attachment, str(uid), 0, tool="download_attachment")
+    text = agent_tool("download_attachment", uid=str(uid), index=0)
 
-    assert result["filename"] == "invoice.pdf"
-    with open(result["path"], "rb") as handle:
+    assert "Filename: invoice.pdf" in text
+    with open(re.search(r"downloaded to: `(.*)`", text).group(1), "rb") as handle:
         assert handle.read() == b"%PDF-1.4 invoice"
 
 

@@ -20,8 +20,8 @@ from src.email_imap import ImapSession
 from src.execution.errors import ErrorCode, ExecutionError
 from src.mail import contract
 from src.mail.contract import (
-    Attachment, AttachmentFile, AttachmentList, Message, MessageRef, OpenedMessage, OriginalFile, RelatedAttachment,
-    mail_error,
+    Attachment, AttachmentFile, AttachmentList, Message, MessageRef, OpenedMessage, OriginalFile, Preview,
+    RelatedAttachment, mail_error,
 )
 from src.mail.server import folders, index, lists, opened, recent
 from src.mail.server.index import Box
@@ -105,12 +105,12 @@ def _whole(session: ImapSession, folder: str, uid: str) -> bytes:
 
 
 def read(mailbox: Mailbox, ref: MessageRef, folder: str, *, full: bool = False, mark_seen: bool = False,
-         related: bool = False, stand_in: bool = False) -> OpenedMessage:
+         related: bool = False, or_saved: bool = False) -> OpenedMessage:
     """Fetch a message, and mark it as read when asked to. The reader's
     ``full=False`` leaves out the attachments, which can be large.
 
     A message that was fetched is returned whatever happens after that: a
-    failed mark is only noted in it. With ``stand_in``, the saved copy
+    failed mark is only noted in it. With ``or_saved``, the saved copy
     replaces a message that the provider could not be asked for."""
     answer: Optional[OpenedMessage] = None
     box = mailbox.box
@@ -136,7 +136,7 @@ def read(mailbox: Mailbox, ref: MessageRef, folder: str, *, full: bool = False, 
         if answer is not None:
             logger.warning("Reading a message was cut short after it was fetched: %s", error)
             return answer
-        saved = opened.get(box, folders.saved_name(folder), str(ref.uid)) if stand_in else None
+        saved = opened.get(box, folders.saved_name(folder), str(ref.uid)) if or_saved else None
         if saved is None or error.code not in lists.PROVIDER_FAILED or not _same(saved.message, ref):
             raise error from exc
         return replace(saved, source=contract.FROM_SAVED, mark_failed=mark_seen,
@@ -193,6 +193,31 @@ def headers(mailbox: Mailbox, ref: MessageRef, folder: str) -> Message:
         if not found.get(int(uid)):
             raise _not_found(uid, name)
         return lists.from_header(mailbox.box, name, uid, found[int(uid)])
+
+
+def previews(mailbox: Mailbox, folder: str, uids: Sequence[str], names: Sequence[str],
+             text_bytes: int) -> list[Preview]:
+    """The named headers and the start of the text of many messages, in the
+    order of ``uids``. One that does not exist is left out. A failure is an
+    error, so that nobody mistakes it for messages that are gone."""
+    items = ["UID", "FLAGS", "RFC822.HEADER", "RFC822.SIZE", *([f"BODY.PEEK[TEXT]<0.{text_bytes}>"] if text_bytes else [])]
+    wanted, found = _only_uids(uids), {}
+    with lists.provider_errors(), mailbox.session() as session:
+        name = _open_to_read(session, mailbox.box, folder)
+        for start in range(0, len(wanted), _BATCH_MESSAGES):
+            answer = lists.fetch_each(session, wanted[start:start + _BATCH_MESSAGES], items)
+            for uid, data in answer.items():
+                message = lists.from_fetch(mailbox.box, name, uid, data)
+                if message is None:
+                    continue
+                header = data.get(b"RFC822.HEADER") or data.get(b"BODY[HEADER]") or b""
+                parsed = email.message_from_bytes(header)
+                text = session.section_bytes(answer, uid, b"BODY[TEXT]") or b""
+                found[message.uid] = Preview(
+                    message,
+                    {field.lower(): mime.decode_header(parsed[field]) for field in names if parsed.get(field)},
+                    mime.extract_text(email.message_from_bytes(header.rstrip() + b"\r\n\r\n" + text)) if text else "")
+    return [found[uid] for uid in wanted if uid in found]
 
 
 def _parse(box: Box, folder: str, uid: str, raw: bytes, full: bool, cut: bool) -> OpenedMessage:
@@ -412,11 +437,11 @@ def save_attachments(mailbox: Mailbox, folder: str, uids: Sequence[str]) -> dict
     return saved
 
 
-def save_originals(mailbox: Mailbox, folder: str, uids: Sequence[str], *, message_limit: int,
-                   total_limit: int) -> list[OriginalFile]:
+def save_originals(mailbox: Mailbox, folder: str, uids: Sequence[str], *, message_limit: Optional[int] = None,
+                   total_limit: Optional[int] = None) -> list[OriginalFile]:
     """The messages as the provider has them, one file each. One that does not
-    exist or could not be fetched is not in the answer. Nothing is fetched
-    until the provider said that all of them are within the limits."""
+    exist or could not be fetched is not in the answer. With limits, nothing
+    is fetched until the provider said that all of them are within those."""
     saved: list[OriginalFile] = []
     try:
         with lists.provider_errors(), mailbox.session() as session:
@@ -426,16 +451,20 @@ def save_originals(mailbox: Mailbox, folder: str, uids: Sequence[str], *, messag
                 sizes = _sizes(session, uids)
             except (imaplib.IMAP4.error, OSError):
                 sizes = None
-            if sizes is None:
+            limited = message_limit is not None or total_limit is not None
+            if sizes is None and limited:
                 raise mail_error(ErrorCode.REFUSED_BY_PROVIDER, "Unable to verify email size safety",
                                  contract.SIZE_UNKNOWN)
-            if None in sizes.values():
+            if sizes is None:
+                sizes = dict.fromkeys(uids)
+            if limited and None in sizes.values():
                 raise mail_error(ErrorCode.REFUSED_BY_PROVIDER, "Invalid email size metadata from server",
                                  contract.SIZE_UNKNOWN)
-            _check_sizes(sizes.values(), message_limit, total_limit)
+            if limited:
+                _check_sizes(sizes.values(), message_limit, total_limit)
             for uid, raw in _many(session, [uid for uid in uids if uid in sizes], sizes):
-                # The provider may send more than it said.
-                _check_sizes([*(item.size for item in saved), len(raw)], message_limit, total_limit)
+                if limited:  # The provider may send more than it said.
+                    _check_sizes([*(item.size for item in saved), len(raw)], message_limit, total_limit)
                 path = mime.write_attachment(_directory(mailbox.box, name, uid), f"{uuid.uuid4().hex}.eml", raw)
                 saved.append(OriginalFile(str(path), uid, len(raw)))
     except BaseException as exc:
@@ -462,9 +491,10 @@ def _sizes(session: ImapSession, uids: Sequence[str]) -> Optional[dict[str, Opti
     return {uid: size if isinstance(size, int) and size >= 0 else None for uid, size in sizes.items()}
 
 
-def _check_sizes(sizes: Iterable[int], message_limit: int, total_limit: int) -> None:
+def _check_sizes(sizes: Iterable[int], message_limit: Optional[int], total_limit: Optional[int]) -> None:
     sizes = list(sizes)
-    if max(sizes, default=0) > message_limit or sum(sizes) > total_limit:
+    if (message_limit is not None and max(sizes, default=0) > message_limit
+            or total_limit is not None and sum(sizes) > total_limit):
         raise mail_error(ErrorCode.INVALID_REQUEST, "Export too large", contract.TOO_LARGE)
 
 

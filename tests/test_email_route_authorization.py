@@ -11,6 +11,9 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from routes.email import email_helpers, email_pollers, email_routes
+from src.execution.errors import ExecutionError
+from src.mail.contract import ACCOUNT_NOT_FOUND
+from src.mail.server import accounts, connections
 
 
 def _request(*, api_token=False, scopes=None, owner="alice", current_user=None):
@@ -312,9 +315,10 @@ def test_production_middleware_email_auth_and_account_isolation(tmp_path, monkey
     )
     assert r_bulk.status_code == 404
 
-    # 8. _get_email_config fails closed on explicit unowned account_id instead of falling back to bob/legacy
-    with pytest.raises(email_helpers.EmailNotConfiguredError):
-        email_helpers._get_email_config("acct-alice", owner="bob")
+    # 8. A named account of somebody else is refused, never replaced by one of bob's or a legacy one
+    with pytest.raises(ExecutionError) as refused:
+        accounts.config_for("bob", "acct-alice")
+    assert refused.value.detail == ACCOUNT_NOT_FOUND
 
 
 def test_scheduled_email_summary_enforces_owner_isolation_and_no_settings_write(tmp_path, monkeypatch):
@@ -338,9 +342,9 @@ def test_scheduled_email_summary_enforces_owner_isolation_and_no_settings_write(
 
     monkeypatch.setattr("core.database.SessionLocal", TestSessionLocal)
     settings_saved = []
-    monkeypatch.setattr(email_pollers, "_save_settings", lambda s: settings_saved.append(s))
+    monkeypatch.setattr("src.settings.save_settings", lambda s: settings_saved.append(s))
     imap_called = []
-    monkeypatch.setattr(email_pollers, "_imap_session", lambda *a, **kw: imap_called.append((a, kw)))
+    monkeypatch.setattr(connections, "open_imap", lambda *a, **kw: imap_called.append((a, kw)))
 
     # Bob specifying Alice's account_id is rejected without connecting to IMAP or writing settings.json:
     out_targeted = asyncio.run(

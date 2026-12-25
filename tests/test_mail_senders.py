@@ -77,7 +77,6 @@ def world(monkeypatch, tmp_path):
 
 def _away_reply(world):
     incoming = email.message_from_bytes(b"From: Bob <bob@x.test>\r\nReferences: <a@x.test>\r\n\r\nhi")
-    world.monkeypatch.setattr(email_pollers, "_get_email_config", lambda *_a, **_k: dict(world.account))
     try:
         sent, detail = asyncio.run(email_pollers._send_away_reply(
             {"email_auto_reply_message": "Away"}, "alice", "acct", incoming, "<orig@x.test>", "Bob <bob@x.test>",

@@ -6,7 +6,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from tests.helpers.fake_imap_server import FakeImapServer, session_factory, simple_message
+from tests.helpers.fake_imap_server import FakeImapServer, simple_message
+from tests.helpers.mail_accounts import account_row, install, use_accounts
 
 
 class _Column:
@@ -105,51 +106,38 @@ def imap_server():
         yield server
 
 
-def _serve_writer_mail(monkeypatch, server):
-    """Three signed mails from one writer; returns the owners IMAP opened for."""
-    from routes import email_helpers
-
+def _serve_writer_mail(monkeypatch, tmp_path, server):
+    """Three signed mails from one writer to alice, whose mailbox is on
+    ``server``. Bob's cannot be reached."""
     for uid in (1, 2, 3):
         server.add_message("INBOX", simple_message(
             f"Update {uid}", sender="Writer <writer@example.com>",
             body=f"Thanks for the update.\r\n\r\nRegards,\r\nWriter Example\r\nExample Co.\r\n{uid}",
         ))
-    connect = session_factory(server)
-    owners = []
-
-    def fake_imap_session(_account_id=None, owner=""):
-        owners.append(owner)
-        return connect()
-
-    monkeypatch.setattr(email_helpers, "_imap_session", fake_imap_session)
-    return owners
+    return install(monkeypatch, tmp_path, account_row(server), account_row(id="bobs", owner="bob"))
 
 
 @pytest.mark.asyncio
-async def test_learn_sender_signatures_resolves_llm_for_task_owner(monkeypatch, imap_server):
-    from routes import email_helpers
+async def test_learn_sender_signatures_resolves_llm_for_task_owner(monkeypatch, tmp_path, imap_server):
     from src.builtin_actions import action_learn_sender_signatures
 
     calls = _resolver_spy(monkeypatch, candidates=[])
-    imap_owners = _serve_writer_mail(monkeypatch, imap_server)
+    _serve_writer_mail(monkeypatch, tmp_path, imap_server)
 
     message, ok = await action_learn_sender_signatures("alice")
 
     assert ok is False
     assert message == "No LLM endpoint available"
     assert calls == ["alice"]
-    assert imap_owners == ["alice"]
+    assert imap_server.connections == 1
 
 
 @pytest.mark.asyncio
 async def test_learn_sender_signatures_writes_owner_scoped_cache(monkeypatch, tmp_path, imap_server):
-    from routes import email_helpers
     from src import llm_core, task_endpoint
     from src.builtin_actions import action_learn_sender_signatures
 
-    db_path = tmp_path / "scheduled_emails.db"
-    monkeypatch.setattr(email_helpers, "SCHEDULED_DB", db_path)
-    email_helpers._init_scheduled_db()
+    db_path = _serve_writer_mail(monkeypatch, tmp_path, imap_server)
 
     conn = sqlite3.connect(db_path)
     try:
@@ -173,7 +161,6 @@ async def test_learn_sender_signatures_writes_owner_scoped_cache(monkeypatch, tm
     finally:
         conn.close()
 
-    imap_owners = _serve_writer_mail(monkeypatch, imap_server)
     monkeypatch.setattr(
         task_endpoint,
         "resolve_task_candidates",
@@ -189,7 +176,6 @@ async def test_learn_sender_signatures_writes_owner_scoped_cache(monkeypatch, tm
 
     assert ok is True
     assert message.startswith("Learned sigs: 1 found")
-    assert imap_owners == ["alice", "alice"]
 
     conn = sqlite3.connect(db_path)
     try:
@@ -213,24 +199,14 @@ async def test_learn_sender_signatures_writes_owner_scoped_cache(monkeypatch, tm
 
 @pytest.mark.asyncio
 async def test_check_email_urgency_resolves_llm_candidates_for_task_owner(monkeypatch, tmp_path):
-    from core import database
     from src.builtin_actions import TaskNoop, action_check_email_urgency
 
-    class FakeEmailAccount:
-        enabled = _Column()
-        owner = _Column()
-        imap_user = _Column()
-        from_address = _Column()
-
-    db = _Db({FakeEmailAccount: []})
     calls = _resolver_spy(monkeypatch)
 
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(database, "EmailAccount", FakeEmailAccount)
-    monkeypatch.setattr(database, "SessionLocal", lambda: db)
+    use_accounts(monkeypatch, account_row(id="bobs", owner="bob"))
 
     with pytest.raises(TaskNoop, match="no email accounts configured"):
         await action_check_email_urgency("alice")
 
     assert calls == ["alice"]
-    assert db.closed is True

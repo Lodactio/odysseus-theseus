@@ -316,7 +316,7 @@ def ntfy_health(integrations: List[Dict[str, Any]], settings: Dict[str, Any],
 
 def email_health(accounts: List[Dict[str, Any]],
                  *, connect: Optional[Callable] = None) -> Dict[str, Any]:
-    """Try a short IMAP connect+logout per configured account, concurrently.
+    """Log in to every account's incoming server and out again, concurrently.
 
     All connect → ok. Some fail → degraded. All fail → down. No account
     configured → disabled. Bounded by `_FANOUT_BUDGET` regardless of count.
@@ -326,16 +326,13 @@ def email_health(accounts: List[Dict[str, Any]],
     if not accounts:
         return _svc("email", DISABLED, "No email accounts configured.")
     if connect is None:
-        from routes.email_helpers import _imap_connect
+        from src.mail import interface as mail
 
         def _open(acc: Dict[str, Any]):
-            # Impose the service-health budget on the IMAP connect itself.
-            # The owner is required once auth is on (see _get_email_config).
-            return _imap_connect(acc.get("account_id"), owner=acc.get("owner") or "",
-                                 timeout=_PROBE_TIMEOUT)
+            mail.check_connection(acc.get("owner") or "", acc.get("account_id") or "", _PROBE_TIMEOUT)
     else:
         def _open(acc: Dict[str, Any]):
-            return connect(acc.get("account_id"))
+            connect(acc.get("account_id"))
 
     def _label(acc: Dict[str, Any]) -> str:
         return acc.get("account_name") or acc.get("account_id") or "account"
@@ -345,11 +342,7 @@ def email_health(accounts: List[Dict[str, Any]],
         if not (acc.get("imap_host") or ""):
             return {"name": name, "ok": False, "error": "no_host"}
         try:
-            conn = _open(acc)
-            try:
-                conn.logout()
-            except Exception:
-                pass
+            _open(acc)
             return {"name": name, "ok": True, "error": None}
         except Exception as e:
             return {"name": name, "ok": False, "error": _classify_error(e)}
@@ -455,8 +448,9 @@ def _gather_inputs() -> Dict[str, Any]:
         failed["integrations"] = _classify_error(e)
         logger.debug(f"service_health: integrations load failed: {e}")
     try:
-        from routes.email_helpers import _list_email_accounts
-        accounts = _list_email_accounts() or []
+        from src.mail import interface as mail
+        accounts = [{"account_id": found.account.id, "account_name": found.account.name, "owner": found.owner,
+                     "imap_host": found.account.imap_host} for found in mail.accounts_of_all_users()]
     except Exception as e:
         failed["accounts"] = _classify_error(e)
         logger.debug(f"service_health: email accounts load failed: {e}")

@@ -258,18 +258,20 @@ def test_preferences_cannot_bypass_style_validation_or_owner_deletion(styles):
 
 def test_mcp_style_uses_fresh_owner_rows_not_failed_selector_or_cache(styles, tmp_path, monkeypatch):
     from mcp_servers import email_server
+    from src.email_drafts import writing_style
+    from src.mail.contract import agent_caller
+    from tests.helpers.mail_accounts import account_row, use_accounts
     settings_path = tmp_path / "settings.json"
     settings_path.write_text(json.dumps(styles.sample))
-    monkeypatch.setattr(email_server, "DATA_DIR", tmp_path)
-    rows = [{"id": "alice-mail", "owner": "alice", "name": "Alice", "is_default": True},
-            {"id": "bob-mail", "owner": "bob", "name": "Bob", "is_default": True}]
-    monkeypatch.setattr(email_server, "_read_accounts_from_db", lambda: list(rows))
-    monkeypatch.setattr(email_server, "_current_owner", lambda: "alice")
-    assert email_server._load_email_writing_style("alice-mail") == "ALICE-MAIL-PRIVATE"
-    assert email_server._load_email_writing_style("bob-mail") == ""
-    assert email_server._load_email_writing_style() == "ALICE-MAIL-PRIVATE"
-    assert "ALICE-MAIL-PRIVATE" not in email_server._writing_style_guidance()
-    assert "GLOBAL-EMAIL-PRIVATE" not in email_server._writing_style_guidance()
-    rows.pop(0)
-    assert email_server._load_email_writing_style("alice-mail") == ""
-    assert email_server._load_email_writing_style() == ""
+    monkeypatch.setattr("src.constants.DATA_DIR", str(tmp_path))
+    rows = [account_row(id="alice-mail"), account_row(id="bob-mail", owner="bob")]
+    use_accounts(monkeypatch, *rows)
+    alice = agent_caller("alice", "ai_draft_email_reply")
+    assert writing_style(alice, "alice-mail") == "ALICE-MAIL-PRIVATE"
+    assert writing_style(alice, "bob-mail") == ""
+    assert writing_style(alice) == "ALICE-MAIL-PRIVATE"
+    assert "ALICE-MAIL-PRIVATE" not in email_server._STYLE_GUIDANCE
+    assert "GLOBAL-EMAIL-PRIVATE" not in email_server._STYLE_GUIDANCE
+    rows[0]["enabled"] = False
+    assert writing_style(alice, "alice-mail") == ""
+    assert writing_style(alice) == ""

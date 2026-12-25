@@ -185,51 +185,56 @@ def test_public_allowlist_excuses_route_and_rejects_stale_or_unjustified(tmp_pat
 # --- mail boundary ------------------------------------------------------------
 
 
-def test_direct_mail_counts_connections_and_server_imports(tmp_path: Path) -> None:
+def test_direct_mail_finds_connections_tables_and_server_imports(tmp_path: Path) -> None:
     _write(tmp_path, "routes/a.py", """\
         import imaplib
         from src.mail import interface as mail
         from src.mail.server import connections
         import src.mail.server.accounts
+        from core.database import EmailAccount, Note
 
-        def f():
-            with _imap("a") as conn:
-                pass
-            except_type = imaplib.IMAP4.error
-            imaplib.IMAP4("host")
-            run(_imap_connect, 1)
+        def f(db):
+            db.query(database.EmailAccount)
+            run(open_imap4, 1)
+            db.execute(f"SELECT uid FROM email_message_index WHERE {x}")
+            db.execute("DELETE FROM scheduled_emails")
+            db.execute("SELECT summary FROM email_summaries")
             mail.list_folders(caller)
-
-        def _imap(account):
-            return open_imap(account)
+            return "scheduled_emails.db"
         """)
-    _write(tmp_path, "scripts/tool", "#!/usr/bin/env python3\nimport smtplib\nsmtplib.SMTP_SSL('host')\n")
+    _write(tmp_path, "scripts/tool", "#!/usr/bin/env python3\nfrom smtplib import SMTP_SSL\n")
     _write(tmp_path, "src/mail/interface.py", "from src.mail.server import connections\n")
     _write(tmp_path, "src/mail/server/connections.py", "import imaplib\nimaplib.IMAP4('host')\n")
     _write(tmp_path, "src/x.py", "from src.mail import server\n")
     assert _files(cr.scan_direct_mail(tmp_path)) == [
-        ("routes/a.py", 3), ("routes/a.py", 4), ("routes/a.py", 7), ("routes/a.py", 10), ("routes/a.py", 11),
-        ("scripts/tool", 3), ("src/x.py", 1),
+        ("routes/a.py", 1), ("routes/a.py", 3), ("routes/a.py", 4), ("routes/a.py", 5), ("routes/a.py", 8),
+        ("routes/a.py", 9), ("routes/a.py", 10), ("routes/a.py", 11), ("scripts/tool", 2), ("src/x.py", 1),
     ]
+
+
+def test_direct_mail_has_no_allowance(tmp_path: Path) -> None:
+    _write(tmp_path, "routes/a.py", "import smtplib\n")
+    assert cr.main(["--rule", "mail_direct_access"], root=tmp_path) == 1
 
 
 def test_a_new_rule_takes_its_first_allowance_from_the_base_commit(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    _write(tmp_path, "routes/a.py", "_imap()\n")
+    wall = 'PROMPT = """' + "You are a careful assistant. Always answer in full sentences.\n" * 40 + '"""\n'
+    _write(tmp_path, "src/a.py", wall)
     cr.write_baseline(tmp_path, {"test_real_sleep": {}})
     _git(tmp_path, "init", "-q")
     _git(tmp_path, "add", "-A")
     _git(tmp_path, "commit", "-qm", "base")
-    args = ["--rule", "mail_direct_access"]
+    args = ["--rule", "inline_prompt"]
     assert cr.main([*args, "--init-baseline"], root=tmp_path) == 0
     assert cr.main([*args, "--base-ref", "HEAD"], root=tmp_path) == 0
-    _write(tmp_path, "routes/a.py", "_imap()\n_imap()\n")
-    _write(tmp_path, "routes/b.py", "_imap()\n")
+    _write(tmp_path, "src/a.py", wall + wall.replace("PROMPT", "PROMPT2"))
+    _write(tmp_path, "src/b.py", wall)
     assert cr.main([*args, "--init-baseline"], root=tmp_path) == 0
     assert cr.main([*args, "--base-ref", "HEAD"], root=tmp_path) == 1
     out = capsys.readouterr().out
-    assert "routes/a.py: 2 > 1" in out and "routes/b.py: 1 > 0" in out
+    assert "src/a.py: 2 > 1" in out and "src/b.py: 1 > 0" in out
 
 
 # --- ratchet and baseline -----------------------------------------------------

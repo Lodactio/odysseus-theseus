@@ -81,15 +81,14 @@ def test_email_bounded_marks_slow_as_timeout(monkeypatch):
 
 
 def test_default_probe_connects_as_the_account_owner(monkeypatch):
-    from routes import email_helpers
+    from src.mail import interface as mail
 
     seen = []
 
-    def connect(account_id=None, owner="", timeout=None):
+    def check(owner, account_id, timeout):
         seen.append((account_id, owner))
-        return _Conn()
 
-    monkeypatch.setattr(email_helpers, "_imap_connect", connect)
+    monkeypatch.setattr(mail, "check_connection", check)
     acct = {**_acct("a"), "owner": "alice"}
     s = sh.email_health([acct])
     assert s["status"] == sh.OK

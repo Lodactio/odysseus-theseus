@@ -13,7 +13,7 @@ import threading
 import time
 import urllib.parse
 from dataclasses import dataclass, field
-from typing import Callable, Mapping, Optional
+from typing import Mapping, Optional
 
 from src.execution.errors import ErrorCode
 from src.mail.contract import account_not_found, mail_error
@@ -49,11 +49,11 @@ def _unexpired(encrypted_token: str, expiry: str) -> Optional[str]:
     return decrypt(encrypted_token or "") or None
 
 
-def valid_token(account_id: str, config: Mapping, refresh: Optional[Callable] = None) -> Optional[str]:
+def valid_token(account_id: str, config: Mapping) -> Optional[str]:
     """An access token that has not expired, or None when Google sign-in has
     to be repeated. ``config`` holds the token as it was saved."""
     return (_unexpired(config.get("oauth_access_token") or "", config.get("oauth_token_expiry") or "")
-            or (refresh or refresh_token)(account_id))
+            or refresh_token(account_id))
 
 
 def refresh_token(account_id: str) -> Optional[str]:

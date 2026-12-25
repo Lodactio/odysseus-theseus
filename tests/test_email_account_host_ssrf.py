@@ -117,6 +117,8 @@ def _set_admin(monkeypatch, is_admin: bool):
 
 
 class _Req:
+    headers, state = {}, None
+
     def __init__(self, body):
         self._body = body
 
@@ -316,8 +318,8 @@ async def test_test_connection_endpoint_dns_rebinding_blocked(monkeypatch):
 @pytest.mark.asyncio
 async def test_runtime_imap_connect_blocks_preexisting_db_row(monkeypatch):
     """A database row with private host (preexisting, restored, or DB-injected) fails closed at runtime."""
-    import routes.email_helpers as email_helpers
     from core.database import EmailAccount
+    from src.mail.server import accounts, connections
     _set_admin(monkeypatch, False)
     Factory = _make_orm_db()
     db = Factory()
@@ -327,7 +329,7 @@ async def test_runtime_imap_connect_blocks_preexisting_db_row(monkeypatch):
 
     with mock.patch("core.database.SessionLocal", Factory):
         with pytest.raises(OutboundAddressBlocked) as exc_info:
-            email_helpers._imap_connect("acct-malicious", owner="regular-user")
+            connections.open_imap(accounts.config_for("regular-user", "acct-malicious"))
         assert "private/shared/loopback" in str(exc_info.value)
 
 

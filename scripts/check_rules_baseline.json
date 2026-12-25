@@ -25,15 +25,6 @@
       "src/user_time.py": 1,
       "static/js/emailLibrary/unsubscribe.js": 1
     },
-    "mail_direct_access": {
-      "mcp_servers/email_server.py": 3,
-      "routes/email/email_helpers.py": 3,
-      "routes/email/email_pollers.py": 2,
-      "routes/email/email_routes.py": 6,
-      "scripts/demo_email/seed_demo_emails.py": 1,
-      "src/builtin_actions.py": 5,
-      "src/service_health.py": 1
-    },
     "route_privilege": {
       "app.py": 5,
       "routes/assistant_routes.py": 1,
@@ -336,7 +327,7 @@
       "tests/test_email_ai_reply_context_draft_static.py": 2,
       "tests/test_email_attachment_search.py": 2,
       "tests/test_email_fact_lookup_completion.py": 1,
-      "tests/test_email_library_bulk_actions.py": 11,
+      "tests/test_email_library_bulk_actions.py": 7,
       "tests/test_email_library_module_graph_js.py": 4,
       "tests/test_email_linkify_security_js.py": 1,
       "tests/test_email_list_stale_while_revalidate.py": 1,
@@ -579,7 +570,7 @@
       "tests/test_research_endpoint_owner_scope.py": 1,
       "tests/test_review_regressions.py": 3,
       "tests/test_sanitize_preserves_reasoning.py": 1,
-      "tests/test_security_regressions.py": 17,
+      "tests/test_security_regressions.py": 15,
       "tests/test_session_ghost_delete.py": 2,
       "tests/test_session_owner_attribution.py": 1,
       "tests/test_set_admin.py": 1,

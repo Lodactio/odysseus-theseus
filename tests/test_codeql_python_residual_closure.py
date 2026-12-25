@@ -36,24 +36,24 @@ def _message_with_attachment(body: bytes) -> bytes:
 
 @pytest.fixture
 def mcp_mail(tmp_path, monkeypatch):
-    """``download(folder, uid, owner, account)`` as the agent's tool does it,
-    the root of the saved files and the three mailboxes."""
-    import mcp_servers.email_server as es
+    """``download(folder, uid, owner, account)`` with the agent's tool, which
+    answers with the path or the error, the root of the saved files and the
+    three mailboxes."""
     from tests.helpers.fake_imap_server import FakeImapServer
-    from tests.helpers.mail_accounts import account_row, agent_call, install
+    from tests.helpers.mail_accounts import account_row, agent_tool, install
 
     root = tmp_path / "mail-attachments"
     root.mkdir()
     monkeypatch.setattr("src.constants.MAIL_ATTACHMENTS_DIR", str(root))
-    monkeypatch.setattr(es, "_fixture_email_enabled", lambda: False)
     owners = {"acct-a": "alice", "acct-b": "alice", "acct-c": "bob"}
     servers = {account: FakeImapServer() for account in owners}
     install(monkeypatch, tmp_path, *(
         account_row(servers[account], id=account, owner=owner, is_default=False) for account, owner in owners.items()))
 
     def download(folder="INBOX", uid="42", owner="alice", account="acct-a"):
-        return agent_call(
-            es._download_attachment, uid, 0, folder, account=account, owner=owner, tool="download_attachment")
+        text = agent_tool("download_attachment", owner, uid=uid, index=0, folder=folder, account=account)
+        saved = re.search(r"^Attachment downloaded to: `(.*)`$", text, re.M)
+        return saved.group(1) if saved else text
 
     yield download, root.resolve(), servers
     for server in servers.values():
@@ -71,7 +71,7 @@ def test_mcp_download_attachment_stays_in_one_root_segment(mcp_mail, folder):
     download, root, servers = mcp_mail
     servers["acct-a"].add_folder(folder)
     servers["acct-a"].add_message(folder, _message_with_attachment(b"%PDF one"), uid=42)
-    path = Path(download(folder)["path"]).resolve()
+    path = Path(download(folder)).resolve()
     assert path.parent.parent == root, path
     assert path.read_bytes() == b"%PDF one"
 
@@ -80,7 +80,7 @@ def test_mcp_download_attachment_stays_in_one_root_segment(mcp_mail, folder):
 def test_mcp_download_attachment_takes_only_a_uid(mcp_mail, uid):
     download, root, servers = mcp_mail
     servers["acct-a"].add_message("INBOX", _message_with_attachment(b"%PDF one"), uid=42)
-    assert "error" in download(uid=uid)
+    assert download(uid=uid).startswith("Error")
     assert not any(command.startswith(b"UID FETCH") for command in servers["acct-a"].commands)
     assert list(root.iterdir()) == []
 
@@ -94,12 +94,11 @@ def test_mcp_download_attachment_isolates_owners_and_accounts(mcp_mail):
         ("alice", "acct-b", b"%PDF alice second mailbox"),
     ):
         servers[account].add_message("INBOX", _message_with_attachment(body), uid=42)
-        paths[(owner, account)] = (download(owner=owner, account=account)["path"], body)
+        paths[(owner, account)] = (download(owner=owner, account=account), body)
     assert len({p for p, _ in paths.values()}) == 3
     for path, body in paths.values():
         assert Path(path).read_bytes() == body
-    with pytest.raises(ValueError, match="Email account not found"):
-        download(owner="bob", account="acct-a")
+    assert "Email account not found" in download(owner="bob", account="acct-a")
 
 
 def test_attachment_scope_dir_rejects_symlinked_scope(tmp_path):
@@ -427,6 +426,8 @@ def test_non_admin_cannot_probe_loopback_through_the_connection_test(monkeypatch
     endpoint = _accounts_test_endpoint(email_routes)
 
     class _Request:
+        headers, state = {}, None
+
         async def json(self):
             return {"imap_host": host, "imap_port": 6379, "imap_user": "u", "imap_password": "p",
                     "smtp_host": "10.0.0.5", "smtp_port": 25}
@@ -457,6 +458,8 @@ def test_connection_test_does_not_block_the_event_loop(monkeypatch):
     endpoint = _accounts_test_endpoint(email_routes)
 
     class _Request:
+        headers, state = {}, None
+
         async def json(self):
             return {"imap_host": "imap.example.com", "imap_port": 993, "imap_user": "u", "imap_password": "p"}
 
@@ -489,7 +492,8 @@ def test_connection_test_does_not_block_the_event_loop(monkeypatch):
 
 def test_connection_test_keeps_its_authentication_dependency():
     import routes.email_routes as email_routes
-    from routes.email.email_routes import require_email_browser_session, require_user
+    from routes.email.email_routes import require_email_browser_session
+    from src.auth_helpers import require_user
 
     router = email_routes.setup_email_routes()
     route = next(

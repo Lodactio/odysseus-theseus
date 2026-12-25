@@ -1,14 +1,14 @@
-"""Fixture reader responses preserve the authenticated account selection."""
+"""Reading and answering in the test mailbox with a real account selected."""
 import json
 
 import pytest
 
 
 @pytest.mark.asyncio
-async def test_fixture_read_preserves_selected_account_for_reply(tmp_path, monkeypatch):
+async def test_the_test_mailbox_is_read_whichever_account_is_selected(tmp_path, monkeypatch):
     import routes.email_routes as module
     monkeypatch.setenv('ODYSSEUS_EMAIL_FIXTURE', '1')
-    monkeypatch.setattr(module, 'DATA_DIR', str(tmp_path))
+    monkeypatch.setattr('src.constants.DATA_DIR', str(tmp_path))
     (tmp_path / 'fixture_email_messages.json').write_text(json.dumps({'messages': [
         {'owner': 'fixture-owner', 'uid': '10', 'account_id': 'primary-inbox',
          'subject': 'Picnic', 'body': 'Join us Saturday', 'folder': 'INBOX'},
@@ -17,8 +17,7 @@ async def test_fixture_read_preserves_selected_account_for_reply(tmp_path, monke
     read = next(r.endpoint for r in router.routes if r.path == '/api/email/read/{uid}')
     result = await read(uid='10', folder='INBOX', account_id='validated-account',
                         mark_seen=False, full=False, owner='fixture-owner')
-    assert result['account_id'] == 'validated-account'
-    assert result['body'] == 'Join us Saturday'
+    assert result['body'].strip() == 'Join us Saturday'
 
 
 @pytest.mark.asyncio

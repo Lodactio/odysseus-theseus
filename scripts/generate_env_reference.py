@@ -675,8 +675,8 @@ VARIABLE_NOTES: dict[str, tuple[str, str, str]] = {
     ),
     "ODYSSEUS_EMAIL_FIXTURE": (
         "Email", INTERNAL,
-        "Exactly `1`, plus a fixture file on disk, makes the email MCP server serve "
-        "fixtures instead of a real mailbox.",
+        "Exactly `1`, plus a fixture file on disk, gives the users in that file its "
+        "messages instead of their real mail, in the app and for the agent.",
     ),
 
     # -- Calendar, notes and single-user mode -------------------------------

@@ -9,20 +9,19 @@ command.
 """
 import pytest
 
-from tests.helpers.fake_imap_server import FakeImapServer, session_factory, simple_message
+from tests.helpers.fake_imap_server import FakeImapServer, fetch_uid_sets, simple_message
+from tests.helpers.mail_accounts import account_row, install
 
 
 @pytest.fixture
-def imap_server(monkeypatch):
-    from routes import email_helpers
-
+def imap_server(monkeypatch, tmp_path):
     with FakeImapServer() as server:
         for uid in (10, 20, 30):
             server.add_message("INBOX", simple_message(
                 f"Hello {uid}", sender="Writer <writer@example.com>",
                 body="Body text\r\n\r\nRegards,\r\nThe Writer",
             ), uid=uid)
-        monkeypatch.setattr(email_helpers, "_imap_session", session_factory(server))
+        install(monkeypatch, tmp_path, account_row(server))
         yield server
 
 
@@ -46,9 +45,7 @@ async def test_sig_learner_reads_sender_headers_by_uid(imap_server, monkeypatch)
     assert message == "No LLM endpoint available"
     commands = _search_and_fetch(imap_server)
     assert b"UID SEARCH ALL" in commands
-    assert {c for c in commands if c.startswith(b"UID FETCH")} == {
-        f"UID FETCH {uid} (BODY.PEEK[HEADER.FIELDS (FROM)])".encode() for uid in (10, 20, 30)
-    }
+    assert {uid for uids in fetch_uid_sets(imap_server) for uid in uids} == {10, 20, 30}
 
 
 @pytest.mark.asyncio
@@ -74,12 +71,12 @@ async def test_daily_brief_lists_unread_by_uid(imap_server, monkeypatch):
     monkeypatch.setattr(_auth_mod, "AuthManager", lambda: _FakeAuth())
     imap_server.folders["INBOX"].messages[20].flags.add("\\Seen")
 
-    message, ok = await action_daily_brief("")
+    message, ok = await action_daily_brief("alice")
 
     assert ok is True
     assert "Email: 2 unread" in message
     assert "Hello 30" in message and "Hello 10" in message
     assert "Hello 20" not in message
     commands = _search_and_fetch(imap_server)
-    assert b"UID SEARCH UNSEEN" in commands
+    assert any(c.startswith(b"UID SEARCH") and b"UNSEEN" in c for c in commands)
     assert imap_server.flags("INBOX", 10) == set(), "the brief must not mark mail read"

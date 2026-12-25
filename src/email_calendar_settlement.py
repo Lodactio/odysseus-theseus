@@ -107,19 +107,18 @@ class CalendarSettlement:
             if current != self.generation:
                 raise StaleSettlementOwner("Mailbox owner account changed since admission")
             # Without enforced accounts, mailboxes are unscoped by design
-            # (email_helpers._account_visible_to_owner).
+            # (visible_to in src/mail/server/accounts.py).
             self._check_mailbox_owner(norm)
 
     def _check_mailbox_owner(self, norm: str):
         if not self.account_id:
             return
-        from core.database import EmailAccount, SessionLocal
-        with SessionLocal() as db:
-            row = db.query(EmailAccount.owner).filter(EmailAccount.id == self.account_id).first()
-        if row is None:
+        from src.mail import interface as mail
+
+        row_owner = mail.account_owner(self.account_id)
+        if row_owner is None:
             raise StaleSettlementOwner("Mailbox no longer exists")
-        row_owner = str(row[0] or "").strip().lower()
-        if row_owner != norm:
+        if row_owner.strip().lower() != norm:
             raise StaleSettlementOwner("Mailbox is no longer owned by the admitted account")
 
     @contextmanager

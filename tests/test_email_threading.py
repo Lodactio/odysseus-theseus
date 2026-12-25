@@ -4,6 +4,7 @@ Messages are linked by Message-ID through References / In-Reply-To
 (notmuch-style reference union with ghost rows), per owner and account,
 across folders.
 """
+import asyncio
 import sqlite3
 
 import pytest
@@ -11,7 +12,7 @@ import pytest
 from routes.email import email_helpers
 from routes.email import email_routes as er
 from src.mail.server import index
-from tests.helpers.fake_imap_server import FakeImapServer, session_factory, simple_message
+from tests.helpers.fake_imap_server import FakeImapServer, simple_message
 from tests.helpers.mail_accounts import (
     ALICE, account_row, install, list_folder, mail_routes, save_rows, saved_rows,
 )
@@ -202,27 +203,27 @@ def test_imap_list_response_carries_thread_fields_not_raw_references(monkeypatch
     assert "references" not in row and "in_reply_to" not in row
 
 
-def test_reply_context_reads_thread_members_including_own_sent_reply(monkeypatch, imap_server):
+def test_reply_context_reads_thread_members_including_own_sent_reply(monkeypatch, tmp_path, imap_server):
     sent = b"Subject: Re: Plan\r\nMessage-ID: <b@x>\r\nDate: Mon, 1 Jan 2026 10:00:00 +0000\r\n\r\nI can do Tuesday.\r\n"
     imap_server.add_folder("Sent")
     imap_server.add_message("Sent", sent, uid=7)
     imap_server.add_message("INBOX", sent, uid=1)
-    monkeypatch.setattr(email_helpers, "_imap_session", session_factory(imap_server))
-    text = email_helpers._fetch_sender_thread_context(
+    install(monkeypatch, tmp_path, account_row(imap_server))
+    text = asyncio.run(email_helpers._fetch_sender_thread_context(
         "", thread_members=[("Sent", "7"), ("INBOX", "1")], owner="alice",
-    )
+    ))
     assert "I can do Tuesday." in text
     assert text.count("I can do Tuesday.") == 1  # same Message-ID in two folders
-    assert b"UID FETCH 7 (BODY.PEEK[])" in imap_server.commands
+    assert b"UID FETCH 7 (UID BODY.PEEK[])" in imap_server.commands
 
 
-def test_reply_context_sender_history_is_found_by_uid_and_skips_the_answered_mail(monkeypatch, imap_server):
+def test_reply_context_sender_history_is_found_by_uid_and_skips_the_answered_mail(monkeypatch, tmp_path, imap_server):
     for uid, sender, body in ((3, "Carol <carol@x>", "Unrelated."),
                               (5, "Bob <bob@x>", "Earlier note from Bob."),
                               (9, "Bob <bob@x>", "The mail being answered.")):
         imap_server.add_message("INBOX", simple_message(f"m{uid}", sender=sender, body=body), uid=uid)
-    monkeypatch.setattr(email_helpers, "_imap_session", session_factory(imap_server))
-    text = email_helpers._fetch_sender_thread_context("bob@x", exclude_uid="9", owner="alice")
+    install(monkeypatch, tmp_path, account_row(imap_server))
+    text = asyncio.run(email_helpers._fetch_sender_thread_context("bob@x", exclude_uid="9", owner="alice"))
     assert "Earlier note from Bob." in text
     assert "The mail being answered." not in text
     assert "Unrelated." not in text

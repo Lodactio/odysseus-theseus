@@ -2,6 +2,7 @@ import pytest
 
 from mcp_servers import email_server
 from src.mail.contract import MessageList
+from tests.helpers.mail_accounts import account_row, use_accounts
 
 
 @pytest.mark.asyncio
@@ -14,9 +15,7 @@ from src.mail.contract import MessageList
 ])
 async def test_search_honors_advertised_folder(monkeypatch, scope, expected):
     calls = []
-    monkeypatch.setattr(email_server, '_list_accounts_raw', lambda: [])
-    monkeypatch.setattr(email_server, '_mcp_owner_required', lambda: False)
-    monkeypatch.setattr(email_server, '_account_id', lambda account: f'id of {account}')
+    use_accounts(monkeypatch, account_row(id='other'), account_row(id='named', is_default=False, name='fixture@example.com'))
 
     async def search(caller, request, account_id):
         calls.append((request, account_id))
@@ -24,8 +23,8 @@ async def test_search_honors_advertised_folder(monkeypatch, scope, expected):
 
     monkeypatch.setattr('src.mail.interface.search_messages', search)
     await email_server.call_tool('search_emails', {
-        'query': 'design review', 'account': 'fixture@example.com', **scope,
+        'query': 'design review', 'account': 'fixture@example.com', email_server._MCP_OWNER_ARG: 'alice', **scope,
     })
     [(request, account_id)] = calls
     assert request.folders == expected and request.query == 'design review'
-    assert account_id == 'id of fixture@example.com'
+    assert account_id == 'named'

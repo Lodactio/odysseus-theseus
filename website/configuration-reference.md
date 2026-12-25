@@ -116,7 +116,7 @@ The source tree reads **169** `ODYSSEUS_*` variables: 106 an operator may want t
 
 | Variable | Default | Read in | What it does |
 |---|---|---|---|
-| `ODYSSEUS_DOCUMENT_OWNER` | `''` | `mcp_servers/email_server.py` | Owner stamped on documents the email MCP server creates. Used only when a call carries no user; without either, the single admin is used. |
+| `ODYSSEUS_DOCUMENT_OWNER` | `''` | `src/email_drafts.py` | Owner stamped on documents the email MCP server creates. Used only when a call carries no user; without either, the single admin is used. |
 | `ODYSSEUS_IMAP_TIMEOUT_SECONDS` | *unset* | `src/email_limits.py` | IMAP socket timeout in seconds for the web app and the agent, clamped to 5-300. A non-numeric value falls back to 30 rather than failing. The older `EMAIL_SOCKET_TIMEOUT`, when set, still overrides it for the agent only. |
 
 ### Calendar, notes and single-user mode
@@ -256,7 +256,7 @@ Listed for completeness. Setting one of these on a real install is either a no-o
 
 | Variable | Default | Read in | What it does |
 |---|---|---|---|
-| `ODYSSEUS_EMAIL_FIXTURE` | *unset* | `mcp_servers/email_server.py` (+4 more) | Exactly `1`, plus a fixture file on disk, makes the email MCP server serve fixtures instead of a real mailbox. |
+| `ODYSSEUS_EMAIL_FIXTURE` | *unset* | `src/mail/server/stand_in.py` (+2 more) | Exactly `1`, plus a fixture file on disk, gives the users in that file its messages instead of their real mail, in the app and for the agent. |
 
 ### Testing, capture and development tooling
 

@@ -8,20 +8,22 @@ import os
 from pathlib import Path
 from typing import Any, Iterator
 
+from mcp.types import CallToolResult
+
+from mcp_servers import email_server
 from src.constants import DATA_DIR
-from src.fixture_email import execute_fixture_email
+from src.mcp_result import normalize_call_result
 from src.tool_utils import get_mcp_manager, set_mcp_manager
 
 
 class FixtureEmailMcpManager:
-    """Minimal MCP manager that serves only deterministic fixture email tools."""
+    """Minimal MCP manager with only the email tools, for the test mailbox."""
 
     async def call_tool(self, tool: str, args: dict[str, Any] | None = None) -> dict[str, Any]:
         if not tool.startswith("mcp__email__"):
             return {"error": f"MCP server for {tool} not connected", "exit_code": 1}
-        args = dict(args or {})
-        owner = str(args.pop("_odysseus_owner", "") or "").strip() or None
-        return execute_fixture_email(tool, args, owner=owner)
+        content = await email_server.call_tool(tool.removeprefix("mcp__email__"), dict(args or {}))
+        return normalize_call_result(CallToolResult(content=content))
 
 
 @contextlib.contextmanager
