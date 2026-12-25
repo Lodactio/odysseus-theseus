@@ -49,7 +49,6 @@ _FOREGROUND_GATE_GRACE_SECONDS = 0.1
 _FOREGROUND_POLL_SECONDS = 0.25
 _MINIFLUX_TIMEOUT_SECONDS = 10
 _LLM_TASK_TIMEOUT_SECONDS = 120
-_TASK_EMAIL_TIMEOUT_SECONDS = 30
 _AGENT_TASK_LLM_TIMEOUT_SECONDS = 30
 # Research rounds of a scheduled research task: the
 # `scheduled_research_max_rounds` setting (scheduled_research_max_rounds()),
@@ -2754,32 +2753,19 @@ class TaskScheduler:
             explicit = target
 
         try:
-            from routes.email_routes import _resolve_send_config
-            from routes.email_helpers import _send_smtp_message
+            from src.mail import interface as mail
+            from src.mail.contract import OutgoingMessage, task_caller
 
-            cfg = _resolve_send_config(account_id=account_id or None, owner=task.owner or "")
-            to_addr = explicit or cfg.get("from_address") or cfg.get("smtp_user") or ""
+            caller = task_caller(task.owner or "")
+            sender = await asyncio.to_thread(mail.sending_account, caller, account_id or None)
+            to_addr = explicit or sender.address
             if not to_addr:
                 raise RuntimeError("No email recipient resolved for task output")
-
-            from_addr = cfg.get("from_address") or cfg.get("smtp_user") or to_addr
-            from email.utils import formatdate
-            from src.email_mime import build_outbound, message_id_for
-
-            # Shared builder: structured addresses, a CR/LF-safe subject (the
-            # task name is user text) and a Message-ID on the sender's domain.
-            msg = build_outbound(
-                from_header=from_addr,
-                to=to_addr,
-                subject=f"[Task] {task.name}",
-                date=formatdate(localtime=False),
-                text=result or "",
-            )
-            msg["Message-ID"] = message_id_for(from_addr)
-            msg["X-Odysseus-Origin"] = "odysseus-ui"
-            msg["X-Odysseus-Kind"] = "task"
-            msg["X-Odysseus-Ref"] = str(task.id)
-            _send_smtp_message(cfg, from_addr, [to_addr], msg.as_string(), timeout=_TASK_EMAIL_TIMEOUT_SECONDS)
+            outcome = await mail.send(caller, OutgoingMessage(
+                to=to_addr, subject=f"[Task] {task.name}", body=result or "", kind="task", ref=str(task.id),
+                save_copy=False), sender.account_id)
+            if not outcome.is_sent:
+                raise RuntimeError(outcome.error)
             logger.info("Task %s emailed result (recipient_set=%s, %sb)", task.id, bool(to_addr), len(result or ""))
         except Exception as e:
             logger.error("Task %s email delivery failed: %s", task.id, e, exc_info=True)

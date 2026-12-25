@@ -52,6 +52,8 @@ The app, agent tools, scheduled tasks, API tokens and the command line reach mai
 - `src/mail/server/lists.py`: lists, folder synchronization and search; `index.py`: the saved rows and conversations; `recent.py`: lists fetched a moment ago;
 - `src/mail/server/messages.py`: opening messages, and saving attachments, inline images and whole messages as files; `opened.py`: messages that were opened a while ago;
 - `src/mail/server/changes.py`: flagging, moving and deleting messages;
+- `src/mail/server/outbox.py`: the `scheduled_emails` table, which every message is written to before delivery;
+- `src/mail/server/sending.py`: building a message, delivering it, and the Sent copy, answered mark and draft removal that belong to it;
 - `src/mail/server/contacts.py`: finding a person's address in recent mail;
 - `src/mail/server/folders.py`: which folder is Trash, Archive, Sent, Junk or Drafts;
 - `src/mail/server/user_data.py`: moving or deleting a user's mail data when the user is renamed or removed.
@@ -61,7 +63,6 @@ So far the interface owns accounts, sign-in, connections, folder lists, message 
 `routes.email.email_helpers` owns (flat imports remain compatibility aliases):
 
 - short forwarding functions to the mail interface for code that has not moved;
-- envelope recipients and Odysseus headers;
 - email pre-retrieval context for AI reply drafting;
 - scheduled email, summary, reply, tag, calendar extraction, urgency, and signature-boundary side databases.
 
@@ -100,15 +101,15 @@ Fetches of whole messages use IMAP `BODY.PEEK[]` rather than bare `RFC822`, so i
 
 IMAP helpers quote mailbox names, read replies through one buffer shared by `read` and `readline` with a 50 MB line limit per connection (independent of how each Python version's `imaplib` buffers), close sockets after connect/login failures, and preserve Gmail FETCH attributes that follow header literals so unread flag state is not lost. Browser list routes offload blocking IMAP work from async handlers; browser search runs on the mail threads, rejects CRLF query input, tokenizes quoted phrases/terms, searches FROM/TO/CC/SUBJECT/TEXT and attachment names, can search Gmail All Mail when an INBOX query should include archived or labelled messages, and supports `scope=folder` when callers intentionally want the selected folder only. Saved rows are returned, labeled, when IMAP returns empty or fails.
 
-A refused or broken list fetch or search returns `error` and is not cached. The sender filter accepts non-ASCII text and combines with every list filter, including tags. A composer send adds the message to an already indexed Sent folder and drops the account's cached lists. Browser and MCP moves treat a destination as Trash, Junk or Archive only when its whole name is a conventional one, optionally under a provider prefix; a move to any other missing folder is refused.
+A refused or broken list fetch or search returns `error` and is not cached. The sender filter accepts non-ASCII text and combines with every list filter, including tags. A message that was sent is added to an already indexed Sent folder. Browser and MCP moves treat a destination as Trash, Junk or Archive only when its whole name is a conventional one, optionally under a provider prefix; a move to any other missing folder is refused.
 
 The MCP email server signs in to Google-connected accounts with their OAuth token for IMAP and SMTP, refreshed by the mail server. If no valid token can be obtained it asks for the account to be reconnected. Its live search covers INBOX and the account's own sent, archive and All Mail folders, requires every word or quoted phrase, and lists a message once. Without a named account it searches all of the user's accounts. The mail server is always asked; saved rows are used only when it fails or finds nothing.
 
 ## Runtime And Pollers
 
-Scheduled email rows live in `data/scheduled_emails.db` and are owner-scoped. Scheduled send times are normalized before storage.
+Outgoing mail lives in `data/scheduled_emails.db` and is owner-scoped. Scheduled send times are stored as UTC without a zone.
 
-`routes.email.email_pollers` owns the scheduled-send poller and single-shot/task/CLI automation passes. Before SMTP work, each poller atomically claims a due row with a conditional `pending` to `sending` update; concurrent in-process/CLI pollers that lose the claim skip the row instead of sending a duplicate. Only the scheduled-send poller starts in-process by default when `ODYSSEUS_INPROCESS_POLLERS` allows it; Docker forwards that gate. Background email automation can also consult the foreground activity gate so auto actions do not compete with active browser/model work. Native cron/systemd can drive one-shot pollers through `scripts/odysseus-mail`.
+`routes.email.email_pollers` runs the scheduled-send poller, which calls `deliver_due()` of the mail interface, and owns the single-shot/task/CLI automation passes. Only the scheduled-send poller starts in-process by default when `ODYSSEUS_INPROCESS_POLLERS` allows it; Docker forwards that gate. Background email automation can also consult the foreground activity gate so auto actions do not compete with active browser/model work. Native cron/systemd can drive one-shot pollers through `scripts/odysseus-mail`.
 
 Manual and scheduled summaries use the shared LLM adapter and owner-scoped cache instead of constructing provider calls locally. Scheduled summaries use background fallback policy and yield to foreground work; provider exception text is shaped before it can reach the browser.
 
@@ -134,7 +135,7 @@ List/read route caches are owner/account-aware. Helper-side summary, AI-reply, t
 
 ## Attachments And Signed Replies
 
-Compose uploads live under `ODYSSEUS_MAIL_ATTACHMENTS_DIR`; missing staged files are skipped with warnings. Attachment-to-document supports PDF, DOCX, TXT, and MD. DOCX attachment-to-document extraction uses MarkItDown first; optional LibreOffice conversion has a 60-second bound and can supply a PDF preview, otherwise extracted Markdown remains available; PDF form/open-in-doc flows can depend on optional PyMuPDF.
+Compose uploads live under `ODYSSEUS_MAIL_ATTACHMENTS_DIR`. A message whose staged file is missing is refused, or fails when its time comes, and is not sent without it. Attachment-to-document supports PDF, DOCX, TXT, and MD. DOCX attachment-to-document extraction uses MarkItDown first; optional LibreOffice conversion has a 60-second bound and can supply a PDF preview, otherwise extracted Markdown remains available; PDF form/open-in-doc flows can depend on optional PyMuPDF.
 
 Email attachment-as-document flows stamp `Document.source_email_*` provenance. `GET /api/email/attachments-download/{uid}` builds an owner-scoped ZIP of visible non-signature attachments using safe names. `compose-from-odysseus` and `compose-from-odysseus-zip` can stage owner-visible documents and gallery images as compose uploads, preserving legacy session fallback only where the source object remains visible to the owner. `prepare-signed-reply` verifies document ownership, reconstructs reply headers, flattens/stages signed PDFs as compose uploads, and leaves final send/draft review to the compose flow.
 
@@ -150,13 +151,13 @@ When the email reader is active, browser chat sends selected-message metadata. `
 
 ## MCP Email
 
-`mcp_servers/email_server.py` exposes email tools for MCP/agent use. It has its own path for sending; accounts, lists, search, reading, attachments and changes come from the mail interface, as for the web app. `src/tool_execution.py` passes the caller in a hidden `_odysseus_caller` argument that the model cannot set, and a tool the caller may not use is refused. The active owner comes from a hidden `_odysseus_owner` argument when the caller provides one, or from `ODYSSEUS_MCP_EMAIL_OWNER` / `ODYSSEUS_EMAIL_OWNER`. If any enabled account is owner-scoped and no current/configured owner exists, email MCP returns an owner-scope error instead of listing global accounts.
+`mcp_servers/email_server.py` exposes email tools for MCP/agent use. Accounts, lists, search, reading, attachments, changes and sending come from the mail interface, as for the web app. `src/tool_execution.py` passes the caller in a hidden `_odysseus_caller` argument that the model cannot set, and a tool the caller may not use is refused. The active owner comes from a hidden `_odysseus_owner` argument when the caller provides one, or from `ODYSSEUS_MCP_EMAIL_OWNER` / `ODYSSEUS_EMAIL_OWNER`. If any enabled account is owner-scoped and no current/configured owner exists, email MCP returns an owner-scope error instead of listing global accounts.
 
 MCP email account filtering includes owner-owned rows and legacy ownerless rows whose mailbox/from-address matches the owner. Confirmation-first `send_email` resolves the selected account before stashing an `agent_draft`, so drafts cannot be staged against another owner's account. MCP-created draft documents use the resolved hidden/configured owner when available, with `ODYSSEUS_DOCUMENT_OWNER` and single-admin fallback only as document-visibility compatibility.
 
-MCP email send behavior is confirmation-first by default: `send_email` and reply send paths stash a `scheduled_emails` row with `status='agent_draft'` when `agent_email_confirm` is true, and browser routes expose pending drafts for approval or cancellation. Separate MCP draft tools create Odysseus compose documents for user review without sending.
+Mail that the agent sends waits for approval by default (`agent_email_confirm`): `send_email`, `reply_to_email` and a mail unsubscribe then write a row with `status='agent_draft'`, the tool says that nothing has been sent, and the browser routes list, approve or cancel it. The original of a reply is marked as answered when the reply is really sent. Separate MCP draft tools create Odysseus compose documents for user review without sending.
 
-MCP email remains a separate local/admin trust boundary. Public and non-admin users must not see or execute email MCP tools. It still needs route-helper parity audits for transport behavior and pending-draft result text, but global all-account behavior is no longer the current owner model.
+MCP email remains a separate local/admin trust boundary. Public and non-admin users must not see or execute email MCP tools. Global all-account behavior is no longer the current owner model.
 
 ## Contacts
 
@@ -229,7 +230,7 @@ Attachments, inline images and exported messages are handed over as files in the
 
 Contact lookup reads the newest 200 messages of the account's Sent, INBOX and Drafts folders, found by their role and not by their name, and reads addresses with the address parser, so a comma in a name does not split it. Every word asked for has to be in the name or the address. The agent's `resolve_contact` asks the interface in-process and says so when the email history could not be searched.
 
-Rows are saved under the owner and id of the account row, never under a "default" key; such old rows are deleted at startup and rebuild themselves. A change updates the saved rows and ends the recent lists itself. Whoever saves a sent copy or sends mail still tells the server (`note_saved_copy`, `forget_lists`). A list that was being fetched meanwhile is neither kept nor saved over the newer state. Conversations, unread counts and the check of reply reminders read saved rows through the interface. AI tags stay outside the server: a tag filter passes the Message-IDs to list, and the server pages them. Changes made elsewhere, such as in another mail client, appear at the next list that asks the provider.
+Rows are saved under the owner and id of the account row, never under a "default" key; such old rows are deleted at startup and rebuild themselves. A change updates the saved rows and ends the recent lists itself. A list that was being fetched meanwhile is neither kept nor saved over the newer state. Conversations, unread counts and the check of reply reminders read saved rows through the interface. AI tags stay outside the server: a tag filter passes the Message-IDs to list, and the server pages them. Changes made elsewhere, such as in another mail client, appear at the next list that asks the provider.
 
 MCP email binds owner and active session in request-local contexts and resets them on exit. Lists and searches over all accounts ask them at the same time, each within its own connection limit. MCP sent-time ISO ranges normalize missing zones to UTC and use an inclusive start/exclusive end; browser date-only received-time filters include the end date. Cached/fixture paths do not uniformly apply every date filter. Search pills combine terms; saved rows and the limit of six search terms do not guarantee complete provider search.
 
@@ -244,9 +245,20 @@ Flags, moves, archiving and deleting are in `src/mail/server/changes.py`, for on
 
 The web routes answer `success: false` with `outcome_unknown: true` for one message. Bulk deletion lists unknown messages in `unknown_uids` and also in `failed_uids`, so that a page keeps showing them. `success` is true when at least one message was deleted. The agent is told that the change is not confirmed and to check before repeating it.
 
-Draft replacement appends the new mailbox draft before removing the old one. Sent draft cleanup follows successful Sent append; SMTP, IMAP and local database state are not one transaction. Scheduled send claims prevent concurrent claim winners, not exactly-once SMTP across a crash after send and before checkpoint.
+Sending has one implementation, in `src/mail/server/outbox.py` and `sending.py`, for the compose window, scheduled mail, the agent, API tokens, away replies, urgency alerts, unsubscribe mail, reminders, task results and the command line:
 
-Composer sends first save a recovery mailbox draft, then use `wait_for_delivery` and preserve exact draft UID/folder for delivery cleanup. Failures/cancellation retain recoverable draft state. AI reply application checks generation/document/body snapshots and intervening manual input before overwriting. Confirmation-first MCP pending drafts are a distinct workflow. Reply-by-Message-ID resolves owner/account/UID context rather than trusting a global id; recursive fallback work is bounded and gathered on cancellation. Reply generation disables thinking, uses bounded initial output and one larger retry; this does not guarantee provider delivery.
+- A message is written to `scheduled_emails` before it is delivered. Its state is `agent_draft` (waits for approval), `pending`, `sending`, `sent`, `failed` (certainly not delivered), `unknown` (may have been), `not_sent` (failed, and the caller was told) or `cancelled`. Whoever delivers a row claims it first (`claimed_at`), so two pollers or processes never both send it.
+- A `failed` or `unknown` message is never sent again by itself. Send again is a user action that agents and tasks do not have. A row left in `sending` for longer than ten SMTP timeouts belongs to a process that ended, and becomes `unknown`.
+- The connection breaking after the server has the whole message gives `unknown`. An away reply or a reminder with that outcome counts as sent and is not repeated.
+- A send key (`send_key` on `/send` and `/schedule`, at most 200 characters, per user) makes a request safe to repeat: the same key answers with what became of the first message and sends nothing. The compose window makes one per message and keeps it until the server has answered.
+- The outcome is saved before the steps that follow: the copy in Sent, `\Answered` on the original, and removing the draft. If Theseus ends between them, the next poller pass finishes them, looking for the Message-ID in Sent first so that there is one copy. They never change the outcome. The row's text and attachments are cleared afterwards, and its result stays for the send key.
+- All messages are built in one place, with the account's display name, a Message-ID under the sender's domain, and recipients read by the address parser. An address without `@` is refused next to complete ones, naming it, and accepted when none has one, for local mail servers. When the server refuses some recipients and takes the others, the answer names them (`refused`, `warning`).
+- Approval is decided in the interface from the caller and `agent_email_confirm`. Only an app user or the command line may approve; a request with the agent's internal credential counts as the agent, whatever address it uses. The agent's `app_api` tool refuses the addresses that send or approve, and `manage_settings` refuses this setting.
+- Before delivery, and between its steps, the row's owner is checked against renames and removals.
+
+Draft replacement appends the new mailbox draft before removing the old one.
+
+Composer sends first save a recovery mailbox draft, then use `wait_for_delivery` and a send key and preserve exact draft UID/folder for delivery cleanup. Failures/cancellation retain recoverable draft state. AI reply application checks generation/document/body snapshots and intervening manual input before overwriting. Confirmation-first MCP pending drafts are a distinct workflow. Reply-by-Message-ID resolves owner/account/UID context rather than trusting a global id; recursive fallback work is bounded and gathered on cancellation. Reply generation disables thinking, uses bounded initial output and one larger retry; this does not guarantee provider delivery.
 
 Unsubscribe scanning inspects at most the newest 500 candidates and deduplicates senders; bulk operations are bounded and can partially fail. A sent mailto attempt can move its source to Trash, while pending confirmation leaves it untouched; successful send-attempt bookkeeping is not confirmation that a remote subscription ended. Blocked-sender JSON is owner-keyed but not transactionally coupled to mailbox changes. Bulk attachment ZIP is capped at 250 messages in batches of twenty, skips failed messages, uses safe names and assembles in memory.
 

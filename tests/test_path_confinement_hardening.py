@@ -12,8 +12,8 @@ import pytest
 from fastapi import HTTPException
 
 from routes import emoji_routes, workspace_routes
-from routes.email import email_helpers
 from routes.mcp import mcp_routes
+from src import mail_attachment_paths
 from src.agent_tools import filesystem_tools
 from src.clean_agent_preview import missing_workspace_artifacts
 from src.path_confinement import PathEscape, confine
@@ -49,14 +49,14 @@ def test_compose_upload_confinement_blocks_traversal_and_symlinks(tmp_path, monk
     symlink_file = uploads / "abc123_link.pdf"
     symlink_file.symlink_to(outside)
 
-    monkeypatch.setattr(email_helpers, "COMPOSE_UPLOADS_DIR", uploads)
+    monkeypatch.setattr(mail_attachment_paths, "compose_uploads_dir", lambda: uploads)
 
-    assert email_helpers._confine_compose_upload_path("abc123_report.pdf") == valid.resolve()
-    assert email_helpers._confine_compose_upload_path("..") is None
-    assert email_helpers._confine_compose_upload_path(".") is None
-    assert email_helpers._confine_compose_upload_path("") is None
-    assert email_helpers._confine_compose_upload_path("abc123_link.pdf") is None
-    assert email_helpers._confine_compose_upload_path("abc123\x00.pdf") is None
+    assert mail_attachment_paths.compose_upload_path("abc123_report.pdf") == valid.resolve()
+    assert mail_attachment_paths.compose_upload_path("..") is None
+    assert mail_attachment_paths.compose_upload_path(".") is None
+    assert mail_attachment_paths.compose_upload_path("") is None
+    assert mail_attachment_paths.compose_upload_path("abc123_link.pdf") is None
+    assert mail_attachment_paths.compose_upload_path("abc123\x00.pdf") is None
 
 
 @pytest.mark.asyncio

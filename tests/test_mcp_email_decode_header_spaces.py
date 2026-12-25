@@ -18,6 +18,7 @@ pytest.importorskip("mcp")
 
 import mcp_servers.email_server as es
 from core.database import Base, EmailAccount
+from tests.helpers.mail_accounts import set_approval
 
 
 @pytest.fixture(autouse=True)
@@ -41,7 +42,7 @@ def _init_accounts_db(path, rows=None):
                 id=id_, owner=owner, name=name, is_default=bool(is_default), enabled=True,
                 imap_host="imap.example.com", imap_port=993, imap_user=imap_user, imap_password="",
                 imap_starttls=True, smtp_host="smtp.example.com", smtp_port=465, smtp_security="ssl",
-                smtp_user=smtp_user, smtp_password="", from_address=from_address,
+                smtp_user=smtp_user, smtp_password="secret", from_address=from_address,
                 created_at=datetime.fromisoformat(created),
             ))
     engine.dispose()
@@ -179,7 +180,7 @@ async def test_mcp_email_owner_cannot_use_other_owner_account_for_list_read_send
     _init_accounts_db(db_path)
     _use_accounts_db(monkeypatch, db_path)
     monkeypatch.setattr(constants, "SCHEDULED_EMAILS_DB", str(scheduled_path))
-    monkeypatch.setattr(es, "_read_agent_email_confirm_setting", lambda: True)
+    set_approval(monkeypatch, True)
 
     calls = [
         ("list_emails", {"account": "Bob Mail"}),
@@ -215,7 +216,7 @@ async def test_mcp_send_email_stages_with_visible_owner_account_id(tmp_path, mon
     _init_accounts_db(app_db_path)
     _use_accounts_db(monkeypatch, app_db_path)
     monkeypatch.setattr(constants, "SCHEDULED_EMAILS_DB", str(scheduled_path))
-    monkeypatch.setattr(es, "_read_agent_email_confirm_setting", lambda: True)
+    set_approval(monkeypatch, True)
 
     out = await es.call_tool(
         "send_email",
@@ -244,9 +245,10 @@ async def test_mcp_send_email_without_owned_mailbox_refuses_to_stage(tmp_path, m
     import src.constants as constants
 
     db_path = tmp_path / "scheduled_emails.db"
-    _use_accounts_db(monkeypatch, tmp_path / "missing-app.db")
+    _init_accounts_db(tmp_path / "app.db")
+    _use_accounts_db(monkeypatch, tmp_path / "app.db")
     monkeypatch.setattr(constants, "SCHEDULED_EMAILS_DB", str(db_path))
-    monkeypatch.setattr(es, "_read_agent_email_confirm_setting", lambda: True)
+    set_approval(monkeypatch, True)
 
     out = await es.call_tool(
         "send_email",
@@ -254,11 +256,11 @@ async def test_mcp_send_email_without_owned_mailbox_refuses_to_stage(tmp_path, m
             "to": "recipient@example.com",
             "subject": "Review",
             "body": "Please review.",
-            "_odysseus_owner": "alice",
+            "_odysseus_owner": "carol",
         },
     )
 
-    assert "No email account is configured for the authenticated owner" in out[0].text
+    assert "No SMTP-capable email account configured" in out[0].text
     assert not db_path.exists()
 
 

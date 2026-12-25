@@ -11,6 +11,7 @@ pytest.importorskip("mcp")
 
 import mcp_servers.email_server as es
 import src.email_imap as email_imap
+from src.mail.server import connections
 from src.url_safety import OutboundAddressBlocked
 from tests.helpers.fake_imap_server import FakeImapServer, mcp_account_config
 
@@ -73,13 +74,12 @@ def test_smtp_uses_the_policy_socket_with_the_owner_rule(monkeypatch, security):
 
     monkeypatch.setattr(email_imap, "PolicySMTP", Recorder)
     monkeypatch.setattr(email_imap, "PolicySMTP_SSL", Recorder)
-    monkeypatch.setattr(es, "_smtp_ready", lambda cfg: True)
     cfg = {
         "smtp_host": "10.0.0.5", "smtp_port": 25, "smtp_security": security,
         "smtp_user": "", "smtp_password": "", "owner": "bob",
     }
     monkeypatch.setattr(email_imap, "mail_private_blocked", lambda owner: owner == "bob")
 
-    es._smtp_connect(cfg=cfg)
+    connections.open_smtp(cfg)
 
     assert seen == {"block_private": True, "host": "10.0.0.5"}

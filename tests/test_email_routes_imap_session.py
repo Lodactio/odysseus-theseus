@@ -10,14 +10,16 @@ import asyncio
 import io
 import threading
 import zipfile
+from types import SimpleNamespace
 from email.message import EmailMessage
 
 import pytest
 
 from routes.email import email_routes as er
 from src.email_imap import ImapSession
-from tests.helpers.fake_imap_server import FakeImapServer, session_factory, simple_message
-from tests.helpers.mail_accounts import account_row, finish_refreshes, install
+from tests.helpers.fake_imap_server import FakeImapServer, simple_message
+from tests.helpers.mail_accounts import account_row, finish_refreshes, install, queue_row
+from tests.helpers.smtp_server import SmtpServer
 
 
 @pytest.fixture
@@ -29,8 +31,20 @@ def server():
 
 
 @pytest.fixture
-def routes(monkeypatch, tmp_path, server):
-    install(monkeypatch, tmp_path, account_row(server))
+def smtp():
+    server = SmtpServer()
+    yield server
+    server.close()
+
+
+@pytest.fixture
+def database(monkeypatch, tmp_path, server, smtp):
+    return install(monkeypatch, tmp_path, account_row(server, from_address="alice@example.com", **smtp.account),
+                   account_row(server, id="acct-bob", owner="bob", **smtp.account))
+
+
+@pytest.fixture
+def routes(monkeypatch, tmp_path, database):
     monkeypatch.setattr("src.constants.MAIL_ATTACHMENTS_DIR", str(tmp_path / "attachments"))
     router = er.setup_email_routes()
     endpoints = {getattr(r, "name", ""): r.endpoint for r in router.routes}
@@ -228,6 +242,9 @@ def test_bulk_eml_export_fetches_the_original_bytes(routes, server):
     server.add_message("INBOX", simple_message("other"), uid=32)
 
     class _Request:
+        headers = {}
+        state = SimpleNamespace()
+
         async def json(self):
             return {"messages": [{"uid": "31"}, {"uid": "32"}]}
 
@@ -372,54 +389,26 @@ def test_sender_filter_applies_to_tagged_mail(routes, server):
 
 @pytest.fixture
 def send(routes, monkeypatch):
-    """Send through /send with a stubbed SMTP connection; returns the
-    ``block_private`` each connection was opened with."""
-    opened = []
-
-    class _SMTP:
-        def __init__(self, host, port, *, block_private, **_kwargs):
-            opened.append(block_private)
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *_exc):
-            return False
-
-        def login(self, *_args):
-            pass
-
-        def sendmail(self, *_args):
-            pass
-
-    monkeypatch.setattr("src.email_imap.PolicySMTP", _SMTP)
     monkeypatch.setattr(er, "_assert_owns_account", lambda *_args: None)
-    monkeypatch.setattr(er, "_record_sent_recipients", lambda *_args: None)
-    monkeypatch.setattr(er, "_get_email_config", lambda account_id=None, owner="": {
-        "account_id": "acct", "owner": owner, "from_address": "alice@example.com",
-        "smtp_host": "192.168.1.10", "smtp_port": 25, "smtp_security": "none",
-        "smtp_user": "alice", "smtp_password": "pw",
-    })
 
-    def _send(owner="alice", subject="Fresh"):
+    def _send(owner="alice", subject="Fresh", account_id="acct"):
         req = er.SendEmailRequest(to="bob@example.com", subject=subject, body="Hi",
-                                  account_id="acct", wait_for_delivery=True)
-        return routes("send_email", req, None, owner=owner)
+                                  account_id=account_id, wait_for_delivery=True)
+        return routes("send_email", req, owner=owner)
 
-    _send.opened = opened
     return _send
 
 
-def test_send_applies_the_private_address_rule_to_the_signed_in_user(send, monkeypatch):
+def test_send_applies_the_private_address_rule_to_the_signed_in_user(send, monkeypatch, smtp):
     import src.tool_security as tool_security
 
     for name in ("EMAIL_BLOCK_PRIVATE_IPS", "EMAIL_ALLOW_PRIVATE_IPS"):
         monkeypatch.delenv(name, raising=False)
-    monkeypatch.setattr(tool_security, "owner_is_admin_or_single_user", lambda owner: owner == "admin")
+    monkeypatch.setattr(tool_security, "owner_is_admin_or_single_user", lambda owner: owner == "alice")
 
-    assert send(owner="admin")["success"] is True
-    assert send(owner="bob")["success"] is True  # the stub records, it does not refuse
-    assert send.opened == [False, True]
+    assert send(owner="alice")["success"] is True
+    assert "private" in send(owner="bob", account_id="acct-bob")["error"]
+    assert len(smtp.messages) == 1
 
 
 @pytest.mark.parametrize("account_id", ["acct", None])
@@ -507,7 +496,7 @@ def test_sending_a_draft_keeps_other_drafts_marked_deleted(routes, server, send)
     req = er.SendEmailRequest(to="bob@example.com", subject="s", body="b", account_id="acct",
                               wait_for_delivery=True, draft_uid="9", draft_folder="Drafts")
 
-    assert routes("send_email", req, None, owner="alice")["success"] is True
+    assert routes("send_email", req, owner="alice")["success"] is True
     assert server.uids("Drafts") == [8]
 
 
@@ -521,25 +510,23 @@ def test_resaving_a_draft_keeps_other_drafts_marked_deleted(routes, server, send
     assert server.uids("Drafts") == [8, 10]
 
 
+def test_an_unexpected_draft_error_does_not_show_its_text(routes, server, send, monkeypatch):
+    def broken(*_args, **_kwargs):
+        raise RuntimeError("/srv/private/path")
+
+    monkeypatch.setattr("src.mail.server.sending.save_draft", broken)
+    req = er.SendEmailRequest(to="bob@example.com", subject="s", body="b", account_id="acct")
+    assert routes("save_draft", req, owner="alice") == {"success": False, "error": "Mail operation failed"}
+
+
 @pytest.mark.parametrize("account_id", ["acct", None])
 @pytest.mark.parametrize("cached_only", [0, 1])
-def test_sent_list_shows_a_scheduled_message_once_delivered(
-    routes, server, send, monkeypatch, tmp_path, account_id, cached_only,
-):
-    import sqlite3
-
+def test_sent_list_shows_a_scheduled_message_once_delivered(routes, server, database, account_id, cached_only):
     from routes.email import email_pollers
 
-    monkeypatch.setattr(email_pollers, "SCHEDULED_DB", tmp_path / "scheduled.db")
-    monkeypatch.setattr(email_pollers, "_get_email_config", er._get_email_config)
-    monkeypatch.setattr(email_pollers, "_imap_session", session_factory(server))
     server.add_message("Sent", simple_message("Earlier"), uid=1)
     assert [e["subject"] for e in _list(routes, folder="Sent", account_id=account_id)["emails"]] == ["Earlier"]
-    with sqlite3.connect(tmp_path / "scheduled.db") as db:
-        db.execute(
-            "INSERT INTO scheduled_emails (id, to_addr, subject, body, send_at, created_at, status, owner, account_id) "
-            "VALUES ('s1', 'bob@example.com', 'Later', 'Hi', '2026-01-01T00:00:00', '2026-01-01T00:00:00', "
-            "'pending', 'alice', ?)", (account_id,))
+    queue_row(database, "s1", subject="Later", account_id=account_id)
 
     assert email_pollers._scheduled_poll_once()["sent"] == ["s1"]
 

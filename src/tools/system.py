@@ -808,6 +808,14 @@ _APP_API_BLOCKLIST_METHOD_PATH = (
     ("POST",   "/api/mcp/oauth"),
     ("GET",    "/api/mcp/oauth"),  # the callback GET runs the same code exchange
     ("GET",    "/api/email/accounts"),  # owner-filtered in tool context; use list_email_accounts MCP tool
+    # Whether the agent may send mail is decided for the named tools, and only a
+    # person approves a held message or sends one again.
+    ("POST",   "/api/email/send"),
+    ("POST",   "/api/email/schedule"),
+    ("POST",   "/api/email/scheduled"),
+    ("POST",   "/api/email/pending"),
+    ("POST",   "/api/email/unsubscribe/execute"),
+    ("POST",   "/api/codex/emails/send"),
     ("POST",   "/api/cookbook/state"),   # whole-file overwrite — agent must use serve_preset/serve_model instead
     ("DELETE", "/api/cookbook/state"),
     # Host-control routes: package install, engine rebuild, and process
@@ -980,6 +988,8 @@ async def do_app_api(content: str, owner: Optional[str] = None) -> Dict:
             return {"error": "MCP server and tool policy cannot be changed from chat. Ask the user to change it in Settings > Integrations.", "exit_code": 1}
         if "/api/email/accounts" in path_lower:
             return {"error": "Don't use /api/email/accounts via app_api - it is owner-filtered in tool context and may return empty. Use the `list_email_accounts` email tool, then pass `account` to list_emails/read_email.", "exit_code": 1}
+        if _matches_app_api_prefix(path_lower, "/api/email") or _matches_app_api_prefix(path_lower, "/api/codex/emails"):
+            return {"error": "Mail is not sent or approved via app_api. Use the `send_email`, `reply_to_email` or `unsubscribe_email` tool. The user approves a held message in the app.", "exit_code": 1}
         if "/api/cookbook/packages/install" in path_lower:
             return {"error": "Don't POST /api/cookbook/packages/install via app_api - package installation is host code execution. Use the dedicated Cookbook dependency UI/flow instead.", "exit_code": 1}
         if "/api/cookbook/rebuild-engine" in path_lower:

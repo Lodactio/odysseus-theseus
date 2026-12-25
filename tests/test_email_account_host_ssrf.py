@@ -332,8 +332,8 @@ async def test_runtime_imap_connect_blocks_preexisting_db_row(monkeypatch):
 
 
 def test_runtime_send_smtp_message_blocks_metadata_host(monkeypatch):
-    """_send_smtp_message fails closed on cloud metadata destination."""
-    import routes.email_helpers as email_helpers
+    """open_smtp fails closed on cloud metadata destination."""
+    from src.mail.server import connections
     _set_admin(monkeypatch, True)
     cfg = {
         "smtp_host": "169.254.169.254",
@@ -341,7 +341,7 @@ def test_runtime_send_smtp_message_blocks_metadata_host(monkeypatch):
         "owner": "admin",
     }
     with pytest.raises(OutboundAddressBlocked) as exc_info:
-        email_helpers._send_smtp_message(cfg, "from@example.com", ["to@example.com"], b"data")
+        connections.open_smtp(cfg)
     assert "link-local" in str(exc_info.value)
 
 
@@ -358,7 +358,7 @@ def test_ipv6_loopback_allowed_for_admin_blocked_for_non_admin():
 
 
 def test_email_block_private_ips_env_overrides_admin(monkeypatch):
-    import routes.email_helpers as email_helpers
+    from src.mail.server import connections
     _set_admin(monkeypatch, True)
     monkeypatch.setenv("EMAIL_BLOCK_PRIVATE_IPS", "true")
     cfg = {
@@ -367,7 +367,7 @@ def test_email_block_private_ips_env_overrides_admin(monkeypatch):
         "owner": "admin",
     }
     with pytest.raises(OutboundAddressBlocked) as exc_info:
-        email_helpers._send_smtp_message(cfg, "from@example.com", ["to@example.com"], b"data")
+        connections.open_smtp(cfg)
     assert "private/shared/loopback" in str(exc_info.value)
 
 

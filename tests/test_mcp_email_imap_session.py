@@ -49,16 +49,6 @@ def test_search_uids_returns_uid_strings(mailbox):
     assert es._search_uids("INBOX", "UNSEEN") == [str(unread)]
 
 
-def test_detect_sent_folder_prefers_the_special_use_flag(mailbox):
-    mailbox.add_folder("Sent")
-    mailbox.add_folder("Gesendete Objekte", flags=("\\Sent",))
-    conn = es._imap_connect()
-    try:
-        assert es._detect_sent_folder(conn) == "Gesendete Objekte"
-    finally:
-        conn.logout()
-
-
 def test_wrong_password_is_an_error(mailbox, monkeypatch):
     monkeypatch.setattr(es, "_load_config", lambda account=None: mcp_account_config(mailbox, imap_password="nope"))
     with pytest.raises(Exception, match="AUTHENTICATIONFAILED"):

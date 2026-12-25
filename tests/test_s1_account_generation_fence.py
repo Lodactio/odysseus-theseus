@@ -207,15 +207,16 @@ def test_scheduled_mail_checks_generation_after_resolving_delivery_config(tmp_pa
     import sqlite3
     import subprocess
     import sys
-    from unittest.mock import Mock
 
     from routes.email import email_helpers, email_pollers
     from tests.helpers.account_lifecycle import install_account_lifecycle
+    from tests.helpers.smtp_server import SmtpServer
 
     lifecycle = install_account_lifecycle(tmp_path, monkeypatch)
     queue = str(tmp_path / "scheduled.db")
     monkeypatch.setattr(email_helpers, "SCHEDULED_DB", queue)
     monkeypatch.setattr(email_pollers, "SCHEDULED_DB", queue)
+    monkeypatch.setattr("src.constants.SCHEDULED_EMAILS_DB", queue)
     email_helpers._init_scheduled_db()
     with sqlite3.connect(queue) as db:
         db.execute(
@@ -239,13 +240,14 @@ assert manager.create_user("alice", "replacement-password-2")
 """, lifecycle.manager.auth_path, str(lifecycle.engine.url)],
             check=True, capture_output=True, timeout=10,
         )
-        return {"from_address": "fixture@example.test"}
+        return {"from_address": "fixture@example.test", **smtp.account}
 
-    smtp = Mock()
-    monkeypatch.setattr(email_pollers, "_get_email_config", config_after_account_change)
-    monkeypatch.setattr(email_pollers, "_send_smtp_message", smtp)
+    smtp = SmtpServer()
+    monkeypatch.setenv("EMAIL_ALLOW_PRIVATE_IPS", "true")
+    monkeypatch.setattr("src.mail.server.accounts.send_config_for", config_after_account_change)
     result = email_pollers._scheduled_poll_once()
-    smtp.assert_not_called()
+    smtp.close()
+    assert not smtp.messages and not smtp.logins
     assert not result["sent"]
     assert result["failed"][0]["id"] == "queued"
     assert "owner changed" in result["failed"][0]["error"]

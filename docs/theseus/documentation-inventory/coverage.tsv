@@ -2011,7 +2011,6 @@ tests/cli/test_gallery_cli_tag_filters.py	excluded_source	Product, test, fronten
 tests/cli/test_logs_cli_resolve_nonstring.py	excluded_source	Product, test, frontend, or tooling source
 tests/cli/test_mail_cli_date_order.py	excluded_source	Product, test, frontend, or tooling source
 tests/cli/test_mail_cli_read_empty_fetch.py	excluded_source	Product, test, frontend, or tooling source
-tests/cli/test_mail_cli_recipients.py	excluded_source	Product, test, frontend, or tooling source
 tests/cli/test_mcp_cli_env_serialize.py	excluded_source	Product, test, frontend, or tooling source
 tests/cli/test_mcp_cli_json.py	excluded_source	Product, test, frontend, or tooling source
 tests/cli/test_notes_cli_items.py	excluded_source	Product, test, frontend, or tooling source

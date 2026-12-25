@@ -1,109 +1,88 @@
-"""Regression: two concurrent callers of `_scheduled_poll_once` (the
-in-process 30s poller and the `odysseus-mail poll-scheduled` CLI, which the
-project's own docstrings warn can race on the same SQLite when
-ODYSSEUS_INPROCESS_POLLERS is left enabled alongside an external cron/systemd
-driver) must not both send the same scheduled email.
+"""The poller in Theseus and ``odysseus-mail poll-scheduled`` may run at the same
+time on the same database. A message that both find due is sent by one of them."""
 
-The old code selected pending rows, then only updated their status to 'sent'
-*after* the SMTP send completed - two overlapping calls can both SELECT the
-same 'pending' row before either UPDATEs it, so both send it. The fix adds
-an atomic claim step (`UPDATE ... SET status='sending' WHERE status='pending'`)
-before any work happens; only the caller whose UPDATE actually changes a row
-proceeds, the other sees rowcount == 0 and skips it.
-
-This test drives two real threads through the real `_scheduled_poll_once`
-against a shared SQLite file, synchronized with a barrier so both reach the
-SELECT at (as close to) the same moment as possible, and asserts the send
-callback fired exactly once.
-"""
 import sqlite3
+import subprocess
+import sys
+import textwrap
 import threading
 import time
 
-from tests.helpers.fake_imap_server import FakeImapServer, session_factory
+import pytest
+
+from routes.email import email_pollers
+from tests.helpers.fake_imap_server import FakeImapServer
+from tests.helpers.mail_accounts import account_row, install, queue_row
+from tests.helpers.smtp_server import SmtpServer
 
 
-def test_concurrent_pollers_do_not_double_send(tmp_path, monkeypatch, request):
-    import routes.email_helpers as email_helpers
-    import routes.email_pollers as email_pollers
+@pytest.fixture
+def servers():
+    imap, smtp = FakeImapServer(), SmtpServer()
+    imap.add_folder("Sent", flags=("\\Sent",))
+    yield imap, smtp
+    imap.close()
+    smtp.close()
 
-    db_path = tmp_path / "scheduled_emails.db"
-    monkeypatch.setattr(email_helpers, "SCHEDULED_DB", db_path)
-    monkeypatch.setattr(email_pollers, "SCHEDULED_DB", db_path)
-    email_helpers._init_scheduled_db()
 
-    conn = sqlite3.connect(db_path)
-    conn.execute(
-        """
-        INSERT INTO scheduled_emails
-        (id, to_addr, subject, body, attachments, send_at, created_at, status, account_id, owner)
-        VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)
-        """,
-        (
-            "sched-race-1",
-            "recipient@example.com",
-            "Subject",
-            "Body",
-            "[]",
-            "2000-01-01T00:00:00",
-            "1999-12-31T00:00:00",
-            "acct-alice",
-            "alice",
-        ),
-    )
-    conn.commit()
-    conn.close()
+def _status(database, entry_id):
+    with sqlite3.connect(database) as db:
+        return db.execute("SELECT status FROM scheduled_emails WHERE id=?", (entry_id,)).fetchone()[0]
 
-    send_calls = []
-    send_lock = threading.Lock()
-    barrier = threading.Barrier(2)
 
-    def fake_get_email_config(account_id=None, owner=""):
-        return {
-            "from_address": "alice@example.com",
-            "smtp_host": "smtp.example.com",
-            "smtp_user": "alice@example.com",
-            "smtp_password": "secret",
-        }
+def test_concurrent_pollers_do_not_double_send(tmp_path, monkeypatch, servers):
+    imap, smtp = servers
+    database = install(monkeypatch, tmp_path, account_row(imap, **smtp.account))
+    queue_row(database, "s1")
+    smtp.gate = threading.Event()  # keep the first one busy while the second looks
+    barrier, results = threading.Barrier(2), []
 
-    def fake_send_smtp_message(*args, **kwargs):
-        # Widen the window between the claim and the actual send so a
-        # buggy (unclaimed) second poller has every opportunity to also
-        # get past its SELECT and attempt to send.
-        time.sleep(0.05)
-        with send_lock:
-            send_calls.append(threading.get_ident())
-
-    imap_server = FakeImapServer()
-    request.addfinalizer(imap_server.close)
-    imap_server.add_folder("Sent", flags=("\\Sent",))
-
-    monkeypatch.setattr(email_pollers, "_get_email_config", fake_get_email_config)
-    monkeypatch.setattr(email_pollers, "_send_smtp_message", fake_send_smtp_message)
-    monkeypatch.setattr(email_pollers, "_imap_session", session_factory(imap_server))
-    monkeypatch.setattr(email_pollers, "_cleanup_compose_uploads", lambda attachments: None)
-
-    results = []
-
-    def _run():
+    def poll():
         barrier.wait()
         results.append(email_pollers._scheduled_poll_once())
 
-    threads = [threading.Thread(target=_run) for _ in range(2)]
-    for t in threads:
-        t.start()
-    for t in threads:
-        t.join(timeout=5)
+    threads = [threading.Thread(target=poll) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    assert smtp.receiving.wait(10)
+    while threading.active_count() and not results:  # the loser has nothing to wait for
+        time.sleep(0.01)
+    smtp.gate.set()
+    for thread in threads:
+        thread.join(10)
 
-    assert len(send_calls) == 1, (
-        f"expected exactly one send for the racing pollers, got {len(send_calls)}: "
-        "the second poller must lose the atomic claim and skip the row"
-    )
+    assert sorted(result["sent"] for result in results) == [[], ["s1"]]
+    assert len(smtp.messages) == 1
+    assert _status(database, "s1") == "sent"
+    assert len(imap.uids("Sent")) == 1
 
-    conn = sqlite3.connect(db_path)
-    status = conn.execute(
-        "SELECT status FROM scheduled_emails WHERE id=?", ("sched-race-1",)
-    ).fetchone()[0]
-    conn.close()
-    assert status == "sent"
-    assert len(imap_server.uids("Sent")) == 1, "one Sent copy for one delivery"
+
+def test_two_processes_do_not_double_send(tmp_path, monkeypatch, servers):
+    _imap, smtp = servers
+    row = account_row(**smtp.account)
+    database = install(monkeypatch, tmp_path, row)
+    for number in range(8):
+        queue_row(database, f"s{number}")
+    program = textwrap.dedent(f"""
+        import sys
+        from src import constants
+        constants.SCHEDULED_EMAILS_DB = {str(database)!r}
+        from src.mail import interface
+        from src.mail.server import accounts
+        accounts.enabled_rows = lambda: [{row!r}]
+        print("ready", flush=True)
+        sys.stdin.readline()
+        print(len(interface.deliver_due().sent))
+    """)
+    pollers = [subprocess.Popen([sys.executable, "-c", program], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                text=True) for _ in range(2)]
+    for poller in pollers:
+        assert poller.stdout.readline() == "ready\n"
+    for poller in pollers:
+        poller.stdin.write("\n")
+        poller.stdin.flush()
+    sent = [int(poller.communicate(timeout=60)[0]) for poller in pollers]
+
+    assert sum(sent) == 8
+    assert len(smtp.messages) == 8
+    assert {_status(database, f"s{number}") for number in range(8)} == {"sent"}

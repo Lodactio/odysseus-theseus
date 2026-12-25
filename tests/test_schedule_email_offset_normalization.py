@@ -13,6 +13,8 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
+from tests.helpers.mail_accounts import account_row, install
+
 
 def _route_endpoint(router, path: str, method: str):
     method = method.upper()
@@ -24,13 +26,9 @@ def _route_endpoint(router, path: str, method: str):
 
 @pytest.fixture
 def schedule(tmp_path, monkeypatch):
-    import routes.email_helpers as email_helpers
     import routes.email_routes as email_routes
 
-    db_path = tmp_path / "scheduled_emails.db"
-    monkeypatch.setattr(email_helpers, "SCHEDULED_DB", db_path)
-    monkeypatch.setattr(email_routes, "SCHEDULED_DB", db_path)
-    email_helpers._init_scheduled_db()
+    db_path = install(monkeypatch, tmp_path, account_row(smtp_host="smtp.example.com", smtp_user="alice", smtp_password="pw"))
     router = email_routes.setup_email_routes()
     endpoint = _route_endpoint(router, "/api/email/schedule", "POST")
 

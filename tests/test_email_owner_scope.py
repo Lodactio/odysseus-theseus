@@ -4,8 +4,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from tests.helpers.fake_imap_server import FakeImapServer, session_factory
-from tests.helpers.mail_accounts import account_row, install
+from tests.helpers.fake_imap_server import FakeImapServer
+from tests.helpers.mail_accounts import account_row, install, queue_row
+from tests.helpers.smtp_server import SmtpServer
 
 
 def _route_endpoint(router, path: str, method: str):
@@ -420,13 +421,10 @@ async def test_sender_signature_clear_cache_keeps_other_owner_rows(tmp_path, mon
 
 @pytest.mark.asyncio
 async def test_scheduled_email_routes_are_owner_scoped(tmp_path, monkeypatch):
-    import routes.email_helpers as email_helpers
     import routes.email_routes as email_routes
 
-    db_path = tmp_path / "scheduled_emails.db"
-    monkeypatch.setattr(email_helpers, "SCHEDULED_DB", db_path)
-    monkeypatch.setattr(email_routes, "SCHEDULED_DB", db_path)
-    email_helpers._init_scheduled_db()
+    smtp = {"smtp_host": "smtp.example.com", "smtp_user": "user", "smtp_password": "pw"}
+    install(monkeypatch, tmp_path, account_row(**smtp), account_row(id="acct-bob", owner="bob", **smtp))
 
     router = email_routes.setup_email_routes()
     schedule_email = _route_endpoint(router, "/api/email/schedule", "POST")
@@ -469,6 +467,7 @@ async def test_pending_agent_draft_routes_do_not_expose_ownerless_rows(tmp_path,
     db_path = tmp_path / "scheduled_emails.db"
     monkeypatch.setattr(email_helpers, "SCHEDULED_DB", db_path)
     monkeypatch.setattr(email_routes, "SCHEDULED_DB", db_path)
+    monkeypatch.setattr("src.constants.SCHEDULED_EMAILS_DB", str(db_path))
     email_helpers._init_scheduled_db()
 
     conn = sqlite3.connect(db_path)
@@ -517,6 +516,7 @@ async def test_pending_agent_draft_routes_block_cross_owner_actions(tmp_path, mo
     db_path = tmp_path / "scheduled_emails.db"
     monkeypatch.setattr(email_helpers, "SCHEDULED_DB", db_path)
     monkeypatch.setattr(email_routes, "SCHEDULED_DB", db_path)
+    monkeypatch.setattr("src.constants.SCHEDULED_EMAILS_DB", str(db_path))
     email_helpers._init_scheduled_db()
 
     conn = sqlite3.connect(db_path)
@@ -564,65 +564,24 @@ def imap_server():
         yield server
 
 
-def test_scheduled_poller_resolves_config_with_row_owner(tmp_path, monkeypatch, imap_server):
-    import routes.email_helpers as email_helpers
-    import routes.email_pollers as email_pollers
+def test_scheduled_poller_uses_the_account_of_the_rows_owner(tmp_path, monkeypatch, imap_server):
+    from routes.email import email_pollers
 
-    db_path = tmp_path / "scheduled_emails.db"
-    monkeypatch.setattr(email_helpers, "SCHEDULED_DB", db_path)
-    monkeypatch.setattr(email_pollers, "SCHEDULED_DB", db_path)
-    email_helpers._init_scheduled_db()
-
-    conn = sqlite3.connect(db_path)
-    conn.execute(
-        """
-        INSERT INTO scheduled_emails
-        (id, to_addr, subject, body, attachments, send_at, created_at, status, account_id, owner)
-        VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)
-        """,
-        (
-            "sched-1",
-            "recipient@example.com",
-            "Subject",
-            "Body",
-            "[]",
-            "2000-01-01T00:00:00",
-            "1999-12-31T00:00:00",
-            "acct-alice",
-            "alice",
-        ),
-    )
-    conn.commit()
-    conn.close()
-
-    calls = []
-
-    def fake_get_email_config(account_id=None, owner=""):
-        calls.append(("config", account_id, owner))
-        return {
-            "from_address": "alice@example.com",
-            "smtp_host": "smtp.example.com",
-            "smtp_user": "alice@example.com",
-            "smtp_password": "secret",
-        }
-
+    smtp = SmtpServer()
+    db_path = install(
+        monkeypatch, tmp_path,
+        account_row(imap_server, id="acct-bob", owner="bob", from_address="bob@example.com", **smtp.account),
+        account_row(imap_server, id="acct-alice", from_address="alice@example.com", **smtp.account))
     imap_server.add_folder("Sent Items", flags=("\\Sent",))
-    open_session = session_factory(imap_server)
+    queue_row(db_path, "sched-1", account_id="acct-alice")
+    queue_row(db_path, "sched-2", account_id="acct-bob")  # alice may not use this one
+    try:
+        result = email_pollers._scheduled_poll_once()
+    finally:
+        smtp.close()
 
-    def fake_imap_session(account_id=None, owner=""):
-        calls.append(("imap", account_id, owner))
-        return open_session()
-
-    monkeypatch.setattr(email_pollers, "_get_email_config", fake_get_email_config)
-    monkeypatch.setattr(email_pollers, "_send_smtp_message", lambda *args, **kwargs: calls.append(("send", args[1], args[2])))
-    monkeypatch.setattr(email_pollers, "_imap_session", fake_imap_session)
-    monkeypatch.setattr(email_pollers, "_cleanup_compose_uploads", lambda attachments: calls.append(("cleanup", attachments)))
-
-    result = email_pollers._scheduled_poll_once()
-
-    assert result == {"sent": ["sched-1"], "failed": [], "unknown": []}
-    assert ("config", "acct-alice", "alice") in calls
-    assert ("imap", "acct-alice", "alice") in calls
+    assert result["sent"] == ["sched-1"] and [item["id"] for item in result["failed"]] == ["sched-2"]
+    assert [message.sender for message in smtp.messages] == ["alice@example.com"]
     # The delivered copy is filed in the account's \\Sent folder, marked read.
     [sent_uid] = imap_server.uids("Sent Items")
     assert imap_server.flags("Sent Items", sent_uid) == {"\\Seen"}

@@ -262,17 +262,10 @@ def test_unsubscribe_scan_status_sits_before_clean_action() -> None:
 
 
 def test_unsubscribe_success_removes_messages_before_the_next_scan() -> None:
+    """The server's half is in tests/test_mail_senders.py."""
     frontend = email_library_source()
-    backend = (ROOT / "routes/email/email_routes.py").read_text(encoding="utf-8")
-    mcp = (ROOT / "mcp_servers/email_server.py").read_text(encoding="utf-8")
     assert "async function _deleteAfterUnsubscribe" in frontend
     assert "action: 'delete'" in frontend[frontend.index("async function _deleteAfterUnsubscribe"):]
-    execute = backend[backend.index('@router.post("/unsubscribe/execute")'):]
-    assert 'deleted = bool(mail.delete_now(app_caller(owner), refs, folder, account_id).done)' in execute
-    assert '"deleted": deleted' in execute
-    unsubscribe = mcp[mcp.index("def _unsubscribe_email"):mcp.index("\ndef ", mcp.index("def _unsubscribe_email"))]
-    assert "_mail.delete_now(" in unsubscribe
-    assert '"deleted": deleted' in unsubscribe
 
 
 def test_agent_email_mutations_reconcile_bulk_single_and_mailto_results() -> None:

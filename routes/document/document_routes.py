@@ -18,7 +18,6 @@ from src.document_versions import append_document_version
 from src.llm_timeouts import quick_llm_timeout
 from src.provider_wait import provider_wait
 from src.auth_helpers import get_current_user, _auth_disabled
-from src.constants import MAIL_ATTACHMENTS_DIR
 from src.session_search import _escape_like
 from src.upload_handler import reserve_upload_references
 
@@ -1993,11 +1992,8 @@ def setup_document_routes(session_manager, upload_handler=None) -> APIRouter:
         )
         from src.pdf_forms import fill_fields, stamp_signatures, stamp_annotations
         from core.database import Signature
-        # COMPOSE_UPLOADS_DIR lives in email_routes — re-derive here so we
-        # don't import from a routes file (cycle-prone). Same env override
-        # as email_routes (ODYSSEUS_MAIL_ATTACHMENTS_DIR).
-        from pathlib import Path as _Path
-        _COMPOSE_DIR = _Path(MAIL_ATTACHMENTS_DIR) / "_compose"
+        from src.mail_attachment_paths import compose_uploads_dir
+        _COMPOSE_DIR = compose_uploads_dir()
         _COMPOSE_DIR.mkdir(parents=True, exist_ok=True)
 
         user = get_current_user(request)

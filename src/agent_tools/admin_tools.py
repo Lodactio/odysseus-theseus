@@ -687,6 +687,10 @@ async def do_manage_settings(content: str, owner: Optional[str] = None) -> Dict:
                 return {"error": f"Unknown setting '{raw}'. Use action='list' to see available settings.", "exit_code": 1}
             if _is_secret(key):
                 return {"response": f"'{key}' is a credential/secret. For security I can't set it from chat. Open Settings and set it there.", "exit_code": 0}
+            if key == "agent_email_confirm":
+                # Whoever can turn the approval off can send without it.
+                return {"error": "Only the user can change whether the agent's mail needs approval, in "
+                                 "Settings > Email > Mail processing.", "exit_code": 1}
             # Structured settings (dicts/lists like keybinds or vision fallbacks)
             # have no safe scalar coercion; _coerce would pass a bare string
             # straight through and clobber the structure. Refuse them here; they're

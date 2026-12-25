@@ -654,6 +654,46 @@ describe('Document Editor Email Workflows', () => {
       assert.equal(docs.get(docId)._composeAtts.length, 1);
     });
 
+    it('uses the same send key until the server has answered', async () => {
+      const sent = [];
+      let drafts = 0;
+      let answer = () => { throw new TypeError('connection reset'); };
+      globalThis.fetch = async (url, options) => {
+        if (url.includes('/api/email/send')) {
+          sent.push(JSON.parse(options.body));
+          return answer();
+        }
+        if (url.includes('/api/email/draft')) drafts += 1;
+        return { ok: true, status: 200, json: async () => ({ success: true, draft_uid: String(drafts), draft_folder: 'Drafts' }) };
+      };
+      const docId = 'doc-send-key';
+      registerDocument({ id: docId, language: 'email', content: 'draft' });
+      const body = elementsById.get('doc-editor-textarea');
+      const send = () => { setActiveDocId(docId); return _sendEmail(); };
+      elementsById.get('doc-email-to').value = 'recipient@example.com';
+      body.value = 'First text';
+
+      await send();
+      assert.ok(errorLog.some(e => e.includes('it is not sent twice')));
+      await send();
+      assert.equal(sent.length, 2);
+      assert.match(sent[0].send_key, /^[0-9a-f]{32}$/);
+      assert.equal(sent[1].send_key, sent[0].send_key);
+      assert.equal(sent[1].draft_uid, sent[0].draft_uid);
+      assert.equal(drafts, 1);
+
+      body.value = 'Another text';
+      answer = () => ({ ok: true, status: 200, json: async () => ({ success: false, error: 'refused' }) });
+      await send();
+      assert.notEqual(sent[2].send_key, sent[1].send_key);
+
+      // The user was told what happened, so this is a decision to try again.
+      answer = () => ({ ok: true, status: 200, json: async () => ({ success: true, refused: ['x@y'], warning: 'x@y was refused' }) });
+      await send();
+      assert.notEqual(sent[3].send_key, sent[2].send_key);
+      assert.ok(errorLog.includes('x@y was refused'));
+    });
+
     it('cleans up sent document, invokes view commands, and transitions state on success', async () => {
       const docId = 'doc-send-ok';
       const doc = { id: docId, language: 'email', content: 'draft' };

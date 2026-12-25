@@ -2310,7 +2310,6 @@ async def action_ping_notes(owner: str, **kwargs) -> Tuple[str, bool]:
         _settings = load_settings()
         channel = _settings.get("reminder_channel", "browser")
         external_channel = channel in ("email", "ntfy", "webhook")
-        delivery_key = f"{channel}_sent" if external_channel else "browser_sent"
 
         # Per-owner state file so cache-pruning doesn't cross-delete other
         # users' entries (review C4). Legacy path kept as fallback so a
@@ -2440,7 +2439,7 @@ async def action_ping_notes(owner: str, **kwargs) -> Tuple[str, bool]:
                 from core.notes_markdown import effective_content, reminder_body
                 body = reminder_body(effective_content(n.content, n.items, getattr(n, "image_url", None))) or title
                 try:
-                    from src.reminders.delivery import dispatch_reminder
+                    from src.reminders.delivery import delivered_on_channel, dispatch_reminder
                     result = await dispatch_reminder(
                         title=title, note_body=body, note_id=n.id,
                         owner=n.owner or owner or "",
@@ -2448,7 +2447,7 @@ async def action_ping_notes(owner: str, **kwargs) -> Tuple[str, bool]:
                     )
                     if result.get("skipped"):
                         continue
-                    if result.get(delivery_key):
+                    if delivered_on_channel(result, channel):
                         sent.append(title)
                         _advance(n, zone)
                     else:
@@ -3245,19 +3244,13 @@ async def action_check_email_urgency(owner: str, **kwargs) -> Tuple[str, bool]:
                 if key not in notified_uids
             ]
             if new_urgent:
+                from src.reminders.delivery import delivered_on_channel
                 try:
                     dispatch_result = await _dispatch_urgency_reminder(
                         deliverable_urgent
                     )
                     channel = (settings.get("reminder_channel") or "browser").strip().lower()
-                    delivered = bool(dispatch_result.get("browser_sent"))
-                    if channel == "email":
-                        delivered = bool(dispatch_result.get("email_sent"))
-                    elif channel == "ntfy":
-                        delivered = bool(dispatch_result.get("ntfy_sent"))
-                    elif channel == "webhook":
-                        delivered = bool(dispatch_result.get("webhook_sent"))
-                    if delivered:
+                    if delivered_on_channel(dispatch_result, channel):
                         newly_notified.update(new_urgent)
                         notified_uids.update(new_urgent)
                     else:

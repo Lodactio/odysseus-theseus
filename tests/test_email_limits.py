@@ -81,7 +81,7 @@ def test_unsubscribe_limits_are_equal_in_the_web_app_the_agent_and_its_mail_serv
 def test_web_app_and_agent_share_the_connection_timeouts(no_timeout_env, monkeypatch):
     assert email_limits.imap_timeout_seconds() == 30
     assert email_limits.agent_imap_timeout_seconds() == 30
-    assert email_limits.agent_smtp_timeout_seconds() == email_helpers._SMTP_TIMEOUT_SECONDS == 30
+    assert email_limits.agent_smtp_timeout_seconds() == email_limits.SMTP_TIMEOUT_SECONDS == 30
     monkeypatch.setenv("ODYSSEUS_IMAP_TIMEOUT_SECONDS", "75")
     assert email_limits.imap_timeout_seconds() == 75
     assert email_limits.agent_imap_timeout_seconds() == 75

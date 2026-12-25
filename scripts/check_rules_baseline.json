@@ -26,16 +26,13 @@
       "static/js/emailLibrary/unsubscribe.js": 1
     },
     "mail_direct_access": {
-      "mcp_servers/email_server.py": 5,
+      "mcp_servers/email_server.py": 3,
       "routes/email/email_helpers.py": 3,
-      "routes/email/email_pollers.py": 6,
-      "routes/email/email_routes.py": 11,
+      "routes/email/email_pollers.py": 2,
+      "routes/email/email_routes.py": 6,
       "scripts/demo_email/seed_demo_emails.py": 1,
-      "scripts/odysseus-mail": 1,
       "src/builtin_actions.py": 5,
-      "src/reminders/delivery.py": 1,
-      "src/service_health.py": 1,
-      "src/task_scheduler.py": 1
+      "src/service_health.py": 1
     },
     "route_privilege": {
       "app.py": 5,
@@ -84,7 +81,7 @@
     "test_source_read": {
       "tests/helpers/notes_source.py": 1,
       "tests/helpers/stylesheets.py": 1,
-      "tests/test_action_menu_order.py": 17,
+      "tests/test_action_menu_order.py": 15,
       "tests/test_active_document_mutation_guard.py": 1,
       "tests/test_active_document_visibility_contract.py": 7,
       "tests/test_active_email_reply_guard.py": 1,

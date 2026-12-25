@@ -147,18 +147,12 @@ def known_owners(db) -> set:
     return owners
 
 
-def _delivered_on_channel(result: dict, channel: str) -> bool:
-    if channel in ("email", "ntfy", "webhook"):
-        return bool(result.get(f"{channel}_sent"))
-    return bool(result.get("browser_sent"))
-
-
 async def scan_providers(owner: str, *, now: Optional[datetime] = None,
                          settings: Optional[dict] = None) -> List[str]:
     """Deliver every provider occurrence due for `owner` now; their titles."""
     from core.database import SessionLocal
     from src.reminders import receipts
-    from src.reminders.delivery import dispatch_reminder
+    from src.reminders.delivery import delivered_on_channel, dispatch_reminder
     if settings is None:
         from src.settings import load_settings
         settings = load_settings()
@@ -199,7 +193,7 @@ async def scan_providers(owner: str, *, now: Optional[datetime] = None,
                 except Exception:
                     logger.warning("reminder %s: delivery raised", occ.dedupe_key, exc_info=True)
                     result = {}
-                if result.get("skipped") or _delivered_on_channel(result, channel):
+                if result.get("skipped") or delivered_on_channel(result, channel):
                     receipts.confirm(db, receipt, channel)
                     try:
                         provider.delivered(db, occ, now)

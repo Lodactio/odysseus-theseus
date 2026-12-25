@@ -41,7 +41,6 @@ import json
 import logging
 import os
 import sys
-from datetime import datetime
 from pathlib import Path
 
 # Anchor the path so the script works when invoked from anywhere.
@@ -65,14 +64,12 @@ quiet_logs()
 # Defer the heavy imports until after path setup so a friendlier error
 # message can be printed if the venv isn't activated.
 try:
-    from routes.email_helpers import _get_email_config
     from routes.email_pollers import (
         _scheduled_poll_once, _run_auto_summarize_once,
     )
     from src.mail import interface as mail
     from src.execution.errors import ExecutionError
-    from src.mail.contract import ListRequest, MessageRef, command_line_caller
-    from src.email_mime import envelope_recipients
+    from src.mail.contract import BAD_RECIPIENT, ListRequest, MessageRef, OutgoingMessage, command_line_caller
     # Re-apply: some submodules call basicConfig during their own
     # import, which raises root level back to INFO. Quench again.
     quiet_logs()
@@ -97,24 +94,6 @@ def emit(obj, args) -> None:
 def fail(msg: str, code: int = 1) -> "None":
     sys.stderr.write(f"error: {msg}\n")
     sys.exit(code)
-
-
-def _split_recipients(value: str) -> list[str]:
-    if not isinstance(value, str):
-        return []
-    try:
-        return envelope_recipients(value)
-    except ValueError as exc:
-        fail(str(exc))
-
-
-def _recipient_list(to: str, cc: str = "", bcc: str = "") -> list[str]:
-    recipients = _split_recipients(to)
-    recipients.extend(_split_recipients(cc))
-    recipients.extend(_split_recipients(bcc))
-    if not recipients:
-        fail("at least one recipient is required")
-    return recipients
 
 
 # ─── list ────────────────────────────────────────────────────────────
@@ -235,52 +214,31 @@ def cmd_poll_summary(args) -> None:
 
 def cmd_send(args) -> None:
     """Send a message via SMTP. Body is read from stdin."""
-    import smtplib
-    import ssl
-    from email.mime.text import MIMEText
-    from email.mime.multipart import MIMEMultipart
-
     body = sys.stdin.read()
     if not body and not args.allow_empty:
         fail("body is empty (pipe content into stdin, or pass --allow-empty)")
-
-    cfg = _get_email_config(args.account, owner=args.owner or "")
-    if not (cfg.get("smtp_host") and cfg.get("smtp_user") and cfg.get("smtp_password")):
-        fail(
-            f"SMTP not configured for account {cfg.get('account_name', '<default>')!r}; "
-            f"check `odysseus-mail accounts` and the web settings"
-        )
-
-    outer = MIMEMultipart("alternative")
-    outer["From"] = cfg["from_address"]
-    outer["To"] = args.to
-    if args.cc:
-        outer["Cc"] = args.cc
-    outer["Subject"] = args.subject
-    outer["Date"] = datetime.utcnow().strftime("%a, %d %b %Y %H:%M:%S +0000")
-    outer.attach(MIMEText(body, "plain", "utf-8"))
-
-    recipients = _recipient_list(args.to, args.cc, args.bcc)
-
-    if args.dry_run:
-        emit({
-            "dry_run": True,
-            "from": cfg["from_address"],
-            "recipients": recipients,
-            "subject": args.subject,
-            "bytes": len(outer.as_bytes()),
-        }, args)
-        return
-
-    tls_context = ssl.create_default_context()
-    with smtplib.SMTP_SSL(
-        cfg["smtp_host"],
-        int(cfg["smtp_port"] or 465),
-        context=tls_context,
-    ) as smtp:
-        smtp.login(cfg["smtp_user"], cfg["smtp_password"])
-        smtp.sendmail(cfg["from_address"], recipients, outer.as_string())
-    emit({"ok": True, "from": cfg["from_address"], "recipients": recipients}, args)
+    caller = command_line_caller(args.owner or "")
+    message = OutgoingMessage(to=args.to, cc=args.cc or "", bcc=args.bcc or "", subject=args.subject, body=body,
+                              save_copy=False)
+    try:
+        if args.dry_run:
+            checked = mail.check_message(caller, message, args.account)
+            emit({
+                "dry_run": True,
+                "from": checked.from_address,
+                "recipients": list(checked.recipients),
+                "subject": args.subject,
+                "bytes": checked.size,
+            }, args)
+            return
+        result = asyncio.run(mail.send(caller, message, args.account))
+    except ExecutionError as exc:
+        fail(f"{exc.message}; check `odysseus-mail accounts` and the web settings"
+             if exc.detail != BAD_RECIPIENT else exc.message)
+    if not result.is_sent:
+        fail(result.error)
+    emit({"ok": True, "from": result.from_address, "recipients": list(result.recipients),
+          **({"refused": list(result.refused)} if result.refused else {})}, args)
 
 
 # ─── argparse wiring ─────────────────────────────────────────────────
