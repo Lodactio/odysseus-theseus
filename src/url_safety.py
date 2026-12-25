@@ -286,7 +286,11 @@ def connect_outbound_tcp(
             raise OutboundAddressBlocked(reason)
     last_error: Optional[OSError] = None
     for family, socktype, proto, _canon, sockaddr in infos:
-        sock = socket.socket(family, socktype, proto)
+        try:
+            sock = socket.socket(family, socktype, proto)
+        except OSError as exc:  # this machine has no IPv6
+            last_error = exc
+            continue
         try:
             if timeout is not socket._GLOBAL_DEFAULT_TIMEOUT:  # same contract as create_connection
                 sock.settimeout(timeout)
@@ -387,7 +391,11 @@ class SafeOutboundBackend(_SyncBackend):
         with _map_exceptions(exc_map):
             last_err: Optional[OSError] = None
             for family, socktype, proto, _canon, sockaddr in infos:
-                sock = socket.socket(family, socktype, proto)
+                try:
+                    sock = socket.socket(family, socktype, proto)
+                except OSError as exc:  # this machine has no IPv6
+                    last_err = exc
+                    continue
                 try:
                     if timeout is not None:
                         sock.settimeout(timeout)

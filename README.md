@@ -373,6 +373,8 @@ Everything below is merged on `dev`. Upstream features are unchanged unless list
 - All mail is built the same way: your display name is on scheduled mail, agent mail, reminders and alerts too. An incomplete address among complete ones is an error that names it. Recipients that the mail server refused are named, while the others get the message.
 - A message whose attachment is gone is not sent without it.
 - `odysseus-mail send` works with Google accounts and STARTTLS, and follows the private-address rule.
+- `scripts/odysseus-mail-check` checks one of your accounts against its real provider: it sends messages from the account to itself, moves them around, says what worked, and puts them in the Trash.
+- On a machine without IPv6, a server whose name also has an IPv6 address is reached at its IPv4 address. Before, the connection could fail at once.
 
 **Email: threaded conversation list**
 - The Email list shows one row per conversation: the newest message, its participants, a message count and an unread mark when any message is unread. Opening it shows the whole conversation in the reader, older messages collapsed (unread ones open) above the newest, and your replies from Sent included; each older message has its own Reply and Forward. Search options › View › Conversations switches back to the flat list (stored in the browser). Bulk select picks every loaded message of a conversation; Drafts and Scheduled stay flat.
