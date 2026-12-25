@@ -39,7 +39,8 @@ async def test_native_bash_owns_and_releases_its_child(native_boundary):
     assert result["output"] == "captured"
     assert result["exit_code"] == 0
     assert result["teardown"]["dead"] is True
-    assert result["containment"]["enforced"] == ["wall_clock"]
+    from src import port_guard
+    assert result["containment"]["enforced"] == (["app_port"] if port_guard.available() else []) + ["wall_clock"]
     assert result["containment"]["unenforced_required"] == ["filesystem", "process_tree"]
     assert result["containment"]["network"] == "inherit"
     assert containment.active_grants() == []

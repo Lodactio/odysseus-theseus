@@ -190,18 +190,24 @@ async def test_repeated_release_does_not_signal_reused_pid(workspace, monkeypatc
 
 
 async def test_default_namespace_preserves_loopback_sidecars(namespaces):
-    async def reply(reader, writer):
-        writer.write(b"sidecar\n")
-        await writer.drain()
-        writer.close()
-        await writer.wait_closed()
-    server = await asyncio.start_server(reply, "127.0.0.1", 0)
-    async with server:
-        port = server.sockets[0].getsockname()[1]
+    # Another process, as a sidecar is: this one's own port is refused
+    # (tests/test_port_guard.py).
+    server = await asyncio.create_subprocess_exec(
+        sys.executable, "-c",
+        "import socket\ns = socket.create_server(('127.0.0.1', 0))\n"
+        "print(s.getsockname()[1], flush=True)\nc, _ = s.accept()\nc.sendall(b'sidecar\\n')\nc.close()",
+        stdout=asyncio.subprocess.PIPE,
+    )
+    try:
+        port = int(await server.stdout.readline())
         result = await subprocess_tools.PythonTool().execute(
             f"import socket\ns=socket.create_connection(('127.0.0.1', {port}), timeout=2)\n"
             "print(s.recv(100).decode().strip())\ns.close()", {},
         )
+    finally:
+        if server.returncode is None:
+            server.kill()
+        await server.wait()
     assert result["output"] == "sidecar", result
     assert result["containment"]["network"] == "inherit"
     assert "network" not in result["containment"]["enforced"]

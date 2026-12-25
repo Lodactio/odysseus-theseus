@@ -367,6 +367,7 @@ Everything below is merged on `dev`. Upstream features are unchanged unless list
 - Pressing Send again after a lost connection does not send the message twice.
 - When approval is on for mail the agent sends (Settings > Email > Mail processing, on by default), a reply that waits is no longer called sent, and the original is marked as answered only once the reply went out. The agent cannot approve mail, reach the sending addresses in another way, or turn approval off.
 - Mail that waits for your approval is in the Scheduled folder of the Email window. Open a message to see the sending account, all recipients including Cc and Bcc, the attachments and the whole text, then approve or discard it. The window says that it was approved or discarded only when the server confirms it.
+- The agent's shell cannot go around that approval on the server. Its commands run in a sandbox without the app's files and passwords, and on Linux 6.7 and later they and the agent's browser cannot connect to Theseus itself. Before, with login turned off, a command could send mail or leave the sandbox that way. Your own `odysseus-mail`, cron and systemd use is unchanged. Commands on a connected terminal's computer (`host_shell`) are not covered.
 - The same approval covers mail from scheduled tasks. A result that a task sends by mail, to you or to somebody else, waits in the Scheduled folder until you approve it, also for tasks that you made earlier. The task's notification and activity say so. Reminders, urgency alerts and away replies still go out at once, and the agent can no longer change the address that reminders are mailed to.
 - All mail is built the same way: your display name is on scheduled mail, agent mail, reminders and alerts too. An incomplete address among complete ones is an error that names it. Recipients that the mail server refused are named, while the others get the message.
 - A message whose attachment is gone is not sent without it.
@@ -432,6 +433,7 @@ Everything below is merged on `dev`. Upstream features are unchanged unless list
 - The fallback context window for models that report none is 32,768 tokens instead of 128,000. Raise "Context window when unknown" in Settings if your unreported models are larger.
 - Short calls and agent runs get more output room than before.
 - The agent can no longer read `.pem`, `.key` (including Keynote files) or `.npmrc` files inside projects.
+- The agent can only launch known model servers through Cookbook, on any server. To let it start your own script, save the command as a preset. Launches you make or schedule yourself are unchanged.
 - `api_call` and `app_api` count as admin calls, so after untrusted content they ask for approval on every call, including reads.
 - Note tag filters ignore ASCII case on SQLite, so `label=Work` also matches `work`.
 - A built-in scheduled task that you delete comes back at the next restart rather than on the next page load.
