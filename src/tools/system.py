@@ -358,6 +358,26 @@ def _admin_task_action_denied(owner: Optional[str], task_type: Optional[str], ac
     return None
 
 
+def _agent_scheduled_serve_denied(task_type: Optional[str], action_name: Optional[str], config: Any) -> Optional[Dict]:
+    """A model launch the agent schedules follows the same rule as serve_model.
+
+    A schedule that names a saved preset has no command of its own to check.
+    """
+    if task_type != "action" or action_name != "cookbook_serve":
+        return None
+    from fastapi import HTTPException
+    from routes.cookbook_helpers import validate_agent_serve_cmd
+    try:
+        parsed = json.loads(config or "{}")
+        if isinstance(parsed, dict) and str(parsed.get("cmd") or "").strip():
+            validate_agent_serve_cmd(str(parsed["cmd"]))
+    except (TypeError, ValueError):
+        return {"error": "A cookbook_serve task needs a JSON object as its prompt", "exit_code": 1}
+    except HTTPException as refused:
+        return {"error": f"cookbook_serve: {refused.detail}", "exit_code": 1}
+    return None
+
+
 async def do_manage_tasks(content: str, owner: Optional[str] = None) -> Dict:
     """Handle manage_tasks tool calls: CRUD on scheduled tasks."""
     import uuid as _uuid
@@ -501,7 +521,8 @@ async def do_manage_tasks(content: str, owner: Optional[str] = None) -> Dict:
                 return {"error": "Prompt is required for llm/research tasks", "exit_code": 1}
             if task_type == "action" and not args.get("action_name"):
                 return {"error": "action_name is required for action tasks", "exit_code": 1}
-            denied = _admin_task_action_denied(owner, task_type, args.get("action_name"))
+            denied = (_admin_task_action_denied(owner, task_type, args.get("action_name"))
+                      or _agent_scheduled_serve_denied(task_type, args.get("action_name"), args.get("prompt")))
             if denied:
                 return denied
 
@@ -572,6 +593,9 @@ async def do_manage_tasks(content: str, owner: Optional[str] = None) -> Dict:
             next_task_type = args["task_type"] if args.get("task_type") is not None else task.task_type
             next_action = args["action_name"] if args.get("action_name") is not None else task.action
             denied = _admin_task_action_denied(owner, next_task_type, next_action)
+            if not denied and any(args.get(field) is not None for field in ("prompt", "task_type", "action_name")):
+                next_prompt = args["prompt"] if args.get("prompt") is not None else task.prompt
+                denied = _agent_scheduled_serve_denied(next_task_type, next_action, next_prompt)
             if denied:
                 return denied
 

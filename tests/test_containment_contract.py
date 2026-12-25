@@ -206,10 +206,10 @@ def test_unavailable_best_effort_dimension_is_reported_not_refused(monkeypatch, 
     )
     grant = containment.acquire(spec, owner="session-1")
     assert grant.contained is True
-    assert grant.degraded == (containment.MEMORY, containment.NETWORK)
+    assert grant.degraded == (containment.APP_PORT, containment.MEMORY, containment.NETWORK)
     # And it is reported as fact in the model-visible block, never as permission.
     block = grant.to_dict()
-    assert block["degraded"] == ["memory", "network"]
+    assert block["degraded"] == ["app_port", "memory", "network"]
     assert block["contained"] is True
     assert "env" not in block
 
@@ -300,7 +300,7 @@ def test_the_boundary_does_not_depend_on_the_command(monkeypatch, workspace, com
     spec = containment.agent_spec(workspace, {}, 5)
     grant = containment.acquire(spec, owner="session-1")
     assert grant.mechanism == "fake"
-    assert grant.enforced == frozenset(containment.DEFAULT_REQUIRED)
+    assert grant.enforced == containment.DEFAULT_REQUIRED | {containment.APP_PORT}
     assert "command" not in grant.to_dict()
 
 

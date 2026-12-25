@@ -26,6 +26,7 @@ from src.agent_runtime.resources import (
     BrowserPageResource, BrowserSessionObservation, BrowserSessionResource,
     NativeBackendResource, ResourceIdentityError,
 )
+from src import port_guard
 from src.process_lifecycle import ProcessIdentity, observe
 from src.constants import BROWSER_RESOURCES_DIR
 
@@ -150,7 +151,9 @@ async def run_client(argv, *, env, cwd):
         spawn = None
         try:
             spawn = asyncio.create_task(asyncio.create_subprocess_exec(*argv, stdout=out, stderr=err,
-                stdin=asyncio.subprocess.DEVNULL, env=env, cwd=cwd, start_new_session=True))
+                stdin=asyncio.subprocess.DEVNULL, env=env, cwd=cwd, start_new_session=True,
+                # The browser this starts inherits the block on Theseus' own port.
+                preexec_fn=port_guard.child_hook(port_guard.app_ports()) if port_guard.available() else None))
             process = await asyncio.shield(spawn)
             await asyncio.wait_for(process.wait(), CLIENT_DEADLINE_S)
             if process.returncode != 0:

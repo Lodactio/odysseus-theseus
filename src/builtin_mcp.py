@@ -16,6 +16,7 @@ import subprocess
 import sys
 
 from core.platform_compat import IS_WINDOWS, operator_proxy_env, sanitized_subprocess_env, which_tool
+from src import port_guard
 from src.runtime_paths import get_app_root
 from src.flag_values import FALSY_VALUES_WITHOUT_OFF, TRUTHY_VALUES_WITHOUT_ON
 
@@ -316,11 +317,14 @@ async def register_builtin_servers(mcp_manager):
                         "XDG_CACHE_HOME": cache_home,
                         "PLAYWRIGHT_BROWSERS_PATH": os.path.join(cache_home, "browsers"),
                     }
+                # The browser can click and run scripts, so it must not reach
+                # Theseus' own port, where it could pass for the user.
+                command, args = port_guard.guarded_command(npx_path, args)
                 ok = await mcp_manager.connect_server(
                     server_id=server_id,
                     name=cfg["name"],
                     transport="stdio",
-                    command=npx_path,
+                    command=command,
                     args=args,
                     env=env,
                 )
