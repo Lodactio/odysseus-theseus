@@ -256,7 +256,7 @@ Listed for completeness. Setting one of these on a real install is either a no-o
 
 | Variable | Default | Read in | What it does |
 |---|---|---|---|
-| `ODYSSEUS_EMAIL_FIXTURE` | *unset* | `src/mail/server/stand_in.py` (+3 more) | Exactly `1`, plus a fixture file on disk, gives the users in that file its messages instead of their real mail, in the app and for the agent. |
+| `ODYSSEUS_EMAIL_FIXTURE` | *unset* | `src/mail/server/stand_in.py` (+2 more) | Exactly `1`, plus a fixture file on disk, gives the users in that file its messages instead of their real mail, in the app and for the agent. |
 
 ### Testing, capture and development tooling
 
