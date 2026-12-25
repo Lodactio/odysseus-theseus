@@ -387,7 +387,7 @@ def guard_launch_workspace(root):
     from src import browser_identity
     from src.agent_runtime.resources import _control_plane_path, _control_plane_snapshot
     control = (Path(bg_jobs._STORE), Path(bg_jobs._JOBS_DIR), containment._store_path(), _LAUNCH_DIR,
-               Path(constants.BROWSER_RESOURCES_DIR),
+               Path(constants.BROWSER_RESOURCES_DIR), Path(constants.WORKERS_DIR),
                browser_identity.STATE_ROOT,
                Path(constants.APP_DB), Path(constants.AUTH_FILE), Path(constants.SETTINGS_FILE))
     base = Path(root.path)

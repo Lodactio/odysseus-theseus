@@ -18,6 +18,7 @@ const UNIT_LABELS = Object.freeze({
   days: ['day', 'days'],
   tokens: ['token', 'tokens'],
   characters: ['character', 'characters'],
+  megabytes: ['MB', 'MB'],
 });
 
 function field(spec) {
@@ -316,6 +317,43 @@ export const SERVER_SETTING_GROUPS = Object.freeze({
       key: 'job_history_retention_days', label: 'Keep records for', unit: 'days',
       min: 0, max: 36500, default: 90, zeroMeans: 'Forever',
       help: 'Progress and token counts of finished research. Reports are kept until you delete them.',
+    }),
+  ]),
+  'worker-processes': Object.freeze([
+    field({
+      key: 'local_image_tool_timeout_seconds', label: 'Time limit for a local image tool', unit: 'seconds',
+      min: 0, max: 86400, default: 600, zeroMeans: 'No limit',
+      help: 'An image tool that runs on this computer in a separate process is stopped after this long. Used by Sharpen so far. Waiting for its turn does not count.',
+    }),
+    field({
+      key: 'compute_worker_processes', label: 'Pieces of work at the same time',
+      min: 1, max: 64, default: 1,
+      help: 'How many separate processes may do heavy work at once. More finish sooner on a computer with free processor cores, and use more memory.',
+    }),
+    field({
+      key: 'compute_queue_max', label: 'Pieces of work that may wait',
+      min: 0, max: 10000, default: 16, zeroMeans: 'None',
+      help: 'When this many are waiting, a new one is refused at once with a message instead of waiting too.',
+    }),
+    field({
+      key: 'compute_queue_max_mb', label: 'Size of waiting work', unit: 'megabytes',
+      min: 0, max: 1048576, default: 1024, zeroMeans: 'No limit',
+      help: 'Most disk space the files of waiting and running work may take together. A single piece of work is accepted at any size.',
+    }),
+    field({
+      key: 'compute_worker_idle_seconds', label: 'Keep an idle process for', unit: 'seconds',
+      min: 0, max: 86400, default: 60, zeroMeans: 'End it after each piece of work',
+      help: 'A process without work ends after this long and gives its memory back. The next piece of work then waits for a new one to start.',
+    }),
+    field({
+      key: 'worker_start_timeout_seconds', label: 'Time a process may take to start', unit: 'seconds',
+      min: 1, max: 3600, default: 60,
+      help: 'A process that is not ready after this long is ended, and the work fails with a message.',
+    }),
+    field({
+      key: 'worker_stop_grace_seconds', label: 'Time a process may take to stop', unit: 'seconds',
+      min: 0, max: 600, default: 5, zeroMeans: 'End it at once',
+      help: 'A process that was asked to stop, by you, by a time limit or by a restart, is ended by force after this long.',
     }),
   ]),
   'notes-documents': Object.freeze([

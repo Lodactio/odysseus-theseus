@@ -1,12 +1,14 @@
 import asyncio
 import base64
 import io
+import json
 
 import pytest
-from fastapi import HTTPException
-from PIL import Image
+from fastapi import HTTPException, Request
+from PIL import Image, ImageFilter
 
 import routes.gallery_routes as gallery
+from src import worker_supervisor
 
 ROUTES = ['sharpen', 'remove-bg', 'denoise', 'upscale-local', 'enhance-face']
 
@@ -20,11 +22,15 @@ def call(name, monkeypatch, body):
     monkeypatch.setattr(gallery, '_local_image_models_enabled', lambda: True)
     monkeypatch.setattr(gallery, '_remote_image_ops_base', lambda: '')
 
-    class Request:
-        async def json(self):
-            return body
+    worker_supervisor.compute.open()  # another test may have shut the app down
+    messages = [{'type': 'http.request', 'body': json.dumps(body).encode(), 'more_body': False}]
 
-    return asyncio.run(route(name).endpoint(Request()))
+    async def receive():
+        if messages:
+            return messages.pop()
+        await asyncio.Event().wait()  # the browser stays connected
+
+    return asyncio.run(route(name).endpoint(Request({'type': 'http'}, receive)))
 
 
 @pytest.mark.parametrize('name', ROUTES)
@@ -44,3 +50,15 @@ def test_sharpen_still_accepts_a_valid_image(monkeypatch):
     Image.new('RGB', (4, 4), 'red').save(output, format='PNG')
     result = call('sharpen', monkeypatch, {'image': base64.b64encode(output.getvalue()).decode()})
     assert Image.open(io.BytesIO(base64.b64decode(result['image']))).size == (4, 4)
+
+
+def test_a_sharpened_picture_is_unchanged_by_the_move_to_a_worker(monkeypatch):
+    source = Image.effect_noise((200, 150), 60).convert('RGB')
+    output = io.BytesIO()
+    source.save(output, format='PNG')
+    result = call('sharpen', monkeypatch, {
+        'image': 'data:image/png;base64,' + base64.b64encode(output.getvalue()).decode(), 'amount': 80})
+    sharpened = Image.open(io.BytesIO(base64.b64decode(result['image'])))
+    # What the route did itself before.
+    before = source.filter(ImageFilter.UnsharpMask(radius=2, percent=160, threshold=3))
+    assert (sharpened.mode, sharpened.tobytes()) == (before.mode, before.tobytes())

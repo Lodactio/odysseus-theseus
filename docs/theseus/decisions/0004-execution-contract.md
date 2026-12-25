@@ -1,10 +1,10 @@
 # 0004: Execution contract: tasks, jobs, attempts and workers
 
-- **Status:** Accepted for implementation, 2026-12-24, for steps 1 to 3 of the order of work below. Steps 4 to 8 follow this design but each needs its own go-ahead. Steps 1 and 3 are built: deep research runs on the job store.
+- **Status:** Accepted for implementation, 2026-12-24, for steps 1 to 3 of the order of work below. Steps 4 to 8 follow this design but each needs its own go-ahead. Steps 1 and 3 are built: deep research runs on the job store. The first part of step 4 is built: the supervisor, with image sharpening as its first user (approved 2026-12-25).
 - **Decided by:** the owner approved the proposal with clarifications: tasks separate from harness sessions, logical boundaries before process boundaries, scheduling of all shared resources, and claim numbers, scoped permissions and defined repeats as conditions for recovery.
 - **Sources:** an investigation of `dev` at `375b798e` on 2026-12-24, which ran two copies of the app, killed and restarted it, and measured threads, processes and SQLite. Related research: [#65](https://github.com/Lodactio/odysseus-theseus/issues/65) and [#66](https://github.com/Lodactio/odysseus-theseus/issues/66).
 - **Builds on:** [0001](0001-harness-contract.md) (harness sessions and close reasons), [0002](0002-transcript-and-handoff.md) (transcript and handoff).
-- **Code:** `src/execution/caller.py`, `src/execution/errors.py`, `src/execution/job.py`, `src/job_store.py`, `src/llm_usage.py`, `src/research_jobs.py`, and the `Execution*` tables in `core/database.py`; tests `tests/test_execution_contract.py`, `tests/test_job_store.py`, `tests/test_research_recovery.py`, `tests/test_research_restart_live.py`.
+- **Code:** `src/execution/caller.py`, `src/execution/errors.py`, `src/execution/job.py`, `src/job_store.py`, `src/llm_usage.py`, `src/research_jobs.py`, `src/execution/wire.py`, `src/execution/worker.py`, `src/worker_supervisor.py`, `src/compute_worker.py`, and the `Execution*` tables in `core/database.py`; tests `tests/test_execution_contract.py`, `tests/test_job_store.py`, `tests/test_research_recovery.py`, `tests/test_research_restart_live.py`, `tests/test_worker_supervisor.py`, `tests/test_image_worker_live.py`.
 
 ## Context
 
@@ -39,6 +39,11 @@ Theseus is meant to be an environment in which tasks, information, harnesses and
     - A job takes everything it needs at once. Bulk work gives way between small batches. Waiting work slowly moves up.
     - Only competition for a resource delays work, so ordinary requests never cancel jobs. This replaces the foreground rule in `src/interactive_gate.py`.
 11. **One supervisor** starts, watches, restarts and stops every worker process, over private pipes. A compute worker takes one job at a time. A service worker, such as mail, stays up and handles many calls. Stopping is a request, then a grace period from settings, then a kill.
+    - Messages are length-prefixed JSON with a size limit, checked on both sides. Both sides must have the same version. Files travel as names with a size and SHA-256, never in a message.
+    - Work states whether it can change anything. When its worker is lost, work that cannot is `unavailable` and may be asked for again. Work that can is `outcome_unknown`, and nobody repeats it without the user.
+    - `outcome_unknown` is not "did not happen". The effect may still take place after the caller was told, so the kind that made it must be able to find out later. An answer that arrives too late is not used, but its record says that it came.
+    - The queue is limited by number and by size, and refuses at once when full.
+    - The supervisor and its workers contain no approval code. Callers check permission at the operation first (decision 16).
 12. **Shared error names** are the ten in `src/execution/errors.py`. An area puts its own names in `detail`. An error name a reader does not know is read as `outcome_unknown`.
 13. **Boundary with context assembly.**
     - An attempt sends its task, job, caller, purpose, artifact references and target harness and model. Context assembly works out the token budget. A new target needs a new request.
@@ -61,7 +66,31 @@ Theseus is meant to be an environment in which tasks, information, harnesses and
     - A tool's description of itself is not an enforcement boundary.
     - Built for mail only ([PR #175](https://github.com/Lodactio/odysseus-theseus/pull/175)). Task permissions are [#174](https://github.com/Lodactio/odysseus-theseus/issues/174) and external tools [#177](https://github.com/Lodactio/odysseus-theseus/issues/177); both need their own go-ahead.
 
+## What a worker process does and does not give
+
+| Boundary | Given by | Status |
+| --- | --- | --- |
+| Whether this caller may do this | The check at the operation, in the app | Every caller, also for work done by a worker |
+| A crash, a hang or a leak stays in one process | The worker process | Built for sharpening |
+| Limits on memory, processor, disk and graphics card | Nothing | **Not provided.** A worker can use up the computer's memory. Step 6 schedules work, and a hard limit needs a container or an operating system limit |
+| Protection from code that is not trusted | Nothing | **Not provided.** A worker has the file and network access of the Theseus account. Its environment holds none of the app's secrets, but it could read them from disk |
+
+Taking a grant back stops the next read. It cannot take back what a worker has already received.
+
+What each thing outlives, as the owner put it on 2026-12-25. This is the aim of the design; only the job and worker rows are built:
+
+| Thing | Survives |
+| --- | --- |
+| Conversation | A change of agent or harness |
+| Task | The failure of one of its jobs |
+| Job | The failure of one of its attempts |
+| Attempt | Separate inference requests, where the harness supports it |
+| Worker | The end of one operation |
+| Information | All of the above |
+
 ## Order of work
+
+Step 4 is built in parts, in this order: the supervisor with sharpening; service workers and grants; the mail process (step 5); then the remaining local image tools. The owner chose this order on 2026-12-25. Each part needs its own go-ahead.
 
 | Step | What it does | Done when |
 | --- | --- | --- |
@@ -95,7 +124,9 @@ Finished jobs, their events and repeat keys are kept for `job_history_retention_
 
 ## Not verified
 
-There is no prototype of worker grants or the scheduler. The store was tested on SQLite with threads of one process and by killing and restarting the app, not with two app processes at once and not on PostgreSQL. Windows, Docker, GPU memory contention, local speech, crashes in native libraries and slow or network disks were not tested. Pipes and process stopping differ on Windows, so step 4 must be tested there.
+There is no prototype of worker grants or the scheduler. The store was tested on SQLite with threads of one process and by killing and restarting the app, not with two app processes at once and not on PostgreSQL. GPU memory contention, local speech, crashes in native libraries and slow or network disks were not tested.
+
+The supervisor is tested on Linux with Python 3.11 and the image's Python, and on Windows in CI, also as a packaged program built from `launcher.py` without the app. A real lack of memory was tried once in a container with 400 MB. macOS was not tested: there a worker ends when its pipe closes, and one that is stuck ends at the next start of Theseus. A program that the work starts in a session of its own survives if the worker crashes; no current operation starts one.
 
 ## Deferred
 

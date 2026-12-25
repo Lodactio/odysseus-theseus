@@ -152,3 +152,8 @@ Verified from `git log` and merged pull requests on `dev` through `d1c7f02b748ef
 - Step 8, the last that removes a second copy of the mail code: `mail_direct_access` in `scripts/check_rules.py` is at zero and strict, `mcp_servers/email_server.py` holds only tool descriptions and text, and the test mailbox stands in for a provider behind the interface.
 - An indirect route closed on the way: through `app_api` an agent could change mail accounts and write away replies, which are sent without approval. Only a person can now. Still open: an agent that has a shell on the machine can run `scripts/odysseus-mail send`, and it can set where reminders go by ntfy or webhook.
 - A real provider is still to be tried ([#178](https://github.com/Lodactio/odysseus-theseus/issues/178)).
+
+## 2026-12-25 — First worker process
+
+- First part of step 4 of [decision 0004](decisions/0004-execution-contract.md): a supervisor for worker processes, with image sharpening as its first user. This closes the last known freeze in `tests/test_slow_provider_responsiveness.py`. Checked by killing the worker, the app and the connection while a picture was sharpened: `tests/test_image_worker_live.py`.
+- Next, each with its own go-ahead: service workers and grants, then the mail process, then the other local image tools.
