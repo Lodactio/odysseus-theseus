@@ -145,7 +145,13 @@ Verified from `git log` and merged pull requests on `dev` through `d1c7f02b748ef
 ## 2026-12-25 — Mail from scheduled tasks waits for approval
 
 - [PR #175](https://github.com/Lodactio/odysseus-theseus/pull/175): results that a scheduled task sends by mail are held like the agent's mail. **Tasks that already existed changed too:** a task that mails its result, even only to its owner, no longer sends by itself. Reminders, urgency alerts and away replies do. [What was checked](validation/2026-12-25-task-mail-approval.md).
-- Open: [#174](https://github.com/Lodactio/odysseus-theseus/issues/174) (permission for one task), [#177](https://github.com/Lodactio/odysseus-theseus/issues/177) (external tools), [#178](https://github.com/Lodactio/odysseus-theseus/issues/178) (real provider).
+- Open: [#174](https://github.com/Lodactio/odysseus-theseus/issues/174) (permission for one task), [#178](https://github.com/Lodactio/odysseus-theseus/issues/178) (real provider).
+
+## 2026-12-25 — External tool actions wait for approval
+
+- [#177](https://github.com/Lodactio/odysseus-theseus/issues/177): a scheduled task can no longer hand its result to a tool on an external MCP server without a person. **Tasks that already existed changed too:** each run leaves its call in Tasks > Activity, unless the owner declared the tool or turned tool approval off. The agent always asks before it changes where reminders go, or adds a webhook, MCP server, model endpoint or API token.
+- Checked in the running app with a stand-in external server and model, before and after the change. No real external service was tried.
+- Open: [#174](https://github.com/Lodactio/odysseus-theseus/issues/174) (permission for one task).
 
 ## 2026-12-25 — All mail code behind one interface
 
