@@ -319,6 +319,7 @@ FUNCTION_TOOL_SCHEMAS = [
                 "type": "object",
                 "properties": {
                     "command": {"type": "string", "description": "The host-side shell command to execute"},
+                    "purpose": {"type": "string", "description": "One sentence for the user, who approves each call: why this is needed"},
                     "timeout": {"type": "integer", "description": "Optional timeout in seconds, capped by the bridge"}
                 },
                 "required": ["command"]
@@ -1332,6 +1333,7 @@ FUNCTION_TOOL_SCHEMAS = [
                     "cmd": {"type": "string", "description": "Full serve command (e.g. 'vllm serve <repo> --port 8000 --tp 2', 'python3 -m sglang.launch_server --model-path <repo> --port 30000', for MLX image models: 'python3 scripts/mlx_image_server.py --model <repo> --port 8100', or for non-MLX image models: 'python3 scripts/diffusion_server.py --model <repo> --port 8100')"},
                     "host": {"type": "string", "description": "Target server — friendly NAME from list_cookbook_servers (e.g. 'gpu-box', 'workstation') or raw user@host. Omit to use the cookbook's selected default."},
                     "local": {"type": "boolean", "description": "Force serve on THIS machine instead of the default remote server."},
+                    "purpose": {"type": "string", "description": "One sentence for the user, who approves each call: why this is needed"},
                 },
                 "required": ["repo_id", "cmd"]
             }

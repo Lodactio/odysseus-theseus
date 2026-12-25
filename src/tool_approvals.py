@@ -24,6 +24,7 @@ from src.tool_approval_scopes import (
     ToolApprovalScope,
     scope_for_decision,
 )
+from src.privileged_execution import client_machine, privileged_request
 from src.tool_capabilities import (
     ToolCapabilities,
     capabilities_for_action,
@@ -557,7 +558,10 @@ class ToolApprovalStore:
             owned_operation=owned_operation,
             process_operation=process_operation,
             browser_operation=browser_operation,
-            confirm_each_call=requires_each_call_approval(tool_name, content),
+            confirm_each_call=(
+                requires_each_call_approval(tool_name, content)
+                or privileged_request(tool_name, content, client_machine(client_runtime_context)) is not None
+            ),
         )
         with self._lock:
             self._purge_expired_locked(now)

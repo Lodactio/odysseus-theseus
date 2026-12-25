@@ -158,7 +158,7 @@ def test_cache_name_matches_versioned_precache_contract():
 
     match = re.fullmatch(r"odysseus-v(\d+)-([a-z0-9-]+)", cache_name)
     assert match, f"CACHE_NAME '{cache_name}' does not match schema odysseus-v<digits>-<slug>"
-    assert match.group(2) == "held-actions", f"Expected active slug 'held-actions', got '{match.group(2)}'"
+    assert match.group(2) == "outside-sandbox", f"Expected active slug 'outside-sandbox', got '{match.group(2)}'"
 
 
 def test_activation_removes_every_other_cache_version():
