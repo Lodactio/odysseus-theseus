@@ -86,11 +86,8 @@ def privileged_request(tool_name: Any, content: Any, client: ClientMachine | Non
             "everything your account on that computer may do",
         )
     if tool_name == "serve_model":
-        where = "the server that is selected in Cookbook when it starts"
-        if args.get("local"):
-            where = "the server that Theseus runs on"
-        if str(args.get("host") or "").strip():
-            where = _line(args["host"])
+        # Without a host it starts here or not at all (do_serve_model).
+        where = _line(args.get("host")) or "the server that Theseus runs on"
         return _request(
             "This starts a model server", where,
             "the home folder of the account it runs as", args.get("purpose"),
