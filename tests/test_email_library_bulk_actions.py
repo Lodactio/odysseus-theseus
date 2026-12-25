@@ -36,14 +36,14 @@ def test_email_bulk_read_unread_calls_provider_write_routes():
     assert "mark-read" in src
     assert "mark-unread" in src
     assert "method: 'POST'" in src
-    assert "_syncEmailReadState(uid, action === 'read')" in src
+    assert "is_read = action === 'read'" in src
 
 
 def test_email_bulk_read_unread_checks_backend_success_before_syncing_cache():
     src = _bulk_action_source()
 
-    assert "data?.success === false" in src
-    assert "throw new Error(data?.error" in src
+    read_branch = src[src.index("action === 'read' || action === 'unread'"):]
+    assert "await _requireSuccessfulEmailMutation(" in read_branch
     assert "_libCacheWriteBack()" in src
 
 
@@ -62,7 +62,7 @@ def test_email_bulk_exports_messages_and_attachments_from_selected_context():
     assert "method: 'POST'" in export_src
     assert "res.blob()" in export_src
     assert "account_id: String(em.account_id || state._libAccountId || '')" in payload_src
-    assert "folder: String(em.folder || state._libFolder || 'INBOX')" in payload_src
+    assert "folder: _emailFolder(em)" in payload_src
 
     assert '@router.post("/attachments-download-bulk")' in backend
     assert "Download visible attachments from selected emails as one zip archive." in backend
@@ -155,7 +155,7 @@ def test_email_context_changes_clear_bulk_selection_state():
     remove_pill_src = _function_source("_removeSearchPillAt")
     search_src = text[text.index("async function _doSearch()"):text.index("// Custom dropdown", text.index("async function _doSearch()"))]
 
-    assert "state._selectedUids.clear()" in reset_src
+    assert "state._selectedKeys.clear()" in reset_src
     assert "state._selectMode = false" in reset_src
     assert "_updateBulkBar()" in reset_src
 

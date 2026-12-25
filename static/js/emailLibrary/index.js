@@ -102,10 +102,41 @@ function _threadedListActive() {
   return isThreadedListEnabled() && folderSupportsThreading(state._libFolder);
 }
 
-/** UIDs a list row stands for: every loaded message of its conversation. */
-export function _emailRowUids(em) {
+/** Messages a list row stands for: every loaded one of its conversation. */
+export function _emailRowMembers(em) {
   const group = _threadGroupByEm.get(em);
-  return group ? group.memberUids : [em.uid];
+  return group ? group.members : [em];
+}
+
+/** The folder a message is in. Search results can come from other folders
+ *  than the selected one, and a UID names a message only within its folder. */
+export function _emailFolder(em) {
+  return String(em?.folder || state._libFolder || 'INBOX');
+}
+
+/** Tells messages apart, also across accounts and folders. It uses what
+ *  _rowsFrom noted on the message, not the account that is selected by now. */
+export function _emailKey(em) {
+  return JSON.stringify([String(em.account_id || ''), _emailFolder(em), String(em.uid)]);
+}
+
+/** Notes on each row which account and folder the list was asked for. The
+ *  server does not name the account, and the selected one can change while the
+ *  row is open in a tab or an action on it is under way. */
+function _rowsFrom(emails, accountId, folder) {
+  for (const em of emails || []) {
+    if (accountId) em.account_id = String(accountId);
+    if (!em.folder) em.folder = folder || 'INBOX';
+  }
+  return emails || [];
+}
+
+export function _emailCard(em) {
+  return document.querySelector(`#email-lib-grid .doclib-card[data-email-key="${CSS.escape(_emailKey(em))}"]`);
+}
+
+export function _emailForCard(card) {
+  return state._libEmails.find(em => _emailKey(em) === card.dataset.emailKey);
 }
 
 function _syncThreadedListOption() {
@@ -123,7 +154,7 @@ function _toggleThreadedList() {
   _renderGrid();
 }
 
-function _hasActiveEmailSearchResults() {
+export function _hasActiveEmailSearchResults() {
   if (!_libSearchHadResults) return false;
   if (String(state._libSearch || '').trim()) return true;
   return (state._libSearchPills || []).some(p => p?.type === 'text' || p?.type === 'contact');
@@ -631,34 +662,42 @@ function _emailReadContextKey(context) {
 function _emailReadContextIsCurrent(context) {
   if (!context) return true;
   return (
-    String(state._libAccountId || '') === context.accountId &&
+    String(state._libAccountId || '') === context.libraryAccountId &&
     String(state._libFolder || 'INBOX') === context.libraryFolder &&
     _emailMailboxGeneration === context.mailboxGeneration
   );
 }
 
 function _emailMatchesReadContext(email, context) {
+  if (context.emailKey) return _emailKey(email) === context.emailKey;
   if (String(email?.uid || '') !== context.uid) return false;
   const accountId = String(email?.account_id || context.accountId);
   const folder = String(email?.folder || context.folder);
   return accountId === context.accountId && folder === context.folder;
 }
 
+function _cardMatchesReadContext(card, context) {
+  if (context.emailKey) return card.dataset.emailKey === context.emailKey;
+  return (
+    String(card.dataset.emailAccount || '') === context.accountId &&
+    String(card.dataset.emailFolder || '') === context.folder
+  );
+}
+
+/** Shows a message as read or unread. ``context`` says which one is meant when
+ *  the list has several with this UID: that of an open, or ``{ emailKey }``. */
 export function _syncEmailReadState(uid, isRead = true, context = null) {
   if (uid == null) return;
   const uidStr = String(uid);
   const read = !!isRead;
-  if (context && (!_emailReadContextIsCurrent(context) || uidStr !== context.uid)) return;
+  if (context && !context.emailKey && (!_emailReadContextIsCurrent(context) || uidStr !== context.uid)) return;
   const match = (state._libEmails || []).find(x => (
     context ? _emailMatchesReadContext(x, context) : String(x.uid) === uidStr
   ));
   if (match) match.is_read = read;
 
   document.querySelectorAll('.doclib-card[data-uid="' + CSS.escape(uidStr) + '"]').forEach(card => {
-    if (context && (
-      String(card.dataset.emailAccount || '') !== context.accountId ||
-      String(card.dataset.emailFolder || '') !== context.folder
-    )) return;
+    if (context && !_cardMatchesReadContext(card, context)) return;
     card.classList.toggle('email-card-unread', !read);
     const titleRow = card.querySelector('.email-card-titlerow');
     if (read) {
@@ -699,10 +738,7 @@ export function _syncEmailDoneState(uid, isDone = true, context = null) {
     match.is_done = done;
   }
   document.querySelectorAll('.doclib-card[data-uid="' + CSS.escape(uidStr) + '"]').forEach(card => {
-    if (context && (
-      String(card.dataset.emailAccount || '') !== context.accountId ||
-      String(card.dataset.emailFolder || '') !== context.folder
-    )) return;
+    if (context && !_cardMatchesReadContext(card, context)) return;
     card.classList.toggle('email-card-answered', done);
     const check = card.querySelector('.email-card-done');
     if (check) {
@@ -719,24 +755,22 @@ export function _syncEmailDoneState(uid, isDone = true, context = null) {
 // \Answered server-side and an `email-answered` event fires. Reflect that live
 // so the email shows as done without waiting for a manual refresh.
 window.addEventListener('email-answered', (e) => {
-  const uid = e.detail && e.detail.uid;
+  const { uid, folder, account_id: accountId } = e.detail || {};
   if (uid == null) return;
-  const em = (state._libEmails || []).find(x => String(x.uid) === String(uid));
-  if (em) {
-    em.is_answered = true;
-    em.is_done = true;
-    em.is_read = true;
-    _clearDoneResponseTagsLocal(em);
-  }
-  _syncEmailDoneState(uid, true);
-  _syncEmailReadState(uid, true);
-  document.querySelectorAll('.doclib-card[data-uid="' + CSS.escape(String(uid)) + '"]').forEach(card => {
-    card.classList.add('email-card-answered');
-    card.classList.remove('email-card-unread');
-    card.querySelectorAll('.email-tag-urgent, .email-tag-reply-soon, .email-tag-action-needed').forEach(n => n.remove());
-    const check = card.querySelector('.email-card-done');
-    if (check) check.classList.add('active');
-  });
+  const em = (state._libEmails || []).find(x => (
+    String(x.uid) === String(uid)
+    && (!folder || _emailFolder(x) === folder)
+    && (!accountId || !x.account_id || x.account_id === String(accountId))
+  ));
+  if (!em) return;
+  em.is_read = true;
+  _clearDoneResponseTagsLocal(em);
+  const context = { emailKey: _emailKey(em) };
+  _syncEmailDoneState(uid, true, context);
+  _syncEmailReadState(uid, true, context);
+  const card = _emailCard(em);
+  card?.classList.add('email-card-answered');
+  card?.classList.remove('email-card-unread');
 });
 
 function _toggleUnreadEmails() {
@@ -1039,7 +1073,7 @@ async function _deleteEmailAndAdvance(em, card, opts = {}) {
   const sibling = wasExpanded
     ? (_findSiblingEmailCard(card, +1) || _findSiblingEmailCard(card, -1))
     : null;
-  const nextUid = sibling ? sibling.dataset.uid : null;
+  const nextEm = sibling ? _emailForCard(sibling) : null;
   try {
     const response = await fetch(`${API_BASE}/api/email/delete/${encodeURIComponent(em.uid)}?${_emailMutationQuery(em)}`, { method: 'DELETE' });
     await _requireSuccessfulEmailMutation(response, 'Failed to delete email');
@@ -1050,17 +1084,14 @@ async function _deleteEmailAndAdvance(em, card, opts = {}) {
     return;
   }
   busy?.remove?.();
-  await _animateEmailCardRemoval([em.uid]);
-  state._libEmails = state._libEmails.filter(e => String(e.uid) !== String(em.uid));
-  state._selectedUids.delete(em.uid);
+  await _animateEmailCardRemoval([em]);
+  _libRemoveRows([em]);
+  state._selectedKeys.delete(_emailKey(em));
   _updateBulkBar();
   _renderGrid();
-  _libCacheWriteBack();
   showToast('Moved to Trash');
-  if (!wasExpanded || !nextUid) return;
-  const grid = document.getElementById('email-lib-grid');
-  const nextCard = grid?.querySelector(`.doclib-card[data-uid="${CSS.escape(String(nextUid))}"]`);
-  const nextEm = state._libEmails.find(e => String(e.uid) === String(nextUid));
+  if (!wasExpanded || !nextEm) return;
+  const nextCard = _emailCard(nextEm);
   if (nextCard && nextEm) {
     await _toggleCardPreview(nextCard, nextEm);
     nextCard.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
@@ -1094,13 +1125,13 @@ export function _showEmailDeleteOverlay(target) {
   };
 }
 
-export function _animateEmailCardRemoval(uids, opts = {}) {
-  const uidSet = new Set((uids || []).map(uid => String(uid)));
-  if (!uidSet.size) return Promise.resolve();
+export function _animateEmailCardRemoval(emails, opts = {}) {
+  const keys = new Set((emails || []).map(_emailKey));
+  if (!keys.size) return Promise.resolve();
   const grid = document.getElementById('email-lib-grid');
   if (!grid) return Promise.resolve();
   const cards = Array.from(grid.querySelectorAll('.doclib-card[data-uid]'))
-    .filter(card => uidSet.has(String(card.dataset.uid)));
+    .filter(card => keys.has(card.dataset.emailKey));
   if (!cards.length) return Promise.resolve();
   const duration = Number(opts.duration || 230);
 
@@ -1119,12 +1150,11 @@ export function _animateEmailCardRemoval(uids, opts = {}) {
 
 
 function _selectedEmailExportPayload() {
-  const selected = new Set(Array.from(state._selectedUids || []).map(uid => String(uid)));
   return (state._libEmails || [])
-    .filter(em => selected.has(String(em.uid)))
+    .filter(em => state._selectedKeys.has(_emailKey(em)))
     .map(em => ({
       uid: String(em.uid || ''),
-      folder: String(em.folder || state._libFolder || 'INBOX'),
+      folder: _emailFolder(em),
       account_id: String(em.account_id || state._libAccountId || ''),
       subject: String(em.subject || ''),
       date: (() => {
@@ -1466,8 +1496,10 @@ function _wireEmailSetupHint(root) {
   });
 }
 
-export function _acct() {
-  return state._libAccountId ? `&account_id=${encodeURIComponent(state._libAccountId)}` : '';
+/** The account part of a request: that of ``em``, else the selected one. */
+export function _acct(em = null) {
+  const accountId = em?.account_id || state._libAccountId;
+  return accountId ? `&account_id=${encodeURIComponent(accountId)}` : '';
 }
 
 export function _emailMutationQuery(em, fallbackFolder = state._libFolder) {
@@ -1482,7 +1514,10 @@ export function _emailMutationQuery(em, fallbackFolder = state._libFolder) {
 export async function _requireSuccessfulEmailMutation(response, fallback = 'Email operation failed') {
   const data = await response.json().catch(() => null);
   if (!response.ok || data?.success !== true) {
-    throw new Error(data?.error || `${fallback} (${response.status})`);
+    const error = new Error(data?.error || `${fallback} (${response.status})`);
+    // The server says that nothing changed, or it may have changed.
+    error.refused = data?.success === false && !data.outcome_unknown;
+    throw error;
   }
   return data;
 }
@@ -1755,9 +1790,9 @@ function _libCachePut(key, value) {
 }
 
 function _resetBulkSelectionForContextChange({ rerender = false } = {}) {
-  const hadSelection = !!(state._selectedUids && state._selectedUids.size);
+  const hadSelection = !!(state._selectedKeys && state._selectedKeys.size);
   const wasSelectMode = !!state._selectMode;
-  if (state._selectedUids) state._selectedUids.clear();
+  if (state._selectedKeys) state._selectedKeys.clear();
   state._selectMode = false;
   if (hadSelection || wasSelectMode) {
     _updateBulkBar();
@@ -1774,7 +1809,7 @@ export function _resetEmailListForFreshLoad({ useCache = true, refreshAfterCache
   const ck = _libCacheKey();
   const cached = useCache ? _libCacheGet(ck) : null;
   if (cached && Array.isArray(cached.emails) && cached.emails.length) {
-    state._libEmails = cached.emails.slice();
+    state._libEmails = _rowsFrom(cached.emails.slice(), state._libAccountId, state._libFolder);
     state._libTotal = cached.total || state._libEmails.length;
     state._libJustOpened = false;
     _renderGrid();
@@ -2298,30 +2333,39 @@ export function _libCacheWriteBack() {
   }
 }
 
-// Take rows out of the list before the server has answered. The returned
-// function puts back the ones that were not removed after all. It returns false
-// when another list is open by then: the saved copy of the old list is dropped,
-// so that opening it again asks the server.
-export function _libRemoveRows(uids) {
+// Take rows out of the list, also out of the search results that it is filtered
+// from. When the server has not answered yet, the returned function puts back
+// the ones that were not removed after all. It returns false when another list
+// is open by then: the saved copy of the old list is dropped, so that opening
+// it again asks the server.
+export function _libRemoveRows(emails) {
   const key = _libCacheKey();
   const search = state._libSearch;
-  const before = state._libEmails;
-  const removed = new Set(uids.map(String));
-  state._libEmails = before.filter(e => !removed.has(String(e.uid)));
-  _libCacheWriteBack();
-  return (failedUids) => {
+  const removed = new Set(emails.map(_emailKey));
+  const without = (rows) => rows && rows.filter(e => !removed.has(_emailKey(e)));
+  const before = [state._libEmails, _libServerSearchEmails, _libPreSearchEmails];
+  const change = (make) => {
+    state._libEmails = make(state._libEmails, before[0]);
+    _libServerSearchEmails = make(_libServerSearchEmails, before[1]);
+    _libPreSearchEmails = make(_libPreSearchEmails, before[2]);
+    _libCacheWriteBack();
+  };
+  change(without);
+  return (failedEmails) => {
     if (_libCacheKey() !== key || state._libSearch !== search) {
       _libDropCacheKey(key);
       return false;
     }
-    const known = new Set(before.map(e => String(e.uid)));
-    const current = new Map(state._libEmails.map(e => [String(e.uid), e]));
-    const failed = new Set(failedUids.map(String));
-    state._libEmails = [
-      ...state._libEmails.filter(e => !known.has(String(e.uid))),
-      ...before.map(e => current.get(String(e.uid)) || (failed.has(String(e.uid)) ? e : null)).filter(Boolean),
-    ];
-    _libCacheWriteBack();
+    const failed = new Set(failedEmails.map(_emailKey));
+    change((rows, old) => {
+      if (!rows || !old) return rows;
+      const known = new Set(old.map(_emailKey));
+      const current = new Map(rows.map(e => [_emailKey(e), e]));
+      return [
+        ...rows.filter(e => !known.has(_emailKey(e))),
+        ...old.map(e => current.get(_emailKey(e)) || (failed.has(_emailKey(e)) ? e : null)).filter(Boolean),
+      ];
+    });
     return true;
   };
 }
@@ -2357,7 +2401,8 @@ export function initEmailLibrary(config) {
   state._docModule = config.documentModule;
   const onEmailClick = config.onEmailClick;
   state._onEmailClick = typeof onEmailClick === 'function' ? (options = {}) => {
-    const accountId = String(state._libAccountId || '');
+    const libraryAccountId = String(state._libAccountId || '');
+    const accountId = String(options.email?.account_id || libraryAccountId);
     const libraryFolder = String(state._libFolder || 'INBOX');
     const messageFolder = String(options.email?.folder || libraryFolder);
     const mailboxGeneration = _emailMailboxGeneration;
@@ -2367,7 +2412,7 @@ export function initEmailLibrary(config) {
       messageFolder,
       mailboxGeneration,
       isCurrent: () => (
-        String(state._libAccountId || '') === accountId &&
+        String(state._libAccountId || '') === libraryAccountId &&
         String(state._libFolder || 'INBOX') === libraryFolder &&
         _emailMailboxGeneration === mailboxGeneration
       ),
@@ -2439,7 +2484,7 @@ export function openEmailLibrary(opts = {}) {
   // Reset select-mode on each open so the toolbar Select button
   // never opens already-toggled-on after a previous session.
   state._selectMode = false;
-  if (state._selectedUids) state._selectedUids.clear();
+  if (state._selectedKeys) state._selectedKeys.clear();
   state._libSearchPills = [];
   _libSuggestionCache = null;
   state._libFilter = 'all';
@@ -2460,7 +2505,9 @@ export function openEmailLibrary(opts = {}) {
   }
   state._libViewInlineImages = _readEmailInlineImagesPreference();
   if (opts.folder) state._libFolder = opts.folder;
-  state._libPendingExpandUid = opts.uid || null;
+  state._libPendingExpand = opts.uid
+    ? { uid: String(opts.uid), folder: state._libFolder || 'INBOX', accountId: state._libAccountId || '' }
+    : null;
 
   const sameMailbox = previousLibraryWasOpen
     && previousAccountId === (state._libAccountId || '')
@@ -2728,8 +2775,7 @@ export function openEmailLibrary(opts = {}) {
       const g = document.getElementById('email-lib-grid');
       if (!g) return;
       g.querySelectorAll('.doclib-card.doclib-card-expanded').forEach(c => {
-        const uid = c.dataset.uid;
-        const liveEm = state._libEmails.find(e => String(e.uid) === String(uid));
+        const liveEm = _emailForCard(c);
         if (liveEm) _toggleCardPreview(c, liveEm);
       });
     });
@@ -2841,10 +2887,7 @@ export function openEmailLibrary(opts = {}) {
       const data = await res.json().catch(() => ({}));
       showToast(`Deleted ${data.deleted || 0} reminder email${(data.deleted || 0) === 1 ? '' : 's'}`);
       if ((data.deleted || 0) > 0) {
-        const visibleUids = Array.from(document.querySelectorAll('#email-lib-grid .doclib-card[data-uid]'))
-          .map(card => card.dataset.uid)
-          .filter(Boolean);
-        await _animateEmailCardRemoval(visibleUids);
+        await _animateEmailCardRemoval(state._libEmails);
       }
       state._libFilter = 'all';
       const filterEl = document.getElementById('email-lib-filter');
@@ -2989,16 +3032,16 @@ export function openEmailLibrary(opts = {}) {
   };
   document.getElementById('email-lib-select-btn').addEventListener('click', () => {
     state._selectMode = !state._selectMode;
-    state._selectedUids.clear();
+    state._selectedKeys.clear();
     _setSelectBtnState(state._selectMode);
     _updateBulkBar();
     _renderGrid();
   });
   document.getElementById('email-lib-select-all').addEventListener('change', (e) => {
     if (e.target.checked) {
-      state._libEmails.forEach(em => state._selectedUids.add(em.uid));
+      state._libEmails.forEach(em => state._selectedKeys.add(_emailKey(em)));
     } else {
-      state._selectedUids.clear();
+      state._selectedKeys.clear();
     }
     _updateBulkBar();
     _renderGrid();
@@ -3009,7 +3052,7 @@ export function openEmailLibrary(opts = {}) {
   // clicking the visible [id$="-bulk-cancel"] button.
   document.getElementById('email-lib-bulk-cancel')?.addEventListener('click', () => {
     state._selectMode = false;
-    state._selectedUids.clear();
+    state._selectedKeys.clear();
     _setSelectBtnState(false);
     _updateBulkBar();
     _renderGrid();
@@ -3018,7 +3061,7 @@ export function openEmailLibrary(opts = {}) {
   // Bulk actions
   document.getElementById('email-lib-bulk-actions').addEventListener('click', (e) => {
     e.stopPropagation();
-    if (state._selectedUids.size === 0) {
+    if (state._selectedKeys.size === 0) {
       showToast('Select emails first');
       return;
     }
@@ -3026,7 +3069,7 @@ export function openEmailLibrary(opts = {}) {
   });
   document.getElementById('email-lib-bulk-delete')?.addEventListener('click', (e) => {
     e.stopPropagation();
-    if (state._selectedUids.size === 0) {
+    if (state._selectedKeys.size === 0) {
       showToast('Select emails first');
       return;
     }
@@ -3063,7 +3106,7 @@ export function openEmailLibrary(opts = {}) {
 	      }
 	      if (state._selectMode) {
         state._selectMode = false;
-        state._selectedUids.clear();
+        state._selectedKeys.clear();
         _setSelectBtnState(false);
         _updateBulkBar();
         _renderGrid();
@@ -3086,7 +3129,7 @@ export function openEmailLibrary(opts = {}) {
     const t = e.target;
     if (_isEmailTypingTarget(t)) return;
     const isDeleteKey = e.key === 'Delete' || e.key === 'Backspace';
-    if (isDeleteKey && state._selectMode && state._selectedUids.size > 0) {
+    if (isDeleteKey && state._selectMode && state._selectedKeys.size > 0) {
       e.preventDefault();
       _bulkAction('delete');
       return;
@@ -3098,7 +3141,7 @@ export function openEmailLibrary(opts = {}) {
       const btn = expanded.querySelector(`.email-card-nav-btn[data-nav-dir="${dir}"]`);
       if (btn) { e.preventDefault(); btn.click(); }
     } else if (isDeleteKey) {
-      const em = state._libEmails.find(x => String(x.uid) === String(expanded.dataset.uid));
+      const em = _emailForCard(expanded);
       if (em) {
         e.preventDefault();
         _deleteEmailAndAdvance(em, expanded);
@@ -3133,7 +3176,7 @@ export function openEmailLibrary(opts = {}) {
       e.stopPropagation();
       e.stopImmediatePropagation?.();
       state._selectMode = false;
-      state._selectedUids.clear();
+      state._selectedKeys.clear();
       _setSelectBtnState(false);
       _updateBulkBar();
       _renderGrid();
@@ -3897,7 +3940,7 @@ function _filterSuggestions(needle, limit = 10) {
       emailMatches.push({
         s: {
           kind: 'email',
-          uid: em.uid,
+          key: _emailKey(em),
           subject: em.subject || '(no subject)',
           from_name: em.from_name || em.from_address || '',
           date_label: _formatEmailSuggestionDate(em),
@@ -4342,11 +4385,9 @@ function _acceptSuggestion(s) {
     state._libSearchDraft = '';
     _hideSearchSuggestions();
     _applyPillFilter();
-    const grid = document.getElementById('email-lib-grid');
-    const card = grid?.querySelector(`.doclib-card[data-uid="${CSS.escape(String(s.uid))}"]`);
-    const em = (state._libEmails || []).find(x => String(x.uid) === String(s.uid))
-            || (_libPreSearchEmails || []).find(x => String(x.uid) === String(s.uid));
-    if (card && em) {
+    const em = (state._libEmails || []).find(x => _emailKey(x) === s.key);
+    const card = em && _emailCard(em);
+    if (card) {
       card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
       _toggleCardPreview(card, em);
     }
@@ -4652,7 +4693,7 @@ async function _doSearch() {
   const paintSearchData = (data, interim = false) => {
     if (!stillCurrent()) return false;
     if (data.error) throw new Error(data.error);
-    let results = data.emails || [];
+    let results = _rowsFrom(data.emails, accountAtStart, folderAtStart);
     if (!interim && paintedInterimResults) {
       results = mergeSearchResults(state._libEmails || [], results);
     }
@@ -5142,7 +5183,7 @@ export async function _loadEmails({ force = false, useCache = true, skipFastPath
     : null;
   let paintedExisting = Boolean(cached || state._libEmails.length);
   const paintData = (data, { cacheSource = false } = {}) => {
-    state._libEmails = data.emails || [];
+    state._libEmails = _rowsFrom(data.emails, accountAtStart, folderAtStart);
     state._libTotal = data.total || 0;
     _libRenderedViewKey = ck || '';
     const sync = data.sync || {};
@@ -5553,21 +5594,22 @@ export function _renderGrid() {
   _appendEmailSearchProgressRow(grid);
 
   // If a deep-link asked us to expand a specific email, do it when the card
-  // exists. Keep the UID through cached paints so a later fresh load can
-  // still expand a newly-sent message that was absent from the cache.
-  if (state._libPendingExpandUid) {
-    const wantUid = state._libPendingExpandUid;
+  // exists. Keep the wish through cached paints so a later fresh load can
+  // still expand a newly-sent message that was absent from the cache. Another
+  // folder, account or search can hold another message with the same UID.
+  const wanted = state._libPendingExpand;
+  if (wanted
+      && !_hasActiveEmailSearchResults()
+      && _resolveEmailFolderAlias(wanted.folder) === _resolveEmailFolderAlias(state._libFolder)
+      && (!wanted.accountId || wanted.accountId === (state._libAccountId || ''))) {
     // In the threaded list the wanted message may be folded into its
     // conversation's row; open that row.
-    const target = filtered.find(e => String(e.uid) === String(wantUid))
-      || filtered.find(e => _emailRowUids(e).some(uid => String(uid) === String(wantUid)));
-    if (target) {
-      const cards = grid.querySelectorAll('.doclib-card');
-      const targetCard = Array.from(cards).find(c => c.dataset.uid === String(target.uid));
-      if (targetCard) {
-        state._libPendingExpandUid = null;
-        requestAnimationFrame(() => _toggleCardPreview(targetCard, target));
-      }
+    const target = filtered.find(e => String(e.uid) === wanted.uid)
+      || filtered.find(e => _emailRowMembers(e).some(member => String(member.uid) === wanted.uid));
+    const targetCard = target && _emailCard(target);
+    if (targetCard) {
+      state._libPendingExpand = null;
+      requestAnimationFrame(() => _toggleCardPreview(targetCard, target));
     }
   }
 }
@@ -5575,9 +5617,9 @@ export function _renderGrid() {
 function _createCard(em) {
   _normalizeEmailStateFlags(em);
   const threadGroup = _threadGroupByEm.get(em) || null;
-  const rowUids = _emailRowUids(em);
-  const rowSelected = () => rowUids.every(uid => state._selectedUids.has(uid));
-  const setRowSelected = (on) => rowUids.forEach(uid => (on ? state._selectedUids.add(uid) : state._selectedUids.delete(uid)));
+  const rowKeys = _emailRowMembers(em).map(_emailKey);
+  const rowSelected = () => rowKeys.every(key => state._selectedKeys.has(key));
+  const setRowSelected = (on) => rowKeys.forEach(key => (on ? state._selectedKeys.add(key) : state._selectedKeys.delete(key)));
   // A conversation row reads as unread while any loaded message is unread.
   const rowUnread = threadGroup ? threadGroup.hasUnread : !em.is_read;
   const card = document.createElement('div');
@@ -5586,6 +5628,7 @@ function _createCard(em) {
   else if (rowUnread) cls += ' email-card-unread';
   card.className = cls;
   card.dataset.uid = String(em.uid);
+  card.dataset.emailKey = _emailKey(em);
   card.dataset.emailAccount = String(em.account_id || state._libAccountId || '');
   const cardFolder = _hasActiveEmailSearchResults()
     ? (em.folder || state._libFolder || 'INBOX')
@@ -5746,14 +5789,14 @@ function _createCard(em) {
       if (newState) {
         _clearDoneResponseTagsLocal(em);
         titleRow.querySelectorAll('.email-tag-urgent, .email-tag-reply-soon, .email-tag-action-needed').forEach(n => n.remove());
-        _syncEmailReadState(em.uid, true);
+        _syncEmailReadState(em.uid, true, { emailKey: _emailKey(em) });
       }
       try {
         if (newState) {
-          await fetch(`${API_BASE}/api/email/mark-answered/${em.uid}?folder=${encodeURIComponent(cardFolder)}${_acct()}`, { method: 'POST' });
-          await fetch(`${API_BASE}/api/email/mark-read/${em.uid}?folder=${encodeURIComponent(cardFolder)}${_acct()}`, { method: 'POST' });
+          await fetch(`${API_BASE}/api/email/mark-answered/${em.uid}?folder=${encodeURIComponent(cardFolder)}${_acct(em)}`, { method: 'POST' });
+          await fetch(`${API_BASE}/api/email/mark-read/${em.uid}?folder=${encodeURIComponent(cardFolder)}${_acct(em)}`, { method: 'POST' });
         } else {
-          await fetch(`${API_BASE}/api/email/clear-answered/${em.uid}?folder=${encodeURIComponent(cardFolder)}${_acct()}`, { method: 'POST' });
+          await fetch(`${API_BASE}/api/email/clear-answered/${em.uid}?folder=${encodeURIComponent(cardFolder)}${_acct(em)}`, { method: 'POST' });
         }
       } catch (err) { console.error(err); }
     };
@@ -5782,9 +5825,9 @@ function _createCard(em) {
     }
     _renderGrid();
     try {
-      const res = await fetch(`${API_BASE}/api/email/flag/${em.uid}?folder=${encodeURIComponent(cardFolder)}${_acct()}&on=${next ? 'true' : 'false'}`, { method: 'POST' });
+      const res = await fetch(`${API_BASE}/api/email/flag/${em.uid}?folder=${encodeURIComponent(cardFolder)}${_acct(em)}&on=${next ? 'true' : 'false'}`, { method: 'POST' });
       const data = await res.json().catch(() => null);
-      if (!res.ok || data?.success === false) throw new Error(data?.error || `HTTP ${res.status}`);
+      if (!res.ok || data?.success !== true) throw new Error(data?.error || `HTTP ${res.status}`);
       _libCacheWriteBack();
     } catch (err) {
       em.is_flagged = !next;
@@ -5827,7 +5870,7 @@ function _createCard(em) {
     const dir = parseInt(btn.dataset.navDir, 10);
     const sibling = _findSiblingEmailCard(card, dir);
     if (!sibling) return;
-    const nextEm = state._libEmails.find(e => String(e.uid) === String(sibling.dataset.uid));
+    const nextEm = _emailForCard(sibling);
     if (!nextEm) return;
     await _toggleCardPreview(card, em);
     await _toggleCardPreview(sibling, nextEm);
@@ -5987,20 +6030,17 @@ function _prefetchAdjacentEmails(card, count = 1) {
   const target = targets.find(t => t?.dataset?.uid);
   const uid = target?.dataset?.uid;
   if (!uid) return;
-  // Use the email's actual folder when it was stamped by the search
-  // endpoint; otherwise default to the currently-selected folder.
-  const _emFold = (() => {
-    const emObj = (state._libEmails || []).find(e => String(e.uid) === String(uid));
-    return (emObj && emObj.folder) || state._libFolder || 'INBOX';
-  })();
-  const key = `${state._libAccountId || ''}|${_emFold}|${uid}`;
+  const targetEm = _emailForCard(target);
+  if (!targetEm) return;
+  const _emFold = _emailFolder(targetEm);
+  const key = _emailKey(targetEm);
   if (_emailReadPrefetching.has(key) || _emailReadPrefetching.size > 0) return;
   if (_emailReadPrefetchTimer) clearTimeout(_emailReadPrefetchTimer);
   _emailReadPrefetchTimer = setTimeout(() => {
     _emailReadPrefetchTimer = null;
     if (document.hidden) return;
     _emailReadPrefetching.add(key);
-    fetch(`${API_BASE}/api/email/read/${encodeURIComponent(uid)}?folder=${encodeURIComponent(_emFold)}${_acct()}&mark_seen=false`)
+    fetch(`${API_BASE}/api/email/read/${encodeURIComponent(uid)}?folder=${encodeURIComponent(_emFold)}${_acct(targetEm)}&mark_seen=false`)
       .catch(() => {})
       .finally(() => _emailReadPrefetching.delete(key));
   }, 2500);
@@ -6036,25 +6076,23 @@ function _mountEmailConversation(reader, em, folder, accountId, isCurrent) {
     formatDate: _threadMessageDate,
     folderLabel: (f) => (f ? folderDisplayName(f) : ''),
     onMessageRead: (member) => {
-      const memberFolder = String(member.folder || folder);
-      const row = (state._libEmails || []).find(x => (
-        String(x.uid) === String(member.uid)
-        && String(x.folder || folder) === memberFolder
-      ));
+      const key = _emailKey({ uid: member.uid, folder: member.folder || folder, account_id: accountId });
+      const row = (state._libEmails || []).find(x => _emailKey(x) === key);
       if (row) row.is_read = true;
       _libCacheWriteBack();
       _refreshUnreadBadge().catch(() => {});
     },
     onAction: async (mode, member, data) => {
       if (mode === 'reply') _snapEmailModalToLeftSidebar(reader.closest('.modal'));
-      if (state._onEmailClick) await state._onEmailClick({ email: { ...member, ...data }, emailData: data, mode });
+      if (state._onEmailClick) await state._onEmailClick({ email: { ...member, ...data, account_id: accountId }, emailData: data, mode });
     },
   }).catch(err => console.debug('email conversation mount failed', err));
 }
 
 export async function _toggleCardPreview(card, em) {
   _normalizeEmailStateFlags(em);
-  const accountAtStart = state._libAccountId || '';
+  const libraryAccountAtStart = state._libAccountId || '';
+  const accountAtStart = em?.account_id || libraryAccountAtStart;
   const libraryFolderAtStart = state._libFolder || 'INBOX';
   // Prefer the per-email folder stamped by the search endpoint (results
   // from "All Mail" carry folder="[Gmail]/All Mail"). Falls back to the
@@ -6067,6 +6105,7 @@ export async function _toggleCardPreview(card, em) {
   const openGeneration = ++_emailCardOpenSeq;
   const readContext = Object.freeze({
     accountId: String(accountAtStart),
+    libraryAccountId: String(libraryAccountAtStart),
     libraryFolder: String(libraryFolderAtStart),
     folder: String(folderAtStart),
     uid: uidAtStart,
@@ -6076,7 +6115,7 @@ export async function _toggleCardPreview(card, em) {
   const isCurrentOpen = () => (
     openGeneration === _emailCardOpenSeq &&
     _emailReadContextIsCurrent(readContext) &&
-    accountAtStart === (state._libAccountId || '') &&
+    libraryAccountAtStart === (state._libAccountId || '') &&
     libraryFolderAtStart === (state._libFolder || 'INBOX') &&
     uidAtStart === String(card?.dataset?.uid || '') &&
     card.isConnected &&
@@ -6211,7 +6250,7 @@ export async function _toggleCardPreview(card, em) {
       commitReadState();
     }
     if (!isCurrentOpen()) return;
-    _stampReaderContext(reader, { ...em, ...data }, state._libFolder, state._libAccountId);
+    _stampReaderContext(reader, { ...em, ...data }, folderAtStart, accountAtStart);
 
     // Build the attachments wrap using the shared helper so the signature-
     // image filter (small inline PNGs/JPGs, Outlook image001 placeholders,
