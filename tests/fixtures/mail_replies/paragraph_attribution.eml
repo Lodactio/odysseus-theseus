@@ -1,0 +1,10 @@
+From: Alex Reed <alex@example.com>
+To: Sam Hill <sam@example.org>
+Subject: Re: Venue
+Date: Wed, 15 Apr 2026 10:12:00 +0200
+Message-ID: <paragraph_attribution@example.com>
+MIME-Version: 1.0
+Content-Type: text/html; charset="utf-8"
+Content-Transfer-Encoding: 8bit
+
+<p>NEW-ONE the large room is free.</p><p>On Tue, Apr 14, 2026, Sam Hill &lt;sam@example.org&gt; wrote:</p><blockquote><p>QUOTED-ONE is the large room free?</p></blockquote><p>NEW-TWO this is below the quote.</p>

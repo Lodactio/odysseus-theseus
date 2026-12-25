@@ -511,7 +511,7 @@ def correct(box: Box, folder: str, flags: dict, gone: Iterable) -> None:
 
 # In every saved message. One of another version, or from before there were
 # versions, is fetched again.
-_OPENED_VERSION = 3
+_OPENED_VERSION = 4
 
 
 @_shortcut(lambda: None)

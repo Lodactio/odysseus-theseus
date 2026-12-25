@@ -13,19 +13,23 @@
 import {
   _QUOTE_ICON,
   _SIG_ICON,
+  _attributionNodes,
+  _escapeAttributeMarkup,
   _extractQuoteMeta,
   _extractTurnMetaFromBlockquote,
   _foldSignature,
   _foldSummary,
-  _harvestAttribution,
+  _isAttribution,
   _isBloatedSig,
   _looksLikeSignature,
 } from './signatureFold.js';
 import { state } from './state.js';
 import {
   _SIG_BLOAT_MIN_CHARS,
+  _TALON_FROM,
   _TALON_ORIG_RE,
-  _TALON_WROTE,
+  _TALON_SENT,
+  _TALON_SUBJ,
   _esc,
   _escLinkify,
   _formatBubbleDate,
@@ -620,13 +624,6 @@ function _renderTurnsFromServer(turns) {
   return out;
 }
 
-/**
- * Parse an email body's reply chain into a stack of turn-cards.
- * Each turn = { author, date, bodyHtml, nested[] } where the body is
- * everything UP TO the next quote boundary, and `nested` is the sub-thread
- * inside (recursively parsed). Returns null if the email has no quoted
- * thread to parse (single message, no folds needed).
- */
 // ── Talon-inspired multilingual quote-detection patterns ──
 // Sources:
 //   github.com/mailgun/talon (HTML/text quote detection)
@@ -635,6 +632,11 @@ function _renderTurnsFromServer(turns) {
 // _TALON_* / _SIG_BLOAT_MIN_CHARS live in ./emailLibrary/utils.js
 // _SIG_ICON / _QUOTE_ICON live in ./emailLibrary/signatureFold.js
 
+/**
+ * Fold the quoted messages of an HTML body where they stand. Everything else
+ * stays in place and in view: people write above a quote, below it and between
+ * quotes. Returns null when there is no quote.
+ */
 function _renderThreadStructure(html) {
   if (!html || typeof html !== 'string' || html.length > 200000) return null;
   let doc;
@@ -642,35 +644,51 @@ function _renderThreadStructure(html) {
   catch { return null; }
   const root = doc.getElementById('__t');
   if (!root) return null;
+  _foldBlockquotes(root);
+  _foldBelowMessageHeader(root);
+  const lastFolds = new Map();
+  root.querySelectorAll('details.email-quote-fold').forEach(fold => {
+    lastFolds.set(fold.parentElement.closest('details'), fold);
+  });
+  if (!root.querySelector('details.email-quote-fold, details.email-sig-fold')) return null;
+  lastFolds.forEach(fold => fold.classList.add('last-fold'));
+  return root.innerHTML;
+}
 
-  // Find top-level blockquotes (not nested inside another blockquote).
-  const tops = Array.from(root.querySelectorAll('blockquote')).filter(b =>
-    !b.parentElement.closest('blockquote')
-  );
-  if (!tops.length) return null;
+function _makeFold(doc, className, summary, bodyClass) {
+  const fold = doc.createElement('details');
+  fold.className = className;
+  _setTrustedEmailMarkup(fold, summary);
+  const body = doc.createElement('div');
+  body.className = bodyClass;
+  fold.appendChild(body);
+  return { fold, body };
+}
 
-  // Build the current-message body: everything in root up to the first
-  // top-level blockquote, minus the "On <date>, <author> wrote:" attribution
-  // line that introduces it.
-  const head = doc.createElement('div');
-  let cursor = root.firstChild;
-  while (cursor && cursor !== tops[0]) {
-    const next = cursor.nextSibling;
-    head.appendChild(cursor);
-    cursor = next;
-  }
-  // Strip trailing "On <date>, <name> wrote:" / Outlook-style attribution
-  // from `head` since the same info will appear in the turn header.
-  let attribution = _harvestAttribution(head);
+function _makeQuoteFold(doc, meta) {
+  return _makeFold(doc, 'email-thread-turn email-quote-fold',
+    _foldSummary('Earlier reply', _QUOTE_ICON, meta || ''), 'email-thread-turn-body');
+}
 
-  // Recursively parse each top-level blockquote into a turn (and its nested chain).
-  const turnsHtml = [];
-  for (let i = 0; i < tops.length; i++) {
-    const bq = tops[i];
-    // The blockquote may have an Outlook-style "From: / Sent: / Subject:"
-    // header inside as the first text. Extract that as the turn meta.
-    const meta = _extractTurnMetaFromBlockquote(bq) || attribution || _extractQuoteMeta(bq.innerHTML);
-    const innerHtml = bq.innerHTML;
+/** Gmail's indent button makes a blockquote too, around the sender's own text. */
+function _isIndentedText(bq) {
+  return !bq.className && !bq.hasAttribute('type') && !bq.hasAttribute('cite')
+    && bq.style.borderLeftStyle === 'none';
+}
+
+function _foldBlockquotes(root) {
+  const tops = Array.from(root.querySelectorAll('blockquote')).filter(b => {
+    const outer = b.parentElement.closest('blockquote');
+    return !outer || outer === root || !root.contains(outer);
+  });
+  for (const bq of tops) {
+    const attribution = _attributionNodes(bq, root);
+    const attributionText = attribution.map(n => n.textContent || '').join('').replace(/\s+/g, ' ').trim();
+    const meta = (attributionText && (_extractQuoteMeta(_esc(attributionText)) || attributionText))
+      || _extractTurnMetaFromBlockquote(bq);
+    // The quote may hold earlier replies.
+    _foldBlockquotes(bq);
+    if (!meta && _isIndentedText(bq)) continue;
 
     // Heuristic: if a blockquote has no detectable attribution (no "From:",
     // no "On <date>... wrote:") AND its content matches signature-style
@@ -678,34 +696,56 @@ function _renderThreadStructure(html) {
     // a name + title), treat it as a Signature fold instead of an Earlier
     // Reply. This stops mail clients that wrap signatures in <blockquote>
     // from making the signature appear as a phantom prior email.
-    if (!meta && _looksLikeSignature(innerHtml)) {
-      turnsHtml.push(
-        '<details class="email-sig-fold">'
-        + _foldSummary('Signature', _SIG_ICON)
-        + `<div class="email-sig-body">${innerHtml}</div>`
-        + '</details>'
-      );
-      attribution = null;
-      continue;
-    }
-
-    // Recursively render the inside of this blockquote (which may contain
-    // its own nested blockquotes representing earlier replies).
-    const nested = _renderThreadStructure(innerHtml);
-    const bodyHtml = nested || innerHtml;
-    const isLast = i === tops.length - 1;
-    turnsHtml.push(
-      `<details class="email-thread-turn email-quote-fold${isLast ? ' last-fold' : ''}">`
-        + _foldSummary('Earlier reply', _QUOTE_ICON, meta || '')
-        + `<div class="email-thread-turn-body">${bodyHtml}</div>`
-      + '</details>'
-    );
-    // Only the first turn uses the harvested attribution; deeper turns
-    // get their own from inside the blockquote.
-    attribution = null;
+    const { fold, body } = !meta && _looksLikeSignature(bq.innerHTML)
+      ? _makeFold(root.ownerDocument, 'email-sig-fold', _foldSummary('Signature', _SIG_ICON), 'email-sig-body')
+      : _makeQuoteFold(root.ownerDocument, meta);
+    bq.replaceWith(fold);
+    body.append(...attribution, ...bq.childNodes);
   }
+}
 
-  return head.innerHTML + turnsHtml.join('');
+const _MESSAGE_HEADER_START_RE = new RegExp(`^\\s*${_TALON_FROM}\\s*:`, 'i');
+const _MESSAGE_HEADER_RE = new RegExp(
+  `^\\s*${_TALON_FROM}\\s*:[^]{1,300}?${_TALON_SENT}\\s*:[^]{1,2000}?${_TALON_SUBJ}\\s*:`, 'i',
+);
+// A header's lines can be paragraphs in a wrapper of their own.
+const _HEADER_WRAPPERS = 3;
+// Each try reads the text of whole blocks, so a hostile body gets only a few.
+const _HEADERS_TRIED = 20;
+
+/**
+ * Outlook marks no quote. It puts a "From: … Sent: … Subject: …" block above
+ * the message it answers, and that message runs to the end.
+ */
+function _foldBelowMessageHeader(root) {
+  const isWrapper = el => el && el !== root && ['DIV', 'P', 'SPAN', 'SECTION'].includes(el.nodeName);
+  const walker = root.ownerDocument.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  let start = null;
+  let tried = 0;
+  while (!start && tried < _HEADERS_TRIED && walker.nextNode()) {
+    const text = walker.currentNode;
+    if (!_MESSAGE_HEADER_START_RE.test(text.data + (text.data.includes(':') ? '' : ':'))) continue;
+    if (text.parentElement.closest('details')) continue;
+    tried += 1;
+    let block = text.parentElement.closest('div, p');
+    for (let i = 0; i < _HEADER_WRAPPERS && isWrapper(block); i++) {
+      if (_MESSAGE_HEADER_RE.test(block.textContent.slice(0, 4000))) { start = block; break; }
+      block = block.parentElement;
+    }
+  }
+  if (!start) return;
+  const meta = _extractQuoteMeta(start.innerHTML);
+  // Outlook wraps the header, so go up while nothing stands before it.
+  const isFirst = el => {
+    for (let prev = el.previousSibling; prev; prev = prev.previousSibling) {
+      if ((prev.textContent || '').trim() || prev.nodeName === 'IMG' || prev.querySelector?.('img')) return false;
+    }
+    return true;
+  };
+  while (isWrapper(start.parentElement) && isFirst(start)) start = start.parentElement;
+  const { fold, body } = _makeQuoteFold(root.ownerDocument, meta);
+  start.before(fold);
+  while (fold.nextSibling) body.append(fold.nextSibling);
 }
 
 // Looks like a signature / corporate disclaimer rather than a quoted email.
@@ -716,13 +756,6 @@ function _renderThreadStructure(html) {
 // _looksLikeSignature / _harvestAttribution / _extractTurnMetaFromBlockquote
 // live in ./emailLibrary/signatureFold.js
 
-/**
- * Wrap any quoted reply chain in a collapsed <details> so deep email threads
- * don't dominate the reader. Detects:
- *   - <blockquote> tags (Gmail / native quoted replies)
- *   - Outlook-style "From: ... Sent: ... To: ... Subject: ..." headers
- * Each gets its own "Earlier thread" toggle.
- */
 /**
  * Parse a plaintext email body into stacked turn-cards by walking
  * `> ` quote-prefix levels and Outlook-style "On X wrote:" / Original-Message
@@ -744,20 +777,23 @@ function _renderPlaintextThread(text) {
     return m ? (m[1].match(/>/g) || []).length : 0;
   });
   const hasQuotes = levels.some(l => l > 0);
-  const attribLineRe = new RegExp(`(?:^|\\n)\\s*On\\s.+?\\s${_TALON_WROTE}\\s*:\\s*$`, 'im');
-  const hasAttrib = attribLineRe.test(text) || _TALON_ORIG_RE.test(text);
+  const hasAttrib = lines.some(_isAttribution) || _TALON_ORIG_RE.test(text);
   if (!hasQuotes && !hasAttrib) return null;
 
   const turns = [];
   let buf = [];
   let curLevel = 0;
   let pendingMeta = null;
+  let pendingLine = null; // the "On … wrote:" line itself
   const flush = () => {
     if (!buf.length) return;
     const t = buf.join('\n').trimEnd();
-    if (t || curLevel > 0) turns.push({ level: curLevel, text: t, meta: pendingMeta });
     buf = [];
+    // A blank line may stand between the line and its quote.
+    if (!t && curLevel === 0) return;
+    turns.push({ level: curLevel, text: pendingLine === null ? t : `${pendingLine}\n${t}`, meta: pendingMeta });
     pendingMeta = null;
+    pendingLine = null;
   };
   for (let i = 0; i < lines.length; i++) {
     const lvl = levels[i];
@@ -765,10 +801,11 @@ function _renderPlaintextThread(text) {
     const stripped = lvl > 0 ? raw.replace(/^(?:>\s?)+/, '') : raw;
     const isSeparatorLine = lvl === 0 && /^-{5,}\s*Previous message\s*-{5,}$/i.test(raw.trim());
     const isAttribLine = lvl === 0
-      && (new RegExp(`^\\s*On\\s.+?\\s${_TALON_WROTE}\\s*:\\s*$`, 'i').test(raw)
-          || _TALON_ORIG_RE.test('\n' + raw));
+      && (_isAttribution(raw) || _TALON_ORIG_RE.test('\n' + raw));
     if (isSeparatorLine || isAttribLine) {
       flush();
+      if (pendingLine !== null) turns.push({ level: 0, text: pendingLine, meta: null });
+      pendingLine = raw.trim();
       pendingMeta = isSeparatorLine ? null : (_extractQuoteMeta(raw) || raw.trim());
       curLevel = 1;
       continue;
@@ -780,8 +817,9 @@ function _renderPlaintextThread(text) {
     buf.push(stripped);
   }
   flush();
+  if (pendingLine !== null) turns.push({ level: 0, text: pendingLine, meta: null });
 
-  if (!turns.length || (turns.length === 1 && turns[0].level === 0)) return null;
+  if (!turns.some(t => t.level > 0)) return null;
 
   const fmt = s => _escLinkify(s).replace(/\n/g, '<br>');
   let out = '';
@@ -799,6 +837,7 @@ function _renderPlaintextThread(text) {
         const wrapped = wrapTurn(top);
         if (stack.length) stack[stack.length - 1].html += wrapped; else out += wrapped;
       }
+      if (out && !out.endsWith('</details>')) out += '<br><br>';
       out += fmt(t.text);
     } else {
       while (stack.length && stack[stack.length - 1].level > t.level) {
@@ -833,46 +872,14 @@ function _renderPlaintextThread(text) {
 // _foldSummary / _extractQuoteMeta / _SIG_ICON / _QUOTE_ICON
 // live in ./emailLibrary/signatureFold.js
 
+/**
+ * Fold an Outlook-style "From: … Sent: … Subject: …" block that is no element
+ * of its own, for a body that `_renderThreadStructure` found no quote in.
+ */
 function _foldQuotedReplies(html) {
   if (!html || typeof html !== 'string') return html;
   if (html.length > 200000) return html;
-  const before = html;
-  // Use DOMParser for proper nested-blockquote handling. Regex against HTML
-  // mishandles nesting and leaves orphan close tags that the browser
-  // re-balances, producing two visually inconsistent fold styles.
-  try {
-    const doc = new DOMParser().parseFromString(`<div id="__r">${html}</div>`, 'text/html');
-    const root = doc.getElementById('__r');
-    if (root) {
-      // Only fold TOP-LEVEL blockquotes (children of the root that are not
-      // already inside another blockquote). The inner blockquote chain stays
-      // intact inside the fold and renders with the existing
-      // .email-quote-fold blockquote styles, so everything matches.
-      const tops = Array.from(root.querySelectorAll('blockquote')).filter(b =>
-        !b.parentElement.closest('blockquote')
-      );
-      if (tops.length) {
-        for (const bq of tops) {
-          const det = doc.createElement('details');
-          det.className = 'email-quote-fold';
-          // Build the summary as raw HTML — easier than building DOM by hand.
-          const summary = _foldSummary('Earlier thread', _QUOTE_ICON, _extractQuoteMeta(bq.innerHTML));
-          _setTrustedEmailMarkup(det, summary);
-          bq.parentNode.insertBefore(det, bq);
-          det.appendChild(bq); // move the original blockquote (and any nested ones) into the details
-        }
-        // Tag only the last fold so CSS can give it rounded bottom corners.
-        const allFolds = root.querySelectorAll('.email-quote-fold');
-        if (allFolds.length) allFolds[allFolds.length - 1].classList.add('last-fold');
-        return root.innerHTML;
-      }
-    }
-  } catch (e) {
-    // Fall through to the legacy regex path below if DOMParser fails
-  }
-  // If DOM-pass already wrapped something, we returned above. Otherwise no
-  // blockquotes were found — try the Outlook-header heuristic.
-  if (html !== before) return html;
+  html = _escapeAttributeMarkup(html);
   // Outlook-style quoted-reply header — multilingual. Fold from the first
   // "From: ... Sent: ... Subject: ..." block through end-of-body so all
   // prior thread levels collapse together.

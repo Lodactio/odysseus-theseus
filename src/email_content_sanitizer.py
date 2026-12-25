@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import logging
 import re
+from typing import NamedTuple
 
 from bs4 import BeautifulSoup, NavigableString, Tag
 from bs4.element import PreformattedString
@@ -69,6 +70,10 @@ _HTML_TAG_RE = re.compile(
     r"<(?:p|div|span|table|td|tr|br|font|a|b|i|img|style|center)\b[^>]*>", re.I,
 )
 _ZERO_LENGTH_RE = re.compile(r"^-?(?:0+|0*\.0+)(?:[a-z%]+)?$")
+# A text size that does not depend on the element around it, other than zero.
+_ABSOLUTE_SIZE_RE = re.compile(
+    r"(?<![\w.-])(?=[\d.]*[1-9])(?:\d+\.?\d*|\.\d+)(?:px|pt|pc|in|cm|mm|q|rem|vw|vh)\b"
+    r"|(?<![\w-])(?:xx?-small|small|medium|large|x{1,3}-large)(?![\w-])", re.I)
 _NAMED_TRANSPARENT = {"transparent", "rgba(0,0,0,0)", "hsla(0,0%,0%,0)"}
 
 
@@ -117,14 +122,41 @@ def _background(decls: dict[str, str]) -> str:
     return background if " " not in re.sub(r"\([^)]*\)", "", background) else ""
 
 
+class _Inherited(NamedTuple):
+    """What hides text but not a child that sets its own value: newsletter
+    layouts put ``font-size:0`` on a wrapper and a real size on what is in it."""
+    no_size: bool = False
+    invisible: bool = False
+
+    def inside(self, style: str) -> "_Inherited":
+        decls = _declarations(style)
+        no_size, invisible = self
+        # ``font`` holds the line height too, after a slash.
+        size = decls.get("font-size") or re.sub(r"/\s*\S+", "", decls.get("font", ""))
+        if "font-size" in decls and _is_zero(size):
+            no_size = True
+        # A relative size of nothing is nothing.
+        elif _ABSOLUTE_SIZE_RE.search(size):
+            no_size = False
+        visibility = decls.get("visibility")
+        if visibility in ("hidden", "collapse"):
+            invisible = True
+        elif visibility == "visible":
+            invisible = False
+        return _Inherited(no_size, invisible)
+
+
 def is_hidden_style(style: str) -> bool:
-    """True when inline CSS ``style`` hides the element from a reader."""
+    """True when inline CSS ``style`` hides the element's own text from a reader."""
+    return any(_Inherited().inside(style)) or _hides_everything(style)
+
+
+def _hides_everything(style: str) -> bool:
+    """True when nothing inside the element can be seen, whatever it sets."""
     decls = _declarations(style)
     if not decls:
         return False
     if decls.get("display", "").split(None, 1)[:1] == ["none"]:
-        return True
-    if decls.get("visibility") in ("hidden", "collapse"):
         return True
     if decls.get("mso-hide") == "all":
         return True
@@ -134,8 +166,6 @@ def is_hidden_style(style: str) -> bool:
                 return True
         except ValueError:
             pass
-    if "font-size" in decls and _is_zero(decls["font-size"]):
-        return True
     overflow_hidden = decls.get("overflow") in ("hidden", "clip")
     if overflow_hidden and any(
         _is_zero(decls[prop])
@@ -214,7 +244,7 @@ def _is_hidden(tag: Tag, hidden_classes: set[str], hidden_ids: set[str]) -> bool
         return True
     if str(attrs.get("type", "")).lower() == "hidden" and tag.name == "input":
         return True
-    if is_hidden_style(str(attrs.get("style", ""))):
+    if _hides_everything(str(attrs.get("style", ""))):
         return True
     if hidden_classes:
         classes = attrs.get("class") or []
@@ -231,17 +261,18 @@ def strip_hidden_html(raw_html: str) -> BeautifulSoup:
     """Parse ``raw_html`` and drop every part a reader would not see."""
     soup = BeautifulSoup(raw_html or "", "html.parser")
     hidden_classes, hidden_ids = _hidden_selectors(soup)
-    pending: list = [soup]
+    pending: list[tuple[Tag, _Inherited]] = [(soup, _Inherited())]
     while pending:
+        node, inherited = pending.pop()
         # What is inside a dropped element goes with it and is not visited.
-        for child in list(pending.pop().contents):
+        for child in list(node.contents):
             if isinstance(child, Tag):
                 if child.name in _DROP_TAGS or _is_hidden(child, hidden_classes, hidden_ids):
                     child.extract()
                 else:
-                    pending.append(child)
+                    pending.append((child, inherited.inside(str((child.attrs or {}).get("style", "")))))
             # Comments, CDATA, declarations and processing instructions.
-            elif isinstance(child, PreformattedString):
+            elif isinstance(child, PreformattedString) or any(inherited):
                 child.extract()
     return soup
 
