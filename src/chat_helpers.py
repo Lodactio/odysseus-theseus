@@ -221,7 +221,11 @@ class SafeProbeBackend(SyncBackend):
                     raise ConnectError(f"Target address is not an authorized safe local destination: {ip}")
             last_err: Optional[OSError] = None
             for family, socktype, proto, _canon, sockaddr in infos:
-                sock = socket.socket(family, socktype, proto)
+                try:
+                    sock = socket.socket(family, socktype, proto)
+                except OSError as exc:  # this machine has no IPv6
+                    last_err = exc
+                    continue
                 try:
                     if timeout is not None:
                         sock.settimeout(timeout)

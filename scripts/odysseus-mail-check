@@ -1,0 +1,469 @@
+#!/usr/bin/env python3
+"""odysseus-mail-check — check one of your mail accounts against its real
+provider, with messages that you send to yourself.
+
+Run it while Theseus is running, from the folder Theseus runs in:
+
+    venv/bin/python scripts/odysseus-mail-check
+
+It uses the account as it is set up in Theseus. It sends about six messages
+from that account to its own address, moves them around, and at the end puts
+them in the Trash. Each has a random word in its subject, and no message
+without that word is changed. Nothing is saved by this program, and it never
+prints a password, a token or your address.
+
+It exits with 0 when nothing failed, 1 when a check failed, and 2 when it
+could not start.
+"""
+from __future__ import annotations
+
+import argparse
+import asyncio
+import email
+import os
+import secrets
+import sys
+import time
+import uuid
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Callable, Optional
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "_lib"))
+from cli import fail, quiet_logs
+
+quiet_logs()
+try:
+    from src import constants
+    from src.execution.errors import ExecutionError
+    from src.mail import contract, interface as mail
+    from src.mail.contract import (
+        ListRequest, Message, OutgoingMessage, SearchRequest, agent_caller, command_line_caller,
+        service_caller, task_caller,
+    )
+    from src.mail_attachment_paths import compose_uploads_dir, remove_compose_uploads
+
+    quiet_logs()
+except ModuleNotFoundError as exc:
+    fail(f"{exc}\nhint: use the Python that Theseus runs with, for example venv/bin/python", 2)
+
+POLL_SECONDS = 3
+NEWEST = 50  # messages looked through in each folder
+# A copy that comes twice can come a little later than the first.
+SETTLE_SECONDS = 10
+SCHEDULED_IN = timedelta(minutes=1)
+NAME_WITH_COMMA = "Check, Theseus"
+# Two dots in a row are not allowed in an address, so a provider can refuse it
+# at once, and example.com belongs to nobody who could receive it.
+REFUSED_ADDRESS = "theseus..check@example.com"
+FILE_NAME = "Prüfung 1.txt"
+FILE_TEXT = "Theseus mail check: äöü €\n".encode()
+
+OK, FAILED, SKIPPED = "ok", "FAILED", "not checked"
+
+
+class CheckFailed(Exception):
+    pass
+
+
+class NotChecked(Exception):
+    pass
+
+
+def require(condition, problem: str) -> None:
+    if not condition:
+        raise CheckFailed(problem)
+
+
+class Check:
+    def __init__(self, owner: str, account: contract.Account, wait_seconds: float):
+        self.owner, self.account, self.wait_seconds = owner, account, wait_seconds
+        self.me = command_line_caller(owner)
+        self.word = secrets.token_hex(6)  # in the subject of every message of this run
+        self.outcomes: list[tuple[str, str]] = []
+        self.folders: dict[str, str] = {}  # role -> name
+
+    def subject(self, label: str) -> str:
+        return f"Theseus check {self.word}: {label}"
+
+    def message(self, label: str, body: str = "This is a test message. It can be deleted.", **fields) -> OutgoingMessage:
+        to = fields.pop("to", f'"{NAME_WITH_COMMA}" <{self.account.from_address}>')
+        return OutgoingMessage(to=to, subject=self.subject(label), body=body, **fields)
+
+    # ── Reporting ──
+
+    def say(self, outcome: str, what: str, why: str = "") -> None:
+        self.outcomes.append((outcome, what))
+        text = f"{outcome:<11}  {what}" + (f"\n             {why}" if why else "")
+        for address in {self.account.from_address, self.account.imap_user, self.account.smtp_user} - {""}:
+            text = text.replace(address, "<your address>")
+        print(text, flush=True)
+
+    async def run(self, what: str, step: Callable) -> bool:
+        """Do one check and report it. The next ones go on when it fails."""
+        try:
+            await step()
+        except NotChecked as exc:
+            self.say(SKIPPED, what, str(exc))
+        except (CheckFailed, ExecutionError) as exc:
+            self.say(FAILED, what, str(exc))
+        except Exception as exc:
+            self.say(FAILED, what, f"{type(exc).__name__}: {exc}")
+        else:
+            self.say(OK, what)
+            return True
+        return False
+
+    # ── Looking ──
+
+    async def messages(self, role: str, label: str = "") -> list[Message]:
+        """This run's messages in a folder, or those with one label."""
+        if role not in self.folders:
+            raise NotChecked(f"The account has no {role} folder")
+        listed = await mail.list_messages(self.me, ListRequest(self.folders[role], limit=NEWEST), self.account.id,
+                                          contract.PROVIDER_ONLY)
+        return [message for message in listed.messages
+                if (message.subject == self.subject(label) if label else self.word in message.subject)]
+
+    async def wait_for(self, role: str, label: str) -> Message:
+        deadline = time.monotonic() + self.wait_seconds
+        while True:
+            found = await self.messages(role, label)
+            if found:
+                return found[0]
+            require(time.monotonic() < deadline, f"It was not in {self.folders[role]} after {self.wait_seconds:.0f} seconds")
+            await asyncio.sleep(POLL_SECONDS)
+
+    async def only_copy(self, role: str, label: str) -> Message:
+        found = await self.messages(role, label)
+        require(len(found) == 1, f"{self.folders[role]} holds {len(found)} copies instead of 1")
+        return found[0]
+
+    async def missing_from(self, role: str, label: str) -> None:
+        require(not await self.messages(role, label), f"It is still in {self.folders[role]}")
+
+    def waiting(self, label: str) -> Optional[contract.OutboxItem]:
+        items = (*mail.list_held(self.me), *mail.list_outbox(self.me))
+        return next((item for item in items if item.subject == self.subject(label)), None)
+
+    # ── The checks ──
+
+    async def find_folders(self) -> None:
+        for role in ("sent", "trash", "archive", "junk", "drafts"):
+            try:
+                self.folders[role] = await mail.find_folder(self.me, role, self.account.id)
+            except ExecutionError as exc:
+                if exc.detail != contract.FOLDER_MISSING:
+                    raise
+        self.folders["inbox"] = "INBOX"
+        print("             " + ", ".join(f"{role}: {name}" for role, name in self.folders.items()))
+        require("sent" in self.folders, "No folder for sent mail was found")
+
+    async def send_formatted(self) -> None:
+        token = f"{uuid.uuid4().hex}_{FILE_NAME}"
+        folder = compose_uploads_dir()
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / token).write_bytes(FILE_TEXT)
+        try:
+            result = await mail.send(self.me, self.message(
+                "formatted", "Plain text äöü", body_html="<p>Formatted <b>text</b> äöü</p>", attachments=(token,)),
+                self.account.id)
+        finally:
+            remove_compose_uploads([token])
+        require(result.is_sent, result.error or f"The answer was: {result.status}")
+        await self.wait_for("inbox", "formatted")
+        await asyncio.sleep(SETTLE_SECONDS)
+        await self.only_copy("inbox", "formatted")
+
+    async def one_in_sent(self, *labels: str) -> None:
+        for label in labels:
+            await self.only_copy("sent", label)
+
+    async def names(self, *labels: str) -> None:
+        wanted = self.account.display_name
+        for label in labels:
+            message = await self.only_copy("inbox", label)
+            require(NAME_WITH_COMMA in message.to, f"The recipient's name in {label!r} is not {NAME_WITH_COMMA!r}")
+            require(not wanted or message.from_name == wanted,
+                    f"The sender's name in {label!r} is not the display name of the account")
+        if not wanted:
+            raise NotChecked("The account has no display name in Theseus. The recipient's name was right")
+
+    async def open_formatted(self) -> None:
+        message = await self.only_copy("inbox", "formatted")
+        opened = await mail.read_message(self.me, message.ref, "INBOX", self.account.id, full=True,
+                                         freshness=contract.PROVIDER_ONLY)
+        require("<b>text</b>" in (opened.body_html or ""), "The formatted text is missing")
+        require("äöü" in opened.body, "The text is not the text that was sent")
+        found = [item for item in opened.attachments or () if item.filename == FILE_NAME]
+        require(len(found) == 1, f"The attachment {FILE_NAME!r} is missing")
+        saved = await mail.save_attachment(self.me, message.ref, found[0].index, "INBOX", self.account.id)
+        path = Path(saved.path)
+        try:
+            require(path.read_bytes() == FILE_TEXT, "The attachment is not the file that was sent")
+        finally:
+            path.unlink(missing_ok=True)
+
+    async def export_formatted(self) -> None:
+        message = await self.only_copy("inbox", "formatted")
+        saved = await mail.save_originals(self.me, [message.uid], "INBOX", self.account.id)
+        try:
+            require(len(saved) == 1, "The message was not exported")
+            exported = email.message_from_bytes(Path(saved[0].path).read_bytes())
+            require(exported["Message-ID"] == message.message_id, "Another message was exported")
+        finally:
+            for original in saved:
+                Path(original.path).unlink(missing_ok=True)
+
+    async def look_up_contact(self) -> None:
+        found = await mail.find_contacts(self.me, NAME_WITH_COMMA, self.account.id)
+        require(self.account.from_address.lower() in {contact.address for contact in found}, "Nobody was found")
+
+    async def hold(self, caller, label: str, **fields) -> None:
+        """What an agent or a task sends has to wait. ``approve`` lets it go."""
+        result = await mail.send(caller, self.message(label, **fields), self.account.id)
+        if result.is_sent:
+            raise NotChecked("Approval of the agent's mail is off in Settings > Email, so it went out at once")
+        require(result.status == contract.HELD, result.error or f"The answer was: {result.status}")
+        require(self.waiting(label), "It is not among the messages that wait")
+
+    async def hold_reply(self) -> None:
+        original = await self.only_copy("inbox", "formatted")
+        await self.hold(agent_caller(self.owner, "reply_to_email"), "reply", in_reply_to=original.message_id,
+                        references=original.reply_references, answers=original.ref, answers_folder="INBOX")
+
+    async def hold_task_result(self) -> None:
+        await self.hold(task_caller(self.owner), "task result")
+
+    async def hold_and_discard(self) -> None:
+        await self.hold(agent_caller(self.owner, "send_email"), "discarded")
+        require(mail.discard_held(self.me, self.waiting("discarded").id), "It could not be discarded")
+
+    def approve(self, label: str) -> None:
+        item = self.waiting(label)
+        if item is not None and item.status == contract.HELD:
+            mail.approve(self.me, item.id)
+
+    async def schedule(self) -> None:
+        result = await mail.send(self.me, self.message("scheduled"), self.account.id,
+                                 at=datetime.now(timezone.utc) + SCHEDULED_IN)
+        require(result.status == contract.PENDING, result.error or f"The answer was: {result.status}")
+
+    async def send_as_theseus(self) -> None:
+        result = await mail.send(service_caller(self.owner), self.message("alert", save_copy=False), self.account.id)
+        require(result.is_sent, result.error or f"The answer was: {result.status}")
+        await self.wait_for("inbox", "alert")
+
+    async def arrives(self, label: str) -> None:
+        try:
+            await self.wait_for("inbox", label)
+        except CheckFailed as exc:
+            item = self.waiting(label)
+            if item is None:
+                raise
+            raise CheckFailed(item.error or f"{exc}. It still waits in the outbox. Is Theseus running?") from exc
+        await self.only_copy("inbox", label)
+
+    async def is_answered(self) -> None:
+        require((await self.only_copy("inbox", "formatted")).is_answered, "The original is not marked as answered")
+
+    async def refused_recipient(self) -> None:
+        own = self.account.from_address
+        result = await mail.send(self.me, self.message("refused", to=f"{own}, {REFUSED_ADDRESS}"), self.account.id)
+        if result.is_sent and not result.refused:
+            raise NotChecked("The provider accepted the address that cannot exist. You may get a message that it "
+                             "could not be delivered, which you can delete")
+        require(REFUSED_ADDRESS in result.error, f"The answer does not name the address: {result.error}")
+        if result.is_sent:
+            require(result.refused == (REFUSED_ADDRESS,), "Another address was refused as well")
+            await self.wait_for("inbox", "refused")
+
+    async def flags(self) -> None:
+        for flag in (contract.FLAGGED, contract.SEEN):
+            for on in (True, False):
+                message = await self.only_copy("inbox", "formatted")
+                changed = await mail.set_flag(self.me, [message.ref], flag, on, "INBOX", self.account.id)
+                require(changed.done, _why(changed))
+                message = await self.only_copy("inbox", "formatted")
+                require((message.is_flagged if flag == contract.FLAGGED else message.is_read) is on,
+                        "The mail server did not keep the mark")
+
+    async def archive(self) -> None:
+        if "archive" not in self.folders:
+            raise NotChecked("The account has no archive folder")
+        message = await self.only_copy("inbox", "formatted")
+        changed = await mail.archive_messages(self.me, [message.ref], "INBOX", self.account.id)
+        require(changed.done, _why(changed))
+        await self.missing_from("inbox", "formatted")
+        await self.only_copy("archive", "formatted")
+
+    async def search(self) -> None:
+        """What the agent's search does, for a message that is not in the inbox."""
+        await self.only_copy("archive", "formatted")
+        request = SearchRequest(f'{self.word} "formatted"', widen_inbox=True)
+        deadline = time.monotonic() + self.wait_seconds
+        while True:
+            found = await mail.search_messages(agent_caller(self.owner, "search_emails"), request, self.account.id,
+                                               contract.PROVIDER_ONLY)
+            if any(message.subject == self.subject("formatted") for message in found.messages):
+                return
+            require(time.monotonic() < deadline, "The archived message was not found")
+            await asyncio.sleep(POLL_SECONDS)
+
+    async def delete(self) -> None:
+        message = await self.only_copy("inbox", "alert")
+        changed = await mail.delete_messages(self.me, [message.ref], "INBOX", self.account.id)
+        require(changed.done, _why(changed))
+        self.folders.setdefault("trash", changed.moved_to)
+        await self.missing_from("inbox", "alert")
+        await self.only_copy("trash", "alert")
+
+    async def clean_up(self) -> None:
+        """Withdraw what still waits, and put this run's messages in the Trash."""
+        for item in mail.list_held(self.me):
+            if self.word in item.subject:
+                mail.discard_held(self.me, item.id)
+        for item in mail.list_outbox(self.me):
+            if self.word in item.subject:
+                mail.cancel_message(self.me, item.id)
+        left = 0
+        for role in ("inbox", "sent", "archive"):
+            if role not in self.folders:
+                continue
+            found = await self.messages(role)
+            if found:
+                await mail.delete_messages(self.me, [message.ref for message in found], self.folders[role],
+                                           self.account.id)
+                left += len(await self.messages(role))
+        require(not left, f"{left} test messages are left. Search for {self.word} to find them")
+
+    async def everything(self) -> None:
+        if not await self.run("Sign in and find the folders", self.find_folders):
+            return
+        try:
+            await self.checks()
+        finally:
+            await self.run("Put the test messages in the Trash", self.clean_up)
+
+    async def checks(self) -> None:
+        if not await self.run("Send a formatted message with an attachment, which arrives once", self.send_formatted):
+            return
+        await self.run("Open it, and download the attachment", self.open_formatted)
+        await self.run("Export it", self.export_formatted)
+        await self.run("Find a person whose name has a comma", self.look_up_contact)
+
+        reply = await self.run("The agent's reply waits for approval", self.hold_reply)
+        result = await self.run("The result of a task waits for approval", self.hold_task_result)
+        discarded = await self.run("The agent's message waits, and is discarded", self.hold_and_discard)
+        scheduled = await self.run("Schedule a message", self.schedule)
+        await self.run("Mail from Theseus itself, such as a reminder, does not wait", self.send_as_theseus)
+        await self.run("A refused recipient is named, and the other one gets the message", self.refused_recipient)
+        for label in ("reply", "task result"):
+            self.approve(label)
+        if reply or result or scheduled:
+            print("             Waiting for Theseus to send what is due...", flush=True)
+        sent = ["formatted"]
+        if reply:
+            if await self.run("The approved reply arrives once", lambda: self.arrives("reply")):
+                sent.append("reply")
+            await self.run("The message it answers is marked as answered", self.is_answered)
+        if result:
+            await self.run("The approved result of the task arrives once", lambda: self.arrives("task result"))
+        if scheduled and await self.run("The scheduled message arrives once", lambda: self.arrives("scheduled")):
+            sent.append("scheduled")
+        await asyncio.sleep(SETTLE_SECONDS)
+        if discarded:
+            await self.run("The discarded message never arrives", lambda: self.missing_from("inbox", "discarded"))
+        await self.run(f"There is one copy in Sent ({', '.join(sent)})", lambda: self.one_in_sent(*sent))
+        await self.run(f"The names of sender and recipient are right ({', '.join(sent)})", lambda: self.names(*sent))
+
+        await self.run("Mark as starred and as read, and back", self.flags)
+        if await self.run("Archive a message", self.archive):
+            await self.run("The agent finds the archived message", self.search)
+        await self.run("Delete a message, which goes to the Trash", self.delete)
+
+
+def _why(changed: contract.ChangeResult) -> str:
+    problems = changed.failed + changed.unknown
+    return problems[0].message if problems else "The mail server did not say why"
+
+
+# ── Starting ──
+
+
+def refuse_wrong_user() -> None:
+    """As root in a container, this would leave files that Theseus, which runs
+    as another user, cannot change."""
+    if not hasattr(os, "geteuid"):
+        return
+    data = Path(constants.DATA_DIR)
+    if data.exists() and data.stat().st_uid != os.geteuid():
+        fail(f"Theseus' data belongs to another user. Run this as that user: with Docker, add -u {data.stat().st_uid} "
+             "after 'docker compose exec'", 2)
+
+
+def choose_account(owner: Optional[str], account: Optional[str]) -> contract.OwnedAccount:
+    if owner is not None:
+        caller = command_line_caller(owner)
+        found = [contract.OwnedAccount(owner, item) for item in mail.list_accounts(caller) if item.enabled]
+    else:
+        found = list(mail.accounts_of_all_users())
+    usable = [item for item in found if item.account.imap_host and item.account.smtp_host and item.account.from_address]
+    if account:
+        usable = [item for item in usable if account in (item.account.id, item.account.name)]
+    if not usable:
+        fail(f"No account that can read and send mail was found in {constants.DATA_DIR}. Run this from the folder "
+             "Theseus runs in", 2)
+    if len(usable) == 1:
+        return usable[0]
+    for number, item in enumerate(usable, 1):
+        print(f"{number}. {item.account.name}" + (f" ({item.owner})" if item.owner else ""))
+    try:
+        answer = input("Which account? ").strip()
+    except EOFError:
+        answer = ""
+    if not answer.isdigit() or not 1 <= int(answer) <= len(usable):
+        fail("Choose one of the numbers, or name the account with --account and --owner", 2)
+    return usable[int(answer) - 1]
+
+
+def confirm(name: str) -> None:
+    print(f"This sends about six test messages from the account {name!r} to itself, and puts them in the Trash after.")
+    try:
+        answer = input("Go on? [y/N] ").strip().lower()
+    except EOFError:
+        answer = ""
+    if answer not in ("y", "yes"):
+        fail("Nothing was sent", 2)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(
+        prog="odysseus-mail-check", description="Check a mail account against its real provider with messages that "
+        "you send to yourself. Run it while Theseus is running.")
+    parser.add_argument("--account", help="name or ID of the account (asked for when there are several)")
+    parser.add_argument("--owner", help="the Theseus user whose account it is")
+    parser.add_argument("--wait", type=float, default=180, metavar="SECONDS",
+                        help="how long to wait for each message to arrive (default: %(default)s)")
+    parser.add_argument("--yes", action="store_true", help="do not ask before sending")
+    args = parser.parse_args()
+    refuse_wrong_user()
+    try:
+        chosen = choose_account(args.owner, args.account)
+    except ExecutionError as exc:
+        fail(str(exc), 2)
+    if not args.yes:
+        confirm(chosen.account.name)
+    check = Check(chosen.owner, chosen.account, args.wait)
+    try:
+        asyncio.run(check.everything())
+    except KeyboardInterrupt:
+        print(f"\nStopped. Search your mail for {check.word} to find test messages that are left.")
+        return 130
+    counts = {outcome: sum(found == outcome for found, _ in check.outcomes) for outcome in (OK, FAILED, SKIPPED)}
+    print("\n" + ", ".join(f"{count} {outcome}" for outcome, count in counts.items()))
+    return 1 if counts[FAILED] else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

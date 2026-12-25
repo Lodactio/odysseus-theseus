@@ -9,6 +9,7 @@
 """
 
 import asyncio
+import errno
 import re
 import shutil
 import socket
@@ -274,6 +275,46 @@ def test_mail_connects_to_dual_stack_localhost(monkeypatch, protocol, tls, ipv6_
     finally:
         server.close()
     assert lookups == ["localhost"]
+
+
+def _connect_mail(host, port):
+    from src.url_safety import connect_outbound_tcp
+
+    connect_outbound_tcp(host, port, timeout=5).close()
+
+
+def _connect_http(host, port):
+    from src.url_safety import SafeOutboundBackend
+
+    SafeOutboundBackend().connect_tcp(host, port, timeout=5).close()
+
+
+def _connect_model_probe(host, port):
+    from src.chat_helpers import SafeProbeBackend
+
+    SafeProbeBackend().connect_tcp(host, port, timeout=5).close()
+
+
+@pytest.mark.parametrize("connect", [_connect_mail, _connect_http, _connect_model_probe])
+def test_a_machine_without_ipv6_uses_the_ipv4_address(monkeypatch, connect):
+    real = socket.socket
+
+    class _NoIPv6(real):
+        def __init__(self, family=-1, *args, **kwargs):
+            if family == socket.AF_INET6:
+                raise OSError(errno.EAFNOSUPPORT, "Address family not supported by protocol")
+            super().__init__(family, *args, **kwargs)
+
+    listener = socket.create_server(("127.0.0.1", 0))
+    port = listener.getsockname()[1]
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *_a, **_k: [
+        (socket.AF_INET6, socket.SOCK_STREAM, 6, "", ("::1", port, 0, 0)),
+        (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", port))])
+    monkeypatch.setattr(socket, "socket", _NoIPv6)
+    try:
+        connect("mail.test", port)
+    finally:
+        listener.close()
 
 
 def test_any_denied_answer_in_a_mixed_resolution_blocks_the_connection():
