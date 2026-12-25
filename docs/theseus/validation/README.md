@@ -2,6 +2,10 @@
 
 Retain baseline results, regression evidence, integration checks and performance comparisons here. Distinguish executed checks from proposed tests and record the commit and environment when available.
 
+## 2026-12-25 — Approval of mail from scheduled tasks
+
+- [Task mail approval](2026-12-25-task-mail-approval.md): what was run for PR #175, the IPv6 tests that cannot run in the cloud container, and the open checks with a real provider.
+
 ## 2026-12-24 — Mail code KASE evaluation
 
 - [Mail code: KASE evaluation](2026-12-24-mail-kase-evaluation.md): live IMAP, SMTP and CalDAV checks, architecture review and Magic Begone audit at `6b2ff811`. Mail could not be read on Python 3.14 at that revision. Findings are filed as issues #78 to #87; all of them have since been fixed. Audit only; not a code fix.
