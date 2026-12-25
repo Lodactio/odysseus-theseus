@@ -13,7 +13,7 @@ import { topPortalZ } from '../toolWindowZOrder.js';
 import { showToast } from '../ui.js?v=20260916largetoolscroll1';
 import { state } from './state.js';
 import { _esc, _extractName } from './utils.js';
-import { _snapEmailModalToLeftSidebar, _translateEmail } from './index.js';
+import { _emailFolder, _snapEmailModalToLeftSidebar, _translateEmail } from './index.js';
 
 const API_BASE = window.location.origin;
 
@@ -404,7 +404,7 @@ async function _createEmailReplyReminder(em, dueDate, customText = '') {
     }
   }
   const subject = em.subject || '(no subject)';
-  const folder = state._libFolder || 'INBOX';
+  const folder = _emailFolder(em);
   const accountId = em?.account_id || state._libAccountId || '';
   const message = {
     folder,

@@ -40,10 +40,10 @@ function response() {
 
 (async () => {
   const body = new Element();
-  const original = {uid: '42', subject: 'Original', is_read: true};
+  const original = {uid: '42', folder: job.folder, subject: 'Original', is_read: true};
   const calls = {requests: [], errors: [], animations: [], renders: 0, cache_writes: 0};
-  const state = {_libEmails: [original], _libFolder: 'INBOX',
-    _selectedUids: new Set(), _libSelectMode: false};
+  const state = {_libEmails: [original], _libFolder: 'INBOX', _libAccountId: 'owned-account',
+    _selectedKeys: new Set(), _libSelectMode: false};
   let release;
   const context = vm.createContext({
     state, window: {innerWidth: 1440},
@@ -59,9 +59,12 @@ function response() {
     },
     actionMenuRank: () => 0, orderActionMenuItems: actions => actions,
     _fitEmailDropdown() {}, _acct: () => '&account_id=owned-account',
-    _findSiblingEmailCard: () => null,
-    _animateEmailCardRemoval: async uids => calls.animations.push([...uids]),
-    _renderGrid: () => calls.renders++, _libCacheWriteBack: () => calls.cache_writes++,
+    _findSiblingEmailCard: () => null, URLSearchParams,
+    _animateEmailCardRemoval: async emails => calls.animations.push(emails.map(e => e.uid)),
+    _renderGrid: () => calls.renders++, _libRemoveRows: emails => {
+      state._libEmails = state._libEmails.filter(e => !emails.includes(e));
+      calls.cache_writes++;
+    },
     showEmailMoveError: message => calls.errors.push(message), showToast: message => calls.errors.push(message),
     fetch: async (url, options) => {
       calls.requests.push({url, method: options.method});

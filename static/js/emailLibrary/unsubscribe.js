@@ -15,7 +15,7 @@ import { emailApiUrl } from '../emailShared.js';
 import { showToast, styledConfirm } from '../ui.js?v=20260916largetoolscroll1';
 import { state } from './state.js';
 import { _esc } from './utils.js';
-import { _libCacheWriteBack, _renderGrid, isOpen, refreshEmailLibrary } from './index.js';
+import { _emailFolder, _libRemoveRows, _renderGrid, isOpen, refreshEmailLibrary } from './index.js';
 
 function _unsubscribeMethodLabel(method) {
   if (!method) return 'No unsubscribe method';
@@ -467,8 +467,8 @@ function _handleAgentEmailToolOutput(event) {
   const deletedUids = new Set(_agentDeletedEmailUids(data));
   if (!deletedUids.size) return;
 
-  state._libEmails = (state._libEmails || []).filter(email => !deletedUids.has(String(email?.uid || '')));
-  try { _libCacheWriteBack(); } catch (_) {}
+  // The mail tools use the inbox when no folder is named.
+  _dropRows(deletedUids, String(_agentToolArgs(data).folder || 'INBOX'));
   try { _renderGrid(); } catch (_) {}
 
   const modal = document.getElementById('email-unsubscribe-review-modal');
@@ -537,7 +537,19 @@ function _handleAgentUnsubscribeTerminal(event) {
 
 window.addEventListener('odysseus:agent-terminal', _handleAgentUnsubscribeTerminal);
 
+// Take messages out of the list. Another folder or account can hold others with
+// the same UIDs, for example when search results are shown by now.
+function _dropRows(uids, folder, accountId) {
+  _libRemoveRows((state._libEmails || []).filter(em => (
+    uids.has(String(em.uid))
+    && _emailFolder(em) === folder
+    && (!accountId || !em.account_id || em.account_id === accountId)
+  )));
+}
+
 async function _runUnsubscribeCleanup(modal, candidates, action, btn) {
+  const folder = state._libFolder || 'INBOX';
+  const accountId = state._libAccountId || '';
   const uids = [];
   const seen = new Set();
   (candidates || []).forEach(c => {
@@ -557,7 +569,7 @@ async function _runUnsubscribeCleanup(modal, candidates, action, btn) {
   const restoreBusy = _setUnsubButtonBusy(btn, busyLabel);
   try {
     const r = await fetch(emailApiUrl('/api/email/unsubscribe/cleanup', {
-      account_id: state._libAccountId || undefined,
+      account_id: accountId || undefined,
     }), {
       method: 'POST',
       credentials: 'same-origin',
@@ -565,16 +577,15 @@ async function _runUnsubscribeCleanup(modal, candidates, action, btn) {
       body: JSON.stringify({
         action,
         uids,
-        folder: state._libFolder || 'INBOX',
-        account_id: state._libAccountId || '',
+        folder,
+        account_id: accountId,
       }),
     });
     const d = await r.json().catch(() => ({}));
     if (!d.success) throw new Error(d.error || 'Cleanup failed');
     // Some may still be in the folder: they stay listed and can be tried again.
     const removed = new Set((d.cleaned_uids || []).map(uid => String(uid)));
-    state._libEmails = state._libEmails.filter(e => !removed.has(String(e.uid)));
-    try { _libCacheWriteBack(); } catch (_) {}
+    _dropRows(removed, folder, accountId);
     try { _renderGrid(); } catch (_) {}
     const left = (candidates || []).flatMap(c => {
       const rest = _unsubscribeCandidateUids(c).filter(uid => !removed.has(uid));
@@ -605,6 +616,8 @@ async function _runUnsubscribeCleanup(modal, candidates, action, btn) {
 }
 
 async function _deleteAfterUnsubscribe(candidates) {
+  const folder = state._libFolder || 'INBOX';
+  const accountId = state._libAccountId || '';
   const groups = new Map();
   (candidates || []).forEach(c => {
     const sender = String(c?.from_address || '').trim();
@@ -627,7 +640,7 @@ async function _deleteAfterUnsubscribe(candidates) {
     let r;
     try {
       r = await fetch(emailApiUrl('/api/email/unsubscribe/cleanup', {
-        account_id: state._libAccountId || undefined,
+        account_id: accountId || undefined,
       }), {
         method: 'POST',
         credentials: 'same-origin',
@@ -638,8 +651,8 @@ async function _deleteAfterUnsubscribe(candidates) {
           scope: group.sender ? 'sender_unsubscribe' : '',
           sender: group.sender,
           uids: group.sender ? [] : group.uids,
-          folder: state._libFolder || 'INBOX',
-          account_id: state._libAccountId || '',
+          folder,
+          account_id: accountId,
         }),
       });
     } catch (err) {
@@ -655,8 +668,7 @@ async function _deleteAfterUnsubscribe(candidates) {
     result.cleaned_uids.push(...(d.cleaned_uids || []));
   }
   const removed = new Set(result.cleaned_uids.map(uid => String(uid)));
-  state._libEmails = state._libEmails.filter(e => !removed.has(String(e.uid)));
-  try { _libCacheWriteBack(); } catch (_) {}
+  _dropRows(removed, folder, accountId);
   try { _renderGrid(); } catch (_) {}
   _rememberUnsubscribeHandled(candidates);
   return result;
