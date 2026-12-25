@@ -53,6 +53,13 @@ Theseus is meant to be an environment in which tasks, information, harnesses and
     - A result names the sources that could not be reached or read. A reader must not report partial coverage as "nothing found".
     - Progress events are numbered through all attempts, so that a reader can catch up.
 15. **`src/execution/` imports no feature code, routes or database.** `Caller` does not replace `RequestAuthority`, which still decides what an agent request may do.
+16. **Authority follows the operation, not the route taken to reach it.** Added by the owner on 2026-12-25. Chat, scheduled tasks, research, ephemeral workers and future harnesses meet the same check for the same operation.
+    - The check is at the operation, for example in the mail interface. A scheduler, worker or harness adds no check of its own and cannot skip that one.
+    - Scheduling or delegating work grants nothing. Approval is explicit.
+    - A standing permission is a narrow capability of the task that a person can revoke. It is independent of the model, provider and harness. A material change to what was authorized ends it. An attempt's `Grant` is narrowed from it, never the other way round.
+    - Agents and workers cannot create, widen or keep a permission, also not through a setting that decides where something goes.
+    - A tool's description of itself is not an enforcement boundary.
+    - Built for mail only ([PR #175](https://github.com/Lodactio/odysseus-theseus/pull/175)). Task permissions are [#174](https://github.com/Lodactio/odysseus-theseus/issues/174) and external tools [#177](https://github.com/Lodactio/odysseus-theseus/issues/177); both need their own go-ahead.
 
 ## Order of work
 

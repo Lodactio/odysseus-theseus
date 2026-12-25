@@ -37,22 +37,14 @@ Items that change user-visible results (H2 bug fixes, H4 mode decision, per-user
 
 **Status note (`dev` at `3d3e6680`, 2026-12-21):** Partial H2 progress has merged — [PR #16](https://github.com/Lodactio/odysseus-theseus/pull/16) implemented server-side recurrence for note reminders and IANA time zones for scheduled tasks, and [PR #27](https://github.com/Lodactio/odysseus-theseus/pull/27) moved calendar and email reminders off notes onto the shared reminder service (`src/reminders/`). `static/js/calendar/reminders.js` is still present and precached in `static/sw.js`. Later merges through [PR #44](https://github.com/Lodactio/odysseus-theseus/pull/44) delivered SearXNG port `7012` and the prompt-library migrations; they did not close H1 or H3. `routes/skills_routes.py` still has no `can_manage_memory` privilege check (some routes call `require_admin`; add/import/invoke remain available to a signed-in user), and inbound email HTML is still sanitized on compose/send rather than on the read path. Remaining H1–H5 items stay open unless separately marked in [PROGRESS.md](PROGRESS.md).
 
-## Planned work: standing permission for a scheduled task to send mail
+## Planned work: authority follows the operation
 
-Every mail that a scheduled task sends waits for approval, by the same rule as the agent's mail (`_must_be_approved` in `src/mail/interface.py`). The only way to do without is to turn `agent_email_confirm` off for everything. A daily report that nobody has to approve needs a permission that is limited to that task. It is not built yet, because it belongs to the execution contract, not to the scheduler: the same record should later serve other kinds of work.
+What may be done depends on the operation, not on the route taken to reach it ([decision 0004](decisions/0004-execution-contract.md), number 16). Chat, scheduled tasks, research, short-lived workers and later harnesses meet the same check. [PR #175](https://github.com/Lodactio/odysseus-theseus/pull/175) did this for mail: a scheduled task's mail waits for approval by the same rule as the agent's (`_must_be_approved` in `src/mail/interface.py`), and scheduling a task grants nothing. Two pieces are planned, and neither is built:
 
-What the permission has to hold:
+- **Permission for one task to send mail** ([#174](https://github.com/Lodactio/odysseus-theseus/issues/174)). Today the only way to do without approval is to turn `agent_email_confirm` off for everything. The permission is a narrow capability that belongs to the task and can be revoked: sending account, exact recipients, purpose, attachments and recurrence. It does not depend on the model, provider or harness that runs the task. Only a person in a browser session grants or widens it, and a material change to any of these parameters ends it until a person approves again. It extends the one check in the mail interface.
+- **Side effects of external tools** ([#177](https://github.com/Lodactio/odysseus-theseus/issues/177)). A task can hand its result to a tool on an external MCP server, and mail sent that way does not pass through the outbox. The same holds for any other effect such a tool has. What a tool says about itself is not a boundary: its name, description and hints may make a rule stricter, never looser.
 
-- the sending account, the exact recipients, the purpose of the task, whether attachments are allowed and which, and how often mail may go out;
-- who granted it and when, an optional end, and a way to see and revoke it.
-
-Rules:
-
-- Only a person in a browser session grants or widens it, while configuring the task. An agent, a task, an API token or an imported task cannot, and editing a task as an agent never keeps a permission that the edit goes beyond.
-- The mail interface compares each message with the permission before it is written to the outbox. A message that goes beyond any part of it, or a task whose prompt, type, action or schedule has changed since, waits for approval as today and says why.
-- It extends the one approval check. There is no second check in the scheduler, and a permission that cannot be read counts as none.
-
-To settle first: how a change of the task's purpose is recognised beyond a changed prompt, where the record lives next to `ScheduledTask.request_authority_json` and `src/agent_runtime/authority.py`, and whether results sent through other mail tools (external MCP servers), which do not pass through the outbox, should be refused or need a permission of their own.
+While the remaining application services are consolidated, look in each for indirect routes to the same operation, such as a setting that decides where something is sent. `reminder_email_to` was one.
 
 ## Architecture direction
 

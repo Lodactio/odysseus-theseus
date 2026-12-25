@@ -141,3 +141,8 @@ Verified from `git log` and merged pull requests on `dev` through `d1c7f02b748ef
 ## 2026-12-24 — Memories move into the main database
 
 - Step 3 of [decision 0006](decisions/0006-information-contract.md): memories in `memory_items` with history, a change log written by triggers, and a search index that follows it. The move from `memory.json`: [memory-store.md](../memory-store.md). Checked with SQLite, PostgreSQL 16 and a real Chroma 1.5.9 server, and by killing the app during the move: `tests/test_memory_move.py`.
+
+## 2026-12-25 — Mail from scheduled tasks waits for approval
+
+- [PR #175](https://github.com/Lodactio/odysseus-theseus/pull/175): results that a scheduled task sends by mail are held like the agent's mail. **Tasks that already existed changed too:** a task that mails its result, even only to its owner, no longer sends by itself. Reminders, urgency alerts and away replies do. [What was checked](validation/2026-12-25-task-mail-approval.md).
+- Open: [#174](https://github.com/Lodactio/odysseus-theseus/issues/174) (permission for one task), [#177](https://github.com/Lodactio/odysseus-theseus/issues/177) (external tools), [#178](https://github.com/Lodactio/odysseus-theseus/issues/178) (real provider).
