@@ -36,7 +36,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Mapping, Optional
 
-from core.platform_compat import IS_WINDOWS, sanitized_subprocess_env
+from core.platform_compat import IS_WINDOWS, pid_alive, sanitized_subprocess_env
 from src import compute_worker, process_lifecycle, process_ownership
 from src.execution import wire, worker
 from src.execution.errors import ErrorCode, ExecutionError
@@ -834,6 +834,15 @@ def _read_json(path: Path) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
 
+def _verdict(record: Path) -> str:
+    """Whether the process that a file names is still running."""
+    verdict = process_ownership.verify_record(_read_json(record))
+    # Windows can still look up an ended process while anyone holds a handle to it.
+    if verdict == process_ownership.OWNED and not pid_alive(_read_json(record)["pid"]):
+        return process_ownership.GONE
+    return verdict
+
+
 def reap_left_workers() -> dict[str, int]:
     """End workers and delete files that an earlier run of Theseus left.
 
@@ -844,7 +853,7 @@ def reap_left_workers() -> dict[str, int]:
     report = {"folders": 0, "ended": 0, "left": 0}
     try:
         with _home_lock:
-            homes = {entry: process_ownership.verify_record(_read_json(entry / _OWNER_FILE))
+            homes = {entry: _verdict(entry / _OWNER_FILE)
                      for entry in _root().iterdir() if entry.is_dir() and not entry.is_symlink()}
     except OSError:
         return report
@@ -857,7 +866,7 @@ def reap_left_workers() -> dict[str, int]:
         safe = True
         for record_file in home.glob(f"*{_WORKER_FILE_SUFFIX}"):
             identity = process_lifecycle.ProcessIdentity.from_record(_read_json(record_file))
-            if identity is None or identity.exited():
+            if identity is None or identity.exited() or _verdict(record_file) == process_ownership.GONE:
                 continue
             outcome = process_lifecycle.terminate_tree(
                 identity.pid, pgid=identity.pgid, start_token=identity.start_token, require_identity=True)

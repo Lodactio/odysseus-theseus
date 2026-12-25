@@ -513,6 +513,19 @@ def test_the_next_start_ends_a_worker_that_was_left(settings, tmp_path):
         left.wait()
 
 
+def test_an_ended_app_that_can_still_be_looked_up_counts_as_ended(settings):
+    home = worker_supervisor._root() / "earlier"
+    home.mkdir(parents=True)
+    app = subprocess.Popen([sys.executable, "-c", "input()"], stdin=subprocess.PIPE)
+    record = json.dumps(process_ownership.capture(app.pid))
+    (home / "app.json").write_text(record)
+    (home / "a.worker.json").write_text(record)
+    assert worker_supervisor.reap_left_workers() == {"folders": 0, "ended": 0, "left": 0}
+    app.communicate(b"\n")
+    # ``app`` still holds a handle to the process, which matters on Windows.
+    assert worker_supervisor.reap_left_workers() == {"folders": 1, "ended": 0, "left": 0}
+
+
 def test_the_next_start_leaves_what_is_not_certainly_old(settings, workers):
     do(workers, "echo")
     unknown = worker_supervisor._root() / "unknown"
