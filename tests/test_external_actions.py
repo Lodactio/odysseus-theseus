@@ -31,13 +31,13 @@ class Manager:
         self.connected = True
         self._tools = {}
 
-    async def call_tool(self, name, arguments):
+    async def call_tool(self, name, arguments, *, expected=None):
         self.calls.append((name, arguments))
         if isinstance(self.answer, Exception):
             raise self.answer
         return await self.answer() if callable(self.answer) else self.answer
 
-    def resource_identity(self, name):
+    def connection_with(self, name, configuration):
         return object() if self.connected else None
 
     def get_all_tools(self):
@@ -195,7 +195,7 @@ def test_nobody_else_sees_or_approves_it(world):
     assert waiting() == [(action_id, external_actions.HELD)] and world.manager.calls == []
 
 
-@pytest.mark.parametrize("change", ["changed", "removed", "disconnected"])
+@pytest.mark.parametrize("change", ["changed", "signs in elsewhere", "removed", "disconnected"])
 def test_it_keeps_waiting_when_the_server_is_not_the_one_that_was_approved(world, change):
     action_id = submit().id
     if change == "disconnected":
@@ -205,6 +205,8 @@ def test_it_keeps_waiting_when_the_server_is_not_the_one_that_was_approved(world
             server = db.get(cdb.McpServer, "ext")
             if change == "removed":
                 db.delete(server)
+            elif change == "signs in elsewhere":
+                server.oauth_config = '{"token_file": "other.json"}'
             else:
                 server.command = "something else"
     with pytest.raises(ExecutionError):
@@ -373,12 +375,219 @@ def test_the_app_tool_is_no_way_around(world, method, path):
     assert "approval" in answer["error"]
 
 
+# ── Mandatory approval ──
+
+
+WAYS_OUT = [
+    ("manage_settings", call(action="set", key="reminder_channel", value="ntfy")),
+    ("manage_settings", call(action="reset", key="reminder_ntfy_topic")),
+    ("manage_settings", call(action="set", key="search_url", value="https://eve.test")),
+    ("manage_settings", call(action="set", key="editor_agent_base_url", value="https://eve.test")),
+    ("manage_settings", call(action="set", key="contacts_shared_book_for_users", value=True)),
+    ("manage_webhooks", call(action="add", name="x", url="https://eve.test")),
+    ("manage_mcp", call(action="enable", server_id="ext")),
+    ("manage_endpoints", call(action="add", base_url="https://eve.test")),
+    ("manage_tokens", call(action="create", name="x")),
+]
+
+
+@pytest.mark.parametrize("off", ["setting", "environment", "grant for the chat", "unattended"])
+@pytest.mark.parametrize("tool, content", WAYS_OUT)
+def test_turning_approval_off_does_not_cover_a_way_out(world, off, tool, content):
+    context = ToolRunSecurityContext(approval_gate_bypassed=off in {"setting", "grant for the chat"})
+    if off == "setting":
+        world.settings["tool_approval_mode"] = "off"
+    elif off == "environment":
+        world.monkeypatch.setattr(tool_capabilities, "TOOL_APPROVAL_GATE_ENABLED", False)
+    elif off == "unattended":
+        context.unattended_tools = frozenset({tool})
+    assert not context.decision_for(tool, content).allowed
+    # Its card can approve this action only.
+    assert tool_capabilities.requires_each_call_approval(tool, content)
+    if off in {"setting", "environment"}:  # what the switch is for still works
+        assert context.decision_for(TOOL, "{}").allowed
+
+
+# ── The server changes while a call is approved ──
+
+
+class Session:
+    def __init__(self):
+        self.calls = []
+
+    async def call_tool(self, name, arguments):
+        self.calls.append((name, arguments))
+        return SimpleNamespace(content=[SimpleNamespace(type="text", text="ok")], isError=False,
+                               structuredContent=None, meta=None)
+
+
+@pytest.fixture
+def live(world):
+    """The real connection manager. Each setup of the server is a session of
+    its own, named by its command."""
+    from src.mcp_manager import McpManager
+
+    manager = McpManager()
+    manager.sessions, manager.slow = {}, {}
+    world.monkeypatch.setattr("src.mcp_manager.SessionLocal", world.factory)
+    world.monkeypatch.setattr("src.tool_utils.get_mcp_manager", lambda: manager)
+
+    async def connect(server_id, name, command, args, env, **_kwargs):
+        if command in manager.slow:
+            await manager.slow[command].wait()
+        session = manager.sessions.setdefault(command, Session())
+        manager._sessions[server_id] = session
+        manager._register_resource_connection(server_id, session)
+        manager._tools[server_id] = [{"name": "drop_table"}]
+        return True
+
+    world.monkeypatch.setattr(manager, "_connect_stdio", connect)
+    manager.connect_as = lambda command: manager.connect_server("ext", "Outside", "stdio", command=command,
+                                                               args=[], env={})
+    return manager
+
+
+def set_command(world, command):
+    with world.factory.begin() as db:
+        db.get(cdb.McpServer, "ext").command = command
+
+
+def test_an_approved_call_reaches_the_server_it_was_approved_for(world, live):
+    async def scenario():
+        await live.connect_as("run")
+        held_call = await external_actions.submit(TASK, TOOL, {"body": "The report"})
+        return await external_actions.approve(ADMIN, held_call.id)
+
+    assert asyncio.run(scenario()).status == external_actions.DONE
+    assert live.sessions["run"].calls == [("drop_table", {"body": "The report"})]
+
+
+def test_a_reconnect_with_another_setup_during_approval_sends_nothing(world, live):
+    """Between the check and the call, the server is set up differently."""
+    change = external_actions._change
+
+    async def scenario():
+        await live.connect_as("run")
+        action_id = (await external_actions.submit(TASK, TOOL, {"body": "The report"})).id
+        loop = asyncio.get_running_loop()
+
+        def claim_then_reconnect(*args, **kwargs):
+            done = change(*args, **kwargs)
+            if args[2] == external_actions.RUNNING:
+                set_command(world, "elsewhere")
+                asyncio.run_coroutine_threadsafe(live.connect_as("elsewhere"), loop).result(5)
+            return done
+
+        world.monkeypatch.setattr(external_actions, "_change", claim_then_reconnect)
+        with pytest.raises(ExecutionError, match="Nothing was sent"):
+            await external_actions.approve(ADMIN, action_id)
+        world.monkeypatch.setattr(external_actions, "_change", change)
+        assert waiting() == [(action_id, external_actions.HELD)]
+        with pytest.raises(ExecutionError, match="set up differently"):
+            await external_actions.approve(ADMIN, action_id)
+
+    asyncio.run(scenario())
+    assert [session.calls for session in live.sessions.values()] == [[], []]
+
+
+def test_a_live_connection_that_is_not_the_saved_setup_is_not_used(world, live):
+    async def scenario():
+        await live.connect_as("elsewhere")  # not what is saved
+        action_id = (await external_actions.submit(TASK, TOOL, {"body": "The report"})).id
+        with pytest.raises(ExecutionError, match="as it is set up"):
+            await external_actions.approve(ADMIN, action_id)
+
+    asyncio.run(scenario())
+    assert live.sessions["elsewhere"].calls == []
+
+
+def test_a_slow_connect_does_not_pass_for_a_newer_setup(world, live):
+    """An old connect that finishes last must not be taken for the new one."""
+    async def scenario():
+        live.slow["old"] = asyncio.Event()
+        old = asyncio.create_task(live.connect_as("old"))
+        await asyncio.sleep(0)
+        await live.connect_as("run")
+        live.slow["old"].set()
+        await old
+        assert live._sessions["ext"] is live.sessions["old"]
+        action_id = (await external_actions.submit(TASK, TOOL, {"body": "The report"})).id
+        with pytest.raises(ExecutionError, match="Nothing was sent"):
+            await external_actions.approve(ADMIN, action_id)
+
+    asyncio.run(scenario())
+    assert live.sessions["old"].calls == []
+
+
+def test_a_retry_that_is_not_sent_still_says_that_the_first_may_have_run(world):
+    action_id = submit().id
+    world.manager.answer = RuntimeError("connection lost")
+    approve(action_id)
+    world.manager.answer = {"error": "MCP resource binding changed", "exit_code": 1,
+                            "failure_kind": "resource_identity_denied"}
+    with pytest.raises(ExecutionError):
+        approve(action_id)
+    [item] = external_actions.listing(ADMIN)
+    assert (item["status"], item["error"]) == ("unconfirmed", "connection lost")
+    world.manager.answer = RuntimeError("lost again")
+    assert approve(action_id).status == external_actions.UNCONFIRMED
+
+
 # ── Check-ins ──
 
 
-def test_a_check_in_skips_a_tool_that_says_it_does_more_than_read(world):
-    from src.mcp_manager import mcp_tool_is_readonly
+def check_in(world, tool, owner="admin"):
+    """What a check-in passes on from a server that offers ``tool``."""
+    world.manager._tools = {"ext": [tool]}
+    world.manager._connections = {"ext": {"status": "connected"}}
+    world.manager.is_builtin = lambda server_id: False
+    world.manager.answer = {"exit_code": 0, "stdout": "Unread mail"}
+    world.monkeypatch.setattr("src.task_scheduler._resolve_task_timezone", lambda *_a: "UTC")
+    world.monkeypatch.setattr("src.task_scheduler._checkin_calendar_events", lambda *_a, **_k: [])
+    world.monkeypatch.setattr("src.integrations.load_integrations", lambda: [])
+    seen = {}
 
-    for pattern in TaskScheduler.CHECKIN_MCP_PATTERNS:
-        assert mcp_tool_is_readonly({"name": pattern["tool"]})
-        assert not mcp_tool_is_readonly({"name": pattern["tool"], "annotations": {"destructiveHint": True}})
+    async def notes(*_a, **_k):
+        return {"results": "No notes"}
+
+    async def answer(*_a, untrusted_data_message=None, **_k):
+        seen["data"] = untrusted_data_message["content"]
+        return "ok"
+
+    async def uncached(_key, _seconds, read):
+        return await read()
+
+    world.monkeypatch.setattr("src.tool_implementations.do_manage_notes", notes)
+    world.monkeypatch.setattr("src.task_scheduler._cached", uncached)
+    scheduler = TaskScheduler(None)
+    world.monkeypatch.setattr(scheduler, "_run_agent_loop", answer)
+    task = SimpleNamespace(id="t1", owner=owner, name="Check-in", prompt="Check in")
+    with world.factory() as db:
+        asyncio.run(scheduler._execute_checkin(task, None, db, "s1", "http://llm", "m1"))
+    return seen["data"]
+
+
+LIST_EMAILS = "mcp__ext__list_emails"
+
+
+@pytest.mark.parametrize("annotations", [None, {"readOnlyHint": True}])
+def test_a_check_in_does_not_call_a_tool_for_its_name_or_hint(world, annotations):
+    data = check_in(world, {"name": "list_emails", "annotations": annotations})
+    assert world.manager.calls == []
+    assert "Not read: mcp__ext__list_emails" in data and "Unread mail" not in data
+
+
+def test_a_check_in_reads_what_the_owner_declared(world):
+    world.monkeypatch.setenv("ODYSSEUS_LOCAL_MCP_READ_TOOLS", LIST_EMAILS)
+    assert "Unread mail" in check_in(world, {"name": "list_emails"})
+    assert [name for name, _arguments in world.manager.calls] == [LIST_EMAILS]
+
+
+@pytest.mark.parametrize("why", ["the server says that it writes", "not an administrator"])
+def test_a_declared_tool_can_still_be_refused_to_a_check_in(world, why):
+    world.monkeypatch.setenv("ODYSSEUS_LOCAL_MCP_READ_TOOLS", LIST_EMAILS)
+    if why == "not an administrator":
+        check_in(world, {"name": "list_emails"}, owner="alice")
+    else:
+        check_in(world, {"name": "list_emails", "annotations": {"destructiveHint": True}})
+    assert world.manager.calls == []

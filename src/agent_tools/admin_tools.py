@@ -560,11 +560,14 @@ _ONLY_THE_USER_SETS = {
     "reminder_email_to": "the address that reminders are mailed to, in Settings > Reminders",
 }
 
-# Reminders go out without approval, so changing where they go needs it
-# (``needs_a_person`` in src/tool_capabilities.py).
-REMINDER_DESTINATION_SETTINGS = frozenset({
+# Where data goes, or which users see it. What is sent there later goes without
+# approval, so changing these needs it (``changes_a_way_out`` in
+# src/tool_capabilities.py).
+SENSITIVE_SETTINGS = frozenset({
     "reminder_channel", "reminder_ntfy_topic", "reminder_email_account_id",
     "reminder_webhook_integration_id", "reminder_webhook_payload_template",
+    "search_url", "editor_agent_base_url", "editor_caption_base_url",
+    "share_defaults_with_users", "contacts_shared_book_for_users",
 })
 
 

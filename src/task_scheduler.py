@@ -2300,9 +2300,12 @@ class TaskScheduler:
         except Exception as e:
             logger.warning(f"Integrations discovery failed: {e}")
 
-        # Auto-discover MCP sources. Theseus chooses the tool and its arguments
-        # here, and passes on nothing private.
+        # Auto-discover MCP sources. That a server offers a tool with a fitting
+        # name, or calls it read-only, does not allow the call: the owner does.
+        from src.external_actions import may_run_unasked
+        from src.mail.contract import task_caller
         from src.mcp_manager import mcp_tool_is_readonly
+        from src.tool_security import owner_is_admin_or_single_user
         mcp = get_mcp_manager()
         if mcp:
             discovered = set()
@@ -2328,6 +2331,12 @@ class TaskScheduler:
                     qualified = f"mcp__{server_id}__{pattern['tool']}"
                     args = dict(pattern.get("args", {}))
                     args["account"] = "default"
+                    if not may_run_unasked(task_caller(task.owner or ""), qualified, args):
+                        logger.info("Check-in did not read %s: it is an external tool that is not declared", qualified)
+                        if owner_is_admin_or_single_user(task.owner):
+                            raw[label] = (f"Not read: {qualified} is an external tool that the owner has not declared "
+                                          "as a read (ODYSSEUS_LOCAL_MCP_READ_TOOLS).")
+                        continue
                     try:
                         # Cache 3 min: different scheduled tasks firing at the
                         # same minute share the same MCP snapshot.

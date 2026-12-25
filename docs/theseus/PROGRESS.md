@@ -149,8 +149,8 @@ Verified from `git log` and merged pull requests on `dev` through `d1c7f02b748ef
 
 ## 2026-12-25 — External tool actions wait for approval
 
-- [#177](https://github.com/Lodactio/odysseus-theseus/issues/177): a scheduled task can no longer hand its result to a tool on an external MCP server without a person. **Tasks that already existed changed too:** each run leaves its call in Tasks > Activity, unless the owner declared the tool or turned tool approval off. The agent always asks before it changes where reminders go, or adds a webhook, MCP server, model endpoint or API token.
-- Checked in the running app with a stand-in external server and model, before and after the change. No real external service was tried.
+- [#177](https://github.com/Lodactio/odysseus-theseus/issues/177): a scheduled task can no longer hand its result to a tool on an external MCP server without a person. **Tasks that already existed changed too:** each run leaves its call in Tasks > Activity, unless the owner declared the tool or turned tool approval off. The agent always asks before it changes where reminders go, or adds a webhook, MCP server, model endpoint or API token, also when tool approval is off. Check-ins read only the external tools that the owner declared.
+- Checked in the running app with a stand-in external server and model, before and after the change. No real external service was tried: [what is open](validation/2026-12-25-external-tool-approval.md).
 - Open: [#174](https://github.com/Lodactio/odysseus-theseus/issues/174) (permission for one task).
 
 ## 2026-12-25 — All mail code behind one interface
