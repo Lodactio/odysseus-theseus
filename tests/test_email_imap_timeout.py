@@ -102,6 +102,8 @@ async def test_account_config_uses_shared_imap_timeout(monkeypatch):
         return _Conn()
 
     class _Req:
+        headers, state = {}, None
+
         async def json(self):
             return {
                 "imap_host": "imap.one.com",

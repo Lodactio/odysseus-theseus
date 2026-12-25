@@ -187,6 +187,8 @@ def test_account_connection_test_route_applies_policy_to_both_protocols(monkeypa
     )
 
     class _Request:
+        headers, state = {}, None
+
         async def json(self):
             return {
                 "imap_host": "169.254.169.254", "imap_port": 993, "imap_user": "u", "imap_password": "p",

@@ -275,6 +275,7 @@ class _FakeRequest:
     def __init__(self, scheme="http", host="localhost:7000"):
         self.headers = {"host": host}
         self.url = SimpleNamespace(scheme=scheme)
+        self.state = SimpleNamespace()
 
 
 def _location(resp):

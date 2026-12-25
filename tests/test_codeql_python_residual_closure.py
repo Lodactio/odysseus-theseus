@@ -426,6 +426,8 @@ def test_non_admin_cannot_probe_loopback_through_the_connection_test(monkeypatch
     endpoint = _accounts_test_endpoint(email_routes)
 
     class _Request:
+        headers, state = {}, None
+
         async def json(self):
             return {"imap_host": host, "imap_port": 6379, "imap_user": "u", "imap_password": "p",
                     "smtp_host": "10.0.0.5", "smtp_port": 25}
@@ -456,6 +458,8 @@ def test_connection_test_does_not_block_the_event_loop(monkeypatch):
     endpoint = _accounts_test_endpoint(email_routes)
 
     class _Request:
+        headers, state = {}, None
+
         async def json(self):
             return {"imap_host": "imap.example.com", "imap_port": 993, "imap_user": "u", "imap_password": "p"}
 

@@ -84,6 +84,8 @@ async def test_test_connection_oauth_account_uses_xoauth2_for_imap_and_smtp():
     mock_smtp_conn = mock.MagicMock()
 
     class _FakeReq:
+        headers, state = {}, None
+
         async def json(self):
             return {"account_id": "acct-oauth"}
 
@@ -136,6 +138,8 @@ async def test_test_connection_password_account_still_uses_login():
     mock_smtp_conn = mock.MagicMock()
 
     class _FakeReq:
+        headers, state = {}, None
+
         async def json(self):
             return {"account_id": "acct-pw"}
 
@@ -178,6 +182,8 @@ async def test_test_connection_rejects_non_google_hosts_before_oauth_auth():
     )
 
     class _FakeReq:
+        headers, state = {}, None
+
         async def json(self):
             return {
                 "account_id": "acct-oauth",
@@ -227,6 +233,8 @@ async def test_test_connection_rejects_insecure_oauth_transports_before_auth():
     )
 
     class _FakeReq:
+        headers, state = {}, None
+
         async def json(self):
             return {
                 "account_id": "acct-oauth",
@@ -265,6 +273,8 @@ async def test_test_connection_does_not_accept_inline_oauth_state():
     )
 
     class _FakeReq:
+        headers, state = {}, None
+
         async def json(self):
             return {
                 "imap_host": "imap.gmail.com",
@@ -323,6 +333,8 @@ async def test_test_connection_verifies_imap_tls_before_loading_oauth_token(
     )
 
     class _FakeReq:
+        headers, state = {}, None
+
         async def json(self):
             return {"account_id": "acct-imap-tls"}
 
@@ -399,6 +411,8 @@ async def test_test_connection_verifies_smtp_tls_before_loading_oauth_token(
     )
 
     class _FakeReq:
+        headers, state = {}, None
+
         async def json(self):
             return {"account_id": "acct-smtp-tls"}
 

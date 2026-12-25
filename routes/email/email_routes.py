@@ -3441,11 +3441,19 @@ def setup_email_routes():
         cfg["email_translate_language"] = settings.get("email_translate_language", "English")
         return cfg
 
+    def _refused(exc: ExecutionError) -> dict:
+        """The answer to an account form: what is wrong with it. Other
+        refusals become an HTTP error."""
+        if exc.code == ErrorCode.INVALID_REQUEST and exc.detail != ACCOUNT_NOT_FOUND:
+            return {"ok": False, "error": exc.message}
+        raise mail_http_error(exc) from exc
+
     @router.put("/config")
     async def update_email_config(
         data: dict,
         account_id: str | None = Query(None),
         owner: str = Depends(require_email_browser_session_owner),
+        request: Request = None,
     ):
         """Update email configuration.
 
@@ -3457,11 +3465,12 @@ def setup_email_routes():
         if account_id:
             _assert_owns_account(account_id, owner)
 
-        caller = app_caller(owner)
+        # Away replies go out without approval, so only a person may set them.
+        caller = mail_caller(request, owner)
         try:
             await mail.check_hosts(caller, data)
         except ExecutionError as exc:
-            return {"ok": False, "error": exc.message}
+            return _refused(exc)
 
         # Non-reply automation flags stay global. Away/auto-reply settings are
         # account-scoped when an account_id is supplied by the Email Settings UI.
@@ -3517,34 +3526,30 @@ def setup_email_routes():
         """List all email accounts with credentials masked."""
         return {"accounts": [account.to_dict() for account in mail.list_accounts(app_caller(owner))]}
 
-    def _refused(exc: ExecutionError) -> dict:
-        """The answer to an account form: what is wrong with it. Other
-        refusals become an HTTP error."""
-        if exc.code == ErrorCode.INVALID_REQUEST and exc.detail != ACCOUNT_NOT_FOUND:
-            return {"ok": False, "error": exc.message}
-        raise mail_http_error(exc) from exc
-
     @router.post("/accounts")
-    async def create_email_account(data: dict, owner: str = Depends(require_email_browser_session)):
+    async def create_email_account(data: dict, owner: str = Depends(require_email_browser_session),
+                                   request: Request = None):
         """Create a new email account."""
         try:
-            return {"ok": True, "id": await mail.add_account(app_caller(owner), data)}
+            return {"ok": True, "id": await mail.add_account(mail_caller(request, owner), data)}
         except ExecutionError as exc:
             return _refused(exc)
 
     @router.put("/accounts/{account_id}")
-    async def update_email_account(account_id: str, data: dict, owner: str = Depends(require_email_browser_session)):
+    async def update_email_account(account_id: str, data: dict, owner: str = Depends(require_email_browser_session),
+                                   request: Request = None):
         """Update an email account. Passwords only overwrite if non-empty."""
         try:
-            await mail.change_account(app_caller(owner), account_id, data)
+            await mail.change_account(mail_caller(request, owner), account_id, data)
         except ExecutionError as exc:
             return _refused(exc)
         return {"ok": True, "id": account_id}
 
     @router.delete("/accounts/{account_id}")
-    async def delete_email_account(account_id: str, owner: str = Depends(require_email_browser_session)):
+    async def delete_email_account(account_id: str, owner: str = Depends(require_email_browser_session),
+                                   request: Request = None):
         try:
-            mail.remove_account(app_caller(owner), account_id)
+            mail.remove_account(mail_caller(request, owner), account_id)
         except ExecutionError as exc:
             return _refused(exc)
         return {"ok": True}
@@ -3563,14 +3568,15 @@ def setup_email_routes():
         except Exception:
             return {"ok": False, "imap": {"ok": False, "error": "invalid request body"}}
         try:
-            return await mail.test_account(app_caller(owner), body)
+            return await mail.test_account(mail_caller(req, owner), body)
         except ExecutionError as exc:
             raise mail_http_error(exc) from exc
 
     @router.post("/accounts/{account_id}/set-default")
-    async def set_default_account(account_id: str, owner: str = Depends(require_email_browser_session)):
+    async def set_default_account(account_id: str, owner: str = Depends(require_email_browser_session),
+                                  request: Request = None):
         try:
-            mail.set_default_account(app_caller(owner), account_id)
+            mail.set_default_account(mail_caller(request, owner), account_id)
         except ExecutionError as exc:
             return _refused(exc)
         return {"ok": True}
@@ -3587,7 +3593,7 @@ def setup_email_routes():
     async def google_oauth_authorize(account_id: str = Query(...), request: Request = None, owner: str = Depends(require_email_browser_session_owner)):
         from fastapi.responses import RedirectResponse as _RR
         try:
-            return _RR(mail.start_google_sign_in(app_caller(owner), account_id, _google_redirect_uri(request)))
+            return _RR(mail.start_google_sign_in(mail_caller(request, owner), account_id, _google_redirect_uri(request)))
         except ExecutionError as exc:
             raise mail_http_error(exc) from exc
 

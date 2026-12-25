@@ -432,6 +432,8 @@ async def test_non_google_account_test_enforces_tls_verification(monkeypatch, ce
         )
 
         class _Req:
+            headers, state = {}, None
+
             async def json(self):
                 return {
                     "imap_host": "localhost",

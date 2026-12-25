@@ -117,6 +117,8 @@ def _set_admin(monkeypatch, is_admin: bool):
 
 
 class _Req:
+    headers, state = {}, None
+
     def __init__(self, body):
         self._body = body
 
