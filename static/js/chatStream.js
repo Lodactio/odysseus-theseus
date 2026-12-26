@@ -8,6 +8,7 @@ import themeModule from './theme.js?v=20260911organsrain1';
 import markdownModule from './markdown.js';
 import sessionModule from './sessions.js';
 import documentModule from './document.js?v=20260916docctx2';
+import { loadPanel } from './panels.js?v=20260909movepicklayer1';
 
 // Tool approvals are control-plane submits for the current chat. chat.js
 // deliberately leaves the composer untouched, then programmatically clicks the
@@ -203,7 +204,7 @@ export function handleUIControl(uiData) {
           if (fn) fn();
         }).catch(function(){});
       } else if (panel === 'cookbook') {
-        import('./cookbook.js').then(function(mod) {
+        loadPanel('cookbook').then(function(mod) {
           var fn = mod.open || (mod.default && mod.default.open);
           if (fn) fn(uiData.view ? { tab: uiData.view } : undefined);
         }).catch(function(){});

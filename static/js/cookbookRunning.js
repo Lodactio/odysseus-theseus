@@ -2031,9 +2031,27 @@ export async function _launchServeTask(shortName, repo, cmd, fields, hostOverrid
     }
   }
 
+  const _launchSpec = (fields && typeof fields === 'object') ? {
+    backend: fields.backend || undefined,
+    model_ref: fields.modelPath || fields.model_ref || repo || undefined,
+    port: fields.port ? Number(fields.port) : undefined,
+    bind_host: fields.host || fields.bind_host || undefined,
+    tensor_parallel_size: fields.tp ? Number(fields.tp) : undefined,
+    max_model_len: fields.maxLen ? Number(fields.maxLen) : undefined,
+    gpu_memory_utilization: fields.gpuUtil ? Number(fields.gpuUtil) : undefined,
+    context_size: fields.ctx ? Number(fields.ctx) : undefined,
+    gpu_layers: fields.ngl !== undefined && fields.ngl !== '' ? Number(fields.ngl) : undefined,
+    tool_call_parser: fields.toolParser || undefined,
+    trust_remote_code: fields.trustRemoteCode ? true : undefined,
+    quantization: fields.quant || undefined,
+    dtype: fields.dtype || undefined,
+    served_model_name: fields.servedName || undefined,
+  } : undefined;
+
   const reqBody = {
     repo_id: repo,
     cmd: cmd,
+    launch_spec: _launchSpec,
     remote_host: _host || undefined,
     ssh_port: _getPort(_serverMetaKey || _host) || undefined,
     env_prefix: envPrefix || undefined,
