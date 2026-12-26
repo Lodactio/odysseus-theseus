@@ -28,6 +28,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import httpx
 
+from src.tls_overrides import llm_tls_options
 from src.prompts import render_prompt
 from src.llm_timeouts import background_llm_timeout, quick_llm_timeout
 from src.model_customization import apply_sampling
@@ -214,7 +215,7 @@ async def _post_chat(
     # Admin per-model sampling (Settings → Added Models); keeps the 0.2 temperature.
     apply_sampling(payload, _chat_url(base), model)
     try:
-        async with httpx.AsyncClient(timeout=timeout) as client:
+        async with httpx.AsyncClient(timeout=timeout, **llm_tls_options(base)) as client:
             resp = await client.post(_chat_url(base), json=payload, headers=headers or {})
             if resp.status_code != 200:
                 logger.debug("Editor agent chat returned HTTP %s", resp.status_code)
@@ -238,7 +239,7 @@ async def _served_models(base: str, timeout: float = _PROBE_TIMEOUT_SECONDS) -> 
         return cached
     ids: set = set()
     try:
-        async with httpx.AsyncClient(timeout=timeout) as client:
+        async with httpx.AsyncClient(timeout=timeout, **llm_tls_options(base)) as client:
             resp = await client.get(base.rstrip("/") + "/models")
             if resp.status_code == 200:
                 ids = {
@@ -721,7 +722,7 @@ _PROBE: Dict[str, bool] = {}
 
 def probe_models(base: str, timeout: float = _PROBE_TIMEOUT_SECONDS) -> bool:
     try:
-        with httpx.Client(timeout=timeout) as client:
+        with httpx.Client(timeout=timeout, **llm_tls_options(base)) as client:
             resp = client.get(str(base).rstrip("/") + "/models")
             return resp.status_code == 200
     except Exception:

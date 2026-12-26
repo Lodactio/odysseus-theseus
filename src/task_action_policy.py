@@ -10,6 +10,10 @@ ADMIN_ONLY_TASK_ACTIONS = frozenset({
 })
 
 
+# Actions that run a task's prompt as a command, outside the sandbox.
+SHELL_TASK_ACTIONS = frozenset({"run_local", "run_script", "ssh_command"})
+
+
 def is_admin_only_task_action(task_type: str | None, action: str | None) -> bool:
     return (task_type or "llm") == "action" and (action or "") in ADMIN_ONLY_TASK_ACTIONS
 

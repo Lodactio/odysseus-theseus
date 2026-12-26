@@ -1577,11 +1577,13 @@ def setup_calendar_routes(upload_handler=None) -> APIRouter:
             # trust_env=False is kept to block proxy/auth env leakage; the CA
             # bundle is loaded explicitly instead.
             import ssl as _ssl
-            _ssl_ctx = _ssl.create_default_context()
-            # Disable VERIFY_X509_STRICT so certs without a keyUsage extension
-            # (common in self-signed setups) are accepted, matching the
-            # requests/urllib3 behavior used by the CalDAV sync path.
-            _ssl_ctx.verify_flags &= ~_ssl.VERIFY_X509_STRICT
+            from urllib.parse import urlsplit as _urlsplit
+            from src.tls_policy import context_for as _context_for
+            _parts = _urlsplit(url)
+            # Strict certificate checks unless an administrator listed this server.
+            _ssl_ctx = _context_for(
+                _parts.hostname or "", _parts.port or (80 if _parts.scheme == "http" else 443),
+            )
             _ca_bundle = _os.environ.get("SSL_CERT_FILE") or _os.environ.get("REQUESTS_CA_BUNDLE")
             if _ca_bundle:
                 if _os.path.isfile(_ca_bundle):
