@@ -487,6 +487,8 @@ def test_an_open_criterion_blocks_promotion(item):
         "- - [ ] Open\n",
         "- [ ]\n  Open\n",
         "- [\t] Open\n",
+        "- [  ] Open\n",
+        "Text with [   ] a box\n",
         "- [x] Closed\r- [ ] Open\n",
         "### Acceptance criteria\n\n- [x] One\n\n### More\n\n- [ ] Open\n",
         "- [x] One\n\n  # Note\n\n- [ ] Open\n",
@@ -503,11 +505,17 @@ def test_an_open_box_blocks_wherever_it_is(text):
     assert refused_for(promote(hub), "open checkbox")
 
 
-@pytest.mark.parametrize("mark", ["n", "P", "0"])
-def test_a_criterion_with_an_unknown_mark_is_not_met(mark):
+@pytest.mark.parametrize("item", ["- [n] ", "- [P] ", "- [0] ", "- [todo] ", "- [ x] ", "- [x]", "* ", "2. "])
+def test_a_criterion_without_a_readable_tick_is_not_met(item):
     hub = FakeGitHub()
-    hub.issue["body"] = described(RECORD, f"{CRITERIA}- [{mark}] Works on a phone\n")
-    assert refused_for(promote(hub), "not ticked: Works on a phone")
+    hub.issue["body"] = described(RECORD, f"{CRITERIA}{item}Works on a phone\n")
+    assert refused_for(promote(hub), "not ticked: .*Works on a phone")
+
+
+def test_a_note_below_a_criterion_is_not_a_criterion():
+    hub = FakeGitHub()
+    hub.issue["body"] = described(RECORD, f"{CRITERIA}  - Waived by the owner on 2026-12-20\n")
+    assert promote(hub) == []
 
 
 def test_every_criteria_section_is_counted():

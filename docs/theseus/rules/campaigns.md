@@ -170,7 +170,8 @@ with GitHub and refuses when something is missing, stale or contradictory.
 - A campaign's branch starts from the recorded upstream commit. It is never
   `dev` or a branch that someone else's work depends on.
 - Before a slice is merged, someone who did not write it has validated it
-  against its acceptance criteria, at the exact commit. An agent counts when
+  against its acceptance criteria, at the exact commit, and the report is
+  published. An agent counts when
   it worked from the pushed commit and not from the author's conclusions.
 - Merge slices with `--no-ff`, so that each stays visible. A pull request for
   each slice helps when several people work at once, and is not required. The
@@ -185,6 +186,9 @@ with GitHub and refuses when something is missing, stale or contradictory.
   branch, but closes the issue when the commit reaches `dev`.
 - When two campaigns touch the same files or interfaces, link the parent issues
   and agree there on who goes first.
+- When you find a defect in another campaign, report it on that campaign's
+  parent issue with the commit, the evidence and the cause. Change nothing on
+  its branch. Its coordinator decides how to correct it.
 - Never merge the same work twice. When a pull request is already contained in
   the campaign's branch, say so on it and close it as superseded, if it is
   yours or its owner agrees.
@@ -220,8 +224,8 @@ A criterion or gate that is not met sends the campaign back to
 `stage: implementation`. Correct it, integrate the correction like a slice and
 validate again. That needs no new approval. Do not request promotion before
 the campaign is promotion-ready, with a list of gaps in place of evidence. The
-one exception is a check that fails on `dev` too, which only the owner can
-accept: see [promotion](#promotion).
+one exception is a check that fails on `dev` too or never got a machine, which
+only the owner can accept: see [promotion](#promotion).
 
 A slice's issue may be closed when its criteria are met and the closing
 comment names the branch and the merge commit. The parent stays open until the
@@ -241,9 +245,12 @@ Promotion needs all of this for the same commit:
    is ticked too, with the owner's words, date and source beside it.
 2. GitHub's checks ran on that commit, and the latest run of each has finished
    as passed, neutral or skipped on purpose. A cancelled run is not a pass. A failure
-   that `dev` has too is recorded with evidence, and only the owner can accept
-   it. The checker keeps refusing in that case, so quote the owner's words in
-   the promotion record.
+   that `dev` has too, or a check that never ran because GitHub had no machine
+   for it, is recorded with [evidence](acceptance.md#checks-that-fail), and only
+   the owner can accept it. The acceptance names the commit and the check, and
+   covers nothing else: not a real failure of that check, and not a later
+   commit. The checker keeps refusing, so quote the owner's words in the
+   promotion record.
 3. Every gate in the record has a link to its evidence.
 4. The commit contains the current `dev`.
 5. The owner's approval. With `manual`, it covers one named commit, so
@@ -261,7 +268,7 @@ Request the promotion once, with the pull request, the evidence and the open
 risks. Name every high-risk change in the sense of the
 [review rules](../../maintainers/changes-and-review.md#high-risk-changes), so
 that the owner can look at it. If the only gate that is not met is a check that
-fails on `dev` too, ask in that same request whether the owner accepts it.
+only the owner can accept (point 2), ask for that in the same request.
 Under a conditional approval, publish all this on the parent issue before the
 merge.
 
@@ -288,7 +295,9 @@ As a worker:
 2. Check that the grant and your assignment both allow what you are about to do.
 3. Say in a comment that you take the slice, with your branch. Start that
    branch from the campaign's branch.
-4. Build it, and commit with `Part of #N`. Do not merge.
+4. Before you change or remove something that other code relies on, do the
+   [checks for that](acceptance.md#shared-contracts-and-removed-code). Build the
+   slice, and commit with `Part of #N`. Do not merge.
 5. Push, and publish on the issue: the commit, each criterion with its evidence
    and class, what you did not verify, and what you found outside the scope.
 
