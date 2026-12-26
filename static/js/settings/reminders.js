@@ -108,11 +108,18 @@ export async function initReminderSettings(modalEl, { canManage, restricted = ()
   // Set when the check was skipped only because the caller's access was still
   // unknown, so a later answer can complete it.
   let integrationsSkippedWhileUnknown = false;
-  async function loadIntegrations() {
+  // A refusal forgets the list. Any other failure keeps what was last loaded,
+  // so a passing server error does not disable a channel that was working.
+  function forgetIntegrations() {
     ntfyConfigured = false;
+    allIntegrations = [];
+    webhookConfigured = false;
+  }
+  async function loadIntegrations() {
     try {
       if (await restricted()) {
         if (!accessKnown()) integrationsSkippedWhileUnknown = true;
+        forgetIntegrations();
         return;
       }
       const res = await fetch('/api/auth/integrations', { credentials: 'same-origin' });
@@ -123,7 +130,9 @@ export async function initReminderSettings(modalEl, { canManage, restricted = ()
         );
         allIntegrations = (data.integrations || []).filter(i => i.base_url && i.enabled !== false);
         webhookConfigured = allIntegrations.length > 0;
-      } else if (res.status !== 401 && res.status !== 403) {
+      } else if (res.status === 401 || res.status === 403) {
+        forgetIntegrations();
+      } else {
         console.warn('[settings] unexpected response from /api/auth/integrations: HTTP ' + res.status);
       }
     } catch (_) {}

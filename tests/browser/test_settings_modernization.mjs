@@ -1889,6 +1889,68 @@ async function testRemindersRecoveryDuringStartup(instance, cookies) {
   });
 }
 
+// After a good load, a passing server error keeps the channels and a refusal
+// removes what came from the admin-only list.
+async function testRemindersRefreshFailure(instance, cookies) {
+  await withReminderSetup(instance, cookies.adminCookie, savedWebhookReminder, async ids => {
+    const session = await pageAs(instance, cookies.adminCookie);
+    const { page } = session;
+    await openSettings(page, 'reminders');
+    await waitForRemindersInitialized(page);
+    await waitForWebhookOption(page);
+    let status = 503;
+    await page.route('**/api/auth/integrations', route => route.fulfill({ status, contentType: 'application/json', body: '{"detail":"unavailable"}' }));
+    const announceChange = async () => {
+      const answered = page.waitForResponse(r => r.url().includes('/api/auth/integrations') && r.status() === status, { timeout: 10000 });
+      await page.evaluate(() => window.dispatchEvent(new CustomEvent('odysseus-integrations-changed')));
+      await answered;
+      await page.waitForTimeout(1000);
+      return remindersState(page);
+    };
+    const failed = await announceChange();
+    check('reminders refresh failure: a server error keeps the loaded channels', showsSavedWebhook(failed, ids), JSON.stringify(failed));
+    status = 403;
+    const refused = await announceChange();
+    check('reminders refresh failure: a refusal removes webhook and ntfy', !refused.webhook.enabled && !refused.ntfy.enabled && refused.integration === '' && refused.channel === 'browser', JSON.stringify(refused));
+    check('reminders refresh failure: nothing is saved', session.settingsWrites.length === 0, String(session.settingsWrites.length));
+    check('reminders refresh failure page has no script errors', session.errors.length === 0, session.errors.join(' | '));
+    await session.context.close();
+  });
+}
+
+// The saved email account is not the default one, and the accounts could not be
+// read until access recovered.
+async function testRemindersRecoveryShowsSavedEmailAccount(instance, cookies) {
+  const before = (await api(instance, cookies.adminCookie, '/api/auth/settings')).body;
+  const saveSettings = patch => api(instance, cookies.adminCookie, '/api/auth/settings', { method: 'POST', body: JSON.stringify(patch) });
+  const account = (id, isDefault) => ({ id, name: id, is_default: isDefault, smtp_host: 'smtp.invalid', smtp_user: id, has_smtp_password: true });
+  try {
+    await saveSettings({ reminder_channel: 'email', reminder_email_account_id: 'second' });
+    const session = await integrationsRecoveryPage(instance, cookies.adminCookie);
+    const { page, status } = session;
+    await page.route('**/api/email/accounts', route => route.fulfill(status.mode === 'ok'
+      ? { status: 200, contentType: 'application/json', body: JSON.stringify({ accounts: [account('first', true), account('second', false)] }) }
+      : { status: 503, contentType: 'application/json', body: '{"detail":"unavailable"}' }));
+    const state = () => page.evaluate(() => ({
+      channel: document.getElementById('set-reminder-channel').value,
+      account: document.getElementById('set-reminder-email-account').value,
+    }));
+    await openSettings(page, 'reminders');
+    await waitForRemindersInitialized(page);
+    const unknown = await state();
+    status.mode = 'ok';
+    await closeAndReopenSettings(page, 'reminders');
+    await page.waitForFunction(() => document.getElementById('set-reminder-email-account').value === 'second', null, { timeout: 10000 }).catch(() => {});
+    const recovered = await state();
+    check('reminders email recovery: the saved email account is shown', unknown.channel === 'browser' && recovered.channel === 'email' && recovered.account === 'second', JSON.stringify({ unknown, recovered }));
+    check('reminders email recovery: nothing is saved by recovering', session.settingsWrites.length === 0, String(session.settingsWrites.length));
+    check('reminders email recovery page has no script errors', session.errors.length === 0, session.errors.join(' | '));
+    await session.context.close();
+  } finally {
+    await saveSettings({ reminder_channel: before.reminder_channel ?? '', reminder_email_account_id: before.reminder_email_account_id ?? '' });
+  }
+}
+
 async function testIntegrationsIgnoreStaleListResponse(instance, cookies) {
   const ids = [];
   for (const name of ['Stale Probe A', 'Stale Probe B']) {
@@ -2477,6 +2539,8 @@ async function main() {
   await timeScenario('testRemindersAuthRecovery (admin)', () => testRemindersAuthRecovery(authInstance, cookies.adminCookie, 'admin'));
   await timeScenario('testRemindersRecoveryKeepsUserChoice', () => testRemindersRecoveryKeepsUserChoice(authInstance, cookies));
   await timeScenario('testRemindersRecoveryDuringStartup', () => testRemindersRecoveryDuringStartup(authInstance, cookies));
+  await timeScenario('testRemindersRefreshFailure', () => testRemindersRefreshFailure(authInstance, cookies));
+  await timeScenario('testRemindersRecoveryShowsSavedEmailAccount', () => testRemindersRecoveryShowsSavedEmailAccount(authInstance, cookies));
   await timeScenario('testIntegrationsIgnoreStaleListResponse', () => testIntegrationsIgnoreStaleListResponse(authInstance, cookies));
   await timeScenario('testUnknownTabAndRepeatedOpen', () => testUnknownTabAndRepeatedOpen(authInstance, cookies));
   await timeScenario('testAccessibilityAndThemes', () => testAccessibilityAndThemes(authInstance, cookies));
