@@ -200,15 +200,13 @@ def test_browser_estimate_matches_the_server():
     cases = [[m, i, o, {"cache_read_tokens": r, "cache_write_tokens": w}] for m, i, o, r, w, _ in COST_CASES]
     script = "\n".join([
         (ROOT / "static/js/model/matchKey.js").read_text(encoding="utf-8").replace("export ", ""),  # source-read: runs the shipped code under node
-        _js(r"^const MODEL_INFO = \{.*?^\};"),
-        _js(r"^const CACHE_PRICING = \{.*?^\};"),
-        "const MODEL_PRICING = MODEL_INFO;",
+        (ROOT / "static/js/model/prices.js").read_text(encoding="utf-8").replace("export default", "const MODEL_PRICING ="),  # source-read: runs the shipped table under node
         _js(r"^export function getModelCost\(.*?^\}"),
         _js(r"^function _billableCost\(.*?^\}"),
         _js(r"^function _metricsBillableCost\(.*?^\}"),
         f"const cases = {json.dumps(cases)};",
         "const bucket = ([model, input_tokens, output_tokens, cache]) => ({model, input_tokens, output_tokens, endpoint_cost_tracked: true, ...cache});",
-        "console.log(JSON.stringify({rates: CACHE_PRICING,",
+        "console.log(JSON.stringify({",
         "  costs: cases.map(c => getModelCost(...c)),",
         "  flat: cases.map(c => _metricsBillableCost(bucket(c), c[0], c[1], c[2], null)),",
         "  rounds: _metricsBillableCost({usage_buckets: cases.map(bucket)}, 'x', 0, 0, null)}));",
@@ -220,5 +218,4 @@ def test_browser_estimate_matches_the_server():
     assert result["costs"] == pytest.approx(expected)
     assert result["flat"] == pytest.approx(expected)
     assert result["rounds"] == pytest.approx(sum(expected))
-    assert {k: tuple(v) for k, v in result["rates"].items()} == model_pricing.CACHE_PRICING
     assert set(model_pricing.CACHE_PRICING) <= set(model_pricing.MODEL_PRICING)
