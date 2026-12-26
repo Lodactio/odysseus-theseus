@@ -19,5 +19,5 @@ def test_automatic_drain_sends_the_combined_stack_once():
 
 
 def test_clicking_a_queued_bubble_promotes_the_whole_stack():
-    promote = CHAT[CHAT.index("function _promoteQueuedRequest(id)") : CHAT.index("function _queueAgentRequest(message)")]
+    promote = CHAT[CHAT.index("function _promoteQueuedRequest(id)") : CHAT.index("function _queueAgentRequest(message")]
     assert "const item = _consumeQueuedRequestStack();" in promote
