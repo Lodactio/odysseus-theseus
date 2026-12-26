@@ -86,6 +86,7 @@ _KEPT_RECORDS = 200
 # After a kill, the kernel needs a moment to end the process.
 _KILL_WAIT_SECONDS = 5.0
 _EXIT_POLL_SECONDS = 0.01
+_SETTING_CHECK_SECONDS = 1.0
 # Library output goes to the log; a library that never stops must not fill it.
 _LOG_LINE_BYTES = 500
 _LOG_LINES_PER_WORK = 200
@@ -254,6 +255,10 @@ def _ended_early(work: Work, code: ErrorCode, message: str, detail: str) -> Exec
             "This may or may not have been done. Check before you try again.",
             area=_AREA, detail=detail)
     return ExecutionError(code, message, area=_AREA, detail=detail)
+
+
+def _internal_error(work: Work) -> ExecutionError:
+    return _ended_early(work, ErrorCode.UNAVAILABLE, "This failed because of an error in Theseus.", INTERNAL_ERROR)
 
 
 def _crash_error(work: Work, reason: str) -> ExecutionError:
@@ -432,14 +437,19 @@ class _Worker:
 
     def end(self, grace: float) -> Optional[int]:
         """Ask it to stop, wait, then end it and everything it started."""
-        started = {} if self.exited() else self._descendants()
-        if not self.exited():
-            try:
-                self.send({"type": "stop"}, limit_seconds=grace)
-            except OSError:
-                pass
-            if not self._wait_for_exit(grace):
-                started |= self._descendants()
+        started: dict[int, process_lifecycle.ProcessIdentity] = {}
+        try:
+            if not self.exited():
+                started = self._descendants()
+                try:
+                    self.send({"type": "stop"}, limit_seconds=grace)
+                except OSError:
+                    pass
+                if not self._wait_for_exit(grace):
+                    started |= self._descendants()
+        except Exception:
+            # Asking is a courtesy. Whatever goes wrong with it, the kill follows.
+            logger.exception("Worker %s could not be asked to stop", self.id)
         if self._job is not None:
             self._job.close()
         elif not IS_WINDOWS:
@@ -461,7 +471,10 @@ class _Worker:
                     pass
         self.process.stdin.close()
         if self.process.returncode is not None:
-            self.record.unlink(missing_ok=True)
+            try:
+                self.record.unlink(missing_ok=True)
+            except OSError:
+                pass  # goes with the folder
         return self.process.returncode
 
 
@@ -662,7 +675,7 @@ class Supervisor:
                     break
                 if self._queue:
                     if not self._room_for_results():
-                        self._changed.wait()
+                        self._changed.wait(_SETTING_CHECK_SECONDS)  # the limit may be raised meanwhile
                         continue
                     work = self._queue.popleft()
                     self._busy_slots.add(threading.current_thread())
@@ -677,19 +690,23 @@ class Supervisor:
 
     def _slot(self) -> None:
         running: Optional[_Worker] = None
-        while (work := self._next()) is not None:
-            try:
+        work: Optional[Work] = None
+        try:
+            while (work := self._next()) is not None:
                 running = self._do(work, running)
-            except Exception:
-                logger.exception("A worker slot failed")
-                if running is not None:
-                    self._end(running, CRASHED)
-                    running = None
-                if not work.future.done():
-                    self._finish(work, error=_ended_early(
-                        work, ErrorCode.UNAVAILABLE, "This failed because of an error in Theseus.", CRASHED))
-        if running is not None:
-            self._end(running, STOPPED if self._closing else IDLE)
+            if running is not None:
+                self._end(running, STOPPED if self._closing else IDLE)
+        except Exception:
+            logger.exception("A worker slot failed")
+        finally:
+            # A thread that is counted but gone would block all later work.
+            with self._changed:
+                self._slots.discard(threading.current_thread())
+                self._busy_slots.discard(threading.current_thread())
+                if work is not None and not self._closing:
+                    self._add_slots()
+            if work is not None:
+                self._finish(work, error=_internal_error(work))
 
     def _do(self, work: Work, running: Optional[_Worker]) -> Optional[_Worker]:
         """Run ``work``. Returns the worker if it can be used again."""
@@ -716,7 +733,7 @@ class Supervisor:
         except Exception:
             logger.exception("Work for a worker failed inside Theseus")
             reason = INTERNAL_ERROR
-            error = _ended_early(work, ErrorCode.UNAVAILABLE, "This failed because of an error in Theseus.", reason)
+            error = _internal_error(work)
         if reason is not None and running is not None:
             ended_by = self._end(running, reason)
             if reason == CRASHED:
@@ -739,18 +756,17 @@ class Supervisor:
         thread has to live as long as Theseus.
         """
         home = self._make_home()
-        with self._changed:
-            if self._starter is None:
-                self._starter = ThreadPoolExecutor(1, thread_name_prefix="worker-starter")
-            starter = self._starter
         try:
-            try:
-                starting = starter.submit(_Worker, self.kind, home)
-            except RuntimeError:
-                # It keeps the request and would start a worker nobody waits for.
-                with self._changed:
+            with self._changed:
+                if self._starter is None:
+                    self._starter = ThreadPoolExecutor(1, thread_name_prefix="worker-starter")
+                try:
+                    starting = self._starter.submit(_Worker, self.kind, home)
+                except RuntimeError:
+                    # Without a thread it keeps the request, and would later
+                    # start a worker nobody waits for.
                     self._starter = None
-                raise
+                    raise
             running = starting.result()
         except (OSError, RuntimeError) as exc:
             logger.error("A %s worker could not start: %s", self.kind.name, exc)

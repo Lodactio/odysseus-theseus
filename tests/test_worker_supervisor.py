@@ -333,13 +333,15 @@ def test_a_request_is_measured_with_its_real_folder(workers):
         return
 
 
-@pytest.mark.parametrize("name", ["worker-slot", "worker-starter", "-out", "-log"])
-def test_a_thread_that_cannot_start_fails_one_piece_of_work(workers, monkeypatch, name):
+@pytest.mark.parametrize("name, warm", [
+    ("worker-slot", False), ("worker-starter", False), ("-out", False), ("-log", False),
+    ("Timer", False), ("Timer", True)])
+def test_a_thread_that_cannot_start_fails_one_piece_of_work(workers, monkeypatch, name, warm):
     begin, processes = threading.Thread.start, []
     popen = subprocess.Popen
 
     def start_thread(thread):
-        if name in thread.name:
+        if name in thread.name or name == type(thread).__name__:
             raise RuntimeError("can't start new thread")
         begin(thread)
 
@@ -348,13 +350,66 @@ def test_a_thread_that_cannot_start_fails_one_piece_of_work(workers, monkeypatch
         return processes[-1]
 
     monkeypatch.setattr(worker_supervisor.subprocess, "Popen", start_process)
+    if warm:
+        do(workers, "echo")
     with monkeypatch.context() as patch:
         patch.setattr(threading.Thread, "start", start_thread)
         error = error_of(start(workers, "echo"))
-    assert (error.code, error.detail) == (ErrorCode.UNAVAILABLE, "start_failed")
-    assert all(process.poll() is not None for process in processes)
+        assert error.code is ErrorCode.UNAVAILABLE
+        assert error.detail == ("internal_error" if name == "Timer" else "start_failed")
+        assert all(process.poll() is not None for process in processes)
+    count = len(processes)
+    assert count == (name in ("-out", "-log", "Timer"))
     assert do(workers, "echo", {"n": 1}).values["params"] == {"n": 1}
-    assert workers.snapshot()["workers_started"] == 1 and len(processes) <= 2
+    assert len(processes) == count + 1
+
+
+def test_a_slot_that_fails_does_not_block_later_work(workers, monkeypatch):
+    def broken(*_):
+        raise RuntimeError("a mistake in this file")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(workers, "_do", broken)
+        assert error_of(start(workers, "echo")).detail == "internal_error"
+    assert do(workers, "echo", {"n": 1}).values["params"] == {"n": 1}
+
+
+def test_a_stop_lets_a_second_change_finish_too(tmp_path):
+    """Theseus sends the next request as soon as it has the answer to the last."""
+    code = f"""
+import sys, threading
+sys.path.insert(0, {str(ROOT)!r})
+from src.execution import wire, worker
+read, send, taken, calls = wire.read_from_app, worker._send, threading.Event(), []
+def counted_read(stream):
+    calls.append(1)
+    if len(calls) == 3:
+        taken.set()  # both requests are taken in
+    return read(stream)
+def slow_send(outbox, message):
+    send(outbox, message)
+    if b'"done"' in message:
+        taken.wait({LIMIT})
+wire.read_from_app, worker._send = counted_read, slow_send
+def second(work):
+    print("busy", file=sys.stderr, flush=True)
+    work.stopping.wait({LIMIT})
+    return {{}}
+worker.main("test", 1, {{"first": lambda work: {{}}, "second": second}}, sys.argv[1:])
+"""
+    process = subprocess.Popen([sys._base_executable if os.name == "nt" else sys.executable, "-c", code, str(os.getpid())],
+                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0)
+    with process:
+        for name in ("first", "second"):
+            process.stdin.write(wire.encode({
+                "type": "run", "id": name, "operation": name, "params": {}, "folder": str(tmp_path),
+                "changes": True, "max_output_bytes": 0}))
+        assert wire.read_from_worker(process.stdout)["type"] == "ready"
+        assert wire.read_from_worker(process.stdout)["id"] == "first"
+        assert process.stderr.readline().strip() == b"busy"
+        process.stdin.write(wire.encode({"type": "stop"}))
+        answer = wire.read_from_worker(process.stdout)
+        assert answer and (answer["type"], answer["id"]) == ("done", "second")
 
 
 # Files
