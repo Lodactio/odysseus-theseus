@@ -5,7 +5,7 @@ import os
 from typing import Optional
 from fastapi import Request, HTTPException
 
-from src.owner_identity import auth_disabled, effective_storage_owner, is_request_sentinel_owner
+from src.owner_identity import auth_disabled, effective_storage_owner, is_request_sentinel_owner, localhost_bypass_enabled
 
 logger = logging.getLogger(__name__)
 
@@ -196,7 +196,7 @@ def require_user(request: Request) -> str:
     # LOCALHOST_BYPASS=true is the dev-only "I'm on loopback, skip auth"
     # switch. Mirror the middleware so routes don't 401 the same caller
     # the middleware just let through.
-    if is_loopback and os.getenv("LOCALHOST_BYPASS", "false").lower() == "true":
+    if is_loopback and localhost_bypass_enabled():
         return ""
     if auth_mgr is not None and getattr(auth_mgr, "is_configured", False):
         raise HTTPException(401, "Not authenticated")
