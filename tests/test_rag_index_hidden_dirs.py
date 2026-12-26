@@ -7,7 +7,7 @@ pointing RAG at a real-world folder (an Obsidian vault, a git repo) swept in
 junk multiplied indexing time and polluted retrieval.
 
 These tests are hermetic — no chromadb; VectorRAG is created via __new__ (skip
-Chroma connect) with add_document stubbed to record which files get indexed.
+Chroma connect) with _store_passages stubbed to record which files get indexed.
 """
 import os
 
@@ -19,11 +19,11 @@ import src.rag_vector as rag_vector
 def _make_rag(recorded_sources):
     rag = rag_vector.VectorRAG.__new__(rag_vector.VectorRAG)  # skip Chroma connect
 
-    def _record(text, metadata):
-        recorded_sources.add(metadata["source"])
-        return True
+    def _record(docs):
+        recorded_sources.update(metadata["source"] for _text, metadata in docs)
+        return {"lane": set(range(len(docs)))}
 
-    rag.add_document = _record
+    rag._store_passages = _record
     return rag
 
 

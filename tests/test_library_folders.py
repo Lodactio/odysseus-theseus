@@ -413,7 +413,7 @@ def test_an_upload_first_moves_files_that_waited_for_the_index(lib, monkeypatch)
     monkeypatch.setattr("core.auth._DEFAULT_AUTH_MANAGER", lib.auth)
     _mixed_library(lib)
     admin, docs = lib.id("admin"), lib.docs()
-    rag = SimpleNamespace(_split_into_chunks=lambda text, chunk_size: [text], add_document=lambda *_args: True)
+    rag = SimpleNamespace(_split_into_chunks=lambda text, chunk_size: [text], add_documents_batch=lambda docs: {"stored_count": len(docs)})
     monkeypatch.setattr(personal_routes, "get_rag_manager", lambda: rag)
     app = FastAPI()
     app.state.auth_manager = lib.auth

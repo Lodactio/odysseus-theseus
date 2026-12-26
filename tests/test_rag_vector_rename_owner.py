@@ -71,4 +71,4 @@ def test_rename_owner_updates_metadata_used_by_owner_filtered_search(tmp_path):
     assert renamed[0]["metadata"]["owner"] == "alice2"
     assert renamed[0]["metadata"]["source"] == str(file)
     assert renamed[0]["metadata"]["directory"] == str(folder)
-    assert store._keyword_search_fallback("other", k=10, owner="bob")[0]["id"] == "doc-other"
+    assert store._keyword_search_fallback("vector note", k=10, owner="bob")[0]["id"] == "doc-other"

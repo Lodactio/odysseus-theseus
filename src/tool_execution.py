@@ -31,6 +31,7 @@ from src.tool_security import (
     is_public_blocked_tool,
     owner_is_admin_or_single_user,
 )
+from src.privileged_execution import client_machine
 from src.tool_capabilities import ToolRunSecurityContext, blocked_tool_result, needs_a_person
 from src.tool_approvals import ExactToolApproval
 from src.tool_policy import ToolPolicy
@@ -1731,6 +1732,9 @@ async def execute_tool_block(
             "NO_TOOL_SECURITY_CONTEXT"
         )
 
+    if isinstance(security_context, ToolRunSecurityContext):
+        security_context.client = client_machine(client_runtime_context)
+
     # Credential denial precedes authority, exact approval claim and bridges.
     if (isinstance(security_context, ToolRunSecurityContext)
             and security_context.delegated_credential):
@@ -1886,7 +1890,8 @@ async def execute_tool_block(
                 (security_context.external_untrusted_context_seen
                  and exact_approval.pending.external_untrusted_context_seen)
                 # Asked about whatever the run has read.
-                or needs_a_person(getattr(block, "tool_type", None), getattr(block, "content", None))
+                or needs_a_person(
+                    getattr(block, "tool_type", None), getattr(block, "content", None), security_context.client)
             )
         ):
             return (

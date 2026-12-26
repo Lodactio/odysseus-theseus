@@ -84,6 +84,7 @@ from src.tool_security import (
 )
 from src.tool_policy import GUIDE_ONLY_DIRECTIVE, WEB_TOOL_NAMES, ToolPolicy, known_tool_names
 from src.client_tool_contract import TUI_CLIENT_TOOL_NAMES
+from src.privileged_execution import client_machine
 from src.tool_capabilities import (
     ResultIntegrity,
     ToolRunSecurityContext,
@@ -21330,6 +21331,7 @@ async def stream_agent_loop(
         ),
         approval_gate_bypassed=_tool_approval_gate_bypassed(exact_approval),
         delegated_credential=bool(delegated_credential),
+        client=client_machine(client_runtime_context),
     )
     _has_tui_host_bridge = _tui_host_bridge_is_usable(client_runtime_context)
     if (

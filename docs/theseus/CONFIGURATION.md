@@ -135,6 +135,8 @@ Location: **Settings > Agent Tools > Agent > Tool approval**.
 
 After the agent has read untrusted content (a web page, an email, a file), destructive, admin and email-sending actions need approval on every call. The server enforces this, and the approval card offers only "this action" for those tools. `api_call` and `app_api` count as admin calls.
 
+A command outside the sandbox needs approval every time, whatever the agent has read and whatever `tool_approval_mode`, `ODYSSEUS_TOOL_APPROVAL_GATE` or an earlier approval says. This is a fixed security guard, not a setting. It covers `host_shell`, `bash` and `python` on the computer of a connected terminal, `serve_model`, and a scheduled model launch that carries its own command. An unattended terminal run has nobody to ask, so these commands do not run there. Commands in the sandbox and saved Cookbook presets are not affected.
+
 Credential files are also off limits to the agent's file tools, for both reads and writes: `.ssh`, `.gnupg`, `.aws`, `.azure`, `.kube`, `.docker/config.json`, `.config/gcloud`, the gh CLI's `hosts.yml`, `.npmrc`, `.pypirc`, `.git-credentials`, and files ending in `.pem`, `.key`, `.p12`, `.pfx` or `.kdbx`. This list is a fixed security guard, not a setting.
 
 ## Utility model health
