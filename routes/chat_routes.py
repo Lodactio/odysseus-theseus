@@ -36,7 +36,7 @@ from src.agent_loop import _normalize_ody_qwen_text_artifacts
 from src import agent_runs
 from src.model_customization import resolve_temperature
 from src import shutdown as _shutdown
-from src.message_text import content_text
+from src.message_text import content_text, request_text, typed_history
 from src.model_context import estimate_tokens
 from src.context.types import LeftOutWhy
 from src.context_compactor import (
@@ -384,9 +384,11 @@ def _is_contextual_web_link_followup(history: List[ChatMessage], text: str) -> b
         return False
     chunks: list[str] = []
     for msg in reversed(history or []):
-        if getattr(msg, "role", "") not in {"user", "assistant"}:
+        role = getattr(msg, "role", "")
+        if role not in {"user", "assistant"}:
             continue
-        content = content_text(getattr(msg, "content", None)).strip()
+        content = (request_text(msg) if role == "user"
+                   else content_text(getattr(msg, "content", None))).strip()
         if content:
             chunks.append(content)
         if len(chunks) >= 4:
@@ -1596,15 +1598,10 @@ _BROWSER_MCP_TOOLS = {
 
 def _recent_session_text(sess, limit: int = 8, max_chars: int = 2000) -> str:
     history = getattr(sess, "history", None) or getattr(sess, "_history", None) or []
-    chunks: List[str] = []
-    for msg in history[-limit:]:
-        content = getattr(msg, "content", None)
-        if content is None and isinstance(msg, dict):
-            content = msg.get("content")
-        text = _message_plain_text(content).strip()
-        if text:
-            chunks.append(text)
-    return " ".join(chunks)[-max_chars:]
+    # These lead to web and browser tools, so only the user's own words count:
+    # not attached documents, and not what a model or a tool wrote.
+    chunks = [row["content"].strip() for row in typed_history(history[-limit:])]
+    return " ".join(chunk for chunk in chunks if chunk)[-max_chars:]
 
 
 def _is_contextual_web_followup(message: str, sess) -> bool:

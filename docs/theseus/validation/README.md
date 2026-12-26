@@ -2,6 +2,10 @@
 
 Retain baseline results, regression evidence, integration checks and performance comparisons here. Distinguish executed checks from proposed tests and record the commit and environment when available.
 
+## 2026-12-25 — Three-day development review
+
+- [Development review, December 23–25](2026-12-25-three-day-development-review.md): a milestone note on what changed and where Theseus stands, with issue and pull request statuses checked on 2026-12-26. A review of history, not test evidence.
+
 ## 2026-12-25 — Approval of mail from scheduled tasks
 
 - [Task mail approval](2026-12-25-task-mail-approval.md): what was run for PR #175, the IPv6 tests that cannot run in the cloud container, and the open checks with a real provider.

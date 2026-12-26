@@ -64,9 +64,9 @@ class _FakeRag:
     def _split_into_chunks(self, text, chunk_size=500):
         return [text]
 
-    def add_document(self, chunk, metadata):
-        self._record["add_document_thread"] = threading.get_ident()
-        return True
+    def add_documents_batch(self, docs):
+        self._record["add_documents_thread"] = threading.get_ident()
+        return {"success": True, "stored_count": len(docs)}
 
     def delete_by_source(self, filepath):
         self._record["delete_thread"] = threading.get_ident()
@@ -246,13 +246,13 @@ async def test_add_and_upload_serialize(tmp_path, monkeypatch):
         enter(); time.sleep(0.25); leave()
         return {"success": True, "indexed_count": 1, "failed_count": 0}
 
-    def _slow_add_document(self, chunk, metadata):
-        self._record["add_document_thread"] = threading.get_ident()
+    def _slow_add_documents(self, docs):
+        self._record["add_documents_thread"] = threading.get_ident()
         enter(); time.sleep(0.25); leave()
-        return True
+        return {"success": True, "stored_count": len(docs)}
 
     monkeypatch.setattr(_FakeRag, "index_personal_documents", _slow_index)
-    monkeypatch.setattr(_FakeRag, "add_document", _slow_add_document)
+    monkeypatch.setattr(_FakeRag, "add_documents_batch", _slow_add_documents)
 
     record = {}
     app = _build_app(tmp_path, monkeypatch, record)
@@ -268,8 +268,8 @@ async def test_add_and_upload_serialize(tmp_path, monkeypatch):
 
     assert all(r.status_code == 200 for r in results)
     # The test coroutine runs on the event loop, so this IS the loop thread.
-    assert record["add_document_thread"] != threading.get_ident(), (
-        "rag.add_document ran on the event loop thread — chunk writes block "
+    assert record["add_documents_thread"] != threading.get_ident(), (
+        "rag.add_documents_batch ran on the event loop thread — chunk writes block "
         "every other request for the duration of the upload"
     )
     assert state["max_active"] == 1, (
@@ -289,12 +289,12 @@ async def test_upload_processes_each_payload_before_reading_the_next(tmp_path, m
         reads.append(upload.filename)
         return await original_read(upload, size)
 
-    def _record_first_index(self, chunk, metadata):
+    def _record_first_index(self, docs):
         self._record.setdefault("reads_at_first_index", len(reads))
-        return True
+        return {"success": True, "stored_count": len(docs)}
 
     monkeypatch.setattr(StarletteUploadFile, "read", _recording_read)
-    monkeypatch.setattr(_FakeRag, "add_document", _record_first_index)
+    monkeypatch.setattr(_FakeRag, "add_documents_batch", _record_first_index)
 
     record = {}
     app = _build_app(tmp_path, monkeypatch, record)

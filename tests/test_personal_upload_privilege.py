@@ -51,9 +51,9 @@ class _FakeRAG:
     def _split_into_chunks(self, text, chunk_size=500):
         return [text]
 
-    def add_document(self, chunk, metadata):
-        self.docs.append((chunk, metadata))
-        return True
+    def add_documents_batch(self, docs):
+        self.docs.extend(docs)
+        return {"success": True, "stored_count": len(docs)}
 
 
 class _Upload:

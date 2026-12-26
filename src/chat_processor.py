@@ -16,7 +16,7 @@ from src.search import comprehensive_web_search, fetch_webpage_content
 from src.prompt_security import UNTRUSTED_CONTEXT_POLICY, untrusted_context_message
 from src.memory import MemoryStoreUnreadable, memory_version
 from src.skill_catalog import format_skill_catalog, skill_context_message
-from src.text_helpers import strip_think
+from src.text_helpers import STOPWORDS as _STOPWORDS, strip_think
 from src.constants import MEMORY_RECALL_COUNT
 
 logger = logging.getLogger(__name__)
@@ -128,28 +128,7 @@ def _clean_search_query(query: str, max_len: int = _SEARCH_QUERY_MAX_CHARS) -> s
     return text[:max_len]
 
 
-# ── Stopwords & tokenizer ──
-
-_STOPWORDS = frozenset(
-    "a an the is am are was were be been being have has had do does did "
-    "will would shall should can could may might must need ought dare "
-    "i me my mine we us our ours you your yours he him his she her hers "
-    "it its they them their theirs this that these those "
-    "and but or nor not no so if then else than too also very "
-    "in on at to for of by with from up out about into over after "
-    "what when where which who whom how why all each every some any "
-    "just very really actually like well also still already even "
-    "oh ok okay yes yeah hey hi hello thanks thank please sorry "
-    "much more most own other another such only same here there "
-    "because while during before until since through between both "
-    "few many several some none nothing something anything everything "
-    "get got make made go going went been come came take took "
-    "know think want let say tell give see look find way thing "
-    "don doesn didn won wouldn couldn shouldn wasn weren isn aren haven hasn "
-    "don't doesn't didn't won't wouldn't couldn't shouldn't "
-    "it's i'm i've i'll i'd you're you've you'll he's she's we're we've they're they've "
-    "that's there's here's what's who's how's let's can't".split()
-)
+# ── Tokenizer ──
 
 def _content_tokens(text: str) -> list:
     """Extract meaningful content words: no stopwords, min 3 chars, lowercase."""
