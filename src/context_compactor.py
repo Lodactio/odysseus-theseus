@@ -15,6 +15,7 @@ from src.model_context import estimate_text_tokens, get_context_length, estimate
 from src.provider_wait import provider_wait
 from src.llm_core import llm_call_async
 from src.endpoint_resolver import resolve_endpoint
+from src.user_time import CURRENT_DATETIME_HEADER
 from src.utility_effort import effort_for_call
 from src.settings import get_setting
 from core.models import COMPACTION_RECORD_KEY, ChatMessage
@@ -25,7 +26,7 @@ logger = logging.getLogger(__name__)
 _DEFAULT_MAX_IMAGES = 8
 _DEFAULT_KEEP_IMAGE_TURNS = 2
 _MIN_TRUNCATION_TOKEN_BUDGET = 32
-_MAX_TRUNCATED_SYSTEM_CHARS = 2000
+_TRUNCATED_SYSTEM_NOTICE = "\n[System prompt truncated for context limits]"
 # Conversation compaction (summary) call. Its timeout is a background-class
 # LLM call (background_llm_timeout_seconds); 30 s is only the floor.
 _MIN_MESSAGES_TO_COMPACT = 4
@@ -469,12 +470,130 @@ def _truncate_message_to_token_budget(msg: Dict[str, Any], token_budget: int) ->
     return _truncate_tool_call_args(out, token_budget)
 
 
-def trim_for_context(messages: List[Dict], context_length: int, reserve_tokens: Optional[int] = None) -> List[Dict]:
-    """Trim system messages to fit within context_length.
+def _is_context_block(message: Dict) -> bool:
+    """Reference data gathered for a turn: memory, documents, web results.
 
-    For small-context models, progressively strips:
-    1. RAG/memory system messages (keep preset system prompt)
-    2. Older conversation turns
+    These are user-role messages, so role alone would file them as chat
+    history. Tool results carry the same provenance and are history.
+    """
+    if message.get("role") != "user":
+        return False
+    content = message.get("content")
+    if isinstance(content, str) and content.startswith(CURRENT_DATETIME_HEADER):
+        return True
+    metadata = message.get("metadata") or {}
+    source = str(metadata.get("source") or "")
+    return metadata.get("trusted") is False and bool(source) and not source.startswith("tool ")
+
+
+def _context_block_indexes(convo_msgs: List[Dict], latest_user_idx: int) -> List[int]:
+    """Where the turn's context blocks sit: ahead of the history (the default
+    placement) and right before the latest user message."""
+    found = set()
+    for index, message in enumerate(convo_msgs):
+        if not _is_context_block(message):
+            break
+        found.add(index)
+    for index in range(latest_user_idx - 1, -1, -1):
+        if not _is_context_block(convo_msgs[index]):
+            break
+        found.add(index)
+    # With no direct user turn, a context block can be the anchor itself.
+    return sorted(i for i in found if latest_user_idx < 0 or i < latest_user_idx)
+
+
+def _is_clock(message: Dict) -> bool:
+    content = message.get("content")
+    return isinstance(content, str) and content.startswith(CURRENT_DATETIME_HEADER)
+
+
+def _is_direct_user_message(message: Dict) -> bool:
+    # Qwen transports runtime corrections as user-role messages. Their
+    # server-owned provenance must not make them replace the real request
+    # as the protected tail's anchor. Never infer this from prompt wording.
+    if message.get("role") != "user" or message.get("_harness_control"):
+        return False
+    metadata = message.get("metadata") or {}
+    # Textual tool transports intentionally wrap external results as user
+    # messages. They are context for the request, not a new request.
+    return not (
+        metadata.get("trusted") is False
+        and bool(metadata.get("source"))
+    )
+
+
+def _latest_user_index(convo_msgs: List[Dict]) -> int:
+    for index in range(len(convo_msgs) - 1, -1, -1):
+        if _is_direct_user_message(convo_msgs[index]):
+            return index
+    # Preserve the historical fallback for callers that only supply
+    # synthetic context and no direct user turn.
+    for index in range(len(convo_msgs) - 1, -1, -1):
+        if convo_msgs[index].get("role") == "user":
+            return index
+    return -1
+
+
+def _truncate_instruction(message: Dict, token_cap: int) -> Dict:
+    """Keep the start of an oversized system message, and say it was cut."""
+    text = message.get("content")
+    if not isinstance(text, str):
+        return message
+    # 4 per message, and 1 for rounding where the two texts join.
+    target = token_cap - 5 - estimate_text_tokens(_TRUNCATED_SYSTEM_NOTICE)
+    low, high = 0, len(text)
+    while low < high:
+        middle = (low + high + 1) // 2
+        if estimate_text_tokens(text[:middle]) <= target:
+            low = middle
+        else:
+            high = middle - 1
+    return {**message, "content": text[:low] + _TRUNCATED_SYSTEM_NOTICE}
+
+
+def _fit_instructions(messages: List[Dict], is_essential: List[bool], budget: int) -> List[Dict]:
+    """Make the system messages fit ``budget``.
+
+    Small ones stay whole and the large ones share what is left. A large one
+    that is not essential is left out, the last first; an essential one is
+    cut to its share.
+    """
+    kept = [
+        (message, essential, estimate_tokens([message]))
+        for message, essential in zip(messages, is_essential)
+    ]
+    while True:
+        total = sum(size for _, _, size in kept)
+        if total <= budget:
+            return [message for message, _, _ in kept]
+        remaining, cap = budget, 0
+        ordered = sorted(size for _, _, size in kept)
+        for position, size in enumerate(ordered):
+            share = remaining // (len(ordered) - position)
+            if size > share:
+                cap = share
+                break
+            remaining -= size
+        optional = [i for i, (_, essential, size) in enumerate(kept) if not essential and size > cap]
+        if not optional:
+            break
+        del kept[optional[-1]]
+    logger.warning("Instructions cut to fit the context window: %s tokens into %s", total, budget)
+    return [
+        _truncate_instruction(message, cap) if size > cap else message
+        for message, _, size in kept
+    ]
+
+
+def trim_for_context(messages: List[Dict], context_length: int, reserve_tokens: Optional[int] = None) -> List[Dict]:
+    """Trim a request to fit within context_length.
+
+    Room goes to the system messages (instructions) and the current turn
+    first, then to the last exchange, then to the turn's context blocks
+    (memory, documents, web results), and then to older history, newest
+    first. Old messages are therefore dropped first and instructions are cut
+    only when they cannot fit beside the current turn; a short last exchange
+    then still keeps its place, so a follow-up is not read without it.
     Reserves space for the response: by default the reasoning reserve plus a
     short answer, capped at a quarter of the window (src/reasoning_reserve.py).
     """
@@ -502,165 +621,112 @@ def trim_for_context(messages: List[Dict], context_length: int, reserve_tokens: 
         else:
             convo_msgs.append(msg)
 
+    window_budget = budget
     # Protected messages count toward budget but are never dropped
     protected_tokens = estimate_tokens(protected_msgs)
     budget -= protected_tokens
 
-    # Priority: keep first system msg (preset prompt), drop others (memory, RAG, memo).
-    # Exception: a research-spinoff primer (the seeded report that grounds a
-    # "Discuss" chat) must never be dropped — it is the conversation's whole
-    # knowledge base. Treat any system message carrying research_spinoff_from
-    # metadata as essential alongside the leading system prompt.
-    def _is_research_primer(m):
-        return bool((m.get("metadata") or {}).get("research_spinoff_from"))
-
-    def _is_compaction_summary(m):
-        content = m.get("content")
-        return isinstance(content, str) and content.lstrip().startswith(
-            ("[Conversation summary", "Conversation Summary")
+    # The base prompt, a research-spinoff primer (the seeded report that
+    # grounds a "Discuss" chat) and the conversation summary are the minimum
+    # state needed to continue a task.
+    def _is_essential(position, message):
+        content = message.get("content")
+        return bool(
+            position == 0
+            or message.get("_agent_injected")
+            or (message.get("metadata") or {}).get("research_spinoff_from")
+            or (isinstance(content, str) and content.lstrip().startswith(
+                ("[Conversation summary", "Conversation Summary")
+            ))
         )
 
-    _primers = [m for m in system_msgs if _is_research_primer(m)]
-    _summaries = [m for m in system_msgs if _is_compaction_summary(m)]
-    _non_essential = [
-        m for m in system_msgs
-        if not _is_research_primer(m) and not _is_compaction_summary(m)
-    ]
-    # The base prompt and the conversation summary are the minimum state
-    # needed to continue a task. Summaries used to be classified as ordinary
-    # extra system context, so a large route prompt could trim them away right
-    # after compaction and send the model the same lost-context request again.
-    essential_system = (
-        (_non_essential[:1] if _non_essential else [])
-        + _primers
-        + _summaries
+    essential = [_is_essential(i, m) for i, m in enumerate(system_msgs)]
+
+    latest_user_idx = _latest_user_index(convo_msgs)
+    if latest_user_idx < 0:
+        latest_user_idx = max(0, len(convo_msgs) - 1)
+    current_tail = convo_msgs[latest_user_idx:]
+    context_indexes = _context_block_indexes(convo_msgs, latest_user_idx)
+    in_context = set(context_indexes)
+    history_indexes = [i for i in range(latest_user_idx) if i not in in_context]
+    exchange_start = next(
+        (i for i in reversed(history_indexes) if _is_direct_user_message(convo_msgs[i])), None
     )
-    extra_system = _non_essential[1:]
 
     # Precompute per-message token counts once so trimming runs in O(n) instead
     # of re-tokenizing the entire conversation on every dropped message.
     # estimate_tokens() is strictly additive over message lists.
-    essential_tokens = sum(estimate_tokens([m]) for m in essential_system)
-    convo_token_list = [estimate_tokens([m]) for m in convo_msgs]
-    convo_tokens = sum(convo_token_list)
+    tokens = [estimate_tokens([m]) for m in convo_msgs]
+    system_tokens = estimate_tokens(system_msgs)
+    tail_tokens = sum(tokens[latest_user_idx:])
 
-    # Try dropping extra system messages one by one (from the end)
-    if essential_tokens + convo_tokens <= budget:
-        # Dropping extras was enough — try adding back some
-        result = list(essential_system)
-        running_tokens = essential_tokens + convo_tokens
-        for msg in extra_system:
-            msg_tokens = estimate_tokens([msg])
-            if running_tokens + msg_tokens <= budget:
-                result.append(msg)
-                running_tokens += msg_tokens
-            else:
-                break
-        return _sanitize_tool_messages(result + protected_msgs + convo_msgs)
-
-    # Still too big — truncate the first system message (but keep more than 500 chars)
-    if essential_system:
-        sys_text = essential_system[0].get("content", "")
-        if len(sys_text) > _MAX_TRUNCATED_SYSTEM_CHARS:
-            truncated_system = dict(essential_system[0])
-            truncated_system["content"] = sys_text[:_MAX_TRUNCATED_SYSTEM_CHARS] + "\n[System prompt truncated for context limits]"
-            essential_tokens = essential_tokens - estimate_tokens([essential_system[0]]) + estimate_tokens([truncated_system])
-            essential_system[0] = truncated_system
-            if essential_tokens + convo_tokens <= budget:
-                return _sanitize_tool_messages(essential_system + protected_msgs + convo_msgs)
-
-    # Still too big — drop older conversation turns BUT always keep the latest
-    # user turn. After a tool round the final message is usually an assistant
-    # tool-call or a tool result, not the user's request; treating the last
-    # message as "current" drops the real question and lets the model answer
-    # stale context on the follow-up round.
-    PROTECT_RECENT = 10
-    def _is_direct_user_message(message: Dict) -> bool:
-        # Qwen transports runtime corrections as user-role messages. Their
-        # server-owned provenance must not make them replace the real request
-        # as the protected tail's anchor. Never infer this from prompt wording.
-        if message.get("role") != "user" or message.get("_harness_control"):
-            return False
-        metadata = message.get("metadata") or {}
-        # Textual tool transports intentionally wrap external results as user
-        # messages. They are context for the request, not a new request.
-        return not (
-            metadata.get("trusted") is False
-            and bool(metadata.get("source"))
-        )
-
-    latest_user_idx = -1
-    for idx in range(len(convo_msgs) - 1, -1, -1):
-        if _is_direct_user_message(convo_msgs[idx]):
-            latest_user_idx = idx
-            break
-    if latest_user_idx < 0:
-        # Preserve the historical fallback for callers that only supply
-        # synthetic context and no direct user turn.
-        for idx in range(len(convo_msgs) - 1, -1, -1):
-            if convo_msgs[idx].get("role") == "user":
-                latest_user_idx = idx
-                break
-    if latest_user_idx >= 0:
-        current_tail = convo_msgs[latest_user_idx:]
-        current_tail_tokens = convo_token_list[latest_user_idx:]
-        prior_convo = convo_msgs[:latest_user_idx]
-        prior_convo_tokens = convo_token_list[:latest_user_idx]
-    else:
-        current_tail = convo_msgs[-1:] if convo_msgs else []
-        current_tail_tokens = convo_token_list[-1:] if convo_token_list else []
-        prior_convo = convo_msgs[:-1] if convo_msgs else []
-        prior_convo_tokens = convo_token_list[:-1] if convo_token_list else []
-
-    recent_prior_count = max(0, PROTECT_RECENT - len(current_tail))
-    if len(prior_convo) > recent_prior_count:
-        old_msgs = prior_convo[:-recent_prior_count] if recent_prior_count else prior_convo[:]
-        old_tokens = prior_convo_tokens[:-recent_prior_count] if recent_prior_count else prior_convo_tokens[:]
-        recent_msgs = (prior_convo[-recent_prior_count:] if recent_prior_count else []) + current_tail
-        recent_tokens_sum = (
-            sum(prior_convo_tokens[-recent_prior_count:]) if recent_prior_count else 0
-        ) + sum(current_tail_tokens)
-        running_tokens = essential_tokens + sum(old_tokens) + recent_tokens_sum
-        drop_idx = 0
-        while drop_idx < len(old_msgs) and running_tokens > budget:
-            running_tokens -= old_tokens[drop_idx]
-            drop_idx += 1
-        convo_msgs = old_msgs[drop_idx:] + recent_msgs
-    else:
-        running_tokens = essential_tokens + sum(prior_convo_tokens) + sum(current_tail_tokens)
-        drop_idx = 0
-        while drop_idx < len(prior_convo) and running_tokens > budget:
-            running_tokens -= prior_convo_tokens[drop_idx]
-            drop_idx += 1
-        convo_msgs = prior_convo[drop_idx:] + current_tail
-
-    # If the current request + tool tail is still too large, shrink that tail
-    # instead of dropping the latest user turn. Native tool responses can be
-    # huge (web search/fetch), and preserving a truncated source block is better
-    # than sending the model a prompt with no active user request.
-    if current_tail and estimate_tokens(essential_system + protected_msgs + convo_msgs) > budget:
-        tail_start = len(convo_msgs) - len(current_tail)
-        prefix = essential_system + protected_msgs + convo_msgs[:tail_start]
-        available_for_tail = max(64 * len(current_tail), budget - estimate_tokens(prefix))
-        per_tail_msg = max(64, available_for_tail // max(1, len(current_tail)))
-        convo_msgs[tail_start:] = [
+    # The current turn gives way only when it cannot sit beside the
+    # instructions, and may take half the budget before they give up anything.
+    tail_budget = max(budget - system_tokens, budget // 2)
+    shrunk = bool(current_tail) and tail_tokens > tail_budget
+    if shrunk:
+        # Native tool responses can be huge (web search/fetch), and a truncated
+        # source block is better than a prompt with no active user request.
+        per_tail_msg = max(64, tail_budget // len(current_tail))
+        current_tail = [
             _truncate_message_to_token_budget(msg, per_tail_msg)
             for msg in current_tail
         ]
+        # Last ditch: keep only the latest user message. Losing source output is
+        # bad; losing the user request is worse and caused visibly crossed
+        # answers.
+        if estimate_tokens(current_tail) > tail_budget:
+            latest_user = next(
+                (m for m in convo_msgs[latest_user_idx:] if _is_direct_user_message(m)),
+                next((m for m in current_tail if m.get("role") == "user"), current_tail[0]),
+            )
+            current_tail = [_truncate_message_to_token_budget(latest_user, max(64, tail_budget))]
+        tail_tokens = estimate_tokens(current_tail)
 
-    # Last ditch: if the tool tail still cannot fit, keep only the latest user
-    # message (truncated if needed). Losing source output is bad; losing the user
-    # request is worse and caused visibly crossed answers.
-    if current_tail and estimate_tokens(essential_system + protected_msgs + convo_msgs) > budget:
-        latest_user = next(
-            (m for m in current_tail if _is_direct_user_message(m)),
-            next((m for m in current_tail if m.get("role") == "user"), current_tail[0]),
-        )
-        prefix = essential_system + protected_msgs
-        available_for_current = max(64, budget - estimate_tokens(prefix))
-        convo_msgs = [_truncate_message_to_token_budget(latest_user, available_for_current)]
+    # The date and time is a few tokens and nothing else tells the model, so it
+    # is never what gives way.
+    clock_indexes = [i for i in context_indexes if _is_clock(convo_msgs[i])]
+    instruction_budget = budget - tail_tokens - sum(tokens[i] for i in clock_indexes)
+    if system_tokens > instruction_budget and not shrunk and exchange_start is not None:
+        # Instructions have to be cut anyway: leave the last exchange its
+        # place, up to a quarter of the budget.
+        exchange_tokens = sum(tokens[i] for i in history_indexes if i >= exchange_start)
+        if exchange_tokens <= window_budget // 4:
+            instruction_budget -= exchange_tokens
+    # A protected document can use up the whole budget by itself. The
+    # instructions still keep a quarter; a provider rejection is recoverable.
+    instructions = _fit_instructions(
+        system_msgs, essential, max(instruction_budget, window_budget // 4)
+    )
+    room = budget - tail_tokens - estimate_tokens(instructions)
+    kept = set()
 
-    result = _sanitize_tool_messages(essential_system + protected_msgs + convo_msgs)
+    def _take(index):
+        nonlocal room
+        if tokens[index] > room:
+            return False
+        room -= tokens[index]
+        kept.add(index)
+        return True
+
+    for index in clock_indexes:
+        _take(index)
+    older = list(history_indexes)
+    # History is kept as one unbroken run back from the current turn, and gets
+    # no room that was freed by cutting the current turn.
+    unbroken = not shrunk
+    while unbroken and exchange_start is not None and older and older[-1] >= exchange_start:
+        unbroken = _take(older[-1])
+        if unbroken:
+            older.pop()
+    for index in context_indexes:
+        if index not in clock_indexes:
+            _take(index)
+    while unbroken and older:
+        unbroken = _take(older.pop())
+    convo_msgs = [convo_msgs[i] for i in sorted(kept)] + current_tail
+
+    result = _sanitize_tool_messages(instructions + protected_msgs + convo_msgs)
     logger.info(f"Trimmed to {estimate_tokens(result)} tokens ({len(result)} messages)")
     return result
 
@@ -736,13 +802,18 @@ async def maybe_compact(
         else:
             convo_msgs.append(msg)
 
-    if len(convo_msgs) < _MIN_MESSAGES_TO_COMPACT:
+    # The turn's memory, documents and web results are not conversation: they
+    # stay as they are instead of being folded into the summary.
+    context_indexes = set(_context_block_indexes(convo_msgs, _latest_user_index(convo_msgs)))
+    history = [m for i, m in enumerate(convo_msgs) if i not in context_indexes]
+    if len(history) < _MIN_MESSAGES_TO_COMPACT:
         return messages, context_length, False
 
     # Split conversation: summarize older half, keep recent half
-    split_point = len(convo_msgs) // 2
-    older = convo_msgs[:split_point]
-    recent = convo_msgs[split_point:]
+    split_point = len(history) // 2
+    older = history[:split_point]
+    older_ids = {id(m) for m in older}
+    recent = [m for m in convo_msgs if id(m) not in older_ids]
 
     # Build the text to summarize: the previous summary (whole; it is already
     # bounded by SUMMARY_MAX_TOKENS) followed by the older half.

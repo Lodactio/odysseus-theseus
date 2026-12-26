@@ -18,6 +18,8 @@ for mod in [
         sys.modules[mod] = MagicMock()
 
 import src.context_compactor as cc
+from src.prompt_security import UNTRUSTED_CONTEXT_POLICY, untrusted_context_message
+from src.user_time import current_datetime_context_message
 from src.context_compactor import (
     COMPACT_THRESHOLD,
     SELF_SUMMARY_SYSTEM_PROMPT,
@@ -460,6 +462,159 @@ async def test_deterministic_compaction_never_calls_summary_model(monkeypatch):
     assert was_compacted is True
     assert "ORIGINAL REQUEST: create result.txt" in joined
     assert estimate_tokens(compacted) <= int(context_length * 0.75)
+
+
+class TestTrimOrder:
+    """Old messages go first; instructions and the turn's context outlast them."""
+
+    def _request(self, placement, question="new question"):
+        blocks = [
+            untrusted_context_message("saved memory: retrieved context", "MEMORY-MARKER " * 20),
+            untrusted_context_message("retrieved documents", "DOCUMENT-MARKER " * 40),
+        ]
+        history = []
+        for i in range(12):
+            history += [
+                {"role": "user", "content": f"q{i} " + "x " * 400},
+                {"role": "assistant", "content": f"a{i} " + "y " * 400},
+            ]
+        instructions = [
+            {"role": "system", "content": "I" * 6000},
+            {"role": "system", "content": UNTRUSTED_CONTEXT_POLICY},
+        ]
+        turn = [current_datetime_context_message(), {"role": "user", "content": question}]
+        if placement == "before_history":
+            return instructions + blocks + history + turn
+        return instructions + history + blocks + turn
+
+    @pytest.mark.parametrize("placement", ["before_history", "before_latest_user"])
+    def test_old_history_is_dropped_first(self, placement):
+        messages = self._request(placement)
+
+        trimmed = trim_for_context(messages, context_length=8192, reserve_tokens=2048)
+
+        assert [m for m in trimmed if m["role"] == "system"] == messages[:2]
+        joined = "\n".join(m["content"] for m in trimmed)
+        assert "MEMORY-MARKER" in joined and "DOCUMENT-MARKER" in joined
+        assert "q0 " not in joined
+        assert "a11 " in joined
+        assert estimate_tokens(trimmed) <= 8192 - 2048
+
+    def test_context_block_that_cannot_fit_is_left_out_whole(self):
+        messages = self._request("before_history")
+        messages[3] = untrusted_context_message("retrieved documents", "HUGE " * 20000)
+
+        trimmed = trim_for_context(messages, context_length=8192, reserve_tokens=2048)
+
+        assert messages[2] in trimmed
+        assert messages[3] not in trimmed
+        assert "HUGE" not in "\n".join(m["content"] for m in trimmed)
+        assert trimmed[-1]["content"] == "new question"
+
+    def test_context_blocks_give_way_before_the_question_is_cut(self):
+        question = "PASTE " + "z " * 2500
+        messages = self._request("before_latest_user", question=question)
+
+        trimmed = trim_for_context(messages, context_length=4096, reserve_tokens=512)
+
+        assert trimmed[-1]["content"] == question
+        assert trimmed[0] == messages[0]
+
+    def test_instructions_are_cut_only_as_far_as_the_window_requires(self):
+        messages = [
+            {"role": "system", "content": "I" * 60000},
+            {"role": "system", "content": UNTRUSTED_CONTEXT_POLICY},
+            {"role": "user", "content": "hello"},
+        ]
+
+        small = trim_for_context(messages, context_length=4096, reserve_tokens=512)
+        large = trim_for_context(messages, context_length=16384, reserve_tokens=512)
+
+        for trimmed in (small, large):
+            assert trimmed[0]["content"].endswith("[System prompt truncated for context limits]")
+            assert trimmed[1] == messages[1]
+        assert estimate_tokens(small) <= 4096 - 512
+        assert 16384 - 512 - 64 <= estimate_tokens(large) <= 16384 - 512
+
+
+    def test_cut_instructions_still_leave_a_short_last_exchange(self):
+        messages = [
+            {"role": "system", "content": "I" * 60000},
+            {"role": "user", "content": "old question " + "x " * 4000},
+            {"role": "assistant", "content": "old answer"},
+            {"role": "user", "content": "Shall I delete the draft?"},
+            {"role": "assistant", "content": "Say yes and I will."},
+            {"role": "user", "content": "yes"},
+        ]
+
+        trimmed = trim_for_context(messages, context_length=4096, reserve_tokens=512)
+
+        assert trimmed[1:] == messages[3:]
+        assert estimate_tokens(trimmed) <= 4096 - 512
+
+    def test_cut_instructions_keep_the_date_and_time(self):
+        clock = current_datetime_context_message()
+        messages = [
+            {"role": "system", "content": "I" * 60000},
+            clock,
+            {"role": "user", "content": "what day is it?"},
+        ]
+
+        trimmed = trim_for_context(messages, context_length=4096, reserve_tokens=512)
+
+        assert trimmed[1:] == messages[1:]
+        assert estimate_tokens(trimmed) <= 4096 - 512
+
+    def test_a_context_block_standing_in_for_the_turn_is_not_repeated(self):
+        large = untrusted_context_message("webpage", "A " * 20000)
+        small = untrusted_context_message("webpage", "SMALL " * 30)
+
+        trimmed = trim_for_context(
+            [{"role": "system", "content": "x"}, large, small],
+            context_length=8192, reserve_tokens=2048,
+        )
+
+        assert trimmed.count(small) == 1
+
+    def test_a_large_protected_document_does_not_erase_the_instructions(self):
+        document = {"role": "user", "content": "D " * 20000, "_protected": True}
+        messages = [
+            {"role": "system", "content": "I" * 60000},
+            document,
+            {"role": "user", "content": "summarize it"},
+        ]
+
+        trimmed = trim_for_context(messages, context_length=4096, reserve_tokens=512)
+
+        assert len(trimmed[0]["content"]) > 2000
+        assert trimmed[1] == document
+
+
+@pytest.mark.asyncio
+async def test_compaction_keeps_context_blocks_out_of_the_summary(monkeypatch):
+    memory = untrusted_context_message("saved memory: retrieved context", "MEMORY-MARKER")
+    history = [
+        {"role": "user" if i % 2 == 0 else "assistant", "content": f"turn {i} " + "x " * 600}
+        for i in range(8)
+    ]
+    messages = [{"role": "system", "content": "Base."}, memory] + history
+    asked = []
+
+    async def summary(url, model, request, **kwargs):
+        asked.append(request[1]["content"])
+        return "earlier talk"
+
+    monkeypatch.setattr(cc, "llm_call_async", summary)
+    monkeypatch.setattr(cc, "resolve_endpoint", lambda *a, **k: (None, None, None))
+
+    compacted, _, was_compacted = await cc.maybe_compact(
+        None, "http://local/v1/chat/completions", "m", messages,
+        persist=False, context_length=2048,
+    )
+
+    assert was_compacted is True
+    assert "MEMORY-MARKER" not in asked[0]
+    assert compacted[2:] == [memory] + history[4:]
 
 
 class TestResearchPrimerPreserved:
