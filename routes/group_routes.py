@@ -4,8 +4,10 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import uuid
 from typing import Any, Awaitable, Callable, Literal, Optional
+from urllib.parse import quote
 
 import httpx
 from fastapi import APIRouter, HTTPException, Request
@@ -21,6 +23,14 @@ logger = logging.getLogger(__name__)
 
 _HTTP_TIMEOUT_SECONDS = 120.0
 _MAX_PARTICIPANTS = 32
+_SAFE_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
+
+
+def _validate_safe_id(value: str, field_name: str) -> str:
+    text = str(value or "").strip()
+    if not _SAFE_ID_RE.match(text) or ".." in text:
+        raise HTTPException(400, f"Invalid {field_name}")
+    return text
 
 
 class GroupParticipantIn(BaseModel):
@@ -80,7 +90,7 @@ def setup_group_routes(
     ] = None,
 ) -> APIRouter:
     router = APIRouter(prefix="/api/group", tags=["group"])
-    active_turns: dict[str, tuple[str, asyncio.Event]] = {}
+    active_turns: dict[tuple[str, str], asyncio.Event] = {}
 
     def _default_generate_reply(owner: str):
         headers = _internal_headers(owner)
@@ -115,15 +125,17 @@ def setup_group_routes(
         headers = _internal_headers(owner)
 
         async def _inject(target_session_id: str, payload: dict[str, Any]) -> None:
+            safe_sid = _validate_safe_id(target_session_id, "session_id")
+            encoded_sid = quote(safe_sid, safe="")
             async with httpx.AsyncClient(timeout=_HTTP_TIMEOUT_SECONDS) as client:
                 resp = await client.post(
-                    f"{internal_api_base()}/api/session/{target_session_id}/inject_messages",
+                    f"{internal_api_base()}/api/session/{encoded_sid}/inject_messages",
                     json={"messages": [payload]},
                     headers=headers,
                 )
                 if resp.status_code >= 400:
                     raise RuntimeError(
-                        f"inject_messages for {target_session_id} returned HTTP {resp.status_code}"
+                        f"inject_messages for {safe_sid} returned HTTP {resp.status_code}"
                     )
 
         return _inject
@@ -139,21 +151,24 @@ def setup_group_routes(
         if not (req.message or "").strip():
             raise HTTPException(400, "Message is required")
 
-        turn_id = (req.turn_id or "").strip() or f"grp-{uuid.uuid4().hex[:12]}"
-        if turn_id in active_turns:
+        raw_turn_id = (req.turn_id or "").strip()
+        turn_id = _validate_safe_id(raw_turn_id, "turn_id") if raw_turn_id else f"grp-{uuid.uuid4().hex[:12]}"
+        turn_key = (owner, turn_id)
+        if turn_key in active_turns:
             raise HTTPException(409, "Turn ID is already active")
 
-        cancel_event = asyncio.Event()
-        active_turns[turn_id] = (owner, cancel_event)
         members = [
             GroupParticipant(
-                participant_id=p.participant_id,
-                session_id=p.session_id,
+                participant_id=_validate_safe_id(p.participant_id, "participant_id"),
+                session_id=_validate_safe_id(p.session_id, "session_id"),
                 display_name=p.display_name or p.model or p.participant_id,
                 model=p.model,
             )
             for p in req.participants
         ]
+
+        cancel_event = asyncio.Event()
+        active_turns[turn_key] = cancel_event
         gen_fn = generate_reply_factory(owner) if generate_reply_factory else _default_generate_reply(owner)
         inj_fn = inject_peer_factory(owner) if inject_peer_factory else _default_inject_peer(owner)
 
@@ -171,7 +186,7 @@ def setup_group_routes(
                 ):
                     yield f"data: {json.dumps(event)}\n\n"
             finally:
-                active_turns.pop(turn_id, None)
+                active_turns.pop(turn_key, None)
 
         return StreamingResponse(
             _stream(),
@@ -187,10 +202,11 @@ def setup_group_routes(
     async def cancel_group_turn(request: Request, turn_id: str):
         """Cooperatively cancel an active group round owned by the caller."""
         owner = _require_owner(request)
-        entry = active_turns.get(turn_id)
-        if entry is None or entry[0] != owner:
+        safe_turn_id = _validate_safe_id(turn_id, "turn_id")
+        cancel_event = active_turns.get((owner, safe_turn_id))
+        if cancel_event is None:
             raise HTTPException(404, "Active group turn not found")
-        entry[1].set()
-        return {"turn_id": turn_id, "cancelled": True}
+        cancel_event.set()
+        return {"turn_id": safe_turn_id, "cancelled": True}
 
     return router

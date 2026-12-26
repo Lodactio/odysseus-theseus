@@ -14,7 +14,7 @@ import urllib.request
 import uuid
 from pathlib import Path
 
-from fastapi import APIRouter, HTTPException, Request, Depends
+from fastapi import APIRouter, Body, HTTPException, Request, Depends
 
 from src.auth_helpers import require_user
 from src.provider_wait import provider_wait

@@ -363,7 +363,7 @@
       "tests/test_generated_image_confinement.py": 1,
       "tests/test_group_character_dropdown.py": 2,
       "tests/test_group_chat_storage.py": 1,
-      "tests/test_group_peer_history_identity.py": 2,
+      "tests/test_group_peer_history_identity.py": 1,
       "tests/test_history_db_fallback_hidden.py": 1,
       "tests/test_history_order_by_timestamp_regression.py": 1,
       "tests/test_hwfit_models_nonstring_fields.py": 2,
