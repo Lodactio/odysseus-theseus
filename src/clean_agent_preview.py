@@ -55,7 +55,7 @@ from src.turn_contract import (
     targets_bound_editor_request, inline_text_transformation, editor_request_instructions,
     _bound_editor_requests_web_verification, scheduled_automation_request, creation_container_tool,
 )
-from src.message_text import content_text
+from src.message_text import REQUEST_TEXT_KEY, content_text, request_text
 from src.context_share import scaled_chars
 from src.prompt_security import untrusted_context_message
 from src.provider_wait import provider_wait
@@ -4332,17 +4332,28 @@ def _turn_context(messages):
 
 
 def conversation(history_session, messages, *, owner=None, diagnostics=None,
-                 context_tokens=0, include_attached=True):
-    """Retain complete native call/result groups from server-owned turn metadata."""
+                 context_tokens=0, typed_only=False):
+    """Retain complete native call/result groups from server-owned turn metadata.
+
+    This is the prompt the model reads. With ``typed_only`` it is instead what
+    code that picks tools or targets may read: each user turn is only the text
+    the user typed, and no added context is included.
+    """
     # These are current-turn, owner-scoped memories selected upstream. Do not
     # recover them from old traces: memory may now be disabled or deleted.
-    memory_context, attached_context = _turn_context(messages)
+    memory_context, attached_context = ([], []) if typed_only else _turn_context(messages)
     groups = []
     for item in getattr(history_session, 'history', []) or []:
         role = item.get('role') if isinstance(item, dict) else getattr(item, 'role', None)
         content = item.get('content') if isinstance(item, dict) else getattr(item, 'content', '')
         metadata = item.get('metadata', {}) if isinstance(item, dict) else getattr(item, 'metadata', {})
         if role == 'user':
+            if typed_only:
+                if ((metadata or {}).get('trusted') is False
+                        or (metadata or {}).get('tool_gate_untrusted')):
+                    continue
+                groups.append([{'role': 'user', 'content': request_text(item)}])
+                continue
             # Never size/trim history with raw base64 image data. The metadata
             # is the durable source and is owner-checked below after whole-turn
             # trimming has selected the retained conversation window.
@@ -4369,14 +4380,18 @@ def conversation(history_session, messages, *, owner=None, diagnostics=None,
     # A context block is not the request, wherever it sits in the prompt.
     current = next((m for m in reversed(messages) if m.get('role') == 'user'
                     and (m.get('metadata') or {}).get('trusted') is not False), None)
-    current_text = _conversation_user_text(current.get('content', '')) if current else ''
+    read = request_text if typed_only else (
+        lambda message: _conversation_user_text(message.get('content', '')))
+    current_text = read(current) if current else ''
     if current and (not groups or groups[-1][0].get('content') != current_text or len(groups[-1]) > 1):
-        groups.append([{'role': 'user', 'content': current.get('content', '')}])
+        groups.append([{'role': 'user', 'content': current_text if typed_only
+                        else current.get('content', '')}])
     # Preserve a small reference projection before whole-turn trimming can
     # discard a large search result. Never scan older unrelated topics.
     from src.turn_contract import result_reference_followup
     source_context = (recent_source_reference_context(groups[-2])
-                      if len(groups) > 1 and result_reference_followup(current_text) else None)
+                      if not typed_only and len(groups) > 1
+                      and result_reference_followup(current_text) else None)
     # Tool output can dwarf the dialogue (especially a web search). Keep the
     # visible exchange before enforcing the history cap, so one search-heavy
     # turn cannot erase the subject of the next follow-up.
@@ -4420,9 +4435,7 @@ def conversation(history_session, messages, *, owner=None, diagnostics=None,
     for group in groups:
         group[0].pop('_attachment_metadata', None)
     # Attached material goes directly before the request it was gathered for.
-    leading = [source_context] if source_context else []
-    if include_attached:
-        leading += attached_context
+    leading = ([source_context] if source_context else []) + attached_context
     if leading:
         if groups:
             groups[-1][:0] = leading
@@ -5874,9 +5887,13 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
     started = time.monotonic()
     tool_execution_timings = []
     model_choice_experiment = getattr(turn_contract, 'routing_experiment', 'baseline') != 'baseline'
+    # The typed text, where it is recorded: a turn with a document also holds
+    # the document, which must not choose tools or targets.
     direct_user_text = next(
-        (_conversation_user_text(m.get('content', '')) for m in reversed(messages)
-         if m.get('role') == 'user'),
+        (request_text(m) if REQUEST_TEXT_KEY in (m.get('metadata') or {})
+         else _conversation_user_text(m.get('content', ''))
+         for m in reversed(messages) if m.get('role') == 'user'
+         and (m.get('metadata') or {}).get('trusted') is not False),
         '',
     )
     direct_user_text = editor_request_instructions(direct_user_text)
@@ -6034,7 +6051,9 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
         context_run.stage('compact_history', messages, history,
                           why=LeftOutWhy.SPACE, context_why=LeftOutWhy.NOT_CARRIED)
     from src.turn_contract import corrected_browser_target
-    browser_correction = corrected_browser_target(direct_user_text, history)
+    browser_correction = corrected_browser_target(
+        direct_user_text,
+        conversation(history_session, messages, owner=owner, typed_only=True))
     if browser_correction:
         history[0]['content'] += (
             '\nThe latest URL corrects the target of the recent browsing task. '
@@ -6322,7 +6341,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                         client, endpoint_url=endpoint_url, headers=headers, model=model,
                         # Attached text must not decide which tools are scoped.
                         history=conversation(history_session, messages, owner=owner,
-                                             include_attached=False),
+                                             typed_only=True),
                         supplied_context={
                             'active_editor': getattr(active_document, 'current_content', None),
                             'active_email': active_email_context_message(active_email),
