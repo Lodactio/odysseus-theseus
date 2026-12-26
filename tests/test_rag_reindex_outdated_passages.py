@@ -130,8 +130,8 @@ def test_a_file_that_is_partly_stored_keeps_its_old_passages(rag, chroma, tmp_pa
     rag.index_personal_documents(str(tmp_path), owner="alice")
     note.write_text("edited")
     monkeypatch.setattr(rag, "_split_into_chunks", lambda text: ["second", "third"])
-    add = rag.add_document
-    rag.add_document = lambda text, meta: text != "third" and add(text, meta)
+    store = rag._store_passages
+    rag._store_passages = lambda docs: store([d for d in docs if d[0] != "third"])
 
     result = rag.index_personal_documents(str(tmp_path), owner="alice")
 
@@ -177,13 +177,13 @@ def test_a_file_edited_during_the_run_keeps_its_passages(rag, chroma, tmp_path):
     note.write_text("first")
     rag.index_personal_documents(str(tmp_path), owner="alice")
     note.write_text("second")
-    add = rag.add_document
+    store = rag._store_passages
 
-    def edit_while_indexing(text, meta):
+    def edit_while_indexing(docs):
         note.write_text("third, written meanwhile")
-        return add(text, meta)
+        return store(docs)
 
-    rag.add_document = edit_while_indexing
+    rag._store_passages = edit_while_indexing
 
     rag.index_personal_documents(str(tmp_path), owner="alice")
 
@@ -222,7 +222,7 @@ def test_old_passages_stay_until_the_new_ones_are_stored(rag, chroma, tmp_path):
     note.write_text("first")
     rag.index_personal_documents(str(tmp_path), owner="alice")
     note.write_text("second")
-    rag.add_document = lambda text, metadata: False
+    rag._store_passages = lambda docs: {"fastembed": set()}
 
     result = rag.index_personal_documents(str(tmp_path), owner="alice")
 

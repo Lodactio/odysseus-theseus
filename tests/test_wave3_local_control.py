@@ -18,7 +18,8 @@ from src.agent_runtime.remote_resources import bind_backend_for_operation, bind_
 from src.agent_runtime.local_model_control import CAPABILITY_HEADER, model_control_headers
 from src.agent_runtime.resources import ResourceIdentityError
 from src.tools import cookbook
-from src.tool_capabilities import ToolRunSecurityContext
+from src.tool_approvals import ToolApprovalStore
+from src.tool_capabilities import ToolRunSecurityContext, capabilities_for_action
 from src.tool_types import ToolBlock
 
 
@@ -122,6 +123,14 @@ def control_app(tmp_path, monkeypatch):
     return app, spawned, tmp_path
 
 
+def _approved(authority, tool, content):
+    store = ToolApprovalStore()
+    pending = store.create(owner=authority.owner, session_id=authority.session_id, origin_run_id='run',
+        tool_name=tool, content=content, workspace=authority.workspace, request_authority=authority,
+        external_untrusted_context_seen=False, capabilities=capabilities_for_action(tool, content))
+    return store.consume(pending.approval_id, decision='approve', owner=authority.owner, session_id=authority.session_id)
+
+
 @pytest.mark.parametrize('tool,args', [
     ('download_model', {'repo_id': 'org/model', 'local': True}),
     ('serve_model', {'repo_id': 'samplepkg', 'cmd': 'python -m pip install samplepkg', 'local': True}),
@@ -131,8 +140,10 @@ async def test_real_local_tool_dispatch_reaches_real_model_route(control_app, to
     app, spawned, work = control_app
     authority = RequestAuthority('request', 'alice', 'thread', str(work), (OperationGrant(tool),),
                                  owner_created=CONTROL_ACCOUNT_CREATED)
+    approval = _approved(authority, tool, json.dumps(args)) if tool == 'serve_model' else None
     _, result = await tool_execution.execute_tool_block(ToolBlock(tool, json.dumps(args)), owner='alice',
-        session_id='thread', workspace=str(work), request_authority=authority, security_context=ToolRunSecurityContext())
+        session_id='thread', workspace=str(work), request_authority=authority, exact_approval=approval,
+        security_context=ToolRunSecurityContext())
     assert result['exit_code'] == 0, result
     assert result['session_id'].startswith('cookbook-' if tool == 'download_model' else 'serve-')
     assert len(spawned) == 1 and 'tmux new-session' in spawned[0]

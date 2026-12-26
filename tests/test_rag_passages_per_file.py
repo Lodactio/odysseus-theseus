@@ -117,3 +117,84 @@ def test_a_row_whose_file_moved_does_not_hide_a_new_file_at_the_old_path(library
         assert rag.add_document(CLAUSE, _meta("/lib/lease.txt"))
 
     assert _sources(chroma) == ["/lib/lease.txt", "/lib/moved.txt"]
+
+
+@pytest.mark.parametrize("change", ["move", "rename"])
+def test_indexing_again_after_a_move_or_account_rename_adds_no_copy(library, change):
+    rag, chroma = library
+    rag.add_document(CLAUSE, _meta("/lib/lease.txt"))
+    now = _meta("/lib/lease.txt", "bob") if change == "rename" else _meta("/lib/new/lease.txt")
+    if change == "rename":
+        assert rag.rename_owner("alice", "bob")["updated_count"] == 1
+    else:
+        next(iter(chroma.collections[LIBRARY].rows.values()))["metadata"]["source"] = now["source"]
+
+    assert rag.add_document(CLAUSE, now)
+
+    assert len(chroma.collections[LIBRARY].rows) == 1
+
+
+def test_another_account_is_not_taken_for_the_same_file(library):
+    rag, chroma = library
+    rag.add_document(CLAUSE, _meta("/lib/shared.txt", "alice"))
+    rag.add_document(CLAUSE, _meta("/lib/shared.txt", "bob"))
+
+    assert sorted(r["metadata"]["owner"] for r in chroma.collections[LIBRARY].rows.values()) == ["alice", "bob"]
+
+
+def test_a_file_costs_one_lookup_however_many_passages_it_has(library, monkeypatch):
+    rag, chroma = library
+    collection = chroma.collections[LIBRARY]
+    asked = []
+    get = collection.get
+    monkeypatch.setattr(collection, "get", lambda **kw: asked.append(kw) or get(**kw))
+    batch = [(f"passage {i}", _meta("/lib/long.txt")) for i in range(250)]
+
+    assert rag.add_documents_batch(batch)["stored_count"] == 250
+    # One query for the file, and one for each hundred IDs.
+    assert len(asked) == 4
+
+
+def test_a_refused_passage_does_not_take_its_batch_along(library, monkeypatch):
+    rag, chroma = library
+    lane = rag._lanes[0]
+    encode = lane.client.encode
+
+    def refuse(texts, **kwargs):
+        if "too long" in texts:
+            raise RuntimeError("input too large")
+        return encode(texts, **kwargs)
+
+    monkeypatch.setattr(lane.client, "encode", refuse)
+    docs = [(t, _meta("/lib/a.txt")) for t in ("one", "too long", "two")]
+
+    assert rag._store_passages(docs) == {"fastembed": {0, 2}}
+
+
+def test_an_unreachable_model_is_not_asked_about_every_passage(library, monkeypatch):
+    rag, _ = library
+    calls = []
+
+    def down(texts, **kwargs):
+        calls.append(len(texts))
+        raise RuntimeError("connection refused")
+
+    monkeypatch.setattr(rag._lanes[0].client, "encode", down)
+
+    result = rag.add_documents_batch([(f"p{i}", _meta("/lib/a.txt")) for i in range(500)])
+
+    assert not result["success"]
+    assert calls == [100, 1, 1, 1]
+
+
+def test_search_looks_deeper_only_once(library, monkeypatch):
+    rag, chroma = library
+    for i in range(200):
+        rag.add_document(CLAUSE, _meta(f"/lib/copy-{i}.txt"))
+    collection = chroma.collections[LIBRARY]
+    pools = []
+    query = collection.query
+    monkeypatch.setattr(collection, "query", lambda **kw: pools.append(kw["n_results"]) or query(**kw))
+
+    assert len(rag.search("notice", k=5, owner="alice")) == 1
+    assert pools == [20, 80]

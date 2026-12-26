@@ -116,3 +116,13 @@ def test_a_launch_the_agent_schedules_follows_the_same_rule(config, refused):
     result = system._agent_scheduled_serve_denied("action", "cookbook_serve", json.dumps(config))
     assert bool(result) is refused
     assert system._agent_scheduled_serve_denied("llm", None, SENDS_MAIL) is None
+
+
+def test_a_launch_names_its_server_so_the_user_approves_the_right_one(monkeypatch):
+    async def servers():
+        return {"default_host": "user@gpu-box", "hosts": []}
+
+    monkeypatch.setattr(cookbook, "_cookbook_servers", servers)
+    result = asyncio.run(cookbook.do_serve_model(
+        json.dumps({"repo_id": "org/model", "cmd": "vllm serve org/model"}), owner="alice"))
+    assert 'host="user@gpu-box"' in result["error"]
