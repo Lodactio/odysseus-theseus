@@ -9,29 +9,35 @@ import ast
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-SHIPPED = ("app.py", "launcher.py", "core", "mcp_servers", "routes", "services", "src")
+SHIPPED = ("app.py", "launcher.py", "companion", "core", "mcp_servers", "routes", "services", "src")
 LOADERS = {"__import__", "import_module"}
 
-# Loads by a computed name that need nothing packed.
+# The loads by name that need nothing more packed. A literal name is no better
+# than a computed one: PyInstaller packs neither.
 ALLOWED = {
     # Cookbook asks whether a separately installed package is there.
-    "routes/shell_routes.py",
+    ("routes/shell_routes.py", "importlib.import_module(name)"),
     # Shortcuts such as `services.DocsService`; the app imports the
     # submodules directly.
-    "services/__init__.py",
+    ("services/__init__.py", "import_module(f'{__name__}.{module_name}')"),
+    # Both modules are also imported by statement elsewhere.
+    ("src/tool_execution.py", "__import__('src.agent_tools', fromlist=['TOOL_HANDLERS'])"),
+    ("src/youtube_handler.py", "importlib.import_module('services.youtube.youtube_handler')"),
 }
 
 
-def _computed_loads(source: str) -> list[int]:
-    """Lines that load a module by anything but a literal name."""
-    lines = []
+def _loads_by_name(source: str) -> list[str]:
+    """Every call that loads a module by name, and every renamed loader."""
+    found = []
     for node in ast.walk(ast.parse(source)):
-        if not isinstance(node, ast.Call):
-            continue
-        name = getattr(node.func, "id", None) or getattr(node.func, "attr", None)
-        if name in LOADERS and not (node.args and isinstance(node.args[0], ast.Constant)):
-            lines.append(node.lineno)
-    return lines
+        if isinstance(node, ast.Call):
+            name = getattr(node.func, "id", None) or getattr(node.func, "attr", None)
+            if name in LOADERS:
+                found.append(ast.unparse(node))
+        elif isinstance(node, ast.ImportFrom):
+            if any(alias.name in LOADERS and alias.asname for alias in node.names):
+                found.append(ast.unparse(node))
+    return found
 
 
 def _shipped_files():
@@ -40,23 +46,24 @@ def _shipped_files():
         yield from [path] if path.is_file() else sorted(path.rglob("*.py"))
 
 
-def test_no_module_is_loaded_by_a_computed_name():
-    found = {}
+def test_shipped_code_loads_no_module_by_name():
+    found = set()
     for path in _shipped_files():
         # source-read: what PyInstaller can follow is a property of the source
-        lines = _computed_loads(path.read_text(encoding="utf-8-sig"))
-        if lines:
-            found[path.relative_to(ROOT).as_posix()] = lines
-    assert set(found) == ALLOWED, (
-        "PyInstaller leaves out modules loaded by a computed name. "
-        f"Use an import statement inside a function instead: {found}"
+        source = path.read_text(encoding="utf-8-sig")
+        found |= {(path.relative_to(ROOT).as_posix(), load) for load in _loads_by_name(source)}
+    assert found == ALLOWED, (
+        "PyInstaller leaves out modules that are loaded by name. "
+        "Use an import statement inside a function instead."
     )
 
 
-def test_the_check_sees_the_loads_that_went_missing():
-    assert _computed_loads("for m in names:\n    __import__(m)") == [2]
-    assert _computed_loads("importlib.import_module(module).server") == [1]
-    assert _computed_loads("importlib.import_module('src.fixed')") == []
+def test_the_check_sees_every_kind_of_load():
+    assert _loads_by_name("for m in names:\n    __import__(m)") == ["__import__(m)"]
+    assert _loads_by_name("importlib.import_module(module).server") == ["importlib.import_module(module)"]
+    assert _loads_by_name("importlib.import_module('src.fixed')") == ["importlib.import_module('src.fixed')"]
+    assert _loads_by_name("from importlib import import_module as load")
+    assert _loads_by_name("import src.fixed\nfrom src import fixed") == []
 
 
 def test_the_reminder_providers_and_the_email_tools_load():

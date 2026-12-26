@@ -17,7 +17,11 @@ on:
       - 'core/platform_compat.py'
       - 'launcher.py'
       - 'build-windows-portable.ps1'
+      - 'Odysseus.spec'
+      - 'scripts/pyinstaller_hooks/**'
       - 'src/reminders/**'
+      - 'src/caldav_sync.py'
+      - 'src/chroma_client.py'
       - 'src/calendar_reminders.py'
       - 'src/email_reply_reminders.py'
       - 'src/builtin_mcp.py'
@@ -71,7 +75,7 @@ jobs:
           ODYSSEUS_DATA_DIR: ${{ runner.temp }}\data
         run: .venv/Scripts/python.exe tests/check_running_workers.py http://127.0.0.1:7011 --start dist/Odysseus/Odysseus.exe
       # PyInstaller leaves out modules it cannot see being imported.
-      - name: Reminders and Email tools on the portable app
+      - name: Reminders, Email tools, CalDAV and ChromaDB on the portable app
         env:
           ODYSSEUS_BROWSER_MCP_REQUIRE_CACHE: "1"
           ODYSSEUS_DATA_DIR: ${{ runner.temp }}\data-reminders
