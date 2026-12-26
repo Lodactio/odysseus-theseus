@@ -216,7 +216,7 @@ def _visible_toml_blocks(body: str) -> list[str]:
                 fence = ""
             else:
                 lines.append(line)
-        elif mark and "<!--" not in line:
+        elif mark:
             fence, wanted, lines = mark[1], mark[2] == "toml", []
         else:
             comment = line.rfind("<!--") > line.rfind("-->")

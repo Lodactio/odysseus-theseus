@@ -211,8 +211,11 @@ but the validator says so, not the author.
 Request the promotion once, with the pull request, the evidence and the open
 risks. Name every high-risk change in the sense of the
 [review rules](../../maintainers/changes-and-review.md#high-risk-changes), so
-that the owner can look at it. Merge exactly the approved commit, with a merge commit, or keep the campaign's branch, so that
-the commits named in the record stay reachable. Then record the merge commit,
+that the owner can look at it.
+
+Merge exactly the approved commit, by naming it as the expected head. Use a
+merge commit, so that the commits named in the record stay reachable. If the
+owner wants another method, keep the campaign's branch. Then record the merge,
 move accepted content into the documentation, open issues for what remains,
 and close the parent.
 

@@ -263,6 +263,7 @@ def test_a_record_quoted_beside_the_real_one_is_refused():
         "<!--\n```toml\n{}```\n-->",
         "````markdown\n```toml\n{}```\n````",
         "<!-- one\n--> <!-- two\n```toml\n{}```\n-->",
+        "````markdown <!-- example -->\n```toml\n{}```\n````",
         "`````\n```\n```toml\n{}```\n`````",
         "```text\n``` not closed\n```toml\n{}```",
         "```\n{}```",
