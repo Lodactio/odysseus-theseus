@@ -1,6 +1,7 @@
 """Shared helpers for chat routes — context building, post-response tasks, auth resolution."""
 
 import asyncio
+import contextlib
 import functools
 import json
 import logging
@@ -491,6 +492,7 @@ class ChatContext:
     volatile_context: list = field(default_factory=list)
     # Records this turn's model requests. None when that is off.
     context_run: Optional[ContextRun] = None
+    memory_use: Optional[MemoryUse] = None
 
 
 # ── Helpers ────────────────────────────────────────────────────────────── #
@@ -1282,6 +1284,27 @@ def selected_notes_context_message(selected_notes_context: str, *, arm_tool_gate
     )
 
 
+async def count_received_memories(ctx, chat_processor) -> None:
+    """Raise the use count of the memories the model has now received."""
+    memory_use = getattr(ctx, "memory_use", None)
+    ids = memory_use.take_uncounted() if memory_use is not None else []
+    if ids:
+        await provider_wait(chat_processor.count_memory_use, ids)
+
+
+async def report_received_context(ctx, chat_processor, stream):
+    """Pass ``stream`` on, naming what the model received as soon as it answers."""
+    sent = {}
+    async with contextlib.aclosing(stream):
+        async for chunk in stream:
+            await count_received_memories(ctx, chat_processor)
+            for kind, items in (("rag_sources", ctx.rag_sources), ("memories_used", ctx.used_memories)):
+                if len(items) > sent.get(kind, 0):
+                    sent[kind] = len(items)
+                    yield f"data: {json.dumps({'type': kind, 'data': items})}\n\n"
+            yield chunk
+
+
 def _start_context_run(request, user, session_id, history, memory_use, *, agent_mode) -> Optional[ContextRun]:
     """Begin recording this turn's model requests, with what was found for it.
 
@@ -1489,11 +1512,8 @@ async def build_chat_context(
         use_skills=skills_enabled,
     )
     memory_use = MemoryUse()
-    preface, rag_sources, web_sources = await provider_wait(
+    preface, _, web_sources = await provider_wait(
         chat_processor.build_context_preface, **_preface_kwargs, memory_use=memory_use)
-    used_memories = memory_use.memories
-    if memory_use.ids:
-        await provider_wait(chat_processor.count_memory_use, memory_use.ids)
 
     # Inject pre-fetched search context (compare mode)
     if search_context and allow_tool_preprocessing and not casual_low_signal:
@@ -1618,9 +1638,11 @@ async def build_chat_context(
 
     return ChatContext(
         preface=preface,
-        rag_sources=rag_sources,
+        # Both lists fill up once the model answers a request holding them.
+        rag_sources=memory_use.documents,
         web_sources=web_sources,
-        used_memories=used_memories,
+        used_memories=memory_use.received,
+        memory_use=memory_use,
         messages=messages,
         context_length=context_length,
         was_compacted=was_compacted,
