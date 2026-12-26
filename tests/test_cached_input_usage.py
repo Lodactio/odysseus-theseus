@@ -174,6 +174,33 @@ async def test_agent_metrics_carry_cached_input(monkeypatch, prompt):
     assert metrics["cost_usd"] == pytest.approx(COST_CASES[0][5] * len(buckets), abs=1e-6)
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("prompt", ["hi", "Explain how prompt caching works in detail, please."])
+@pytest.mark.parametrize("missing", ["input_tokens", "output_tokens"])
+async def test_agent_estimates_the_count_a_provider_left_out(monkeypatch, prompt, missing):
+    start, delta = dict(CACHED), {"output_tokens": 1000}
+    del (start if missing == "input_tokens" else delta)[missing]
+    _serve(monkeypatch, _anthropic(start, delta, text="Here is the full answer."))
+    metrics = None
+    async for chunk in agent_loop.stream_agent_loop(
+        ANTHROPIC, "claude-sonnet-4-6", [{"role": "user", "content": prompt}],
+        headers={"x-api-key": "k"}, context_length=200_000,
+    ):
+        for line in chunk.splitlines():
+            if line.startswith("data: {"):
+                event = json.loads(line[6:])
+                if event.get("type") == "metrics":
+                    metrics = event["data"]
+    assert metrics["usage_source"] == "estimated"
+    for bucket in metrics["usage_buckets"]:
+        assert bucket["usage_source"] == "estimated"
+        assert bucket[missing] > 0
+        # The provider did report the cache counts, and pricing needs them.
+        assert bucket["cache_read_tokens"] == 20_000
+    assert metrics[missing] == sum(b[missing] for b in metrics["usage_buckets"])
+    assert metrics["cost_usd"] > 0
+
+
 def test_rounds_that_report_no_cache_do_not_invent_zeros():
     def bucket(cache, source="real"):
         return agent_loop._usage_bucket(
@@ -200,15 +227,13 @@ def test_browser_estimate_matches_the_server():
     cases = [[m, i, o, {"cache_read_tokens": r, "cache_write_tokens": w}] for m, i, o, r, w, _ in COST_CASES]
     script = "\n".join([
         (ROOT / "static/js/model/matchKey.js").read_text(encoding="utf-8").replace("export ", ""),  # source-read: runs the shipped code under node
-        _js(r"^const MODEL_INFO = \{.*?^\};"),
-        _js(r"^const CACHE_PRICING = \{.*?^\};"),
-        "const MODEL_PRICING = MODEL_INFO;",
+        (ROOT / "static/js/model/prices.js").read_text(encoding="utf-8").replace("export default", "const MODEL_PRICING ="),  # source-read: runs the shipped table under node
         _js(r"^export function getModelCost\(.*?^\}"),
         _js(r"^function _billableCost\(.*?^\}"),
         _js(r"^function _metricsBillableCost\(.*?^\}"),
         f"const cases = {json.dumps(cases)};",
         "const bucket = ([model, input_tokens, output_tokens, cache]) => ({model, input_tokens, output_tokens, endpoint_cost_tracked: true, ...cache});",
-        "console.log(JSON.stringify({rates: CACHE_PRICING,",
+        "console.log(JSON.stringify({",
         "  costs: cases.map(c => getModelCost(...c)),",
         "  flat: cases.map(c => _metricsBillableCost(bucket(c), c[0], c[1], c[2], null)),",
         "  rounds: _metricsBillableCost({usage_buckets: cases.map(bucket)}, 'x', 0, 0, null)}));",
@@ -220,5 +245,4 @@ def test_browser_estimate_matches_the_server():
     assert result["costs"] == pytest.approx(expected)
     assert result["flat"] == pytest.approx(expected)
     assert result["rounds"] == pytest.approx(sum(expected))
-    assert {k: tuple(v) for k, v in result["rates"].items()} == model_pricing.CACHE_PRICING
     assert set(model_pricing.CACHE_PRICING) <= set(model_pricing.MODEL_PRICING)

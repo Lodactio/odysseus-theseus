@@ -9,7 +9,7 @@ from tests.test_agent_rounds_exhausted import _collect, _patch_common, _types
 OVERFLOW = (
     "event: error\ndata: "
     + json.dumps({
-        "error": "This model's maximum context length is 2000 tokens. "
+        "error": "This model's maximum context length is 6000 tokens. "
         "However, your messages resulted in 9000 tokens.",
         "status": 400,
     })

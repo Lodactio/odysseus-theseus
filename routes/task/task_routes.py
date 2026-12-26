@@ -12,6 +12,7 @@ from pydantic import BaseModel
 
 from core.database import SessionLocal, ScheduledTask, TaskRun, NotificationLog
 from core.constants import internal_api_base
+from src.request_reading import read_request
 from src.llm_timeouts import background_llm_timeout, quick_llm_timeout
 from src.provider_wait import provider_wait
 from src.auth_helpers import get_current_user, storage_owner_for_request
@@ -723,7 +724,8 @@ def setup_task_routes(task_scheduler) -> APIRouter:
                 owner=user,
                 name=name,
                 prompt=req.prompt,
-                request_authority_json=_seal_request_task_authority(
+                request_authority_json=await read_request(
+                    _seal_request_task_authority,
                     request, req.prompt, req.task_type, req.action, user),
                 task_type=req.task_type,
                 action=req.action,
@@ -951,7 +953,8 @@ def setup_task_routes(task_scheduler) -> APIRouter:
             if req.action is not None:
                 task.action = req.action
             if any(value is not None for value in (req.prompt, req.task_type, req.action)):
-                task.request_authority_json = _seal_request_task_authority(
+                task.request_authority_json = await read_request(
+                    _seal_request_task_authority,
                     request, task.prompt, task.task_type, task.action, user)
             if req.precheck_command is not None:
                 task.precheck_command, task.precheck_authority_json = _precheck_fields(

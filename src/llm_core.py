@@ -21,6 +21,7 @@ from src.model_workload import (
     BACKGROUND, FOREGROUND, BackgroundCall, idle_seconds, max_restarts, resolve_workload,
 )
 from src.provider_wait import provider_wait
+from src.context_receipts import received
 from src import model_customization
 from src import llm_retry as _llm_retry
 from src import llm_failover as _llm_failover
@@ -182,6 +183,43 @@ def _normalize_usage_counts(input_value=0, output_value=0, provider_usage=None):
     if cache_write is not None:
         counts["cache_write_tokens"] = cache_write
     return counts
+
+
+def _usage_event(counts: dict, usage: dict, input_keys, output_keys) -> str:
+    """A ``usage`` stream event for ``counts``, normalized from ``usage``.
+
+    A count the provider did not report is zero or a placeholder in ``counts``.
+    ``missing_counts`` beside them names it, so that it cannot pass for a
+    reported number. It is absent when both were reported.
+    """
+    event = {"type": "usage", "data": counts}
+    missing = [
+        name
+        for name, keys in (("input_tokens", input_keys), ("output_tokens", output_keys))
+        if all(usage.get(key) is None for key in keys)
+    ]
+    if missing:
+        event["missing_counts"] = missing
+    return f"data: {json.dumps(event)}\n\n"
+
+
+def fill_missing_usage(counts: dict, missing, messages, output_text: str) -> dict:
+    """Return ``counts`` with each count named in ``missing`` estimated.
+
+    ``counts`` is the data of a ``usage`` event and ``missing`` its
+    ``missing_counts``. A placeholder already above the estimate (cached input
+    the provider did report) is kept. The result is not provider-reported, so
+    the caller marks it estimated.
+    """
+    from src.model_context import estimate_tokens
+
+    filled = dict(counts)
+    for name in missing:
+        estimate = (
+            estimate_tokens(messages) if name == "input_tokens" else len(output_text) // 4
+        )
+        filled[name] = max(estimate, filled.get(name) or 0)
+    return filled
 
 
 def _normalize_http_status(value) -> Optional[int]:
@@ -3049,6 +3087,8 @@ async def llm_call_async_with_route_fallback(
                 response, reported_model = response
                 if isinstance(reported_model, str) and reported_model.strip():
                     actual_model = reported_model.strip()
+            if str(response or "").strip():
+                received(candidate_messages)
             return response, candidate, actual_model
         except Exception as error:
             if getattr(error, "fallback_eligible", None) is False:
@@ -3704,7 +3744,11 @@ async def _stream_llm_inner(url: str, model: str, messages: List[Dict], temperat
                                     model,
                                     _responses_actual_model,
                                 )
-                                yield f'data: {json.dumps({"type": "usage", "data": normalized_usage})}\n\n'
+                                yield _usage_event(
+                                    normalized_usage, usage,
+                                    ("input_tokens", "prompt_tokens"),
+                                    ("output_tokens", "completion_tokens"),
+                                )
                         yield "data: [DONE]\n\n"
                         return
                     elif evt in ("response.failed", "error"):
@@ -3812,7 +3856,9 @@ async def _stream_llm_inner(url: str, model: str, messages: List[Dict], temperat
                                     model,
                                     _ollama_actual_model,
                                 )
-                                yield f'data: {json.dumps({"type": "usage", "data": normalized_usage})}\n\n'
+                                yield _usage_event(
+                                    normalized_usage, j, ("prompt_eval_count",), ("eval_count",),
+                                )
                         yield "data: [DONE]\n\n"
                         return
                 for part, is_thinking in _harmony_router.flush():
@@ -3967,7 +4013,9 @@ async def _stream_llm_inner(url: str, model: str, messages: List[Dict], temperat
                                     model,
                                     _anth_actual_model,
                                 )
-                                yield f'data: {json.dumps({"type": "usage", "data": normalized_usage})}\n\n'
+                                yield _usage_event(
+                                    normalized_usage, _anth_usage, ("input_tokens",), ("output_tokens",),
+                                )
                             yield "data: [DONE]\n\n"
                             return
                         elif evt == "error":
@@ -4240,7 +4288,9 @@ async def _stream_llm_inner(url: str, model: str, messages: List[Dict], temperat
                                         _usage_data["model"] = _actual_model
                                         if not _same_model_identity(_actual_model, model):
                                             _usage_data["requested_model"] = model
-                                    yield f'data: {json.dumps({"type": "usage", "data": _usage_data})}\n\n'
+                                    yield _usage_event(
+                                        _usage_data, u, ("prompt_tokens",), ("completion_tokens",),
+                                    )
                                 elif "choices" in j:
                                     _c0 = (j["choices"] or [None])[0]
                                     if _c0 is None:
@@ -4720,6 +4770,7 @@ async def _stream_candidate_with_context_recovery(
                     # inline pixels (tool text/provenance remains) and trim
                     # text more deeply; never loop this path indefinitely.
                     from src.context_compactor import (
+                        InstructionsDoNotFit,
                         prune_multimodal_images,
                         trim_for_context,
                     )
@@ -4736,25 +4787,30 @@ async def _stream_candidate_with_context_recovery(
                         - tool_tokens
                         - estimate_multimodal_image_tokens(candidate_messages),
                     )
-                    candidate_messages = trim_for_context(
-                        candidate_messages,
-                        max(1, int(message_context * _TRANSPORT_RECOVERY_CONTEXT_FRACTION)),
-                        reserve_tokens=(
-                            int(candidate_kwargs.get("max_tokens") or 1)
-                            + context_safety_margin(recovery_context_limit)
-                        ),
-                    )
-                    if context_run is not None:
-                        context_run.stage("trim_after_refusal", refused_messages, candidate_messages,
-                                          why=LeftOutWhy.SPACE)
-                    logger.warning(
-                        "[context-recovery] retrying model=%s after post-overflow transport "
-                        "error with no inline images attempt=%s",
-                        model,
-                        context_recovery_attempts,
-                    )
-                    retry = True
-                    break
+                    try:
+                        candidate_messages = trim_for_context(
+                            candidate_messages,
+                            max(1, int(message_context * _TRANSPORT_RECOVERY_CONTEXT_FRACTION)),
+                            reserve_tokens=(
+                                int(candidate_kwargs.get("max_tokens") or 1)
+                                + context_safety_margin(recovery_context_limit)
+                            ),
+                            hard_limit=message_context,
+                        )
+                    except InstructionsDoNotFit:
+                        # No shorter request is safe to send: report the error.
+                        logger.warning("[context-recovery] instructions cannot fit after a transport error")
+                    else:
+                        if context_run is not None:
+                            context_run.stage("trim_after_refusal", refused_messages, candidate_messages,
+                                              why=LeftOutWhy.SPACE)
+                        logger.warning(
+                            "[context-recovery] retrying after post-overflow transport "
+                            "error with no inline images attempt=%s",
+                            context_recovery_attempts,
+                        )
+                        retry = True
+                        break
 
                 if (
                     chunk.startswith("event: error")
@@ -4794,8 +4850,10 @@ async def _stream_candidate_with_context_recovery(
                         context_recovery_attempts += 1
                         recovery_context_limit = plan.context_limit
                         candidate_kwargs["max_tokens"] = plan.max_tokens
+                        cannot_fit = False
                         if plan.context_limit:
                             from src.context_compactor import (
+                                InstructionsDoNotFit,
                                 prune_multimodal_images,
                                 trim_for_context,
                             )
@@ -4824,30 +4882,36 @@ async def _stream_candidate_with_context_recovery(
                             )
                             if context_recovery_attempts > 1:
                                 message_context = max(1, int(message_context * _SECOND_OVERFLOW_CONTEXT_FRACTION))
-                            candidate_messages = trim_for_context(
-                                candidate_messages,
-                                message_context,
-                                reserve_tokens=(
-                                    plan.max_tokens
-                                    + context_safety_margin(plan.context_limit)
-                                ),
+                            try:
+                                candidate_messages = trim_for_context(
+                                    candidate_messages,
+                                    message_context,
+                                    reserve_tokens=(
+                                        plan.max_tokens
+                                        + context_safety_margin(plan.context_limit)
+                                    ),
+                                    hard_limit=plan.context_limit - tool_tokens,
+                                )
+                            except InstructionsDoNotFit:
+                                # No shorter request is safe to send.
+                                cannot_fit = True
+                                logger.warning("[context-recovery] instructions cannot fit")
+                        if not cannot_fit:
+                            if context_run is not None:
+                                context_run.too_big()
+                                context_run.stage("trim_after_refusal", refused_messages, candidate_messages,
+                                                  why=LeftOutWhy.SPACE)
+                            logger.warning(
+                                "[context-recovery] retrying max_tokens=%s -> %s "
+                                "context=%s observed_input=%s attempt=%s",
+                                failed_max,
+                                plan.max_tokens,
+                                plan.context_limit,
+                                plan.observed_input_tokens,
+                                context_recovery_attempts,
                             )
-                        if context_run is not None:
-                            context_run.too_big()
-                            context_run.stage("trim_after_refusal", refused_messages, candidate_messages,
-                                              why=LeftOutWhy.SPACE)
-                        logger.warning(
-                            "[context-recovery] retrying model=%s max_tokens=%s -> %s "
-                            "context=%s observed_input=%s attempt=%s",
-                            model,
-                            failed_max,
-                            plan.max_tokens,
-                            plan.context_limit,
-                            plan.observed_input_tokens,
-                            context_recovery_attempts,
-                        )
-                        retry = True
-                        break
+                            retry = True
+                            break
 
                 if (
                     chunk.startswith("event: error")
@@ -4876,6 +4940,7 @@ async def _stream_candidate_with_context_recovery(
                         break
 
                 if substantive and not emitted:
+                    received(candidate_messages)
                     if hold_attempt:
                         held_output.extend(pending)
                     else:
@@ -4917,10 +4982,13 @@ async def _stream_candidate_with_context_recovery(
 
 def _request_factory_error_chunk(error: Exception, status: Optional[int]) -> str:
     """Convert route-request preparation failures into a safe SSE error."""
+    from src.context_compactor import InstructionsDoNotFit
 
     wire_status = status if status is not None else 500
     payload = {
-        "error": f"Model request preparation failed (HTTP {wire_status})",
+        # Our own words, and the only preparation error a person can act on.
+        "error": error.detail if isinstance(error, InstructionsDoNotFit)
+        else f"Model request preparation failed (HTTP {wire_status})",
         "status": wire_status,
     }
     override = getattr(error, "fallback_eligible", None)

@@ -1057,6 +1057,63 @@ async def test_chat_stream_persists_partial_terminal_error_with_route_provenance
 
 
 @pytest.mark.asyncio
+async def test_chat_marks_provider_reported_usage_as_real(monkeypatch):
+    captured = {}
+    endpoint = _chat_stream_endpoint(
+        monkeypatch,
+        "chat",
+        captured,
+        chat_chunks=[
+            'data: {"delta": "answer"}\n\n',
+            # The shape llm_core emits: provider counts, no usage_source.
+            'data: {"type": "usage", "data": {"model": "selected-model", "input_tokens": 123, "output_tokens": 17}}\n\n',
+            "data: [DONE]\n\n",
+        ],
+        capture_completion=True,
+    )
+
+    response = await endpoint(_RouteRequest("chat"))
+    emitted = [chunk async for chunk in response.body_iterator]
+
+    live = json.loads(next(
+        chunk for chunk in emitted if '"type": "metrics"' in chunk
+    )[6:])["data"]
+    assert live["usage_source"] == "real"
+    assert captured["saved"][0][0][4]["usage_source"] == "real"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("missing", ["input_tokens", "output_tokens"])
+async def test_chat_estimates_the_count_a_provider_left_out(monkeypatch, missing):
+    captured = {}
+    counts = {"model": "selected-model", "input_tokens": 123, "output_tokens": 17}
+    counts[missing] = 0
+    usage = {"type": "usage", "data": counts, "missing_counts": [missing]}
+    endpoint = _chat_stream_endpoint(
+        monkeypatch,
+        "chat",
+        captured,
+        chat_chunks=[
+            'data: {"delta": "a reply long enough to estimate"}\n\n',
+            f"data: {json.dumps(usage)}\n\n",
+            "data: [DONE]\n\n",
+        ],
+        capture_completion=True,
+    )
+
+    response = await endpoint(_RouteRequest("chat"))
+    emitted = [chunk async for chunk in response.body_iterator]
+
+    live = json.loads(next(
+        chunk for chunk in emitted if '"type": "metrics"' in chunk
+    )[6:])["data"]
+    saved = captured["saved"][0][0][4]
+    for metrics in (live, saved):
+        assert metrics["usage_source"] == "estimated"
+        assert metrics[missing] > 0
+
+
+@pytest.mark.asyncio
 async def test_chat_terminal_preserves_real_usage_and_accumulates_once(monkeypatch):
     captured = {}
     endpoint = _chat_stream_endpoint(
@@ -3554,7 +3611,7 @@ def test_agent_fallback_request_uses_candidate_context_budget(
     def fake_compute(soft_budget, candidate_context, explicit, hard_max=None):
         return candidate_context
 
-    def fake_trim(messages, effective_budget, reserve_tokens=0):
+    def fake_trim(messages, effective_budget, reserve_tokens=0, **_limits):
         trim_budgets.append(effective_budget)
         if effective_budget != 100:
             return list(messages)

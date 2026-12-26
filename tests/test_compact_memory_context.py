@@ -217,3 +217,9 @@ def test_email_scoping_never_adds_a_tool(operation, dependencies):
     for active_editor in (False, True):
         scoped = scope_email_tools(offered, intent, active_editor=active_editor)
         assert all(schema in offered for schema in scoped)
+
+
+def test_a_turn_with_a_file_and_no_recorded_text_contributes_no_words():
+    session = SimpleNamespace(history=[_with_file(), _turn('assistant', 'Ok.')])
+    result = conversation(session, [_turn('user', 'Do that again')], typed_only=True)
+    assert [m['content'] for m in result] == ['', 'Ok.', 'Do that again']

@@ -162,6 +162,10 @@ Everything below is merged on `dev`. Upstream features are unchanged unless list
 - Fenced tool prompts now include directory listing, file discovery and content search when offered. The workspace status example uses a parseable empty object. Full fallback prompts respect disabled tools and current description overrides.
 - Selected runtime tools now show examples for TUI host commands, detached backend jobs and paged tool results. Background research summaries identify quick passes and cite supplied sources.
 
+**Long messages** ([#203](https://github.com/lodactio/odysseus-theseus/pull/203))
+
+- Sending or scheduling a long message no longer freezes the rest of the app while the request is classified.
+
 **Memories in the database, with history** ([details](docs/memory-store.md))
 
 - Memories moved from `memory.json` into the main database at the first start. The file stays as a backup.
@@ -226,6 +230,10 @@ Everything below is merged on `dev`. Upstream features are unchanged unless list
 
 - For chat and agent requests, Theseus records which messages, memories and documents were sent, which were cut or summarized, which sources could not be searched, and the provider's token counts including cached ones. It keeps references, sizes and hashes, not the text. There is no screen for it yet; `GET /api/context-records` returns your own records.
 - Recording can be turned off. Saving the full text is a separate setting, off by default. Temporary chats are never recorded, and deleting a chat deletes its records.
+
+**Token counts in Message stats**
+
+- Counts the provider reports are no longer marked as estimates in plain chat. When a provider reports only one of the input and output counts, the other is estimated and the message is marked as estimated, in chat and agent mode.
 
 **Safer retries and tool execution** ([#8](https://github.com/lodactio/odysseus-theseus/pull/8))
 - A follow-up such as "do that again" or "yes" takes its tool permissions only from what you typed, not from attached documents, and for the browser not from model replies or tool output either. After a message with an attachment that was saved before Theseus recorded typed text, or was edited since, repeat the request in words.
@@ -379,7 +387,7 @@ Everything below is merged on `dev`. Upstream features are unchanged unless list
 - The agent's shell cannot go around that approval on the server. Its commands run in a sandbox without the app's files and passwords, and on Linux 6.7 and later they and the agent's browser cannot connect to Theseus itself. Before, with login turned off, a command could send mail or leave the sandbox that way. On a system that cannot block that connection, such as an older Linux, the agent's commands and browser do not start while login is off, and the answer says so. Turn login on to use them there. Your own `odysseus-mail`, cron and systemd use is unchanged.
 - An agent's command outside the sandbox needs your approval every time: any command on a connected terminal's computer (`host_shell`, and there also `bash` and `python`), and a model server that the agent starts or schedules with a command of its own. The card shows the whole command, where it runs, the folder, the permissions and the agent's reason. It covers that one command, and turning tool approval off, an earlier approval or an unattended terminal run does not skip it. An unattended run cannot answer, so such a command does not run there. Commands in the sandbox and presets you saved in Cookbook start as before. When a remote server is selected in Cookbook, the agent must name the server it starts a model on.
 - The same approval covers mail from scheduled tasks. A result that a task sends by mail, to you or to somebody else, waits in the Scheduled folder until you approve it, also for tasks that you made earlier. The task's notification and activity say so. Reminders, urgency alerts and away replies still go out at once, and the agent can no longer change the address that reminders are mailed to.
-- Tools on external MCP servers need approval whichever way they are used. A scheduled task that hands its result to one, also a task that you made earlier, leaves it in Tasks > Activity until you approve it there, unless you declared the tool or turned tool approval off. Tasks of people who are not administrators can no longer use external tools. What a server says about its tool can make this stricter, never looser, so plan mode and the daily check-in use only the external tools that you declared as reads. See [MCP tool calls](docs/theseus/CONFIGURATION.md#mcp-tool-calls).
+- Tools on external MCP servers need approval whichever way they are used. A scheduled task that hands its result to one, also a task that you made earlier, leaves it in Tasks > Activity until you approve it there, unless you declared the tool or turned tool approval off. Tasks of people who are not administrators can no longer use external tools. What a server says about its tool can make this stricter, never looser, so plan mode and the daily check-in use only the external tools that you declared as reads. Declaring a tool is a standing permission: read the warning in [Declared tools](docs/theseus/CONFIGURATION.md#declared-tools) first. See [MCP tool calls](docs/theseus/CONFIGURATION.md#mcp-tool-calls).
 - The agent always asks before it changes where reminders, searches or editor requests go, shares contacts or defaults with other users, adds or turns on a webhook, MCP server or model endpoint, or creates an API token, also when tool approval is off. Before, it asked only after it had read untrusted content. It cannot turn tool approval off.
 - All mail is built the same way: your display name is on scheduled mail, agent mail, reminders and alerts too. An incomplete address among complete ones is an error that names it. Recipients that the mail server refused are named, while the others get the message.
 - A message whose attachment is gone is not sent without it.
@@ -425,6 +433,11 @@ Everything below is merged on `dev`. Upstream features are unchanged unless list
 **Deep Research survives a restart** ([design](docs/theseus/decisions/0004-execution-contract.md))
 - Research is saved after every round. After a crash or a restart it goes on from the last finished round instead of being lost, and its answer still reaches the chat that asked. If it cannot go on, you get what it had found, marked as incomplete. The limits are [settings](docs/theseus/CONFIGURATION.md#resuming-research-after-a-restart).
 - A report says how many searches and pages could not be reached or read. Research that found nothing because its sources were down no longer reads as "nothing found".
+
+**Heavy work in separate processes** ([design](docs/theseus/decisions/0004-execution-contract.md))
+- Sharpen in the image editor runs in its own process. Chats and pages keep answering meanwhile, and if the process crashes or runs out of memory you get a message instead of losing Theseus. The other local image tools still run inside Theseus.
+- Large pictures no longer fill Theseus' own memory: they go to disk and back in small pieces, with a size limit, and are refused before the upload when the queue is full.
+- Leaving the page or cancelling stops the work instead of letting it finish unseen. A [time limit, the number of processes and the length of the queue](docs/theseus/CONFIGURATION.md#heavy-work-in-separate-processes) are settings.
 
 **Token counts and cost estimates include cached input**
 - With Anthropic's API, the input count, total and context percentage cover the whole prompt. Upstream leaves out the part read from or written to the prompt cache, which is usually most of it.

@@ -12,6 +12,23 @@ Evolve Odysseus into a multi-harness AI workspace while preserving its existing 
 - Prefer external harness adapters over wholesale source incorporation where practical.
 - Preserve upstream compatibility where practical and respect licensing and attribution.
 
+## Durable work and artifact publication
+
+GitHub is the durable coordination and handoff surface for Theseus development. Agent conversations, terminal output, context windows and provider-specific artifacts are temporary working surfaces.
+
+- Every substantive task must have an associated GitHub issue. Find or create it before you start.
+- Publish plans, research findings, architectural proposals, audit results, implementation decisions and handoff artifacts to that issue as soon as they become useful. Publication does not require approval, and does not give it.
+- Clearly distinguish proposed, approved, superseded and implemented artifacts.
+- Large or structured artifacts may be published through draft pull requests or dedicated branches, linked from the issue.
+- Reference existing artifacts rather than reconstructing them.
+- Record blockers, dependencies, verification results and remaining work before suspending or terminating a task. Work awaiting approval must be resumable without the original agent.
+- Never rely on another agent having access to your conversation, terminal, local workspace or provider-specific artifact.
+- Never publish credentials, private user information or unredacted sensitive logs. This repository is public. The policy below says which security work is public and which goes in a private advisory.
+
+**A task is not ready for handoff if its essential artifacts exist only within the originating agent's working context.**
+
+Read [the policy](docs/theseus/rules/durable-work.md) for which tasks need an issue, what counts as approval and which labels hold the state. The [project-coordination skill](.agents/skills/project-coordination/SKILL.md) has the steps. It is separate from KASE, which governs the engineering itself.
+
 ## Project knowledge
 
 Theseus-specific documentation lives in [docs/theseus/](docs/theseus/), separate from inherited upstream documentation. The execution plan describes the intended architecture, not a claim about current implementation.
@@ -21,7 +38,8 @@ Humans and agents should start from the same sources:
 - Getting started, delivered differences, and the Theseus roadmap split: [README.md](README.md)
 - Task-oriented documentation map: [docs/README.md](docs/README.md)
 - Theseus contribution destination (`Lodactio/odysseus-theseus`, branch `dev`): [CONTRIBUTING.md](CONTRIBUTING.md)
-- Active Theseus plans: [docs/theseus/EXECUTION_PLAN.md](docs/theseus/EXECUTION_PLAN.md)
+- Active work and task plans: [Theseus issues](https://github.com/Lodactio/odysseus-theseus/issues)
+- Theseus direction and phases: [docs/theseus/EXECUTION_PLAN.md](docs/theseus/EXECUTION_PLAN.md)
 - Shipped Theseus work: [docs/theseus/PROGRESS.md](docs/theseus/PROGRESS.md)
 - Engineering index: [docs/theseus/README.md](docs/theseus/README.md)
 

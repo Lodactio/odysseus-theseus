@@ -86,6 +86,31 @@ Deep Research is saved after every round. After a restart it goes on from the la
 
 The time limit in `research_run_timeout_seconds` counts the time spent on research, not the interruption. No API key is stored with a run: resuming looks up the endpoint again and checks that the account may still use research and the model.
 
+## Heavy work in separate processes
+
+Location: **Settings > System > Heavy Work**.
+
+Sharpen in the image editor runs in a process of its own, so that a crash or a lack of memory cannot take Theseus with it. The other local image tools do not yet. The defaults are starting points, not measurements of what your computer can take.
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| `local_image_tool_timeout_seconds` | 600 | An image tool is stopped after this long (0 to 86400). Waiting for its turn does not count. 0 means no limit. |
+| `compute_worker_processes` | 1 | How many processes may work at the same time (1 to 64). |
+| `compute_queue_max` | 16 | How many more pieces of work may wait (0 to 10000). Beyond that a new one is refused at once. |
+| `compute_queue_max_mb` | 1024 | Most disk space that accepted uploads may reserve together, counting results that are still being sent (0 to 1048576). An upload that does not fit is refused before its content is read. 0 means no limit. |
+| `compute_input_max_mb` | 512 | Largest single upload (1 to 1048576). A picture is sent as text, which is about a third larger than its file. `compute_queue_max_mb` also applies to a single upload. |
+| `compute_output_max_mb` | 1024 | Largest result (1 to 1048576). The size of a result is only known once it is written, so results can take the total over `compute_queue_max_mb` by this much for each process. No further work starts until they were sent. |
+| `compute_transfer_stall_seconds` | 60 | When a browser sends or reads nothing for this long, its request is given up and its place is free again (1 to 3600). |
+| `compute_worker_idle_seconds` | 60 | A process without work ends after this long and gives its memory back (0 to 86400). 0 ends it after each piece of work. |
+| `worker_start_timeout_seconds` | 60 | How long a process may take to start (1 to 3600). |
+| `worker_stop_grace_seconds` | 5 | How long a process may take to stop by itself before it is ended by force (0 to 600). |
+
+- Uploads and results are kept on disk, in `workers` in the data folder, and deleted when the answer was sent. Theseus itself passes them on in small pieces and never opens them. The worker process holds a whole picture in memory, several times the size of its file.
+- A new number of processes applies from the next piece of work that starts or ends.
+- Places in the queue are shared by all accounts. One account can fill it.
+- A separate process does not limit memory, processor or graphics card use, and it is not a sandbox. One very large picture can still fill the computer's memory. On Linux the system is then asked to end the worker rather than Theseus.
+- `/api/diagnostics/workers` shows administrators the processes, the queue, and why each process ended.
+
 ## Model request retries
 
 Location: **Settings > Agent Tools > Timeouts**.
@@ -109,18 +134,32 @@ Location: **Settings > Agent Tools > Timeouts**.
 
 Tools on external servers (every server that you add) may do anything, so they need a person's approval, whatever the server says about them:
 
-- **In a chat**, the agent can use such a tool only when you declared it.
+- **In a chat**, the agent can use such a tool only when you declared it and its server is a local one (stdio). Tools on web servers (HTTP, SSE) are not available in chats.
 - **A scheduled task** that hands its result to one leaves the call in Tasks > Activity, with everything the tool will be given, until you approve or discard it (`GET /api/held-actions`, `POST /api/held-actions/{id}/approve`, `DELETE /api/held-actions/{id}`). An approved call runs once. When the server does not confirm it, only you can run it again. It goes only to the connection that was checked: if the server was set up differently or reconnected in the meantime, nothing is sent. Signing in to another account at the same server without changing its setup is not noticed.
 - **Plan mode** offers only tools that you declared as reads.
 - **Check-ins** read unread mail, messages and feeds from servers that have a fitting tool (`list_emails`, `get_feed` and others), with fixed arguments, once you declared that tool as a read. The check-in names a fitting tool that it did not read.
 - Only administrators' tasks can use external tools, like their chats.
 
-You declare tools in the environment, as a comma-separated list of `mcp__<server id>__<tool>`. A declared tool runs without approval, unless its server marks it as destructive, or as writing for one declared as a read.
+### Declared tools
+
+> **Declaring a tool is a standing permission, not part of connecting a server.** A declared tool runs without asking you, for as long as it is listed. Leave both variables empty unless you run this server as its administrator and know what each tool does.
+
+- **Do not paste a list that an AI assistant, a web page or a server's own instructions wrote for you.** Theseus cannot check whether a tool in it only reads, or what it can reach. Nothing in the list limits a tool to one account, folder or repository.
+- **Never list a tool that deletes, merges, publishes, pays, sends messages or changes who has access.** Theseus refuses a declared write only when the server itself marks it as destructive.
+- **The permission stays when things change.** It is tied to the server's ID and the tool's name. It still counts after a server update, another account or a new version of the tool.
+- **It covers scheduled tasks too**, and for them also tools on web servers.
+- **Give the server a key with few rights**, for example a read-only one. That limit holds whatever the tool does.
+
+To take a permission back, remove the tool from the list and restart Theseus. To block a tool completely, turn it off under **Settings > Integrations**, in the server's tool list.
+
+The list is comma-separated, with names in the form `mcp__<server id>__<tool>`. Name each tool in only one of the two variables; a tool in both counts as not declared. A tool declared as a read still needs approval when its server says that it writes.
 
 | Variable | Default | What it does |
 | --- | --- | --- |
-| `ODYSSEUS_LOCAL_MCP_READ_TOOLS` | empty | External tools that only read. |
-| `ODYSSEUS_LOCAL_MCP_WRITE_TOOLS` | empty | External tools that may write without asking. |
+| `ODYSSEUS_LOCAL_MCP_READ_TOOLS` | empty | External tools that may run without asking because you know that they only read. |
+| `ODYSSEUS_LOCAL_MCP_WRITE_TOOLS` | empty | External tools that may change things without asking. |
+
+### When approval is off
 
 With `tool_approval_mode` off, tasks call external tools at once. It does not cover changes that decide where data goes or who has access. The agent asks before each of these, also with `ODYSSEUS_TOOL_APPROVAL_GATE=0` or after a chat-wide approval: adding or turning on a webhook, MCP server or model endpoint, creating an API token, and changing the reminder destinations, `search_url`, the editor service addresses, `share_defaults_with_users` or `contacts_shared_book_for_users`.
 
@@ -160,6 +199,8 @@ The utility model runs background side jobs such as titles and summaries. Theseu
 | `auto_compact_threshold_percent` | 85 | Context use at which a conversation is compacted. Inherited from upstream. |
 
 Compaction is non-destructive in Theseus. It inserts a summary record at the boundary instead of deleting the older messages. The model sees the summary followed by the later messages, while the UI, export, search and recall keep the full transcript. Sessions compacted the old way load unchanged, and a second compaction folds the earlier summary into the new one. Compaction uses the background timeout, so slower local models can finish it.
+
+When a request is still too big, for example because the summary call failed, it is trimmed. Room goes to the instructions and the current turn first, then to the last exchange, then to the turn's memory, documents and web results, and then to older history, newest first. A memory or document block is kept whole or left out. Instructions (system messages other than a conversation summary or research report) are never cut or left out. If the model's window cannot hold them beside even a shortened message, nothing is sent and the chat says so.
 
 ## Email and memory
 

@@ -30,6 +30,7 @@ from src.context_compactor import (
 )
 from src.agent_runtime.runtime_selection import COMPACT_PREVIEW_MODE
 from src import agent_runs
+from src.llm_core import fill_missing_usage
 from src.model_customization import apply_sampling
 from src.harness.usage import cache_counts_from_provider
 from src.agent_evidence import command_has_mutation_effect, workspace_artifact_is_usable
@@ -56,8 +57,9 @@ from src.turn_contract import (
     targets_bound_editor_request, inline_text_transformation, editor_request_instructions,
     _bound_editor_requests_web_verification, scheduled_automation_request, creation_container_tool,
 )
-from src.message_text import REQUEST_TEXT_KEY, content_text, request_text
+from src.message_text import content_text, message_metadata, request_text
 from src.context_share import scaled_chars
+from src.context_receipts import carried_metadata, received
 from src.prompt_security import untrusted_context_message
 from src.provider_wait import provider_wait
 from src.model_profiles import (
@@ -4350,8 +4352,8 @@ def conversation(history_session, messages, *, owner=None, diagnostics=None,
         metadata = item.get('metadata', {}) if isinstance(item, dict) else getattr(item, 'metadata', {})
         if role == 'user':
             if typed_only:
-                if ((metadata or {}).get('trusted') is False
-                        or (metadata or {}).get('tool_gate_untrusted')):
+                flags = message_metadata(item)
+                if flags.get('trusted') is False or flags.get('tool_gate_untrusted'):
                     continue
                 groups.append([{'role': 'user', 'content': request_text(item)}])
                 continue
@@ -5719,6 +5721,8 @@ def provider_request_messages(messages):
     for message in messages:
         item = dict(message)
         item.pop('metadata', None)
+        if carried := carried_metadata(message):
+            item['metadata'] = carried
         cleaned.append(item)
     return cleaned
 
@@ -5728,6 +5732,7 @@ def provider_wire_messages(messages):
     cleaned = []
     for item in provider_request_messages(messages):
         item.pop('_harness_control', None)
+        item.pop('metadata', None)
         # A reasoning-only/contentless model turn may be followed by a
         # harness-owned completion recovery.  Persisting that empty assistant
         # placeholder makes strict OpenAI-compatible providers reject the next
@@ -5776,7 +5781,13 @@ async def preview_model_response(client, endpoint_url, headers, request, recover
             untrimmed = request['messages']
             request['messages'] = trim_for_context(
                 untrimmed, max(1, int(message_context * recovery.get('scale', 1))),
-                reserve_tokens=request['max_tokens'] + context_safety_margin(limit))
+                reserve_tokens=request['max_tokens'] + context_safety_margin(limit),
+                hard_limit=message_context)
+            # Instructions are never cut to make room, so a refused request can
+            # come out unchanged. Then only a shorter answer makes it fit.
+            retry_max_tokens = recovery.pop('retry_max_tokens', None)
+            if retry_max_tokens and request['messages'] == untrimmed:
+                request['max_tokens'] = min(request['max_tokens'], retry_max_tokens)
             if context_run is not None:
                 context_run.stage('trim', untrimmed, request['messages'], why=LeftOutWhy.SPACE)
         # Server-only provenance guides trimming, not the model's wire schema.
@@ -5815,6 +5826,8 @@ async def preview_model_response(client, endpoint_url, headers, request, recover
                         # rejections without a window need the reduced allowance.
                         if not plan.context_limit:
                             request['max_tokens'] = plan.max_tokens
+                        else:
+                            recovery['retry_max_tokens'] = plan.max_tokens
                         continue
                 response.raise_for_status()
                 response_started = True
@@ -5891,10 +5904,8 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
     # The typed text, where it is recorded: a turn with a document also holds
     # the document, which must not choose tools or targets.
     direct_user_text = next(
-        (request_text(m) if REQUEST_TEXT_KEY in (m.get('metadata') or {})
-         else _conversation_user_text(m.get('content', ''))
-         for m in reversed(messages) if m.get('role') == 'user'
-         and (m.get('metadata') or {}).get('trusted') is not False),
+        (request_text(m) for m in reversed(messages) if m.get('role') == 'user'
+         and message_metadata(m).get('trusted') is not False),
         '',
     )
     direct_user_text = editor_request_instructions(direct_user_text)
@@ -6215,6 +6226,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
     source_answer_retries = 0
     intent_scope_failed = False
     has_real_usage = False
+    usage_partial = False  # some request left out one of its counts
     first_request_tokens = last_request_tokens = 0
     rounds_used = 0
     from src.model_output_limit import max_output_tokens as _model_max_output
@@ -6408,6 +6420,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                 usage_in += intent_accounting.get('input_tokens', 0)
                 usage_out += intent_accounting.get('output_tokens', 0)
                 has_real_usage = intent_accounting.get('usage_source') == 'real'
+                usage_partial = intent_accounting.get('usage_source') == 'estimated'
             # Optional env-gated router decision (spec surface only). Computed
             # once per user turn; disabled/None leaves behaviour unchanged.
             _spec_route_think = await spec_router_thinking_decision_async(
@@ -6968,6 +6981,8 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                 finish_during_stream = False
                 if context_run is not None:
                     context_run.begin('compact_agent', round_number)
+                reported_received = False
+                round_counts_reported, round_usage_seen = set(), False
                 async with preview_model_response(client, endpoint_url, headers, request, context_recovery) as response:
                     response.raise_for_status()
                     finish_event = (
@@ -6991,7 +7006,11 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                         if usage and context_run is not None:
                             context_run.usage(usage, 'openai')
                         if usage:
-                            has_real_usage = True
+                            has_real_usage = round_usage_seen = True
+                            round_counts_reported.update(
+                                key for key in ('prompt_tokens', 'completion_tokens')
+                                if usage.get(key) is not None
+                            )
                         prompt_tokens = usage.get('prompt_tokens', 0)
                         usage_in += prompt_tokens
                         usage_out += usage.get('completion_tokens', 0)
@@ -7018,6 +7037,13 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                         if reasoning:
                             round_reasoning += str(reasoning)
                         text = delta.get('content') or ''
+                        # An HTTP 200 can still fail before the model says
+                        # anything, so only its output shows it got the request.
+                        if not reported_received and (
+                            str(text).strip() or str(reasoning).strip() or delta.get('tool_calls')
+                        ):
+                            reported_received = True
+                            received(request['messages'])
                         if text:
                             first_token = first_token or time.monotonic()
                             content += text
@@ -7063,6 +7089,20 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                                              'kind': editor_progress_kind,
                                              'proposed': proposed_edits, 'round': round_number})
                                 editor_progress_last = now
+                missing = [
+                    name for name, key in (('input_tokens', 'prompt_tokens'),
+                                           ('output_tokens', 'completion_tokens'))
+                    if round_usage_seen and key not in round_counts_reported
+                ]
+                if missing:
+                    usage_partial = True
+                    filled = fill_missing_usage(
+                        {}, missing, request.get('messages') or [],
+                        content + round_reasoning + ''.join(
+                            call['function']['arguments'] for call in pending.values()),
+                    )
+                    usage_in += filled.get('input_tokens', 0)
+                    usage_out += filled.get('output_tokens', 0)
                 if active_editor_target and successful_write and agent_runs.should_finish(session_id):
                     finish_during_stream = True
                 if finish_during_stream:
@@ -9299,7 +9339,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
         'time_to_first_token': round(ttft, 3) if ttft is not None else None,
         'tokens_per_second': round(usage_out / elapsed, 2) if elapsed > 0 else 0,
         'tps_source': 'computed', 'endpoint_cost_tracked': False,
-        'usage_source': 'real' if has_real_usage else 'estimated',
+        'usage_source': 'real' if has_real_usage and not usage_partial else 'estimated',
         # Provider-counted prompt tokens for the initial injected request.
         # Total input_tokens remains the billable sum across all agent rounds.
         'injected_tokens': first_request_tokens,

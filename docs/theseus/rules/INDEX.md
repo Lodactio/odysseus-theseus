@@ -9,6 +9,7 @@ is current. To find the rules for files you are about to change, run
 
 | Rule | When to read |
 | --- | --- |
+| [Durable work and artifact publication](durable-work.md) | At the start of every substantive task, and before you suspend it, hand it over or finish it. |
 | [Engineering guards (strict and ratchet rules)](engineering-guards.md) | Before adding or changing a test, a route handler, or the rule checker itself. |
 | [Rule documents and the rules index](rule-docs.md) | Before adding or changing a rule document, or the rules lookup script. |
 | [UI design language and frontend guardrails](ui-design-language.md) | Before adding or changing HTML templates, CSS stylesheets, or frontend UI modules. |
@@ -32,3 +33,9 @@ is current. To find the rules for files you are about to change, run
 | `static/js/**/*.js` | [UI design language and frontend guardrails](ui-design-language.md) |
 | `static/login.html` | [UI design language and frontend guardrails](ui-design-language.md) |
 | `tests/**/*.py` | [Engineering guards (strict and ratchet rules)](engineering-guards.md) |
+
+## Topic rules
+
+No path selects these; decide from *When to read*.
+
+- [Durable work and artifact publication](durable-work.md)

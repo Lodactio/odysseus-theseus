@@ -27,6 +27,7 @@ from src.email_limits import RANGES as EMAIL_LIMIT_RANGES
 from src.mail import interface as mail
 from src.mail.contract import app_caller
 from src.mail_workers import WORKER_THREADS_RANGE as MAIL_WORKER_THREADS_RANGE
+from src.worker_supervisor import SETTING_RANGES as WORKER_SETTING_RANGES
 from src.constants import DEEP_RESEARCH_DIR, PASSWORD_MIN_LENGTH, SKILLS_DIR
 from src.auth_helpers import _auth_disabled, is_delegated_credential
 from src.rate_limiter import RateLimiter, extract_client_ip
@@ -1511,6 +1512,7 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
             "job_claim_renew_seconds": (1, 1800),
             "job_recovery_attempts": (0, 100),  # 0 = never resume
             "job_history_retention_days": (0, 36_500),  # 0 = keep forever
+            **WORKER_SETTING_RANGES,
             "webhook_delivery_timeout_seconds": (1, 300),
             "webhook_retry_max_attempts": (0, 10),  # 0 = no retries
             "webhook_retry_base_seconds": (1, 3600),

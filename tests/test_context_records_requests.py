@@ -158,7 +158,10 @@ def test_a_refused_and_retried_request_matches_its_record(path, server, recorder
                                  "status": 400, "fit": "does_not_fit"}
     assert retried["manifest"]["fit"] == "reduced"
     assert {item["why"] for item in retried["manifest"]["left_out"]} >= {"space"}
-    assert len(server.bodies[1]) < len(server.bodies[0])
+    first, second = (json.loads(body) for body in server.bodies[:2])
+    # The compact agent has only instructions and the question here. Neither is
+    # cut, so its retry asks for a shorter answer instead.
+    assert len(server.bodies[1]) < len(server.bodies[0]) or second["max_tokens"] < first["max_tokens"]
 
 
 @pytest.mark.parametrize("path", PATHS)
