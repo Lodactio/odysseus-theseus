@@ -9,6 +9,7 @@ tests/e2e/photo-editor/offline-upgrade.spec.js.
 """
 import json
 import os
+import posixpath
 import re
 import shutil
 import subprocess
@@ -134,17 +135,29 @@ def test_fetch_handler_ignores_cross_origin_api_and_non_get_requests():
     assert api_guard < origin_guard < first_respond
 
 
-def test_offline_fallback_ignores_only_an_origin_vary_inside_the_current_cache():
+def test_offline_fallback_ignores_only_origin_and_encoding_vary_inside_the_current_cache():
     helper = SW[SW.index("async function cachedStaticFile(request)"):SW.index("self.addEventListener('fetch'")]
     assert "const cache = await caches.open(CACHE_NAME);" in helper
     assert "await cache.match(request);" in helper
     assert "cache.matchAll(request, { ignoreVary: true })" in helper
-    assert ".every(name => name === 'origin')" in helper
+    assert ".every(name => name === 'origin' || name === 'accept-encoding')" in helper
     assert "|| Response.error();" in helper
     # No other lookup may relax Vary or search caches left by other versions.
     assert SW.count("ignoreVary") == 1
     assert "caches.match(" not in _fetch_handler()
     assert ".catch(() => cachedStaticFile(e.request))" in _fetch_handler()
+
+
+def test_every_static_import_of_a_precached_module_is_precached():
+    """A missing import stops the importing module from loading offline."""
+    precached = _list("PRECACHE") | _list("PANEL_PRECACHE")
+    entries = [url.removeprefix("/static/js/") for url in precached
+               if url.startswith("/static/js/") and url.split("?")[0].endswith(".js")]
+    graph = set().union(*(_static_import_graph(entry) for entry in entries))
+    # normpath resolves imports that leave static/js, such as ../lib.
+    urls = {posixpath.normpath(f"/static/js/{module}") for module in graph}
+    missing = sorted(urls - precached)
+    assert not missing, f"precached modules import these, which are not precached: {missing}"
 
 
 def test_cache_name_matches_versioned_precache_contract():
@@ -158,7 +171,7 @@ def test_cache_name_matches_versioned_precache_contract():
 
     match = re.fullmatch(r"odysseus-v(\d+)-([a-z0-9-]+)", cache_name)
     assert match, f"CACHE_NAME '{cache_name}' does not match schema odysseus-v<digits>-<slug>"
-    assert match.group(2) == "reminders-access", f"Expected active slug 'reminders-access', got '{match.group(2)}'"
+    assert match.group(2) == "model-prices", f"Expected active slug 'model-prices', got '{match.group(2)}'"
 
 
 def test_activation_removes_every_other_cache_version():
@@ -199,7 +212,9 @@ let networkOnline = true;
 const cacheStore = new Map([
   ['/static/lib/dompurify/purify.es.mjs', makeResponse('cached-purify', { Vary: 'Origin' })],
   ['/static/lib/dompurify/purify.es.mjs?v=1', makeResponse('cached-purify-q', { Vary: 'Origin' })],
-  ['/static/js/markdown.js', makeResponse('cached-md', { Vary: 'Origin' })],
+  // What the server sends for a file large enough to be compressed.
+  ['/static/js/markdown.js', makeResponse('cached-md', { Vary: 'Origin, Accept-Encoding' })],
+  ['/static/js/private.js', makeResponse('cached-private', { Vary: 'Origin, Cookie' })],
 ]);
 
 const fakeCache = {
@@ -259,7 +274,9 @@ async function dispatch(pathWithQuery, originHeader = 'http://127.0.0.1:7000') {
   const offlineMjs = await dispatch('/static/lib/dompurify/purify.es.mjs');
   const offlineQueryMjs = await dispatch('/static/lib/dompurify/purify.es.mjs?v=1');
   const offlineJs = await dispatch('/static/js/markdown.js');
+  const otherVary = await dispatch('/static/js/private.js');
   process.stdout.write(JSON.stringify({
+    otherVary: otherVary.type,
     onlineMjs: onlineMjs.body,
     onlineQueryMjs: onlineQueryMjs.body,
     offlineMjs: offlineMjs.body,
@@ -276,3 +293,4 @@ async function dispatch(pathWithQuery, originHeader = 'http://127.0.0.1:7000') {
     assert result["offlineMjs"] == "network:/static/lib/dompurify/purify.es.mjs"
     assert result["offlineQueryMjs"] == "network:/static/lib/dompurify/purify.es.mjs?v=1"
     assert result["offlineJs"] == "cached-md"
+    assert result["otherVary"] == "error"

@@ -13,6 +13,7 @@ import re
 from typing import Any, Dict, List, Optional
 
 from services.memory.skill_lifecycle import SKILL_STATUS_DRAFT, SKILL_STATUS_PUBLISHED
+from src.request_reading import read_request
 from src.tools._common import _parse_tool_args
 from src.constants import MAX_PATH_UNQUOTE_PASSES
 
@@ -556,7 +557,8 @@ async def do_manage_tasks(content: str, owner: Optional[str] = None) -> Dict:
                 owner=owner,
                 name=name,
                 prompt=args.get("prompt"),
-                request_authority_json=seal_task_authority(
+                request_authority_json=await read_request(
+                    seal_task_authority,
                     args.get("prompt"), task_type, args.get("action_name"), owner=owner),
                 task_type=task_type,
                 action=args.get("action_name"),
@@ -641,7 +643,8 @@ async def do_manage_tasks(content: str, owner: Optional[str] = None) -> Dict:
                 changed.append("action")
             if any(args.get(field) is not None for field in ("prompt", "task_type", "action_name")):
                 from src.agent_runtime.authority import seal_task_authority
-                task.request_authority_json = seal_task_authority(
+                task.request_authority_json = await read_request(
+                    seal_task_authority,
                     task.prompt, task.task_type, task.action, owner=owner)
             if args.get("trigger_type") is not None:
                 task.trigger_type = args["trigger_type"]
