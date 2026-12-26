@@ -301,3 +301,26 @@ async def test_a_changed_launch_must_name_the_whole_command(privileges):
     result = await do_manage_tasks(json.dumps(
         {"action": "edit", "task_id": "launch-task", "action_name": "cookbook_serve", "prompt": new}), owner="root")
     assert result["exit_code"] == 0, result
+
+
+@pytest.mark.asyncio
+async def test_a_task_prompt_is_sealed_off_the_event_loop(monkeypatch, privileges):
+    """Sealing classifies the prompt, which takes time in proportion to its length."""
+    import threading
+
+    from src.agent_runtime import authority
+
+    ran_on = []
+    real = authority.seal_task_authority
+
+    def recorded(*args, **kwargs):
+        ran_on.append(threading.current_thread().name)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(authority, "seal_task_authority", recorded)
+    result = await do_manage_tasks(json.dumps({
+        "action": "create", "name": "long", "prompt": "Summarise the news.\n" * 500,
+        "trigger_type": "webhook",
+    }), owner="root")
+    assert result["exit_code"] == 0, result
+    assert ran_on and all(name.startswith("request-reading") for name in ran_on)
