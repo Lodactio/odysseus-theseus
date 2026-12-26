@@ -748,7 +748,7 @@ def trim_for_context(
     tail_budget = max(budget - system_tokens, budget // 2)
     if hard_limit:
         in_window = hard_limit - protected_tokens - mandatory_tokens - clock_tokens
-        tail_budget = min(tail_budget, max(in_window, smallest_turn))
+        tail_budget = max(min(tail_budget, in_window), smallest_turn)
     shrunk = bool(current_tail) and tail_tokens > tail_budget
     if shrunk:
         # Native tool responses can be huge (web search/fetch), and a truncated
