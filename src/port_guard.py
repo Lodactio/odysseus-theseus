@@ -12,6 +12,10 @@ refuses the TCP connection for the process and everything it starts, on every
 address of this machine, and the process cannot undo it. The rule only knows
 port numbers, so the same port on another computer is refused too.
 
+Where the kernel cannot do that and login is off, nothing keeps the process
+away, so it does not start (:func:`must_refuse`). With login on the port asks
+for a login itself, and the process runs without the block.
+
 Runnable as a launcher, for processes that another library starts::
 
     python port_guard.py 7000,7001 -- npx ...
@@ -43,6 +47,18 @@ _NETWORK_ABI = 4
 _PR_SET_NO_NEW_PRIVS = 38
 _PORTS = 65536
 _TCP_LISTEN = "0A"
+
+REMEDY = ("With login turned off, a process of the agent could act as you through Theseus' own port, and "
+          "this system cannot block that port. Turn login on (AUTH_ENABLED=true and LOCALHOST_BYPASS=false) "
+          "or use Linux 6.7 or later with Landlock enabled.")
+
+
+class PortUnprotected(RuntimeError):
+    """The process was not started: nothing would keep it from Theseus' port."""
+
+    def __init__(self, what: str) -> None:
+        super().__init__(f"{what} was not started. {REMEDY}")
+
 
 _rulesets: dict[tuple[int, ...], int] = {}
 _rulesets_lock = threading.Lock()
@@ -157,8 +173,34 @@ def app_ports() -> tuple[int, ...]:
     return tuple(sorted(port for port in ports if 0 < port < _PORTS))
 
 
+def must_refuse() -> bool:
+    """True when the port is open to anyone on this machine and cannot be blocked."""
+    from src.owner_identity import loopback_is_trusted
+
+    return loopback_is_trusted() and not available()
+
+
+def spawn_hook(what: str) -> Callable[[], None] | None:
+    """The ``preexec_fn`` for a model-driven process outside the sandbox.
+
+    None without Landlock while login protects the port.
+
+    :raises PortUnprotected: nothing protects the port. Do not start ``what``.
+    """
+    if must_refuse():
+        raise PortUnprotected(what)
+    return child_hook(app_ports()) if available() else None
+
+
 def guarded_command(command: str, args: Iterable[str]) -> tuple[str, list[str]]:
-    """``command`` started through the launcher, or unchanged without Landlock."""
+    """``command`` started through the launcher, for a library that spawns it.
+
+    Unchanged without Landlock while login protects the port.
+
+    :raises PortUnprotected: nothing protects the port. Do not start it.
+    """
+    if must_refuse():
+        raise PortUnprotected(os.path.basename(command))
     if not available():
         logger.warning("port guard: this system cannot keep %s away from Theseus' own port", command)
         return command, list(args)

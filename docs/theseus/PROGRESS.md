@@ -170,3 +170,10 @@ Verified from `git log` and merged pull requests on `dev` through `d1c7f02b748ef
 - Found on the way: the approval card in the browser never showed why it asks. It does now, for every approval. On a turn from the terminal client, `bash` and `python` also run on that computer, outside the sandbox. They are covered. An agent could also write a model launch into a task through `app_api`; it must now use `manage_tasks`.
 - Checked in the running app with a stand-in terminal and model, with login and every approval switch off. No real terminal client or model server was tried.
 - Open in [#181](https://github.com/Lodactio/odysseus-theseus/issues/181): refusing to run when the port cannot be blocked, API tokens that may start models, and standing permissions together with [#174](https://github.com/Lodactio/odysseus-theseus/issues/174).
+
+## 2026-12-26 — No agent commands when Theseus' port cannot be blocked
+
+- [#181](https://github.com/Lodactio/odysseus-theseus/issues/181): with login off, blocking Theseus' own port is now a required protection. On a system that cannot do it (Linux before 6.7, or without Landlock), `bash`, `python`, background jobs and the agent's browsers do not start, and the answer says to turn login on. Before, they ran and the result only listed the gap. With login on nothing changes.
+- Windows and macOS: commands already did not run there, because the sandbox is missing. With login off, the agent's browser no longer starts there either.
+- The missing protection was simulated. No real kernel older than 6.7 was tried.
+- Open in [#181](https://github.com/Lodactio/odysseus-theseus/issues/181): a reverse proxy on the same machine while login is off, API tokens that may start models, file edits through the terminal connection, and standing permissions together with [#174](https://github.com/Lodactio/odysseus-theseus/issues/174).
