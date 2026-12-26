@@ -23,6 +23,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse
 
 from core.middleware import require_admin
+from src.api_tokens import LoginNeededForTokens
 from src.auth_helpers import _auth_disabled, get_current_user
 
 from companion import pairing as _pairing
@@ -206,7 +207,10 @@ def setup_companion_routes() -> APIRouter:
             raise HTTPException(500, str(exc)) from None
         owner = get_current_user(request)
         invalidate = getattr(request.app.state, "invalidate_token_cache", None)
-        token_id, raw_token = mint_pairing_token(owner, invalidate)
+        try:
+            token_id, raw_token = mint_pairing_token(owner, invalidate)
+        except LoginNeededForTokens as exc:
+            raise HTTPException(409, str(exc)) from None
 
         if configured_origin:
             host, port = configured_origin

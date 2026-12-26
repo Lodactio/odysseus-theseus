@@ -141,7 +141,12 @@ def sign_in_url(url):
     from src import local_operator
     from src.owner_identity import login_is_off
 
-    return local_operator.sign_in_link(url) if login_is_off() else url
+    if not login_is_off():
+        return url
+    try:
+        return local_operator.sign_in_link(url)
+    except OSError:  # still starting: the page then says how to sign in
+        return url
 
 
 if __name__ == "__main__":

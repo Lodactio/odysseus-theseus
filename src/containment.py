@@ -631,10 +631,9 @@ def agent_spec(
     ``required`` is :data:`DEFAULT_REQUIRED` and is not overridable here.
     Widening or narrowing it is a change to this module, reviewed as one. The
     same holds for ``blocked_tcp_ports``: a model-driven process never talks to
-    this server's own HTTP port. With login off that port trusts any caller on
-    this machine, so the block is required too, and a host that cannot enforce
-    it (a kernel before 6.7) refuses the command. With login on such a host
-    runs it, and the grant lists ``app_port`` as degraded.
+    this server's own HTTP port. With login off the block is
+    required too, as a second barrier, and a host that cannot enforce it (a
+    kernel before 6.7) refuses the command. With login on such a host runs it, and the grant lists ``app_port`` as degraded.
     """
     overrides.pop("required", None)
     overrides["blocked_tcp_ports"] = port_guard.app_ports()

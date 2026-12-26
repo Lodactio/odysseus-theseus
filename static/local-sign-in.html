@@ -21,11 +21,11 @@
 <body>
 <main>
   <h1>Sign in this browser</h1>
-  <p>Login is off, so there is no password. Theseus only needs to know once that this browser is yours. In the folder where Theseus is installed, or in its container, run:</p>
+  <p>Login is off, so there is no password. Theseus only needs to know once that this browser is yours. In the folder where Theseus is installed, or in its container, run this command. Or use Open Odysseus in the tray menu, if you have the app with a tray icon.</p>
   <code>python -m src.local_operator</code>
   <form id="form">
-    <label for="key">Open the link it shows, or paste the link here</label>
-    <input id="key" type="password" autocomplete="off" required autofocus>
+    <label for="link">Open the link it shows, or paste the link here</label>
+    <input id="link" type="password" autocomplete="off" required autofocus>
     <button type="submit">Sign in</button>
     <p id="error" role="alert"></p>
   </form>
@@ -44,17 +44,17 @@
   }
 
   async function signIn(text) {
-    var key = text.trim().split('#key=').pop();
+    var code = text.trim().split('#code=').pop();
     error.textContent = '';
     try {
       var answer = await fetch(root + '/api/auth/local', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ key: key })
+        body: JSON.stringify({ code: code })
       });
       if (answer.ok) { location.replace(destination()); return; }
       error.textContent = answer.status === 401
-        ? 'That is not the current sign-in link. Run the command again and use the link it shows.'
+        ? 'This link does not work. Each link works once and for 10 minutes. Run the command again and use the new link.'
         : 'Theseus could not sign this browser in (error ' + answer.status + ').';
     } catch (_) {
       error.textContent = 'Theseus did not answer. Check that it is running.';
@@ -63,9 +63,9 @@
 
   document.getElementById('form').addEventListener('submit', function (event) {
     event.preventDefault();
-    signIn(document.getElementById('key').value);
+    signIn(document.getElementById('link').value);
   });
-  if (location.hash.indexOf('#key=') === 0) {
+  if (location.hash.indexOf('#code=') === 0) {
     var link = location.hash;
     history.replaceState(null, '', location.pathname + location.search);
     signIn(link);

@@ -553,16 +553,19 @@ Cloudflare Access, Tailscale, Caddy, nginx, and Traefik can all fit this pattern
 
 #### Using Theseus without a login
 
-With `AUTH_ENABLED=false` there is no password, but each browser has to show once that it is yours. Theseus prints a sign-in link when it starts in a terminal. Open it in the browser, and that browser stays signed in for a year. The launchers for Windows and macOS open the link for you. To show it again:
+With `AUTH_ENABLED=false` there is no password, but each browser has to show once that it is yours. Open a sign-in link in it, and it stays signed in for a year. Theseus prints a link when it starts in a terminal, `start-macos.sh` and the packaged apps for Windows and macOS open one for you, and this command shows a new one:
 
 ```bash
 python -m src.local_operator                                    # in the Theseus folder, with its virtual environment
 python -m src.local_operator --url https://theseus.example.com  # when you open Theseus at another address
-docker compose exec odysseus python -m src.local_operator       # in Docker
+docker compose exec odysseus python -m src.local_operator --url http://localhost:7011  # in Docker
 ```
 
-- The link holds a secret key. Treat it like a password.
-- A script sends the key from `data/local_access_key` as `Authorization: Bearer <key>`.
+- A link works once and for 10 minutes. For another browser or device, ask for another one.
+- `--url` is the address at which you open Theseus. You can also paste a link into the page that Theseus shows.
+- A script sends the key from `data/local_access_key` as `Authorization: Bearer <key>`, and may then do everything you may. Treat the key like a password. The [Codex](../integrations/codex/README.md) and [Claude](../integrations/claude/README.md) integrations take it as `ODYSSEUS_API_TOKEN`.
+- API tokens and pairing a phone need login on, because a token belongs to an account. Without a login its permissions were never checked.
+- Backups made with `scripts/odysseus-backup` leave the key out, so each browser signs in again after a restore.
 - To sign every browser out, delete that file and restart Theseus.
 - `LOCALHOST_BYPASS=true` asks for the same proof.
 

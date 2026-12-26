@@ -7,14 +7,14 @@ the app from this machine. So Theseus keeps a random key in its data folder,
 which the agent's sandbox and file tools cannot read, and a request counts as
 the person only when it proves knowledge of that key:
 
-* a browser opens the sign-in link once and then holds a cookie;
+* a browser opens a sign-in link, which works once, and then holds a cookie;
 * a script sends ``Authorization: Bearer <key>``.
 
 How a request arrives plays no part, neither its address nor any forwarding
 header. A proxy that signs people in may add the ``Authorization`` header after
 it did so.
 
-Show the link with ``python -m src.local_operator``. To sign every browser out,
+Show a new link with ``python -m src.local_operator``. To sign every browser out,
 delete the key file and restart.
 """
 
@@ -28,6 +28,8 @@ import os
 import re
 import secrets
 import sys
+import threading
+import time
 from typing import Mapping
 from urllib.parse import quote
 
@@ -43,6 +45,7 @@ from core.middleware import (
     path_is_route_or_child,
     with_asgi_root_path,
 )
+from src.api_tokens import API_TOKEN_PREFIX, LoginNeededForTokens
 
 COOKIE = "odysseus_local"
 COOKIE_MAX_AGE_SECONDS = 365 * 24 * 60 * 60
@@ -51,11 +54,15 @@ SIGN_IN_PAGE = "/local-sign-in"
 SIGN_IN_API = "/api/auth/local"
 
 _KEY_BYTES = 32
+# The link stays in the browser's history, so it must be worthless soon.
+_LINK_SECONDS = 10 * 60
+_LINK_PURPOSE = b"theseus local sign-in link v1:"
 _COOKIE_PURPOSE = b"theseus local browser session v1"
 _BEARER = "Bearer "
 
 # What answers without proof. A task's webhook carries its own secret in the path.
 _OPEN_PATHS = frozenset({SIGN_IN_PAGE, SIGN_IN_API, "/api/health", "/api/version"})
+_LINK_CODE = re.compile(r"(?P<body>(?P<expires>[0-9]{1,12})\.[0-9a-f]{32})\.(?P<signature>[0-9a-f]{64})")
 TASK_WEBHOOK = re.compile(r"^/api/tasks/[^/]+/webhook/[^/]+/?$")
 
 
@@ -89,14 +96,43 @@ def cookie_value() -> str:
 
 
 def _same(given: str, expected: str) -> bool:
-    return secrets.compare_digest(given.encode(), expected.encode())
+    return secrets.compare_digest(given.encode("utf-8", "surrogatepass"), expected.encode())
 
 
-def key_matches(given: str) -> bool:
+def _key_matches(given: str) -> bool:
     try:
         return _same(given, _read_key(_key_path()))
     except OSError:
         return False
+
+
+def _link_signature(body: str) -> str:
+    return hmac.new(_read_key(_key_path()).encode(), _LINK_PURPOSE + body.encode(), hashlib.sha256).hexdigest()
+
+
+_used_codes: dict[str, int] = {}
+_used_codes_lock = threading.Lock()
+
+
+def redeem(code: str) -> bool:
+    """Whether ``code`` is from a current sign-in link. True only once for each."""
+    match = _LINK_CODE.fullmatch(code)
+    if match is None:
+        return False
+    body, expires, signature = match["body"], int(match["expires"]), match["signature"]
+    try:
+        if not _same(signature, _link_signature(body)):
+            return False
+    except OSError:
+        return False
+    now = int(time.time())
+    with _used_codes_lock:
+        for used in [used for used, until in _used_codes.items() if until < now]:
+            del _used_codes[used]
+        if expires < now or body in _used_codes:
+            return False
+        _used_codes[body] = expires
+    return True
 
 
 def is_proven(headers: Mapping[str, str], cookies: Mapping[str, str]) -> bool:
@@ -108,7 +144,7 @@ def is_proven(headers: Mapping[str, str], cookies: Mapping[str, str]) -> bool:
     except OSError:
         return False
     authorization = headers.get("authorization", "")
-    return authorization.startswith(_BEARER) and key_matches(authorization[len(_BEARER):].strip())
+    return authorization.startswith(_BEARER) and _key_matches(authorization[len(_BEARER):].strip())
 
 
 def _may_pass(connection: HTTPConnection) -> bool:
@@ -144,22 +180,25 @@ def _refusal(scope):
         # Sign-ins at an outside service return to an API address. A page load
         # goes to the sign-in page and then continues there.
         if HTTPConnection(scope).headers.get("sec-fetch-mode") != "navigate" or scope["method"] != "GET":
-            return JSONResponse({"error": "Not signed in", "detail": "Open Theseus' sign-in link in this browser first."},
-                                status_code=401)
+            token = HTTPConnection(scope).headers.get("authorization", "").startswith(_BEARER + API_TOKEN_PREFIX)
+            detail = LoginNeededForTokens.MESSAGE if token else "Open Theseus' sign-in link in this browser first."
+            return JSONResponse({"error": "Not signed in", "detail": detail}, status_code=401)
     query = scope.get("query_string", b"").decode("latin-1")
     target = quote(path + (f"?{query}" if query else ""), safe="")
     return RedirectResponse(with_asgi_root_path(scope, f"{SIGN_IN_PAGE}?next={target}"), status_code=302)
 
 
 def sign_in_link(base_url: str) -> str:
-    """The link that signs a browser in. The key is after ``#``, so it is not sent to any log."""
-    return f"{base_url.rstrip('/')}{SIGN_IN_PAGE}#key={_read_key(_key_path())}"
+    """A new link that signs one browser in. The code is after ``#``, so it is not sent to any log."""
+    body = f"{int(time.time()) + _LINK_SECONDS}.{secrets.token_hex(16)}"
+    return f"{base_url.rstrip('/')}{SIGN_IN_PAGE}#code={body}.{_link_signature(body)}"
 
 
 def startup_hint(base_url: str) -> str:
-    """How the person signs in. The key itself only goes to a terminal, never to a log file."""
+    """How the person signs in. The link only goes to a terminal, never to a log file."""
     if sys.stderr is not None and sys.stderr.isatty():
-        return f"Login is off. Open this link once in each browser you use:\n  {sign_in_link(base_url)}"
+        return (f"Login is off. This link signs one browser in, within {_LINK_SECONDS // 60} minutes:\n  {sign_in_link(base_url)}\n"
+                "For another one, run: python -m src.local_operator")
     return "Login is off. For the link that signs a browser in, run: python -m src.local_operator"
 
 
@@ -172,7 +211,7 @@ def main(argv: list[str] | None = None) -> int:
 
     parser = argparse.ArgumentParser(
         prog="python -m src.local_operator",
-        description="Show the link that signs a browser in while login is off.")
+        description="Show a link that signs one browser in while login is off.")
     parser.add_argument("--url", default=internal_api_base(), help="the address you open Theseus at")
     url = parser.parse_args(argv).url
     if not login_is_off():

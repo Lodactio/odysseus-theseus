@@ -10,6 +10,9 @@ This directory contains the Claude Code skill bundle for Odysseus.
 4. Toggle the tools Claude is allowed to use.
 5. Configure the terminal Claude Code session:
 
+Tokens need login on. With login off, use the key in `data/local_access_key` as
+the token instead. It allows everything that you may do yourself.
+
 ```bash
 export ODYSSEUS_URL=http://your-odysseus-host:7011
 # Native uvicorn examples often use port 7000; Docker Compose publishes host port 7011.

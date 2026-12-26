@@ -6,7 +6,7 @@ from fastapi import APIRouter, HTTPException, Request, Form
 
 from core.database import get_db_session, ApiToken
 from core.middleware import require_admin
-from src.api_tokens import mint_api_token, normalize_token_owner
+from src.api_tokens import LoginNeededForTokens, mint_api_token, normalize_token_owner
 from src.auth_helpers import get_current_user, require_user
 
 MAX_NAME_LEN = 100
@@ -144,7 +144,10 @@ def setup_api_token_routes() -> APIRouter:
         scope_list = _normalize_scopes(scopes, profile)
         scopes_value = ",".join(scope_list)
 
-        minted = mint_api_token()
+        try:
+            minted = mint_api_token()
+        except LoginNeededForTokens as exc:
+            raise HTTPException(409, str(exc)) from None
 
         with get_db_session() as db:
             db.add(ApiToken(

@@ -1,4 +1,5 @@
 """With login off, only a request that proves it is the person's gets in."""
+import json
 import os
 import stat
 
@@ -50,9 +51,15 @@ def test_a_local_address_and_headers_prove_nothing(client, headers):
     assert client.get("/api/auth/settings", headers=headers).status_code == 401
 
 
+def open_link(client, headers=None, link=None):
+    address, _, code = (link or local_operator.sign_in_link("http://testserver")).partition("#code=")
+    assert address == "http://testserver/local-sign-in"
+    return client.post(local_operator.SIGN_IN_API, json={"code": code}, headers=headers)
+
+
 @pytest.mark.parametrize("arrival", [{}, FORWARDED])
 def test_a_browser_that_opened_the_link_works_on_every_route(client, key, arrival):
-    answer = client.post(local_operator.SIGN_IN_API, json={"key": key}, headers=arrival)
+    answer = open_link(client, arrival)
     assert answer.status_code == 200
     cookie = answer.headers["set-cookie"]
     assert "HttpOnly" in cookie and "SameSite=lax" in cookie and key not in cookie
@@ -60,9 +67,35 @@ def test_a_browser_that_opened_the_link_works_on_every_route(client, key, arriva
     assert client.get("/", headers=arrival).status_code == 200
 
 
-def test_a_wrong_link_does_not_sign_in(client):
-    answer = client.post(local_operator.SIGN_IN_API, json={"key": "wrong"})
-    assert answer.status_code == 401 and "set-cookie" not in answer.headers
+def test_only_a_current_link_signs_in(client, key):
+    code = local_operator.sign_in_link("").partition("#code=")[2]
+    later = f"{int(code.split('.')[0]) + 999}.{code.split('.', 1)[1]}"
+    for wrong in ("", "wrong", "\ud800", key, later, code[:-1], code + "0", local_operator.cookie_value()):
+        answer = client.post(local_operator.SIGN_IN_API, content=json.dumps({"code": wrong}),
+                             headers={"Content-Type": "application/json"})
+        assert answer.status_code == 401 and "set-cookie" not in answer.headers
+
+
+def test_a_link_from_the_history_signs_nobody_else_in(client, monkeypatch):
+    link = local_operator.sign_in_link("http://testserver")
+    unused = local_operator.sign_in_link("http://testserver")
+    assert open_link(client, link=link).status_code == 200
+    assert open_link(client, link=link).status_code == 200  # the same browser is signed in already
+    client.cookies.clear()
+    assert open_link(client, link=link).status_code == 401
+    now = local_operator.time.time()
+    monkeypatch.setattr(local_operator.time, "time", lambda: now + local_operator._LINK_SECONDS + 2)
+    assert open_link(client, link=unused).status_code == 401
+
+
+def test_an_api_token_needs_an_account(client):
+    """Without a login its scopes would not be checked, so none is made or accepted."""
+    from src.api_tokens import LoginNeededForTokens, mint_api_token
+
+    with pytest.raises(LoginNeededForTokens):
+        mint_api_token()
+    answer = client.get("/api/codex/todos", headers={"Authorization": "Bearer ody_" + "x" * 43})
+    assert answer.status_code == 401 and answer.json()["detail"] == LoginNeededForTokens.MESSAGE
 
 
 def test_a_script_and_theseus_itself_can_prove_who_they_are(client, key):
@@ -92,7 +125,7 @@ def test_the_key_is_private_kept_and_replaced_when_deleted(key, tmp_path):
     assert local_operator.cookie_value() == cookie
     path.unlink()
     local_operator.ensure_key()
-    assert local_operator.cookie_value() != cookie and not local_operator.key_matches(key)
+    assert local_operator.cookie_value() != cookie and not local_operator.is_proven({"authorization": f"Bearer {key}"}, {})
 
 
 def test_without_a_key_nobody_gets_in(client, key, tmp_path):
@@ -104,23 +137,28 @@ def test_without_a_key_nobody_gets_in(client, key, tmp_path):
 
 def test_an_agent_cannot_read_the_key(key, tmp_path, monkeypatch):
     from src import tool_execution
+    from src.agent_runtime.path_policy import _is_sensitive_path
 
     monkeypatch.setattr(tool_execution, "DATA_DIR", str(tmp_path))
     assert tool_execution._is_app_state_path(os.path.realpath(tmp_path / local_operator.KEY_FILE))
+    # A copy, such as the folder that a restored backup replaced.
+    assert _is_sensitive_path(str(tmp_path / "data.before-restore-1" / local_operator.KEY_FILE))
 
 
-def test_the_key_does_not_go_to_a_log(key, monkeypatch):
+def test_no_way_in_goes_to_a_log(key, monkeypatch):
     class Stream:
         def __init__(self, terminal):
             self.isatty = lambda: terminal
 
     monkeypatch.setattr(local_operator.sys, "stderr", Stream(False))
-    assert key not in local_operator.startup_hint("http://127.0.0.1:7011")
+    hint = local_operator.startup_hint("http://127.0.0.1:7011")
+    assert key not in hint and "#code=" not in hint
     monkeypatch.setattr(local_operator.sys, "stderr", Stream(True))
-    assert f"http://127.0.0.1:7011/local-sign-in#key={key}" in local_operator.startup_hint("http://127.0.0.1:7011")
+    hint = local_operator.startup_hint("http://127.0.0.1:7011")
+    assert "http://127.0.0.1:7011/local-sign-in#code=" in hint and key not in hint
 
 
 def test_with_login_on_the_link_does_nothing(client, key, monkeypatch):
     monkeypatch.setenv("AUTH_ENABLED", "true")
     monkeypatch.setenv("LOCALHOST_BYPASS", "false")
-    assert client.post(local_operator.SIGN_IN_API, json={"key": key}).status_code == 404
+    assert open_link(client).status_code == 404

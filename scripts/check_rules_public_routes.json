@@ -114,7 +114,7 @@
     {
       "file": "routes/auth_routes.py",
       "function": "local_sign_in",
-      "reason": "Local sign-in for login off; the key in the body is the credential"
+      "reason": "Local sign-in for login off; the one-time code in the body is the credential"
     }
   ]
 }

@@ -64,7 +64,7 @@ class LoginRequest(BaseModel):
 
 
 class LocalSignInRequest(BaseModel):
-    key: str
+    code: str
 
 
 class SetupRequest(BaseModel):
@@ -641,11 +641,12 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
 
     @router.post("/local")
     async def local_sign_in(body: LocalSignInRequest, request: Request, response: Response):
-        """Sign a browser in while login is off. The key is the proof."""
+        """Sign a browser in while login is off. The link's code is the proof."""
         if not login_is_off():
             raise HTTPException(404, "Login is on")
-        if not local_operator.key_matches(body.key):
-            raise HTTPException(401, "Not the current sign-in link")
+        # A signed-in browser may open an old link again, for example from its history.
+        if not local_operator.redeem(body.code) and not local_operator.is_proven(request.headers, request.cookies):
+            raise HTTPException(401, "Not a current sign-in link")
         response.set_cookie(
             key=local_operator.COOKIE,
             value=local_operator.cookie_value(),
