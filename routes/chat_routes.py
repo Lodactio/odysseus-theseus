@@ -4537,10 +4537,19 @@ def setup_chat_routes(
                                         )
                                         yield f'data: {json.dumps({"type": "compacted", "context_length": _compacted_length})}\n\n'
                                     last_metrics = data.get("data", {})
-                                    # llm_core only emits this event for counts the
-                                    # provider reported. Without the mark the stats
-                                    # popup shows them as estimates.
-                                    last_metrics["usage_source"] = "real"
+                                    # Without this mark the stats popup shows the
+                                    # counts as estimates. A count the provider left
+                                    # out is estimated here, and then neither is real.
+                                    _missing = data.get("missing_counts") or []
+                                    last_metrics["usage_source"] = "estimated" if _missing else "real"
+                                    if "input_tokens" in _missing:
+                                        last_metrics["input_tokens"] = estimate_tokens(
+                                            _chat_request_state["requests"].get(
+                                                _actual_candidate_index, messages,
+                                            )
+                                        )
+                                    if "output_tokens" in _missing:
+                                        last_metrics["output_tokens"] = len(full_response + thinking_response) // 4
                                     _reported_model = last_metrics.get("model")
                                     last_metrics["requested_model"] = _requested_model
                                     last_metrics["model"] = _reported_model or _actual_model or _answered_by or _requested_model

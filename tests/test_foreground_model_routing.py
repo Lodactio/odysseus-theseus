@@ -1083,6 +1083,37 @@ async def test_chat_marks_provider_reported_usage_as_real(monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("missing", ["input_tokens", "output_tokens"])
+async def test_chat_estimates_the_count_a_provider_left_out(monkeypatch, missing):
+    captured = {}
+    counts = {"model": "selected-model", "input_tokens": 123, "output_tokens": 17}
+    counts[missing] = 0
+    usage = {"type": "usage", "data": counts, "missing_counts": [missing]}
+    endpoint = _chat_stream_endpoint(
+        monkeypatch,
+        "chat",
+        captured,
+        chat_chunks=[
+            'data: {"delta": "a reply long enough to estimate"}\n\n',
+            f"data: {json.dumps(usage)}\n\n",
+            "data: [DONE]\n\n",
+        ],
+        capture_completion=True,
+    )
+
+    response = await endpoint(_RouteRequest("chat"))
+    emitted = [chunk async for chunk in response.body_iterator]
+
+    live = json.loads(next(
+        chunk for chunk in emitted if '"type": "metrics"' in chunk
+    )[6:])["data"]
+    saved = captured["saved"][0][0][4]
+    for metrics in (live, saved):
+        assert metrics["usage_source"] == "estimated"
+        assert metrics[missing] > 0
+
+
+@pytest.mark.asyncio
 async def test_chat_terminal_preserves_real_usage_and_accumulates_once(monkeypatch):
     captured = {}
     endpoint = _chat_stream_endpoint(
