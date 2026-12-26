@@ -32,6 +32,7 @@ from routes.shell_routes import (
     _venv_activate_prefix,
     DOCKER_IN_CONTAINER_HINT,
 )
+from src.process_lifecycle import is_zombie
 from tests.helpers.unix_sockets import bound_unix_socket
 
 
@@ -177,6 +178,11 @@ async def _never_disconnected() -> bool:
     return False
 
 
+def _can_run(pid: int) -> bool:
+    """False once ``pid`` has exited, even if process 1 has not collected it yet."""
+    return pid_alive(pid) and not is_zombie(pid)
+
+
 def _reap_if_alive(pid: int) -> None:
     """Clean up a descendant the code under test was supposed to have killed."""
     if pid_alive(pid):
@@ -215,7 +221,7 @@ async def test_terminate_pty_session_kills_descendants(tmp_path):
         assert await shell_routes._terminate_pty_session(proc) is True
 
         assert proc.returncode is not None
-        assert not pid_alive(child_pid)
+        assert not _can_run(child_pid)
     finally:
         await shell_routes._terminate_pty_session(proc)
 
@@ -234,7 +240,7 @@ async def test_terminate_pty_session_escalates_past_ignored_sigterm(tmp_path):
 
         assert await shell_routes._terminate_pty_session(proc) is True
 
-        assert not pid_alive(child_pid)
+        assert not _can_run(child_pid)
     finally:
         await shell_routes._terminate_pty_session(proc)
 
@@ -258,7 +264,7 @@ async def test_generate_pty_timeout_kills_the_whole_session(tmp_path):
     try:
         assert events[-1] == {"exit_code": -1}
         assert events[-2]["data"].startswith("Command timed out after 1s")
-        assert not pid_alive(child_pid)
+        assert not _can_run(child_pid)
     finally:
         _reap_if_alive(child_pid)
 
@@ -285,7 +291,7 @@ async def test_generate_pty_disconnect_kills_the_whole_session(tmp_path):
 
     child_pid = await _read_pid(pid_file)
     try:
-        assert not pid_alive(child_pid)
+        assert not _can_run(child_pid)
     finally:
         _reap_if_alive(child_pid)
 

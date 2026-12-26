@@ -46,6 +46,8 @@ FROM brotli-base
 # Chromium otherwise renders Chinese/Japanese/Korean labels as empty boxes.
 # iproute2/iputils-ping/net-tools/dnsutils/nmap give Docker-hosted agents the
 # basic network inspection toolkit expected by local LAN/debugging tasks.
+# tini runs as process 1 and collects processes whose parent has died; uvicorn
+# does not, so they would stay as zombies until the container restarts.
 # gosu lets the entrypoint drop privileges cleanly so signals still reach
 # uvicorn directly (no extra shell layer like `su`/`sudo` would add).
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -67,6 +69,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     dnsutils \
     nmap \
     gosu \
+    tini \
     libgl1 \
     libglib2.0-0t64 \
     libxcb1 \
@@ -206,5 +209,8 @@ ENV APP_PORT=7000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
     CMD ["sh", "-c", "if [ \"${ODYSSEUS_CONTAINER_NETWORK_MODE:-}\" = \"host\" ]; then port=\"${APP_PORT:-7011}\"; host=\"${APP_BIND:-127.0.0.1}\"; case \"$host\" in \"\"|0.0.0.0) url=\"http://127.0.0.1:${port}/api/health\" ;; ::|\"[::]\") curl -fsSg --max-time 4 --noproxy \"*\" \"http://[::1]:${port}/api/health\" >/dev/null || curl -fsSg --max-time 4 --noproxy \"*\" \"http://127.0.0.1:${port}/api/health\" >/dev/null; exit $? ;; \\[*\\]) url=\"http://${host}:${port}/api/health\" ;; *:*) url=\"http://[${host}]:${port}/api/health\" ;; *) url=\"http://${host}:${port}/api/health\" ;; esac; else url=\"http://127.0.0.1:7000/api/health\"; fi; curl -fsSg --max-time 4 --noproxy \"*\" \"$url\" >/dev/null"]
 
-ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
+# -s keeps collecting orphans when the container already has another process 1
+# (`docker run --init`, compose `init: true`).
+# -e 143 reports a normal `docker stop` (SIGTERM, 128 + 15) as exit code 0.
+ENTRYPOINT ["/usr/bin/tini", "-s", "-e", "143", "--", "/usr/local/bin/entrypoint.sh"]
 CMD ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "7000"]

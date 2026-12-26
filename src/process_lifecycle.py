@@ -35,6 +35,8 @@ Fail-closed rules, shared by every consumer
 * A signal requires :data:`process_ownership.OWNED`. GONE, FOREIGN and
   UNVERIFIABLE are reasons not to signal, and UNVERIFIABLE is never death.
 * A refused liveness probe (``EPERM``) is a live process, never a dead one.
+* A zombie has exited and can run nothing, so it is not a survivor. That needs
+  procfs to say so for every member; anything unreadable counts as live.
 * The server's own process group is never probed as a child's and never
   signalled: if ``setsid`` did not apply, ``killpg`` would take the server down.
 * An outcome reports ``dead=True`` only when death was observed after the last
@@ -70,8 +72,8 @@ UNVERIFIABLE = process_ownership.UNVERIFIABLE
 #: spin.
 POLL_S = 0.05
 #: SIGKILL cannot be caught, so a short window is enough to observe its effect.
-#: Anything still present afterwards is out of reach — a zombie whose parent is
-#: not us, or a process we were never entitled to signal.
+#: Anything still present afterwards is out of reach, such as a process we were
+#: never entitled to signal.
 KILL_WAIT_S = 1.0
 
 
@@ -262,17 +264,37 @@ def bind_descendants(
     return bound
 
 
+@dataclass(frozen=True)
+class _ProcStat:
+    """The fields of ``/proc/<pid>/stat`` that decide whether a process can run."""
+
+    pgid: int
+    exited: bool
+
+
+def _read_stat(pid: Any) -> Optional[_ProcStat]:
+    """Parse ``/proc/<pid>/stat``. Raises OSError or ValueError when it cannot."""
+    raw = (platform_compat.PROC_ROOT / str(int(pid)) / "stat").read_text(
+        encoding="utf-8", errors="replace")
+    # The command name is in parentheses and may contain spaces, so count the
+    # fields after the last one: state, ppid, pgrp, ... num_threads (18th).
+    fields = raw.rpartition(")")[2].split()
+    if len(fields) < 18:
+        raise ValueError("truncated stat")
+    # A main thread that called pthread_exit reads as Z while its other
+    # threads still run; only a last thread in state Z is an exited process.
+    exited = fields[0] == "X" or (fields[0] == "Z" and int(fields[17]) <= 1)
+    return _ProcStat(pgid=int(fields[2]), exited=exited)
+
+
 def is_zombie(pid: Optional[int]) -> bool:
-    """True when procfs reports ``pid`` in state ``Z``. False when it cannot tell."""
+    """True when procfs reports that ``pid`` has exited. False when it cannot tell."""
     if not pid or not platform_compat.has_procfs():
         return False
     try:
-        raw = (platform_compat.PROC_ROOT / str(int(pid)) / "stat").read_text(
-            encoding="utf-8", errors="replace")
+        return _read_stat(pid).exited
     except (OSError, ValueError):
         return False
-    fields = raw.rpartition(")")[2].split()
-    return bool(fields) and fields[0] == "Z"
 
 
 # ── Groups ──────────────────────────────────────────────────────────────────
@@ -293,12 +315,43 @@ def pgid_of(pid: Optional[int]) -> Optional[int]:
         return None
 
 
-def group_present(pgid: Optional[int], *, own: Optional[int] = None) -> bool:
-    """True while any process remains in ``pgid``.
+def _only_zombies_in(pgid: int) -> bool:
+    """True when procfs shows members of ``pgid`` and every one has exited.
 
-    ``killpg(pgid, 0)`` raising ``ProcessLookupError`` is the only proof the
-    group is empty; any other refusal (EPERM) is a live group we may not
-    signal. Our own group is never reported: if ``setsid`` had not applied,
+    A zombie stays in its group until its parent collects it, and an orphan's
+    parent is process 1. In a container that may be a process that never
+    collects, or does so late. False whenever a live member may exist: no
+    procfs, a process whose entry cannot be read, or no member found.
+    """
+    root = platform_compat.PROC_ROOT
+    try:
+        # Without process 1 in view, procfs may be hiding other users' processes.
+        (root / "1" / "stat").read_bytes()
+        pids = [entry for entry in os.listdir(root) if entry.isdecimal()]
+    except OSError:
+        return False
+    found = False
+    for pid in pids:
+        try:
+            stat = _read_stat(pid)
+        except (FileNotFoundError, ProcessLookupError):
+            continue  # Collected since the listing.
+        except (OSError, ValueError):
+            return False
+        if stat.pgid == pgid:
+            if not stat.exited:
+                return False
+            found = True
+    return found
+
+
+def group_present(pgid: Optional[int], *, own: Optional[int] = None) -> bool:
+    """True while any process in ``pgid`` can still run.
+
+    ``killpg(pgid, 0)`` raising ``ProcessLookupError`` proves the group is
+    empty; any other refusal (EPERM) is a live group we may not signal. A
+    successful probe also counts zombies, so procfs is read before it is
+    believed. Our own group is never reported: if ``setsid`` had not applied,
     probing it would describe the server, not the child.
     """
     if not pgid or pgid <= 0 or IS_WINDOWS:
@@ -307,11 +360,13 @@ def group_present(pgid: Optional[int], *, own: Optional[int] = None) -> bool:
         return False
     try:
         os.killpg(pgid, 0)
-        return True
     except ProcessLookupError:
         return False
     except OSError:
         return True
+    # Twice: a member that forked and exited during the first pass leaves a
+    # child the pass did not list.
+    return not (_only_zombies_in(pgid) and _only_zombies_in(pgid))
 
 
 def signal_group(pid: Optional[int], pgid: Optional[int], sig: int, *,
@@ -357,7 +412,7 @@ def tree_gone(pid: Optional[int], pgid: Optional[int], *, reap: bool = False,
               own: Optional[int] = None) -> bool:
     if reap:
         reap_if_child(pid)
-    return not group_present(pgid, own=own) and not pid_alive(pid)
+    return not group_present(pgid, own=own) and (not pid_alive(pid) or is_zombie(pid))
 
 
 def group_ownership_verdict(

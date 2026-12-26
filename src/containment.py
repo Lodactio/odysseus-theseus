@@ -1313,7 +1313,7 @@ def _pgid_of(pid: Optional[int]) -> Optional[int]:
 
 
 def _group_present(pgid: Optional[int]) -> bool:
-    """True while any process remains in ``pgid``; never true for our own group.
+    """True while any process in ``pgid`` can still run; never true for our own group.
 
     EPERM is a live group we cannot signal, not verified death.
     """
@@ -1337,7 +1337,7 @@ def _reap_if_child(pid: Optional[int]) -> None:
 def _tree_gone(pid: Optional[int], pgid: Optional[int], *, reap: bool = False) -> bool:
     if reap:
         _reap_if_child(pid)
-    return not _group_present(pgid) and not pid_alive(pid)
+    return not _group_present(pgid) and (not pid_alive(pid) or process_lifecycle.is_zombie(pid))
 
 
 def _outcome_for(

@@ -79,6 +79,70 @@ def test_signal_group_reports_when_nothing_was_left_to_signal(monkeypatch):
     assert process_lifecycle.signal_group(4242, 4242, signal.SIGTERM, own=1) is False
 
 
+# ── Zombies ─────────────────────────────────────────────────────────────────
+def _fake_proc(root, members, *, init=True):
+    """A procfs with one stat file per ``pid: (pgid, state, threads)``."""
+    if init:
+        members = {1: (1, "S", 1), **members}
+    for pid, (pgid, state, threads) in members.items():
+        (root / str(pid)).mkdir(parents=True)
+        # A command name with spaces and a parenthesis must not shift the fields.
+        fields = [state, "1", str(pgid), *["0"] * 14, str(threads), "0"]
+        (root / str(pid) / "stat").write_text(f"{pid} (a b) c) {' '.join(fields)}\n")
+
+
+@pytest.fixture
+def proc_root(tmp_path, monkeypatch):
+    monkeypatch.setattr(platform_compat, "PROC_ROOT", tmp_path)
+    monkeypatch.setattr(os, "killpg", lambda *_args: None)
+    return tmp_path
+
+
+@posix_only
+@pytest.mark.parametrize("members, present", [
+    ({50: (50, "Z", 1), 51: (50, "Z", 1), 60: (60, "S", 1)}, False),
+    ({50: (50, "Z", 1), 51: (50, "S", 1)}, True),
+    # The main thread has exited but another thread of the process still runs.
+    ({50: (50, "Z", 2)}, True),
+    # The probe succeeded, so a group procfs does not show is not proven gone.
+    ({60: (60, "S", 1)}, True),
+])
+def test_a_group_is_present_while_a_member_can_run(proc_root, members, present):
+    _fake_proc(proc_root, members)
+    assert process_lifecycle.group_present(50, own=1) is present
+
+
+@posix_only
+@pytest.mark.parametrize("spoil", ["no_init", "truncated", "unreadable", "no_procfs"])
+def test_a_group_procfs_cannot_vouch_for_is_present(proc_root, monkeypatch, spoil):
+    _fake_proc(proc_root, {50: (50, "Z", 1), 70: (70, "S", 1)}, init=spoil != "no_init")
+    if spoil == "truncated":
+        (proc_root / "70" / "stat").write_text("70 (x) S 1")
+    elif spoil == "unreadable":
+        (proc_root / "70" / "stat").unlink()
+        (proc_root / "70" / "stat").mkdir()  # Reading it fails, for root as well.
+    elif spoil == "no_procfs":
+        monkeypatch.setattr(platform_compat, "PROC_ROOT", proc_root / "absent")
+    assert process_lifecycle.group_present(50, own=1) is True
+
+
+@posix_only
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="reads procfs")
+def test_a_killed_but_uncollected_process_is_not_a_survivor():
+    """The state an orphan is left in when process 1 never collects it."""
+    proc = _spawn()
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+        deadline = time.monotonic() + 5
+        while not process_lifecycle.is_zombie(proc.pid) and time.monotonic() < deadline:
+            time.sleep(0.01)  # real-wait: the kernel has to deliver SIGKILL
+        os.killpg(proc.pid, 0)  # The kernel still answers for the zombie.
+        assert process_lifecycle.group_present(proc.pid) is False
+        assert process_lifecycle.tree_gone(proc.pid, proc.pid) is True
+    finally:
+        _cleanup(proc)
+
+
 # ── Escalation ──────────────────────────────────────────────────────────────
 def _ladder():
     return ((signal.SIGTERM, 0.01), (getattr(signal, "SIGKILL", signal.SIGTERM), 0.01))
