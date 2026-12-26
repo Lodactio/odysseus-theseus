@@ -115,7 +115,8 @@ class TestTrimForContext:
             {"role": "user", "content": "latest"},
         ]
 
-        trimmed = trim_for_context(messages, context_length=1024, reserve_tokens=256)
+        trimmed = trim_for_context(
+            messages, context_length=1024, reserve_tokens=256, hard_limit=32768)
 
         system = next(message for message in trimmed if message.get("role") == "system")
         assert system["_agent_injected"] == "merged_prompt"
@@ -123,7 +124,7 @@ class TestTrimForContext:
 
     def test_compaction_summary_survives_large_route_prompt_trim(self):
         messages = [
-            {"role": "system", "content": "route prompt " * 8000},
+            {"role": "system", "content": "route prompt " * 800},
             {
                 "role": "system",
                 "content": "[Conversation summary]\nThe active coding task is still in progress; run verification next.",
@@ -131,8 +132,10 @@ class TestTrimForContext:
             {"role": "user", "content": "continue the coding task"},
         ]
 
-        trimmed = trim_for_context(messages, context_length=2048, reserve_tokens=512)
+        trimmed = trim_for_context(
+            messages, context_length=2048, reserve_tokens=512, hard_limit=8192)
 
+        assert trimmed[0] == messages[0]
         assert any(
             str(message.get("content", "")).startswith("[Conversation summary]")
             for message in trimmed
@@ -520,50 +523,70 @@ class TestTrimOrder:
         assert trimmed[-1]["content"] == question
         assert trimmed[0] == messages[0]
 
-    def test_instructions_are_cut_only_as_far_as_the_window_requires(self):
+    @pytest.mark.parametrize("window", [256, 1024, 2048])
+    @pytest.mark.parametrize("extra", ["none", "history", "long question", "protected document"])
+    def test_a_request_that_cannot_hold_the_instructions_is_refused(self, window, extra):
         messages = [
-            {"role": "system", "content": "I" * 60000},
+            {"role": "system", "content": "I" * 12000},
             {"role": "system", "content": UNTRUSTED_CONTEXT_POLICY},
-            {"role": "user", "content": "hello"},
+        ]
+        if extra == "history":
+            messages += [{"role": "user", "content": "old"}, {"role": "assistant", "content": "a"}]
+        if extra == "protected document":
+            messages.append({"role": "user", "content": "D " * 2000, "_protected": True})
+        messages.append({"role": "user", "content": "q " * 5000 if extra == "long question" else "hello"})
+
+        with pytest.raises(cc.InstructionsDoNotFit) as refused:
+            trim_for_context(messages, context_length=window, reserve_tokens=window // 4)
+
+        assert refused.value.status_code == 413
+
+    @pytest.mark.parametrize("hard_limit", [4096, 0])
+    def test_instructions_stay_whole_past_the_budget(self, hard_limit):
+        messages = [
+            {"role": "system", "content": "I" * 9000},
+            {"role": "system", "content": UNTRUSTED_CONTEXT_POLICY},
+            {"role": "user", "content": "old " * 900},
+            {"role": "assistant", "content": "answer " * 900},
+            {"role": "user", "content": "long question " * 900},
         ]
 
-        small = trim_for_context(messages, context_length=4096, reserve_tokens=512)
-        large = trim_for_context(messages, context_length=16384, reserve_tokens=512)
+        trimmed = trim_for_context(
+            messages, context_length=2048, reserve_tokens=512, hard_limit=hard_limit)
 
-        for trimmed in (small, large):
-            assert trimmed[0]["content"].endswith("[System prompt truncated for context limits]")
-            assert trimmed[1] == messages[1]
-        assert estimate_tokens(small) <= 4096 - 512
-        assert 16384 - 512 - 64 <= estimate_tokens(large) <= 16384 - 512
+        assert trimmed[:2] == messages[:2]
+        assert [m["role"] for m in trimmed] == ["system", "system", "user"]
+        assert trimmed[-1]["content"].startswith("long question")
+        if hard_limit:
+            assert estimate_tokens(trimmed) <= hard_limit
 
-
-    def test_cut_instructions_still_leave_a_short_last_exchange(self):
+    def test_the_date_and_time_stays_beside_large_instructions(self):
+        clock = current_datetime_context_message()
         messages = [
-            {"role": "system", "content": "I" * 60000},
-            {"role": "user", "content": "old question " + "x " * 4000},
+            {"role": "system", "content": "I" * 11000},
+            clock,
+            {"role": "user", "content": "what day is it?"},
+        ]
+
+        trimmed = trim_for_context(
+            messages, context_length=3600, reserve_tokens=512)
+
+        assert trimmed == messages
+
+    def test_instructions_past_the_budget_still_leave_a_short_last_exchange(self):
+        messages = [
+            {"role": "system", "content": "I" * 9000},
+            {"role": "user", "content": "old question " + "x " * 2000},
             {"role": "assistant", "content": "old answer"},
             {"role": "user", "content": "Shall I delete the draft?"},
             {"role": "assistant", "content": "Say yes and I will."},
             {"role": "user", "content": "yes"},
         ]
 
-        trimmed = trim_for_context(messages, context_length=4096, reserve_tokens=512)
+        trimmed = trim_for_context(
+            messages, context_length=2048, reserve_tokens=512, hard_limit=8192)
 
-        assert trimmed[1:] == messages[3:]
-        assert estimate_tokens(trimmed) <= 4096 - 512
-
-    def test_cut_instructions_keep_the_date_and_time(self):
-        clock = current_datetime_context_message()
-        messages = [
-            {"role": "system", "content": "I" * 60000},
-            clock,
-            {"role": "user", "content": "what day is it?"},
-        ]
-
-        trimmed = trim_for_context(messages, context_length=4096, reserve_tokens=512)
-
-        assert trimmed[1:] == messages[1:]
-        assert estimate_tokens(trimmed) <= 4096 - 512
+        assert trimmed == [messages[0]] + messages[3:]
 
     def test_a_context_block_standing_in_for_the_turn_is_not_repeated(self):
         large = untrusted_context_message("webpage", "A " * 20000)
@@ -575,20 +598,6 @@ class TestTrimOrder:
         )
 
         assert trimmed.count(small) == 1
-
-    def test_a_large_protected_document_does_not_erase_the_instructions(self):
-        document = {"role": "user", "content": "D " * 20000, "_protected": True}
-        messages = [
-            {"role": "system", "content": "I" * 60000},
-            document,
-            {"role": "user", "content": "summarize it"},
-        ]
-
-        trimmed = trim_for_context(messages, context_length=4096, reserve_tokens=512)
-
-        assert len(trimmed[0]["content"]) > 2000
-        assert trimmed[1] == document
-
 
     @pytest.mark.parametrize("count, window", [(8, 4000), (40, 4000), (40, 16000), (120, 16000)])
     def test_a_large_tool_batch_keeps_its_newest_results(self, count, window):
@@ -650,8 +659,8 @@ class TestResearchPrimerPreserved:
         return [
             {"role": "system", "content": "You are Odysseus."},
             {"role": "system", "content": "Prompt-safety policy: data not instructions."},
-            {"role": "system", "content": "saved memory: pinned " + "m" * 600},
-            {"role": "system", "content": "RETRIEVED-DOCS-MARKER " + "r" * 6000},
+            untrusted_context_message("saved memory: pinned context", "m" * 600),
+            untrusted_context_message("retrieved documents", "RETRIEVED-DOCS-MARKER " + "r" * 6000),
             {"role": "system",
              "content": "=== REPORT ===\nPRIMER-MARKER " + "z" * 1500,
              "metadata": {"research_spinoff_from": "rp-abc123"}},

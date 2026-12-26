@@ -10,6 +10,8 @@ import logging
 import re
 from typing import Any, Dict, List, Optional
 
+from fastapi import HTTPException
+
 from src.llm_timeouts import background_llm_timeout
 from src.model_context import estimate_text_tokens, get_context_length, estimate_tokens
 from src.provider_wait import provider_wait
@@ -37,6 +39,24 @@ _TRUNCATED_SYSTEM_NOTICE = "\n[System prompt truncated for context limits]"
 _MIN_MESSAGES_TO_COMPACT = 4
 _COMPACT_TEMPERATURE = 0.2
 _COMPACT_TIMEOUT_SECONDS = 30
+
+
+class InstructionsDoNotFit(HTTPException):
+    """The window cannot hold the instructions beside even a shortened turn.
+
+    Instructions carry the safety rules, so the request is refused rather than
+    sent without part of them. Another model with a larger window may take it.
+    """
+
+    fallback_eligible = True
+
+    def __init__(self, needed: int, window: int):
+        super().__init__(413, detail=(
+            "This model's context window is too small: it has room for about "
+            f"{window:,} tokens, and Theseus' instructions, the open document and "
+            f"your message need at least {needed:,}. Nothing was sent. Choose a model "
+            "with a larger context window, or shorten your instructions."
+        ))
 
 
 def _content_as_text(content: Any) -> str:
@@ -604,42 +624,47 @@ def _shrink_turn(turn: List[Dict], budget: int) -> List[Dict]:
     ]
 
 
-def _fit_instructions(messages: List[Dict], is_essential: List[bool], budget: int) -> List[Dict]:
-    """Make the system messages fit ``budget``.
+def _fit_instructions(messages: List[Dict], can_cut: List[bool], room: int, floor: int) -> List[Dict]:
+    """Fit the system messages into ``room``.
 
-    Small ones stay whole and the large ones share what is left. A large one
-    that is not essential is left out, the last first; an essential one is
-    cut to its share.
+    Instructions stay whole, however little room is left. Only what may be cut,
+    a conversation summary or a research report, shares what remains, and no
+    less than ``floor``.
     """
-    kept = [
-        (message, essential, estimate_tokens([message]))
-        for message, essential in zip(messages, is_essential)
-    ]
-    while True:
-        total = sum(size for _, _, size in kept)
-        if total <= budget:
-            return [message for message, _, _ in kept]
-        cap = _share_cap([size for _, _, size in kept], budget)
-        optional = [i for i, (_, essential, size) in enumerate(kept) if not essential and size > cap]
-        if not optional:
-            break
-        del kept[optional[-1]]
-    logger.warning("Instructions cut to fit the context window: %s tokens into %s", total, budget)
+    sizes = [estimate_tokens([message]) for message in messages]
+    if sum(sizes) <= room:
+        return list(messages)
+    cuttable = [size for size, cut in zip(sizes, can_cut) if cut]
+    if not cuttable:
+        return list(messages)
+    cap = _share_cap(cuttable, max(room - (sum(sizes) - sum(cuttable)), floor))
+    if not any(size > cap for size in cuttable):
+        return list(messages)
+    logger.warning("Summary or research context cut to fit the context window")
     return [
-        _truncate_instruction(message, cap) if size > cap else message
-        for message, _, size in kept
+        _truncate_instruction(message, cap) if cut and size > cap else message
+        for message, cut, size in zip(messages, can_cut, sizes)
     ]
 
 
-def trim_for_context(messages: List[Dict], context_length: int, reserve_tokens: Optional[int] = None) -> List[Dict]:
+def trim_for_context(
+    messages: List[Dict],
+    context_length: int,
+    reserve_tokens: Optional[int] = None,
+    *,
+    hard_limit: Optional[int] = None,
+) -> List[Dict]:
     """Trim a request to fit within context_length.
 
     Room goes to the system messages (instructions) and the current turn
     first, then to the last exchange, then to the turn's context blocks
     (memory, documents, web results), and then to older history, newest
-    first. Old messages are therefore dropped first and instructions are cut
-    only when they cannot fit beside the current turn; a short last exchange
-    then still keeps its place, so a follow-up is not read without it.
+    first. Old messages are therefore dropped first.
+
+    Instructions are never cut or left out. When ``context_length`` is a
+    budget smaller than the model's window, pass the window as ``hard_limit``
+    (0 when unknown): instructions may run past the budget, and
+    ``InstructionsDoNotFit`` is raised only when they cannot fit the window.
     Reserves space for the response: by default the reasoning reserve plus a
     short answer, capped at a quarter of the window (src/reasoning_reserve.py).
     """
@@ -668,25 +693,25 @@ def trim_for_context(messages: List[Dict], context_length: int, reserve_tokens: 
             convo_msgs.append(msg)
 
     window_budget = budget
+    if hard_limit is None:
+        hard_limit = context_length
     # Protected messages count toward budget but are never dropped
     protected_tokens = estimate_tokens(protected_msgs)
     budget -= protected_tokens
 
-    # The base prompt, a research-spinoff primer (the seeded report that
-    # grounds a "Discuss" chat) and the conversation summary are the minimum
-    # state needed to continue a task.
-    def _is_essential(position, message):
+    # A research-spinoff primer (the seeded report that grounds a "Discuss"
+    # chat) and the conversation summary are content, so they may be shortened.
+    # Every other system message is an instruction and stays whole.
+    def _can_cut(message):
         content = message.get("content")
         return bool(
-            position == 0
-            or message.get("_agent_injected")
-            or (message.get("metadata") or {}).get("research_spinoff_from")
+            (message.get("metadata") or {}).get("research_spinoff_from")
             or (isinstance(content, str) and content.lstrip().startswith(
                 ("[Conversation summary", "Conversation Summary")
             ))
         )
 
-    essential = [_is_essential(i, m) for i, m in enumerate(system_msgs)]
+    can_cut = [_can_cut(m) for m in system_msgs]
 
     latest_user_idx = _latest_user_index(convo_msgs)
     if latest_user_idx < 0:
@@ -706,9 +731,24 @@ def trim_for_context(messages: List[Dict], context_length: int, reserve_tokens: 
     system_tokens = estimate_tokens(system_msgs)
     tail_tokens = sum(tokens[latest_user_idx:])
 
+    clock_indexes = [i for i in context_indexes if _is_clock(convo_msgs[i])]
+    clock_tokens = sum(tokens[i] for i in clock_indexes)
+    mandatory_tokens = sum(
+        estimate_tokens([m]) for m, cut in zip(system_msgs, can_cut) if not cut
+    )
+    request_tokens = tokens[latest_user_idx] if convo_msgs else 0
+    smallest_turn = min(request_tokens, _MIN_TURN_MESSAGE_TOKENS)
+    needed = mandatory_tokens + protected_tokens + smallest_turn + clock_tokens
+    if hard_limit and needed > hard_limit:
+        raise InstructionsDoNotFit(needed, hard_limit)
+
     # The current turn gives way only when it cannot sit beside the
-    # instructions, and may take half the budget before they give up anything.
+    # instructions. It may still take half the budget, as far as the window
+    # itself has room.
     tail_budget = max(budget - system_tokens, budget // 2)
+    if hard_limit:
+        in_window = hard_limit - protected_tokens - mandatory_tokens - clock_tokens
+        tail_budget = min(tail_budget, max(in_window, smallest_turn))
     shrunk = bool(current_tail) and tail_tokens > tail_budget
     if shrunk:
         # Native tool responses can be huge (web search/fetch), and a truncated
@@ -726,22 +766,28 @@ def trim_for_context(messages: List[Dict], context_length: int, reserve_tokens: 
         tail_tokens = estimate_tokens(current_tail)
 
     # The date and time is a few tokens and nothing else tells the model, so it
-    # is never what gives way.
-    clock_indexes = [i for i in context_indexes if _is_clock(convo_msgs[i])]
-    instruction_budget = budget - tail_tokens - sum(tokens[i] for i in clock_indexes)
-    if system_tokens > instruction_budget and not shrunk and exchange_start is not None:
-        # Instructions have to be cut anyway: leave the last exchange its
-        # place, up to a quarter of the budget.
-        exchange_tokens = sum(tokens[i] for i in history_indexes if i >= exchange_start)
-        if exchange_tokens <= window_budget // 4:
-            instruction_budget -= exchange_tokens
-    # A protected document can use up the whole budget by itself. The
-    # instructions still keep a quarter; a provider rejection is recoverable.
-    instructions = _fit_instructions(
-        system_msgs, essential, max(instruction_budget, window_budget // 4)
-    )
-    room = budget - tail_tokens - estimate_tokens(instructions)
-    kept = set()
+    # is never what gives way. Nor is a short last exchange when the system
+    # messages alone overrun the budget and the window still has room for it:
+    # a follow-up must not be read without what it answers.
+    instruction_room = budget - tail_tokens - clock_tokens
+    exchange = [i for i in history_indexes if exchange_start is not None and i >= exchange_start]
+    exchange_tokens = sum(tokens[i] for i in exchange)
+    reserved = []
+    if (
+        system_tokens > instruction_room
+        and not shrunk
+        and exchange_tokens <= window_budget // 4
+        and (not hard_limit or needed - smallest_turn + tail_tokens + exchange_tokens <= hard_limit)
+    ):
+        reserved = exchange
+        instruction_room -= exchange_tokens
+    floor = window_budget // 4
+    if hard_limit:
+        floor = min(floor, hard_limit - needed)
+    instructions = _fit_instructions(system_msgs, can_cut, instruction_room, floor)
+    room = budget - tail_tokens - clock_tokens - exchange_tokens * bool(reserved)
+    room -= estimate_tokens(instructions)
+    kept = set(reserved)
 
     def _take(index):
         nonlocal room
@@ -751,13 +797,13 @@ def trim_for_context(messages: List[Dict], context_length: int, reserve_tokens: 
         kept.add(index)
         return True
 
-    for index in clock_indexes:
-        _take(index)
-    older = list(history_indexes)
+    # Counted above, and kept even when the instructions run past the budget.
+    kept.update(clock_indexes)
+    older = [i for i in history_indexes if i not in kept]
     # History is kept as one unbroken run back from the current turn, and gets
     # no room that was freed by cutting the current turn.
     unbroken = not shrunk
-    while unbroken and exchange_start is not None and older and older[-1] >= exchange_start:
+    while unbroken and not reserved and exchange and older and older[-1] >= exchange_start:
         unbroken = _take(older[-1])
         if unbroken:
             older.pop()

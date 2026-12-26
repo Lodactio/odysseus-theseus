@@ -4406,12 +4406,16 @@ def _overflow_replay_messages(
         window = 0
     if window <= 0:
         return None
-    from src.context_compactor import trim_for_context
+    from src.context_compactor import InstructionsDoNotFit, trim_for_context
 
-    trimmed = trim_for_context(
-        list(messages),
-        max(1, int(window * _OVERFLOW_REPLAY_CONTEXT_FRACTION)),
-    )
+    try:
+        trimmed = trim_for_context(
+            list(messages),
+            max(1, int(window * _OVERFLOW_REPLAY_CONTEXT_FRACTION)),
+            hard_limit=window,
+        )
+    except InstructionsDoNotFit:
+        return None
     if len(trimmed) == len(messages) and trimmed == list(messages):
         return None
     return trimmed
@@ -24029,6 +24033,8 @@ async def stream_agent_loop(
             # protection metadata is only needed during trimming.
             return [{k: v for k, v in message.items() if k != "_protected"} for message in items]
 
+        from src.context_compactor import InstructionsDoNotFit
+
         try:
             from src.context_compactor import trim_for_context
             from src.context_budget import (
@@ -24108,6 +24114,9 @@ async def stream_agent_loop(
                 route_messages,
                 trim_window,
                 reserve_tokens=reserve_tokens,
+                # trim_window is a budget; instructions may run past it as
+                # far as the model's window.
+                hard_limit=max(0, candidate_context),
             )
             # Final provider-boundary invariant: context trimming is allowed
             # to discard optional history and injected evidence, never the
@@ -24169,6 +24178,8 @@ async def stream_agent_loop(
                     reserve_tokens,
                 )
             return _without_protection(trimmed_messages)
+        except InstructionsDoNotFit:
+            raise
         except Exception as e:
             logger.warning(
                 "[agent] Soft context trim skipped for route model=%s: %s",
