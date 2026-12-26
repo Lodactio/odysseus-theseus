@@ -10,7 +10,7 @@ import re
 from contextlib import aclosing, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
-from functools import lru_cache, wraps
+from functools import wraps
 from inspect import signature
 from types import MappingProxyType
 from typing import Iterable, Mapping
@@ -693,7 +693,6 @@ def _names_media_file(text: str) -> bool:
     return False
 
 
-@lru_cache(maxsize=65536)
 def _damerau_distance(left: str, right: str) -> int:
     """Small unrestricted-enough edit metric for human trigger-word typos."""
     rows = [[0] * (len(right) + 1) for _ in range(len(left) + 1)]
@@ -706,6 +705,36 @@ def _damerau_distance(left: str, right: str) -> int:
             if i > 1 and j > 1 and left[i-1] == right[j-2] and left[i-2] == right[j-1]:
                 rows[i][j] = min(rows[i][j], rows[i-2][j-2] + 1)
     return rows[-1][-1]
+
+
+# Distances worked out during one classification. A long message repeats its
+# words, and nothing the person typed is kept once the classification returns.
+_TYPO_DISTANCES: ContextVar[dict[tuple[str, str], int] | None] = ContextVar("typo_distances", default=None)
+
+
+def _remembering_typo_distances(func):
+    @wraps(func)
+    def wrapper(*args, **kwargs):
+        if _TYPO_DISTANCES.get() is not None:
+            return func(*args, **kwargs)
+        reset = _TYPO_DISTANCES.set({})
+        try:
+            return func(*args, **kwargs)
+        finally:
+            _TYPO_DISTANCES.reset(reset)
+
+    return wrapper
+
+
+def _typo_distance(token: str, term: str) -> int:
+    """``_damerau_distance``, once per pair within a classification."""
+    seen = _TYPO_DISTANCES.get()
+    if seen is None:
+        return _damerau_distance(token, term)
+    distance = seen.get((token, term))
+    if distance is None:
+        distance = seen[token, term] = _damerau_distance(token, term)
+    return distance
 
 
 def _has_cookbook_server_reference(text: str) -> bool:
@@ -739,7 +768,7 @@ def _fuzzy_family(text: str) -> str | None:
                 # when it cannot produce a hit.
                 if (token != term) if joined else abs(len(token) - len(term)) > limit:
                     continue
-                distance = 0 if joined else _damerau_distance(token, term)
+                distance = 0 if joined else _typo_distance(token, term)
                 if (distance == 0 and joined) or 0 < distance <= limit:
                     hits.append((distance, family))
     if not hits:
@@ -4895,6 +4924,7 @@ def corrected_browser_target(message: str, history: Iterable = ()) -> dict | Non
     return None
 
 
+@_remembering_typo_distances
 def requested_capabilities(message: str, history: Iterable = (), *, active_document=False, workspace=False, image_attachment=False) -> frozenset[str]:
     """Classify once; inherit a prior capability only for a referential follow-up."""
     message = _routing_email_scope(editor_request_instructions(content_text(message)))

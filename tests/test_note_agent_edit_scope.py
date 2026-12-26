@@ -1237,4 +1237,4 @@ async def test_a_long_message_is_classified_off_the_event_loop(monkeypatch, db):
     _, seen = await _note_chat_turn(monkeypatch, db, "List my research reports.\n" * 200)
     assert seen.get("authority") is not None
     assert set(ran_on) == {"requested_capabilities", "request_authority_for_http"}
-    assert threading.current_thread() not in ran_on.values()
+    assert all(thread.name.startswith("request-reading") for thread in ran_on.values())

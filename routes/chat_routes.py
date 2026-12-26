@@ -16,6 +16,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import ValidationError
 
 from core.models import ChatMessage
+from src.request_reading import read_request
 from src.request_models import ChatRequest
 from src.llm_core import (
     _normalize_http_status,
@@ -3420,7 +3421,7 @@ def setup_chat_routes(
         _corrected_browser_target = corrected_browser_target(message, _turn_history)
         # Classification time grows with the message, so it runs off the event
         # loop; other requests keep being served while it works.
-        _turn_capabilities = await asyncio.to_thread(
+        _turn_capabilities = await read_request(
             requested_capabilities,
             message, list(_turn_history),
             active_document=bool(active_doc), workspace=bool(workspace),
@@ -3774,7 +3775,7 @@ def setup_chat_routes(
         except Exception:
             _spec_surface = False
         try:
-            _request_authority = await asyncio.to_thread(
+            _request_authority = await read_request(
                 request_authority_for_http,
                 request, message, owner=_user, session_id=session, workspace=workspace,
                 history=list(_turn_history), policy=tool_policy,

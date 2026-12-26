@@ -4430,3 +4430,24 @@ def test_typo_lookup_compares_only_words_of_a_similar_length(monkeypatch):
     monkeypatch.setattr(contract, "_damerau_distance", recorded)
     assert contract._fuzzy_family("x" * 5000 + " the calender") == "calendar"
     assert compared and all(abs(len(left) - len(right)) <= 2 for left, right in compared)
+
+
+def test_typo_distances_are_kept_only_while_one_request_is_classified(monkeypatch):
+    """A repeated word is compared once, and nothing typed outlives the call."""
+    import src.turn_contract as contract
+
+    compared = []
+    real = contract._damerau_distance
+
+    def recorded(left, right):
+        compared.append((left, right))
+        return real(left, right)
+
+    monkeypatch.setattr(contract, "_damerau_distance", recorded)
+    message = "\n".join(["the calender is wrong"] * 20)
+    contract.requested_capabilities(message)
+    first = compared.count(("calender", "calendar"))
+    assert contract._TYPO_DISTANCES.get() is None
+    contract.requested_capabilities(message)
+    assert first == 1
+    assert compared.count(("calender", "calendar")) == 2
