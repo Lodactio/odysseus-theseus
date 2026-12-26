@@ -159,7 +159,8 @@ def test_request_scoped_unattended_tools_do_not_authorize_personal_actions():
         unattended_tools=frozenset({"host_shell", "read_file", "edit_file"}),
     )
 
-    assert context.decision_for("host_shell", '{"command":"pwd"}').allowed is True
+    # A command outside the sandbox asks even here (src/privileged_execution.py).
+    assert context.decision_for("host_shell", '{"command":"pwd"}').allowed is False
     assert context.decision_for("read_file", '{"path":"app.py"}').allowed is True
     assert context.decision_for("edit_file", '{"path":"app.py"}').allowed is True
     assert context.decision_for("manage_memory", '{"action":"add"}').allowed is False

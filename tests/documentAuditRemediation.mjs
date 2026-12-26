@@ -749,10 +749,12 @@ test('compare: rapid A -> B -> A switch invalidates stale request, while normal 
   });
   releaseFirst();
   await page.waitForTimeout(50);
-  assert.equal(await page.evaluate(async () => (await import('/static/js/document/ui/diffViewer.js'))._diffModeActive), false);
+  // waitForFunction does not wait for an async function, so the module is loaded first.
+  await page.evaluate(async () => { window.diffViewer = await import('/static/js/document/ui/diffViewer.js'); });
+  assert.equal(await page.evaluate(() => diffViewer._diffModeActive), false);
 
   await page.locator('#doc-diff-toggle-btn').click();
-  await page.waitForFunction(async () => (await import('/static/js/document/ui/diffViewer.js'))._diffModeActive === true);
+  await page.waitForFunction(() => diffViewer._diffModeActive === true);
   const diffInfo = await page.evaluate(() => {
     const toolbar = document.getElementById('doc-diff-toolbar');
     return {
@@ -765,7 +767,7 @@ test('compare: rapid A -> B -> A switch invalidates stale request, while normal 
   assert.equal(diffInfo.codeText.includes('A new'), true);
 
   await page.locator('#doc-diff-accept-all-btn').click();
-  await page.waitForFunction(async () => (await import('/static/js/document/ui/diffViewer.js'))._diffModeActive === false);
+  await page.waitForFunction(() => diffViewer._diffModeActive === false);
   assert.equal(await page.evaluate(() => state.docs.get('a').content), 'A new');
   assert.equal(requests.filter(r => r.method === 'PUT' && r.path === '/api/document/b').length, 0);
 });
