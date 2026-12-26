@@ -16,6 +16,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import ValidationError
 
 from core.models import ChatMessage
+from src.request_reading import read_request
 from src.request_models import ChatRequest
 from src.llm_core import (
     _normalize_http_status,
@@ -71,6 +72,8 @@ from core.log_safety import redact_url
 from routes.research_routes import _resolve_research_endpoint
 from routes.model_routes import _visible_models
 from routes.chat_helpers import (
+    count_received_memories,
+    report_received_context,
     resolve_session_auth,
     build_chat_context,
     save_assistant_response,
@@ -126,6 +129,12 @@ def _append_internal_chat_context(ctx, message):
     routed = getattr(ctx, "route_messages", None)
     if routed is not None and routed is not ctx.messages:
         routed.append(tagged)
+
+
+def _received_context_metadata(ctx) -> dict:
+    """What a saved partial reply may say it used."""
+    listed = {"memories_used": ctx.used_memories, "rag_sources": ctx.rag_sources}
+    return {key: value for key, value in listed.items() if value}
 
 
 # Track active streams for partial-save safety net
@@ -1313,6 +1322,7 @@ def _annotate_chat_cost(metrics: Optional[dict], sess) -> None:
             getattr(sess, "endpoint_url", None),
             cache_read_tokens=metrics.get("cache_read_tokens"),
             cache_write_tokens=metrics.get("cache_write_tokens"),
+            usage_buckets=metrics.get("usage_buckets"),
         )
     except Exception:
         est = None
@@ -2488,6 +2498,7 @@ def setup_chat_routes(
             reasoning_effort=reasoning_effort,
             **({"context_run": context_run} if context_run is not None else {}),
         )
+        await count_received_memories(ctx, chat_processor)
         actual_index = _candidate_index(foreground_candidates, actual_candidate)
         apply_compaction_state(
             sess,
@@ -3415,8 +3426,11 @@ def setup_chat_routes(
         _turn_history = getattr(sess, "history", []) or []
         from src.turn_contract import corrected_browser_target
         _corrected_browser_target = corrected_browser_target(message, _turn_history)
-        _turn_capabilities = requested_capabilities(
-            message, _turn_history,
+        # Classification time grows with the message, so it runs off the event
+        # loop; other requests keep being served while it works.
+        _turn_capabilities = await read_request(
+            requested_capabilities,
+            message, list(_turn_history),
             active_document=bool(active_doc), workspace=bool(workspace),
             image_attachment=any(str(a.get('mime') or '').startswith('image/') for a in (ctx.preprocessed.attachment_meta or [])),
         ) if _use_turn_contract else frozenset()
@@ -3768,9 +3782,10 @@ def setup_chat_routes(
         except Exception:
             _spec_surface = False
         try:
-            _request_authority = request_authority_for_http(
+            _request_authority = await read_request(
+                request_authority_for_http,
                 request, message, owner=_user, session_id=session, workspace=workspace,
-                history=_turn_history, policy=tool_policy,
+                history=list(_turn_history), policy=tool_policy,
                 client_runtime_context=client_runtime_context,
                 active_document=bool(active_doc),
                 image_attachment=any(str(a.get('mime') or '').startswith('image/')
@@ -4126,15 +4141,8 @@ def setup_chat_routes(
                     f'data: {json.dumps({"type": "doc_update", **_opened})}\n\n'
                 )
 
-            if ctx.rag_sources:
-                yield f"data: {json.dumps({'type': 'rag_sources', 'data': ctx.rag_sources})}\n\n"
-
             if web_sources:
                 yield f"data: {json.dumps({'type': 'web_sources', 'data': web_sources})}\n\n"
-
-            # Emit which memories were injected into context (captured before stream)
-            if ctx.used_memories:
-                yield f"data: {json.dumps({'type': 'memories_used', 'data': ctx.used_memories})}\n\n"
 
             # Run research as a background task (survives page refresh)
             if effective_do_research:
@@ -4672,6 +4680,8 @@ def setup_chat_routes(
                                     _terminal_content,
                                     _terminal_metrics,
                                     character_name=ctx.preset.character_name,
+                                    rag_sources=ctx.rag_sources,
+                                    used_memories=ctx.used_memories,
                                     incognito=incognito,
                                 )
                                 accumulate_token_usage(session, _terminal_metrics)
@@ -4792,6 +4802,7 @@ def setup_chat_routes(
                                 "requested_endpoint_label": _requested_route.get("endpoint_label"),
                             },
                         )
+                        _stopped_md.update(_received_context_metadata(ctx))
                         sess.add_message(ChatMessage("assistant", _stopped_content, metadata=_stopped_md))
                         session_manager.save_sessions()
                     raise
@@ -5255,6 +5266,9 @@ def setup_chat_routes(
                             terminal_content,
                             terminal_metadata,
                             character_name=ctx.preset.character_name,
+                            web_sources=web_sources,
+                            rag_sources=ctx.rag_sources,
+                            used_memories=ctx.used_memories,
                             incognito=incognito,
                         )
                         _terminal_saved = True
@@ -5295,6 +5309,7 @@ def setup_chat_routes(
                                     ],
                                 },
                             )
+                            _stopped_md2.update(_received_context_metadata(ctx))
                             sess.add_message(ChatMessage("assistant", _stopped_content2, metadata=_stopped_md2))
                             session_manager.save_sessions()
                     except Exception:
@@ -5310,7 +5325,9 @@ def setup_chat_routes(
             # call of this turn sees the chat's note scope.
             scope_token = bind_note_edit_scope(note_edit_scope)
             try:
-                async for chunk in stream_with_save():
+                async for chunk in report_received_context(
+                    ctx, chat_processor, stream_with_save()
+                ):
                     if _shutdown.is_shutting_down():
                         break
                     yield chunk

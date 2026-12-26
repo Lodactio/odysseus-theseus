@@ -6,6 +6,7 @@ path	disposition	reason
 .agents/skills/feature-planning/SKILL.md	inventoried_document	Has a row in documents.tsv
 .agents/skills/feature-slice-implementation/SKILL.md	inventoried_document	Has a row in documents.tsv
 .agents/skills/magic-begone/SKILL.md	inventoried_document	Has a row in documents.tsv
+.agents/skills/project-coordination/SKILL.md	inventoried_document	Has a row in documents.tsv
 .agents/skills/prompt-engineering/SKILL.md	inventoried_document	Has a row in documents.tsv
 .agents/skills/publication-readiness/SKILL.md	inventoried_document	Has a row in documents.tsv
 .dockerignore	excluded_config	Repository or runtime configuration
@@ -292,8 +293,10 @@ docs/theseus/research/2026-12-20-agent-prompts.md	inventoried_document	Has a row
 docs/theseus/research/2026-12-21-upstream-harness-v2.md	inventoried_document	Has a row in documents.tsv
 docs/theseus/research/2026-12-26-code-graphs.md	inventoried_document	Has a row in documents.tsv
 docs/theseus/research/2026-12-26-graph-backed-context-and-handoffs.md	inventoried_document	Has a row in documents.tsv
+docs/theseus/research/2026-12-26-self-hosted-ai-interfaces.md	inventoried_document	Has a row in documents.tsv
 docs/theseus/research/README.md	inventoried_document	Has a row in documents.tsv
 docs/theseus/rules/INDEX.md	generated_document	Inventoried document that is generated from source
+docs/theseus/rules/durable-work.md	inventoried_document	Has a row in documents.tsv
 docs/theseus/rules/engineering-guards.md	inventoried_document	Has a row in documents.tsv
 docs/theseus/rules/rule-docs.md	inventoried_document	Has a row in documents.tsv
 docs/theseus/rules/ui-design-language.md	inventoried_document	Has a row in documents.tsv

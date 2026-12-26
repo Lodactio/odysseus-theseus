@@ -17,6 +17,7 @@ from pydantic import BaseModel, Field
 
 from services.memory.skill_format import DEFAULT_SKILL_CONFIDENCE, slugify
 from services.memory.skills import SkillsManager
+from src.request_reading import read_request
 from src.auth_helpers import get_current_user
 from src.provider_wait import provider_wait
 from services.skills import evaluation as _evaluation
@@ -612,7 +613,7 @@ def setup_skills_routes(skills_manager: SkillsManager) -> APIRouter:
         body = await request.json()
         task = (body.get("task") or "").strip()
         from src.agent_runtime.authority import RequestAuthority, request_authority_for_http
-        request_authority = (request_authority_for_http(request, task, owner=user)
+        request_authority = (await read_request(request_authority_for_http, request, task, owner=user)
                              if task else RequestAuthority.admitted_empty(owner=user))
 
         skills = skills_manager.load(owner=user)
