@@ -51,3 +51,15 @@ def test_reading_a_long_message_stays_proportional_to_its_length(line):
         return time.process_time() - started
 
     assert cost(400_000) < cost(50_000) * 32 + 0.1
+
+
+@pytest.mark.parametrize("between", [
+    "search the web for the fix for this error",
+    "search the web for the fix for this error\nand tell me what you find",
+    "\nsearch the web for the fix for this error\n",
+])
+def test_a_sentence_between_two_pastes_is_still_read(between):
+    block = "".join(f"    value_{i} = load({i})\n" for i in range(8))
+    message = block + between + "\n" + block
+    assert between.strip() in without_pasted_blocks(message)
+    assert "search_browser" in requested_capabilities(message)

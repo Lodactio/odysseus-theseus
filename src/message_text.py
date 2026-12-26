@@ -123,8 +123,8 @@ def without_pasted_blocks(text: str) -> str:
         if not pasted[start]:
             start += 1
             continue
-        # Extend while code-like lines keep coming; a gap of up to two other
-        # lines (a blank, a docstring line) does not end the run.
+        # Extend while code-like lines keep coming; up to two other lines in a
+        # row do not end the run, and blank lines do not count.
         end, gap, hits = start, 0, 0
         for index in range(start, len(lines)):
             if pasted[index]:
@@ -135,7 +135,12 @@ def without_pasted_blocks(text: str) -> str:
                     break
         length = sum(1 for line in lines[start:end + 1] if line.strip())
         if length >= _PASTED_RUN_LINES and hits * 5 >= length * 3:
-            drop.update(range(start, end + 1))
+            # A plain line inside the run may be the person speaking between
+            # two pastes, so only the code-like lines and the blanks go.
+            drop.update(
+                index for index in range(start, end + 1)
+                if pasted[index] or not lines[index].strip()
+            )
         start = end + 1
     if not drop:
         return text
