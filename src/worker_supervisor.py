@@ -257,6 +257,11 @@ def _ended_early(work: Work, code: ErrorCode, message: str, detail: str) -> Exec
     return ExecutionError(code, message, area=_AREA, detail=detail)
 
 
+def _no_start_error() -> ExecutionError:
+    return ExecutionError(ErrorCode.UNAVAILABLE, "The process for this work could not start.",
+                          area=_AREA, detail=START_FAILED)
+
+
 def _internal_error(work: Work) -> ExecutionError:
     return _ended_early(work, ErrorCode.UNAVAILABLE, "This failed because of an error in Theseus.", INTERNAL_ERROR)
 
@@ -570,8 +575,7 @@ class Supervisor:
                     self._changed.notify_all()
                 else:
                     self._queue.remove(work)
-                    refused = ExecutionError(ErrorCode.UNAVAILABLE, "The process for this work could not start.",
-                                             area=_AREA, detail=START_FAILED)
+                    refused = _no_start_error()
         if refused is not None:
             self._finish(work, error=refused)
 
@@ -698,15 +702,26 @@ class Supervisor:
                 self._end(running, STOPPED if self._closing else IDLE)
         except Exception:
             logger.exception("A worker slot failed")
+            try:
+                if running is not None:
+                    self._end(running, INTERNAL_ERROR)
+            except Exception:
+                logger.exception("A worker could not be ended")
         finally:
             # A thread that is counted but gone would block all later work.
+            stranded: list[Work] = []
             with self._changed:
                 self._slots.discard(threading.current_thread())
                 self._busy_slots.discard(threading.current_thread())
-                if work is not None and not self._closing:
+                if self._queue and not self._closing:
                     self._add_slots()
+                    if not self._slots:
+                        stranded = list(self._queue)
+                        self._queue.clear()
             if work is not None:
                 self._finish(work, error=_internal_error(work))
+            for waiting in stranded:
+                self._finish(waiting, error=_no_start_error())
 
     def _do(self, work: Work, running: Optional[_Worker]) -> Optional[_Worker]:
         """Run ``work``. Returns the worker if it can be used again."""
@@ -770,8 +785,7 @@ class Supervisor:
             running = starting.result()
         except (OSError, RuntimeError) as exc:
             logger.error("A %s worker could not start: %s", self.kind.name, exc)
-            raise ExecutionError(ErrorCode.UNAVAILABLE, "The process for this work could not start.",
-                                 area=_AREA, detail=START_FAILED) from exc
+            raise _no_start_error() from exc
         with self._changed:
             self._workers[running.id] = running
             self._started_workers += 1

@@ -364,14 +364,38 @@ def test_a_thread_that_cannot_start_fails_one_piece_of_work(workers, monkeypatch
     assert len(processes) == count + 1
 
 
-def test_a_slot_that_fails_does_not_block_later_work(workers, monkeypatch):
+def test_a_slot_that_fails_ends_its_worker_and_does_not_block_later_work(workers, monkeypatch):
     def broken(*_):
         raise RuntimeError("a mistake in this file")
 
+    pid = do(workers, "echo").values["pid"]
     with monkeypatch.context() as patch:
         patch.setattr(workers, "_do", broken)
         assert error_of(start(workers, "echo")).detail == "internal_error"
+    assert gone(pid)
     assert do(workers, "echo", {"n": 1}).values["params"] == {"n": 1}
+    assert len(workers.snapshot()["workers"]) == 1
+
+
+def test_waiting_work_fails_when_no_slot_is_left_to_do_it(workers, monkeypatch):
+    begin, failing = threading.Thread.start, threading.Event()
+
+    def broken(*_):
+        failing.wait(LIMIT)
+        raise RuntimeError("a mistake in this file")
+
+    def start_thread(thread):
+        if failing.is_set() and "worker-slot" in thread.name:
+            raise RuntimeError("can't start new thread")
+        begin(thread)
+
+    monkeypatch.setattr(workers, "_do", broken)
+    monkeypatch.setattr(threading.Thread, "start", start_thread)
+    first, waiting = start(workers, "echo"), start(workers, "echo")
+    failing.set()
+    assert error_of(first).detail == "internal_error"
+    assert error_of(waiting).detail == "start_failed"
+    assert workers.snapshot()["accepted"] == 0
 
 
 def test_a_stop_lets_a_second_change_finish_too(tmp_path):
@@ -578,6 +602,18 @@ def test_results_nobody_reads_hold_back_the_next_work(workers, settings):
         work.future.result(LIMIT)
         work.close()
     assert workers.snapshot()["accepted"] == 0
+
+
+def test_raising_the_disk_limit_starts_work_that_waits_for_it(workers, settings):
+    settings["compute_queue_max_mb"] = settings["compute_output_max_mb"] = 1
+    first, second = (start(workers, "copy", {"times": 3}, {"input": b"x" * 300_000}) for _ in range(2))
+    first.future.result(LIMIT)
+    with pytest.raises(TimeoutError):
+        second.future.result(0.5)
+    settings["compute_queue_max_mb"] = 2
+    second.future.result(LIMIT)
+    for work in (first, second):
+        work.close()
 
 
 def test_closing_work_at_any_moment_frees_its_place(workers, tmp_path):
