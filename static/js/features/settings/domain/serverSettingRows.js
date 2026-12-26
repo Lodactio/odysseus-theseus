@@ -338,7 +338,7 @@ export const SERVER_SETTING_GROUPS = Object.freeze({
     field({
       key: 'compute_queue_max_mb', label: 'Size of waiting work', unit: 'megabytes',
       min: 0, max: 1048576, default: 1024, zeroMeans: 'No limit',
-      help: 'Most disk space the files of all accepted work may take together, before results. More is refused at once, before it is uploaded.',
+      help: 'Most disk space all accepted work may reserve together, counting results until they are sent. Anything more is refused before its content is read.',
     }),
     field({
       key: 'compute_input_max_mb', label: 'Largest single upload', unit: 'megabytes',
