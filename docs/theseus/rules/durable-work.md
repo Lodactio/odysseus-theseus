@@ -151,9 +151,23 @@ deleted comment may already have been copied.
 
 - No credentials, tokens, private addresses, personal data, or logs that have
   not been read and redacted.
-- No details of how to exploit an unfixed weakness. [SECURITY.md](../../../SECURITY.md)
-  applies to agents too: a maintainer records it in a draft security advisory,
-  and other work links only to that. If no private route is available to you,
-  tell the owner directly and publish nothing.
+- No details of how to exploit an unfixed vulnerability, except the kind that
+  the next section makes public.
 - No text copied from the owner's private conversations beyond the decision
   itself.
+
+### Security work: public or private
+
+The owner decided on 2026-12-26 how to divide it:
+
+- **Public,** in ordinary issues and pull requests: a gap where an agent can do
+  more than Theseus' own rules allow, such as acting without an approval that
+  the rules require.
+- **Private,** as [SECURITY.md](../../../SECURITY.md) says: every other
+  vulnerability, such as one that lets an outsider in, or one user reach
+  another user's data. Report it in a private security advisory. If a new one
+  cannot be opened, because GitHub limits how many a day, add it to an existing
+  advisory. Public work says only that a private report exists.
+
+When you cannot tell which it is, treat it as private and ask the owner. If you
+cannot reach the private route, tell the owner directly and publish nothing.
