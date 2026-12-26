@@ -590,6 +590,31 @@ class TestTrimOrder:
         assert trimmed[1] == document
 
 
+    @pytest.mark.parametrize("count, window", [(8, 4000), (40, 4000), (40, 16000), (120, 16000)])
+    def test_a_large_tool_batch_keeps_its_newest_results(self, count, window):
+        calls = [
+            {"id": f"c{i}", "type": "function", "function": {"name": "read", "arguments": "{}"}}
+            for i in range(count)
+        ]
+        results = [
+            {"role": "tool", "tool_call_id": f"c{i}", "content": f"result-{i} " + "r " * 2000}
+            for i in range(count)
+        ]
+        messages = [
+            {"role": "system", "content": "Base."},
+            {"role": "user", "content": "read them all"},
+            {"role": "assistant", "content": None, "tool_calls": calls},
+        ] + results
+
+        trimmed = trim_for_context(messages, context_length=window, reserve_tokens=window // 4)
+
+        kept = [m for m in trimmed if m["role"] == "tool"]
+        assert [m["tool_call_id"] for m in kept] == [f"c{i}" for i in range(count)]
+        assert f"result-{count - 1} " in kept[-1]["content"]
+        assert trimmed[1] == messages[1]
+        assert estimate_tokens(trimmed) <= window - window // 4
+
+
 @pytest.mark.asyncio
 async def test_compaction_keeps_context_blocks_out_of_the_summary(monkeypatch):
     memory = untrusted_context_message("saved memory: retrieved context", "MEMORY-MARKER")

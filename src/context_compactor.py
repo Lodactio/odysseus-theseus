@@ -27,6 +27,10 @@ logger = logging.getLogger(__name__)
 _DEFAULT_MAX_IMAGES = 8
 _DEFAULT_KEEP_IMAGE_TURNS = 2
 _MIN_TRUNCATION_TOKEN_BUDGET = 32
+# The least a shortened message of the current turn can usefully hold, its
+# truncation notice included.
+_MIN_TURN_MESSAGE_TOKENS = 128
+_OMITTED_TOOL_RESULT = "[Tool result left out to fit the context window]"
 _TRUNCATED_SYSTEM_NOTICE = "\n[System prompt truncated for context limits]"
 # Conversation compaction (summary) call. Its timeout is a background-class
 # LLM call (background_llm_timeout_seconds); 30 s is only the floor.
@@ -564,6 +568,42 @@ def _truncate_instruction(message: Dict, token_cap: int) -> Dict:
     return {**message, "content": text[:low] + _TRUNCATED_SYSTEM_NOTICE}
 
 
+def _share_cap(sizes: List[int], budget: int) -> int:
+    """The most one message may take so that all fit ``budget``, when small
+    ones stay whole and large ones share what is left."""
+    remaining = budget
+    ordered = sorted(sizes)
+    for position, size in enumerate(ordered):
+        share = remaining // (len(ordered) - position)
+        if size > share:
+            return share
+        remaining -= size
+    return ordered[-1] if ordered else budget
+
+
+def _shrink_turn(turn: List[Dict], budget: int) -> List[Dict]:
+    """Make the current turn fit ``budget``.
+
+    Large messages are cut to a shared size. When a tool batch has too many
+    results for each to keep a useful part, the oldest become a one-line note.
+    """
+    turn = list(turn)
+    sizes = [estimate_tokens([message]) for message in turn]
+    results = [i for i, message in enumerate(turn) if message.get("role") == "tool"]
+    cap = _share_cap(sizes, budget)
+    for index in results[:-1]:
+        if cap >= _MIN_TURN_MESSAGE_TOKENS:
+            break
+        turn[index] = {**turn[index], "content": _OMITTED_TOOL_RESULT}
+        sizes[index] = estimate_tokens([turn[index]])
+        cap = _share_cap(sizes, budget)
+    cap = max(cap, _MIN_TURN_MESSAGE_TOKENS)
+    return [
+        _truncate_message_to_token_budget(message, cap - 4) if size > cap else message
+        for message, size in zip(turn, sizes)
+    ]
+
+
 def _fit_instructions(messages: List[Dict], is_essential: List[bool], budget: int) -> List[Dict]:
     """Make the system messages fit ``budget``.
 
@@ -579,14 +619,7 @@ def _fit_instructions(messages: List[Dict], is_essential: List[bool], budget: in
         total = sum(size for _, _, size in kept)
         if total <= budget:
             return [message for message, _, _ in kept]
-        remaining, cap = budget, 0
-        ordered = sorted(size for _, _, size in kept)
-        for position, size in enumerate(ordered):
-            share = remaining // (len(ordered) - position)
-            if size > share:
-                cap = share
-                break
-            remaining -= size
+        cap = _share_cap([size for _, _, size in kept], budget)
         optional = [i for i, (_, essential, size) in enumerate(kept) if not essential and size > cap]
         if not optional:
             break
@@ -680,11 +713,7 @@ def trim_for_context(messages: List[Dict], context_length: int, reserve_tokens: 
     if shrunk:
         # Native tool responses can be huge (web search/fetch), and a truncated
         # source block is better than a prompt with no active user request.
-        per_tail_msg = max(64, tail_budget // len(current_tail))
-        current_tail = [
-            _truncate_message_to_token_budget(msg, per_tail_msg)
-            for msg in current_tail
-        ]
+        current_tail = _shrink_turn(current_tail, tail_budget)
         # Last ditch: keep only the latest user message. Losing source output is
         # bad; losing the user request is worse and caused visibly crossed
         # answers.
@@ -910,7 +939,10 @@ async def maybe_compact(
     )
 
     compaction_count = _prior_compaction_count(prior_summaries)
-    covers_through_id = _last_stored_message_id(older)
+    # A request kept word for word stays after the stored summary too, so a
+    # reload still finds it there.
+    covered = older[:older.index(kept_request[0])] if kept_request else older
+    covers_through_id = _last_stored_message_id(covered)
 
     # Use utility model if configured, otherwise fall back to session model
     util_url, util_model, util_headers = resolve_endpoint(
