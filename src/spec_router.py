@@ -100,6 +100,8 @@ def prior_tool_names(messages: Optional[Iterable[Dict[str, Any]]]) -> Set[str]:
 def _conversation(messages: Optional[Iterable[Dict[str, Any]]], limit: int = _CONVERSATION_TURN_LIMIT) -> List[Dict[str, str]]:
     out: List[Dict[str, str]] = []
     for m in list(messages or []):
+        if isinstance(m, dict) and (m.get("metadata") or {}).get("trusted") is False:
+            continue
         if isinstance(m, dict) and m.get("role") in ("user", "assistant") and isinstance(m.get("content"), str) and m["content"].strip():
             out.append({"role": m["role"], "content": m["content"][:600]})
     # the last user message is passed separately as user_message

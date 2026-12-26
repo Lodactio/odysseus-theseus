@@ -4876,6 +4876,9 @@ def corrected_browser_target(message: str, history: Iterable = ()) -> dict | Non
         role = row.get('role') if isinstance(row, dict) else getattr(row, 'role', '')
         if role != 'user':
             continue
+        # Added context is not something the user asked for.
+        if isinstance(row, dict) and (row.get('metadata') or {}).get('trusted') is False:
+            continue
         content = request_text(row)
         turns += 1
         if turns > 4:

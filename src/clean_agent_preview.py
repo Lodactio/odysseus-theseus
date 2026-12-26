@@ -56,6 +56,7 @@ from src.turn_contract import (
     _bound_editor_requests_web_verification, scheduled_automation_request, creation_container_tool,
 )
 from src.message_text import content_text
+from src.context_share import scaled_chars
 from src.prompt_security import untrusted_context_message
 from src.provider_wait import provider_wait
 from src.model_profiles import (
@@ -4304,16 +4305,38 @@ def recent_source_reference_context(group):
     )
 
 
-def conversation(history_session, messages, *, owner=None, diagnostics=None):
+# Material gathered for the current turn (routes/chat_helpers.py and
+# src/chat_processor.py). It is in the prepared messages only, never in saved
+# history, so conversation() has to carry it across.
+_MEMORY_SOURCES = frozenset({'saved memory: pinned context', 'saved memory: retrieved context'})
+_ATTACHED_SOURCES = frozenset({
+    'retrieved documents', 'web search results', 'prefetched search context',
+    'web page fetch failure', 'youtube transcript', 'Selected notes and todos',
+})
+_WEB_PAGE_SOURCE_PREFIX = 'web page: '
+
+
+def _turn_context(messages):
+    """Return copies of this turn's (memory, attached material) blocks."""
+    memory, attached = [], []
+    for message in messages:
+        metadata = message.get('metadata') or {}
+        if message.get('role') != 'user' or metadata.get('trusted') is not False:
+            continue
+        source = str(metadata.get('source') or '')
+        if source in _MEMORY_SOURCES:
+            memory.append(copy.deepcopy(message))
+        elif source in _ATTACHED_SOURCES or source.startswith(_WEB_PAGE_SOURCE_PREFIX):
+            attached.append(copy.deepcopy(message))
+    return memory, attached
+
+
+def conversation(history_session, messages, *, owner=None, diagnostics=None,
+                 context_tokens=0, include_attached=True):
     """Retain complete native call/result groups from server-owned turn metadata."""
     # These are current-turn, owner-scoped memories selected upstream. Do not
     # recover them from old traces: memory may now be disabled or deleted.
-    memory_context = [copy.deepcopy(message) for message in messages
-                      if message.get('role') == 'user'
-                      and (message.get('metadata') or {}).get('source') in {
-                          'saved memory: pinned context', 'saved memory: retrieved context',
-                      }
-                      and (message.get('metadata') or {}).get('trusted') is False]
+    memory_context, attached_context = _turn_context(messages)
     groups = []
     for item in getattr(history_session, 'history', []) or []:
         role = item.get('role') if isinstance(item, dict) else getattr(item, 'role', None)
@@ -4343,7 +4366,9 @@ def conversation(history_session, messages, *, owner=None, diagnostics=None):
                     groups[-1].append({'role': 'assistant', 'content': content})
             else:
                 groups[-1].append({'role': 'assistant', 'content': content})
-    current = next((m for m in reversed(messages) if m.get('role') == 'user'), None)
+    # A context block is not the request, wherever it sits in the prompt.
+    current = next((m for m in reversed(messages) if m.get('role') == 'user'
+                    and (m.get('metadata') or {}).get('trusted') is not False), None)
     current_text = _conversation_user_text(current.get('content', '')) if current else ''
     if current and (not groups or groups[-1][0].get('content') != current_text or len(groups[-1]) > 1):
         groups.append([{'role': 'user', 'content': current.get('content', '')}])
@@ -4376,8 +4401,11 @@ def conversation(history_session, messages, *, owner=None, diagnostics=None):
             answer_text = answer_text[:_EARLIER_ANSWER_MAX_CHARS] + '\n[Earlier answer shortened for context.]'
         groups[index] = [group[0], {'role': 'assistant', 'content': answer_text}]
     # Drop whole turns only, never orphan tool results from their native calls.
-    groups = groups[-_HISTORY_MAX_TURNS:]
-    while len(groups) > 1 and len(json.dumps(groups)) > _HISTORY_MAX_JSON_CHARS:
+    # Both caps grow with the model's window from their 128k-token values.
+    max_turns = scaled_chars(context_tokens, _HISTORY_MAX_TURNS)
+    max_json_chars = scaled_chars(context_tokens, _HISTORY_MAX_JSON_CHARS)
+    groups = groups[-max_turns:]
+    while len(groups) > 1 and len(json.dumps(groups)) > max_json_chars:
         groups.pop(0)
     # Rehydrate only the most recent referenced image turn. Older images remain
     # readable attachment markers and do not repeatedly consume model context.
@@ -4391,8 +4419,15 @@ def conversation(history_session, messages, *, owner=None, diagnostics=None):
             break
     for group in groups:
         group[0].pop('_attachment_metadata', None)
-    if source_context:
-        groups[-1].insert(0, source_context)
+    # Attached material goes directly before the request it was gathered for.
+    leading = [source_context] if source_context else []
+    if include_attached:
+        leading += attached_context
+    if leading:
+        if groups:
+            groups[-1][:0] = leading
+        else:
+            groups.append(leading)
     return memory_context + [m for group in groups for m in group]
 
 
@@ -5978,12 +6013,24 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
     private_action_tools = model_choice_private_tools(owner, model, turn_contract)
     fixture_mode = (getattr(turn_contract, 'routing_experiment', '')
                     if owner == 'sft_alex_creator' else '')
+    # Resolve the effective window once, before any model request, so the
+    # turn budgets against it and metrics report exactly what it ran under.
+    # The chat route prepares it; only callers arriving without one (or with
+    # one for a different route) resolve here. Terminal metrics must never
+    # start this discovery themselves.
+    if context_resolution is None or not context_resolution.applies_to(endpoint_url, model):
+        from src.agent_runtime.context_resolution import resolve_effective_context
+        context_resolution = await resolve_effective_context(
+            endpoint_url, model, headers=headers,
+            client_runtime_context=client_runtime_context,
+        )
     history = [{'role': 'system', 'content': system}] + conversation(
         history_session, messages, owner=owner, diagnostics=conversation_diagnostics,
+        context_tokens=context_resolution.budget_limit,
     )
     if context_run is not None:
-        # Older turns go to save space. Added context goes because
-        # conversation() passes on nothing but recalled memory.
+        # Older turns go to save space. Other added context goes because
+        # conversation() passes on only memory and this turn's material.
         context_run.stage('compact_history', messages, history,
                           why=LeftOutWhy.SPACE, context_why=LeftOutWhy.NOT_CARRIED)
     from src.turn_contract import corrected_browser_target
@@ -6099,17 +6146,6 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
     static_fetch_failed_urls = set()
     entity_result_links = {}
     calendar_create_confirmation = ''
-    # Resolve the effective window once, before any model request, so the
-    # turn budgets against it and metrics report exactly what it ran under.
-    # The chat route prepares it; only callers arriving without one (or with
-    # one for a different route) resolve here. Terminal metrics must never
-    # start this discovery themselves.
-    if context_resolution is None or not context_resolution.applies_to(endpoint_url, model):
-        from src.agent_runtime.context_resolution import resolve_effective_context
-        context_resolution = await resolve_effective_context(
-            endpoint_url, model, headers=headers,
-            client_runtime_context=client_runtime_context,
-        )
     context_recovery = {'budget_limit': context_resolution.budget_limit, 'context_run': context_run}
     successful_write = False
     editor_batch_pending = False
@@ -6284,7 +6320,9 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                 try:
                     intent = await classify_email_task(
                         client, endpoint_url=endpoint_url, headers=headers, model=model,
-                        history=conversation(history_session, messages, owner=owner),
+                        # Attached text must not decide which tools are scoped.
+                        history=conversation(history_session, messages, owner=owner,
+                                             include_attached=False),
                         supplied_context={
                             'active_editor': getattr(active_document, 'current_content', None),
                             'active_email': active_email_context_message(active_email),
