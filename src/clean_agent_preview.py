@@ -20,6 +20,7 @@ from pathlib import Path
 import httpx
 import jsonschema
 
+from core.models import compaction_view, is_compaction_record
 from src.tls_overrides import llm_tls_options
 from src.context.recorder import http_hooks
 from src.context.types import LeftOutWhy
@@ -3715,7 +3716,9 @@ def _successful_email_identifiers(history):
             message.get('_agent_injected') == 'context'
             and (message.get('metadata') or {}).get('source') == 'active email reader'
         )
-        if (message.get('role') == 'system' or active_reader) and 'Message UID:' in str(message.get('content') or ''):
+        # A summary is a model's words, not evidence that an ID exists.
+        trusted_text = message.get('role') == 'system' and not is_compaction_record(message)
+        if (trusted_text or active_reader) and 'Message UID:' in str(message.get('content') or ''):
             extracted = _email_identifiers_from_text(message.get('content'))
             known['uid'].update(extracted['uid'])
             known['message_id'].update(extracted['message_id'])
@@ -4301,9 +4304,11 @@ def recent_source_reference_context(group):
                 links[url] = label
     if not links:
         return None
+    # After a compaction the request itself can be in the summary.
+    request = group[0].get('content') if group[0].get('role') == 'user' else ''
     return untrusted_context_message(
         'previous turn source references',
-        'Previous request: ' + content_text(group[0].get('content'))[:_PREVIOUS_REQUEST_MAX_CHARS]
+        'Previous request: ' + content_text(request)[:_PREVIOUS_REQUEST_MAX_CHARS]
         + '\nObserved sources (references, not page-content evidence):\n'
         + '\n'.join(list(links.values())[:12]),
     )
@@ -4342,16 +4347,24 @@ def conversation(history_session, messages, *, owner=None, diagnostics=None,
     This is the prompt the model reads. With ``typed_only`` it is instead what
     code that picks tools or targets may read: each user turn is only the text
     the user typed, and no added context is included.
+
+    A compacted chat starts at its latest summary, like every other model view
+    of it (``compaction_view``). The summary leads the prompt and is never
+    dropped by the history caps. It is written by a model, so the
+    ``typed_only`` view leaves it out.
     """
     # These are current-turn, owner-scoped memories selected upstream. Do not
     # recover them from old traces: memory may now be disabled or deleted.
     memory_context, attached_context = ([], []) if typed_only else _turn_context(messages)
     groups = []
-    for item in getattr(history_session, 'history', []) or []:
+    summary = None
+    for item in compaction_view(getattr(history_session, 'history', None)):
         role = item.get('role') if isinstance(item, dict) else getattr(item, 'role', None)
         content = item.get('content') if isinstance(item, dict) else getattr(item, 'content', '')
         metadata = item.get('metadata', {}) if isinstance(item, dict) else getattr(item, 'metadata', {})
-        if role == 'user':
+        if role == 'system' and is_compaction_record(item):
+            summary = {'role': 'system', 'content': content, 'metadata': dict(metadata)}
+        elif role == 'user':
             if typed_only:
                 flags = message_metadata(item)
                 if flags.get('trusted') is False or flags.get('tool_gate_untrusted'):
@@ -4362,7 +4375,10 @@ def conversation(history_session, messages, *, owner=None, diagnostics=None,
             # is the durable source and is owner-checked below after whole-turn
             # trimming has selected the retained conversation window.
             groups.append([{'role': 'user', 'content': _conversation_user_text(content), '_attachment_metadata': metadata or {}}])
-        elif role == 'assistant' and groups:
+        elif role == 'assistant' and (groups or summary):
+            if not groups:
+                # The summary covers the request, but not this answer to it.
+                groups.append([])
             from src.background_tool_jobs import background_result_context
             groups[-1].extend(background_result_context(metadata))
             saved = (metadata or {}).get('clean_v3_turn')
@@ -4381,6 +4397,7 @@ def conversation(history_session, messages, *, owner=None, diagnostics=None,
                     groups[-1].append({'role': 'assistant', 'content': content})
             else:
                 groups[-1].append({'role': 'assistant', 'content': content})
+    groups = [group for group in groups if group]
     # A context block is not the request, wherever it sits in the prompt.
     current = next((m for m in reversed(messages) if m.get('role') == 'user'
                     and (m.get('metadata') or {}).get('trusted') is not False), None)
@@ -4418,7 +4435,8 @@ def conversation(history_session, messages, *, owner=None, diagnostics=None,
         answer_text = str(answer)
         if len(answer_text) > _EARLIER_ANSWER_MAX_CHARS:
             answer_text = answer_text[:_EARLIER_ANSWER_MAX_CHARS] + '\n[Earlier answer shortened for context.]'
-        groups[index] = [group[0], {'role': 'assistant', 'content': answer_text}]
+        request = [message for message in group[:1] if message.get('role') == 'user']
+        groups[index] = [*request, {'role': 'assistant', 'content': answer_text}]
     # Drop whole turns only, never orphan tool results from their native calls.
     # Both caps grow with the model's window from their 128k-token values.
     max_turns = scaled_chars(context_tokens, _HISTORY_MAX_TURNS)
@@ -4445,7 +4463,8 @@ def conversation(history_session, messages, *, owner=None, diagnostics=None,
             groups[-1][:0] = leading
         else:
             groups.append(leading)
-    return memory_context + [m for group in groups for m in group]
+    leading = [summary] if summary and not typed_only else []
+    return leading + memory_context + [m for group in groups for m in group]
 
 
 def _first_text(content):
@@ -5133,7 +5152,7 @@ def unbound_lookup_reference(user_text, history, *, supplied_context=False):
     if supplied_context:
         return False
     if sum(m.get('role') == 'user' for m in history) > 1 or any(
-        m.get('role') in {'assistant', 'tool'} for m in history
+        m.get('role') in {'assistant', 'tool'} or is_compaction_record(m) for m in history
     ):
         return False
     return bool(re.fullmatch(
@@ -5768,6 +5787,12 @@ def provider_wire_messages(messages):
             and not item.get('content')
             and not item.get('tool_calls')
         ):
+            continue
+        # Many chat templates accept one system message only, so a conversation
+        # summary joins the instructions here, as in src/llm_core.py. Until now
+        # it is its own message, because trimming may cut it but not them.
+        if item.get('role') == 'system' and len(cleaned) == 1 and cleaned[0].get('role') == 'system':
+            cleaned[0]['content'] = f"{cleaned[0].get('content') or ''}\n\n{item.get('content') or ''}"
             continue
         cleaned.append(item)
     return cleaned
