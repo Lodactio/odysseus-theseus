@@ -96,16 +96,25 @@ def test_the_summary_does_not_answer_a_workspace_question():
     assert prior_workspace_path_answer(question, _read(session)) == ""
 
 
-def test_background_research_is_not_taken_for_the_request():
+_NUDGE = {"role": "user", "_harness_control": True, "content": "Completion check: REPORT"}
+
+
+@pytest.mark.parametrize("opening, metadata", [
+    ([], {"background_tool_result": {"job_id": "j", "report": "REPORT"}}), ([_NUDGE], {})],
+    ids=["background-research", "harness-correction"])
+@pytest.mark.parametrize("size", [9, 900], ids=["short", "shortened"])
+def test_added_text_is_not_taken_for_a_summarized_request(opening, metadata, size):
     call = {"id": "c1", "type": "function", "function": {"name": "web_search", "arguments": "{}"}}
-    trace = [{"role": "assistant", "content": "", "tool_calls": [call]},
-             {"role": "tool", "tool_call_id": "c1", "content": "[1] Paris\nhttps://example.com/paris\n" * 9}]
-    answer = ChatMessage("assistant", "Found it", {
-        "clean_v3_turn": trace, "background_tool_result": {"job_id": "j", "report": "REPORT"}})
-    session = _session(("user", "Prior input"), _record(), answer, ("user", "Link more info"))
-    [sources] = [m for m in _read(session) if "Observed sources" in str(m["content"])]
+    trace = [*opening, {"role": "assistant", "content": "", "tool_calls": [call]},
+             {"role": "tool", "tool_call_id": "c1", "content": "[1] Paris\nhttps://example.com/paris\n" * size}]
+    answer = ChatMessage("assistant", "Found it", {"clean_v3_turn": trace, **metadata})
+    result = _read(_session(("user", "Prior input"), _record(), answer, ("user", "Link more info")))
+    [sources] = [m for m in result if "Observed sources" in str(m["content"])]
     assert "https://example.com/paris" in sources["content"]
-    assert "REPORT" not in sources["content"]
+    assert "Previous request: \nObserved sources" in sources["content"]
+    if size == 900:
+        assert _pairs(m for m in result if m is not sources)[1:] == [
+            ("assistant", "Found it"), ("user", "Link more info")]
 
 
 def test_a_request_equal_to_the_kept_answer_is_still_sent():

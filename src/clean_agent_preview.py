@@ -4295,7 +4295,8 @@ def text_only_clean_trace(messages):
 def _turn_request(group):
     """The request that opens a turn, or None when a summary covers it."""
     first = group[0]
-    asked = first.get('role') == 'user' and message_metadata(first).get('trusted') is not False
+    asked = (first.get('role') == 'user' and not first.get('_harness_control')
+             and message_metadata(first).get('trusted') is not False)
     return first if asked else None
 
 
