@@ -516,3 +516,10 @@ def test_odysseus_mail_cli_send_enforces_tls_verification(monkeypatch, cert_fixt
         assert json.loads(printed) == {"ok": True, "from": "alice@example.com", "recipients": ["bob@example.com"]}
     finally:
         valid_srv.close()
+
+
+def test_mail_context_drops_only_the_strict_extension_checks():
+    context = email_imap.default_ssl_context()
+    assert not context.verify_flags & ssl.VERIFY_X509_STRICT
+    assert context.verify_mode == ssl.CERT_REQUIRED
+    assert context.check_hostname is True

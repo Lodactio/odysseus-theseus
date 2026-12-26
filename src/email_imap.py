@@ -149,8 +149,15 @@ def socket_timeout(timeout):
 
 
 def default_ssl_context() -> ssl.SSLContext:
-    """Return a verifying TLS context (CA chain and hostname checks enabled)."""
-    return ssl.create_default_context()
+    """Return a verifying TLS context (CA chain and hostname checks enabled).
+
+    Python 3.13 added ``VERIFY_X509_STRICT``, which refuses certificates that
+    omit extensions RFC 5280 asks for. Home mail servers with a hand-made
+    private CA often do, so that one flag is cleared; signatures, expiry, the
+    trust anchor and the host name are still checked."""
+    context = ssl.create_default_context()
+    context.verify_flags &= ~ssl.VERIFY_X509_STRICT
+    return context
 
 
 def security_mode(port, *, starttls: bool, implicit_tls: bool | None = None) -> str:

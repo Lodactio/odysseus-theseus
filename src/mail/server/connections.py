@@ -369,7 +369,7 @@ def _wrong_google_server(protocol: str, host: str, allowed: bool) -> Optional[st
 
 def try_settings(fields: Mapping, owner: str) -> dict:
     """Log in with unsaved or saved settings; ``{"ok", "imap", "smtp"}``."""
-    context = ssl.create_default_context()
+    context = email_imap.default_ssl_context()
     is_google = (fields.get("oauth_provider") or "") == "google"
     found: list = []
 

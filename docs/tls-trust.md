@@ -78,6 +78,8 @@ CPython's [intermediate-key verifier block](https://github.com/python/cpython/pu
 
 To trust a private or self-signed CA (an internal model or embedding endpoint, a CardDAV/CalDAV server, a self-signed Dovecot or Postfix), set `SSL_CERT_FILE` to a PEM bundle in the Odysseus process environment and restart. The pinned model, embedding and CardDAV clients and IMAP/SMTP (including STARTTLS) also accept `SSL_CERT_DIR`, a hashed directory; CalDAV reads only `SSL_CERT_FILE` or `REQUESTS_CA_BUNDLE`. Certificate and hostname checks stay on either way.
 
+Mail (IMAP and SMTP) accepts a private CA that omits certificate extensions such as key usage or the authority key identifier, which Python 3.13 and later refuse by default. The model, embedding and CardDAV clients still refuse them; reissue the certificate with those extensions if one of them reports `CERTIFICATE_VERIFY_FAILED`.
+
 `SSL_CERT_FILE` replaces the default bundle instead of adding to it, for certifi and for OpenSSL's default store alike. Build it from the public roots plus your CA, for example `cat "$(python -m certifi)" private-ca.pem > combined.pem`, otherwise public endpoints stop verifying. Check the result with `python scripts/check_ca_trust.py --overrides`.
 
 ## Outbound proxy policy
