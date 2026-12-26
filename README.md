@@ -171,6 +171,10 @@ Everything below is merged on `dev`. Upstream features are unchanged unless list
 - Sorting calendar events with a model now uses your saved memories.
 - A slow embedding server no longer holds up other pages while memories are saved.
 
+**Folder indexing**
+
+- Indexing a folder again replaces the old text of your edited files and removes the text of your deleted files. If an embedding model cannot store the new text, it keeps the old until the folder is indexed again.
+
 **Memory, skills and teacher escalation** ([prompt inventory](docs/theseus/research/2026-12-20-agent-prompts.md))
 
 - Empty or malformed persona updates leave saved notes intact. Memory edits use owner-scoped IDs, and cleanup checks for intervening edits before saving.
