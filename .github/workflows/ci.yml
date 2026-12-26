@@ -555,7 +555,7 @@ jobs:
       - run: mkdir -p data
       - name: pytest (fake IMAP server and TLS tests)
         run: |
-          mapfile -t mail_tests < <(grep -l fake_imap_server tests/test_*.py)
+          mapfile -t mail_tests < <(grep -lE 'fake_imap_server|helpers\.fake_imap' tests/test_*.py)
           scripts/test-isolated python -m pytest -q -rs -n 2 "${mail_tests[@]}" tests/test_email_tls_verification.py tests/test_tls_policy.py
 
   benchmark-gfm-security:
