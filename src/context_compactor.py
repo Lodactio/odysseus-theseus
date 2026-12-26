@@ -665,6 +665,59 @@ def trim_for_context(messages: List[Dict], context_length: int, reserve_tokens: 
     return result
 
 
+# How much of one message, or of one tool call's arguments, the summarizer reads.
+_SUMMARY_INPUT_CHARS = 2000
+# Sources the agent loop puts on the user-role messages that carry tool output.
+_TOOL_OUTPUT_SOURCES = ("tool execution results", "tool visual evidence")
+
+
+def _is_tool_output(message: Dict) -> bool:
+    """A native tool result, or a textual-tool result sent as a user message."""
+    if message.get("role") == "tool":
+        return True
+    metadata = message.get("metadata") or {}
+    return message.get("role") == "user" and metadata.get("source") in _TOOL_OUTPUT_SOURCES
+
+
+def _is_direct_request(message: Dict) -> bool:
+    """A user message that is the request itself, not context or a correction."""
+    if message.get("role") != "user":
+        return False
+    if message.get("_harness_control") or message.get("_agent_injected"):
+        return False
+    metadata = message.get("metadata") or {}
+    return not (metadata.get("trusted") is False and metadata.get("source"))
+
+
+def _compaction_split(convo_msgs: List[Dict]) -> int:
+    """Where the recent half starts, never between a tool call and its results.
+
+    The cut moves back to the call. When that would leave nothing but the
+    first message to summarize, it moves past the results instead.
+    """
+    middle = len(convo_msgs) // 2
+    split = middle
+    while split > 0 and _is_tool_output(convo_msgs[split]):
+        split -= 1
+    if split > 1:
+        return split
+    split = middle
+    while split < len(convo_msgs) and _is_tool_output(convo_msgs[split]):
+        split += 1
+    return split
+
+
+def _summary_input_line(message: Dict) -> str:
+    """One message as the summarizer reads it, tool calls included."""
+    parts = [_content_as_text(message.get("content"))[:_SUMMARY_INPUT_CHARS]]
+    for call in message.get("tool_calls") or []:
+        function = call.get("function") or {}
+        arguments = str(function.get("arguments") or "")[:_SUMMARY_INPUT_CHARS]
+        parts.append(f"[called {function.get('name') or 'tool'} {arguments}]")
+    body = "\n".join(part for part in parts if part)
+    return f"{message.get('role', 'user').upper()}: {body}"
+
+
 async def maybe_compact(
     session,
     endpoint_url: str,
@@ -740,9 +793,23 @@ async def maybe_compact(
         return messages, context_length, False
 
     # Split conversation: summarize older half, keep recent half
-    split_point = len(convo_msgs) // 2
+    split_point = _compaction_split(convo_msgs)
     older = convo_msgs[:split_point]
     recent = convo_msgs[split_point:]
+    if not recent:
+        # One batch of calls is most of the conversation. Summarizing all of it
+        # would leave the model nothing exact to work from.
+        return messages, context_length, False
+
+    # In a long agent run the request falls in the older half. Keep it verbatim:
+    # without it the trimmer drops every tool exchange that follows the summary.
+    kept_request = []
+    if not any(_is_direct_request(msg) for msg in recent):
+        kept_request = next(
+            ([msg] for msg in reversed(older) if _is_direct_request(msg)), []
+        )
+        if len(older) <= len(kept_request):
+            return messages, context_length, False
 
     # Build the text to summarize: the previous summary (whole; it is already
     # bounded by SUMMARY_MAX_TOKENS) followed by the older half.
@@ -751,10 +818,7 @@ async def maybe_compact(
             f"PREVIOUS SUMMARY: {_content_as_text(msg.get('content'))}"
             for msg in prior_summaries
         ]
-        + [
-            f"{msg.get('role', 'user').upper()}: {_content_as_text(msg.get('content'))[:2000]}"
-            for msg in older
-        ]
+        + [_summary_input_line(msg) for msg in older]
     )
 
     compaction_count = _prior_compaction_count(prior_summaries)
@@ -806,7 +870,7 @@ async def maybe_compact(
         "content": f"[Conversation summary — earlier messages were compacted]\n{summary}",
     }
 
-    compacted = system_msgs + [summary_msg] + recent
+    compacted = system_msgs + [summary_msg] + kept_request + recent
 
     # Update session history to match. Pass len(system_msgs) so the
     # recent_history slice in _update_session_history uses the correct
