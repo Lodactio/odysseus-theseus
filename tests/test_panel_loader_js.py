@@ -202,3 +202,72 @@ def test_every_lazy_editor_module_is_precached_for_offline_use():
         "these editor modules load lazily but are not in PANEL_PRECACHE, so the "
         f"editor would not open offline: {sorted(missing)}"
     )
+
+
+def test_every_lazy_cookbook_module_is_precached_for_offline_use():
+    seen: set[str] = set()
+    panels = (_JS_DIR / "panels.js").read_text(encoding="utf-8")  # source-read: lazy loader manifest contract
+    assert "import('./cookbook.js')" in panels
+    assert "import('./cookbookSchedule.js')" in panels
+    stack = ["cookbook.js", "cookbookSchedule.js"]
+    while stack:
+        current = stack.pop()
+        if current in seen:
+            continue
+        seen.add(current)
+        source = (_JS_DIR / current.split("?")[0]).read_text(encoding="utf-8")  # source-read: walk static import graph for offline precache contract
+        for spec in _STATIC_IMPORT.findall(source):
+            if not spec.startswith("."):
+                continue
+            path, _, query = spec.partition("?")
+            target = os.path.normpath(
+                os.path.join(os.path.dirname(current.split("?")[0]), path)
+            )
+            stack.append(f"{target}?{query}" if query else target)
+    lazy_only = {
+        m for m in seen
+        if os.path.basename(m.split("?")[0]).startswith("cookbook")
+    }
+    precached = _panel_precache_entries()
+    missing = {f"/static/js/{m}" for m in lazy_only} - precached
+    assert not missing, (
+        "these cookbook modules load lazily but are not in PANEL_PRECACHE, so "
+        f"Cookbook would not open offline: {sorted(missing)}"
+    )
+
+
+def test_cookbook_is_excluded_from_index_html_static_module_graph():
+    html = (_REPO / "static" / "index.html").read_text(encoding="utf-8")  # source-read: verify index.html eager module script manifest
+    scripts = re.findall(
+        r"""<script[^>]+type=['"]module['"][^>]+src=['"]([^'"]+)['"]""", html
+    )
+    seen: set[str] = set()
+    stack = [s.split("?")[0].lstrip("/") for s in scripts]
+    while stack:
+        current = stack.pop()
+        if current in seen:
+            continue
+        file_path = _REPO / current
+        if not file_path.is_file():
+            continue
+        seen.add(current)
+        source = file_path.read_text(encoding="utf-8", errors="replace")  # source-read: walk static import graph to ensure Cookbook is deferred
+        for spec in _STATIC_IMPORT.findall(source):
+            if spec.startswith("."):
+                target = os.path.normpath(
+                    os.path.join(os.path.dirname(current), spec.split("?")[0])
+                )
+            elif spec.startswith("/static/"):
+                target = spec.split("?")[0].lstrip("/")
+            else:
+                continue
+            if target not in seen:
+                stack.append(target)
+    cookbook_on_startup = sorted(
+        f for f in seen if os.path.basename(f).startswith("cookbook")
+    )
+    assert not cookbook_on_startup, (
+        "Cookbook modules should not be on the static startup path: "
+        f"{cookbook_on_startup}"
+    )
+

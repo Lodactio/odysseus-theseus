@@ -47,12 +47,9 @@ import './js/mobileBulkSelect.js?v=20260910selecthold1';
 // Desktop window tiling — drag a modal near an edge/corner to snap.
 import './js/tileManager.js?v=20260910responsivebounds1';
 import themeModule from './js/theme.js?v=20260911organsrain1';
-// IMPORTANT: import cookbook.js with NO ?v= query — the same plain specifier
-// every other importer (cookbook-hwfit.js / cookbook-diagnosis.js) uses. A query
-// mismatch makes the browser load cookbook.js twice as separate modules (two
-// _envState objects), which broke server selection. Keep all cookbook imports
-// unversioned so this can't recur.
-import cookbookModule from './js/cookbook.js';
+// Cookbook is loaded lazily through panels.js (keeping plain unversioned
+// specifiers there so every Cookbook importer shares one _envState object).
+import { loadPanel } from './js/panels.js?v=20260909movepicklayer1';
 import groupModule from './js/group.js';
 import * as researchPanelModule from './js/research/panel.js?v=20260913researchrailerrors1';
 import ttsModule from './js/tts-ai.js';
@@ -68,7 +65,6 @@ window.themeModule = themeModule;
 window.sessionModule = sessionModule;
 window.uiModule = uiModule;
 window.adminModule = adminModule;
-window.cookbookModule = cookbookModule;
 
 function _isMobileChatInput() {
   return window.innerWidth <= 768;
@@ -1075,19 +1071,39 @@ function initializeEventListeners() {
     });
   }
 
-  // ── Cookbook modal toggle ──
+  // ── Cookbook modal toggle (lazy-loaded on first open or live task) ──
   const toolCookbookBtn = el('tool-cookbook-btn');
   if (toolCookbookBtn) {
     toolCookbookBtn.addEventListener('click', async () => {
-      if (!cookbookModule) return;
-      // Try minimized→restore or open→minimize via the manager first
-      const Modals = await import('./js/modalManager.js');
-      if (!Modals.toggle('cookbook-modal')) {
-        // Not registered yet → fresh open
-        cookbookModule.open();
+      try {
+        // Try minimized→restore or open→minimize via the manager first
+        const Modals = await import('./js/modalManager.js');
+        if (!Modals.toggle('cookbook-modal')) {
+          // Not registered yet → load panel and open
+          const mod = await loadPanel('cookbook');
+          const cookbook = mod?.default || mod;
+          if (cookbook && typeof cookbook.open === 'function') {
+            cookbook.open();
+          }
+        }
+      } catch (e) {
+        console.warn('[cookbook] failed to load panel:', e);
+        uiModule?.showError?.('Could not load Cookbook. Check your connection and try again.');
       }
     });
   }
+  try {
+    const _rawCbTasks = localStorage.getItem('cookbook-tasks');
+    const _cbTasks = _rawCbTasks ? JSON.parse(_rawCbTasks) : [];
+    const _hasLiveCbTask = Array.isArray(_cbTasks) && _cbTasks.some(
+      (t) => t && (t.status === 'running' || t.status === 'queued' || t.status === 'ready')
+    );
+    if (_hasLiveCbTask) {
+      const _bootCb = () => { loadPanel('cookbook').catch(() => {}); };
+      if (typeof window.requestIdleCallback === 'function') window.requestIdleCallback(_bootCb, { timeout: 2000 });
+      else setTimeout(_bootCb, 500);
+    }
+  } catch {}
 
   // Document library tool button
   const toolDoclibBtn = el('tool-doclib-btn');

@@ -423,10 +423,11 @@ def test_schedule_api_calls_are_bounded():
 
     assert "function fetchWithTimeout(input, init = {}, timeoutMs = 20000)" in source
     assert "return fetch(input, { ...init, signal: controller.signal }).finally" in source
-    assert source.count("fetchWithTimeout(") >= 5
-    assert "await fetch(\"/api/tasks\"" not in source
-    assert "await fetch(\"/api/calendar/calendars\"" not in source
-    assert "await fetch(\"/api/calendar/events\"" not in source
+    assert 'fetchWithTimeout("/api/tasks/cookbook-schedule"' in source
+    assert "/sync-calendar" in source
+    assert "/api/calendar/calendars" not in source
+    assert "/api/calendar/events" not in source
+    assert 'await fetch("/api/tasks"' not in source
 
 
 def test_diagnosis_quick_commands_have_a_bounded_request():

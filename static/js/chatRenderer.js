@@ -1993,7 +1993,7 @@ function _activateEntityAnchor(e, forcedAnchor = null) {
       if (open) open(id);
     }).catch(() => {});
   } else if (kind === 'cookbook') {
-    import('./cookbook.js').then(mod => {
+    loadPanel('cookbook').then(mod => {
       const open = mod.open || (mod.default && mod.default.open);
       if (!open) return;
       if (id.startsWith('session-')) open({ tab: 'Running', focusSession: id.slice(8) });
