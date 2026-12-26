@@ -3083,8 +3083,13 @@ async def llm_call_async(
     thinking_mode: Optional[str] = None,
     reasoning_effort: Optional[str] = None,
     context_run: Optional[ContextRun] = None,
+    answer_only: bool = False,
 ) -> str | tuple[str, str]:
-    """Asynchronous LLM call using httpx with connection pooling, timeout, retry logic, and performance logging."""
+    """Asynchronous LLM call using httpx with connection pooling, timeout, retry logic, and performance logging.
+
+    ``answer_only`` never lets reasoning stand in for a missing answer. It
+    changes how the reply is read, not what is asked of the model.
+    """
     temperature = model_customization.resolve_temperature(url, model, temperature)
     provider = _detect_provider(url)
     messages_copy = _sanitize_llm_messages(messages)
@@ -3131,6 +3136,8 @@ async def llm_call_async(
         thinking_mode=thinking_mode, reasoning_effort=reasoning_effort,
         **_sampling_cache_kwargs(url, model),
     )
+    if answer_only:
+        cache_key += ":answer"
     cached_response = _get_cached_response(cache_key)
     if cached_response:
         logger.debug(f"Returning cached response for key: {cache_key}")
@@ -3199,7 +3206,7 @@ async def llm_call_async(
                     if isinstance(reported_model, str) and reported_model.strip():
                         actual_model = reported_model.strip()
                 delta = data.get("delta")
-                if isinstance(delta, str):
+                if isinstance(delta, str) and not (answer_only and data.get("thinking")):
                     parts.append(delta)
         response = "".join(parts)
         _set_cached_response(cache_key, response, actual_model=actual_model)
@@ -3316,7 +3323,8 @@ async def llm_call_async(
                     response = _parse_ollama_response(data)
                 else:
                     response = _nonstream_openai_response_text(
-                        data["choices"][0]["message"], thinking_mode
+                        data["choices"][0]["message"],
+                        "off" if answer_only else thinking_mode,
                     )
                 _set_cached_response(
                     cache_key,

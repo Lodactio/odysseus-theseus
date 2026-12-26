@@ -167,6 +167,7 @@ def setup_personal_routes(personal_docs_manager, rag_manager, rag_available):
                         "message": f"Successfully indexed {result['indexed_count']} chunks from {directory}",
                         "indexed_count": result["indexed_count"],
                         "failed_count": result.get("failed_count", 0),
+                        "incomplete_count": result.get("incomplete_count", 0),
                         "directory": directory
                     }
                 else:
@@ -302,8 +303,7 @@ def setup_personal_routes(personal_docs_manager, rag_manager, rag_available):
                         if not text or not text.strip():
                             return 0, 1, None
 
-                        indexed = 0
-                        failed = 0
+                        passages = []
                         chunks = rag._split_into_chunks(text, chunk_size=_RAG_CHUNK_SIZE)
                         for i, chunk in enumerate(chunks):
                             metadata = {
@@ -316,11 +316,11 @@ def setup_personal_routes(personal_docs_manager, rag_manager, rag_available):
                             }
                             if user:
                                 metadata["owner"] = user
-                            if rag.add_document(chunk, metadata):
-                                indexed += 1
-                            else:
-                                failed += 1
-                        return indexed, failed, safe_name
+                            passages.append((chunk, metadata))
+                        # One batch per file, so the index is asked once what
+                        # it already holds.
+                        indexed = rag.add_documents_batch(passages).get("stored_count", 0)
+                        return indexed, len(passages) - indexed, safe_name
 
                     with account_write(user, generation):
                         indexed, failed, uploaded_name = await run_in_threadpool(_index_upload)
