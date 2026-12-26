@@ -174,6 +174,8 @@ The utility model runs background side jobs such as titles and summaries. Theseu
 
 Compaction is non-destructive in Theseus. It inserts a summary record at the boundary instead of deleting the older messages. The model sees the summary followed by the later messages, while the UI, export, search and recall keep the full transcript. Sessions compacted the old way load unchanged, and a second compaction folds the earlier summary into the new one. Compaction uses the background timeout, so slower local models can finish it.
 
+When a request is still too big, for example because the summary call failed, it is trimmed. Room goes to the instructions and the current turn first, then to the last exchange, then to the turn's memory, documents and web results, and then to older history, newest first. A memory or document block is kept whole or left out. Instructions (system messages other than a conversation summary or research report) are never cut or left out. If the model's window cannot hold them beside even a shortened message, nothing is sent and the chat says so.
+
 ## Email and memory
 
 | Setting | Default | Location | What it does |

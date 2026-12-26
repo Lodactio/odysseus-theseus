@@ -88,3 +88,15 @@ def test_the_agent_loop_reads_typed_words_and_keeps_the_whole_turn():
     assert _extract_last_user_message([turn]) == "why?"
     assert _direct_user_turn([turn]) == turn
     assert _direct_user_turn([{"role": "user", "content": "hi"}]) == {"role": "user", "content": "hi"}
+
+
+def test_a_follow_up_does_not_retrieve_by_pasted_words():
+    from src.agent_loop import _classify_agent_request, _detect_admin_intent, _recent_context_for_retrieval
+
+    pasted = {"role": "user", "content": LOG, "metadata": {PASTED_KEY: True, REQUEST_TEXT_KEY: ""}}
+    turns = [pasted, {"role": "assistant", "content": "That is a traceback."},
+             {"role": "user", "content": "go ahead"}]
+    assert _recent_context_for_retrieval(turns) == "go ahead"
+    domains = _classify_agent_request(turns, "go ahead").get("domains") or set()
+    assert not {"email", "notes_calendar_tasks"} & set(domains)
+    assert _detect_admin_intent([pasted]) is False

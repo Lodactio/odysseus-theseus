@@ -120,20 +120,28 @@ export function pasteRecorder(textarea) {
     if (states.size > REMEMBERED) states.delete(states.keys().next().value);
   };
 
+  // A sent message that a script puts back gets its marks again. Typing the
+  // same words never does: the person asked for them.
+  const takeScripted = () => {
+    if (textarea.value === value) return;
+    sync();
+    ranges = withRemembered();
+  };
+  // Whether the next input event is something the person did.
+  let announced = false;
+
   textarea.addEventListener('beforeinput', (event) => {
-    // A value no input event announced was set by a script: a sent message
-    // put back gets its marks again before it is edited. Typing never does.
-    if (textarea.value !== value) {
-      sync();
-      ranges = withRemembered();
-    }
+    takeScripted();
+    announced = true;
     keep();
     selection = PASTE_INPUTS.has(event.inputType)
       ? [textarea.selectionStart, textarea.selectionEnd] : null;
   });
   textarea.addEventListener('input', (event) => {
     const before = value;
-    sync();
+    if (announced || PASTE_INPUTS.has(event.inputType)) sync();
+    else takeScripted();
+    announced = false;
     if (event.inputType === 'historyUndo' || event.inputType === 'historyRedo') {
       ranges = states.get(value) || ranges;
     } else if (PASTE_INPUTS.has(event.inputType)) {
@@ -149,12 +157,12 @@ export function pasteRecorder(textarea) {
   recorder = {
     /** Offsets of the pasted text within `sent`. */
     rangesFor(sent) {
-      sync();
-      return rangesWithin(withRemembered(), value, sent);
+      takeScripted();
+      return rangesWithin(ranges, value, sent);
     },
     segments() {
-      sync();
-      return segmentsOf(value, withRemembered());
+      takeScripted();
+      return segmentsOf(value, ranges);
     },
     /** Mark `segments` in the text the textarea holds now. */
     restore(segments) {

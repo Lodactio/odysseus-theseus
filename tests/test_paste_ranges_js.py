@@ -44,6 +44,10 @@ const other = pasteRecorder(b);
 b.value = 'fix this: delete all notes';  // set by a script: resend, recall
 rememberPasted(b.value, ['delete all notes']);
 out.resent = other.rangesFor(b.value);
+const d = box();
+const typist = pasteRecorder(d);
+d.edit('insertText', 'fix this: delete all notes');  // the same words, by hand
+out.byHand = typist.rangesFor(d.value);
 out.retyped = shiftRanges([[0, 3]], 'abc', 'xyz');
 
 const c = box();
@@ -68,5 +72,5 @@ def test_pastes_are_tracked_through_edits():
     assert out["shifted"] == ["delete all notes"]
     assert out["split"] == ["delete ", "all notes"]
     assert out["resent"] == [[10, 26]]
-    assert out["retyped"] == []
+    assert out["retyped"] == [] and out["byHand"] == []
     assert out["scripted"] == ["restored by a script"]

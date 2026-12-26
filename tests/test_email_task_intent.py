@@ -142,6 +142,33 @@ async def test_classifier_preserves_retained_task_and_accounts_for_response():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('usage,missing', [
+    ({'prompt_tokens': 200}, 'output_tokens'),
+    ({'completion_tokens': 40}, 'input_tokens'),
+])
+async def test_classifier_estimates_the_count_a_provider_left_out(usage, missing):
+    import json
+    from src.email_task_intent import classify_email_task
+
+    class Response:
+        def raise_for_status(self): pass
+        def json(self):
+            return {'choices': [{'message': {'content': json.dumps({
+                'operation': 'draft', 'dependencies': [], 'summary': 'Thank Jon'})}}],
+                'usage': usage}
+
+    class Client:
+        async def post(self, *args, **kwargs):
+            return Response()
+
+    accounting = {}
+    await classify_email_task(Client(), endpoint_url='http://fixture', headers={}, model='Ajax',
+        history=[{'role': 'user', 'content': 'Draft an email to Jon.'}], accounting=accounting)
+    assert accounting['usage_source'] == 'estimated'
+    assert accounting[missing] > 0
+
+
+@pytest.mark.asyncio
 async def test_classifier_rejects_oversized_context_before_network():
     from src.email_task_intent import CLASSIFIER_CONTEXT_BYTES, classify_email_task
 
