@@ -138,6 +138,9 @@
     "tests/notesReminders.test.mjs": [
       "tests/test_notes_reference_contracts_js.py"
     ],
+    "tests/jobResumeClient.test.mjs": [
+      "tests/test_job_resume_client_js.py"
+    ],
     "tests/notesWorkflows.test.mjs": [
       "tests/test_notes_reference_contracts_js.py"
     ],

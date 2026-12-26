@@ -713,7 +713,7 @@ export async function sendMessage(msg) {
 
   // Save user message to parent session for persistence
   if (_parentSessionId) {
-    fetch(`${API_BASE}/api/session/${_parentSessionId}/inject_messages`, {
+    fetch(`${API_BASE}/api/session/${encodeURIComponent(_parentSessionId)}/inject_messages`, {
       method: 'POST', credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ messages: [{ role: 'user', content: msg }] }),
@@ -819,6 +819,19 @@ async function _sendServerTurn(msg, box) {
                 }]}),
               }).catch(() => {});
             }
+            uiModule.scrollHistory();
+          }
+        } else if (ev.event === 'generated_image' && ev.url) {
+          const json = ev;
+          const wrap = bubbles.get(ev.participant_id);
+          const bodyEl = wrap?.querySelector('.body');
+          const safeImageUrl = chatRenderer.safeDisplayImageSrc(json.url);
+          if (bodyEl && safeImageUrl) {
+            const img = document.createElement('img');
+            img.src = safeImageUrl;
+            img.style.cssText = 'max-width:100%;border-radius:8px;margin:8px 0;';
+            img.loading = 'lazy';
+            bodyEl.appendChild(img);
             uiModule.scrollHistory();
           }
         } else if (ev.event === 'participant_failed') {
