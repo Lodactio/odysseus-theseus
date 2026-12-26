@@ -1057,6 +1057,32 @@ async def test_chat_stream_persists_partial_terminal_error_with_route_provenance
 
 
 @pytest.mark.asyncio
+async def test_chat_marks_provider_reported_usage_as_real(monkeypatch):
+    captured = {}
+    endpoint = _chat_stream_endpoint(
+        monkeypatch,
+        "chat",
+        captured,
+        chat_chunks=[
+            'data: {"delta": "answer"}\n\n',
+            # The shape llm_core emits: provider counts, no usage_source.
+            'data: {"type": "usage", "data": {"model": "selected-model", "input_tokens": 123, "output_tokens": 17}}\n\n',
+            "data: [DONE]\n\n",
+        ],
+        capture_completion=True,
+    )
+
+    response = await endpoint(_RouteRequest("chat"))
+    emitted = [chunk async for chunk in response.body_iterator]
+
+    live = json.loads(next(
+        chunk for chunk in emitted if '"type": "metrics"' in chunk
+    )[6:])["data"]
+    assert live["usage_source"] == "real"
+    assert captured["saved"][0][0][4]["usage_source"] == "real"
+
+
+@pytest.mark.asyncio
 async def test_chat_terminal_preserves_real_usage_and_accumulates_once(monkeypatch):
     captured = {}
     endpoint = _chat_stream_endpoint(
