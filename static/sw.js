@@ -7,7 +7,7 @@
 //   - Other static assets (images/fonts/libs): cache-first with bg refresh.
 //   - API / non-GET: never cached.
 // Bump CACHE_NAME when the precache list, precached assets or SW logic changes.
-const CACHE_NAME = 'odysseus-v1236-paste-provenance';
+const CACHE_NAME = 'odysseus-v1237-defer-cookbook';
 
 // KaTeX resolves these from its own stylesheet, so caching the CSS without them
 // gives offline math fallback glyphs instead of proper typesetting.
@@ -176,14 +176,6 @@ const PRECACHE = [
   '/static/js/compare/state.js',
   '/static/js/compare/stream.js?v=20260908panestatspopup2',
   '/static/js/composerArrowUpRecall.js?v=20260714promptrecall',
-  '/static/js/cookbook-deps-recipes.js',
-  '/static/js/cookbook-diagnosis.js',
-  '/static/js/cookbook-hwfit.js',
-  '/static/js/cookbookDownload.js',
-  '/static/js/cookbookPorts.js',
-  '/static/js/cookbookProgressSignal.js',
-  '/static/js/cookbookRunning.js',
-  '/static/js/cookbookServe.js',
   '/static/js/documentLibrary.js?v=20260911librarybulkdelete1',
   '/static/js/documentOutline.js?v=20260831richtexttools91',
   '/static/js/documentStats.js?v=20260831richtexttools91',
@@ -213,9 +205,6 @@ const PRECACHE = [
   '/static/js/codeRunner.js?v=20260831richtexttools91',
   '/static/js/chatStream.js?v=20261026devsync1',
   '/static/js/chat.js?v=20260917toolttft1',
-  '/static/js/cookbook.js',
-  '/static/js/cookbookModelDirectories.js',
-  '/static/js/cookbookSchedule.js',
   '/static/js/search-chat.js',
   '/static/js/compare/index.js?v=20260909mobilepaneaddscroll1',
   '/static/js/compare/vote.js?v=20260828resendcaldrag1',
@@ -456,6 +445,19 @@ const PRECACHE = [
 // Lazily-imported panel modules (js/panels.js). Not in index.html by design;
 // precached so the panel still opens with no network.
 const PANEL_PRECACHE = [
+  '/static/js/jobResume.js',
+  // Cookbook — cookbook.js, cookbookSchedule.js, and their sub-modules.
+  '/static/js/cookbook.js',
+  '/static/js/cookbook-deps-recipes.js',
+  '/static/js/cookbook-diagnosis.js',
+  '/static/js/cookbook-hwfit.js',
+  '/static/js/cookbookDownload.js',
+  '/static/js/cookbookModelDirectories.js',
+  '/static/js/cookbookPorts.js',
+  '/static/js/cookbookProgressSignal.js',
+  '/static/js/cookbookRunning.js',
+  '/static/js/cookbookSchedule.js',
+  '/static/js/cookbookServe.js',
   // Image editor — galleryEditor.js and its js/editor/ graph.
   '/static/js/galleryEditor.js?v=20260909movepicklayer1',
   '/static/js/editor/ai-inpaint.js?v=20260708match1',
