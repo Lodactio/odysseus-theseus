@@ -9,8 +9,8 @@ views here instead.
 
 from __future__ import annotations
 
-import re
-from typing import Any
+import json
+from typing import Any, Iterable
 
 from src.attachment_refs import DATA_URL_RE
 
@@ -47,107 +47,52 @@ def content_text(content: Any) -> str:
     return text
 
 
+def message_metadata(message: Any) -> dict:
+    """Return a message's metadata, whether it is stored as a dict or as JSON."""
+    metadata = _field(message, "metadata")
+    if isinstance(metadata, str):
+        try:
+            metadata = json.loads(metadata)
+        except ValueError:
+            return {}
+    return metadata if isinstance(metadata, dict) else {}
+
+
 def request_text(message: Any) -> str:
     """Return what the user asked in a stored message.
 
     Prefers the typed text recorded on turns with attachments, so an attached
-    file's contents are not read as the user's request. Older turns have no
-    such record and fall back to the text of the message.
+    file's contents are not read as the user's request. A turn with attachments
+    and no such record, stored before it existed or edited since, has no text
+    that is known to be typed, so it returns "". Other turns return the text of
+    the message.
     """
-    metadata = _field(message, "metadata")
-    if isinstance(metadata, dict):
-        typed = metadata.get(REQUEST_TEXT_KEY)
-        if isinstance(typed, str):
-            return content_text(typed)
+    metadata = message_metadata(message)
+    typed = metadata.get(REQUEST_TEXT_KEY)
+    if isinstance(typed, str):
+        return content_text(typed)
+    if metadata.get("attachments"):
+        return ""
     return content_text(_field(message, "content"))
 
 
-# A line that reads as source code or log output rather than as a sentence.
-# Indented list items are left alone: they are how people lay out requests.
-_PASTED_LINE = re.compile(
-    r"^(?![ \t]*(?:[-*\u2022]|\d+[.)])[ \t])(?:"
-    r"(?: {2,}|\t)\S"
-    r"|.*(?:[{}\[(;]|\):|=>)[ \t]*$"
-    r"|[ \t]*[\])}]"
-    r"|(?:def|class|import|const|let|var|function|return|raise|export|async)\b"
-    r"|from [\w.]+ import\b"
-    r"|(?:#|//|/\*|@\w)"
-    r"|[\w.]+(?:\[[^\]]*\])?[ \t]*[-+*/]?=[ \t]"
-    r"|[\w.]+\(.*\)[ \t]*$"
-    r"|Traceback \(|\d{4}-\d\d-\d\d[ T]\d\d:\d\d"
-    r")"
-)
-# Shorter runs are left in place: a few code-like lines are often the request.
-_PASTED_RUN_LINES = 8
+def typed_history(history: Iterable | None, *, current: str | None = None) -> list[dict]:
+    """Return the user's own requests from a history, oldest first.
 
-
-_FENCES = ("```", "~~~")
-
-
-def _without_long_fences(text: str) -> str:
-    """Replace long fenced blocks. One pass, so unclosed fences cost nothing."""
-    kept: list[str] = []
-    block: list[str] = []
-    fence = ""
-    for line in text.split("\n"):
-        if not fence:
-            opened = line.lstrip(" \t")[:3]
-            if opened in _FENCES:
-                fence, block = opened, [line]
-            else:
-                kept.append(line)
-            continue
-        block.append(line)
-        if line.strip() == fence:
-            # A short block is often the command to run.
-            kept.extend(["[pasted block]"] if len(block) > _PASTED_RUN_LINES + 1 else block)
-            fence = ""
-    if fence:
-        kept.extend(block)
-    return "\n".join(kept)
-
-
-def without_pasted_blocks(text: str) -> str:
-    """The message without pasted code and logs, for reading what it asks for.
-
-    Long fenced blocks, and long runs of mostly code-like lines, are material
-    the request is about. Their words and paths are not requests of their own. The
-    model still receives the whole message.
+    Code that decides what the agent may do reads this, never the stored
+    messages: only trusted user turns, and only the text the user typed. A turn
+    whose typed text is unknown stays, empty, so a follow-up does not reach past
+    it to an older request. ``current`` is the request being answered, whose
+    own stored row is kept as it stands.
     """
-    text = _without_long_fences(str(text or ""))
-    lines = text.split("\n")
-    pasted = [bool(_PASTED_LINE.match(line)) for line in lines]
-    drop = set()
-    start = 0
-    while start < len(lines):
-        if not pasted[start]:
-            start += 1
+    rows = []
+    for message in history or ():
+        metadata = message_metadata(message)
+        if (_field(message, "role") != "user" or metadata.get("trusted") is False
+                or metadata.get("tool_gate_untrusted")):
             continue
-        # Extend while code-like lines keep coming; up to two other lines in a
-        # row do not end the run, and blank lines do not count.
-        end, gap, hits = start, 0, 0
-        for index in range(start, len(lines)):
-            if pasted[index]:
-                end, gap, hits = index, 0, hits + 1
-            elif lines[index].strip():
-                gap += 1
-                if gap > 2:
-                    break
-        length = sum(1 for line in lines[start:end + 1] if line.strip())
-        if length >= _PASTED_RUN_LINES and hits * 5 >= length * 3:
-            # A plain line inside the run may be the person speaking between
-            # two pastes, so only the code-like lines and the blanks go.
-            drop.update(
-                index for index in range(start, end + 1)
-                if pasted[index] or not lines[index].strip()
-            )
-        start = end + 1
-    if not drop:
-        return text
-    kept = []
-    for index, line in enumerate(lines):
-        if index not in drop:
-            kept.append(line)
-        elif index - 1 not in drop:
-            kept.append("[pasted block]")
-    return "\n".join(kept)
+        content = content_text(_field(message, "content"))
+        if content != current:
+            content = request_text(message)
+        rows.append({"role": "user", "content": content})
+    return rows

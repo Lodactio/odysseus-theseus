@@ -171,6 +171,10 @@ Everything below is merged on `dev`. Upstream features are unchanged unless list
 - Sorting calendar events with a model now uses your saved memories.
 - A slow embedding server no longer holds up other pages while memories are saved.
 
+**Folder indexing**
+
+- Indexing a folder again replaces the old text of your edited files and removes the text of your deleted files. If an embedding model cannot store the new text, it keeps the old until the folder is indexed again.
+
 **Memory, skills and teacher escalation** ([prompt inventory](docs/theseus/research/2026-12-20-agent-prompts.md))
 
 - Empty or malformed persona updates leave saved notes intact. Memory edits use owner-scoped IDs, and cleanup checks for intervening edits before saving.
@@ -187,7 +191,6 @@ Everything below is merged on `dev`. Upstream features are unchanged unless list
 **Web search and research** ([prompt inventory](docs/theseus/research/2026-12-20-agent-prompts.md))
 
 - The agent distinguishes quick lookups, known pages, new research and saved reports. When search is unavailable, browser session details and empty fetches no longer trigger an answer based on supposedly retrieved pages.
-- Words and file paths inside long pasted code or logs are no longer read as requests, so a paste cannot by itself ask for web access or for a file to be written. The model still receives the whole message.
 
 **Photo Editor** ([agent API](docs/EDITOR_AGENT_API.md))
 
@@ -221,6 +224,7 @@ Everything below is merged on `dev`. Upstream features are unchanged unless list
 - Recording can be turned off. Saving the full text is a separate setting, off by default. Temporary chats are never recorded, and deleting a chat deletes its records.
 
 **Safer retries and tool execution** ([#8](https://github.com/lodactio/odysseus-theseus/pull/8))
+- A follow-up such as "do that again" or "yes" takes its tool permissions only from what you typed, not from attached documents, and for the browser not from model replies or tool output either. After a message with an attachment that was saved before Theseus recorded typed text, or was edited since, repeat the request in words.
 - Model requests retry with error-aware, jittered backoff. Rate limits wait longer, quota and billing errors are not retried, and nothing is retried once output has started.
 - Failed or timed-out MCP calls are never repeated automatically, because a write could run twice, and every MCP call has a timeout.
 - After the agent reads untrusted content, destructive, admin and email-sending actions need approval on every call. The server enforces this, and you can add more tools to the list.

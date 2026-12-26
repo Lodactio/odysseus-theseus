@@ -26,7 +26,7 @@ def _assert_fast(fn, *args, limit_s: float = 0.5, **kwargs):
     return res
 
 
-def _assert_linear(fn, unit: str, repeats: int):
+def _assert_linear(fn, unit: str, repeats: int, *, head: str = "", tail: str = ""):
     """Four times the input may take four times as long, but not sixteen.
 
     For parsers whose normal cost is close to a fixed limit, so that the speed
@@ -34,7 +34,7 @@ def _assert_linear(fn, unit: str, repeats: int):
     """
     def cost(count: int) -> float:
         start = time.thread_time()
-        fn(unit * count)
+        fn(head + unit * count + tail)
         return time.thread_time() - start
 
     cost(1)  # compiles the patterns
@@ -100,10 +100,12 @@ def test_turn_contract_matchers_are_linear():
     _assert_fast(turn_contract.inline_text_transformation, "\t" * 40_000 + "X")
     _assert_fast(turn_contract.result_reference_followup, "\t" * 40_000 + "X")
     _assert_fast(turn_contract._routing_email_scope, "email " + "use\t " + "\t " * 20_000 + "X")
-    _assert_fast(
+    _assert_linear(
         turn_contract.requested_capabilities,
-        "the\ttask\tis\tto\t" + "\t\t" * 10_000 + "X",
-        limit_s=1.0,
+        "\t\t",
+        10_000,
+        head="the\ttask\tis\tto\t",
+        tail="X",
     )
     _assert_fast(
         turn_contract.corrected_browser_target,

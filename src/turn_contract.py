@@ -17,7 +17,7 @@ from typing import Iterable, Mapping
 
 from src.action_intents import classify_tool_intent
 from src.tool_policy import ToolPolicy
-from src.message_text import content_text, request_text, without_pasted_blocks
+from src.message_text import content_text, request_text
 from src.text_scanning import has_prefixed_token_match
 
 
@@ -162,15 +162,13 @@ def editor_request_instructions(value: str) -> str:
     These labelled blocks carry the selected prose or saved writing style. Their
     nouns and imperative sentences are data, not additional tool requests.
     Preserve instructions outside the blocks, including any trailing request.
-    Pasted code and logs are set aside the same way.
     """
-    text = re.sub(
+    return re.sub(
         r"(?:Selected passage:|Use this configured writing style as the source of truth:)"
         r"[ \t]*\r?\n---[ \t]*\r?\n[\s\S]*?\r?\n---(?=\r?\n|$)",
         "[editor content supplied]",
         str(value or ""),
-    )
-    return without_pasted_blocks(text).strip()
+    ).strip()
 
 
 def _normalize_request_lead(value: str) -> str:
