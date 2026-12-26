@@ -262,7 +262,7 @@ async def test_local_read_followed_by_unrelated_shell_execution(declared):
 
     decision_host = context.decision_for("host_shell")
     assert decision_host.allowed is False
-    assert "execute_code" in (decision_host.reason or "")
+    assert "outside the sandbox" in (decision_host.reason or "")
 
     decision_python = context.decision_for("python")
     assert decision_python.allowed is False

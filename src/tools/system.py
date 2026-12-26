@@ -596,6 +596,11 @@ async def do_manage_tasks(content: str, owner: Optional[str] = None) -> Dict:
             if not denied and any(args.get(field) is not None for field in ("prompt", "task_type", "action_name")):
                 next_prompt = args["prompt"] if args.get("prompt") is not None else task.prompt
                 denied = _agent_scheduled_serve_denied(next_task_type, next_action, next_prompt)
+                if (not denied and (next_task_type, next_action) == ("action", "cookbook_serve")
+                        and (args.get("action_name") is None or args.get("prompt") is None)):
+                    # The user approves what this call says, so it must say all of it.
+                    denied = {"error": "To change a cookbook_serve task, pass both action_name and the whole prompt",
+                              "exit_code": 1}
             if denied:
                 return denied
 
@@ -861,6 +866,11 @@ _APP_API_BLOCKLIST_METHOD_PATH = (
     # the raw endpoint via app_api skips all of that → orphan task.
     ("POST",   "/api/model/download"),
     ("POST",   "/api/model/serve"),
+    ("POST",   "/api/codex/cookbook"),
+    # A task may start a model server; manage_tasks asks the user first.
+    ("POST",   "/api/tasks"),
+    ("PUT",    "/api/tasks"),
+    ("PATCH",  "/api/tasks"),
     # Use trigger_research — it returns a UI hint so the Deep Research
     # sidebar surfaces the session. Raw start works but the agent
     # fumbles the payload + the session doesn't reliably show up.
@@ -1030,6 +1040,8 @@ async def do_app_api(content: str, owner: Optional[str] = None) -> Dict:
             return {"error": "Don't POST /api/cookbook/rebuild-engine via app_api - engine rebuild mutates local or remote host state. Use the dedicated Cookbook UI/flow instead.", "exit_code": 1}
         if "/api/cookbook/kill-pid" in path_lower:
             return {"error": "Don't POST /api/cookbook/kill-pid via app_api - process signalling is host control. Use the dedicated Cookbook stop/diagnostic flow instead.", "exit_code": 1}
+        if _matches_app_api_prefix(path_lower, "/api/tasks") or _matches_app_api_prefix(path_lower, "/api/codex/cookbook"):
+            return {"error": "Use the `manage_tasks`, `serve_model` or `serve_preset` tool instead of app_api. They ask the user first when a command would run outside the sandbox.", "exit_code": 1}
         if "/api/model/download" in path_lower:
             return {"error": "Don't POST /api/model/download directly - use the `download_model` tool (it resolves the server name, sets the venv env_prefix, and registers the task so it shows in the UI).", "exit_code": 1}
         if "/api/model/serve" in path_lower:

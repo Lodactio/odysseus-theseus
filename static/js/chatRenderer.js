@@ -3162,6 +3162,17 @@ export function renderAskUserCard(payload, options) {
   card.appendChild(question);
   card.setAttribute('aria-labelledby', question.id);
 
+  if (isToolApproval && aq.description) {
+    // Why it asks and, for a command outside the sandbox, where it runs and
+    // with which rights (src/privileged_execution.py). The text is not markup.
+    const reason = document.createElement('div');
+    reason.className = 'ask-user-option-desc ask-user-reason';
+    reason.textContent = String(aq.description);
+    reason.style.whiteSpace = 'pre-wrap';
+    reason.style.opacity = '1';
+    card.appendChild(reason);
+  }
+
   if (isToolApproval && aq.action) {
     const action = document.createElement('div');
     action.className = 'ask-user-option-desc';
