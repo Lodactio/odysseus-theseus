@@ -563,7 +563,7 @@ docker compose exec odysseus python -m src.local_operator --url http://localhost
 
 - A link works once and for 10 minutes, or until Theseus restarts. For another browser or device, ask for another one.
 - `--url` is the address at which you open Theseus. You can also paste a link into the page that Theseus shows.
-- A script sends the key from `data/local_access_key` as `Authorization: Bearer <key>`, and may then do everything you may. Treat the key like a password. The [Codex](../integrations/codex/README.md) and [Claude](../integrations/claude/README.md) integrations take it as `ODYSSEUS_API_TOKEN`.
+- A script sends the key from `data/local_access_key` as `Authorization: Bearer <key>`, and may then do everything you may. Treat the key like a password. The [Codex](https://github.com/Lodactio/odysseus-theseus/blob/dev/integrations/codex/README.md) and [Claude](https://github.com/Lodactio/odysseus-theseus/blob/dev/integrations/claude/README.md) integrations take it as `ODYSSEUS_API_TOKEN`.
 - API tokens and pairing a phone need login on, because a token belongs to an account. Without a login its permissions were never checked.
 - Backups made with `scripts/odysseus-backup` leave the key out, so each browser signs in again after a restore. Do not leave your own copies of the data folder where the agent works: its commands can read them, including the key.
 - To sign every browser out, delete that file and restart Theseus.
