@@ -64,7 +64,7 @@ Theseus is meant to be an environment in which tasks, information, harnesses and
     - Privileged execution is anything an agent runs outside that sandbox. Added by the owner on 2026-12-25; it belongs to this shared authority and not to the shell tool. Sandboxed commands need no further approval. A privileged request shows the exact operation, arguments, purpose, working directory and requested permissions. An approval covers that one operation, and a material change needs a new one. When a required protection is not available, the command does not run.
     - Standing permissions for trusted recurring workflows and Cookbook presets come later, as the same record as the task permission of [#174](https://github.com/Lodactio/odysseus-theseus/issues/174).
     - The worker supervisor (number 11) holds no approval and no standing permission. The operation is checked before the supervisor is asked to run it.
-    - Built: the approval for each command outside the sandbox. Not built: refusing to run in every case where a protection is missing, and standing permissions.
+    - Built: the approval for each command outside the sandbox, and refusing to run a sandboxed command or the agent's browser when a required protection is missing. With login off, blocking Theseus' own port is one of these. Not built: standing permissions.
 
 ## Order of work
 
