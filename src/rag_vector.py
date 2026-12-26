@@ -48,6 +48,10 @@ COLLECTION_NAME = "odysseus_rag"
 _DEFAULT_TOP_K = 5
 _DEFAULT_CHUNK_SIZE = 1000
 _DEFAULT_CHUNK_OVERLAP = 200
+# Rows per index request.
+_PASSAGE_BATCH = 100
+# A lane that refuses this many passages one after another is not reachable.
+_MAX_FAILURES_IN_A_ROW = 3
 
 
 def _generate_doc_id(text: str, owner: str = "", source: str = "") -> str:
@@ -60,35 +64,51 @@ def _generate_doc_id(text: str, owner: str = "", source: str = "") -> str:
     return f"doc_{hashlib.sha256(key.encode('utf-8')).hexdigest()[:16]}"
 
 
-def _passage_id(collection, text: str, metadata: Dict[str, Any]) -> Tuple[str, bool]:
-    """The row for this file's passage, and whether ``collection`` has it already.
+def _passage_key(text: str, metadata: Optional[Dict[str, Any]]) -> Tuple[str, str, str]:
+    """What makes two rows the same passage: owner, file and text.
 
-    Rows indexed before the ID included the source keep their owner-and-text ID.
-    Either row counts only when it belongs to the same file and owner.
+    Read from the row's metadata and never from its ID. Moving a file or
+    renaming an account rewrites the metadata and keeps the ID.
     """
-    owner = metadata.get("owner") or ""
-    source = metadata.get("source") or ""
-    doc_id = _generate_doc_id(text, owner, source)
-    candidates = list(dict.fromkeys((doc_id, _generate_doc_id(text, owner))))
-    found = collection.get(ids=candidates, include=["metadatas"])
-    rows = dict(zip(found.get("ids") or [], found.get("metadatas") or []))
-    for candidate in candidates:
-        if candidate in rows:
-            row = rows[candidate] or {}
-            if (row.get("owner") or "") == owner and (row.get("source") or "") == source:
-                return candidate, True
-    # A moved file or a renamed account keeps its row's ID, so the ID made
-    # from the old path or name can be taken by a row that is no longer this one.
-    taken = doc_id in rows
-    while taken:
-        doc_id = _generate_doc_id(doc_id, owner, source)
-        row = collection.get(ids=[doc_id], include=["metadatas"])
-        taken = bool(row.get("ids"))
-        if taken:
-            meta = (row.get("metadatas") or [None])[0] or {}
-            if (meta.get("owner") or "") == owner and (meta.get("source") or "") == source:
-                return doc_id, True
-    return doc_id, False
+    metadata = metadata or {}
+    return (metadata.get("owner") or "", metadata.get("source") or "", text)
+
+
+def _missing_passages(
+    collection, passages: Dict[Tuple[str, str, str], str]
+) -> Dict[Tuple[str, str, str], str]:
+    """The passages ``collection`` lacks, each with a free ID to store it at.
+
+    ``passages`` maps a passage key to the ID made from that key.
+    """
+    held: Set[Tuple[str, str, str]] = set()
+    taken: Set[str] = set()
+
+    def look(**query) -> None:
+        rows = collection.get(include=["documents", "metadatas"], **query)
+        for row_id, text, meta in zip(rows["ids"], rows["documents"], rows["metadatas"]):
+            taken.add(row_id)
+            held.add(_passage_key(text, meta))
+
+    sources = sorted({source for _owner, source, _text in passages if source})
+    for start in range(0, len(sources), _PASSAGE_BATCH):
+        look(where={"source": {"$in": sources[start:start + _PASSAGE_BATCH]}})
+    ids = list(dict.fromkeys(passages.values()))
+    for start in range(0, len(ids), _PASSAGE_BATCH):
+        look(ids=ids[start:start + _PASSAGE_BATCH])
+
+    missing = {}
+    for key, doc_id in passages.items():
+        if key in held:
+            continue
+        # A moved or renamed row keeps the ID made from its old file or owner.
+        while doc_id in taken:
+            doc_id = _generate_doc_id(doc_id, key[0], key[1])
+            look(ids=[doc_id])
+        if key not in held:
+            taken.add(doc_id)
+            missing[key] = doc_id
+    return missing
 
 
 def _unique_passages(rows: List[Dict[str, Any]], limit: int) -> List[Dict[str, Any]]:
@@ -226,23 +246,76 @@ class VectorRAG:
         if not metadata or not isinstance(metadata, dict):
             return False
 
-        wrote = False
+        return any(self._store_passages([(text, metadata)]).values())
+
+    def _store_passages(
+        self, docs: List[tuple], added: Optional[set] = None
+    ) -> Dict[str, Set[int]]:
+        """Put each ``(text, metadata)`` into every lane that lacks it.
+
+        Returns, for each lane, the positions in ``docs`` that the lane holds
+        afterwards. One lane can fail while another stores everything.
+        ``added`` collects the passages that were new to some lane.
+        """
+        positions: Dict[Tuple[str, str, str], List[int]] = {}
+        passages: Dict[Tuple[str, str, str], str] = {}
+        metadatas: Dict[Tuple[str, str, str], Dict[str, Any]] = {}
+        for i, (text, meta) in enumerate(docs):
+            key = _passage_key(text, meta)
+            positions.setdefault(key, []).append(i)
+            passages[key] = _generate_doc_id(text, key[0], key[1])
+            metadatas.setdefault(key, meta)
+
+        def write(lane, keys, ids) -> None:
+            texts = [key[2] for key in keys]
+            lane.collection.add(
+                ids=ids,
+                embeddings=lane.encode(texts),
+                documents=texts,
+                metadatas=[metadatas[key] for key in keys],
+            )
+
+        held: Dict[str, Set[int]] = {}
+        added = set() if added is None else added
         for lane in self._lanes:
+            stored = held[lane.name] = set()
             try:
-                doc_id, stored = _passage_id(lane.collection, text, metadata)
-                if stored:
-                    wrote = True
-                    continue
-                lane.collection.add(
-                    ids=[doc_id],
-                    embeddings=lane.encode([text]),
-                    documents=[text],
-                    metadatas=[metadata],
-                )
-                wrote = True
+                missing = _missing_passages(lane.collection, passages)
             except Exception as e:
-                logger.warning("add_document failed in %s lane: %s", lane.name, e)
-        return wrote
+                logger.warning("index lookup failed in %s lane: %s", lane.name, e)
+                continue
+            for key in passages:
+                if key not in missing:
+                    stored.update(positions[key])
+
+            new = list(missing)
+            failures = 0
+            for start in range(0, len(new), _PASSAGE_BATCH):
+                if failures >= _MAX_FAILURES_IN_A_ROW:
+                    break
+                batch = new[start:start + _PASSAGE_BATCH]
+                try:
+                    write(lane, batch, [missing[key] for key in batch])
+                    failures = 0
+                    added.update(batch)
+                    for key in batch:
+                        stored.update(positions[key])
+                    continue
+                except Exception as e:
+                    logger.warning("indexing %d passages failed in %s lane: %s", len(batch), lane.name, e)
+                # One passage the model refuses must not take the others along.
+                for key in batch:
+                    if failures >= _MAX_FAILURES_IN_A_ROW or len(batch) == 1:
+                        break
+                    try:
+                        write(lane, [key], [missing[key]])
+                        failures = 0
+                        added.add(key)
+                        stored.update(positions[key])
+                    except Exception as e:
+                        failures += 1
+                        logger.warning("indexing a passage failed in %s lane: %s", lane.name, e)
+        return held
 
     def add_documents_batch(self, docs: List[tuple]) -> Dict[str, Any]:
         if not self.healthy:
@@ -257,54 +330,17 @@ class VectorRAG:
         if not valid:
             return {"success": False, "message": "No valid documents"}
 
-        added_ids = set()
-        attempted_new = False
-        write_failed = False
-        for lane in self._lanes:
-            new_texts = []
-            new_metas = []
-            new_ids = []
-            for text, meta in valid:
-                try:
-                    doc_id, stored = _passage_id(lane.collection, text, meta)
-                except Exception:
-                    doc_id = _generate_doc_id(text, meta.get("owner") or "", meta.get("source") or "")
-                    stored = False
-                if not stored and doc_id not in new_ids:
-                    new_texts.append(text)
-                    new_metas.append(meta)
-                    new_ids.append(doc_id)
-
-            if new_texts:
-                attempted_new = True
-                lane_failed = False
-                for i in range(0, len(new_texts), 100):
-                    batch_texts = new_texts[i:i + 100]
-                    batch_ids = new_ids[i:i + 100]
-                    batch_metas = new_metas[i:i + 100]
-                    try:
-                        lane.collection.add(
-                            ids=batch_ids,
-                            embeddings=lane.encode(batch_texts),
-                            documents=batch_texts,
-                            metadatas=batch_metas,
-                        )
-                    except Exception as e:
-                        lane_failed = True
-                        write_failed = True
-                        logger.warning("add_documents_batch failed in %s lane: %s", lane.name, e)
-                        break
-                if not lane_failed:
-                    added_ids.update(new_ids)
-
-        if attempted_new and write_failed and not added_ids:
+        added: set = set()
+        stored = set().union(*self._store_passages(valid, added).values())
+        if not stored:
             return {"success": False, "message": "No embedding lane accepted the batch"}
 
         return {
             "success": True,
-            "added_count": len(added_ids),
+            "added_count": len(added),
+            "stored_count": len(stored),
             "total_count": len(docs),
-            "failed_count": len(docs) - len(valid),
+            "failed_count": len(docs) - len(stored),
         }
 
     def rename_owner(
@@ -386,7 +422,8 @@ class VectorRAG:
             query_words = set(query.lower().split())
             pool = min(k * 6 if owner else k * 3, max(k, 20))
 
-            while True:
+            # Copies of one passage can use up the pool. Look deeper once.
+            for pool in (pool, pool * 4):
                 candidates = []
                 more = False
                 for lane, results in query_lanes(
@@ -423,10 +460,8 @@ class VectorRAG:
 
                 candidates.sort(key=lambda c: c["similarity"], reverse=True)
                 top = _unique_passages(candidates, k)
-                # Copies of one passage can use up the pool; then look deeper.
                 if len(top) >= k or not more:
                     break
-                pool *= 4
 
             logger.info(f"Hybrid search for '{query[:60]}': {len(top)} results")
             return top
@@ -569,11 +604,13 @@ class VectorRAG:
                         if owner:
                             meta['owner'] = owner
 
-                        for i, chunk in enumerate(self._split_into_chunks(content)):
-                            if self.add_document(chunk, {**meta, 'chunk_id': i}):
-                                indexed += 1
-                            else:
-                                failed += 1
+                        chunks = [
+                            (chunk, {**meta, 'chunk_id': i})
+                            for i, chunk in enumerate(self._split_into_chunks(content))
+                        ]
+                        stored = set().union(*self._store_passages(chunks).values())
+                        indexed += len(stored)
+                        failed += len(chunks) - len(stored)
                     except Exception as e:
                         logger.error(f"index {fpath}: {e}")
                         failed += 1
