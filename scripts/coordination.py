@@ -382,7 +382,7 @@ def _read_items(gh: GitHub, project_id: str, repo: str) -> tuple[dict[int, dict]
 
 
 def sync_board(gh: GitHub, title: str) -> tuple[list[str], str | None]:
-    """Returns the label conflicts that a person has to settle, and the board's address."""
+    """Returns what the board does not show and a person has to settle, and the board's address."""
     conflicts: list[str] = []
     project, repository = _find_project(gh, title)
     if project is None and gh.changing(f"create project {title}"):
@@ -403,8 +403,10 @@ def sync_board(gh: GitHub, title: str) -> tuple[list[str], str | None]:
         item = items.get(number)
         if item is None and closed:
             continue  # finished before it reached the board
-        if item and item["archived"]:
-            continue  # GitHub refuses changes to an archived card
+        if item and item["archived"]:  # GitHub refuses changes to an archived card
+            if not closed:
+                conflicts.append(f"#{number} is open but its card is archived")
+            continue
         wanted, found = values_from_labels([label["name"] for label in issue["labels"]], closed)
         conflicts += [f"#{number} has {conflict}" for conflict in found]
         if item is None:

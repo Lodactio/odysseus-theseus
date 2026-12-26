@@ -84,6 +84,7 @@ class FakeGitHub:
                     },
                 }
                 for key, item in self.items.items()
+                if "archivedStates: [ARCHIVED, NOT_ARCHIVED]" in query or not item.get("archived")
             ]
             start = int(v["after"] or 0)
             more = start + 2 < len(nodes)
@@ -231,7 +232,7 @@ def test_a_renamed_repository_and_other_case_still_match_their_cards():
     assert fake.writes == []
 
 
-def test_archived_cards_and_closed_projects_are_left_alone():
+def test_archived_cards_and_closed_projects_are_left_alone(capsys):
     old = {"id": "old", "title": co.DEFAULT_TITLE, "url": "old", "closed": True}
     fake = FakeGitHub(issues=[_issue(1, "stage: audit")], projects=[old])
     _run(fake, "board")
@@ -239,6 +240,9 @@ def test_archived_cards_and_closed_projects_are_left_alone():
     next(iter(fake.items.values()))["archived"] = True
     fake.issues[0] = _issue(1, "stage: research")
     fake.writes.clear()
+    assert _run(fake, "board") == 1
+    assert "#1 is open but its card is archived" in capsys.readouterr().err
+    fake.issues[0] = _issue(1, state="closed")
     assert _run(fake, "board") == 0
     assert fake.writes == []
 
@@ -289,6 +293,7 @@ def test_a_missing_option_is_added_without_losing_values_or_own_options():
 
     assert _run(fake, "board") == 0
     assert fake.writes == ["updateProjectV2Field"]
+    assert fake.shown(1)["Priority"] == "P1"
     assert [o["name"] for o in fake.fields["Priority"]["options"]] == ["P0", "P1", "P2", "P3", "Someday"]
 
 
