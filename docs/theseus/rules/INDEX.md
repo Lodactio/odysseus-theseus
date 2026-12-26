@@ -24,6 +24,7 @@ is current. To find the rules for files you are about to change, run
 | `docs/theseus/rules/**` | [Rule documents and the rules index](rule-docs.md) |
 | `frontend/src/**/*.js` | [UI design language and frontend guardrails](ui-design-language.md) |
 | `routes/**/*.py` | [Engineering guards (strict and ratchet rules)](engineering-guards.md) |
+| `scripts/campaign.py` | [Authority, campaigns and promotion](campaigns.md) |
 | `scripts/check_rules.py` | [Engineering guards (strict and ratchet rules)](engineering-guards.md) |
 | `scripts/check_rules_baseline.json` | [Engineering guards (strict and ratchet rules)](engineering-guards.md) |
 | `scripts/check_rules_public_routes.json` | [Engineering guards (strict and ratchet rules)](engineering-guards.md) |
@@ -39,5 +40,4 @@ is current. To find the rules for files you are about to change, run
 
 No path selects these; decide from *When to read*.
 
-- [Authority, campaigns and promotion](campaigns.md)
 - [Durable work and artifact publication](durable-work.md)

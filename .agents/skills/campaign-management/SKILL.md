@@ -17,14 +17,14 @@ This is an organization skill, not a KASE skill. The policy is `docs/theseus/rul
 5. **Assign slices.** Give each worker the parent issue, the slice's criteria, the KASE skill to use, the branch to start from and to return to, the files or interfaces that other slices own, and what it may not do. Workers push their own branch and publish evidence. They do not merge. Use separate checkouts for parallel work.
 6. **Integrate one slice at a time:**
    1. Check that the slice stays in scope, that its dependencies are integrated, and that someone else validated this exact commit (`engineering-validation`).
-   2. Check the grant again, because it can have been revoked.
+   2. Check the grant again, because it can have been revoked: `python scripts/campaign.py check <issue> slice_merge --into <branch> --expect-head <commit you start from>`.
    3. `git merge --no-ff <slice commit>`, start the application if the slice can affect it, and run the checks that the combination can affect.
    4. `git push origin <branch>`, never with force. If it is refused, fetch, look at what changed and repeat from 6.1.
    5. Update the slice's row in the parent issue: commit, validation, merge commit, what remains.
    6. After the first slice, open the draft promotion pull request, so that GitHub's checks run on every push. Read their results. A red check on the campaign's branch is the next task.
 7. **Synchronize** when `dev` changes something the campaign uses, and before the final validation. Check `upstream_sync`, merge `dev` without rewriting history, resolve conflicts within the scope, and test again. Record the upstream commit.
 8. **Validate the whole.** Give an independent validator the parent issue and the pushed commit, not your conclusions. It checks every acceptance criterion on the combined candidate, runs the application, and reads the GitHub checks. Fix defects within the scope and have the fixes checked. Record `[evidence]`.
-9. **Promote.** Compare the record with the policy's promotion list. Mark the pull request ready and ask the owner once, with the commit, the evidence and the open risks. Record the answer, compare again, and merge only what it allows.
+9. **Promote.** Run `python scripts/campaign.py check <issue> promote`. Mark the pull request ready and ask the owner once, with the commit, the evidence and the open risks. Record the answer, run the check again, and merge only what it allows.
 10. **Close.** Record the merge commit, reconcile the documentation, close or supersede duplicate pull requests, open issues for what remains, and close the parent. Delete a branch only when the owner allowed it and nothing depends on it.
 
 ## As a worker
