@@ -17,28 +17,40 @@ def _node(script, *args):
     return json.loads(result.stdout)
 
 
-@pytest.mark.skipif(not shutil.which('node'), reason='node not installed')
-@pytest.mark.parametrize('mode', ['parallel', 'round-robin'])
+@pytest.mark.parametrize('mode', ['parallel', 'round_robin'])
 def test_peer_sync_persists_explicit_identity(mode):
-    source = (ROOT / 'static/js/group.js').read_text()
-    functions = '\n'.join(js_function_source(name, source) for name in ['_syncAllResponses', '_sendRoundRobin'])
-    data = _node(r'''
-const source=JSON.parse(process.argv[1]),mode=JSON.parse(process.argv[2]);
-const _models=[{mid:'model-a',display:'Model A',_groupName:'Persona A'}, {mid:'model-b',display:'Model B'}];
-const _participantSessions=['a','b'],API_BASE='http://app',sent=[];
-let _abortControllers=[];
-const uiModule={scrollHistory(){}};
-function _createGroupBubble(model){return {dataset:{raw:'Reply from '+model.mid}};}
-async function _streamToHolder(){} function _saveState(){}
-async function fetch(url,options){sent.push({url,...JSON.parse(options.body)});return {ok:true};}
-eval(source+'\nglobalThis.runSync=async()=> mode==="parallel" ? _syncAllResponses(_models.map(_createGroupBubble)) : _sendRoundRobin("Hi",null);');
-await globalThis.runSync();console.log(JSON.stringify(sent));
-''', functions, mode)
+    import asyncio
+    from services.group.orchestrator import GroupParticipant, run_group_round
+
+    async def _run():
+        members = [
+            GroupParticipant(participant_id='a', session_id='a', display_name='Persona A', model='model-a'),
+            GroupParticipant(participant_id='b', session_id='b', display_name='Model B', model='model-b'),
+        ]
+        sent = []
+
+        async def generate_reply(p, _msg):
+            return f'Reply from {p.model}'
+
+        async def inject_peer(target_sid, payload):
+            sent.append((target_sid, payload))
+
+        async for _ in run_group_round(
+            participants=members,
+            message='Hi',
+            generate_reply=generate_reply,
+            inject_peer_message=inject_peer,
+            mode=mode,
+            shuffle=False,
+        ):
+            pass
+        return sent
+
+    data = asyncio.run(_run())
     assert len(data) == 2
-    for item in data:
-        message = item['messages'][0]
+    for target_sid, message in data:
         assert message['role'] == 'user'  # Model context must retain peer attribution.
-        peer = 'model-b' if item['url'].endswith('/a/inject_messages') else 'model-a'
+        peer = 'model-b' if target_sid == 'a' else 'model-a'
         name = 'Model B' if peer == 'model-b' else 'Persona A'
         assert message['content'] == f'[{name}]: Reply from {peer}'
         assert message['metadata'] == {'group_peer': True, 'group_model': name, 'model': peer}

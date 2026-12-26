@@ -445,6 +445,7 @@ const PRECACHE = [
 // Lazily-imported panel modules (js/panels.js). Not in index.html by design;
 // precached so the panel still opens with no network.
 const PANEL_PRECACHE = [
+  '/static/js/jobResume.js',
   // Cookbook — cookbook.js, cookbookSchedule.js, and their sub-modules.
   '/static/js/cookbook.js',
   '/static/js/cookbook-deps-recipes.js',
