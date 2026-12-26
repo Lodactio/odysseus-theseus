@@ -20,6 +20,7 @@ on:
       - 'build-windows-portable.ps1'
       - 'Dockerfile'
       - 'docker/**'
+      - 'docker-compose.yml'
       - 'requirements*.txt'
       - 'tests/check_running_workers.py'
       - 'tests/test_worker_supervisor.py'
@@ -102,12 +103,18 @@ jobs:
       - run: python -m pip install --quiet httpx Pillow
       - name: Build the image
         run: docker build --tag theseus:workers .
-      - name: Sharpen pictures on the image
+      # Through Compose, with a port of its own, so that the sign-in link has to
+      # name the port of this machine and not the one inside the container.
+      - name: Sign in and sharpen pictures on the image
+        env:
+          ODYSSEUS_IMAGE: theseus:workers
+          AUTH_ENABLED: "false"
+          APP_PORT: "7123"
         run: |
-          docker run --detach --name theseus --publish 127.0.0.1:7000:7000 \
-            --env AUTH_ENABLED=false --env ODYSSEUS_DISABLE_MCP=1 theseus:workers
-          python tests/check_running_workers.py http://127.0.0.1:7000 \
-            --link-command "docker exec theseus python -m src.local_operator" || { docker logs theseus; exit 1; }
+          docker compose up --detach --no-build --no-deps odysseus
+          python tests/check_running_workers.py http://localhost:7123 \
+            --link-command "docker compose exec -T odysseus python -m src.local_operator" \
+            || { docker compose logs odysseus; exit 1; }
       # The test tools are not part of the image, so they are added to a copy.
       - name: pytest (worker processes) on the image's Python
         run: |

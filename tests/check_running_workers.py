@@ -1,7 +1,7 @@
 """Sharpen pictures on an installed Theseus: the Docker image or the portable Windows app.
 
-    python tests/check_running_workers.py http://127.0.0.1:7000 \
-        --link-command "docker exec theseus python -m src.local_operator"
+    python tests/check_running_workers.py http://localhost:7011 \
+        --link-command "docker compose exec -T odysseus python -m src.local_operator"
     python tests/check_running_workers.py http://127.0.0.1:7011 --start dist/Odysseus/Odysseus.exe \
         --link-command "python -m src.local_operator"
 
@@ -39,8 +39,11 @@ def wait_until_ready(client: httpx.Client) -> None:
 
 
 def sign_in(client: httpx.Client, link_command: str) -> None:
-    link = subprocess.run(shlex.split(link_command), check=True, stdout=subprocess.PIPE, text=True).stdout
-    client.post("/api/auth/local", json={"code": link.strip().partition("#code=")[2]}).raise_for_status()
+    link = subprocess.run(shlex.split(link_command), check=True, stdout=subprocess.PIPE, text=True).stdout.strip()
+    page, _, code = link.partition("#code=")
+    assert page == str(client.base_url.join("/local-sign-in")), f"The link leads to {page}."
+    client.get(page).raise_for_status()
+    client.post("/api/auth/local", json={"code": code}).raise_for_status()
 
 
 def check(client: httpx.Client) -> None:
