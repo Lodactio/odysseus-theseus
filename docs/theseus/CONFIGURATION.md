@@ -85,6 +85,31 @@ Deep Research is saved after every round. After a restart it goes on from the la
 
 The time limit in `research_run_timeout_seconds` counts the time spent on research, not the interruption. No API key is stored with a run: resuming looks up the endpoint again and checks that the account may still use research and the model.
 
+## Heavy work in separate processes
+
+Location: **Settings > System > Heavy Work**.
+
+Sharpen in the image editor runs in a process of its own, so that a crash or a lack of memory cannot take Theseus with it. The other local image tools do not yet. The defaults are starting points, not measurements of what your computer can take.
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| `local_image_tool_timeout_seconds` | 600 | An image tool is stopped after this long (0 to 86400). Waiting for its turn does not count. 0 means no limit. |
+| `compute_worker_processes` | 1 | How many processes may work at the same time (1 to 64). |
+| `compute_queue_max` | 16 | How many more pieces of work may wait (0 to 10000). Beyond that a new one is refused at once. |
+| `compute_queue_max_mb` | 1024 | Most disk space that accepted uploads may reserve together, counting results that are still being sent (0 to 1048576). An upload that does not fit is refused before its content is read. 0 means no limit. |
+| `compute_input_max_mb` | 512 | Largest single upload (1 to 1048576). A picture is sent as text, which is about a third larger than its file. `compute_queue_max_mb` also applies to a single upload. |
+| `compute_output_max_mb` | 1024 | Largest result (1 to 1048576). The size of a result is only known once it is written, so results can take the total over `compute_queue_max_mb` by this much for each process. No further work starts until they were sent. |
+| `compute_transfer_stall_seconds` | 60 | When a browser sends or reads nothing for this long, its request is given up and its place is free again (1 to 3600). |
+| `compute_worker_idle_seconds` | 60 | A process without work ends after this long and gives its memory back (0 to 86400). 0 ends it after each piece of work. |
+| `worker_start_timeout_seconds` | 60 | How long a process may take to start (1 to 3600). |
+| `worker_stop_grace_seconds` | 5 | How long a process may take to stop by itself before it is ended by force (0 to 600). |
+
+- Uploads and results are kept on disk, in `workers` in the data folder, and deleted when the answer was sent. Theseus itself passes them on in small pieces and never opens them. The worker process holds a whole picture in memory, several times the size of its file.
+- A new number of processes applies from the next piece of work that starts or ends.
+- Places in the queue are shared by all accounts. One account can fill it.
+- A separate process does not limit memory, processor or graphics card use, and it is not a sandbox. One very large picture can still fill the computer's memory. On Linux the system is then asked to end the worker rather than Theseus.
+- `/api/diagnostics/workers` shows administrators the processes, the queue, and why each process ended.
+
 ## Model request retries
 
 Location: **Settings > Agent Tools > Timeouts**.

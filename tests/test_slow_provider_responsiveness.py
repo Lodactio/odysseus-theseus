@@ -261,19 +261,12 @@ def test_provider_wait_threads_limits_calls_at_the_same_time(app, provider, clie
         client.post("/api/auth/settings", json={"provider_wait_threads": 40}).raise_for_status()
 
 
-# Work the app does itself instead of waiting for another server. It still runs
-# on the event loop. Moving it is part of the execution architecture work, so
-# this is a strict known failure: remove the mark when it starts to pass.
-local_work = pytest.mark.xfail(strict=True, raises=AssertionError,
-                               reason="local computation still runs on the event loop")
-
-
+# Work the app does itself instead of waiting for another server.
 def _assert_responsive(app, feature):
     took, waited = longest_unrelated_wait(app, feature)
     assert waited < took / 2, f"an unrelated request waited {waited:.1f}s of {took:.1f}s"
 
 
-@local_work
 def test_image_sharpening_does_not_freeze_the_app(app, client):
     # One flat colour: a small file, so that the time is spent on the sharpening
     # and not on the upload and download, which do not hold up the app.

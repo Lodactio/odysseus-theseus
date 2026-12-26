@@ -81,7 +81,7 @@ def _control_plane_snapshot():
         "SCHEDULED_EMAILS_DB", "EMAIL_CACHE_DB", "MEMORY_FILE", "INTEGRATIONS_FILE",
     )}
     job_dirs = {canonical_root(constants.BG_JOBS_DIR), canonical_root(constants.PROCESS_RESOURCES_DIR),
-                canonical_root(constants.BROWSER_RESOURCES_DIR)}
+                canonical_root(constants.BROWSER_RESOURCES_DIR), canonical_root(constants.WORKERS_DIR)}
     browser = sys.modules.get("src.browser_identity")
     if browser is not None:
         job_dirs.add(canonical_root(browser.STATE_ROOT))

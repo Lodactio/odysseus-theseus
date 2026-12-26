@@ -62,6 +62,7 @@ Write-Step "Building portable exe bundle"
 Remove-Item -Recurse -Force build, dist -ErrorAction SilentlyContinue
 
 $dataArgs = @(
+    "--add-data", "resources/prompts;resources/prompts",
     "--add-data", "licenses;licenses",
     "--add-data", "THIRD_PARTY_PROVENANCE.json;.",
     "--add-data", "ACKNOWLEDGMENTS.md;.",

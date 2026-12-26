@@ -430,6 +430,11 @@ Everything below is merged on `dev`. Upstream features are unchanged unless list
 - Research is saved after every round. After a crash or a restart it goes on from the last finished round instead of being lost, and its answer still reaches the chat that asked. If it cannot go on, you get what it had found, marked as incomplete. The limits are [settings](docs/theseus/CONFIGURATION.md#resuming-research-after-a-restart).
 - A report says how many searches and pages could not be reached or read. Research that found nothing because its sources were down no longer reads as "nothing found".
 
+**Heavy work in separate processes** ([design](docs/theseus/decisions/0004-execution-contract.md))
+- Sharpen in the image editor runs in its own process. Chats and pages keep answering meanwhile, and if the process crashes or runs out of memory you get a message instead of losing Theseus. The other local image tools still run inside Theseus.
+- Large pictures no longer fill Theseus' own memory: they go to disk and back in small pieces, with a size limit, and are refused before the upload when the queue is full.
+- Leaving the page or cancelling stops the work instead of letting it finish unseen. A [time limit, the number of processes and the length of the queue](docs/theseus/CONFIGURATION.md#heavy-work-in-separate-processes) are settings.
+
 **Token counts and cost estimates include cached input**
 - With Anthropic's API, the input count, total and context percentage cover the whole prompt. Upstream leaves out the part read from or written to the prompt cache, which is usually most of it.
 - Cost estimates price cached input at the provider's own cache rates for Claude and OpenAI models. Models whose cache rates Theseus doesn't know pay the ordinary input price. Messages saved before this change keep their old counts.
