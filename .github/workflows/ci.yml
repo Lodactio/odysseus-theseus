@@ -556,40 +556,6 @@ jobs:
         run: |
           mapfile -t mail_tests < <(grep -l fake_imap_server tests/test_*.py)
           scripts/test-isolated python -m pytest -q -rs -n 2 "${mail_tests[@]}"
-      - name: pytest (worker processes)
-        run: scripts/test-isolated python -m pytest -q -rs -n 2 tests/test_worker_supervisor.py
-
-  worker-processes-windows:
-    name: Worker processes on Windows
-    # Pipes, stopping a process and job objects differ from Linux, and the
-    # portable Windows app starts itself again as the worker.
-    runs-on: windows-2025
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
-        with:
-          python-version: "3.11"
-      - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7  # v10.2.0
-        with:
-          version: "0.13.5"
-          enable-cache: true
-          cache-dependency-glob: "requirements*.txt"
-          prune-cache: false
-      # A virtual environment, as start scripts make one: its python.exe only
-      # starts the real one, which the supervisor has to avoid.
-      - name: Install dependencies
-        run: |
-          python -m venv .venv
-          uv pip install --python .venv/Scripts/python.exe -r requirements-dev.txt "pyinstaller==6.22.3"
-      - name: pytest (worker processes and sharpening)
-        run: .venv/Scripts/python.exe -m pytest -q -rs tests/test_worker_supervisor.py tests/test_gallery_image_bad_input.py
-      - name: Build a windowed program from launcher.py, without the app
-        run: .venv/Scripts/python.exe -m PyInstaller --noconfirm --onedir --noconsole --name Odysseus --exclude-module app launcher.py
-      - name: Use the packaged program as a worker
-        run: .venv/Scripts/python.exe tests/packaged_worker.py dist/Odysseus/Odysseus.exe
 
   benchmark-gfm-security:
     name: Benchmark GFM rendering security

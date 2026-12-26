@@ -96,12 +96,16 @@ Sharpen in the image editor runs in a process of its own, so that a crash or a l
 | `local_image_tool_timeout_seconds` | 600 | An image tool is stopped after this long (0 to 86400). Waiting for its turn does not count. 0 means no limit. |
 | `compute_worker_processes` | 1 | How many processes may work at the same time (1 to 64). |
 | `compute_queue_max` | 16 | How many more pieces of work may wait (0 to 10000). Beyond that a new one is refused at once. |
-| `compute_queue_max_mb` | 1024 | Most disk space the files of waiting and running work may take together (0 to 1048576). A single piece of work is accepted at any size. 0 means no limit. |
+| `compute_queue_max_mb` | 1024 | Most disk space that accepted uploads may reserve together, counting results that are still being sent (0 to 1048576). An upload that does not fit is refused before its content is read. 0 means no limit. |
+| `compute_input_max_mb` | 512 | Largest single upload (1 to 1048576). A picture is sent as text, which is about a third larger than its file. `compute_queue_max_mb` also applies to a single upload. |
+| `compute_output_max_mb` | 1024 | Largest result (1 to 1048576). It is counted while it is written, so results can go over `compute_queue_max_mb` by this much for each process. |
+| `compute_transfer_stall_seconds` | 60 | When a browser sends or reads nothing for this long, its request is given up and its place is free again (1 to 3600). |
 | `compute_worker_idle_seconds` | 60 | A process without work ends after this long and gives its memory back (0 to 86400). 0 ends it after each piece of work. |
 | `worker_start_timeout_seconds` | 60 | How long a process may take to start (1 to 3600). |
 | `worker_stop_grace_seconds` | 5 | How long a process may take to stop by itself before it is ended by force (0 to 600). |
 
-- Waiting pictures are kept on disk, in `workers` in the data folder, and deleted when the work ends. While a picture is decoded, processed and sent back it also takes memory, several times the size of its file.
+- Uploads and results are kept on disk, in `workers` in the data folder, and deleted when the answer was sent. Theseus itself passes them on in small pieces and never opens them. The worker process holds a whole picture in memory, several times the size of its file.
+- Places in the queue are shared by all accounts. One account can fill it.
 - A separate process does not limit memory, processor or graphics card use, and it is not a sandbox. One very large picture can still fill the computer's memory. On Linux the system is then asked to end the worker rather than Theseus.
 - `/api/diagnostics/workers` shows administrators the processes, the queue, and why each process ended.
 

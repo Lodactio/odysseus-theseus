@@ -87,13 +87,29 @@ def workers(make):
     return make()
 
 
-def start(supervisor, operation, params=None, inputs=None, *, changes=False, time_limit=0):
-    return supervisor.start(operation, params=params or {}, inputs=inputs or {}, changes=changes,
-                            time_limit=time_limit)
+def reserve(supervisor, operation, params=None, input_bytes=0, *, changes=False, time_limit=0):
+    return supervisor.reserve(operation, params=params or {}, input_bytes=input_bytes, changes=changes,
+                              time_limit=time_limit)
+
+
+def start(supervisor, operation, params=None, inputs=None, **options):
+    inputs = inputs or {}
+    work = reserve(supervisor, operation, params, sum(map(len, inputs.values())), **options)
+    for name, data in inputs.items():
+        with work.open_input(name) as file:
+            file.write(data)
+    work.submit()
+    return work
 
 
 def do(supervisor, operation, params=None, inputs=None, **options):
-    return start(supervisor, operation, params, inputs, **options).future.result(LIMIT)
+    """The result, with the content of its files."""
+    work = start(supervisor, operation, params, inputs, **options)
+    try:
+        result = work.future.result(LIMIT)
+        return worker_supervisor.WorkResult(result.values, {name: f.read() for name, f in result.files.items()})
+    finally:
+        work.close()
 
 
 def error_of(work):
@@ -150,8 +166,7 @@ def test_files_go_in_and_come_out_and_are_deleted(workers):
 
 
 def test_run_serves_async_callers(workers):
-    result = asyncio.run(workers.run("echo", params={"n": 3}, inputs={}, changes=False, time_limit=0))
-    assert result.values["params"] == {"n": 3}
+    assert asyncio.run(reserve(workers, "echo", {"n": 3}).run()).values["params"] == {"n": 3}
 
 
 def test_an_idle_worker_ends(workers, settings):
@@ -337,8 +352,7 @@ def test_a_cancelled_async_caller_stops_the_work(workers, tmp_path):
     marker = tmp_path / "started"
 
     async def scenario():
-        task = asyncio.create_task(workers.run(
-            "hang", params={"started": str(marker)}, inputs={}, changes=False, time_limit=0))
+        task = asyncio.create_task(reserve(workers, "hang", {"started": str(marker)}).run())
         pid = await asyncio.to_thread(started_pid, marker)
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
@@ -391,23 +405,92 @@ def test_a_full_queue_refuses_at_once_and_a_cancelled_place_is_free_again(worker
     assert waiting.future.result(LIMIT).values["params"] == {"n": 1}
 
 
-def test_waiting_files_are_limited_but_one_is_always_accepted(workers, settings):
+def test_disk_is_reserved_before_anything_is_written(workers, settings):
     settings["compute_queue_max_mb"] = 1
-    large = b"x" * 700_000
-    assert do(workers, "copy", inputs={"input": large * 3}).files["output"] == large * 3
-    first = start(workers, "hang", {"started": os.devnull}, {"input": large})
+    first = reserve(workers, "copy", input_bytes=700_000)
+    assert files_left(workers) == []
     with pytest.raises(ExecutionError) as refused:
-        start(workers, "copy", inputs={"input": large})
-    assert refused.value.detail == "queue_full"
-    assert start(workers, "echo") is not None
-    first.cancel()
+        reserve(workers, "copy", input_bytes=700_000)
+    assert (refused.value.code, refused.value.detail) == (ErrorCode.OVERLOADED, "queue_full")
+    first.close()
+    reserve(workers, "copy", input_bytes=700_000).close()
 
 
-def test_waiting_work_keeps_its_files_on_disk_only(workers, tmp_path):
-    start(workers, "hang", {"started": str(tmp_path / "started")})
-    waiting = start(workers, "copy", inputs={"input": b"picture"})
-    assert waiting.inputs is None
-    assert (waiting.folder / "input").read_bytes() == b"picture"
+def test_a_single_input_has_a_limit_too(workers, settings):
+    settings["compute_input_max_mb"] = 2
+    for queue_limit, allowed in ((1, 1), (0, 2), (5, 2)):
+        settings["compute_queue_max_mb"] = queue_limit
+        with pytest.raises(ExecutionError) as refused:
+            reserve(workers, "copy", input_bytes=allowed * 1024 * 1024 + 1)
+        assert (refused.value.code, refused.value.detail) == (ErrorCode.INVALID_REQUEST, "too_large")
+        assert f"{allowed} MB" in refused.value.message
+        unknown = reserve(workers, "copy", input_bytes=None)
+        assert unknown.input_bytes == allowed * 1024 * 1024
+        unknown.close()
+
+
+def test_input_cannot_grow_past_what_was_reserved(workers):
+    work = reserve(workers, "copy", input_bytes=10)
+    with work.open_input("a") as first:
+        first.write(b"12345678")
+    with work.open_input("b") as second, pytest.raises(ExecutionError) as refused:
+        second.write(b"123")
+    assert refused.value.detail == "too_large"
+    work.close()
+    assert workers.snapshot()["accepted"] == 0
+
+
+def test_a_result_that_is_too_large_is_stopped_while_it_is_written(workers, settings):
+    settings["compute_output_max_mb"] = 1
+    error = error_of(start(workers, "copy", inputs={"input": b"x" * 1_100_000}))
+    assert (error.code, error.detail) == (ErrorCode.INVALID_REQUEST, "too_large")
+    assert files_left(workers) == []
+    assert len(do(workers, "copy", inputs={"input": b"x" * 1_000_000}).files["output"]) == 1_000_000
+
+
+def test_a_result_keeps_its_place_until_it_was_sent(workers, settings):
+    settings["compute_queue_max"] = 0
+    work = start(workers, "copy", inputs={"input": b"picture"})
+    result = work.future.result(LIMIT)
+    assert workers.snapshot()["accepted_bytes"] == 2 * len(b"picture")
+    with pytest.raises(ExecutionError):
+        reserve(workers, "echo")
+    assert result.files["output"].read() == b"picture"
+    work.close()
+    assert files_left(workers) == [] and workers.snapshot()["accepted"] == 0
+    work.close()
+
+
+def test_closing_work_at_any_moment_frees_its_place(workers, tmp_path):
+    nothing_sent = reserve(workers, "copy", input_bytes=5)
+    half_sent = reserve(workers, "copy", input_bytes=5)
+    file = half_sent.open_input("input")
+    marker = tmp_path / "started"
+    running = start(workers, "hang", {"started": str(marker)})
+    started_pid(marker)
+    waiting = start(workers, "echo")
+    for work in (nothing_sent, half_sent, waiting, running):
+        work.close()
+        assert error_of(work).code is ErrorCode.CANCELLED
+    assert workers.snapshot()["accepted"] == 0 and files_left(workers) == []
+    with pytest.raises(ValueError):
+        file.write(b"late")
+    with pytest.raises(ExecutionError):
+        nothing_sent.open_input("input")
+
+
+@linux_only
+def test_a_full_disk_is_named(workers):
+    """/dev/full accepts no byte, as a full disk does."""
+    work = reserve(workers, "copy", input_bytes=2_000_000)
+    (work.open_input("other")).close()
+    (work.folder / "input").symlink_to("/dev/full")
+    with pytest.raises(ExecutionError) as refused, work.open_input("input") as file:
+        file.write(b"x" * 1_000_000)
+    assert (refused.value.code, refused.value.detail) == (ErrorCode.UNAVAILABLE, "disk_full")
+    work.close()
+    error = error_of(start(workers, "full_disk"))
+    assert (error.code, error.detail) == (ErrorCode.UNAVAILABLE, "disk_full")
 
 
 def test_more_processes_work_at_the_same_time(workers, settings, tmp_path):
@@ -460,7 +543,8 @@ from src import constants, worker_supervisor
 constants.WORKERS_DIR = {data!r}
 from tests.test_worker_supervisor import Script
 supervisor = worker_supervisor.Supervisor(Script("test", 1, ""))
-supervisor.start({operation!r}, params={{"started": {marker!r}}}, inputs={{}}, changes=False, time_limit=0)
+supervisor.reserve({operation!r}, params={{"started": {marker!r}}}, input_bytes=0, changes=False,
+                   time_limit=0).submit()
 time.sleep(600)
 """
 
@@ -553,7 +637,7 @@ def test_the_packaged_app_starts_its_worker_and_not_itself(make, monkeypatch):
     """The packaged program passes its arguments to launcher.py."""
     launcher = Script("compute", worker_supervisor.compute.kind.version, "", (
         str(ROOT / "launcher.py"), worker_supervisor.WORKER_ARGUMENT, "compute"))
-    error = error_of(start(make(launcher), "image.sharpen", {"percent": 100}, {"input": b"no picture"}))
+    error = error_of(start(make(launcher), "image.sharpen", {}, {"request": b'{"image": "bm90IGEgcGljdHVyZQ=="}'}))
     assert (error.code, error.message) == (ErrorCode.INVALID_REQUEST, "Invalid image")
     monkeypatch.setattr(sys, "frozen", True, raising=False)
     assert worker_supervisor.compute.kind.command() == [

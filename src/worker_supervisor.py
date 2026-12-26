@@ -8,9 +8,14 @@ docs/theseus/decisions/0004-execution-contract.md.
 Callers check permissions before they ask for work. Nothing here does, and a
 worker receives no credential.
 
+The app itself must survive heavy work too, so large data never passes through
+its memory. ``reserve`` gives a place in the queue, or refuses, before the
+caller has read anything. The input then goes to a file in pieces, and the
+result comes back as an open file. ``src/worker_request.py`` does all of this
+for an HTTP request.
+
 Threads read the pipes, because the asyncio event loop that uvicorn uses on
-Windows cannot run subprocesses. ``run`` is for async callers, and ``start``
-returns a :class:`Work` whose future any thread can wait for.
+Windows cannot run subprocesses.
 """
 
 from __future__ import annotations
@@ -34,12 +39,13 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Mapping, Optional
+from typing import Any, BinaryIO, Mapping, Optional
 
 from core.platform_compat import IS_WINDOWS, pid_alive, sanitized_subprocess_env
 from src import compute_worker, process_lifecycle, process_ownership
 from src.execution import wire, worker
 from src.execution.errors import ErrorCode, ExecutionError
+from src.execution.files import CHUNK_BYTES, TOO_LARGE, LimitedFile, writing
 from src.runtime_paths import get_app_root
 
 logger = logging.getLogger(__name__)
@@ -49,6 +55,9 @@ SETTING_RANGES = {
     "compute_worker_processes": (1, 64),
     "compute_queue_max": (0, 10_000),
     "compute_queue_max_mb": (0, 1_048_576),            # 0 = no limit
+    "compute_input_max_mb": (1, 1_048_576),
+    "compute_output_max_mb": (1, 1_048_576),
+    "compute_transfer_stall_seconds": (1, 3600),
     "compute_worker_idle_seconds": (0, 86_400),        # 0 = end it after each piece of work
     "worker_start_timeout_seconds": (1, 3600),
     "worker_stop_grace_seconds": (0, 600),
@@ -93,6 +102,10 @@ def setting(key: str) -> int:
     return max(low, min(value, high))
 
 
+def _megabytes(key: str) -> int:
+    return setting(key) * 1024 * 1024
+
+
 def _root() -> Path:
     from src import constants
 
@@ -133,37 +146,99 @@ class WorkerKind:
 
 @dataclass(frozen=True)
 class WorkResult:
+    """What the worker answered. The files are open until the work is closed."""
+
     values: Mapping[str, Any]
-    files: Mapping[str, bytes]
+    files: Mapping[str, BinaryIO]
 
 
 class Work:
-    """One piece of work: waiting, running or ended."""
+    """One piece of work. It holds a place in the queue, and disk, until it is closed.
+
+    Write the input with :meth:`open_input`, then :meth:`submit` it and wait for
+    ``future``, or await :meth:`run`. Always :meth:`close` it in the end.
+    """
 
     def __init__(self, supervisor: "Supervisor", operation: str, params: Mapping[str, Any],
-                 inputs: Mapping[str, bytes], *, changes: bool, time_limit: float) -> None:
+                 input_bytes: int, *, changes: bool, time_limit: float) -> None:
         self.id = secrets.token_hex(8)
         self.operation = operation
         self.changes = changes
         self.time_limit = time_limit
         self.params = params
-        self.inputs: Optional[Mapping[str, bytes]] = inputs
-        self.input_bytes = sum(len(data) for data in inputs.values())
+        self.input_bytes = input_bytes      # reserved, then what was really written
+        self.output_bytes = 0
+        self.max_output_bytes = _megabytes("compute_output_max_mb")
         self.folder: Optional[Path] = None
         self.future: Future[WorkResult] = Future()
         # So that a caller that stops waiting cannot mark it as cancelled; only
         # the supervisor ends work.
         self.future.set_running_or_notify_cancel()
         self.cancelled = False
+        self.closed = False
+        self.ended = False
         self.created = time.monotonic()
+        self.submitted: Optional[float] = None
         self.started: Optional[float] = None
         self.worker: Optional["_Worker"] = None
         self.late_answer: Optional[str] = None
         self._supervisor = supervisor
+        self._files = threading.Lock()      # held to open the files below, or to delete them
+        self._inputs: list[LimitedFile] = []
+        self._results: list[BinaryIO] = []
+        self._released = False
+
+    def open_input(self, name: str) -> LimitedFile:
+        """A new input file. All of them together may be as large as was reserved."""
+        if not wire.is_file_name(name):
+            raise ValueError("an input needs a plain file name")
+        with self._files:
+            self._make_folder()
+            left = self.input_bytes - sum(written.size for written in self._inputs)
+            opened = LimitedFile(self.folder / name, left, "This is larger than what was announced or allowed.")
+            self._inputs.append(opened)
+            return opened
+
+    def _make_folder(self) -> None:
+        if self._released:
+            raise _stopped_error(self)
+        if self.folder is None:
+            with writing():
+                folder = self._supervisor._make_home() / self.id
+                folder.mkdir(mode=0o700)
+            self.folder = folder
+
+    def submit(self) -> None:
+        """Put it in the queue. The input files must be closed."""
+        self._supervisor._submit(self)
+
+    async def run(self) -> WorkResult:
+        """:meth:`submit` and wait. Cancelling the caller stops the work."""
+        try:
+            await asyncio.to_thread(self.submit)
+            return await asyncio.wrap_future(self.future)
+        except asyncio.CancelledError:
+            self.cancel()
+            raise
 
     def cancel(self) -> None:
         """Take it out of the queue, or end the worker that runs it."""
         self._supervisor._cancel(self)
+
+    def close(self) -> None:
+        """Stop it if it has not ended, delete its files and free its place."""
+        self._supervisor._close(self)
+
+    def _release_files(self) -> None:
+        with self._files:
+            self._released = True
+            for opened in (*self._inputs, *self._results):
+                try:
+                    opened.close()
+                except (ExecutionError, OSError):
+                    pass  # a full disk; the file is about to go
+            if self.folder is not None:
+                _delete(self.folder)
 
 
 def _stopped_error(work: Work) -> ExecutionError:
@@ -408,80 +483,68 @@ class Supervisor:
 
     # Asking for work
 
-    async def run(self, operation: str, *, params: Mapping[str, Any], inputs: Mapping[str, bytes],
-                  changes: bool, time_limit: float) -> WorkResult:
-        """Do ``operation`` in a worker and return its result.
+    def reserve(self, operation: str, *, params: Mapping[str, Any], input_bytes: Optional[int],
+                changes: bool, time_limit: float) -> Work:
+        """A place for ``operation``, before any of its input is read.
+
+        Quick, so that a full queue refuses at once. ``input_bytes`` is the size
+        of all input files together, or None if it is not known yet, which
+        reserves as much as one piece of work may have.
 
         ``changes`` says whether the work can change anything outside its own
         folder. If it can, and the worker ends before it answers, the error is
         ``outcome_unknown`` and the caller must not repeat it. ``time_limit`` is
-        in seconds from when the work starts; 0 is no limit. Cancelling the
-        caller stops the work.
+        in seconds from when the work starts; 0 is no limit.
         """
-        work = self._accept(operation, params, inputs, changes=changes, time_limit=time_limit)
-        del inputs
-        try:
-            await asyncio.to_thread(self._enqueue, work)
-            return await asyncio.wrap_future(work.future)
-        except asyncio.CancelledError:
-            work.cancel()
-            raise
-
-    def start(self, operation: str, *, params: Mapping[str, Any], inputs: Mapping[str, bytes],
-              changes: bool, time_limit: float) -> Work:
-        """:meth:`run` for a thread, which waits for ``work.future`` itself."""
-        work = self._accept(operation, params, inputs, changes=changes, time_limit=time_limit)
-        self._enqueue(work)
-        return work
-
-    def _accept(self, operation: str, params: Mapping[str, Any], inputs: Mapping[str, bytes],
-                *, changes: bool, time_limit: float) -> Work:
-        """Reserve a place. Quick, so that a full queue refuses at once."""
-        if not all(wire.is_file_name(name) for name in inputs):
-            raise ValueError("an input needs a plain file name")
-        work = Work(self, operation, params, inputs, changes=changes, time_limit=time_limit)
+        places = setting("compute_worker_processes") + setting("compute_queue_max")
+        max_bytes = _megabytes("compute_queue_max_mb")
+        max_input = _megabytes("compute_input_max_mb")
+        if max_bytes:
+            max_input = min(max_input, max_bytes)
+        if input_bytes is None:
+            input_bytes = max_input
+        work = Work(self, operation, params, input_bytes, changes=changes, time_limit=time_limit)
         try:
             wire.encode(self._request(work, ""))
         except wire.WireError as exc:
             raise ExecutionError(ErrorCode.INVALID_REQUEST, "This request is too large or not valid.",
                                  area=_AREA) from exc
-        places = setting("compute_worker_processes") + setting("compute_queue_max")
-        max_bytes = setting("compute_queue_max_mb") * 1024 * 1024
+        if input_bytes > max_input:
+            raise ExecutionError(ErrorCode.INVALID_REQUEST,
+                                 f"This is larger than the limit of {max_input // (1024 * 1024)} MB in Settings.",
+                                 area=_AREA, detail=TOO_LARGE)
         with self._changed:
             if self._closing:
                 raise _closing_error()
-            held = sum(other.input_bytes for other in self._open_work)
-            # One piece of work is always accepted, however large it is.
-            too_much = max_bytes and self._open_work and held + work.input_bytes > max_bytes
-            if len(self._open_work) >= places or too_much:
+            if len(self._open_work) >= places or (max_bytes and self._held_bytes() + input_bytes > max_bytes):
                 raise ExecutionError(ErrorCode.OVERLOADED,
                                      "Too much work of this kind is waiting. Try again in a moment.",
                                      area=_AREA, detail=QUEUE_FULL)
             self._open_work.add(work)
         return work
 
+    def _held_bytes(self) -> int:
+        return sum(work.input_bytes + work.output_bytes for work in self._open_work)
+
     @staticmethod
     def _request(work: Work, folder: str) -> dict[str, Any]:
         return {"type": "run", "id": work.id, "operation": work.operation, "params": work.params,
-                "folder": folder, "changes": work.changes}
+                "folder": folder, "changes": work.changes, "max_output_bytes": work.max_output_bytes}
 
-    def _enqueue(self, work: Work) -> None:
-        """Write the input files, so that waiting work takes disk and not memory."""
+    def _submit(self, work: Work) -> None:
         try:
-            folder = self._make_home() / work.id
-            folder.mkdir(mode=0o700)
-            work.folder = folder
-            for name, data in work.inputs.items():
-                (folder / name).write_bytes(data)
-        except OSError as exc:
-            logger.warning("Files for a worker could not be written: %s", type(exc).__name__)
-            self._finish(work, error=ExecutionError(
-                ErrorCode.UNAVAILABLE, "Theseus could not write the files for this. The disk may be full.",
-                area=_AREA, detail=START_FAILED))
+            with work._files:
+                work._make_folder()
+        except ExecutionError as exc:
+            self._finish(work, error=exc)
             return
-        finally:
-            work.inputs = None
         with self._changed:
+            if work.ended:
+                return  # closed meanwhile, and ``future`` says so
+            if work.submitted is not None:
+                raise ValueError("this work was already submitted")
+            work.input_bytes = sum(written.size for written in work._inputs)
+            work.submitted = time.monotonic()
             refused = _closing_error() if self._closing else _stopped_error(work) if work.cancelled else None
             if refused is None:
                 self._queue.append(work)
@@ -493,6 +556,22 @@ class Supervisor:
                 self._changed.notify_all()
         if refused is not None:
             self._finish(work, error=refused)
+
+    def _close(self, work: Work) -> None:
+        with self._changed:
+            work.closed = True
+            ended, submitted = work.ended, work.submitted is not None
+        if ended:
+            self._release(work)
+        elif submitted:
+            self._cancel(work)  # and _finish releases it
+        else:
+            self._finish(work, error=_stopped_error(work))
+
+    def _release(self, work: Work) -> None:
+        work._release_files()
+        with self._changed:
+            self._open_work.discard(work)
 
     def _cancel(self, work: Work) -> None:
         with self._changed:
@@ -509,8 +588,13 @@ class Supervisor:
 
     def _finish(self, work: Work, *, result: Optional[WorkResult] = None,
                 error: Optional[ExecutionError] = None) -> None:
-        if work.folder is not None:
-            _delete(work.folder)
+        with self._changed:
+            if work.ended:
+                return
+            work.ended = True
+            keep = error is None and not work.closed
+        if not keep:
+            self._release(work)
         now = time.monotonic()
         record = {
             "work": work.id,
@@ -518,7 +602,8 @@ class Supervisor:
             "worker": work.worker.id if work.worker else None,
             "pid": work.worker.pid if work.worker else None,
             "ended_at": _now(),
-            "waiting_seconds": round((work.started or now) - work.created, 3),
+            "receiving_seconds": round((work.submitted or now) - work.created, 3),
+            "waiting_seconds": round((work.started or now) - work.submitted, 3) if work.submitted else None,
             "running_seconds": round(now - work.started, 3) if work.started else None,
             "outcome": error.code.value if error else "done",
             "detail": error.detail if error else None,
@@ -527,7 +612,6 @@ class Supervisor:
             "late_answer": work.late_answer,
         }
         with self._changed:
-            self._open_work.discard(work)
             self._recent_work.append(record)
         logger.info("worker work %s", json.dumps(record))
         if error is not None:
@@ -680,11 +764,23 @@ class Supervisor:
             if value["type"] == "failed":
                 raise ExecutionError.from_dict(value["error"])
             try:
-                files = {entry["name"]: _read_file(work.folder, entry) for entry in value["files"]}
+                files = self._open_results(work, value["files"])
             except (OSError, ValueError) as exc:
                 logger.error("worker %s: a file was refused: %s", running.id, type(exc).__name__)
                 raise bad_answer from exc
             return WorkResult(value["result"], files)
+
+    def _open_results(self, work: Work, entries: list[Mapping[str, Any]]) -> dict[str, BinaryIO]:
+        size = sum(entry["size"] for entry in entries)
+        if size > work.max_output_bytes:
+            raise ValueError("more than was allowed")
+        files: dict[str, BinaryIO] = {}
+        for entry in entries:
+            files[entry["name"]] = _open_file(work.folder, entry)
+            work._results.append(files[entry["name"]])
+        with self._changed:
+            work.output_bytes = size
+        return files
 
     @staticmethod
     def _wait(work: Work, running: _Worker, deadline: Optional[float]) -> tuple[str, Any]:
@@ -744,14 +840,14 @@ class Supervisor:
         """End all work and workers. Waits until they are gone."""
         with self._changed:
             self._closing = True
-            waiting, running = list(self._queue), [w for w in self._open_work if w not in self._queue]
+            waiting, others = list(self._queue), [w for w in self._open_work if w not in self._queue]
             self._queue.clear()
             slots = list(self._slots)
             self._changed.notify_all()
         for work in waiting:
             self._finish(work, error=_closing_error())
-        for work in running:
-            work.cancel()
+        for work in others:
+            work.close()
         wait_until = time.monotonic() + setting("worker_stop_grace_seconds") + 2 * _KILL_WAIT_SECONDS
         for slot in slots:
             slot.join(max(wait_until - time.monotonic(), 0))
@@ -775,7 +871,7 @@ class Supervisor:
                 "kind": self.kind.name,
                 "waiting": len(self._queue),
                 "accepted": len(self._open_work),
-                "accepted_bytes": sum(work.input_bytes for work in self._open_work),
+                "accepted_bytes": self._held_bytes(),
                 "workers": [{"worker": w.id, "pid": w.pid, "works": w.works} for w in self._workers.values()],
                 "workers_started": self._started_workers,
                 "workers_ended_unexpectedly": self._unexpected_ends,
@@ -798,22 +894,29 @@ def _closing_error() -> ExecutionError:
 
 
 # ── Files ───────────────────────────────────────────────────────────────────
-def _read_file(folder: Path, entry: Mapping[str, Any]) -> bytes:
-    """Read a file the worker names. What was checked is what is returned."""
+def _open_file(folder: Path, entry: Mapping[str, Any]) -> BinaryIO:
+    """Open a file the worker names, once its content was checked."""
     # O_NONBLOCK so that a pipe under that name cannot hold this thread.
     flags = (os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
              | getattr(os, "O_NONBLOCK", 0))
     path = folder / entry["name"]
     if path.is_symlink():
         raise ValueError("a link")
-    with open(os.open(path, flags), "rb") as opened:
+    opened = open(os.open(path, flags), "rb")
+    try:
         found = os.fstat(opened.fileno())
         if not stat.S_ISREG(found.st_mode) or found.st_size != entry["size"]:
             raise ValueError("not the file that was named")
-        data = opened.read(entry["size"] + 1)
-    if len(data) != entry["size"] or hashlib.sha256(data).hexdigest() != entry["sha256"]:
-        raise ValueError("not the file that was named")
-    return data
+        digest = hashlib.sha256()
+        while chunk := opened.read(CHUNK_BYTES):
+            digest.update(chunk)
+        if opened.tell() != entry["size"] or digest.hexdigest() != entry["sha256"]:
+            raise ValueError("not the file that was named")
+        opened.seek(0)
+    except BaseException:
+        opened.close()
+        raise
+    return opened
 
 
 def _delete(folder: Path) -> None:

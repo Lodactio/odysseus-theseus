@@ -30,7 +30,19 @@ def call(name, monkeypatch, body):
             return messages.pop()
         await asyncio.Event().wait()  # the browser stays connected
 
-    return asyncio.run(route(name).endpoint(Request({'type': 'http'}, receive)))
+    async def answer():
+        result = await route(name).endpoint(Request({'type': 'http', 'headers': []}, receive))
+        if name != 'sharpen':
+            return result
+        sent = []
+
+        async def send(message):
+            sent.append(message.get('body', b''))
+
+        await result({'type': 'http', 'asgi': {'spec_version': '2.4'}}, receive, send)
+        return json.loads(b''.join(sent))
+
+    return asyncio.run(answer())
 
 
 @pytest.mark.parametrize('name', ROUTES)

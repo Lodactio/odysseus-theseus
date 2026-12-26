@@ -93,6 +93,11 @@ def wrong_hash(work):
     return {}
 
 
+def full_disk(work):
+    (work.folder / ".output.partial").symlink_to("/dev/full")
+    work.write("output", lambda out: out.write(b"x" * 1_000_000))
+
+
 def link_outside(work):
     work.write("output", lambda out: out.write(b"secret"))
     outside = work.folder.parent / "outside"
@@ -109,7 +114,7 @@ def large_answer(work):
 OPERATIONS = {f.__name__: f for f in (
     echo, copy, environment, hang, hang_without_releasing_python, finish_after_stop, crash,
     start_program, memory_error, gpu_memory_error, error_with_private_text, print_natively,
-    half_a_file, wrong_hash, link_outside, large_answer)}
+    half_a_file, wrong_hash, full_disk, link_outside, large_answer)}
 
 if __name__ == "__main__":
     worker.main("test", VERSION, OPERATIONS, sys.argv[1:])

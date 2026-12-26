@@ -217,6 +217,10 @@ class LiveApp:
                 pause.wait(0.2)
         raise RuntimeError("The app did not start:\n" + self.log_tail())
 
+    @property
+    def pid(self) -> int:
+        return self._process.pid
+
     def log_tail(self) -> str:
         self._log.flush()
         return Path(self._log.name).read_text(errors="replace")[-4000:]

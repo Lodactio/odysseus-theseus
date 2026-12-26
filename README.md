@@ -419,6 +419,7 @@ Everything below is merged on `dev`. Upstream features are unchanged unless list
 
 **Heavy work in separate processes** ([design](docs/theseus/decisions/0004-execution-contract.md))
 - Sharpen in the image editor runs in its own process. Chats and pages keep answering meanwhile, and if the process crashes or runs out of memory you get a message instead of losing Theseus. The other local image tools still run inside Theseus.
+- Large pictures no longer fill Theseus' own memory: they go to disk and back in small pieces, with a size limit, and are refused before the upload when the queue is full.
 - Leaving the page or cancelling stops the work instead of letting it finish unseen. A [time limit, the number of processes and the length of the queue](docs/theseus/CONFIGURATION.md#heavy-work-in-separate-processes) are settings.
 
 **Token counts and cost estimates include cached input**

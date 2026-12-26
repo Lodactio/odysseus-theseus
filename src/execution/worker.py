@@ -25,10 +25,15 @@ from typing import Any, BinaryIO, Callable, Mapping, Optional, Sequence
 
 from src.execution import wire
 from src.execution.errors import ErrorCode, ExecutionError
+from src.execution.files import CHUNK_BYTES, LimitedFile
 
 OUT_OF_MEMORY = "out_of_memory"
 GPU_OUT_OF_MEMORY = "gpu_out_of_memory"
 FAILED = "failed"
+
+# File names for work that is one HTTP request; see src/worker_request.py.
+REQUEST = "request"
+RESPONSE = "response"
 
 EXIT_OK = 0
 EXIT_ORPHANED = 3       # Theseus was already gone
@@ -48,21 +53,23 @@ class Work:
     params: Mapping[str, Any]
     folder: Path
     stopping: threading.Event
+    max_output_bytes: int
     _files: list[dict[str, Any]] = field(default_factory=list)
 
     def input(self, name: str) -> Path:
         return self.folder / name
 
-    def write(self, name: str, save: Callable[[BinaryIO], Any]) -> None:
+    def write(self, name: str, save: Callable[[LimitedFile], Any]) -> None:
         """Write an output file. It gets its name only once it is complete."""
         if not wire.is_file_name(name):
             raise ValueError("not a plain file name")
         partial = self.folder / f".{name}.partial"
-        with open(partial, "wb") as out:
+        left = self.max_output_bytes - sum(entry["size"] for entry in self._files)
+        with LimitedFile(partial, left, "The result is larger than the limit in Settings.") as out:
             save(out)
         digest = hashlib.sha256()
         with open(partial, "rb") as written:
-            while chunk := written.read(1024 * 1024):
+            while chunk := written.read(CHUNK_BYTES):
                 digest.update(chunk)
             size = written.tell()
         os.replace(partial, self.folder / name)
@@ -216,7 +223,8 @@ def _serve(operations: Mapping[str, Operation], inbox: BinaryIO, outbox: BinaryI
 
 
 def _run(operations: Mapping[str, Operation], request: Mapping[str, Any], stopping: threading.Event) -> bytes:
-    work = Work(params=request["params"], folder=Path(request["folder"]), stopping=stopping)
+    work = Work(params=request["params"], folder=Path(request["folder"]), stopping=stopping,
+                max_output_bytes=request["max_output_bytes"])
     try:
         operation = operations.get(request["operation"])
         if operation is None:

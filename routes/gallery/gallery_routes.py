@@ -6,7 +6,6 @@ import base64
 import gc
 import hashlib
 import io
-import json
 import logging
 import re
 import time
@@ -14,7 +13,7 @@ import uuid
 from pathlib import Path
 from typing import Dict, Any, Optional, Tuple
 
-from fastapi import APIRouter, HTTPException, Query, Request, Response
+from fastapi import APIRouter, HTTPException, Query, Request
 
 from core.database import SessionLocal, GalleryImage, GalleryAlbum, ModelEndpoint
 from core.database import Session as DbSession
@@ -25,10 +24,8 @@ from src.upload_limits import (
     GALLERY_UPLOAD_MAX_BYTES,
     GALLERY_TRANSFORM_UPLOAD_MAX_BYTES,
 )
-from src import worker_supervisor
-from src.client_disconnect import unless_disconnected
+from src import worker_request, worker_supervisor
 from src.constants import GENERATED_IMAGES_DIR
-from src.execution.errors import ErrorCode, ExecutionError
 from src.path_confinement import confine
 from src.optional_deps import patch_realesrgan_torchvision_compat
 from src.model_trust import CheckpointIntegrityError, CheckpointUnavailableError, ModelTrustError
@@ -40,15 +37,6 @@ from routes.gallery.gallery_helpers import (
 from src.flag_values import TRUTHY_VALUES
 
 logger = logging.getLogger(__name__)
-
-# What the browser gets when work in a worker process fails.
-_WORKER_ERROR_STATUS = {
-    ErrorCode.INVALID_REQUEST: 400,
-    ErrorCode.OVERLOADED: 503,
-    ErrorCode.UNAVAILABLE: 503,
-    ErrorCode.TIMED_OUT: 504,
-}
-_CLIENT_CLOSED_REQUEST = 499  # as nginx reports it; nobody receives this answer
 
 _SAM_STATE: Dict[str, Any] = {}
 _GROUNDING_STATE: Dict[str, Any] = {}
@@ -2550,25 +2538,10 @@ def setup_gallery_routes() -> APIRouter:
     async def sharpen_image(request: Request):
         """Apply unsharp-mask sharpening to an image."""
         require_privilege(request, "can_generate_images")
-        # Not request.json(): the request would keep the picture in memory twice
-        # while it waits for its turn.
-        body = json.loads(b"".join([chunk async for chunk in request.stream()]))
-        # radius=2 and threshold=3 are in src/compute_worker.py
-        params = {"percent": int(body.get("amount", 50) / 100.0 * 200)}
-        image = _b64_bytes(body.pop("image", None))
-        work = worker_supervisor.compute.run(
-            "image.sharpen", params=params, inputs={"input": image}, changes=False,
-            time_limit=worker_supervisor.setting("local_image_tool_timeout_seconds"),
-        )
-        del image
-        try:
-            result = await unless_disconnected(request, work)
-        except ExecutionError as exc:
-            raise HTTPException(_WORKER_ERROR_STATUS.get(exc.code, 500), exc.message) from exc
-        if result is None:
-            return Response(status_code=_CLIENT_CLOSED_REQUEST)
-        encoded = await asyncio.to_thread(base64.b64encode, result.files["output"])
-        return {"image": encoded.decode()}
+        # The picture goes to the worker unread; see src/compute_worker.py.
+        return await worker_request.answer(
+            request, worker_supervisor.compute, "image.sharpen", changes=False,
+            time_limit=worker_supervisor.setting("local_image_tool_timeout_seconds"))
 
     # ---- POST /api/image/denoise ----
     # AI denoise via Real-ESRGAN with the realesr-general-x4v3 weights at

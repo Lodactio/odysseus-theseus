@@ -28,7 +28,8 @@ _SHA256 = re.compile(r"[0-9a-f]{64}")
 
 # The fields of each message, and their types. No others are accepted.
 _TO_WORKER: dict[str, dict[str, type]] = {
-    "run": {"id": str, "operation": str, "params": dict, "folder": str, "changes": bool},
+    "run": {"id": str, "operation": str, "params": dict, "folder": str, "changes": bool,
+            "max_output_bytes": int},
     "stop": {},
 }
 _FROM_WORKER: dict[str, dict[str, type]] = {

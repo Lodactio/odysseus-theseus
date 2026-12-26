@@ -1,11 +1,15 @@
-"""Sharpening on the running app, when its worker process is lost or stopped."""
+"""Sharpening on the running app: a lost worker, large pictures and bad connections."""
 import base64
 import io
 import json
 import os
 import signal
+import socket
+import sys
 import threading
 import time
+from contextlib import contextmanager
+from urllib.parse import urlsplit
 
 import httpx
 import pytest
@@ -68,6 +72,41 @@ def sharpen(app, body, timeout=LIMIT):
         return client.post("/api/image/sharpen", json=body)
 
 
+@contextmanager
+def settings(app, **values):
+    from src.settings import DEFAULT_SETTINGS
+
+    with app.client() as client:
+        client.post("/api/auth/settings", json=values).raise_for_status()
+        try:
+            yield
+        finally:
+            client.post("/api/auth/settings",
+                        json={key: DEFAULT_SETTINGS[key] for key in values}).raise_for_status()
+
+
+@contextmanager
+def connection(app, *headers, body=b""):
+    """Send a request by hand, so that a test decides what follows, if anything."""
+    address = urlsplit(app.url)
+    with socket.socket() as opened:
+        opened.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 65536)
+        opened.settimeout(LIMIT)
+        opened.connect((address.hostname, address.port))
+        opened.sendall("\r\n".join(("POST /api/image/sharpen HTTP/1.1", "Host: app",
+                                    *headers, "", "")).encode() + body)
+        yield opened
+
+
+def status_of(opened):
+    return int(opened.recv(65536).split()[1])
+
+
+def is_free(app):
+    state = diagnostics(app)
+    return not state["accepted"] and not state["accepted_bytes"] and not list(app.data_dir.glob("workers/*/*/"))
+
+
 def sharpening(app, body):
     """Start a sharpen and wait until a worker is busy with it."""
     before = len(diagnostics(app)["recent_work"])
@@ -112,15 +151,78 @@ def test_leaving_the_page_ends_the_worker(app, large, small):
 
 
 def test_the_time_limit_in_settings_ends_the_worker(app, large, small):
-    with app.client() as client:
-        client.post("/api/auth/settings", json={"local_image_tool_timeout_seconds": 1}).raise_for_status()
-        try:
-            answer = sharpen(app, large)
-            assert answer.status_code == 504
-            assert "time limit" in answer.json()["detail"]
-            assert ended(diagnostics(app)["recent_work"][-1]["pid"])
-        finally:
-            client.post("/api/auth/settings", json={"local_image_tool_timeout_seconds": 600}).raise_for_status()
+    with settings(app, local_image_tool_timeout_seconds=1):
+        answer = sharpen(app, large)
+        assert answer.status_code == 504
+        assert "time limit" in answer.json()["detail"]
+        assert ended(diagnostics(app)["recent_work"][-1]["pid"])
+    assert works(app, small) == (20, 20)
+
+
+def peak_memory(app):
+    with open(f"/proc/{app.pid}/status") as status:
+        return next(int(line.split()[1]) for line in status if line.startswith("VmHWM")) * 1024
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="reads /proc")
+def test_large_pictures_at_once_do_not_go_through_the_memory_of_the_app(app, small):
+    """Six uploads and six results, together about 200 MB."""
+    out = io.BytesIO()
+    Image.effect_noise((3000, 2000), 80).convert("RGB").save(out, "PNG", compress_level=0)
+    body = json.dumps({"image": base64.b64encode(out.getvalue()).decode()}).encode()
+    assert len(body) > 20_000_000
+
+    def send():
+        with app.client() as client, client.stream(
+                "POST", "/api/image/sharpen", content=body, headers={"Content-Type": "application/json"}) as answer:
+            return answer.status_code, sum(map(len, answer.iter_bytes()))
+
+    works(app, small)
+    with open(f"/proc/{app.pid}/clear_refs", "w") as reset:
+        reset.write("5")
+    before = peak_memory(app)
+    requests = [Background(send) for _ in range(6)]
+    while any(request.running for request in requests):
+        assert app.answers_unrelated_request()
+    assert all(status == 200 and size > 5_000_000 for status, size in (r.result() for r in requests))
+    # Before pictures were streamed, this grew by about 170 MB.
+    assert peak_memory(app) - before < 2 * len(body)
+    eventually(lambda: is_free(app))
+
+
+def test_a_request_without_a_place_is_refused_before_it_sends_its_picture(app, small):
+    with connection(app, "Content-Length: 999999999") as too_large:
+        assert status_of(too_large) == 413
+    with settings(app, compute_queue_max_mb=1):
+        with connection(app, "Content-Length: 900000", body=b"{"):
+            eventually(lambda: diagnostics(app)["accepted_bytes"] == 900000)
+            with connection(app, "Content-Length: 900000") as refused:
+                assert status_of(refused) == 503
+            assert works(app, small) == (20, 20)  # this one still fits
+        eventually(lambda: is_free(app))  # the browser left in the middle of its upload
+        assert diagnostics(app)["recent_work"][-1]["outcome"] == "cancelled"
+
+
+def test_an_upload_of_unknown_size_is_stopped_at_the_limit(app, small):
+    piece = b"80000\r\n" + b" " * 0x80000 + b"\r\n"
+    with settings(app, compute_input_max_mb=1):
+        with connection(app, "Transfer-Encoding: chunked", body=piece * 2 + b"1\r\n \r\n") as opened:
+            assert status_of(opened) == 413
+        body = json.dumps(small).encode()
+        with connection(app, "Transfer-Encoding: chunked",
+                        body=b"%x\r\n%s\r\n0\r\n\r\n" % (len(body), body)) as opened:
+            assert status_of(opened) == 200
+    eventually(lambda: is_free(app))
+
+
+def test_a_browser_that_stalls_loses_its_place(app, large, small):
+    with settings(app, compute_transfer_stall_seconds=1):
+        with connection(app, "Content-Length: 900000", body=b"{") as uploading:
+            assert status_of(uploading) == 408
+        body = json.dumps(large).encode()
+        with connection(app, f"Content-Length: {len(body)}", body=body):
+            eventually(lambda: diagnostics(app)["recent_work"][-1]["outcome"] == "done")
+            eventually(lambda: is_free(app))  # it never read its result
     assert works(app, small) == (20, 20)
 
 

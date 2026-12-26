@@ -134,6 +134,11 @@ DEFAULT_SETTINGS = {
     "compute_worker_processes": 1,
     "compute_queue_max": 16,
     "compute_queue_max_mb": 1024,  # 0 = no limit
+    # About the longest text a browser can hold, which is how the editor sends a
+    # picture.
+    "compute_input_max_mb": 512,
+    "compute_output_max_mb": 1024,
+    "compute_transfer_stall_seconds": 60,
     "compute_worker_idle_seconds": 60,  # 0 = end it after each piece of work
     "worker_start_timeout_seconds": 60,
     "worker_stop_grace_seconds": 5,

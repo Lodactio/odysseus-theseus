@@ -505,7 +505,7 @@ export const SETTINGS_PANELS = Object.freeze([
         adminOnly: true,
         label: 'Heavy work',
         description: 'Separate processes for heavy work on this computer: how many, how much may wait, and time limits. Used by Sharpen in the image editor so far.',
-        keywords: ['heavy work', 'process', 'worker', 'image', 'sharpen', 'queue', 'memory', 'timeout', 'time limit', 'compute_worker_processes', 'compute_queue_max', 'compute_queue_max_mb', 'compute_worker_idle_seconds', 'worker_start_timeout_seconds', 'worker_stop_grace_seconds', 'local_image_tool_timeout_seconds'],
+        keywords: ['heavy work', 'process', 'worker', 'image', 'sharpen', 'queue', 'memory', 'timeout', 'time limit', 'compute_worker_processes', 'compute_queue_max', 'compute_queue_max_mb', 'compute_input_max_mb', 'compute_output_max_mb', 'compute_transfer_stall_seconds', 'compute_worker_idle_seconds', 'worker_start_timeout_seconds', 'worker_stop_grace_seconds', 'local_image_tool_timeout_seconds'],
       },
       {
         id: 'danger-zone',

@@ -338,7 +338,22 @@ export const SERVER_SETTING_GROUPS = Object.freeze({
     field({
       key: 'compute_queue_max_mb', label: 'Size of waiting work', unit: 'megabytes',
       min: 0, max: 1048576, default: 1024, zeroMeans: 'No limit',
-      help: 'Most disk space the files of waiting and running work may take together. A single piece of work is accepted at any size.',
+      help: 'Most disk space the files of all accepted work may take together, before results. More is refused at once, before it is uploaded.',
+    }),
+    field({
+      key: 'compute_input_max_mb', label: 'Largest single upload', unit: 'megabytes',
+      min: 1, max: 1048576, default: 512,
+      help: 'A picture larger than this is refused. It is sent as text, which is about a third larger than the picture file. The limit above also applies to a single upload.',
+    }),
+    field({
+      key: 'compute_output_max_mb', label: 'Largest result', unit: 'megabytes',
+      min: 1, max: 1048576, default: 1024,
+      help: 'Work whose result would be larger than this is stopped with a message.',
+    }),
+    field({
+      key: 'compute_transfer_stall_seconds', label: 'Give up a stalled transfer after', unit: 'seconds',
+      min: 1, max: 3600, default: 60,
+      help: 'When a browser sends or reads nothing for this long, its place is given to other work.',
     }),
     field({
       key: 'compute_worker_idle_seconds', label: 'Keep an idle process for', unit: 'seconds',

@@ -74,7 +74,7 @@ Gallery/editor image transforms are split across:
 
 AI image endpoints mostly require image-generation privilege in the gallery route layer. The sharpen route is explicitly auth-gated; utility routes that live outside gallery still need their own route-level gate checks rather than assuming a shared decorator. The chat image-generation session path calls `do_generate_image()` separately and has its own privilege/tool-listing behavior.
 
-`/api/image/sharpen` checks the privilege, then runs in a worker process through `src.worker_supervisor.compute` (operation `image.sharpen` in `src/compute_worker.py`). An invalid picture is 400, a full queue or a lost worker 503, the time limit 504. The route listens for the client leaving (`src/client_disconnect.py`) and then stops the work. The other local tools still run in the app process.
+`/api/image/sharpen` checks the privilege, then runs in a worker process through `src.worker_supervisor.compute` (operation `image.sharpen` in `src/compute_worker.py`). `src/worker_request.py` reserves a place, streams the unread body to disk and streams the answer back from disk, so neither is held in the memory of the app. An invalid picture is 400, a stalled upload 408, a picture or result over its limit 413, a full queue or a lost worker 503, the time limit 504. The route listens for the client leaving (`src/client_disconnect.py`) and then stops the work. The other local tools still run in the app process.
 
 Provider behavior:
 
