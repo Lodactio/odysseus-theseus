@@ -187,3 +187,8 @@ Verified from `git log` and merged pull requests on `dev` through `d1c7f02b748ef
 ## 2026-12-26 — Review of December 23–25
 
 - [Three-day development review](validation/2026-12-25-three-day-development-review.md): the project owner's milestone note on responsiveness, mail, agent authority, memory, durable jobs and what comes next, under the theme "Foundation for Autonomous Work". Statuses were checked on GitHub on 2026-12-26; many of the fixes it lists as open have pull requests that are not merged yet.
+
+## 2026-12-26 — Tools of external servers are denied until a person decides
+
+- [#215](https://github.com/Lodactio/odysseus-theseus/issues/215), step 1: connecting a server grants nothing. One check (`src/tool_permissions.py`) answers for chats, tasks, plan mode and check-ins, and `McpManager.call_tool` asks it again just before a call is sent. `ODYSSEUS_LOCAL_MCP_READ_TOOLS` and `_WRITE_TOOLS` grant nothing any more. **Existing setups change:** listed tools stop running, and tasks that hand results to an external tool keep the call in Tasks > Activity.
+- Open: the page in Integrations to decide (step 2) and the administrator command (step 3). Until step 2 is in, no tool of an external server can be used. A real sign-in with two accounts and a real provider were not tried.

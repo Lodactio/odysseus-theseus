@@ -4,6 +4,8 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from src.mcp_manager import _format_mcp_connection_error, McpManager
+from src.tool_permissions import ExternalCall
+from tests.helpers.tool_permissions import permit_everything
 
 
 class _FakeMcpDb:
@@ -86,7 +88,7 @@ def _patch_http_transport(monkeypatch, initialize):
             closes.append(asyncio.current_task() is opener)
 
     class FakeSession:
-        def __init__(self, *a):
+        def __init__(self, *a, **_kw):
             pass
 
         async def __aenter__(self):
@@ -251,6 +253,7 @@ def test_mcp_dispatch_fails_closed_on_disabled_server_db_error_and_corrupt_polic
         "src.mcp_manager.SessionLocal",
         lambda: _FakeMcpDb("srv", ["other_tool"], is_enabled=True),
     )
-    res_ok = asyncio.run(mgr.call_tool("mcp__srv__safe", {"k": "v"}))
+    permit_everything(monkeypatch)
+    res_ok = asyncio.run(mgr.call_tool("mcp__srv__safe", {"k": "v"}, call=ExternalCall("admin")))
     assert res_ok.get("exit_code", 0) == 0
     assert session.calls == [("safe", {"k": "v"})]

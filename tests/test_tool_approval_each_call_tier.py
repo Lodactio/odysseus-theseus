@@ -77,16 +77,20 @@ def test_destructive_admin_and_outbound_actions_are_each_call(tool_name, content
         ("write_file", "{}"),
         ("mark_email_read", "{}"),
         # Unknown tools fail high at the gate but keep scoped grants.
-        ("mcp__someserver__do_thing", "{}"),
+        ("do_thing", "{}"),
     ],
 )
 def test_other_actions_keep_scoped_grants(tool_name, content):
     assert approval_tier_for_action(tool_name, content) is ApprovalTier.SCOPED
 
 
+def test_an_external_tool_is_approved_for_one_call():
+    assert approval_tier_for_action("mcp__someserver__do_thing", "{}") is ApprovalTier.EACH_CALL
+
+
 def test_setting_adds_tools_but_cannot_remove_built_ins(_settings):
-    _settings["tool_confirm_every_call"] = ["mcp__someserver__do_thing", 7, ""]
-    assert approval_tier_for_action("mcp__someserver__do_thing") is ApprovalTier.EACH_CALL
+    _settings["tool_confirm_every_call"] = ["do_thing", 7, ""]
+    assert approval_tier_for_action("do_thing") is ApprovalTier.EACH_CALL
     _settings["tool_confirm_every_call"] = "bash, write_file"
     assert approval_tier_for_action("bash", "ls") is ApprovalTier.EACH_CALL
     assert approval_tier_for_action("send_email", "{}") is ApprovalTier.EACH_CALL
