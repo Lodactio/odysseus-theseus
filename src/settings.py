@@ -461,6 +461,7 @@ DEFAULT_SETTINGS = {
     "reminder_llm_persona": "",
     "reminder_ntfy_topic": "Reminders",
     "reminder_email_to": "",
+    "reminder_email_account_id": "",   # sending account; "" = the default one
     # How many minutes late a missed note reminder may still be sent (the
     # server was down or busy at the due time). 0 keeps the 90-second window.
     # Each occurrence is sent once (src/builtin_actions.action_ping_notes).
