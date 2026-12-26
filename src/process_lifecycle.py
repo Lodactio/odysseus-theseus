@@ -272,7 +272,7 @@ class _ProcStat:
     exited: bool
 
 
-def _read_stat(pid: Any) -> Optional[_ProcStat]:
+def _read_stat(pid: Any) -> _ProcStat:
     """Parse ``/proc/<pid>/stat``. Raises OSError or ValueError when it cannot."""
     raw = (platform_compat.PROC_ROOT / str(int(pid)) / "stat").read_text(
         encoding="utf-8", errors="replace")
