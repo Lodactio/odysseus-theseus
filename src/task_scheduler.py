@@ -2981,7 +2981,7 @@ class TaskScheduler:
             return (
                 "Scheduled task paused safely: "
                 f"{approval_pause['tool']} needed a person's approval for this "
-                "exact action, and a scheduled task cannot wait for it. The action "
+                "exact action, and a scheduled task cannot wait for it. That action "
                 "was not executed. Ask for it in a chat to inspect and approve it."
             )
 
