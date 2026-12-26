@@ -22,7 +22,7 @@ async def test_rag_policy_preserves_context_channels(monkeypatch, mode, policy, 
     memory, skills and web spies ensure a RAG disable cannot disable other channels.
     """
     from routes import chat_helpers
-    from src import chat_processor, llm_core, user_time
+    from src import chat_processor, context_receipts, llm_core, user_time
 
     sess, request, handler, _ = _build_context_harness(monkeypatch, chat_helpers, history=[])
     monkeypatch.setattr(chat_helpers, 'load_prefs_for_user', lambda user: {
@@ -68,6 +68,9 @@ async def test_rag_policy_preserves_context_channels(monkeypatch, mode, policy, 
         compare_mode=mode == 'compare', use_web='true',
         search_context='Synthetic prefetched context' if mode == 'compare' else None,
     )
+    # Nothing is listed as used until the model answers a request holding it.
+    assert ctx.rag_sources == [] and ctx.used_memories == []
+    context_receipts.received(ctx.messages)
     rag_allowed = policy == 'normal' and str(use_rag).lower() != 'false'
     assert len(received) == 1
     assert search.call_count == int(rag_allowed)
