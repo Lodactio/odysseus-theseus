@@ -9,7 +9,7 @@ import { addAITTSButton } from './tts-ai.js';
 import { providerLogo, providerLabel } from './providers.js';
 import settingsModule from './settings.js?v=20260912writingstyle3';
 import spinnerModule from './spinner.js';
-import { rememberPasted, segmentsOf } from './pasteRanges.js';
+import { rangesWithin, rememberPasted } from './pasteRanges.js';
 import { bindMenuDismiss } from './escMenuStack.js';
 import { loadPanel } from './panels.js?v=20260909movepicklayer1';
 import { matchPriceKey } from './model/matchKey.js';
@@ -3655,7 +3655,7 @@ export function addMessage(role, content, modelName, metadata) {
 
 	    if (role === 'user' && Array.isArray(metadata?.pasted_ranges)) {
       // Offsets count from the start of the stored message.
-      const pasted = segmentsOf(textRaw, metadata.pasted_ranges);
+      const pasted = rangesWithin(metadata.pasted_ranges, textRaw, rawText);
       wrap.dataset.pasted = JSON.stringify(pasted);
       rememberPasted(rawText, pasted);
     }

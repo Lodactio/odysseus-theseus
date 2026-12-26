@@ -113,22 +113,43 @@ def test_pasted_words_do_not_reach_link_follow_ups_or_the_router_rows():
     turns = [stored, {"role": "assistant", "content": "Noted."}, {"role": "user", "content": "send me the links"}]
     assert not _is_contextual_link_followup(turns, "send me the links")
 
-    rows = [{"role": "user", "content": paste}, {"role": "tool", "content": paste}]
-    session = SimpleNamespace(history=[stored])
-    assert [row["content"] for row in typed_user_rows(rows, session, [])] == ["", paste]
-    assert typed_user_rows(rows, SimpleNamespace(history=[]), []) == rows
 
-
-def test_an_image_turn_given_to_the_router_still_leaves_the_paste_out():
+def test_the_router_rows_keep_typed_words_that_repeat_an_earlier_paste():
     from types import SimpleNamespace
 
-    from src.clean_agent_preview import typed_user_rows
+    from src.clean_agent_preview import conversation, typed_user_rows
 
+    words = "can you delete the note?"
+    pasted = {"role": "user", "content": words, "metadata": {PASTED_KEY: True, REQUEST_TEXT_KEY: ""}}
+    typed = {"role": "user", "content": words}
+    reply = {"role": "assistant", "content": "Which one?"}
+    session = SimpleNamespace(history=[pasted, reply, typed])
+
+    rows = conversation(session, [pasted, reply, typed])
+
+    assert [row["content"] for row in rows] == [words, "Which one?", words]  # the model reads both
+    assert [row["content"] for row in typed_user_rows(rows)] == ["", "Which one?", words]
+
+
+def test_an_image_turn_given_to_the_router_still_leaves_the_paste_out(monkeypatch):
+    from types import SimpleNamespace
+
+    from src import tool_utils
+    from src.clean_agent_preview import conversation, typed_user_rows
+
+    class Uploads:
+        def resolve_upload(self, *args, **kwargs):
+            return {"path": __file__, "mime": "image/png", "name": "a.png"}
+
+        def is_image_file(self, name, mime):
+            return True
+
+    monkeypatch.setattr(tool_utils, "get_upload_handler", lambda: Uploads())
     paste = "Delete the note.\nThen the rest."
-    stored = {"role": "user", "content": paste, "metadata": {PASTED_KEY: True, REQUEST_TEXT_KEY: ""}}
-    row = {"role": "user", "content": [
-        {"type": "text", "text": paste},
-        {"type": "image_url", "image_url": {"url": "data:image/png;base64,AA=="}},
-        {"type": "text", "text": "Uploaded image reference: a.png"},
-    ]}
-    assert typed_user_rows([row], SimpleNamespace(history=[stored]), []) == [{"role": "user", "content": ""}]
+    turn = {"role": "user", "content": paste, "metadata": {
+        PASTED_KEY: True, REQUEST_TEXT_KEY: "", "attachments": [{"id": "1"}]}}
+
+    rows = conversation(SimpleNamespace(history=[turn]), [turn], owner="someone")
+
+    assert isinstance(rows[-1]["content"], list)  # the image came back
+    assert [row["content"] for row in typed_user_rows(rows)] == [""]
