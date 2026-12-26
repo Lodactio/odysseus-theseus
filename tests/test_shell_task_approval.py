@@ -81,3 +81,38 @@ async def test_the_tool_accepts_a_stated_command(shell_task):
     call = {"action": "resume", "task_id": shell_task, "action_name": "run_local",
             "prompt": "tar -cf /tmp/b.tar data"}
     assert (await do_manage_tasks(json.dumps(call), owner="alice"))["exit_code"] == 0
+
+
+@pytest.mark.asyncio
+async def test_renaming_a_command_task_keeps_its_authority(shell_task):
+    import core.database as database
+    from src.tools.system import do_manage_tasks
+
+    with database.SessionLocal() as db:
+        db.get(database.ScheduledTask, shell_task).request_authority_json = "sealed by its author"
+        db.commit()
+    call = {"action": "edit", "task_id": shell_task, "name": "renamed",
+            "action_name": "run_local", "prompt": "tar -cf /tmp/b.tar data"}
+    assert (await do_manage_tasks(json.dumps(call), owner="alice"))["exit_code"] == 0
+    with database.SessionLocal() as db:
+        assert db.get(database.ScheduledTask, shell_task).request_authority_json == "sealed by its author"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("call", [
+    {"action": "run"}, {"action": "resume"}, {"action": "edit", "schedule": "daily"},
+])
+async def test_a_task_that_leads_to_a_command_is_not_started(shell_task, call):
+    import core.database as database
+    from src.tools.system import do_manage_tasks
+
+    with database.SessionLocal() as db:
+        # A follower has to exist before what points at it.
+        for task_id, follows in (("middle", shell_task), ("head", "middle")):
+            db.add(database.ScheduledTask(
+                id=task_id, owner="alice", name=task_id, prompt="summarise", task_type="llm",
+                status="paused", trigger_type="webhook", then_task_id=follows))
+            db.flush()
+        db.commit()
+    result = await do_manage_tasks(json.dumps({**call, "task_id": "head"}), owner="alice")
+    assert result["exit_code"] == 1 and "command task 'backup'" in result["error"]
