@@ -287,3 +287,17 @@ def test_real_owner_has_admin_task_privileges_branches(monkeypatch):
     assert policy_mod.owner_has_admin_task_privileges("alice") is False
     assert policy_mod.owner_has_admin_task_privileges("internal-tool") is True
     assert policy_mod.owner_has_admin_task_privileges(None) is False
+
+
+async def test_a_changed_launch_must_name_the_whole_command(privileges):
+    # The user approves what the call says, so it may not leave out that the
+    # text it changes is a command.
+    _seed("launch-task", "root", task_type="action", action="cookbook_serve")
+    new = json.dumps({"cmd": "vllm serve org/other"})
+    result = await do_manage_tasks(json.dumps(
+        {"action": "edit", "task_id": "launch-task", "prompt": new}), owner="root")
+    assert "action_name" in result["error"]
+    assert _get("launch-task").prompt == "original"
+    result = await do_manage_tasks(json.dumps(
+        {"action": "edit", "task_id": "launch-task", "action_name": "cookbook_serve", "prompt": new}), owner="root")
+    assert result["exit_code"] == 0, result
