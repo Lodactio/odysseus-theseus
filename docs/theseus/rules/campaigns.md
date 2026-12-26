@@ -154,8 +154,8 @@ with that name, blockers, and a table of the slices: what each
 depends on, its commit, its validation and the merge commit that integrated
 it, and which criteria it has to meet. Use checkboxes for nothing else: the
 checker refuses to promote while there is an open one anywhere in the
-description. The heads of the branches are in Git. Do not copy them here, where they go
-stale.
+description, also in code and comments. The heads of the branches are in Git.
+Do not copy them here, where they go stale.
 
 The coordinator is a role. Whoever holds it is named in the record. Another
 agent takes it over only when it was assigned to, and when the previous
@@ -219,7 +219,9 @@ is with the existing stage labels:
 A criterion or gate that is not met sends the campaign back to
 `stage: implementation`. Correct it, integrate the correction like a slice and
 validate again. That needs no new approval. Do not request promotion before
-the campaign is promotion-ready, with a list of gaps in place of evidence.
+the campaign is promotion-ready, with a list of gaps in place of evidence. The
+one exception is a check that fails on `dev` too, which only the owner can
+accept: see [promotion](#promotion).
 
 A slice's issue may be closed when its criteria are met and the closing
 comment names the branch and the merge commit. The parent stays open until the

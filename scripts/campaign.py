@@ -408,10 +408,15 @@ def check_promotion(gh: GitHub, number: int, today: dt.date) -> Verdict:
         verdict.need(missing == 0, f"{missing} commits of {branch!r} are not in the campaign's branch")
 
     _need_label(verdict, issue, PROMOTION_READY_LABEL)
-    verdict.criteria = len(read_criteria(issue["body"]))
+    criteria = read_criteria(issue["body"])
+    verdict.criteria = len(criteria)
     verdict.need(verdict.criteria > 0, "the parent issue has no checklist under 'Acceptance criteria'")
-    for line in open_boxes(issue["body"]):
+    boxes = open_boxes(issue["body"])
+    for line in boxes:
         verdict.need(False, f"open checkbox in the parent issue: {line}")
+    for met, text in criteria:
+        # Marked with something that is neither a tick nor an open box, such as "[n]".
+        verdict.need(met or any(text in line for line in boxes), f"criterion not ticked: {text}")
 
     evidence = record.get("evidence")
     if verdict.need(evidence is not None, "the record has no evidence"):

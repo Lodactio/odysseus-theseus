@@ -38,8 +38,9 @@ classes above. A builder's own result of any class is not independent.
 
 ## Judge each criterion
 
-When you write a criterion, name the class of evidence it needs. At acceptance,
-every criterion gets one of these results:
+When you write a criterion, name the class of evidence it needs. If an approved
+criterion names none, the validator chooses by what the criterion claims, and
+says so. At acceptance, every criterion gets one of these results:
 
 | Result | Meaning | Blocks |
 | --- | --- | --- |
