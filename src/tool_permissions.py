@@ -139,7 +139,8 @@ def is_external(tool: Any) -> bool:
 
 def _parts(tool: str) -> tuple[str, str]:
     parts = tool.split("__", 2)
-    if len(parts) != 3 or not parts[1] or not parts[2] or any(c.isspace() for c in tool):
+    if len(parts) != 3 or not parts[1] or not parts[2] or not tool.isprintable() or any(
+            c.isspace() for c in tool):
         raise _Unavailable(f"{tool!r} is not the name of an external tool.")
     return parts[1], parts[2]
 
@@ -480,15 +481,26 @@ def _require_person(caller: Caller) -> None:
         raise _error(ErrorCode.NOT_ALLOWED, "Only an administrator can use tools of external servers")
 
 
+def _external_parts(tool: str) -> tuple[str, str]:
+    try:
+        if is_external(tool):
+            return _parts(tool)
+    except _Unavailable:
+        pass
+    raise _error(ErrorCode.INVALID_REQUEST, f"{tool!r} is not the name of an external tool")
+
+
 def _again_when_first(save: Callable[..., None]) -> Callable[..., None]:
     """Two first decisions about a tool can meet. The later one then finds the
     other one's row."""
     @wraps(save)
     def saved(*args: Any, **kwargs: Any) -> None:
-        try:
-            save(*args, **kwargs)
-        except IntegrityError:
-            save(*args, **kwargs)
+        for _ in range(4):
+            try:
+                return save(*args, **kwargs)
+            except IntegrityError:
+                pass
+        raise _error(ErrorCode.UNAVAILABLE, "Someone else is deciding about this tool. Try again.")
     return saved
 
 
@@ -497,8 +509,7 @@ def _save(caller: Caller, tool: str, seen: str, values: Mapping[str, Any], *, on
     from core.database import OperationPermission, SessionLocal
 
     _require_person(caller)
-    if not is_external(tool):
-        raise _error(ErrorCode.INVALID_REQUEST, f"{tool!r} is not the name of an external tool")
+    _external_parts(tool)
     with SessionLocal.begin() as db:
         try:
             now = _now(db, _manager(None), tool, also_denied=True)
@@ -593,12 +604,7 @@ def deny(caller: Caller, tool: str) -> None:
     from core.database import OperationPermission, SessionLocal
 
     _require_person(caller)
-    if not is_external(tool):
-        raise _error(ErrorCode.INVALID_REQUEST, f"{tool!r} is not the name of an external tool")
-    try:
-        server_id, _name = _parts(tool)
-    except _Unavailable as exc:
-        raise _error(ErrorCode.INVALID_REQUEST, str(exc)) from exc
+    server_id, _name = _external_parts(tool)
     with SessionLocal.begin() as db:
         if _server(db, server_id) is None:
             raise _error(ErrorCode.UNAVAILABLE, "Its server is no longer set up.")
@@ -658,8 +664,9 @@ def withdraw(caller: Caller, tool: str) -> bool:
     from core.database import OperationPermission, SessionLocal
 
     _require_person(caller)
+    _external_parts(tool)
     with SessionLocal.begin() as db:
-        if is_external(tool) and _server(db, tool.split("__", 2)[1]) is not None:
+        if _server(db, tool.split("__", 2)[1]) is not None:
             _switch_on(db, tool)
         return bool(db.query(OperationPermission).filter(
             OperationPermission.owner == _user(caller.user), OperationPermission.operation == _OPERATION,

@@ -35,8 +35,8 @@ export async function mountToolPermissions(host, opts) {
     }
     await render();
     // The button that was pressed is gone.
-    [...host.querySelectorAll('.tperm-tool')].find((card) => card.dataset.tool === toolName)
-      ?.querySelector('.tperm-head').focus({ preventScroll: true });
+    const cards = [...host.querySelectorAll('.tperm-tool')];
+    (cards.find((card) => card.dataset.tool === toolName) || cards[0])?.querySelector('.tperm-head').focus({ preventScroll: true });
     changed(shown);
   }
 

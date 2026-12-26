@@ -2,6 +2,7 @@
 import asyncio
 import json
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -159,14 +160,18 @@ def test_an_end_that_cannot_be_kept_is_refused(client):
     assert choose(client, LIST, "allowed", **values).status_code == 400
 
 
-@pytest.mark.parametrize("tool", ["mcp__ext__", "mcp__ext__a b"])
+@pytest.mark.parametrize("tool", ["mcp__ext__", "mcp__ext__a b", "mcp__ext", "mcp__ext__a\0", "mcp__ext__\ud800"])
 def test_what_is_no_tool_cannot_be_denied(client, tool):
-    assert client.put("/api/tool-permissions", json={"tool": tool, "answer": "denied"}).status_code == 400
+    for answer in ("denied", "ask", None):
+        body = json.dumps({"tool": tool, "answer": answer})
+        assert client.put("/api/tool-permissions", content=body, headers={"content-type": "application/json"}
+                          ).status_code == 400
     assert len(tools(client)) == 3
 
 
 def test_odd_tools_of_a_server_do_not_hide_the_others(client, world):  # noqa: F811
-    world.rows += [{"name": "search files", "description": "half \ud800", "input_schema": {}},
+    world.rows += [{"name": "nul\0", "input_schema": {}},
+                   {"name": "search files", "description": "half \ud800", "input_schema": {}},
                    {"name": "odd", "description": "half \ud800", "input_schema": {"default": float("nan")}}]
     shown = tools(client)
     assert shown["search files"]["available"] is False and shown["odd"]["input_schema"] == {"default": None}
@@ -297,11 +302,22 @@ def test_a_chat_is_not_told_about_what_was_decided(client, world):  # noqa: F811
     assert tool_permissions.named_but_undecided("carol", "use add_row") == []
 
 
-def _command(path):
-    try:
-        return path.read_bytes().decode(errors="replace")
-    except OSError:  # it ended meanwhile
-        return ""
+def _running(script):
+    found = []
+    for path in Path("/proc").glob("[0-9]*/cmdline"):
+        try:
+            if str(script).encode() in path.read_bytes():
+                found.append(path)
+        except OSError:  # it ended meanwhile
+            pass
+    return found
+
+
+def _wait_for(condition):
+    deadline = time.monotonic() + 20
+    while not condition():
+        assert time.monotonic() < deadline
+        time.sleep(0.05)  # real-wait: another process
 
 
 def test_a_local_server_added_in_settings_outlives_the_request(world, monkeypatch, tmp_path):  # noqa: F811
@@ -311,8 +327,8 @@ def test_a_local_server_added_in_settings_outlives_the_request(world, monkeypatc
     from routes.mcp.mcp_routes import setup_mcp_routes
     from tests.test_tool_permissions import SERVER
 
-    script = tmp_path / "server.py"
-    script.write_text(SERVER)
+    script, slow = tmp_path / "server.py", tmp_path / "slow"
+    script.write_text(f"import os, time\nif os.path.exists({str(slow)!r}): time.sleep(2)\n" + SERVER)
     # Otherwise the routes of another test, on the shared router, come first.
     monkeypatch.setattr("routes.mcp.mcp_routes.router", APIRouter(prefix="/api/mcp"))
     monkeypatch.setattr("routes.mcp.mcp_routes.SessionLocal", world.factory)
@@ -337,12 +353,22 @@ def test_a_local_server_added_in_settings_outlives_the_request(world, monkeypatc
             assert answer.json()["output"] == "a note"
             assert client.post(f"{path}/reconnect").json()["connected"]
         with ThreadPoolExecutor(3) as pool:  # two people press Reconnect
-            assert all(done.json()["connected"] for done in pool.map(
-                lambda _number: client.post(f"{path}/reconnect"), range(3)))
+            assert any([done.json()["connected"] for done in pool.map(
+                lambda _number: client.post(f"{path}/reconnect"), range(3))])
         entry = client.get(f"/api/tool-permissions/{added['id']}").json()["tools"][0]
         answer = client.post("/api/tool-permissions/run", json={"tool": entry["tool"], "seen": entry["seen"]})
         assert answer.json()["output"] == "a note"
-        assert client.delete(path).status_code == 200
+        # Switched off, and then deleted, while it connects.
+        slow.touch()
+        with ThreadPoolExecutor(1) as pool:
+            switch_off = lambda: client.patch(path, data={"is_enabled": "false"})  # noqa: E731
+            # The first time, the earlier connection is still being closed.
+            for end in (switch_off, switch_off, lambda: client.delete(path)):
+                connecting = pool.submit(client.post, f"{path}/reconnect")
+                _wait_for(lambda: _running(script))
+                assert end().status_code == 200
+                assert not connecting.result().json().get("connected")
+                _wait_for(lambda: not _running(script))
+                assert added["id"] not in world.manager._sessions
         assert added["id"] not in world.manager._owner_tasks
-    running = [path for path in Path("/proc").glob("[0-9]*/cmdline") if str(script) in _command(path)]
-    assert running == []  # also those that a later connection replaced
+    assert not _running(script)  # also those that a later connection replaced

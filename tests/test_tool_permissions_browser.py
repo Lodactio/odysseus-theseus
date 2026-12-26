@@ -194,3 +194,11 @@ def test_running_what_one_called_high_impact_is_asked_about(page):
     card.get_by_role("button", name="Run once").click()
     page.wait_for_function("said.length > 0")
     assert "Run a now" in page.evaluate("said[0]")
+
+
+def test_saving_without_a_change_gives_nothing_more(page):
+    limits = json.loads('{"__proto__": ["x"]}')
+    page.show(tool("a", "allowed", effect="read", places=["chats"], until="2020-05-05T12:00:00Z", limits=limits,
+                   input_schema={"properties": {"__proto__": {"type": "string"}}}))
+    sent = page.save(page.card("a"))
+    assert (sent["until"], sent["limits"]) == ("2020-05-05T12:00:00Z", limits)

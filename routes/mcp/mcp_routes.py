@@ -331,7 +331,14 @@ def setup_mcp_routes(mcp_manager: McpManager):
             if not srv:
                 raise HTTPException(404, "Server not found")
 
+            was_enabled = srv.is_enabled
             await mcp_manager.disconnect_server(server_id)
+
+            # It may have been deleted or switched off meanwhile.
+            db.rollback()
+            srv = db.query(McpServer).filter(McpServer.id == server_id).first()
+            if not srv or (was_enabled and not srv.is_enabled):
+                raise HTTPException(409, "The server was deleted or switched off meanwhile")
 
             args = json.loads(srv.args) if srv.args else []
             env = json.loads(srv.env) if srv.env else {}
@@ -402,12 +409,12 @@ def setup_mcp_routes(mcp_manager: McpManager):
             if not srv:
                 raise HTTPException(404, "Server not found")
 
-            await mcp_manager.disconnect_server(server_id)
-
             db.delete(srv)
             from src.tool_permissions import forget_server
             forget_server(db, server_id)
             db.commit()
+            # Afterwards, so that nothing can connect it again in between.
+            await mcp_manager.disconnect_server(server_id)
             return {"status": "deleted"}
         finally:
             db.close()

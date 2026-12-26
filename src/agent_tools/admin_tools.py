@@ -315,15 +315,16 @@ async def do_manage_mcp(content: str, owner: Optional[str] = None) -> Dict:
             if not srv:
                 return {"error": f"Server {sid} not found", "exit_code": 1}
             name = srv.name
+            db.delete(srv)
+            forget_server(db, sid)
+            db.commit()
+            # Afterwards, so that nothing can connect it again in between.
             mcp = get_mcp_manager()
             if mcp:
                 try:
                     await mcp.disconnect_server(sid)
                 except Exception:
                     pass
-            db.delete(srv)
-            forget_server(db, sid)
-            db.commit()
             return {"response": f"Deleted MCP server '{name}'", "exit_code": 0}
         finally:
             db.close()

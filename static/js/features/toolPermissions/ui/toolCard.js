@@ -117,6 +117,7 @@ function buildChoice(tool, { save, notify }) {
     const day = new Date(tool.until);
     until.value = [day.getFullYear(), day.getMonth() + 1, day.getDate()].map((part) => String(part).padStart(2, '0')).join('-');
   }
+  const shownDay = until.value;
   covers.append(labelled('Until the end of (optional)', until));
 
   const note = element('p', 'tperm-note');
@@ -144,13 +145,14 @@ function buildChoice(tool, { save, notify }) {
     if (answer === 'allowed') {
       choice.places = places.filter((box) => box.checked).map((box) => box.value);
       if (!choice.places.length) { notify('Choose where the tool runs without asking'); return; }
-      choice.limits = { ...kept };
+      choice.limits = Object.assign(Object.create(null), kept); // an input may be named "__proto__"
       for (const { input, box } of limits) {
         const { values, problem } = parseLimit(input, box.value);
         if (problem) { notify(problem); box.focus(); return; }
         if (values.length) choice.limits[input.name] = values;
       }
-      if (until.value) choice.until = new Date(`${until.value}T23:59:59`).toISOString();
+      // The same day keeps its time, so that saving again gives nothing more.
+      if (until.value) choice.until = tool.until && until.value === shownDay ? tool.until : new Date(`${until.value}T23:59:59`).toISOString();
     }
     saveButton.disabled = true;
     save(choice);

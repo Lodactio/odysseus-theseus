@@ -244,6 +244,11 @@ def mcp_tool_is_readonly(tool: Dict) -> bool:
 
 # The endpoint that the running connect_server call is for. A slow connect must
 # not register its session under the setup of a newer one.
+class _Superseded(Exception):
+    """The server was connected anew, switched off or deleted while it was
+    connecting."""
+
+
 _connecting_endpoint: ContextVar[Optional[tuple]] = ContextVar("mcp_connecting_endpoint", default=None)
 
 
@@ -340,14 +345,28 @@ class McpManager:
             if res:
                 self._generation += 1
             return res
+        except _Superseded:
+            logger.info("Gave up connecting %s (%s): something newer was asked for", name, server_id)
+            return self._connections.get(server_id, {}).get("status") == "connected"
         except Exception as e:
             logger.error(f"Failed to connect MCP server {name} ({server_id}): {e}")
+            if server_id in self._owner_tasks and not self.is_builtin(server_id):
+                await self.disconnect_server(server_id)  # an earlier connection
+                if server_id in self._resource_endpoints:  # a newer one, meanwhile
+                    return self._connections.get(server_id, {}).get("status") == "connected"
             error_message = _format_mcp_connection_error(name, command or "", args or [], e)
             self._connections[server_id] = {"status": "error", "error": error_message, "name": name}
             self._generation += 1
             return False
         finally:
             _connecting_endpoint.reset(connecting)
+
+    def _still_wanted(self, server_id: str) -> None:
+        """Asked just before a connection is registered: what was asked for
+        last counts, not what finishes last."""
+        endpoint = _connecting_endpoint.get()
+        if endpoint is not None and self._resource_endpoints.get(server_id) is not endpoint:
+            raise _Superseded
 
     async def _hold_when_connected(self, server_id: str, connecting: Any) -> bool:
         """Connect in a task of its own, which also closes the connection. When
@@ -423,6 +442,7 @@ class McpManager:
                             identity_hints.append(v)
                 identity = ", ".join(identity_hints) if identity_hints else ""
 
+                self._still_wanted(server_id)
                 self._sessions[server_id] = session
                 self._register_resource_connection(server_id, session)
                 self._stacks[server_id] = stack
@@ -521,6 +541,7 @@ class McpManager:
 
                 tools = _tool_rows(tools_result.tools)
 
+                self._still_wanted(server_id)
                 self._sessions[server_id] = session
                 self._register_resource_connection(server_id, session)
                 self._stacks[server_id] = stack
@@ -678,12 +699,8 @@ class McpManager:
         stack = self._stacks.pop(server_id, None)
         # Before anything is awaited: another connection may be made meanwhile,
         # and this must not remove it.
-        self._sessions.pop(server_id, None)
-        self._sign_in_problems.pop(server_id, None)
-        self._resource_connections.pop(server_id, None)
-        self._tools.pop(server_id, None)
-        self._connections.pop(server_id, None)
-        self._generation += 1
+        self._resource_endpoints.pop(server_id, None)  # ends what is connecting
+        self._forget_connection(server_id)
         if owner_event is not None:
             owner_event.set()
             if owner_task is not None and owner_task is not asyncio.current_task():
@@ -701,6 +718,14 @@ class McpManager:
 
         logger.info(f"MCP server disconnected: {server_id}")
 
+    def _forget_connection(self, server_id: str) -> None:
+        self._sessions.pop(server_id, None)
+        self._sign_in_problems.pop(server_id, None)
+        self._resource_connections.pop(server_id, None)
+        self._tools.pop(server_id, None)
+        self._connections.pop(server_id, None)
+        self._generation += 1
+
     async def hold_owned_connection(self, server_id: str):
         """Keep a built-in connection owner alive until it is disconnected.
 
@@ -709,6 +734,7 @@ class McpManager:
         ``finally`` block, satisfying AnyIO's cancel-scope ownership rule.
         """
         event, task, stack = asyncio.Event(), asyncio.current_task(), self._stacks.get(server_id)
+        session = self._sessions.get(server_id)
         replaced = self._owner_shutdown_events.get(server_id)
         if replaced is not None:  # two connections overlapped, and this is the later one
             replaced.set()
@@ -723,12 +749,14 @@ class McpManager:
                 self._owner_tasks.pop(server_id, None)
             if self._stacks.get(server_id) is stack:
                 self._stacks.pop(server_id, None)
+            if session is not None and self._sessions.get(server_id) is session:  # cancelled
+                self._forget_connection(server_id)
             if stack:
                 await stack.aclose()
 
     async def disconnect_all(self):
         """Disconnect from all MCP servers."""
-        ids = list(self._sessions.keys())
+        ids = list({**self._sessions, **self._resource_endpoints})  # also those that are connecting
         for sid in ids:
             await self.disconnect_server(sid)
 
@@ -894,6 +922,8 @@ class McpManager:
         if len(parts) != 3 or parts[0] != "mcp" or not parts[1] or not parts[2]:
             return None
         _, server, tool = parts
+        if not tool.isprintable():
+            return None
         # The builtin memory producer uses a fixed owner, not model arguments.
         # The builtin RAG producer has no owner contract; its legacy global
         # store cannot acquire private read scope through discovery.
