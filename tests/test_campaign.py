@@ -503,6 +503,13 @@ def test_an_open_box_blocks_wherever_it_is(text):
     assert refused_for(promote(hub), "open checkbox")
 
 
+@pytest.mark.parametrize("mark", ["n", "P", "0"])
+def test_a_criterion_with_an_unknown_mark_is_not_met(mark):
+    hub = FakeGitHub()
+    hub.issue["body"] = described(RECORD, f"{CRITERIA}- [{mark}] Works on a phone\n")
+    assert refused_for(promote(hub), "not ticked: Works on a phone")
+
+
 def test_every_criteria_section_is_counted():
     comment = "<!-- note -->\n    + [x] Deeper\n"
     assert ca.read_criteria(f"{CRITERIA}{comment}\n## Notes\n\n- [x] no\n\n{CRITERIA}") == [
