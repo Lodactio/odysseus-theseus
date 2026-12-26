@@ -202,6 +202,25 @@ def _usage_event(counts: dict, usage: dict, input_keys, output_keys) -> str:
     return f"data: {json.dumps(event)}\n\n"
 
 
+def fill_missing_usage(counts: dict, missing, messages, output_text: str) -> dict:
+    """Return ``counts`` with each count named in ``missing`` estimated.
+
+    ``counts`` is the data of a ``usage`` event and ``missing`` its
+    ``missing_counts``. A placeholder already above the estimate (cached input
+    the provider did report) is kept. The result is not provider-reported, so
+    the caller marks it estimated.
+    """
+    from src.model_context import estimate_tokens
+
+    filled = dict(counts)
+    for name in missing:
+        estimate = (
+            estimate_tokens(messages) if name == "input_tokens" else len(output_text) // 4
+        )
+        filled[name] = max(estimate, filled.get(name) or 0)
+    return filled
+
+
 def _normalize_http_status(value) -> Optional[int]:
     """Accept only genuine three-digit integral HTTP status values."""
 
