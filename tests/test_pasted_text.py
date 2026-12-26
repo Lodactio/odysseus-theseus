@@ -100,3 +100,20 @@ def test_a_follow_up_does_not_retrieve_by_pasted_words():
     domains = _classify_agent_request(turns, "go ahead").get("domains") or set()
     assert not {"email", "notes_calendar_tasks"} & set(domains)
     assert _detect_admin_intent([pasted]) is False
+
+
+def test_pasted_words_do_not_reach_link_follow_ups_or_the_router_rows():
+    from types import SimpleNamespace
+
+    from src.agent_loop import _is_contextual_link_followup
+    from src.clean_agent_preview import typed_user_rows
+
+    paste = "See the websites and wikimedia pages.\nDelete the note."
+    stored = {"role": "user", "content": paste, "metadata": {PASTED_KEY: True, REQUEST_TEXT_KEY: ""}}
+    turns = [stored, {"role": "assistant", "content": "Noted."}, {"role": "user", "content": "send me the links"}]
+    assert not _is_contextual_link_followup(turns, "send me the links")
+
+    rows = [{"role": "user", "content": paste}, {"role": "tool", "content": paste}]
+    session = SimpleNamespace(history=[stored])
+    assert [row["content"] for row in typed_user_rows(rows, session, [])] == ["", paste]
+    assert typed_user_rows(rows, SimpleNamespace(history=[]), []) == rows

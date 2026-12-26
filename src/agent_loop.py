@@ -10518,14 +10518,7 @@ def _is_contextual_link_followup(messages: List[Dict], text: str) -> bool:
             continue
         if role not in {"user", "assistant"}:
             continue
-        content = msg.get("content", "")
-        if isinstance(content, list):
-            content = " ".join(
-                str(block.get("text", ""))
-                for block in content
-                if isinstance(block, dict)
-            )
-        text_chunk = str(content or "").strip()
+        text_chunk = _user_words(msg).strip()
         if text_chunk:
             chunks.append(text_chunk)
         if len(chunks) >= 4:

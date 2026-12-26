@@ -56,7 +56,8 @@ from src.turn_contract import (
     targets_bound_editor_request, inline_text_transformation, editor_request_instructions,
     _bound_editor_requests_web_verification, scheduled_automation_request, creation_container_tool,
 )
-from src.message_text import PASTED_KEY, REQUEST_TEXT_KEY, content_text, instruction_text, request_text
+from src.message_text import (PASTED_KEY, REQUEST_TEXT_KEY, content_text, instruction_text,
+                              message_metadata, request_text)
 from src.context_share import scaled_chars
 from src.context_receipts import carried_metadata, received
 from src.prompt_security import untrusted_context_message
@@ -4446,6 +4447,23 @@ def conversation(history_session, messages, *, owner=None, diagnostics=None,
     return memory_context + [m for group in groups for m in group]
 
 
+def typed_user_rows(rows, history_session, messages):
+    """``rows`` with pasted text removed from user turns, for the router.
+
+    The model's rows carry no metadata, so marked turns are found by their text.
+    """
+    typed = {}
+    for item in [*(getattr(history_session, 'history', None) or []), *(messages or [])]:
+        if message_metadata(item).get(PASTED_KEY):
+            content = item.get('content') if isinstance(item, dict) else getattr(item, 'content', '')
+            typed[content_text(_conversation_user_text(content))] = request_text(item)
+    if not typed:
+        return rows
+    return [{**row, 'content': typed[content_text(row.get('content'))]}
+            if row.get('role') == 'user' and content_text(row.get('content')) in typed else row
+            for row in rows]
+
+
 def event(value):
     return 'data: ' + json.dumps(value, ensure_ascii=False) + '\n\n'
 
@@ -6808,7 +6826,9 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                     # answer (tools key omitted; vLLM rejects an empty array).
                     # Router error/timeout keeps the normal menu this round.
                     from src.tool_schemas import FUNCTION_TOOL_SCHEMAS as _SPEC_SURFACE
-                    _drv = spec_driver_pick(history, disabled_tools, direct_user_text)
+                    _drv = spec_driver_pick(
+                        typed_user_rows(history, history_session, messages),
+                        disabled_tools, direct_user_text)
                     if _drv is not None:
                         _drv_choice = _drv.get('choice')
                         if _drv_choice == 'answer_directly':
