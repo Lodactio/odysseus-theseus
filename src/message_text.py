@@ -17,6 +17,13 @@ from src.attachment_refs import DATA_URL_RE
 # Metadata key holding the text the user typed. It is stored on turns with
 # attachments, where ``content`` also contains text that the server added.
 REQUEST_TEXT_KEY = "request_text"
+# Set on a turn where the composer marked pasted text. Its request text is only
+# what was not pasted, and reads as "" when that record is missing.
+PASTED_KEY = "has_pasted_text"
+PASTED_RANGES_KEY = "pasted_ranges"
+# A short one-line paste inside a typed sentence is what that sentence is about,
+# such as an address or a file name. A fixed bound, like other security limits.
+PASTED_ARGUMENT_CHARS = 200
 
 
 def _field(message: Any, name: str) -> Any:
@@ -71,8 +78,91 @@ def request_text(message: Any) -> str:
     typed = metadata.get(REQUEST_TEXT_KEY)
     if isinstance(typed, str):
         return content_text(typed)
-    if metadata.get("attachments"):
+    if metadata.get("attachments") or metadata.get(PASTED_KEY):
         return ""
+    return content_text(_field(message, "content"))
+
+
+def parse_pasted_ranges(value: Any) -> list[list[int]]:
+    """Return the composer's pasted ranges, ordered and merged.
+
+    ``value`` is a JSON list of [start, end] offsets in UTF-16 units, as the
+    browser counts them. Anything else reads as no ranges.
+    """
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except (ValueError, RecursionError):
+            return []
+    if not isinstance(value, list):
+        return []
+    merged: list[list[int]] = []
+    for start, end in sorted(
+        pair for pair in value
+        if isinstance(pair, list) and len(pair) == 2
+        and all(type(n) is int for n in pair) and 0 <= pair[0] < pair[1]
+    ):
+        if merged and start <= merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], end)
+        else:
+            merged.append([start, end])
+    return merged
+
+
+def shift_pasted_ranges(ranges: list[list[int]], original: Any) -> list[list[int]]:
+    """Return ``ranges`` of ``original`` as ranges of ``original.strip()``."""
+    if not ranges or not isinstance(original, str):
+        return ranges
+    text = original.replace("\r\n", "\n")
+    lead = text[:len(text) - len(text.lstrip())]
+    units = len(lead.encode("utf-16-le", "surrogatepass")) // 2
+    return [[max(0, start - units), end - units] for start, end in ranges if end > units]
+
+
+def typed_text(text: Any, ranges: list[list[int]]) -> str | None:
+    """Return ``text`` without what was pasted into it, or None if nothing was.
+
+    Ranges can only take text away, so a client cannot use them to add to what
+    the request says.
+    """
+    if not ranges or not isinstance(text, str):
+        return None
+    # The browser counts a line break as one unit and sends it as two.
+    units = text.replace("\r\n", "\n").encode("utf-16-le", "surrogatepass")
+
+    def piece(start: int, end: int | None = None) -> str:
+        return units[start * 2:None if end is None else end * 2].decode("utf-16-le", "ignore")
+
+    kept: list[str] = []
+    pasted: list[tuple[int, str]] = []
+    position = 0
+    for start, end in ranges:
+        if start * 2 >= len(units):
+            break
+        kept.append(piece(position, start))
+        pasted.append((len(kept), piece(start, end)))
+        kept.append("\n")
+        position = end
+    if not pasted:
+        return None
+    kept.append(piece(position))
+    if "".join(kept).strip():
+        for index, part in pasted:
+            line = part.strip()
+            if len(line) <= PASTED_ARGUMENT_CHARS and "\n" not in line:
+                kept[index] = part
+    typed = "".join(kept).strip()
+    return None if typed == piece(0).strip() else typed
+
+
+def instruction_text(message: Any) -> str:
+    """Return the words of a message that can ask for something.
+
+    As :func:`content_text`, except that pasted text is left out of a turn
+    where the composer marked it.
+    """
+    if message_metadata(message).get(PASTED_KEY):
+        return request_text(message)
     return content_text(_field(message, "content"))
 
 
@@ -92,7 +182,7 @@ def typed_history(history: Iterable | None, *, current: str | None = None) -> li
                 or metadata.get("tool_gate_untrusted")):
             continue
         content = content_text(_field(message, "content"))
-        if content != current:
+        if content != current or metadata.get(PASTED_KEY):
             content = request_text(message)
         rows.append({"role": "user", "content": content})
     return rows

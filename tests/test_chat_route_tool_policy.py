@@ -430,7 +430,7 @@ def test_web_toggle_preserves_typed_calendar_and_notes_tools():
 
 def test_local_html_render_is_separate_from_open_web_access():
     source = _CHAT_ROUTES.read_text(encoding="utf-8")
-    assert "_local_media_needs_browser_render(message)" in source
+    assert "_local_media_needs_browser_render(request_words)" in source
     assert "_native_runtime_requires_local_browser(client_runtime_context)" in source
     assert "or _local_browser_render_intent" in source
 
@@ -624,7 +624,7 @@ def test_trained_odysseus_route_uses_explicit_web_intent_without_ui_toggle_gate(
     assert 'and "search_browser" in _turn_capabilities' in source
     assert "or _clean_v3_web_intent" in source
     assert "or _contextual_web_turn_followup or _clean_v3_web_intent" in source
-    assert "and not _explicitly_denies_web_lookup(message)" in source
+    assert "and not _explicitly_denies_web_lookup(request_words)" in source
 
 
 def test_browser_intent_is_promoted_to_search_browser_capability():
