@@ -2,6 +2,10 @@
 
 Retain baseline results, regression evidence, integration checks and performance comparisons here. Distinguish executed checks from proposed tests and record the commit and environment when available.
 
+## 2026-12-26 — Integration of the approved fixes
+
+- [Combined run of the integrated fixes](2026-12-26-integration-of-approved-fixes.md): exact commits, results and the known baseline failures at `235bc8de`.
+
 ## 2026-12-25 — Three-day development review
 
 - [Development review, December 23–25](2026-12-25-three-day-development-review.md): a milestone note on what changed and where Theseus stands, with issue and pull request statuses checked on 2026-12-26. A review of history, not test evidence.
