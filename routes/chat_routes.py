@@ -4928,7 +4928,7 @@ def setup_chat_routes(
                     if exact_tool_approval is None:
                         # Shown to the person. The model is not told.
                         from src.tool_permissions import named_but_undecided
-                        for _waiting in await asyncio.to_thread(named_but_undecided, _user or "", message):
+                        for _waiting in await asyncio.to_thread(named_but_undecided, _user or "", request_words):
                             yield f"data: {json.dumps({'type': 'tools_undecided', **_waiting})}\n\n"
 
                     async for chunk in _stream_agent_with_execution_bridge(

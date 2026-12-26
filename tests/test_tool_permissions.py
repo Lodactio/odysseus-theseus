@@ -545,6 +545,16 @@ def test_one_look_at_the_database_for_many_tools(world):
     assert len(count) <= 4
 
 
+def test_approval_off_does_not_widen_a_permission_to_the_agent_of_a_task(world):
+    """It covers chats and check-ins. A task runs outside both."""
+    world.settings["tool_approval_mode"] = "off"
+    decide_about(LIST, user="alice", places=[CHATS, tool_permissions.CHECK_INS])
+    with tool_permissions.used_in(""):
+        decision = ToolRunSecurityContext(user="alice", approval_gate_bypassed=True).decision_for(LIST, "{}")
+    assert not decision.allowed and not decision.refused
+    assert send(world, place="")["exit_code"] == 1 and world.session.calls == []
+
+
 def test_approval_off_does_not_run_a_denied_tool(world):
     world.settings["tool_approval_mode"] = "off"
     assert in_chat(world)["exit_code"] == 1 and world.session.calls == []
