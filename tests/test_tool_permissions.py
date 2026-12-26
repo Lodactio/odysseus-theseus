@@ -549,6 +549,8 @@ def test_approval_off_does_not_run_a_denied_tool(world):
     world.settings["tool_approval_mode"] = "off"
     assert in_chat(world)["exit_code"] == 1 and world.session.calls == []
     decide_about(ADD, "change", ask=True, user="alice")
+    assert in_chat(world)["exit_code"] == 1 and world.session.calls == []
+    decide_about(ADD, "change", user="alice")
     assert in_chat(world)["exit_code"] == 0
 
 

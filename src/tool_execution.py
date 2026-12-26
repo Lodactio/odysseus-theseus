@@ -32,7 +32,7 @@ from src.tool_security import (
     owner_is_admin_or_single_user,
 )
 from src.privileged_execution import client_machine
-from src.tool_capabilities import ToolRunSecurityContext, approval_is_off, blocked_tool_result, needs_a_person
+from src.tool_capabilities import ToolRunSecurityContext, blocked_tool_result, needs_a_person
 from src.tool_permissions import ExternalCall, current_mark, current_place, is_external
 from src.tool_approvals import ExactToolApproval
 from src.tool_policy import ToolPolicy
@@ -2030,7 +2030,7 @@ async def execute_tool_block(
                 approved_document_digest=sealed_document.document_digest if sealed_document is not None else None,
                 active_document_id=active_document_id,
                 client_runtime_context=client_runtime_context,
-                question_settled=approval_claimed or approval_is_off(),
+                question_settled=approval_claimed,
             )
         if isinstance(security_context, ToolRunSecurityContext):
             security_context.observe_tool_result(

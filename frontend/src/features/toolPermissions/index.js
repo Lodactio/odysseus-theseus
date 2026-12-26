@@ -3,7 +3,7 @@
  * Settings > Integrations (static/js/settings/integrations/forms/mcp.js).
  */
 import { element } from '../../shared/ui/heldItemCard.js';
-import { groupTools } from './domain/toolPermissions.js';
+import { groupTools, serverNote } from './domain/toolPermissions.js';
 import { createToolPermissionsApi } from './infrastructure/toolPermissionsApi.js';
 import { createToolCard } from './ui/toolCard.js';
 
@@ -15,13 +15,14 @@ const formatTime = (utc) => new Date(utc).toLocaleString();
  * @param {object} opts
  * @param {string} opts.serverId
  * @param {string} opts.serverName
+ * @param {{enabled: boolean, connected: boolean}} [opts.server] whether its tools can be known now
  * @param {(reload: () => void) => Promise<Map<string, HTMLElement[]>>} opts.waitingCalls cards by tool
  * @param {(question: string, options: object) => Promise<boolean>} opts.confirm
  * @param {(message: string) => void} opts.notify
  * @param {(tools: object[]) => void} [opts.changed] after a decision
  */
 export async function mountToolPermissions(host, opts) {
-  const { serverId, serverName, waitingCalls, confirm, notify, changed = () => {}, api = createToolPermissionsApi() } = opts;
+  const { serverId, serverName, waitingCalls, confirm, notify, changed = () => {}, server, api = createToolPermissionsApi() } = opts;
   const openTools = new Set();
   let newest = 0;
   let shown = [];
@@ -76,6 +77,8 @@ export async function mountToolPermissions(host, opts) {
       const [tools, waiting] = await Promise.all([api.list(serverId), waitingCalls(render)]);
       shown = tools;
       content = groupTools(tools).map((group) => buildGroup(group, waiting));
+      const note = serverNote(serverName, server);
+      if (note) content.unshift(element('p', 'tperm-note', note));
       if (!content.length) content = [element('p', 'tperm-note', 'The server lists no tools.')];
     } catch (error) {
       content = [element('p', 'tperm-note', `Could not load the tools: ${error.message}`)];

@@ -134,19 +134,18 @@ export async function showMcpForm({ formEl, renderList, closeForm }, editId) {
         if (typeof closeForm === 'function') closeForm();
         else { formEl.style.display = 'none'; formEl.replaceChildren(); }
       });
-      if (srv.is_enabled) {
-        await mountToolPermissions(el('uf-mcp-tools-panel'), {
-          serverId: srv.id,
-          serverName: srv.name,
-          waitingCalls: (reload) => waitingCallsByTool(reload),
-          confirm: uiModule.styledConfirm,
-          notify: uiModule.showToast,
-          changed: (tools) => {
-            status.textContent = statusOf(tools.filter((tool) => tool.available).length, tools.filter((tool) => tool.available && tool.state === 'undecided').length);
-            return renderList();
-          },
-        });
-      }
+      await mountToolPermissions(el('uf-mcp-tools-panel'), {
+        serverId: srv.id,
+        serverName: srv.name,
+        server: { enabled: srv.is_enabled, connected: srv.status === 'connected' },
+        waitingCalls: (reload) => waitingCallsByTool(reload),
+        confirm: uiModule.styledConfirm,
+        notify: uiModule.showToast,
+        changed: (tools) => {
+          if (srv.status === 'connected') status.textContent = statusOf(tools.filter((tool) => tool.available).length, tools.filter((tool) => tool.available && tool.state === 'undecided').length);
+          return renderList();
+        },
+      });
     } catch (_) { formEl.innerHTML = '<div class="admin-card" style="margin-top:8px">Failed to load server</div>'; }
   } else {
     // Add new MCP server form

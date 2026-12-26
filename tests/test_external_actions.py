@@ -144,9 +144,21 @@ def test_a_permission_for_chats_does_not_cover_a_task(world):
     assert submit(tool="mcp__ext__add_row").status == external_actions.HELD
 
 
-def test_approval_off_runs_what_would_be_asked_and_not_what_is_denied(world):
-    world.settings["tool_approval_mode"] = "off"
-    assert submit().status == external_actions.DONE
+def turn_approval_off(world, how):
+    if how == "setting":
+        world.settings["tool_approval_mode"] = "off"
+    else:
+        world.monkeypatch.setattr(tool_capabilities, "TOOL_APPROVAL_GATE_ENABLED", False)
+
+
+@pytest.mark.parametrize("off", ["setting", "environment"])
+def test_approval_off_does_not_answer_for_an_external_tool(world, off):
+    turn_approval_off(world, off)
+    held = submit()
+    assert held.status == external_actions.HELD and world.manager.calls == []
+    assert approve(held.id).status == external_actions.DONE
+    decide_about(TOOL, "change", ask=True)  # also one with no high impact
+    assert submit().status == external_actions.HELD
     tool_permissions.withdraw(ADMIN, TOOL)
     outcome = submit()
     assert outcome.status == external_actions.HELD and "Nobody has decided" in outcome.denied
@@ -168,16 +180,12 @@ def test_a_denied_call_waits_until_a_person_decides_about_the_tool(world):
 
 
 def test_a_permission_lost_between_the_check_and_the_send_sends_nothing(world):
-    """In a task with approval off, and when a person approves."""
-    decide = external_actions._decide
-
-    def then_withdraw(*args):
-        decision = decide(*args)
+    """In a task that had found it allowed, and when a person approves."""
+    def then_withdraw(*_args):
         tool_permissions.withdraw(ADMIN, TOOL)
-        return decision
+        return tool_permissions.Decision(tool_permissions.Answer.ALLOWED)
 
     held = submit().id
-    world.settings["tool_approval_mode"] = "off"
     world.monkeypatch.setattr(external_actions, "_decide", then_withdraw)
     assert submit().status == external_actions.HELD
     decide_about(TOOL, "high_impact", ask=True)
@@ -453,11 +461,15 @@ def test_turning_approval_off_does_not_cover_a_way_out(world, off, tool, content
     assert not context.decision_for(tool, content).allowed
     # Its card can approve this action only.
     assert tool_capabilities.requires_each_call_approval(tool, content)
+    # Nor an external tool that a person set to ask.
+    context.user = "admin"
+    decision = context.decision_for(TOOL, "{}")
+    assert not decision.allowed and not decision.refused
+    tool_permissions.withdraw(ADMIN, TOOL)
+    assert context.decision_for(TOOL, "{}").refused
     if off in {"setting", "environment"}:  # what the switch is for still works
-        context.user = "admin"
-        assert context.decision_for(TOOL, "{}").allowed
-        tool_permissions.withdraw(ADMIN, TOOL)
-        assert context.decision_for(TOOL, "{}").refused
+        context.external_untrusted_context_seen = True
+        assert context.decision_for("send_email", "{}").allowed
 
 
 # ── The server changes while a call is approved ──
@@ -592,12 +604,13 @@ def test_a_retry_that_is_not_sent_still_says_that_the_first_may_have_run(world):
 # ── Check-ins ──
 
 
-def check_in(world, tool, owner="admin", allowed=False, places=(tool_permissions.CHECK_INS,)):
-    """What a check-in passes on from a server that offers ``tool``."""
-    world.manager._tools = {"ext": [tool]}
+def check_in(world, *tools, owner="admin", allowed=False, places=(tool_permissions.CHECK_INS,), servers=("ext",)):
+    """What a check-in passes on from servers that offer ``tools``. With
+    ``allowed``, the first tool of the first server is allowed."""
+    world.manager._tools = {server: list(tools) for server in servers}
     if allowed:
-        decide_about(f"mcp__ext__{tool['name']}", "read", places=places)
-    world.manager._connections = {"ext": {"status": "connected"}}
+        decide_about(f"mcp__{servers[0]}__{tools[0]['name']}", "read", places=places)
+    world.manager._connections = {server: {"status": "connected", "name": server} for server in servers}
     world.manager.is_builtin = lambda server_id: False
     world.manager.answer = {"exit_code": 0, "stdout": "Unread mail"}
     world.monkeypatch.setattr("src.task_scheduler._resolve_task_timezone", lambda *_a: "UTC")
@@ -638,6 +651,35 @@ def test_a_check_in_does_not_call_a_tool_for_its_name_or_hint(world, annotations
 def test_a_check_in_reads_what_its_owner_allowed(world):
     assert "Unread mail" in check_in(world, {"name": "list_emails"}, allowed=True)
     assert [name for name, _arguments in world.manager.calls] == [LIST_EMAILS]
+
+
+@pytest.mark.parametrize("first, other", [("search_emails", "list_emails"), ("list_emails", "search_emails")])
+def test_an_undecided_tool_does_not_keep_a_check_in_from_an_allowed_one(world, first, other):
+    data = check_in(world, {"name": first}, {"name": other}, allowed=True)
+    assert "Unread mail" in data and "Not read" not in data
+    assert [tool for tool, _arguments in world.manager.calls] == [f"mcp__ext__{first}"]
+
+
+def test_a_check_in_names_every_fitting_tool_that_it_did_not_read(world):
+    data = check_in(world, {"name": "search_emails"}, {"name": "list_emails"})
+    assert "Not read: mcp__ext__list_emails" in data and "Not read: mcp__ext__search_emails" in data
+    assert world.manager.calls == []
+
+
+def test_a_server_that_was_not_read_does_not_hide_the_mail_of_another(world):
+    with world.factory.begin() as db:
+        db.add(cdb.McpServer(id="two", name="Two", transport="stdio", command="run", args="[]", env="{}"))
+    data = check_in(world, {"name": "list_emails"}, allowed=True, servers=("ext", "two"))
+    assert "Unread mail" in data and "Not read: mcp__two__list_emails" in data
+
+
+@pytest.mark.parametrize("off", ["setting", "environment"])
+def test_approval_off_does_not_let_a_check_in_read_what_asks(world, off):
+    turn_approval_off(world, off)
+    world.manager._tools["ext"].append({"name": "list_emails"})
+    decide_about("mcp__ext__list_emails", "read", ask=True)
+    data = check_in(world, {"name": "list_emails"})
+    assert "Not read" in data and world.manager.calls == []
 
 
 @pytest.mark.parametrize("why", ["only for chats", "not an administrator", "a permission of somebody else"])

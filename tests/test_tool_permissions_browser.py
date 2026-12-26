@@ -13,11 +13,11 @@ except ImportError:
 
 ROOT = Path(__file__).resolve().parents[1]
 ORIGIN = "http://settings.test"
-MOUNT = """async () => {
+MOUNT = """async (server) => {
     const { mountToolPermissions } = await import('/static/js/features/toolPermissions/index.js');
     window.said = [];
     await mountToolPermissions(document.getElementById('host'), {
-        serverId: 'ext', serverName: 'Outside', waitingCalls: async () => new Map(),
+        serverId: 'ext', serverName: 'Outside', waitingCalls: async () => new Map(), server,
         confirm: async (question) => { said.push(question); return true; }, notify: (text) => said.push(text),
     });
 }"""
@@ -60,9 +60,9 @@ def page():
         page.route("**/*", serve)
         page.goto(ORIGIN + "/")
 
-        def show(*tools):
+        def show(*tools, server=None):
             page.tools = list(tools)
-            page.evaluate(MOUNT)
+            page.evaluate(MOUNT, server or {"enabled": True, "connected": True})
 
         def card(name):
             found = page.locator(f".tperm-tool[data-tool='{name}']")
@@ -87,6 +87,22 @@ def test_tools_to_decide_about_come_first_and_the_server_is_quoted_as_text(page)
     assert page.locator(".tperm-group h3").all_inner_texts() == ["Not decided yet (1)", "Allowed (1)"]
     text = page.card("b").inner_text()
     assert "The server says" in text and "b <b>now</b>" in text
+
+
+@pytest.mark.parametrize("server, says", [
+    ({"enabled": False, "connected": False}, "Outside is switched off, so its tools cannot be shown"),
+    ({"enabled": True, "connected": False}, "Outside is not connected, so its tools cannot be shown")])
+def test_a_server_that_is_off_says_why_no_tools_are_shown(page, server, says):
+    page.show(server=server)
+    assert says in page.locator("#host").inner_text() and "lists no tools" not in page.locator("#host").inner_text()
+    # What was decided before stays visible, and can be undone.
+    page.show(tool("a", "ask", available=False, reason="The server Outside is switched off."), server=server)
+    assert says in page.locator("#host").inner_text() and page.locator(".tperm-tool[data-tool='a']").count() == 1
+
+
+def test_a_tool_that_asks_says_that_no_setting_answers_for_it(page):
+    page.show(tool("a", "ask", places=[], limits={}, until=None, effect=None))
+    assert "You approve every call, also when tool approval is off" in page.locator("#host").inner_text()
 
 
 def test_allowing_needs_what_the_tool_does_and_sends_the_limits(page):
