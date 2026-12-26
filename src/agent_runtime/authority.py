@@ -19,7 +19,7 @@ from src.agent_runtime.resources import (
     BrowserSessionResource, BrowserPageResource,
     backend_from_dict, intersect_roots, seal_owned_scopes,
 )
-from src.message_text import content_text, request_text as message_request_text
+from src.message_text import request_text as message_request_text, typed_history
 from src.tool_policy import ToolPolicy, build_effective_tool_policy
 from src.turn_contract import (
     FAMILY_TOOLS, canonical_tool, requested_capabilities,
@@ -392,21 +392,7 @@ def interpret_request(request_text, *, history=(), workspace=None, active_docume
     # from trusted user requests; a model's proposal or attempted tool call
     # cannot establish a new authorized operation class.
     history = tuple(history or ())
-    trusted_history = []
-    for row in history:
-        get = row.get if isinstance(row, dict) else lambda key, default=None: getattr(row, key, default)
-        metadata = get("metadata") or {}
-        if isinstance(metadata, str):
-            try:
-                metadata = json.loads(metadata)
-            except ValueError:
-                metadata = {}
-        if (get("role") == "user" and isinstance(metadata, dict)
-                and metadata.get("trusted") is not False and not metadata.get("tool_gate_untrusted")):
-            content = content_text(get("content"))
-            if content != request_text:
-                content = message_request_text(row)
-            trusted_history.append({"role": "user", "content": content})
+    trusted_history = typed_history(history, current=request_text)
     families = requested_capabilities(request_text, trusted_history,
         active_document=active_document, workspace=bool(workspace), image_attachment=image_attachment)
     selected = selected_tools_for_request(request_text)
@@ -614,12 +600,7 @@ def _request_text(messages):
         if (message.get("role") != "user" or metadata.get("trusted") is False
                 or metadata.get("tool_gate_untrusted")):
             continue
-        content = message.get("content", "")
-        if isinstance(content, str):
-            return content
-        if isinstance(content, list):
-            return "\n".join(p.get("text", "") for p in content
-                             if isinstance(p, dict) and p.get("type") == "text")
+        return message_request_text(message)
     return ""
 
 

@@ -9,7 +9,8 @@ views here instead.
 
 from __future__ import annotations
 
-from typing import Any
+import json
+from typing import Any, Iterable
 
 from src.attachment_refs import DATA_URL_RE
 
@@ -46,16 +47,52 @@ def content_text(content: Any) -> str:
     return text
 
 
+def message_metadata(message: Any) -> dict:
+    """Return a message's metadata, whether it is stored as a dict or as JSON."""
+    metadata = _field(message, "metadata")
+    if isinstance(metadata, str):
+        try:
+            metadata = json.loads(metadata)
+        except ValueError:
+            return {}
+    return metadata if isinstance(metadata, dict) else {}
+
+
 def request_text(message: Any) -> str:
     """Return what the user asked in a stored message.
 
     Prefers the typed text recorded on turns with attachments, so an attached
-    file's contents are not read as the user's request. Older turns have no
-    such record and fall back to the text of the message.
+    file's contents are not read as the user's request. A turn with attachments
+    and no such record, stored before it existed or edited since, has no text
+    that is known to be typed, so it returns "". Other turns return the text of
+    the message.
     """
-    metadata = _field(message, "metadata")
-    if isinstance(metadata, dict):
-        typed = metadata.get(REQUEST_TEXT_KEY)
-        if isinstance(typed, str):
-            return content_text(typed)
+    metadata = message_metadata(message)
+    typed = metadata.get(REQUEST_TEXT_KEY)
+    if isinstance(typed, str):
+        return content_text(typed)
+    if metadata.get("attachments"):
+        return ""
     return content_text(_field(message, "content"))
+
+
+def typed_history(history: Iterable | None, *, current: str | None = None) -> list[dict]:
+    """Return the user's own requests from a history, oldest first.
+
+    Code that decides what the agent may do reads this, never the stored
+    messages: only trusted user turns, and only the text the user typed. A turn
+    whose typed text is unknown stays, empty, so a follow-up does not reach past
+    it to an older request. ``current`` is the request being answered, whose
+    own stored row is kept as it stands.
+    """
+    rows = []
+    for message in history or ():
+        metadata = message_metadata(message)
+        if (_field(message, "role") != "user" or metadata.get("trusted") is False
+                or metadata.get("tool_gate_untrusted")):
+            continue
+        content = content_text(_field(message, "content"))
+        if content != current:
+            content = request_text(message)
+        rows.append({"role": "user", "content": content})
+    return rows

@@ -220,6 +220,7 @@ Everything below is merged on `dev`. Upstream features are unchanged unless list
 - Recording can be turned off. Saving the full text is a separate setting, off by default. Temporary chats are never recorded, and deleting a chat deletes its records.
 
 **Safer retries and tool execution** ([#8](https://github.com/lodactio/odysseus-theseus/pull/8))
+- A follow-up such as "do that again" or "yes" takes its tool permissions only from what you typed, not from attached documents, and for the browser not from model replies or tool output either. After a message with an attachment that was saved before Theseus recorded typed text, or was edited since, repeat the request in words.
 - Model requests retry with error-aware, jittered backoff. Rate limits wait longer, quota and billing errors are not retried, and nothing is retried once output has started.
 - Failed or timed-out MCP calls are never repeated automatically, because a write could run twice, and every MCP call has a timeout.
 - After the agent reads untrusted content, destructive, admin and email-sending actions need approval on every call. The server enforces this, and you can add more tools to the list.

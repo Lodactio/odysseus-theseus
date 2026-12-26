@@ -562,7 +562,7 @@ def test_an_upload_refuses_to_store_for_an_account_that_is_gone(env, monkeypatch
     stored = []
     rag = SimpleNamespace(
         _split_into_chunks=lambda text, chunk_size: [text],
-        add_document=lambda text, meta: stored.append(meta["owner"]) or True)
+        add_documents_batch=lambda docs: stored.extend(m["owner"] for _t, m in docs) or {"stored_count": len(docs)})
     monkeypatch.setattr(personal_routes, "get_rag_manager", lambda: rag)
     monkeypatch.setattr(personal_routes, "require_privilege", lambda request, name: "alice")
     monkeypatch.setattr(personal_routes, "request_account_id", lambda request: env.mgr.account_for_username("alice").id)
