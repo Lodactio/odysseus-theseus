@@ -106,36 +106,40 @@ Location: **Settings > Agent Tools > Timeouts**.
 | --- | --- | --- |
 | `mcp_call_timeout_seconds` | 1800 | Longest one MCP tool call may run. 0 means no limit. |
 
-Tools on external servers (every server that you add) may do anything, so they need a person's approval, whatever the server says about them:
+Connecting a server gives an agent no power to use its tools. Every tool of a server that you add is **denied** until an administrator decides about it. The answer holds for chats, scheduled tasks, plan mode and check-ins alike, and is checked again just before each call is sent.
 
-- **In a chat**, the agent can use such a tool only when you declared it and its server is a local one (stdio). Tools on web servers (HTTP, SSE) are not available in chats.
-- **A scheduled task** that hands its result to one leaves the call in Tasks > Activity, with everything the tool will be given, until you approve or discard it (`GET /api/held-actions`, `POST /api/held-actions/{id}/approve`, `DELETE /api/held-actions/{id}`). An approved call runs once. When the server does not confirm it, only you can run it again. It goes only to the connection that was checked: if the server was set up differently or reconnected in the meantime, nothing is sent. Signing in to another account at the same server without changing its setup is not noticed.
-- **Plan mode** offers only tools that you declared as reads.
-- **Check-ins** read unread mail, messages and feeds from servers that have a fitting tool (`list_emails`, `get_feed` and others), with fixed arguments, once you declared that tool as a read. The check-in names a fitting tool that it did not read.
-- Only administrators' tasks can use external tools, like their chats.
+| Answer | What it means |
+| --- | --- |
+| Denied | The agent does not see the tool and cannot call it, also when tool approval is off. Every tool starts here. |
+| Ask each time | You approve every call. An approval for a whole task or chat does not cover it. |
+| Allowed | Calls within the permission run without asking. After the agent has read outside content, such as a web page, the tool still asks. |
+
+> The page in **Settings > Integrations** to give these answers is step 2 of [#215](https://github.com/Lodactio/odysseus-theseus/issues/215). Until it is there, tools of external servers cannot be used.
+
+A permission belongs to the person who gave it. It names the tool and says what it does (reads or changes), and can be limited to:
+
+- **places**: chats, check-ins, or both. Anywhere else the tool asks;
+- **values** of its inputs, for example one repository;
+- **a time** after which it asks again.
+
+It ends, and the tool is denied again, when the server's setup or keys change, someone signs in to the server anew, or the server changes the tool's description, inputs or hints. Undoing the change does not bring it back. An automatic renewal of a sign-in does not end it. When a sign-in has ended, or a call needs more rights than it gave, the call fails and says so. Reconnect the server to sign in again. A waiting call is never sent under the new sign-in.
+
+A tool with a high impact can only ask, never be allowed. That is what you call high impact (deletes, merges, publishes, pays, changes who has access), and any tool whose name or server says so. A name can hide what a tool does, so what you say about it matters. What a server says about its own tool can make the answer stricter, never looser.
+
+- **A scheduled task** that hands its result to an external tool leaves the call in Tasks > Activity, with everything the tool will be given, until you approve or discard it (`GET /api/held-actions`, `POST /api/held-actions/{id}/approve`, `DELETE /api/held-actions/{id}`). A call to a denied tool waits there too, and says why. You can approve it once you have decided about the tool. An approved call runs once. When the server does not confirm it, only you can run it again. It goes only to the connection that was checked: if the server was set up differently or reconnected in the meantime, nothing is sent.
+- **Plan mode** offers only tools that a person has called reads.
+- **Check-ins** read unread mail, messages and feeds from servers that have a fitting tool (`list_emails`, `get_feed` and others), with fixed arguments, once you allowed that tool for check-ins. The check-in names a fitting tool that it did not read, and why.
+- Only administrators can use external tools.
+
+Theseus sees the inputs and the connection, not what the server does with them. It notices a changed tool when the server announces it or connects again, not when a server changes it silently. **Give the server a key with few rights**, for example a read-only one. That limit holds whatever the tool does.
 
 ### Declared tools
 
-> **Declaring a tool is a standing permission, not part of connecting a server.** A declared tool runs without asking you, for as long as it is listed. Leave both variables empty unless you run this server as its administrator and know what each tool does.
-
-- **Do not paste a list that an AI assistant, a web page or a server's own instructions wrote for you.** Theseus cannot check whether a tool in it only reads, or what it can reach. Nothing in the list limits a tool to one account, folder or repository.
-- **Never list a tool that deletes, merges, publishes, pays, sends messages or changes who has access.** Theseus refuses a declared write only when the server itself marks it as destructive.
-- **The permission stays when things change.** It is tied to the server's ID and the tool's name. It still counts after a server update, another account or a new version of the tool.
-- **It covers scheduled tasks too**, and for them also tools on web servers.
-- **Give the server a key with few rights**, for example a read-only one. That limit holds whatever the tool does.
-
-To take a permission back, remove the tool from the list and restart Theseus. To block a tool completely, turn it off under **Settings > Integrations**, in the server's tool list.
-
-The list is comma-separated, with names in the form `mcp__<server id>__<tool>`. Name each tool in only one of the two variables; a tool in both counts as not declared. A tool declared as a read still needs approval when its server says that it writes.
-
-| Variable | Default | What it does |
-| --- | --- | --- |
-| `ODYSSEUS_LOCAL_MCP_READ_TOOLS` | empty | External tools that may run without asking because you know that they only read. |
-| `ODYSSEUS_LOCAL_MCP_WRITE_TOOLS` | empty | External tools that may change things without asking. |
+`ODYSSEUS_LOCAL_MCP_READ_TOOLS` and `ODYSSEUS_LOCAL_MCP_WRITE_TOOLS` **grant nothing any more.** They used to let the listed tools run without asking. Theseus only writes a warning to its log when one is still set. Decide about each of these tools like about any other. Do not trust a list that an AI assistant, a web page or a server's own instructions wrote for you.
 
 ### When approval is off
 
-With `tool_approval_mode` off, tasks call external tools at once. It does not cover changes that decide where data goes or who has access. The agent asks before each of these, also with `ODYSSEUS_TOOL_APPROVAL_GATE=0` or after a chat-wide approval: adding or turning on a webhook, MCP server or model endpoint, creating an API token, and changing the reminder destinations, `search_url`, the editor service addresses, `share_defaults_with_users` or `contacts_shared_book_for_users`.
+With `tool_approval_mode` off, tools that ask each time run at once, in chats and in tasks. Denied tools still do not run. The setting does not cover changes that decide where data goes or who has access. The agent asks before each of these, also with `ODYSSEUS_TOOL_APPROVAL_GATE=0` or after a chat-wide approval: adding or turning on a webhook, MCP server or model endpoint, creating an API token, and changing the reminder destinations, `search_url`, the editor service addresses, `share_defaults_with_users` or `contacts_shared_book_for_users`.
 
 A failed or timed-out MCP call is never repeated automatically, because a write could run twice. A failed call on a built-in server still reconnects the server, and the error says the call's effect is unknown.
 

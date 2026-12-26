@@ -1,0 +1,538 @@
+"""What a person allows an agent to do with a tool of an external server.
+
+Connecting a server grants nothing. A person decides about each of its tools,
+and :func:`decide` is asked before every call: by the chat, by scheduled tasks
+(``src/external_actions.py``) and, just before the call is sent, by
+``McpManager.call_tool``. It answers
+
+* ``DENIED`` when nobody has decided, a person switched the tool off, or the
+  server, its sign-in or the tool changed since the decision;
+* ``ASK`` when a person has to approve this one call;
+* ``ALLOWED`` when a permission covers it.
+
+A permission covers the work of the person who gave it, in the places it names,
+with inputs inside its limits. Only a person gives one. What a server says about
+its own tool can make the answer stricter, never looser. Anything that cannot be
+read counts as no permission.
+
+Decision 16 in docs/theseus/decisions/0004-execution-contract.md.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import uuid
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from enum import Enum
+from typing import Any, Iterable, Iterator, Mapping, Optional
+
+from sqlalchemy import func
+
+from src.execution.caller import Caller, CallerKind
+from src.execution.errors import ErrorCode, ExecutionError
+
+logger = logging.getLogger(__name__)
+
+AREA = "tool_permissions"
+_OPERATION = "external_tool"
+_NOT_AN_ADMINISTRATOR = "Only an administrator can use tools of external servers."
+
+
+class Answer(str, Enum):
+    ALLOWED = "allowed"
+    ASK = "ask"
+    DENIED = "denied"
+
+
+class Effect(str, Enum):
+    """What the person says the tool does, from mild to severe."""
+
+    READ = "read"
+    CHANGE = "change"
+    # Deletes, merges, publishes, pays or changes who has access. Never allowed
+    # without asking.
+    HIGH_IMPACT = "high_impact"
+
+
+_SEVERITY = {effect: rank for rank, effect in enumerate(Effect)}
+
+# Where a permission applies. A place that says nothing about itself has none,
+# so a tool that is allowed in chats asks there.
+CHATS = "chats"
+CHECK_INS = "check_ins"
+_PLACES = frozenset({CHATS, CHECK_INS})
+
+_place: ContextVar[str] = ContextVar("tool_permission_place", default="")
+
+
+@contextmanager
+def used_in(place: str) -> Iterator[None]:
+    """Say where the calls made inside come from."""
+    token = _place.set(place)
+    try:
+        yield
+    finally:
+        _place.reset(token)
+
+
+@dataclass(frozen=True)
+class Decision:
+    answer: Answer
+    reason: str = ""
+    effect: Optional[Effect] = None
+
+
+@dataclass(frozen=True)
+class ExternalCall:
+    """Who a call is made for. ``settled`` says that a person approved this very
+    call or has turned approval off, so that ``ASK`` is answered. It never
+    answers ``DENIED``."""
+
+    user: str
+    place: str = ""
+    settled: bool = False
+
+
+def _error(code: ErrorCode, message: str) -> ExecutionError:
+    return ExecutionError(code, message, area=AREA)
+
+
+# ── The tool and its server as they are now ──
+
+
+@dataclass(frozen=True)
+class _Now:
+    server_id: str
+    tool: str
+    setup_mark: str
+    tool_mark: str
+    row: Mapping[str, Any]
+
+
+class _Unavailable(Exception):
+    """Why the tool cannot be used whatever a person decided."""
+
+
+def is_external(tool: Any) -> bool:
+    """Whether this names a tool on a server that somebody added."""
+    from src.mcp_manager import McpManager
+
+    if not isinstance(tool, str) or not tool.startswith("mcp__"):
+        return False
+    return not McpManager.is_builtin(tool.split("__", 2)[1])
+
+
+def _parts(tool: str) -> tuple[str, str]:
+    parts = tool.split("__", 2)
+    if len(parts) != 3 or not parts[1] or not parts[2] or any(c.isspace() for c in tool):
+        raise _Unavailable(f"{tool!r} is not the name of an external tool.")
+    return parts[1], parts[2]
+
+
+def _digest(value: Any) -> str:
+    return hashlib.sha256(json.dumps(value, sort_keys=True, default=str).encode()).hexdigest()
+
+
+def server_mark(server: Any) -> str:
+    """Changes when the server is set up differently or signed in to anew. A
+    renewal of the same sign-in does not change it."""
+    setup = [server.transport, server.url, server.command, server.args, server.env, server.oauth_config]
+    if server.oauth_tokens:
+        sign_in = json.loads(server.oauth_tokens).get("sign_in")
+        if sign_in:
+            setup.append(sign_in)
+    return hashlib.sha256(json.dumps(setup).encode()).hexdigest()
+
+
+def _hints(row: Mapping[str, Any]) -> dict[str, Any]:
+    hints = row.get("annotations")
+    if hints is None:
+        return {}
+    return dict(hints) if isinstance(hints, Mapping) else hints.model_dump(exclude_none=True)
+
+
+def tool_mark(row: Mapping[str, Any]) -> str:
+    """Changes with anything that Theseus takes from the server about its tool."""
+    return _digest([row.get("name"), row.get("description"), row.get("input_schema"), _hints(row),
+                    row.get("ui_resource_uri")])
+
+
+@dataclass(frozen=True)
+class _Server:
+    name: str
+    enabled: bool
+    switched_off: frozenset[str]
+    configuration: str
+    mark: str
+
+
+def _server(db: Any, server_id: str) -> Optional[_Server]:
+    from core.database import McpServer
+    from src.mcp_manager import server_configuration
+
+    row = db.get(McpServer, server_id)
+    if row is None:
+        return None
+    return _Server(row.name, bool(row.is_enabled), frozenset(json.loads(row.disabled_tools or "[]")),
+                   server_configuration(row.transport, row.url, row.command, json.loads(row.args or "[]"),
+                                        json.loads(row.env or "{}")), server_mark(row))
+
+
+def _now_on(server: Optional[_Server], manager: Any, tool: str) -> _Now:
+    server_id, name = _parts(tool)
+    if server is None:
+        raise _Unavailable("Its server is no longer set up.")
+    if not server.enabled:
+        raise _Unavailable(f"The server {server.name} is switched off.")
+    if name in server.switched_off:
+        raise _Unavailable("You denied this tool in Settings > Integrations.")
+    # The live connection must be the one that this setup describes.
+    row = manager.tool_on(tool, server.configuration) if manager is not None else None
+    if row is None:
+        raise _Unavailable(f"The server {server.name} is not connected as it is set up, has announced other tools "
+                           "that are not read yet, or no longer has this tool.")
+    return _Now(server_id, name, server.mark, tool_mark(row), row)
+
+
+def _now(db: Any, manager: Any, tool: str) -> _Now:
+    return _now_on(_server(db, _parts(tool)[0]), manager, tool)
+
+
+# ── The decision ──
+
+
+def _at_least(effect: Effect, row: Mapping[str, Any]) -> Effect:
+    """The person's word, or the server's or the name's when that is stricter."""
+    from src.mcp_manager import mcp_tool_name_has_high_impact
+
+    hints = _hints(row)
+    if hints.get("destructiveHint") is True or mcp_tool_name_has_high_impact(row.get("name")):
+        return Effect.HIGH_IMPACT
+    if hints.get("readOnlyHint") is False:
+        return max(effect, Effect.CHANGE, key=_SEVERITY.__getitem__)
+    return effect
+
+
+def _beyond_limits(limits: Any, arguments: Mapping[str, Any]) -> str:
+    """Which input the permission does not cover, or ""."""
+    if not isinstance(limits, Mapping) or not all(isinstance(allowed, list) for allowed in limits.values()):
+        raise ValueError("a limit must be a list of values")
+    for name, allowed in limits.items():
+        # json.dumps, because in Python 1 == True.
+        given = {json.dumps(value, sort_keys=True) for value in allowed}
+        if name not in arguments or json.dumps(arguments[name], sort_keys=True) not in given:
+            return str(name)
+    return ""
+
+
+def _expired(until: Optional[datetime]) -> bool:
+    return until is not None and until <= datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+def _user(name: Optional[str]) -> str:
+    """Account names as the request authority writes them."""
+    return str(name or "").strip().casefold()
+
+
+def _find(db: Any, user: str, tool: str) -> Any:
+    from core.database import OperationPermission
+
+    return db.query(OperationPermission).filter(
+        OperationPermission.owner == _user(user), OperationPermission.operation == _OPERATION,
+        OperationPermission.target == tool).one_or_none()
+
+
+def _judge(row: Any, now: _Now, arguments: Optional[Mapping[str, Any]], place: str) -> Decision:
+    if row is None:
+        return Decision(Answer.DENIED, "Nobody has decided about this tool yet. Decide in Settings > Integrations.")
+    if row.setup_mark != now.setup_mark:
+        return Decision(Answer.DENIED, "Its server was set up or signed in to differently since you decided about "
+                                       "this tool. Decide again in Settings > Integrations.")
+    if row.tool_mark != now.tool_mark:
+        return Decision(Answer.DENIED, "The server changed this tool since you decided about it. "
+                                       "Decide again in Settings > Integrations.")
+    effect = _at_least(Effect(row.effect), now.row) if row.effect else None
+    if Answer(row.answer) is Answer.ASK:
+        return Decision(Answer.ASK, "You chose to be asked each time about this external tool.", effect)
+    if Answer(row.answer) is not Answer.ALLOWED or effect is None:
+        raise ValueError("not a permission")
+    if effect is Effect.HIGH_IMPACT:
+        return Decision(Answer.ASK, "This external tool can have a high impact, so it needs your approval.", effect)
+    if _expired(row.until):
+        return Decision(Answer.ASK, "Your permission for this external tool has ended.", effect)
+    if place not in row.places:
+        return Decision(Answer.ASK, "Your permission for this external tool does not cover this use of it.", effect)
+    if arguments is None:
+        return Decision(Answer.ALLOWED, "", effect)
+    beyond = _beyond_limits(row.limits, arguments)
+    if beyond:
+        return Decision(Answer.ASK, f"Your permission for this external tool does not cover this value of {beyond!r}.",
+                        effect)
+    return Decision(Answer.ALLOWED, "", effect)
+
+
+def _manager(manager: Any) -> Any:
+    if manager is not None:
+        return manager
+    from src.tool_utils import get_mcp_manager
+
+    return get_mcp_manager()
+
+
+def decide(user: str, tool: str, arguments: Optional[Mapping[str, Any]] = None, *, place: Optional[str] = None,
+           manager: Any = None) -> Decision:
+    """The answer for one call, or, without ``arguments``, for the tool."""
+    from core.database import SessionLocal
+    from src.tool_security import owner_is_admin_or_single_user
+
+    try:
+        if not owner_is_admin_or_single_user(user):
+            return Decision(Answer.DENIED, _NOT_AN_ADMINISTRATOR)
+        with SessionLocal() as db:
+            now = _now(db, _manager(manager), tool)
+            return _judge(_find(db, user, tool), now, arguments, _place.get() if place is None else place)
+    except _Unavailable as exc:
+        return Decision(Answer.DENIED, str(exc))
+    except Exception:
+        logger.warning("The permission for %s could not be read", tool, exc_info=True)
+        return Decision(Answer.DENIED, "The permission for this tool could not be read.")
+
+
+def decide_all(user: str, manager: Any, *, place: Optional[str] = None) -> dict[str, Decision]:
+    """What :func:`decide` answers for each external tool that is connected,
+    with one look at the database."""
+    from core.database import OperationPermission, SessionLocal
+    from src.tool_security import owner_is_admin_or_single_user
+
+    tools = [row["qualified_name"] for row in manager.get_all_tools() if is_external(row["qualified_name"])]
+    if not tools:
+        return {}
+    place = _place.get() if place is None else place
+    unreadable = Decision(Answer.DENIED, "The permission for this tool could not be read.")
+    try:
+        if not owner_is_admin_or_single_user(user):
+            return dict.fromkeys(tools, Decision(Answer.DENIED, _NOT_AN_ADMINISTRATOR))
+        servers: dict[str, Any] = {}
+        decisions = {}
+        with SessionLocal() as db:
+            rows = {row.target: row for row in db.query(OperationPermission).filter(
+                OperationPermission.owner == _user(user), OperationPermission.operation == _OPERATION)}
+            for tool in tools:
+                try:
+                    server_id = _parts(tool)[0]
+                    if server_id not in servers:
+                        servers[server_id] = _server(db, server_id)
+                    decisions[tool] = _judge(
+                        rows.get(tool), _now_on(servers[server_id], manager, tool), None, place)
+                except _Unavailable as exc:
+                    decisions[tool] = Decision(Answer.DENIED, str(exc))
+                except Exception:
+                    logger.warning("The permission for %s could not be read", tool, exc_info=True)
+                    decisions[tool] = unreadable
+        return decisions
+    except Exception:
+        logger.warning("The permissions for external tools could not be read", exc_info=True)
+        return dict.fromkeys(tools, unreadable)
+
+
+def refusal(call: Optional[ExternalCall], tool: str, arguments: Mapping[str, Any], manager: Any) -> str:
+    """Why this call must not be sent now, or "". The last check before a call
+    leaves: what was true when it was asked for may have changed."""
+    if call is None:
+        return "Nobody is named for whom this external tool is called."
+    decision = decide(call.user, tool, arguments, place=call.place, manager=manager)
+    if decision.answer is Answer.ALLOWED or (decision.answer is Answer.ASK and call.settled):
+        return ""
+    return decision.reason
+
+
+def current_place() -> str:
+    return _place.get()
+
+
+def effects(manager: Any, tools: Optional[Iterable[str]] = None) -> dict[str, Effect]:
+    """What external tools do, by the most severe word of everyone who decided
+    about them as they are now. Only tools that somebody described are in it.
+    This describes the tools. It allows nothing."""
+    from core.database import OperationPermission, SessionLocal
+
+    said: dict[str, Effect] = {}
+    try:
+        servers: dict[str, Any] = {}
+        with SessionLocal() as db:
+            query = db.query(OperationPermission).filter(
+                OperationPermission.operation == _OPERATION, OperationPermission.effect != "")
+            if tools is not None:
+                query = query.filter(OperationPermission.target.in_(list(tools)))
+            for row in query:
+                try:
+                    server_id = _parts(row.target)[0]
+                    if server_id not in servers:
+                        servers[server_id] = _server(db, server_id)
+                    now = _now_on(servers[server_id], manager, row.target)
+                except _Unavailable:
+                    continue
+                if (row.setup_mark, row.tool_mark) == (now.setup_mark, now.tool_mark):
+                    said[row.target] = max(said.get(row.target, Effect.READ), _at_least(Effect(row.effect), now.row),
+                                           key=_SEVERITY.__getitem__)
+        return said
+    except Exception:
+        logger.warning("What external tools do could not be read", exc_info=True)
+        return {}
+
+
+def effect_of(tool: str) -> Optional[Effect]:
+    return effects(_manager(None), [tool]).get(tool)
+
+
+def denied_tools(user: str, manager: Any) -> dict[str, set[str]]:
+    """The external tools, by server, that an agent of this user is not shown."""
+    denied: dict[str, set[str]] = {}
+    for tool, decision in decide_all(user, manager).items():
+        if decision.answer is Answer.DENIED:
+            _prefix, server_id, name = tool.split("__", 2)
+            denied.setdefault(server_id, set()).add(name)
+    return denied
+
+
+# Never equal to a mark, so what ended stays ended when the change is undone.
+_ENDED = ""
+
+
+def end_outdated(server_id: str, manager: Any = None) -> None:
+    """End the permissions of a server that is set up differently, or whose
+    tools changed, since they were given. Called after such a change: changing
+    it back must not bring a permission back."""
+    from core.database import OperationPermission, SessionLocal
+
+    try:
+        with SessionLocal.begin() as db:
+            server = _server(db, server_id)
+            for row in db.query(OperationPermission).filter(
+                    OperationPermission.operation == _OPERATION, _on_server(server_id)):
+                if server is None or row.setup_mark != server.mark:
+                    row.setup_mark = _ENDED
+                    continue
+                try:
+                    if manager is not None and row.tool_mark != _now_on(server, manager, row.target).tool_mark:
+                        row.tool_mark = _ENDED
+                except _Unavailable:
+                    pass
+    except Exception:
+        # They do not hold while the change lasts, which every call checks.
+        logger.warning("The permissions for server %s could not be ended", server_id, exc_info=True)
+
+
+# ── What a person decides ──
+
+
+def _require_person(caller: Caller) -> None:
+    if caller.kind is not CallerKind.APP:
+        raise _error(ErrorCode.NOT_ALLOWED, "Only a person can decide what an agent may do")
+    from src.tool_security import owner_is_admin_or_single_user
+
+    if not owner_is_admin_or_single_user(caller.user):
+        raise _error(ErrorCode.NOT_ALLOWED, "Only an administrator can use tools of external servers")
+
+
+def _save(caller: Caller, tool: str, seen: str, values: Mapping[str, Any]) -> None:
+    from core.database import OperationPermission, SessionLocal
+
+    _require_person(caller)
+    if not is_external(tool):
+        raise _error(ErrorCode.INVALID_REQUEST, f"{tool!r} is not the name of an external tool")
+    with SessionLocal.begin() as db:
+        try:
+            now = _now(db, _manager(None), tool)
+        except _Unavailable as exc:
+            raise _error(ErrorCode.UNAVAILABLE, str(exc)) from exc
+        if seen != _seen_mark(now.setup_mark, now.tool_mark):
+            raise _error(ErrorCode.INVALID_REQUEST, "The tool changed since you opened it. Look at it again.")
+        if values["answer"] is Answer.ALLOWED and _at_least(values["effect"], now.row) is Effect.HIGH_IMPACT:
+            raise _error(ErrorCode.INVALID_REQUEST, "A tool with a high impact can only ask each time")
+        row = _find(db, caller.user, tool)
+        if row is None:
+            row = OperationPermission(id=uuid.uuid4().hex, owner=_user(caller.user), operation=_OPERATION, target=tool)
+            db.add(row)
+        effect = values["effect"]
+        row.answer, row.effect = values["answer"].value, effect.value if effect else ""
+        row.setup_mark, row.tool_mark = now.setup_mark, now.tool_mark
+        row.places, row.limits, row.until = values["places"], values["limits"], values["until"]
+
+
+def _seen_mark(setup: str, tool: str) -> str:
+    return _digest([setup, tool])
+
+
+def mark_of(tool: str) -> str:
+    """Names the tool as it is now. A decision is about what the person saw, so
+    it takes this mark and fails when the tool has changed since."""
+    from core.database import SessionLocal
+
+    with SessionLocal() as db:
+        try:
+            now = _now(db, _manager(None), tool)
+        except _Unavailable as exc:
+            raise _error(ErrorCode.UNAVAILABLE, str(exc)) from exc
+    return _seen_mark(now.setup_mark, now.tool_mark)
+
+
+def current_mark(tool: Any) -> str:
+    """:func:`mark_of`, or "" for what is no external tool or cannot be used."""
+    try:
+        return mark_of(tool) if is_external(tool) else ""
+    except Exception:
+        return ""
+
+
+def ask_each_time(caller: Caller, tool: str, seen: str, *, effect: Optional[Effect] = None) -> None:
+    """Let agents ask for this tool. A person approves every call."""
+    _save(caller, tool, seen, {"answer": Answer.ASK, "effect": effect and Effect(effect), "places": [],
+                               "limits": {}, "until": None})
+
+
+def allow(caller: Caller, tool: str, seen: str, *, effect: Effect, limits: Mapping[str, list],
+          places: Iterable[str] = (CHATS,), until: Optional[datetime] = None) -> None:
+    """Let agents use this tool without asking. ``limits`` names the values that
+    an input may have; {} is no limit."""
+    places = sorted(set(places))
+    if not places or not _PLACES.issuperset(places):
+        raise _error(ErrorCode.INVALID_REQUEST, "Say where the permission applies")
+    try:
+        _beyond_limits(limits, {})
+    except (TypeError, ValueError) as exc:
+        raise _error(ErrorCode.INVALID_REQUEST, "A limit is a list of the values that an input may have") from exc
+    if until is not None and until.tzinfo is not None:
+        until = until.astimezone(timezone.utc).replace(tzinfo=None)
+    _save(caller, tool, seen, {"answer": Answer.ALLOWED, "effect": Effect(effect), "places": places,
+                               "limits": dict(limits), "until": until})
+
+
+def withdraw(caller: Caller, tool: str) -> bool:
+    """Back to "not decided yet", from the next call on."""
+    from core.database import OperationPermission, SessionLocal
+
+    _require_person(caller)
+    with SessionLocal.begin() as db:
+        return bool(db.query(OperationPermission).filter(
+            OperationPermission.owner == _user(caller.user), OperationPermission.operation == _OPERATION,
+            OperationPermission.target == tool).delete(synchronize_session=False))
+
+
+def _on_server(server_id: str) -> Any:
+    from core.database import OperationPermission
+
+    prefix = f"mcp__{server_id}__"
+    return func.substr(OperationPermission.target, 1, len(prefix)) == prefix  # LIKE would ignore case
+
+
+def forget_server(db: Any, server_id: str) -> None:
+    """Remove what was decided about a server that is being deleted."""
+    from core.database import OperationPermission
+
+    db.query(OperationPermission).filter(
+        OperationPermission.operation == _OPERATION, _on_server(server_id)).delete(synchronize_session=False)

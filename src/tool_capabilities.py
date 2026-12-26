@@ -343,44 +343,14 @@ _BROWSER_MCP_READ_TOOLS = frozenset(
 )
 
 
-LOCAL_MCP_READ_TOOLS_ENV = "ODYSSEUS_LOCAL_MCP_READ_TOOLS"
-LOCAL_MCP_WRITE_TOOLS_ENV = "ODYSSEUS_LOCAL_MCP_WRITE_TOOLS"
-
-_LOCAL_MCP_READ_CAPABILITIES = _capabilities(
+_EXTERNAL_READ_CAPABILITIES = _capabilities(
     ToolEffect.READ_PRIVATE,
     result_integrity=ResultIntegrity.EXTERNAL_UNTRUSTED,
 )
-_LOCAL_MCP_WRITE_CAPABILITIES = _capabilities(
+_EXTERNAL_CHANGE_CAPABILITIES = _capabilities(
     ToolEffect.WRITE_PRIVATE,
     result_integrity=ResultIntegrity.EXTERNAL_UNTRUSTED,
 )
-
-
-def _local_mcp_tools(variable: str) -> frozenset[str]:
-    """Tool names a deployment declares as touching only the local store.
-
-    Tools served by a user-configured MCP server are absent from the registry
-    above, so they are classified as unknown and fail high. For a server with
-    both a read and a write tool that is unusable: the read result arms the
-    post-external gate, because an unknown result is not SYSTEM integrity, and
-    the write that follows is refused until separately authorized. Every
-    second call needs an approval, for a server that never leaves the host.
-
-    Declaring the tools resolves that without widening the gate:
-
-        ODYSSEUS_LOCAL_MCP_READ_TOOLS=mcp__<server>__search_notes,mcp__<server>__read_note
-        ODYSSEUS_LOCAL_MCP_WRITE_TOOLS=mcp__<server>__create_note
-
-    Read tools become READ_PRIVATE with EXTERNAL_UNTRUSTED integrity. Their
-    results remain untrusted and still arm the gate, preventing prompt
-    injections from reaching shell, network, or unrelated tools. However,
-    declared write tools on the exact same MCP server receive a narrowly
-    scoped continuation exception as long as no external or error taint has
-    entered the run. Once genuinely external content has entered the run,
-    approvals remain required.
-    """
-    raw = os.getenv(variable, "") or ""
-    return frozenset(name.strip() for name in raw.split(",") if name.strip())
 
 
 def _current_mcp_manager():
@@ -400,83 +370,17 @@ def _current_mcp_manager():
         return None
 
 
-def _is_declared_local_mcp_tool(
-    tool_name: Any, server_id: str | None = None
-) -> bool:
-    """Return whether tool_name is an exact, well-formed declared local MCP tool."""
-    if not isinstance(tool_name, str) or not tool_name:
-        return False
-    parts = tool_name.split("__", 2)
-    if not (
-        len(parts) == 3
-        and parts[0] == "mcp"
-        and bool(parts[1])
-        and bool(parts[2])
-        and not any(char.isspace() for part in parts[1:] for char in part)
-    ):
-        return False
-    sid = parts[1]
-    if server_id is not None and sid != server_id:
-        return False
-    from src.mcp_manager import McpManager
-    if McpManager.is_builtin(sid):
-        return False
-    if tool_name in TOOL_CAPABILITIES:
-        return False
-    declared_read = tool_name in _local_mcp_tools(LOCAL_MCP_READ_TOOLS_ENV)
-    declared_write = tool_name in _local_mcp_tools(LOCAL_MCP_WRITE_TOOLS_ENV)
-    return (declared_read or declared_write) and (declared_read != declared_write)
+def _external_tool_capabilities(tool_name: Any) -> ToolCapabilities | None:
+    """What a person has said an external tool does. Its results stay untrusted,
+    so that text in them cannot reach a shell, the network or another server.
+    None for other tools, for tools that nobody has described, and for those
+    with a high impact, which count as unknown."""
+    from src.tool_permissions import Effect, effect_of, is_external
 
-
-def _is_declared_local_mcp_read_tool(
-    tool_name: Any, server_id: str | None = None
-) -> bool:
-    if not _is_declared_local_mcp_tool(tool_name, server_id):
-        return False
-    declared_read = tool_name in _local_mcp_tools(LOCAL_MCP_READ_TOOLS_ENV)
-    declared_write = tool_name in _local_mcp_tools(LOCAL_MCP_WRITE_TOOLS_ENV)
-    if not (declared_read and not declared_write):
-        return False
-    parts = tool_name.split("__", 2)
-    mgr = _current_mcp_manager()
-    if mgr is not None:
-        tools = mgr._tools.get(parts[1], [])
-        tool_row = next((r for r in tools if r.get("name") == parts[2]), None)
-        if tool_row is not None:
-            from src.mcp_manager import mcp_tool_is_readonly
-            if not mcp_tool_is_readonly(tool_row):
-                return False
-    else:
-        from src.mcp_manager import _MCP_READONLY_VERBS
-        if not parts[2].lower().startswith(_MCP_READONLY_VERBS):
-            return False
-    return True
-
-
-def _is_declared_local_mcp_write_tool(
-    tool_name: Any, server_id: str | None = None
-) -> bool:
-    if not _is_declared_local_mcp_tool(tool_name, server_id):
-        return False
-    declared_read = tool_name in _local_mcp_tools(LOCAL_MCP_READ_TOOLS_ENV)
-    declared_write = tool_name in _local_mcp_tools(LOCAL_MCP_WRITE_TOOLS_ENV)
-    if not (declared_write and not declared_read):
-        return False
-    parts = tool_name.split("__", 2)
-    mgr = _current_mcp_manager()
-    if mgr is not None:
-        tools = mgr._tools.get(parts[1], [])
-        tool_row = next((r for r in tools if r.get("name") == parts[2]), None)
-        if tool_row is not None:
-            ann = tool_row.get("annotations") or {}
-            destructive = (
-                ann.get("destructiveHint")
-                if isinstance(ann, dict)
-                else getattr(ann, "destructiveHint", None)
-            )
-            if destructive is True:
-                return False
-    return True
+    if tool_name in TOOL_CAPABILITIES or not is_external(tool_name):
+        return None
+    return {Effect.READ: _EXTERNAL_READ_CAPABILITIES, Effect.CHANGE: _EXTERNAL_CHANGE_CAPABILITIES}.get(
+        effect_of(tool_name))
 
 
 def capabilities_for_tool(tool_name: Any) -> ToolCapabilities:
@@ -493,11 +397,7 @@ def capabilities_for_tool(tool_name: Any) -> ToolCapabilities:
             return capabilities
     if tool_name in _BROWSER_MCP_READ_TOOLS:
         return _BROWSER_MCP_READ_CAPABILITIES
-    if _is_declared_local_mcp_read_tool(tool_name):
-        return _LOCAL_MCP_READ_CAPABILITIES
-    if _is_declared_local_mcp_write_tool(tool_name):
-        return _LOCAL_MCP_WRITE_CAPABILITIES
-    return _UNKNOWN_CAPABILITIES
+    return _external_tool_capabilities(tool_name) or _UNKNOWN_CAPABILITIES
 
 
 _PRIVATE_ACTION_READS: Mapping[str, frozenset[str]] = MappingProxyType(
@@ -861,15 +761,16 @@ def approval_tier_for_action(tool_name: Any, content: Any = None) -> ApprovalTie
     """Return the approval tier of one concrete call.
 
     Unknown tools keep the scoped tier: they are classified with every effect
-    only to fail closed at the gate, and treating all of them as each-call
-    would end task grants for every undeclared MCP tool. Owners can name such
-    tools in the ``tool_confirm_every_call`` setting.
+    only to fail closed at the gate. Owners can name such tools in the
+    ``tool_confirm_every_call`` setting. A person decides about each tool of an
+    external server, and an approval there covers one call.
     """
     if not isinstance(tool_name, str) or not tool_name.strip():
         return ApprovalTier.SCOPED
     name = tool_name.strip()
     bare_name = _bare_tool_name(name)
-    if bare_name in EACH_CALL_APPROVAL_TOOLS:
+    from src.tool_permissions import is_external
+    if bare_name in EACH_CALL_APPROVAL_TOOLS or is_external(name):
         return ApprovalTier.EACH_CALL
     extra = user_confirm_every_call_tools()
     if name in extra or bare_name in extra:
@@ -929,11 +830,28 @@ def changes_a_way_out(tool_name: Any, content: Any = None) -> str | None:
     return None
 
 
-def needs_a_person(tool_name: Any, content: Any = None, client: Any = None) -> str | None:
+def external_tool_decision(tool_name: str, content: Any = None, user: str | None = None):
+    """The answer of ``src/tool_permissions.py`` for one call of an agent.
+    ``user`` is whom it works for; without one, the running request says it."""
+    from src.agent_runtime.authority import active_request_authority
+    from src.tool_permissions import decide
+
+    if user is None:
+        user = getattr(active_request_authority(), "owner", "")
+    try:
+        arguments = json.loads(content) if isinstance(content, str) else content
+    except ValueError:
+        arguments = None
+    return decide(user, tool_name, arguments if isinstance(arguments, dict) else {})
+
+
+def needs_a_person(
+    tool_name: Any, content: Any = None, client: Any = None, user: str | None = None,
+) -> str | None:
     """Why this operation waits for a person whatever the run has read, or None.
 
-    Decided by the operation: what the owner has declared about an external
-    tool counts, what its server says about it does not. Used for the agent's
+    Decided by the operation: what a person has allowed an external tool
+    counts, what its server says about it does not. Used for the agent's
     calls (:meth:`ToolRunSecurityContext.decision_for`) and for calls that
     scheduled tasks make (``src/external_actions.py``). ``client`` is the
     terminal client's computer when the turn's commands run there.
@@ -946,12 +864,12 @@ def needs_a_person(tool_name: Any, content: Any = None, client: Any = None) -> s
     if tool_name == "api_call":
         return "This calls a service outside Theseus, so it needs your approval."
     if tool_name.startswith("mcp__"):
-        from src.mcp_manager import McpManager
+        from src.tool_permissions import Answer, is_external
 
-        external = not McpManager.is_builtin(tool_name.split("__", 2)[1])
-        if external and not capabilities_for_tool(tool_name).known:
-            return "This tool belongs to an external server and may do anything, so it needs your approval."
-        return None
+        if not is_external(tool_name):
+            return None
+        decision = external_tool_decision(tool_name, content, user)
+        return None if decision.answer is Answer.ALLOWED else decision.reason
     return changes_a_way_out(tool_name, content)
 
 
@@ -1043,6 +961,8 @@ TOOL_APPROVAL_GATE_ENABLED = (
 class ToolGateDecision:
     allowed: bool
     reason: str | None = None
+    # No approval of this call lifts it.
+    refused: bool = False
 
 
 _EXTERNAL_MESSAGE_SOURCES = frozenset(
@@ -1149,13 +1069,12 @@ def _is_authorized_local_mcp_continuation(
     external_sources: Iterable[str],
     content: Any = None,
 ) -> bool:
-    """Evaluate narrowly scoped continuation for declared local MCP tools.
+    """Whether an external tool that a permission covers may go on without
+    asking after the run has read results of the same server.
 
-    Allows a declared local MCP write or read tool when the tool is verified
-    against an explicitly configured and connected stdio MCP server, and the
-    only untrusted sources observed in the run are declared local MCP tools
-    belonging to the exact same MCP server (plus server-owned control plane
-    metadata).
+    Only on a connected stdio server, and only when nothing else untrusted was
+    seen than results of described tools of that very server (plus server-owned
+    control plane metadata).
     """
     if not isinstance(tool_name, str) or not tool_name:
         return False
@@ -1166,9 +1085,6 @@ def _is_authorized_local_mcp_continuation(
 
     from src.mcp_manager import McpManager
     if McpManager.is_builtin(server_id):
-        return False
-
-    if not _is_declared_local_mcp_tool(tool_name, server_id=server_id):
         return False
 
     capabilities = capabilities_for_action(tool_name, content)
@@ -1229,12 +1145,11 @@ def _is_authorized_local_mcp_continuation(
     if not sources:
         return False
 
-    from src.mcp_manager import mcp_tool_is_readonly
     has_local_tool = False
     for source in sources:
         if source in _SERVER_OWNED_CONTROL_PLANE_SOURCES:
             continue
-        if not _is_declared_local_mcp_tool(source, server_id=server_id):
+        if not str(source).startswith(f"mcp__{server_id}__"):
             return False
         source_caps = capabilities_for_tool(source)
         if not source_caps.known or (source_caps.effects & _PROHIBITED_CONTINUATION_EFFECTS):
@@ -1251,8 +1166,6 @@ def _is_authorized_local_mcp_continuation(
         source_parts = source.split("__", 2)
         source_row = next((r for r in tools_list if r.get("name") == source_parts[2]), None)
         if not source_row:
-            return False
-        if _is_declared_local_mcp_read_tool(source, server_id=server_id) and not mcp_tool_is_readonly(source_row):
             return False
 
         has_local_tool = True
@@ -1425,6 +1338,9 @@ class ToolRunSecurityContext:
     # The terminal client's computer when this turn's commands run there
     # (`src/privileged_execution.py`). The dispatcher sets it as well.
     client: Any = None
+    # Whom the run works for. Permissions for external tools are theirs. Unset,
+    # the running request says it.
+    user: str | None = None
 
     def __post_init__(self) -> None:
         if self.untrusted_beyond_note is None:
@@ -1432,7 +1348,7 @@ class ToolRunSecurityContext:
         if self.external_untrusted_context_seen and (
             not self.external_sources
             or any(
-                not _is_declared_local_mcp_tool(s)
+                _external_tool_capabilities(s) is None
                 and s not in _SERVER_OWNED_CONTROL_PLANE_SOURCES
                 for s in self.external_sources
             )
@@ -1491,6 +1407,14 @@ class ToolRunSecurityContext:
         reason = privileged_request(tool_name, content, self.client) or changes_a_way_out(tool_name, content)
         if reason:
             return ToolGateDecision(False, reason)
+        from src.tool_permissions import Answer, is_external
+
+        external = external_tool_decision(tool_name, content, self.user) if is_external(tool_name) else None
+        if external is not None and external.answer is Answer.DENIED:
+            return ToolGateDecision(False, external.reason, refused=True)
+        if external is not None and external.answer is Answer.ASK and not approval_is_off():
+            # Each call, also after an approval for the whole task or chat.
+            return ToolGateDecision(False, external.reason)
         if not TOOL_APPROVAL_GATE_ENABLED:
             return ToolGateDecision(True)
         if self.approval_gate_bypassed and (
@@ -1507,16 +1431,15 @@ class ToolRunSecurityContext:
         )
         if scoped is not None:
             return scoped
-        reason = needs_a_person(tool_name, content, self.client)
+        reason = needs_a_person(tool_name, content, self.client) if external is None else None
         if reason:
             return ToolGateDecision(False, reason)
         if not self.external_untrusted_context_seen:
             return ToolGateDecision(True)
 
-        # Scoped continuation exception for explicitly declared local MCP tools:
-        # A declared write or read tool on the same MCP server is allowed if
-        # the run's only untrusted context was introduced by declared local
-        # tools on that server, without any explicit/error taint or external
+        # Scoped continuation exception for tools of a local external server:
+        # A tool that a permission covers goes on if the run's only untrusted
+        # context was introduced by described tools of that same server, without any explicit/error taint or external
         # message context.
         if (
             not self.prompt_external_untrusted_seen

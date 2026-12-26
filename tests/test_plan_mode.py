@@ -71,7 +71,8 @@ def test_mcp_readonly_classification():
     assert ro({"name": "frobnicate"}) is False
 
 
-def test_plan_mode_offers_an_external_tool_only_when_the_owner_calls_it_a_read(monkeypatch):
+def test_plan_mode_offers_an_external_tool_only_when_a_person_calls_it_a_read(monkeypatch):
+    from src import tool_permissions
     from src.mcp_manager import McpManager
 
     manager = McpManager()
@@ -80,8 +81,8 @@ def test_plan_mode_offers_an_external_tool_only_when_the_owner_calls_it_a_read(m
         "email": [{"name": "list_emails"}, {"name": "send_email"}],
     }
     assert manager.plan_mode_blocked_mcp()[0] == {"ext": {"list_a", "wipe", "send"}, "email": {"send_email"}}
-    # What the server or the name says can still take a declared tool away.
-    monkeypatch.setenv("ODYSSEUS_LOCAL_MCP_READ_TOOLS", "mcp__ext__list_a,mcp__ext__send")
+    said = {"mcp__ext__list_a": tool_permissions.Effect.READ, "mcp__ext__send": tool_permissions.Effect.CHANGE}
+    monkeypatch.setattr(tool_permissions, "effects", lambda _manager: said)
     assert manager.plan_mode_blocked_mcp()[0]["ext"] == {"wipe", "send"}
 
 

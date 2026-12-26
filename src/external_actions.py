@@ -2,10 +2,11 @@
 as a scheduled task that hands its result to one.
 
 :func:`submit` makes them. A call that a model may have chosen waits here until
-a person approves it, unless the owner has declared the tool or turned approval
-off. Theseus' own reads, which cannot wait, ask :func:`may_run_unasked` first. What the server says about its tool never decides that
-it may run. An agent's own calls in a chat are asked about there, by the same
-classification (``needs_a_person`` in ``src/tool_capabilities.py``).
+a person approves it, unless a permission covers it or approval is turned off.
+A call to a tool that is denied waits as well, and cannot be approved before a
+person has decided about the tool. ``src/tool_permissions.py`` says which. Theseus'
+own reads, which cannot wait, ask :func:`may_run_unasked` first. An agent's own
+calls in a chat are asked about there, by the same rule.
 
 An approved call is made once. When it is not known what became of it, it is
 listed as such, and only a person can make it again.
@@ -13,7 +14,6 @@ listed as such, and only a person can make it again.
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import json
 import logging
 import uuid
@@ -23,6 +23,7 @@ from typing import Any, Mapping, Optional
 from src.approval import waits_for_a_person
 from src.execution.caller import Caller, CallerKind
 from src.execution.errors import ErrorCode, ExecutionError
+from src.tool_permissions import Answer, Decision, ExternalCall, decide, is_external, server_mark
 
 logger = logging.getLogger(__name__)
 
@@ -49,6 +50,7 @@ class Outcome:
     status: str
     id: str = ""
     error: str = ""
+    denied: str = ""  # why it cannot be approved yet
 
 
 def _error(code: ErrorCode, message: str) -> ExecutionError:
@@ -61,24 +63,36 @@ def _approval_is_on() -> bool:
     return not approval_is_off()
 
 
-def must_be_approved(caller: Caller, tool: str, arguments: Mapping[str, Any]) -> bool:
+def _decide(caller: Caller, tool: str, arguments: Optional[Mapping[str, Any]], place: str = "") -> Decision:
+    """For Theseus' own tools the user's settings and the tool decide."""
+    if is_external(tool):
+        return decide(caller.user, tool, arguments, place=place)
     from src.tool_capabilities import needs_a_person
 
-    return bool(needs_a_person(tool, json.dumps(arguments))) and waits_for_a_person(caller, _approval_is_on)
+    reason = needs_a_person(tool, json.dumps(arguments))
+    return Decision(Answer.ASK if reason else Answer.ALLOWED, reason or "")
 
 
-def may_run_unasked(caller: Caller, tool: str, arguments: Mapping[str, Any]) -> bool:
-    """Whether this call may be made now, without a person. Finding a tool by
-    its name, or by what its server says, does not make it so."""
+def _waits(caller: Caller, decision: Decision) -> bool:
+    return decision.answer is Answer.DENIED or (
+        decision.answer is Answer.ASK and waits_for_a_person(caller, _approval_is_on))
+
+
+def may_run_unasked(caller: Caller, tool: str, arguments: Mapping[str, Any], *, place: str) -> Decision:
+    """``ALLOWED`` when this call may be made now, without a person. Finding a
+    tool by its name, or by what its server says, does not make it so."""
     try:
         _require_allowed(caller, tool)
-    except ExecutionError:
-        return False
-    return not must_be_approved(caller, tool, arguments)
+    except ExecutionError as exc:
+        return Decision(Answer.DENIED, exc.message)
+    decision = _decide(caller, tool, arguments, place)
+    if decision.answer is Answer.ASK and not _waits(caller, decision):
+        return Decision(Answer.ALLOWED, "", decision.effect)
+    return decision
 
 
 class _NotSent(Exception):
-    """The server was changed after it was checked, and got nothing."""
+    """Something was changed after it was checked, and the server got nothing."""
 
 
 def _require_allowed(caller: Caller, tool: str) -> None:
@@ -103,17 +117,26 @@ async def submit(caller: Caller, tool: str, arguments: Mapping[str, Any], *, tit
     """Call the tool, or write the call down for a person to approve. Raises
     when the call is not allowed or is not confirmed."""
     _require_allowed(caller, tool)
-    if must_be_approved(caller, tool, arguments):
-        return Outcome(HELD, await asyncio.to_thread(_write_down, caller, tool, arguments, title, ref))
-    problem = await _call(tool, arguments)
-    if problem:
-        raise RuntimeError(f"The external tool did not confirm the call: {problem}")
-    return Outcome(DONE)
+    decision = await asyncio.to_thread(_decide, caller, tool, arguments)
+    if not _waits(caller, decision):
+        # Asking is turned off or was not needed, so there is nobody to ask.
+        call = ExternalCall(caller.user, settled=decision.answer is Answer.ASK)
+        try:
+            problem = await _call(tool, arguments, call)
+        except _NotSent:
+            decision = await asyncio.to_thread(_decide, caller, tool, arguments)
+        else:
+            if problem:
+                raise RuntimeError(f"The external tool did not confirm the call: {problem}")
+            return Outcome(DONE)
+    return Outcome(HELD, await asyncio.to_thread(_write_down, caller, tool, arguments, title, ref),
+                   denied=decision.reason if decision.answer is Answer.DENIED else "")
 
 
-async def _call(tool: str, arguments: Mapping[str, Any], connection: Any = None) -> str:
-    """Make the call once. Returns the problem, or "" when it succeeded. With
-    ``connection``, raises _NotSent when the server is no longer that one."""
+async def _call(tool: str, arguments: Mapping[str, Any], call: ExternalCall, connection: Any = None) -> str:
+    """Make the call once. Returns the problem, or "" when it succeeded. Raises
+    _NotSent when its permission no longer holds or, with ``connection``, when
+    the server is no longer that one."""
     from src.tool_execution import _normalize_mcp_text_error
     from src.tool_utils import get_mcp_manager
 
@@ -121,13 +144,13 @@ async def _call(tool: str, arguments: Mapping[str, Any], connection: Any = None)
     if manager is None:
         return "External tools are not running"
     if connection is None:
-        result = await manager.call_tool(tool, dict(arguments))
+        result = await manager.call_tool(tool, dict(arguments), call=call)
     else:
-        result = await manager.call_tool(tool, dict(arguments), expected=connection)
+        result = await manager.call_tool(tool, dict(arguments), call=call, expected=connection)
     if not isinstance(result, dict):
         return "The answer could not be read"
-    if result.get("failure_kind") == "resource_identity_denied":
-        raise _NotSent
+    if result.get("failure_kind") in ("resource_identity_denied", "tool_permission_denied"):
+        raise _NotSent(str(result.get("error") or ""))
     result = _normalize_mcp_text_error(dict(result))
     if result.get("error") or result.get("exit_code") != 0:
         return str(result.get("error") or result.get("stderr") or result.get("stdout") or "No reason was given")
@@ -153,8 +176,7 @@ def _server(tool: str) -> _Server:
         row = db.get(McpServer, tool.split("__", 2)[1])
         if row is None:
             return _Server()
-        setup = json.dumps([row.transport, row.url, row.command, row.args, row.env, row.oauth_config])
-        return _Server(row.name, hashlib.sha256(setup.encode()).hexdigest(), server_configuration(
+        return _Server(row.name, server_mark(row), server_configuration(
             row.transport, row.url, row.command, json.loads(row.args or "[]"), json.loads(row.env or "{}")))
 
 
@@ -179,7 +201,14 @@ def listing(caller: Caller) -> list[dict[str, Any]]:
                 .order_by(HeldAction.created_at.desc()).all())
         return [{"id": row.id, "status": row.status, "tool": row.tool, "server": row.server_name, "title": row.title,
                  "arguments": row.arguments, "written_by": row.written_by, "error": row.error,
+                 "denied": _denied(caller, row.tool),
                  "created_at": row.created_at.isoformat() + "Z"} for row in rows]
+
+
+def _denied(caller: Caller, tool: str) -> str:
+    """Why nobody can approve a call to this tool now, or ""."""
+    decision = _decide(caller, tool, None)
+    return decision.reason if decision.answer is Answer.DENIED else ""
 
 
 def _require_person(caller: Caller) -> None:
@@ -234,6 +263,9 @@ async def approve(caller: Caller, action_id: str) -> Outcome:
     if row is None:
         raise _error(ErrorCode.INVALID_REQUEST, "It was already handled")
     _require_allowed(caller, row.tool)
+    denied = await asyncio.to_thread(_denied, caller, row.tool)
+    if denied:
+        raise _error(ErrorCode.NOT_ALLOWED, denied)
     connection = await _approved_connection(row)
     if not await asyncio.to_thread(_change, action_id, (row.status,), RUNNING, owner=caller.user):
         raise _error(ErrorCode.INVALID_REQUEST, "It was already handled")
@@ -253,9 +285,9 @@ async def approve(caller: Caller, action_id: str) -> Outcome:
 async def _run(row, connection: Any) -> Outcome:
     action_id = row.id
     try:
-        problem = await _call(row.tool, row.arguments, connection)
+        problem = await _call(row.tool, row.arguments, ExternalCall(row.owner, settled=True), connection)
     except _NotSent:
-        problem = "The server was changed or reconnected just now. Nothing was sent."
+        problem = "The server, or what you allow its tool, was changed just now. Nothing was sent."
         # An earlier attempt that may have run is still what matters.
         await asyncio.to_thread(_change, action_id, (RUNNING,), row.status, error=row.error or problem)
         return Outcome(_NOT_SENT, action_id, problem)

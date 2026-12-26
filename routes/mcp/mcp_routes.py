@@ -401,6 +401,8 @@ def setup_mcp_routes(mcp_manager: McpManager):
             await mcp_manager.disconnect_server(server_id)
 
             db.delete(srv)
+            from src.tool_permissions import forget_server
+            forget_server(db, server_id)
             db.commit()
             return {"status": "deleted"}
         finally:
@@ -637,6 +639,8 @@ def setup_mcp_routes(mcp_manager: McpManager):
             from core.atomic_io import atomic_write_json
             atomic_write_json(token_file, tokens, indent=2, mode=0o600, reject_symlink=True)
             logger.info("Saved OAuth tokens for server %s", safe_sid)
+            from src.mcp_oauth import DbTokenStorage
+            DbTokenStorage(server_id).note_sign_in()
 
             # Attempt to connect the MCP server now
             args = json.loads(srv.args) if srv.args else []

@@ -7171,8 +7171,9 @@ def _web_fetch_summary_from_tool_output(raw: str) -> str:
     return body[:700] if body else ""
 
 
-def _load_mcp_disabled_map() -> Dict[str, set]:
-    """Load per-server disabled tool sets from the database."""
+def _load_mcp_disabled_map(owner: Optional[str]) -> Dict[str, set]:
+    """The MCP tools, by server, that this user's agent is not shown: those
+    switched off, and external ones that no permission lets it ask for."""
     from core.database import McpServer, SessionLocal
     disabled_map: Dict[str, set] = {}
     db = SessionLocal()
@@ -7187,6 +7188,11 @@ def _load_mcp_disabled_map() -> Dict[str, set]:
                     pass
     finally:
         db.close()
+    manager = get_mcp_manager()
+    if manager is not None:
+        from src.tool_permissions import denied_tools
+        for server_id, names in denied_tools(owner or "", manager).items():
+            disabled_map.setdefault(server_id, set()).update(names)
     return disabled_map
 
 # Immutable built-ins. Tool selection and user overrides remain turn-local.
@@ -20922,7 +20928,7 @@ from src.agent_runtime.authority import MISSING_AUTHORITY, active_request_author
 
 
 
-def _apply_spec_decision_to_contract(turn_contract, picks, decided, disabled_tools, tool_policy):
+def _apply_spec_decision_to_contract(turn_contract, picks, decided, disabled_tools, tool_policy, owner):
     from src.turn_contract import _ACTIVE_CONTRACT as _spec_active_contract
     disabled = set(disabled_tools or ())
     from src.spec_router import latest_decision
@@ -20932,7 +20938,7 @@ def _apply_spec_decision_to_contract(turn_contract, picks, decided, disabled_too
                                            and decided and _spec_choice == "answer_directly")
     try:
         _mgr = get_mcp_manager()
-        mcp_schemas = _mgr.get_all_openai_schemas(_load_mcp_disabled_map()) if _mgr else []
+        mcp_schemas = _mgr.get_all_openai_schemas(_load_mcp_disabled_map(owner)) if _mgr else []
     except Exception:
         mcp_schemas = []
     mcp_names = {(sc.get("function") or {}).get("name") for sc in mcp_schemas}
@@ -21047,7 +21053,7 @@ def _spec_router_contract(turn_contract, messages, disabled_tools, endpoint_url,
         from src.spec_router import spec_route_tools as _spec_route_tools_early
         picks, decided = _spec_route_tools_early(
             _extract_last_user_message(messages), FUNCTION_TOOL_SCHEMAS, set(), messages, return_decision=True)
-        return _apply_spec_decision_to_contract(turn_contract, picks, decided, disabled_tools, tool_policy)
+        return _apply_spec_decision_to_contract(turn_contract, picks, decided, disabled_tools, tool_policy, owner)
     except Exception as exc:
         logger.warning("[spec-harness] router failed; retaining original contract: %s", exc)
         return turn_contract
@@ -21074,7 +21080,7 @@ async def _spec_router_contract_async(turn_contract, messages, disabled_tools, e
         from src.spec_router import spec_route_tools_async as _spec_route_tools_early_async
         picks, decided = await _spec_route_tools_early_async(
             _extract_last_user_message(messages), FUNCTION_TOOL_SCHEMAS, set(), messages, return_decision=True)
-        return _apply_spec_decision_to_contract(turn_contract, picks, decided, disabled_tools, tool_policy)
+        return _apply_spec_decision_to_contract(turn_contract, picks, decided, disabled_tools, tool_policy, owner)
     except Exception as exc:
         logger.warning("[spec-harness] router failed; retaining original contract: %s", exc)
         return turn_contract
@@ -21332,6 +21338,7 @@ async def stream_agent_loop(
         approval_gate_bypassed=_tool_approval_gate_bypassed(exact_approval),
         delegated_credential=bool(delegated_credential),
         client=client_machine(client_runtime_context),
+        user=owner or "",
     )
     _has_tui_host_bridge = _tui_host_bridge_is_usable(client_runtime_context)
     if (
@@ -22125,7 +22132,7 @@ async def stream_agent_loop(
     )
     if _low_signal_turn and _existing_conversation:
         logger.info("[agent] keeping contextual path for low-signal turn in existing conversation")
-    _mcp_disabled_map = _load_mcp_disabled_map() if mcp_mgr else {}
+    _mcp_disabled_map = _load_mcp_disabled_map(owner) if mcp_mgr else {}
     if turn_contract is not None and turn_contract.selection_mode == "full_compact_experiment":
         _direct_low_signal = False
     if _direct_low_signal:
@@ -24328,7 +24335,7 @@ async def stream_agent_loop(
                     _mgr = _spec_mcp_mgr()
                     _mcp_names = {
                         (schema.get("function") or {}).get("name")
-                        for schema in (_mgr.get_all_openai_schemas(_load_mcp_disabled_map()) if _mgr else [])
+                        for schema in (_mgr.get_all_openai_schemas(_load_mcp_disabled_map(owner)) if _mgr else [])
                     }
                 except Exception:
                     _mcp_names = set()
@@ -33608,6 +33615,9 @@ async def stream_agent_loop(
                     "Tool blocked before approval by current policy: %s",
                     block.tool_type,
                 )
+            elif security_decision.refused:
+                # Nothing to approve: a person has to decide about the tool.
+                desc, result = blocked_tool_result(block.tool_type, security_decision.reason)
             elif not security_decision.allowed:
                 approval_document = (
                     active_document

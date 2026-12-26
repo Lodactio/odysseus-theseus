@@ -25,6 +25,7 @@ from src.tool_approval_scopes import (
     scope_for_decision,
 )
 from src.privileged_execution import client_machine, privileged_request
+from src.tool_permissions import current_mark
 from src.tool_capabilities import (
     ToolCapabilities,
     capabilities_for_action,
@@ -201,6 +202,9 @@ class PendingToolApproval:
     # ``tool_confirm_every_call`` list), fixed when the card is created. Such
     # an approval never widens into a task or chat-session grant.
     confirm_each_call: bool = False
+    # An external tool as it was when the card was made (``mark_of`` in
+    # src/tool_permissions.py). The card does not count for a changed one.
+    external_tool_mark: str = ""
 
     def allowed_scopes(self) -> tuple[ToolApprovalScope, ...]:
         if self.confirm_each_call:
@@ -562,6 +566,7 @@ class ToolApprovalStore:
                 requires_each_call_approval(tool_name, content)
                 or privileged_request(tool_name, content, client_machine(client_runtime_context)) is not None
             ),
+            external_tool_mark=current_mark(tool_name),
         )
         with self._lock:
             self._purge_expired_locked(now)
