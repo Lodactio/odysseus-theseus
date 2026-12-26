@@ -202,3 +202,12 @@ def test_saving_without_a_change_gives_nothing_more(page):
                    input_schema={"properties": {"__proto__": {"type": "string"}}}))
     sent = page.save(page.card("a"))
     assert (sent["until"], sent["limits"]) == ("2020-05-05T12:00:00Z", limits)
+
+
+def test_a_long_text_fits_its_box_on_a_phone(page):
+    page.set_viewport_size({"width": 360, "height": 700})
+    for sheet in ("01-agent-chat.css", "cookbook-research-memory-settings.css"):
+        page.add_style_tag(path=str(ROOT / "static/css" / sheet))
+    page.show(tool("a", reason="The server changed this tool since you decided about it. " * 2))
+    head = page.locator(".tperm-head")
+    assert head.evaluate("node => node.scrollHeight <= node.clientHeight"), head.bounding_box()
