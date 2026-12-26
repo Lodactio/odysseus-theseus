@@ -22,7 +22,12 @@ Each named directory contains its own `SKILL.md`. Copy the individual directorie
 Planning and research can alternate. Narrow changes need not run all stages; implementation includes local validation, while independent validation is useful for meaningful changes and reported fixes. Reconciliation and consolidation are independent maintenance passes, not mandatory work on every request. Preserve useful knowledge, decisions, evidence, and meaningful history at each relevant stage. Do not treat a skill's handoff as authorization to run another skill or take external action.
 
 ## Not part of KASE
-`.agents/skills/` also holds `project-coordination`, an organization skill. It governs how work is published, handed over and tracked on GitHub ([policy](../rules/durable-work.md)); KASE governs the engineering. Use it alongside any stage above: each stage's handoff is published to the task's issue.
+`.agents/skills/` also holds two organization skills. KASE governs the engineering; they govern how it is organized. Use them alongside any stage above.
+
+- `project-coordination`: how work is published, handed over and tracked on GitHub ([policy](../rules/durable-work.md)). Each stage's handoff is published to the task's issue.
+- `campaign-management`: how one approved objective is built as several slices on its own branch and promoted once ([policy](../rules/campaigns.md)). The stages above apply to each slice, and independent verification applies again to the combined result.
+
+What an agent may merge is decided there, not by a KASE skill.
 
 ## Operating principles
 The repository is a persistent engineering knowledge base. Consult current documentation before rediscovering knowledge; check the implementation when evidence conflicts. Preserve provenance and dates, distinguish requirements from implementation, and retain superseded decisions separately. Use named values and authoritative owners; enforce shared contracts with types, generation or tests without unnecessary runtime coupling. Prioritize demonstrable risk rather than metric targets. Maintain scope and user authorization; report incomplete evidence and never claim unexecuted checks. Public release is separate from readiness review.

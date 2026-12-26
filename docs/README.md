@@ -39,7 +39,7 @@ The execution plan describes intended architecture. It is not a claim that the w
 
 ## Contribution
 
-Theseus changes go to `dev` of [Lodactio/odysseus-theseus](https://github.com/Lodactio/odysseus-theseus). Follow [CONTRIBUTING.md](../CONTRIBUTING.md) for the fork workflow first.
+Theseus changes go to `dev` of [Lodactio/odysseus-theseus](https://github.com/Lodactio/odysseus-theseus), except for slices of an [authorized campaign](theseus/rules/campaigns.md), which collect on the campaign's branch first. Follow [CONTRIBUTING.md](../CONTRIBUTING.md) for the fork workflow first.
 
 GitHub Issues are enabled on this fork. Discussions are disabled. Search [existing Theseus issues](https://github.com/Lodactio/odysseus-theseus/issues) and [pull requests](https://github.com/Lodactio/odysseus-theseus/pulls) before starting work. Plans, findings and handoffs for work in progress are in those issues: [durable work and artifact publication](theseus/rules/durable-work.md).
 

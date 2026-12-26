@@ -1,4 +1,4 @@
-> **Inherited upstream guidance.** The issue-triage steps below are upstream process. Theseus issues are tracked at [Lodactio/odysseus-theseus](https://github.com/Lodactio/odysseus-theseus/issues). See [CONTRIBUTING.md](../../CONTRIBUTING.md). How Theseus work is published, labelled and handed over is in [durable work and artifact publication](../theseus/rules/durable-work.md), which uses the P0 to P3 definitions below.
+> **Inherited upstream guidance.** The issue-triage steps below are upstream process. Theseus issues are tracked at [Lodactio/odysseus-theseus](https://github.com/Lodactio/odysseus-theseus/issues). See [CONTRIBUTING.md](../../CONTRIBUTING.md). How Theseus work is published, labelled and handed over is in [durable work and artifact publication](../theseus/rules/durable-work.md), which uses the P0 to P3 definitions below. A report that belongs to a [campaign](../theseus/rules/campaigns.md) is linked to its parent issue. Being linked does not put it in the approved scope.
 
 # Triage
 
