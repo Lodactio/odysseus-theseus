@@ -16004,6 +16004,7 @@ def _compute_final_metrics(
     real_cost_usd: float = 0.0,
     endpoint_url: Optional[str] = None,
     cache_usage: Optional[Dict[str, int]] = None,
+    usage_buckets: Optional[list] = None,
 ) -> dict:
     """Compute token counts, TPS, and build the final metrics dict."""
     if has_real_usage:
@@ -16082,6 +16083,7 @@ def _compute_final_metrics(
                 model, input_tokens, output_tokens, endpoint_url,
                 cache_read_tokens=metrics.get("cache_read_tokens"),
                 cache_write_tokens=metrics.get("cache_write_tokens"),
+                usage_buckets=usage_buckets,
             )
         except Exception:
             _est = None
@@ -38243,6 +38245,7 @@ async def stream_agent_loop(
         real_cost_usd=real_cost_usd,
         endpoint_url=endpoint_url,
         cache_usage=real_cache_usage,
+        usage_buckets=usage_buckets,
     )
     metrics["requested_model"] = requested_model
     metrics["endpoint_id"] = actual_endpoint_id

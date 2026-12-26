@@ -1311,6 +1311,7 @@ def _annotate_chat_cost(metrics: Optional[dict], sess) -> None:
             getattr(sess, "endpoint_url", None),
             cache_read_tokens=metrics.get("cache_read_tokens"),
             cache_write_tokens=metrics.get("cache_write_tokens"),
+            usage_buckets=metrics.get("usage_buckets"),
         )
     except Exception:
         est = None

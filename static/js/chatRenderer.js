@@ -11,7 +11,7 @@ import settingsModule from './settings.js?v=20260912writingstyle3';
 import spinnerModule from './spinner.js';
 import { bindMenuDismiss } from './escMenuStack.js';
 import { loadPanel } from './panels.js?v=20260909movepicklayer1';
-import { matchModelKey } from './model/matchKey.js';
+import { matchPriceKey } from './model/matchKey.js';
 import { getTools } from './appConfig.js';
 import { getShowPersonaName } from './presets.js?v=20260908personaname1';
 import { HIDE_NOTE_RUN_NOTICES, noteRunDisplayText } from './features/notes/domain/noteRules.js';
@@ -937,32 +937,84 @@ const TOOL_NARRATION_RE = /(?:The (?:result|output) shows?:?\s*)?-?\s*(?:stdout|
 // Model info: pricing (per 1M tokens) + context window length
 const MODEL_INFO = {
   // --- Anthropic ---
-  'claude-sonnet-4-5':    { input: 3.00,  output: 15.00, ctx: 200000 },
-  'claude-sonnet-4-6':    { input: 3.00,  output: 15.00, ctx: 200000 },
-  'claude-sonnet-4':      { input: 3.00,  output: 15.00, ctx: 200000 },
+  'claude-fable-5-2':     { input: 8.00, output: 40.00, ctx: 1000000 },
+  'claude-fable-5-1':     { input: 10.00, output: 50.00, ctx: 1000000 },
+  'claude-fable-5':       { input: 10.00, output: 50.00, ctx: 1000000 },
+  'claude-mythos-5-2':    { input: 8.00, output: 40.00, ctx: 1000000 },
+  'claude-mythos-5-1':    { input: 10.00, output: 50.00, ctx: 1000000 },
+  'claude-mythos-5':      { input: 10.00, output: 50.00, ctx: 1000000 },
+  'claude-opus-5-6':      { input: 4.00, output: 20.00, ctx: 1000000 },
+  'claude-opus-5-5':      { input: 4.00, output: 20.00, ctx: 1000000 },
+  'claude-opus-5':        { input: 5.00, output: 25.00, ctx: 1000000 },
+  'claude-opus-4-8':      { input: 5.00, output: 25.00, ctx: 1000000 },
+  'claude-opus-4-7':      { input: 5.00, output: 25.00, ctx: 1000000 },
+  'claude-opus-4-6':      { input: 5.00, output: 25.00, ctx: 1000000 },
+  'claude-opus-4-5':      { input: 5.00, output: 25.00, ctx: 200000 },
+  'claude-opus-4-1':      { input: 15.00, output: 75.00, ctx: 200000 },
   'claude-opus-4':        { input: 15.00, output: 75.00, ctx: 200000 },
-  'claude-opus-4-6':      { input: 15.00, output: 75.00, ctx: 200000 },
-  'claude-haiku-4':       { input: 0.80,  output: 4.00,  ctx: 200000 },
-  'claude-haiku-3-5':     { input: 0.80,  output: 4.00,  ctx: 200000 },
-  'claude-3-5-sonnet':    { input: 3.00,  output: 15.00, ctx: 200000 },
-  'claude-3-5-haiku':     { input: 0.80,  output: 4.00,  ctx: 200000 },
+  'claude-sonnet-5-6':    { input: 2.00, output: 10.00, ctx: 1000000 },
+  'claude-sonnet-5-5':    { input: 2.00, output: 10.00, ctx: 1000000 },
+  'claude-sonnet-5':      { input: 2.00, output: 10.00, ctx: 1000000 },
+  'claude-sonnet-4-6':    { input: 3.00, output: 15.00, ctx: 1000000 },
+  'claude-sonnet-4-5':    { input: 3.00, output: 15.00, ctx: 200000 },
+  'claude-sonnet-4':      { input: 3.00, output: 15.00, ctx: 200000 },
+  'claude-haiku-5-5':     { input: 0.10, output: 0.50, ctx: 1000000, long: { over: 100000, input: 0.50, output: 2.50 } },
+  'claude-haiku-4-5':     { input: 1.00, output: 5.00, ctx: 200000 },
+  'claude-haiku-3-5':     { input: 0.80, output: 4.00, ctx: 200000 },
+  'claude-3-5-sonnet':    { input: 3.00, output: 15.00, ctx: 200000 },
+  'claude-3-5-haiku':     { input: 0.80, output: 4.00, ctx: 200000 },
   'claude-3-opus':        { input: 15.00, output: 75.00, ctx: 200000 },
-  'claude-3-sonnet':      { input: 3.00,  output: 15.00, ctx: 200000 },
-  'claude-3-haiku':       { input: 0.25,  output: 1.25,  ctx: 200000 },
+  'claude-3-sonnet':      { input: 3.00, output: 15.00, ctx: 200000 },
+  'claude-3-haiku':       { input: 0.25, output: 1.25, ctx: 200000 },
   // --- OpenAI ---
-  'gpt-5':                { input: 2.00,  output: 8.00,  ctx: 400000 },
-  'gpt-4.1':              { input: 2.00,  output: 8.00,  ctx: 1047576 },
-  'gpt-4.1-mini':         { input: 0.40,  output: 1.60,  ctx: 1047576 },
-  'gpt-4.1-nano':         { input: 0.10,  output: 0.40,  ctx: 1047576 },
-  'gpt-4o':               { input: 2.50,  output: 10.00, ctx: 128000 },
-  'gpt-4o-mini':          { input: 0.15,  output: 0.60,  ctx: 128000 },
+  'gpt-6.3-astra':        { input: 8.00, output: 40.00, ctx: 1050000, long: { over: 272000, input: 16.00, output: 60.00 } },
+  'gpt-6.2-astra':        { input: 8.00, output: 40.00, ctx: 1050000, long: { over: 272000, input: 16.00, output: 60.00 } },
+  'gpt-6-astra':          { input: 10.00, output: 50.00, ctx: 1050000, long: { over: 272000, input: 20.00, output: 75.00 } },
+  'gpt-6.2-sol':          { input: 2.00, output: 10.00, ctx: 1050000, long: { over: 272000, input: 4.00, output: 15.00 } },
+  'gpt-6.1-sol':          { input: 2.00, output: 10.00, ctx: 1050000, long: { over: 272000, input: 4.00, output: 15.00 } },
+  'gpt-6-sol':            { input: 2.00, output: 10.00, ctx: 1050000, long: { over: 272000, input: 4.00, output: 15.00 } },
+  'gpt-6.1-terra':        { input: 1.00, output: 5.00, ctx: 1050000, long: { over: 272000, input: 2.00, output: 7.50 } },
+  'gpt-6-luna':           { input: 0.10, output: 0.50, ctx: 1050000, long: { over: 272000, input: 0.20, output: 0.75 } },
+  'gpt-5.6':              { input: 5.00, output: 30.00, ctx: 1050000, long: { over: 272000, input: 10.00, output: 45.00 } },
+  'gpt-5.6-sol':          { input: 5.00, output: 30.00, ctx: 1050000, long: { over: 272000, input: 10.00, output: 45.00 } },
+  'gpt-5.6-terra':        { input: 2.00, output: 12.00, ctx: 1050000, long: { over: 272000, input: 4.00, output: 18.00 } },
+  'gpt-5.6-luna':         { input: 0.20, output: 1.20, ctx: 1050000, long: { over: 272000, input: 0.40, output: 1.80 } },
+  'gpt-5.5':              { input: 5.00, output: 30.00, ctx: 1050000, long: { over: 272000, input: 10.00, output: 45.00 } },
+  'gpt-5.5-pro':          { input: 30.00, output: 180.00, ctx: 1050000, long: { over: 272000, input: 60.00, output: 270.00 } },
+  'gpt-5.4':              { input: 2.50, output: 15.00, ctx: 1050000, long: { over: 272000, input: 5.00, output: 22.50 } },
+  'gpt-5.4-pro':          { input: 30.00, output: 180.00, ctx: 1050000, long: { over: 272000, input: 60.00, output: 270.00 } },
+  'gpt-5.4-mini':         { input: 0.75, output: 4.50, ctx: 400000 },
+  'gpt-5.4-nano':         { input: 0.20, output: 1.25, ctx: 400000 },
+  'gpt-5.3-codex':        { input: 1.75, output: 14.00, ctx: 400000 },
+  'gpt-5.3-chat':         { input: 1.75, output: 14.00, ctx: 128000 },
+  'gpt-5.2':              { input: 1.75, output: 14.00, ctx: 400000 },
+  'gpt-5.2-pro':          { input: 21.00, output: 168.00, ctx: 400000 },
+  'gpt-5.2-codex':        { input: 1.75, output: 14.00, ctx: 400000 },
+  'gpt-5.2-chat':         { input: 1.75, output: 14.00, ctx: 128000 },
+  'gpt-5.1':              { input: 1.25, output: 10.00, ctx: 400000 },
+  'gpt-5.1-codex':        { input: 1.25, output: 10.00, ctx: 400000 },
+  'gpt-5.1-codex-max':    { input: 1.25, output: 10.00, ctx: 400000 },
+  'gpt-5.1-codex-mini':   { input: 0.25, output: 2.00, ctx: 400000 },
+  'gpt-5.1-chat':         { input: 1.25, output: 10.00, ctx: 128000 },
+  'gpt-5':                { input: 1.25, output: 10.00, ctx: 400000 },
+  'gpt-5-mini':           { input: 0.25, output: 2.00, ctx: 400000 },
+  'gpt-5-nano':           { input: 0.05, output: 0.40, ctx: 400000 },
+  'gpt-5-pro':            { input: 15.00, output: 120.00, ctx: 400000 },
+  'gpt-5-codex':          { input: 1.25, output: 10.00, ctx: 400000 },
+  'gpt-5-chat':           { input: 1.25, output: 10.00, ctx: 128000 },
+  'gpt-4.1':              { input: 2.00, output: 8.00, ctx: 1047576 },
+  'gpt-4.1-mini':         { input: 0.40, output: 1.60, ctx: 1047576 },
+  'gpt-4.1-nano':         { input: 0.10, output: 0.40, ctx: 1047576 },
+  'gpt-4o':               { input: 2.50, output: 10.00, ctx: 128000 },
+  'gpt-4o-mini':          { input: 0.15, output: 0.60, ctx: 128000 },
   'gpt-4-turbo':          { input: 10.00, output: 30.00, ctx: 128000 },
   'o1':                   { input: 15.00, output: 60.00, ctx: 200000 },
-  'o1-mini':              { input: 3.00,  output: 12.00, ctx: 128000 },
-  'o1-pro':               { input: 150.0, output: 600.0, ctx: 200000 },
-  'o3':                   { input: 2.00,  output: 8.00,  ctx: 200000 },
-  'o3-mini':              { input: 1.10,  output: 4.40,  ctx: 200000 },
-  'o4-mini':              { input: 1.10,  output: 4.40,  ctx: 200000 },
+  'o1-mini':              { input: 1.10, output: 4.40, ctx: 128000 },
+  'o1-pro':               { input: 150.00, output: 600.00, ctx: 200000 },
+  'o3':                   { input: 2.00, output: 8.00, ctx: 200000 },
+  'o3-mini':              { input: 1.10, output: 4.40, ctx: 200000 },
+  'o3-pro':               { input: 20.00, output: 80.00, ctx: 200000 },
+  'o4-mini':              { input: 1.10, output: 4.40, ctx: 200000 },
   // --- DeepSeek ---
   'deepseek-chat':        { input: 0.27,  output: 1.10,  ctx: 64000 },
   'deepseek-coder':       { input: 0.27,  output: 1.10,  ctx: 64000 },
@@ -1024,28 +1076,76 @@ const MODEL_INFO = {
 // Keep in sync with CACHE_PRICING in src/model_pricing.py, which has the
 // sources. A model without an entry pays the ordinary input price.
 const CACHE_PRICING = {
-  'claude-sonnet-4-5':    [0.10, 1.25],
-  'claude-sonnet-4-6':    [0.10, 1.25],
-  'claude-sonnet-4':      [0.10, 1.25],
-  'claude-opus-4':        [0.10, 1.25],
+  'claude-fable-5-2':     [0.025, 1.25],
+  'claude-fable-5-1':     [0.025, 1.25],
+  'claude-fable-5':       [0.10, 1.25],
+  'claude-mythos-5-2':    [0.025, 1.25],
+  'claude-mythos-5-1':    [0.025, 1.25],
+  'claude-mythos-5':      [0.10, 1.25],
+  'claude-opus-5-6':      [0.05, 1.25],
+  'claude-opus-5-5':      [0.05, 1.25],
+  'claude-opus-5':        [0.10, 1.25],
+  'claude-opus-4-8':      [0.10, 1.25],
+  'claude-opus-4-7':      [0.10, 1.25],
   'claude-opus-4-6':      [0.10, 1.25],
-  'claude-haiku-4':       [0.10, 1.25],
+  'claude-opus-4-5':      [0.10, 1.25],
+  'claude-opus-4-1':      [0.10, 1.25],
+  'claude-opus-4':        [0.10, 1.25],
+  'claude-sonnet-5-6':    [0.05, 1.25],
+  'claude-sonnet-5-5':    [0.05, 1.25],
+  'claude-sonnet-5':      [0.10, 1.25],
+  'claude-sonnet-4-6':    [0.10, 1.25],
+  'claude-sonnet-4-5':    [0.10, 1.25],
+  'claude-sonnet-4':      [0.10, 1.25],
+  'claude-haiku-5-5':     [0.10, 1.25],
+  'claude-haiku-4-5':     [0.10, 1.25],
   'claude-haiku-3-5':     [0.10, 1.25],
   'claude-3-5-sonnet':    [0.10, 1.25],
   'claude-3-5-haiku':     [0.10, 1.25],
   'claude-3-opus':        [0.10, 1.25],
   'claude-3-sonnet':      [0.10, 1.25],
   'claude-3-haiku':       [0.10, 1.25],
-  'gpt-5':                [0.10, 1.25],
-  'gpt-4.1':              [0.25, 1],
-  'gpt-4.1-mini':         [0.25, 1],
-  'gpt-4o':               [0.50, 1],
-  'gpt-4o-mini':          [0.50, 1],
-  'o1':                   [0.50, 1],
-  'o1-mini':              [0.50, 1],
-  'o3':                   [0.25, 1],
-  'o3-mini':              [0.50, 1],
-  'o4-mini':              [0.25, 1],
+  'gpt-6.3-astra':        [0.05, 1.25],
+  'gpt-6.2-astra':        [0.05, 1.25],
+  'gpt-6-astra':          [0.10, 1.25],
+  'gpt-6.2-sol':          [0.05, 1.25],
+  'gpt-6.1-sol':          [0.05, 1.25],
+  'gpt-6-sol':            [0.10, 1.25],
+  'gpt-6.1-terra':        [0.05, 1.25],
+  'gpt-6-luna':           [0.10, 1.25],
+  'gpt-5.6':              [0.10, 1.25],
+  'gpt-5.6-sol':          [0.10, 1.25],
+  'gpt-5.6-terra':        [0.10, 1.25],
+  'gpt-5.6-luna':         [0.10, 1.25],
+  'gpt-5.5':              [0.10, 1.00],
+  'gpt-5.4':              [0.10, 1.00],
+  'gpt-5.4-mini':         [0.10, 1.00],
+  'gpt-5.4-nano':         [0.10, 1.00],
+  'gpt-5.3-codex':        [0.10, 1.00],
+  'gpt-5.3-chat':         [0.10, 1.00],
+  'gpt-5.2':              [0.10, 1.00],
+  'gpt-5.2-codex':        [0.10, 1.00],
+  'gpt-5.2-chat':         [0.10, 1.00],
+  'gpt-5.1':              [0.10, 1.00],
+  'gpt-5.1-codex':        [0.10, 1.00],
+  'gpt-5.1-codex-max':    [0.10, 1.00],
+  'gpt-5.1-codex-mini':   [0.10, 1.00],
+  'gpt-5.1-chat':         [0.10, 1.00],
+  'gpt-5':                [0.10, 1.00],
+  'gpt-5-mini':           [0.10, 1.00],
+  'gpt-5-nano':           [0.10, 1.00],
+  'gpt-5-codex':          [0.10, 1.00],
+  'gpt-5-chat':           [0.10, 1.00],
+  'gpt-4.1':              [0.25, 1.00],
+  'gpt-4.1-mini':         [0.25, 1.00],
+  'gpt-4.1-nano':         [0.25, 1.00],
+  'gpt-4o':               [0.50, 1.00],
+  'gpt-4o-mini':          [0.50, 1.00],
+  'o1':                   [0.50, 1.00],
+  'o1-mini':              [0.50, 1.00],
+  'o3':                   [0.25, 1.00],
+  'o3-mini':              [0.50, 1.00],
+  'o4-mini':              [0.25, 1.00],
 };
 
 // Compat alias
@@ -1169,7 +1269,7 @@ export function modelColor(name) {
 /** Look up model info (pricing + context) by substring match */
 export function getModelInfo(modelName) {
   if (!modelName) return null;
-  const key = matchModelKey(modelName, Object.keys(MODEL_INFO));
+  const key = matchPriceKey(modelName, Object.keys(MODEL_INFO));
   return key ? { key, ...MODEL_INFO[key] } : null;
 }
 
@@ -1280,6 +1380,7 @@ export function applyModelColor(roleEl, modelName) {
       if (isCostTrackedEndpoint(_epUrl)) {
         if (info && info.input != null) html += '<div><span class="ctx-label">Input</span> $' + info.input.toFixed(2) + ' / 1M</div>';
         if (info && info.output != null) html += '<div><span class="ctx-label">Output</span> $' + info.output.toFixed(2) + ' / 1M</div>';
+        if (info && info.long) html += '<div><span class="ctx-label">Over ' + _fmtCtx(info.long.over) + ' input</span> $' + info.long.input.toFixed(2) + ' in, $' + info.long.output.toFixed(2) + ' out / 1M</div>';
         if (!info) html += '<div style="opacity:0.4;font-size:0.85em;margin-top:4px;">No pricing data available</div>';
       }
       popup.innerHTML = html;
@@ -1300,8 +1401,17 @@ export function applyModelColor(roleEl, modelName) {
  * payload (or round bucket) it came from, whose cache counts are parts of it.
  */
 export function getModelCost(modelName, inputTokens, outputTokens, usage) {
+  // An agent turn is several requests, each priced on its own model and size.
+  const buckets = Array.isArray(usage?.usage_buckets) ? usage.usage_buckets : [];
+  if (buckets.length) {
+    const costs = buckets
+      .filter(b => b && b.endpoint_cost_tracked !== false)
+      .map(b => getModelCost(b.model || modelName, Number(b.input_tokens) || 0, Number(b.output_tokens) || 0, b))
+      .filter(cost => cost !== null);
+    return costs.length ? costs.reduce((sum, cost) => sum + cost, 0) : null;
+  }
   if (!modelName) return null;
-  const key = matchModelKey(modelName, Object.keys(MODEL_PRICING));
+  const key = matchPriceKey(modelName, Object.keys(MODEL_PRICING));
   if (!key) return null;
   const price = MODEL_PRICING[key];
   const cacheRead = Number(usage?.cache_read_tokens) || 0;
@@ -1309,7 +1419,8 @@ export function getModelCost(modelName, inputTokens, outputTokens, usage) {
   const [readRate, writeRate] = CACHE_PRICING[key] || [1, 1];
   const plain = Math.max(inputTokens - cacheRead - cacheWrite, 0);
   const billedInput = plain + cacheRead * readRate + cacheWrite * writeRate;
-  return (billedInput * price.input + outputTokens * price.output) / 1_000_000;
+  const tier = price.long && inputTokens > price.long.over ? price.long : price;
+  return (billedInput * tier.input + outputTokens * tier.output) / 1_000_000;
 }
 
 /**
