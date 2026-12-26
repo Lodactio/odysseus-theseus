@@ -229,6 +229,17 @@ class TaskCreate(BaseModel):
     precheck_command: Optional[str] = None         # pre-run check (admin only): exit 0 runs, 2 skips
 
 
+class CookbookScheduleCreate(BaseModel):
+    preset: str = ""
+    repo_id: str = ""
+    host: str = ""
+    start_time: str                                # HH:MM local wall-clock
+    end_time: str                                  # HH:MM local wall-clock
+    days: list[str]                                # RFC 5545 weekday codes (MO..SU)
+    timezone: Optional[str] = None                 # IANA zone name; omitted = UTC
+    mirror_to_calendar: bool = False
+
+
 class TaskUpdate(BaseModel):
     name: Optional[str] = None
     prompt: Optional[str] = None
@@ -756,6 +767,235 @@ def setup_task_routes(task_scheduler) -> APIRouter:
             db.commit()
             db.refresh(task)
             return _task_to_dict(task)
+        finally:
+            db.close()
+
+    def _sync_cookbook_task_calendar(task: ScheduledTask, event_body: dict) -> dict:
+        import httpx
+        from core.middleware import INTERNAL_TOOL_HEADER, INTERNAL_TOOL_TOKEN
+        from services.cookbook.schedule import mirror_cookbook_event_idempotent
+
+        headers = {INTERNAL_TOOL_HEADER: INTERNAL_TOOL_TOKEN}
+        if task.owner:
+            headers["X-Odysseus-Owner"] = task.owner
+
+        existing_uid = ""
+        existing_cal = ""
+        if task.prompt:
+            try:
+                cfg = json.loads(task.prompt)
+                if isinstance(cfg, dict):
+                    existing_uid = str(cfg.get("cookbook_event_uid") or "").strip()
+                    existing_cal = str(cfg.get("cookbook_event_calendar") or "").strip()
+            except Exception:
+                pass
+
+        with httpx.Client(timeout=_HTTP_TIMEOUT_SECONDS) as client:
+            def _list_calendars():
+                r = client.get(f"{internal_api_base()}/api/calendar/calendars", headers=headers)
+                if r.status_code >= 400:
+                    raise RuntimeError(f"List calendars failed (HTTP {r.status_code})")
+                return (r.json() or {}).get("calendars", [])
+
+            def _create_calendar(cal_name: str, color: str):
+                r = client.post(
+                    f"{internal_api_base()}/api/calendar/calendars",
+                    params={"name": cal_name, "color": color},
+                    headers=headers,
+                )
+                if r.status_code >= 400:
+                    raise RuntimeError(f"Create calendar failed (HTTP {r.status_code})")
+                return r.json() or {}
+
+            def _list_events(cal_href: str):
+                from datetime import datetime as _dt, timedelta as _td, timezone as _tz
+                now = _dt.now(_tz.utc)
+                r = client.get(
+                    f"{internal_api_base()}/api/calendar/events",
+                    params={
+                        "start": (now - _td(days=_CALENDAR_LOOKBACK_DAYS)).isoformat(),
+                        "end": (now + _td(days=_CALENDAR_LOOKAHEAD_DAYS)).isoformat(),
+                        "calendar": cal_href,
+                    },
+                    headers=headers,
+                )
+                if r.status_code >= 400:
+                    raise RuntimeError(f"List events failed (HTTP {r.status_code})")
+                return (r.json() or {}).get("events", [])
+
+            def _create_event(payload: dict):
+                r = client.post(
+                    f"{internal_api_base()}/api/calendar/events",
+                    json=payload,
+                    headers=headers,
+                )
+                if r.status_code >= 400:
+                    raise RuntimeError(f"Create event failed (HTTP {r.status_code})")
+                return r.json() or {}
+
+            return mirror_cookbook_event_idempotent(
+                task_id=task.id,
+                event_body=event_body,
+                existing_event_uid=existing_uid,
+                existing_calendar_href=existing_cal,
+                list_calendars=_list_calendars,
+                create_calendar=_create_calendar,
+                list_events=_list_events,
+                create_event=_create_event,
+            )
+
+    def _store_calendar_link(db, task: ScheduledTask, event_uid: str, calendar_href: str) -> None:
+        cfg = {}
+        if task.prompt:
+            try:
+                parsed = json.loads(task.prompt)
+                if isinstance(parsed, dict):
+                    cfg = parsed
+            except Exception:
+                cfg = {}
+        cfg["cookbook_event_uid"] = event_uid
+        cfg["cookbook_event_calendar"] = calendar_href or ""
+        task.prompt = json.dumps(cfg)
+        db.commit()
+        db.refresh(task)
+
+    @router.post("/cookbook-schedule")
+    async def create_cookbook_schedule(request: Request, req: CookbookScheduleCreate):
+        """Create a cookbook_serve task from a single local-time schedule spec.
+
+        Optionally derives and mirrors a matching calendar event on the server,
+        stores the event ID on the task, and reports partial failure cleanly
+        without rolling back the saved task.
+        """
+        from services.cookbook.schedule import build_cookbook_schedule_spec
+
+        user = _owner(request)
+        _require_admin_for_task_action(user, "action", "cookbook_serve")
+        try:
+            spec = build_cookbook_schedule_spec(
+                preset=req.preset,
+                repo_id=req.repo_id,
+                host=req.host,
+                start_time=req.start_time,
+                end_time=req.end_time,
+                days=req.days,
+                tz_name=req.timezone,
+            )
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+
+        prompt_json = spec.prompt_json()
+        task_id = str(uuid.uuid4())
+        authority = await read_request(
+            _seal_request_task_authority,
+            request, prompt_json, "action", "cookbook_serve", user,
+        )
+        db = SessionLocal()
+        try:
+            task = ScheduledTask(
+                id=task_id,
+                owner=user,
+                name=spec.name,
+                prompt=prompt_json,
+                request_authority_json=authority,
+                task_type="action",
+                action="cookbook_serve",
+                schedule=spec.schedule,
+                scheduled_time=spec.scheduled_time,
+                scheduled_day=spec.scheduled_day,
+                scheduled_date=None,
+                cron_expression=spec.cron_expression,
+                timezone=spec.timezone,
+                trigger_type="schedule",
+                trigger_counter=0,
+                next_run=spec.next_run,
+                status=TASK_STATUS_ACTIVE if spec.next_run else TASK_STATUS_COMPLETED,
+                output_target="session",
+                notifications_enabled=False,
+            )
+            db.add(task)
+            db.commit()
+            db.refresh(task)
+
+            calendar_result: dict = {
+                "requested": bool(req.mirror_to_calendar),
+                "status": "skipped",
+                "event_uid": None,
+                "calendar_href": None,
+                "error": None,
+            }
+            if req.mirror_to_calendar:
+                event_body = spec.calendar_event_body(task.id)
+                if event_body is None:
+                    calendar_result = {
+                        "requested": True,
+                        "status": "failed",
+                        "event_uid": None,
+                        "calendar_href": None,
+                        "error": "Schedule has no upcoming run to anchor a calendar event",
+                    }
+                else:
+                    calendar_result = await provider_wait(
+                        _sync_cookbook_task_calendar, task, event_body,
+                    )
+                    if calendar_result.get("event_uid") and calendar_result.get("status") in ("created", "existing"):
+                        _store_calendar_link(
+                            db, task,
+                            str(calendar_result["event_uid"]),
+                            str(calendar_result.get("calendar_href") or ""),
+                        )
+
+            task_dict = _task_to_dict(task)
+            return {
+                **task_dict,
+                "task": task_dict,
+                "calendar": calendar_result,
+            }
+        finally:
+            db.close()
+
+    @router.post("/{task_id}/sync-calendar")
+    async def sync_cookbook_task_calendar(request: Request, task_id: str):
+        """Idempotently mirror an existing cookbook_serve task to the Cookbook calendar."""
+        from services.cookbook.schedule import calendar_event_body_from_task
+
+        user = _owner(request)
+        db = SessionLocal()
+        try:
+            task = db.query(ScheduledTask).filter(ScheduledTask.id == task_id).first()
+            if not task:
+                raise HTTPException(404, "Task not found")
+            if task.owner != user:
+                raise HTTPException(403, "Forbidden")
+            if task.task_type != "action" or task.action != "cookbook_serve":
+                raise HTTPException(400, "Only cookbook_serve tasks can be mirrored to the Cookbook calendar")
+
+            event_body = calendar_event_body_from_task(
+                task.id,
+                task.name or "Serve: model",
+                task.prompt,
+                schedule=task.schedule or "",
+                scheduled_time=task.scheduled_time,
+                scheduled_day=task.scheduled_day,
+                cron_expression=task.cron_expression,
+                tz_name=task.timezone,
+                next_run=task.next_run,
+            )
+            calendar_result = await provider_wait(
+                _sync_cookbook_task_calendar, task, event_body,
+            )
+            if calendar_result.get("event_uid") and calendar_result.get("status") in ("created", "existing"):
+                _store_calendar_link(
+                    db, task,
+                    str(calendar_result["event_uid"]),
+                    str(calendar_result.get("calendar_href") or ""),
+                )
+            task_dict = _task_to_dict(task)
+            return {
+                **task_dict,
+                "task": task_dict,
+                "calendar": calendar_result,
+            }
         finally:
             db.close()
 
