@@ -132,6 +132,15 @@ def test_2fa_setup_still_generates_a_server_png():
     assert base64.b64decode(data).startswith(b'\x89PNG\r\n\x1a\n')
 
 
+def test_both_windows_builds_take_the_same_files():
+    """The app does not start without resources/prompts, which one of them once left out."""
+    spec = re.findall(r"\('([^']+)', '([^']+)'\)", (ROOT / 'Odysseus.spec').read_text())
+    script = re.findall(r'"--add-data", "([^;"]+);([^"]+)"', (ROOT / 'build-windows-portable.ps1').read_text())
+    assert ('resources/prompts', 'resources/prompts') in script
+    assert dict(spec) == dict(script)
+    assert len(spec) == len(script)
+
+
 def test_distribution_paths_include_all_notices():
     for name in ['Odysseus.spec', 'build-windows-portable.ps1', 'build-macos-app.sh', 'Dockerfile']:
         text = (ROOT / name).read_text()

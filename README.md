@@ -227,6 +227,10 @@ Everything below is merged on `dev`. Upstream features are unchanged unless list
 - For chat and agent requests, Theseus records which messages, memories and documents were sent, which were cut or summarized, which sources could not be searched, and the provider's token counts including cached ones. It keeps references, sizes and hashes, not the text. There is no screen for it yet; `GET /api/context-records` returns your own records.
 - Recording can be turned off. Saving the full text is a separate setting, off by default. Temporary chats are never recorded, and deleting a chat deletes its records.
 
+**Token counts in Message stats**
+
+- Counts the provider reports are no longer marked as estimates in plain chat. When a provider reports only one of the input and output counts, the other is estimated and the message is marked as estimated, in chat and agent mode.
+
 **Safer retries and tool execution** ([#8](https://github.com/lodactio/odysseus-theseus/pull/8))
 - A follow-up such as "do that again" or "yes" takes its tool permissions only from what you typed, not from attached documents, and for the browser not from model replies or tool output either. After a message with an attachment that was saved before Theseus recorded typed text, or was edited since, repeat the request in words.
 - Model requests retry with error-aware, jittered backoff. Rate limits wait longer, quota and billing errors are not retried, and nothing is retried once output has started.
@@ -426,6 +430,11 @@ Everything below is merged on `dev`. Upstream features are unchanged unless list
 **Deep Research survives a restart** ([design](docs/theseus/decisions/0004-execution-contract.md))
 - Research is saved after every round. After a crash or a restart it goes on from the last finished round instead of being lost, and its answer still reaches the chat that asked. If it cannot go on, you get what it had found, marked as incomplete. The limits are [settings](docs/theseus/CONFIGURATION.md#resuming-research-after-a-restart).
 - A report says how many searches and pages could not be reached or read. Research that found nothing because its sources were down no longer reads as "nothing found".
+
+**Heavy work in separate processes** ([design](docs/theseus/decisions/0004-execution-contract.md))
+- Sharpen in the image editor runs in its own process. Chats and pages keep answering meanwhile, and if the process crashes or runs out of memory you get a message instead of losing Theseus. The other local image tools still run inside Theseus.
+- Large pictures no longer fill Theseus' own memory: they go to disk and back in small pieces, with a size limit, and are refused before the upload when the queue is full.
+- Leaving the page or cancelling stops the work instead of letting it finish unseen. A [time limit, the number of processes and the length of the queue](docs/theseus/CONFIGURATION.md#heavy-work-in-separate-processes) are settings.
 
 **Token counts and cost estimates include cached input**
 - With Anthropic's API, the input count, total and context percentage cover the whole prompt. Upstream leaves out the part read from or written to the prompt cache, which is usually most of it.

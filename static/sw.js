@@ -7,7 +7,7 @@
 //   - Other static assets (images/fonts/libs): cache-first with bg refresh.
 //   - API / non-GET: never cached.
 // Bump CACHE_NAME when the precache list, precached assets or SW logic changes.
-const CACHE_NAME = 'odysseus-v1230-reminders-access';
+const CACHE_NAME = 'odysseus-v1234-heavy-work';
 
 // KaTeX resolves these from its own stylesheet, so caching the CSS without them
 // gives offline math fallback glyphs instead of proper typesetting.
@@ -160,6 +160,55 @@ const PRECACHE = [
   '/static/js/document/ui/pdf/persistence.js',
   '/static/js/gallery.js?v=20260910promptcopy1',
   '/static/js/chatRenderer.js?v=20260914metricssummary1',
+  '/static/js/model/prices.js',
+  // Imported by modules above. Without them those modules cannot load offline.
+  '/static/js/backgroundToolJobs.js',
+  '/static/js/chatModelProvenance.js',
+  '/static/js/chatStreamErrors.js',
+  '/static/js/chipScroll.js?v=20260903calendarchips1',
+  '/static/js/compare/icons.js?v=20260908compareprompts1',
+  '/static/js/compare/models.js',
+  '/static/js/compare/panes.js?v=20260908compareheader1',
+  '/static/js/compare/probe.js',
+  '/static/js/compare/scoreboard.js?v=20260909voteconfirmalign1',
+  '/static/js/compare/selector.js?v=20260903compareprobe4',
+  '/static/js/compare/state.js',
+  '/static/js/compare/stream.js?v=20260908panestatspopup2',
+  '/static/js/composerArrowUpRecall.js?v=20260714promptrecall',
+  '/static/js/cookbook-deps-recipes.js',
+  '/static/js/cookbook-diagnosis.js',
+  '/static/js/cookbook-hwfit.js',
+  '/static/js/cookbookDownload.js',
+  '/static/js/cookbookPorts.js',
+  '/static/js/cookbookProgressSignal.js',
+  '/static/js/cookbookRunning.js',
+  '/static/js/cookbookServe.js',
+  '/static/js/documentLibrary.js?v=20260911librarybulkdelete1',
+  '/static/js/documentOutline.js?v=20260831richtexttools91',
+  '/static/js/documentStats.js?v=20260831richtexttools91',
+  '/static/js/emailLibrary.js?v=20260915trashmove2',
+  '/static/js/emailReplyStream.js',
+  '/static/js/emailShared.js',
+  '/static/js/emojiPicker.js',
+  '/static/js/generatedImageResult.js',
+  '/static/js/langIcons.js?v=20260831richtexttools91',
+  '/static/js/liveThinkingThrottle.js',
+  '/static/js/mobileBulkSelect.js?v=20260910selecthold1',
+  '/static/js/model/matchKey.js',
+  '/static/js/modelPicker.js?v=20260909routeidentity1',
+  '/static/js/providerDeviceFlow.js',
+  '/static/js/research/panel.js?v=20260913researchrailerrors1',
+  '/static/js/researchSynapse.js?v=20260910roundlabels2',
+  '/static/js/sessionTemperature.js',
+  '/static/js/settings/modelCustomization.js',
+  '/static/js/signature.js',
+  '/static/js/startupShell.js',
+  '/static/js/streamingRenderer.js',
+  '/static/js/streamingSegmenter.js',
+  '/static/js/turnRendering.js?v=20260910round1stable1',
+  '/static/js/ui_visibility.js?v=20260829chatstyle12',
+  '/static/js/util/ordinal.js',
+  '/static/js/workspace.js',
   '/static/js/codeRunner.js?v=20260831richtexttools91',
   '/static/js/chatStream.js?v=20261026devsync1',
   '/static/js/chat.js?v=20260917toolttft1',
@@ -643,17 +692,18 @@ self.addEventListener('activate', (e) => {
 // Offline fallback for /static/ JS/CSS. /static is a public, unauthenticated
 // mount whose bytes do not depend on the request, but CORS adds `Vary: Origin`
 // and module imports send an Origin header that install-time fetches omit, so a
-// strict match hides the precached copy. Ignore Vary only for entries in this
-// worker's own cache whose sole Vary header is Origin.
+// strict match hides the precached copy. Compression adds `Accept-Encoding` to
+// larger files, and the cache holds the decoded body. Ignore Vary only for
+// entries in this worker's own cache that vary on nothing but those two.
 async function cachedStaticFile(request) {
   const cache = await caches.open(CACHE_NAME);
   const exact = await cache.match(request);
   if (exact) return exact;
-  const variesOnlyOnOrigin = response => (response.headers.get('Vary') || '')
+  const sameBytes = response => (response.headers.get('Vary') || '')
     .split(',').map(name => name.trim().toLowerCase()).filter(Boolean)
-    .every(name => name === 'origin');
+    .every(name => name === 'origin' || name === 'accept-encoding');
   const candidates = await cache.matchAll(request, { ignoreVary: true });
-  return candidates.find(variesOnlyOnOrigin) || Response.error();
+  return candidates.find(sameBytes) || Response.error();
 }
 
 self.addEventListener('fetch', (e) => {

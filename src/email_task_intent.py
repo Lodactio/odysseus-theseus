@@ -1,4 +1,5 @@
 """Semantic email-task scope; narrows capabilities, never grants permissions."""
+from src.llm_core import fill_missing_usage
 from src.llm_timeouts import quick_llm_timeout
 from src.prompts import render_prompt
 import json
@@ -229,14 +230,15 @@ async def classify_email_task(client, *, endpoint_url, headers, model, history,
     if len(payload.encode('utf-8')) > CLASSIFIER_CONTEXT_BYTES:
         raise ValueError('Email task context exceeds classifier budget')
     started = time.monotonic()
+    request_messages = [{'role': 'system', 'content': render_prompt(
+        'email.task_intent', operations=', '.join(_OPERATIONS),
+        dependencies=', '.join(_DEPENDENCIES), destinations=', '.join(_DESTINATIONS),
+    )}, {'role': 'user', 'content': payload}]
     response = await client.post(endpoint_url, headers=headers, timeout=quick_llm_timeout(_CLASSIFY_TIMEOUT_SECONDS, endpoint_url), json={
         'model': model, 'stream': False, 'temperature': 0, 'max_tokens': 500,
         'chat_template_kwargs': {'enable_thinking': False},
         'response_format': EMAIL_TASK_RESPONSE_FORMAT,
-        'messages': [{'role': 'system', 'content': render_prompt(
-            'email.task_intent', operations=', '.join(_OPERATIONS),
-            dependencies=', '.join(_DEPENDENCIES), destinations=', '.join(_DESTINATIONS),
-        )}, {'role': 'user', 'content': payload}],
+        'messages': request_messages,
     })
     response.raise_for_status()
     body = response.json()
@@ -249,10 +251,27 @@ async def classify_email_task(client, *, endpoint_url, headers, model, history,
             for key in ('prompt_tokens', 'completion_tokens')
         ):
             usage = {}
-        accounting.update({
+        source = 'real' if usage else 'unavailable'
+        counts = {
             'input_tokens': usage.get('prompt_tokens', 0),
             'output_tokens': usage.get('completion_tokens', 0),
-            'usage_source': 'real' if usage else 'unavailable',
+        }
+        missing = [
+            name for name, key in (('input_tokens', 'prompt_tokens'),
+                                   ('output_tokens', 'completion_tokens'))
+            if usage and key not in usage
+        ]
+        if missing:
+            # A count the provider left out must not pass for a reported zero.
+            source = 'estimated'
+            try:
+                reply = str(body['choices'][0]['message']['content'] or '')
+            except (KeyError, IndexError, TypeError):
+                reply = ''
+            counts = fill_missing_usage(counts, missing, request_messages, reply)
+        accounting.update({
+            **counts,
+            'usage_source': source,
             'response_time': round(time.monotonic() - started, 3),
         })
     try:

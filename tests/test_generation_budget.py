@@ -240,7 +240,7 @@ def test_context_recovery_allows_one_conservative_second_trim(monkeypatch):
     trim_budgets = []
     prune_limits = []
 
-    def fake_trim(messages, context_length, reserve_tokens=0):
+    def fake_trim(messages, context_length, reserve_tokens=0, **_limits):
         trim_budgets.append((context_length, reserve_tokens))
         return list(messages)
 
@@ -301,7 +301,7 @@ def test_context_recovery_retries_transport_wrapper_after_overflow(monkeypatch):
         yield 'data: {"delta": "recovered"}\n\n'
         yield "data: [DONE]\n\n"
 
-    def fake_trim(messages, context_length, reserve_tokens=0):
+    def fake_trim(messages, context_length, reserve_tokens=0, **_limits):
         trim_budgets.append((context_length, reserve_tokens))
         return list(messages)
 

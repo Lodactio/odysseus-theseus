@@ -45,6 +45,7 @@ from src.llm_core import (
     _is_ollama_native_url,
     _normalize_http_status,
     _normalize_usage_counts,
+    fill_missing_usage,
 )
 from src.model_workload import BACKGROUND, resolve_workload
 from src.model_context import estimate_tokens, is_local_endpoint
@@ -4407,12 +4408,16 @@ def _overflow_replay_messages(
         window = 0
     if window <= 0:
         return None
-    from src.context_compactor import trim_for_context
+    from src.context_compactor import InstructionsDoNotFit, trim_for_context
 
-    trimmed = trim_for_context(
-        list(messages),
-        max(1, int(window * _OVERFLOW_REPLAY_CONTEXT_FRACTION)),
-    )
+    try:
+        trimmed = trim_for_context(
+            list(messages),
+            max(1, int(window * _OVERFLOW_REPLAY_CONTEXT_FRACTION)),
+            hard_limit=window,
+        )
+    except InstructionsDoNotFit:
+        return None
     if len(trimmed) == len(messages) and trimmed == list(messages):
         return None
     return trimmed
@@ -16004,6 +16009,7 @@ def _compute_final_metrics(
     real_cost_usd: float = 0.0,
     endpoint_url: Optional[str] = None,
     cache_usage: Optional[Dict[str, int]] = None,
+    usage_buckets: Optional[list] = None,
 ) -> dict:
     """Compute token counts, TPS, and build the final metrics dict."""
     if has_real_usage:
@@ -16076,18 +16082,21 @@ def _compute_final_metrics(
         metrics["cost_source"] = "reported"
     else:
         try:
-            from src.model_pricing import estimate_cost_usd
+            from src.model_pricing import estimate_cost_usd, is_partial_estimate
 
             _est = estimate_cost_usd(
                 model, input_tokens, output_tokens, endpoint_url,
                 cache_read_tokens=metrics.get("cache_read_tokens"),
                 cache_write_tokens=metrics.get("cache_write_tokens"),
+                usage_buckets=usage_buckets,
             )
         except Exception:
             _est = None
         if _est is not None:
             metrics["cost_usd"] = round(_est, 6)
             metrics["cost_source"] = "estimated"
+            if is_partial_estimate(model, usage_buckets, endpoint_url):
+                metrics["cost_partial"] = True
     if round_texts:
         metrics["round_texts"] = round_texts
         metrics["round_models"] = list(round_models or [])
@@ -16118,8 +16127,13 @@ def _usage_bucket(
     output_tokens: int,
     usage_source: str,
     cache_usage: Optional[Dict[str, int]] = None,
+    cache_reported: bool = False,
 ) -> dict:
-    """Build non-secret usage attribution for one concrete Agent round."""
+    """Build non-secret usage attribution for one concrete Agent round.
+
+    ``cache_reported`` keeps the provider's cache counts on a bucket that is
+    ``estimated`` only because one of its token counts was not reported.
+    """
 
     bucket = {
         "round": round_num,
@@ -16130,7 +16144,7 @@ def _usage_bucket(
         "output_tokens": max(int(output_tokens or 0), 0),
         "usage_source": "real" if usage_source == "real" else "estimated",
     }
-    if usage_source == "real" and cache_usage:
+    if (usage_source == "real" or cache_reported) and cache_usage:
         bucket.update(cache_usage)
     # Persist the owner-resolved route classification so saved usage remains
     # stable even if the session later selects a different endpoint.
@@ -22194,6 +22208,7 @@ async def stream_agent_loop(
         real_cost_usd = 0.0
         real_cache_usage: Dict[str, int] = {}
         direct_has_real_usage = False
+        direct_usage_partial = False
         # The merged tools model has a clean native stream; do not hold its
         # visible answer until the full completion has finished.
         direct_defer_visible = (
@@ -22254,8 +22269,12 @@ async def stream_agent_loop(
                     if direct_has_real_usage
                     else max(len(direct_response + direct_reasoning) // 4, 0)
                 ),
-                usage_source="real" if direct_has_real_usage else "estimated",
+                usage_source=(
+                    "real" if direct_has_real_usage and not direct_usage_partial
+                    else "estimated"
+                ),
                 cache_usage=real_cache_usage,
+                cache_reported=direct_usage_partial,
             )
             failure_note = f"[Agent stopped: {failure_message}]"
             terminal_round = (
@@ -22326,6 +22345,12 @@ async def stream_agent_loop(
                     if data.get("type") == "usage":
                         usage = data.get("data", {}) or {}
                         direct_actual_model = usage.get("model") or direct_actual_model
+                        if data.get("missing_counts"):
+                            direct_usage_partial = True
+                            usage = fill_missing_usage(
+                                usage, data["missing_counts"], direct_actual_messages,
+                                direct_response + direct_reasoning,
+                            )
                         normalized_usage = _normalize_usage_counts(
                             usage.get("input_tokens", 0),
                             usage.get("output_tokens", 0),
@@ -22474,8 +22499,12 @@ async def stream_agent_loop(
                 if direct_has_real_usage
                 else max(len(direct_response) // 4, 1)
             ),
-            usage_source="real" if direct_has_real_usage else "estimated",
+            usage_source=(
+                "real" if direct_has_real_usage and not direct_usage_partial
+                else "estimated"
+            ),
             cache_usage=real_cache_usage,
+            cache_reported=direct_usage_partial,
         )
         metrics = {
             "model": direct_actual_model,
@@ -24031,6 +24060,8 @@ async def stream_agent_loop(
             # protection metadata is only needed during trimming.
             return [{k: v for k, v in message.items() if k != "_protected"} for message in items]
 
+        from src.context_compactor import InstructionsDoNotFit
+
         try:
             from src.context_compactor import trim_for_context
             from src.context_budget import (
@@ -24110,6 +24141,9 @@ async def stream_agent_loop(
                 route_messages,
                 trim_window,
                 reserve_tokens=reserve_tokens,
+                # trim_window is a budget; instructions may run past it as
+                # far as the model's window.
+                hard_limit=max(0, candidate_context),
             )
             # Final provider-boundary invariant: context trimming is allowed
             # to discard optional history and injected evidence, never the
@@ -24171,6 +24205,8 @@ async def stream_agent_loop(
                     reserve_tokens,
                 )
             return _without_protection(trimmed_messages)
+        except InstructionsDoNotFit:
+            raise
         except Exception as e:
             logger.warning(
                 "[agent] Soft context trim skipped for route model=%s: %s",
@@ -24921,6 +24957,7 @@ async def stream_agent_loop(
     real_cache_usage: Dict[str, int] = {}  # reported prompt-cache reads and writes
     last_round_input_tokens = 0  # Last round's input tokens (for context % peak)
     has_real_usage = False
+    real_usage_partial = False  # some request left out one of its counts
     backend_gen_tps = 0      # backend-reported true gen speed (llama.cpp timings)
     backend_prefill_tps = 0  # backend-reported prefill speed
     real_cost_usd = 0.0      # provider-reported USD cost (OpenRouter usage.cost)
@@ -26589,6 +26626,7 @@ async def stream_agent_loop(
         _round_real_output_tokens = 0
         _round_cache_usage: Dict[str, int] = {}
         _round_has_real_usage = False
+        _round_usage_partial = False
         _round_usage_finalized = False
         # Some API models (notably DeepSeek) stream DSML/XML tool calls as
         # ordinary text instead of emitting structured tool-call events. Keep
@@ -26613,7 +26651,7 @@ async def stream_agent_loop(
             if _round_has_real_usage:
                 round_input_tokens = _round_real_input_tokens
                 round_output_tokens = _round_real_output_tokens
-                usage_source = "real"
+                usage_source = "estimated" if _round_usage_partial else "real"
             else:
                 round_input_tokens = estimate_tokens(_last_route_request_messages)
                 round_output_tokens = max(
@@ -26631,6 +26669,7 @@ async def stream_agent_loop(
                 output_tokens=round_output_tokens,
                 usage_source=usage_source,
                 cache_usage=_round_cache_usage,
+                cache_reported=_round_usage_partial,
             ))
         if (
             round_num == 1
@@ -27614,6 +27653,12 @@ async def stream_agent_loop(
                         u = data.get("data", {})
                         actual_model = u.get("model") or actual_model
                         _round_actual_model = u.get("model") or _round_actual_model
+                        if data.get("missing_counts"):
+                            _round_usage_partial = real_usage_partial = True
+                            u = fill_missing_usage(
+                                u, data["missing_counts"], _last_route_request_messages,
+                                round_response + round_reasoning,
+                            )
                         normalized_usage = _normalize_usage_counts(
                             u.get("input_tokens", 0),
                             u.get("output_tokens", 0),
@@ -28143,6 +28188,8 @@ async def stream_agent_loop(
                 round_endpoint_labels=round_endpoint_labels,
                 cache_usage=real_cache_usage,
             )
+            if real_usage_partial:
+                _required_metrics["usage_source"] = "estimated"
             _required_metrics.update({
                 "requested_model": requested_model,
                 "endpoint_id": actual_endpoint_id, "endpoint_label": actual_endpoint_label,
@@ -38240,6 +38287,7 @@ async def stream_agent_loop(
         real_cost_usd=real_cost_usd,
         endpoint_url=endpoint_url,
         cache_usage=real_cache_usage,
+        usage_buckets=usage_buckets,
     )
     metrics["requested_model"] = requested_model
     metrics["endpoint_id"] = actual_endpoint_id

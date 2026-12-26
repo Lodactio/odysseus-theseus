@@ -186,7 +186,7 @@ class LiveApp:
                  env: dict[str, str] | None = None) -> None:
         self._module = module
         self._dir = tempfile.TemporaryDirectory(prefix="live-app-")
-        data = Path(self._dir.name)
+        self.data_dir = data = Path(self._dir.name)
         extra = env
         env = {k: v for k, v in os.environ.items() if not k.lower().endswith("_proxy")}
         env.update(
@@ -229,6 +229,10 @@ class LiveApp:
             except httpx.HTTPError:
                 pause.wait(0.2)
         raise RuntimeError("The app did not start:\n" + self.log_tail())
+
+    @property
+    def pid(self) -> int:
+        return self._process.pid
 
     def log_tail(self) -> str:
         self._log.flush()

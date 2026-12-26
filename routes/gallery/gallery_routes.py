@@ -24,6 +24,7 @@ from src.upload_limits import (
     GALLERY_UPLOAD_MAX_BYTES,
     GALLERY_TRANSFORM_UPLOAD_MAX_BYTES,
 )
+from src import worker_request, worker_supervisor
 from src.constants import GENERATED_IMAGES_DIR
 from src.path_confinement import confine
 from src.optional_deps import patch_realesrgan_torchvision_compat
@@ -2537,21 +2538,10 @@ def setup_gallery_routes() -> APIRouter:
     async def sharpen_image(request: Request):
         """Apply unsharp-mask sharpening to an image."""
         require_privilege(request, "can_generate_images")
-        body = await request.json()
-        image_b64 = body.get("image")
-        amount = body.get("amount", 50) / 100.0
-
-        from PIL import ImageFilter
-        import base64, io
-
-        img = _b64_to_pil_image(image_b64, mode="RGB")
-
-        # Unsharp mask: radius=2, percent=amount*200, threshold=3
-        sharpened = img.filter(ImageFilter.UnsharpMask(radius=2, percent=int(amount * 200), threshold=3))
-
-        buf = io.BytesIO()
-        sharpened.save(buf, format="PNG")
-        return {"image": base64.b64encode(buf.getvalue()).decode()}
+        # The picture goes to the worker unread; see src/compute_worker.py.
+        return await worker_request.answer(
+            request, worker_supervisor.compute, "image.sharpen", changes=False,
+            time_limit=worker_supervisor.setting("local_image_tool_timeout_seconds"))
 
     # ---- POST /api/image/denoise ----
     # AI denoise via Real-ESRGAN with the realesr-general-x4v3 weights at

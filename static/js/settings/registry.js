@@ -501,6 +501,13 @@ export const SETTINGS_PANELS = Object.freeze([
         keywords: ['notes', 'versions', 'version history', 'completion', 'trash', 'deleted', 'retention', 'document', 'conversion', 'libreoffice', 'timeout', 'note_versions_max', 'note_versions_max_chars', 'note_version_max_age_days', 'note_completion_history_max', 'note_trash_retention_days', 'document_conversion_timeout_seconds', 'paste', 'long text', 'attach', 'paste_to_document_chars'],
       },
       {
+        id: 'worker-processes',
+        adminOnly: true,
+        label: 'Heavy work',
+        description: 'Separate processes for heavy work on this computer: how many, how much may wait, and time limits. Used by Sharpen in the image editor so far.',
+        keywords: ['heavy work', 'process', 'worker', 'image', 'sharpen', 'queue', 'memory', 'timeout', 'time limit', 'compute_worker_processes', 'compute_queue_max', 'compute_queue_max_mb', 'compute_input_max_mb', 'compute_output_max_mb', 'compute_transfer_stall_seconds', 'compute_worker_idle_seconds', 'worker_start_timeout_seconds', 'worker_stop_grace_seconds', 'local_image_tool_timeout_seconds'],
+      },
+      {
         id: 'danger-zone',
         label: 'Danger zone',
         description: 'Irreversibly delete one category of data.',

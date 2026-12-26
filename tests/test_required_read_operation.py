@@ -122,7 +122,8 @@ def test_central_dispatcher_denial_never_owns_success_output(monkeypatch):
     assert answer == ""
 
 
-def run_terminal_branch(monkeypatch, native_calls, result, operation=None, *, max_tool_calls=3):
+def run_terminal_branch(monkeypatch, native_calls, result, operation=None, *, max_tool_calls=3,
+                        real_usage_partial=False):
     """Execute the actual async branch after parsing, without a provider call."""
     source = Path(al.__file__)
     tree = ast.parse(source.read_text())
@@ -146,7 +147,7 @@ def run_terminal_branch(monkeypatch, native_calls, result, operation=None, *, ma
         requested_model="fixture-model", round_texts=[], round_models=[],
         round_endpoint_ids=[], round_endpoint_labels=[], _last_route_request_messages=[],
         _last_route_context_length=4096, real_input_tokens=20, real_output_tokens=5, real_cache_usage={},
-        has_real_usage=True, time_to_first_token=0.1, _t0=time.time(),
+        has_real_usage=True, real_usage_partial=real_usage_partial, time_to_first_token=0.1, _t0=time.time(),
         json=json, time=time,
     )
     wrapper = ast.parse("async def run():\n    yield 'unexpected synthesis'\n").body[0]
@@ -226,3 +227,10 @@ def test_email_metadata_requires_read_private_and_permission(monkeypatch, tool):
     monkeypatch.setattr(al, "capabilities_for_action", lambda *a: SimpleNamespace(
         known=True, effects=frozenset()))
     assert al._required_safe_read_operation(sealed) is None
+
+
+@pytest.mark.parametrize("partial", [False, True])
+def test_terminal_read_marks_a_partly_reported_usage_estimated(monkeypatch, partial):
+    events = run_terminal_branch(monkeypatch, [], notes_result(), real_usage_partial=partial)
+    metrics = next(json.loads(e[6:])["data"] for e in events if '"type": "metrics"' in e)
+    assert metrics.get("usage_source") == ("estimated" if partial else None)

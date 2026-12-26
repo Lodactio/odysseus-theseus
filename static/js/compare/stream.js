@@ -2,7 +2,7 @@
 import state from './state.js';
 import { consumeCompareEvents } from './sse.js';
 import { addFinishBadge } from './vote.js?v=20260828resendcaldrag1';
-import { getModelCost, renderAskUserCard, safeDisplayImageSrc } from '../chatRenderer.js?v=20260914metricssummary1';
+import { getModelCost, isCostPartial, renderAskUserCard, safeDisplayImageSrc } from '../chatRenderer.js?v=20260914metricssummary1';
 import markdownModule from '../markdown.js';
 import spinnerModule from '../spinner.js';
 import uiModule from '../ui.js?v=20260916largetoolscroll1';
@@ -81,7 +81,7 @@ function _formatCost(value) {
   return '$' + (num < 0.01 ? num.toFixed(4) : num.toFixed(3));
 }
 
-function _setPaneSummary(paneIdx, metrics, cost) {
+function _setPaneSummary(paneIdx, metrics, cost, partial) {
   const summary = document.getElementById('cmp-summary-' + paneIdx);
   if (!summary) return;
   if (!metrics) {
@@ -106,7 +106,7 @@ function _setPaneSummary(paneIdx, metrics, cost) {
   if (outputTokens != null && outputTokens !== 'undefined') bits.push(_compactNumber(outputTokens) + ' tok');
   if (derivedTps != null) bits.push((derivedTps >= 100 ? String(Math.round(derivedTps)) : derivedTps.toFixed(1).replace(/\.0$/, '')) + '/s');
   if (metrics.context_percent > 0) bits.push(metrics.context_percent + '% ctx');
-  if (cost !== null && cost !== undefined) bits.push(_formatCost(cost));
+  if (cost !== null && cost !== undefined) bits.push(_formatCost(cost) + (partial ? '+' : ''));
   summary.textContent = bits.join(' · ');
   summary.title = bits.length ? 'Response summary: ' + bits.join(', ') : '';
 }
@@ -818,7 +818,9 @@ async function streamToPane(paneIdx, sessionId, message, aiMsgEl, opts) {
       // Add per-request cost and cost per 1000
       const _model = metrics.model || (state._selectedModels[paneIdx] && state._selectedModels[paneIdx].model) || '';
       const _cost = getModelCost(_model, metrics.input_tokens || 0, metrics.output_tokens || 0, metrics);
-      _setPaneSummary(paneIdx, metrics, _cost);
+      // Compare counts every route as billed unless the server said otherwise.
+      const _partial = _cost !== null && isCostPartial(metrics, _model, 'https://billable.invalid');
+      _setPaneSummary(paneIdx, metrics, _cost, _partial);
       // Build the metrics span with optional cost and context
       span.textContent = parts.join(' | ');
       if (_cost !== null) {
@@ -826,7 +828,7 @@ async function streamToPane(paneIdx, sessionId, message, aiMsgEl, opts) {
         const costSpan = document.createElement('span');
         costSpan.style.color = 'var(--color-success, #4caf50)';
         costSpan.title = 'Estimated cost per 1,000 responses like this one';
-        costSpan.textContent = (span.textContent ? ' | ' : '') + '$' + (_cost1k < 1 ? _cost1k.toFixed(2) : _cost1k.toFixed(0)) + '/1k';
+        costSpan.textContent = (span.textContent ? ' | ' : '') + '$' + (_cost1k < 1 ? _cost1k.toFixed(2) : _cost1k.toFixed(0)) + (_partial ? '+' : '') + '/1k';
         span.appendChild(costSpan);
       }
       if (metrics.context_percent > 0) {

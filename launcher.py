@@ -26,6 +26,13 @@ if __name__ == "__main__":
     import multiprocessing
     multiprocessing.freeze_support()
 
+    # The app starts itself again for heavy work (src/worker_supervisor.py,
+    # WORKER_ARGUMENT). That process must never reach the UI or the app below.
+    if sys.argv[1:3] == ["--theseus-worker", "compute"]:
+        from src import compute_worker
+        sys.argv = [sys.argv[0], *sys.argv[3:]]
+        compute_worker.main()
+
 # Define a dummy NullWriter to suppress standard stream crashes (isatty etc.) in GUI mode
 class NullWriter:
     def write(self, text):
