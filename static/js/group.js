@@ -821,6 +821,40 @@ async function _sendServerTurn(msg, box) {
             }
             uiModule.scrollHistory();
           }
+        } else if (ev.event === 'tool_start') {
+          const wrap = bubbles.get(ev.participant_id);
+          const bodyEl = wrap?.querySelector('.body');
+          if (bodyEl) {
+            const toolDiv = document.createElement('div');
+            toolDiv.className = 'agent-tool-event';
+            toolDiv.style.cssText = 'font-size:11px;opacity:0.6;padding:2px 0;font-family:monospace;';
+            const cmd = ev.command ? `: ${String(ev.command).substring(0, 60)}` : '';
+            toolDiv.textContent = `[tool] ${ev.tool || 'tool'}${cmd}`;
+            bodyEl.appendChild(toolDiv);
+            uiModule.scrollHistory();
+          }
+        } else if (ev.event === 'tool_output') {
+          const wrap = bubbles.get(ev.participant_id);
+          const bodyEl = wrap?.querySelector('.body');
+          if (bodyEl) {
+            const outDiv = document.createElement('div');
+            outDiv.className = 'agent-tool-output';
+            outDiv.style.cssText = 'font-size:10px;opacity:0.5;padding:2px 0;font-family:monospace;max-height:60px;overflow:hidden;';
+            outDiv.textContent = String(ev.output || '').substring(0, 200);
+            bodyEl.appendChild(outDiv);
+            uiModule.scrollHistory();
+          }
+        } else if (ev.event === 'approval_required') {
+          const wrap = bubbles.get(ev.participant_id);
+          const bodyEl = wrap?.querySelector('.body');
+          if (bodyEl) {
+            const aprDiv = document.createElement('div');
+            aprDiv.className = 'agent-tool-approval';
+            aprDiv.style.cssText = 'font-size:11px;color:var(--warn, var(--color-error));padding:4px 0;font-style:italic;';
+            aprDiv.textContent = `[Approval required] ${ev.tool || 'tool'}${ev.reason ? ` — ${ev.reason}` : ''}`;
+            bodyEl.appendChild(aprDiv);
+            uiModule.scrollHistory();
+          }
         } else if (ev.event === 'generated_image' && ev.url) {
           const json = ev;
           const wrap = bubbles.get(ev.participant_id);

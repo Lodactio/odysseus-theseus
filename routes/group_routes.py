@@ -14,6 +14,14 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
+from src.agent_runtime.authority import (
+    AUTHORITY_TICKET_HEADER,
+    RequestAuthority,
+    is_internal_tool_request,
+    issue_delegated_authority_ticket,
+    request_authority_for_http,
+    revoke_delegated_authority_ticket,
+)
 from src.auth_helpers import require_user
 from core.constants import internal_api_base
 from core.middleware import INTERNAL_TOOL_HEADER, INTERNAL_TOOL_TOKEN
@@ -24,6 +32,7 @@ logger = logging.getLogger(__name__)
 _HTTP_TIMEOUT_SECONDS = 120.0
 _MAX_PARTICIPANTS = 32
 _SAFE_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
+_FORWARDED_TOOL_EVENTS = frozenset(("tool_start", "tool_output", "approval_required", "generated_image"))
 
 
 def _validate_safe_id(value: str, field_name: str) -> str:
@@ -52,10 +61,12 @@ def _require_owner(request: Request) -> str:
     return require_user(request)
 
 
-def _internal_headers(owner: str) -> dict[str, str]:
+def _internal_headers(owner: str, *, authority_ticket: str = "") -> dict[str, str]:
     headers = {INTERNAL_TOOL_HEADER: INTERNAL_TOOL_TOKEN}
     if owner:
         headers["X-Odysseus-Owner"] = owner
+    if authority_ticket:
+        headers[AUTHORITY_TICKET_HEADER] = authority_ticket
     return headers
 
 
@@ -77,6 +88,27 @@ def _extract_sse_text(payload: dict[str, Any], accumulated: str) -> str:
     return accumulated
 
 
+def _tool_event_from_sse(
+    payload: dict[str, Any],
+    *,
+    turn_id: str,
+    participant: GroupParticipant,
+) -> Optional[dict[str, Any]]:
+    ev_type = str(payload.get("type") or "").strip()
+    if ev_type not in _FORWARDED_TOOL_EVENTS:
+        return None
+    event: dict[str, Any] = {
+        "event": ev_type,
+        "turn_id": turn_id,
+        "participant_id": participant.participant_id,
+        "session_id": participant.session_id,
+    }
+    for key in ("tool", "command", "output", "url", "approval_id", "message", "reason"):
+        if key in payload and payload[key] is not None:
+            event[key] = payload[key]
+    return event
+
+
 def setup_group_routes(
     *,
     generate_reply_factory: Optional[
@@ -89,10 +121,16 @@ def setup_group_routes(
     router = APIRouter(prefix="/api/group", tags=["group"])
     active_turns: dict[tuple[str, str], asyncio.Event] = {}
 
-    def _default_generate_reply(owner: str):
-        headers = _internal_headers(owner)
-
+    def _default_generate_reply(
+        owner: str,
+        *,
+        turn_id: str,
+        tickets: dict[str, str],
+        event_queue: asyncio.Queue[dict[str, Any]],
+    ):
         async def _generate(participant: GroupParticipant, message: str) -> str:
+            ticket = tickets.get(participant.participant_id, "")
+            headers = _internal_headers(owner, authority_ticket=ticket)
             accumulated = ""
             async with httpx.AsyncClient(timeout=_HTTP_TIMEOUT_SECONDS) as client:
                 async with client.stream(
@@ -112,8 +150,15 @@ def setup_group_routes(
                             data = json.loads(line[6:])
                         except json.JSONDecodeError:
                             continue
-                        if isinstance(data, dict):
-                            accumulated = _extract_sse_text(data, accumulated)
+                        if not isinstance(data, dict):
+                            continue
+                        tool_ev = _tool_event_from_sse(
+                            data, turn_id=turn_id, participant=participant
+                        )
+                        if tool_ev is not None:
+                            await event_queue.put(tool_ev)
+                            continue
+                        accumulated = _extract_sse_text(data, accumulated)
             return accumulated
 
         return _generate
@@ -154,36 +199,95 @@ def setup_group_routes(
         if turn_key in active_turns:
             raise HTTPException(409, "Turn ID is already active")
 
-        members = [
-            GroupParticipant(
-                participant_id=_validate_safe_id(p.participant_id, "participant_id"),
-                session_id=_validate_safe_id(p.session_id, "session_id"),
-                display_name=p.display_name or p.model or p.participant_id,
-                model=p.model,
+        seen_ids: set[str] = set()
+        members: list[GroupParticipant] = []
+        for p in req.participants:
+            pid = _validate_safe_id(p.participant_id, "participant_id")
+            if pid in seen_ids:
+                raise HTTPException(400, f"Duplicate participant_id: {pid}")
+            seen_ids.add(pid)
+            members.append(
+                GroupParticipant(
+                    participant_id=pid,
+                    session_id=_validate_safe_id(p.session_id, "session_id"),
+                    display_name=p.display_name or p.model or pid,
+                    model=p.model,
+                )
             )
-            for p in req.participants
-        ]
 
+        # Derive originating user authority per participant from the real HTTP request
+        # so session-bound resources never cross between participants. Internal-tool
+        # callers cannot mint delegated authority tickets from a group turn.
+        is_internal = is_internal_tool_request(request)
+        tickets: dict[str, str] = {}
+        event_queue: asyncio.Queue[Optional[dict[str, Any]]] = asyncio.Queue()
         cancel_event = asyncio.Event()
         active_turns[turn_key] = cancel_event
-        gen_fn = generate_reply_factory(owner) if generate_reply_factory else _default_generate_reply(owner)
-        inj_fn = inject_peer_factory(owner) if inject_peer_factory else _default_inject_peer(owner)
+        try:
+            if not is_internal:
+                for m in members:
+                    member_authority = request_authority_for_http(
+                        request,
+                        req.message,
+                        owner=owner,
+                        session_id=m.session_id,
+                        workspace="",
+                    )
+                    tickets[m.participant_id] = issue_delegated_authority_ticket(
+                        member_authority,
+                        target_session_id=m.session_id,
+                    )
+            gen_fn = (
+                generate_reply_factory(owner)
+                if generate_reply_factory
+                else _default_generate_reply(
+                    owner, turn_id=turn_id, tickets=tickets, event_queue=event_queue
+                )
+            )
+            inj_fn = inject_peer_factory(owner) if inject_peer_factory else _default_inject_peer(owner)
+        except Exception:
+            for ticket in tickets.values():
+                revoke_delegated_authority_ticket(ticket)
+            active_turns.pop(turn_key, None)
+            raise
 
         async def _stream():
+            async def _produce():
+                try:
+                    async for event in run_group_round(
+                        participants=members,
+                        message=req.message,
+                        generate_reply=gen_fn,
+                        inject_peer_message=inj_fn,
+                        mode=req.mode,
+                        shuffle=req.shuffle,
+                        turn_id=turn_id,
+                        cancel_event=cancel_event,
+                    ):
+                        await event_queue.put(event)
+                finally:
+                    await event_queue.put(None)
+
+            producer = asyncio.create_task(_produce())
             try:
-                async for event in run_group_round(
-                    participants=members,
-                    message=req.message,
-                    generate_reply=gen_fn,
-                    inject_peer_message=inj_fn,
-                    mode=req.mode,
-                    shuffle=req.shuffle,
-                    turn_id=turn_id,
-                    cancel_event=cancel_event,
-                ):
-                    yield f"data: {json.dumps(event)}\n\n"
+                while True:
+                    item = await event_queue.get()
+                    if item is None:
+                        break
+                    yield f"data: {json.dumps(item)}\n\n"
+                await producer
             finally:
-                active_turns.pop(turn_key, None)
+                try:
+                    if not producer.done():
+                        producer.cancel()
+                        try:
+                            await producer
+                        except asyncio.CancelledError:
+                            pass
+                finally:
+                    for ticket in tickets.values():
+                        revoke_delegated_authority_ticket(ticket)
+                    active_turns.pop(turn_key, None)
 
         return StreamingResponse(
             _stream(),
