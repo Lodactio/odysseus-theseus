@@ -562,6 +562,7 @@ _ONLY_THE_USER_SETS = {
     "agent_email_confirm": "whether the agent's mail needs approval, in Settings > Email > Mail processing",
     "tool_approval_mode": "whether tools need approval, in Settings > Agent Tools",
     "tool_confirm_every_call": "which tools ask every time, in Settings > Agent Tools",
+    "tls_legacy_certificate_servers": "which servers may use older certificates, in Settings > Integrations",
     "reminder_email_to": "the address that reminders are mailed to, in Settings > Reminders",
 }
 

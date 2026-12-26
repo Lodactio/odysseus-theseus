@@ -2,6 +2,8 @@
 """Multi-provider Speech-to-Text service — dispatches to local Whisper, OpenAI-compatible API, or browser."""
 
 import io
+
+from src.tls_overrides import llm_tls_options
 import logging
 import httpx
 import tempfile
@@ -155,7 +157,7 @@ class STTService:
             data["language"] = language
 
         try:
-            r = httpx.post(url, headers=headers, files=files, data=data, timeout=_TRANSCRIBE_TIMEOUT_SECONDS)
+            r = httpx.post(url, headers=headers, files=files, data=data, timeout=_TRANSCRIBE_TIMEOUT_SECONDS, **llm_tls_options(url))
             r.raise_for_status()
             result = r.json()
             text = result.get("text", "")

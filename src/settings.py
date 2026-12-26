@@ -419,6 +419,9 @@ DEFAULT_SETTINGS = {
     # How many requests one mailbox may have running at once, each with its own
     # connection to the mail server (src/mail/server/connections.py).
     "email_connections_per_account": 4,
+    # "host:port" of servers whose older certificates are accepted without the
+    # strict extension checks (src/tls_policy.py). Only an administrator sets it.
+    "tls_legacy_certificate_servers": [],
     # How long a mail list may be reused before the mail server is asked again
     # (src/mail/server/recent.py). The environment variable
     # EMAIL_LIST_CACHE_TTL_SECONDS, when set, wins.

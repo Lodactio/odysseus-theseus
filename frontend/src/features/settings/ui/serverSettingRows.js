@@ -37,10 +37,10 @@ function buildControl(spec, id, describedBy) {
   } else {
     control = document.createElement('input');
     control.type = 'text';
-    control.inputMode = spec.kind === 'float' ? 'decimal' : 'numeric';
+    control.inputMode = spec.kind === 'list' ? 'text' : spec.kind === 'float' ? 'decimal' : 'numeric';
     control.autocomplete = 'off';
     control.spellcheck = false;
-    control.placeholder = String(spec.default);
+    control.placeholder = spec.placeholder || String(spec.default);
   }
   control.id = id;
   control.className = 'settings-select ssr-input';
@@ -93,8 +93,9 @@ function buildRow(spec) {
 }
 
 function refreshHint(entry, spec) {
-  const value = entry.control.value.trim() || (choicesFor(spec) ? '' : String(spec.default));
-  entry.hint.textContent = choicesFor(spec) ? '' : describeValue(spec, value.replace(/[,_\s]/g, ''));
+  const plain = choicesFor(spec) || spec.kind === 'list';
+  const value = entry.control.value.trim() || (plain ? '' : String(spec.default));
+  entry.hint.textContent = plain ? '' : describeValue(spec, value.replace(/[,_\s]/g, ''));
   entry.hint.hidden = !entry.hint.textContent;
   if (spec.unit && entry.unit) entry.unit.textContent = unitLabel(spec, value.replace(/[,_\s]/g, ''));
 }
