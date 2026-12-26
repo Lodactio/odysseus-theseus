@@ -2007,7 +2007,10 @@ class ModelDownloadRequest(BaseModel):
 
 class ServeRequest(BaseModel):
     repo_id: str
-    cmd: str
+    cmd: str = ""
+    # Optional structured launch specification (services/cookbook/launch_spec.py).
+    # When supplied without `cmd`, the server builds and validates the command.
+    launch_spec: dict | None = None
     remote_host: str | None = None
     ssh_port: str | None = None
     env_prefix: str | None = None

@@ -720,10 +720,129 @@ export async function sendMessage(msg) {
     }).catch(() => {});
   }
 
-  if (_mode === 'parallel') {
-    await _sendParallel(msg, box);
-  } else {
-    await _sendRoundRobin(msg, box);
+  await _sendServerTurn(msg, box);
+}
+
+async function _sendServerTurn(msg, box) {
+  const participants = _models.map((m, i) => ({
+    participant_id: `p${i}`,
+    session_id: _participantSessions[i] || '',
+    display_name: m._groupName || (m.character ? m.character.characterName : chatRenderer.shortModel(m.mid)),
+    model: m.mid || '',
+  })).filter(p => p.session_id);
+  if (!participants.length) return;
+
+  const ac = new AbortController();
+  _abortControllers = [ac];
+  const bubbles = new Map();
+  let turnId = null;
+  const onAbort = () => {
+    if (turnId) {
+      fetch(`${API_BASE}/api/group/turns/${encodeURIComponent(turnId)}/cancel`, {
+        method: 'POST',
+        credentials: 'same-origin',
+      }).catch(() => {});
+    }
+  };
+  ac.signal.addEventListener('abort', onAbort, { once: true });
+
+  try {
+    const res = await fetch(`${API_BASE}/api/group/turns`, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        participants,
+        message: msg,
+        mode: _mode === 'parallel' ? 'parallel' : 'round_robin',
+        shuffle: _mode !== 'parallel',
+      }),
+      signal: ac.signal,
+    });
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status}`);
+    }
+    turnId = res.headers.get('X-Group-Turn-Id');
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split('\n');
+      buffer = lines.pop();
+      for (const line of lines) {
+        if (!line.startsWith('data: ')) continue;
+        let ev;
+        try { ev = JSON.parse(line.slice(6)); } catch { continue; }
+        if (ev.turn_id && !turnId) {
+          turnId = ev.turn_id;
+        }
+        if (ev.event === 'participant_started') {
+          const idx = Number(String(ev.participant_id || '').replace(/^p/, ''));
+          const model = _models[idx];
+          if (model && !bubbles.has(ev.participant_id)) {
+            bubbles.set(ev.participant_id, _createGroupBubble(model, box));
+            uiModule.scrollHistory();
+          }
+        } else if (ev.event === 'participant_completed') {
+          const wrap = bubbles.get(ev.participant_id);
+          const idx = Number(String(ev.participant_id || '').replace(/^p/, ''));
+          const model = _models[idx];
+          if (wrap) {
+            if (wrap._spinner) { wrap._spinner.destroy(); delete wrap._spinner; }
+            const bodyEl = wrap.querySelector('.body');
+            const text = String(ev.content || '');
+            wrap.dataset.raw = text;
+            if (model) wrap.dataset.groupModel = model.mid;
+            if (bodyEl) {
+              if (text) {
+                bodyEl.innerHTML = markdownModule.processWithThinking(
+                  markdownModule.squashOutsideCode(text)
+                );
+                if (window.hljs) wrap.querySelectorAll('pre code').forEach(b => window.hljs.highlightElement(b));
+                if (markdownModule.renderMermaid) markdownModule.renderMermaid(wrap);
+                wrap.appendChild(chatRenderer.createMsgFooter(wrap));
+              } else {
+                bodyEl.innerHTML = '<i style="opacity:0.5;">[No response]</i>';
+              }
+            }
+            if (text && _parentSessionId && model) {
+              const gName = model._groupName || model.display;
+              fetch(`${API_BASE}/api/session/${encodeURIComponent(_parentSessionId)}/inject_messages`, {
+                method: 'POST', credentials: 'same-origin',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ messages: [{
+                  role: 'assistant', content: text,
+                  metadata: { group_model: gName, model: model.mid }
+                }]}),
+              }).catch(() => {});
+            }
+            uiModule.scrollHistory();
+          }
+        } else if (ev.event === 'participant_failed') {
+          const wrap = bubbles.get(ev.participant_id);
+          if (wrap) {
+            if (wrap._spinner) { wrap._spinner.destroy(); delete wrap._spinner; }
+            const bodyEl = wrap.querySelector('.body');
+            if (bodyEl) {
+              bodyEl.innerHTML = `<i style="opacity:0.6;">[Error: ${uiModule.esc(ev.error || 'failed')}]</i>`;
+            }
+            uiModule.scrollHistory();
+          }
+        }
+      }
+    }
+    _saveState();
+  } catch (e) {
+    if (e?.name !== 'AbortError') {
+      console.warn('[group] server turn failed:', e);
+      uiModule?.showError?.(`Group turn failed: ${e?.message || e}`);
+    }
+  } finally {
+    ac.signal.removeEventListener('abort', onAbort);
+    _abortControllers = [];
   }
 }
 
@@ -747,232 +866,6 @@ function _createGroupBubble(model, box) {
 
   box.appendChild(wrap);
   return wrap;
-}
-
-async function _sendParallel(msg, box) {
-  const holders = _models.map(m => _createGroupBubble(m, box));
-  uiModule.scrollHistory();
-
-  // Stream all models in parallel
-  _abortControllers = _models.map(() => new AbortController());
-  const results = await Promise.allSettled(_models.map((m, i) =>
-    _streamToHolder(i, _participantSessions[i], msg, holders[i], _abortControllers[i])
-  ));
-  _abortControllers = [];
-
-  // They answered simultaneously so they couldn't react this turn, but inject
-  // each response into the others' sessions so they're aware of each other on
-  // the next message and can remark on it.
-  await _syncAllResponses(holders);
-}
-
-async function _sendRoundRobin(msg, box) {
-  // Randomize who goes first each message — shuffle participant indices
-  // (Fisher–Yates) instead of a fixed rotation, so the order varies turn to
-  // turn. Each model still takes its turn seeing all responses already given
-  // this round (and prior rounds, via the cross-session injection below), so
-  // later responders can react to earlier ones.
-  const order = _models.map((_, i) => i);
-  for (let i = order.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [order[i], order[j]] = [order[j], order[i]];
-  }
-  for (let turn = 0; turn < order.length; turn++) {
-    const idx = order[turn];
-    const m = _models[idx];
-
-    const wrap = _createGroupBubble(m, box);
-    uiModule.scrollHistory();
-
-    const ac = new AbortController();
-    _abortControllers = [ac];
-    await _streamToHolder(idx, _participantSessions[idx], msg, wrap, ac);
-    _abortControllers = [];
-
-    // After each response, inject it into all OTHER participant sessions
-    const response = wrap.dataset.raw || '';
-    if (response) {
-      for (let j = 0; j < _participantSessions.length; j++) {
-        if (j === idx || !_participantSessions[j]) continue;
-        try {
-          await fetch(`${API_BASE}/api/session/${_participantSessions[j]}/inject_messages`, {
-            method: 'POST',
-            credentials: 'same-origin',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ messages: [{
-              role: 'user',
-              content: `[${m._groupName || m.display}]: ${response}`,
-              metadata: { group_peer: true, group_model: m._groupName || m.display, model: m.mid }
-            }]}),
-          });
-        } catch (e) { console.warn('[group] sync failed:', e); }
-      }
-    }
-  }
-  // Order is randomized per-message now, so _roundRobinIdx no longer drives
-  // turn order; left in state for backward compat only.
-  _saveState();
-}
-
-/** After parallel responses, inject each model's response into all other sessions. */
-async function _syncAllResponses(holders) {
-  for (let i = 0; i < holders.length; i++) {
-    const response = holders[i].dataset.raw || '';
-    if (!response) continue;
-    const model = _models[i];
-    for (let j = 0; j < _participantSessions.length; j++) {
-      if (j === i || !_participantSessions[j]) continue;
-      try {
-        await fetch(`${API_BASE}/api/session/${_participantSessions[j]}/inject_messages`, {
-          method: 'POST',
-          credentials: 'same-origin',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ messages: [{
-            role: 'user',
-            content: `[${model._groupName || model.display}]: ${response}`,
-            metadata: { group_peer: true, group_model: model._groupName || model.display, model: model.mid }
-          }]}),
-        });
-      } catch (e) { /* silent */ }
-    }
-  }
-}
-
-async function _streamToHolder(modelIdx, sessionId, msg, holderEl, abortCtrl) {
-  if (!sessionId) {
-    holderEl.querySelector('.body').innerHTML = '<i style="opacity:0.5;">[Session creation failed]</i>';
-    return;
-  }
-
-  const fd = new FormData();
-  fd.append('message', msg);
-  fd.append('session', sessionId);
-
-  let accumulated = '';
-  let _buffer = '';
-  let _firstToken = true;
-  const bodyEl = holderEl.querySelector('.body');
-
-  try {
-    const res = await fetch(`${API_BASE}/api/chat_stream`, {
-      method: 'POST',
-      body: fd,
-      credentials: 'same-origin',
-      signal: abortCtrl.signal,
-    });
-    const reader = res.body.getReader();
-    const decoder = new TextDecoder();
-
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      _buffer += decoder.decode(value, { stream: true });
-
-      // Process complete lines
-      const lines = _buffer.split('\n');
-      _buffer = lines.pop(); // keep incomplete last line
-
-      for (const line of lines) {
-        if (!line.startsWith('data: ')) continue;
-        if (line === 'data: [DONE]') continue;
-
-        try {
-          const json = JSON.parse(line.slice(6));
-
-          // Text delta (OpenAI format)
-          if (json.choices?.[0]?.delta?.content) {
-            if (_firstToken) { _firstToken = false; if (holderEl._spinner) { holderEl._spinner.destroy(); delete holderEl._spinner; } bodyEl.replaceChildren(); }
-            accumulated += json.choices[0].delta.content;
-            bodyEl.innerHTML = markdownModule.processWithThinking(
-              markdownModule.squashOutsideCode(accumulated)
-            );
-            uiModule.scrollHistory();
-          }
-          // Text delta (Odysseus format)
-          else if (json.delta !== undefined) {
-            if (_firstToken) { _firstToken = false; if (holderEl._spinner) { holderEl._spinner.destroy(); delete holderEl._spinner; } bodyEl.replaceChildren(); }
-            // Handle thinking tags from vLLM
-            let _d = json.delta;
-            if (json.thinking) {
-              if (!accumulated.includes('<think>')) _d = '<think>' + _d;
-            } else if (accumulated.includes('<think>') && !accumulated.includes('</think>')) {
-              _d = '</think>' + _d;
-            }
-            accumulated += _d;
-            bodyEl.innerHTML = markdownModule.processWithThinking(
-              markdownModule.squashOutsideCode(accumulated)
-            );
-            uiModule.scrollHistory();
-          }
-          // Agent tool events
-          else if (json.type === 'tool_start') {
-            const toolDiv = document.createElement('div');
-            toolDiv.className = 'agent-tool-event';
-            toolDiv.style.cssText = 'font-size:11px;opacity:0.5;padding:2px 0;font-family:monospace;';
-            toolDiv.textContent = `⚙ ${json.tool || 'tool'}${json.command ? ': ' + json.command.substring(0, 60) : ''}`;
-            bodyEl.appendChild(toolDiv);
-          }
-          else if (json.type === 'tool_output') {
-            const outDiv = document.createElement('div');
-            outDiv.className = 'agent-tool-output';
-            outDiv.style.cssText = 'font-size:10px;opacity:0.4;padding:2px 0;font-family:monospace;max-height:60px;overflow:hidden;';
-            outDiv.textContent = (json.output || '').substring(0, 200);
-            bodyEl.appendChild(outDiv);
-          }
-          // Generated image
-          else if (json.type === 'generated_image' && json.url) {
-            const safeImageUrl = chatRenderer.safeDisplayImageSrc(json.url);
-            if (safeImageUrl) {
-              const img = document.createElement('img');
-              img.src = safeImageUrl;
-              img.style.cssText = 'max-width:100%;border-radius:8px;margin:8px 0;';
-              img.loading = 'lazy';
-              bodyEl.appendChild(img);
-            }
-          }
-          // Error
-          else if (json.error) {
-            const errDiv = document.createElement('div');
-            errDiv.style.cssText = 'color:var(--color-error);font-style:italic;padding:4px 0;';
-            errDiv.textContent = `[Error: ${json.error}]`;
-            bodyEl.appendChild(errDiv);
-          }
-        } catch (e) { /* skip unparseable */ }
-      }
-    }
-  } catch (e) {
-    if (e.name === 'AbortError') return;
-    console.error('[group] Stream error:', e);
-    bodyEl.innerHTML += '<div style="color:var(--color-error);font-style:italic;">[Stream error]</div>';
-  }
-
-  // Final render with footer
-  if (accumulated) {
-    bodyEl.innerHTML = markdownModule.processWithThinking(
-      markdownModule.squashOutsideCode(accumulated)
-    );
-    if (window.hljs) holderEl.querySelectorAll('pre code').forEach(b => window.hljs.highlightElement(b));
-    if (markdownModule.renderMermaid) markdownModule.renderMermaid(holderEl);
-    holderEl.appendChild(chatRenderer.createMsgFooter(holderEl));
-  } else if (!bodyEl.querySelector('.agent-tool-event') && !bodyEl.querySelector('img')) {
-    bodyEl.innerHTML = '<i style="opacity:0.5;">[No response]</i>';
-  }
-
-  holderEl.dataset.raw = accumulated;
-  holderEl.dataset.groupModel = _models[modelIdx].mid;
-
-  // Save response to parent session for persistence
-  if (accumulated && _parentSessionId) {
-    const gName = _models[modelIdx]._groupName || _models[modelIdx].display;
-    fetch(`${API_BASE}/api/session/${_parentSessionId}/inject_messages`, {
-      method: 'POST', credentials: 'same-origin',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ messages: [{
-        role: 'assistant', content: accumulated,
-        metadata: { group_model: gName, model: _models[modelIdx].mid }
-      }]}),
-    }).catch(() => {});
-  }
 }
 
 // ── State Persistence ────────────────────────────────

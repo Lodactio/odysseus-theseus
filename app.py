@@ -1040,6 +1040,14 @@ app.include_router(setup_hwfit_routes())
 from routes.compare.compare_routes import setup_compare_routes
 app.include_router(setup_compare_routes(session_manager))
 
+# Group chat server-side turn orchestration
+from routes.group_routes import setup_group_routes
+app.include_router(setup_group_routes())
+
+# Durable job reconnect, ordered event resume, and idempotent cancel
+from routes.job_routes import setup_job_routes
+app.include_router(setup_job_routes())
+
 # User Preferences
 from routes.prefs_routes import setup_prefs_routes
 app.include_router(setup_prefs_routes())
