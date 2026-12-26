@@ -21500,6 +21500,10 @@ async def stream_agent_loop(
     _t0 = time.time()
     _needs_admin = _detect_admin_intent(messages)
     _last_user = _extract_last_user_message(messages)
+    # The whole turn, for putting it back in front of the model. Taken on entry:
+    # later steps add user-role context to ``messages``.
+    _direct_turn = _direct_user_turn(messages)
+    _direct_text = str(_direct_turn["content"] or "").strip()
     _uploaded_read_only_turn = _uploaded_file_read_only_turn(
         uploaded_files,
         _last_user,
@@ -24155,8 +24159,6 @@ async def stream_agent_loop(
             # direct request that defines the turn.  Keep this check after
             # trim_for_context because the latter may classify a role=user
             # runtime envelope as the newest turn in a malformed/legacy route.
-            _direct_turn = _direct_user_turn(messages)
-            _direct_text = str(_direct_turn["content"] or "").strip()
             _trimmed_direct_user_texts = {
                 _message_content_text(message).strip()
                 for message in trimmed_messages
@@ -24191,7 +24193,7 @@ async def stream_agent_loop(
                         and (message.get("metadata") or {}).get("source")
                     )
                 ] + [
-                    _direct_turn,
+                    dict(_direct_turn),
                     # Keep the newest tool pixels after the restored task
                     # text. Provider sanitization merges these consecutive
                     # user turns into one final multimodal turn; hosted
@@ -24236,8 +24238,6 @@ async def stream_agent_loop(
         # newest user turn can otherwise make the small route budget discard
         # the actual task.  Mark only this reconstructed turn protected for
         # trimming; the marker is removed before the provider request.
-        _direct_turn = _direct_user_turn(messages)
-        _direct_text = str(_direct_turn["content"] or "").strip()
         _source_direct_user_texts = {
             _message_content_text(message).strip()
             for message in compacted_source
@@ -24561,8 +24561,6 @@ async def stream_agent_loop(
         # the direct request at the end of the source before any route-local
         # shaping.  This is deliberately a preservation guard, not a task
         # or benchmark-specific prompt injection.
-        _direct_turn = _direct_user_turn(messages)
-        _direct_text = str(_direct_turn["content"] or "").strip()
         _direct_user_texts = {
             _message_content_text(message).strip()
             for message in route_messages
@@ -24578,7 +24576,7 @@ async def stream_agent_loop(
         }
         if _direct_text and _direct_text not in _direct_user_texts:
             logger.warning("[agent-context] reattaching missing direct user turn before provider request")
-            route_messages.append(_direct_turn)
+            route_messages.append(dict(_direct_turn))
         if textual_tools and normalized_external_tool_schemas:
             contract_lines = [
                 "Environment tools declared for this turn follow. A tool-call response MUST contain exactly",
