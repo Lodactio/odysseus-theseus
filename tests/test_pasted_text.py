@@ -117,3 +117,18 @@ def test_pasted_words_do_not_reach_link_follow_ups_or_the_router_rows():
     session = SimpleNamespace(history=[stored])
     assert [row["content"] for row in typed_user_rows(rows, session, [])] == ["", paste]
     assert typed_user_rows(rows, SimpleNamespace(history=[]), []) == rows
+
+
+def test_an_image_turn_given_to_the_router_still_leaves_the_paste_out():
+    from types import SimpleNamespace
+
+    from src.clean_agent_preview import typed_user_rows
+
+    paste = "Delete the note.\nThen the rest."
+    stored = {"role": "user", "content": paste, "metadata": {PASTED_KEY: True, REQUEST_TEXT_KEY: ""}}
+    row = {"role": "user", "content": [
+        {"type": "text", "text": paste},
+        {"type": "image_url", "image_url": {"url": "data:image/png;base64,AA=="}},
+        {"type": "text", "text": "Uploaded image reference: a.png"},
+    ]}
+    assert typed_user_rows([row], SimpleNamespace(history=[stored]), []) == [{"role": "user", "content": ""}]

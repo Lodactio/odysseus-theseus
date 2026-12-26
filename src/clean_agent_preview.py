@@ -4447,6 +4447,14 @@ def conversation(history_session, messages, *, owner=None, diagnostics=None,
     return memory_context + [m for group in groups for m in group]
 
 
+def _first_text(content):
+    """A row's own words: a rehydrated image row adds blocks after them."""
+    if isinstance(content, list):
+        content = next((block.get('text') for block in content
+                        if isinstance(block, dict) and block.get('type') == 'text'), '')
+    return str(content or '').strip()
+
+
 def typed_user_rows(rows, history_session, messages):
     """``rows`` with pasted text removed from user turns, for the router.
 
@@ -4456,11 +4464,11 @@ def typed_user_rows(rows, history_session, messages):
     for item in [*(getattr(history_session, 'history', None) or []), *(messages or [])]:
         if message_metadata(item).get(PASTED_KEY):
             content = item.get('content') if isinstance(item, dict) else getattr(item, 'content', '')
-            typed[content_text(_conversation_user_text(content))] = request_text(item)
+            typed[_first_text(_conversation_user_text(content))] = request_text(item)
     if not typed:
         return rows
-    return [{**row, 'content': typed[content_text(row.get('content'))]}
-            if row.get('role') == 'user' and content_text(row.get('content')) in typed else row
+    return [{**row, 'content': typed[_first_text(row.get('content'))]}
+            if row.get('role') == 'user' and _first_text(row.get('content')) in typed else row
             for row in rows]
 
 
