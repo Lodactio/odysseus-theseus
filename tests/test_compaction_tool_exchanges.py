@@ -4,6 +4,7 @@ import json
 
 import pytest
 
+from core.models import ChatMessage, Session
 from src import context_compactor as cc
 from src.llm_core import _sanitize_llm_messages
 from src.prompt_security import untrusted_context_message
@@ -32,7 +33,7 @@ def _fenced(rounds):
     return messages
 
 
-def _compact(monkeypatch, messages):
+def _compact(monkeypatch, messages, state=None):
     seen = {}
 
     async def fake_llm(url, model, prompt, **kwargs):
@@ -43,7 +44,8 @@ def _compact(monkeypatch, messages):
     monkeypatch.setattr(cc, "resolve_endpoint", lambda *a, **k: (None, None, None))
     monkeypatch.setattr(cc, "effort_for_call", lambda *a, **k: None)
     out, _, compacted = asyncio.run(cc.maybe_compact(
-        None, "http://127.0.0.1:1/v1", "m", messages, persist=False, context_length=2000))
+        None, "http://127.0.0.1:1/v1", "m", messages, persist=False, context_length=2000,
+        compaction_state=state))
     return out, compacted, seen.get("input", "")
 
 
@@ -81,3 +83,18 @@ def test_one_batch_that_fills_the_run_is_left_alone(monkeypatch):
     out, compacted, _ = _compact(monkeypatch, messages)
     assert not compacted
     assert out is messages
+
+
+def test_record_goes_before_the_request_the_model_still_reads(monkeypatch):
+    """Mid-run the stored request can be the last stored message summarized."""
+    history = [ChatMessage(role, text, {"_db_id": str(i)}) for i, (role, text) in enumerate(
+        [("user", "earlier"), ("assistant", "done"), ("user", REQUEST)])]
+    session = Session(id="s", name="n", endpoint_url="http://127.0.0.1:1/v1", model="m",
+                      history=list(history))
+    messages = [m.to_dict() for m in history] + _native(6)[2:]
+    out, compacted, _ = _compact(monkeypatch, messages, state := {})
+
+    assert compacted
+    assert cc.apply_compaction_state(session, state)
+    assert [m.content for m in session.model_history()][1:] == [REQUEST]
+    assert session.history[2].metadata.get("compacted")

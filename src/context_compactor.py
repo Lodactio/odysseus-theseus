@@ -835,7 +835,12 @@ async def maybe_compact(
     )
 
     compaction_count = _prior_compaction_count(prior_summaries)
-    covers_through_id = _last_stored_message_id(older)
+    # The record goes before a kept request, so the model view still holds the
+    # request after a reload.
+    covered = older
+    if kept_request:
+        covered = older[:next(i for i, msg in enumerate(older) if msg is kept_request[0])]
+    covers_through_id = _last_stored_message_id(covered)
 
     # Use utility model if configured, otherwise fall back to session model
     util_url, util_model, util_headers = resolve_endpoint(
@@ -891,19 +896,21 @@ async def maybe_compact(
     # offset — session.history INCLUDES the system messages, but
     # split_point is indexed against convo_msgs which does NOT. Without
     # this, the slice drops the leading system message(s).
-    if compaction_state is not None:
+    # With nothing before the kept request, there is no stored turn to stand in for.
+    record = bool(covered)
+    if compaction_state is not None and record:
         compaction_state.update({
-            "split_point": split_point,
+            "split_point": len(covered),
             "summary": summary,
             "system_msg_count": len(system_msgs),
             "covers_through_id": covers_through_id,
             "compaction_number": compaction_count + 1,
             "applied": False,
         })
-    if persist:
+    if persist and record:
         _update_session_history(
             session,
-            split_point,
+            len(covered),
             summary,
             system_msg_count=len(system_msgs),
             covers_through_id=covers_through_id,
