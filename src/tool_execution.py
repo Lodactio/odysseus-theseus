@@ -1929,7 +1929,9 @@ async def execute_tool_block(
                     "policy": "exact_tool_approval",
                 },
             )
-        if exact_approval.pending.external_tool_mark != current_mark(getattr(block, "tool_type", None)):
+        mark = current_mark(getattr(block, "tool_type", None))
+        if exact_approval.pending.external_tool_mark != mark or (
+                not mark and is_external(getattr(block, "tool_type", None))):
             return (
                 f"{getattr(block, 'tool_type', None)}: BLOCKED",
                 {

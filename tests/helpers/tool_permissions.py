@@ -24,3 +24,4 @@ def permit_everything(monkeypatch):
     """For tests of something else: every external tool is allowed."""
     decision = tool_permissions.Decision(tool_permissions.Answer.ALLOWED)
     monkeypatch.setattr(tool_permissions, "decide", lambda *_args, **_kwargs: decision)
+    monkeypatch.setattr(tool_permissions, "mark_of", lambda _tool: "unchanged")

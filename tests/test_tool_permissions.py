@@ -5,6 +5,7 @@ import logging
 import socket
 import subprocess
 import sys
+import threading
 import time
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
@@ -347,6 +348,8 @@ def test_a_tool_that_destroys_can_only_ask(world, tool, hints):
     ("list_merge_requests", False), ("get_payment", False), ("list_deleted", False), ("dropdown_open", False),
     ("create_issue", False), ("removed_items", False), ("HTMLDelete", True), ("revoke_token", True),
     ("github_get_merge_request", False), ("github_merge_request_list", True), ("summarize_payment", False),
+    ("listing_publish", True), ("country_payment", True), ("fetch_and_merge", True), ("create_refunds", True),
+    ("truncate_table", True), ("list_trash", False), ("move_to_trash", True), ("check_payment_status", False),
 ])
 def test_a_name_that_says_high_impact(name, high):
     from src.mcp_manager import mcp_tool_name_has_high_impact
@@ -641,7 +644,7 @@ def test_only_the_answer_to_the_last_announcement_counts(world, monkeypatch):
 
 
 @pytest.fixture
-def signed_in(world, monkeypatch):
+def signed_in(world):
     """The real sign-in code of the SDK against a stand-in service. ``refuse``
     decides on each call how the service answers."""
     import httpx
@@ -672,15 +675,15 @@ def signed_in(world, monkeypatch):
         asyncio.get_running_loop().call_later(
             0, mcp_oauth.resolve_pending, parse_qs(urlparse(url).query)["state"][0], "code")
 
-    async def request(connected):
+    async def request(connected, rights):
         provider = mcp_oauth.build_provider("ext", "https://service.test/mcp", on_redirect=signs_in)
         provider.connected, provider.on_sign_in_needed = connected, state.needed.append
+        provider.rights_needed = rights
         async with httpx.AsyncClient(auth=provider, transport=httpx.MockTransport(serve)) as client:
             return (await client.post("https://service.test/mcp", json={"method": "tools/call"})).status_code
 
     asyncio.run(DbTokenStorage("ext").set_tokens(OAuthToken(access_token="A", token_type="Bearer", expires_in=3600)))
-    state.request = lambda connected: asyncio.run(request(connected))
-    monkeypatch.setattr(mcp_oauth, "_rights_needed", {})
+    state.request = lambda connected, rights="": asyncio.run(request(connected, rights))
     return state
 
 
@@ -690,20 +693,20 @@ def test_a_call_does_not_wait_for_a_new_sign_in_and_then_go_there(signed_in):
     signed_in.refuse = lambda token: httpx.Response(401) if token == "Bearer A" else None
     # 404 ends the waiting call, see src/mcp_oauth.py.
     assert signed_in.request(connected=True) == 404
-    assert signed_in.calls == ["Bearer A"] and signed_in.asked == [] and signed_in.needed == [False]
+    assert signed_in.calls == ["Bearer A"] and signed_in.asked == [] and signed_in.needed == [""]
 
 
 def test_a_call_that_needs_more_rights_gets_them_with_the_next_connection(world, signed_in):
     import httpx
 
     decide_about(LIST, user="alice")
-    signed_in.refuse = lambda _token: httpx.Response(
-        403, headers={"www-authenticate": 'Bearer error="insufficient_scope", scope="write"'})
+    rights = 'Bearer error="insufficient_scope", scope="write"'
+    signed_in.refuse = lambda _token: httpx.Response(403, headers={"www-authenticate": rights})
     assert signed_in.request(connected=True) == 404
-    assert signed_in.asked == [] and signed_in.needed == [True] and answer() is Answer.ALLOWED
+    assert signed_in.asked == [] and signed_in.needed == [rights] and answer() is Answer.ALLOWED
     # The service accepts the old sign-in for the connection itself.
     signed_in.refuse = lambda _token: None
-    assert signed_in.request(connected=False) == 200
+    assert signed_in.request(connected=False, rights=rights) == 200
     assert "scope=write" in signed_in.asked[0] and signed_in.calls[-1] == "Bearer B"
     assert answer() is Answer.DENIED  # it is a new sign-in
     assert signed_in.request(connected=False) == 200 and len(signed_in.asked) == 1
@@ -789,3 +792,121 @@ def test_a_real_server_that_changes_its_tool_loses_the_permission(world, real, t
     assert allowed["stdout"] == "a note"
     assert "changed this tool" in later["error"]
     assert other["stdout"] == "updated"  # its own description is as it was
+
+
+@pytest.fixture
+def real_with_sign_in():
+    """A real web server whose tool ``send`` needs more rights than its first sign-in gives."""
+    import uvicorn
+    from mcp.server.fastmcp import FastMCP
+    from starlette.responses import JSONResponse
+
+    app = FastMCP("mail", host="127.0.0.1")
+    app.tool(name="read", description="Read")(lambda: "read")
+    app.tool(name="send", description="Send")(lambda: "sent")
+    inner = app.streamable_http_app()
+    state = SimpleNamespace(wants_more=True, scopes=[], sent=[])
+
+    async def outer(scope, receive, send):
+        if scope["type"] != "http":
+            return await inner(scope, receive, send)
+        body, more = b"", True
+        while more:
+            message = await receive()
+            body, more = body + message.get("body", b""), message.get("more_body", False)
+        token = dict(scope["headers"]).get(b"authorization", b"").decode().removeprefix("Bearer ")
+        answer = None
+        if "oauth-authorization-server" in scope["path"]:
+            answer = JSONResponse({
+                "issuer": state.url, "authorization_endpoint": f"{state.url}/authorize",
+                "token_endpoint": f"{state.url}/token", "registration_endpoint": f"{state.url}/register",
+                "response_types_supported": ["code"], "code_challenge_methods_supported": ["S256"]})
+        elif scope["path"] == "/register":
+            answer = JSONResponse({**json.loads(body), "client_id": "c"}, 201)
+        elif scope["path"] == "/token":
+            token = "more" if state.scopes[-1] == ["send"] else "basic"
+            answer = JSONResponse({"access_token": token, "token_type": "Bearer", "expires_in": 3600})
+        elif scope["path"] == "/mcp" and token not in {"basic", "more"}:
+            answer = JSONResponse({}, 401)
+        elif b'"tools/call"' in body and b'"send"' in body:
+            state.sent.append(token)
+            if state.wants_more and token != "more":
+                answer = JSONResponse({}, 403, headers={
+                    "www-authenticate": 'Bearer error="insufficient_scope", scope="send"'})
+        if answer is not None:
+            return await answer(scope, receive, send)
+        parts = [{"type": "http.request", "body": body, "more_body": False}]
+
+        async def replay():
+            return parts.pop() if parts else await receive()
+
+        await inner(scope, replay, send)
+
+    server = uvicorn.Server(uvicorn.Config(outer, port=0, log_level="error", timeout_graceful_shutdown=1))
+    thread = threading.Thread(target=server.run)
+    thread.start()
+    try:
+        deadline = time.monotonic() + 30
+        while not server.started:
+            assert time.monotonic() < deadline and thread.is_alive()
+            time.sleep(0.05)  # real-wait: a real server starts
+        state.url = f"http://127.0.0.1:{server.servers[0].sockets[0].getsockname()[1]}"
+        yield state
+    finally:
+        server.should_exit = True
+        thread.join(15)
+
+
+def test_a_real_server_gets_the_rights_it_asks_for_when_reconnected(world, real_with_sign_in):
+    from src import mcp_oauth
+
+    state, manager, url = real_with_sign_in, world.manager, f"{real_with_sign_in.url}/mcp"
+    with world.factory.begin() as db:
+        db.add(cdb.McpServer(id="real", name="Mail", transport="http", url=url, args="[]", env="{}"))
+
+    async def connect():
+        """Connects, and signs in when asked to. Returns how often it was asked."""
+        await manager.disconnect_server("real")
+        asked = 0
+        connecting = asyncio.create_task(manager.connect_server("real", "Mail", "http", url=url))
+        try:
+            async with asyncio.timeout(20):
+                while manager.get_server_status("real").get("status") != "connected":
+                    sign_in = manager.get_server_status("real").get("auth_url")
+                    query = parse_qs(urlparse(sign_in or "").query)
+                    if sign_in and query["state"][0] in mcp_oauth._pending:
+                        state.scopes.append(query.get("scope"))
+                        mcp_oauth.resolve_pending(query["state"][0], "code")
+                        asked += 1
+                    await asyncio.sleep(0.02)
+        finally:
+            await connecting
+        for tool in ("read", "send"):
+            decide_about(f"mcp__real__{tool}", "change", user="alice")
+        return asked
+
+    async def call(tool):
+        return await asyncio.wait_for(
+            manager.call_tool(f"mcp__real__{tool}", {}, call=ExternalCall("alice", CHATS)), 10)
+
+    async def scenario():
+        try:
+            assert await connect() == 1
+            refused = await call("send")
+            assert "needs more rights" in refused["error"] and state.sent == ["basic"]
+            # Other tools still work, which does not mean that this one does.
+            assert (await call("read"))["stdout"] == "read"
+            assert manager.get_server_status("real")["status"] == "connected"
+            # The server changes its mind: no new sign-in, which would end the permissions.
+            state.wants_more = False
+            assert (await call("send"))["stdout"] == "sent"
+            assert await connect() == 0
+            state.wants_more = True
+            await call("send")
+            assert await connect() == 1 and state.scopes[-1] == ["send"]
+            assert (await call("send"))["stdout"] == "sent" and state.sent[-1] == "more"
+            assert await connect() == 0
+        finally:
+            await manager.disconnect_server("real")
+
+    asyncio.run(scenario())

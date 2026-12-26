@@ -168,14 +168,10 @@ class DbTokenStorage:
         self._update({"client_info": json.loads(client_info.model_dump_json())})
 
 
-# server_id -> the WWW-Authenticate header of a call that needs more rights
-# than the sign-in gave. The next connection signs in with them.
-_rights_needed: Dict[str, str] = {}
-
-
 def _signs_in_only_to_connect():
     import httpx
     from mcp.client.auth import OAuthClientProvider
+    from mcp.client.auth.utils import extract_field_from_www_auth
 
     class Provider(OAuthClientProvider):
         """Asks a person to sign in while a connection is made, and not later.
@@ -185,33 +181,36 @@ def _signs_in_only_to_connect():
         request that needs a new sign-in fails instead. Renewals go on.
         """
 
-        server_id = ""
         connected = False
-        # Called with whether the sign-in still counts for other calls.
-        on_sign_in_needed = staticmethod(lambda still_signed_in: None)
+        # Called with the WWW-Authenticate header of a call that needs more
+        # rights than the sign-in gave, or with "" when the sign-in ended.
+        on_sign_in_needed = staticmethod(lambda rights: None)
+        # Such a header, to sign in for those rights with this connection.
+        rights_needed = ""
 
         async def async_auth_flow(self, request):
             flow = super().async_auth_flow(request)
             try:
                 outgoing = await flow.__anext__()
                 while True:
+                    if self.rights_needed and outgoing is request and not self.connected:
+                        # The SDK signs in anew for the refusal that the call got.
+                        response = httpx.Response(
+                            403, headers={"www-authenticate": self.rights_needed}, request=request)
+                        self.rights_needed = ""
+                        outgoing = await flow.asend(response)
+                        continue
                     response = yield outgoing
-                    if outgoing is request:
-                        needs = response.headers.get("www-authenticate", "")
-                        more_rights = response.status_code == 403 and "insufficient_scope" in needs
-                        if self.connected and (more_rights or response.status_code == 401):
-                            if more_rights:
-                                _rights_needed[self.server_id] = needs
-                            self.on_sign_in_needed(more_rights)
+                    if self.connected and outgoing is request:
+                        more_rights = response.status_code == 403 and extract_field_from_www_auth(
+                            response, "error") == "insufficient_scope"
+                        if more_rights or response.status_code == 401:
+                            self.on_sign_in_needed(
+                                response.headers["www-authenticate"] if more_rights else "")
                             # The transport ends the call at once for a 404. For
                             # another error it would never answer the call.
                             response.status_code = 404
                             return
-                        if not self.connected and response.is_success and self.server_id in _rights_needed:
-                            # Hand the SDK the refusal that the call got.
-                            await response.aclose()
-                            response = httpx.Response(403, request=request, headers={
-                                "www-authenticate": _rights_needed.pop(self.server_id)})
                     outgoing = await flow.asend(response)
             except StopAsyncIteration:
                 return
@@ -273,12 +272,10 @@ def build_provider(server_id: str, url: str, on_redirect=None):
             _discard_pending(state)
             _auth_urls.pop(server_id, None)
 
-    provider = _signs_in_only_to_connect()(
+    return _signs_in_only_to_connect()(
         server_url=url,
         client_metadata=client_metadata,
         storage=storage,
         redirect_handler=redirect_handler,
         callback_handler=callback_handler,
     )
-    provider.server_id = server_id
-    return provider

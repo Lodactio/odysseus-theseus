@@ -186,22 +186,30 @@ def _tool_row(tool: Any) -> Dict[str, Any]:
 
 
 _DESTRUCTIVE_WORDS = frozenset({
-    "delete", "deletes", "remove", "removes", "erase", "destroy", "drop", "purge", "wipe", "trash", "rm"})
+    "delete", "deletes", "remove", "removes", "erase", "destroy", "drop", "purge", "wipe", "truncate",
+    "uninstall", "rm"})
 # Not after a word for reading, as in list_merge_requests.
 _HIGH_IMPACT_WORDS = frozenset({
-    "merge", "publish", "unpublish", "pay", "payment", "purchase", "refund", "transfer", "revoke"})
+    "merge", "publish", "unpublish", "pay", "payment", "payments", "purchase", "purchases", "refund",
+    "refunds", "transfer", "transfers", "grant", "revoke", "trash"})
+_READING_WORDS = frozenset({
+    "list", "get", "read", "search", "fetch", "query", "find", "describe", "show", "view", "lookup",
+    "inspect", "check", "retrieve", "summarize", "summarise"})
 
 
 def mcp_tool_name_has_high_impact(name: Any) -> bool:
     """Whether a tool's name says that it deletes, merges, publishes or pays.
     A name can hide it, so this only adds to what a person says."""
     name = re.sub(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])", "_", str(name or ""))
-    for word in re.split(r"[^a-z]+", name.lower()):
-        if word in _DESTRUCTIVE_WORDS:
+    words = re.split(r"[^a-z]+", name.lower())
+    if _DESTRUCTIVE_WORDS.intersection(words):
+        return True
+    reads = False
+    for word in words:
+        if word in _HIGH_IMPACT_WORDS and not reads:
             return True
-        if word in _HIGH_IMPACT_WORDS:
-            return not any(verb.startswith(_MCP_READONLY_VERBS) for verb in re.split(
-                r"[^a-z]+", name.lower().partition(word)[0]))
+        # In fetch_and_merge the reading ends at "and".
+        reads = word in _READING_WORDS or (reads and word not in {"and", "then", "or"})
     return False
 
 
@@ -273,6 +281,10 @@ class McpManager:
         self._unread_tool_lists: Dict[str, object] = {}
         # server_id -> why its last call needs a person to sign in
         self._sign_in_problems: Dict[str, str] = {}
+        # server_id -> (its address, the rights that a refused call needs), and
+        # the tool of that call. The next connection signs in for them.
+        self._rights_needed: Dict[str, Tuple[str, str]] = {}
+        self._rights_needed_by: Dict[str, str] = {}
         self._tool_list_reads: Set[asyncio.Task] = set()
 
     async def connect_server(
@@ -546,6 +558,9 @@ class McpManager:
                 }
 
             provider = build_provider(server_id, url, on_redirect=_on_redirect)
+            asked_at, rights = self._rights_needed.pop(server_id, ("", ""))
+            if asked_at == url:
+                provider.rights_needed = rights
             stack = AsyncExitStack()
             try:
                 transport = await stack.enter_async_context(streamablehttp_client(url, auth=provider))
@@ -565,10 +580,11 @@ class McpManager:
                 raise
             tools = _tool_rows(tools_result.tools)
 
-            def _on_sign_in_needed(still_signed_in):
+            def _on_sign_in_needed(rights):
                 if self._sessions.get(server_id) is not session:
                     return
-                if still_signed_in:
+                if rights:
+                    self._rights_needed[server_id] = (url, rights)
                     self._sign_in_problems[server_id] = (
                         "This call needs more rights than the sign-in to this server gave. "
                         "Reconnect the server to sign in with them.")
@@ -982,9 +998,15 @@ class McpManager:
                 }
             logger.error(f"MCP tool call failed: {qualified_name}: {e}")
             if str(e) == _SDK_ENDED_CALL:
+                if server_id in self._rights_needed:
+                    self._rights_needed_by[server_id] = tool_name
                 return {"error": self._sign_in_problems.get(server_id) or str(e), "exit_code": 1}
             return {"error": str(e), "exit_code": 1}
 
+        if self._rights_needed_by.get(server_id) == tool_name and "error" not in result:
+            # The sign-in is enough after all.
+            self._rights_needed.pop(server_id, None)
+            del self._rights_needed_by[server_id]
         if self._sign_in_problems and self._sessions.get(server_id) is session and "error" not in result:
             # The server accepts the sign-in after all.
             if self._sign_in_problems.pop(server_id, None):
