@@ -40,6 +40,7 @@ def page():
             options["executable_path"] = os.environ["PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH"]
         browser = playwright.chromium.launch(**options)
         page = browser.new_page()
+        page.servers = []
         page.tools, page.sent, page.answer = [], [], (200, {"success": True})
 
         def serve(route):
@@ -48,6 +49,10 @@ def page():
                 route.fulfill(body="<html><body><div id=host></div></body></html>", content_type="text/html")
             elif path == "api/tool-permissions/ext":
                 route.fulfill(body=json.dumps({"tools": page.tools}), content_type="application/json")
+            elif path == "api/mcp/servers":
+                route.fulfill(body=json.dumps(page.servers), content_type="application/json")
+            elif path == "api/held-actions":
+                route.fulfill(body=json.dumps({"actions": []}), content_type="application/json")
             elif path.startswith("api/tool-permissions"):
                 page.sent.append(json.loads(route.request.post_data))
                 status, body = page.answer
@@ -89,15 +94,38 @@ def test_tools_to_decide_about_come_first_and_the_server_is_quoted_as_text(page)
     assert "The server says" in text and "b <b>now</b>" in text
 
 
+OFF = {"enabled": False, "connected": False}
+AWAY = {"enabled": True, "connected": False}
+
+
 @pytest.mark.parametrize("server, says", [
-    ({"enabled": False, "connected": False}, "Outside is switched off, so its tools cannot be shown"),
-    ({"enabled": True, "connected": False}, "Outside is not connected, so its tools cannot be shown")])
-def test_a_server_that_is_off_says_why_no_tools_are_shown(page, server, says):
+    (OFF, "Outside is switched off."), (AWAY, "Reconnect it to decide"), ({**AWAY, "needsSignIn": True}, "Authorize it to decide")])
+def test_a_server_that_is_off_says_why_tools_are_missing(page, server, says):
     page.show(server=server)
     assert says in page.locator("#host").inner_text() and "lists no tools" not in page.locator("#host").inner_text()
     # What was decided before stays visible, and can be undone.
     page.show(tool("a", "ask", available=False, reason="The server Outside is switched off."), server=server)
     assert says in page.locator("#host").inner_text() and page.locator(".tperm-tool[data-tool='a']").count() == 1
+
+
+def test_a_server_whose_sign_in_ended_still_lists_its_tools_without_a_note(page):
+    page.show(tool("a"), server=AWAY)
+    assert "not connected" not in page.locator("#host").inner_text() and page.card("a").is_visible()
+
+
+@pytest.mark.parametrize("server, says", [
+    ({"is_enabled": False, "status": "disconnected"}, "Outside is switched off."),
+    ({"is_enabled": True, "status": "error", "error": "gone"}, "Reconnect it to decide"),
+    ({"is_enabled": True, "status": "disconnected", "needs_oauth": True}, "Authorize it to decide"),
+    ({"is_enabled": True, "status": "connected", "tool_count": 1}, "Not decided yet (1)")])
+def test_the_form_of_a_server_shows_what_agents_may_do_in_every_state(page, server, says):
+    page.tools = [tool("a")] if server["status"] == "connected" else []
+    page.servers = [{"id": "ext", "name": "Outside", **server}]
+    page.evaluate("""async () => {
+        const { showMcpForm } = await import('/static/js/settings/integrations/forms/mcp.js');
+        await showMcpForm({ formEl: document.getElementById('host'), renderList: async () => {}, closeForm() {} }, 'ext');
+    }""")
+    assert says in page.locator("#uf-mcp-tools-panel").inner_text()
 
 
 def test_a_tool_that_asks_says_that_no_setting_answers_for_it(page):

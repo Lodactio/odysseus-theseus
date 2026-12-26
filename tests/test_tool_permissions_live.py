@@ -95,6 +95,9 @@ def test_a_chat_uses_an_external_tool_only_after_a_person_decided(world):
     for message, tool in ((read, "read_shelf"), (greet, "greet")):
         answer = world.chat(message)
         assert answer.card is None and answer.waiting == [[tool]]
+    pasted = f"What does this log say?\nfirst line\n{greet}"  # a name in pasted lines asks for nothing
+    ranges = json.dumps([[pasted.index("first line"), len(pasted)]])
+    assert world.chat(pasted, pasted_ranges=ranges).waiting == []
     assert world.sent() == [] and not any("Read the shelf" in body for body in world.seen)
 
     world.decide("read_shelf", answer="allowed", effect="read", places=["chats"])

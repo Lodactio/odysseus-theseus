@@ -130,10 +130,11 @@ export function parseArguments(text) {
   return { value: null, problem: 'The inputs must be a JSON object, such as {"name": "value"}' };
 }
 
-/** What to know first about a server whose tools cannot be listed now. */
-export function serverNote(name, { enabled = true, connected = true } = {}) {
-  if (!enabled) return `${name} is switched off, so its tools cannot be shown and agents cannot use them. Enable it to decide about them. Until you do, each stays denied.`;
-  return connected ? '' : `${name} is not connected, so its tools cannot be shown. Reconnect it to decide about them. Agents cannot use them now.`;
+/** Why the tools of a server cannot all be shown now, or ''. */
+export function serverNote(name, tools, { enabled = true, connected = true, needsSignIn = false } = {}) {
+  if (!enabled) return `${name} is switched off. Agents cannot use its tools, and only those you decided about are listed. When you enable it, your decisions apply again and its other tools stay denied until you decide.`;
+  if (connected || tools.some((tool) => tool.available)) return '';
+  return `${name} is not connected, so its tools cannot be shown and agents cannot use them. ${needsSignIn ? 'Authorize' : 'Reconnect'} it to decide about them.`;
 }
 
 /** One line about what is decided. */

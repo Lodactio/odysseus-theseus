@@ -137,7 +137,7 @@ export async function showMcpForm({ formEl, renderList, closeForm }, editId) {
       await mountToolPermissions(el('uf-mcp-tools-panel'), {
         serverId: srv.id,
         serverName: srv.name,
-        server: { enabled: srv.is_enabled, connected: srv.status === 'connected' },
+        server: { enabled: srv.is_enabled, connected: srv.status === 'connected', needsSignIn: Boolean(srv.needs_oauth || srv.status === 'needs_auth') },
         waitingCalls: (reload) => waitingCallsByTool(reload),
         confirm: uiModule.styledConfirm,
         notify: uiModule.showToast,

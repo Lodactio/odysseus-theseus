@@ -15,7 +15,7 @@ const formatTime = (utc) => new Date(utc).toLocaleString();
  * @param {object} opts
  * @param {string} opts.serverId
  * @param {string} opts.serverName
- * @param {{enabled: boolean, connected: boolean}} [opts.server] whether its tools can be known now
+ * @param {{enabled: boolean, connected: boolean, needsSignIn: boolean}} [opts.server] why tools may be missing
  * @param {(reload: () => void) => Promise<Map<string, HTMLElement[]>>} opts.waitingCalls cards by tool
  * @param {(question: string, options: object) => Promise<boolean>} opts.confirm
  * @param {(message: string) => void} opts.notify
@@ -77,7 +77,7 @@ export async function mountToolPermissions(host, opts) {
       const [tools, waiting] = await Promise.all([api.list(serverId), waitingCalls(render)]);
       shown = tools;
       content = groupTools(tools).map((group) => buildGroup(group, waiting));
-      const note = serverNote(serverName, server);
+      const note = serverNote(serverName, tools, server);
       if (note) content.unshift(element('p', 'tperm-note', note));
       if (!content.length) content = [element('p', 'tperm-note', 'The server lists no tools.')];
     } catch (error) {
