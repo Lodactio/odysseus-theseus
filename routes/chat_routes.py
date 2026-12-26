@@ -71,6 +71,8 @@ from core.log_safety import redact_url
 from routes.research_routes import _resolve_research_endpoint
 from routes.model_routes import _visible_models
 from routes.chat_helpers import (
+    count_received_memories,
+    report_received_context,
     resolve_session_auth,
     build_chat_context,
     save_assistant_response,
@@ -2491,6 +2493,7 @@ def setup_chat_routes(
             reasoning_effort=reasoning_effort,
             **({"context_run": context_run} if context_run is not None else {}),
         )
+        await count_received_memories(ctx, chat_processor)
         actual_index = _candidate_index(foreground_candidates, actual_candidate)
         apply_compaction_state(
             sess,
@@ -4129,15 +4132,8 @@ def setup_chat_routes(
                     f'data: {json.dumps({"type": "doc_update", **_opened})}\n\n'
                 )
 
-            if ctx.rag_sources:
-                yield f"data: {json.dumps({'type': 'rag_sources', 'data': ctx.rag_sources})}\n\n"
-
             if web_sources:
                 yield f"data: {json.dumps({'type': 'web_sources', 'data': web_sources})}\n\n"
-
-            # Emit which memories were injected into context (captured before stream)
-            if ctx.used_memories:
-                yield f"data: {json.dumps({'type': 'memories_used', 'data': ctx.used_memories})}\n\n"
 
             # Run research as a background task (survives page refresh)
             if effective_do_research:
@@ -5313,7 +5309,9 @@ def setup_chat_routes(
             # call of this turn sees the chat's note scope.
             scope_token = bind_note_edit_scope(note_edit_scope)
             try:
-                async for chunk in stream_with_save():
+                async for chunk in report_received_context(
+                    ctx, chat_processor, stream_with_save()
+                ):
                     if _shutdown.is_shutting_down():
                         break
                     yield chunk

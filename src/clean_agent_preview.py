@@ -56,6 +56,7 @@ from src.turn_contract import (
     _bound_editor_requests_web_verification, scheduled_automation_request, creation_container_tool,
 )
 from src.message_text import content_text
+from src.context_receipts import carried_metadata, received
 from src.prompt_security import untrusted_context_message
 from src.provider_wait import provider_wait
 from src.model_profiles import (
@@ -5670,6 +5671,8 @@ def provider_request_messages(messages):
     for message in messages:
         item = dict(message)
         item.pop('metadata', None)
+        if carried := carried_metadata(message):
+            item['metadata'] = carried
         cleaned.append(item)
     return cleaned
 
@@ -5679,6 +5682,7 @@ def provider_wire_messages(messages):
     cleaned = []
     for item in provider_request_messages(messages):
         item.pop('_harness_control', None)
+        item.pop('metadata', None)
         # A reasoning-only/contentless model turn may be followed by a
         # harness-owned completion recovery.  Persisting that empty assistant
         # placeholder makes strict OpenAI-compatible providers reject the next
@@ -5769,6 +5773,7 @@ async def preview_model_response(client, endpoint_url, headers, request, recover
                         continue
                 response.raise_for_status()
                 response_started = True
+                received(request['messages'])
                 yield response
                 return
         except httpx.TransportError:
