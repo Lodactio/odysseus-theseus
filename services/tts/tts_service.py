@@ -11,6 +11,7 @@ import httpx
 from pathlib import Path
 from typing import Optional, Dict, Any
 
+from src.tls_overrides import llm_tls_options
 from src.constants import TTS_CACHE_DIR
 
 logger = logging.getLogger(__name__)
@@ -199,7 +200,7 @@ class TTSService:
         }
 
         try:
-            r = httpx.post(url, json=payload, headers=headers, timeout=_SYNTHESIS_TIMEOUT_SECONDS)
+            r = httpx.post(url, json=payload, headers=headers, timeout=_SYNTHESIS_TIMEOUT_SECONDS, **llm_tls_options(url))
             r.raise_for_status()
             logger.info(f"API TTS: {len(r.content)} bytes from {base_url}")
             return r.content

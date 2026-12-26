@@ -8,6 +8,7 @@ import httpx
 from fastapi import APIRouter, HTTPException, Request, Form
 from pydantic import BaseModel, Field
 
+from src.tls_overrides import llm_tls_options
 from core.database import SessionLocal, Webhook, ModelEndpoint
 from core.models import compaction_view
 from src.llm_timeouts import background_llm_timeout
@@ -388,7 +389,7 @@ def setup_webhook_routes(
 
             if model == "auto":
                 try:
-                    async with httpx.AsyncClient(timeout=_MODELS_PROBE_TIMEOUT_SECONDS) as client:
+                    async with httpx.AsyncClient(timeout=_MODELS_PROBE_TIMEOUT_SECONDS, **llm_tls_options(base_url)) as client:
                         models_url = build_models_url(base_url)
                         hdrs = build_headers(api_key, base_url)
                         if models_url:
