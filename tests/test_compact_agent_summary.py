@@ -7,7 +7,8 @@ import pytest
 from core.models import ChatMessage, Session
 from src import spec_router
 from src.clean_agent_preview import (
-    _successful_email_identifiers, conversation, provider_wire_messages, unbound_lookup_reference,
+    _successful_email_identifiers, conversation, prior_workspace_path_answer, provider_wire_messages,
+    unbound_lookup_reference,
 )
 from src.context_compactor import build_compaction_record, trim_for_context
 from tests.helpers.live_app import LiveApp
@@ -86,6 +87,31 @@ def test_the_summary_is_not_proof_of_an_email_id():
     seen = _successful_email_identifiers(_read(_session(
         ("user", "Prior input"), _record("Message UID: 4711"), ("user", "Continue"))))
     assert not any(seen.values())
+
+
+def test_the_summary_does_not_answer_a_workspace_question():
+    question = "Which workspace folder should I use?"
+    session = _session(("user", "Prior input"), _record("The project directory: /workspace/other"),
+                       ("user", question))
+    assert prior_workspace_path_answer(question, _read(session)) == ""
+
+
+def test_background_research_is_not_taken_for_the_request():
+    call = {"id": "c1", "type": "function", "function": {"name": "web_search", "arguments": "{}"}}
+    trace = [{"role": "assistant", "content": "", "tool_calls": [call]},
+             {"role": "tool", "tool_call_id": "c1", "content": "[1] Paris\nhttps://example.com/paris\n" * 9}]
+    answer = ChatMessage("assistant", "Found it", {
+        "clean_v3_turn": trace, "background_tool_result": {"job_id": "j", "report": "REPORT"}})
+    session = _session(("user", "Prior input"), _record(), answer, ("user", "Link more info"))
+    [sources] = [m for m in _read(session) if "Observed sources" in str(m["content"])]
+    assert "https://example.com/paris" in sources["content"]
+    assert "REPORT" not in sources["content"]
+
+
+def test_a_request_equal_to_the_kept_answer_is_still_sent():
+    session = _session(("user", "Prior input"), _record(), ("assistant", "yes"))
+    assert _pairs(conversation(session, [{"role": "user", "content": "yes"}]))[1:] == [
+        ("assistant", "yes"), ("user", "yes")]
 
 
 def test_the_summary_can_hold_what_a_follow_up_refers_to():

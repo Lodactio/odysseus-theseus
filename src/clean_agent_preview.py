@@ -2138,6 +2138,8 @@ def prior_workspace_path_answer(user_text, history):
     ):
         return ''
     for message in reversed(list(history or ())):
+        if is_compaction_record(message):
+            continue  # A model's words, not a path that was observed.
         content = instruction_text(message).strip()
         for match in re.finditer(r'(?m)^(/workspace(?:/[^\s]*)?)$', content):
             return f'The workspace folder is `{match.group(1)}`.'
@@ -4290,6 +4292,13 @@ def text_only_clean_trace(messages):
     return cleaned
 
 
+def _turn_request(group):
+    """The request that opens a turn, or None when a summary covers it."""
+    first = group[0]
+    asked = first.get('role') == 'user' and message_metadata(first).get('trusted') is not False
+    return first if asked else None
+
+
 def recent_source_reference_context(group):
     """Project observed source references without replaying article bodies."""
     calls = {}
@@ -4304,8 +4313,7 @@ def recent_source_reference_context(group):
                 links[url] = label
     if not links:
         return None
-    # After a compaction the request itself can be in the summary.
-    request = group[0].get('content') if group[0].get('role') == 'user' else ''
+    request = (_turn_request(group) or {}).get('content')
     return untrusted_context_message(
         'previous turn source references',
         'Previous request: ' + content_text(request)[:_PREVIOUS_REQUEST_MAX_CHARS]
@@ -4404,7 +4412,7 @@ def conversation(history_session, messages, *, owner=None, diagnostics=None,
     read = request_text if typed_only else (
         lambda message: _conversation_user_text(message.get('content', '')))
     current_text = read(current) if current else ''
-    if current and (not groups or groups[-1][0].get('content') != current_text or len(groups[-1]) > 1):
+    if current and (not groups or (_turn_request(groups[-1]) or {}).get('content') != current_text or len(groups[-1]) > 1):
         groups.append([{'role': 'user', 'content': current_text if typed_only
                         else current.get('content', '')}])
     # Preserve a small reference projection before whole-turn trimming can
@@ -4435,8 +4443,8 @@ def conversation(history_session, messages, *, owner=None, diagnostics=None,
         answer_text = str(answer)
         if len(answer_text) > _EARLIER_ANSWER_MAX_CHARS:
             answer_text = answer_text[:_EARLIER_ANSWER_MAX_CHARS] + '\n[Earlier answer shortened for context.]'
-        request = [message for message in group[:1] if message.get('role') == 'user']
-        groups[index] = [*request, {'role': 'assistant', 'content': answer_text}]
+        request = _turn_request(group)
+        groups[index] = [*([request] if request else []), {'role': 'assistant', 'content': answer_text}]
     # Drop whole turns only, never orphan tool results from their native calls.
     # Both caps grow with the model's window from their 128k-token values.
     max_turns = scaled_chars(context_tokens, _HISTORY_MAX_TURNS)
