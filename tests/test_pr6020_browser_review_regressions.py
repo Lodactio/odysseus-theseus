@@ -912,6 +912,7 @@ def test_cost_ledger_serializes_stale_cross_tab_writers():
       const window = {{ sessionModule: {{ getCurrentSessionId() {{ return 'session'; }} }} }};
       const document = {{ getElementById() {{ return null; }} }};
       function _metricsBillableCost(metrics) {{ return metrics.testCost; }}
+      function isCostPartial() {{ return false; }}
       const peerMetrics = {{ testCost: 0.22, _costRecordId: 'run-b' }};
       let tabA;
       let tabB;

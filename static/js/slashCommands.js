@@ -2036,8 +2036,11 @@ async function _cmdUsage(args, ctx) {
   const totalTokens = Number(session?.total_tokens || 0);
   const costTracked = chatRenderer.isCostTrackedEndpoint ? chatRenderer.isCostTrackedEndpoint(endpointUrl) : true;
   const cost = chatRenderer.getSessionCost ? Number(chatRenderer.getSessionCost(sid) || 0) : 0;
+  const partial = chatRenderer.isSessionCostPartial?.(sid)
+    ? '+ (some requests have no price)'
+    : '';
   const costLine = cost > 0
-    ? `Estimated local cost: $${cost < 0.01 ? cost.toFixed(4) : cost.toFixed(3)}`
+    ? `Estimated local cost: $${cost < 0.01 ? cost.toFixed(4) : cost.toFixed(3)}${partial}`
     : costTracked
       ? 'Estimated local cost: unavailable or zero'
       : 'Estimated local cost: no billable usage recorded';
