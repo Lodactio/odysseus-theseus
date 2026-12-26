@@ -74,3 +74,19 @@ The job stops at its first failing command, so while these advisories failed it,
 - The Chroma server process in the Compose sidecar was not assessed. Theseus treats it as a trusted internal service.
 - The measurements used Python 3.13 on x86-64 Linux and a local `orjson` build, not the published wheel or the Docker image.
 - `kokoro` was checked without its full dependency tree, because it does not install on Python 3.13.
+
+## Recheck, 2026-12-26
+
+- PyPI still lists `orjson` 3.13.0, `pillow` 13.0.0 and `chromadb-client` 1.5.9 as the latest releases.
+- Pillow 13.1.0, which is expected to fix CVE-2026-137940, is [planned for 2027-01-02](https://github.com/python-pillow/Pillow/issues/10276). When it is out, require it in `requirements.txt` and remove that ignored ID.
+
+### A NumPy `float64` overflow that the table above does not cover
+
+[CERT/CC VU#691395](https://kb.cert.org/vuls/id/691395) also describes an overflow when `dumps()` writes a NumPy `float64` array with `OPT_SERIALIZE_NUMPY`. It lists that flaw as CVE-2026-120506 and the nested-array flaw as CVE-2026-120505. The published CVE-2026-120506 record describes the nested-array flaw instead, and no record for CVE-2026-120505 was found. `pip-audit` may therefore never report the `float64` flaw on its own, and removing an ignored ID does not show that it is fixed.
+
+**No path found.** The Chroma client does pass `OPT_SERIALIZE_NUMPY`, but Theseus gives it embeddings as Python lists (`EmbeddingLane.encode` and its callers call `tolist()`). The client turns lists into `float32` arrays for writes, and into plain lists for queries. This was checked by reading the code at `dev` `6f91965c`, not measured.
+
+Do not pass a NumPy array to a Chroma call: the client keeps its dtype, and a `float64` array sent to a server without base64 support would reach the flawed code. Before removing the `orjson` entries, check that the fixed release covers this flaw too.
+
+The nested-array result still rests on the measurement above. The request shapes added to `src/memory_vector.py`, `src/index_purge.py` and `src/library_folders.py` since then were read, not measured, and add no deeper list nesting.
+

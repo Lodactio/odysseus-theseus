@@ -19,6 +19,16 @@ def auth_disabled() -> bool:
     return os.getenv("AUTH_ENABLED", "true").strip().lower() == "false"
 
 
+def localhost_bypass_enabled() -> bool:
+    """Return True when loopback requests skip the login by configuration."""
+    return os.getenv("LOCALHOST_BYPASS", "false").strip().lower() == "true"
+
+
+def loopback_is_trusted() -> bool:
+    """True when a request from this machine counts as the person, with no login."""
+    return auth_disabled() or localhost_bypass_enabled()
+
+
 def normalize_owner(owner: str | None) -> Optional[str]:
     """Normalize an owner-like value without inventing a fallback identity."""
     value = str(owner or "").strip()
