@@ -51,6 +51,14 @@ def setup_diagnostics_routes(
             "models": health.snapshot(),
         }
 
+    @router.get("/api/diagnostics/workers")
+    async def get_worker_processes(request: Request) -> Dict[str, Any]:
+        """Worker processes, their queue, and why each one ended. In memory,
+        since the app started; holds no file name and no content."""
+        require_admin(request)
+        from src.worker_supervisor import compute
+        return {"workers": [compute.snapshot()]}
+
     @router.get("/api/diagnostics/logs")
     async def get_diagnostics_logs(request: Request, limit: int = _DEFAULT_LOG_LIMIT) -> Dict[str, Any]:
         require_admin(request)

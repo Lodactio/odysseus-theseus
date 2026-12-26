@@ -97,6 +97,8 @@ Shutdown cancels upload cleanup, stops the task scheduler, closes the webhook ma
 
 Lifespan calls `src.process_reaper` once to reconcile persisted containment grants and detached job identities from previous server runs. Verified orphan processes under abandoned containment grants are torn down; owned detached jobs intentionally survive restart. Unverifiable containment grants remain active and unsignalled, while `src.bg_jobs.disown_unverified()` marks foreign/unverifiable running job records failed without signalling and preserves pending follow-up. Retiring a record does not establish process death. `src.process_lifecycle` owns identity checks, TERM/KILL escalation, and observed-death receipts; caller-specific containment/browser/Cookbook policy remains outside it.
 
+It also calls `src.worker_supervisor.reap_left_workers`, which ends workers and deletes folders under `DATA_DIR/workers/` that belong to a run of the app that has ended. Each folder records its app and its workers as PID and start token; anything that cannot be verified is left alone. On shutdown the app ends its own workers before it releases the writer lock.
+
 ## Process And Service-Home Limits
 
 Native launch readiness is a bounded functional containment probe plus exact supervisor/worker acknowledgement, not executable presence. Startup reconciliation retains unverified ownership and running detached job generations instead of fabricating death or renewed permission. Background delivery revalidates linkage after asynchronous continuation and retires exact observed-dead launch records; invalidated jobs do not prevent registry cleanup during shutdown. Missing procfs degrades discovery/command-line evidence and does not authorize signaling.

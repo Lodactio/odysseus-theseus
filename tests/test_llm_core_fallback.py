@@ -876,6 +876,52 @@ def test_stream_adapters_surface_top_level_provider_errors(monkeypatch, url, lin
     assert payload["status"] in {429, 500}
 
 
+@pytest.mark.parametrize("missing", ["input_tokens", "output_tokens", None])
+@pytest.mark.parametrize("provider", ["openai", "responses", "ollama", "anthropic"])
+def test_stream_adapters_name_the_usage_count_a_provider_left_out(
+    monkeypatch, provider, missing,
+):
+    def reported(input_key, output_key):
+        counts = {input_key: 4, output_key: 1}
+        if missing:
+            del counts[input_key if missing == "input_tokens" else output_key]
+        return counts
+
+    if provider == "openai":
+        url = "https://openai-compatible.example/v1"
+        events = [{"choices": [], "usage": reported("prompt_tokens", "completion_tokens")}]
+    elif provider == "responses":
+        url = "https://chatgpt.com/backend-api/codex/responses"
+        events = [{
+            "type": "response.completed",
+            "response": {"usage": reported("input_tokens", "output_tokens")},
+        }]
+    elif provider == "ollama":
+        url = "http://localhost:11434/api/chat"
+        events = [{"done": True, **reported("prompt_eval_count", "eval_count")}]
+    else:
+        url = "https://api.anthropic.com/v1/messages"
+        counts = reported("input_tokens", "output_tokens")
+        events = [
+            {"type": "message_start", "message": {"usage": {
+                k: v for k, v in counts.items() if k == "input_tokens"
+            }}},
+            {"type": "message_delta", "usage": {
+                k: v for k, v in counts.items() if k == "output_tokens"
+            }},
+            {"type": "message_stop"},
+        ]
+    prefix = "" if provider == "ollama" else "data: "
+    chunks = _run_provider_stream(
+        monkeypatch, url, [prefix + json.dumps(event) for event in events],
+    )
+
+    (usage,) = [
+        json.loads(c[6:]) for c in chunks if '"type": "usage"' in c
+    ]
+    assert usage.get("missing_counts") == ([missing] if missing else None)
+
+
 _ABSURD_USAGE_COUNT = 10**1000
 
 

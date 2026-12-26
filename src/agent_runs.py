@@ -266,11 +266,13 @@ async def _drain(session_id: str, run: _Run, agen: AsyncGenerator[str, None],
     except Exception as e:
         logger.error("[agent-run] %s failed: %s", session_id, e, exc_info=True)
         run.status = AGENT_RUN_ERROR
-        _publish(
-            run,
-            "event: error\n"
-            f"data: {json.dumps({'error': 'Agent run failed before completion.', 'status': 500})}\n\n",
+        # A refusal to send without the instructions says what to do about it.
+        from src.context_compactor import InstructionsDoNotFit
+        failure = (
+            {'error': e.detail, 'status': e.status_code} if isinstance(e, InstructionsDoNotFit)
+            else {'error': 'Agent run failed before completion.', 'status': 500}
         )
+        _publish(run, f"event: error\ndata: {json.dumps(failure)}\n\n")
         _publish(run, "data: [DONE]\n\n")
     finally:
         # The turn reached an end this process observed (done, error, or
