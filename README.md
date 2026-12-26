@@ -173,7 +173,7 @@ Everything below is merged on `dev`. Upstream features are unchanged unless list
 
 **Folder indexing**
 
-- Indexing a folder again replaces the old text of edited files and removes the text of deleted files, so search finds only what the files hold now.
+- Indexing a folder again replaces the old text of your edited files and removes the text of your deleted files. If an embedding model cannot store the new text, it keeps the old until the folder is indexed again.
 
 **Memory, skills and teacher escalation** ([prompt inventory](docs/theseus/research/2026-12-20-agent-prompts.md))
 

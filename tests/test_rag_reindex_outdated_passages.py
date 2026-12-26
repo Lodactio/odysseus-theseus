@@ -1,9 +1,11 @@
 """Indexing a folder again leaves only what its files hold now (#141)."""
 import pytest
 
-from src.embedding_lanes import EmbeddingLane, LANE_FASTEMBED
+from src.embedding_lanes import EmbeddingLane, LANE_CUSTOM, LANE_FASTEMBED
 from src.rag_vector import VectorRAG
-from tests.helpers.embedding_lanes import FakeChroma, FakeEmbedder, patch_chroma
+from tests.helpers.embedding_lanes import (
+    FailingEmbedder, FakeChroma, FakeEmbedder, patch_chroma,
+)
 
 
 @pytest.fixture
@@ -78,6 +80,114 @@ def test_passages_in_every_collection_are_removed(rag, chroma, tmp_path):
     rag.index_personal_documents(str(tmp_path), owner="alice")
 
     assert _stored(chroma, "odysseus_rag") == []
+
+
+def _add_lane(rag, chroma, name="odysseus_rag_custom"):
+    lane = EmbeddingLane(
+        name=LANE_CUSTOM,
+        client=FakeEmbedder(768, "nomic", "http://embeddings/v1"),
+        collection=chroma.get_or_create_collection(name),
+        collection_name=name,
+        model="nomic",
+        url="http://embeddings/v1",
+        dimension=768,
+        fingerprint="custom",
+    )
+    rag._lanes = [lane, *rag._lanes]
+    return lane
+
+
+def test_a_lane_that_fails_to_store_keeps_its_old_passages(rag, chroma, tmp_path):
+    custom = _add_lane(rag, chroma)
+    legacy = chroma.get_or_create_collection("odysseus_rag")
+    note = tmp_path / "note.md"
+    note.write_text("first")
+    rag.index_personal_documents(str(tmp_path), owner="alice")
+    legacy.add(ids=["old"], embeddings=[[0.0] * 384], documents=["first"],
+               metadatas=[{"source": str(note), "owner": "alice"}])
+    note.write_text("second")
+    working = custom.client
+    custom.client = FailingEmbedder(768, "nomic", "http://embeddings/v1")
+
+    result = rag.index_personal_documents(str(tmp_path), owner="alice")
+
+    assert result["incomplete_count"] == 1
+    assert _stored(chroma, "odysseus_rag_custom") == ["first"]
+    assert _stored(chroma) == ["second"]
+    assert _stored(chroma, "odysseus_rag") == ["first"]
+
+    custom.client = working
+    result = rag.index_personal_documents(str(tmp_path), owner="alice")
+
+    assert result["incomplete_count"] == 0
+    assert _stored(chroma, "odysseus_rag_custom") == ["second"]
+    assert _stored(chroma, "odysseus_rag") == []
+
+
+def test_a_file_that_is_partly_stored_keeps_its_old_passages(rag, chroma, tmp_path, monkeypatch):
+    note = tmp_path / "note.md"
+    note.write_text("first")
+    rag.index_personal_documents(str(tmp_path), owner="alice")
+    note.write_text("edited")
+    monkeypatch.setattr(rag, "_split_into_chunks", lambda text: ["second", "third"])
+    add = rag.add_document
+    rag.add_document = lambda text, meta: text != "third" and add(text, meta)
+
+    result = rag.index_personal_documents(str(tmp_path), owner="alice")
+
+    assert result["failed_count"] == 1
+    assert _stored(chroma) == ["first", "second"]
+
+
+def test_a_lane_whose_cleanup_fails_does_not_stop_the_others(rag, chroma, tmp_path):
+    custom = _add_lane(rag, chroma)
+    note = tmp_path / "note.md"
+    note.write_text("first")
+    rag.index_personal_documents(str(tmp_path), owner="alice")
+    note.write_text("second")
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("chroma write failed")
+
+    custom.collection.delete = broken
+
+    result = rag.index_personal_documents(str(tmp_path), owner="alice")
+
+    assert result["success"]
+    assert _stored(chroma, "odysseus_rag_custom") == ["first", "second"]
+    assert _stored(chroma) == ["second"]
+
+
+@pytest.mark.parametrize("runner", ["alice", None])
+def test_a_missing_file_keeps_the_passages_of_other_accounts(rag, chroma, tmp_path, runner):
+    note = tmp_path / "note.md"
+    for owner in ("bob", "alice", None):
+        note.write_text(f"seen by {owner}")
+        rag.index_personal_documents(str(tmp_path), owner=owner)
+    note.unlink()
+
+    rag.index_personal_documents(str(tmp_path), owner=runner)
+
+    kept = ["seen by bob"] if runner else ["seen by alice", "seen by bob"]
+    assert _stored(chroma) == kept
+
+
+def test_a_file_edited_during_the_run_keeps_its_passages(rag, chroma, tmp_path):
+    note = tmp_path / "note.md"
+    note.write_text("first")
+    rag.index_personal_documents(str(tmp_path), owner="alice")
+    note.write_text("second")
+    add = rag.add_document
+
+    def edit_while_indexing(text, meta):
+        note.write_text("third, written meanwhile")
+        return add(text, meta)
+
+    rag.add_document = edit_while_indexing
+
+    rag.index_personal_documents(str(tmp_path), owner="alice")
+
+    assert _stored(chroma) == ["first", "second"]
 
 
 def test_other_accounts_and_other_folders_keep_their_passages(rag, chroma, tmp_path):
