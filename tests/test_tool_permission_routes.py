@@ -162,11 +162,27 @@ def test_an_end_that_cannot_be_kept_is_refused(client):
 
 @pytest.mark.parametrize("tool", ["mcp__ext__", "mcp__ext__a b", "mcp__ext", "mcp__ext__a\0", "mcp__ext__\ud800"])
 def test_what_is_no_tool_cannot_be_denied(client, tool):
-    for answer in ("denied", "ask", None):
+    for answer in ("denied", "ask"):
         body = json.dumps({"tool": tool, "answer": answer})
         assert client.put("/api/tool-permissions", content=body, headers={"content-type": "application/json"}
                           ).status_code == 400
     assert len(tools(client)) == 3
+
+
+@pytest.mark.parametrize("tool, status", [
+    ("mcp__ext__", 400), ("mcp__ext", 400), ("mcp__ext__\ud800", 400), ("mcp__ext__a b", 200)])
+def test_undoing_works_for_every_name_that_can_be_switched_off(client, world, tool, status):  # noqa: F811
+    world.edit(disabled_tools=json.dumps(["a b"]))
+    response = client.put("/api/tool-permissions", content=json.dumps({"tool": tool}),
+                          headers={"content-type": "application/json"})
+    assert response.status_code == status
+    with world.factory() as db:
+        assert (db.get(cdb.McpServer, "ext").disabled_tools is None) == (status == 200)
+
+
+def test_a_tool_with_a_name_in_any_script_can_be_decided_about(client, world):  # noqa: F811
+    world.rows.append({"name": "\u0645\u06cc\u200c\u062e", "input_schema": {}})
+    assert choose(client, "mcp__ext__\u0645\u06cc\u200c\u062e", "ask").status_code == 200
 
 
 def test_odd_tools_of_a_server_do_not_hide_the_others(client, world):  # noqa: F811
@@ -372,3 +388,50 @@ def test_a_local_server_added_in_settings_outlives_the_request(world, monkeypatc
                 assert added["id"] not in world.manager._sessions
         assert added["id"] not in world.manager._owner_tasks
     assert not _running(script)  # also those that a later connection replaced
+
+
+# A server that answers after a while, fails after a while, or never answers.
+SLOW = """import sys, time
+how = sys.argv[1]
+if how == "never": time.sleep(60)
+if how in ("late", "fails"): time.sleep(1.5)
+if how == "fails": sys.exit(1)
+from mcp.server.fastmcp import FastMCP
+server = FastMCP("s")
+@server.tool()
+def who() -> str:
+    return how
+server.run()
+"""
+
+
+@pytest.mark.parametrize("first", ["late", "fails", "never"])
+@pytest.mark.parametrize("then", ["connect", "disconnect"])
+def test_what_was_asked_for_last_counts(world, tmp_path, first, then):  # noqa: F811
+    import sys
+
+    script = tmp_path / "slow.py"
+    script.write_text(SLOW)
+    manager = world.manager
+
+    async def scenario():
+        def connect(how):
+            return manager.connect_server("other", "Other", "stdio", command=sys.executable, args=[str(script), how])
+
+        early = asyncio.create_task(connect(first))
+        while not _running(script):
+            await asyncio.sleep(0.02)
+        if then == "connect":
+            assert await connect("now")
+        else:
+            await manager.disconnect_server("other")
+        await asyncio.wait_for(early, 10)
+        if then == "connect":
+            assert manager.get_server_status("other")["status"] == "connected"
+            result = await manager._sessions["other"].call_tool("who", {})
+            assert result.content[0].text == "now" and len(_running(script)) == 1
+            await manager.disconnect_server("other")
+        assert "other" not in {**manager._sessions, **manager._connections, **manager._connect_tasks}
+        await asyncio.to_thread(_wait_for, lambda: not _running(script))
+
+    asyncio.run(scenario())

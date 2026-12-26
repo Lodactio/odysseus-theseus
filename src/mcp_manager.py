@@ -315,6 +315,7 @@ class McpManager:
                 endpoint_identity(url) if transport in {"sse", "http"} else f"{transport}:{server_id}",
                 server_configuration(transport, url, command, args, env))
             self._resource_endpoints[server_id] = endpoint
+            self._give_up_connecting(server_id)
             _connecting_endpoint.set(endpoint)
             if not self.is_builtin(server_id):
                 from src.tool_permissions import end_outdated
@@ -345,15 +346,15 @@ class McpManager:
             if res:
                 self._generation += 1
             return res
-        except _Superseded:
-            logger.info("Gave up connecting %s (%s): something newer was asked for", name, server_id)
-            return self._connections.get(server_id, {}).get("status") == "connected"
         except Exception as e:
+            earlier = self._is_wanted(server_id) and server_id in self._owner_tasks and not self.is_builtin(server_id)
+            if earlier:
+                await self.disconnect_server(server_id)
+            if not self._is_wanted(server_id) and not (earlier and server_id not in self._resource_endpoints):
+                logger.info("Gave up connecting %s (%s): something newer was asked for", name, server_id)
+                return (not self.is_builtin(server_id)  # its caller would hold the newer one
+                        and self._connections.get(server_id, {}).get("status") == "connected")
             logger.error(f"Failed to connect MCP server {name} ({server_id}): {e}")
-            if server_id in self._owner_tasks and not self.is_builtin(server_id):
-                await self.disconnect_server(server_id)  # an earlier connection
-                if server_id in self._resource_endpoints:  # a newer one, meanwhile
-                    return self._connections.get(server_id, {}).get("status") == "connected"
             error_message = _format_mcp_connection_error(name, command or "", args or [], e)
             self._connections[server_id] = {"status": "error", "error": error_message, "name": name}
             self._generation += 1
@@ -361,12 +362,21 @@ class McpManager:
         finally:
             _connecting_endpoint.reset(connecting)
 
-    def _still_wanted(self, server_id: str) -> None:
-        """Asked just before a connection is registered: what was asked for
-        last counts, not what finishes last."""
+    def _is_wanted(self, server_id: str) -> bool:
+        """Whether the connection being made is the one asked for last. That
+        one counts, not the one that finishes last."""
         endpoint = _connecting_endpoint.get()
-        if endpoint is not None and self._resource_endpoints.get(server_id) is not endpoint:
+        return endpoint is None or self._resource_endpoints.get(server_id) is endpoint
+
+    def _still_wanted(self, server_id: str) -> None:
+        """Asked just before a connection is registered."""
+        if not self._is_wanted(server_id):
             raise _Superseded
+
+    def _give_up_connecting(self, server_id: str) -> None:
+        task = self._connect_tasks.pop(server_id, None)
+        if task is not None and not task.done():
+            task.cancel()
 
     async def _hold_when_connected(self, server_id: str, connecting: Any) -> bool:
         """Connect in a task of its own, which also closes the connection. When
@@ -390,12 +400,17 @@ class McpManager:
             if connected:
                 await self.hold_owned_connection(server_id)
 
-        task = asyncio.create_task(_own())
+        task = self._connect_tasks[server_id] = asyncio.create_task(_own())
+        # Giving up can cancel the task before it ever runs.
+        task.add_done_callback(lambda _task: ready.done() or ready.set_exception(_Superseded()))
         try:
             return await ready
         except asyncio.CancelledError:
             task.cancel()
             raise
+        finally:
+            if self._connect_tasks.get(server_id) is task:  # from here on it is an owner
+                self._connect_tasks.pop(server_id)
 
     async def _connect_stdio(
         self, server_id: str, name: str, command: str, args: List[str], env: Dict[str, str],
@@ -580,6 +595,8 @@ class McpManager:
         if task in done:
             try:
                 return task.result()
+            except asyncio.CancelledError:
+                raise _Superseded from None
             except Exception as e:
                 self._connections[server_id] = {"status": "error", "error": str(e), "name": name}
                 return False
@@ -680,11 +697,9 @@ class McpManager:
 
     async def disconnect_server(self, server_id: str):
         """Disconnect from an MCP server."""
-        # Cancel any in-flight HTTP/OAuth background connect so it stops
+        # Cancel any in-flight connect so it stops
         # publishing status for a server that may be getting deleted.
-        task = self._connect_tasks.pop(server_id, None)
-        if task is not None and not task.done():
-            task.cancel()
+        self._give_up_connecting(server_id)
         try:
             from src.mcp_oauth import clear_auth_url
             clear_auth_url(server_id)
@@ -798,6 +813,8 @@ class McpManager:
             )
         except asyncio.TimeoutError:
             logger.warning("Timed out connecting to %s", srv.name)
+            if self._connections.get(srv.id, {}).get("status") == "connected":
+                return  # a person connected it meanwhile
             self._connections[srv.id] = {
                 "status": "timeout",
                 "error": f"Timed out after 20 seconds",
@@ -922,7 +939,7 @@ class McpManager:
         if len(parts) != 3 or parts[0] != "mcp" or not parts[1] or not parts[2]:
             return None
         _, server, tool = parts
-        if not tool.isprintable():
+        if any(c in tool for c in "\0\n\r"):  # refused by ExternalResource
             return None
         # The builtin memory producer uses a fixed owner, not model arguments.
         # The builtin RAG producer has no owner contract; its legacy global

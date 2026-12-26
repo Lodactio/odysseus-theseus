@@ -567,13 +567,12 @@ def test_a_slow_connect_does_not_pass_for_a_newer_setup(world, live):
         await live.connect_as("run")
         live.slow["old"].set()
         await old
-        assert live._sessions["ext"] is live.sessions["old"]
+        assert live._sessions["ext"] is live.sessions["run"]
         action_id = (await external_actions.submit(TASK, TOOL, {"body": "The report"})).id
-        with pytest.raises(ExecutionError, match="not connected as it is set up"):
-            await external_actions.approve(ADMIN, action_id)
+        await external_actions.approve(ADMIN, action_id)
 
     asyncio.run(scenario())
-    assert live.sessions["old"].calls == []
+    assert "old" not in live.sessions and len(live.sessions["run"].calls) == 1
 
 
 def test_a_retry_that_is_not_sent_still_says_that_the_first_may_have_run(world):

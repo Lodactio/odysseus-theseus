@@ -24,6 +24,7 @@ import hashlib
 import json
 import logging
 import re
+import unicodedata
 import uuid
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -139,8 +140,8 @@ def is_external(tool: Any) -> bool:
 
 def _parts(tool: str) -> tuple[str, str]:
     parts = tool.split("__", 2)
-    if len(parts) != 3 or not parts[1] or not parts[2] or not tool.isprintable() or any(
-            c.isspace() for c in tool):
+    if len(parts) != 3 or not parts[1] or not parts[2] or any(
+            c.isspace() or unicodedata.category(c) in ("Cc", "Cs") for c in tool):
         raise _Unavailable(f"{tool!r} is not the name of an external tool.")
     return parts[1], parts[2]
 
@@ -664,9 +665,12 @@ def withdraw(caller: Caller, tool: str) -> bool:
     from core.database import OperationPermission, SessionLocal
 
     _require_person(caller)
-    _external_parts(tool)
+    # Also for names that cannot be used: a tool with one may be switched off.
+    parts = tool.split("__", 2)
+    if not is_external(tool) or len(parts) != 3 or not parts[2] or re.search("[\ud800-\udfff]", tool):
+        raise _error(ErrorCode.INVALID_REQUEST, f"{tool!r} is not the name of an external tool")
     with SessionLocal.begin() as db:
-        if _server(db, tool.split("__", 2)[1]) is not None:
+        if _server(db, parts[1]) is not None:
             _switch_on(db, tool)
         return bool(db.query(OperationPermission).filter(
             OperationPermission.owner == _user(caller.user), OperationPermission.operation == _OPERATION,
