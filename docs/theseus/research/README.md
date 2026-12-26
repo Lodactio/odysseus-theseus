@@ -4,6 +4,7 @@ Retain dated, source-linked research on external harnesses, providers, integrati
 
 | Date | Document |
 | --- | --- |
+| 2026-12-26 | [Graph-backed context assembly and handoffs](2026-12-26-graph-backed-context-and-handoffs.md) |
 | 2026-12-21 | [Upstream Harness V2 compared with Theseus](2026-12-21-upstream-harness-v2.md) |
 | 2026-12-20 | [Agent Loop and tool prompt inventory](2026-12-20-agent-prompts.md) |
 | 2026-12-16 | [Frontend responsibility audit](2026-12-16-frontend-responsibility-audit.md) |
