@@ -875,7 +875,9 @@ async def do_serve_model(content: str, owner: Optional[str] = None) -> Dict:
     if not host and not args.get("local"):
         _servers = await _cookbook_servers()
         if _servers.get("default_host"):
-            host = _servers["default_host"]
+            # The user approves a launch on a server that the call names.
+            return {"error": f"serve_model: name the server. Pass host=\"{_servers['default_host']}\" for the one "
+                             "selected in Cookbook, or local=true for this machine.", "exit_code": 1}
     payload = {"repo_id": repo_id, "cmd": cmd}
     if host:
         payload["remote_host"] = host

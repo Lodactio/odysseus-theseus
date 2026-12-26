@@ -66,6 +66,10 @@ Theseus is meant to be an environment in which tasks, information, harnesses and
     - A tool's description of itself is not an enforcement boundary.
     - Built for mail ([PR #175](https://github.com/Lodactio/odysseus-theseus/pull/175)) and for external tools and the settings that open a way out ([#177](https://github.com/Lodactio/odysseus-theseus/issues/177)). Task permissions are [#174](https://github.com/Lodactio/odysseus-theseus/issues/174) and need their own go-ahead.
     - Commands that a model writes never hold a person's authority. They run in the sandbox of `src/containment.py`, which hides the app's data and refuses its HTTP port. What still runs outside it is in [#181](https://github.com/Lodactio/odysseus-theseus/issues/181).
+    - Privileged execution is anything an agent runs outside that sandbox. Added by the owner on 2026-12-25; it belongs to this shared authority and not to the shell tool. Sandboxed commands need no further approval. A privileged request shows the exact operation, arguments, purpose, working directory and requested permissions. An approval covers that one operation, and a material change needs a new one. When a required protection is not available, the command does not run.
+    - Standing permissions for trusted recurring workflows and Cookbook presets come later, as the same record as the task permission of [#174](https://github.com/Lodactio/odysseus-theseus/issues/174).
+    - The worker supervisor (number 11) holds no approval and no standing permission. The operation is checked before the supervisor is asked to run it.
+    - Built: the approval for each command outside the sandbox. Not built: refusing to run in every case where a protection is missing, and standing permissions.
 
 ## What a worker process does and does not give
 
