@@ -14,7 +14,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
-from src.auth_helpers import get_current_user
+from src.auth_helpers import require_user
 from core.constants import internal_api_base
 from core.middleware import INTERNAL_TOOL_HEADER, INTERNAL_TOOL_TOKEN
 from services.group.orchestrator import GroupParticipant, run_group_round
@@ -49,17 +49,14 @@ class GroupTurnCreate(BaseModel):
 
 
 def _require_owner(request: Request) -> str:
-    user = get_current_user(request)
-    if not user:
-        raise HTTPException(401, "Authentication required")
-    return user
+    return require_user(request)
 
 
 def _internal_headers(owner: str) -> dict[str, str]:
-    return {
-        INTERNAL_TOOL_HEADER: INTERNAL_TOOL_TOKEN,
-        "X-Odysseus-Owner": owner,
-    }
+    headers = {INTERNAL_TOOL_HEADER: INTERNAL_TOOL_TOKEN}
+    if owner:
+        headers["X-Odysseus-Owner"] = owner
+    return headers
 
 
 def _extract_sse_text(payload: dict[str, Any], accumulated: str) -> str:
