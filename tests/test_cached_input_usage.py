@@ -174,6 +174,33 @@ async def test_agent_metrics_carry_cached_input(monkeypatch, prompt):
     assert metrics["cost_usd"] == pytest.approx(COST_CASES[0][5] * len(buckets), abs=1e-6)
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("prompt", ["hi", "Explain how prompt caching works in detail, please."])
+@pytest.mark.parametrize("missing", ["input_tokens", "output_tokens"])
+async def test_agent_estimates_the_count_a_provider_left_out(monkeypatch, prompt, missing):
+    start, delta = dict(CACHED), {"output_tokens": 1000}
+    del (start if missing == "input_tokens" else delta)[missing]
+    _serve(monkeypatch, _anthropic(start, delta, text="Here is the full answer."))
+    metrics = None
+    async for chunk in agent_loop.stream_agent_loop(
+        ANTHROPIC, "claude-sonnet-4-6", [{"role": "user", "content": prompt}],
+        headers={"x-api-key": "k"}, context_length=200_000,
+    ):
+        for line in chunk.splitlines():
+            if line.startswith("data: {"):
+                event = json.loads(line[6:])
+                if event.get("type") == "metrics":
+                    metrics = event["data"]
+    assert metrics["usage_source"] == "estimated"
+    for bucket in metrics["usage_buckets"]:
+        assert bucket["usage_source"] == "estimated"
+        assert bucket[missing] > 0
+        # The provider did report the cache counts, and pricing needs them.
+        assert bucket["cache_read_tokens"] == 20_000
+    assert metrics[missing] == sum(b[missing] for b in metrics["usage_buckets"])
+    assert metrics["cost_usd"] > 0
+
+
 def test_rounds_that_report_no_cache_do_not_invent_zeros():
     def bucket(cache, source="real"):
         return agent_loop._usage_bucket(

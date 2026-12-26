@@ -20,6 +20,7 @@ from src.request_reading import read_request
 from src.request_models import ChatRequest
 from src.llm_core import (
     _normalize_http_status,
+    fill_missing_usage,
     llm_call_async,
     llm_call_async_with_route_fallback,
     stream_llm,
@@ -4542,6 +4543,20 @@ def setup_chat_routes(
                                         )
                                         yield f'data: {json.dumps({"type": "compacted", "context_length": _compacted_length})}\n\n'
                                     last_metrics = data.get("data", {})
+                                    # Without this mark the stats popup shows the
+                                    # counts as estimates. A count the provider left
+                                    # out is estimated here, and then neither is real.
+                                    _missing = data.get("missing_counts") or []
+                                    last_metrics["usage_source"] = "estimated" if _missing else "real"
+                                    if _missing:
+                                        last_metrics = fill_missing_usage(
+                                            last_metrics,
+                                            _missing,
+                                            _chat_request_state["requests"].get(
+                                                _actual_candidate_index, messages,
+                                            ),
+                                            full_response + thinking_response,
+                                        )
                                     _reported_model = last_metrics.get("model")
                                     last_metrics["requested_model"] = _requested_model
                                     last_metrics["model"] = _reported_model or _actual_model or _answered_by or _requested_model

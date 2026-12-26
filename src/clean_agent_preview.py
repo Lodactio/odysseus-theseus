@@ -29,6 +29,7 @@ from src.context_compactor import (
 )
 from src.agent_runtime.runtime_selection import COMPACT_PREVIEW_MODE
 from src import agent_runs
+from src.llm_core import fill_missing_usage
 from src.model_customization import apply_sampling
 from src.harness.usage import cache_counts_from_provider
 from src.agent_evidence import command_has_mutation_effect, workspace_artifact_is_usable
@@ -6218,6 +6219,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
     source_answer_retries = 0
     intent_scope_failed = False
     has_real_usage = False
+    usage_partial = False  # some request left out one of its counts
     first_request_tokens = last_request_tokens = 0
     rounds_used = 0
     from src.model_output_limit import max_output_tokens as _model_max_output
@@ -6410,6 +6412,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                 usage_in += intent_accounting.get('input_tokens', 0)
                 usage_out += intent_accounting.get('output_tokens', 0)
                 has_real_usage = intent_accounting.get('usage_source') == 'real'
+                usage_partial = intent_accounting.get('usage_source') == 'estimated'
             # Optional env-gated router decision (spec surface only). Computed
             # once per user turn; disabled/None leaves behaviour unchanged.
             _spec_route_think = await spec_router_thinking_decision_async(
@@ -6971,6 +6974,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                 if context_run is not None:
                     context_run.begin('compact_agent', round_number)
                 reported_received = False
+                round_counts_reported, round_usage_seen = set(), False
                 async with preview_model_response(client, endpoint_url, headers, request, context_recovery) as response:
                     response.raise_for_status()
                     finish_event = (
@@ -6994,7 +6998,11 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                         if usage and context_run is not None:
                             context_run.usage(usage, 'openai')
                         if usage:
-                            has_real_usage = True
+                            has_real_usage = round_usage_seen = True
+                            round_counts_reported.update(
+                                key for key in ('prompt_tokens', 'completion_tokens')
+                                if usage.get(key) is not None
+                            )
                         prompt_tokens = usage.get('prompt_tokens', 0)
                         usage_in += prompt_tokens
                         usage_out += usage.get('completion_tokens', 0)
@@ -7073,6 +7081,20 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                                              'kind': editor_progress_kind,
                                              'proposed': proposed_edits, 'round': round_number})
                                 editor_progress_last = now
+                missing = [
+                    name for name, key in (('input_tokens', 'prompt_tokens'),
+                                           ('output_tokens', 'completion_tokens'))
+                    if round_usage_seen and key not in round_counts_reported
+                ]
+                if missing:
+                    usage_partial = True
+                    filled = fill_missing_usage(
+                        {}, missing, request.get('messages') or [],
+                        content + round_reasoning + ''.join(
+                            call['function']['arguments'] for call in pending.values()),
+                    )
+                    usage_in += filled.get('input_tokens', 0)
+                    usage_out += filled.get('output_tokens', 0)
                 if active_editor_target and successful_write and agent_runs.should_finish(session_id):
                     finish_during_stream = True
                 if finish_during_stream:
@@ -9309,7 +9331,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
         'time_to_first_token': round(ttft, 3) if ttft is not None else None,
         'tokens_per_second': round(usage_out / elapsed, 2) if elapsed > 0 else 0,
         'tps_source': 'computed', 'endpoint_cost_tracked': False,
-        'usage_source': 'real' if has_real_usage else 'estimated',
+        'usage_source': 'real' if has_real_usage and not usage_partial else 'estimated',
         # Provider-counted prompt tokens for the initial injected request.
         # Total input_tokens remains the billable sum across all agent rounds.
         'injected_tokens': first_request_tokens,
