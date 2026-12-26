@@ -151,7 +151,7 @@ with GitHub and refuses when something is missing, stale or contradictory.
   refused, someone else was first: fetch, look at what changed, and test again.
 - After every merge and every synchronization, the combined result must start
   and pass the checks. A slice that passed alone proves nothing about the
-  combination.
+  combination, and neither do selected tests that never load the application.
 - Write `Part of #N` in slice commits and pull requests, never a closing
   keyword. GitHub ignores such a keyword in a pull request against another
   branch, but closes the issue when the commit reaches `dev`.
@@ -192,7 +192,7 @@ Promotion needs all of this for the same commit:
    none of it. It reads the changes and runs the application where behaviour
    changed. It does not repeat the authors' tests and stop.
 2. GitHub's checks ran on that commit, and the latest run of each has finished
-   as passed or as skipped on purpose. A cancelled run is not a pass. A failure
+   as passed, neutral or skipped on purpose. A cancelled run is not a pass. A failure
    that `dev` has too is recorded with evidence, and only the owner can accept
    it. The checker keeps refusing in that case, so quote the owner's words in
    the promotion record.
@@ -211,8 +211,11 @@ but the validator says so, not the author.
 Request the promotion once, with the pull request, the evidence and the open
 risks. Name every high-risk change in the sense of the
 [review rules](../../maintainers/changes-and-review.md#high-risk-changes), so
-that the owner can look at it. Merge it with a merge commit, or keep the campaign's branch, so that
-the commits named in the record stay reachable. Then record the merge commit,
+that the owner can look at it.
+
+Merge exactly the approved commit, by naming it as the expected head. Use a
+merge commit, so that the commits named in the record stay reachable. If the
+owner wants another method, keep the campaign's branch. Then record the merge,
 move accepted content into the documentation, open issues for what remains,
 and close the parent.
 
