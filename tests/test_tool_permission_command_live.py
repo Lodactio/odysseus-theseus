@@ -48,9 +48,9 @@ class World:
         assert self.client.put("/api/tool-permissions", json={
             "tool": entry["tool"], "seen": entry["seen"], **choice}).status_code == 200
 
-    def run(self, *args, typed=PASSWORD, terminal=True, user="admin", stdin=None):
+    def run(self, *args, typed=PASSWORD, terminal=True, user="admin", stdin=None, through=()):
         """Returns the exit code, the printed JSON and what went to stderr."""
-        command = [sys.executable, "scripts/odysseus-tool-permissions", *args, "--user", user, "--url", self.app.url]
+        command = [sys.executable, *through, "scripts/odysseus-tool-permissions", *args, "--user", user, "--url", self.app.url]
         if not terminal:
             done = subprocess.run(command, cwd=ROOT, env=self.app._env, input=stdin, capture_output=True, text=True,
                                   timeout=60, start_new_session=True)
@@ -178,6 +178,7 @@ def test_revoking_and_denying(world):
     (("allow", "Elsewhere", "read_shelf", "--effect", "read"), "no server is called"),
     (("allow", "Outside", "read_shel", "--effect", "read"), "has no tool called"),
     ((*ALLOW, "--limit", "colour=1"), "has no input"), ((*ALLOW, "--limit", "shelf=top"), "as JSON"),
+    ((*ALLOW, "--limit", "count=9007199254740993"), "below 2^53"), ((*ALLOW, "--limit", "count=NaN"), "as JSON"),
     ((*ALLOW, "--until", "2001-01-01"), "in the past")])
 def test_what_does_not_exist_is_refused(world, args, why):
     code, _out, err = world.run(*args)
@@ -205,9 +206,30 @@ def test_what_a_server_says_does_not_reach_the_terminal_as_commands(world):
 
 def test_the_session_ends_with_the_command(world):
     sessions = world.app.data_dir / "sessions.json"
-    before = sessions.read_text() if sessions.exists() else ""
+    before = sessions.read_text()
     assert world.run("list", "Outside")[0] == 0
-    assert (sessions.read_text() if sessions.exists() else "") == before
+    assert sessions.read_text() == before
+
+
+def test_the_session_ends_when_the_terminal_goes_away(world, monkeypatch):
+    """It gets a hangup while it is signed in and waits for the app."""
+    monkeypatch.setitem(world.app._env, "PYTHONPATH", str(ROOT))
+    code = """
+import os, runpy, signal, sys
+import httpx
+get = httpx.Client.get
+def hang_up(self, url, **kwargs):
+    if "mcp" in url:
+        os.kill(os.getpid(), signal.SIGHUP)
+    return get(self, url, **kwargs)
+httpx.Client.get = hang_up
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+    sessions = world.app.data_dir / "sessions.json"
+    before = sessions.read_text()
+    assert world.run("list", "Outside", through=["-c", code])[0] == 1
+    assert sessions.read_text() == before
 
 
 def test_two_factor_sign_in(world):
@@ -219,6 +241,13 @@ def test_two_factor_sign_in(world):
         assert code == 0, err
     finally:
         world.client.post("/api/auth/2fa/disable", json={"password": PASSWORD})
+
+
+def test_an_address_with_a_password_in_it_is_refused(world):
+    done = subprocess.run([sys.executable, "scripts/odysseus-tool-permissions", "list", "x", "--user", "a",
+                           "--url", "https://me:secret@example.test"],
+                          cwd=ROOT, env=world.app._env, capture_output=True, text=True, timeout=60)
+    assert done.returncode == 1 and "secret" not in done.stderr
 
 
 @pytest.mark.parametrize("url", ["http://example.test", "ftp://127.0.0.1", "http://127.0.0.1@example.test"])

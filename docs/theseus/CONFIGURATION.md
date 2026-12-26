@@ -177,8 +177,9 @@ With Docker: `docker compose exec odysseus python scripts/odysseus-tool-permissi
 
 - **Nothing changes at first.** The command shows the server, the tool, what is decided and what would change, with a code. Run it again with `--write CODE` to make the change. The code no longer fits when the tool, its server or the decision changed in between.
 - **A person has to be there.** The password, and the two-factor code if you use one, are read from the terminal only. A script, a scheduled job or an agent cannot use the command without them.
-- **It refuses** tools that you denied, tools with a high impact, and tools whose effect you do not state with `--effect`. Decide about those in Settings > Integrations.
-- **It needs login to be on**, because the app cannot tell otherwise who you are. The password is sent only to the same machine or over https (`--url`).
+- **It does not allow or ask for** a tool that you denied, a tool with a high impact, or a tool whose effect you do not state with `--effect`. Do that in Settings > Integrations. `deny` works for every tool, and `revoke` for every tool that you did not deny.
+- **It needs login to be on** and `LOCALHOST_BYPASS` off, because the app cannot tell otherwise who you are.
+- **It looks for the app** at `http://127.0.0.1` and the port in `APP_PORT`, or 7011. It does not read `.env`. Give another address with `--url`, for example `http://127.0.0.1:7860` after `start-macos.sh`. The password is sent only to the same machine or over https.
 
 ### Declared tools
 

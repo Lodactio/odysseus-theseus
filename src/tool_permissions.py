@@ -576,6 +576,15 @@ def _exact(number: str) -> int:
     return int(number)
 
 
+def check_limits(limits: Mapping[str, list]) -> None:
+    """ValueError or TypeError unless they are lists of values that every
+    interface can show and send back as they are."""
+    _beyond_limits(limits, {})
+    written = json.dumps(dict(limits), allow_nan=False, ensure_ascii=False)
+    written.encode()  # fails for half a character
+    json.loads(written, parse_int=_exact)
+
+
 def allow(caller: Caller, tool: str, seen: str, *, effect: Effect, limits: Mapping[str, list],
           places: Iterable[str] = (CHATS,), until: Optional[datetime] = None) -> None:
     """Let agents use this tool without asking. ``limits`` names the values that
@@ -584,10 +593,7 @@ def allow(caller: Caller, tool: str, seen: str, *, effect: Effect, limits: Mappi
     if not places or not _PLACES.issuperset(places):
         raise _error(ErrorCode.INVALID_REQUEST, "Say where the permission applies")
     try:
-        _beyond_limits(limits, {})
-        written = json.dumps(dict(limits), allow_nan=False, ensure_ascii=False)
-        written.encode()  # fails for half a character
-        json.loads(written, parse_int=_exact)
+        check_limits(limits)
     except (TypeError, ValueError) as exc:
         raise _error(ErrorCode.INVALID_REQUEST, "A limit is a list of the values that an input may have, as plain "
                                                 "text or numbers below 2^53") from exc
@@ -788,7 +794,9 @@ def describe(caller: Caller, server_id: str) -> list[dict[str, Any]]:
                              reason=decision.reason if decision.answer.value != row.answer else "",
                              effect=row.effect, places=row.places, limits=row.limits, until=_utc(row.until),
                              decided_at=_utc(row.updated_at))
-            if entry["state"] == _UNDECIDED and tool in suggested:
+            # Not when there is something to know about the tool that it would hide.
+            if (entry["state"] == _UNDECIDED and not entry["reason"] and tool in suggested
+                    and _SEVERITY[suggested[tool]] >= _SEVERITY[Effect(entry["least_effect"])]):
                 entry["suggestion"] = suggested[tool].value
     return _sendable(shown)
 

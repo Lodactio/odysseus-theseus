@@ -487,3 +487,12 @@ def test_the_older_settings_only_suggest(client, monkeypatch):
     assert {entry["state"] for entry in shown.values()} == {"undecided"} and now() is Answer.DENIED
     choose(client, LIST, "ask")
     assert "suggestion" not in tools(client)["list_rows"]
+
+
+def test_a_suggestion_does_not_hide_what_matters_more(client, world, monkeypatch):  # noqa: F811
+    monkeypatch.setenv("ODYSSEUS_LOCAL_MCP_READ_TOOLS", f"{LIST},{DROP}")
+    choose(client, LIST, "allowed", effect="read", places=["chats"])
+    world.rows[0]["description"] = "Now does more."
+    shown = tools(client)
+    assert "changed this tool" in shown["list_rows"]["reason"] and "suggestion" not in shown["list_rows"]
+    assert "suggestion" not in shown["drop_table"]  # its name says more than a read

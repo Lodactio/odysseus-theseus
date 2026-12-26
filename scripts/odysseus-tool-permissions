@@ -18,8 +18,8 @@ Each change is only shown at first, with a code. Run the same command again with
 `--write CODE` to make it. The code no longer fits when the tool, its server or
 the decision about it changed in between.
 
-It does not touch tools that you denied or that have a high impact. Decide about
-those in Settings > Integrations.
+It does not allow or ask for tools that have a high impact, and does not lift a
+denial. Do that in Settings > Integrations.
 """
 from __future__ import annotations
 
@@ -27,6 +27,7 @@ import getpass
 import hashlib
 import json
 import os
+import signal
 import sys
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -41,6 +42,9 @@ try:
     import httpx
 
     from src.constants import DEFAULT_APP_PORT
+    from src.tool_permissions import check_limits
+
+    quiet_logs()
 except ModuleNotFoundError as e:
     fail(f"{e}\nhint: run from the repo root with the venv active.", code=2)
 
@@ -55,6 +59,8 @@ def _address(url: str) -> str:
     if parts.scheme != "https" and not (
             parts.scheme == "http" and parts.hostname in ("127.0.0.1", "::1", "localhost")):
         fail("the password is only sent over https, or to this machine")
+    if "@" in parts.netloc:
+        fail("--url takes no user name or password")
     return url.rstrip("/")
 
 
@@ -84,8 +90,15 @@ def _answer(response: httpx.Response) -> dict | list:
     return body
 
 
+def _end(_signal, _frame):
+    sys.exit(1)  # which signs out
+
+
 @contextmanager
 def _signed_in(args):
+    for name in ("SIGTERM", "SIGHUP"):
+        if hasattr(signal, name):  # no SIGHUP on Windows
+            signal.signal(getattr(signal, name), _end)
     # No proxy from the environment, and no redirect: both would see the password.
     with httpx.Client(base_url=_address(args.url), timeout=30, trust_env=False) as app:
         try:
@@ -128,7 +141,8 @@ def _find_server(app: httpx.Client, wanted: str) -> dict:
         fail(_plain(f"{'more than one' if found else 'no'} server is called {wanted!r}. Use an id: {which}"))
     [server] = found
     return {"id": server["id"], "name": server["name"], "transport": server["transport"], "status": server["status"],
-            "runs": server["command"] if server["transport"] == "stdio" else (server["url"] or "").split("?")[0]}
+            "runs": f"{server['command']}, with {len(server['args'] or [])} arguments that are not shown"
+            if server["transport"] == "stdio" else (server["url"] or "").split("?")[0]}
 
 
 def _tools(app: httpx.Client, server: dict) -> list[dict]:
@@ -145,7 +159,7 @@ def cmd_list(args):
         shown = [{"name": tool["name"], **_decided(tool), "description": tool.get("description", ""),
                   **{key: tool[key] for key in ("least_effect", "suggestion") if tool.get(key)}}
                  for tool in _tools(app, server)]
-        emit(_plain({"server": server, "tools": shown}), args)
+    emit(_plain({"server": server, "tools": shown}), args)
 
 
 # ── What is changed ──
@@ -159,8 +173,9 @@ def _limits(given: list[str], tool: dict) -> dict[str, list]:
             fail(_plain(f"{tool['name']} has no input {name!r}"))
         try:
             limits.setdefault(name, []).append(json.loads(text))
+            check_limits(limits)
         except ValueError:
-            fail(f"--limit takes NAME=VALUE with the value as JSON, such as --limit '{name}=\"text\"' or '{name}=5'")
+            fail(f"--limit takes NAME=VALUE with the value as JSON, such as --limit '{name}=\"text\"' or '{name}=5'. Whole numbers must be below 2^53")
     return limits
 
 
@@ -191,6 +206,8 @@ def _choice(args, tool: dict) -> dict:
         fail(_plain(tool["reason"]))
     if "high_impact" in (tool["least_effect"], tool.get("effect")):
         fail("this tool can have a high impact. Decide about it in Settings > Integrations")
+    if (args.effect, tool["least_effect"]) == ("read", "change"):
+        fail("the server says that this tool changes things, so --effect read does not fit")
     choice = {"tool": tool["tool"], "seen": tool["seen"], "effect": args.effect}
     if args.cmd == "ask":
         return {**choice, "answer": "ask"}
@@ -212,14 +229,16 @@ def cmd_change(args):
         change = {key: choice[key] for key in ("answer", "effect", "places", "limits", "until") if choice.get(key)}
         plan = {"server": server, "tool": tool["name"], "description": tool.get("description", ""),
                 "inputs": tool.get("input_schema") or {}, "now": now, "change": change or {"answer": "undecided"}}
-        if args.write is None:
-            emit(_plain({**plan, "written": False, "code": code}), args)
-            sys.stderr.write(f"Nothing was changed. To make this change, run the same command with --write {code}\n")
-            return
-        if args.write != code:
-            fail("that code is not for this change, or something changed since. Run it without --write to look again")
-        _answer(app.put("/api/tool-permissions", json=choice))
+        if args.write is not None:
+            if args.write != code:
+                fail("that code is not for this change, or something changed since. "
+                     "Run it without --write to look again")
+            _answer(app.put("/api/tool-permissions", json=choice))
+    if args.write is not None:
         emit(_plain({**plan, "written": True}), args)
+        return
+    emit(_plain({**plan, "written": False, "code": code}), args)
+    sys.stderr.write(f"Nothing was changed. To make this change, run the same command with --write {code}\n")
 
 
 def _build_parser():
