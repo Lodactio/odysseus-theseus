@@ -31,7 +31,6 @@ def _peer_message_payload(speaker: GroupParticipant, content: str) -> dict[str, 
             "group_peer": True,
             "group_model": speaker.display_name,
             "model": speaker.model,
-            "participant_id": speaker.participant_id,
         },
     }
 

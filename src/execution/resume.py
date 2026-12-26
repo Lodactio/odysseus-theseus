@@ -55,6 +55,31 @@ def _poll_after_ms(*, finished: bool, has_pending_approval: bool) -> Optional[in
     return DEFAULT_FALLBACK_POLL_MS
 
 
+def _load_task_progress(store: JobStore, task_id: str) -> dict[str, Any]:
+    """Read ExecutionTask.progress when backed by a real JobStore.
+
+    ``JobStore.save_checkpoint(..., task_progress=...)`` writes progress onto
+    ``ExecutionTask`` rather than ``ExecutionJob``, so reconnect snapshots merge
+    both to avoid dropping pending approvals saved during checkpoints.
+    """
+    tx = getattr(store, "_transaction", None)
+    if not callable(tx) or not task_id:
+        return {}
+    try:
+        from sqlalchemy import select
+        from core.database import ExecutionTask
+
+        with tx() as db:
+            row = db.execute(
+                select(ExecutionTask.progress).where(ExecutionTask.id == task_id)
+            ).first()
+            if row and isinstance(row[0], dict):
+                return dict(row[0])
+    except Exception:
+        return {}
+    return {}
+
+
 def build_resume_snapshot(
     store: JobStore,
     job_id: str,
@@ -75,7 +100,7 @@ def build_resume_snapshot(
     raw_events = store.events_after(job_id, cursor, caller)
     events = _dedupe_ordered_events(raw_events, after_event_id=cursor)
     latest_seq = events[-1]["id"] if events else max(cursor, int(job.event_number or 0))
-    progress = dict(job.progress or {})
+    progress = {**_load_task_progress(store, job.task_id), **dict(job.progress or {})}
     pending_approvals = _extract_pending_approvals(progress)
 
     return {
