@@ -18,4 +18,6 @@ This directory contains fork-specific engineering knowledge. Inherited Odysseus 
 | [../archive/upstream/plans/](../archive/upstream/plans/README.md) | Archived inherited upstream plans, with provenance and the tools-hardening reconciliation |
 | [DOCUMENTATION_REFACTOR_PLAN.md](DOCUMENTATION_REFACTOR_PLAN.md) | Proposed documentation discovery, indexing, reconciliation, and migration plan |
 
+Work in progress is in [GitHub issues](https://github.com/Lodactio/odysseus-theseus/issues), not in this directory: see [durable work and artifact publication](rules/durable-work.md). What is accepted moves here.
+
 KASE provides the task-specific engineering procedures. This directory retains project knowledge, not generic engineering instructions.
