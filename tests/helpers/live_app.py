@@ -49,6 +49,8 @@ _FEATURE_LIMIT_SECONDS = 120.0
 _LOCAL_KEY = "live-app-test-key-that-guards-nothing-at-all"
 _LOCAL_SESSION = f"{int(time.time()) + 24 * 60 * 60}.{'0' * 32}"
 _LOCAL_COOKIE = f"{_LOCAL_SESSION}.{hmac.new(_LOCAL_KEY.encode(), _COOKIE_PURPOSE + _LOCAL_SESSION.encode(), hashlib.sha256).hexdigest()}"
+# For a test that writes its own request instead of using LiveApp.client().
+SESSION_COOKIE = f"{COOKIE}={_LOCAL_COOKIE}"
 
 _SEED = """
 import os
