@@ -162,6 +162,10 @@ Everything below is merged on `dev`. Upstream features are unchanged unless list
 - Fenced tool prompts now include directory listing, file discovery and content search when offered. The workspace status example uses a parseable empty object. Full fallback prompts respect disabled tools and current description overrides.
 - Selected runtime tools now show examples for TUI host commands, detached backend jobs and paged tool results. Background research summaries identify quick passes and cite supplied sources.
 
+**Long messages** ([#203](https://github.com/lodactio/odysseus-theseus/pull/203))
+
+- Sending or scheduling a long message no longer freezes the rest of the app while the request is classified.
+
 **Memories in the database, with history** ([details](docs/memory-store.md))
 
 - Memories moved from `memory.json` into the main database at the first start. The file stays as a backup.
