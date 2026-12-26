@@ -208,7 +208,7 @@ def _visible_toml_blocks(body: str) -> list[str]:
     for line in body.split("\n"):
         mark = FENCE.fullmatch(line)
         if comment:
-            comment = "-->" not in line
+            comment = line.rfind("<!--") >= line.rfind("-->")
         elif fence:
             if mark and not mark[2] and mark[1].startswith(fence):
                 if wanted:
@@ -216,7 +216,7 @@ def _visible_toml_blocks(body: str) -> list[str]:
                 fence = ""
             else:
                 lines.append(line)
-        elif mark:
+        elif mark and "<!--" not in line:
             fence, wanted, lines = mark[1], mark[2] == "toml", []
         else:
             comment = line.rfind("<!--") > line.rfind("-->")

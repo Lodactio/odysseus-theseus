@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import io
 import json
 import re
 from pathlib import Path
@@ -203,6 +204,7 @@ def test_the_default_branch_is_never_a_campaigns_branch():
     hub = FakeGitHub()
     hub.default = BRANCH
     assert refused_for(merge(hub), "default branch")
+    assert refused_for(promote(hub), "default branch")
 
 
 def test_a_concurrent_change_is_refused():
@@ -214,6 +216,7 @@ def test_a_branch_that_lost_its_base_is_refused():
     hub = FakeGitHub()
     hub.missing[BASE] = 1
     assert refused_for(merge(hub), "recorded base")
+    assert refused_for(promote(hub), "recorded base")
 
 
 @pytest.mark.parametrize(
@@ -259,6 +262,9 @@ def test_a_record_quoted_beside_the_real_one_is_refused():
     [
         "<!--\n```toml\n{}```\n-->",
         "````markdown\n```toml\n{}```\n````",
+        "<!-- one\n--> <!-- two\n```toml\n{}```\n-->",
+        "`````\n```\n```toml\n{}```\n`````",
+        "```text\n``` not closed\n```toml\n{}```",
         "```\n{}```",
         "```toml\n\n{}",
     ],
@@ -291,6 +297,13 @@ def test_text_from_github_cannot_control_the_terminal(capsys):
     assert "\x1b" not in capsys.readouterr().err
 
 
+def test_a_console_that_lacks_a_character_still_gets_the_line():
+    out = io.TextIOWrapper(io.BytesIO(), encoding="ascii")
+    ca.say("Entwürfe", out)
+    out.flush()
+    assert out.buffer.getvalue().split() == [b"Entw\\xfcrfe"]
+
+
 def test_windows_line_ends_are_read():
     hub = FakeGitHub()
     hub.issue["body"] = hub.issue["body"].replace("\n", "\r\n")
@@ -310,6 +323,7 @@ def test_every_gate_needs_a_link(gate):
     assert refused_for(promote(FakeGitHub(re.sub(rf"{gate} = .*\n", "", RECORD))), gate)
     assert refused_for(promote(FakeGitHub(re.sub(rf"{gate} = .*\n", f'{gate} = "passed"\n', RECORD))), gate)
     assert refused_for(promote(FakeGitHub(re.sub(rf"{gate} = .*\n", f'{gate} = "https:// failed"\n', RECORD))), gate)
+    assert refused_for(promote(FakeGitHub(re.sub(rf"{gate} = .*\n", f'{gate} = "https://x.test/1 failed"\n', RECORD))), gate)
 
 
 def test_promotion_needs_the_current_destination():
@@ -350,6 +364,12 @@ def test_the_latest_run_of_a_workflow_counts():
     assert refused_for(promote(hub), "'tests': failure")
 
 
+def test_checks_of_different_apps_with_one_name_both_count():
+    hub = FakeGitHub()
+    hub.checks = [check("scan", "one", "failure"), {**check("scan", "two", "success"), "id": 2}]
+    assert refused_for(promote(hub), "'scan': failure")
+
+
 def test_promotion_without_any_github_check_is_refused():
     hub = FakeGitHub()
     hub.workflows, hub.checks = [], []
@@ -388,6 +408,8 @@ def test_command_line_results(capsys):
     assert ca.main([*command, HEAD], hub.run) == 0
     assert "does not show that the owner decided it" in capsys.readouterr().out
     assert ca.main([*command, OLD], hub.run) == 1
+    hub.issue = {"body": hub.issue["body"]}  # an answer without the expected content
+    assert ca.main([*command, HEAD], hub.run) == 2
     hub.refuse = True
     assert ca.main([*command, HEAD], hub.run) == 2
     with pytest.raises(SystemExit):
