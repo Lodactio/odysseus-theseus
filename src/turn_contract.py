@@ -10,7 +10,7 @@ import re
 from contextlib import aclosing, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
-from functools import wraps
+from functools import lru_cache, wraps
 from inspect import signature
 from types import MappingProxyType
 from typing import Iterable, Mapping
@@ -693,6 +693,7 @@ def _names_media_file(text: str) -> bool:
     return False
 
 
+@lru_cache(maxsize=65536)
 def _damerau_distance(left: str, right: str) -> int:
     """Small unrestricted-enough edit metric for human trigger-word typos."""
     rows = [[0] * (len(right) + 1) for _ in range(len(left) + 1)]
@@ -732,10 +733,13 @@ def _fuzzy_family(text: str) -> str | None:
             for term in terms:
                 if term == "search" and not joined and token.endswith("search"):
                     continue
-                distance = _damerau_distance(token, term)
                 limit = 1 if max(len(token), len(term)) <= 6 else 2
-                if joined and distance != 0:
+                # A joined pair must match exactly, and the distance is never
+                # smaller than the difference in length: skip the comparison
+                # when it cannot produce a hit.
+                if (token != term) if joined else abs(len(token) - len(term)) > limit:
                     continue
+                distance = 0 if joined else _damerau_distance(token, term)
                 if (distance == 0 and joined) or 0 < distance <= limit:
                     hits.append((distance, family))
     if not hits:

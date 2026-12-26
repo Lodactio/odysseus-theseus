@@ -3418,8 +3418,11 @@ def setup_chat_routes(
         _turn_history = getattr(sess, "history", []) or []
         from src.turn_contract import corrected_browser_target
         _corrected_browser_target = corrected_browser_target(message, _turn_history)
-        _turn_capabilities = requested_capabilities(
-            message, _turn_history,
+        # Classification time grows with the message, so it runs off the event
+        # loop; other requests keep being served while it works.
+        _turn_capabilities = await asyncio.to_thread(
+            requested_capabilities,
+            message, list(_turn_history),
             active_document=bool(active_doc), workspace=bool(workspace),
             image_attachment=any(str(a.get('mime') or '').startswith('image/') for a in (ctx.preprocessed.attachment_meta or [])),
         ) if _use_turn_contract else frozenset()
@@ -3771,9 +3774,10 @@ def setup_chat_routes(
         except Exception:
             _spec_surface = False
         try:
-            _request_authority = request_authority_for_http(
+            _request_authority = await asyncio.to_thread(
+                request_authority_for_http,
                 request, message, owner=_user, session_id=session, workspace=workspace,
-                history=_turn_history, policy=tool_policy,
+                history=list(_turn_history), policy=tool_policy,
                 client_runtime_context=client_runtime_context,
                 active_document=bool(active_doc),
                 image_attachment=any(str(a.get('mime') or '').startswith('image/')
