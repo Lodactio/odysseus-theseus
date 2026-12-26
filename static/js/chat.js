@@ -11,7 +11,7 @@ import uiModule from './ui.js?v=20260916largetoolscroll1';
 import sessionModule from './sessions.js';
 import chatRenderer, { renderToolIcon, noteEditCommandHtml } from './chatRenderer.js?v=20260914metricssummary1';
 import chatStream from './chatStream.js?v=20261026devsync1';
-import { nothingTyped, pasteRecorder, rememberPasted, segmentsOf } from './pasteRanges.js';
+import { joinMessages, nothingTyped, pasteRecorder, rememberPasted } from './pasteRanges.js';
 import { addAITTSButton } from './tts-ai.js';
 import markdownModule from './markdown.js';
 import spinnerModule from './spinner.js';
@@ -1837,7 +1837,9 @@ import { invalidateSettings } from './appConfig.js';
         id: String(raw?.id || `q${++_queuedRequestSeq}`),
         message,
         createdAt: Number(raw?.createdAt || Date.now()),
-        pasted: Array.isArray(raw?.pasted) ? raw.pasted : [],
+        // An older queue held the pasted words, not offsets: count it all as pasted.
+        pasted: !Array.isArray(raw?.pasted) ? []
+          : raw.pasted.every(Array.isArray) ? raw.pasted : [[0, message.length]],
         sessionId: sid,
         el: null,
       };
@@ -2013,8 +2015,8 @@ import { invalidateSettings } from './appConfig.js';
       _queuedBubbleHost = null;
     }
     _persistQueuedRequests();
-    const message = items.map(item => String(item.message || '').trim()).filter(Boolean).join('\n\n');
-    rememberPasted(message, items.flatMap(item => item.pasted || []));
+    const { message, pasted } = joinMessages(items);
+    rememberPasted(message, pasted);
     return {
       id: items.map(item => item.id).join(','),
       message,
@@ -2091,7 +2093,7 @@ import { invalidateSettings } from './appConfig.js';
       try { uiModule.showError && uiModule.showError('Finish the current response before queueing messages with attachments.'); } catch (_) {}
       return true;
     }
-    if (_queueAgentRequest(queuedText, pasteRecorder(queuedInput)?.segments() || [])) {
+    if (_queueAgentRequest(queuedText, pasteRecorder(queuedInput)?.rangesFor(queuedText) || [])) {
       queuedInput.value = '';
       queuedInput.dispatchEvent(new Event('input', { bubbles: true }));
       if (uiModule.autoResize) uiModule.autoResize(queuedInput);
@@ -2322,7 +2324,7 @@ import { invalidateSettings } from './appConfig.js';
     const msg = approvalForSend ? '' : el('message').value;
     // Read before the composer is cleared: which parts of the message were pasted.
     const pastedRanges = approvalForSend ? [] : (pasteRecorder(el('message'))?.rangesFor(msg) || []);
-    rememberPasted(msg, segmentsOf(msg, pastedRanges));
+    rememberPasted(msg, pastedRanges);
     // Allow empty text when a regen carries over the original message's
     // attachment ids — a photo-only message still has something to send.
     if (!msg.trim() && !approvalForSend && !fileHandlerModule.getPendingCount() && !(_pendingRegenAttachments && _pendingRegenAttachments.length)) { _releaseSendFlag(); return; }
@@ -7335,7 +7337,7 @@ import { invalidateSettings } from './appConfig.js';
     const editor = document.createElement('textarea');
     editor.className = 'edit-textarea';
     editor.value = currentText;
-    pasteRecorder(editor).restore(JSON.parse(userMsgElement.dataset.pasted || '[]'));
+    pasteRecorder(editor).restore(userMsgElement.dataset.raw, JSON.parse(userMsgElement.dataset.pasted || '[]'));
     editor.rows = Math.max(2, currentText.split('\n').length);
 
     const btnRow = document.createElement('div');
@@ -7369,7 +7371,7 @@ import { invalidateSettings } from './appConfig.js';
       e.stopPropagation();
       const newText = editor.value.trim();
       if (!newText) return;
-      rememberPasted(newText, pasteRecorder(editor).segments());
+      rememberPasted(newText, pasteRecorder(editor).rangesFor(newText));
       const editAttachmentIds = _userMessageAttachmentIds(userMsgElement);
 
       const sessionId = sessionModule.getCurrentSessionId();
