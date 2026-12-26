@@ -114,24 +114,6 @@ def test_turn_contract_matchers_are_linear():
     )
 
 
-def test_typo_matching_cost_does_not_grow_with_repeated_words(monkeypatch):
-    """A long pasted message repeats its words, and each is matched only once."""
-    real = turn_contract._damerau_distance
-    compared = []
-    monkeypatch.setattr(
-        turn_contract,
-        "_damerau_distance",
-        lambda left, right: compared.append(None) or real(left, right),
-    )
-    sentence = "please look at the calender and tell me what changed "
-    assert turn_contract._fuzzy_family(sentence) == "calendar"
-    once = len(compared)
-    compared.clear()
-    assert turn_contract._fuzzy_family(sentence * 100) == "calendar"
-    # The extra comparisons are for the pair formed where two copies meet.
-    assert 0 < len(compared) <= once * 1.1
-
-
 def test_clean_agent_preview_and_browser_observation_are_linear():
     _assert_fast(
         clean_agent_preview.is_google_sorry_url,

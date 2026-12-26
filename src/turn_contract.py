@@ -725,24 +725,17 @@ def _fuzzy_family(text: str) -> str | None:
     candidates = [(token, False) for token in tokens]
     candidates.extend((tokens[i] + tokens[i + 1], True) for i in range(len(tokens) - 1))
     hits: list[tuple[int, str]] = []
-    # Ordinary prose repeats its words, and a repeat cannot change the answer.
-    for token, joined in dict.fromkeys(candidates):
+    for token, joined in candidates:
         if len(token) < 4:
             continue
         for family, terms in _FUZZY_FAMILY_TERMS.items():
             for term in terms:
                 if term == "search" and not joined and token.endswith("search"):
                     continue
-                limit = 1 if max(len(token), len(term)) <= 6 else 2
-                # A joined pair only counts when exact, and the distance is
-                # never less than the difference in length. Both checks skip
-                # the slow edit metric for words that cannot match.
-                if joined:
-                    if token != term:
-                        continue
-                elif abs(len(token) - len(term)) > limit:
-                    continue
                 distance = _damerau_distance(token, term)
+                limit = 1 if max(len(token), len(term)) <= 6 else 2
+                if joined and distance != 0:
+                    continue
                 if (distance == 0 and joined) or 0 < distance <= limit:
                     hits.append((distance, family))
     if not hits:
@@ -793,8 +786,7 @@ def _has_action_signal(text: str) -> bool:
     # Require the first token to have one unique action-verb interpretation.
     matches = {
         verb for verb in _ACTION_VERBS
-        if abs(len(tokens[0]) - len(verb)) <= 1
-        and _damerau_distance(tokens[0], verb) == 1
+        if _damerau_distance(tokens[0], verb) == 1
     }
     return len(matches) == 1
 
