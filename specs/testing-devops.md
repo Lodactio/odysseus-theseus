@@ -93,7 +93,7 @@ docker compose logs --tail=120 odysseus
 
 Compose variants forward `ODYSSEUS_TTS_CACHE_MAX_BYTES`, defaulting in the service to 500 MiB, and run the mounted `scripts/migrate_searxng_settings.py` helper so retained SearXNG YAML gains default inheritance without replacement. The helper preserves file metadata and formatting where possible and writes atomically; migration failure is non-fatal to the wrapper command. MCP OAuth callback setup follows `OAUTH_REDIRECT_BASE_URL`, `APP_PUBLIC_URL`, or the launcher/bind `APP_PORT`, so externally remapped deployments should set a public base explicitly.
 
-`Dockerfile` builds a Python 3.14.10 slim image with Node/npm, tmux, OpenSSH client, git/cmake, SHA-256-verified Docker CLI `29.10.2`, `gosu`, `libmagic1`, the image-only `python-magic` wrapper, a pre-created `odysseus` (`1000:1000`) account for direct `--user 1000:1000` opt-in, and an IPv4/IPv6 proxy-bypassing `HEALTHCHECK` targeting `/api/health`.
+`Dockerfile` builds a Python 3.14.10 slim image with Node/npm, tmux, OpenSSH client, git/cmake, SHA-256-verified Docker CLI `29.10.2`, `tini` as process 1 to collect orphaned processes, `gosu`, `libmagic1`, the image-only `python-magic` wrapper, a pre-created `odysseus` (`1000:1000`) account for direct `--user 1000:1000` opt-in, and an IPv4/IPv6 proxy-bypassing `HEALTHCHECK` targeting `/api/health`.
 
 `docker/entrypoint.sh` validates positive `PUID`/`PGID`, maps the service account without a home traversal, and uses `docker/repair_ownership.py` to align only fixed directory roots. The helper uses descriptor mount IDs and never walks persistent contents. The service runs setup and the server under the non-root identity. Setup failure stops startup. See the [container startup guide](../docs/container-startup.md) for ownership, migration, credentials and recovery. The explicit host Docker socket overlay grants access to the host daemon.
 
@@ -152,7 +152,7 @@ When route/API behavior changes, check whether a matching CLI script depends on 
 
 `.github/` owns issue/PR templates, a copyable PR review template, description-check workflows, security/governance workflows, Docker publishing, and CI. Current CI runs on pushes to `main` and `dev` plus pull requests, compiles Python, checks committed frontend outputs, validates frontend architecture/syntax, emits report-only focused-test guidance, and partitions pytest across six file-based shards through `tests/_shards.py`. Pytest setup requires functional bubblewrap PID/mount containment, FFmpeg and Chromium. Its prose-only bypass excludes `website/` and `assets/branding/`. Those published-file contracts remain tested.
 
-`CONTRIBUTING.md` owns the branch model: PRs target `dev`; `main` is the curated user-running branch fast-forwarded from stable `dev` commits. Contributors who accidentally target `main` should retarget the PR base without rebasing.
+`CONTRIBUTING.md` owns the branch model: PRs target `dev`, or the branch of an authorized campaign; `main` is the curated user-running branch fast-forwarded from stable `dev` commits. Contributors who accidentally target `main` should retarget the PR base without rebasing.
 
 PR description checks:
 

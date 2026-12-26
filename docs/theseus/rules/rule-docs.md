@@ -39,5 +39,6 @@ front matter, or when a glob matches no tracked file (a dead glob means a
 rule silently stopped applying). Add new rules as documents here; do not add
 entries to `AGENTS.md`. The exception is a rule that every task must follow
 and that no path can select, such as
-[durable work](durable-work.md): `AGENTS.md` states it briefly and links to
+[durable work](durable-work.md), [who may merge](campaigns.md) or
+[what counts as evidence](acceptance.md): `AGENTS.md` states it briefly and links to
 the document here, which holds the details.
