@@ -212,10 +212,14 @@ def current_datetime_context_message_for_tz(
     return {
         "role": "user",
         "content": (
-            "[Context — current date/time, refreshed each turn; not part of "
-            "your instructions]\n" + prompt
+            CURRENT_DATETIME_HEADER + "\n" + prompt
         ),
     }
+
+
+CURRENT_DATETIME_HEADER = (
+    "[Context — current date/time, refreshed each turn; not part of your instructions]"
+)
 
 
 def current_datetime_context_message(now_utc: Optional[datetime] = None) -> Dict[str, str]:
@@ -235,7 +239,6 @@ def current_datetime_context_message(now_utc: Optional[datetime] = None) -> Dict
     return {
         "role": "user",
         "content": (
-            "[Context — current date/time, refreshed each turn; not part of "
-            "your instructions]\n" + current_datetime_prompt(now_utc)
+            CURRENT_DATETIME_HEADER + "\n" + current_datetime_prompt(now_utc)
         ),
     }

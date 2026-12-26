@@ -4770,6 +4770,7 @@ async def _stream_candidate_with_context_recovery(
                     # inline pixels (tool text/provenance remains) and trim
                     # text more deeply; never loop this path indefinitely.
                     from src.context_compactor import (
+                        InstructionsDoNotFit,
                         prune_multimodal_images,
                         trim_for_context,
                     )
@@ -4786,25 +4787,30 @@ async def _stream_candidate_with_context_recovery(
                         - tool_tokens
                         - estimate_multimodal_image_tokens(candidate_messages),
                     )
-                    candidate_messages = trim_for_context(
-                        candidate_messages,
-                        max(1, int(message_context * _TRANSPORT_RECOVERY_CONTEXT_FRACTION)),
-                        reserve_tokens=(
-                            int(candidate_kwargs.get("max_tokens") or 1)
-                            + context_safety_margin(recovery_context_limit)
-                        ),
-                    )
-                    if context_run is not None:
-                        context_run.stage("trim_after_refusal", refused_messages, candidate_messages,
-                                          why=LeftOutWhy.SPACE)
-                    logger.warning(
-                        "[context-recovery] retrying model=%s after post-overflow transport "
-                        "error with no inline images attempt=%s",
-                        model,
-                        context_recovery_attempts,
-                    )
-                    retry = True
-                    break
+                    try:
+                        candidate_messages = trim_for_context(
+                            candidate_messages,
+                            max(1, int(message_context * _TRANSPORT_RECOVERY_CONTEXT_FRACTION)),
+                            reserve_tokens=(
+                                int(candidate_kwargs.get("max_tokens") or 1)
+                                + context_safety_margin(recovery_context_limit)
+                            ),
+                            hard_limit=message_context,
+                        )
+                    except InstructionsDoNotFit:
+                        # No shorter request is safe to send: report the error.
+                        logger.warning("[context-recovery] instructions cannot fit after a transport error")
+                    else:
+                        if context_run is not None:
+                            context_run.stage("trim_after_refusal", refused_messages, candidate_messages,
+                                              why=LeftOutWhy.SPACE)
+                        logger.warning(
+                            "[context-recovery] retrying after post-overflow transport "
+                            "error with no inline images attempt=%s",
+                            context_recovery_attempts,
+                        )
+                        retry = True
+                        break
 
                 if (
                     chunk.startswith("event: error")
@@ -4844,8 +4850,10 @@ async def _stream_candidate_with_context_recovery(
                         context_recovery_attempts += 1
                         recovery_context_limit = plan.context_limit
                         candidate_kwargs["max_tokens"] = plan.max_tokens
+                        cannot_fit = False
                         if plan.context_limit:
                             from src.context_compactor import (
+                                InstructionsDoNotFit,
                                 prune_multimodal_images,
                                 trim_for_context,
                             )
@@ -4874,30 +4882,36 @@ async def _stream_candidate_with_context_recovery(
                             )
                             if context_recovery_attempts > 1:
                                 message_context = max(1, int(message_context * _SECOND_OVERFLOW_CONTEXT_FRACTION))
-                            candidate_messages = trim_for_context(
-                                candidate_messages,
-                                message_context,
-                                reserve_tokens=(
-                                    plan.max_tokens
-                                    + context_safety_margin(plan.context_limit)
-                                ),
+                            try:
+                                candidate_messages = trim_for_context(
+                                    candidate_messages,
+                                    message_context,
+                                    reserve_tokens=(
+                                        plan.max_tokens
+                                        + context_safety_margin(plan.context_limit)
+                                    ),
+                                    hard_limit=plan.context_limit - tool_tokens,
+                                )
+                            except InstructionsDoNotFit:
+                                # No shorter request is safe to send.
+                                cannot_fit = True
+                                logger.warning("[context-recovery] instructions cannot fit")
+                        if not cannot_fit:
+                            if context_run is not None:
+                                context_run.too_big()
+                                context_run.stage("trim_after_refusal", refused_messages, candidate_messages,
+                                                  why=LeftOutWhy.SPACE)
+                            logger.warning(
+                                "[context-recovery] retrying max_tokens=%s -> %s "
+                                "context=%s observed_input=%s attempt=%s",
+                                failed_max,
+                                plan.max_tokens,
+                                plan.context_limit,
+                                plan.observed_input_tokens,
+                                context_recovery_attempts,
                             )
-                        if context_run is not None:
-                            context_run.too_big()
-                            context_run.stage("trim_after_refusal", refused_messages, candidate_messages,
-                                              why=LeftOutWhy.SPACE)
-                        logger.warning(
-                            "[context-recovery] retrying model=%s max_tokens=%s -> %s "
-                            "context=%s observed_input=%s attempt=%s",
-                            model,
-                            failed_max,
-                            plan.max_tokens,
-                            plan.context_limit,
-                            plan.observed_input_tokens,
-                            context_recovery_attempts,
-                        )
-                        retry = True
-                        break
+                            retry = True
+                            break
 
                 if (
                     chunk.startswith("event: error")
@@ -4968,10 +4982,13 @@ async def _stream_candidate_with_context_recovery(
 
 def _request_factory_error_chunk(error: Exception, status: Optional[int]) -> str:
     """Convert route-request preparation failures into a safe SSE error."""
+    from src.context_compactor import InstructionsDoNotFit
 
     wire_status = status if status is not None else 500
     payload = {
-        "error": f"Model request preparation failed (HTTP {wire_status})",
+        # Our own words, and the only preparation error a person can act on.
+        "error": error.detail if isinstance(error, InstructionsDoNotFit)
+        else f"Model request preparation failed (HTTP {wire_status})",
         "status": wire_status,
     }
     override = getattr(error, "fallback_eligible", None)

@@ -5780,7 +5780,13 @@ async def preview_model_response(client, endpoint_url, headers, request, recover
             untrimmed = request['messages']
             request['messages'] = trim_for_context(
                 untrimmed, max(1, int(message_context * recovery.get('scale', 1))),
-                reserve_tokens=request['max_tokens'] + context_safety_margin(limit))
+                reserve_tokens=request['max_tokens'] + context_safety_margin(limit),
+                hard_limit=message_context)
+            # Instructions are never cut to make room, so a refused request can
+            # come out unchanged. Then only a shorter answer makes it fit.
+            retry_max_tokens = recovery.pop('retry_max_tokens', None)
+            if retry_max_tokens and request['messages'] == untrimmed:
+                request['max_tokens'] = min(request['max_tokens'], retry_max_tokens)
             if context_run is not None:
                 context_run.stage('trim', untrimmed, request['messages'], why=LeftOutWhy.SPACE)
         # Server-only provenance guides trimming, not the model's wire schema.
@@ -5819,6 +5825,8 @@ async def preview_model_response(client, endpoint_url, headers, request, recover
                         # rejections without a window need the reduced allowance.
                         if not plan.context_limit:
                             request['max_tokens'] = plan.max_tokens
+                        else:
+                            recovery['retry_max_tokens'] = plan.max_tokens
                         continue
                 response.raise_for_status()
                 response_started = True

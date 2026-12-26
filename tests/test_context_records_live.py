@@ -102,7 +102,10 @@ def test_a_long_chat_records_what_was_trimmed_and_summarized(mode, client, serve
         # the turn that wrote it can list them.
         known = questions if "summarized" not in set().union(*reasons) else questions[-1:]
         reasons.append(_assert_matches(record, server, known))
-    assert reasons[0] == set() and {"space", "summarized"} <= set().union(*reasons)
+    # The agent's first turn already overfills this window: its skills list is
+    # left out so that its instructions stay whole.
+    assert reasons[0] == ({"space"} if mode == "agent" else set())
+    assert {"space", "summarized"} <= set().union(*reasons)
 
 
 def test_a_deleted_chat_takes_its_records_along(client):
