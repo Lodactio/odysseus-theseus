@@ -4752,15 +4752,14 @@ async def _stream_candidate_with_context_recovery(
                         )
                     except InstructionsDoNotFit:
                         # No shorter request is safe to send: report the error.
-                        logger.warning("[context-recovery] instructions cannot fit model=%s", model)
+                        logger.warning("[context-recovery] instructions cannot fit after a transport error")
                     else:
                         if context_run is not None:
                             context_run.stage("trim_after_refusal", refused_messages, candidate_messages,
                                               why=LeftOutWhy.SPACE)
                         logger.warning(
-                            "[context-recovery] retrying model=%s after post-overflow transport "
+                            "[context-recovery] retrying after post-overflow transport "
                             "error with no inline images attempt=%s",
-                            model,
                             context_recovery_attempts,
                         )
                         retry = True
@@ -4849,17 +4848,15 @@ async def _stream_candidate_with_context_recovery(
                             except InstructionsDoNotFit:
                                 # No shorter request is safe to send.
                                 cannot_fit = True
-                                logger.warning(
-                                    "[context-recovery] instructions cannot fit model=%s", model)
+                                logger.warning("[context-recovery] instructions cannot fit")
                         if not cannot_fit:
                             if context_run is not None:
                                 context_run.too_big()
                                 context_run.stage("trim_after_refusal", refused_messages, candidate_messages,
                                                   why=LeftOutWhy.SPACE)
                             logger.warning(
-                                "[context-recovery] retrying model=%s max_tokens=%s -> %s "
+                                "[context-recovery] retrying max_tokens=%s -> %s "
                                 "context=%s observed_input=%s attempt=%s",
-                                model,
                                 failed_max,
                                 plan.max_tokens,
                                 plan.context_limit,
