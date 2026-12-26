@@ -4890,6 +4890,12 @@ def setup_chat_routes(
                     if _turn_contract is not None:
                         _forced_tools = set(_turn_contract.offered)
 
+                    if exact_tool_approval is None:
+                        # Shown to the person. The model is not told.
+                        from src.tool_permissions import named_but_undecided
+                        for _waiting in await asyncio.to_thread(named_but_undecided, _user or "", message):
+                            yield f"data: {json.dumps({'type': 'tools_undecided', **_waiting})}\n\n"
+
                     async for chunk in _stream_agent_with_execution_bridge(
                         _external_execution_bridge(client_runtime_context),
                         sess.endpoint_url,

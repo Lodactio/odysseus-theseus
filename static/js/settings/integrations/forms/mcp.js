@@ -1,6 +1,23 @@
 // MCP server integration form. Extracted from the unified integrations host.
 
 import { byId as el } from '../../dom.js';
+import uiModule from '../../../ui.js?v=20260916largetoolscroll1';
+import { createHeldActionCards, loadHeldActions } from '../../../features/heldActions/index.js';
+import { mountToolPermissions } from '../../../features/toolPermissions/index.js';
+
+/** The calls that were stopped or wait for approval, as cards by tool. */
+async function waitingCallsByTool(reload) {
+  const items = await loadHeldActions();
+  const cards = createHeldActionCards(items, {
+    formatTime: (utc) => new Date(utc).toLocaleString(),
+    confirm: uiModule.styledConfirm,
+    notify: uiModule.showToast,
+    reload,
+  });
+  const byTool = new Map();
+  items.forEach((item, index) => byTool.set(item.tool, [...(byTool.get(item.tool) || []), cards[index]]));
+  return byTool;
+}
 
 // ── MCP form — full management view ──
 export async function showMcpForm({ formEl, renderList, closeForm }, editId) {
@@ -76,14 +93,14 @@ export async function showMcpForm({ formEl, renderList, closeForm }, editId) {
       if (!srv) { formEl.innerHTML = '<div class="admin-card" style="margin-top:8px">Server not found</div>'; return; }
       const esc = s => String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;');
       const statusColor = srv.needs_oauth ? '#e5a33a' : srv.status === 'connected' ? 'var(--green,#50fa7b)' : srv.status === 'error' ? 'var(--red)' : 'var(--fg)';
-      const toolInfo = srv.status === 'connected' ? `${srv.enabled_tool_count}/${srv.tool_count} tools` : '';
-      const statusText = srv.needs_oauth ? 'Needs authorization' : srv.status === 'connected' ? `Connected (${toolInfo})` : srv.status === 'error' ? `Error: ${esc(srv.error || 'unknown')}` : 'Disconnected';
+      const statusOf = (count, undecided) => `Connected (${count} tools${undecided ? `, ${undecided} not decided yet` : ''})`;
+      const statusText = srv.needs_oauth ? 'Needs authorization' : srv.status === 'connected' ? statusOf(srv.tool_count, srv.undecided_tool_count) : srv.status === 'error' ? `Error: ${esc(srv.error || 'unknown')}` : 'Disconnected';
       formEl.innerHTML = `
           <div class="admin-card" style="margin-top:8px">
             <h2 style="font-size:13px">${esc(srv.name)}</h2>
             <div style="display:flex;align-items:center;gap:6px;margin-bottom:8px">
               <span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:${statusColor}"></span>
-              <span style="font-size:11px;opacity:0.7">${statusText}</span>
+              <span id="uf-mcp-status" style="font-size:11px;opacity:0.7">${statusText}</span>
             </div>
             <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:8px;justify-content:flex-end;">
               <span id="uf-mcp-msg" role="status" aria-live="polite" style="font-size:11px;flex:1;margin-right:8px"></span>
@@ -116,27 +133,18 @@ export async function showMcpForm({ formEl, renderList, closeForm }, editId) {
         if (typeof closeForm === 'function') closeForm();
         else { formEl.style.display = 'none'; formEl.replaceChildren(); }
       });
-      // Load tools list
-      if (srv.status === 'connected' && srv.tool_count > 0) {
-        const panel = el('uf-mcp-tools-panel');
-        try {
-          const tr = await fetch(`/api/mcp/servers/${srv.id}/tools`, { credentials: 'same-origin' });
-          const tools = await tr.json();
-          if (tools.length) {
-            const disabled = new Set(tools.filter(t => t.is_disabled).map(t => t.name));
-            panel.innerHTML = `<div class="mcp-tools-header"><span>Tools</span><span style="display:flex;gap:8px;align-items:center"><span class="mcp-tools-count">${tools.length - disabled.size}/${tools.length} enabled</span><a href="#" id="uf-mcp-all">All</a> <a href="#" id="uf-mcp-none">None</a></span></div><div class="mcp-tools-list">${tools.map(t => `<label title="${esc(t.description)}"><input type="checkbox" data-mcp-tool-name="${esc(t.name)}" ${!t.is_disabled ? 'checked' : ''}><span><strong>${esc(t.name)}</strong> <span style="opacity:0.5">— ${esc((t.description||'').slice(0,80))}</span></span></label>`).join('')}</div>`;
-            const saveFn = async () => {
-              const dis = [];
-              panel.querySelectorAll('input[type=checkbox]').forEach(cb => { if (!cb.checked) dis.push(cb.dataset.mcpToolName); });
-              await fetch(`/api/mcp/servers/${srv.id}/tools`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, credentials: 'same-origin', body: JSON.stringify({ disabled: dis }) });
-              const cnt = panel.querySelector('.mcp-tools-count');
-              if (cnt) cnt.textContent = `${tools.length - dis.length}/${tools.length} enabled`;
-            };
-            panel.querySelectorAll('input[type=checkbox]').forEach(cb => cb.addEventListener('change', saveFn));
-            el('uf-mcp-all')?.addEventListener('click', (e) => { e.preventDefault(); panel.querySelectorAll('input[type=checkbox]').forEach(cb => cb.checked = true); saveFn(); });
-            el('uf-mcp-none')?.addEventListener('click', (e) => { e.preventDefault(); panel.querySelectorAll('input[type=checkbox]').forEach(cb => cb.checked = false); saveFn(); });
-          }
-        } catch (_) { panel.innerHTML = '<span style="opacity:0.5;font-size:11px">Failed to load tools</span>'; }
+      if (srv.is_enabled) {
+        await mountToolPermissions(el('uf-mcp-tools-panel'), {
+          serverId: srv.id,
+          serverName: srv.name,
+          waitingCalls: (reload) => waitingCallsByTool(reload),
+          confirm: uiModule.styledConfirm,
+          notify: uiModule.showToast,
+          changed: (tools) => {
+            el('uf-mcp-status').textContent = statusOf(tools.filter((tool) => tool.available).length, tools.filter((tool) => tool.available && tool.state === 'undecided').length);
+            return renderList();
+          },
+        });
       }
     } catch (_) { formEl.innerHTML = '<div class="admin-card" style="margin-top:8px">Failed to load server</div>'; }
   } else {

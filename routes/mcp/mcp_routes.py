@@ -146,6 +146,9 @@ def setup_mcp_routes(mcp_manager: McpManager):
         db = SessionLocal()
         try:
             servers = db.query(McpServer).all()
+            from src.auth_helpers import effective_user
+            from src.tool_permissions import undecided
+            waiting = undecided(effective_user(request) or "", mcp_manager)
             result = []
             for srv in servers:
                 status = mcp_manager.get_server_status(srv.id)
@@ -168,6 +171,7 @@ def setup_mcp_routes(mcp_manager: McpManager):
                     "tool_count": total_tools,
                     "disabled_tool_count": len(disabled_list),
                     "enabled_tool_count": max(0, total_tools - len(disabled_list)),
+                    "undecided_tool_count": len(waiting.get(srv.id, ())),
                     "error": status.get("error"),
                     "auth_url": status.get("auth_url"),
                     "has_oauth": oauth_cfg is not None,

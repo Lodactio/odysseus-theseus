@@ -125,3 +125,12 @@ def test_running_it_again_or_discarding_it_is_asked_about(tasks):
     tasks.get_by_role("button", name="Remove", exact=True).last.click()
     toast(tasks, "is discarded")
     assert tasks.changes == [("DELETE", "a1")]
+
+
+def test_a_call_to_a_tool_that_is_not_allowed_leads_to_the_decision(tasks):
+    tasks.items = [held(denied="Nobody has decided about this tool yet.")]
+    open_card(tasks)
+    assert "Nobody has decided" in tasks.inner_text(FIRST) and tasks.locator("text=Approve and run").count() == 0
+    tasks.evaluate("window.settingsModule = { open: (tab) => { window.opened = tab; } }")
+    tasks.click(f"{FIRST} >> text=Decide about this tool")
+    assert tasks.evaluate("window.opened") == "integrations"

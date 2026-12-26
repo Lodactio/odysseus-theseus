@@ -404,7 +404,7 @@ class OperationPermission(TimestampMixin, Base):
     owner = Column(String, nullable=False, index=True)  # who decided; "" when sign-in is off
     operation = Column(String, nullable=False)          # "external_tool"
     target = Column(String, nullable=False)             # mcp__<server>__<tool>
-    answer = Column(String, nullable=False)             # a src.tool_permissions.Answer value, never "denied"
+    answer = Column(String, nullable=False)             # a src.tool_permissions.Answer value
     effect = Column(String, nullable=False, default="")  # a src.tool_permissions.Effect value, or not said
     setup_mark = Column(String, nullable=False)         # changes with the server's setup and sign-in
     tool_mark = Column(String, nullable=False)          # changes with what the server says about the tool
@@ -413,6 +413,18 @@ class OperationPermission(TimestampMixin, Base):
     until = Column(DateTime, nullable=True)             # UTC
 
     __table_args__ = (UniqueConstraint("owner", "operation", "target", name="uq_operation_permissions"),)
+
+
+class ExternalToolCall(TimestampMixin, Base):
+    """That a tool of an external server was called for a person, or refused,
+    without its inputs or answer. Written only by src/tool_permissions.py,
+    which keeps the latest ones of each tool."""
+    __tablename__ = "external_tool_calls"
+    id = Column(String, primary_key=True)
+    owner = Column(String, nullable=False, index=True)  # "" when sign-in is off
+    tool = Column(String, nullable=False, index=True)   # mcp__<server>__<tool>
+    place = Column(String, nullable=False)              # where it came from: chats, check_ins, tasks or you
+    outcome = Column(String, nullable=False)            # done, failed, refused or unknown
 
 
 class ExecutionTask(TimestampMixin, Base):

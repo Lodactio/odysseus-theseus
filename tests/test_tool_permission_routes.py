@@ -1,0 +1,248 @@
+"""The routes where a person decides what agents may do with external tools."""
+import asyncio
+import json
+
+import pytest
+from fastapi import FastAPI, Request
+from fastapi.testclient import TestClient
+
+import core.database as cdb
+from core.middleware import INTERNAL_TOOL_HEADER, INTERNAL_TOOL_TOKEN
+from routes.tool_permission_routes import setup_tool_permission_routes
+from src import tool_permissions
+from src.execution.caller import Caller, CallerKind
+from src.tool_permissions import CHATS, Answer, ExternalCall, decide
+from tests.helpers.tool_permissions import decide_about
+from tests.test_tool_permissions import ADD, DROP, LIST, send, world  # noqa: F401
+
+
+@pytest.fixture
+def client(world, monkeypatch):  # noqa: F811
+    monkeypatch.setenv("AUTH_ENABLED", "true")
+    app = FastAPI()
+
+    @app.middleware("http")
+    async def sign_in(request: Request, call_next):
+        request.state.current_user = request.headers.get("x-test-user", "alice") or None
+        request.state.api_token = request.headers.get("x-test-token") == "1"
+        return await call_next(request)
+
+    app.include_router(setup_tool_permission_routes())
+    return TestClient(app)
+
+
+def tools(client):
+    return {entry["name"]: entry for entry in client.get("/api/tool-permissions/ext").json()["tools"]}
+
+
+def choose(client, tool, answer=None, **values):
+    seen = tools(client)[tool.split("__")[2]].get("seen", "")
+    return client.put("/api/tool-permissions", json={"tool": tool, "seen": seen, "answer": answer, **values})
+
+
+def now(tool=LIST, arguments=None):
+    return decide("alice", tool, arguments or {}, place=CHATS).answer
+
+
+ROUTES = [("get", "/api/tool-permissions/ext", None),
+          ("put", "/api/tool-permissions", {"tool": LIST, "answer": "denied"}),
+          ("put", "/api/tool-permissions/many", {"answer": "denied", "tools": [{"tool": LIST}]}),
+          ("post", "/api/tool-permissions/run", {"tool": LIST, "seen": "x"})]
+
+
+@pytest.mark.parametrize("method, path, body", ROUTES)
+@pytest.mark.parametrize("headers, status", [
+    ({"x-test-token": "1"}, 403), ({INTERNAL_TOOL_HEADER: INTERNAL_TOOL_TOKEN}, 403), ({"x-test-user": ""}, 401),
+    ({"x-test-user": "internal-tool"}, 403)])
+def test_only_a_person_who_signed_in_gets_in(client, world, method, path, body, headers, status):  # noqa: F811
+    decide_about(LIST, user="alice")
+    assert client.request(method, path, json=body, headers=headers).status_code == status
+    assert now() is Answer.ALLOWED and world.session.calls == []
+
+
+@pytest.mark.parametrize("method, path, body", ROUTES)
+def test_someone_who_is_no_administrator_changes_nothing(client, world, method, path, body):  # noqa: F811
+    response = client.request(method, path, json=body, headers={"x-test-user": "carol"})
+    assert response.status_code == 403 or response.json()["problems"]
+    with world.factory() as db:
+        assert db.query(cdb.OperationPermission).count() == 0
+
+
+@pytest.mark.parametrize("kind", [CallerKind.AGENT, CallerKind.TASK])
+def test_an_agent_and_a_task_cannot_run_a_tool_as_a_person(world, kind):  # noqa: F811
+    seen = tool_permissions.mark_of(LIST)
+    with pytest.raises(tool_permissions.ExecutionError):
+        asyncio.run(tool_permissions.run_once(Caller("alice", kind), LIST, seen, {}))
+    with pytest.raises(tool_permissions.ExecutionError):
+        tool_permissions.deny(Caller("alice", kind), LIST)
+    assert world.session.calls == []
+
+
+def test_a_person_sees_what_is_not_decided_yet(client):
+    entry = tools(client)["drop_table"]
+    assert (entry["state"], entry["least_effect"], entry["calls"]) == ("undecided", "high_impact", [])
+    assert entry["description"] == "drop_table."
+
+
+def test_each_answer_can_be_given_and_taken_back(client):
+    assert choose(client, LIST, "allowed", effect="read", places=["chats"], limits={"table": ["a"]}).status_code == 200
+    assert now(arguments={"table": "a"}) is Answer.ALLOWED and now(arguments={"table": "b"}) is Answer.ASK
+    entry = tools(client)["list_rows"]
+    assert (entry["state"], entry["limits"], entry["effect"]) == ("allowed", {"table": ["a"]}, "read")
+    assert choose(client, LIST, "ask").status_code == 200 and now() is Answer.ASK
+    assert choose(client, LIST, "denied").status_code == 200 and now() is Answer.DENIED
+    assert tools(client)["list_rows"]["state"] == "denied"
+    assert choose(client, LIST).status_code == 200 and tools(client)["list_rows"]["state"] == "undecided"
+
+
+@pytest.mark.parametrize("values", [
+    {}, {"effect": "read"}, {"effect": "high_impact", "places": ["chats"]}, {"effect": "read", "places": ["anywhere"]}])
+def test_an_incomplete_permission_is_not_given(client, values):
+    assert choose(client, LIST, "allowed", **values).status_code == 400
+    assert now() is Answer.DENIED
+
+
+def test_a_high_impact_tool_cannot_be_allowed(client):
+    assert choose(client, DROP, "allowed", effect="read", places=["chats"]).status_code == 400
+    assert choose(client, DROP, "ask").status_code == 200
+
+
+def test_a_decision_about_a_tool_that_changed_meanwhile_is_refused(client, world):  # noqa: F811
+    seen = tools(client)["list_rows"]["seen"]
+    world.rows[0]["description"] = "Now does more."
+    response = client.put("/api/tool-permissions", json={"tool": LIST, "seen": seen, "answer": "ask"})
+    assert response.status_code == 400 and "changed since you opened it" in response.json()["detail"]
+
+
+def test_denying_outlasts_a_change_of_the_tool(client, world):  # noqa: F811
+    choose(client, LIST, "denied")
+    world.rows[0]["description"] = "Now does more."
+    world.edit(args='["-w"]')
+    world.connect(args=("-w",))
+    assert tools(client)["list_rows"]["state"] == "denied"
+
+
+def test_many_tools_can_be_denied_or_asked_about_but_not_allowed(client):
+    seen = [{"tool": entry["tool"], "seen": entry["seen"]} for entry in tools(client).values()]
+    many = lambda answer, items: client.put(  # noqa: E731
+        "/api/tool-permissions/many", json={"answer": answer, "tools": items})
+    assert many("allowed", seen).status_code == 422
+    assert many("ask", seen).json() == {"success": True, "problems": []} and now(DROP) is Answer.ASK
+    mixed = many("ask", [seen[0], {"tool": ADD, "seen": "old"}]).json()
+    assert [problem["tool"] for problem in mixed["problems"]] == [ADD]
+
+
+def test_a_tool_that_was_switched_off_before_is_shown_as_denied_and_can_be_decided_about(client, world):  # noqa: F811
+    world.edit(disabled_tools=json.dumps(["list_rows", "add_row"]))
+    assert tools(client)["list_rows"]["state"] == "denied"
+    choose(client, LIST, "allowed", effect="read", places=["chats"])
+    assert now() is Answer.ALLOWED and tools(client)["add_row"]["state"] == "denied"
+    with world.factory() as db:
+        assert json.loads(db.get(cdb.McpServer, "ext").disabled_tools) == ["add_row"]
+
+
+def run(client, tool=LIST, seen=None, **arguments):
+    return client.post("/api/tool-permissions/run", json={
+        "tool": tool, "seen": seen or tools(client)[tool.split("__")[2]]["seen"], "arguments": arguments})
+
+
+def test_running_a_tool_once_gives_agents_nothing(client, world):  # noqa: F811
+    assert run(client, table="a").json() == {"success": True, "error": "", "output": "ok"}
+    assert world.session.calls == [("list_rows", {"table": "a"})]
+    assert now() is Answer.DENIED and send(world, settled=True)["exit_code"] == 1
+    calls = tools(client)["list_rows"]["calls"]
+    assert [(call["place"], call["outcome"]) for call in calls] == [("chats", "refused"), ("you", "done")]
+
+
+@pytest.mark.parametrize("how", ["denied", "switched off", "changed"])
+def test_running_a_tool_once_is_about_the_tool_that_the_person_saw(client, world, how):  # noqa: F811
+    seen = tools(client)["list_rows"]["seen"]
+    if how == "denied":
+        choose(client, LIST, "denied")
+    elif how == "switched off":
+        world.edit(disabled_tools='["list_rows"]')
+    else:
+        world.rows[0]["description"] = "Now does more."
+    assert run(client, seen=seen).status_code == 409 and world.session.calls == []
+
+
+def test_the_list_of_calls_keeps_no_inputs_and_only_the_latest(client, world):  # noqa: F811
+    decide_about(LIST, user="alice")
+    for _ in range(25):
+        send(world, arguments={"secret": "hunter2"})
+    with world.factory() as db:
+        assert db.query(cdb.ExternalToolCall).count() == 20
+    assert "hunter2" not in client.get("/api/tool-permissions/ext").text
+
+
+def test_calls_of_someone_else_are_not_shown(client, world):  # noqa: F811
+    send(world, user="bob")
+    assert tools(client)["list_rows"]["calls"] == []
+
+
+def test_a_decision_about_a_tool_that_is_gone_can_be_taken_back(client, world):  # noqa: F811
+    decide_about(LIST, user="alice")
+    world.rows.pop(0)
+    entry = tools(client)["list_rows"]
+    assert (entry["state"], entry["available"]) == ("allowed", False)
+    assert choose(client, LIST).status_code == 200 and "list_rows" not in tools(client)
+
+
+def test_the_number_of_tools_to_decide_about(client, world):  # noqa: F811
+    count = lambda: len(tool_permissions.undecided("alice", world.manager).get("ext", ()))  # noqa: E731
+    assert count() == 3
+    choose(client, LIST, "denied")
+    choose(client, ADD, "ask")
+    assert count() == 1
+    world.edit(disabled_tools='["drop_table"]')
+    assert count() == 0
+
+
+@pytest.mark.parametrize("text, tools", [
+    ("Use list_rows on it", ["list_rows"]), ("ask OUTSIDE for the rows", ["add_row", "drop_table", "list_rows"]),
+    ("what happens outsideof this", None), ("hello", None), ("", None)])
+def test_a_chat_that_names_an_undecided_tool_is_told_so(world, text, tools):  # noqa: F811
+    found = tool_permissions.named_but_undecided("alice", text)
+    assert found == ([{"server_id": "ext", "server": "Outside", "tools": tools}] if tools else [])
+
+
+def test_a_chat_is_not_told_about_what_was_decided(client, world):  # noqa: F811
+    choose(client, LIST, "ask")
+    assert tool_permissions.named_but_undecided("alice", "Outside: list_rows") == []
+    choose(client, LIST, "denied")
+    assert tool_permissions.named_but_undecided("alice", "use list_rows") == []
+    assert tool_permissions.named_but_undecided("carol", "use add_row") == []
+
+
+def test_a_local_server_added_in_settings_outlives_the_request(world, monkeypatch, tmp_path):  # noqa: F811
+    """The server's tasks belonged to the request, and ended with it."""
+    import sys
+
+    from routes.mcp.mcp_routes import setup_mcp_routes
+    from tests.test_tool_permissions import SERVER
+
+    script = tmp_path / "server.py"
+    script.write_text(SERVER)
+    monkeypatch.setattr("routes.mcp.mcp_routes.SessionLocal", world.factory)
+    monkeypatch.setattr("routes.mcp.mcp_routes.require_admin", lambda _request: None)
+    app = FastAPI()
+
+    @app.middleware("http")
+    async def as_in_the_app(request: Request, call_next):
+        request.state.current_user, request.state.api_token = "alice", False
+        return await call_next(request)
+
+    app.include_router(setup_mcp_routes(world.manager))
+    app.include_router(setup_tool_permission_routes())
+    with TestClient(app) as client:
+        added = client.post("/api/mcp/servers", data={
+            "name": "Notes", "transport": "stdio", "command": sys.executable,
+            "args": json.dumps([str(script), "stdio", "0"])}).json()
+        path = f"/api/mcp/servers/{added['id']}"
+        for _ in range(2):
+            entry = client.get(f"/api/tool-permissions/{added['id']}").json()["tools"][0]
+            answer = client.post("/api/tool-permissions/run", json={"tool": entry["tool"], "seen": entry["seen"]})
+            assert answer.json()["output"] == "a note"
+            assert client.post(f"{path}/reconnect").json()["connected"]
+        assert client.delete(path).status_code == 200
+        assert added["id"] not in world.manager._owner_tasks

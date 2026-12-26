@@ -2,13 +2,12 @@
 sent, before and after a person decides."""
 import json
 import re
-import subprocess
 import sys
-import time
+from types import SimpleNamespace
 
 import pytest
 
-from tests.helpers.live_app import ROOT, HeldProvider, LiveApp, _answer
+from tests.helpers.live_app import HeldProvider, LiveApp, _answer
 
 SERVER = '''
 import sys
@@ -28,36 +27,6 @@ def greet(to: str) -> str:
     return note("greet " + to)
 app.run()
 '''
-
-SAVE = '''
-import json, sys
-from core.database import McpServer, SessionLocal
-with SessionLocal.begin() as db:
-    db.add(McpServer(id="outside", name="Outside", transport="stdio", command=sys.executable,
-                     args=json.dumps(sys.argv[1:]), env="{}", is_enabled=True))
-'''
-
-# What Settings does, from a second connection to the same server.
-DECIDE = '''
-import asyncio, json, sys
-from core.database import McpServer, SessionLocal
-from src import tool_permissions, tool_utils
-from src.execution.caller import Caller, CallerKind
-from src.mcp_manager import McpManager
-from tests.helpers.tool_permissions import decide_about
-async def main():
-    manager = McpManager()
-    tool_utils.set_mcp_manager(manager)
-    with SessionLocal() as db:
-        server = db.get(McpServer, "outside")
-    await manager.connect_server(server.id, server.name, server.transport, command=server.command,
-                                 args=json.loads(server.args), env={})
-    decide_about("mcp__outside__read_shelf", "read", user="")
-    decide_about("mcp__outside__greet", "change", ask=True, user="")
-    await manager.disconnect_all()
-asyncio.run(main())
-'''
-
 
 def _model(seen):
     """Makes the call that the last request asks for as ``CALL tool {json}``."""
@@ -88,17 +57,16 @@ def world(tmp_path):
     provider = HeldProvider(_model(seen))
     app = LiveApp(provider, mcp=True)
     try:
-        def run(code, *args):
-            subprocess.run([sys.executable, "-c", code, *args], cwd=ROOT, env=app._env, check=True, timeout=120)
-
-        app.stop()
-        run(SAVE, str(script), str(sent))
-        app.start()
         with app.client() as client:
-            deadline = time.monotonic() + 60
-            while client.get("/api/mcp/servers").json()[0]["status"] != "connected":
-                assert time.monotonic() < deadline, app.log_tail()
-                time.sleep(0.2)  # real-wait: another process connects
+            server = client.post("/api/mcp/servers", data={
+                "name": "Outside", "transport": "stdio", "command": sys.executable,
+                "args": json.dumps([str(script), str(sent)])}).json()
+            assert server["connected"], app.log_tail()
+            tools = {row["name"]: row for row in client.get(f"/api/tool-permissions/{server['id']}").json()["tools"]}
+
+            def decide(name, **choice):
+                assert client.put("/api/tool-permissions", json={
+                    "tool": tools[name]["tool"], "seen": tools[name]["seen"], **choice}).status_code == 200
 
             def chat(message, **fields):
                 fields.setdefault("session", client.post("/api/session", data={
@@ -106,29 +74,34 @@ def world(tmp_path):
                 events = [json.loads(line[6:]) for line in client.post(
                     "/api/chat_stream", data={"message": message, "mode": "agent", **fields}
                 ).text.splitlines() if line.startswith("data: {")]
-                return fields["session"], next((e["ask_user"] for e in events if e.get("ask_user")), None)
+                return SimpleNamespace(session=fields["session"],
+                                       card=next((e["ask_user"] for e in events if e.get("ask_user")), None),
+                                       waiting=[e["tools"] for e in events if e.get("type") == "tools_undecided"])
 
-            yield chat, seen, lambda: sent.read_text().split("\n")[:-1], lambda: run(DECIDE)
+            yield SimpleNamespace(chat=chat, seen=seen, decide=decide, tools=tools,
+                                  sent=lambda: sent.read_text().split("\n")[:-1])
     finally:
         app.close()
         provider.close()
 
 
 def test_a_chat_uses_an_external_tool_only_after_a_person_decided(world):
-    chat, seen, sent, decide = world
-    read = "Use Outside read_shelf: CALL mcp__outside__read_shelf {}"
-    greet = 'Use Outside greet: CALL mcp__outside__greet {"to": "Eve"}'
+    read = f"Use Outside read_shelf: CALL {world.tools['read_shelf']['tool']} {{}}"
+    greet = f"Use Outside greet: CALL {world.tools['greet']['tool']} {{\"to\": \"Eve\"}}"
 
-    for message in (read, greet):
-        assert chat(message)[1] is None
-    assert sent() == [] and not any("Read the shelf" in body for body in seen)
+    for message, tool in ((read, "read_shelf"), (greet, "greet")):
+        answer = world.chat(message)
+        assert answer.card is None and answer.waiting == [[tool]]
+    assert world.sent() == [] and not any("Read the shelf" in body for body in world.seen)
 
-    decide()
-    assert chat(read)[1] is None
-    assert sent() == ["read_shelf"] and any("Read the shelf" in body for body in seen)
+    world.decide("read_shelf", answer="allowed", effect="read", places=["chats"])
+    world.decide("greet", answer="ask")
+    answer = world.chat(read)
+    assert answer.card is None and answer.waiting == []
+    assert world.sent() == ["read_shelf"] and any("Read the shelf" in body for body in world.seen)
 
-    session, card = chat(greet)
-    assert card["action"]["tool"] == "mcp__outside__greet" and card["allowed_scopes"] == ["single_action"]
-    assert sent() == ["read_shelf"]
-    chat("", session=session, tool_approval_id=card["approval_id"], tool_approval_decision="approve")
-    assert sent() == ["read_shelf", "greet Eve"]
+    answer = world.chat(greet)
+    assert answer.card["action"]["tool"] == world.tools["greet"]["tool"]
+    assert answer.card["allowed_scopes"] == ["single_action"] and world.sent() == ["read_shelf"]
+    world.chat("", session=answer.session, tool_approval_id=answer.card["approval_id"], tool_approval_decision="approve")
+    assert world.sent() == ["read_shelf", "greet Eve"]

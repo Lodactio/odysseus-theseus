@@ -27,6 +27,15 @@ const INTG_TYPES = {
 
 let _unifiedInited = false;
 let _refreshForAccess = null;
+let _wantedServer = '';
+let _showWantedServer = () => Promise.resolve();
+
+/** Open Settings > Integrations at the tools of one MCP server. */
+export function openMcpServer(serverId) {
+  _wantedServer = serverId;
+  (window.adminModule || window.settingsModule).open('integrations');
+  return _showWantedServer();
+}
 
 /**
  * Tell the list that Settings access has just been resolved. Only a list that
@@ -146,7 +155,7 @@ export async function initUnifiedIntegrations({ openSettings, restricted = () =>
     // MCP servers
     const mcpList = Array.isArray(mcpRes) ? mcpRes : (mcpRes.servers || []);
     for (const srv of mcpList) {
-      const statusText = srv.needs_oauth ? 'needs auth' : srv.status === 'connected' ? `${srv.enabled_tool_count}/${srv.tool_count} tools` : srv.status === 'error' ? 'error' : 'disconnected';
+      const statusText = srv.needs_oauth ? 'needs auth' : srv.status === 'connected' ? (srv.undecided_tool_count ? `${srv.tool_count} tools, ${srv.undecided_tool_count} not decided yet` : `${srv.tool_count} tools`) : srv.status === 'error' ? 'error' : 'disconnected';
       items.push({ type: 'mcp', id: srv.id || srv.name, name: srv.name || 'MCP Server', detail: statusText, enabled: srv.is_enabled !== false, data: srv });
     }
     for (const tok of (Array.isArray(tokenRes) ? tokenRes : [])) {
@@ -386,4 +395,12 @@ export async function initUnifiedIntegrations({ openSettings, restricted = () =>
   };
 
   await renderList();
+  _showWantedServer = async () => {
+    const serverId = _wantedServer;
+    _wantedServer = '';
+    if (!serverId) return;
+    await showForm('mcp', serverId);
+    formEl.scrollIntoView({ block: 'start' });
+  };
+  await _showWantedServer();
 }

@@ -321,14 +321,17 @@ class McpManager:
                     or str(effective_env.get("ODYSSEUS_MEMORY_OWNER") or "").strip()
                 )
             if transport == "stdio":
-                res = await self._connect_stdio(
+                connecting_stdio = self._connect_stdio(
                     server_id, name, command, args or [], env or {},
                     describe_env_identity=describe_env_identity,
                 )
+                # Built-in servers are connected by a task that holds them already.
+                res = await (connecting_stdio if self.is_builtin(server_id)
+                             else self._hold_when_connected(server_id, connecting_stdio))
             elif transport == "in_process" and in_process_server is not None:
                 res = await self._connect_in_process(server_id, name, in_process_server)
             elif transport == "sse":
-                res = await self._connect_sse(server_id, name, url)
+                res = await self._hold_when_connected(server_id, self._connect_sse(server_id, name, url))
             elif transport == "http":
                 res = await self._start_http_connect(server_id, name, url)
             else:
@@ -345,6 +348,33 @@ class McpManager:
             return False
         finally:
             _connecting_endpoint.reset(connecting)
+
+    async def _hold_when_connected(self, server_id: str, connecting: Any) -> bool:
+        """Connect in a task of its own, which also closes the connection. When
+        the request that asked for it ends, the tasks it started are cancelled,
+        and those that serve the connection must not be among them."""
+        ready = asyncio.get_running_loop().create_future()
+
+        async def _own():
+            try:
+                connected = await connecting
+            except BaseException as e:
+                if not ready.done():
+                    ready.set_exception(e if isinstance(e, Exception) else ConnectionError("The connection was given up"))
+                if not isinstance(e, Exception):
+                    raise
+                return
+            if not ready.done():
+                ready.set_result(connected)
+            if connected:
+                await self.hold_owned_connection(server_id)
+
+        task = asyncio.create_task(_own())
+        try:
+            return await ready
+        except asyncio.CancelledError:
+            task.cancel()
+            raise
 
     async def _connect_stdio(
         self, server_id: str, name: str, command: str, args: List[str], env: Dict[str, str],
@@ -898,6 +928,18 @@ class McpManager:
         only while its permission still holds.
         Returns a result dict compatible with agent_tools format.
         """
+        if call is None:
+            return await self._call_once(qualified_name, arguments, expected, call)
+        from src.tool_permissions import note_call
+        try:
+            result = await self._call_once(qualified_name, arguments, expected, call)
+        except asyncio.CancelledError:
+            note_call(call, qualified_name, None)
+            raise
+        await asyncio.to_thread(note_call, call, qualified_name, result)
+        return result
+
+    async def _call_once(self, qualified_name: str, arguments: Dict, expected, call) -> Dict:
         parts = qualified_name.split("__", 2)
         if len(parts) != 3 or parts[0] != "mcp":
             return {"error": f"Invalid MCP tool name: {qualified_name}", "exit_code": 1}

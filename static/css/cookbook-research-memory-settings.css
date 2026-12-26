@@ -1690,3 +1690,85 @@ body.settings-sidebar-resize-active {
     font-size: 16px;
   }
 }
+
+/* What agents may do with the tools of an external server (Settings,
+   Integrations). Prefix: .tperm-*. */
+.tperm-note { margin: 0 0 8px; font-size: 11px; line-height: 1.4; opacity: 0.7; }
+.tperm-note:empty { display: none; }
+.tperm-group { margin-top: 12px; }
+.tperm-group-head { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+.tperm-group-head h3 { flex: 1; margin: 0; font-size: 12px; }
+.tperm-tool { border: 1px solid var(--border); border-radius: 6px; }
+.tperm-tool + .tperm-tool { margin-top: 6px; }
+.tperm-head,
+.tperm-more-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  margin: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.tperm-head { min-height: 44px; padding: 6px 10px; }
+.tperm-more-head { justify-content: flex-start; padding: 4px 0; font-size: 11px; opacity: 0.8; }
+.tperm-head:focus-visible,
+.tperm-more-head:focus-visible { outline: 2px solid var(--red); outline-offset: -2px; }
+.tperm-tool.is-open > .tperm-head > .held-chevron,
+.tperm-more.is-open > .tperm-more-head > .held-chevron { transform: rotate(180deg); }
+.tperm-head-text { flex: 1; min-width: 0; }
+.tperm-name { display: block; font-size: 12px; font-weight: 600; overflow-wrap: anywhere; }
+.tperm-summary { display: block; margin-top: 2px; font-size: 11px; opacity: 0.7; overflow-wrap: anywhere; }
+.tperm-badge {
+  flex-shrink: 0;
+  padding: 1px 5px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  font-size: 10px;
+  white-space: nowrap;
+}
+.tperm-tool[data-state="undecided"] .tperm-badge { border-color: var(--warn); color: var(--warn); }
+.tperm-tool[data-state="allowed"] .tperm-badge { border-color: var(--green); color: var(--green); }
+.tperm-body:not([hidden]) { display: grid; gap: 12px; padding: 10px; border-top: 1px solid var(--border); font-size: 12px; }
+.tperm-body > * { min-width: 0; }
+.tperm-label { font-size: 11px; opacity: 0.7; }
+.tperm-claim-text { margin-top: 2px; white-space: pre-line; overflow-wrap: anywhere; }
+.tperm-more { margin-top: 6px; }
+.tperm-body > .tperm-more { margin-top: 0; }
+.tperm-inputs { margin: 4px 0; padding-left: 18px; font-size: 11px; overflow-wrap: anywhere; }
+.tperm-choice { display: grid; gap: 8px; margin: 0; }
+.tperm-choice .tperm-note { margin: 0; }
+.tperm-field { display: grid; gap: 4px; margin: 6px 0; }
+.tperm-field > .settings-input,
+.tperm-field > .settings-select { box-sizing: border-box; width: 100%; max-width: none; }
+.tperm-values,
+.tperm-json { resize: vertical; font-family: inherit; }
+.tperm-answers { display: flex; flex-wrap: wrap; gap: 4px 16px; }
+.tperm-answer { display: inline-flex; align-items: center; gap: 6px; }
+.tperm-answer:has(input:disabled) { opacity: 0.5; }
+.tperm-covers:not([hidden]) { min-width: 0; margin: 0; padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; }
+.tperm-covers .tperm-answer { margin-right: 16px; }
+.tperm-output {
+  max-height: 240px;
+  margin: 8px 0 0;
+  padding: 8px;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font-size: 11px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.tools-undecided .admin-btn-sm { margin-left: 8px; }
+@media (pointer: coarse) {
+  .tools-undecided .admin-btn-sm,
+  .tperm-answer,
+  .tperm-more-head { min-height: 44px; }
+  .tperm-group-head .admin-btn-sm { min-height: 44px; }
+  .tperm-field > .settings-input,
+  .tperm-field > .settings-select { min-height: 44px; font-size: 16px; }
+}

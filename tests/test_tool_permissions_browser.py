@@ -1,0 +1,167 @@
+"""The page in Settings > Integrations where a person decides about the tools of
+an external server: what it shows, and what it sends."""
+import json
+import os
+from pathlib import Path
+
+import pytest
+
+try:
+    from playwright.sync_api import sync_playwright
+except ImportError:
+    sync_playwright = None
+
+ROOT = Path(__file__).resolve().parents[1]
+ORIGIN = "http://settings.test"
+MOUNT = """async () => {
+    const { mountToolPermissions } = await import('/static/js/features/toolPermissions/index.js');
+    window.said = [];
+    await mountToolPermissions(document.getElementById('host'), {
+        serverId: 'ext', serverName: 'Outside', waitingCalls: async () => new Map(),
+        confirm: async (question) => { said.push(question); return true; }, notify: (text) => said.push(text),
+    });
+}"""
+
+
+def tool(name, state="undecided", **fields):
+    return {"tool": f"mcp__ext__{name}", "name": name, "state": state, "reason": "", "available": True, "calls": [],
+            "description": f"{name} <b>now</b>", "hints": {}, "seen": f"mark-{name}", "least_effect": "read",
+            "input_schema": {"properties": {"repo": {"type": "string"}, "count": {"type": "integer"}},
+                             "required": ["repo"]}, **fields}
+
+
+@pytest.fixture
+def page():
+    if sync_playwright is None:
+        pytest.fail("playwright is required for browser tests. Install requirements-dev.txt")
+    with sync_playwright() as playwright:
+        options = {"headless": True, "args": ["--disable-dev-shm-usage", "--no-sandbox"]}
+        if os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH"):
+            options["executable_path"] = os.environ["PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH"]
+        browser = playwright.chromium.launch(**options)
+        page = browser.new_page()
+        page.tools, page.sent, page.answer = [], [], (200, {"success": True})
+
+        def serve(route):
+            path = route.request.url.removeprefix(ORIGIN + "/").split("?", 1)[0]
+            if not path:
+                route.fulfill(body="<html><body><div id=host></div></body></html>", content_type="text/html")
+            elif path == "api/tool-permissions/ext":
+                route.fulfill(body=json.dumps({"tools": page.tools}), content_type="application/json")
+            elif path.startswith("api/tool-permissions"):
+                page.sent.append(json.loads(route.request.post_data))
+                status, body = page.answer
+                route.fulfill(status=status, body=json.dumps(body), content_type="application/json")
+            elif (ROOT / path).is_file():
+                route.fulfill(path=str(ROOT / path))
+            else:
+                route.fulfill(status=404, body="Not found")
+
+        page.route("**/*", serve)
+        page.goto(ORIGIN + "/")
+
+        def show(*tools):
+            page.tools = list(tools)
+            page.evaluate(MOUNT)
+
+        def card(name):
+            found = page.locator(f".tperm-tool[data-tool='{name}']")
+            if found.locator("> .tperm-head").get_attribute("aria-expanded") == "false":
+                found.locator("> .tperm-head").click()
+            return found
+
+        def save(found):
+            before = len(page.sent)
+            found.get_by_role("button", name="Save").click()
+            page.wait_for_function("said.length > 0")
+            assert len(page.sent) == before + 1
+            return page.sent[-1]
+
+        page.show, page.card, page.save = show, card, save
+        yield page
+        browser.close()
+
+
+def test_tools_to_decide_about_come_first_and_the_server_is_quoted_as_text(page):
+    page.show(tool("a", "allowed", places=["chats"], limits={}, until=None, effect="read"), tool("b"))
+    assert page.locator(".tperm-group h3").all_inner_texts() == ["Not decided yet (1)", "Allowed (1)"]
+    text = page.card("b").inner_text()
+    assert "The server says" in text and "b <b>now</b>" in text
+
+
+def test_allowing_needs_what_the_tool_does_and_sends_the_limits(page):
+    page.show(tool("add"))
+    card = page.card("add")
+    allow = card.get_by_role("radio", name="Allow")
+    assert allow.is_disabled() and card.get_by_role("button", name="Save").is_disabled()
+    card.locator("select").select_option("change")
+    allow.check()
+    card.get_by_role("button", name="Only with these values").click()
+    card.get_by_label("repo", exact=True).fill("me/app\nme/web")
+    card.get_by_label("count", exact=True).fill("2")
+    assert page.save(card) == {
+        "tool": "mcp__ext__add", "seen": "mark-add", "answer": "allowed", "effect": "change", "places": ["chats"],
+        "limits": {"repo": ["me/app", "me/web"], "count": [2]}}
+
+
+def test_a_value_of_the_wrong_kind_is_not_sent(page):
+    page.show(tool("add"))
+    card = page.card("add")
+    card.locator("select").select_option("read")
+    card.get_by_role("radio", name="Allow").check()
+    card.get_by_role("button", name="Only with these values").click()
+    card.get_by_label("count", exact=True).fill("many")
+    card.get_by_role("button", name="Save").click()
+    page.wait_for_function("said.length > 0")
+    assert page.sent == [] and "count" in page.evaluate("said[0]")
+
+
+def test_a_high_impact_tool_offers_no_allowing(page):
+    page.show(tool("merge", least_effect="high_impact"))
+    card = page.card("merge")
+    assert card.get_by_role("radio", name="Allow").is_disabled() and "only ask each time" in card.inner_text()
+    card.get_by_role("radio", name="Ask each time").check()
+    assert page.save(card)["answer"] == "ask"
+
+
+def test_many_tools_can_be_denied_at_once_but_not_allowed(page):
+    page.show(tool("a"), tool("b"))
+    assert page.locator(".tperm-group-head button").all_inner_texts() == ["Ask for all", "Deny all"]
+    page.click("text=Deny all")
+    page.wait_for_function("said.length > 1")
+    assert page.evaluate("said[0]").startswith("Deny 2 tools of Outside?")
+    assert page.sent == [{"answer": "denied", "tools": [
+        {"tool": "mcp__ext__a", "seen": "mark-a"}, {"tool": "mcp__ext__b", "seen": "mark-b"}]}]
+
+
+def test_a_refused_decision_is_said_and_the_tool_shown_as_it_is(page):
+    page.show(tool("a"))
+    page.answer = (400, {"detail": "The tool changed since you opened it."})
+    card = page.card("a")
+    card.get_by_role("radio", name="Deny").check()
+    page.save(card)
+    assert page.evaluate("said") == ["Not changed: The tool changed since you opened it."]
+    assert page.card("a").get_attribute("data-state") == "undecided"
+
+
+def test_undoing_a_decision(page):
+    page.show(tool("a", "ask", effect="", places=[], limits={}, until=None))
+    page.card("a").get_by_role("button", name="Undo my decision").click()
+    page.wait_for_function("said.length > 0")
+    assert page.sent == [{"tool": "mcp__ext__a", "answer": None}]
+
+
+def test_running_a_tool_oneself(page):
+    page.show(tool("a"))
+    card = page.card("a")
+    card.get_by_role("button", name="Run it yourself once").click()
+    inputs = card.get_by_label("Inputs", exact=True)
+    assert json.loads(inputs.input_value()) == {"repo": ""}
+    inputs.fill("[1]")
+    card.get_by_role("button", name="Run once").click()
+    assert "must be a JSON object" in card.locator(".tperm-output").inner_text() and page.sent == []
+    page.answer = (200, {"success": True, "error": "", "output": "<i>3 rows</i>"})
+    inputs.fill('{"repo": "me/app"}')
+    card.get_by_role("button", name="Run once").click()
+    page.wait_for_function("document.querySelector('.tperm-output').textContent === '<i>3 rows</i>'")
+    assert page.sent == [{"tool": "mcp__ext__a", "seen": "mark-a", "arguments": {"repo": "me/app"}}]
