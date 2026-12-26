@@ -60,7 +60,8 @@ HEADING = re.compile(r" {0,3}(#{1,6})[ \t]+(.*?)[ \t#]*")
 CRITERIA_HEADING = "acceptance criteria"
 # "- [x] text". Anything but an x in the box counts as open.
 CRITERION = re.compile(r"\s*(?:[-*+]|\d+[.)])\s+\[(.?)\]\s+(\S.*)")
-LIST_ITEM = re.compile(r"(?:[-*+]|\d+[.)])\s+\S.*")
+# A top-level item, or a nested one that starts with something like a checkbox. "[text](link)" is not one.
+LIST_ITEM = re.compile(r" ?(?:[-*+]|\d+[.)])\s+\S.*|\s*(?:[-*+]|\d+[.)])\s+\[[^\]]*\](?![(\[]).*")
 # Looks for more than GitHub shows as a checkbox, on purpose.
 OPEN_BOX = re.compile(r"\[\s+\]|(?:[-*+]|\d+[.)])\s+\[[^\w\]]?\]")
 # A backtick fence with a backtick after it is inline code.
@@ -253,8 +254,8 @@ def _read_page(body: str) -> tuple[list[str], list[str]]:
 def read_criteria(body: str) -> list[tuple[bool, str]]:
     """Every criterion under the heading "Acceptance criteria", and whether it is ticked.
 
-    A list item at the left margin without a readable checkbox is not ticked.
-    Indented ones can explain the criterion above them.
+    An item without a readable checkbox is not ticked, except a plain nested
+    one, which explains the criterion above it.
     """
     criteria: list[tuple[bool, str]] = []
     level = 0  # of the heading whose section is being read

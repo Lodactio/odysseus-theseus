@@ -104,7 +104,9 @@ Fast checks of the whole repository belong at the start, not after the last
 push: `python scripts/check_rules.py`, `python scripts/check_docs.py`, the
 import of `app`, and for new tests that Node runs
 [the manifest](../../maintainers/native-test-coverage.md)
-(`tests/test_coverage_decision.py`).
+(`tests/test_coverage_decision.py`). Fill in every section of the pull request
+template, because `.github/scripts/check-pr-description.js` checks the
+description.
 
 ## What remains
 

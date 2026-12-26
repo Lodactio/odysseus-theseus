@@ -505,7 +505,7 @@ def test_an_open_box_blocks_wherever_it_is(text):
     assert refused_for(promote(hub), "open checkbox")
 
 
-@pytest.mark.parametrize("item", ["- [n] ", "- [P] ", "- [0] ", "- [todo] ", "- [ x] ", "- [x]", "* ", "2. "])
+@pytest.mark.parametrize("item", ["- [n] ", "- [P] ", "- [0] ", "- [todo] ", "- [ x] ", "- [x]", "* ", "2. ", " - ", "  - [todo] ", "    1. [n] "])
 def test_a_criterion_without_a_readable_tick_is_not_met(item):
     hub = FakeGitHub()
     hub.issue["body"] = described(RECORD, f"{CRITERIA}{item}Works on a phone\n")
@@ -514,7 +514,7 @@ def test_a_criterion_without_a_readable_tick_is_not_met(item):
 
 def test_a_note_below_a_criterion_is_not_a_criterion():
     hub = FakeGitHub()
-    hub.issue["body"] = described(RECORD, f"{CRITERIA}  - Waived by the owner on 2026-12-20\n")
+    hub.issue["body"] = described(RECORD, f"{CRITERIA}  - Waived by the owner\n  - [Report](https://example.test)\n")
     assert promote(hub) == []
 
 
