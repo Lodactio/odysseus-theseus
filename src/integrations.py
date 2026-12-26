@@ -14,6 +14,7 @@ from fastapi import HTTPException
 
 from core.atomic_io import atomic_write_json
 from core.platform_compat import safe_chmod
+from src import tls_policy
 from src.secret_storage import decrypt, encrypt, is_encrypted
 from src.constants import DATA_DIR, INTEGRATIONS_FILE, SETTINGS_FILE
 
@@ -429,14 +430,14 @@ class _PinnedAsyncTransport(httpx.AsyncBaseTransport):
     pinned, which is what closes the rebinding window.
     """
 
-    def __init__(self, ips: List[ipaddress._BaseAddress]):
+    def __init__(self, ips: List[ipaddress._BaseAddress], ssl_context=None):
         self._pinned_ips = list(ips)
         self._pool = httpcore.AsyncConnectionPool(
             # Reuse the CA trust the default httpx client would build (certifi
             # plus SSL_CERT_FILE / SSL_CERT_DIR when trust_env is set) so
             # swapping in this transport doesn't quietly change which chains
             # verify. ssl.create_default_context() would use system roots.
-            ssl_context=httpx.create_ssl_context(),
+            ssl_context=ssl_context or httpx.create_ssl_context(),
             http1=True,
             http2=False,
             network_backend=_PinnedAsyncBackend(ips),
@@ -632,7 +633,8 @@ async def execute_api_call(
 
     try:
         async with httpx.AsyncClient(
-            timeout=_REQUEST_TIMEOUT_SECONDS, transport=_PinnedAsyncTransport(pinned_ips)
+            timeout=_REQUEST_TIMEOUT_SECONDS,
+            transport=_PinnedAsyncTransport(pinned_ips, tls_policy.http_context_for(url)),
         ) as client:
             response = await client.request(
                 method,

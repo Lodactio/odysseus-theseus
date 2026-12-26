@@ -224,6 +224,14 @@ export const SETTINGS_PANELS = Object.freeze([
         keywords: ['calendar', 'caldav', 'sync', 'window', 'past', 'future', 'recurring', 'repeating', 'rrule', 'occurrences', 'quick add', 'parse', 'timeout', 'tokens', 'caldav_sync_lookback_days', 'caldav_sync_lookahead_days', 'calendar_rrule_expansion_limit', 'caldav_timeout_seconds', 'calendar_event_parse_timeout_seconds', 'calendar_event_parse_max_tokens'],
       },
       {
+        id: 'tls-compatibility',
+        scope: 'server',
+        adminOnly: true,
+        label: 'Older private certificates',
+        description: 'Servers allowed to use a certificate that the strict checks refuse.',
+        keywords: ['tls', 'ssl', 'certificate', 'certificates', 'private ca', 'self-signed', 'legacy', 'x509', 'strict', 'mail', 'caldav', 'carddav', 'tls_legacy_certificate_servers'],
+      },
+      {
         id: 'webhook-delivery',
         scope: 'server',
         adminOnly: true,

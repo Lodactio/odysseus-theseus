@@ -15,6 +15,7 @@ from pathlib import Path
 
 from core.atomic_io import atomic_write_json, atomic_write_text
 from core.auth import Account, AuthManager, RESERVED_USERNAMES, SetAdminResult, TOKEN_TTL, username_error
+from src import tls_policy
 from src.llm_timeouts import background_llm_timeout
 from src.model_workload import FLOAT_RANGES as MODEL_WORKLOAD_FLOAT_RANGES, INT_RANGES as MODEL_WORKLOAD_INT_RANGES
 from src.interactive_gate import PAUSE_SETTING
@@ -1575,6 +1576,16 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
                     raise HTTPException(400, f"{key} must be a number")
                 val = max(lo, min(val, hi))
 
+            if key == tls_policy.SETTING:
+                if not isinstance(val, list):
+                    raise HTTPException(400, f"{key} must be a list of host:port")
+                try:
+                    val = list(dict.fromkeys(
+                        tls_policy.format_server(*tls_policy.parse_server(entry)) for entry in val
+                    ))
+                except ValueError as exc:
+                    raise HTTPException(400, f"{key}: {exc}")
+
             if key in _BOOL_KEYS and not isinstance(val, bool):
                 raise HTTPException(400, f"{key} must be true or false")
 
@@ -1761,7 +1772,7 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
                 elif auth_type == "header":
                     headers[integ.get("auth_header") or "Authorization"] = api_key
             try:
-                async with httpx.AsyncClient(timeout=8.0) as client:
+                async with httpx.AsyncClient(timeout=8.0, verify=tls_policy.http_context_for(full_url)) as client:
                     r = await client.post(
                         full_url,
                         content="Connectivity test from Odysseus. If you see this on your phone, ntfy is wired up correctly.",
@@ -1807,7 +1818,7 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
                 }]
             }
             try:
-                async with httpx.AsyncClient(timeout=8.0) as client:
+                async with httpx.AsyncClient(timeout=8.0, verify=tls_policy.http_context_for(webhook_url)) as client:
                     r = await client.post(webhook_url, json=payload)
                 if r.is_success:
                     return {"ok": True, "message": "Test embed sent — check your Discord channel to confirm it arrived."}

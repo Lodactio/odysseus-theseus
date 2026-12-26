@@ -66,7 +66,7 @@ def test_node_domain_tests_pass():
 
 
 def test_every_row_names_a_real_setting_with_the_same_default(specs):
-    assert len(specs) == 70
+    assert len(specs) == 71
     for spec in specs:
         assert spec["key"] in settings_mod.DEFAULT_SETTINGS, spec["key"]
         assert spec["default"] == settings_mod.DEFAULT_SETTINGS[spec["key"]], spec["key"]
@@ -84,6 +84,20 @@ async def test_row_bounds_are_the_server_clamp_range(specs, post_settings):
     store = await post_settings(high)
     for spec in numeric:
         assert store[spec["key"]] == spec["max"], spec["key"]
+
+
+@pytest.mark.asyncio
+async def test_the_certificate_exception_list_takes_single_servers_from_an_admin(post_settings):
+    key = "tls_legacy_certificate_servers"
+    store = await post_settings({key: ["Mail.Home.lan:993", "mail.home.lan:993", "[::1]:465"]})
+    assert store[key] == ["mail.home.lan:993", "[::1]:465"]
+    for bad in (["*.home.lan:993"], ["mail.home.lan"], "mail.home.lan:993"):
+        with pytest.raises(HTTPException) as refused:
+            await post_settings({key: bad})
+        assert refused.value.status_code == 400
+    with pytest.raises(HTTPException) as refused:
+        await post_settings({key: ["mail.home.lan:993"]}, admin=False)
+    assert refused.value.status_code == 403
 
 
 @pytest.mark.asyncio

@@ -18,6 +18,7 @@ import time
 from contextlib import contextmanager
 from typing import Callable, Mapping, Optional
 
+from src import tls_policy
 from src import email_imap, mail_workers
 from src.constants import DEFAULT_IMAP_PORT, DEFAULT_SMTP_PORT
 from src.email_limits import SMTP_TIMEOUT_SECONDS, imap_timeout_seconds
@@ -127,12 +128,12 @@ def open_smtp(config: Mapping, timeout: Optional[float] = None, *, token: Option
     options = {"timeout": SMTP_TIMEOUT_SECONDS if timeout is None else timeout,
                "block_private": email_imap.mail_private_blocked(config.get("owner"))}
     if security == "ssl":
-        smtp = email_imap.PolicySMTP_SSL(host, port, context=ssl_context or email_imap.default_ssl_context(), **options)
+        smtp = email_imap.PolicySMTP_SSL(host, port, context=ssl_context or email_imap.default_ssl_context(host, port), **options)
     else:
         smtp = email_imap.PolicySMTP(host, port, **options)
     try:
         if security == "starttls":
-            smtp.starttls(context=ssl_context or email_imap.default_ssl_context())
+            smtp.starttls(context=ssl_context or email_imap.default_ssl_context(host, port))
         _smtp_login(smtp, config.get("smtp_user") or "", config.get("smtp_password") or "", _token(config, token))
     except Exception:
         smtp.close()  # A refused STARTTLS or login must not leak the socket (#3174).
@@ -329,7 +330,7 @@ def friendly_login_error(host: str, error: object) -> str:
     return raw[:200]
 
 
-def failure_text(protocol: str, host: str, error: BaseException) -> str:
+def failure_text(protocol: str, host: str, error: BaseException, port: Optional[int] = None) -> str:
     """What to tell the user about a failed connection test.
 
     A transport failure is named by its kind, never with the peer's own bytes:
@@ -342,7 +343,8 @@ def failure_text(protocol: str, host: str, error: BaseException) -> str:
     if isinstance(error, (_IMAP_ABORT, smtplib.SMTPConnectError, smtplib.SMTPServerDisconnected)):
         return f"{protocol} server did not respond like an {protocol} server"
     if isinstance(error, ssl.SSLCertVerificationError):
-        return f"{protocol} TLS certificate verification failed"
+        hint = tls_policy.compatibility_hint(error, host, port) if port else ""
+        return f"{protocol} TLS certificate verification failed{hint}"
     if isinstance(error, ssl.SSLError):
         return f"{protocol} TLS handshake failed; check the port and security setting"
     if isinstance(error, (socket.timeout, TimeoutError)):
@@ -369,7 +371,6 @@ def _wrong_google_server(protocol: str, host: str, allowed: bool) -> Optional[st
 
 def try_settings(fields: Mapping, owner: str) -> dict:
     """Log in with unsaved or saved settings; ``{"ok", "imap", "smtp"}``."""
-    context = ssl.create_default_context()
     is_google = (fields.get("oauth_provider") or "") == "google"
     found: list = []
 
@@ -385,8 +386,8 @@ def try_settings(fields: Mapping, owner: str) -> dict:
 
     config = {**fields, "imap_host": text("imap_host"), "imap_user": text("imap_user"),
               "smtp_host": text("smtp_host"), "owner": owner, "oauth_provider": "google" if is_google else ""}
-    imap = _try_imap(config, is_google, token, context)
-    smtp = _try_smtp(config, is_google, token, context) if config["smtp_host"] else None
+    imap = _try_imap(config, is_google, token)
+    smtp = _try_smtp(config, is_google, token) if config["smtp_host"] else None
     return {"ok": imap["ok"] and (smtp is None or smtp["ok"]), "imap": imap, "smtp": smtp}
 
 
@@ -394,7 +395,7 @@ def _failed(error: str) -> dict:
     return {"ok": False, "error": error}
 
 
-def _try_imap(config: dict, is_google: bool, token, context) -> dict:
+def _try_imap(config: dict, is_google: bool, token) -> dict:
     host, starttls = config["imap_host"], bool(config.get("imap_starttls"))
     port, error = coerce_port(config.get("imap_port"), DEFAULT_IMAP_PORT)
     if error:
@@ -406,14 +407,14 @@ def _try_imap(config: dict, is_google: bool, token, context) -> dict:
         if error:
             return _failed(error)
     try:
-        connection = open_imap({**config, "imap_port": port}, token=token, ssl_context=context)
+        connection = open_imap({**config, "imap_port": port}, token=token)
         _log_out(connection)
         return {"ok": True}
     except Exception as exc:
-        return _failed(failure_text("IMAP", host, exc))
+        return _failed(failure_text("IMAP", host, exc, port))
 
 
-def _try_smtp(config: dict, is_google: bool, token, context) -> dict:
+def _try_smtp(config: dict, is_google: bool, token) -> dict:
     host = config["smtp_host"]
     port, error = coerce_port(config.get("smtp_port"), DEFAULT_SMTP_PORT)
     if error:
@@ -428,9 +429,9 @@ def _try_smtp(config: dict, is_google: bool, token, context) -> dict:
             **config, "smtp_port": port, "smtp_security": security,
             "smtp_user": (config.get("smtp_user") or config["imap_user"]).strip(),
             "smtp_password": config.get("smtp_password") or config.get("imap_password") or "",
-        }, _TEST_TIMEOUT_SECONDS, token=token, ssl_context=context)
+        }, _TEST_TIMEOUT_SECONDS, token=token)
     except Exception as exc:
-        return _failed(failure_text("SMTP", host, exc))
+        return _failed(failure_text("SMTP", host, exc, port))
     try:
         smtp.quit()
     except Exception:
