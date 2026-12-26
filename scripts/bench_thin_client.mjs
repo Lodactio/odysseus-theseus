@@ -227,15 +227,17 @@ async function verifySwUpgradeAndOffline(browser, url) {
   const page = await context.newPage();
   await page.goto(`${url}/static/js/panels.js?v=20260909movepicklayer1`, { waitUntil: 'load' });
 
+  const swSource = fs.readFileSync(path.join(ROOT, 'static/sw.js'), 'utf8');
+  const expectedCache = swSource.match(/^const CACHE_NAME = '([^']+)';/m)?.[1] || null;
   // Seed legacy cache name to verify activation cleans it up.
-  const result = await page.evaluate(async () => {
+  const result = await page.evaluate(async (expectedCacheName) => {
     await caches.open('odysseus-v1236-paste-provenance');
     const reg = await navigator.serviceWorker.register('/static/sw.js');
     await navigator.serviceWorker.ready;
     // Wait briefly for activate cleanup of legacy cache.
     await new Promise((r) => setTimeout(r, 800));
     const keys = await caches.keys();
-    const activeCache = keys.find((k) => k.startsWith('odysseus-v1237-')) || null;
+    const activeCache = expectedCacheName && keys.includes(expectedCacheName) ? expectedCacheName : null;
     const legacyRemoved = !keys.includes('odysseus-v1236-paste-provenance');
     let cookbookCached = false;
     if (activeCache) {
@@ -249,7 +251,7 @@ async function verifySwUpgradeAndOffline(browser, url) {
       legacyRemoved,
       cookbookCached,
     };
-  });
+  }, expectedCache);
 
   // Verify offline fetch of cookbook.js hits SW cache.
   await context.setOffline(true);
