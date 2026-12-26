@@ -182,9 +182,10 @@ def _signs_in_only_to_connect():
         """
 
         connected = False
-        # Called with the WWW-Authenticate header of a call that needs more
-        # rights than the sign-in gave, or with "" when the sign-in ended.
-        on_sign_in_needed = staticmethod(lambda rights: None)
+        # Called with the status (401 or 403) of a call that the server refused,
+        # and the WWW-Authenticate header if it needs more rights than the
+        # sign-in gave, or "".
+        on_refused = staticmethod(lambda status, rights: None)
         # Such a header, to sign in for those rights with this connection.
         rights_needed = ""
 
@@ -201,16 +202,15 @@ def _signs_in_only_to_connect():
                         outgoing = await flow.asend(response)
                         continue
                     response = yield outgoing
-                    if self.connected and outgoing is request:
+                    if self.connected and outgoing is request and response.status_code in (401, 403):
                         more_rights = response.status_code == 403 and extract_field_from_www_auth(
                             response, "error") == "insufficient_scope"
-                        if more_rights or response.status_code == 401:
-                            self.on_sign_in_needed(
-                                response.headers["www-authenticate"] if more_rights else "")
-                            # The transport ends the call at once for a 404. For
-                            # another error it would never answer the call.
-                            response.status_code = 404
-                            return
+                        self.on_refused(
+                            response.status_code, response.headers["www-authenticate"] if more_rights else "")
+                        # The transport ends the call at once for a 404. For
+                        # these two it would never answer the call.
+                        response.status_code = 404
+                        return
                     outgoing = await flow.asend(response)
             except StopAsyncIteration:
                 return

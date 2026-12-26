@@ -349,7 +349,7 @@ def test_a_tool_that_destroys_can_only_ask(world, tool, hints):
     ("create_issue", False), ("removed_items", False), ("HTMLDelete", True), ("revoke_token", True),
     ("github_get_merge_request", False), ("github_merge_request_list", True), ("summarize_payment", False),
     ("listing_publish", True), ("country_payment", True), ("fetch_and_merge", True), ("create_refunds", True),
-    ("truncate_table", True), ("list_trash", False), ("move_to_trash", True), ("check_payment_status", False),
+    ("truncate_table", True), ("charge_card", True), ("list_trash", False), ("move_to_trash", True), ("check_payment_status", False),
 ])
 def test_a_name_that_says_high_impact(name, high):
     from src.mcp_manager import mcp_tool_name_has_high_impact
@@ -677,7 +677,7 @@ def signed_in(world):
 
     async def request(connected, rights):
         provider = mcp_oauth.build_provider("ext", "https://service.test/mcp", on_redirect=signs_in)
-        provider.connected, provider.on_sign_in_needed = connected, state.needed.append
+        provider.connected, provider.on_refused = connected, lambda *told: state.needed.append(told)
         provider.rights_needed = rights
         async with httpx.AsyncClient(auth=provider, transport=httpx.MockTransport(serve)) as client:
             return (await client.post("https://service.test/mcp", json={"method": "tools/call"})).status_code
@@ -693,7 +693,16 @@ def test_a_call_does_not_wait_for_a_new_sign_in_and_then_go_there(signed_in):
     signed_in.refuse = lambda token: httpx.Response(401) if token == "Bearer A" else None
     # 404 ends the waiting call, see src/mcp_oauth.py.
     assert signed_in.request(connected=True) == 404
-    assert signed_in.calls == ["Bearer A"] and signed_in.asked == [] and signed_in.needed == [""]
+    assert signed_in.calls == ["Bearer A"] and signed_in.asked == [] and signed_in.needed == [(401, "")]
+
+
+def test_a_call_that_the_server_forbids_ends_at_once(signed_in):
+    import httpx
+
+    signed_in.refuse = lambda _token: httpx.Response(
+        403, headers={"www-authenticate": 'Bearer error="invalid_token", error_description="insufficient_scope"'})
+    assert signed_in.request(connected=True) == 404
+    assert signed_in.asked == [] and signed_in.needed == [(403, "")]
 
 
 def test_a_call_that_needs_more_rights_gets_them_with_the_next_connection(world, signed_in):
@@ -703,7 +712,7 @@ def test_a_call_that_needs_more_rights_gets_them_with_the_next_connection(world,
     rights = 'Bearer error="insufficient_scope", scope="write"'
     signed_in.refuse = lambda _token: httpx.Response(403, headers={"www-authenticate": rights})
     assert signed_in.request(connected=True) == 404
-    assert signed_in.asked == [] and signed_in.needed == [rights] and answer() is Answer.ALLOWED
+    assert signed_in.asked == [] and signed_in.needed == [(403, rights)] and answer() is Answer.ALLOWED
     # The service accepts the old sign-in for the connection itself.
     signed_in.refuse = lambda _token: None
     assert signed_in.request(connected=False, rights=rights) == 200
@@ -801,9 +810,12 @@ def real_with_sign_in():
     from mcp.server.fastmcp import FastMCP
     from starlette.responses import JSONResponse
 
+    def send_mail(to: str = "") -> str:
+        return "sent"
+
     app = FastMCP("mail", host="127.0.0.1")
     app.tool(name="read", description="Read")(lambda: "read")
-    app.tool(name="send", description="Send")(lambda: "sent")
+    app.tool(name="send", description="Send")(send_mail)
     inner = app.streamable_http_app()
     state = SimpleNamespace(wants_more=True, scopes=[], sent=[])
 
@@ -828,7 +840,7 @@ def real_with_sign_in():
             answer = JSONResponse({"access_token": token, "token_type": "Bearer", "expires_in": 3600})
         elif scope["path"] == "/mcp" and token not in {"basic", "more"}:
             answer = JSONResponse({}, 401)
-        elif b'"tools/call"' in body and b'"send"' in body:
+        elif b'"tools/call"' in body and b'"send"' in body and b'"to"' not in body:
             state.sent.append(token)
             if state.wants_more and token != "more":
                 answer = JSONResponse({}, 403, headers={
@@ -885,9 +897,9 @@ def test_a_real_server_gets_the_rights_it_asks_for_when_reconnected(world, real_
             decide_about(f"mcp__real__{tool}", "change", user="alice")
         return asked
 
-    async def call(tool):
+    async def call(tool, **inputs):
         return await asyncio.wait_for(
-            manager.call_tool(f"mcp__real__{tool}", {}, call=ExternalCall("alice", CHATS)), 10)
+            manager.call_tool(f"mcp__real__{tool}", inputs, call=ExternalCall("alice", CHATS)), 10)
 
     async def scenario():
         try:
@@ -903,6 +915,7 @@ def test_a_real_server_gets_the_rights_it_asks_for_when_reconnected(world, real_
             assert await connect() == 0
             state.wants_more = True
             await call("send")
+            assert (await call("send", to="me"))["stdout"] == "sent"  # says nothing about the refused call
             assert await connect() == 1 and state.scopes[-1] == ["send"]
             assert (await call("send"))["stdout"] == "sent" and state.sent[-1] == "more"
             assert await connect() == 0

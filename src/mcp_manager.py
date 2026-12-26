@@ -191,7 +191,8 @@ _DESTRUCTIVE_WORDS = frozenset({
 # Not after a word for reading, as in list_merge_requests.
 _HIGH_IMPACT_WORDS = frozenset({
     "merge", "publish", "unpublish", "pay", "payment", "payments", "purchase", "purchases", "refund",
-    "refunds", "transfer", "transfers", "grant", "revoke", "trash"})
+    "refunds", "transfer", "transfers", "grant", "revoke", "trash", "charge",
+    "payout", "reset"})
 _READING_WORDS = frozenset({
     "list", "get", "read", "search", "fetch", "query", "find", "describe", "show", "view", "lookup",
     "inspect", "check", "retrieve", "summarize", "summarise"})
@@ -282,9 +283,9 @@ class McpManager:
         # server_id -> why its last call needs a person to sign in
         self._sign_in_problems: Dict[str, str] = {}
         # server_id -> (its address, the rights that a refused call needs), and
-        # the tool of that call. The next connection signs in for them.
+        # the tool and inputs of that call. The next connection signs in for them.
         self._rights_needed: Dict[str, Tuple[str, str]] = {}
-        self._rights_needed_by: Dict[str, str] = {}
+        self._rights_needed_by: Dict[str, Tuple[str, Dict]] = {}
         self._tool_list_reads: Set[asyncio.Task] = set()
 
     async def connect_server(
@@ -580,7 +581,7 @@ class McpManager:
                 raise
             tools = _tool_rows(tools_result.tools)
 
-            def _on_sign_in_needed(rights):
+            def _on_refused(status, rights):
                 if self._sessions.get(server_id) is not session:
                     return
                 if rights:
@@ -589,12 +590,15 @@ class McpManager:
                         "This call needs more rights than the sign-in to this server gave. "
                         "Reconnect the server to sign in with them.")
                     return
+                if status == 403:
+                    self._sign_in_problems[server_id] = "The server refused this call (HTTP 403)."
+                    return
                 problem = "The sign-in to this server has ended. Reconnect it to sign in again."
                 self._sign_in_problems[server_id] = problem
                 self._connections[server_id] = {
                     **self._connections[server_id], "status": "error", "error": problem}
 
-            provider.on_sign_in_needed = _on_sign_in_needed
+            provider.on_refused = _on_refused
             provider.connected = True
             self._sessions[server_id] = session
             self._register_resource_connection(server_id, session)
@@ -999,11 +1003,11 @@ class McpManager:
             logger.error(f"MCP tool call failed: {qualified_name}: {e}")
             if str(e) == _SDK_ENDED_CALL:
                 if server_id in self._rights_needed:
-                    self._rights_needed_by[server_id] = tool_name
+                    self._rights_needed_by[server_id] = (tool_name, arguments)
                 return {"error": self._sign_in_problems.get(server_id) or str(e), "exit_code": 1}
             return {"error": str(e), "exit_code": 1}
 
-        if self._rights_needed_by.get(server_id) == tool_name and "error" not in result:
+        if self._rights_needed_by.get(server_id) == (tool_name, arguments) and "error" not in result:
             # The sign-in is enough after all.
             self._rights_needed.pop(server_id, None)
             del self._rights_needed_by[server_id]

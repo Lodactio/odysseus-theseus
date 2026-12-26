@@ -67,7 +67,7 @@ def _model(seen):
             return _answer(target, body)
         seen.append(body.decode())
         asked = [found for message in payload["messages"] if message["role"] == "user"
-                 for found in re.findall(r"CALL (\S+) (\{.*?\})", str(message["content"]))]
+                 for found in re.findall(r"CALL (\S+) (\{[^{}]*\})", str(message["content"]))]
         if not asked or any(message["role"] == "tool" for message in payload["messages"]):
             return _answer(target, body)
         name, arguments = asked[-1]
