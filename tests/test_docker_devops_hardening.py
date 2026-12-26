@@ -571,3 +571,10 @@ def test_image_precreates_every_home_root_written_by_cookbook_runners():
 
     assert sorted(written - service_owned) == []
     assert sorted(written - aligned) == []
+
+
+def test_image_runs_an_init_that_collects_orphans():
+    """uvicorn never waits for processes it did not start, so it must not be process 1."""
+    dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
+    assert "\n    tini \\\n" in dockerfile
+    assert 'ENTRYPOINT ["/usr/bin/tini", "-s", "-e", "143", "--", "/usr/local/bin/entrypoint.sh"]' in dockerfile
