@@ -11,6 +11,7 @@ import uiModule from './ui.js?v=20260916largetoolscroll1';
 import sessionModule from './sessions.js';
 import chatRenderer, { renderToolIcon, noteEditCommandHtml } from './chatRenderer.js?v=20260914metricssummary1';
 import chatStream from './chatStream.js?v=20261026devsync1';
+import { nothingTyped, pasteRecorder, rememberPasted, segmentsOf } from './pasteRanges.js';
 import { addAITTSButton } from './tts-ai.js';
 import markdownModule from './markdown.js';
 import spinnerModule from './spinner.js';
@@ -1817,7 +1818,7 @@ import { invalidateSettings } from './appConfig.js';
       if (sid === '__proto__' || sid === 'constructor' || sid === 'prototype') continue;
       const rows = _queuedAgentRequests
         .filter(item => item.sessionId === sid)
-        .map(({ id, message, createdAt }) => ({ id, message, createdAt }));
+        .map(({ id, message, createdAt, pasted }) => ({ id, message, createdAt, pasted }));
       if (rows.length) allMap.set(sid, rows);
       else allMap.delete(sid);
     }
@@ -1836,6 +1837,7 @@ import { invalidateSettings } from './appConfig.js';
         id: String(raw?.id || `q${++_queuedRequestSeq}`),
         message,
         createdAt: Number(raw?.createdAt || Date.now()),
+        pasted: Array.isArray(raw?.pasted) ? raw.pasted : [],
         sessionId: sid,
         el: null,
       };
@@ -2011,9 +2013,11 @@ import { invalidateSettings } from './appConfig.js';
       _queuedBubbleHost = null;
     }
     _persistQueuedRequests();
+    const message = items.map(item => String(item.message || '').trim()).filter(Boolean).join('\n\n');
+    rememberPasted(message, items.flatMap(item => item.pasted || []));
     return {
       id: items.map(item => item.id).join(','),
-      message: items.map(item => String(item.message || '').trim()).filter(Boolean).join('\n\n'),
+      message,
       createdAt: items[0]?.createdAt || Date.now(),
     };
   }
@@ -2066,10 +2070,11 @@ import { invalidateSettings } from './appConfig.js';
     _sendQueuedWhenIdle(item);
   }
 
-  function _queueAgentRequest(message) {
+  function _queueAgentRequest(message, pasted = []) {
     const msg = String(message || '').trim();
     if (!msg) return false;
-    const item = { id: `q${++_queuedRequestSeq}`, message: msg, createdAt: Date.now(), sessionId: _queuedSessionId(), el: null };
+    rememberPasted(msg, pasted);
+    const item = { id: `q${++_queuedRequestSeq}`, message: msg, pasted, createdAt: Date.now(), sessionId: _queuedSessionId(), el: null };
     item.el = _createQueuedBubble(item);
     _queuedAgentRequests.push(item);
     _persistQueuedRequests();
@@ -2086,7 +2091,7 @@ import { invalidateSettings } from './appConfig.js';
       try { uiModule.showError && uiModule.showError('Finish the current response before queueing messages with attachments.'); } catch (_) {}
       return true;
     }
-    if (_queueAgentRequest(queuedText)) {
+    if (_queueAgentRequest(queuedText, pasteRecorder(queuedInput)?.segments() || [])) {
       queuedInput.value = '';
       queuedInput.dispatchEvent(new Event('input', { bubbles: true }));
       if (uiModule.autoResize) uiModule.autoResize(queuedInput);
@@ -2315,6 +2320,9 @@ import { invalidateSettings } from './appConfig.js';
 
     const el = uiModule.el;
     const msg = approvalForSend ? '' : el('message').value;
+    // Read before the composer is cleared: which parts of the message were pasted.
+    const pastedRanges = approvalForSend ? [] : (pasteRecorder(el('message'))?.rangesFor(msg) || []);
+    rememberPasted(msg, segmentsOf(msg, pastedRanges));
     // Allow empty text when a regen carries over the original message's
     // attachment ids — a photo-only message still has something to send.
     if (!msg.trim() && !approvalForSend && !fileHandlerModule.getPendingCount() && !(_pendingRegenAttachments && _pendingRegenAttachments.length)) { _releaseSendFlag(); return; }
@@ -2657,6 +2665,7 @@ import { invalidateSettings } from './appConfig.js';
         const _toggleStateForBubble = Storage.loadToggleState();
         const _bubbleMode = (_toggleStateForBubble.mode || 'chat') === 'agent' ? 'agent' : 'chat';
         const _bubbleMeta = _pendingAttachInfo ? { attachments: _pendingAttachInfo } : {};
+        if (pastedRanges.length && !_displayOverride) _bubbleMeta.pasted_ranges = pastedRanges;
         _bubbleMeta.interaction_mode = _bubbleMode;
         // The notes this turn carries, as the server records them on the message.
         const _contextNotes = window.notesModule?.contextNotes?.() || [];
@@ -2859,6 +2868,15 @@ import { invalidateSettings } from './appConfig.js';
 
       const fd = new FormData();
       fd.append('message', approvalForSend ? '' : _finalMsgWithInject);
+      if (pastedRanges.length) {
+        // The message may be wrapped in a document selection and preset text.
+        const offset = (_inject.prefix ? _inject.prefix.length + 1 : 0) + finalMsg.lastIndexOf(msg);
+        // With nothing typed, the added text must not make the paste part of a sentence.
+        const marked = nothingTyped(msg, pastedRanges)
+          ? [[0, _finalMsgWithInject.length]]
+          : pastedRanges.map(([start, end]) => [start + offset, end + offset]);
+        fd.append('pasted_ranges', JSON.stringify(marked));
+      }
       fd.append('session', streamSessionId);
 
       const selectedNoteIds = _selectedNoteIdsBySession.get(streamSessionId) || [];
@@ -7324,6 +7342,7 @@ import { invalidateSettings } from './appConfig.js';
     const editor = document.createElement('textarea');
     editor.className = 'edit-textarea';
     editor.value = currentText;
+    pasteRecorder(editor).restore(JSON.parse(userMsgElement.dataset.pasted || '[]'));
     editor.rows = Math.max(2, currentText.split('\n').length);
 
     const btnRow = document.createElement('div');
@@ -7357,6 +7376,7 @@ import { invalidateSettings } from './appConfig.js';
       e.stopPropagation();
       const newText = editor.value.trim();
       if (!newText) return;
+      rememberPasted(newText, pasteRecorder(editor).segments());
       const editAttachmentIds = _userMessageAttachmentIds(userMsgElement);
 
       const sessionId = sessionModule.getCurrentSessionId();

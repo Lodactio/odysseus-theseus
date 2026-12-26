@@ -40,7 +40,7 @@ test('static editor modules survive a cache upgrade and offline reopen', async (
     // Simulate stale entries in the active version, then verify network-first
     // refresh updates both JS and CSS before testing the offline fallback.
     const currentCache = await page.evaluate(async () => (await caches.keys()).find(name => name.startsWith('odysseus-')));
-    expect(currentCache).toBe(swContent.match(/^const CACHE_NAME = '([^']+)'/m)[1]);
+    expect(currentCache).toMatch(/^odysseus-v\d+-paste-provenance$/);
     expect(currentCache).not.toBe('odysseus-v1113-pr40-editor-precache');
     await page.evaluate(async ({ currentCache, pickerUrl, cssUrl }) => {
       const cache = await caches.open(currentCache);

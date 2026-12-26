@@ -72,7 +72,13 @@ from src.context_records import NEW_RUN, start_run
 from src.execution.caller import CallerKind
 from src.settings import DEFAULT_SETTINGS, get_setting
 from src.tool_schemas import BUILTIN_TOOL_CONTRACTS
-from src.message_text import content_text
+from src.message_text import (
+    PASTED_KEY,
+    content_text,
+    instruction_text,
+    message_metadata,
+    request_text,
+)
 from src.prompt_security import untrusted_context_message
 from src.prompts import render_prompt
 from src.skill_catalog import format_skill_catalog, skill_context_message
@@ -3260,7 +3266,7 @@ def _parse_qwen_explicit_session_send(text: str, messages: List[Dict]) -> Option
             links = [
                 target
                 for _start, _end, _label, target in iter_markdown_links(
-                    content_text(prior.get("content")),
+                    instruction_text(prior),
                     target_prefix="#session-",
                     target_re=re.compile(r"[A-Za-z0-9_-]+"),
                 )
@@ -6894,7 +6900,7 @@ def _email_lookup_request_from_messages(messages: list[dict], last_user: str) ->
         content = message.get("content")
         if not isinstance(content, str):
             continue
-        candidate = content.strip()
+        candidate = instruction_text(message).strip()
         if candidate and not _is_terse_email_lookup_followup(candidate):
             return candidate
     return current
@@ -8581,26 +8587,56 @@ def _detect_admin_intent(messages: List[Dict]) -> bool:
     """Check if the last user message suggests admin/management tool usage."""
     for msg in reversed(messages):
         if msg.get("role") == "user":
-            content = msg.get("content", "")
-            if isinstance(content, list):
-                content = " ".join(b.get("text", "") for b in content if isinstance(b, dict))
-            content_lower = content.lower()
+            content_lower = _user_words(msg).lower()
             return any(kw in content_lower for kw in _ADMIN_KEYWORDS)
     return False
 
 
 def _extract_last_user_message(messages: List[Dict]) -> str:
-    """Return the most recent real user message as plain text."""
+    """Return what the most recent real user message asks, as plain text.
+
+    Pasted text is left out. To put the turn back in front of the model, use
+    :func:`_direct_user_turn`, which keeps all of it.
+    """
+    turn = _latest_user_message(messages)
+    if turn is None:
+        return ""
+    if message_metadata(turn).get(PASTED_KEY):
+        return request_text(turn)
+    return _joined_content(turn)
+
+
+def _latest_user_message(messages: List[Dict]) -> Optional[Dict]:
     for msg in reversed(messages):
         if msg.get("role") == "user":
             metadata = msg.get("metadata")
             if isinstance(metadata, dict) and metadata.get("trusted") is False:
                 continue
-            content = msg.get("content", "")
-            if isinstance(content, list):
-                content = " ".join(b.get("text", "") for b in content if isinstance(b, dict))
-            return content
-    return ""
+            return msg
+    return None
+
+
+def _joined_content(message: Dict):
+    content = message.get("content", "")
+    if isinstance(content, list):
+        content = " ".join(b.get("text", "") for b in content if isinstance(b, dict))
+    return content
+
+
+def _direct_user_turn(messages: List[Dict]) -> Dict:
+    """The latest user turn as text, with the record of what in it was pasted."""
+    turn = _latest_user_message(messages) or {}
+    direct = {"role": "user", "content": _joined_content(turn)}
+    if message_metadata(turn).get(PASTED_KEY):
+        direct["metadata"] = dict(message_metadata(turn))
+    return direct
+
+
+def _user_words(message: Dict) -> str:
+    """Text of a stored turn for deciding what to do, without pasted text."""
+    if message_metadata(message).get(PASTED_KEY):
+        return request_text(message)
+    return _message_content_text(message)
 
 
 def _completion_verifier_request(
@@ -10488,14 +10524,7 @@ def _is_contextual_link_followup(messages: List[Dict], text: str) -> bool:
             continue
         if role not in {"user", "assistant"}:
             continue
-        content = msg.get("content", "")
-        if isinstance(content, list):
-            content = " ".join(
-                str(block.get("text", ""))
-                for block in content
-                if isinstance(block, dict)
-            )
-        text_chunk = str(content or "").strip()
+        text_chunk = _user_words(msg).strip()
         if text_chunk:
             chunks.append(text_chunk)
         if len(chunks) >= 4:
@@ -10536,14 +10565,7 @@ def _contextual_link_followup_topic(messages: List[Dict], text: str) -> str:
             continue
         if not seen_latest_user or role not in {"user", "assistant"}:
             continue
-        content = msg.get("content", "")
-        if isinstance(content, list):
-            content = " ".join(
-                str(block.get("text", ""))
-                for block in content
-                if isinstance(block, dict)
-            )
-        chunk = re.sub(r"\s+", " ", str(content or "")).strip()
+        chunk = re.sub(r"\s+", " ", _user_words(msg)).strip()
         if not chunk:
             continue
         if role == "user" and len(chunk) <= 180:
@@ -10657,6 +10679,12 @@ def _domain_tools_from_previous_assistant_turn(
     if not str(last_user or "").strip() or _is_casual_low_signal(last_user):
         return set()
     def _record(message: Any) -> Dict[str, Any]:
+        if message_metadata(message).get(PASTED_KEY):
+            return {
+                "role": message.get("role") if isinstance(message, dict) else getattr(message, "role", None),
+                "content": request_text(message),
+                "metadata": message_metadata(message),
+            }
         if isinstance(message, dict):
             return {
                 "role": message.get("role"),
@@ -11525,7 +11553,7 @@ def _minimal_recent_notes_tool_context_message(messages: List[Dict]) -> Optional
         role = str(message.get("role") or "")
         if role not in {"user", "assistant"}:
             continue
-        content = content_text(message.get("content")).strip()
+        content = instruction_text(message).strip()
         if not content:
             continue
         if role == "user" and not skipped_latest and content == latest_user:
@@ -11608,7 +11636,7 @@ def _has_recent_email_tool_context(messages: List[Dict], *, max_messages: int = 
                 for event in raw_events:
                     if isinstance(event, dict) and _resolved_tool_event_name(event) in _EMAIL_CONTEXT_TOOL_NAMES:
                         return True
-        text = content_text(message.get("content"))
+        text = instruction_text(message)
         if re.search(r"\bUID:\s*\d+\b", text) and re.search(r"\b(?:From|Subject):\b", text):
             return True
         if re.search(r"\(#email-\d+\)|#email-\d+\b", text):
@@ -12317,7 +12345,7 @@ def _inherited_contextual_email_action_request(messages: List[Dict], text: str) 
     for message in reversed(messages or []):
         if not isinstance(message, dict) or message.get("role") != "user":
             continue
-        action = _contextual_email_action_request(content_text(message.get("content")))
+        action = _contextual_email_action_request(instruction_text(message))
         if action:
             return action
     return ""
@@ -12469,10 +12497,10 @@ def _recent_odysseus_anchor_refs(messages: List[Dict], history_session: Any = No
         fields: list[str] = []
         metadata = None
         if isinstance(message, dict):
-            fields.append(content_text(message.get("content")))
+            fields.append(instruction_text(message))
             metadata = message.get("metadata")
         else:
-            fields.append(content_text(getattr(message, "content", None)))
+            fields.append(instruction_text(message))
             metadata = getattr(message, "metadata", None)
         if isinstance(metadata, dict):
             for event in metadata.get("tool_events") or []:
@@ -12682,7 +12710,7 @@ def _recent_odysseus_note_title(messages: List[Dict], history_session: Any = Non
             candidates.extend(list(getattr(history_session, "history", None) or [])[-_RECENT_NOTE_TITLE_LOOKBACK_MESSAGES:])
     skipped_latest_user = False
     for message in reversed(candidates):
-        content = content_text(message.get("content")) if isinstance(message, dict) else content_text(getattr(message, "content", None))
+        content = instruction_text(message)
         role = str(message.get("role") or "") if isinstance(message, dict) else str(getattr(message, "role", "") or "")
         if role == "user":
             if not skipped_latest_user:
@@ -13991,10 +14019,7 @@ def _recent_context_for_retrieval(messages: List[Dict], max_user: int = _RECENT_
     for msg in reversed(messages):
         if msg.get("role") != "user":
             continue
-        content = msg.get("content", "")
-        if isinstance(content, list):
-            content = " ".join(b.get("text", "") for b in content if isinstance(b, dict))
-        content = (content or "").strip()
+        content = _user_words(msg).strip()
         # Skip injected envelopes — role=user but not human intent. Tool results
         # are now wrapped via untrusted_context_message (metadata.trusted=False);
         # keep the legacy "[Tool execution results]" prefix for older histories.
@@ -14644,10 +14669,7 @@ def _build_system_prompt(
     _last_user_text = ""
     for _msg in reversed(messages):
         if _msg.get("role") == "user":
-            _c = _msg.get("content", "")
-            if isinstance(_c, list):
-                _c = " ".join(b.get("text", "") for b in _c if isinstance(b, dict))
-            _last_user_text = str(_c).lower()
+            _last_user_text = _user_words(_msg).lower()
             break
     if _active_doc_is_email_doc or active_email:
         _inject_style = True
@@ -17216,7 +17238,7 @@ def _has_recent_web_tool_context(messages: List[Dict], *, max_messages: int = _W
                         and _resolved_tool_event_name(event) in (set(WEB_TOOL_NAMES) | {"private_browser"})
                     ):
                         return True
-        text = _message_content_text(message)
+        text = _user_words(message)
         if re.search(r"\b(?:web_search|web_fetch|private_browser|WEB SEARCH RESULTS|FETCHED PAGE CONTENT)\b", text):
             return True
     return False
@@ -17244,7 +17266,7 @@ def _has_recent_private_browser_context(messages: List[Dict], *, max_messages: i
                 for event in raw_events:
                     if isinstance(event, dict) and _resolved_tool_event_name(event) == "private_browser":
                         return True
-        if re.search(r"\bprivate_browser\b", _message_content_text(message)):
+        if re.search(r"\bprivate_browser\b", _user_words(message)):
             return True
     return False
 
@@ -17382,7 +17404,7 @@ def _looks_like_contextual_weather_status_followup(messages: List[Dict], latest:
         metadata = msg.get("metadata")
         if isinstance(metadata, dict) and metadata.get("trusted") is False:
             continue
-        text = _strip_think_blocks(strip_tool_blocks(_message_content_text(msg))).strip()
+        text = _strip_think_blocks(strip_tool_blocks(_user_words(msg))).strip()
         if not text:
             continue
         if not seen_latest and text.lower().strip() == latest_clean:
@@ -17406,7 +17428,7 @@ def _weather_tool_relevant(messages: List[Dict], latest: str) -> bool:
     for message in reversed(messages or []):
         if not isinstance(message, dict) or message.get("role") != "user":
             continue
-        prior = _message_content_text(message).strip()
+        prior = _user_words(message).strip()
         if prior == value:
             continue
         if _WEATHER_TOOL_REQUEST_RE.search(prior):
@@ -17429,7 +17451,7 @@ def _web_search_assistant_context_text(messages: List[Dict], last_user: str) -> 
         metadata = msg.get("metadata")
         if isinstance(metadata, dict) and metadata.get("trusted") is False:
             continue
-        text = _strip_think_blocks(strip_tool_blocks(_message_content_text(msg))).strip()
+        text = _strip_think_blocks(strip_tool_blocks(_user_words(msg))).strip()
         if not text or _looks_like_web_source_dump(text) or _is_tool_preamble(text):
             continue
         if re.fullmatch(r"(?:hi|hello|hey)[!.]?(?:\s+how can i help(?: you)?[?!.]?)?", text, re.IGNORECASE):
@@ -17465,7 +17487,7 @@ def _web_search_topic_text(messages: List[Dict], last_user: str) -> str:
         metadata = msg.get("metadata")
         if isinstance(metadata, dict) and metadata.get("trusted") is False:
             continue
-        text = _message_content_text(msg).strip()
+        text = _user_words(msg).strip()
         if not skipped_latest and text == str(last_user or "").strip():
             skipped_latest = True
             continue
@@ -17564,7 +17586,7 @@ def _contextual_public_web_topic_text(
         metadata = msg.get("metadata")
         if isinstance(metadata, dict) and metadata.get("trusted") is False:
             continue
-        text = _message_content_text(msg).strip()
+        text = _user_words(msg).strip()
         if not text:
             continue
         if not skipped_latest and text == latest_clean:
@@ -17649,7 +17671,7 @@ def _web_followup_context_directive(
         metadata = msg.get("metadata")
         if isinstance(metadata, dict) and metadata.get("trusted") is False:
             continue
-        text = _strip_think_blocks(strip_tool_blocks(_message_content_text(msg))).strip()
+        text = _strip_think_blocks(strip_tool_blocks(_user_words(msg))).strip()
         if not text or _looks_like_web_source_dump(text) or _is_tool_preamble(text):
             continue
         prior_answer = re.sub(r"\s+", " ", text).strip()
@@ -17846,7 +17868,7 @@ def _private_browser_uses_unrequested_placeholder(
     placeholders = {"example.com", "www.example.com", "example.org", "www.example.org", "example.net", "www.example.net"}
     requested_parts = [str(user_text or "")]
     requested_parts.extend(
-        content_text(row.get("content"))
+        instruction_text(row)
         for row in history
         if isinstance(row, Mapping) and row.get("role") == "user"
     )
@@ -19782,7 +19804,7 @@ def _artifact_recovery_messages(
         ]
 
     recovery_text = "\n".join(
-        content_text(message.get("content"))
+        instruction_text(message)
         for message in messages
         if isinstance(message, dict)
     )
@@ -21482,6 +21504,10 @@ async def stream_agent_loop(
     _t0 = time.time()
     _needs_admin = _detect_admin_intent(messages)
     _last_user = _extract_last_user_message(messages)
+    # The whole turn, for putting it back in front of the model. Taken on entry:
+    # later steps add user-role context to ``messages``.
+    _direct_turn = _direct_user_turn(messages)
+    _direct_text = str(_direct_turn["content"] or "").strip()
     _uploaded_read_only_turn = _uploaded_file_read_only_turn(
         uploaded_files,
         _last_user,
@@ -24170,7 +24196,7 @@ async def stream_agent_loop(
                     and not message.get("_agent_injected")
                 )
             }
-            if _last_user.strip() and _last_user.strip() not in _trimmed_direct_user_texts:
+            if _direct_text and _direct_text not in _trimmed_direct_user_texts:
                 logger.warning("[agent-context] restoring missing direct user turn before provider call")
                 _trimmed_visual_evidence = [
                     message
@@ -24191,7 +24217,7 @@ async def stream_agent_loop(
                         and (message.get("metadata") or {}).get("source")
                     )
                 ] + [
-                    {"role": "user", "content": _last_user},
+                    dict(_direct_turn),
                     # Keep the newest tool pixels after the restored task
                     # text. Provider sanitization merges these consecutive
                     # user turns into one final multimodal turn; hosted
@@ -24251,11 +24277,10 @@ async def stream_agent_loop(
                 and not message.get("_agent_injected")
             )
         }
-        if _last_user.strip() and _last_user.strip() not in _source_direct_user_texts:
+        if _direct_text and _direct_text not in _source_direct_user_texts:
             logger.warning("[agent-context] reattaching missing direct user turn before compaction")
             compacted_source.append({
-                "role": "user",
-                "content": _last_user,
+                **_direct_turn,
                 "_protected": True,
             })
         was_compacted = False
@@ -24575,9 +24600,9 @@ async def stream_agent_loop(
                 and not message.get("_agent_injected")
             )
         }
-        if _last_user.strip() and _last_user.strip() not in _direct_user_texts:
+        if _direct_text and _direct_text not in _direct_user_texts:
             logger.warning("[agent-context] reattaching missing direct user turn before provider request")
-            route_messages.append({"role": "user", "content": _last_user})
+            route_messages.append(dict(_direct_turn))
         if textual_tools and normalized_external_tool_schemas:
             contract_lines = [
                 "Environment tools declared for this turn follow. A tool-call response MUST contain exactly",
@@ -25583,13 +25608,13 @@ async def stream_agent_loop(
             and not _approval_request_text
         ):
             _user_history_text = "\n".join(
-                content_text(item.get("content"))
+                instruction_text(item)
                 for item in messages
                 if isinstance(item, dict) and item.get("role") == "user"
             )
             if history_session is not None:
                 _history_user_messages = [
-                    content_text(getattr(item, "content", None))
+                    instruction_text(item)
                     for item in (getattr(history_session, "history", None) or [])
                     if str(getattr(item, "role", "") or "").lower() == "user"
                 ]
@@ -25611,16 +25636,16 @@ async def stream_agent_loop(
             and not _approval_request_text
         ):
             _approval_context_users = [
-                content_text(item.get("content"))
+                instruction_text(item)
                 for item in messages
                 if isinstance(item, dict)
                 and item.get("role") == "user"
-                and not content_text(item.get("content")).lstrip().lower().startswith(
+                and not instruction_text(item).lstrip().lower().startswith(
                     "approved the exact "
                 )
             ]
             _history_user_messages = [
-                content_text(getattr(item, "content", None))
+                instruction_text(item)
                 for item in (getattr(history_session, "history", None) or [])
                 if str(getattr(item, "role", "") or "").lower() == "user"
             ]
@@ -25646,7 +25671,7 @@ async def stream_agent_loop(
         )
         if _approved_title_lookup and not _qwen_note_delete_title:
             _user_history_text = "\n".join(
-                content_text(item.get("content"))
+                instruction_text(item)
                 for item in messages
                 if isinstance(item, dict) and item.get("role") == "user"
             )
