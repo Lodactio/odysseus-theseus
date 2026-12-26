@@ -35,6 +35,14 @@ SCHEMA = 1
 MARKER = "# theseus-campaign"
 BRANCH_OPERATIONS = ("slice_merge", "upstream_sync")
 PROMOTE = "promote"
+# What each standard profile allows, as the policy defines it. A version that is
+# on dev never changes: add a new number instead, because grants refer to it.
+PROFILES: dict[str, tuple[str, ...]] = {
+    "research@1": (),
+    "implementation@1": (),
+    "campaign@1": BRANCH_OPERATIONS,
+    "delivery@1": (*BRANCH_OPERATIONS, PROMOTE),
+}
 MODES = ("not_granted", "manual", "conditional")
 # Every promotion needs these, whatever the record lists.
 REQUIRED_GATES = ("independent_validation", "combined_checks")
@@ -45,6 +53,13 @@ ACTIONS_APP = "github-actions"
 # The largest page GitHub returns.
 PAGE_SIZE = 100
 
+APPROVED_LABEL = "approval: approved"
+PROMOTION_READY_LABEL = "stage: ready to merge"
+
+HEADING = re.compile(r" {0,3}(#{1,6})[ \t]+(.*?)[ \t#]*")
+CRITERIA_HEADING = "acceptance criteria"
+# "- [x] text". Anything but an x in the box counts as open.
+CRITERION = re.compile(r"\s*(?:[-*+]|\d+[.)])\s+\[(.?)\]\s+(\S.*)")
 FENCE = re.compile(r" {0,3}(`{3,}|~{3,})[ \t]*(.*?)[ \t]*")
 SHA = re.compile(r"[0-9a-f]{40}")
 LINK = re.compile(r"https://[\w.-]+/\S+")
@@ -69,7 +84,8 @@ FIELDS: dict[str, dict[str, tuple[type, bool]]] = {
         "source": (str, True),
         "decision": (str, True),
         "approves": (str, True),
-        "operations": (list, True),
+        "profile": (str, False),
+        "operations": (list, False),
         "expires": (dt.date, False),
         "revoked": (str, False),
     },
@@ -199,16 +215,19 @@ def _path(table: str, key: str) -> str:
     return f"{table}.{key}" if table else key
 
 
-def _visible_toml_blocks(body: str) -> list[str]:
-    """The text of every ```toml block that a reader of the page sees as one."""
+def _read_page(body: str) -> tuple[list[str], list[str]]:
+    """What a reader of the page sees: the lines outside code, and the text of every ```toml block."""
+    page: list[str] = []
     blocks: list[str] = []
     lines: list[str] = []
     fence = ""  # the open code block's fence
     wanted = comment = False
-    for line in body.split("\n"):
+    for line in body.replace("\r\n", "\n").split("\n"):
         mark = FENCE.fullmatch(line)
         if comment:
             comment = line.rfind("<!--") >= line.rfind("-->")
+            if "-->" in line:
+                page.append(line.rpartition("-->")[2])
         elif fence:
             if mark and not mark[2] and mark[1].startswith(fence):
                 if wanted:
@@ -219,14 +238,36 @@ def _visible_toml_blocks(body: str) -> list[str]:
         elif mark:
             fence, wanted, lines = mark[1], mark[2] == "toml", []
         else:
+            page.append(line)
             comment = line.rfind("<!--") > line.rfind("-->")
-    return blocks
+    return page, blocks
+
+
+def read_criteria(body: str) -> list[tuple[bool, str]]:
+    """Every checkbox under the heading "Acceptance criteria", and whether it is ticked."""
+    criteria: list[tuple[bool, str]] = []
+    level = 0  # of the heading whose section is being read
+    for line in _read_page(body or "")[0]:
+        heading = HEADING.fullmatch(line)
+        if heading:
+            if heading[2].casefold() == CRITERIA_HEADING:
+                level = len(heading[1])
+            elif len(heading[1]) <= level:
+                level = 0
+        elif level and (item := CRITERION.fullmatch(line)):
+            criteria.append((item[1] in ("x", "X"), item[2]))
+    return criteria
+
+
+def granted_operations(record: dict) -> tuple[str, ...]:
+    grant = record.get("grant", {})
+    return PROFILES[grant["profile"]] if "profile" in grant else tuple(grant.get("operations", ()))
 
 
 def parse_record(body: str, number: int) -> dict:
     """The record in an issue description, or ``RecordError`` with every problem."""
-    body = (body or "").replace("\r\n", "\n")
-    blocks = [text for text in _visible_toml_blocks(body) if text.split("\n", 1)[0].strip() == MARKER]
+    body = body or ""
+    blocks = [text for text in _read_page(body)[1] if text.split("\n", 1)[0].strip() == MARKER]
     if body.count(MARKER) != 1:
         raise RecordError(f"the description must contain exactly one campaign record, not {body.count(MARKER)}")
     if len(blocks) != 1:
@@ -246,7 +287,12 @@ def parse_record(body: str, number: int) -> dict:
         errors.append("the campaign's branch is also its upstream or its destination")
     if record["promotion"]["mode"] not in MODES:
         errors.append(f"promotion.mode must be one of {', '.join(MODES)}")
-    for operation in record.get("grant", {}).get("operations", []):
+    grant = record.get("grant", {})
+    if grant and ("profile" in grant) == ("operations" in grant):
+        errors.append("the grant must have either a profile or operations")
+    if "profile" in grant and grant["profile"] not in PROFILES:
+        errors.append(f"unknown profile {grant['profile']!r}, known are {', '.join(PROFILES)}")
+    for operation in grant.get("operations", []):
         if operation not in BRANCH_OPERATIONS:
             errors.append(f"unknown operation {operation!r}")
     if errors:
@@ -271,6 +317,13 @@ class Verdict:
         return condition
 
 
+def _need_label(verdict: Verdict, issue: dict, wanted: str) -> None:
+    """The issue must have this label and no other of its group."""
+    group = wanted.split(": ", 1)[0]
+    found = sorted(label["name"] for label in issue["labels"] if label["name"].startswith(f"{group}: "))
+    verdict.need(found == [wanted], f"the {group} label must be {wanted!r}, found {', '.join(found) or 'none'}")
+
+
 def _check_grant(verdict: Verdict, issue: dict, record: dict, gh: GitHub, today: dt.date) -> None:
     owner = gh.owner
     verdict.need("pull_request" not in issue, "the number belongs to a pull request, not to a parent issue")
@@ -284,11 +337,7 @@ def _check_grant(verdict: Verdict, issue: dict, record: dict, gh: GitHub, today:
     # The author of an issue can always edit its description.
     author = issue["user"]["login"]
     verdict.need(author.casefold() == owner.casefold(), f"the parent issue was opened by {author!r}, not by {owner!r}")
-    labels = {label["name"] for label in issue["labels"] if label["name"].startswith("approval: ")}
-    verdict.need(
-        labels == {"approval: approved"},
-        f"the approval label must be 'approval: approved', found {', '.join(sorted(labels)) or 'none'}",
-    )
+    _need_label(verdict, issue, APPROVED_LABEL)
     grant = record.get("grant")
     if not verdict.need(grant is not None, "the record has no grant"):
         return
@@ -319,7 +368,7 @@ def check_branch_operation(
     verdict = Verdict()
     _check_grant(verdict, issue, record, gh, today)
     if "grant" in record:
-        verdict.need(operation in record["grant"]["operations"], f"the grant does not include {operation}")
+        verdict.need(operation in granted_operations(record), f"the grant does not include {operation}")
     if verdict.need(into == record["branch"], f"the campaign's branch is {record['branch']!r}, not {into!r}"):
         _check_branch(verdict, gh, record)
         verdict.need(
@@ -343,6 +392,12 @@ def check_promotion(gh: GitHub, number: int, today: dt.date) -> Verdict:
         missing = gh.missing_commits(gh.head(branch), head)
         verdict.need(missing == 0, f"{missing} commits of {branch!r} are not in the campaign's branch")
 
+    _need_label(verdict, issue, PROMOTION_READY_LABEL)
+    criteria = read_criteria(issue["body"])
+    verdict.need(bool(criteria), "the parent issue has no checklist under 'Acceptance criteria'")
+    for met, text in criteria:
+        verdict.need(met, f"criterion not met or waived: {text}")
+
     evidence = record.get("evidence")
     if verdict.need(evidence is not None, "the record has no evidence"):
         verdict.need(evidence["head"] == head, f"the evidence is for {evidence['head']}, the branch is at {head}")
@@ -361,6 +416,8 @@ def check_promotion(gh: GitHub, number: int, today: dt.date) -> Verdict:
     approval = promotion.get("approval")
     if promotion["mode"] == "not_granted":
         verdict.need(False, "promotion is not granted")
+    elif approval is None and promotion["mode"] == "conditional" and PROMOTE in granted_operations(record):
+        pass  # the owner approved it in advance, with the grant
     elif verdict.need(approval is not None, "the owner's approval of the promotion is not recorded"):
         verdict.need(approval["date"] <= today, "the approval of the promotion is dated in the future")
         if promotion["mode"] == "manual" or "head" in approval:
@@ -381,7 +438,8 @@ def say(text: str, file: Any = None) -> None:
 
 
 def show(gh: GitHub, number: int) -> None:
-    record = parse_record(gh.issue(number)["body"], number)
+    issue = gh.issue(number)
+    record = parse_record(issue["body"], number)
     head = gh.head(record["branch"])
     behind = gh.missing_commits(gh.head(record["upstream"]), head)
     grant = record.get("grant")
@@ -392,11 +450,16 @@ def show(gh: GitHub, number: int) -> None:
         say("Grant: none")
     else:
         state = "REVOKED" if "revoked" in grant else "recorded"
-        say(f"Grant: {state}, {grant['date']}, for {', '.join(grant['operations']) or 'no operation'}")
+        profile = f"{grant['profile']}: " if "profile" in grant else ""
+        say(f"Grant: {state}, {grant['date']}, {profile}{', '.join(granted_operations(record)) or 'no merge'}")
         say(f"  Decision: {grant['decision']!r}")
         say(f"  Source: {grant['source']!r}")
     promotion = record["promotion"]
     say(f"Promotion into {promotion['destination']!r}: {promotion['mode']}")
+    stages = [label["name"] for label in issue["labels"] if label["name"].startswith("stage: ")]
+    say(f"Phase: {', '.join(stages) or 'no stage label'}")
+    criteria = read_criteria(issue["body"])
+    say(f"Acceptance criteria ticked: {sum(met for met, _ in criteria)} of {len(criteria)}")
     validated = record.get("evidence", {}).get("head")
     say(f"Validated commit: {validated or 'none'}" + ("" if validated in (None, head) else " (stale)"))
 

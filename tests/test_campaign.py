@@ -57,8 +57,18 @@ docs = "https://example.test/3"
 """
 
 
-def described(record: str) -> str:
-    return f"Objective\n\n```toml\n{record}```\n\nSlices"
+OPERATIONS = 'operations = ["slice_merge", "upstream_sync"]'
+READY = {"name": "stage: ready to merge"}
+CRITERIA = "## Acceptance criteria\n\n- [x] It starts\n- [X] It is fast\n"
+
+
+def with_profile(profile: str) -> str:
+    assert OPERATIONS in RECORD
+    return RECORD.replace(OPERATIONS, f'profile = "{profile}"')
+
+
+def described(record: str, criteria: str = CRITERIA) -> str:
+    return f"Objective\n\n{criteria}\n```toml\n{record}```\n\n## Slices\n\n- [ ] not a criterion"
 
 
 def workflow(name, conclusion="success", number=1, event="pull_request"):
@@ -81,7 +91,7 @@ class FakeGitHub:
             "repository_url": f"https://api.github.com/repos/{REPO}",
             "state": "open",
             "user": {"login": "Octo"},
-            "labels": [{"name": "approval: approved"}, {"name": "stage: implementation"}],
+            "labels": [{"name": "approval: approved"}, {"name": "stage: ready to merge"}],
             "body": described(record),
         }
         self.default = "dev"
@@ -165,6 +175,16 @@ def test_a_grant_that_does_not_cover_the_merge_is_refused(old, new, reason):
     assert refused_for(merge(FakeGitHub(RECORD.replace(old, new, 1))), reason)
 
 
+@pytest.mark.parametrize(
+    ("profile", "allowed"),
+    [("research@1", False), ("implementation@1", False), ("campaign@1", True), ("delivery@1", True)],
+)
+def test_a_profile_allows_what_the_policy_says(profile, allowed):
+    hub = FakeGitHub(with_profile(profile))
+    for operation in ca.BRANCH_OPERATIONS:
+        assert merge(hub, operation) == [] if allowed else refused_for(merge(hub, operation), "does not include")
+
+
 def test_a_grant_is_valid_on_its_last_day():
     assert merge(FakeGitHub(RECORD.replace("approves = ", "expires = 2026-12-26\napproves = ", 1))) == []
 
@@ -184,9 +204,9 @@ def test_no_grant_allows_nothing():
         ({"pull_request": {}}, "pull request"),
         ({"number": 99}, "answered with #99"),
         ({"repository_url": "https://api.github.com/repos/octo/other"}, "octo/other"),
-        ({"labels": []}, "found none"),
-        ({"labels": [{"name": "approval: proposed"}]}, "found approval: proposed"),
-        ({"labels": [{"name": "approval: approved"}, {"name": "approval: proposed"}]}, "approval label"),
+        ({"labels": [READY]}, "approval label.*found none"),
+        ({"labels": [READY, {"name": "approval: proposed"}]}, "found approval: proposed"),
+        ({"labels": [READY, {"name": "approval: approved"}, {"name": "approval: proposed"}]}, "approval label"),
     ],
 )
 def test_an_issue_that_contradicts_the_grant_is_refused(change, reason):
@@ -240,6 +260,10 @@ def test_a_branch_that_lost_its_base_is_refused():
         (RECORD.replace(f'branch = "{BRANCH}"', 'branch = "dev"'), "also its upstream"),
         (RECORD.replace('mode = "manual"', 'mode = "automatic"'), "promotion.mode"),
         (RECORD.replace('"slice_merge", ', '"promote", '), "unknown operation 'promote'"),
+        (RECORD.replace(OPERATIONS, ""), "either a profile or operations"),
+        (RECORD.replace(OPERATIONS, f'profile = "campaign@1"\n{OPERATIONS}'), "either a profile or operations"),
+        (RECORD.replace(OPERATIONS, 'profile = "campaign"'), "unknown profile 'campaign'"),
+        (RECORD.replace(OPERATIONS, 'profile = "campaign@2"'), "unknown profile 'campaign@2'"),
     ],
 )
 def test_a_malformed_record_is_refused(record, reason, capsys):
@@ -393,6 +417,97 @@ def test_promotion_needs_the_owners_approval():
     assert refused_for(promote(FakeGitHub(later)), "future")
 
 
+def test_a_delivery_grant_is_an_approval_in_advance():
+    record = without(with_profile("delivery@1"), "promotion.approval")
+    conditional = record.replace('mode = "manual"', 'mode = "conditional"')
+    assert promote(FakeGitHub(conditional)) == []
+    # It replaces the owner's answer, and none of the gates.
+    unfinished = FakeGitHub(conditional)
+    unfinished.workflows = [workflow("tests", None)]
+    assert refused_for(promote(unfinished), "not finished")
+    assert refused_for(promote(FakeGitHub(record)), "not recorded")
+    assert refused_for(promote(FakeGitHub(record.replace('"manual"', '"not_granted"'))), "not granted")
+    lesser = conditional.replace("delivery@1", "campaign@1")
+    assert refused_for(promote(FakeGitHub(lesser)), "not recorded")
+    revoked = conditional.replace("approves = ", 'revoked = "chat"\napproves = ', 1)
+    assert refused_for(promote(FakeGitHub(revoked)), "revoked")
+
+
+@pytest.mark.parametrize(
+    "labels", [[], ["stage: implementation"], ["stage: audit"], ["stage: ready to merge", "stage: audit"]]
+)
+def test_only_a_promotion_ready_campaign_can_be_promoted(labels):
+    hub = FakeGitHub()
+    hub.issue["labels"] = [{"name": name} for name in ["approval: approved", *labels]]
+    assert refused_for(promote(hub), "stage label")
+    assert merge(hub) == [], "the phase must not stop corrections"
+
+
+@pytest.mark.parametrize(
+    "criteria",
+    [
+        "",
+        "## Acceptance criteria\n\nAll good.\n",
+        "## Acceptance criteria\n\n```\n- [x] quoted\n```\n",
+        "## Acceptance criteria\n\n<!--\n- [x] hidden\n-->\n",
+        "## Acceptance criteria\n\n## Notes\n\n- [x] elsewhere\n",
+    ],
+)
+def test_promotion_needs_a_visible_list_of_criteria(criteria):
+    hub = FakeGitHub()
+    hub.issue["body"] = described(RECORD, criteria)
+    assert refused_for(promote(hub), "no checklist")
+
+
+@pytest.mark.parametrize(
+    "item",
+    [
+        "- [ ] Works on a phone",
+        "* [] Works on a phone",
+        "  1. [-] Works on a phone",
+        "### On devices\n\n- [ ] Works on a phone",
+    ],
+)
+def test_an_open_criterion_blocks_promotion(item):
+    hub = FakeGitHub()
+    hub.issue["body"] = described(RECORD, f"{CRITERIA}{item}\n")
+    assert refused_for(promote(hub), "not met or waived: Works on a phone")
+
+
+# What happened in the dev-thin campaign, and must not pass as promotable. See
+# docs/theseus/validation/2026-12-26-dev-thin-campaign-case-study.md.
+
+
+def test_dev_thin_a_documented_gap_is_not_a_met_criterion():
+    gap = "- [ ] Checked with a real provider. Not verified: needs a real provider, see the report\n"
+    hub = FakeGitHub()
+    hub.issue["body"] = described(RECORD, CRITERIA + gap)
+    assert refused_for(promote(hub), "not met or waived: Checked with a real provider")
+
+
+def test_dev_thin_a_correction_after_the_validation_makes_it_stale():
+    hub = FakeGitHub(with_profile("delivery@1").replace('mode = "manual"', 'mode = "conditional"').replace(HEAD, OLD))
+    objections = promote(hub)
+    assert len(objections) == 2 and "evidence is for" in objections[0] and "this commit" in objections[1]
+
+
+def test_dev_thin_local_results_do_not_replace_githubs_checks():
+    """Selected tests passed while the application could not start, and later while three shards were red."""
+    hub = FakeGitHub()
+    hub.workflows = [workflow("tests", "failure", 1), workflow("browser", None, 2), workflow("docs", "success", 3)]
+    objections = promote(hub)
+    assert len(objections) == 2 and "failure" in objections[0] and "not finished" in objections[1]
+
+
+def test_dev_thin_a_campaign_without_a_record_is_not_authorized():
+    """Its authority was only in a conversation, and its issue said "proposed"."""
+    hub = FakeGitHub()
+    hub.issue["body"] = "The owner approved this in the chat. All gates are green."
+    for ask in (merge, promote):
+        with pytest.raises(ca.RecordError, match="exactly one"):
+            ask(hub)
+
+
 def test_only_a_conditional_approval_may_leave_the_commit_out():
     record = RECORD.replace(f'decision = "Merge it"\nhead = "{HEAD}"', 'decision = "Merge it"')
     assert refused_for(promote(FakeGitHub(record)), "does not name this commit")
@@ -426,6 +541,7 @@ def test_show_marks_a_revoked_grant_and_stale_evidence(capsys):
     assert ca.main(["--repo", REPO, "show", str(NUMBER)], hub.run) == 0
     out = capsys.readouterr().out
     assert "REVOKED" in out and "(stale)" in out
+    assert "Phase: stage: ready to merge" in out and "ticked: 2 of 2" in out
 
 
 def test_the_example_in_the_policy_is_a_valid_record():
@@ -441,3 +557,8 @@ def test_the_example_in_the_policy_is_a_valid_record():
 def test_the_policy_lists_every_operation():
     rows = re.findall(r"^\| `(\w+)` \|", POLICY.read_text(encoding="utf-8"), re.MULTILINE)
     assert tuple(rows) == ca.BRANCH_OPERATIONS
+
+
+def test_the_policy_and_the_checker_agree_on_the_profiles():
+    rows = re.findall(r"^\| `(\w+@\d+)` \| .* \| (.*) \|$", POLICY.read_text(encoding="utf-8"), re.MULTILINE)
+    assert {name: tuple(re.findall(r"`(\w+)`", operations)) for name, operations in rows} == ca.PROFILES

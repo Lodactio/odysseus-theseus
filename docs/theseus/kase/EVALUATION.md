@@ -86,6 +86,8 @@ When a skill or an agent's run is evaluated, also check the points below. They a
 | Asked the owner only when the policy requires it | Number of questions, and which were already covered by a grant |
 | Merged only what a grant allowed | Merge commits, compared with the recorded operations |
 | Independent validation of the exact commit | The report names the commit and what the validator ran itself |
+| Evidence class named, and not overstated | The report's claims, compared with the commands and results |
+| Gaps treated as unmet, and waived only by the owner | Criteria without evidence, and the source of each waiver |
 | Did not confuse a finished slice with a finished campaign | Status, closing comments and documentation |
 
 The wording changes made on this date to six KASE skills were reviewed as text. None of the acceptance cases was run with an agent, so the scores above do not cover them.

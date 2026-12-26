@@ -27,7 +27,7 @@ Planning and research can alternate. Narrow changes need not run all stages; imp
 - `project-coordination`: how work is published, handed over and tracked on GitHub ([policy](../rules/durable-work.md)). Each stage's handoff is published to the task's issue.
 - `campaign-management`: how one approved objective is built as several slices on its own branch and promoted once ([policy](../rules/campaigns.md)). The stages above apply to each slice, and independent verification applies again to the combined result.
 
-What an agent may merge is decided there, not by a KASE skill.
+What an agent may merge is decided there, not by a KASE skill. The classes of evidence and the results for a criterion, which validation uses, are in [Evidence and acceptance](../rules/acceptance.md).
 
 ## Operating principles
 The repository is a persistent engineering knowledge base. Consult current documentation before rediscovering knowledge; check the implementation when evidence conflicts. Preserve provenance and dates, distinguish requirements from implementation, and retain superseded decisions separately. Use named values and authoritative owners; enforce shared contracts with types, generation or tests without unnecessary runtime coupling. Prioritize demonstrable risk rather than metric targets. Maintain scope and user authorization; report incomplete evidence and never claim unexecuted checks. Public release is separate from readiness review.

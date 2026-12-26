@@ -134,7 +134,8 @@ are defined in that script.
 4. **Before you stop,** for any reason, leave a handoff.
 5. **Finish.** Move what was accepted into the repository documentation, link
    the merged pull request, and close the issue. What remains gets its own
-   issue.
+   issue, without asking first. [Evidence and acceptance](acceptance.md#what-remains)
+   says what may remain.
 
 ### Handoff
 
