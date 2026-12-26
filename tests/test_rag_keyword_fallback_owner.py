@@ -55,3 +55,47 @@ def test_no_owner_filter_returns_all():
     results = store._keyword_search_fallback("shared note", k=10, owner=None)
     ids = {r["id"] for r in results}
     assert ids == {"a", "c"}     # no owner requested → no filtering
+
+
+# The score is compared with the chat cut-off, so it has to be a 0-1 share of
+# the query's meaningful words, not a count of hits (issue #134).
+
+
+def _scores(query, **docs):
+    store = _store([(doc_id, text, {}) for doc_id, text in docs.items()])
+    return {r["id"]: r["similarity"] for r in store._keyword_search_fallback(query, k=10)}
+
+
+def test_common_words_and_word_fragments_do_not_match():
+    assert _scores(
+        "what is the deadline in my contract",
+        recipe="an unrelated recipe in the oven",
+        cat="the cat sat",
+        fragment="subcontractors were hired",
+    ) == {}
+
+
+def test_score_is_share_of_meaningful_words():
+    assert _scores(
+        "what is the deadline in my contract?",
+        both="Contract: the deadline is Friday.",
+        one="This contract covers the flat.",
+    ) == {"both": 1.0, "one": 0.5}
+
+
+def test_one_word_of_many_stays_below_the_chat_cutoff():
+    from src.chat_processor import ChatProcessor
+
+    scores = _scores("deadline for the kitchen renovation invoice", cat="the kitchen cat")
+    assert scores["cat"] < ChatProcessor.RAG_SIMILARITY_THRESHOLD
+
+
+def test_plurals_other_scripts_and_unspaced_text_still_match():
+    assert _scores("invoice", a="Two invoices are overdue.") == {"a": 1.0}
+    assert _scores("boxes", a="One box.") == {"a": 1.0}
+    assert _scores("договор", a="Наш договор.") == {"a": 1.0}
+    assert _scores("合同", a="这是合同的截止日期") == {"a": 1.0}
+
+
+def test_query_of_only_common_words_finds_nothing():
+    assert _scores("what is it", a="what is it") == {}
