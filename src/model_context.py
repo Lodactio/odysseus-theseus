@@ -14,6 +14,7 @@ from urllib.parse import urlparse
 
 import httpx
 
+from src.tls_overrides import llm_tls_options
 from src.constants import OLLAMA_DEFAULT_PORT
 
 logger = logging.getLogger(__name__)
@@ -649,7 +650,7 @@ def _proxy_catalog_context(endpoint_url: str, model: str) -> Optional[int]:
     if cat is None:
         from src.endpoint_resolver import build_models_url
         try:
-            r = httpx.get(build_models_url(endpoint_url), timeout=REQUEST_TIMEOUT)
+            r = httpx.get(build_models_url(endpoint_url), timeout=REQUEST_TIMEOUT, **llm_tls_options(endpoint_url))
         except Exception as e:
             logger.debug(f"Failed to fetch proxy catalog for context length: {e}")
             return None
@@ -711,7 +712,7 @@ def _query_context_info(endpoint_url: str, model: str) -> Tuple[int, str]:
     if is_local_endpoint(endpoint_url):
         base = endpoint_url.split("/v1")[0] if "/v1" in endpoint_url else endpoint_url.rsplit("/", 1)[0]
         try:
-            r = httpx.get(f"{base}/slots", timeout=REQUEST_TIMEOUT)
+            r = httpx.get(f"{base}/slots", timeout=REQUEST_TIMEOUT, **llm_tls_options(base))
             if r.is_success:
                 slots = r.json()
                 if isinstance(slots, list) and slots:
@@ -725,7 +726,7 @@ def _query_context_info(endpoint_url: str, model: str) -> Tuple[int, str]:
         # /props endpoint still reports the active serving context, and is the
         # authoritative value for single-slot servers.
         try:
-            r = httpx.get(f"{base}/props", timeout=REQUEST_TIMEOUT)
+            r = httpx.get(f"{base}/props", timeout=REQUEST_TIMEOUT, **llm_tls_options(base))
             if r.is_success:
                 props = r.json()
                 generation = props.get("default_generation_settings") if isinstance(props, dict) else None
@@ -751,7 +752,7 @@ def _query_context_info(endpoint_url: str, model: str) -> Tuple[int, str]:
 
     models_url = build_models_url(endpoint_url)
     try:
-        r = httpx.get(models_url, timeout=REQUEST_TIMEOUT)
+        r = httpx.get(models_url, timeout=REQUEST_TIMEOUT, **llm_tls_options(models_url))
         if r.is_success:
             api_ctx = _match_model(_catalog_context_map(r.json(), endpoint_url), model)
     except Exception as e:

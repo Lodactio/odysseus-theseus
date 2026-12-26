@@ -18,6 +18,7 @@ from fastapi import HTTPException
 from fastapi import UploadFile
 from typing import List, Optional
 
+from src.tls_overrides import llm_tls_options
 from src.upload_limits import format_byte_limit, get_chat_upload_max_bytes
 from src.constants import MAX_CHAT_MESSAGE_CHARS
 from src.flag_values import FALSY_VALUES
@@ -255,7 +256,9 @@ def _safe_probe_get(url: str, *, headers: Optional[dict] = None, timeout: float 
             if headers:
                 return httpx.get(url, headers=headers, timeout=timeout)
             return httpx.get(url, timeout=timeout)
-    pool = httpcore.ConnectionPool(network_backend=SafeProbeBackend())
+    pool = httpcore.ConnectionPool(
+        network_backend=SafeProbeBackend(), ssl_context=llm_tls_options(url).get("verify"),
+    )
     transport = httpx.HTTPTransport(trust_env=False)
     transport._pool = pool
     with httpx.Client(transport=transport, follow_redirects=False, trust_env=False) as client:
@@ -272,7 +275,9 @@ def _safe_probe_post(url: str, *, json: typing.Any = None, headers: Optional[dic
             if headers:
                 return httpx.post(url, headers=headers, json=json, timeout=timeout)
             return httpx.post(url, json=json, timeout=timeout)
-    pool = httpcore.ConnectionPool(network_backend=SafeProbeBackend())
+    pool = httpcore.ConnectionPool(
+        network_backend=SafeProbeBackend(), ssl_context=llm_tls_options(url).get("verify"),
+    )
     transport = httpx.HTTPTransport(trust_env=False)
     transport._pool = pool
     with httpx.Client(transport=transport, follow_redirects=False, trust_env=False) as client:

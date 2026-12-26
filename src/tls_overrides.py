@@ -40,6 +40,9 @@ import logging
 import os
 import ssl
 from typing import Optional
+from urllib.parse import urlsplit
+
+from src import tls_policy
 
 logger = logging.getLogger(__name__)
 
@@ -70,6 +73,8 @@ def _build_ssl_context() -> Optional[ssl.SSLContext]:
             _extra_bundle_path, e,
         )
         return None
+    # How src/tls_policy.py builds the same trust for another server.
+    ctx.theseus_rebuild = _build_ssl_context
     logger.info(
         "Loaded extra CA bundle %r on top of the default trust store.",
         _extra_bundle_path,
@@ -81,6 +86,18 @@ def _build_ssl_context() -> Optional[ssl.SSLContext]:
 # long-lived (process-wide), so editing LLM_CA_BUNDLE requires a restart —
 # matching the existing semantics of LLM_HOST, SEARXNG_INSTANCE, etc.
 _SHARED_SSL_CONTEXT: Optional[ssl.SSLContext] = _build_ssl_context()
+
+
+def llm_tls_options(url: str) -> dict:
+    """``verify=`` for a default httpx client that sends model requests to
+    ``url``: the LLM_CA_BUNDLE trust, when set, under src/tls_policy.py."""
+    parts = urlsplit(str(url))
+    if parts.scheme.lower() != "https":
+        return {}
+    if _SHARED_SSL_CONTEXT is None:
+        return tls_policy.httpx_options(url)
+    contexts = tls_policy.ServerContexts(_build_ssl_context)
+    return {"verify": contexts.select(parts.hostname or "", parts.port or 443)}
 
 
 def llm_verify():

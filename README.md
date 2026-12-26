@@ -179,6 +179,10 @@ Everything below is merged on `dev`. Upstream features are unchanged unless list
 
 - Indexing a folder again replaces the old text of your edited files and removes the text of your deleted files. If an embedding model cannot store the new text, it keeps the old until the folder is indexed again.
 
+**Certificate checks** ([details](docs/tls-trust.md#strict-checks-and-older-certificates))
+
+- Mail, CalDAV, CardDAV, model, integration and webhook servers are checked strictly on every supported Python version. An administrator can accept an older private certificate for one `host:port` under Settings > Integrations. The signature, trusted CA, expiry and host name are still checked.
+
 **Memory, skills and teacher escalation** ([prompt inventory](docs/theseus/research/2026-12-20-agent-prompts.md))
 
 - Empty or malformed persona updates leave saved notes intact. Memory edits use owner-scoped IDs, and cleanup checks for intervening edits before saving.

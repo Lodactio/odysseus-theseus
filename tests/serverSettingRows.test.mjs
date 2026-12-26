@@ -79,6 +79,7 @@ test('each row group has an admin-only registry section that only admins can fin
     'contacts-limits': ['integrations', 'contacts-limits'],
     'calendar-limits': ['integrations', 'calendar-limits'],
     'webhook-delivery': ['integrations', 'webhook-delivery'],
+    'tls-compatibility': ['integrations', 'tls-compatibility'],
     'scheduled-tasks': ['tools', 'scheduled-tasks'],
     'deep-research': ['search', 'deep-research'],
     'notes-documents': ['system', 'notes-documents'],

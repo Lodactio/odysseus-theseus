@@ -12,11 +12,12 @@ import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Optional
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlsplit
 
 import httpcore
 import httpx
 
+from src import tls_policy
 from src.database import SessionLocal, Webhook
 from src.task_retry import TaskRetryStrategy
 from src.webhook_signing import new_message_id, signature_headers
@@ -319,9 +320,9 @@ class _PinnedAsyncTransport(httpx.AsyncBaseTransport):
     check and the connect. HTTP/1.1 only — webhook deliveries are small POSTs.
     """
 
-    def __init__(self, ip: ipaddress._BaseAddress):
+    def __init__(self, ip: ipaddress._BaseAddress, ssl_context=None):
         self._pool = httpcore.AsyncConnectionPool(
-            ssl_context=ssl.create_default_context(),
+            ssl_context=ssl_context or ssl.create_default_context(),
             http1=True,
             http2=False,
             network_backend=_PinnedAsyncBackend(ip),
@@ -558,7 +559,10 @@ class WebhookManager:
         Overridable seam: tests replace this to avoid real sockets. Redirects
         are disabled so a 3xx can't bounce the delivery to another host.
         """
-        transport = _PinnedAsyncTransport(ip)
+        parts = urlsplit(url)
+        transport = _PinnedAsyncTransport(
+            ip, tls_policy.context_for(parts.hostname or "", parts.port or (80 if parts.scheme == "http" else 443)),
+        )
         async with httpx.AsyncClient(
             timeout=delivery_timeout_seconds(), follow_redirects=False, transport=transport,
         ) as client:

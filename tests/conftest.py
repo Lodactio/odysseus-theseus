@@ -430,7 +430,7 @@ def _no_context_window_network_probe(request):
         return
 
     class _OfflineMetadataClient:
-        def __init__(self, timeout=None):
+        def __init__(self, timeout=None, endpoint_url=""):
             pass
 
         async def __aenter__(self):
