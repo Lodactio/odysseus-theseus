@@ -900,3 +900,139 @@ class TestRejectCrossSite:
 
     def test_missing_header_allowed(self):
         assert _reject_cross_site(self._req({})) is None
+
+
+# ── Commands without a terminal ─────────────────────────────────────────────
+posix_session = pytest.mark.skipif(os.name == "nt", reason="POSIX process groups")
+
+#: Far below the 120 seconds the children sleep, with room for a busy machine.
+_ENDS_WITHIN_SECONDS = 20
+
+
+async def _wait_until_gone(pid: int) -> bool:
+    """Process 1 may take a moment to collect an orphan that was killed."""
+    from src.process_lifecycle import is_zombie
+
+    for _ in range(200):
+        if not pid_alive(pid) or is_zombie(pid):
+            return True
+        await asyncio.sleep(0.05)
+    return False
+
+
+def _pipe_stream(monkeypatch, command: str, timeout: int):
+    """The body of /api/shell/stream for a command without a terminal."""
+    import routes.shell_routes as shell_routes
+
+    monkeypatch.setattr(shell_routes, "_require_admin", lambda _request: None)
+    router = shell_routes.setup_shell_routes()
+    endpoint = next(r.endpoint for r in router.routes if r.path == "/api/shell/stream")
+    request = SimpleNamespace(is_disconnected=_never_disconnected)
+    body = shell_routes.ShellExecRequest(command=command, timeout=timeout, use_pty=False)
+    return endpoint(request, body)
+
+
+@posix_session
+@pytest.mark.parametrize("ending", ["; sleep 120", ""], ids=["shell waits", "shell has exited"])
+@pytest.mark.parametrize("route", ["exec", "stream"])
+async def test_a_timeout_without_a_terminal_ends_everything(tmp_path, monkeypatch, route, ending):
+    """The children hold the output pipes, also after the shell itself is gone."""
+    import routes.shell_routes as shell_routes
+
+    pid_file = tmp_path / "child.pid"
+    command = _stubborn_child(pid_file, ("SIGTERM",)) + ending
+
+    async def run() -> str:
+        if route == "exec":
+            result = await shell_routes._exec_shell(command, timeout=2)
+            assert result["exit_code"] == -1
+            return result["stderr"]
+        response = await _pipe_stream(monkeypatch, command, 2)
+        events = [json.loads(chunk.removeprefix("data: ")) async for chunk in response.body_iterator]
+        assert events[-1] == {"exit_code": -1}
+        return events[-2]["data"]
+
+    message = await asyncio.wait_for(run(), _ENDS_WITHIN_SECONDS)
+    child_pid = await _read_pid(pid_file)
+    try:
+        assert message.startswith("Command timed out after 2s")
+        assert await _wait_until_gone(child_pid)
+    finally:
+        _reap_if_alive(child_pid)
+
+
+@posix_session
+@pytest.mark.parametrize("route", ["exec", "stream", "terminal"])
+async def test_a_cancelled_request_ends_its_command(tmp_path, monkeypatch, route):
+    """The server cancels a stream when the client goes away, and all on shutdown."""
+    import routes.shell_routes as shell_routes
+
+    pid_file = tmp_path / "child.pid"
+    command = _stubborn_child(pid_file, ()) + "; sleep 120"
+
+    async def run() -> None:
+        if route == "exec":
+            await shell_routes._exec_shell(command, timeout=100)
+            return
+        if route == "terminal":
+            request = SimpleNamespace(is_disconnected=_never_disconnected)
+            chunks = shell_routes._generate_pty(command, 100, request)
+        else:
+            chunks = (await _pipe_stream(monkeypatch, command, 100)).body_iterator
+        async for _ in chunks:
+            pass
+
+    task = asyncio.create_task(run())
+    child_pid = await _read_pid(pid_file)
+    try:
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert await _wait_until_gone(child_pid)
+    finally:
+        _reap_if_alive(child_pid)
+
+
+@posix_session
+async def test_a_finished_command_keeps_what_it_left_in_the_background(tmp_path):
+    import routes.shell_routes as shell_routes
+
+    pid_file = tmp_path / "child.pid"
+    result = await shell_routes._exec_shell(
+        f"sleep 120 >/dev/null 2>&1 & echo $! > {pid_file}; echo started", timeout=20)
+    child_pid = await _read_pid(pid_file)
+    try:
+        assert result == {"stdout": "started\n", "stderr": "", "exit_code": 0}
+        assert not shell_routes._abandoned_commands
+        assert pid_alive(child_pid)
+    finally:
+        _reap_if_alive(child_pid)
+
+
+def test_a_leader_that_is_already_gone_keeps_its_group(monkeypatch):
+    """Its pid never authorises a signal again, whoever holds it now."""
+    import routes.shell_routes as shell_routes
+    from src import process_lifecycle, process_ownership
+
+    monkeypatch.setattr(process_ownership, "start_token", lambda _pid: None)
+    monkeypatch.setattr(process_lifecycle, "pgid_of", lambda _pid: None)
+    proc = SimpleNamespace(pid=4242, returncode=0)
+    shell_routes._bind_pty_spawn_identity(proc, session_leader=True)
+
+    identity = proc._ody_pty_identity
+    assert identity.pgid == 4242
+    assert identity.verdict() == process_lifecycle.GONE
+    monkeypatch.setattr(process_ownership, "start_token", lambda _pid: "a stranger")
+    assert identity.verdict() == process_lifecycle.FOREIGN
+
+
+async def test_windows_ends_the_process_tree(monkeypatch):
+    import routes.shell_routes as shell_routes
+
+    killed = []
+    monkeypatch.setattr(shell_routes, "IS_WINDOWS", True)
+    monkeypatch.setattr(shell_routes, "kill_process_tree",
+                        lambda pid: killed.append(pid) or SimpleNamespace(dead=False))
+    message = await shell_routes._timeout_message(SimpleNamespace(pid=4242), 5)
+    assert killed == [4242]
+    assert message == "Command timed out after 5s" + shell_routes.PTY_KILL_FAILED_HINT
