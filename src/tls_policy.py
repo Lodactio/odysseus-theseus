@@ -124,6 +124,14 @@ def http_context_for(url: str) -> ssl.SSLContext:
     return _set_strict(httpx.create_ssl_context(), not allows_legacy(parts.hostname or "", port))
 
 
+def httpx_options(url: str) -> dict:
+    """``verify=`` for a default httpx client that only talks to ``url``'s
+    server. Nothing for plain HTTP."""
+    if urlsplit(str(url)).scheme.lower() != "https":
+        return {}
+    return {"verify": http_context_for(str(url))}
+
+
 def compatibility_hint(error: BaseException, host: str, port: int) -> str:
     """What to add to a verification failure that only the strict checks cause."""
     if getattr(error, "verify_code", None) not in _STRICT_ONLY_CODES:

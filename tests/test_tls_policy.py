@@ -20,7 +20,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import NameOID
 
-from src import email_imap, integrations, settings, tls_overrides, tls_policy, webhook_manager
+from src import editor_agent_model, email_imap, integrations, settings, tls_overrides, tls_policy, webhook_manager
 from src.mail.server import connections
 from src.url_safety import SafeAsyncTransport, safe_httpx_request
 
@@ -175,6 +175,17 @@ def _webhook(port):  # outgoing webhooks, through the delivery seam
     assert response.status_code == 200
 
 
+def _default_client(port):  # compact agent, probes, speech and image models
+    url = f"https://localhost:{port}/"
+    with httpx.Client(**tls_overrides.llm_tls_options(url), trust_env=False) as client:
+        assert client.get(url, timeout=5).text == "ok"
+
+
+def _editor_agent(port):  # one real caller of those, end to end
+    if not editor_agent_model.probe_models(f"https://localhost:{port}", timeout=5):
+        raise ssl.SSLError("certificate verify failed (the probe only says no)")
+
+
 def _caldav(port):
     from src import caldav_sync
 
@@ -182,7 +193,7 @@ def _caldav(port):
     assert client.session.get(f"https://localhost:{port}/", timeout=5).status_code == 200
 
 
-CLIENTS = [_mail, _pinned_sync, _pinned_async, _integration, _webhook, _caldav]
+CLIENTS = [_mail, _pinned_sync, _pinned_async, _integration, _webhook, _default_client, _editor_agent, _caldav]
 
 
 @pytest.fixture(autouse=True)

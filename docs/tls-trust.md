@@ -80,11 +80,11 @@ To trust a private or self-signed CA (an internal model or embedding endpoint, a
 
 ### Strict checks and older certificates
 
-These connections are checked strictly (`VERIFY_X509_STRICT`, the Python 3.13 default, also on 3.11) and follow the list below: mail, CalDAV, CardDAV, model calls and probes, embeddings, Miniflux, API integrations and their test button, and webhooks. A hand-made private CA often lacks fields the strict checks ask for, such as key usage or the authority key identifier, and is then refused. A CA made with a plain `openssl req -x509` is one.
+These connections are checked strictly (`VERIFY_X509_STRICT`, the Python 3.13 default, also on 3.11) and follow the list below: mail, CalDAV, CardDAV, model calls and probes (the compact and editor agents, speech and image model servers included), embeddings, Miniflux, API integrations and their test button, and webhooks. A hand-made private CA often lacks fields the strict checks ask for, such as key usage or the authority key identifier, and is then refused. A CA made with a plain `openssl req -x509` is one.
 
 Reissue the certificate if you can. If you cannot, an administrator can list that one server in Settings > Integrations > Older private certificates (`tls_legacy_certificate_servers`), as `host:port` with the host spelled as in the server settings. Mail needs an entry per port, for example `mail.home.lan:993` and `mail.home.lan:465`. The listed server skips only the strict field checks. The certificate signature, the trusted CA, expiry and the host name are still checked, so `SSL_CERT_FILE` is still needed for a private CA. There is no wildcard, and the agent cannot change the list. A change applies to new connections.
 
-CalDAV and CardDAV servers that worked with an older certificate before this policy need an entry too. The list does not reach public web pages fetched by search and research, MCP servers, or the small helper-model calls made outside the shared model client (for example the editor agent). Those keep their library's default checking.
+CalDAV and CardDAV servers that worked with an older certificate before this policy need an entry too. The list does not reach public web pages fetched by search and research, a SearXNG or other search server, MCP servers, or the helper routers set by environment variables. Those keep their library's default checking.
 
 `SSL_CERT_FILE` replaces the default bundle instead of adding to it, for certifi and for OpenSSL's default store alike. Build it from the public roots plus your CA, for example `cat "$(python -m certifi)" private-ca.pem > combined.pem`, otherwise public endpoints stop verifying. Check the result with `python scripts/check_ca_trust.py --overrides`.
 

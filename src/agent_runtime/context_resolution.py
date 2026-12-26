@@ -24,6 +24,8 @@ Context sizing is not authority: nothing here grants or denies an operation.
 from __future__ import annotations
 
 import asyncio
+
+from src.tls_overrides import llm_tls_options
 from dataclasses import dataclass, field, replace
 from enum import Enum
 import hashlib
@@ -252,9 +254,9 @@ def _origin(url: str) -> tuple[str, str, Optional[int]]:
     return (scheme, (parsed.hostname or "").lower(), port or _DEFAULT_PORTS.get(scheme))
 
 
-def _http_client(timeout: float):
+def _http_client(timeout: float, endpoint_url: str):
     # Credentials must never follow a redirect to another location.
-    return httpx.AsyncClient(timeout=timeout, follow_redirects=False)
+    return httpx.AsyncClient(timeout=timeout, follow_redirects=False, **llm_tls_options(endpoint_url))
 
 
 def _provider_urls(endpoint_url: str) -> tuple[Optional[str], str]:
@@ -329,7 +331,7 @@ async def _probe(endpoint_url, model, headers, is_local, observations, errors, t
     # Credentials go only to the configured provider's origin, or to the
     # form of that same endpoint the server-owned resolver produced.
     trusted = {_origin(endpoint_url)}
-    async with _http_client(timeout) as client:
+    async with _http_client(timeout, endpoint_url) as client:
         if is_local:
             base = _serving_base(endpoint_url)
             slots = await _get_json(

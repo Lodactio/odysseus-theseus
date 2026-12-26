@@ -20,6 +20,7 @@ from pathlib import Path
 import httpx
 import jsonschema
 
+from src.tls_overrides import llm_tls_options
 from src.context.recorder import http_hooks
 from src.context.types import LeftOutWhy
 from src.context_compactor import (
@@ -6274,6 +6275,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
             ),
             limits=preview_http_limits(),
             event_hooks=http_hooks(),
+            **llm_tls_options(endpoint_url),
         ) as client:
             if (any(canonical(s['function']['name']) in {
                     'list_emails', 'search_emails', 'read_email', 'draft_email',

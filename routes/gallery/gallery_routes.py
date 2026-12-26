@@ -15,6 +15,7 @@ from typing import Dict, Any, Optional, Tuple
 
 from fastapi import APIRouter, HTTPException, Query, Request
 
+from src.tls_overrides import llm_tls_options
 from core.database import SessionLocal, GalleryImage, GalleryAlbum, ModelEndpoint
 from core.database import Session as DbSession
 from src.auth_helpers import get_current_user, owner_filter, require_privilege
@@ -134,7 +135,7 @@ async def _route_heavy_image_op(path: str, body: dict, *, label: str):
         try:
             import httpx
 
-            async with httpx.AsyncClient(timeout=300) as client:
+            async with httpx.AsyncClient(timeout=300, **llm_tls_options(base)) as client:
                 resp = await client.post(base + path, json=body)
             if resp.status_code == 200:
                 return resp.json()
@@ -190,7 +191,7 @@ async def _remote_remove_background(body: dict):
         if hint_bytes:
             files["hint_mask"] = ("hint.png", hint_bytes, "image/png")
         data = {"model": str(body.get("model") or ""), "return_mask": "true"}
-        async with httpx.AsyncClient(timeout=300) as client:
+        async with httpx.AsyncClient(timeout=300, **llm_tls_options(base)) as client:
             resp = await client.post(base + "/v1/images/remove-background", files=files, data=data)
         if resp.status_code == 200:
             payload = resp.json()
@@ -256,7 +257,7 @@ async def _remote_smart_mask(body: dict):
         if body.get("dilate_px") is not None:
             data["dilate_px"] = str(int(body.get("dilate_px")))
         files = {"image": ("image.png", img_bytes, "image/png")}
-        async with httpx.AsyncClient(timeout=300) as client:
+        async with httpx.AsyncClient(timeout=300, **llm_tls_options(base)) as client:
             resp = await client.post(base + "/v1/images/mask", files=files, data=data)
         if resp.status_code == 200:
             payload = resp.json()
