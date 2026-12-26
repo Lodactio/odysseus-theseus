@@ -60,6 +60,8 @@ HEADING = re.compile(r" {0,3}(#{1,6})[ \t]+(.*?)[ \t#]*")
 CRITERIA_HEADING = "acceptance criteria"
 # "- [x] text". Anything but an x in the box counts as open.
 CRITERION = re.compile(r"\s*(?:[-*+]|\d+[.)])\s+\[(.?)\]\s+(\S.*)")
+# A top-level item, or a nested one that starts with something like a checkbox. "[text](link)" is not one.
+LIST_ITEM = re.compile(r" ?(?:[-*+]|\d+[.)])\s+\S.*|\s*(?:[-*+]|\d+[.)])\s+\[[^\]]*\](?![(\[]).*")
 # Looks for more than GitHub shows as a checkbox, on purpose.
 OPEN_BOX = re.compile(r"\[\s+\]|(?:[-*+]|\d+[.)])\s+\[[^\w\]]?\]")
 # A backtick fence with a backtick after it is inline code.
@@ -250,7 +252,11 @@ def _read_page(body: str) -> tuple[list[str], list[str]]:
 
 
 def read_criteria(body: str) -> list[tuple[bool, str]]:
-    """Every checkbox under the heading "Acceptance criteria", and whether it is ticked."""
+    """Every criterion under the heading "Acceptance criteria", and whether it is ticked.
+
+    An item without a readable checkbox is not ticked, except a plain nested
+    one, which explains the criterion above it.
+    """
     criteria: list[tuple[bool, str]] = []
     level = 0  # of the heading whose section is being read
     for line in _read_page(body or "")[0]:
@@ -262,6 +268,8 @@ def read_criteria(body: str) -> list[tuple[bool, str]]:
                 level = 0
         elif level and (item := CRITERION.fullmatch(line)):
             criteria.append((item[1] in ("x", "X"), item[2]))
+        elif level and LIST_ITEM.fullmatch(line):
+            criteria.append((False, line))
     return criteria
 
 
@@ -415,7 +423,7 @@ def check_promotion(gh: GitHub, number: int, today: dt.date) -> Verdict:
     for line in boxes:
         verdict.need(False, f"open checkbox in the parent issue: {line}")
     for met, text in criteria:
-        # Marked with something that is neither a tick nor an open box, such as "[n]".
+        # Marked with something that is neither a tick nor an open box, such as "[n]", or with nothing.
         verdict.need(met or any(text in line for line in boxes), f"criterion not ticked: {text}")
 
     evidence = record.get("evidence")

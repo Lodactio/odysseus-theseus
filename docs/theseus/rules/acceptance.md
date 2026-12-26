@@ -1,6 +1,6 @@
 ---
 title: Evidence and acceptance
-when: Before you say that something is verified, validate someone's work, judge acceptance criteria, or leave work unfinished.
+when: Before you say that something is verified, validate someone's work, judge acceptance criteria, change or remove something that other code relies on, or leave work unfinished.
 paths: []
 ---
 
@@ -64,6 +64,49 @@ When a criterion is not met, the work goes back to its builder. Correcting it
 within the approved scope needs no new approval. Afterwards repeat every check
 that the correction can affect, on the new commit. A correction of
 security-sensitive code is examined again by someone who did not write it.
+
+## Shared contracts and removed code
+
+These checks apply twice: when you build, before you change anything, and again
+at acceptance.
+
+**Shared-contract impact check.** When a change touches a shared interface,
+identifier, schema, persistent format, configuration contract or lifecycle,
+identify its consumers across the repository, including tests, tools and
+unrelated subsystems. Use the code graph for symbols (`codegraph callers`,
+`codegraph impact`) and a text search for names and strings, which the graph
+does not know. List what you found with the evidence.
+
+**Tests that name a value.** Prefer checking the shared invariant, or comparing
+with the place that owns the value, over a copy of the current value. Keep
+fixed expectations where they are there to catch an unexpected change, such as
+a known old cache name that has to be evicted. Preserve the behavioural
+regression tests when you generalize an assertion, and have someone else
+confirm that no upgrade, eviction or security invariant became weaker.
+
+**Removed code.** Before you delete a block, list what it did besides its main
+purpose: sanitizing, permission checks, validation, error handling, cleanup.
+Show for each where it happens now, or why it is no longer needed.
+
+## Checks that fail
+
+Find out which of these it is before you change anything, and say what shows it:
+
+- **A regression.** Correct the code.
+- **A stale assumption in a test.** Name the invariant that the test guards and
+  keep that. Never adapt a security test just because the code changed.
+- **The infrastructure.** Compare with the same check on `dev`, on other pull
+  requests and on earlier commits, and look whether a single step ran. A check
+  that never ran is not a pass. Only the owner can
+  [accept it](campaigns.md#promotion).
+
+Fast checks of the whole repository belong at the start, not after the last
+push: `python scripts/check_rules.py`, `python scripts/check_docs.py`, the
+import of `app`, and for new tests that Node runs
+[the manifest](../../maintainers/native-test-coverage.md)
+(`tests/test_coverage_decision.py`). Fill in every section of the pull request
+template, because `.github/scripts/check-pr-description.js` checks the
+description.
 
 ## What remains
 
