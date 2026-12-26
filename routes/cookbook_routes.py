@@ -1673,6 +1673,17 @@ def setup_cookbook_routes() -> APIRouter:
             return
         logger.debug(f"crash-watchdog: no exit marker for {session_id} within window; leaving endpoint {endpoint_id}")
 
+    @router.post("/api/cookbook/launch-spec/preview")
+    async def preview_cookbook_launch_spec(request: Request, body: dict = Body(default_factory=dict)):
+        """Build and return a validated serve command from structured fields."""
+        require_admin(request)
+        from services.cookbook.launch_spec import build_launch_spec
+        try:
+            spec = build_launch_spec(body, default_repo_id=str(body.get("repo_id") or ""))
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        return spec.to_dict()
+
     @router.post("/api/model/serve")
     async def model_serve(request: Request, req: ServeRequest):
         """Launch a model server in a tmux session (or PowerShell background process on Windows).
@@ -1702,6 +1713,13 @@ def setup_cookbook_routes() -> APIRouter:
         )
         if req.env_prefix and delegated:
             _safe_env_prefix(req.env_prefix, allow_target_expansion=False)
+        if not (req.cmd or "").strip() and req.launch_spec is not None:
+            from services.cookbook.launch_spec import build_launch_spec
+            try:
+                spec = build_launch_spec(req.launch_spec, default_repo_id=req.repo_id)
+                req.cmd = spec.to_command()
+            except ValueError as exc:
+                raise HTTPException(400, str(exc)) from exc
         # Cookbook emits two fixed Docker exec forms for its Ollama sidecars.
         # Keep Docker out of the general allowlist: only these parsed shapes may
         # proceed to the target-aware Docker availability/opt-in preflight.
