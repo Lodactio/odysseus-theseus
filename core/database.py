@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 from urllib.parse import unquote, urlparse
-from sqlalchemy import DDL, event, create_engine, Column, String, Text, Boolean, DateTime, Integer, Float, ForeignKey, JSON, Index, func, inspect, text
+from sqlalchemy import DDL, event, create_engine, Column, String, Text, Boolean, DateTime, Integer, Float, ForeignKey, JSON, Index, UniqueConstraint, func, inspect, text
 from sqlalchemy.engine import Engine, make_url
 from sqlalchemy.types import TypeDecorator
 from sqlalchemy.ext.declarative import declarative_base, declared_attr
@@ -393,6 +393,38 @@ class HeldAction(TimestampMixin, Base):
     ref = Column(String, nullable=False, default="")  # the scheduled task's ID
     status = Column(String, nullable=False, index=True)
     error = Column(Text, nullable=False, default="")
+
+
+class OperationPermission(TimestampMixin, Base):
+    """What one person allows agents to do with one operation. Written only by
+    src/tool_permissions.py. Tools of external servers are the only operations
+    so far."""
+    __tablename__ = "operation_permissions"
+    id = Column(String, primary_key=True)
+    owner = Column(String, nullable=False, index=True)  # who decided; "" when sign-in is off
+    operation = Column(String, nullable=False)          # "external_tool"
+    target = Column(String, nullable=False)             # mcp__<server>__<tool>
+    answer = Column(String, nullable=False)             # a src.tool_permissions.Answer value
+    effect = Column(String, nullable=False, default="")  # a src.tool_permissions.Effect value, or not said
+    setup_mark = Column(String, nullable=False)         # changes with the server's setup and sign-in
+    tool_mark = Column(String, nullable=False)          # changes with what the server says about the tool
+    places = Column(JSON, nullable=False)               # where it applies
+    limits = Column(JSON, nullable=False)               # {input: [the values it may have]}
+    until = Column(DateTime, nullable=True)             # UTC
+
+    __table_args__ = (UniqueConstraint("owner", "operation", "target", name="uq_operation_permissions"),)
+
+
+class ExternalToolCall(TimestampMixin, Base):
+    """That a tool of an external server was called for a person, or refused,
+    without its inputs or answer. Written only by src/tool_permissions.py,
+    which keeps the latest ones of each tool."""
+    __tablename__ = "external_tool_calls"
+    id = Column(String, primary_key=True)
+    owner = Column(String, nullable=False, index=True)  # "" when sign-in is off
+    tool = Column(String, nullable=False, index=True)   # mcp__<server>__<tool>
+    place = Column(String, nullable=False)              # where it came from: chats, check_ins, tasks or you
+    outcome = Column(String, nullable=False)            # done, failed, refused or unknown
 
 
 class ExecutionTask(TimestampMixin, Base):

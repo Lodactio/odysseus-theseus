@@ -4,7 +4,9 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from src import tool_permissions
 from src.task_scheduler import TaskScheduler
+from tests.helpers.tool_permissions import permit_everything
 
 
 @pytest.mark.asyncio
@@ -41,7 +43,8 @@ async def test_mcp_delivery_failure_is_reported(monkeypatch, output):
 @pytest.mark.asyncio
 async def test_generic_mcp_delivery_reports_text_errors(monkeypatch):
     monkeypatch.setenv('AUTH_ENABLED', 'false')
-    monkeypatch.setenv('ODYSSEUS_LOCAL_MCP_WRITE_TOOLS', 'mcp__custom__send')
+    permit_everything(monkeypatch)
+    monkeypatch.setattr('src.external_actions.decide', tool_permissions.decide)
     monkeypatch.setattr('src.mail.interface.sender_address', lambda caller: '')
     manager = SimpleNamespace(call_tool=AsyncMock(return_value={'exit_code': 0, 'stdout': 'Error: delivery failed'}),
                               _tools={})

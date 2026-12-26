@@ -20,6 +20,7 @@ import { getSettings, invalidateSettings } from './appConfig.js';
 import { orderActionMenuItems, actionMenuRank, SELECT_MENU_ICON } from './actionMenuOrder.js';
 import * as taskSchedule from './features/tasks/index.js';
 import { createHeldActionCards, loadHeldActions } from './features/heldActions/index.js';
+import { openMcpServer } from './settings/integrations/unified.js';
 
 const API_BASE = window.location.origin;
 let _open = false;
@@ -2411,6 +2412,7 @@ async function _renderHeldActions() {
       formatTime: _relativeTime,
       confirm: uiModule.styledConfirm,
       notify: uiModule.showToast,
+      openServer: openMcpServer,
       reload: _renderHeldActions,
     });
   } catch (e) {

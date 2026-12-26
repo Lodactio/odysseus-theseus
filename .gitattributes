@@ -55,6 +55,7 @@ static/lib/** -whitespace linguist-vendored
 static/js/features/notes/** text eol=lf
 static/js/features/emailThreads/** text eol=lf
 static/js/features/heldActions/** text eol=lf
+static/js/features/toolPermissions/** text eol=lf
 static/js/features/heldMail/** text eol=lf
 static/js/features/composer/** text eol=lf
 static/js/features/settings/** text eol=lf

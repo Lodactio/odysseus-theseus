@@ -901,6 +901,8 @@ _APP_API_BLOCKLIST_METHOD_PATH = (
     # The named tools ask the user before these; only a person approves a call.
     ("POST",   "/api/held-actions"),
     ("DELETE", "/api/held-actions"),
+    ("PUT",    "/api/tool-permissions"),
+    ("POST",   "/api/tool-permissions"),
     ("POST",   "/api/reminders"),
     ("POST",   "/api/webhooks"),
     ("PATCH",  "/api/webhooks"),
@@ -1088,6 +1090,8 @@ async def do_app_api(content: str, owner: Optional[str] = None) -> Dict:
             return {"error": "Don't use /api/email/accounts via app_api - it is owner-filtered in tool context and may return empty. Use the `list_email_accounts` email tool, then pass `account` to list_emails/read_email.", "exit_code": 1}
         if _matches_app_api_prefix(path_lower, "/api/email") or _matches_app_api_prefix(path_lower, "/api/codex/emails"):
             return {"error": "Mail is not sent or approved via app_api. Use the `send_email`, `reply_to_email` or `unsubscribe_email` tool. The user approves a held message in the app.", "exit_code": 1}
+        if _matches_app_api_prefix(path_lower, "/api/tool-permissions"):
+            return {"error": "Only the user decides what you may do with external tools, in Settings > Integrations.", "exit_code": 1}
         if any(_matches_app_api_prefix(path_lower, p) for p in ("/api/held-actions", "/api/reminders", "/api/webhooks", "/api/model-endpoints")):
             return {"error": "This needs the user's approval, so it is not available via app_api. Use `manage_webhooks`, `manage_endpoints` or `manage_settings`; the user approves waiting calls in Tasks.", "exit_code": 1}
         if "/api/cookbook/packages/install" in path_lower:

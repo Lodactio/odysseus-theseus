@@ -5511,6 +5511,13 @@ import { invalidateSettings } from './appConfig.js';
                 }
                 if (streamingTTS) window.aiTTSManager._streamSentencesSent = 0;
                 uiModule.scrollHistory();
+              } else if (json.type === 'tools_undecided') {
+                if (_isBg) continue;
+                const chatBox = document.getElementById('chat-history');
+                if (chatBox) {
+                  import('./settings/integrations/undecidedNotice.js').then((m) => m.showUndecidedNotice(chatBox, json));
+                }
+
               } else if (json.type === 'budget_exceeded') {
                 if (_isBg) continue;
                 _cancelThinkingTimer();

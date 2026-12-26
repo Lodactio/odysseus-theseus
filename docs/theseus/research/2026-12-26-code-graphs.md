@@ -92,7 +92,7 @@ The second row is why the benchmark must score correctness along with cost.
 
 The local tools speak MCP over stdio and also have a CLI, so they depend on the harness and not on the model. CodeGraph's installer lists Claude Code, Codex, Cursor, Antigravity and others. A local model can use a graph when its harness passes it the tool.
 
-In Theseus, a server added by a user is an external tool, so each call [needs approval](../CONFIGURATION.md#mcp-tool-calls) unless the tool is listed in `ODYSSEUS_LOCAL_MCP_READ_TOOLS`. Anyone trying CodeGraph inside Theseus should declare its read tools.
+In Theseus, a server added by a user is an external tool, so each of its tools is [denied until an administrator decides](../CONFIGURATION.md#mcp-tool-calls). Anyone trying CodeGraph inside Theseus should allow its read tools.
 
 ## Integration boundaries for Theseus
 

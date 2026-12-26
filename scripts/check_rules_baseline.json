@@ -395,7 +395,7 @@
       "tests/test_mb_fix_synthesis_timeout.py": 1,
       "tests/test_mb_split_values.py": 1,
       "tests/test_mb_tunable_limits.py": 1,
-      "tests/test_mcp_add_server_args_validation.py": 2,
+      "tests/test_mcp_add_server_args_validation.py": 1,
       "tests/test_mcp_oauth.py": 2,
       "tests/test_memory_add_submit_regression.py": 3,
       "tests/test_memory_audit_timeout.py": 1,

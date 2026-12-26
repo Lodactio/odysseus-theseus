@@ -54,7 +54,7 @@ export async function initAgentSettings() {
     if (approvalEnvNote) {
       if (settings.tool_approval_gate_env_disabled) {
         approvalEnvNote.textContent =
-          'Forced by deployment: ODYSSEUS_TOOL_APPROVAL_GATE is set to a falsy value on this server, so the approval gate is off for every run regardless of this setting.';
+          'Forced by deployment: ODYSSEUS_TOOL_APPROVAL_GATE is set to a falsy value on this server, so the approval gate is off for every run regardless of this setting. Tools of external servers that you set to ask still ask.';
         approvalEnvNote.style.display = 'block';
       } else {
         approvalEnvNote.textContent = '';

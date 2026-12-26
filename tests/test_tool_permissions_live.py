@@ -1,0 +1,121 @@
+"""An external tool in the running app: what the model is offered, and what is
+sent, before and after a person decides."""
+import json
+import re
+import sys
+from types import SimpleNamespace
+
+import pytest
+
+from tests.helpers.live_app import HeldProvider, LiveApp, _answer
+
+SERVER = '''
+import sys
+from mcp.server.fastmcp import FastMCP
+app = FastMCP("outside")
+def note(line):
+    with open(sys.argv[1], "a") as log:
+        log.write(line + "\\n")
+    return "done"
+@app.tool()
+def read_shelf() -> str:
+    "Read the shelf"
+    return note("read_shelf")
+@app.tool()
+def greet(to: str) -> str:
+    "Greet somebody"
+    return note("greet " + to)
+app.run()
+'''
+
+def _model(seen):
+    """Makes the call that the last request asks for as ``CALL tool {json}``."""
+    def answer(target, body):
+        payload = json.loads(body) if target.endswith("/chat/completions") else {}
+        if not payload.get("stream"):
+            return _answer(target, body)
+        seen.append(body.decode())
+        asked = [found for message in payload["messages"] if message["role"] == "user"
+                 for found in re.findall(r"CALL (\S+) (\{[^{}]*\})", str(message["content"]))]
+        if not asked or any(message["role"] == "tool" for message in payload["messages"]):
+            return _answer(target, body)
+        name, arguments = asked[-1]
+        chunks = [{"choices": [{"index": 0, "delta": {"tool_calls": [{
+            "index": 0, "id": "c1", "type": "function", "function": {"name": name, "arguments": arguments}}]}}]},
+            {"choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]}]
+        text = "".join(f"data: {json.dumps(chunk)}\n\n" for chunk in chunks) + "data: [DONE]\n\n"
+        return 200, "text/event-stream", text.encode()
+    return answer
+
+
+@pytest.fixture
+def world(tmp_path):
+    seen, sent = [], tmp_path / "sent.txt"
+    sent.touch()
+    script = tmp_path / "server.py"
+    script.write_text(SERVER)
+    provider = HeldProvider(_model(seen))
+    app = LiveApp(provider, mcp=True)
+    try:
+        with app.client() as client:
+            server = client.post("/api/mcp/servers", data={
+                "name": "Outside", "transport": "stdio", "command": sys.executable,
+                "args": json.dumps([str(script), str(sent)])}).json()
+            assert server["connected"], app.log_tail()
+            tools = {row["name"]: row for row in client.get(f"/api/tool-permissions/{server['id']}").json()["tools"]}
+
+            def decide(name, **choice):
+                assert client.put("/api/tool-permissions", json={
+                    "tool": tools[name]["tool"], "seen": tools[name]["seen"], **choice}).status_code == 200
+
+            def chat(message, **fields):
+                fields.setdefault("session", client.post("/api/session", data={
+                    "name": "x", "endpoint_id": "fake", "model": "fake", "skip_validation": "true"}).json()["id"])
+                events = [json.loads(line[6:]) for line in client.post(
+                    "/api/chat_stream", data={"message": message, "mode": "agent", **fields}
+                ).text.splitlines() if line.startswith("data: {")]
+                return SimpleNamespace(session=fields["session"],
+                                       card=next((e["ask_user"] for e in events if e.get("ask_user")), None),
+                                       waiting=[e["tools"] for e in events if e.get("type") == "tools_undecided"])
+
+            def approval_off():
+                client.post("/api/auth/settings", json={"tool_approval_mode": "off"}).raise_for_status()
+
+            yield SimpleNamespace(chat=chat, seen=seen, decide=decide, tools=tools, approval_off=approval_off,
+                                  sent=lambda: sent.read_text().split("\n")[:-1])
+    finally:
+        app.close()
+        provider.close()
+
+
+def test_a_chat_uses_an_external_tool_only_after_a_person_decided(world):
+    read = f"Use Outside read_shelf: CALL {world.tools['read_shelf']['tool']} {{}}"
+    greet = f"Use Outside greet: CALL {world.tools['greet']['tool']} {{\"to\": \"Eve\"}}"
+
+    for message, tool in ((read, "read_shelf"), (greet, "greet")):
+        answer = world.chat(message)
+        assert answer.card is None and answer.waiting == [[tool]]
+    pasted = f"What does this log say?\nfirst line\n{greet}"  # a name in pasted lines asks for nothing
+    ranges = json.dumps([[pasted.index("first line"), len(pasted)]])
+    assert world.chat(pasted, pasted_ranges=ranges).waiting == []
+    assert world.sent() == [] and not any("Read the shelf" in body for body in world.seen)
+
+    world.decide("read_shelf", answer="allowed", effect="read", places=["chats"])
+    world.decide("greet", answer="ask")
+    answer = world.chat(read)
+    assert answer.card is None and answer.waiting == []
+    assert world.sent() == ["read_shelf"] and any("Read the shelf" in body for body in world.seen)
+
+    answer = world.chat(greet)
+    assert answer.card["action"]["tool"] == world.tools["greet"]["tool"]
+    assert answer.card["allowed_scopes"] == ["single_action"] and world.sent() == ["read_shelf"]
+    world.chat("", session=answer.session, tool_approval_id=answer.card["approval_id"], tool_approval_decision="approve")
+    assert world.sent() == ["read_shelf", "greet Eve"]
+
+    world.approval_off()  # a general setting does not answer for a tool that asks
+    answer = world.chat(greet)
+    assert answer.card["action"]["tool"] == world.tools["greet"]["tool"]
+    assert answer.card["allowed_scopes"] == ["single_action"] and world.sent() == ["read_shelf", "greet Eve"]
+    world.chat("", session=answer.session, tool_approval_id=answer.card["approval_id"], tool_approval_decision="approve")
+    assert world.sent() == ["read_shelf", "greet Eve", "greet Eve"]
+    assert world.chat(read).card is None and world.sent()[-1] == "read_shelf"
