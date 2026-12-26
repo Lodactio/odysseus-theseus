@@ -4,7 +4,7 @@ Retain baseline results, regression evidence, integration checks and performance
 
 ## 2026-12-26 — Integration of the approved fixes
 
-- [Combined run of the integrated fixes](2026-12-26-integration-of-approved-fixes.md): exact commits, results and the known baseline failures at `235bc8de`.
+- [Combined run of the integrated fixes](2026-12-26-integration-of-approved-fixes.md): exact commits, results and the failures that remain at `235bc8de`.
 
 ## 2026-12-25 — Three-day development review
 

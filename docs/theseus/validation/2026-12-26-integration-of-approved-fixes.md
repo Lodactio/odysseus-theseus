@@ -52,27 +52,36 @@ The 13 approved pull requests are #205, #187, #189, #188, #193, #206, #196, #203
 
 ## Result
 
-The 23 failures have the same names as the 23 that failed on the baseline in this environment. No test outside that list failed. The causes of the 23 were not diagnosed one by one, so this does not show that they are harmless.
+The full run reported 23 failures, with the same names as on the baseline. No test outside that list failed.
+
+12 of the 23 were caused by how the run was set up, not by the code. The tested tree was a separate Git worktree whose `venv` was a link to another directory, and sandboxed commands could not see that interpreter (`venv/bin/python: not found`). Run alone in an ordinary checkout at the same commit, all 12 pass. The baseline run had the same setup.
+
+**11 tests fail in an ordinary checkout** (the 23 run alone at `235bc8de`: 11 failed, 12 passed). Their causes were not diagnosed here, so this does not show that they are harmless.
 
 ```text
-tests/test_agent_bash_tmux_env.py::test_workspace_namespace_preserves_literal_paths_inside_scripts
 tests/test_agent_tmux_retirement.py::test_legacy_cleanup_against_a_private_real_tmux_server
 tests/test_ci_apt_cache_step.py::test_cache_apt_rejects_falls_back_to_download
 tests/test_ci_apt_cache_step.py::test_cache_missing_bubblewrap_falls_back_to_download
-tests/test_containment_enforcement.py::test_actual_namespace_hides_host_pid_tree_and_sibling
-tests/test_containment_enforcement.py::test_default_namespace_preserves_loopback_sidecars
-tests/test_containment_enforcement.py::test_explicit_network_isolation_is_established_or_refused
-tests/test_containment_enforcement.py::test_setsid_daemon_cannot_survive_namespace_death[False]
-tests/test_containment_enforcement.py::test_setsid_daemon_cannot_survive_namespace_death[True]
 tests/test_containment_process_tree.py::test_a_process_count_limit_is_applied_to_the_child
 tests/test_css_computed_style_snapshot.py::test_computed_styles_match_the_committed_baseline
 tests/test_finding_b_orphaned_tokens_and_inheritance.py::test_fail_closed_auth_configuration_scenarios
-tests/test_port_guard.py::test_a_contained_command_reaches_other_servers_but_not_this_one
 tests/test_setup_container_bootstrap.py::test_container_setup_entrypoint_invokes_setup_container_without_preseeded_password
 tests/test_setup_container_bootstrap.py::test_setup_container_failed_write_rollback_and_recovery
 tests/test_setup_container_bootstrap.py::test_setup_container_fresh_boot_generates_0600_credential_and_consumes_on_login
 tests/test_setup_container_bootstrap.py::test_setup_container_honors_preseeded_password_and_clears_stale_orphan
 tests/test_shell_routes.py::test_terminate_pty_session_escalates_past_ignored_sigterm
+```
+
+**12 tests failed only because of the linked `venv`** and pass in an ordinary checkout. They cover sandbox boundaries, so the full run above did not exercise them.
+
+```text
+tests/test_agent_bash_tmux_env.py::test_workspace_namespace_preserves_literal_paths_inside_scripts
+tests/test_containment_enforcement.py::test_actual_namespace_hides_host_pid_tree_and_sibling
+tests/test_containment_enforcement.py::test_default_namespace_preserves_loopback_sidecars
+tests/test_containment_enforcement.py::test_explicit_network_isolation_is_established_or_refused
+tests/test_containment_enforcement.py::test_setsid_daemon_cannot_survive_namespace_death[False]
+tests/test_containment_enforcement.py::test_setsid_daemon_cannot_survive_namespace_death[True]
+tests/test_port_guard.py::test_a_contained_command_reaches_other_servers_but_not_this_one
 tests/test_workspace_artifact_tool_floor.py::test_python_emits_one_final_bare_expression_without_duplicating_print
 tests/test_workspace_artifact_tool_floor.py::test_python_keeps_warning_only_stderr_successful
 tests/test_workspace_artifact_tool_floor.py::test_python_surfaces_failed_child_viewer_even_when_script_exits_zero
