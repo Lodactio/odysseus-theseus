@@ -1,4 +1,4 @@
-> **Inherited upstream guidance.** See the notice on the [maintainer handbook](README.md). The example `gh` commands below target `odysseus-dev/odysseus`. For Theseus reviews, use `Lodactio/odysseus-theseus` and base branch `dev`.
+> **Inherited upstream guidance.** See the notice on the [maintainer handbook](README.md). The example `gh` commands below target `odysseus-dev/odysseus`. For Theseus reviews, use `Lodactio/odysseus-theseus` and base branch `dev`, or the campaign's branch for a slice. The merge rules are in [authority, campaigns and promotion](../theseus/rules/campaigns.md).
 
 # Practical PR review playbook
 

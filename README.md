@@ -499,7 +499,7 @@ Foundational harness contract, capability, transcript, registry and handoff modu
 
 ## Contributing
 
-Theseus changes target the `dev` branch of [Lodactio/odysseus-theseus](https://github.com/Lodactio/odysseus-theseus). Start with [CONTRIBUTING.md](CONTRIBUTING.md), which describes this fork first. Agent and project rules are in [AGENTS.md](AGENTS.md), the documentation map is [docs/README.md](docs/README.md), and engineering knowledge is in [docs/theseus/](docs/theseus/README.md). Changes that belong in upstream Odysseus go to [odysseus-dev/odysseus](https://github.com/odysseus-dev/odysseus); that route is labeled separately in the contributing guide.
+Theseus changes target the `dev` branch of [Lodactio/odysseus-theseus](https://github.com/Lodactio/odysseus-theseus), except slices of an [authorized campaign](docs/theseus/rules/campaigns.md), which go to its own branch. Start with [CONTRIBUTING.md](CONTRIBUTING.md), which describes this fork first. Agent and project rules are in [AGENTS.md](AGENTS.md), the documentation map is [docs/README.md](docs/README.md), and engineering knowledge is in [docs/theseus/](docs/theseus/README.md). Changes that belong in upstream Odysseus go to [odysseus-dev/odysseus](https://github.com/odysseus-dev/odysseus); that route is labeled separately in the contributing guide.
 
 ## Security
 
