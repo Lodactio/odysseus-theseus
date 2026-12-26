@@ -1215,3 +1215,26 @@ def test_a_list_carrying_the_own_id_is_not_let_through_as_a_view(db):
     assert listed.allowed == ToolRunSecurityContext(
         external_untrusted_context_seen=True, external_sources=["web_fetch"]
     ).decision_for("manage_notes", json.dumps({"action": "list"})).allowed
+
+
+@pytest.mark.asyncio
+async def test_a_long_message_is_classified_off_the_event_loop(monkeypatch, db):
+    """Classifying takes time in proportion to length, so it must not hold the loop."""
+    import threading
+    ran_on = {}
+
+    def on_thread(name):
+        real = getattr(chat_routes, name)
+
+        def recorded(*args, **kwargs):
+            ran_on[name] = threading.current_thread()
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr(chat_routes, name, recorded)
+
+    on_thread("requested_capabilities")
+    on_thread("request_authority_for_http")
+    _, seen = await _note_chat_turn(monkeypatch, db, "List my research reports.\n" * 200)
+    assert seen.get("authority") is not None
+    assert set(ran_on) == {"requested_capabilities", "request_authority_for_http"}
+    assert all(thread.name.startswith("request-reading") for thread in ran_on.values())
