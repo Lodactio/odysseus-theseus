@@ -1,7 +1,7 @@
 """Server-side USD cost estimation for LLM turns.
 
-Mirrors the webui's client-side pricing (static/js/chatRenderer.js MODEL_INFO +
-static/js/model/matchKey.js) so the TUI and API surfaces can show $ spend
+Uses the webui's price table (static/js/model/prices.js) and mirrors its matching
+(static/js/model/matchKey.js) so the TUI and API surfaces can show $ spend
 without a browser. Reported costs from the provider (OpenRouter `usage.cost`)
 are always preferred; this module is the fallback estimator.
 
@@ -12,247 +12,33 @@ is_subscription_endpoint).
 
 from __future__ import annotations
 
+import json
 import re
+from pathlib import Path
 from urllib.parse import urlsplit
 
-# Per-1M-token USD prices, ported from static/js/chatRenderer.js MODEL_INFO.
-# Keep in sync with the JS table (ctx window kept for parity/debugging).
+# The browser imports the same table. See its header for the fields.
+_PRICE_TABLE = Path(__file__).resolve().parents[1] / "static" / "js" / "model" / "prices.js"
+
+
+def _load_prices() -> dict[str, dict]:
+    source = _PRICE_TABLE.read_text(encoding="utf-8")
+    return json.loads(source.split("\nexport default ", 1)[1].rsplit(";", 1)[0])
+
+
+_PRICES = _load_prices()
+# Per-1M-token USD (input, output).
 MODEL_PRICING: dict[str, tuple[float, float]] = {
-    # --- Anthropic ---
-    "claude-fable-5-2": (8.00, 40.00),
-    "claude-fable-5-1": (10.00, 50.00),
-    "claude-fable-5": (10.00, 50.00),
-    "claude-mythos-5-2": (8.00, 40.00),
-    "claude-mythos-5-1": (10.00, 50.00),
-    "claude-mythos-5": (10.00, 50.00),
-    "claude-opus-5-6": (4.00, 20.00),
-    "claude-opus-5-5": (4.00, 20.00),
-    "claude-opus-5": (5.00, 25.00),
-    "claude-opus-4-8": (5.00, 25.00),
-    "claude-opus-4-7": (5.00, 25.00),
-    "claude-opus-4-6": (5.00, 25.00),
-    "claude-opus-4-5": (5.00, 25.00),
-    "claude-opus-4-1": (15.00, 75.00),
-    "claude-opus-4": (15.00, 75.00),
-    "claude-sonnet-5-6": (2.00, 10.00),
-    "claude-sonnet-5-5": (2.00, 10.00),
-    "claude-sonnet-5": (2.00, 10.00),
-    "claude-sonnet-4-6": (3.00, 15.00),
-    "claude-sonnet-4-5": (3.00, 15.00),
-    "claude-sonnet-4": (3.00, 15.00),
-    "claude-haiku-5-5": (0.10, 0.50),
-    "claude-haiku-4-5": (1.00, 5.00),
-    "claude-haiku-3-5": (0.80, 4.00),
-    "claude-3-5-sonnet": (3.00, 15.00),
-    "claude-3-5-haiku": (0.80, 4.00),
-    "claude-3-opus": (15.00, 75.00),
-    "claude-3-sonnet": (3.00, 15.00),
-    "claude-3-haiku": (0.25, 1.25),
-    # --- OpenAI ---
-    "gpt-6.3-astra": (8.00, 40.00),
-    "gpt-6.2-astra": (8.00, 40.00),
-    "gpt-6-astra": (10.00, 50.00),
-    "gpt-6.2-sol": (2.00, 10.00),
-    "gpt-6.1-sol": (2.00, 10.00),
-    "gpt-6-sol": (2.00, 10.00),
-    "gpt-6.1-terra": (1.00, 5.00),
-    "gpt-6-luna": (0.10, 0.50),
-    "gpt-5.6": (5.00, 30.00),
-    "gpt-5.6-sol": (5.00, 30.00),
-    "gpt-5.6-terra": (2.00, 12.00),
-    "gpt-5.6-luna": (0.20, 1.20),
-    "gpt-5.5": (5.00, 30.00),
-    "gpt-5.5-pro": (30.00, 180.00),
-    "gpt-5.4": (2.50, 15.00),
-    "gpt-5.4-pro": (30.00, 180.00),
-    "gpt-5.4-mini": (0.75, 4.50),
-    "gpt-5.4-nano": (0.20, 1.25),
-    "gpt-5.3-codex": (1.75, 14.00),
-    "gpt-5.3-chat": (1.75, 14.00),
-    "gpt-5.2": (1.75, 14.00),
-    "gpt-5.2-pro": (21.00, 168.00),
-    "gpt-5.2-codex": (1.75, 14.00),
-    "gpt-5.2-chat": (1.75, 14.00),
-    "gpt-5.1": (1.25, 10.00),
-    "gpt-5.1-codex": (1.25, 10.00),
-    "gpt-5.1-codex-max": (1.25, 10.00),
-    "gpt-5.1-codex-mini": (0.25, 2.00),
-    "gpt-5.1-chat": (1.25, 10.00),
-    "gpt-5": (1.25, 10.00),
-    "gpt-5-mini": (0.25, 2.00),
-    "gpt-5-nano": (0.05, 0.40),
-    "gpt-5-pro": (15.00, 120.00),
-    "gpt-5-codex": (1.25, 10.00),
-    "gpt-5-chat": (1.25, 10.00),
-    "gpt-4.1": (2.00, 8.00),
-    "gpt-4.1-mini": (0.40, 1.60),
-    "gpt-4.1-nano": (0.10, 0.40),
-    "gpt-4o": (2.50, 10.00),
-    "gpt-4o-mini": (0.15, 0.60),
-    "gpt-4-turbo": (10.00, 30.00),
-    "o1": (15.00, 60.00),
-    "o1-mini": (1.10, 4.40),
-    "o1-pro": (150.00, 600.00),
-    "o3": (2.00, 8.00),
-    "o3-mini": (1.10, 4.40),
-    "o3-pro": (20.00, 80.00),
-    "o4-mini": (1.10, 4.40),
-    # --- DeepSeek ---
-    "deepseek-chat": (0.27, 1.10),
-    "deepseek-coder": (0.27, 1.10),
-    "deepseek-reasoner": (0.55, 2.19),
-    "deepseek-r1": (0.55, 2.19),
-    "deepseek-v3": (0.27, 1.10),
-    "deepseek-v2": (0.14, 0.28),
-    # --- Google ---
-    "gemini-2.5-pro": (1.25, 10.00),
-    "gemini-2.5-flash": (0.15, 0.60),
-    "gemini-2.0-flash": (0.10, 0.40),
-    "gemini-1.5-pro": (1.25, 5.00),
-    "gemini-1.5-flash": (0.075, 0.30),
-    "gemma-3": (0.10, 0.10),
-    # --- Mistral ---
-    "mistral-large": (2.00, 6.00),
-    "mistral-medium": (2.00, 6.00),
-    "mistral-small": (0.20, 0.60),
-    "mistral-nemo": (0.15, 0.15),
-    "mixtral": (0.24, 0.24),
-    "codestral": (0.30, 0.90),
-    "pixtral": (2.00, 6.00),
-    # --- xAI ---
-    "grok-4": (3.00, 15.00),
-    "grok-3": (3.00, 15.00),
-    "grok-2": (2.00, 10.00),
-    # --- Meta ---
-    "llama-4": (0.20, 0.20),
-    "llama-3.3": (0.20, 0.20),
-    "llama-3.2": (0.20, 0.20),
-    "llama-3.1": (0.20, 0.20),
-    "llama-3": (0.20, 0.20),
-    # --- Qwen ---
-    "qwen3": (0.30, 1.20),
-    "qwen2.5": (0.30, 1.20),
-    "qwq": (0.30, 1.20),
-    # --- Cohere ---
-    "command-a": (2.50, 10.00),
-    "command-r-plus": (2.50, 10.00),
-    "command-r": (0.15, 0.60),
-    # --- Perplexity ---
-    "sonar-pro": (3.00, 15.00),
-    "sonar": (1.00, 1.00),
-    # --- MiniMax ---
-    "minimax": (0.70, 0.70),
-    # --- Kimi / Moonshot ---
-    "moonshot": (1.00, 1.00),
-    "kimi": (1.00, 1.00),
-    # --- Microsoft ---
-    "phi-4": (0.07, 0.14),
-    "phi-3": (0.07, 0.14),
-    # --- Nvidia ---
-    "nemotron": (0.30, 1.20),
-    # --- Nous ---
-    "hermes": (0.20, 0.20),
+    key: (row["input"], row["output"]) for key, row in _PRICES.items()
 }
-
-# Requests with more than `over` input tokens, cached ones included, are billed
-# whole at these prices: (over, input, output). The cache multiples still apply.
+# (over, input, output) for requests with more than `over` input tokens.
 LONG_CONTEXT_PRICING: dict[str, tuple[int, float, float]] = {
-    "claude-haiku-5-5": (100_000, 0.50, 2.50),
-    "gpt-6.3-astra": (272_000, 16.00, 60.00),
-    "gpt-6.2-astra": (272_000, 16.00, 60.00),
-    "gpt-6-astra": (272_000, 20.00, 75.00),
-    "gpt-6.2-sol": (272_000, 4.00, 15.00),
-    "gpt-6.1-sol": (272_000, 4.00, 15.00),
-    "gpt-6-sol": (272_000, 4.00, 15.00),
-    "gpt-6.1-terra": (272_000, 2.00, 7.50),
-    "gpt-6-luna": (272_000, 0.20, 0.75),
-    "gpt-5.6": (272_000, 10.00, 45.00),
-    "gpt-5.6-sol": (272_000, 10.00, 45.00),
-    "gpt-5.6-terra": (272_000, 4.00, 18.00),
-    "gpt-5.6-luna": (272_000, 0.40, 1.80),
-    "gpt-5.5": (272_000, 10.00, 45.00),
-    "gpt-5.5-pro": (272_000, 60.00, 270.00),
-    "gpt-5.4": (272_000, 5.00, 22.50),
-    "gpt-5.4-pro": (272_000, 60.00, 270.00),
+    key: (row["long"]["over"], row["long"]["input"], row["long"]["output"])
+    for key, row in _PRICES.items() if "long" in row
 }
-
-# What cached input costs, as (read, write) multiples of the model's input price.
-# Same keys as MODEL_PRICING. A model without an entry pays the ordinary input
-# price for cached tokens: we never guess a discount. Keep in sync with CACHE_PRICING in chatRenderer.js.
-# Anthropic writes use the 5-minute rate, the only lifetime llm_core requests.
-# https://platform.claude.com/docs/en/about-claude/pricing
-# https://developers.openai.com/api/docs/pricing
+# Cached input (read, write) as multiples of the input price.
 CACHE_PRICING: dict[str, tuple[float, float]] = {
-    "claude-fable-5-2": (0.025, 1.25),
-    "claude-fable-5-1": (0.025, 1.25),
-    "claude-fable-5": (0.10, 1.25),
-    "claude-mythos-5-2": (0.025, 1.25),
-    "claude-mythos-5-1": (0.025, 1.25),
-    "claude-mythos-5": (0.10, 1.25),
-    "claude-opus-5-6": (0.05, 1.25),
-    "claude-opus-5-5": (0.05, 1.25),
-    "claude-opus-5": (0.10, 1.25),
-    "claude-opus-4-8": (0.10, 1.25),
-    "claude-opus-4-7": (0.10, 1.25),
-    "claude-opus-4-6": (0.10, 1.25),
-    "claude-opus-4-5": (0.10, 1.25),
-    "claude-opus-4-1": (0.10, 1.25),
-    "claude-opus-4": (0.10, 1.25),
-    "claude-sonnet-5-6": (0.05, 1.25),
-    "claude-sonnet-5-5": (0.05, 1.25),
-    "claude-sonnet-5": (0.10, 1.25),
-    "claude-sonnet-4-6": (0.10, 1.25),
-    "claude-sonnet-4-5": (0.10, 1.25),
-    "claude-sonnet-4": (0.10, 1.25),
-    "claude-haiku-5-5": (0.10, 1.25),
-    "claude-haiku-4-5": (0.10, 1.25),
-    "claude-haiku-3-5": (0.10, 1.25),
-    "claude-3-5-sonnet": (0.10, 1.25),
-    "claude-3-5-haiku": (0.10, 1.25),
-    "claude-3-opus": (0.10, 1.25),
-    "claude-3-sonnet": (0.10, 1.25),
-    "claude-3-haiku": (0.10, 1.25),
-    "gpt-6.3-astra": (0.05, 1.25),
-    "gpt-6.2-astra": (0.05, 1.25),
-    "gpt-6-astra": (0.10, 1.25),
-    "gpt-6.2-sol": (0.05, 1.25),
-    "gpt-6.1-sol": (0.05, 1.25),
-    "gpt-6-sol": (0.10, 1.25),
-    "gpt-6.1-terra": (0.05, 1.25),
-    "gpt-6-luna": (0.10, 1.25),
-    "gpt-5.6": (0.10, 1.25),
-    "gpt-5.6-sol": (0.10, 1.25),
-    "gpt-5.6-terra": (0.10, 1.25),
-    "gpt-5.6-luna": (0.10, 1.25),
-    "gpt-5.5": (0.10, 1.00),
-    "gpt-5.4": (0.10, 1.00),
-    "gpt-5.4-mini": (0.10, 1.00),
-    "gpt-5.4-nano": (0.10, 1.00),
-    "gpt-5.3-codex": (0.10, 1.00),
-    "gpt-5.3-chat": (0.10, 1.00),
-    "gpt-5.2": (0.10, 1.00),
-    "gpt-5.2-codex": (0.10, 1.00),
-    "gpt-5.2-chat": (0.10, 1.00),
-    "gpt-5.1": (0.10, 1.00),
-    "gpt-5.1-codex": (0.10, 1.00),
-    "gpt-5.1-codex-max": (0.10, 1.00),
-    "gpt-5.1-codex-mini": (0.10, 1.00),
-    "gpt-5.1-chat": (0.10, 1.00),
-    "gpt-5": (0.10, 1.00),
-    "gpt-5-mini": (0.10, 1.00),
-    "gpt-5-nano": (0.10, 1.00),
-    "gpt-5-codex": (0.10, 1.00),
-    "gpt-5-chat": (0.10, 1.00),
-    "gpt-4.1": (0.25, 1.00),
-    "gpt-4.1-mini": (0.25, 1.00),
-    "gpt-4.1-nano": (0.25, 1.00),
-    "gpt-4o": (0.50, 1.00),
-    "gpt-4o-mini": (0.50, 1.00),
-    "o1": (0.50, 1.00),
-    "o1-mini": (0.50, 1.00),
-    "o3": (0.25, 1.00),
-    "o3-mini": (0.50, 1.00),
-    "o4-mini": (0.25, 1.00),
+    key: tuple(row["cache"]) for key, row in _PRICES.items() if "cache" in row
 }
 
 _CGNAT_RE = re.compile(r"^100\.(\d+)\.")
@@ -409,3 +195,15 @@ def estimate_cost_usd(
     plain_tok = max(in_tok - read_tok - write_tok, 0)
     billed_in = plain_tok + read_tok * read_rate + write_tok * write_rate
     return (billed_in * price_in + out_tok * price_out) / 1_000_000
+
+
+def is_partial_estimate(model: str | None, usage_buckets: list | None, endpoint_url: str | None = None) -> bool:
+    """True when ``estimate_cost_usd`` leaves out a billable request with no price."""
+    for bucket in usage_buckets or []:
+        tracked = bucket.get("endpoint_cost_tracked")
+        if tracked is False or not (tracked or is_cost_tracked_endpoint(endpoint_url)):
+            continue
+        used = (bucket.get("input_tokens") or 0) > 0 or (bucket.get("output_tokens") or 0) > 0
+        if used and not match_price_key(bucket.get("model") or model, MODEL_PRICING):
+            return True
+    return False

@@ -17,10 +17,13 @@ needs_node = pytest.mark.skipif(shutil.which("node") is None, reason="node binar
 def _node(expression):
     renderer = (ROOT / "static/js/chatRenderer.js").read_text(encoding="utf-8")  # source-read: runs the shipped pricing code under node
     parts = [(ROOT / "static/js/model/matchKey.js").read_text(encoding="utf-8").replace("export ", "")]  # source-read: runs the shipped code under node
-    for pattern in (r"^const MODEL_INFO = \{.*?^\};", r"^const CACHE_PRICING = \{.*?^\};",
-                    r"^export function getModelCost\(.*?^\}"):
+    prices = (ROOT / "static/js/model/prices.js").read_text(encoding="utf-8")  # source-read: runs the shipped table under node
+    parts.append(prices.replace("export default", "const MODEL_INFO ="))
+    parts.append("const MODEL_PRICING = MODEL_INFO; const _currentEndpointUrl = () => null;")
+    for name in ("getModelCost", "isLocalEndpoint", "isSubscriptionEndpoint", "isCostTrackedEndpoint", "isCostPartial"):
+        pattern = rf"^export function {name}\(.*?^\}}"
         parts.append(re.search(pattern, renderer, re.MULTILINE | re.DOTALL).group(0).replace("export ", "", 1))
-    parts += ["const MODEL_PRICING = MODEL_INFO;", f"console.log(JSON.stringify({expression}));"]
+    parts.append(f"console.log(JSON.stringify({expression}));")
     proc = subprocess.run(["node", "--input-type=module"], input="\n".join(parts),
                           capture_output=True, text=True, timeout=30)
     assert proc.returncode == 0, proc.stderr
@@ -60,15 +63,10 @@ def test_unlisted_model_has_no_price(model):
 
 
 @needs_node
-def test_browser_tables_and_matching_match_the_server():
+def test_browser_matching_matches_the_server():
     names = [case[0] for case in PRICED] + UNPRICED
-    result = _node("{info: MODEL_INFO, keys: "
-                   f"{json.dumps(names)}.map(n => matchPriceKey(n, Object.keys(MODEL_INFO)))}}")
-    info = result["info"]
-    assert {k: (v["input"], v["output"]) for k, v in info.items()} == model_pricing.MODEL_PRICING
-    assert {k: (v["long"]["over"], v["long"]["input"], v["long"]["output"])
-            for k, v in info.items() if "long" in v} == model_pricing.LONG_CONTEXT_PRICING
-    assert result["keys"] == [model_pricing.match_price_key(n, model_pricing.MODEL_PRICING) for n in names]
+    keys = _node(f"{json.dumps(names)}.map(n => matchPriceKey(n, Object.keys(MODEL_INFO)))")
+    assert keys == [model_pricing.match_price_key(n, model_pricing.MODEL_PRICING) for n in names]
 
 
 def _request(model, input_tokens, **extra):
@@ -105,3 +103,23 @@ def test_each_request_is_priced_on_its_own_size(requests, usd):
 def test_browser_prices_each_request_like_the_server():
     costs = _node(f"{json.dumps([t[0] for t in TURNS])}.map(b => getModelCost(b[0].model, 0, 0, {{usage_buckets: b}}))")
     assert costs == pytest.approx([t[1] for t in TURNS])
+
+
+PARTIAL = [
+    ([_request("claude-sonnet-5-6", 10), _request("some-unknown-model", 10)], True),
+    ([_request("claude-sonnet-5-6", 10)], False),
+    # Unbilled and unused requests leave nothing out.
+    ([_request("some-unknown-model", 10, endpoint_cost_tracked=False)], False),
+    ([_request("some-unknown-model", 0) | {"output_tokens": 0}], False),
+]
+
+
+@pytest.mark.parametrize("requests, partial", PARTIAL)
+def test_total_that_leaves_out_a_request_is_marked_partial(requests, partial):
+    assert model_pricing.is_partial_estimate(requests[0]["model"], requests, URL) is partial
+
+
+@needs_node
+def test_browser_marks_the_same_totals_partial():
+    marks = _node(f"{json.dumps([p[0] for p in PARTIAL])}.map(b => isCostPartial({{usage_buckets: b}}, b[0].model, '{URL}'))")
+    assert marks == [p[1] for p in PARTIAL]

@@ -16077,7 +16077,7 @@ def _compute_final_metrics(
         metrics["cost_source"] = "reported"
     else:
         try:
-            from src.model_pricing import estimate_cost_usd
+            from src.model_pricing import estimate_cost_usd, is_partial_estimate
 
             _est = estimate_cost_usd(
                 model, input_tokens, output_tokens, endpoint_url,
@@ -16090,6 +16090,8 @@ def _compute_final_metrics(
         if _est is not None:
             metrics["cost_usd"] = round(_est, 6)
             metrics["cost_source"] = "estimated"
+            if is_partial_estimate(model, usage_buckets, endpoint_url):
+                metrics["cost_partial"] = True
     if round_texts:
         metrics["round_texts"] = round_texts
         metrics["round_models"] = list(round_models or [])
