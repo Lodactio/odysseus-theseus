@@ -54,16 +54,6 @@ _PASSAGE_BATCH = 100
 _MAX_FAILURES_IN_A_ROW = 3
 
 
-def _generate_doc_id(text: str, owner: str = "", source: str = "") -> str:
-    # Each owner's file keeps its own passages: two files (or two owners) with
-    # byte-identical text must not share a row, or deleting one removes it for
-    # the other. Without owner and source this is the text-only id.
-    key = f"{owner}\x00{text}" if owner else text
-    if source:
-        key = f"source\x00{owner}\x00{source}\x00{text}"
-    return f"doc_{hashlib.sha256(key.encode('utf-8')).hexdigest()[:16]}"
-
-
 def _passage_key(text: str, metadata: Optional[Dict[str, Any]]) -> Tuple[str, str, str]:
     """What makes two rows the same passage: owner, file and text.
 
@@ -124,6 +114,16 @@ def _unique_passages(rows: List[Dict[str, Any]], limit: int) -> List[Dict[str, A
         if len(unique) >= limit:
             break
     return unique
+
+
+def _generate_doc_id(text: str, owner: str = "", source: str = "") -> str:
+    # Each owner's file keeps its own passages: two files (or two owners) with
+    # byte-identical text must not share a row, or deleting one removes it for
+    # the other. Without owner and source this is the text-only id.
+    key = f"{owner}\x00{text}" if owner else text
+    if source:
+        key = f"source\x00{owner}\x00{source}\x00{text}"
+    return f"doc_{hashlib.sha256(key.encode('utf-8')).hexdigest()[:16]}"
 
 
 class VectorRAG:
