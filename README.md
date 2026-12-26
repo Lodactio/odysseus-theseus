@@ -157,6 +157,10 @@ Theseus-specific engineering notes, including the source-verified architecture a
 
 Everything below is merged on `dev`. Upstream features are unchanged unless listed here. Settings are documented in the [Theseus settings reference](docs/theseus/CONFIGURATION.md).
 
+**Pasted text** (#210)
+
+- What you paste into the message box is recorded as pasted. Theseus reads your request from the words you typed, so code or a log you paste no longer asks for anything by itself, and a message that is only a paste is answered without permission to change anything. The model still receives all of it. A short one-line paste inside a sentence you typed, such as an address, still counts. Group chat and Compare do not record pastes yet.
+
 **Workspace tools** ([prompt inventory](docs/theseus/research/2026-12-20-agent-prompts.md))
 
 - Fenced tool prompts now include directory listing, file discovery and content search when offered. The workspace status example uses a parseable empty object. Full fallback prompts respect disabled tools and current description overrides.
