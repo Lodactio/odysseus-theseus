@@ -136,3 +136,11 @@ def test_app_api_cannot_start_or_retime_tasks_another_way(method, path):
     result = asyncio.run(do_app_api(json.dumps(
         {"action": "call", "method": method, "path": path}), owner="alice"))
     assert result["exit_code"] == 1 and "block" in result["error"].lower()
+
+
+def test_the_card_does_not_break_or_reorder_a_command_where_the_shell_would_not():
+    from src.privileged_execution import _whole
+
+    assert _whole("echo ok\r#; echo RUNS\u2028x\u202ey") == "    echo ok\\r#; echo RUNS\\u2028x\\u202ey"
+    assert _whole("a\n\tb") == "    a\n    \tb"
+    assert _whole("") == ""

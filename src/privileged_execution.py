@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import json
+import unicodedata
 from typing import Any
 
 from src.task_action_policy import SHELL_TASK_ACTIONS
@@ -40,9 +41,20 @@ def _line(value: Any) -> str:
     return " ".join(str(value or "").split())[:_MAX_SHOWN_CHARS]
 
 
+def _shown(char: str) -> str:
+    """Spell out a character that would hide, reorder or seem to break a command."""
+    if char in "\n\t" or unicodedata.category(char) not in {"Cc", "Cf", "Zl", "Zp"}:
+        return char
+    return char.encode("unicode_escape").decode("ascii")
+
+
 def _whole(value: Any) -> str:
-    """A command as it will run: every line, indented so none poses as a field."""
-    return "\n".join(f"    {line}" for line in str(value or "").splitlines())
+    """A command as it will run: every line, indented so none poses as a field.
+
+    The shell ends a line only at a newline, so only that one breaks a line here.
+    """
+    text = "".join(map(_shown, str(value or "")))
+    return "\n".join(f"    {line}" for line in text.split("\n")) if text else ""
 
 
 def _arguments(content: Any) -> dict:
