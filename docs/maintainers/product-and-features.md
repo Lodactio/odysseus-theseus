@@ -126,7 +126,7 @@ A decision given outside GitHub (Matrix, a call) counts once a maintainer has re
 
 **Who:** the proposer or any contributor.
 
-Feature PRs link the issue with `Part of #N` (or `Fixes #N` for the last slice) and stay within what was decided. A maintainer does not merge a feature PR whose issue carries neither `product: approved` nor `product: maintainer decision`, and checks any conditions in the recorded decision.
+Feature PRs link the issue with `Part of #N` (or `Fixes #N` for the last slice, unless a [campaign](../theseus/rules/campaigns.md#integration) delivers it) and stay within what was decided. A maintainer does not merge a feature PR whose issue carries neither `product: approved` nor `product: maintainer decision`, and checks any conditions in the recorded decision.
 
 If the work grows beyond what was decided — a new part, or a part that becomes hard to undo — that part goes back to step 2.
 

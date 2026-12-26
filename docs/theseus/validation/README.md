@@ -2,6 +2,10 @@
 
 Retain baseline results, regression evidence, integration checks and performance comparisons here. Distinguish executed checks from proposed tests and record the commit and environment when available.
 
+## 2026-12-26 — Campaign case study
+
+- [The dev-thin campaign](2026-12-26-dev-thin-campaign-case-study.md): how a campaign ran before there was a policy for one, read at `a5cb67b1`, and which campaign rules and tests came from it. A review of history, not test evidence for that branch.
+
 ## 2026-12-26 — Integration of the approved fixes
 
 - [Combined run of the integrated fixes](2026-12-26-integration-of-approved-fixes.md): exact commits, results and the failures that remain at `235bc8de`.

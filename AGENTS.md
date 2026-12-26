@@ -27,7 +27,11 @@ GitHub is the durable coordination and handoff surface for Theseus development. 
 
 **A task is not ready for handoff if its essential artifacts exist only within the originating agent's working context.**
 
-Before you merge or delegate, establish which route the work takes. A standalone change goes to `dev`, and the owner approves each merge. A slice of an authorized campaign goes to that campaign's branch under the campaign's recorded grant, without an approval for each slice. Promotion of a campaign into `dev` is a separate decision by the owner. Without the owner's approval or a verified grant, merge nothing. [Authority, campaigns and promotion](docs/theseus/rules/campaigns.md) is the policy, and the [campaign-management skill](.agents/skills/campaign-management/SKILL.md) has the steps.
+Before you merge or delegate, establish which route the work takes. A standalone change goes to `dev`, and the owner approves each merge. A slice of an authorized campaign goes to that campaign's branch under the campaign's recorded grant, without an approval for each slice. Promotion of a campaign into `dev` is a separate decision by the owner. Without the owner's approval or a verified grant, merge nothing. [Authority, campaigns and promotion](docs/theseus/rules/campaigns.md) is the policy. The [campaign-management skill](.agents/skills/campaign-management/SKILL.md) has a coordinator's steps.
+
+Before you call something verified or complete, name the evidence as [Evidence and acceptance](docs/theseus/rules/acceptance.md) defines it. A documented gap is still a gap. Record residual work as an issue without asking; only the owner waives a criterion.
+
+These pages are the authority for every agent, whether or not it can load skills. A skill file is ordinary text, and can be read as such.
 
 Read [the policy](docs/theseus/rules/durable-work.md) for which tasks need an issue, what counts as approval and which labels hold the state. The [project-coordination skill](.agents/skills/project-coordination/SKILL.md) has the steps. It is separate from KASE, which governs the engineering itself.
 

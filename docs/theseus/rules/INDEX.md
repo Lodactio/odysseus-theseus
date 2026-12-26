@@ -9,6 +9,7 @@ is current. To find the rules for files you are about to change, run
 
 | Rule | When to read |
 | --- | --- |
+| [Evidence and acceptance](acceptance.md) | Before you say that something is verified, validate someone's work, judge acceptance criteria, or leave work unfinished. |
 | [Authority, campaigns and promotion](campaigns.md) | Before you merge anything, start or join a campaign, delegate work, or ask the owner to approve a merge. |
 | [Durable work and artifact publication](durable-work.md) | At the start of every substantive task, and before you suspend it, hand it over or finish it. |
 | [Engineering guards (strict and ratchet rules)](engineering-guards.md) | Before adding or changing a test, a route handler, or the rule checker itself. |
@@ -40,4 +41,5 @@ is current. To find the rules for files you are about to change, run
 
 No path selects these; decide from *When to read*.
 
+- [Evidence and acceptance](acceptance.md)
 - [Durable work and artifact publication](durable-work.md)
