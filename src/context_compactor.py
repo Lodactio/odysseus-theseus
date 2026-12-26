@@ -13,6 +13,7 @@ from typing import Any, Dict, List, Optional
 from src.llm_timeouts import background_llm_timeout
 from src.model_context import estimate_text_tokens, get_context_length, estimate_tokens
 from src.provider_wait import provider_wait
+from src.text_helpers import strip_think
 from src.llm_core import llm_call_async
 from src.endpoint_resolver import resolve_endpoint
 from src.user_time import CURRENT_DATETIME_HEADER
@@ -242,6 +243,18 @@ def normalize_compaction_summary(summary: str) -> str:
     text = re.sub(r"^(?:#{1,3}\s*)?Conversation Summary\s*", "", text, flags=re.IGNORECASE)
     text = re.sub(r"^\*\*Conversation Summary\*\*\s*", "", text, flags=re.IGNORECASE)
     return text.lstrip()
+
+
+def summary_from_answer(answer: str) -> str:
+    """The summary in a model's answer. Raises when there is none.
+
+    An empty or reasoning-only answer must count as a failed summary: recording
+    it would take the older messages out of the model's view for nothing.
+    """
+    summary = normalize_compaction_summary(strip_think(answer or "", prompt_echo=False))
+    if not summary:
+        raise ValueError("the model returned no summary text")
+    return summary
 
 
 def _sanitize_tool_messages(msgs: List[Dict]) -> List[Dict]:
@@ -931,14 +944,15 @@ async def maybe_compact(
             headers=compact_headers,
             timeout=background_llm_timeout(_COMPACT_TIMEOUT_SECONDS, compact_url),
             reasoning_effort=effort_for_call(compact_url, compact_model, owner, session),
+            answer_only=True,
         )
+        summary = summary_from_answer(summary)
     except Exception as e:
         logger.error(f"Compaction summary failed: {e}")
         # Degrade gracefully: keep the conversation intact rather than
         # silently dropping the older half. was_compacted=False signals the
         # caller nothing was summarized; trim_for_context handles length.
         return messages, context_length, False
-    summary = normalize_compaction_summary(summary)
 
     summary_msg = {
         "role": "system",
