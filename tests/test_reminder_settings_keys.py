@@ -10,7 +10,7 @@ PANEL = Path(__file__).resolve().parents[1] / "static/js/settings/reminders.js"
 
 
 def test_every_setting_the_reminders_panel_saves_has_a_default():
-    saved = set(re.findall(r"(?:save|_postSettings)\(\{\s*([a-z_]+):", PANEL.read_text(encoding="utf-8")))
+    saved = set(re.findall(r"(?:save|_postSettings)\(\{\s*([a-z_]+):", PANEL.read_text(encoding="utf-8")))  # source-read: the panel and the backend must name the same keys
 
     assert "reminder_email_account_id" in saved
     assert saved <= set(DEFAULT_SETTINGS)
