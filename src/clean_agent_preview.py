@@ -57,7 +57,8 @@ from src.turn_contract import (
     targets_bound_editor_request, inline_text_transformation, editor_request_instructions,
     _bound_editor_requests_web_verification, scheduled_automation_request, creation_container_tool,
 )
-from src.message_text import content_text, message_metadata, request_text
+from src.message_text import (PASTED_KEY, REQUEST_TEXT_KEY, content_text, instruction_text,
+                              message_metadata, request_text)
 from src.context_share import scaled_chars
 from src.context_receipts import carried_metadata, received
 from src.prompt_security import untrusted_context_message
@@ -2136,7 +2137,7 @@ def prior_workspace_path_answer(user_text, history):
     ):
         return ''
     for message in reversed(list(history or ())):
-        content = content_text(message.get('content')).strip()
+        content = instruction_text(message).strip()
         for match in re.finditer(r'(?m)^(/workspace(?:/[^\s]*)?)$', content):
             return f'The workspace folder is `{match.group(1)}`.'
         match = re.search(r'\b(?:directory|folder)(?:\s+is|:)\s*`?(/workspace(?:/[^\s`]*)?)', content, re.I)
@@ -3767,7 +3768,7 @@ def youtube_reference_error(name, args, *, user_text='', history=()):
             continue
         if role == 'user' and (message.get('metadata') or {}).get('trusted') is False:
             continue
-        content = content_text(message.get('content'))
+        content = instruction_text(message)
         if role == 'tool':
             try:
                 parsed = json.loads(content)
@@ -4445,6 +4446,31 @@ def conversation(history_session, messages, *, owner=None, diagnostics=None,
         else:
             groups.append(leading)
     return memory_context + [m for group in groups for m in group]
+
+
+def _first_text(content):
+    """A row's own words: a rehydrated image row adds blocks after them."""
+    if isinstance(content, list):
+        content = next((block.get('text') for block in content
+                        if isinstance(block, dict) and block.get('type') == 'text'), '')
+    return str(content or '').strip()
+
+
+def typed_user_rows(rows, history_session, messages):
+    """``rows`` with pasted text removed from user turns, for the router.
+
+    The model's rows carry no metadata, so marked turns are found by their text.
+    """
+    typed = {}
+    for item in [*(getattr(history_session, 'history', None) or []), *(messages or [])]:
+        if message_metadata(item).get(PASTED_KEY):
+            content = item.get('content') if isinstance(item, dict) else getattr(item, 'content', '')
+            typed[_first_text(_conversation_user_text(content))] = request_text(item)
+    if not typed:
+        return rows
+    return [{**row, 'content': typed[_first_text(row.get('content'))]}
+            if row.get('role') == 'user' and _first_text(row.get('content')) in typed else row
+            for row in rows]
 
 
 def event(value):
@@ -6112,6 +6138,11 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
             'using tools. Never invent the missing subject.'
         )
     latest_user = next((m.get('content', '') for m in reversed(history) if m.get('role') == 'user'), '')
+    asked = next((m for m in reversed(messages) if m.get('role') == 'user'
+                  and (m.get('metadata') or {}).get('trusted') is not False), {})
+    if (asked.get('metadata') or {}).get(PASTED_KEY):
+        # What may be done is read from the typed words; ``history`` keeps all of it.
+        latest_user = request_text(asked)
     contextual_write_families = set(recent_successful_write_families(history_session))
     if active_document is not None:
         # The authenticated, owner-checked active editor authorizes revisions.
@@ -6803,7 +6834,9 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                     # answer (tools key omitted; vLLM rejects an empty array).
                     # Router error/timeout keeps the normal menu this round.
                     from src.tool_schemas import FUNCTION_TOOL_SCHEMAS as _SPEC_SURFACE
-                    _drv = spec_driver_pick(history, disabled_tools, direct_user_text)
+                    _drv = spec_driver_pick(
+                        typed_user_rows(history, history_session, messages),
+                        disabled_tools, direct_user_text)
                     if _drv is not None:
                         _drv_choice = _drv.get('choice')
                         if _drv_choice == 'answer_directly':

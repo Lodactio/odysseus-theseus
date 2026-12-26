@@ -37,7 +37,7 @@ from src.agent_loop import _normalize_ody_qwen_text_artifacts
 from src import agent_runs
 from src.model_customization import resolve_temperature
 from src import shutdown as _shutdown
-from src.message_text import content_text, request_text, typed_history
+from src.message_text import content_text, request_text, typed_history, typed_text, parse_pasted_ranges, shift_pasted_ranges, PASTED_KEY, REQUEST_TEXT_KEY
 from src.model_context import estimate_tokens
 from src.context.types import LeftOutWhy
 from src.context_compactor import (
@@ -1524,7 +1524,9 @@ def _last_user_plain_text(messages: List[Dict[str, Any]]) -> str:
     return ""
 
 
-def _ensure_current_request_is_latest_user(messages: List[Dict[str, Any]], current_message: str) -> List[Dict[str, Any]]:
+def _ensure_current_request_is_latest_user(
+    messages: List[Dict[str, Any]], current_message: str, typed: str | None = None,
+) -> List[Dict[str, Any]]:
     """Defensively keep detached streams grounded on the request that created them."""
     current = str(current_message or "").strip()
     if not current:
@@ -1538,7 +1540,10 @@ def _ensure_current_request_is_latest_user(messages: List[Dict[str, Any]], curre
         current[:120],
     )
     repaired = list(messages or [])
-    repaired.append({"role": "user", "content": current})
+    turn: Dict[str, Any] = {"role": "user", "content": current}
+    if typed is not None:
+        turn["metadata"] = {PASTED_KEY: True, REQUEST_TEXT_KEY: typed}
+    repaired.append(turn)
     return repaired
 
 
@@ -2578,6 +2583,9 @@ def setup_chat_routes(
         form_data = await request.form()
         message = form_data.get("message")
         session = form_data.get("session")
+        # What the composer saw pasted. What is left of the message is what
+        # asks for something; the model still receives all of it.
+        pasted_ranges = parse_pasted_ranges(form_data.get("pasted_ranges"))
         _raw_msg_bound = message if message is not None else (
             body.get("message") if isinstance(body, dict) else None
         )
@@ -2585,6 +2593,12 @@ def setup_chat_routes(
             len(_raw_msg_bound) > 100000 or len(_raw_msg_bound.strip()) > 50000
         ):
             raise HTTPException(status_code=400, detail="Message exceeds maximum length")
+
+        def _request_words():
+            typed = typed_text(message, pasted_ranges)
+            return message if typed is None else typed
+
+        request_words = _request_words()
         selected_note_ids = _parse_selected_note_ids(form_data.get("selected_note_ids"))
         # A chat started from a note: its note, and the todo a per-item run
         # is about, come from the session row below. A request's own
@@ -2687,8 +2701,8 @@ def setup_chat_routes(
         _clean_v3_private_browser_warm = False
         _contextual_browser_turn_followup = False
         _local_browser_render_intent = False
-        if isinstance(message, str):
-            _msg_l = message.lower()
+        if isinstance(request_words, str):
+            _msg_l = request_words.lower()
             _explicit_url_target = _contains_explicit_url_target(_msg_l)
             _explicit_personal_store_intent = _is_personal_data_search_without_web_target(_msg_l)
             _explicit_web_target = bool(re.search(
@@ -2701,7 +2715,7 @@ def setup_chat_routes(
                 r"\b(search|look\s+(?:(?:this|that|it|them|these|those)\s*)?up|lookup|find\s*out|google|browse|web|online|latest|current|today|news|weather|forecast|rate|exchange\s+rate)\b",
                 _msg_l,
                 ))
-                or requires_external_web_verification(message)
+                or requires_external_web_verification(request_words)
             ) and (not _explicit_personal_store_intent or _explicit_web_target)
             _explicit_browser_intent = _is_explicit_browser_automation_request(
                 _msg_l
@@ -2732,7 +2746,7 @@ def setup_chat_routes(
             # checks below.
             _local_browser_render_intent = bool(
                 workspace and (
-                    _local_media_needs_browser_render(message)
+                    _local_media_needs_browser_render(request_words)
                     or _native_runtime_requires_local_browser(client_runtime_context)
                 )
             )
@@ -2750,7 +2764,7 @@ def setup_chat_routes(
         # its way through a plain chat request (and fail, especially with the
         # shell disabled).
         auto_escalated = False
-        _tool_intent = _classify_tool_intent(message) if isinstance(message, str) else None
+        _tool_intent = _classify_tool_intent(request_words) if isinstance(request_words, str) else None
         # The opt-in trained-tools route owns its complete conversation loop.
         # Do not make each follow-up earn Agent mode again through the legacy
         # lexical intent classifier: that recreated the same per-turn RAG gate
@@ -2891,6 +2905,9 @@ def setup_chat_routes(
             # Verify ownership AFTER coerce (which may resolve a default session)
             # but BEFORE loading. Prevents cross-user session hijack.
             _verify_session_owner(request, session)
+            # The message was stripped: move the offsets with it.
+            pasted_ranges = shift_pasted_ranges(pasted_ranges, _raw_msg_bound)
+            request_words = _request_words()
             sess = session_manager.get_session(session)
             session_mode = str(getattr(sess, "thinking_mode", "") or "off").lower()
             # An explicit request-scoped mode (headless eval, API client, or
@@ -3032,6 +3049,7 @@ def setup_chat_routes(
                 # Reuse the sealed interrupted request only for internal context,
                 # retrieval, and policy reconstruction; never persist or display it.
                 message = pending_tool_approval.continuation_query
+                pasted_ranges, request_words = [], message
                 # The sealed server record, not mutable composer state,
                 # restores the original action workspace.
                 workspace = pending_tool_approval.workspace or None
@@ -3112,9 +3130,9 @@ def setup_chat_routes(
                 logger.info("chat→agent route ownership: clean v3 persisted endpoint")
             if (
                 chat_mode == "chat"
-                and isinstance(message, str)
+                and isinstance(request_words, str)
                 and (not _tool_intent or not _tool_intent.needs_tools)
-                and _is_contextual_web_followup(message, sess)
+                and _is_contextual_web_followup(request_words, sess)
             ):
                 _tool_intent = ToolIntent(True, "web", "contextual web lookup follow-up")
                 chat_mode = "agent"
@@ -3126,8 +3144,8 @@ def setup_chat_routes(
                     _tool_intent.reason,
                 )
             _contextual_browser_turn_followup = bool(
-                isinstance(message, str)
-                and _is_contextual_browser_followup(message, sess)
+                isinstance(request_words, str)
+                and _is_contextual_browser_followup(request_words, sess)
             )
             if _contextual_browser_turn_followup:
                 _explicit_browser_intent = True
@@ -3136,8 +3154,8 @@ def setup_chat_routes(
                     auto_escalated = True
                     _workspace_agent_intent = False
                     logger.info("chat→agent auto-escalation: contextual browser/form follow-up")
-            if not workspace and isinstance(message, str):
-                _auto_workspace, _ = _resolve_workspace_from_message_path(request, message)
+            if not workspace and isinstance(request_words, str):
+                _auto_workspace, _ = _resolve_workspace_from_message_path(request, request_words)
                 if _auto_workspace:
                     workspace = _auto_workspace
                     chat_mode = "agent"
@@ -3196,7 +3214,7 @@ def setup_chat_routes(
             use_rag = "false"
             search_context = None
         pre_context_tool_policy = build_effective_tool_policy(
-            last_user_message=message,
+            last_user_message=request_words,
         )
         allow_tool_preprocessing = not pre_context_tool_policy.block_all_tool_calls
         foreground_policy = resolve_foreground_model_policy(
@@ -3244,6 +3262,7 @@ def setup_chat_routes(
             selected_notes_context=selected_notes_context,
             selected_notes_untrusted=selected_notes_untrusted,
             context_notes=context_notes_meta,
+            pasted_ranges=pasted_ranges,
             preset_id=preset_id,
             att_ids=att_ids,
             use_web=use_web,
@@ -3384,10 +3403,10 @@ def setup_chat_routes(
         if (
             active_doc
             and chat_mode == "chat"
-            and isinstance(message, str)
+            and isinstance(request_words, str)
             and re.search(
                 r"\b(?:make|sound|rewrite|revise|rework|edit|update|change|polish|professional|fun|formal|casual|shorter|longer|friendlier|warmer|clearer)\b",
-                message,
+                request_words,
                 re.IGNORECASE,
             )
         ):
@@ -3426,12 +3445,12 @@ def setup_chat_routes(
         )
         _turn_history = getattr(sess, "history", []) or []
         from src.turn_contract import corrected_browser_target
-        _corrected_browser_target = corrected_browser_target(message, _turn_history)
+        _corrected_browser_target = corrected_browser_target(request_words, _turn_history)
         # Classification time grows with the message, so it runs off the event
         # loop; other requests keep being served while it works.
         _turn_capabilities = await read_request(
             requested_capabilities,
-            message, list(_turn_history),
+            request_words, list(_turn_history),
             active_document=bool(active_doc), workspace=bool(workspace),
             image_attachment=any(str(a.get('mime') or '').startswith('image/') for a in (ctx.preprocessed.attachment_meta or [])),
         ) if _use_turn_contract else frozenset()
@@ -3485,7 +3504,7 @@ def setup_chat_routes(
             _use_turn_contract
             and not _turn_capabilities
             and _clean_v3_private_browser_warm
-            and _is_contextual_browser_followup(message, sess)
+            and _is_contextual_browser_followup(request_words, sess)
         ):
             # Typed successful browser state plus a referential page request is
             # sufficient to retain the browser family. Do not union this into
@@ -3545,11 +3564,11 @@ def setup_chat_routes(
             or "odysseus-qwen3.5-9b" in _model_lower
         )
         _explicit_past_chat_search_intent = bool(
-            isinstance(message, str)
-            and re.search(r"\b(?:search|find|look\s*up)\b", message, re.IGNORECASE)
+            isinstance(request_words, str)
+            and re.search(r"\b(?:search|find|look\s*up)\b", request_words, re.IGNORECASE)
             and re.search(
                 r"\b(?:prior|past|previous|old)\s+(?:chats?|sessions?|conversations?)\b",
-                message,
+                request_words,
                 re.IGNORECASE,
             )
         )
@@ -3563,18 +3582,18 @@ def setup_chat_routes(
         )
         _contextual_web_link_followup = _is_contextual_web_link_followup(
             getattr(sess, "history", []) or [],
-            message,
+            request_words,
         )
         _contextual_web_turn_followup = bool(
             "search_browser" in _turn_capabilities
-            and _is_contextual_web_followup(message, sess)
+            and _is_contextual_web_followup(request_words, sess)
             and _has_recent_web_tool_event(sess)
-            and not _explicitly_denies_web_lookup(message)
+            and not _explicitly_denies_web_lookup(request_words)
         )
         _clean_v3_web_intent = bool(
             _clean_v3_route_requested
             and "search_browser" in _turn_capabilities
-            and not _explicitly_denies_web_lookup(message)
+            and not _explicitly_denies_web_lookup(request_words)
         )
         if (
             (_explicit_web_intent or _contextual_web_link_followup
@@ -3582,7 +3601,7 @@ def setup_chat_routes(
             and web_intent_may_enable_for_turn(
                 None if (_contextual_web_turn_followup or _clean_v3_web_intent)
                 else allow_web_search,
-                message_denies_lookup=_explicitly_denies_web_lookup(message),
+                message_denies_lookup=_explicitly_denies_web_lookup(request_words),
             )
         ):
             _search_enabled = True
@@ -3615,12 +3634,12 @@ def setup_chat_routes(
             })
             _web_workspace_output = bool(
                 workspace
-                and isinstance(message, str)
-                and re.search(r"(?:^|\s)/workspace/[^\s]+", message)
+                and isinstance(request_words, str)
+                and re.search(r"(?:^|\s)/workspace/[^\s]+", request_words)
                 and re.search(
                     r"(?:\b(?:create|generate|save|write|render|export|produce|build|make)\b|"
                     r"创建|生成|保存|写入|制作|截取|剪辑|拼接|导出)",
-                    message,
+                    request_words,
                     re.IGNORECASE,
                 )
             )
@@ -3738,7 +3757,7 @@ def setup_chat_routes(
 
         tool_policy = build_effective_tool_policy(
             disabled_tools=disabled_tools,
-            last_user_message=message,
+            last_user_message=request_words,
         )
         if str(_user or "").startswith("sft_"):
             logger.info(
@@ -3785,7 +3804,7 @@ def setup_chat_routes(
         try:
             _request_authority = await read_request(
                 request_authority_for_http,
-                request, message, owner=_user, session_id=session, workspace=workspace,
+                request, request_words, owner=_user, session_id=session, workspace=workspace,
                 history=list(_turn_history), policy=tool_policy,
                 client_runtime_context=client_runtime_context,
                 active_document=bool(active_doc),
@@ -3862,16 +3881,16 @@ def setup_chat_routes(
                 disabled_tools.update(_SFT_DISABLED_WORKSPACE_TOOLS)
             if _contract_mgr and not plan_mode and not tool_policy.disable_mcp and not _owner_blocked:
                 _contract_schemas.extend(_contract_mgr.get_all_openai_schemas(_load_mcp_disabled_map()))
-            if _explicitly_denies_tool_use(message):
+            if _explicitly_denies_tool_use(request_words):
                 disabled_tools.update(
                     schema["function"]["name"] for schema in _contract_schemas
                 )
             _contract_policy = build_effective_tool_policy(
                 disabled_tools=disabled_tools | set(_owner_blocked),
-                last_user_message=message,
+                last_user_message=request_words,
             )
             _warm_tools = _successful_session_tool_names(sess)
-            _selected_tools = selected_tools_for_request(message)
+            _selected_tools = selected_tools_for_request(request_words)
             if _selected_tools is None and _contextual_browser_turn_followup:
                 # A referential retry targets the browser state established by
                 # typed successful execution. Keep the exact browser tool;
@@ -3882,7 +3901,7 @@ def setup_chat_routes(
                 _selected_tools = frozenset(set(_selected_tools) - requested_disabled_tools) or None
             _required_tools = set(_selected_tools or ())
             _selected_tools = preserve_bound_editor_selected_tools(
-                message,
+                request_words,
                 _selected_tools,
                 active_document=bool(active_doc),
             )
@@ -3914,7 +3933,7 @@ def setup_chat_routes(
                 _active_turn_capabilities = _turn_capabilities
                 _contract_policy = build_effective_tool_policy(
                     disabled_tools=disabled_tools | set(_owner_blocked),
-                    last_user_message=message,
+                    last_user_message=request_words,
                 )
                 logger.info(
                     "[sft-policy-audit] explicit personal contract tools=%s capabilities=%s",
@@ -3923,7 +3942,7 @@ def setup_chat_routes(
                 )
             if (
                 _selected_tools == {"web_search"}
-                and requests_independent_web_source(message)
+                and requests_independent_web_source(request_words)
                 and _most_recent_successful_web_tool(sess) in {"web_search", "web_fetch"}
             ):
                 # Candidate URLs already exist in typed web evidence. A second
@@ -3967,7 +3986,7 @@ def setup_chat_routes(
                     | ({"manage_notes"} if note_edit_scope is not None else frozenset())
                 ),
                 warm_tools=_warm_tools,
-                message=message, history=getattr(sess, "history", []) or [],
+                message=request_words, history=getattr(sess, "history", []) or [],
             )
             _request_authority = _request_authority.restrict(_contract_policy)
             # Resolution already applies user, owner, and global policy. An
@@ -3993,7 +4012,7 @@ def setup_chat_routes(
                 ]
                 if (
                     _native_workspace_contract
-                    and _prefers_structured_document_tools(message)
+                    and _prefers_structured_document_tools(request_words)
                 ):
                     # Keep extraction/discovery and Python/file artifact tools,
                     # but remove shell as a competing source-discovery route.
@@ -4052,7 +4071,7 @@ def setup_chat_routes(
                             policy=_contract_policy,
                         ), selection_mode=MODE),
                         _routed_turn_contract, _turn_history, _experiment_mode,
-                        user_text=message,
+                        user_text=request_words,
                         browser_requested=_explicit_browser_intent,
                     )
             # Every recovery path receives the same scope denial. The central
@@ -4070,7 +4089,7 @@ def setup_chat_routes(
             # restored here because resolve_turn_contract filtered them out.
             disabled_tools.difference_update(_turn_contract.offered)
             tool_policy = build_effective_tool_policy(
-                disabled_tools=disabled_tools, last_user_message=message,
+                disabled_tools=disabled_tools, last_user_message=request_words,
             )
         research_blocked_by_policy = bool(
             tool_policy.blocks("trigger_research")
@@ -4264,7 +4283,8 @@ def setup_chat_routes(
             messages = (
                 list(context_source)
                 if tool_approval_continuation
-                else _ensure_current_request_is_latest_user(context_source, message)
+                else _ensure_current_request_is_latest_user(
+                    context_source, message, typed_text(message, pasted_ranges))
             )
 
             # Auto-compact notification
@@ -4856,7 +4876,7 @@ def setup_chat_routes(
                         get_setting("agent_max_rounds", _DEFAULT_ROUNDS),
                         client_runtime_context,
                         _DEFAULT_ROUNDS,
-                        message=message,
+                        message=request_words,
                         workspace_agent_intent=_workspace_agent_intent,
                     )
                     _max_tokens = _effective_native_output_tokens(
@@ -4890,7 +4910,7 @@ def setup_chat_routes(
                             _forced_tools = set()
                         _forced_tools.update({"bash", "ls", "manage_bg_jobs"})
                     if _turn_contract is None:
-                        _explicit_selected_tools = selected_tools_for_request(message)
+                        _explicit_selected_tools = selected_tools_for_request(request_words)
                         if _explicit_selected_tools:
                             # Full-schema/API models normally retain broad
                             # freedom, but a complete request that explicitly

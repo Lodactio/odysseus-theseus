@@ -9,6 +9,7 @@ import { addAITTSButton } from './tts-ai.js';
 import { providerLogo, providerLabel } from './providers.js';
 import settingsModule from './settings.js?v=20260912writingstyle3';
 import spinnerModule from './spinner.js';
+import { rememberPasted, segmentsOf } from './pasteRanges.js';
 import { bindMenuDismiss } from './escMenuStack.js';
 import { loadPanel } from './panels.js?v=20260909movepicklayer1';
 import { matchPriceKey } from './model/matchKey.js';
@@ -3652,6 +3653,12 @@ export function addMessage(role, content, modelName, metadata) {
     const contextNotes = role === 'user' && Array.isArray(metadata?.context_notes) ? metadata.context_notes : [];
     if (contextNotes.length && HIDE_NOTE_RUN_NOTICES) text = noteRunDisplayText(text);
 
+	    if (role === 'user' && Array.isArray(metadata?.pasted_ranges)) {
+      // Offsets count from the start of the stored message.
+      const pasted = segmentsOf(textRaw, metadata.pasted_ranges);
+      wrap.dataset.pasted = JSON.stringify(pasted);
+      rememberPasted(rawText, pasted);
+    }
 	    wrap.dataset.raw = rawText;
 	    if (metadata?._db_id) wrap.dataset.dbId = metadata._db_id;
     // Prepend sources box if saved in metadata
