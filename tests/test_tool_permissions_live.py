@@ -108,14 +108,17 @@ def world(tmp_path):
                 ).text.splitlines() if line.startswith("data: {")]
                 return fields["session"], next((e["ask_user"] for e in events if e.get("ask_user")), None)
 
-            yield chat, seen, lambda: sent.read_text().split("\n")[:-1], lambda: run(DECIDE)
+            def approval_off():
+                client.post("/api/auth/settings", json={"tool_approval_mode": "off"}).raise_for_status()
+
+            yield chat, seen, lambda: sent.read_text().split("\n")[:-1], lambda: run(DECIDE), approval_off
     finally:
         app.close()
         provider.close()
 
 
 def test_a_chat_uses_an_external_tool_only_after_a_person_decided(world):
-    chat, seen, sent, decide = world
+    chat, seen, sent, decide, approval_off = world
     read = "Use Outside read_shelf: CALL mcp__outside__read_shelf {}"
     greet = 'Use Outside greet: CALL mcp__outside__greet {"to": "Eve"}'
 
@@ -132,3 +135,11 @@ def test_a_chat_uses_an_external_tool_only_after_a_person_decided(world):
     assert sent() == ["read_shelf"]
     chat("", session=session, tool_approval_id=card["approval_id"], tool_approval_decision="approve")
     assert sent() == ["read_shelf", "greet Eve"]
+
+    approval_off()  # a general setting does not answer for a tool that asks
+    session, card = chat(greet)
+    assert card["action"]["tool"] == "mcp__outside__greet" and card["allowed_scopes"] == ["single_action"]
+    assert sent() == ["read_shelf", "greet Eve"]
+    chat("", session=session, tool_approval_id=card["approval_id"], tool_approval_decision="approve")
+    assert sent() == ["read_shelf", "greet Eve", "greet Eve"]
+    assert chat(read)[1] is None and sent()[-1] == "read_shelf"

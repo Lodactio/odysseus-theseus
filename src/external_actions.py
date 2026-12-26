@@ -1,12 +1,13 @@
 """Calls to tools on external MCP servers that nobody watches being made, such
 as a scheduled task that hands its result to one.
 
-:func:`submit` makes them. A call that a model may have chosen waits here until
-a person approves it, unless a permission covers it or approval is turned off.
-A call to a tool that is denied waits as well, and cannot be approved before a
-person has decided about the tool. ``src/tool_permissions.py`` says which. Theseus'
-own reads, which cannot wait, ask :func:`may_run_unasked` first. An agent's own
-calls in a chat are asked about there, by the same rule.
+:func:`submit` makes them. A call waits here until a person approves it, unless
+a permission covers it. The setting that turns tool approval off counts only for
+Theseus' own tools: for an external one a person chose that it asks. A call to a
+tool that is denied waits as well, and cannot be approved before a person has
+decided about the tool. ``src/tool_permissions.py`` says which. Theseus' own
+reads, which cannot wait, ask :func:`may_run_unasked` first. An agent's own calls
+in a chat are asked about there, by the same rule.
 
 An approved call is made once. When it is not known what became of it, it is
 listed as such, and only a person can make it again.
@@ -73,9 +74,10 @@ def _decide(caller: Caller, tool: str, arguments: Optional[Mapping[str, Any]], p
     return Decision(Answer.ASK if reason else Answer.ALLOWED, reason or "")
 
 
-def _waits(caller: Caller, decision: Decision) -> bool:
-    return decision.answer is Answer.DENIED or (
-        decision.answer is Answer.ASK and waits_for_a_person(caller, _approval_is_on))
+def _waits(caller: Caller, tool: str, decision: Decision) -> bool:
+    if decision.answer is Answer.ASK and not is_external(tool):
+        return waits_for_a_person(caller, _approval_is_on)
+    return decision.answer is not Answer.ALLOWED
 
 
 def may_run_unasked(caller: Caller, tool: str, arguments: Mapping[str, Any], *, place: str) -> Decision:
@@ -86,7 +88,7 @@ def may_run_unasked(caller: Caller, tool: str, arguments: Mapping[str, Any], *, 
     except ExecutionError as exc:
         return Decision(Answer.DENIED, exc.message)
     decision = _decide(caller, tool, arguments, place)
-    if decision.answer is Answer.ASK and not _waits(caller, decision):
+    if decision.answer is Answer.ASK and not _waits(caller, tool, decision):
         return Decision(Answer.ALLOWED, "", decision.effect)
     return decision
 
@@ -118,11 +120,9 @@ async def submit(caller: Caller, tool: str, arguments: Mapping[str, Any], *, tit
     when the call is not allowed or is not confirmed."""
     _require_allowed(caller, tool)
     decision = await asyncio.to_thread(_decide, caller, tool, arguments)
-    if not _waits(caller, decision):
-        # Asking is turned off or was not needed, so there is nobody to ask.
-        call = ExternalCall(caller.user, settled=decision.answer is Answer.ASK)
+    if not _waits(caller, tool, decision):
         try:
-            problem = await _call(tool, arguments, call)
+            problem = await _call(tool, arguments, ExternalCall(caller.user))
         except _NotSent:
             decision = await asyncio.to_thread(_decide, caller, tool, arguments)
         else:

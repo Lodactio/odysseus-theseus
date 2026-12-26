@@ -137,7 +137,7 @@ Connecting a server gives an agent no power to use its tools. Every tool of a se
 | Answer | What it means |
 | --- | --- |
 | Denied | The agent does not see the tool and cannot call it, also when tool approval is off. Every tool starts here. |
-| Ask each time | You approve every call. An approval for a whole task or chat does not cover it. |
+| Ask each time | You approve every call. No approval for a whole task or chat covers it, and it still asks when tool approval is off. |
 | Allowed | Calls within the permission run without asking. After the agent has read outside content, such as a web page, the tool still asks. |
 
 > The page in **Settings > Integrations** to give these answers is step 2 of [#215](https://github.com/Lodactio/odysseus-theseus/issues/215). Until it is there, tools of external servers cannot be used.
@@ -165,7 +165,7 @@ Theseus sees the inputs and the connection, not what the server does with them. 
 
 ### When approval is off
 
-With `tool_approval_mode` off, tools that ask each time run at once, in chats and in tasks. Denied tools still do not run. The setting does not cover changes that decide where data goes or who has access. The agent asks before each of these, also with `ODYSSEUS_TOOL_APPROVAL_GATE=0` or after a chat-wide approval: adding or turning on a webhook, MCP server or model endpoint, creating an API token, and changing the reminder destinations, `search_url`, the editor service addresses, `share_defaults_with_users` or `contacts_shared_book_for_users`.
+`tool_approval_mode` off does not change what you decided about a tool of an external server: a denied tool does not run, and one that asks each time still asks, in chats and in tasks. An allowed tool then runs without asking also after the agent has read outside content. The setting does not cover changes that decide where data goes or who has access. The agent asks before each of these, also with `ODYSSEUS_TOOL_APPROVAL_GATE=0` or after a chat-wide approval: adding or turning on a webhook, MCP server or model endpoint, creating an API token, and changing the reminder destinations, `search_url`, the editor service addresses, `share_defaults_with_users` or `contacts_shared_book_for_users`.
 
 A failed or timed-out MCP call is never repeated automatically, because a write could run twice. A failed call on a built-in server still reconnects the server, and the error says the call's effect is unknown.
 
