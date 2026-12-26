@@ -15,7 +15,7 @@ from typing import List, Dict, Any, Optional, Set
 
 from src.constants import CHROMA_DIR
 from src.index_walk import prune_index_dirs, is_indexable_file
-from src.text_helpers import STOPWORDS
+from src.keyword_match import match_score, query_terms
 from pathlib import Path
 
 from src.embedding_lanes import (
@@ -59,31 +59,6 @@ def _generate_doc_id(text: str, owner: str = "") -> str:
     # index keeps its existing ids and isn't re-churned.
     key = f"{owner}\x00{text}" if owner else text
     return f"doc_{hashlib.sha256(key.encode('utf-8')).hexdigest()[:16]}"
-
-
-# Chinese and Japanese are written without spaces between words.
-_UNSPACED_SCRIPT = re.compile("[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff]")
-
-
-def _words(text: str) -> Set[str]:
-    return set(re.findall(r"[^\W_]+", text.lower()))
-
-
-def _keyword_fallback_score(query_words: Set[str], text: str) -> float:
-    """Share (0-1) of the query's words that the text contains."""
-    if not query_words:
-        return 0.0
-    words = _words(text)
-    matched = 0
-    for word in query_words:
-        forms = {word, f"{word}s", f"{word}es"}
-        if word.endswith("s"):
-            forms.add(word[:-1])
-        if word.endswith("es"):
-            forms.add(word[:-2])
-        if forms & words or (_UNSPACED_SCRIPT.search(word) and word in text):
-            matched += 1
-    return matched / len(query_words)
 
 
 class VectorRAG:
@@ -418,7 +393,7 @@ class VectorRAG:
             if not self._active_collections():
                 return []
 
-            query_words = {w for w in _words(query) - STOPWORDS if len(w) > 1}
+            terms = query_terms(query)
             scored = []
             for lane_name, collection in self._active_collections():
                 if collection.count() == 0:
@@ -430,7 +405,7 @@ class VectorRAG:
                     meta = all_docs["metadatas"][i]
                     if owner and meta.get("owner") != owner:
                         continue
-                    score = _keyword_fallback_score(query_words, doc)
+                    score = match_score(terms, doc)
                     if score > 0:
                         scored.append({
                             "id": all_docs["ids"][i],
