@@ -735,8 +735,8 @@ Key settings:
 | `APP_PORT` | `7011` | Docker Compose host port for the web UI. The container still listens on `7000`. Native `python app.py` also defaults to `7011` when `APP_PORT` is unset. |
 | `APP_DATA_DIR` | `./data` | Docker Compose host directory for application data volumes. |
 | `APP_LOGS_DIR` | `./logs` | Docker Compose host directory for application logs. |
-| `AUTH_ENABLED` | `true` | Enable/disable login |
-| `LOCALHOST_BYPASS` | `false` | Development-only auth bypass for loopback requests. Keep false for shared/network deployments. |
+| `AUTH_ENABLED` | `true` | Enable/disable login. With login off, the agent's commands and browser only run on Linux 6.7 or later, where Theseus can keep them away from its own port. |
+| `LOCALHOST_BYPASS` | `false` | Development-only auth bypass for loopback requests. Keep false for shared/network deployments. Limits the agent's commands and browser in the same way as `AUTH_ENABLED=false`. |
 | `ALLOWED_ORIGINS` | `http://localhost,http://127.0.0.1` | Comma-separated exact permitted origins for cross-origin browser/API clients. |
 | `SECURE_COOKIES` | derived from the request scheme | Marks session cookies `Secure` on HTTPS requests. Set true to force it on, false to force it off. |
 | `DATABASE_URL` | `sqlite:///./data/app.db` | Database connection string |
