@@ -222,70 +222,26 @@ try { (function () {
         return fail("Pick at least one day");
       }
 
-      const [sh, sm] = startTime.split(":").map(Number);
-      const [eh, em] = endTime.split(":").map(Number);
-      let dur = (eh * 60 + em) - (sh * 60 + sm);
-      if (dur <= 0) dur += 24 * 60;
-
-      // The backend stores scheduled_time as UTC. The user picks
-      // wall-clock LOCAL time. Without converting, "09:55" in a UTC+9
-      // timezone gets stored as 09:55 UTC = 18:55 local → next-run
-      // shows ~9 hours later instead of "in 5 min". Mirror what
-      // tasks.js does via its _localTimeToUtc helper.
-      const _localHHMMToUtc = (hhmm) => {
-        const [h, m] = hhmm.split(":").map(Number);
-        const d = new Date();
-        d.setHours(h, m, 0, 0);
-        return `${String(d.getUTCHours()).padStart(2, "0")}:${String(d.getUTCMinutes()).padStart(2, "0")}`;
-      };
-      const startUtc = _localHHMMToUtc(startTime);
-      const [shUtc, smUtc] = startUtc.split(":").map(Number);
-
-      const allDays = days.length === 7;
-      const weekdaysOnly = days.length === 5 && ["MO","TU","WE","TH","FR"].every(d => days.includes(d));
-      const sched = {};
-      if (allDays) {
-        sched.schedule = "daily";
-        sched.scheduled_time = startUtc;
-      } else if (weekdaysOnly) {
-        sched.schedule = "cron";
-        sched.cron_expression = `${smUtc} ${shUtc} * * 1-5`;
-      } else if (days.length === 1) {
-        const dayIdx = DAYS.find(d => d.k === days[0]).idx;
-        sched.schedule = "weekly";
-        sched.scheduled_time = startUtc;
-        sched.scheduled_day = dayIdx;
-      } else {
-        const dayNum = days.map(k => {
-          const i = DAYS.find(d => d.k === k).idx;
-          return i === 6 ? 0 : i + 1;
-        });
-        sched.schedule = "cron";
-        sched.cron_expression = `${smUtc} ${shUtc} * * ${dayNum.join(",")}`;
-      }
-
-      // Name: "Serve: <full model name>" — pulled from .memory-item-title
-      // so it's the user's display name (e.g. "Qwen3.5-397B-A17B-AWQ")
-      // not a placeholder like "model".
+      const browserTz = (() => {
+        try { return Intl.DateTimeFormat().resolvedOptions().timeZone || ""; }
+        catch (_) { return ""; }
+      })();
       const fullName = (cfg.title || cfg.repo_id || "").trim() || "model";
       const payload = {
-        name: `Serve: ${fullName}`,
-        task_type: "action",
-        action: "cookbook_serve",
-        trigger_type: "schedule",
-        prompt: JSON.stringify({
-          preset: fullName,
-          repo_id: cfg.repo_id || "",
-          host: cfg.host || "",
-          end_after_min: dur,
-        }),
-        ...sched,
+        preset: fullName,
+        repo_id: cfg.repo_id || "",
+        host: cfg.host || "",
+        start_time: startTime,
+        end_time: endTime,
+        days,
+        timezone: browserTz || null,
+        mirror_to_calendar: mirrorToCalendar,
       };
       const saveBtn = form.querySelector(".hwfit-sched-save");
       saveBtn.disabled = true;
       saveBtn.textContent = "Saving…";
       try {
-        const r = await fetchWithTimeout("/api/tasks", {
+        const r = await fetchWithTimeout("/api/tasks/cookbook-schedule", {
           method: "POST", credentials: "same-origin",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(payload),
@@ -298,86 +254,37 @@ try { (function () {
           toast(`Schedule save failed: ${data.error || data.detail || r.status}`);
           return;
         }
-        if (mirrorToCalendar) {
-          // Mirror onto a dedicated "Cookbook" calendar so the user can
-          // toggle the whole set on/off as a unit in the calendar UI.
-          // Best-effort: if anything here fails, we still consider the
-          // task creation a success (the task itself works regardless).
-          try {
-            const calsRes = await fetchWithTimeout("/api/calendar/calendars", { credentials: "same-origin" });
-            const calsBody = calsRes.ok ? await calsRes.json() : {};
-            let cookbookCal = (calsBody.calendars || []).find(c => (c.name || "").toLowerCase() === "cookbook");
-            if (!cookbookCal) {
-              const mk = await fetchWithTimeout("/api/calendar/calendars?name=Cookbook&color=%233b82f6", {
-                method: "POST", credentials: "same-origin",
-              });
-              if (mk.ok) {
-                const mkData = await mk.json();
-                // The create endpoint returns {ok, id, name, color}; the
-                // list endpoint returns {href, name, color}. The two map
-                // 1:1 (href === id) so we synthesize the same shape.
-                cookbookCal = { href: mkData.id, name: mkData.name, color: mkData.color };
-              }
-            }
-            // The `cookbook_task_id:` marker on its own line lets
-            // calendar.js's event-form code detect that this event was
-            // created from a Cookbook schedule and render an
-            // "Open task" button alongside the description, so the user
-            // can jump straight to the source task from the calendar UI.
-            const evBody = {
-              summary: payload.name,
-              dtstart: new Date().toISOString(),
-              dtend: new Date(Date.now() + dur * 60 * 1000).toISOString(),
-              all_day: false,
-              description: `Auto-mirrored from Cookbook schedule task ${data.id || ""}.\n`
-                + `Edit/delete the task in the Tasks tab — this event will follow.\n`
-                + `cookbook_task_id: ${data.id || ""}`,
-              rrule: weekdaysOnly
-                ? "FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR"
-                : (sched.schedule === "weekly" ? `FREQ=WEEKLY;BYDAY=${days.join(",")}`
-                  : (sched.schedule === "daily" ? "FREQ=DAILY" : "FREQ=WEEKLY")),
-              color: "#3b82f6",
-            };
-            if (cookbookCal?.href) evBody.calendar_href = cookbookCal.href;
-            const evRes = await fetchWithTimeout("/api/calendar/events", {
-              method: "POST", credentials: "same-origin",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify(evBody),
-            });
-            const evData = evRes.ok ? await evRes.json() : null;
-            // Stash the event uid + calendar href on the task's prompt
-            // JSON so the task-delete hook can cascade the calendar
-            // cleanup. PATCH the task with an updated prompt.
-            if (evData && (evData.uid || evData.id)) {
-              const eventUid = evData.uid || evData.id;
-              try {
-                const updatedPrompt = JSON.stringify({
-                  ...JSON.parse(payload.prompt),
-                  cookbook_event_uid: eventUid,
-                  cookbook_event_calendar: cookbookCal?.href || "",
-                });
-                // /api/tasks/{id} accepts PUT, not PATCH — sending PATCH
-                // here silently failed (no such method on that route), so
-                // the task never got the cookbook_event_uid marker and the
-                // server-side delete-cascade had nothing to follow when the
-                // user later deleted the task.
-                await fetchWithTimeout(`/api/tasks/${encodeURIComponent(data.id)}`, {
-                  method: "PUT", credentials: "same-origin",
-                  headers: { "Content-Type": "application/json" },
-                  body: JSON.stringify({ prompt: updatedPrompt }),
-                });
-              } catch (_) {}
-            }
-          } catch (_) {}
-        }
         form.remove();
-        const newTaskId = data.id || data.task_id || "";
-        toast(`Created task: Serve: ${fullName}`, {
-          leadingIcon: "check",
-          action: "Open",
-          duration: 5000,
-          onAction: () => openTaskInTasksTab(newTaskId),
-        });
+        const newTaskId = data.id || data.task?.id || data.task_id || "";
+        const cal = data.calendar || {};
+        if (cal.requested && cal.status === "failed") {
+          const reason = cal.error ? ` (${cal.error})` : "";
+          toast(`Saved task: Serve: ${fullName}, but calendar sync failed${reason}`, {
+            action: "Retry calendar sync",
+            duration: 8000,
+            onAction: () => {
+              if (!newTaskId) return;
+              fetchWithTimeout(`/api/tasks/${encodeURIComponent(newTaskId)}/sync-calendar`, {
+                method: "POST", credentials: "same-origin",
+              }).then(async (res) => {
+                const body = await res.json().catch(() => ({}));
+                if (res.ok && body?.calendar?.status !== "failed") {
+                  toast(`Calendar event synced for Serve: ${fullName}`, { leadingIcon: "check" });
+                } else {
+                  const errMsg = body?.calendar?.error || body?.detail || `HTTP ${res.status}`;
+                  toast(`Calendar sync failed: ${errMsg}`);
+                }
+              }).catch((err) => toast(`Calendar sync failed: ${err}`));
+            },
+          });
+        } else {
+          toast(`Created task: Serve: ${fullName}`, {
+            leadingIcon: "check",
+            action: "Open",
+            duration: 5000,
+            onAction: () => openTaskInTasksTab(newTaskId),
+          });
+        }
       } catch (e) {
         fail(String(e));
         saveBtn.disabled = false;
