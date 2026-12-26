@@ -548,8 +548,27 @@ Odysseus serves plain HTTP on its app port. Docker Compose binds Odysseus and th
 3. Put the authenticated Odysseus web/API entrypoint behind that layer.
 4. Keep raw service and model ports internal-only.
 
-Cloudflare Access, Tailscale, Caddy, nginx, and Traefik can all fit this pattern; none are required by Odysseus. If your access layer reaches Odysseus on the same host, proxy to `http://127.0.0.1:7000` and keep `AUTH_ENABLED=true` and `LOCALHOST_BYPASS=false`. Any proxy that forwards `X-Forwarded-Proto: https` gets `Secure` session cookies without configuration, so `SECURE_COOKIES` only needs setting when you want to override that — force it on for a proxy that forwards no scheme at all, or off while you still serve plain HTTP.
+Cloudflare Access, Tailscale, Caddy, nginx, and Traefik can all fit this pattern; none are required by Odysseus. If your access layer reaches Odysseus on the same host, proxy to `http://127.0.0.1:7000` and keep `AUTH_ENABLED=true` and `LOCALHOST_BYPASS=false`. With login off, a request through the proxy is refused like any other until the browser has opened the [sign-in link](#using-theseus-without-a-login). Any proxy that forwards `X-Forwarded-Proto: https` gets `Secure` session cookies without configuration, so `SECURE_COOKIES` only needs setting when you want to override that — force it on for a proxy that forwards no scheme at all, or off while you still serve plain HTTP.
 `ALLOWED_ORIGINS` lists exact permitted origins for cross-origin browser/API clients; ordinary same-origin reverse-proxy access usually does not need a special CORS entry.
+
+#### Using Theseus without a login
+
+With `AUTH_ENABLED=false` there is no password, but each browser has to show once that it is yours. Open a sign-in link in it, and it stays signed in for a year. Theseus prints a link when it starts in a terminal, `start-macos.sh` and the packaged apps for Windows and macOS open one for you, and this command shows a new one:
+
+```bash
+python -m src.local_operator                                    # in the Theseus folder, with its virtual environment
+python -m src.local_operator --url https://theseus.example.com  # when you open Theseus at another address
+docker compose exec odysseus python -m src.local_operator       # with Docker Compose
+```
+
+- A link works once and for 10 minutes, or until Theseus restarts. For another browser or device, ask for another one.
+- `--url` is the address at which you open Theseus. Without it the link has the port that Theseus listens on, or the host port (`APP_PORT`) with Docker Compose. A container that you started with `docker run` does not know its host port, so add `--url` there. You can also paste a link into the page that Theseus shows.
+- The link stands for you, not for a program. Do not give one to an agent or a script.
+- Any program that runs as your user outside the agent's sandbox, such as a local MCP server, can read that file and make a link. Turn login on if you don't trust one.
+- API tokens, pairing a phone and the Codex and Claude integrations need login on. A token belongs to an account, and without a login its permissions were never checked.
+- Backups made with `scripts/odysseus-backup` leave the key out, so each browser signs in again after a restore. Do not leave your own copies of the data folder where the agent works: its commands can read them, including this key.
+- To sign every browser out, delete `data/local_access_key` and restart Theseus. Theseus signs the links with it.
+- `LOCALHOST_BYPASS=true` asks for the same proof.
 
 #### Faster over the network: HTTP/2
 
@@ -735,8 +754,8 @@ Key settings:
 | `APP_PORT` | `7011` | Docker Compose host port for the web UI. The container still listens on `7000`. Native `python app.py` also defaults to `7011` when `APP_PORT` is unset. |
 | `APP_DATA_DIR` | `./data` | Docker Compose host directory for application data volumes. |
 | `APP_LOGS_DIR` | `./logs` | Docker Compose host directory for application logs. |
-| `AUTH_ENABLED` | `true` | Enable/disable login. With login off, the agent's commands and browser only run on Linux 6.7 or later, where Theseus can keep them away from its own port. |
-| `LOCALHOST_BYPASS` | `false` | Development-only auth bypass for loopback requests. Keep false for shared/network deployments. Limits the agent's commands and browser in the same way as `AUTH_ENABLED=false`. |
+| `AUTH_ENABLED` | `true` | Enable/disable login. With login off, each browser opens a [sign-in link](#using-theseus-without-a-login) once, and the agent's commands and browser only run on Linux 6.7 or later, where Theseus can keep them away from its own port. |
+| `LOCALHOST_BYPASS` | `false` | Development-only auth bypass for loopback requests that carry the [local sign-in](#using-theseus-without-a-login). Keep false for shared/network deployments. Limits the agent's commands and browser in the same way as `AUTH_ENABLED=false`. |
 | `ALLOWED_ORIGINS` | `http://localhost,http://127.0.0.1` | Comma-separated exact permitted origins for cross-origin browser/API clients. |
 | `SECURE_COOKIES` | derived from the request scheme | Marks session cookies `Secure` on HTTPS requests. Set true to force it on, false to force it off. |
 | `DATABASE_URL` | `sqlite:///./data/app.db` | Database connection string |

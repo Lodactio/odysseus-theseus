@@ -11,11 +11,14 @@ blocked. ``unrelated_request_report`` does that for every provider request one
 feature makes.
 
 Do not stretch this to cover ordinary route tests; ``TestClient`` is far
-cheaper. The app runs without authentication, MCP servers or the tool index.
+cheaper. The app runs with login off, without MCP servers or the tool
+index; ``client()`` proves that the test is its person.
 """
 from __future__ import annotations
 
 import json
+import hashlib
+import hmac
 import os
 import queue
 import socket
@@ -32,6 +35,8 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from src.local_operator import _COOKIE_PURPOSE, COOKIE, KEY_FILE
+
 ROOT = Path(__file__).resolve().parents[2]
 
 # An idle server answers in about 0.01 seconds; the rest is room for a busy CI
@@ -40,6 +45,12 @@ RESPONSIVE_SECONDS = 2.0
 _HOLD_LIMIT_SECONDS = 30.0
 _START_LIMIT_SECONDS = 120.0
 _FEATURE_LIMIT_SECONDS = 120.0
+# The app runs with login off; this proves that the test is its person.
+_LOCAL_KEY = "live-app-test-key-that-guards-nothing-at-all"
+_LOCAL_SESSION = f"{int(time.time()) + 24 * 60 * 60}.{'0' * 32}"
+_LOCAL_COOKIE = f"{_LOCAL_SESSION}.{hmac.new(_LOCAL_KEY.encode(), _COOKIE_PURPOSE + _LOCAL_SESSION.encode(), hashlib.sha256).hexdigest()}"
+# For a test that writes its own request instead of using LiveApp.client().
+SESSION_COOKIE = f"{COOKIE}={_LOCAL_COOKIE}"
 
 _SEED = """
 import os
@@ -173,10 +184,12 @@ def _answer(target: str, body: bytes) -> tuple[int, str, bytes]:
 class LiveApp:
     """The app in a child process, with its own data directory."""
 
-    def __init__(self, provider: HeldProvider, *, module: str = "app:app") -> None:
+    def __init__(self, provider: HeldProvider, *, module: str = "app:app",
+                 env: dict[str, str] | None = None) -> None:
         self._module = module
         self._dir = tempfile.TemporaryDirectory(prefix="live-app-")
         self.data_dir = data = Path(self._dir.name)
+        extra = env
         env = {k: v for k, v in os.environ.items() if not k.lower().endswith("_proxy")}
         env.update(
             ODYSSEUS_DATA_DIR=str(data), DATABASE_URL=f"sqlite:///{data / 'app.db'}",
@@ -184,8 +197,10 @@ class LiveApp:
             SEARXNG_INSTANCE=provider.url, HELD_PROVIDER=provider.url,
             PYTHONPATH=str(ROOT), PYTHONDONTWRITEBYTECODE="1", PYTHON_DOTENV_DISABLED="1",
         )
+        env.update(extra or {})
         subprocess.run([sys.executable, "-c", _SEED], cwd=ROOT, env=env, check=True,
                        capture_output=True, timeout=_START_LIMIT_SECONDS)
+        (data / KEY_FILE).write_text(_LOCAL_KEY)
         self._env = env
         self._log = open(data / "app.log", "w+b")
         self.start()
@@ -226,7 +241,8 @@ class LiveApp:
         return Path(self._log.name).read_text(errors="replace")[-4000:]
 
     def client(self, timeout: float = _FEATURE_LIMIT_SECONDS) -> httpx.Client:
-        return httpx.Client(base_url=self.url, timeout=timeout, trust_env=False)
+        return httpx.Client(base_url=self.url, timeout=timeout, trust_env=False,
+                            cookies={COOKIE: _LOCAL_COOKIE})
 
     def answers_unrelated_request(self) -> bool:
         try:

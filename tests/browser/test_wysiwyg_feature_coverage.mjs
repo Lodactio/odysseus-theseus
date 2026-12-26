@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { chromium } from 'playwright';
 import {
   createMarkdownDocument, openApp, openDocument, placeCaretAtEnd, readDocument, reopenApp,
-  saveAndWait, semanticSummary, tolerateNoAuthNotificationLogs,
+  saveAndWait, semanticSummary, enterAppWithoutLogin,
 } from './realAppHelpers.mjs';
 
 const browser = await chromium.launch({ headless: true });
@@ -13,7 +13,7 @@ const record = (name) => { results.push(name); console.log(`[PASS] ${name}`); };
 
 try {
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
-  await tolerateNoAuthNotificationLogs(context);
+  await enterAppWithoutLogin(context);
   const configure = (target) => {
     target.setDefaultTimeout(30000);
     target.on('dialog', (dialog) => dialog.accept().catch(() => {}));

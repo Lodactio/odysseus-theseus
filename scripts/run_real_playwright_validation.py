@@ -67,6 +67,11 @@ def isolated_server(auth_enabled: bool):
             s.bind(("127.0.0.1", 0))
             port = s.getsockname()[1]
 
+        if not auth_enabled:
+            # tests/helpers/localSignIn.cjs holds the key and the matching cookie.
+            subprocess.run(["node", "-e", "require(process.argv[1]).writeLocalKey(process.argv[2])",
+                            str(ROOT / "tests/helpers/localSignIn.cjs"), str(data_dir)], check=True)
+
         env = dict(os.environ)
         env.update(
             DATABASE_URL=f"sqlite:///{tmp_path / 'doc_validation.db'}",
@@ -110,7 +115,7 @@ def isolated_server(auth_enabled: bool):
                     uvicorn_log.flush()
                     raise RuntimeError(f"Server exited prematurely:\n{uvicorn_log_path.read_text(encoding='utf-8')}")
                 try:
-                    with urlopen(f"{origin}/", timeout=1) as res:
+                    with urlopen(f"{origin}/api/health", timeout=1) as res:
                         if res.status == 200:
                             print("Server ready!")
                             break

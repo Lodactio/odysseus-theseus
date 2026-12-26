@@ -15,6 +15,7 @@ import { join, resolve } from 'path';
 import { tmpdir, homedir } from 'os';
 import { fileURLToPath } from 'url';
 import net from 'net';
+import localSignIn from '../helpers/localSignIn.cjs';
 
 const REPO_ROOT = resolve(process.env.REPO_ROOT || join(fileURLToPath(import.meta.url), '..', '..', '..'));
 const ARTIFACT_DIR = process.env.ARTIFACT_DIR || null;
@@ -96,6 +97,7 @@ async function launchInstance(name, { authEnabled }) {
   const root = mkdtempSync(join(tmpdir(), `odysseus-settings-${name}-`));
   const dataDir = join(root, 'data');
   for (const dir of ['data', 'fastembed', 'mail', 'runtime']) mkdirSync(join(root, dir), { recursive: true });
+  if (!authEnabled) localSignIn.writeLocalKey(dataDir);
   const dbPath = join(root, 'test.db');
   const port = await freePort();
   const chromaGuardPort = await freePort();
@@ -134,7 +136,7 @@ async function launchInstance(name, { authEnabled }) {
   let log = '';
   proc.stdout.on('data', d => { log += d; });
   proc.stderr.on('data', d => { log += d; });
-  const instance = { name, root, dbPath, proc, baseUrl: `http://127.0.0.1:${port}`, log: () => log };
+  const instance = { name, authEnabled, root, dbPath, proc, baseUrl: `http://127.0.0.1:${port}`, log: () => log };
   instances.push(instance);
   await waitFor(`${instance.baseUrl}/api/health`, 40000, instance);
   return instance;
@@ -198,6 +200,7 @@ async function setupUsers(instance) {
 }
 
 async function pageAs(instance, cookie, viewport = { width: 1280, height: 860 }, colorScheme = 'dark', options = {}) {
+  if (!instance.authEnabled) cookie = localSignIn.localCookieHeader;
   const context = await browser.newContext({ viewport, colorScheme, hasTouch: viewport.width < 600 });
   if (cookie) {
     const [nameValue] = cookie.split(';');
@@ -396,6 +399,7 @@ async function testFinder(instance, cookies) {
 }
 
 async function api(instance, cookie, path, init = {}) {
+  if (!instance.authEnabled) cookie = localSignIn.localCookieHeader;
   const response = await fetch(`${instance.baseUrl}${path}`, {
     ...init,
     headers: { 'Content-Type': 'application/json', ...(cookie ? { Cookie: cookie } : {}), ...(init.headers || {}) },

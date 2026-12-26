@@ -23,6 +23,8 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse
 
 from core.middleware import require_admin
+from src.agent_runtime.authority import require_user_approval_request
+from src.api_tokens import LoginNeededForTokens
 from src.auth_helpers import _auth_disabled, get_current_user
 
 from companion import pairing as _pairing
@@ -174,6 +176,8 @@ def setup_companion_routes() -> APIRouter:
         link or <img> (CSRF). The actual mint is the POST handler below.
         """
         require_admin(request)
+        if _auth_disabled():
+            raise HTTPException(409, LoginNeededForTokens.MESSAGE)
         page = """<!doctype html>
 <html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Pair a device</title>
@@ -199,6 +203,7 @@ def setup_companion_routes() -> APIRouter:
         protection as POST /api/tokens). Minting invalidates the token cache so
         the code works immediately, no restart. `?format=json` returns the
         payload for an in-app pairing screen."""
+        require_user_approval_request(request)
         require_admin(request)
         try:
             configured_origin = _pairing.configured_companion_origin()
@@ -206,7 +211,10 @@ def setup_companion_routes() -> APIRouter:
             raise HTTPException(500, str(exc)) from None
         owner = get_current_user(request)
         invalidate = getattr(request.app.state, "invalidate_token_cache", None)
-        token_id, raw_token = mint_pairing_token(owner, invalidate)
+        try:
+            token_id, raw_token = mint_pairing_token(owner, invalidate)
+        except LoginNeededForTokens as exc:
+            raise HTTPException(409, str(exc)) from None
 
         if configured_origin:
             host, port = configured_origin

@@ -67,7 +67,7 @@ from core.atomic_io import atomic_write_json, store_transaction
 from core.platform_compat import IS_WINDOWS, find_bash, pid_alive
 
 from src import port_guard, process_lifecycle, process_ownership
-from src.owner_identity import loopback_is_trusted
+from src.owner_identity import login_is_off
 from src.constants import (
     CONTAINMENT_STATE_FILE,
     MAX_OUTPUT_CHARS,
@@ -631,10 +631,9 @@ def agent_spec(
     ``required`` is :data:`DEFAULT_REQUIRED` and is not overridable here.
     Widening or narrowing it is a change to this module, reviewed as one. The
     same holds for ``blocked_tcp_ports``: a model-driven process never talks to
-    this server's own HTTP port. With login off that port trusts any caller on
-    this machine, so the block is required too, and a host that cannot enforce
-    it (a kernel before 6.7) refuses the command. With login on such a host
-    runs it, and the grant lists ``app_port`` as degraded.
+    this server's own HTTP port. With login off the block is
+    required too, as a second barrier, and a host that cannot enforce it (a
+    kernel before 6.7) refuses the command. With login on such a host runs it, and the grant lists ``app_port`` as degraded.
     """
     overrides.pop("required", None)
     overrides["blocked_tcp_ports"] = port_guard.app_ports()
@@ -642,7 +641,7 @@ def agent_spec(
         workspace=workspace,
         env=env,
         wall_clock_s=wall_clock_s,
-        required=DEFAULT_REQUIRED | ({APP_PORT} if loopback_is_trusted() else set()),
+        required=DEFAULT_REQUIRED | ({APP_PORT} if login_is_off() else set()),
         **overrides,
     )
 

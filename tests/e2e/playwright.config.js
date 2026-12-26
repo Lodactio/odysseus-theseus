@@ -3,6 +3,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { defineConfig } = require('@playwright/test');
 const { disposableCIArtifacts, marker } = require('./artifact-policy');
+const { writeLocalKey, localStorageState } = require('../helpers/localSignIn.cjs');
 const isCI = Boolean(process.env.CI) || Boolean(process.env.GITHUB_ACTIONS);
 const disposableOptIn = isCI && process.env.ODYSSEUS_E2E_DISPOSABLE_ARTIFACTS === '1';
 if (disposableOptIn && (process.env.PHOTO_EDITOR_E2E_DATA_DIR || process.env.PHOTO_EDITOR_E2E_DB_PATH || process.env.PHOTO_EDITOR_E2E_AUTH === '0') && !disposableCIArtifacts()) {
@@ -22,6 +23,7 @@ const dataDirectory = process.env.PHOTO_EDITOR_E2E_DATA_DIR
 const databasePath = process.env.PHOTO_EDITOR_E2E_DB_PATH
   || path.join(dataDirectory, 'app.db');
 const authenticated = process.env.PHOTO_EDITOR_E2E_AUTH !== '0';
+if (!authenticated) writeLocalKey(dataDirectory);
 process.env.PHOTO_EDITOR_E2E_DB_PATH = databasePath;
 process.env.PHOTO_EDITOR_E2E_DATA_DIR = dataDirectory;
 
@@ -73,7 +75,7 @@ module.exports = defineConfig({
     viewport: { width: 1440, height: 960 },
     extraHTTPHeaders: { 'Accept-Encoding': 'identity' },
     serviceWorkers: 'block',
-    ...(authenticated ? { storageState: path.join(dataDirectory, 'browser-auth.json') } : {}),
+    storageState: authenticated ? path.join(dataDirectory, 'browser-auth.json') : localStorageState(baseURL),
     screenshot: 'only-on-failure',
     // Default CI suppression remains: tracing disabled by default in CI to avoid capture overhead.
     // Explicit local or diagnostic tracing requires PLAYWRIGHT_ENABLE_TRACE=1.

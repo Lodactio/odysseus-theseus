@@ -16,7 +16,7 @@ import pytest
 from PIL import Image
 
 from src import process_lifecycle, process_ownership
-from tests.helpers.live_app import Background, HeldProvider, LiveApp
+from tests.helpers.live_app import SESSION_COOKIE, Background, HeldProvider, LiveApp
 
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="LiveApp stops the app with POSIX signals")
 LIMIT = 30
@@ -93,7 +93,7 @@ def connection(app, *headers, body=b""):
         opened.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 65536)
         opened.settimeout(LIMIT)
         opened.connect((address.hostname, address.port))
-        opened.sendall("\r\n".join(("POST /api/image/sharpen HTTP/1.1", "Host: app",
+        opened.sendall("\r\n".join(("POST /api/image/sharpen HTTP/1.1", "Host: app", f"Cookie: {SESSION_COOKIE}",
                                     *headers, "", "")).encode() + body)
         yield opened
 

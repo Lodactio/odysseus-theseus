@@ -32,6 +32,7 @@ class _Request(SimpleNamespace):
             cookies={
                 auth_routes.SESSION_COOKIE: "admin-session"
             } if admin else {},
+            headers={}, state=SimpleNamespace(),
             _body=body,
         )
 

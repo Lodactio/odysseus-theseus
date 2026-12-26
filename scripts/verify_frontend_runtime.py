@@ -18,6 +18,7 @@ import json
 import sys
 from starlette.testclient import TestClient
 from app import app
+from src.local_operator import sign_in_link
 assert not Path('frontend').exists()
 assert not Path('node_modules').exists()
 assert shutil.which('node') is None
@@ -34,6 +35,9 @@ with TestClient(app) as client:
     assert response.headers['content-type'].startswith('text/javascript'), response.headers
     assert response.headers['cache-control'] == 'no-cache', response.headers
     assert "script-src 'self' 'nonce-" in response.headers['content-security-policy'], response.headers
+    assert client.get('/', follow_redirects=False).status_code == 302
+    code = sign_in_link('').partition('#code=')[2]
+    assert client.post('/api/auth/local', json={'code': code}).status_code == 200
     assert client.get('/frontend/src/shared/actionMenuOrder.js').status_code == 404
     assert client.get('/static/%2e%2e/app.py').status_code == 404
     shell = client.get('/')

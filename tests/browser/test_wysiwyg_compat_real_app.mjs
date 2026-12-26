@@ -2,7 +2,7 @@
 // documents and email composition, exercised in the real application.
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright';
-import { openApp, origin, tolerateNoAuthNotificationLogs } from './realAppHelpers.mjs';
+import { openApp, origin, enterAppWithoutLogin } from './realAppHelpers.mjs';
 
 const browser = await chromium.launch({ headless: true });
 const results = [];
@@ -10,7 +10,7 @@ const record = (name) => { results.push(name); console.log(`[PASS] ${name}`); };
 
 try {
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
-  await tolerateNoAuthNotificationLogs(context);
+  await enterAppWithoutLogin(context);
   const page = await context.newPage();
   page.setDefaultTimeout(30000);
   page.on('dialog', (dialog) => dialog.accept().catch(() => {}));

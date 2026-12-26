@@ -184,6 +184,18 @@ Verified from `git log` and merged pull requests on `dev` through `d1c7f02b748ef
 - The missing protection was simulated. No real kernel older than 6.7 was tried.
 - Open in [#181](https://github.com/Lodactio/odysseus-theseus/issues/181): a reverse proxy on the same machine while login is off, API tokens that may start models, file edits through the terminal connection, and standing permissions together with [#174](https://github.com/Lodactio/odysseus-theseus/issues/174).
 
+## 2026-12-26 — Login off: a browser proves once that it is yours
+
+- [#181](https://github.com/Lodactio/odysseus-theseus/issues/181): with login off, a sandboxed command could go through a reverse proxy on the same machine and read settings and mail. Through a proxy that adds no forwarding header it could also run commands outside the sandbox. Now nothing about where a request comes from gives it authority. A person opens a one-time link and then holds a session, and every other request is refused (`src/local_operator.py`). There is still no password.
+- There is no credential for programs while login is off. A key that a script or an agent integration could send was built first and removed before the merge: it carried the person's full rights, and only a person may create or widen permissions. API tokens, phone pairing and the Codex and Claude integrations now say that they need login on. With login off, a token was accepted before only because everything was; its permissions were not checked.
+- An independent check before the merge found that the key could be read from a restored backup and stayed in the browser history. The agent's file tools now refuse the key's name everywhere, backups and restores leave it out, and links work once and for 10 minutes.
+- A command in the sandbox can still read the key, like any other secret, in a copy of the data folder that somebody puts into its workspace.
+- With login on, an agent could create itself an API token through phone pairing (`app_api` to `/api/companion/pair`). The routes that create or widen tokens, and the one that saves settings, now refuse the agent's own requests.
+- `LOCALHOST_BYPASS=true` needs the same proof. Refusing agent commands when the port cannot be blocked stays, as a second barrier.
+- Checked in the running app: direct, through a proxy that marks its requests and one that does not, with forged headers, with `LOCALHOST_BYPASS`, and from inside the sandbox. Browser use, a chat command and a scheduled task still work. The proxies were stand-ins. No real nginx, Caddy or Traefik, no Docker and no Windows or macOS launcher was tried.
+- Open in [#214](https://github.com/Lodactio/odysseus-theseus/issues/214): a browser sends Theseus' cookie also to a page that an agent's program serves on the same host name, with login on or off.
+- Open in [#181](https://github.com/Lodactio/odysseus-theseus/issues/181): API tokens that may start models; file edits through the terminal connection; standing permissions together with [#174](https://github.com/Lodactio/odysseus-theseus/issues/174).
+
 ## 2026-12-26 — Review of December 23–25
 
 - [Three-day development review](validation/2026-12-25-three-day-development-review.md): the project owner's milestone note on responsiveness, mail, agent authority, memory, durable jobs and what comes next, under the theme "Foundation for Autonomous Work". Statuses were checked on GitHub on 2026-12-26; many of the fixes it lists as open have pull requests that are not merged yet.
