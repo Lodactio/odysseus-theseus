@@ -26,7 +26,7 @@ export async function mountToolPermissions(host, opts) {
   let newest = 0;
   let shown = [];
 
-  async function decide(work, words) {
+  async function decide(work, words, toolName = '') {
     try {
       const { problems = [] } = await work();
       notify(problems.length ? `${problems.length} could not be changed: ${problems[0].error}` : words);
@@ -34,6 +34,9 @@ export async function mountToolPermissions(host, opts) {
       notify(`Not changed: ${error.message}`);
     }
     await render();
+    // The button that was pressed is gone.
+    [...host.querySelectorAll('.tperm-tool')].find((card) => card.dataset.tool === toolName)
+      ?.querySelector('.tperm-head').focus({ preventScroll: true });
     changed(shown);
   }
 
@@ -61,7 +64,7 @@ export async function mountToolPermissions(host, opts) {
       waiting: waiting.get(tool.tool) || [],
       isOpen: openTools.has(tool.tool),
       onToggle: (open) => (open ? openTools.add(tool.tool) : openTools.delete(tool.tool)),
-      save: (choice) => decide(() => api.decide(choice), `Saved for ${tool.name}`),
+      save: (choice) => decide(() => api.decide(choice), `Saved for ${tool.name}`, tool.name),
     })));
     return section;
   }

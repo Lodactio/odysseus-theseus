@@ -1,7 +1,7 @@
 /** One external tool: what it is, what is decided about it, and the choice. */
 import { element } from '../../../shared/ui/heldItemCard.js';
 import {
-  PLACES, STATES, canBeAllowed, describeCall, effectChoices, exampleArguments, inputsOf, limitableInputs,
+  PLACES, STATES, canBeAllowed, describeCall, effectChoices, exampleArguments, inputsOf, limitableInputs, limitsForForm,
   parseArguments, parseLimit, summaryOf,
 } from '../domain/toolPermissions.js';
 
@@ -98,14 +98,18 @@ function buildChoice(tool, { save, notify }) {
     covers.append(label);
     return box;
   });
-  const limits = limitableInputs(tool).map((input) => {
+  const { texts, kept } = limitsForForm(tool);
+  const limits = limitableInputs(tool).filter((input) => !(input.name in kept)).map((input) => {
     const box = element('textarea', 'settings-input tperm-values');
-    Object.assign(box, { rows: 1, placeholder: 'Any value', value: (tool.limits?.[input.name] || []).join('\n') });
+    Object.assign(box, { rows: 1, placeholder: 'Any value', value: texts[input.name] || '' });
     return { input, box };
   });
   if (limits.length) {
     covers.append(details('Only with these values', limits.some(({ box }) => box.value), element('p', 'tperm-note',
       'One value per line. With any other value it asks.'), ...limits.map(({ input, box }) => labelled(input.name, box))));
+  }
+  if (Object.keys(kept).length) {
+    covers.append(element('p', 'tperm-note', `Also only with these values, which cannot be changed here: ${JSON.stringify(kept)}`));
   }
   const until = element('input', 'settings-input');
   until.type = 'date';
@@ -140,7 +144,7 @@ function buildChoice(tool, { save, notify }) {
     if (answer === 'allowed') {
       choice.places = places.filter((box) => box.checked).map((box) => box.value);
       if (!choice.places.length) { notify('Choose where the tool runs without asking'); return; }
-      choice.limits = {};
+      choice.limits = { ...kept };
       for (const { input, box } of limits) {
         const { values, problem } = parseLimit(input, box.value);
         if (problem) { notify(problem); box.focus(); return; }
@@ -148,6 +152,7 @@ function buildChoice(tool, { save, notify }) {
       }
       if (until.value) choice.until = new Date(`${until.value}T23:59:59`).toISOString();
     }
+    saveButton.disabled = true;
     save(choice);
   });
 
@@ -171,7 +176,7 @@ function buildOwnRun(tool, { api, confirm }) {
   const run = button('Run once', 'secondary', async () => {
     const { value, problem } = parseArguments(inputs.value);
     if (problem) { say(problem); return; }
-    if (tool.least_effect === 'high_impact' && !await confirm(
+    if ([tool.least_effect, tool.effect].includes('high_impact') && !await confirm(
       `Run ${tool.name} now with these inputs? It may not be possible to undo.`, { confirmText: 'Run', danger: true })) return;
     run.disabled = true;
     say('Running…');

@@ -165,3 +165,32 @@ def test_running_a_tool_oneself(page):
     card.get_by_role("button", name="Run once").click()
     page.wait_for_function("document.querySelector('.tperm-output').textContent === '<i>3 rows</i>'")
     assert page.sent == [{"tool": "mcp__ext__a", "seen": "mark-a", "arguments": {"repo": "me/app"}}]
+
+
+OPTIONAL = {"properties": {"repo": {"anyOf": [{"type": "string"}, {"type": "null"}]}, "where": {"type": "object"}}}
+
+
+def test_an_optional_input_can_be_limited_and_what_cannot_be_shown_is_kept(page):
+    page.show(tool("a", "allowed", effect="read", places=["chats"], until=None, input_schema=OPTIONAL,
+                   limits={"repo": ["mine"], "where": [{"x": 1}], "gone": [None]}))
+    card = page.card("a")
+    assert card.get_by_label("repo", exact=True).input_value() == "mine"
+    assert "cannot be changed here" in card.inner_text() and '{"where":[{"x":1}],"gone":[null]}' in card.inner_text()
+    assert page.save(card)["limits"] == {"repo": ["mine"], "where": [{"x": 1}], "gone": [None]}
+
+
+def test_after_saving_the_keyboard_is_still_at_the_tool(page):
+    page.show(tool("a"), tool("b"))
+    card = page.card("b")
+    card.get_by_role("radio", name="Deny").check()
+    page.save(card)
+    page.wait_for_function("document.activeElement.closest?.('.tperm-tool')?.dataset.tool === 'b'")
+
+
+def test_running_what_one_called_high_impact_is_asked_about(page):
+    page.show(tool("a", "ask", effect="high_impact", places=[], limits={}, until=None))
+    card = page.card("a")
+    card.get_by_role("button", name="Run it yourself once").click()
+    card.get_by_role("button", name="Run once").click()
+    page.wait_for_function("said.length > 0")
+    assert "Run a now" in page.evaluate("said[0]")

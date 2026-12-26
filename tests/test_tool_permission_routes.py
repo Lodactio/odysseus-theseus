@@ -1,9 +1,12 @@
 """The routes where a person decides what agents may do with external tools."""
 import asyncio
 import json
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 import pytest
-from fastapi import FastAPI, Request
+from fastapi import APIRouter, FastAPI, Request
 from fastapi.testclient import TestClient
 
 import core.database as cdb
@@ -141,6 +144,86 @@ def test_a_tool_that_was_switched_off_before_is_shown_as_denied_and_can_be_decid
         assert json.loads(db.get(cdb.McpServer, "ext").disabled_tools) == ["add_row"]
 
 
+@pytest.mark.parametrize("bad", [
+    '{"table": [NaN]}', '{"table": [1e999]}', '{"table": ["\\ud800"]}', '{"table": [9007199254740993]}'])
+def test_a_limit_that_cannot_be_shown_again_is_refused(client, bad):
+    seen = tools(client)["list_rows"]["seen"]
+    body = '{"tool": "%s", "seen": "%s", "answer": "allowed", "effect": "read", "places": ["chats"], "limits": %s}'
+    response = client.put("/api/tool-permissions", content=body % (LIST, seen, bad),
+                          headers={"content-type": "application/json"})
+    assert response.status_code == 400 and now() is Answer.DENIED
+
+
+def test_an_end_that_cannot_be_kept_is_refused(client):
+    values = {"effect": "read", "places": ["chats"], "until": "9999-12-31T23:59:59-10:00"}
+    assert choose(client, LIST, "allowed", **values).status_code == 400
+
+
+@pytest.mark.parametrize("tool", ["mcp__ext__", "mcp__ext__a b"])
+def test_what_is_no_tool_cannot_be_denied(client, tool):
+    assert client.put("/api/tool-permissions", json={"tool": tool, "answer": "denied"}).status_code == 400
+    assert len(tools(client)) == 3
+
+
+def test_odd_tools_of_a_server_do_not_hide_the_others(client, world):  # noqa: F811
+    world.rows += [{"name": "search files", "description": "half \ud800", "input_schema": {}},
+                   {"name": "odd", "description": "half \ud800", "input_schema": {"default": float("nan")}}]
+    shown = tools(client)
+    assert shown["search files"]["available"] is False and shown["odd"]["input_schema"] == {"default": None}
+    assert shown["list_rows"]["state"] == "undecided"
+    assert "search files" not in tool_permissions.undecided("alice", world.manager)["ext"]
+    assert tool_permissions.named_but_undecided("alice", "use list_rows")[0]["tools"] == ["list_rows"]
+
+
+def test_a_failure_to_look_for_undecided_tools_does_not_stop_a_chat(world, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(tool_permissions, "undecided", lambda *_args: {"gone": {"x"}})
+    assert tool_permissions.named_but_undecided("alice", "use x") == []
+
+
+def test_asking_for_all_keeps_a_newer_decision(client):
+    seen = [{"tool": entry["tool"], "seen": entry["seen"]} for entry in tools(client).values()]
+    choose(client, LIST, "denied")
+    choose(client, ADD, "allowed", effect="read", places=["chats"])
+    done = client.put("/api/tool-permissions/many", json={"answer": "ask", "tools": seen}).json()
+    assert {problem["tool"] for problem in done["problems"]} == {LIST, ADD}
+    assert (now(), now(ADD), now(DROP)) == (Answer.DENIED, Answer.ALLOWED, Answer.ASK)
+
+
+def test_first_decisions_at_the_same_time_all_succeed(client):
+    seen = tools(client)["list_rows"]["seen"]
+    alice = Caller("alice", CallerKind.APP)
+    start = threading.Barrier(8)
+
+    def ask(_number):
+        start.wait()
+        tool_permissions.ask_each_time(alice, LIST, seen)
+
+    with ThreadPoolExecutor(8) as pool:
+        list(pool.map(ask, range(8)))
+    assert now() is Answer.ASK
+
+
+@pytest.mark.parametrize("name", ["list_rows", LIST])
+def test_switching_a_tool_off_and_on_brings_no_permission_back(client, world, name):  # noqa: F811
+    decide_about(LIST, user="bob")
+    assert decide("bob", LIST, {}, place=CHATS).answer is Answer.ALLOWED
+    world.edit(disabled_tools=json.dumps([name]))
+    with world.factory.begin() as db:
+        tool_permissions.switched_off(db, "ext", [name])
+    assert tools(client)["list_rows"]["state"] == "denied"
+    choose(client, LIST)
+    assert decide("bob", LIST, {}, place=CHATS).answer is Answer.DENIED
+    with world.factory() as db:
+        assert db.get(cdb.McpServer, "ext").disabled_tools is None
+
+
+def test_calls_of_invented_tools_are_not_noted(world):  # noqa: F811
+    for tool in ("mcp__nope__x", "mcp__ext__invented"):
+        send(world, tool)
+    with world.factory() as db:
+        assert db.query(cdb.ExternalToolCall).count() == 0
+
+
 def run(client, tool=LIST, seen=None, **arguments):
     return client.post("/api/tool-permissions/run", json={
         "tool": tool, "seen": seen or tools(client)[tool.split("__")[2]]["seen"], "arguments": arguments})
@@ -214,6 +297,13 @@ def test_a_chat_is_not_told_about_what_was_decided(client, world):  # noqa: F811
     assert tool_permissions.named_but_undecided("carol", "use add_row") == []
 
 
+def _command(path):
+    try:
+        return path.read_bytes().decode(errors="replace")
+    except OSError:  # it ended meanwhile
+        return ""
+
+
 def test_a_local_server_added_in_settings_outlives_the_request(world, monkeypatch, tmp_path):  # noqa: F811
     """The server's tasks belonged to the request, and ended with it."""
     import sys
@@ -223,6 +313,8 @@ def test_a_local_server_added_in_settings_outlives_the_request(world, monkeypatc
 
     script = tmp_path / "server.py"
     script.write_text(SERVER)
+    # Otherwise the routes of another test, on the shared router, come first.
+    monkeypatch.setattr("routes.mcp.mcp_routes.router", APIRouter(prefix="/api/mcp"))
     monkeypatch.setattr("routes.mcp.mcp_routes.SessionLocal", world.factory)
     monkeypatch.setattr("routes.mcp.mcp_routes.require_admin", lambda _request: None)
     app = FastAPI()
@@ -244,5 +336,13 @@ def test_a_local_server_added_in_settings_outlives_the_request(world, monkeypatc
             answer = client.post("/api/tool-permissions/run", json={"tool": entry["tool"], "seen": entry["seen"]})
             assert answer.json()["output"] == "a note"
             assert client.post(f"{path}/reconnect").json()["connected"]
+        with ThreadPoolExecutor(3) as pool:  # two people press Reconnect
+            assert all(done.json()["connected"] for done in pool.map(
+                lambda _number: client.post(f"{path}/reconnect"), range(3)))
+        entry = client.get(f"/api/tool-permissions/{added['id']}").json()["tools"][0]
+        answer = client.post("/api/tool-permissions/run", json={"tool": entry["tool"], "seen": entry["seen"]})
+        assert answer.json()["output"] == "a note"
         assert client.delete(path).status_code == 200
         assert added["id"] not in world.manager._owner_tasks
+    running = [path for path in Path("/proc").glob("[0-9]*/cmdline") if str(script) in _command(path)]
+    assert running == []  # also those that a later connection replaced

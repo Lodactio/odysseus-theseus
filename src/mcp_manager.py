@@ -364,6 +364,8 @@ class McpManager:
                 if not isinstance(e, Exception):
                     raise
                 return
+            finally:
+                connecting.close()  # when it never started
             if not ready.done():
                 ready.set_result(connected)
             if connected:
@@ -671,8 +673,17 @@ class McpManager:
         # Built-in stdio transports are entered by a long-lived owner task.
         # Signal it and let that task close the stack; closing it here would
         # violate AnyIO cancel-scope task affinity and leak subprocesses.
-        owner_event = self._owner_shutdown_events.get(server_id)
-        owner_task = self._owner_tasks.get(server_id)
+        owner_event = self._owner_shutdown_events.pop(server_id, None)
+        owner_task = self._owner_tasks.pop(server_id, None)
+        stack = self._stacks.pop(server_id, None)
+        # Before anything is awaited: another connection may be made meanwhile,
+        # and this must not remove it.
+        self._sessions.pop(server_id, None)
+        self._sign_in_problems.pop(server_id, None)
+        self._resource_connections.pop(server_id, None)
+        self._tools.pop(server_id, None)
+        self._connections.pop(server_id, None)
+        self._generation += 1
         if owner_event is not None:
             owner_event.set()
             if owner_task is not None and owner_task is not asyncio.current_task():
@@ -682,22 +693,12 @@ class McpManager:
                     pass
                 except Exception as e:
                     logger.warning(f"Error closing MCP server {server_id}: {e}")
-            self._owner_shutdown_events.pop(server_id, None)
-            self._owner_tasks.pop(server_id, None)
-        else:
-            stack = self._stacks.pop(server_id, None)
-            if stack:
-                try:
-                    await stack.aclose()
-                except Exception as e:
-                    logger.warning(f"Error closing MCP server {server_id}: {e}")
+        elif stack:
+            try:
+                await stack.aclose()
+            except Exception as e:
+                logger.warning(f"Error closing MCP server {server_id}: {e}")
 
-        self._sessions.pop(server_id, None)
-        self._sign_in_problems.pop(server_id, None)
-        self._resource_connections.pop(server_id, None)
-        self._tools.pop(server_id, None)
-        self._connections.pop(server_id, None)
-        self._generation += 1
         logger.info(f"MCP server disconnected: {server_id}")
 
     async def hold_owned_connection(self, server_id: str):
@@ -707,15 +708,21 @@ class McpManager:
         ``AsyncExitStack``. On shutdown this task closes the stack in its
         ``finally`` block, satisfying AnyIO's cancel-scope ownership rule.
         """
-        event = asyncio.Event()
+        event, task, stack = asyncio.Event(), asyncio.current_task(), self._stacks.get(server_id)
+        replaced = self._owner_shutdown_events.get(server_id)
+        if replaced is not None:  # two connections overlapped, and this is the later one
+            replaced.set()
         self._owner_shutdown_events[server_id] = event
-        self._owner_tasks[server_id] = asyncio.current_task()
+        self._owner_tasks[server_id] = task
         try:
             await event.wait()
         finally:
-            self._owner_shutdown_events.pop(server_id, None)
-            self._owner_tasks.pop(server_id, None)
-            stack = self._stacks.pop(server_id, None)
+            # Only its own: a later connection may have replaced it.
+            if self._owner_tasks.get(server_id) is task:
+                self._owner_shutdown_events.pop(server_id, None)
+                self._owner_tasks.pop(server_id, None)
+            if self._stacks.get(server_id) is stack:
+                self._stacks.pop(server_id, None)
             if stack:
                 await stack.aclose()
 
@@ -928,13 +935,15 @@ class McpManager:
         only while its permission still holds.
         Returns a result dict compatible with agent_tools format.
         """
-        if call is None:
+        # Only calls of tools that a server lists are noted, not names made up by a model.
+        if call is None or self.resource_identity(qualified_name) is None:
             return await self._call_once(qualified_name, arguments, expected, call)
         from src.tool_permissions import note_call
         try:
             result = await self._call_once(qualified_name, arguments, expected, call)
         except asyncio.CancelledError:
-            note_call(call, qualified_name, None)
+            # Not here: a locked database would hold up everything else.
+            asyncio.get_running_loop().run_in_executor(None, note_call, call, qualified_name, None)
             raise
         await asyncio.to_thread(note_call, call, qualified_name, result)
         return result

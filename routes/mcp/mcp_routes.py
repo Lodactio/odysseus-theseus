@@ -455,10 +455,12 @@ def setup_mcp_routes(mcp_manager: McpManager):
 
             body = await request.json()
             disabled = body.get("disabled", [])
-            if not isinstance(disabled, list):
+            if not isinstance(disabled, list) or not all(isinstance(name, str) for name in disabled):
                 raise HTTPException(400, "disabled must be a list of tool names")
 
             srv.disabled_tools = json.dumps(disabled) if disabled else None
+            from src.tool_permissions import switched_off
+            switched_off(db, server_id, disabled)
             db.commit()
 
             return {"id": server_id, "disabled_count": len(disabled)}

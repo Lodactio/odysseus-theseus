@@ -61,7 +61,10 @@ def _decide_all(caller: Caller, choices: ChoiceForMany) -> list[dict[str, str]]:
     problems = []
     for item in choices.tools:
         try:
-            _decide(caller, Choice(tool=item.tool, seen=item.seen, answer=choices.answer))
+            if choices.answer == "ask":  # a denial made since then is kept
+                tool_permissions.ask_each_time(caller, item.tool, item.seen, only_undecided=True)
+            else:
+                tool_permissions.deny(caller, item.tool)
         except ExecutionError as exc:
             problems.append({"tool": item.tool, "error": exc.message})
     return problems

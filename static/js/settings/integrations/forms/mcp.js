@@ -111,6 +111,7 @@ export async function showMcpForm({ formEl, renderList, closeForm }, editId) {
             </div>
             <div id="uf-mcp-tools-panel"></div>
           </div>`;
+      const status = el('uf-mcp-status');
       // Reconnect
       el('uf-mcp-reconnect').addEventListener('click', async () => {
         const msg = el('uf-mcp-msg'); msg.textContent = 'Reconnecting...';
@@ -141,7 +142,7 @@ export async function showMcpForm({ formEl, renderList, closeForm }, editId) {
           confirm: uiModule.styledConfirm,
           notify: uiModule.showToast,
           changed: (tools) => {
-            el('uf-mcp-status').textContent = statusOf(tools.filter((tool) => tool.available).length, tools.filter((tool) => tool.available && tool.state === 'undecided').length);
+            status.textContent = statusOf(tools.filter((tool) => tool.available).length, tools.filter((tool) => tool.available && tool.state === 'undecided').length);
             return renderList();
           },
         });

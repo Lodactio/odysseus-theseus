@@ -42,7 +42,22 @@ export function groupTools(tools) {
     .filter((group) => group.tools.length);
 }
 
-const typeOf = (schema) => (Array.isArray(schema?.type) ? schema.type.find((type) => type !== 'null') : schema?.type) || '';
+/** An optional input is often described as "this kind, or null". */
+function variantsOf(schema) {
+  const variants = schema?.anyOf || schema?.oneOf;
+  return (Array.isArray(variants) ? variants : [schema]).filter((variant) => variant && variant.type !== 'null');
+}
+
+/** The kind of value an input takes, or "" when that is not one kind. */
+function typeOf(schema) {
+  const types = new Set(variantsOf(schema).flatMap((variant) => variant.type || '').filter((type) => type !== 'null'));
+  return types.size === 1 ? [...types][0] : '';
+}
+
+function choicesOf(schema) {
+  const [only, ...others] = variantsOf(schema);
+  return !others.length && Array.isArray(only?.enum) ? only.enum.filter((choice) => choice !== null) : [];
+}
 
 /** The inputs of a tool as its server describes them. */
 export function inputsOf(tool) {
@@ -53,7 +68,7 @@ export function inputsOf(tool) {
     type: typeOf(input),
     required: required.has(name),
     description: typeof input?.description === 'string' ? input.description : '',
-    choices: Array.isArray(input?.enum) ? input.enum : [],
+    choices: choicesOf(input),
   }));
 }
 
@@ -75,10 +90,28 @@ export function parseLimit(input, text) {
     else if (input.type === 'string') values.push(line);
     else if (input.type === 'boolean' && (line === 'true' || line === 'false')) values.push(line === 'true');
     else if (input.type === 'number' && Number.isFinite(Number(line))) values.push(Number(line));
-    else if (input.type === 'integer' && Number.isInteger(Number(line))) values.push(Number(line));
+    else if (input.type === 'integer' && Number.isSafeInteger(Number(line))) values.push(Number(line));
     else return { values: [], problem: `"${line}" is not a value for ${input.name}` };
   }
   return { values, problem: '' };
+}
+
+/**
+ * What the form can show and send back unchanged, and the limits that it cannot.
+ * @returns {{texts: Record<string, string>, kept: Record<string, any[]>}}
+ */
+export function limitsForForm(tool) {
+  const inputs = new Map(limitableInputs(tool).map((input) => [input.name, input]));
+  const texts = Object.create(null); // a server may name an input "constructor"
+  const kept = Object.create(null);
+  for (const [name, values] of Object.entries(tool.limits || {})) {
+    const text = values.join('\n');
+    const same = values.length && inputs.has(name)
+      && JSON.stringify(parseLimit(inputs.get(name), text).values) === JSON.stringify(values);
+    if (same) texts[name] = text;
+    else kept[name] = values;
+  }
+  return { texts, kept };
 }
 
 /** Something to start from when a person runs the tool themselves. */
@@ -103,7 +136,7 @@ export function summaryOf(tool, formatDay) {
   if (tool.state === 'denied') return 'Agents cannot see or use it';
   if (tool.state === 'undecided') return tool.reason || 'Agents cannot see or use it until you decide';
   if (tool.state === 'ask') return 'You approve every call';
-  if (tool.reason) return `${tool.reason} Until then it asks.`;
+  if (tool.reason) return `${tool.reason} It asks each time.`;
   const where = PLACES.filter(([place]) => tool.places.includes(place)).map(([, name]) => name);
   const limits = Object.keys(tool.limits || {});
   return [`Runs without asking in ${where.join(' and ').toLowerCase()}`,
