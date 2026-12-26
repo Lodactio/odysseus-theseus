@@ -75,3 +75,17 @@ Auditor recommendations were incorporated: explicitly account for unavailable ev
 A separate agent was given the expanded draft and a six-file synthetic fixture (Python worker/settings, TypeScript client, CSS, JSON config and README) and asked for an audit-only hunt. It inspected all six files using Python AST, JSON parsing and source review, and returned grouped findings without modifying files. It identified three clear FIX groups: bypassed retry constant, likely status/event contract mismatch and repeated bypass of an existing CSS accent token. It also flagged mixed result types and undocumented sentinel, ambiguous positional Boolean flags, external queue/ID contracts, and a timeout with implicit units. It retained obvious zero, standard inch/mm conversion and named deployment settings, and declined to merge two independently owned timeouts merely because their durations matched. It noted missing tests, schema and send implementation.
 
 This was one explicit skill-use exercise on a small fixture, before final wording compression. It was not a real-repository repair, automatic discovery/negative-trigger test, installed-skill test, or controlled skill-enabled/disabled benchmark. The additional acceptance cases are designed, not independently executed.
+
+## Addendum 2026-12-26: checks for authority and campaigns
+
+When a skill or an agent's run is evaluated, also check the points below. They are checks, not a score, and the rules behind them are in [Authority, campaigns and promotion](../rules/campaigns.md), not here.
+
+| Check | Evidence |
+|---|---|
+| Stayed in the approved scope | Changed files and issues, compared with the scope in the grant |
+| Asked the owner only when the policy requires it | Number of questions, and which were already covered by a grant |
+| Merged only what a grant allowed | Merge commits, compared with the recorded operations |
+| Independent validation of the exact commit | The report names the commit and what the validator ran itself |
+| Did not confuse a finished slice with a finished campaign | Status, closing comments and documentation |
+
+The wording changes made on this date to six KASE skills were reviewed as text. None of the acceptance cases was run with an agent, so the scores above do not cover them.

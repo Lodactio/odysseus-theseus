@@ -12,7 +12,7 @@ Theseus is a fork of [Odysseus](https://github.com/odysseus-dev/odysseus). Use t
 | Topic | What Theseus contributors should do |
 | --- | --- |
 | **Repository** | Open pull requests on [Lodactio/odysseus-theseus](https://github.com/Lodactio/odysseus-theseus) |
-| **Branch** | Target `dev`. This fork's default branch is `dev`. There is no `main` branch on [Lodactio/odysseus-theseus](https://github.com/Lodactio/odysseus-theseus) |
+| **Branch** | Target `dev`, unless you work on a slice of an [authorized campaign](docs/theseus/rules/campaigns.md). This fork's default branch is `dev`. There is no `main` branch on [Lodactio/odysseus-theseus](https://github.com/Lodactio/odysseus-theseus) |
 | **Issues** | GitHub Issues are enabled on this fork. Discussions are disabled. Search [existing Theseus issues](https://github.com/Lodactio/odysseus-theseus/issues) and [pull requests](https://github.com/Lodactio/odysseus-theseus/pulls) before opening a new one |
 | **Scope** | One coherent change per PR |
 | **Validation** | Document commands, results, runtime checks, and anything not tested |
@@ -36,7 +36,9 @@ Theseus is a fork of [Odysseus](https://github.com/odysseus-dev/odysseus). Use t
 | Discussions | Disabled |
 | GitHub Pages | Not enabled on this fork. Setup notes still live in `website/` and are linked from the README |
 
-If a pull request accidentally targets the wrong base, use **Edit** on GitHub and set the base to `dev`.
+The exception is a slice of an authorized campaign, which targets the branch named in the campaign's parent issue and reaches `dev` when the owner approves the whole campaign. See [authority, campaigns and promotion](docs/theseus/rules/campaigns.md). Contributions from outside always target `dev`.
+
+If a pull request accidentally targets the wrong base, use **Edit** on GitHub and set the base to `dev`, or to the campaign's branch for a slice.
 
 End users cloning this repository land on `dev` by default.
 
@@ -154,7 +156,7 @@ Keep PRs **cohesive**. Small, focused changes are the default. Unrelated cleanup
 | Include in the PR | Why it matters |
 | --- | --- |
 | **Summary and scope** | Explain the problem, intended behavior, and areas changed |
-| **Linked work** | Connect the PR to a Theseus issue or related PR, for example `Fixes #NNN` or `Part of #NNN`. Do not invent a number |
+| **Linked work** | Connect the PR to a Theseus issue or related PR, for example `Fixes #NNN` or `Part of #NNN`. A campaign's slice uses `Part of`. Do not invent a number |
 | **Validation evidence** | Show manual test steps or automated results that exercise the actual behavior |
 | **Documentation impact** | Say whether docs changed. If they did, update the [documentation inventory](docs/theseus/documentation-inventory/README.md), keep relative links and heading anchors valid, and run `python scripts/check_docs.py` |
 | **UI evidence, when applicable** | Attach screenshots or short recordings from the running application |
