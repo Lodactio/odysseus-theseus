@@ -187,9 +187,9 @@ def test_compare_panes_surface_compact_result_summary():
     assert panes.count('pane-summary" id="cmp-summary-') >= 2
     assert "function _compactNumber(value)" in stream
     assert "function _formatCost(value)" in stream
-    assert "function _setPaneSummary(paneIdx, metrics, cost)" in stream
+    assert "function _setPaneSummary(paneIdx, metrics, cost, partial)" in stream
     assert "_setPaneSummary(paneIdx, null, null);" in stream
-    assert "_setPaneSummary(paneIdx, metrics, _cost);" in stream
+    assert "_setPaneSummary(paneIdx, metrics, _cost, _partial);" in stream
     assert "summary.textContent = bits.join(' · ');" in stream
     assert "finBadge.parentNode.insertBefore(badge, finBadge)" in stream
     assert "header.insertBefore(badge, finBadge)" not in stream

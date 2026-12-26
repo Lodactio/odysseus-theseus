@@ -16008,6 +16008,7 @@ def _compute_final_metrics(
     real_cost_usd: float = 0.0,
     endpoint_url: Optional[str] = None,
     cache_usage: Optional[Dict[str, int]] = None,
+    usage_buckets: Optional[list] = None,
 ) -> dict:
     """Compute token counts, TPS, and build the final metrics dict."""
     if has_real_usage:
@@ -16080,18 +16081,21 @@ def _compute_final_metrics(
         metrics["cost_source"] = "reported"
     else:
         try:
-            from src.model_pricing import estimate_cost_usd
+            from src.model_pricing import estimate_cost_usd, is_partial_estimate
 
             _est = estimate_cost_usd(
                 model, input_tokens, output_tokens, endpoint_url,
                 cache_read_tokens=metrics.get("cache_read_tokens"),
                 cache_write_tokens=metrics.get("cache_write_tokens"),
+                usage_buckets=usage_buckets,
             )
         except Exception:
             _est = None
         if _est is not None:
             metrics["cost_usd"] = round(_est, 6)
             metrics["cost_source"] = "estimated"
+            if is_partial_estimate(model, usage_buckets, endpoint_url):
+                metrics["cost_partial"] = True
     if round_texts:
         metrics["round_texts"] = round_texts
         metrics["round_models"] = list(round_models or [])
@@ -38251,6 +38255,7 @@ async def stream_agent_loop(
         real_cost_usd=real_cost_usd,
         endpoint_url=endpoint_url,
         cache_usage=real_cache_usage,
+        usage_buckets=usage_buckets,
     )
     metrics["requested_model"] = requested_model
     metrics["endpoint_id"] = actual_endpoint_id
