@@ -35,7 +35,7 @@ from src.agent_loop import _normalize_ody_qwen_text_artifacts
 from src import agent_runs
 from src.model_customization import resolve_temperature
 from src import shutdown as _shutdown
-from src.message_text import content_text, request_text, typed_history, typed_text, parse_pasted_ranges
+from src.message_text import content_text, request_text, typed_history, typed_text, parse_pasted_ranges, shift_pasted_ranges, PASTED_KEY, REQUEST_TEXT_KEY
 from src.model_context import estimate_tokens
 from src.context.types import LeftOutWhy
 from src.context_compactor import (
@@ -1513,7 +1513,9 @@ def _last_user_plain_text(messages: List[Dict[str, Any]]) -> str:
     return ""
 
 
-def _ensure_current_request_is_latest_user(messages: List[Dict[str, Any]], current_message: str) -> List[Dict[str, Any]]:
+def _ensure_current_request_is_latest_user(
+    messages: List[Dict[str, Any]], current_message: str, typed: str | None = None,
+) -> List[Dict[str, Any]]:
     """Defensively keep detached streams grounded on the request that created them."""
     current = str(current_message or "").strip()
     if not current:
@@ -1527,7 +1529,10 @@ def _ensure_current_request_is_latest_user(messages: List[Dict[str, Any]], curre
         current[:120],
     )
     repaired = list(messages or [])
-    repaired.append({"role": "user", "content": current})
+    turn: Dict[str, Any] = {"role": "user", "content": current}
+    if typed is not None:
+        turn["metadata"] = {PASTED_KEY: True, REQUEST_TEXT_KEY: typed}
+    repaired.append(turn)
     return repaired
 
 
@@ -2888,6 +2893,8 @@ def setup_chat_routes(
             # Verify ownership AFTER coerce (which may resolve a default session)
             # but BEFORE loading. Prevents cross-user session hijack.
             _verify_session_owner(request, session)
+            # The message was stripped: move the offsets with it.
+            pasted_ranges = shift_pasted_ranges(pasted_ranges, _raw_msg_bound)
             request_words = _request_words()
             sess = session_manager.get_session(session)
             session_mode = str(getattr(sess, "thinking_mode", "") or "off").lower()
@@ -4267,7 +4274,8 @@ def setup_chat_routes(
             messages = (
                 list(context_source)
                 if tool_approval_continuation
-                else _ensure_current_request_is_latest_user(context_source, message)
+                else _ensure_current_request_is_latest_user(
+                    context_source, message, typed_text(message, pasted_ranges))
             )
 
             # Auto-compact notification

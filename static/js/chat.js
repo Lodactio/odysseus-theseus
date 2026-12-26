@@ -11,7 +11,7 @@ import uiModule from './ui.js?v=20260916largetoolscroll1';
 import sessionModule from './sessions.js';
 import chatRenderer, { renderToolIcon, noteEditCommandHtml } from './chatRenderer.js?v=20260914metricssummary1';
 import chatStream from './chatStream.js?v=20261026devsync1';
-import { pasteRecorder, rememberPasted, segmentsOf } from './pasteRanges.js';
+import { nothingTyped, pasteRecorder, rememberPasted, segmentsOf } from './pasteRanges.js';
 import { addAITTSButton } from './tts-ai.js';
 import markdownModule from './markdown.js';
 import spinnerModule from './spinner.js';
@@ -2871,7 +2871,11 @@ import { invalidateSettings } from './appConfig.js';
       if (pastedRanges.length) {
         // The message may be wrapped in a document selection and preset text.
         const offset = (_inject.prefix ? _inject.prefix.length + 1 : 0) + finalMsg.lastIndexOf(msg);
-        fd.append('pasted_ranges', JSON.stringify(pastedRanges.map(([start, end]) => [start + offset, end + offset])));
+        // With nothing typed, the added text must not make the paste part of a sentence.
+        const marked = nothingTyped(msg, pastedRanges)
+          ? [[0, _finalMsgWithInject.length]]
+          : pastedRanges.map(([start, end]) => [start + offset, end + offset]);
+        fd.append('pasted_ranges', JSON.stringify(marked));
       }
       fd.append('session', streamSessionId);
 

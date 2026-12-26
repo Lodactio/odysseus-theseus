@@ -109,6 +109,16 @@ def parse_pasted_ranges(value: Any) -> list[list[int]]:
     return merged
 
 
+def shift_pasted_ranges(ranges: list[list[int]], original: Any) -> list[list[int]]:
+    """Return ``ranges`` of ``original`` as ranges of ``original.strip()``."""
+    if not ranges or not isinstance(original, str):
+        return ranges
+    text = original.replace("\r\n", "\n")
+    lead = text[:len(text) - len(text.lstrip())]
+    units = len(lead.encode("utf-16-le", "surrogatepass")) // 2
+    return [[max(0, start - units), end - units] for start, end in ranges if end > units]
+
+
 def typed_text(text: Any, ranges: list[list[int]]) -> str | None:
     """Return ``text`` without what was pasted into it, or None if nothing was.
 

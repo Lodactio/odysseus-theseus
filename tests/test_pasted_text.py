@@ -8,6 +8,7 @@ from src.message_text import (
     instruction_text,
     parse_pasted_ranges,
     request_text,
+    shift_pasted_ranges,
     typed_history,
     typed_text,
 )
@@ -72,3 +73,18 @@ def test_a_marked_turn_with_no_saved_text_reads_as_empty():
 def test_an_unmarked_turn_reads_as_before():
     row = {"role": "user", "content": LOG}
     assert instruction_text(row) == LOG and request_text(row) == LOG
+
+
+def test_offsets_move_with_a_stripped_message():
+    message = "\n" * 19 + LOG + "ok?"
+    ranges = shift_pasted_ranges(_ranges(message, LOG), message)
+    assert typed_text(message.strip(), ranges) == "ok?"
+
+
+def test_the_agent_loop_reads_typed_words_and_keeps_the_whole_turn():
+    from src.agent_loop import _direct_user_turn, _extract_last_user_message
+
+    turn = {"role": "user", "content": LOG, "metadata": {PASTED_KEY: True, REQUEST_TEXT_KEY: "why?"}}
+    assert _extract_last_user_message([turn]) == "why?"
+    assert _direct_user_turn([turn]) == turn
+    assert _direct_user_turn([{"role": "user", "content": "hi"}]) == {"role": "user", "content": "hi"}

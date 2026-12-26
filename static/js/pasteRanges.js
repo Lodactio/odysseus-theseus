@@ -79,6 +79,12 @@ export function rangesWithin(ranges, value, sent) {
   return merge(ranges.map(([start, end]) => [Math.max(0, start - at), Math.min(part.length, end - at)]));
 }
 
+export function nothingTyped(text, ranges) {
+  let rest = lines(text);
+  for (const [start, end] of [...ranges].reverse()) rest = rest.slice(0, start) + rest.slice(end);
+  return !rest.trim();
+}
+
 export function rememberPasted(text, segments) {
   const key = lines(text).trim();
   if (!key || !segments?.length) return;
@@ -98,14 +104,15 @@ export function pasteRecorder(textarea) {
   // Earlier states, so undo and redo bring their marks back.
   const states = new Map();
 
+  const withRemembered = () => {
+    const known = remembered.get(value.trim());
+    return known ? merge([...ranges, ...rangesOf(value, known)]) : ranges;
+  };
   const sync = () => {
     const next = textarea.value;
-    if (next !== value) {
-      ranges = shiftRanges(ranges, value, next);
-      value = next;
-    }
-    const known = remembered.get(value.trim());
-    if (known) ranges = merge([...ranges, ...rangesOf(value, known)]);
+    if (next === value) return;
+    ranges = shiftRanges(ranges, value, next);
+    value = next;
   };
   const keep = () => {
     states.delete(value);
@@ -114,7 +121,12 @@ export function pasteRecorder(textarea) {
   };
 
   textarea.addEventListener('beforeinput', (event) => {
-    sync();
+    // A value no input event announced was set by a script: a sent message
+    // put back gets its marks again before it is edited. Typing never does.
+    if (textarea.value !== value) {
+      sync();
+      ranges = withRemembered();
+    }
     keep();
     selection = PASTE_INPUTS.has(event.inputType)
       ? [textarea.selectionStart, textarea.selectionEnd] : null;
@@ -138,11 +150,11 @@ export function pasteRecorder(textarea) {
     /** Offsets of the pasted text within `sent`. */
     rangesFor(sent) {
       sync();
-      return rangesWithin(ranges, value, sent);
+      return rangesWithin(withRemembered(), value, sent);
     },
     segments() {
       sync();
-      return segmentsOf(value, ranges);
+      return segmentsOf(value, withRemembered());
     },
     /** Mark `segments` in the text the textarea holds now. */
     restore(segments) {
