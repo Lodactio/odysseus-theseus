@@ -27,6 +27,7 @@ from src.mail import interface as mail
 from src.mail.contract import app_caller
 from src.mail_workers import WORKER_THREADS_RANGE as MAIL_WORKER_THREADS_RANGE
 from src.constants import DEEP_RESEARCH_DIR, PASSWORD_MIN_LENGTH, SKILLS_DIR
+from src.agent_runtime.authority import require_user_approval_request
 from src.auth_helpers import _auth_disabled, is_delegated_credential
 from src.rate_limiter import RateLimiter, extract_client_ip
 from src.settings_scrub import project_user_settings, scrub_settings
@@ -644,8 +645,11 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
         """Sign a browser in while login is off. The link's code is the proof."""
         if not login_is_off():
             raise HTTPException(404, "Login is on")
-        # A signed-in browser may open an old link again, for example from its history.
-        if not local_operator.redeem(body.code) and not local_operator.is_proven(request.cookies):
+        if not local_operator.redeem(body.code):
+            # A signed-in browser may open an old link again, for example from
+            # its history. Its session goes on and is not extended.
+            if local_operator.is_proven(request.cookies):
+                return {"ok": True}
             raise HTTPException(401, "Not a current sign-in link")
         response.set_cookie(
             key=local_operator.COOKIE,
@@ -664,6 +668,7 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
         if token:
             auth_manager.revoke_token(token)
         response.delete_cookie(SESSION_COOKIE, path="/")
+        response.delete_cookie(local_operator.COOKIE, path="/")
         return {"ok": True}
 
     @router.get("/status")
@@ -1464,7 +1469,8 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
 
     @router.post("/settings")
     async def set_settings(request: Request):
-        """Admin only: update app settings."""
+        """Admin only: update app settings. Some turn approvals off, so a person asks."""
+        require_user_approval_request(request)
         _require_admin_user(request)
         body = await request.json()
         current = _load_settings()

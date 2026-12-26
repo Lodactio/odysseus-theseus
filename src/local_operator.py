@@ -58,12 +58,12 @@ _KEY_BYTES = 32
 # The link stays in the browser's history, so it must be worthless soon.
 _LINK_SECONDS = 10 * 60
 _LINK_PURPOSE = b"theseus local sign-in link v1:"
-_COOKIE_PURPOSE = b"theseus local browser session v1"
+_COOKIE_PURPOSE = b"theseus local session v1:"
 _BEARER = "Bearer "
 
 # What answers without proof. A task's webhook carries its own secret in the path.
 _OPEN_PATHS = frozenset({SIGN_IN_PAGE, SIGN_IN_API, "/api/health", "/api/version"})
-_LINK_CODE = re.compile(r"(?P<body>(?P<expires>[0-9]{1,12})\.[0-9a-f]{32})\.(?P<signature>[0-9a-f]{64})")
+_SIGNED = re.compile(r"(?P<body>(?P<expires>[0-9]{1,12})\.[0-9a-f]{32})\.(?P<signature>[0-9a-f]{64})")
 TASK_WEBHOOK = re.compile(r"^/api/tasks/[^/]+/webhook/[^/]+/?$")
 
 
@@ -91,17 +91,34 @@ def ensure_key() -> None:
     _read_key(path)
 
 
-def cookie_value() -> str:
-    """What a signed-in browser holds. The key cannot be derived from it."""
-    return hmac.new(_read_key(_key_path()).encode(), _COOKIE_PURPOSE, hashlib.sha256).hexdigest()
-
-
 def _same(given: str, expected: str) -> bool:
     return secrets.compare_digest(given.encode("utf-8", "surrogatepass"), expected.encode())
 
 
-def _link_signature(body: str) -> str:
-    return hmac.new(_read_key(_key_path()).encode(), _LINK_PURPOSE + body.encode(), hashlib.sha256).hexdigest()
+def _signature(purpose: bytes, body: str) -> str:
+    return hmac.new(_read_key(_key_path()).encode(), purpose + body.encode(), hashlib.sha256).hexdigest()
+
+
+def _signed(purpose: bytes, seconds: int) -> str:
+    """A random value that Theseus recognises as its own until it expires."""
+    body = f"{int(time.time()) + seconds}.{secrets.token_hex(16)}"
+    return f"{body}.{_signature(purpose, body)}"
+
+
+def _expiry(purpose: bytes, value: str) -> int | None:
+    """When ``value`` ends. None when Theseus did not sign it for ``purpose``."""
+    match = _SIGNED.fullmatch(value)
+    try:
+        if match is None or not _same(match["signature"], _signature(purpose, match["body"])):
+            return None
+    except OSError:
+        return None
+    return int(match["expires"])
+
+
+def cookie_value() -> str:
+    """A new session. The key cannot be derived from it."""
+    return _signed(_COOKIE_PURPOSE, COOKIE_MAX_AGE_SECONDS)
 
 
 # Kept in memory only, so codes from before this start are refused as well.
@@ -112,32 +129,23 @@ _used_codes_lock = threading.Lock()
 
 def redeem(code: str) -> bool:
     """Whether ``code`` is from a current sign-in link. True only once for each."""
-    match = _LINK_CODE.fullmatch(code)
-    if match is None:
-        return False
-    body, expires, signature = match["body"], int(match["expires"]), match["signature"]
-    try:
-        if not _same(signature, _link_signature(body)):
-            return False
-    except OSError:
+    expires = _expiry(_LINK_PURPOSE, code)
+    if expires is None:
         return False
     now = int(time.time())
     with _used_codes_lock:
         for used in [used for used, until in _used_codes.items() if until < now]:
             del _used_codes[used]
-        if not max(now, _STARTED + _LINK_SECONDS) <= expires <= now + _LINK_SECONDS or body in _used_codes:
+        if not max(now, _STARTED + _LINK_SECONDS) <= expires <= now + _LINK_SECONDS or code in _used_codes:
             return False
-        _used_codes[body] = expires
+        _used_codes[code] = expires
     return True
 
 
 def is_proven(cookies: Mapping[str, str]) -> bool:
     """True when the request belongs to a session that a sign-in link opened."""
-    cookie = cookies.get(COOKIE)
-    try:
-        return bool(cookie) and _same(cookie, cookie_value())
-    except OSError:
-        return False
+    expires = _expiry(_COOKIE_PURPOSE, cookies.get(COOKIE) or "")
+    return expires is not None and expires >= time.time()
 
 
 def _may_pass(connection: HTTPConnection) -> bool:
@@ -174,7 +182,7 @@ def _refusal(scope):
         # goes to the sign-in page and then continues there.
         if HTTPConnection(scope).headers.get("sec-fetch-mode") != "navigate" or scope["method"] != "GET":
             token = HTTPConnection(scope).headers.get("authorization", "").startswith(_BEARER + API_TOKEN_PREFIX)
-            detail = LoginNeededForTokens.MESSAGE if token else "Open Theseus' sign-in link in this browser first."
+            detail = LoginNeededForTokens.MESSAGE if token else "Open a sign-in link of Theseus first."
             return JSONResponse({"error": "Not signed in", "detail": detail}, status_code=401)
     query = scope.get("query_string", b"").decode("latin-1")
     target = quote(path + (f"?{query}" if query else ""), safe="")
@@ -183,8 +191,7 @@ def _refusal(scope):
 
 def sign_in_link(base_url: str) -> str:
     """A new link that signs one browser in. The code is after ``#``, so it is not sent to any log."""
-    body = f"{int(time.time()) + _LINK_SECONDS}.{secrets.token_hex(16)}"
-    return f"{base_url.rstrip('/')}{SIGN_IN_PAGE}#code={body}.{_link_signature(body)}"
+    return f"{base_url.rstrip('/')}{SIGN_IN_PAGE}#code={_signed(_LINK_PURPOSE, _LINK_SECONDS)}"
 
 
 def startup_hint(base_url: str) -> str:

@@ -7,7 +7,8 @@ const path = require('node:path');
 
 const KEY = 'browser-test-key-that-guards-nothing-at-all';
 const COOKIE = 'odysseus_local';
-const VALUE = crypto.createHmac('sha256', KEY).update('theseus local browser session v1').digest('hex');
+const SESSION = `${Math.floor(Date.now() / 1000) + 24 * 60 * 60}.${'0'.repeat(32)}`;
+const VALUE = `${SESSION}.${crypto.createHmac('sha256', KEY).update(`theseus local session v1:${SESSION}`).digest('hex')}`;
 
 /** Put the key in the app's data folder. Call it before the app starts. */
 function writeLocalKey(dataDirectory) {

@@ -23,6 +23,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse
 
 from core.middleware import require_admin
+from src.agent_runtime.authority import require_user_approval_request
 from src.api_tokens import LoginNeededForTokens
 from src.auth_helpers import _auth_disabled, get_current_user
 
@@ -202,6 +203,7 @@ def setup_companion_routes() -> APIRouter:
         protection as POST /api/tokens). Minting invalidates the token cache so
         the code works immediately, no restart. `?format=json` returns the
         payload for an in-app pairing screen."""
+        require_user_approval_request(request)
         require_admin(request)
         try:
             configured_origin = _pairing.configured_companion_origin()

@@ -47,7 +47,8 @@ _START_LIMIT_SECONDS = 120.0
 _FEATURE_LIMIT_SECONDS = 120.0
 # The app runs with login off; this proves that the test is its person.
 _LOCAL_KEY = "live-app-test-key-that-guards-nothing-at-all"
-_LOCAL_COOKIE = hmac.new(_LOCAL_KEY.encode(), _COOKIE_PURPOSE, hashlib.sha256).hexdigest()
+_LOCAL_SESSION = f"{int(time.time()) + 24 * 60 * 60}.{'0' * 32}"
+_LOCAL_COOKIE = f"{_LOCAL_SESSION}.{hmac.new(_LOCAL_KEY.encode(), _COOKIE_PURPOSE + _LOCAL_SESSION.encode(), hashlib.sha256).hexdigest()}"
 
 _SEED = """
 import os

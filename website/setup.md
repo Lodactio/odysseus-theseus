@@ -564,9 +564,10 @@ docker compose exec odysseus python -m src.local_operator --url http://localhost
 - A link works once and for 10 minutes, or until Theseus restarts. For another browser or device, ask for another one.
 - `--url` is the address at which you open Theseus. You can also paste a link into the page that Theseus shows.
 - The link stands for you, not for a program. Do not give one to an agent or a script.
+- Any program that runs as your user outside the agent's sandbox, such as a local MCP server, can read that file and make a link. Turn login on if you don't trust one.
 - API tokens, pairing a phone and the Codex and Claude integrations need login on. A token belongs to an account, and without a login its permissions were never checked.
-- Backups made with `scripts/odysseus-backup` leave the key out, so each browser signs in again after a restore. Do not leave your own copies of the data folder where the agent works: its commands can read them, including the key.
-- To sign every browser out, delete that file and restart Theseus.
+- Backups made with `scripts/odysseus-backup` leave the key out, so each browser signs in again after a restore. Do not leave your own copies of the data folder where the agent works: its commands can read them, including this key.
+- To sign every browser out, delete `data/local_access_key` and restart Theseus. Theseus signs the links with it.
 - `LOCALHOST_BYPASS=true` asks for the same proof.
 
 #### Faster over the network: HTTP/2

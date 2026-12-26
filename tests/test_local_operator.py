@@ -98,6 +98,17 @@ def test_a_code_does_not_outlive_a_restart_or_a_wrong_clock(client, monkeypatch)
     assert open_link(client, link=link).status_code == 401
 
 
+def test_a_session_ends_and_cannot_extend_itself(client, monkeypatch):
+    open_link(client)
+    session = client.cookies[local_operator.COOKIE]
+    again = client.post(local_operator.SIGN_IN_API, json={"code": "junk"})
+    assert again.status_code == 200 and "set-cookie" not in again.headers
+    now = local_operator.time.time()
+    monkeypatch.setattr(local_operator.time, "time", lambda: now + local_operator.COOKIE_MAX_AGE_SECONDS + 2)
+    assert not local_operator.is_proven({local_operator.COOKIE: session})
+    assert client.post(local_operator.SIGN_IN_API, json={"code": "junk"}).status_code == 401
+
+
 def test_an_api_token_needs_an_account(client):
     """Without a login its scopes would not be checked, so none is made or accepted."""
     from src.api_tokens import LoginNeededForTokens, mint_api_token
@@ -137,10 +148,10 @@ def test_the_key_is_private_kept_and_replaced_when_deleted(key, tmp_path):
         assert stat.S_IMODE(path.stat().st_mode) == 0o600
     cookie = local_operator.cookie_value()
     local_operator.ensure_key()
-    assert local_operator.cookie_value() == cookie
+    assert local_operator.is_proven({local_operator.COOKIE: cookie})
     path.unlink()
     local_operator.ensure_key()
-    assert local_operator.cookie_value() != cookie and not local_operator.is_proven({local_operator.COOKIE: cookie})
+    assert not local_operator.is_proven({local_operator.COOKIE: cookie})
 
 
 def test_without_a_key_nobody_gets_in(client, key, tmp_path):
