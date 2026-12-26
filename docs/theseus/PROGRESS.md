@@ -183,3 +183,7 @@ Verified from `git log` and merged pull requests on `dev` through `d1c7f02b748ef
 - Windows and macOS: commands already did not run there, because the sandbox is missing. With login off, the agent's browser no longer starts there either.
 - The missing protection was simulated. No real kernel older than 6.7 was tried.
 - Open in [#181](https://github.com/Lodactio/odysseus-theseus/issues/181): a reverse proxy on the same machine while login is off, API tokens that may start models, file edits through the terminal connection, and standing permissions together with [#174](https://github.com/Lodactio/odysseus-theseus/issues/174).
+
+## 2026-12-26 — Review of December 23–25
+
+- [Three-day development review](validation/2026-12-25-three-day-development-review.md): the project owner's milestone note on responsiveness, mail, agent authority, memory, durable jobs and what comes next, under the theme "Foundation for Autonomous Work". Statuses were checked on GitHub on 2026-12-26; many of the fixes it lists as open have pull requests that are not merged yet.
