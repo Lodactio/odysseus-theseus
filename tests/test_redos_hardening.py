@@ -26,7 +26,7 @@ def _assert_fast(fn, *args, limit_s: float = 0.5, **kwargs):
     return res
 
 
-def _assert_linear(fn, unit: str, repeats: int):
+def _assert_linear(fn, unit: str, repeats: int, *, head: str = "", tail: str = ""):
     """Four times the input may take four times as long, but not sixteen.
 
     For parsers whose normal cost is close to a fixed limit, so that the speed
@@ -34,7 +34,7 @@ def _assert_linear(fn, unit: str, repeats: int):
     """
     def cost(count: int) -> float:
         start = time.thread_time()
-        fn(unit * count)
+        fn(head + unit * count + tail)
         return time.thread_time() - start
 
     cost(1)  # compiles the patterns
@@ -100,16 +100,36 @@ def test_turn_contract_matchers_are_linear():
     _assert_fast(turn_contract.inline_text_transformation, "\t" * 40_000 + "X")
     _assert_fast(turn_contract.result_reference_followup, "\t" * 40_000 + "X")
     _assert_fast(turn_contract._routing_email_scope, "email " + "use\t " + "\t " * 20_000 + "X")
-    _assert_fast(
+    _assert_linear(
         turn_contract.requested_capabilities,
-        "the\ttask\tis\tto\t" + "\t\t" * 10_000 + "X",
-        limit_s=1.0,
+        "\t\t",
+        10_000,
+        head="the\ttask\tis\tto\t",
+        tail="X",
     )
     _assert_fast(
         turn_contract.corrected_browser_target,
         "-" * 40_000 + "X",
         [{"role": "user", "content": "browse wrong.example"}],
     )
+
+
+def test_typo_matching_cost_does_not_grow_with_repeated_words(monkeypatch):
+    """A long pasted message repeats its words, and each is matched only once."""
+    real = turn_contract._damerau_distance
+    compared = []
+    monkeypatch.setattr(
+        turn_contract,
+        "_damerau_distance",
+        lambda left, right: compared.append(None) or real(left, right),
+    )
+    sentence = "please look at the calender and tell me what changed "
+    assert turn_contract._fuzzy_family(sentence) == "calendar"
+    once = len(compared)
+    compared.clear()
+    assert turn_contract._fuzzy_family(sentence * 100) == "calendar"
+    # The extra comparisons are for the pair formed where two copies meet.
+    assert 0 < len(compared) <= once * 1.1
 
 
 def test_clean_agent_preview_and_browser_observation_are_linear():
