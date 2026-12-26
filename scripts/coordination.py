@@ -29,6 +29,8 @@ DEFAULT_REPO = "Lodactio/odysseus-theseus"
 DEFAULT_TITLE = "Theseus Development"
 # The status of a closed issue. It has no label: closing the issue is the record.
 COMPLETE = "Complete"
+# The options that GitHub gives the Status field of a new project.
+GITHUB_STATUSES = frozenset({"Todo", "In Progress", "Done"})
 # The largest page GitHub returns.
 PAGE_SIZE = 100
 
@@ -91,10 +93,6 @@ class GitHubError(RuntimeError):
     pass
 
 
-class Conflict(ValueError):
-    pass
-
-
 Runner = Callable[[list[str], "str | None"], str]
 
 
@@ -114,6 +112,13 @@ class GitHub:
         self.owner, self.name = repo.split("/", 1)
         self._run = run
         self.dry_run = dry_run
+        self.changes = 0
+
+    def changing(self, what: str) -> bool:
+        """Print a change just before it is made, and say whether to make it."""
+        self.changes += 1
+        print(f"would {what}" if self.dry_run else what, flush=True)
+        return not self.dry_run
 
     def rest(self, method: str, path: str, body: dict | None = None) -> Any:
         args = ["api", "-X", method, f"repos/{self.repo}/{path}"]
@@ -143,40 +148,41 @@ class GitHub:
 # ---------------------------------------------------------------------------
 
 
-def sync_labels(gh: GitHub) -> list[str]:
+def sync_labels(gh: GitHub) -> None:
     """Create missing labels and correct changed ones. Other labels stay as they are."""
     existing = {row["name"].casefold(): row for row in gh.rest_pages("labels")}
-    changes: list[str] = []
     for group in GROUPS:
         for option in group.options:
             name = group.label_name(option)
             wanted = {"color": group.color, "description": option.description}
             row = existing.get(name.casefold())
             if row is None:
-                changes.append(f"create label {name}")
-                if not gh.dry_run:
+                if gh.changing(f"create label {name}"):
                     gh.rest("POST", "labels", {"name": name, **wanted})
             elif any((row.get(key) or "") != value for key, value in wanted.items()):
-                changes.append(f"correct label {name}")
-                if not gh.dry_run:
+                if gh.changing(f"correct label {name}"):
                     gh.rest("PATCH", f"labels/{quote(row['name'], safe='')}", wanted)
-    return changes
 
 
-def values_from_labels(labels: list[str], closed: bool) -> dict[str, str | None]:
-    """Board field -> option name. ``None`` means that the issue has no such label."""
+def values_from_labels(labels: list[str], closed: bool) -> tuple[dict[str, str | None], list[str]]:
+    """Board field -> option name, and the conflicts.
+
+    ``None`` means that the issue has no such label. A field with conflicting
+    labels is left out, so that the board keeps what it shows.
+    """
     present = {label.casefold() for label in labels}
     values: dict[str, str | None] = {}
+    conflicts: list[str] = []
     for group in GROUPS:
         found = [o for o in group.options if group.label_name(o).casefold() in present]
         if group.prefix == "stage" and closed:
             values[group.field] = COMPLETE
         elif len(found) > 1:
             names = ", ".join(group.label_name(o) for o in found)
-            raise Conflict(f"has more than one {group.prefix} label ({names})")
+            conflicts.append(f"more than one {group.prefix} label ({names})")
         else:
             values[group.field] = found[0].name if found else None
-    return values
+    return values, conflicts
 
 
 # ---------------------------------------------------------------------------
@@ -187,6 +193,7 @@ FIND_PROJECT = """
 query($owner: String!, $name: String!, $first: Int!, $after: String) {
   repository(owner: $owner, name: $name) {
     id
+    nameWithOwner
     owner {
       id
       ... on ProjectV2Owner {
@@ -245,9 +252,10 @@ READ_ITEMS = """
 query($project: ID!, $first: Int!, $after: String) {
   node(id: $project) {
     ... on ProjectV2 {
-      items(first: $first, after: $after) {
+      items(first: $first, after: $after, archivedStates: [ARCHIVED, NOT_ARCHIVED]) {
         nodes {
           id
+          isArchived
           content { ... on Issue { number repository { nameWithOwner } } }
           fieldValues(first: $first) {
             nodes {
@@ -288,7 +296,7 @@ mutation($project: ID!, $item: ID!, $field: ID!) {
 """
 
 
-def _find_project(gh: GitHub, title: str) -> tuple[dict | None, str, str]:
+def _find_project(gh: GitHub, title: str) -> tuple[dict | None, dict]:
     after = None
     matches: list[dict] = []
     while True:
@@ -302,7 +310,7 @@ def _find_project(gh: GitHub, title: str) -> tuple[dict | None, str, str]:
         after = projects["pageInfo"]["endCursor"]
     if len(matches) > 1:
         raise GitHubError(f"There are {len(matches)} open projects named {title!r}. Rename or close one.")
-    return (matches[0] if matches else None), repository["owner"]["id"], repository["id"]
+    return (matches[0] if matches else None), repository
 
 
 def _wanted_options(group: Group) -> list[dict]:
@@ -315,7 +323,7 @@ def _wanted_options(group: Group) -> list[dict]:
     return options
 
 
-def _ensure_fields(gh: GitHub, project_id: str, created: bool, changes: list[str]) -> dict[str, dict]:
+def _ensure_fields(gh: GitHub, project_id: str, statuses_in_use: set[str]) -> dict[str, dict]:
     nodes = gh.graphql(READ_FIELDS, project=project_id, first=PAGE_SIZE)["node"]["fields"]["nodes"]
     existing = {node["name"]: node for node in nodes if node}
     fields: dict[str, dict] = {}
@@ -323,8 +331,7 @@ def _ensure_fields(gh: GitHub, project_id: str, created: bool, changes: list[str
         wanted = _wanted_options(group)
         field = existing.get(group.field)
         if field is None:
-            changes.append(f"create field {group.field}")
-            if gh.dry_run:
+            if not gh.changing(f"create field {group.field}"):
                 continue
             field = gh.graphql(CREATE_FIELD, project=project_id, name=group.field, options=wanted)[
                 "createProjectV2Field"]["projectV2Field"]
@@ -333,17 +340,17 @@ def _ensure_fields(gh: GitHub, project_id: str, created: bool, changes: list[str
         else:
             current = {option["name"]: option for option in field["options"]}
             if any(option["name"] not in current for option in wanted):
-                changes.append(f"add options to field {group.field}")
-                if gh.dry_run:
+                if not gh.changing(f"add options to field {group.field}"):
                     continue
                 # An option sent without its id is replaced, and every item loses that value.
                 options = [
                     {**option, "id": current[option["name"]]["id"]} if option["name"] in current else option
                     for option in wanted
                 ]
-                if not created:
-                    names = {option["name"] for option in wanted}
-                    options += [o for name, o in current.items() if name not in names]
+                replaced = {option["name"] for option in wanted}
+                if group.prefix == "stage":
+                    replaced |= GITHUB_STATUSES - statuses_in_use
+                options += [o for name, o in current.items() if name not in replaced]
                 field = gh.graphql(UPDATE_FIELD, field=field["id"], options=options)[
                     "updateProjectV2Field"]["projectV2Field"]
         fields[group.field] = {
@@ -353,35 +360,41 @@ def _ensure_fields(gh: GitHub, project_id: str, created: bool, changes: list[str
     return fields
 
 
-def _read_items(gh: GitHub, project_id: str) -> dict[int, dict]:
+def _read_items(gh: GitHub, project_id: str, repo: str) -> tuple[dict[int, dict], set[str]]:
+    """The cards of this repository's issues, and every status that any card has."""
     items: dict[int, dict] = {}
+    statuses: set[str] = set()
     after = None
     while True:
         page = gh.graphql(READ_ITEMS, project=project_id, first=PAGE_SIZE, after=after)["node"]["items"]
         for node in page["nodes"]:
-            content = node.get("content") or {}
-            if content.get("repository", {}).get("nameWithOwner", "").casefold() != gh.repo.casefold():
-                continue
             values = {v["field"]["name"]: v["name"] for v in node["fieldValues"]["nodes"] if v}
-            items[content["number"]] = {"id": node["id"], "values": values}
+            statuses |= {values["Status"]} if "Status" in values else set()
+            content = node.get("content") or {}
+            if content.get("repository", {}).get("nameWithOwner") != repo:
+                continue
+            items[content["number"]] = {
+                "id": node["id"], "values": values, "archived": node["isArchived"],
+            }
         if not page["pageInfo"]["hasNextPage"]:
-            return items
+            return items, statuses
         after = page["pageInfo"]["endCursor"]
 
 
-def sync_board(gh: GitHub, title: str) -> tuple[list[str], list[str], str | None]:
-    """Returns the changes, the issues that were left alone and why, and the board's address."""
-    changes: list[str] = []
-    skipped: list[str] = []
-    project, owner_id, repository_id = _find_project(gh, title)
-    created = project is None
-    if created:
-        changes.append(f"create project {title}")
-        if not gh.dry_run:
-            project = gh.graphql(CREATE_PROJECT, owner=owner_id, repository=repository_id, title=title)[
-                "createProjectV2"]["projectV2"]
-    fields = _ensure_fields(gh, project["id"], created, changes) if project else {}
-    items = _read_items(gh, project["id"]) if project else {}
+def sync_board(gh: GitHub, title: str) -> tuple[list[str], str | None]:
+    """Returns the label conflicts that a person has to settle, and the board's address."""
+    conflicts: list[str] = []
+    project, repository = _find_project(gh, title)
+    if project is None and gh.changing(f"create project {title}"):
+        project = gh.graphql(
+            CREATE_PROJECT, owner=repository["owner"]["id"], repository=repository["id"], title=title
+        )["createProjectV2"]["projectV2"]
+    items: dict[int, dict] = {}
+    fields: dict[str, dict] = {}
+    if project:
+        # GitHub answers with the current name, also when --repo has an earlier one.
+        items, statuses = _read_items(gh, project["id"], repository["nameWithOwner"])
+        fields = _ensure_fields(gh, project["id"], statuses)
 
     for issue in gh.rest_pages("issues?state=all"):
         if "pull_request" in issue:
@@ -390,29 +403,26 @@ def sync_board(gh: GitHub, title: str) -> tuple[list[str], list[str], str | None
         item = items.get(number)
         if item is None and closed:
             continue  # finished before it reached the board
-        try:
-            wanted = values_from_labels([label["name"] for label in issue["labels"]], closed)
-        except Conflict as exc:
-            skipped.append(f"#{number} {exc}")
-            continue
+        if item and item["archived"]:
+            continue  # GitHub refuses changes to an archived card
+        wanted, found = values_from_labels([label["name"] for label in issue["labels"]], closed)
+        conflicts += [f"#{number} has {conflict}" for conflict in found]
         if item is None:
-            changes.append(f"add #{number}")
-            if gh.dry_run:
+            if not gh.changing(f"add #{number}"):
                 continue
             added = gh.graphql(ADD_ITEM, project=project["id"], content=issue["node_id"])
             item = {"id": added["addProjectV2ItemById"]["item"]["id"], "values": {}}
         for name, value in wanted.items():
             if item["values"].get(name) == value:
                 continue
-            changes.append(f"#{number} {name}: {value or 'cleared'}")
-            if gh.dry_run:
+            if not gh.changing(f"set #{number} {name}: {value or 'none'}"):
                 continue
             target = {"project": project["id"], "item": item["id"], "field": fields[name]["id"]}
             if value is None:
                 gh.graphql(CLEAR_VALUE, **target)
             else:
                 gh.graphql(SET_VALUE, **target, option=fields[name]["options"][value])
-    return changes, skipped, (project or {}).get("url")
+    return conflicts, (project or {}).get("url")
 
 
 def main(argv: list[str] | None = None, run: Runner = run_gh) -> int:
@@ -425,27 +435,25 @@ def main(argv: list[str] | None = None, run: Runner = run_gh) -> int:
     if args.repo.count("/") != 1:
         parser.error("--repo must be owner/name")
     gh = GitHub(args.repo, run, args.dry_run)
-    skipped: list[str] = []
+    conflicts: list[str] = []
     url = None
     try:
         if args.command == "labels":
-            changes = sync_labels(gh)
+            sync_labels(gh)
         else:
-            changes, skipped, url = sync_board(gh, args.title)
+            conflicts, url = sync_board(gh, args.title)
     except GitHubError as exc:
         print(f"GitHub refused or failed: {exc}", file=sys.stderr)
         if args.command == "board":
             print("If this is about scopes, run: gh auth refresh -s project", file=sys.stderr)
         return 1
-    for change in changes:
-        print(f"would {change}" if args.dry_run else change)
-    if not changes:
+    if not gh.changes:
         print("Nothing to change.")
-    for reason in skipped:
-        print(f"Skipped {reason}", file=sys.stderr)
+    for conflict in conflicts:
+        print(f"Not shown: {conflict}", file=sys.stderr)
     if url:
         print(url)
-    return 1 if skipped else 0
+    return 1 if conflicts else 0
 
 
 if __name__ == "__main__":

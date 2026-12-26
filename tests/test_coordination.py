@@ -20,6 +20,8 @@ class FakeGitHub:
 
     def __init__(self, issues=(), labels=(), projects=()):
         self._next = 0
+        self.repo = REPO
+        self.fail_on = None
         self.issues = list(issues)
         self.labels = {row["name"]: row for row in labels}
         self.projects = list(projects)
@@ -50,7 +52,10 @@ class FakeGitHub:
         if method == "GET":
             query = parse_qs(url.query)
             size, page = int(query["per_page"][0]), int(query["page"][0])
-            rows = self.issues if path == "issues" else list(self.labels.values())
+            rows = list(self.labels.values())
+            if path == "issues":
+                state = query.get("state", ["open"])[0]
+                rows = [i for i in self.issues if state in ("all", i["state"])]
             return json.dumps(rows[(page - 1) * size : page * size])
         self.writes.append(f"{method} {path}")
         body = json.loads(stdin)
@@ -61,8 +66,10 @@ class FakeGitHub:
     def _graphql(self, query, v):
         page = {"hasNextPage": False, "endCursor": None}
         if query == co.FIND_PROJECT:
-            projects = {"nodes": self.projects, "pageInfo": page}
-            return {"repository": {"id": "R", "owner": {"id": "O", "projectsV2": projects}}}
+            at = int(v["after"] or 0)
+            page = {"hasNextPage": at + 1 < len(self.projects), "endCursor": str(at + 1)}
+            projects = {"nodes": self.projects[at : at + 1], "pageInfo": page}
+            return {"repository": {"id": "R", "nameWithOwner": self.repo, "owner": {"id": "O", "projectsV2": projects}}}
         if query == co.READ_FIELDS:
             return {"node": {"fields": {"nodes": list(self.fields.values())}}}
         if query == co.READ_ITEMS:
@@ -70,6 +77,7 @@ class FakeGitHub:
                 {
                     "id": key,
                     "content": item["content"],
+                    "isArchived": item.get("archived", False),
                     "fieldValues": {
                         "nodes": [{}]
                         + [{"name": val, "field": {"name": f}} for f, val in item["values"].items()]
@@ -82,7 +90,10 @@ class FakeGitHub:
             info = {"hasNextPage": more, "endCursor": str(start + 2)}
             return {"node": {"items": {"nodes": nodes[start : start + 2], "pageInfo": info}}}
 
-        self.writes.append(re.search(r"\n  (\w+)\(", query)[1])
+        call = re.search(r"\n  (\w+)\(", query)[1]
+        if call == self.fail_on:
+            raise co.GitHubError("connection lost")
+        self.writes.append(call)
         if query == co.CREATE_PROJECT:
             project = {"id": "P", "title": v["title"], "url": "https://example.test/p", "closed": False}
             self.projects.append(project)
@@ -102,7 +113,7 @@ class FakeGitHub:
         if query == co.ADD_ITEM:
             key = self._id("i")
             number = next(i["number"] for i in self.issues if i["node_id"] == v["content"])
-            content = {"number": number, "repository": {"nameWithOwner": REPO}}
+            content = {"number": number, "repository": {"nameWithOwner": self.repo}}
             self.items[key] = {"content": content, "values": {}}
             return {"addProjectV2ItemById": {"item": {"id": key}}}
         name = v["field"].removeprefix("f-")
@@ -182,15 +193,89 @@ def test_labels_win_over_the_board_and_closing_completes():
     assert fake.shown(3)["Status"] == "Complete"
 
 
-def test_conflicting_labels_are_reported_and_the_card_is_left_alone(capsys):
-    fake = FakeGitHub(issues=[_issue(1, "stage: audit")])
+def test_conflicting_labels_are_reported_and_only_that_field_is_left_alone(capsys):
+    fake = FakeGitHub(issues=[_issue(1, "stage: audit"), _issue(3, "stage: audit", "priority: P1")])
     _run(fake, "board")
-    fake.issues[0] = _issue(1, "stage: audit", "stage: research")
-    fake.writes.clear()
+    fake.issues[0] = _issue(1, "stage: audit", "stage: research", "priority: P2")
+    fake.issues[1] = _issue(3, "stage: audit", "stage: research", "priority: P1", "priority: P2", state="closed")
+    fake.issues.append(_issue(2, "stage: audit", "stage: research", "layer: domain"))
 
     assert _run(fake, "board") == 1
-    assert "#1 has more than one stage label" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert "#1 has more than one stage label" in err and "#2 has more than one stage label" in err
+    assert "#3 has more than one priority label" in err and "#3 has more than one stage" not in err
+    assert fake.shown(1) == {"Status": "Audit", "Priority": "P2"}
+    assert fake.shown(2) == {"Architectural layer": "Domain services"}
+    assert fake.shown(3) == {"Status": "Complete", "Priority": "P1"}
+
+
+def test_an_interrupted_first_run_is_completed_by_the_next(capsys):
+    fake = FakeGitHub(issues=[_issue(1, "stage: audit")])
+    fake.fail_on = "updateProjectV2Field"
+    assert _run(fake, "board") == 1
+    assert "create project" in capsys.readouterr().out
+    fake.fail_on = None
+
+    assert _run(fake, "board") == 0
+    assert fake.shown(1)["Status"] == "Audit"
+    assert not {o["name"] for o in fake.fields["Status"]["options"]} & {"Todo", "Done"}
+    assert len(fake.projects) == 1
+
+
+def test_a_renamed_repository_and_other_case_still_match_their_cards():
+    fake = FakeGitHub(issues=[_issue(1, "stage: audit")])
+    fake.repo = "Octo/New-Name"
+    _run(fake, "board")
+    fake.writes.clear()
+    assert _run(fake, "board") == 0
     assert fake.writes == []
+
+
+def test_archived_cards_and_closed_projects_are_left_alone():
+    old = {"id": "old", "title": co.DEFAULT_TITLE, "url": "old", "closed": True}
+    fake = FakeGitHub(issues=[_issue(1, "stage: audit")], projects=[old])
+    _run(fake, "board")
+    assert len(fake.projects) == 2
+    next(iter(fake.items.values()))["archived"] = True
+    fake.issues[0] = _issue(1, "stage: research")
+    fake.writes.clear()
+    assert _run(fake, "board") == 0
+    assert fake.writes == []
+
+
+def test_more_issues_than_fit_on_one_page():
+    fake = FakeGitHub(issues=[_issue(n, "stage: audit") for n in range(1, co.PAGE_SIZE + 3)])
+    assert _run(fake, "board") == 0
+    assert len(fake.items) == co.PAGE_SIZE + 2
+
+
+def test_a_field_of_another_kind_stops_the_run(capsys):
+    fake = FakeGitHub(issues=[_issue(1, "priority: P1")])
+    fake.fields["Priority"] = {"id": "f-Priority", "name": "Priority"}
+    assert _run(fake, "board") == 1
+    assert "not a single-select field" in capsys.readouterr().err
+
+
+def test_dry_run_against_a_drifted_board_writes_nothing(capsys):
+    fake = FakeGitHub(issues=[_issue(1, "stage: audit", "priority: P1")])
+    _run(fake, "labels")
+    _run(fake, "board")
+    del fake.fields["Architectural layer"]
+    fake.fields["Priority"]["options"].pop()
+    fake.labels["stage: audit"]["color"] = "000000"
+    fake.issues[0] = _issue(1, "stage: research")
+    fake.issues.append(_issue(2))
+    fake.writes.clear()
+    capsys.readouterr()
+
+    assert _run(fake, "board", "--dry-run") == 0
+    assert _run(fake, "labels", "--dry-run") == 0
+    assert fake.writes == []
+    assert capsys.readouterr().out.splitlines() == [
+        "would create field Architectural layer", "would add options to field Priority",
+        "would set #1 Status: Research", "would set #1 Priority: none", "would add #2",
+        "https://example.test/p", "would correct label stage: audit",
+    ]
 
 
 def test_a_missing_option_is_added_without_losing_values_or_own_options():
