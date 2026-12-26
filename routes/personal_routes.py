@@ -167,6 +167,7 @@ def setup_personal_routes(personal_docs_manager, rag_manager, rag_available):
                         "message": f"Successfully indexed {result['indexed_count']} chunks from {directory}",
                         "indexed_count": result["indexed_count"],
                         "failed_count": result.get("failed_count", 0),
+                        "incomplete_count": result.get("incomplete_count", 0),
                         "directory": directory
                     }
                 else:
