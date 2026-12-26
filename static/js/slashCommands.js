@@ -19,7 +19,7 @@ import themeModule from './theme.js?v=20260911organsrain1';
 import documentModule from './document.js?v=20260916docctx2';
 import workspaceModule from './workspace.js';
 import settingsModule from './settings.js?v=20260912writingstyle3';
-import cookbookModule from './cookbook.js';
+import { loadPanel } from './panels.js?v=20260909movepicklayer1';
 import { EVAL_PROMPTS } from './compare/index.js?v=20260909mobilepaneaddscroll1';
 import { PROVIDER_DEVICE_FLOWS, formatDeviceFlowError, runProviderDeviceFlow } from './providerDeviceFlow.js';
 import { getSettings } from './appConfig.js';
@@ -1363,6 +1363,8 @@ async function _cmdOpen(args, ctx) {
   };
   try {
     if (target === 'cookbook' || target === 'cook') {
+      const mod = await loadPanel('cookbook');
+      const cookbookModule = mod?.default || mod;
       if (cookbookModule && typeof cookbookModule.open === 'function') await cookbookModule.open({ tab: 'Download' });
       else clickFirst('tool-cookbook-btn', 'rail-cookbook');
       return true;
@@ -1405,13 +1407,15 @@ async function _cmdToolPanel(tool, args, ctx) {
     if (sub === 'serve') {
       const query = args.slice(1).join(' ').trim();
       try {
+        const mod = await loadPanel('cookbook');
+        const cookbookModule = mod?.default || mod;
         if (cookbookModule && typeof cookbookModule.open === 'function') {
           await cookbookModule.open({ tab: 'Serve', serveSearch: query });
           if (query) {
             try {
-              const mod = await import('./cookbookServe.js');
-              if (mod && typeof mod.openServePanelForRepo === 'function') {
-                setTimeout(() => { mod.openServePanelForRepo(query).catch(() => {}); }, 80);
+              const serveMod = await import('./cookbookServe.js');
+              if (serveMod && typeof serveMod.openServePanelForRepo === 'function') {
+                setTimeout(() => { serveMod.openServePanelForRepo(query).catch(() => {}); }, 80);
               }
             } catch (_) {}
           }
@@ -1423,11 +1427,17 @@ async function _cmdToolPanel(tool, args, ctx) {
       }
       return true;
     }
-    if (sub === 'download' || sub === 'scan') {
-      await cookbookModule?.open?.({ tab: 'Download', usecase: args.slice(1).join(' ').trim() || undefined });
-      return true;
+    try {
+      const mod = await loadPanel('cookbook');
+      const cookbookModule = mod?.default || mod;
+      if (sub === 'download' || sub === 'scan') {
+        await cookbookModule?.open?.({ tab: 'Download', usecase: args.slice(1).join(' ').trim() || undefined });
+        return true;
+      }
+      await cookbookModule?.open?.({ tab: 'Download', usecase: rest || undefined });
+    } catch (e) {
+      slashReply(`Could not open Cookbook${e?.message ? `: ${ctx.esc(e.message)}` : ''}`);
     }
-    await cookbookModule?.open?.({ tab: 'Download', usecase: rest || undefined });
     return true;
   }
   if (target === 'email') {

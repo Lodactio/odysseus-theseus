@@ -3792,8 +3792,10 @@ setInterval(() => {
   if (activeTab === 'Running') _refreshSharedCookbookState('active-poll');
 }, 5000);
 
-// Close button
-document.addEventListener('DOMContentLoaded', () => {
+// Close button (bind immediately when lazy-loaded after DOMContentLoaded)
+let _modalCloseListenersBound = false;
+function _bindModalCloseListeners() {
+  if (_modalCloseListenersBound) return;
   const closeBtn = document.getElementById('close-cookbook-modal');
   if (closeBtn) closeBtn.addEventListener('click', close);
 
@@ -3804,7 +3806,13 @@ document.addEventListener('DOMContentLoaded', () => {
       if (e.target === modal) close();
     });
   }
-});
+  if (closeBtn || modal) _modalCloseListenersBound = true;
+}
+if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', _bindModalCloseListeners, { once: true });
+} else {
+  _bindModalCloseListeners();
+}
 
 // ── Initialize sub-modules ──
 
