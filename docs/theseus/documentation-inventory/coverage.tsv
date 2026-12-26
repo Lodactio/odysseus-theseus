@@ -1,5 +1,6 @@
 path	disposition	reason
 .agents/skills/architectural-conformance/SKILL.md	inventoried_document	Has a row in documents.tsv
+.agents/skills/campaign-management/SKILL.md	inventoried_document	Has a row in documents.tsv
 .agents/skills/documentation-reconciliation/SKILL.md	inventoried_document	Has a row in documents.tsv
 .agents/skills/engineering-validation/SKILL.md	inventoried_document	Has a row in documents.tsv
 .agents/skills/external-integration-research/SKILL.md	inventoried_document	Has a row in documents.tsv
@@ -296,6 +297,7 @@ docs/theseus/research/2026-12-26-graph-backed-context-and-handoffs.md	inventorie
 docs/theseus/research/2026-12-26-self-hosted-ai-interfaces.md	inventoried_document	Has a row in documents.tsv
 docs/theseus/research/README.md	inventoried_document	Has a row in documents.tsv
 docs/theseus/rules/INDEX.md	generated_document	Inventoried document that is generated from source
+docs/theseus/rules/campaigns.md	inventoried_document	Has a row in documents.tsv
 docs/theseus/rules/durable-work.md	inventoried_document	Has a row in documents.tsv
 docs/theseus/rules/engineering-guards.md	inventoried_document	Has a row in documents.tsv
 docs/theseus/rules/rule-docs.md	inventoried_document	Has a row in documents.tsv
@@ -4171,3 +4173,5 @@ website/sft-expansion-launch-ledger-20260830.md	inventoried_document	Has a row i
 website/sft-style-contract.md	inventoried_document	Has a row in documents.tsv
 website/theme.webm	excluded_binary	Binary asset, media, font, or archive
 docs/theseus/validation/2026-12-26-integration-of-approved-fixes.md	inventoried_document	Has a row in documents.tsv
+docs/theseus/rules/acceptance.md	inventoried_document	Has a row in documents.tsv
+docs/theseus/validation/2026-12-26-dev-thin-campaign-case-study.md	inventoried_document	Has a row in documents.tsv

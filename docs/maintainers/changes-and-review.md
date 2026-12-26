@@ -1,4 +1,4 @@
-> **Inherited upstream governance.** See the notice on the [maintainer handbook](README.md) and the Theseus workflow in [CONTRIBUTING.md](../../CONTRIBUTING.md).
+> **Inherited upstream governance.** See the notice on the [maintainer handbook](README.md) and the Theseus workflow in [CONTRIBUTING.md](../../CONTRIBUTING.md). Who may merge Theseus work, and into which branch, is in [authority, campaigns and promotion](../theseus/rules/campaigns.md), which wins over the self-merge rules below.
 
 # Changes and review
 
