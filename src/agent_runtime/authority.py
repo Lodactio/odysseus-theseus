@@ -614,12 +614,7 @@ def _request_text(messages):
         if (message.get("role") != "user" or metadata.get("trusted") is False
                 or metadata.get("tool_gate_untrusted")):
             continue
-        content = message.get("content", "")
-        if isinstance(content, str):
-            return content
-        if isinstance(content, list):
-            return "\n".join(p.get("text", "") for p in content
-                             if isinstance(p, dict) and p.get("type") == "text")
+        return message_request_text(message)
     return ""
 
 

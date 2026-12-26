@@ -50,12 +50,16 @@ def request_text(message: Any) -> str:
     """Return what the user asked in a stored message.
 
     Prefers the typed text recorded on turns with attachments, so an attached
-    file's contents are not read as the user's request. Older turns have no
-    such record and fall back to the text of the message.
+    file's contents are not read as the user's request. A turn with attachments
+    and no such record, stored before it existed or edited since, has no text
+    that is known to be typed, so it returns "". Other turns return the text of
+    the message.
     """
     metadata = _field(message, "metadata")
     if isinstance(metadata, dict):
         typed = metadata.get(REQUEST_TEXT_KEY)
         if isinstance(typed, str):
             return content_text(typed)
+        if metadata.get("attachments"):
+            return ""
     return content_text(_field(message, "content"))
