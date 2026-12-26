@@ -132,7 +132,7 @@ import bcrypt as _bcrypt
 
 from src.app_helpers import abs_join, serve_html_with_nonce
 from src.generated_images import GENERATED_IMAGE_HEADERS, resolve_generated_image_path
-from src.owner_identity import auth_disabled
+from src.owner_identity import auth_disabled, localhost_bypass_enabled
 from starlette.responses import RedirectResponse
 
 # ========= LOGGING =========
@@ -397,7 +397,7 @@ from routes.auth_routes import setup_auth_routes, SESSION_COOKIE
 auth_manager = get_auth_manager()
 app.state.auth_manager = auth_manager
 AUTH_ENABLED = not auth_disabled()
-LOCALHOST_BYPASS = os.getenv("LOCALHOST_BYPASS", "false").lower() == "true"
+LOCALHOST_BYPASS = localhost_bypass_enabled()
 if LOCALHOST_BYPASS:
     logger.warning("LOCALHOST_BYPASS is enabled, loopback requests bypass authentication. Do not expose this instance to a network.")
 

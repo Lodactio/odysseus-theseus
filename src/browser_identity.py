@@ -145,6 +145,10 @@ async def run_client(argv, *, env, cwd):
     Internal immediate EOF/reset retries cannot be eliminated by an outer
     deadline. Consequently no effect is authorized by this client wrapper.
     """
+    try:
+        block_port = port_guard.spawn_hook("The browser")
+    except port_guard.PortUnprotected as exc:
+        raise ResourceIdentityError(str(exc)) from exc
     process = None
     # Files avoid detached daemon pipe inheritance keeping communicate alive.
     with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
@@ -153,7 +157,7 @@ async def run_client(argv, *, env, cwd):
             spawn = asyncio.create_task(asyncio.create_subprocess_exec(*argv, stdout=out, stderr=err,
                 stdin=asyncio.subprocess.DEVNULL, env=env, cwd=cwd, start_new_session=True,
                 # The browser this starts inherits the block on Theseus' own port.
-                preexec_fn=port_guard.child_hook(port_guard.app_ports()) if port_guard.available() else None))
+                preexec_fn=block_port))
             process = await asyncio.shield(spawn)
             await asyncio.wait_for(process.wait(), CLIENT_DEADLINE_S)
             if process.returncode != 0:

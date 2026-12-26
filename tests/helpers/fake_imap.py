@@ -29,11 +29,10 @@ class _Client(imaplib.IMAP4):
         self._test_sock = sock
         super().__init__("fake-imap", 143)
 
-    def open(self, host="", port=143, timeout=None):
-        self.host = host
-        self.port = port
-        self.sock = self._test_sock
-        self.file = self.sock.makefile("rb")
+    # Only the socket is swapped. ``open`` stays imaplib's own: the reader it
+    # sets up is named differently from Python 3.14 on.
+    def _create_socket(self, timeout):
+        return self._test_sock
 
 
 def _serve(sock: socket.socket, on_search, capabilities, commands: list) -> None:
