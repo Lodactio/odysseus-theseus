@@ -45,6 +45,8 @@ services:
       # The port uvicorn listens on inside the container (not the host port in
       # the map above). internal_api_base() reads it for loopback agent tools.
       - APP_PORT=7000
+      # The host port in the map above, for the sign-in link while login is off.
+      - APP_HOST_PORT=${APP_PORT:-7011}
       - LLM_HOST=${LLM_HOST:-localhost}
       - LLM_HOSTS=${LLM_HOSTS:-}
       - OPENAI_API_KEY=${OPENAI_API_KEY:-}

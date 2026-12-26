@@ -1394,9 +1394,8 @@ async def _startup_event():
             ) from e
 
     if login_is_off():
-        from src.constants import internal_api_base
         local_operator.ensure_key()
-        print(local_operator.startup_hint(internal_api_base()), file=sys.stderr, flush=True)
+        print(local_operator.startup_hint(), file=sys.stderr, flush=True)
 
     from src import worker_supervisor
     worker_supervisor.compute.open()

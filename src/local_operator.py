@@ -54,6 +54,9 @@ KEY_FILE = "local_access_key"
 SIGN_IN_PAGE = "/local-sign-in"
 SIGN_IN_API = "/api/auth/local"
 
+NOT_SIGNED_IN = ("In Theseus login is off, so it only answers a browser that a person signed in with a link. "
+                 "Programs need login turned on.")
+
 _KEY_BYTES = 32
 # The link stays in the browser's history, so it must be worthless soon.
 _LINK_SECONDS = 10 * 60
@@ -182,7 +185,7 @@ def _refusal(scope):
         # goes to the sign-in page and then continues there.
         if HTTPConnection(scope).headers.get("sec-fetch-mode") != "navigate" or scope["method"] != "GET":
             token = HTTPConnection(scope).headers.get("authorization", "").startswith(_BEARER + API_TOKEN_PREFIX)
-            detail = LoginNeededForTokens.MESSAGE if token else "Open a sign-in link of Theseus first."
+            detail = LoginNeededForTokens.MESSAGE if token else NOT_SIGNED_IN
             return JSONResponse({"error": "Not signed in", "detail": detail}, status_code=401)
     query = scope.get("query_string", b"").decode("latin-1")
     target = quote(path + (f"?{query}" if query else ""), safe="")
@@ -194,26 +197,43 @@ def sign_in_link(base_url: str) -> str:
     return f"{base_url.rstrip('/')}{SIGN_IN_PAGE}#code={_signed(_LINK_PURPOSE, _LINK_SECONDS)}"
 
 
-def startup_hint(base_url: str) -> str:
+def _link_command() -> str:
+    command = "python -m src.local_operator"
+    return f"docker compose exec odysseus {command}" if os.environ.get("APP_HOST_PORT") else command
+
+
+def person_base_url() -> str:
+    """Where the person's browser finds Theseus, as far as Theseus can tell.
+
+    A container only knows its own port. The compose files name the host's port
+    in ``APP_HOST_PORT``.
+    """
+    from src.constants import internal_api_base
+
+    host_port = os.environ.get("APP_HOST_PORT")
+    return f"http://localhost:{host_port}" if host_port else internal_api_base()
+
+
+def startup_hint() -> str:
     """How the person signs in. The link only goes to a terminal, never to a log file."""
     if sys.stderr is not None and sys.stderr.isatty():
-        return (f"Login is off. This link signs one browser in, within {_LINK_SECONDS // 60} minutes:\n  {sign_in_link(base_url)}\n"
-                "For another one, run: python -m src.local_operator")
-    return "Login is off. For the link that signs a browser in, run: python -m src.local_operator"
+        return (f"Login is off. This link signs one browser in, within {_LINK_SECONDS // 60} minutes:\n  {sign_in_link(person_base_url())}\n"
+                f"For another one, run: {_link_command()}")
+    return f"Login is off. For the link that signs a browser in, run: {_link_command()}"
 
 
 def main(argv: list[str] | None = None) -> int:
     from dotenv import load_dotenv
 
     load_dotenv(encoding="utf-8-sig")
-    from src.constants import internal_api_base
     from src.owner_identity import login_is_off
 
     parser = argparse.ArgumentParser(
         prog="python -m src.local_operator",
         description="Show a link that signs one browser in while login is off.")
-    parser.add_argument("--url", default=internal_api_base(), help="the address you open Theseus at")
-    url = parser.parse_args(argv).url
+    parser.add_argument("--url", help="the address you open Theseus at")
+    given = parser.parse_args(argv).url
+    url = given or person_base_url()
     if not login_is_off():
         print(url)
         print("Login is on: sign in with your account.", file=sys.stderr)
@@ -223,6 +243,8 @@ def main(argv: list[str] | None = None) -> int:
     except FileNotFoundError:
         print(f"{_key_path()} does not exist yet. Start Theseus first.", file=sys.stderr)
         return 1
+    if not given:
+        print("If you open Theseus at another address, add it: --url http://ADDRESS:PORT", file=sys.stderr)
     return 0
 
 

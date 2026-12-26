@@ -21,8 +21,10 @@
 <body>
 <main>
   <h1>Sign in this browser</h1>
-  <p>Login is off, so there is no password. Theseus only needs to know once that this browser is yours. In the folder where Theseus is installed, or in its container, run this command. Or use Open Odysseus in the tray menu, if you have the app with a tray icon.</p>
+  <p>Login is off, so there is no password. Theseus only needs to know once that this browser is yours. Run this command in the folder where Theseus is installed. Or use Open Odysseus in the tray menu, if you have the app with a tray icon.</p>
   <code>python -m src.local_operator</code>
+  <p>With Docker Compose, run this one instead.</p>
+  <code>docker compose exec odysseus python -m src.local_operator</code>
   <form id="form">
     <label for="link">Open the link it shows, or paste the link here</label>
     <input id="link" type="password" autocomplete="off" required autofocus>

@@ -558,11 +558,11 @@ With `AUTH_ENABLED=false` there is no password, but each browser has to show onc
 ```bash
 python -m src.local_operator                                    # in the Theseus folder, with its virtual environment
 python -m src.local_operator --url https://theseus.example.com  # when you open Theseus at another address
-docker compose exec odysseus python -m src.local_operator --url http://localhost:7011  # in Docker
+docker compose exec odysseus python -m src.local_operator       # with Docker Compose
 ```
 
 - A link works once and for 10 minutes, or until Theseus restarts. For another browser or device, ask for another one.
-- `--url` is the address at which you open Theseus. You can also paste a link into the page that Theseus shows.
+- `--url` is the address at which you open Theseus. Without it the link has the port that Theseus listens on, or the host port (`APP_PORT`) with Docker Compose. A container that you started with `docker run` does not know its host port, so add `--url` there. You can also paste a link into the page that Theseus shows.
 - The link stands for you, not for a program. Do not give one to an agent or a script.
 - Any program that runs as your user outside the agent's sandbox, such as a local MCP server, can read that file and make a link. Turn login on if you don't trust one.
 - API tokens, pairing a phone and the Codex and Claude integrations need login on. A token belongs to an account, and without a login its permissions were never checked.

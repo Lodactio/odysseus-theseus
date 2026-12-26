@@ -2,14 +2,17 @@
 import json
 import os
 import stat
+from pathlib import Path
 
 import pytest
+import yaml
 from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 
 from core.middleware import INTERNAL_TOOL_HEADER, INTERNAL_TOOL_TOKEN
 from src import local_operator
 
+ROOT = Path(__file__).resolve().parents[1]
 FORWARDED = {"X-Forwarded-For": "203.0.113.7", "X-Real-IP": "203.0.113.7", "Forwarded": "for=203.0.113.7"}
 SPOOFED = {"X-Forwarded-For": "127.0.0.1", "X-Real-IP": "127.0.0.1", "Host": "localhost"}
 
@@ -171,16 +174,34 @@ def test_an_agent_cannot_read_the_key(key, tmp_path, monkeypatch):
     assert _is_sensitive_path(str(tmp_path / "data.before-restore-1" / local_operator.KEY_FILE))
 
 
+@pytest.mark.parametrize("compose", sorted(p.name for p in ROOT.glob("docker-compose*.yml")))
+def test_the_link_from_a_container_has_the_port_of_the_host(key, monkeypatch, capsys, compose):
+    environment = yaml.safe_load((ROOT / compose).read_text(encoding="utf-8"))["services"]["odysseus"]["environment"]
+    given = dict(item.split("=", 1) for item in environment)
+    monkeypatch.setattr("dotenv.load_dotenv", lambda **_: None)
+    monkeypatch.setenv("APP_PORT", given["APP_PORT"])
+    monkeypatch.setenv("APP_HOST_PORT", given["APP_HOST_PORT"].replace("${APP_PORT:-7011}", "8123"))
+    assert local_operator.main([]) == 0
+    assert capsys.readouterr().out.startswith("http://localhost:8123/local-sign-in#code=")
+    assert "docker compose exec odysseus python -m src.local_operator" in local_operator.startup_hint()
+    assert local_operator.main(["--url", "https://theseus.example.com"]) == 0
+    assert capsys.readouterr().out.startswith("https://theseus.example.com/local-sign-in#code=")
+
+
+def test_a_program_is_told_that_login_is_off(client):
+    assert client.get("/api/auth/status").json()["detail"] == local_operator.NOT_SIGNED_IN
+
+
 def test_no_way_in_goes_to_a_log(key, monkeypatch):
     class Stream:
         def __init__(self, terminal):
             self.isatty = lambda: terminal
 
     monkeypatch.setattr(local_operator.sys, "stderr", Stream(False))
-    hint = local_operator.startup_hint("http://127.0.0.1:7011")
+    hint = local_operator.startup_hint()
     assert key not in hint and "#code=" not in hint
     monkeypatch.setattr(local_operator.sys, "stderr", Stream(True))
-    hint = local_operator.startup_hint("http://127.0.0.1:7011")
+    hint = local_operator.startup_hint()
     assert "http://127.0.0.1:7011/local-sign-in#code=" in hint and key not in hint
 
 
