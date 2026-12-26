@@ -861,6 +861,7 @@ scripts/odysseus-skills	excluded_source	CLI entry point, not a prose guide
 scripts/odysseus-smoke	excluded_source	CLI entry point, not a prose guide
 scripts/odysseus-tasks	excluded_source	CLI entry point, not a prose guide
 scripts/odysseus-theme	excluded_source	CLI entry point, not a prose guide
+scripts/odysseus-tool-permissions	excluded_source	CLI entry point, not a prose guide
 scripts/odysseus-webhook	excluded_source	CLI entry point, not a prose guide
 scripts/odysseus_conversation_qa.py	excluded_source	Product, test, frontend, or tooling source
 scripts/odysseus_domain_audit.py	excluded_source	Product, test, frontend, or tooling source

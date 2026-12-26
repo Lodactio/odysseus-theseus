@@ -128,7 +128,7 @@ def test_get_tokens_returns_none_for_non_dict_oauth_tokens():
 def test_update_recovers_from_non_dict_oauth_tokens():
     # _update() must not raise TypeError trying to item-assign into a list.
     srv, storage = _fake_storage('["stale", "data"]')
-    storage._update("tokens", {"access_token": "new"})
+    storage._update({"tokens": {"access_token": "new"}})
     assert json.loads(srv.oauth_tokens) == {"tokens": {"access_token": "new"}}
 
 

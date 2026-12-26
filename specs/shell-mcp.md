@@ -22,6 +22,7 @@ This spec covers shell and MCP behavior in:
 - built-in servers in `mcp_servers/*.py`;
 - Settings/Admin UI in `static/js/settings.js` and `static/js/admin.js`;
 - CLI helper `scripts/odysseus-mcp`;
+- `scripts/odysseus-tool-permissions`, which signs in to the running app to decide about tools of external servers;
 - Docker/native dependency context in `Dockerfile` and `docker-compose.yml`.
 
 Cookbook model-serving shell flows are covered in `cookbook-hwfit.md`; this spec owns the shared shell and MCP surfaces they reuse.

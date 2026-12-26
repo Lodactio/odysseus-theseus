@@ -70,7 +70,8 @@ def test_mcp_listing_requires_real_admin_before_data_access(
         manager = SimpleNamespace(
             get_server_status=Mock(return_value={"status": "connected", "tool_count": 1}),
             get_all_tools=Mock(return_value=[{
-                "server_id": "private-server", "name": "private-tool", "description": "private-config-marker",
+                "server_id": "private-server", "name": "private-tool", "qualified_name": "mcp__private-server__private-tool",
+                "description": "private-config-marker",
             }]),
         )
         # setup_mcp_routes otherwise appends to a shared process-global router.

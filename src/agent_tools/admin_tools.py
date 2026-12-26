@@ -308,20 +308,23 @@ async def do_manage_mcp(content: str, owner: Optional[str] = None) -> Dict:
     elif action == "delete":
         sid = args.get("server_id", "")
         from core.database import SessionLocal, McpServer
+        from src.tool_permissions import forget_server
         db = SessionLocal()
         try:
             srv = db.query(McpServer).filter(McpServer.id == sid).first()
             if not srv:
                 return {"error": f"Server {sid} not found", "exit_code": 1}
             name = srv.name
+            db.delete(srv)
+            forget_server(db, sid)
+            db.commit()
+            # Afterwards, so that nothing can connect it again in between.
             mcp = get_mcp_manager()
             if mcp:
                 try:
                     await mcp.disconnect_server(sid)
                 except Exception:
                     pass
-            db.delete(srv)
-            db.commit()
             return {"response": f"Deleted MCP server '{name}'", "exit_code": 0}
         finally:
             db.close()
@@ -375,7 +378,10 @@ async def do_manage_mcp(content: str, owner: Optional[str] = None) -> Dict:
         mcp = get_mcp_manager()
         if not mcp:
             return {"response": "No MCP manager", "tools": [], "exit_code": 0}
-        tools = mcp.get_all_tools()
+        from src.tool_permissions import denied_tools
+        denied = denied_tools(owner or "", mcp)
+        # What a server says about a denied tool does not reach the model.
+        tools = [t for t in mcp.get_all_tools() if t["name"] not in denied.get(t["server_id"], ())]
         items = [{"name": t["name"], "server": t["server_name"],
                   "description": t.get("description", "")[:_MCP_TOOL_DESCRIPTION_PREVIEW_CHARS]} for t in tools]
         return {"response": f"{len(items)} MCP tools available", "tools": items, "exit_code": 0}

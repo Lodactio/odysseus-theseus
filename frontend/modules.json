@@ -724,6 +724,22 @@
       "deployment": "js/features/heldActions/index.js"
     },
     {
+      "source": "features/toolPermissions/domain/toolPermissions.js",
+      "deployment": "js/features/toolPermissions/domain/toolPermissions.js"
+    },
+    {
+      "source": "features/toolPermissions/infrastructure/toolPermissionsApi.js",
+      "deployment": "js/features/toolPermissions/infrastructure/toolPermissionsApi.js"
+    },
+    {
+      "source": "features/toolPermissions/ui/toolCard.js",
+      "deployment": "js/features/toolPermissions/ui/toolCard.js"
+    },
+    {
+      "source": "features/toolPermissions/index.js",
+      "deployment": "js/features/toolPermissions/index.js"
+    },
+    {
       "source": "features/heldMail/index.js",
       "deployment": "js/features/heldMail/index.js"
     },

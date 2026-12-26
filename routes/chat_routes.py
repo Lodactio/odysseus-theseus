@@ -105,7 +105,7 @@ from src.model_profiles import (
     tool_schema_profile,
 )
 from src.tool_execution import AgentExecutionBridge, bind_execution_bridge
-from src.agent_runtime.authority import is_internal_tool_request, request_authority_for_http
+from src.agent_runtime.authority import bind_request_authority, is_internal_tool_request, request_authority_for_http
 from src.agent_runtime.budgets import (
     MAX_CONFIGURABLE_AGENT_ROUNDS,
     MAX_NATIVE_OUTPUT_TOKENS,
@@ -879,9 +879,10 @@ async def _stream_agent_with_execution_bridge(bridge, *args, **kwargs):
     # Workspace savepoints (off by default): git snapshots at turn start/end on
     # a private ref, so the turn's change set can be listed and undone.
     from src.agent_runtime.savepoints import begin_agent_turn, end_agent_turn
+    from src.tool_permissions import CHATS, used_in
     savepoint = await begin_agent_turn(kwargs, bridged=bridge is not None)
     try:
-        with bind_turn_contract(kwargs.get("turn_contract")):
+        with bind_turn_contract(kwargs.get("turn_contract")), used_in(CHATS):
             if bridge is None:
                 async for chunk in stream_agent_loop(*args, **kwargs):
                     yield chunk
@@ -3880,7 +3881,7 @@ def setup_chat_routes(
                 # _strip_workspace_tools_for_sft inside the agent runtime.
                 disabled_tools.update(_SFT_DISABLED_WORKSPACE_TOOLS)
             if _contract_mgr and not plan_mode and not tool_policy.disable_mcp and not _owner_blocked:
-                _contract_schemas.extend(_contract_mgr.get_all_openai_schemas(_load_mcp_disabled_map()))
+                _contract_schemas.extend(_contract_mgr.get_all_openai_schemas(_load_mcp_disabled_map(_user)))
             if _explicitly_denies_tool_use(request_words):
                 disabled_tools.update(
                     schema["function"]["name"] for schema in _contract_schemas
@@ -3973,21 +3974,23 @@ def setup_chat_routes(
             if _corrected_browser_target:
                 _selected_tools = {'private_browser', 'web_fetch', 'web_search'}
                 _required_tools = {'private_browser'}
-            _turn_contract = resolve_turn_contract(
-                capabilities=_turn_capabilities, schemas=_contract_schemas,
-                policy=_contract_policy, required_tools=_required_tools,
-                required_capabilities=_active_turn_capabilities,
-                selected_tools=_selected_tools,
-                always_available_tools=(
-                    (FAMILY_TOOLS["documents"] if active_doc else frozenset())
-                    # A chat started from a note may always edit that note,
-                    # whatever else the request is about (the tool itself
-                    # keeps it to that note; core.note_agent_scope).
-                    | ({"manage_notes"} if note_edit_scope is not None else frozenset())
-                ),
-                warm_tools=_warm_tools,
-                message=request_words, history=getattr(sess, "history", []) or [],
-            )
+            # The contract offers the external tools that this request admits.
+            with bind_request_authority(_request_authority):
+                _turn_contract = resolve_turn_contract(
+                    capabilities=_turn_capabilities, schemas=_contract_schemas,
+                    policy=_contract_policy, required_tools=_required_tools,
+                    required_capabilities=_active_turn_capabilities,
+                    selected_tools=_selected_tools,
+                    always_available_tools=(
+                        (FAMILY_TOOLS["documents"] if active_doc else frozenset())
+                        # A chat started from a note may always edit that note,
+                        # whatever else the request is about (the tool itself
+                        # keeps it to that note; core.note_agent_scope).
+                        | ({"manage_notes"} if note_edit_scope is not None else frozenset())
+                    ),
+                    warm_tools=_warm_tools,
+                    message=request_words, history=getattr(sess, "history", []) or [],
+                )
             _request_authority = _request_authority.restrict(_contract_policy)
             # Resolution already applies user, owner, and global policy. An
             # admitted tool must not later be rejected by the stale
@@ -4921,6 +4924,12 @@ def setup_chat_routes(
                             _forced_tools = set(_explicit_selected_tools)
                     if _turn_contract is not None:
                         _forced_tools = set(_turn_contract.offered)
+
+                    if exact_tool_approval is None:
+                        # Shown to the person. The model is not told.
+                        from src.tool_permissions import named_but_undecided
+                        for _waiting in await asyncio.to_thread(named_but_undecided, _user or "", request_words):
+                            yield f"data: {json.dumps({'type': 'tools_undecided', **_waiting})}\n\n"
 
                     async for chunk in _stream_agent_with_execution_bridge(
                         _external_execution_bridge(client_runtime_context),

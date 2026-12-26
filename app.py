@@ -1012,6 +1012,8 @@ from routes.task.task_routes import setup_task_routes
 app.include_router(setup_task_routes(task_scheduler))
 from routes.held_action_routes import setup_held_action_routes
 app.include_router(setup_held_action_routes())
+from routes.tool_permission_routes import setup_tool_permission_routes
+app.include_router(setup_tool_permission_routes())
 
 from routes.assistant_routes import setup_assistant_routes
 app.include_router(setup_assistant_routes(task_scheduler))

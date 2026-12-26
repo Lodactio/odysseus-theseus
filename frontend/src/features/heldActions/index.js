@@ -37,10 +37,11 @@ function describeArguments(args) {
  * @param {(utc: string) => string} opts.formatTime
  * @param {(question: string, options: object) => Promise<boolean>} opts.confirm
  * @param {(message: string) => void} opts.notify
+ * @param {(serverId: string) => void} [opts.openServer] shows where to decide about its tools
  * @param {() => void} opts.reload shows the list as the server has it now
  */
 export function createHeldActionCards(items, opts) {
-  const { apiBase = '', api = createApi(apiBase), formatTime, confirm } = opts;
+  const { apiBase = '', api = createApi(apiBase), formatTime, confirm, openServer } = opts;
 
   return items.map((item) => {
     const tool = item.tool.split('__').slice(2).join('__');
@@ -69,13 +70,15 @@ export function createHeldActionCards(items, opts) {
     return createHeldItemCard({
       id: item.id,
       title,
-      badge: BADGES[item.status] || item.status,
+      badge: item.denied && item.status === 'held' ? 'TOOL NOT ALLOWED' : BADGES[item.status] || item.status,
       line: `${tool} on ${server} · Written ${formatTime(item.created_at)}`,
-      fields: [['Tool', tool], ['Server', server], ['Problem', item.error], ...short],
+      fields: [['Tool', tool], ['Server', server], ['Problem', item.error], ['Not sent', item.denied], ...short],
       body: long.flatMap(([names, text]) => [element('div', 'held-body-name', names), element('div', 'held-body', text)]),
       actions: item.status === 'running' ? [] : [
         { label: mayHaveRun ? 'Remove' : 'Discard', kind: 'secondary', onClick: onDiscard },
-        { label: mayHaveRun ? 'Run again' : 'Approve and run', kind: 'primary', onClick: onApprove },
+        ...(item.denied
+          ? openServer ? [{ label: 'Decide about this tool', kind: 'primary', onClick: () => openServer(item.tool.split('__')[1]) }] : []
+          : [{ label: mayHaveRun ? 'Run again' : 'Approve and run', kind: 'primary', onClick: onApprove }]),
       ],
       ...state.cardState(item.id),
     });
