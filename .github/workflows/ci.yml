@@ -526,7 +526,7 @@ jobs:
     # python-tests runs 3.11, but the image ships a newer Python whose imaplib
     # buffers replies differently (issue #78) and whose TLS defaults are
     # stricter (issue #148). Run the tests that talk to the fake IMAP server,
-    # and the mail TLS tests, on the version the Dockerfile names.
+    # and the TLS tests, on the version the Dockerfile names.
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -553,10 +553,10 @@ jobs:
           prune-cache: false
       - run: uv pip install --system -r requirements-dev.txt
       - run: mkdir -p data
-      - name: pytest (fake IMAP server and mail TLS tests)
+      - name: pytest (fake IMAP server and TLS tests)
         run: |
           mapfile -t mail_tests < <(grep -l fake_imap_server tests/test_*.py)
-          scripts/test-isolated python -m pytest -q -rs -n 2 "${mail_tests[@]}" tests/test_email_tls_verification.py
+          scripts/test-isolated python -m pytest -q -rs -n 2 "${mail_tests[@]}" tests/test_email_tls_verification.py tests/test_tls_policy.py
 
   benchmark-gfm-security:
     name: Benchmark GFM rendering security

@@ -40,6 +40,7 @@ from typing import Iterable
 from imapclient import IMAPClient
 from imapclient.exceptions import IMAPClientError
 
+from src import tls_policy
 from src.url_safety import connect_outbound_tcp
 
 IMAPS_PORT = 993
@@ -117,6 +118,7 @@ class PolicySMTP(_DeliveryOutcomeMixin, smtplib.SMTP):
         super().__init__(host, port, **kwargs)
 
     def _get_socket(self, host, port, timeout):
+        self._tls_port = port
         if timeout is not None and not timeout:
             raise ValueError("Non-blocking socket (timeout=0) is not supported")
         return connect_outbound_tcp(
@@ -126,7 +128,7 @@ class PolicySMTP(_DeliveryOutcomeMixin, smtplib.SMTP):
 
     def starttls(self, *, context=None):
         if context is None:
-            context = default_ssl_context()
+            context = default_ssl_context(self._host, self._tls_port)
         return super().starttls(context=context)
 
 
@@ -136,7 +138,7 @@ class PolicySMTP_SSL(_DeliveryOutcomeMixin, smtplib.SMTP_SSL):
     def __init__(self, host="", port=0, *, block_private: bool, **kwargs):
         self._block_private = block_private
         if kwargs.get("context") is None:
-            kwargs["context"] = default_ssl_context()
+            kwargs["context"] = default_ssl_context(host, port or smtplib.SMTP_SSL_PORT)
         super().__init__(host, port, **kwargs)
 
     def _get_socket(self, host, port, timeout):
@@ -148,16 +150,9 @@ def socket_timeout(timeout):
     return socket._GLOBAL_DEFAULT_TIMEOUT if timeout is None else timeout
 
 
-def default_ssl_context() -> ssl.SSLContext:
-    """Return a verifying TLS context (CA chain and hostname checks enabled).
-
-    Python 3.13 added ``VERIFY_X509_STRICT``, which refuses certificates that
-    omit extensions RFC 5280 asks for. Home mail servers with a hand-made
-    private CA often do, so that one flag is cleared; signatures, expiry, the
-    trust anchor and the host name are still checked."""
-    context = ssl.create_default_context()
-    context.verify_flags &= ~ssl.VERIFY_X509_STRICT
-    return context
+def default_ssl_context(host: str, port: int) -> ssl.SSLContext:
+    """The verifying TLS context for one mail server (src/tls_policy.py)."""
+    return tls_policy.context_for(host, port)
 
 
 def security_mode(port, *, starttls: bool, implicit_tls: bool | None = None) -> str:
@@ -259,7 +254,7 @@ class PolicyIMAP4(_BufferedReplies, imaplib.IMAP4):
 
     def starttls(self, ssl_context=None):
         if ssl_context is None:
-            ssl_context = default_ssl_context()
+            ssl_context = default_ssl_context(self.host, self.port)
         return super().starttls(ssl_context=ssl_context)
 
 
@@ -269,7 +264,7 @@ class PolicyIMAP4_SSL(_BufferedReplies, imaplib.IMAP4_SSL):
     def __init__(self, host, port, *, block_private: bool, timeout=None, ssl_context=None):
         self._block_private = block_private
         if ssl_context is None:
-            ssl_context = default_ssl_context()
+            ssl_context = default_ssl_context(host, port)
         super().__init__(host, port, ssl_context=ssl_context, timeout=timeout)
 
     def _create_socket(self, timeout):
@@ -299,7 +294,7 @@ def open_imap4(
     :func:`security_mode`). A rejected STARTTLS closes the plain socket
     before the error propagates (#3174)."""
     if security == SECURITY_STARTTLS:
-        context = ssl_context if ssl_context is not None else default_ssl_context()
+        context = ssl_context if ssl_context is not None else default_ssl_context(host, port)
         conn = PolicyIMAP4(host, port, timeout=timeout, block_private=block_private)
         try:
             conn.starttls(ssl_context=context)
@@ -307,7 +302,7 @@ def open_imap4(
             _close_quietly(conn)
             raise
     elif security == SECURITY_SSL:
-        context = ssl_context if ssl_context is not None else default_ssl_context()
+        context = ssl_context if ssl_context is not None else default_ssl_context(host, port)
         conn = PolicyIMAP4_SSL(
             host, port, timeout=timeout, block_private=block_private, ssl_context=context,
         )

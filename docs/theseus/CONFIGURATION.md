@@ -25,6 +25,7 @@ Every setting below is stored in `data/settings.json`, defaults to the value sho
 - [Long pastes in chat](#long-pastes-in-chat)
 - [Document conversion](#document-conversion)
 - [Calendar](#calendar)
+- [Older private certificates](#older-private-certificates)
 - [Runtime behaviour](#runtime-behaviour)
 
 ## Model limits: output, reasoning and context
@@ -375,6 +376,12 @@ Location: **Settings > Integrations > Calendar sync and quick add** (admins only
 Event reminders map to iCalendar alarms both ways. A CalDAV pull or ICS import reads one `VALARM` of the event into its reminder: the alarm Odysseus wrote (marked `X-ODYSSEUS-REMINDER`) if there is one, otherwise the earliest display or sound alarm set relative to the start. Alarms at a fixed time, alarms relative to the end and email alarms are kept but not shown. Changing or clearing the reminder in Odysseus updates, adds or removes only that one alarm when the event is written back to the server or exported; every other alarm stays. If you clear a reminder on an event that has several alarms, the next one becomes the reminder after the next pull. A reminder changed on the server while the same event has an unpushed edit here follows the usual conflict rule: the server copy wins.
 
 Calendar reminders are delivered by the shared reminder service (`src/reminders/` and `src/calendar_reminders.py`) directly from each event's `reminder_minutes` column, with no note created. Recurring events are expanded over the scan window so each occurrence reminds and only the next upcoming one is pending; floating and all-day events are read in the owner's time zone (their assistant's time zone, falling back to the server's zone). On startup, `_migrate_calendar_reminder_notes()` moves app-generated calendar reminder notes onto their event and deletes them; hand-edited notes (extra text, version history, or shares) are kept as ordinary notes with their own due date.
+
+## Older private certificates
+
+| Setting | Default | Where | What it does |
+|---|---|---|---|
+| `tls_legacy_certificate_servers` | `[]` | Settings > Integrations > Older private certificates (admins) | `host:port` of servers whose certificate may lack the fields the strict checks require. Every other server you configure is checked strictly. See [Strict checks and older certificates](../tls-trust.md#strict-checks-and-older-certificates). The agent cannot change it. |
 
 ## Runtime behaviour
 

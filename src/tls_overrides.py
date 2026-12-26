@@ -70,6 +70,8 @@ def _build_ssl_context() -> Optional[ssl.SSLContext]:
             _extra_bundle_path, e,
         )
         return None
+    # How src/tls_policy.py builds the same trust for another server.
+    ctx.theseus_rebuild = _build_ssl_context
     logger.info(
         "Loaded extra CA bundle %r on top of the default trust store.",
         _extra_bundle_path,

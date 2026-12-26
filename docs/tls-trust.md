@@ -78,7 +78,13 @@ CPython's [intermediate-key verifier block](https://github.com/python/cpython/pu
 
 To trust a private or self-signed CA (an internal model or embedding endpoint, a CardDAV/CalDAV server, a self-signed Dovecot or Postfix), set `SSL_CERT_FILE` to a PEM bundle in the Odysseus process environment and restart. The pinned model, embedding and CardDAV clients and IMAP/SMTP (including STARTTLS) also accept `SSL_CERT_DIR`, a hashed directory; CalDAV reads only `SSL_CERT_FILE` or `REQUESTS_CA_BUNDLE`. Certificate and hostname checks stay on either way.
 
-Mail (IMAP and SMTP) accepts a private CA that omits certificate extensions such as key usage or the authority key identifier, which Python 3.13 and later refuse by default. The model, embedding and CardDAV clients still refuse them; reissue the certificate with those extensions if one of them reports `CERTIFICATE_VERIFY_FAILED`.
+### Strict checks and older certificates
+
+Every server you configure is checked strictly (`VERIFY_X509_STRICT`, the Python 3.13 default, also on 3.11): mail, CalDAV, CardDAV, model and embedding endpoints, Miniflux, API integrations and webhooks. A hand-made private CA often lacks fields the strict checks ask for, such as key usage or the authority key identifier, and is then refused. A CA made with a plain `openssl req -x509` is one.
+
+Reissue the certificate if you can. If you cannot, an administrator can list that one server in Settings > Integrations > Older private certificates (`tls_legacy_certificate_servers`), as `host:port` with the host spelled as in the server settings. Mail needs an entry per port, for example `mail.home.lan:993` and `mail.home.lan:465`. The listed server skips only the strict field checks. The certificate signature, the trusted CA, expiry and the host name are still checked, so `SSL_CERT_FILE` is still needed for a private CA. There is no wildcard, and the agent cannot change the list. A change applies to new connections.
+
+CalDAV and CardDAV servers that worked with an older certificate before this policy need an entry too. Public web pages fetched by search and research are not covered by the list.
 
 `SSL_CERT_FILE` replaces the default bundle instead of adding to it, for certifi and for OpenSSL's default store alike. Build it from the public roots plus your CA, for example `cat "$(python -m certifi)" private-ca.pem > combined.pem`, otherwise public endpoints stop verifying. Check the result with `python scripts/check_ca_trust.py --overrides`.
 

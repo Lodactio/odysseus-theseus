@@ -41,6 +41,16 @@ def _make_cert_bundle(tmp_path: Path, cn: str, san_dns: list[str], *, self_signe
         .not_valid_before(now - datetime.timedelta(days=1))
         .not_valid_after(now + datetime.timedelta(days=7))
         .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+        .add_extension(x509.SubjectKeyIdentifier.from_public_key(ca_key.public_key()), critical=False)
+        .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(ca_key.public_key()), critical=False)
+        .add_extension(
+            x509.KeyUsage(
+                digital_signature=True, content_commitment=False, key_encipherment=False,
+                data_encipherment=False, key_agreement=False, key_cert_sign=True, crl_sign=True,
+                encipher_only=False, decipher_only=False,
+            ),
+            critical=True,
+        )
         .sign(ca_key, hashes.SHA256())
     )
     if self_signed:
@@ -60,6 +70,8 @@ def _make_cert_bundle(tmp_path: Path, cn: str, san_dns: list[str], *, self_signe
             .not_valid_before(now - datetime.timedelta(days=1))
             .not_valid_after(now + datetime.timedelta(days=7))
             .add_extension(x509.SubjectAlternativeName(sans), critical=False)
+            .add_extension(x509.SubjectKeyIdentifier.from_public_key(leaf_key.public_key()), critical=False)
+            .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(ca_key.public_key()), critical=False)
             .sign(ca_key, hashes.SHA256())
         )
     tag = f"{cn}-{'ss' if self_signed else 'ca'}"
@@ -516,10 +528,3 @@ def test_odysseus_mail_cli_send_enforces_tls_verification(monkeypatch, cert_fixt
         assert json.loads(printed) == {"ok": True, "from": "alice@example.com", "recipients": ["bob@example.com"]}
     finally:
         valid_srv.close()
-
-
-def test_mail_context_drops_only_the_strict_extension_checks():
-    context = email_imap.default_ssl_context()
-    assert not context.verify_flags & ssl.VERIFY_X509_STRICT
-    assert context.verify_mode == ssl.CERT_REQUIRED
-    assert context.check_hostname is True

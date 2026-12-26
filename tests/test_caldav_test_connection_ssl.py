@@ -103,7 +103,7 @@ def _post_test(client, captured, env=None):
 
 def test_route_passes_ssl_context_with_correct_flags(client):
     """The route must pass an ssl.SSLContext to httpx.AsyncClient(verify=...)
-    with trust_env=False, follow_redirects=False, and VERIFY_X509_STRICT cleared."""
+    with trust_env=False, follow_redirects=False, and VERIFY_X509_STRICT set."""
     captured = {}
     resp = _post_test(client, captured)
 
@@ -114,8 +114,8 @@ def test_route_passes_ssl_context_with_correct_flags(client):
     assert captured.get("trust_env") is False
     assert captured.get("follow_redirects") is False
     ctx = captured["verify"]
-    assert not (ctx.verify_flags & ssl.VERIFY_X509_STRICT), (
-        "VERIFY_X509_STRICT must be cleared for self-signed CA compat"
+    assert ctx.verify_flags & ssl.VERIFY_X509_STRICT, (
+        "a server nobody listed must be checked strictly"
     )
 
 
@@ -130,7 +130,7 @@ def test_route_ssl_cert_file_takes_precedence(client, tmp_path):
 
     class FakeSSLContext:
         def __init__(self):
-            self.verify_flags = ssl.VERIFY_X509_STRICT
+            self.verify_flags = ssl.VerifyFlags(0)
 
         def load_verify_locations(self, cafile=None, capath=None, cadata=None):
             loaded.append(
@@ -167,9 +167,7 @@ def test_route_ssl_cert_file_takes_precedence(client, tmp_path):
     assert captured.get("verify") is ssl_context
     assert captured.get("trust_env") is False
     assert captured.get("follow_redirects") is False
-    assert not (
-        ssl_context.verify_flags & ssl.VERIFY_X509_STRICT
-    )
+    assert ssl_context.verify_flags & ssl.VERIFY_X509_STRICT
 
 
 def test_route_missing_bundle_does_not_crash(client):
@@ -180,7 +178,7 @@ def test_route_missing_bundle_does_not_crash(client):
     assert resp.status_code == 200
     ctx = captured["verify"]
     assert isinstance(ctx, ssl.SSLContext)
-    assert not (ctx.verify_flags & ssl.VERIFY_X509_STRICT)
+    assert ctx.verify_flags & ssl.VERIFY_X509_STRICT
 
 
 def test_route_empty_env_vars_use_system_defaults(client):
@@ -191,4 +189,4 @@ def test_route_empty_env_vars_use_system_defaults(client):
     assert resp.status_code == 200
     ctx = captured["verify"]
     assert isinstance(ctx, ssl.SSLContext)
-    assert not (ctx.verify_flags & ssl.VERIFY_X509_STRICT)
+    assert ctx.verify_flags & ssl.VERIFY_X509_STRICT
