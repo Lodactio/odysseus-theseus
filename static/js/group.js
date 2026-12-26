@@ -875,10 +875,18 @@ async function _sendServerTurn(msg, box) {
                   fd.append('session', String(ev.session_id));
                   fd.append('tool_approval_id', String(ev.approval_id));
                   fd.append('tool_approval_decision', decision);
-                  const resp = await fetch('/api/chat_stream', { method: 'POST', body: fd });
+                  const resp = await fetch(`${API_BASE}/api/chat_stream`, {
+                    method: 'POST',
+                    body: fd,
+                    credentials: 'same-origin',
+                  });
                   if (!resp.ok) {
                     const errText = await resp.text().catch(() => '');
                     statusEl.textContent = `Decision failed (HTTP ${resp.status})${errText ? `: ${errText.substring(0, 120)}` : ''}`;
+                    if (resp.status >= 500) {
+                      approveBtn.disabled = false;
+                      denyBtn.disabled = false;
+                    }
                     return;
                   }
                   statusEl.textContent = decision === 'deny' ? 'Denied.' : 'Approved (running)...';
@@ -897,7 +905,8 @@ async function _sendServerTurn(msg, box) {
                         if (!line.startsWith('data: ') || line === 'data: [DONE]') continue;
                         try {
                           const data = JSON.parse(line.slice(6));
-                          if (typeof data.token === 'string') out += data.token;
+                          if (typeof data.delta === 'string') out += data.delta;
+                          else if (typeof data.token === 'string') out += data.token;
                           else if (typeof data.content === 'string') out = data.content;
                         } catch { /* ignore malformed frame */ }
                       }
@@ -912,6 +921,8 @@ async function _sendServerTurn(msg, box) {
                   }
                 } catch (err) {
                   statusEl.textContent = `Decision error: ${err?.message || 'network failure'}`;
+                  approveBtn.disabled = false;
+                  denyBtn.disabled = false;
                 }
                 uiModule.scrollHistory();
               };

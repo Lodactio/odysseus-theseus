@@ -674,3 +674,53 @@ def test_ordinary_and_delegated_authority_policy_parity():
     assert delegated.disable_mcp == direct.disable_mcp
 
 
+def test_tool_output_with_ask_user_approval_emits_approval_required():
+    p = GroupParticipant(participant_id="p3", session_id="s3", display_name="M3", model="m3")
+    ev = _tool_event_from_sse(
+        {
+            "type": "tool_output",
+            "tool": "bash",
+            "output": "Waiting for approval",
+            "ask_user": {
+                "kind": "tool_approval",
+                "approval_id": "apr-real-42",
+                "question": "Allow running rm?",
+            },
+        },
+        turn_id="grp-real",
+        participant=p,
+    )
+    assert ev == {
+        "event": "approval_required",
+        "turn_id": "grp-real",
+        "participant_id": "p3",
+        "session_id": "s3",
+        "approval_id": "apr-real-42",
+        "tool": "bash",
+        "reason": "Allow running rm?",
+    }
+
+
+def test_exact_approval_resume_clears_inherited_flag_preserving_restrictions():
+    from dataclasses import replace as _replace
+    from src.tool_policy import ToolPolicy
+
+    origin = _grant_authority("alice", "s1", ("bash", "web_search"))
+    with patch("src.agent_runtime.authority._owner_created", return_value=100.0):
+        ticket = issue_delegated_authority_ticket(origin, target_session_id="s1")
+        delegated = request_authority_for_http(
+            _internal_req(ticket=ticket), "", owner="alice", session_id="s1"
+        )
+    assert delegated.inherited is True
+    # Mirror routes/chat_routes.py exact_tool_approval resumption path.
+    policy = ToolPolicy(disabled_tools=frozenset({"web_search"}))
+    resumed = delegated.restrict(policy)
+    if resumed.inherited:
+        resumed = _replace(resumed, inherited=False)
+    assert resumed.inherited is False
+    assert resumed.owner_created == 100.0
+    assert "web_search" in resumed.denied
+    assert resumed.owner == "alice" and resumed.session_id == "s1"
+
+
+

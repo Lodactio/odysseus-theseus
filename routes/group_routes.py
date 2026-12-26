@@ -97,6 +97,22 @@ def _tool_event_from_sse(
     ev_type = str(payload.get("type") or "").strip()
     if ev_type not in _FORWARDED_TOOL_EVENTS:
         return None
+    ask_user = payload.get("ask_user")
+    if (
+        ev_type == "tool_output"
+        and isinstance(ask_user, dict)
+        and ask_user.get("kind") == "tool_approval"
+        and ask_user.get("approval_id")
+    ):
+        return {
+            "event": "approval_required",
+            "turn_id": turn_id,
+            "participant_id": participant.participant_id,
+            "session_id": participant.session_id,
+            "approval_id": ask_user["approval_id"],
+            "tool": payload.get("tool") or ask_user.get("tool") or ask_user.get("tool_name") or "tool",
+            "reason": ask_user.get("reason") or ask_user.get("question") or ask_user.get("message") or "",
+        }
     event: dict[str, Any] = {
         "event": ev_type,
         "turn_id": turn_id,
