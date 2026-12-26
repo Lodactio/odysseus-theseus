@@ -101,3 +101,119 @@ async def test_lists_are_sent_and_counted_once_the_model_answers():
     assert [json.loads(c[6:])["type"] for c in chunks[1:3]] == ["rag_sources", "memories_used"]
     assert chunks[3:] == ["data: first\n\n", "data: second\n\n"]
     assert counted == ["m1"]
+
+
+def _http_answering(monkeypatch, lines, sent):
+    """Serve ``lines`` to stream_llm and keep the request body it built."""
+    class Response:
+        status_code = 200
+        is_success = True
+        headers = {}
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        async def aiter_lines(self):
+            for line in lines:
+                yield line
+
+        async def aread(self):
+            return b""
+
+    class Client:
+        def stream(self, method, url, **kwargs):
+            sent.append(json.dumps(kwargs.get("json")))
+            return Response()
+
+    monkeypatch.setattr(llm_core, "_get_http_client", lambda: Client())
+    monkeypatch.setattr(llm_core, "_is_host_dead", lambda _url: False)
+
+
+def _sse(*events):
+    return [f"data: {json.dumps(e)}" for e in events]
+
+
+NATIVE = {
+    "anthropic": (
+        "https://api.anthropic.com/v1", "claude-sonnet-4-6",
+        _sse({"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "Hi"}},
+             {"type": "message_stop"}),
+    ),
+    "ollama": (
+        "http://localhost:11434/api/chat", "llama3",
+        [json.dumps({"message": {"content": "Hi"}, "done": False}),
+         json.dumps({"message": {"content": ""}, "done": True})],
+    ),
+    "cut off after text": (
+        "http://x/v1", "m",
+        _sse({"choices": [{"delta": {"content": "Hi"}}]}, {"error": {"message": "lost"}}),
+    ),
+}
+
+
+@pytest.mark.parametrize("case", NATIVE)
+async def test_native_providers_and_cut_off_replies_report(monkeypatch, case):
+    url, model, lines = NATIVE[case]
+    preface, use = _context()
+    sent = []
+    _http_answering(monkeypatch, lines, sent)
+    async for _ in llm_core.stream_llm_with_fallback([(url, model, {})], preface):
+        pass
+    assert "tea" in sent[0] and "carries" not in sent[0]
+    assert len(use.received) == 1 and len(use.documents) == 1
+
+
+async def test_a_cached_reply_still_reports(monkeypatch):
+    preface, use = _context()
+
+    async def answer(*args, **kwargs):
+        return "cached answer", "m"
+
+    monkeypatch.setattr(llm_core, "llm_call_async", answer)
+    await llm_core.llm_call_async_with_route_fallback(
+        [("http://x/v1", "m", {})], preface, fallback_statuses=())
+    assert len(use.received) == 1
+
+
+@pytest.mark.parametrize("payload,listed", [
+    ({"choices": [{"delta": {"content": "Seven years."}}]}, True),
+    ({"error": "the model stopped"}, False),
+])
+async def test_compact_runtime_reports_on_output_not_on_http_200(monkeypatch, payload, listed):
+    from src import clean_agent_preview as module
+    from src.tool_policy import ToolPolicy
+    from src.turn_contract import resolve_full_inventory_contract
+
+    sent = []
+
+    class Response:
+        status_code = 200
+        async def __aenter__(self): return self
+        async def __aexit__(self, *exc): pass
+        def raise_for_status(self): pass
+        async def aiter_lines(self):
+            yield "data: " + json.dumps(payload)
+            yield "data: [DONE]"
+
+    class Client:
+        def __init__(self, **kwargs): pass
+        async def __aenter__(self): return self
+        async def __aexit__(self, *exc): pass
+        def stream(self, *args, **kwargs):
+            sent.append(json.dumps(kwargs["json"]))
+            return Response()
+
+    monkeypatch.setattr(module.httpx, "AsyncClient", Client)
+    preface, use = _context()
+    async for _ in module.stream_preview(
+        endpoint_url="http://test", model="odysseus-test",
+        messages=[*preface, {"role": "user", "content": "what is my retention policy"}],
+        headers={}, turn_contract=resolve_full_inventory_contract(schemas=[], policy=ToolPolicy()),
+        session_id="receipts", owner="tester", disabled_tools=set(), tool_policy=ToolPolicy(),
+    ):
+        pass
+    assert "tea" in sent[0] and "carries" not in sent[0]
+    assert bool(use.received) is listed

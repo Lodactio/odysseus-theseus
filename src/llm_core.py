@@ -3050,7 +3050,8 @@ async def llm_call_async_with_route_fallback(
                 response, reported_model = response
                 if isinstance(reported_model, str) and reported_model.strip():
                     actual_model = reported_model.strip()
-            received(candidate_messages)
+            if str(response or "").strip():
+                received(candidate_messages)
             return response, candidate, actual_model
         except Exception as error:
             if getattr(error, "fallback_eligible", None) is False:
@@ -4697,8 +4698,6 @@ async def _stream_candidate_with_context_recovery(
                     event_data.get("type") == "tool_calls"
                     and bool(event_data.get("calls"))
                 )
-                if substantive:
-                    received(candidate_messages)
 
                 if (
                     chunk.startswith("event: error")
@@ -4872,6 +4871,7 @@ async def _stream_candidate_with_context_recovery(
                         break
 
                 if substantive and not emitted:
+                    received(candidate_messages)
                     if hold_attempt:
                         held_output.extend(pending)
                     else:

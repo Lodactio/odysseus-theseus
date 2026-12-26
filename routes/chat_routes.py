@@ -130,6 +130,12 @@ def _append_internal_chat_context(ctx, message):
         routed.append(tagged)
 
 
+def _received_context_metadata(ctx) -> dict:
+    """What a saved partial reply may say it used."""
+    listed = {"memories_used": ctx.used_memories, "rag_sources": ctx.rag_sources}
+    return {key: value for key, value in listed.items() if value}
+
+
 # Track active streams for partial-save safety net
 _active_streams: Dict[str, dict] = {}
 
@@ -4671,6 +4677,8 @@ def setup_chat_routes(
                                     _terminal_content,
                                     _terminal_metrics,
                                     character_name=ctx.preset.character_name,
+                                    rag_sources=ctx.rag_sources,
+                                    used_memories=ctx.used_memories,
                                     incognito=incognito,
                                 )
                                 accumulate_token_usage(session, _terminal_metrics)
@@ -4791,6 +4799,7 @@ def setup_chat_routes(
                                 "requested_endpoint_label": _requested_route.get("endpoint_label"),
                             },
                         )
+                        _stopped_md.update(_received_context_metadata(ctx))
                         sess.add_message(ChatMessage("assistant", _stopped_content, metadata=_stopped_md))
                         session_manager.save_sessions()
                     raise
@@ -5254,6 +5263,9 @@ def setup_chat_routes(
                             terminal_content,
                             terminal_metadata,
                             character_name=ctx.preset.character_name,
+                            web_sources=web_sources,
+                            rag_sources=ctx.rag_sources,
+                            used_memories=ctx.used_memories,
                             incognito=incognito,
                         )
                         _terminal_saved = True
@@ -5294,6 +5306,7 @@ def setup_chat_routes(
                                     ],
                                 },
                             )
+                            _stopped_md2.update(_received_context_metadata(ctx))
                             sess.add_message(ChatMessage("assistant", _stopped_content2, metadata=_stopped_md2))
                             session_manager.save_sessions()
                     except Exception:

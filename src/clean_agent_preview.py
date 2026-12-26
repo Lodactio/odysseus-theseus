@@ -5773,7 +5773,6 @@ async def preview_model_response(client, endpoint_url, headers, request, recover
                         continue
                 response.raise_for_status()
                 response_started = True
-                received(request['messages'])
                 yield response
                 return
         except httpx.TransportError:
@@ -6914,6 +6913,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                 finish_during_stream = False
                 if context_run is not None:
                     context_run.begin('compact_agent', round_number)
+                reported_received = False
                 async with preview_model_response(client, endpoint_url, headers, request, context_recovery) as response:
                     response.raise_for_status()
                     finish_event = (
@@ -6964,6 +6964,13 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                         if reasoning:
                             round_reasoning += str(reasoning)
                         text = delta.get('content') or ''
+                        # An HTTP 200 can still fail before the model says
+                        # anything, so only its output shows it got the request.
+                        if not reported_received and (
+                            str(text).strip() or str(reasoning).strip() or delta.get('tool_calls')
+                        ):
+                            reported_received = True
+                            received(request['messages'])
                         if text:
                             first_token = first_token or time.monotonic()
                             content += text
