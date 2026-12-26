@@ -9,7 +9,7 @@ It shows how a campaign ran before there was a policy for one, and which rules c
 | Time (UTC) | Event |
 | --- | --- |
 | 19:12 | Five slices merged into `dev-thin`, and one draft pull request opened into `dev` |
-| 19:22 | GitHub's checks fail: the application cannot be imported |
+| from 19:15 | GitHub's checks fail: the application cannot be imported |
 | 19:45 | [Acceptance report](https://github.com/Lodactio/odysseus-theseus/issues/241#issuecomment-8101721467) for `17d706e3`, with 47 selected tests and a measurement on a static file server. Promotion requested. The application still could not start |
 | 20:05 | [Second report](https://github.com/Lodactio/odysseus-theseus/issues/241#issuecomment-8102096941) for `a5cb67b1`, after a full-stack test and an independent audit. It calls all gates green that the environment allows, and requests promotion |
 | Later | GitHub's checks for `a5cb67b1` finish. Three of six pytest shards and the native test suites failed, for [three causes](https://github.com/Lodactio/odysseus-theseus/issues/241#issuecomment-8102582252) |
@@ -24,7 +24,7 @@ It shows how a campaign ran before there was a policy for one, and which rules c
 | An independent audit found unsafe identifiers in internal request paths, after the builder had called the work complete | Someone who built none of it examines the candidate, and examines security corrections again | People. The record needs a link to the validation |
 | The code was hardened after the 609 tests had run, and a few tests were repeated | Evidence belongs to one commit. Repeat what the correction can affect | `check promote` refuses evidence for another commit |
 | "Not verified here: live providers, real devices" stood beside "all gates green" | A reported gap is still a gap: not verified blocks, unless the owner waives the criterion | `check promote` refuses an open criterion |
-| Two rounds of corrections needed no new approval, and were made at once | A failed gate returns the campaign to implementation, within the approved scope | The phase does not stop `slice_merge` |
+| Two rounds of corrections were made at once, without asking | A failed gate returns the campaign to implementation, within the approved scope | The phase does not stop `slice_merge` |
 | The measuring script and the full-stack test were first written for one run, then committed | Validation tools that will be useful again are part of the deliverable | People |
 | 226 lines of the old group turn code were removed once the server did that work. One security test that looked for the old code failed | Remove what is replaced, and find out what a failing old test was guarding | GitHub's checks |
 | "Per the maintainer's request", with the label `approval: proposed` and no quoted decision | The grant is recorded with words, date and source | `check` refuses without a record |
@@ -38,4 +38,4 @@ The cases that the checker can detect are tests in `tests/test_campaign.py`, wit
 
 - One campaign, with one coordinator, on one day. It says nothing about two campaigns that touch the same files.
 - The table shows what the rules would have refused. It does not show that agents follow them: nothing forces anyone to run the checker ([issue 253](https://github.com/Lodactio/odysseus-theseus/issues/253)).
-- The number of tests, the measurements and the audit are quoted from that campaign's reports. Only the failing import and GitHub's checks were verified for this study.
+- The number of tests, the measurements, the SQLite defect and the audit are quoted from that campaign's reports. Only the failing import and GitHub's checks were verified for this study.

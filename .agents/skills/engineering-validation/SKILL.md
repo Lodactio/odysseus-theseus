@@ -14,7 +14,7 @@ Establish evidence of correctness without confusing a passing check with proof o
 4. Analyze failures and missing coverage. Report reproducible findings with expected/actual behavior, evidence and impact. Do not change implementation, tests, or acceptance criteria merely to obtain green results. If fixes are requested, treat them as a separate implementation phase and rerun relevant checks.
 
 ## Deliverable
-A concise verification report: target and criteria, check matrix with Pass/Fail/Not run/Not applicable and the class of evidence, evidence locators, severity and reproduction for failures, residual risks, and readiness conclusion limited to inspected evidence.
+A concise verification report: target and criteria, check matrix with Pass/Fail/Not run/Not applicable and the class of evidence, a result for each acceptance criterion in the repository's own terms, evidence locators, severity and reproduction for failures, residual risks, and readiness conclusion limited to inspected evidence.
 
 ## Completion gate
 Every criterion has an explicit disposition. Reported and independently executed evidence are distinguished. Negative controls are included where relevant; no skipped or inaccessible test is represented as passing.

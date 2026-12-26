@@ -10,8 +10,9 @@ Building something and accepting it are two different steps. The builder shows
 that it works. Acceptance tries to show that it does not.
 
 This page applies to every task. How a campaign passes through acceptance to
-`dev` is in [campaigns](campaigns.md). How to carry out a validation is in the
-KASE skill [engineering-validation](../../../.agents/skills/engineering-validation/SKILL.md).
+`dev` is in [campaigns](campaigns.md). What a validator
+does in a campaign is [there too](campaigns.md#taking-part-without-skills). A
+fuller method is in the KASE skill [engineering-validation](../../../.agents/skills/engineering-validation/SKILL.md).
 
 ## Name the evidence
 

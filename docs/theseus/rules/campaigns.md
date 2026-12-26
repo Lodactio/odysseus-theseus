@@ -54,7 +54,7 @@ profile, or single operations.
 | `research@1` | Investigate, plan, publish, open issues | none |
 | `implementation@1` | The same, and build, correct, validate and open pull requests | none |
 | `campaign@1` | The same, and integrate on the campaign's own branch | `slice_merge`, `upstream_sync` |
-| `delivery@1` | The same, and promote once every gate that the owner approved is met | `slice_merge`, `upstream_sync`, `promote` |
+| `delivery@1` | The same, and promote into `dev` once every gate that the owner approved is met | `slice_merge`, `upstream_sync`, `promote` |
 
 "Implement #300 under standard campaign authority" grants `campaign@1`. The
 owner names the profile. When the words name none, record the single operations
@@ -64,6 +64,9 @@ it seems to fit.
 The number is the version. A version never changes once it is on `dev`: a
 different set of operations gets a new number, and a grant keeps the version
 that was current when the owner gave it.
+
+With `delivery@1`, `approves` names the gates that the owner approved. The
+checker cannot tell when the list in the record is shorter.
 
 A grant of single operations also covers what `implementation@1` allows within
 its scope. No profile covers anything in the list of exceptions below.
@@ -146,9 +149,12 @@ gates = ["independent_validation", "combined_checks", "docs"]
 ```
 
 Around it, the description holds the objective, the scope and what is out of
-scope, the acceptance criteria, blockers, and a table of the slices: what each
+scope, the acceptance criteria as one plain list of checkboxes under a heading
+with that name, blockers, and a table of the slices: what each
 depends on, its commit, its validation and the merge commit that integrated
-it. The heads of the branches are in Git. Do not copy them here, where they go
+it, and which criteria it has to meet. Use checkboxes for nothing else: the
+checker refuses to promote while there is an open one anywhere in the
+description. The heads of the branches are in Git. Do not copy them here, where they go
 stale.
 
 The coordinator is a role. Whoever holds it is named in the record. Another
@@ -252,7 +258,10 @@ but the validator says so, not the author.
 Request the promotion once, with the pull request, the evidence and the open
 risks. Name every high-risk change in the sense of the
 [review rules](../../maintainers/changes-and-review.md#high-risk-changes), so
-that the owner can look at it.
+that the owner can look at it. If the only gate that is not met is a check that
+fails on `dev` too, ask in that same request whether the owner accepts it.
+Under a conditional approval, publish all this on the parent issue before the
+merge.
 
 Merge exactly the validated commit, by naming it as the expected head. Use a
 merge commit, so that the commits named in the record stay reachable. If the
@@ -281,7 +290,20 @@ As a worker:
 5. Push, and publish on the issue: the commit, each criterion with its evidence
    and class, what you did not verify, and what you found outside the scope.
 
-As a coordinator, also follow [integration](#integration) and
+As a validator:
+
+1. Read the same pages. Take the exact pushed commit into a clean checkout, and
+   work from the parent issue, not from what the author concluded.
+2. Give every criterion that applies one of the
+   [four results](acceptance.md#judge-each-criterion), try to disprove it, and
+   start the application when the change can affect it.
+3. Publish a report on the parent issue: the commit, the results with their
+   class of evidence, the findings by severity, the commands, and what was not
+   verified. If you may not write there, hand it to the coordinator, who
+   publishes it unchanged. Do not correct what you validate.
+
+The coordinator merges, ticks the criteria by the validator's results, and sets
+the stage label. As a coordinator, also follow [integration](#integration) and
 [promotion](#promotion) in order. Without `scripts/campaign.py`, compare the
 record with GitHub by hand: the grant is there, not revoked and not expired;
 the branch is the recorded one; its commit is the one you tested with; and,

@@ -68,7 +68,7 @@ def with_profile(profile: str) -> str:
 
 
 def described(record: str, criteria: str = CRITERIA) -> str:
-    return f"Objective\n\n{criteria}\n```toml\n{record}```\n\n## Slices\n\n- [ ] not a criterion"
+    return f"Objective\n\n{criteria}\n```toml\n{record}```\n\n## Slices\n\n- [x] not a criterion"
 
 
 def workflow(name, conclusion="success", number=1, event="pull_request"):
@@ -427,6 +427,9 @@ def test_a_delivery_grant_is_an_approval_in_advance():
     assert refused_for(promote(unfinished), "not finished")
     assert refused_for(promote(FakeGitHub(record)), "not recorded")
     assert refused_for(promote(FakeGitHub(record.replace('"manual"', '"not_granted"'))), "not granted")
+    elsewhere = FakeGitHub(conditional.replace('destination = "dev"', 'destination = "main"'))
+    elsewhere.heads["main"] = UPSTREAM
+    assert refused_for(promote(elsewhere), "default branch only")
     lesser = conditional.replace("delivery@1", "campaign@1")
     assert refused_for(promote(FakeGitHub(lesser)), "not recorded")
     revoked = conditional.replace("approves = ", 'revoked = "chat"\napproves = ', 1)
@@ -471,7 +474,46 @@ def test_promotion_needs_a_visible_list_of_criteria(criteria):
 def test_an_open_criterion_blocks_promotion(item):
     hub = FakeGitHub()
     hub.issue["body"] = described(RECORD, f"{CRITERIA}{item}\n")
-    assert refused_for(promote(hub), "not met or waived: Works on a phone")
+    assert refused_for(promote(hub), "open checkbox.*Works on a phone")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "- [x] No `<!--` is left\n- [ ] Open\n",
+        "```gh api``` works\n\n- [ ] Open\n",
+        "- [x] Run:\n  ```\n  x\n- [ ] Open\n",
+        "> - [ ] Open\n",
+        "- - [ ] Open\n",
+        "- [ ]\n  Open\n",
+        "- [\t] Open\n",
+        "- [x] Closed\r- [ ] Open\n",
+        "### Acceptance criteria\n\n- [x] One\n\n### More\n\n- [ ] Open\n",
+        "- [x] One\n\n  # Note\n\n- [ ] Open\n",
+        "## Acceptance criteria:\n\n- [ ] Open\n",
+        "Acceptance criteria\n---\n\n- [ ] Open\n",
+        "| [ ] | Open |\n",
+        "<!-- - [ ] Hidden -->\n",
+    ],
+)
+def test_an_open_box_blocks_wherever_it_is(text):
+    """Better to refuse for a box that the page hides than to miss one that it shows."""
+    hub = FakeGitHub()
+    hub.issue["body"] += f"\n\n{CRITERIA}{text}"
+    assert refused_for(promote(hub), "open checkbox")
+
+
+def test_every_criteria_section_is_counted():
+    comment = "<!-- note -->\n    + [x] Deeper\n"
+    assert ca.read_criteria(f"{CRITERIA}{comment}\n## Notes\n\n- [x] no\n\n{CRITERIA}") == [
+        (True, "It starts"), (True, "It is fast"), (True, "Deeper"), (True, "It starts"), (True, "It is fast"),
+    ]
+
+
+def test_a_line_of_inline_code_does_not_hide_the_record():
+    hub = FakeGitHub()
+    hub.issue["body"] = "```gh api``` works\n\n" + hub.issue["body"]
+    assert promote(hub) == []
 
 
 # What happened in the dev-thin campaign, and must not pass as promotable. See
@@ -482,7 +524,7 @@ def test_dev_thin_a_documented_gap_is_not_a_met_criterion():
     gap = "- [ ] Checked with a real provider. Not verified: needs a real provider, see the report\n"
     hub = FakeGitHub()
     hub.issue["body"] = described(RECORD, CRITERIA + gap)
-    assert refused_for(promote(hub), "not met or waived: Checked with a real provider")
+    assert refused_for(promote(hub), "open checkbox.*Checked with a real provider")
 
 
 def test_dev_thin_a_correction_after_the_validation_makes_it_stale():
@@ -524,6 +566,8 @@ def test_command_line_results(capsys):
     assert ca.main([*command, HEAD], hub.run) == 0
     assert "does not show that the owner decided it" in capsys.readouterr().out
     assert ca.main([*command, OLD], hub.run) == 1
+    assert ca.main(["--repo", REPO, "check", str(NUMBER), "promote"], hub.run) == 0
+    assert "found 2 ticked criteria" in capsys.readouterr().out
     hub.issue = {"body": hub.issue["body"]}  # an answer without the expected content
     assert ca.main([*command, HEAD], hub.run) == 2
     hub.refuse = True

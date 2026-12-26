@@ -60,7 +60,10 @@ HEADING = re.compile(r" {0,3}(#{1,6})[ \t]+(.*?)[ \t#]*")
 CRITERIA_HEADING = "acceptance criteria"
 # "- [x] text". Anything but an x in the box counts as open.
 CRITERION = re.compile(r"\s*(?:[-*+]|\d+[.)])\s+\[(.?)\]\s+(\S.*)")
-FENCE = re.compile(r" {0,3}(`{3,}|~{3,})[ \t]*(.*?)[ \t]*")
+# Looks for more than GitHub shows as a checkbox, on purpose.
+OPEN_BOX = re.compile(r"\[\s+\]|(?:[-*+]|\d+[.)])\s+\[[^\w\]]?\]")
+# A backtick fence with a backtick after it is inline code.
+FENCE = re.compile(r" {0,3}(`{3,}(?!.*`)|~{3,})[ \t]*(.*?)[ \t]*")
 SHA = re.compile(r"[0-9a-f]{40}")
 LINK = re.compile(r"https://[\w.-]+/\S+")
 
@@ -138,6 +141,9 @@ class GitHub:
 
     def issue(self, number: int) -> dict:
         return self.get(f"issues/{number}")
+
+    def default_branch(self) -> str:
+        return self.get("")["default_branch"]
 
     def head(self, branch: str) -> str:
         return self.get(f"branches/{quote(branch, safe='')}")["commit"]["sha"]
@@ -259,6 +265,15 @@ def read_criteria(body: str) -> list[tuple[bool, str]]:
     return criteria
 
 
+def open_boxes(body: str) -> list[str]:
+    """Every line with an open checkbox, anywhere in the text.
+
+    Also in code, comments and other sections. Telling those apart needs a full
+    Markdown parser, and a mistake would hide an unmet criterion.
+    """
+    return [line.strip() for line in (body or "").splitlines() if OPEN_BOX.search(line)]
+
+
 def granted_operations(record: dict) -> tuple[str, ...]:
     grant = record.get("grant", {})
     return PROFILES[grant["profile"]] if "profile" in grant else tuple(grant.get("operations", ()))
@@ -308,6 +323,7 @@ def parse_record(body: str, number: int) -> dict:
 @dataclass
 class Verdict:
     objections: list[str] = field(default_factory=list)
+    criteria: int = 0  # how many were found, for a person to compare with the page
     head: str | None = None
     target: str | None = None
 
@@ -350,8 +366,7 @@ def _check_grant(verdict: Verdict, issue: dict, record: dict, gh: GitHub, today:
 
 def _check_branch(verdict: Verdict, gh: GitHub, record: dict) -> None:
     # The default branch can differ from what the record calls upstream.
-    default = gh.get("")["default_branch"]
-    verdict.need(record["branch"] != default, "the campaign's branch is the repository's default branch")
+    verdict.need(record["branch"] != gh.default_branch(), "the campaign's branch is the repository's default branch")
     verdict.head = gh.head(record["branch"])
     verdict.target = record["branch"]
     verdict.need(
@@ -393,10 +408,10 @@ def check_promotion(gh: GitHub, number: int, today: dt.date) -> Verdict:
         verdict.need(missing == 0, f"{missing} commits of {branch!r} are not in the campaign's branch")
 
     _need_label(verdict, issue, PROMOTION_READY_LABEL)
-    criteria = read_criteria(issue["body"])
-    verdict.need(bool(criteria), "the parent issue has no checklist under 'Acceptance criteria'")
-    for met, text in criteria:
-        verdict.need(met, f"criterion not met or waived: {text}")
+    verdict.criteria = len(read_criteria(issue["body"]))
+    verdict.need(verdict.criteria > 0, "the parent issue has no checklist under 'Acceptance criteria'")
+    for line in open_boxes(issue["body"]):
+        verdict.need(False, f"open checkbox in the parent issue: {line}")
 
     evidence = record.get("evidence")
     if verdict.need(evidence is not None, "the record has no evidence"):
@@ -417,7 +432,11 @@ def check_promotion(gh: GitHub, number: int, today: dt.date) -> Verdict:
     if promotion["mode"] == "not_granted":
         verdict.need(False, "promotion is not granted")
     elif approval is None and promotion["mode"] == "conditional" and PROMOTE in granted_operations(record):
-        pass  # the owner approved it in advance, with the grant
+        # The owner approved it in advance, with the grant, and only for this branch.
+        verdict.need(
+            promotion["destination"] == gh.default_branch(),
+            "the profile covers promotion into the repository's default branch only",
+        )
     elif verdict.need(approval is not None, "the owner's approval of the promotion is not recorded"):
         verdict.need(approval["date"] <= today, "the approval of the promotion is dated in the future")
         if promotion["mode"] == "manual" or "head" in approval:
@@ -506,6 +525,8 @@ def main(argv: list[str] | None = None, run: Callable[[list[str]], str] = run_gh
             say(f"Refused: {objection}", file=sys.stderr)
         return 1
     say(f"No objection to {args.operation} for #{args.issue} into {verdict.target!r} at {verdict.head}.")
+    if verdict.criteria:
+        say(f"It found {verdict.criteria} ticked criteria. Compare that with the page: it sees only checkboxes.")
     say("This does not show that the owner decided it. Open the source that the record cites.")
     return 0
 
