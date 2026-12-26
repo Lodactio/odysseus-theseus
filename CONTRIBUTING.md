@@ -48,7 +48,7 @@ End users cloning this repository land on `dev` by default.
 4. For a change that would also help upstream Odysseus, consider the [upstream contribution route](#upstream-odysseus-contributions) as well as, or instead of, a Theseus PR.
 
 > [!NOTE]
-> **Coding agents:** If you use an LLM coding agent, keep the change focused and follow this project's contribution format and visual style. Bulk agent-generated submissions that ignore those constraints may be closed without review, even when the underlying fix is correct.
+> **Coding agents:** Publish plans, findings and handoffs to the task's issue, as [durable work and artifact publication](docs/theseus/rules/durable-work.md) describes. If you use an LLM coding agent, keep the change focused and follow this project's contribution format and visual style. Bulk agent-generated submissions that ignore those constraints may be closed without review, even when the underlying fix is correct.
 
 ## Setup
 

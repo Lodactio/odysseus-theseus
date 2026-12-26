@@ -41,9 +41,8 @@ def test_trim_for_context_scales_linearly_on_long_chats():
     assert trimmed[-1]["content"] == "Final question: summarize."
 
 
-def test_trim_for_context_extra_system_budget_exact():
-    from src.context_compactor import trim_for_context
-    from src.model_context import estimate_tokens
+def test_trim_for_context_never_drops_a_system_message():
+    from src.context_compactor import InstructionsDoNotFit, trim_for_context
 
     msgs = [
         {"role": "system", "content": "Base prompt."},
@@ -52,13 +51,11 @@ def test_trim_for_context_extra_system_budget_exact():
         {"role": "system", "content": "Extra 3 " + ("c" * 4000)},
         {"role": "user", "content": "Hello"},
     ]
-    trimmed = trim_for_context(msgs, context_length=1200, reserve_tokens=512)
-    contents = [m["content"] for m in trimmed]
-    assert "Base prompt." in contents
-    assert any(c.startswith("Extra 1") for c in contents)
-    assert any(c.startswith("Extra 2") for c in contents)
-    assert not any(c.startswith("Extra 3") for c in contents)
-    assert estimate_tokens(trimmed) <= 1200 - 512
+
+    with pytest.raises(InstructionsDoNotFit):
+        trim_for_context(msgs, context_length=1200, reserve_tokens=512)
+
+    assert trim_for_context(msgs, context_length=2048, reserve_tokens=1024) == msgs
 
 
 def test_maybe_compact_deterministic_scales_linearly():
