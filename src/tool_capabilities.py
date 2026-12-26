@@ -16,6 +16,7 @@ from enum import Enum
 from types import MappingProxyType
 from typing import Any, Iterable, Mapping
 
+from src.privileged_execution import privileged_request
 from src.tool_approval_scopes import CHAT_SESSION_APPROVAL_CONTEXT_MARKER
 from src.tool_security import BUILTIN_EMAIL_TOOLS, is_public_blocked_tool
 from src.flag_values import FALSY_VALUES
@@ -928,16 +929,20 @@ def changes_a_way_out(tool_name: Any, content: Any = None) -> str | None:
     return None
 
 
-def needs_a_person(tool_name: Any, content: Any = None) -> str | None:
+def needs_a_person(tool_name: Any, content: Any = None, client: Any = None) -> str | None:
     """Why this operation waits for a person whatever the run has read, or None.
 
     Decided by the operation: what the owner has declared about an external
     tool counts, what its server says about it does not. Used for the agent's
     calls (:meth:`ToolRunSecurityContext.decision_for`) and for calls that
-    scheduled tasks make (``src/external_actions.py``).
+    scheduled tasks make (``src/external_actions.py``). ``client`` is the
+    terminal client's computer when the turn's commands run there.
     """
     if not isinstance(tool_name, str):
         return None
+    privileged = privileged_request(tool_name, content, client)
+    if privileged:
+        return privileged
     if tool_name == "api_call":
         return "This calls a service outside Theseus, so it needs your approval."
     if tool_name.startswith("mcp__"):
@@ -1417,6 +1422,9 @@ class ToolRunSecurityContext:
     # private note ask (`_note_edit_scope_decision`). Left unset, a run that
     # starts tainted counts, since nothing says the taint was only those.
     untrusted_beyond_note: bool | None = None
+    # The terminal client's computer when this turn's commands run there
+    # (`src/privileged_execution.py`). The dispatcher sets it as well.
+    client: Any = None
 
     def __post_init__(self) -> None:
         if self.untrusted_beyond_note is None:
@@ -1479,7 +1487,8 @@ class ToolRunSecurityContext:
                     "It requires an interactive session."
                 ),
             )
-        reason = changes_a_way_out(tool_name, content)
+        # No setting, earlier grant or unattended run lifts these.
+        reason = privileged_request(tool_name, content, self.client) or changes_a_way_out(tool_name, content)
         if reason:
             return ToolGateDecision(False, reason)
         if not TOOL_APPROVAL_GATE_ENABLED:
@@ -1498,7 +1507,7 @@ class ToolRunSecurityContext:
         )
         if scoped is not None:
             return scoped
-        reason = needs_a_person(tool_name, content)
+        reason = needs_a_person(tool_name, content, self.client)
         if reason:
             return ToolGateDecision(False, reason)
         if not self.external_untrusted_context_seen:
