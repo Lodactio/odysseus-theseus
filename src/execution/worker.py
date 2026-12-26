@@ -190,8 +190,8 @@ def _offer_to_oom_killer() -> None:
 def _serve(operations: Mapping[str, Operation], inbox: BinaryIO, outbox: BinaryIO) -> None:
     requests: queue.SimpleQueue[Optional[dict[str, Any]]] = queue.SimpleQueue()
     stopping = threading.Event()
-    # Set while work runs that may change something and so gets to finish.
-    finishing = threading.Event()
+    # Work that may change something, and so gets to finish: taken in, not answered yet.
+    finishing: set[str] = set()
 
     def read() -> None:
         while True:
@@ -205,11 +205,11 @@ def _serve(operations: Mapping[str, Operation], inbox: BinaryIO, outbox: BinaryI
             if message["type"] == "stop":
                 stopping.set()
                 requests.put(None)
-                if not finishing.is_set():
+                if not finishing:
                     _leave(EXIT_OK)
             else:
                 if message["changes"]:
-                    finishing.set()
+                    finishing.add(message["id"])
                 requests.put(message)
 
     threading.Thread(target=read, name="worker-pipe", daemon=True).start()
@@ -219,7 +219,7 @@ def _serve(operations: Mapping[str, Operation], inbox: BinaryIO, outbox: BinaryI
             _send(outbox, answer)
         except OSError:
             return
-        finishing.clear()
+        finishing.discard(request["id"])
 
 
 def _run(operations: Mapping[str, Operation], request: Mapping[str, Any], stopping: threading.Event) -> bytes:

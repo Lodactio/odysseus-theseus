@@ -77,6 +77,7 @@ QUEUE_FULL = "queue_full"
 STOPPED = "stopped"
 TIME_LIMIT = "time_limit"
 IDLE = "idle"
+INTERNAL_ERROR = "internal_error"
 
 _AREA = "worker"
 _OWNER_FILE = "app.json"
@@ -354,12 +355,15 @@ class _Worker:
                 self._job = _WindowsJob(int(self.process._handle))
             self.record = home / f"{self.id}{_WORKER_FILE_SUFFIX}"
             self.record.write_text(json.dumps({**process_ownership.capture(self.pid), "pgid": self.pid}))
+            threading.Thread(target=self._read_messages, name=f"worker-{self.id}-out", daemon=True).start()
+            threading.Thread(target=self._read_log, name=f"worker-{self.id}-log", daemon=True).start()
         except BaseException:
             self.process.kill()
             self.process.wait()
+            if self._job is not None:
+                self._job.close()
+            (home / f"{self.id}{_WORKER_FILE_SUFFIX}").unlink(missing_ok=True)
             raise
-        threading.Thread(target=self._read_messages, name=f"worker-{self.id}-out", daemon=True).start()
-        threading.Thread(target=self._read_log, name=f"worker-{self.id}-log", daemon=True).start()
 
     def _read_messages(self) -> None:
         try:
@@ -471,7 +475,7 @@ class Supervisor:
         self._queue: deque[Work] = deque()
         self._open_work: set[Work] = set()      # accepted and not ended yet
         self._slots: set[threading.Thread] = set()
-        self._idle_slots = 0
+        self._busy_slots: set[threading.Thread] = set()
         self._workers: dict[str, _Worker] = {}
         self._closing = False
         self._home: Optional[Path] = None
@@ -505,7 +509,7 @@ class Supervisor:
             input_bytes = max_input
         work = Work(self, operation, params, input_bytes, changes=changes, time_limit=time_limit)
         try:
-            wire.encode(self._request(work, ""))
+            wire.encode(self._request(work, str(_root() / work.id / work.id)))  # as long as the real folder
         except wire.WireError as exc:
             raise ExecutionError(ErrorCode.INVALID_REQUEST, "This request is too large or not valid.",
                                  area=_AREA) from exc
@@ -548,14 +552,29 @@ class Supervisor:
             refused = _closing_error() if self._closing else _stopped_error(work) if work.cancelled else None
             if refused is None:
                 self._queue.append(work)
-                if (len(self._queue) > self._idle_slots
-                        and len(self._slots) < setting("compute_worker_processes")):
-                    slot = threading.Thread(target=self._slot, name=f"worker-slot-{self.kind.name}", daemon=True)
-                    self._slots.add(slot)
-                    slot.start()
-                self._changed.notify_all()
+                self._add_slots()
+                if self._slots:
+                    self._changed.notify_all()
+                else:
+                    self._queue.remove(work)
+                    refused = ExecutionError(ErrorCode.UNAVAILABLE, "The process for this work could not start.",
+                                             area=_AREA, detail=START_FAILED)
         if refused is not None:
             self._finish(work, error=refused)
+
+    def _add_slots(self) -> None:
+        """Enough threads for the waiting work, as far as the setting allows."""
+        allowed = setting("compute_worker_processes")
+        free = len(self._slots) - len(self._busy_slots)
+        missing = min(len(self._queue) - free, allowed - len(self._slots))
+        for _ in range(missing):
+            slot = threading.Thread(target=self._slot, name=f"worker-slot-{self.kind.name}", daemon=True)
+            try:
+                slot.start()
+            except RuntimeError:
+                logger.error("A thread for a worker could not start")
+                return
+            self._slots.add(slot)  # it waits for the lock that is held here
 
     def _close(self, work: Work) -> None:
         with self._changed:
@@ -572,6 +591,17 @@ class Supervisor:
         work._release_files()
         with self._changed:
             self._open_work.discard(work)
+            self._changed.notify_all()  # see _room_for_results
+
+    def _room_for_results(self) -> bool:
+        """Whether work may start, given the results that still wait to be delivered.
+
+        The size of a result is only known afterwards. So the total can go over
+        the limit, but by no more than one result for each process.
+        """
+        limit = _megabytes("compute_queue_max_mb")
+        return (not limit or self._held_bytes() <= limit
+                or not any(work.output_bytes for work in self._open_work))
 
     def _cancel(self, work: Work) -> None:
         with self._changed:
@@ -625,19 +655,22 @@ class Supervisor:
         """The next work for this slot, or None when the slot should end."""
         with self._changed:
             idle_until = time.monotonic() + setting("compute_worker_idle_seconds")
-            self._idle_slots += 1
-            try:
-                while True:
-                    left = idle_until - time.monotonic()
-                    if self._closing or len(self._slots) > setting("compute_worker_processes"):
-                        break
-                    if self._queue:
-                        return self._queue.popleft()
-                    if left <= 0:
-                        break
-                    self._changed.wait(left)
-            finally:
-                self._idle_slots -= 1
+            self._busy_slots.discard(threading.current_thread())
+            while True:
+                left = idle_until - time.monotonic()
+                if self._closing or len(self._slots) > setting("compute_worker_processes"):
+                    break
+                if self._queue:
+                    if not self._room_for_results():
+                        self._changed.wait()
+                        continue
+                    work = self._queue.popleft()
+                    self._busy_slots.add(threading.current_thread())
+                    self._add_slots()  # the setting may have been raised
+                    return work
+                if left <= 0:
+                    break
+                self._changed.wait(left)
             # In the same step as finding no work, so that none is left behind.
             self._slots.discard(threading.current_thread())
             return None
@@ -680,6 +713,10 @@ class Supervisor:
             error = exc
             if exc.detail in (worker.OUT_OF_MEMORY, worker.GPU_OUT_OF_MEMORY):
                 reason = exc.detail  # a new process starts with clean memory
+        except Exception:
+            logger.exception("Work for a worker failed inside Theseus")
+            reason = INTERNAL_ERROR
+            error = _ended_early(work, ErrorCode.UNAVAILABLE, "This failed because of an error in Theseus.", reason)
         if reason is not None and running is not None:
             ended_by = self._end(running, reason)
             if reason == CRASHED:
@@ -707,7 +744,14 @@ class Supervisor:
                 self._starter = ThreadPoolExecutor(1, thread_name_prefix="worker-starter")
             starter = self._starter
         try:
-            running = starter.submit(_Worker, self.kind, home).result()
+            try:
+                starting = starter.submit(_Worker, self.kind, home)
+            except RuntimeError:
+                # It keeps the request and would start a worker nobody waits for.
+                with self._changed:
+                    self._starter = None
+                raise
+            running = starting.result()
         except (OSError, RuntimeError) as exc:
             logger.error("A %s worker could not start: %s", self.kind.name, exc)
             raise ExecutionError(ErrorCode.UNAVAILABLE, "The process for this work could not start.",

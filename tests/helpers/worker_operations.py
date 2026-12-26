@@ -20,8 +20,12 @@ def echo(work):
     return {"params": dict(work.params), "pid": os.getpid()}
 
 
+def echo_length(work):
+    return {"length": len(work.params["text"])}
+
+
 def copy(work):
-    work.write("output", lambda out: out.write(work.input("input").read_bytes()))
+    work.write("output", lambda out: out.write(work.input("input").read_bytes() * work.params.get("times", 1)))
     return {}
 
 
@@ -112,7 +116,7 @@ def large_answer(work):
 
 
 OPERATIONS = {f.__name__: f for f in (
-    echo, copy, environment, hang, hang_without_releasing_python, finish_after_stop, crash,
+    echo, echo_length, copy, environment, hang, hang_without_releasing_python, finish_after_stop, crash,
     start_program, memory_error, gpu_memory_error, error_with_private_text, print_natively,
     half_a_file, wrong_hash, full_disk, link_outside, large_answer)}
 

@@ -99,7 +99,12 @@ async def _receive(request: Request, work: worker_supervisor.Work, stall: float)
 
 async def _close(work: worker_supervisor.Work) -> None:
     # In a thread that finishes even if this request is cancelled meanwhile.
-    await asyncio.shield(asyncio.get_running_loop().run_in_executor(None, work.close))
+    try:
+        closing = asyncio.get_running_loop().run_in_executor(None, work.close)
+    except RuntimeError:  # no thread to be had
+        work.close()
+    else:
+        await asyncio.shield(closing)
 
 
 async def _pieces(file: BinaryIO) -> AsyncIterator[bytes]:

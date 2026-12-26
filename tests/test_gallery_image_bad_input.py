@@ -2,6 +2,7 @@ import asyncio
 import base64
 import io
 import json
+from types import SimpleNamespace
 
 import pytest
 from fastapi import HTTPException, Request
@@ -74,3 +75,23 @@ def test_a_sharpened_picture_is_unchanged_by_the_move_to_a_worker(monkeypatch):
     # What the route did itself before.
     before = source.filter(ImageFilter.UnsharpMask(radius=2, percent=160, threshold=3))
     assert (sharpened.mode, sharpened.tobytes()) == (before.mode, before.tobytes())
+
+
+@pytest.mark.parametrize('user, privileges, status', [
+    (None, {}, 401),
+    ('alice', {'can_generate_images': False}, 403),
+])
+def test_sharpen_checks_the_account_before_it_takes_a_place(monkeypatch, user, privileges, status):
+    monkeypatch.setenv('AUTH_ENABLED', 'true')
+    monkeypatch.setattr(worker_supervisor.compute, 'reserve', lambda *a, **k: pytest.fail('a place was reserved'))
+    accounts = SimpleNamespace(is_configured=True, get_privileges=lambda name: privileges)
+
+    async def receive():
+        pytest.fail('the body was read')
+
+    request = Request({'type': 'http', 'headers': [], 'client': ('10.0.0.1', 1),
+                       'app': SimpleNamespace(state=SimpleNamespace(auth_manager=accounts))}, receive)
+    request.state.current_user = user
+    with pytest.raises(HTTPException) as refused:
+        asyncio.run(route('sharpen').endpoint(request))
+    assert refused.value.status_code == status

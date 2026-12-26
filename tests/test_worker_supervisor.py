@@ -308,6 +308,55 @@ def test_the_text_of_an_unexpected_error_is_not_shown_or_logged(workers, caplog)
     assert "private text" not in caplog.text + error.message
 
 
+def test_an_error_inside_theseus_leaves_no_worker_behind(workers, monkeypatch):
+    def broken(*_):
+        raise RuntimeError("a mistake in this file")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(workers, "_ask", broken)
+        error = error_of(start(workers, "echo"))
+    assert (error.code, error.detail) == (ErrorCode.UNAVAILABLE, "internal_error")
+    assert gone(last_end(workers)["pid"]) and not workers.snapshot()["workers"]
+    assert do(workers, "echo", {"n": 1}).values["params"] == {"n": 1}
+
+
+def test_a_request_is_measured_with_its_real_folder(workers):
+    """What was accepted must also fit when it is sent."""
+    text = "x" * (wire.MAX_MESSAGE_BYTES - 200)
+    while True:
+        try:
+            work = start(workers, "echo_length", {"text": text})
+        except ExecutionError:
+            text = text[:-1]
+            continue
+        assert work.future.result(LIMIT).values == {"length": len(text)}
+        return
+
+
+@pytest.mark.parametrize("name", ["worker-slot", "worker-starter", "-out", "-log"])
+def test_a_thread_that_cannot_start_fails_one_piece_of_work(workers, monkeypatch, name):
+    begin, processes = threading.Thread.start, []
+    popen = subprocess.Popen
+
+    def start_thread(thread):
+        if name in thread.name:
+            raise RuntimeError("can't start new thread")
+        begin(thread)
+
+    def start_process(*args, **options):
+        processes.append(popen(*args, **options))
+        return processes[-1]
+
+    monkeypatch.setattr(worker_supervisor.subprocess, "Popen", start_process)
+    with monkeypatch.context() as patch:
+        patch.setattr(threading.Thread, "start", start_thread)
+        error = error_of(start(workers, "echo"))
+    assert (error.code, error.detail) == (ErrorCode.UNAVAILABLE, "start_failed")
+    assert all(process.poll() is not None for process in processes)
+    assert do(workers, "echo", {"n": 1}).values["params"] == {"n": 1}
+    assert workers.snapshot()["workers_started"] == 1 and len(processes) <= 2
+
+
 # Files
 
 def test_a_half_written_file_never_gets_its_name(workers, monkeypatch):
@@ -461,6 +510,21 @@ def test_a_result_keeps_its_place_until_it_was_sent(workers, settings):
     work.close()
 
 
+def test_results_nobody_reads_hold_back_the_next_work(workers, settings):
+    settings["compute_queue_max_mb"] = settings["compute_output_max_mb"] = 1
+    data = b"x" * 300_000
+    unread = [start(workers, "copy", {"times": 3}, {"input": data}) for _ in range(3)]
+    unread[0].future.result(LIMIT)
+    # 900 KB of input and 900 KB of results are over the limit of 1 MB.
+    with pytest.raises(TimeoutError):
+        unread[1].future.result(1)
+    assert workers.snapshot()["accepted_bytes"] == 1_800_000
+    for work in unread:
+        work.future.result(LIMIT)
+        work.close()
+    assert workers.snapshot()["accepted"] == 0
+
+
 def test_closing_work_at_any_moment_frees_its_place(workers, tmp_path):
     nothing_sent = reserve(workers, "copy", input_bytes=5)
     half_sent = reserve(workers, "copy", input_bytes=5)
@@ -500,6 +564,19 @@ def test_more_processes_work_at_the_same_time(workers, settings, tmp_path):
     assert len({started_pid(marker) for marker in markers}) == 2
     for one in work:
         one.cancel()
+
+
+def test_raising_the_number_of_processes_helps_work_that_already_waits(workers, settings, tmp_path):
+    markers = [tmp_path / name for name in "abc"]
+    first = start(workers, "echo")
+    work = [start(workers, "hang", {"started": str(marker)}) for marker in markers]
+    started_pid(markers[0])
+    settings["compute_worker_processes"] = 3
+    first.future.result(LIMIT)
+    work[0].cancel()
+    assert len({started_pid(marker) for marker in markers[1:]}) == 2
+    for one in work:
+        one.close()
 
 
 def test_records_hold_no_content(workers):

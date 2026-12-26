@@ -79,8 +79,8 @@ Theseus is meant to be an environment in which tasks, information, harnesses and
 | Whether this caller may do this | The check at the operation, in the app | Every caller, also for work done by a worker |
 | A crash, a hang or a leak stays in one process | The worker process | Built for sharpening |
 | Large input and output do not fill the memory of the app | `src/worker_request.py` | Built for sharpening. Eight uploads of 101 MB at once raised it by 6 MB, and by 874 MB before |
-| A limit on disk space | Reserved uploads, and a limit for each result | Built. Results can go over the total by the largest result for each process |
-| A fair share of the queue for each account | Nothing | **Not provided.** One account can fill the queue |
+| A limit on disk space | Reserved uploads, and a limit for each result | Built. Results can go over the total by the largest result for each process, and no work starts until they were delivered |
+| A fair share of the queue for each account | Nothing | **Not provided.** One account can fill the queue, also by sending or reading very slowly |
 | Limits on memory, processor and graphics card | Nothing | **Not provided.** A worker can use up the computer's memory. Step 6 schedules work, and a hard limit needs a container or an operating system limit |
 | Protection from code that is not trusted | Nothing | **Not provided.** A worker has the file and network access of the Theseus account. Its environment holds none of the app's secrets, but it could read them from disk |
 
