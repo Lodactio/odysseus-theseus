@@ -28,7 +28,7 @@ from typing import Any, Dict, Iterable, List, Optional, Set
 
 import httpx
 
-from src.message_text import request_text
+from src.message_text import message_metadata, request_text
 
 logger = logging.getLogger(__name__)
 
@@ -104,7 +104,7 @@ def _conversation(messages: Optional[Iterable[Dict[str, Any]]], limit: int = _CO
     for m in list(messages or []):
         if not isinstance(m, dict) or m.get("role") not in ("user", "assistant"):
             continue
-        metadata = m.get("metadata") or {}
+        metadata = message_metadata(m)
         if metadata.get("trusted") is False or metadata.get("tool_gate_untrusted"):
             continue
         content = request_text(m) if m["role"] == "user" else m.get("content")
