@@ -88,6 +88,16 @@ def test_a_link_from_the_history_signs_nobody_else_in(client, monkeypatch):
     assert open_link(client, link=unused).status_code == 401
 
 
+def test_a_code_does_not_outlive_a_restart_or_a_wrong_clock(client, monkeypatch):
+    link = local_operator.sign_in_link("http://testserver")
+    now = local_operator.time.time()
+    monkeypatch.setattr(local_operator, "_STARTED", int(now) + 2)
+    assert open_link(client, link=link).status_code == 401
+    monkeypatch.setattr(local_operator, "_STARTED", 0)
+    monkeypatch.setattr(local_operator.time, "time", lambda: now - 60)
+    assert open_link(client, link=link).status_code == 401
+
+
 def test_an_api_token_needs_an_account(client):
     """Without a login its scopes would not be checked, so none is made or accepted."""
     from src.api_tokens import LoginNeededForTokens, mint_api_token

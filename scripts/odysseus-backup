@@ -203,6 +203,8 @@ def _validate_restore_members(members):
 def _extract_restore_members(tar, members, root: Path) -> None:
     """Extract only regular files/directories after validation."""
     for m in members:
+        if PurePosixPath(m.name).name == _LOCAL_KEY:
+            continue
         target = root.joinpath(*PurePosixPath(m.name).parts)
         if m.isdir():
             target.mkdir(parents=True, exist_ok=True)
@@ -237,6 +239,8 @@ def cmd_restore(args):
             _extract_restore_members(tar, members, _REPO_ROOT)
         except Exception as e:
             fail(f"extract failed: {e}")
+        if stash is not None:
+            (stash / _LOCAL_KEY).unlink(missing_ok=True)
     emit({
         "ok": True,
         "restored_from": str(path),

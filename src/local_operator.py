@@ -110,6 +110,8 @@ def _link_signature(body: str) -> str:
     return hmac.new(_read_key(_key_path()).encode(), _LINK_PURPOSE + body.encode(), hashlib.sha256).hexdigest()
 
 
+# Kept in memory only, so codes from before this start are refused as well.
+_STARTED = int(time.time())
 _used_codes: dict[str, int] = {}
 _used_codes_lock = threading.Lock()
 
@@ -129,7 +131,7 @@ def redeem(code: str) -> bool:
     with _used_codes_lock:
         for used in [used for used, until in _used_codes.items() if until < now]:
             del _used_codes[used]
-        if expires < now or body in _used_codes:
+        if not max(now, _STARTED + _LINK_SECONDS) <= expires <= now + _LINK_SECONDS or body in _used_codes:
             return False
         _used_codes[body] = expires
     return True

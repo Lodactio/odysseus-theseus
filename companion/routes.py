@@ -175,6 +175,8 @@ def setup_companion_routes() -> APIRouter:
         link or <img> (CSRF). The actual mint is the POST handler below.
         """
         require_admin(request)
+        if _auth_disabled():
+            raise HTTPException(409, LoginNeededForTokens.MESSAGE)
         page = """<!doctype html>
 <html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Pair a device</title>

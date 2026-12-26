@@ -65,11 +65,15 @@
     event.preventDefault();
     signIn(document.getElementById('link').value);
   });
-  if (location.hash.indexOf('#code=') === 0) {
+  function openLink() {
+    if (location.hash.indexOf('#code=') !== 0) return;
     var link = location.hash;
     history.replaceState(null, '', location.pathname + location.search);
     signIn(link);
   }
+  // Another link in the same tab changes only the hash and loads no page.
+  window.addEventListener('hashchange', openLink);
+  openLink();
 })();
 </script>
 </body>
