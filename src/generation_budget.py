@@ -1,4 +1,9 @@
-"""Provider-neutral output budgeting and context-error recovery helpers."""
+"""Provider-neutral output budgeting and context-error recovery helpers.
+
+TEST BYPASS: context fit and recovery reductions are disabled so the configured
+reasoning reserve and caller budgets reach the backend without operational
+clamping. Restore the original logic after testing.
+"""
 
 from __future__ import annotations
 
@@ -132,27 +137,15 @@ def fit_output_token_budget(
     *,
     observed_input_tokens: Optional[int] = None,
 ) -> int:
-    """Clamp a positive output allowance to the remaining context window.
-
-    A non-positive allowance retains its existing provider-default semantics.
-    """
+    """TEST BYPASS: return the requested budget without context clamping."""
 
     try:
         requested = int(requested_max_tokens or 0)
-        context = int(context_length or 0)
     except (TypeError, ValueError):
         return requested_max_tokens
-    if requested <= 0 or context <= 0:
-        return requested
-
-    if observed_input_tokens is not None and int(observed_input_tokens) >= 0:
-        # Provider context errors generally report message tokens but omit the
-        # native tool schemas that are serialized alongside them.
-        estimated_input = int(observed_input_tokens) + estimate_tool_schema_tokens(tools)
-    else:
-        estimated_input = estimate_request_tokens(messages, tools)
-    available = context - estimated_input - context_safety_margin(context)
-    return max(1, min(requested, available))
+    # Original clamp (available = context - estimated_input - safety_margin)
+    # is disabled for this test.
+    return requested
 
 
 def parse_context_error(text: str) -> Optional[ContextErrorDetails]:
@@ -194,76 +187,7 @@ def plan_context_recovery(
     messages: List[Dict],
     tools: Optional[List[Dict]] = None,
 ) -> Optional[ContextRecoveryPlan]:
-    """Plan a retry that reduces output or trims provider-proven input overflow."""
+    """TEST BYPASS: never reduce the budget on context errors."""
 
-    details = parse_context_error(error_text)
-    try:
-        failed = int(failed_max_tokens or 0)
-    except (TypeError, ValueError):
-        return None
-    if details is None:
-        return None
-
-    # Local OpenAI-compatible servers commonly interpret ``0`` as "use the
-    # provider default".  An input-only overflow can therefore arrive without
-    # a positive client-side output allowance.  It is still recoverable when
-    # the server supplied both the observed prompt size and its context cap:
-    # reserve a bounded tool-call-sized continuation and let the caller trim
-    # the message history before retrying.
-    if failed <= 0:
-        if (
-            details.context_limit is None
-            or details.input_tokens is None
-            or details.input_tokens < details.context_limit
-        ):
-            return None
-        return ContextRecoveryPlan(
-            max_tokens=_CONTEXT_RECOVERY_MAX_TOKENS,
-            context_limit=details.context_limit,
-            observed_input_tokens=details.input_tokens,
-        )
-
-    if failed == 1:
-        # At the minimum generation allowance, only a provider-proven prompt
-        # overflow can recover. The stream wrapper bounds this deeper trim.
-        if (
-            details.context_limit is None
-            or details.input_tokens is None
-            or details.input_tokens < details.context_limit
-        ):
-            return None
-        return ContextRecoveryPlan(
-            max_tokens=1,
-            context_limit=details.context_limit,
-            observed_input_tokens=details.input_tokens,
-        )
-
-    reduced = min(failed - 1, max(1, failed // 2))
-    if details.input_tokens_is_lower_bound:
-        # Some vLLM-compatible servers report ``context - max_tokens + 1`` as
-        # "prompt contains at least N". That is a rejection threshold, not an
-        # observed tokenizer count, so a single half-size retry can fail again
-        # with a different derived N. Use a bounded tool-call-sized allowance.
-        reduced = min(reduced, 1024)
-    if details.context_limit:
-        reduced = min(
-            reduced,
-            fit_output_token_budget(
-                failed,
-                details.context_limit,
-                messages,
-                tools,
-                observed_input_tokens=(
-                    None
-                    if details.input_tokens_is_lower_bound
-                    else details.input_tokens
-                ),
-            ),
-        )
-    if reduced >= failed:
-        return None
-    return ContextRecoveryPlan(
-        max_tokens=max(1, reduced),
-        context_limit=details.context_limit,
-        observed_input_tokens=details.input_tokens,
-    )
+    # Original recovery (halve, floor at 1024 or 1) is disabled for this test.
+    return None
