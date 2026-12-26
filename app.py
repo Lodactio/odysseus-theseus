@@ -1385,6 +1385,9 @@ async def _startup_event():
                 f"Concurrent writer deployment detected on {_writer_lock_path}; another process is running. Aborting startup."
             ) from e
 
+    from src import worker_supervisor
+    worker_supervisor.compute.open()
+
     # Before the first request: afterwards accounts can be renamed or removed.
     await asyncio.to_thread(_settle_library_folders)
 
@@ -1681,6 +1684,11 @@ async def _startup_event():
 async def _shutdown_event():
     logger.info("Application shutting down...")
     await asyncio.to_thread(memory_vector.stop)
+    try:
+        from src import worker_supervisor
+        await asyncio.to_thread(worker_supervisor.compute.shutdown)
+    except Exception as e:
+        logger.warning(f"Worker shutdown error: {e}")
     for name in ('background_tool_delivery_task', 'research_recovery_task'):
         background_task = getattr(app.state, name, None)
         if background_task:

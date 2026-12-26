@@ -1,0 +1,111 @@
+name: Worker processes
+
+# The Linux tests run in ci.yml. Pipes, stopping a process and starting the
+# packaged app again as a worker differ per system and per kind of install, so
+# this runs them on the others. Slow, so only when something they use changes.
+on:
+  push:
+    branches: [main, dev]
+    paths: &paths
+      - '.github/workflows/worker-processes.yml'
+      - 'src/execution/**'
+      - 'src/worker_supervisor.py'
+      - 'src/worker_request.py'
+      - 'src/compute_worker.py'
+      - 'src/process_*.py'
+      - 'src/runtime_paths.py'
+      - 'core/platform_compat.py'
+      - 'launcher.py'
+      - 'build-windows-portable.ps1'
+      - 'Dockerfile'
+      - 'docker/**'
+      - 'requirements*.txt'
+      - 'tests/check_running_workers.py'
+      - 'tests/test_worker_supervisor.py'
+      - 'tests/test_image_worker_live.py'
+      - 'tests/helpers/worker_operations.py'
+      - 'tests/helpers/live_app.py'
+  pull_request:
+    paths: *paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: worker-processes-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    name: Windows, and the portable app
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
+        with:
+          python-version: "3.11"
+      # A virtual environment, as the start scripts make one: its python.exe
+      # only starts the real one, which the supervisor has to avoid.
+      - name: Install dependencies
+        run: |
+          python -m venv .venv
+          .venv/Scripts/python.exe -m pip install --quiet -r requirements-dev.txt
+      - name: pytest (worker processes and sharpening)
+        run: .venv/Scripts/python.exe -m pytest -q -rs tests/test_worker_supervisor.py tests/test_gallery_image_bad_input.py
+      - name: Build the portable app
+        run: ./build-windows-portable.ps1
+      - name: Sharpen pictures on the portable app
+        env:
+          AUTH_ENABLED: "false"
+          ODYSSEUS_DISABLE_MCP: "1"
+          ODYSSEUS_DATA_DIR: ${{ runner.temp }}\data
+        run: .venv/Scripts/python.exe tests/check_running_workers.py http://127.0.0.1:7011 --start dist/Odysseus/Odysseus.exe
+
+  macos:
+    name: macOS
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
+        with:
+          python-version: "3.11"
+      - name: Install dependencies
+        run: |
+          python -m venv .venv
+          .venv/bin/python -m pip install --quiet -r requirements-dev.txt
+      - name: pytest (worker processes and sharpening)
+        run: |
+          .venv/bin/python -m pytest -q -rs tests/test_worker_supervisor.py \
+            tests/test_gallery_image_bad_input.py tests/test_image_worker_live.py
+
+  docker:
+    name: The Docker image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
+        with:
+          python-version: "3.11"
+      - run: python -m pip install --quiet httpx Pillow
+      - name: Build the image
+        run: docker build --tag theseus:workers .
+      - name: Sharpen pictures on the image
+        run: |
+          docker run --detach --name theseus --publish 127.0.0.1:7000:7000 \
+            --env AUTH_ENABLED=false --env ODYSSEUS_DISABLE_MCP=1 theseus:workers
+          python tests/check_running_workers.py http://127.0.0.1:7000 || { docker logs theseus; exit 1; }
+      # The test tools are not part of the image, so they are added to a copy.
+      - name: pytest (worker processes) on the image's Python
+        run: |
+          docker run --rm --user 0 --entrypoint sh --volume "$PWD/tests:/app/tests:ro" theseus:workers -c \
+            'pip install --quiet -r requirements-dev.txt && python -m pytest -q -rs -p no:cacheprovider tests/test_worker_supervisor.py'

@@ -282,7 +282,7 @@ def reap_legacy_agent_tmux() -> Dict[str, Any]:
 
 
 def reap_orphans() -> Dict[str, Any]:
-    """Run both reconciliations. Returns a report; raises nothing.
+    """Run every reconciliation. Returns a report; raises nothing.
 
     Blocking: a teardown escalates SIGTERM → grace → SIGKILL and waits for the
     process to actually go. Call it off the event loop.
@@ -296,12 +296,19 @@ def reap_orphans() -> Dict[str, Any]:
     except (OSError, ValueError, TypeError):
         publications_retired = 0
         logger.warning("process_reaper: foreground publication retirement failed", exc_info=True)
+    from src.worker_supervisor import reap_left_workers
+    try:
+        workers = reap_left_workers()
+    except Exception:
+        workers = None
+        logger.warning("process_reaper: cleaning up after earlier workers failed", exc_info=True)
     report = {
         "mechanism": process_ownership.inspection_mechanism(),
         "grants": reap_containment_grants(),
         "bg_jobs": reap_bg_jobs(),
         "agent_tmux": reap_legacy_agent_tmux(),
         "foreground_publications_retired": publications_retired,
+        "workers": workers,
     }
     if report["mechanism"] == process_ownership.MECHANISM_NONE:
         logger.error(

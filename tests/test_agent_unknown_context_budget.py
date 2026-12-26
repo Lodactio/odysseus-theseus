@@ -11,6 +11,8 @@ import json
 
 import pytest
 
+from src.context_compactor import InstructionsDoNotFit
+
 DONE = 'data: [DONE]\n\n'
 MARKER = 'NIGHTJAR-7'
 # ~3000 estimated tokens: over the old 1200 clamp, under the 6000 default.
@@ -66,6 +68,12 @@ async def test_unknown_context_window_keeps_earlier_context(monkeypatch, tmp_pat
 @pytest.mark.asyncio
 async def test_known_small_window_is_still_clamped(monkeypatch, tmp_path):
     # The clamp exists for small local servers whose window is known (n_ctx
-    # 2048 here); it must keep protecting them.
-    request = await _first_request(monkeypatch, tmp_path, 2048)
+    # 4096 here); it must keep protecting them.
+    request = await _first_request(monkeypatch, tmp_path, 4096)
     assert MARKER not in request
+
+
+@pytest.mark.asyncio
+async def test_window_too_small_for_the_instructions_sends_nothing(monkeypatch, tmp_path):
+    with pytest.raises(InstructionsDoNotFit):
+        await _first_request(monkeypatch, tmp_path, 2048)

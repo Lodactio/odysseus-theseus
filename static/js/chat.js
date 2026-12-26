@@ -3170,6 +3170,8 @@ import { invalidateSettings } from './appConfig.js';
           const m = errBody.match(/"message"\s*:\s*"([^"]+)"/);
           if (m) errText = m[1].replace(/\\"/g, '"');
           else if (errBody.length < 200) errText = errBody;
+          // A request too big for the model's window says what to do about it.
+          if (res.status === 413) errText = JSON.parse(errBody).detail || errText;
         } catch {}
         // Auto-switch to chat mode for tool-related errors
         if (errText.includes('tool') || errText.includes('auto')) {

@@ -129,6 +129,20 @@ DEFAULT_SETTINGS = {
     "job_claim_renew_seconds": 15,
     "job_recovery_attempts": 5,  # in a row without progress; 0 = never resume
     "job_history_retention_days": 90,  # 0 = keep forever
+    # Heavy work in separate processes (src/worker_supervisor.py). None of these
+    # defaults comes from a measurement of what a machine can take.
+    "compute_worker_processes": 1,
+    "compute_queue_max": 16,
+    "compute_queue_max_mb": 1024,  # 0 = no limit
+    # About the longest text a browser can hold, which is how the editor sends a
+    # picture.
+    "compute_input_max_mb": 512,
+    "compute_output_max_mb": 1024,
+    "compute_transfer_stall_seconds": 60,
+    "compute_worker_idle_seconds": 60,  # 0 = end it after each piece of work
+    "worker_start_timeout_seconds": 60,
+    "worker_stop_grace_seconds": 5,
+    "local_image_tool_timeout_seconds": 600,  # 0 = no limit
     "agent_max_tool_calls": 0,
     "tool_approval_mode": "ask",
     "agent_max_rounds": DEFAULT_AGENT_ROUNDS,  # per-message agent step cap

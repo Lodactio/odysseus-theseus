@@ -177,7 +177,7 @@ class LiveApp:
     def __init__(self, provider: HeldProvider, *, module: str = "app:app", mcp: bool = False) -> None:
         self._module = module
         self._dir = tempfile.TemporaryDirectory(prefix="live-app-")
-        data = Path(self._dir.name)
+        self.data_dir = data = Path(self._dir.name)
         env = {k: v for k, v in os.environ.items() if not k.lower().endswith("_proxy")}
         env.update(
             ODYSSEUS_DATA_DIR=str(data), DATABASE_URL=f"sqlite:///{data / 'app.db'}",
@@ -217,6 +217,10 @@ class LiveApp:
             except httpx.HTTPError:
                 pause.wait(0.2)
         raise RuntimeError("The app did not start:\n" + self.log_tail())
+
+    @property
+    def pid(self) -> int:
+        return self._process.pid
 
     def log_tail(self) -> str:
         self._log.flush()
