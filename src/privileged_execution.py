@@ -11,6 +11,8 @@ from dataclasses import dataclass
 import json
 from typing import Any
 
+from src.task_action_policy import SHELL_TASK_ACTIONS
+
 _COMMAND_TOOLS = frozenset({"bash", "python", "host_shell"})
 _MAX_SHOWN_CHARS = 400
 _NO_PURPOSE = "not given by the agent"
@@ -62,6 +64,24 @@ def _schedules_own_launch(content: Any) -> bool:
     return any(str(config.get("cmd") or "").strip() for config in configs)
 
 
+def _task_command(content: Any) -> dict | None:
+    """The arguments of a task call that writes or starts a command, or None.
+
+    ``do_manage_tasks`` refuses to change or start such a task unless the call
+    states its action and command, so this sees every one of them.
+    """
+    from src.tool_utils import _parse_tool_args
+
+    try:
+        args = _parse_tool_args(content)
+    except (TypeError, ValueError):
+        return None  # the tool refuses it too
+    if (not isinstance(args, dict) or str(args.get("action_name") or "") not in SHELL_TASK_ACTIONS
+            or args.get("action") in ("list", "delete", "pause")):
+        return None
+    return args
+
+
 def _request(what: str, where: str, folder: str, purpose: Any, permissions: str) -> str:
     return (
         f"{what} outside the sandbox, so it needs your approval each time.\n"
@@ -93,6 +113,13 @@ def privileged_request(tool_name: Any, content: Any, client: ClientMachine | Non
             "the home folder of the account it runs as", args.get("purpose"),
             "everything that account may do, including code that comes with the model",
         )
+    if tool_name == "manage_tasks" and (task := _task_command(content)) is not None:
+        command = task.get("prompt") or task.get("task") or task.get("description")
+        return _request(
+            "This task runs a command", "the computer that Theseus runs on, or the host the command reaches",
+            "the folder Theseus runs in", task.get("purpose"),
+            "everything the account that Theseus runs as may do, at every run of the task",
+        ) + f"\nCommand: {_line(command) or 'none given'}"
     if tool_name == "manage_tasks" and _schedules_own_launch(content):
         return _request(
             "This schedules a model server, which starts", "the server named in the task, or the one Theseus runs on",

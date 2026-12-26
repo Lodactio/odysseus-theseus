@@ -359,6 +359,19 @@ def _admin_task_action_denied(owner: Optional[str], task_type: Optional[str], ac
     return None
 
 
+def _unstated_command_denied(task, args: Dict) -> Optional[Dict]:
+    """Starting a command task must say what it runs: that is what gets approved."""
+    from src.task_action_policy import SHELL_TASK_ACTIONS
+
+    if task.task_type != "action" or task.action not in SHELL_TASK_ACTIONS:
+        return None
+    if args.get("action_name") == task.action and args.get("prompt") == task.prompt:
+        return None
+    return {"error": (f"Task '{task.name}' runs a command, which needs the user's approval. "
+                      f"Pass action_name '{task.action}' and the whole command as prompt: {task.prompt}"),
+            "exit_code": 1}
+
+
 def _agent_scheduled_serve_denied(task_type: Optional[str], action_name: Optional[str], config: Any) -> Optional[Dict]:
     """A model launch the agent schedules follows the same rule as serve_model.
 
@@ -595,6 +608,12 @@ async def do_manage_tasks(content: str, owner: Optional[str] = None) -> Dict:
             next_task_type = args["task_type"] if args.get("task_type") is not None else task.task_type
             next_action = args["action_name"] if args.get("action_name") is not None else task.action
             denied = _admin_task_action_denied(owner, next_task_type, next_action)
+            from src.task_action_policy import SHELL_TASK_ACTIONS
+            if (not denied and next_task_type == "action" and next_action in SHELL_TASK_ACTIONS
+                    and (args.get("action_name") is None or args.get("prompt") is None)):
+                # The user approves what this call says, so it must say all of it.
+                denied = {"error": "To change a task that runs a command, pass both action_name and the whole command as prompt",
+                          "exit_code": 1}
             if not denied and any(args.get(field) is not None for field in ("prompt", "task_type", "action_name")):
                 next_prompt = args["prompt"] if args.get("prompt") is not None else task.prompt
                 denied = _agent_scheduled_serve_denied(next_task_type, next_action, next_prompt)
@@ -712,7 +731,8 @@ async def do_manage_tasks(content: str, owner: Optional[str] = None) -> Dict:
             if action == "pause":
                 task.status = "paused"
             else:
-                denied = _admin_task_action_denied(owner, task.task_type, task.action)
+                denied = (_admin_task_action_denied(owner, task.task_type, task.action)
+                          or _unstated_command_denied(task, args))
                 if denied:
                     return denied
                 task.status = "active"
@@ -736,7 +756,8 @@ async def do_manage_tasks(content: str, owner: Optional[str] = None) -> Dict:
                 return error
             if owner and task.owner != owner:
                 return {"error": "Access denied", "exit_code": 1}
-            denied = _admin_task_action_denied(owner, task.task_type, task.action)
+            denied = (_admin_task_action_denied(owner, task.task_type, task.action)
+                      or _unstated_command_denied(task, args))
             if denied:
                 return denied
 
