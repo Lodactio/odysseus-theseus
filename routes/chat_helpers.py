@@ -30,7 +30,12 @@ from src.auth_helpers import effective_user
 from src.prompt_security import untrusted_context_message
 from src.prompt_footprint import log_prompt_footprint
 from src.attachment_refs import attachment_ref, persistable_message_content
-from src.message_text import REQUEST_TEXT_KEY
+from src.message_text import (
+    PASTED_KEY,
+    PASTED_RANGES_KEY,
+    REQUEST_TEXT_KEY,
+    typed_text,
+)
 from routes.prefs_routes import _load_for_user as load_prefs_for_user
 
 from fastapi import HTTPException
@@ -894,6 +899,17 @@ def build_uploaded_file_manifest(att_ids: list, upload_handler, owner: Optional[
     return manifest
 
 
+def _record_pasted_text(user_meta: dict, message: str | None, ranges: list | None) -> None:
+    """Record what of a message was typed, when the composer marked pasted text."""
+    typed = typed_text(message, ranges or [])
+    if typed is None:
+        return
+    user_meta[REQUEST_TEXT_KEY] = strip_tui_local_context(typed)
+    user_meta[PASTED_KEY] = True
+    # Kept so that sending the message again keeps the same marks.
+    user_meta[PASTED_RANGES_KEY] = ranges
+
+
 def add_user_message(
     sess,
     chat_handler,
@@ -903,6 +919,7 @@ def add_user_message(
     auto_escalated: bool = False,
     context_notes: list | None = None,
     request_text: str | None = None,
+    pasted_ranges: list | None = None,
 ):
     """Add user message to session history and update session name.
     ``request_text`` is what the user typed. It is recorded on turns with
@@ -916,6 +933,7 @@ def add_user_message(
         user_meta["attachments"] = preprocessed.attachment_meta
         if request_text is not None:
             user_meta[REQUEST_TEXT_KEY] = strip_tui_local_context(request_text)
+    _record_pasted_text(user_meta, request_text, pasted_ranges)
     if interaction_mode in {"chat", "agent", "research"}:
         user_meta["interaction_mode"] = interaction_mode
     if auto_escalated:
@@ -1320,6 +1338,7 @@ async def build_chat_context(
     interaction_mode: str | None = None,
     auto_escalated: bool = False,
     context_resolution=None,
+    pasted_ranges: list | None = None,
 ) -> ChatContext:
     """Build the full context (preface + messages) for an LLM call.
 
@@ -1351,6 +1370,7 @@ async def build_chat_context(
         if preprocessed.attachment_meta:
             user_meta["attachments"] = preprocessed.attachment_meta
             user_meta[REQUEST_TEXT_KEY] = strip_tui_local_context(message)
+        _record_pasted_text(user_meta, message, pasted_ranges)
         if interaction_mode in {"chat", "agent", "research"}:
             user_meta["interaction_mode"] = interaction_mode
         if auto_escalated:
@@ -1368,6 +1388,7 @@ async def build_chat_context(
             auto_escalated=auto_escalated,
             context_notes=context_notes,
             request_text=message,
+            pasted_ranges=pasted_ranges,
         )
 
     # Fire events

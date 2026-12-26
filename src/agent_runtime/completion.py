@@ -20,7 +20,7 @@ from src.agent_evidence import (
     requirements_from_runtime_context, _execution_obligation, _unquoted_statements,
     _ARTIFACT_PATH,
 )
-from src.message_text import content_text
+from src.message_text import instruction_text
 from .effect_log import EffectLog
 from .journal import ActionJournal, bind_journal, current_journal
 
@@ -222,7 +222,7 @@ def with_completion_gate(func):
         arguments.apply_defaults()
         bound = arguments.arguments
         messages = bound.get('messages') or []
-        instruction = next((content_text(m.get('content')) for m in reversed(messages)
+        instruction = next((instruction_text(m) for m in reversed(messages)
                             if m.get('role') == 'user'), '')
         context = bound.get('client_runtime_context') or {}
         requirements = requirements_from_runtime_context(context, instruction=instruction)

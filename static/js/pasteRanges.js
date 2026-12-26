@@ -1,0 +1,155 @@
+/**
+ * Which parts of a message were pasted rather than typed.
+ *
+ * The server reads requests from typed text only, so the composer records
+ * pastes as they happen and sends their offsets with the message. A range only
+ * ever removes text from what the message asks for.
+ */
+
+const PASTE_INPUTS = new Set(['insertFromPaste', 'insertFromDrop', 'insertFromPasteAsQuotation', 'insertFromYank']);
+const REMEMBERED = 200;
+
+// Sent messages that held pastes, so sending one again keeps its marks:
+// resend, regenerate, fork, arrow-up recall and queued messages set the text
+// without a paste.
+const remembered = new Map();
+const recorders = new WeakMap();
+
+const lines = (text) => String(text || '').replace(/\r\n/g, '\n');
+
+function merge(ranges) {
+  const out = [];
+  for (const [start, end] of [...ranges].sort((a, b) => a[0] - b[0] || a[1] - b[1])) {
+    if (end <= start) continue;
+    const last = out[out.length - 1];
+    if (last && start <= last[1]) last[1] = Math.max(last[1], end);
+    else out.push([start, end]);
+  }
+  return out;
+}
+
+/** The unchanged head and tail lengths between two values. */
+function unchanged(before, after) {
+  const limit = Math.min(before.length, after.length);
+  let head = 0;
+  while (head < limit && before[head] === after[head]) head += 1;
+  let tail = 0;
+  while (tail < limit - head && before[before.length - 1 - tail] === after[after.length - 1 - tail]) tail += 1;
+  return [head, tail];
+}
+
+/** Move ranges through one edit. Text written inside a paste counts as typed. */
+export function shiftRanges(ranges, before, after) {
+  if (before === after) return ranges;
+  const [head, tail] = unchanged(before, after);
+  const oldEnd = before.length - tail;
+  const delta = after.length - before.length;
+  const out = [];
+  for (const [start, end] of ranges) {
+    if (start < head) out.push([start, Math.min(end, head)]);
+    if (end > oldEnd) out.push([Math.max(start, oldEnd) + delta, end + delta]);
+  }
+  return merge(out);
+}
+
+/** The ranges of `segments`, in order, where they appear in `text`. */
+export function rangesOf(text, segments) {
+  const out = [];
+  let from = 0;
+  for (const segment of segments || []) {
+    const part = lines(segment);
+    const at = part ? text.indexOf(part, from) : -1;
+    if (at < 0) continue;
+    out.push([at, at + part.length]);
+    from = at + part.length;
+  }
+  return out;
+}
+
+export function segmentsOf(text, ranges) {
+  const value = lines(text);
+  return (ranges || []).map(([start, end]) => value.slice(start, end)).filter(Boolean);
+}
+
+/** Ranges of `value` as offsets into `sent`, which is a trimmed part of it. */
+export function rangesWithin(ranges, value, sent) {
+  const part = lines(sent);
+  const at = lines(value).indexOf(part);
+  if (at < 0 || !part) return [];
+  return merge(ranges.map(([start, end]) => [Math.max(0, start - at), Math.min(part.length, end - at)]));
+}
+
+export function rememberPasted(text, segments) {
+  const key = lines(text).trim();
+  if (!key || !segments?.length) return;
+  remembered.delete(key);
+  remembered.set(key, [...segments]);
+  if (remembered.size > REMEMBERED) remembered.delete(remembered.keys().next().value);
+}
+
+export function pasteRecorder(textarea) {
+  if (!textarea) return null;
+  let recorder = recorders.get(textarea);
+  if (recorder) return recorder;
+
+  let value = textarea.value;
+  let ranges = [];
+  let selection = null;
+  // Earlier states, so undo and redo bring their marks back.
+  const states = new Map();
+
+  const sync = () => {
+    const next = textarea.value;
+    if (next !== value) {
+      ranges = shiftRanges(ranges, value, next);
+      value = next;
+    }
+    const known = remembered.get(value.trim());
+    if (known) ranges = merge([...ranges, ...rangesOf(value, known)]);
+  };
+  const keep = () => {
+    states.delete(value);
+    states.set(value, ranges);
+    if (states.size > REMEMBERED) states.delete(states.keys().next().value);
+  };
+
+  textarea.addEventListener('beforeinput', (event) => {
+    sync();
+    keep();
+    selection = PASTE_INPUTS.has(event.inputType)
+      ? [textarea.selectionStart, textarea.selectionEnd] : null;
+  });
+  textarea.addEventListener('input', (event) => {
+    const before = value;
+    sync();
+    if (event.inputType === 'historyUndo' || event.inputType === 'historyRedo') {
+      ranges = states.get(value) || ranges;
+    } else if (PASTE_INPUTS.has(event.inputType)) {
+      // A paste put back by a script has no beforeinput: take what changed.
+      const [head, tail] = unchanged(before, value);
+      const [start, end] = selection ? [selection[0], textarea.selectionStart] : [head, value.length - tail];
+      ranges = merge([...ranges, [start, end]]);
+    }
+    selection = null;
+    keep();
+  });
+
+  recorder = {
+    /** Offsets of the pasted text within `sent`. */
+    rangesFor(sent) {
+      sync();
+      return rangesWithin(ranges, value, sent);
+    },
+    segments() {
+      sync();
+      return segmentsOf(value, ranges);
+    },
+    /** Mark `segments` in the text the textarea holds now. */
+    restore(segments) {
+      value = textarea.value;
+      ranges = rangesOf(value, segments);
+    },
+  };
+  recorders.set(textarea, recorder);
+  return recorder;
+}

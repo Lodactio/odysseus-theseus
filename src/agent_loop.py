@@ -71,7 +71,7 @@ from src.context_records import NEW_RUN, start_run
 from src.execution.caller import CallerKind
 from src.settings import DEFAULT_SETTINGS, get_setting
 from src.tool_schemas import BUILTIN_TOOL_CONTRACTS
-from src.message_text import content_text
+from src.message_text import PASTED_KEY, content_text, message_metadata, request_text
 from src.prompt_security import untrusted_context_message
 from src.prompts import render_prompt
 from src.skill_catalog import format_skill_catalog, skill_context_message
@@ -8585,6 +8585,8 @@ def _extract_last_user_message(messages: List[Dict]) -> str:
             metadata = msg.get("metadata")
             if isinstance(metadata, dict) and metadata.get("trusted") is False:
                 continue
+            if message_metadata(msg).get(PASTED_KEY):
+                return request_text(msg)
             content = msg.get("content", "")
             if isinstance(content, list):
                 content = " ".join(b.get("text", "") for b in content if isinstance(b, dict))
