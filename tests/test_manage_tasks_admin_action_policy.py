@@ -217,7 +217,7 @@ async def test_run_admin_only_task_allowed_for_admin(privileges, monkeypatch):
     import src.event_bus as event_bus
     monkeypatch.setattr(event_bus, "get_task_scheduler", lambda: _Sched())
     out = await do_manage_tasks(json.dumps({
-        "action": "run", "task_id": "root-run",
+        "action": "run", "task_id": "root-run", "action_name": "ssh_command", "prompt": "original",
     }), owner="root")
     assert out["exit_code"] == 0, out
     assert calls == ["root-run"]
