@@ -406,7 +406,10 @@ class McpManager:
         try:
             return await ready
         except asyncio.CancelledError:
-            task.cancel()
+            # Not when it was given up already: a second cancel would interrupt
+            # the closing of the server's process.
+            if self._connect_tasks.get(server_id) is task:
+                task.cancel()
             raise
         finally:
             if self._connect_tasks.get(server_id) is task:  # from here on it is an owner
@@ -600,6 +603,7 @@ class McpManager:
             except Exception as e:
                 self._connections[server_id] = {"status": "error", "error": str(e), "name": name}
                 return False
+        self._still_wanted(server_id)  # an old attempt can take long to end
         # Still running → either awaiting authorization, or discovery/DCR is
         # still in flight. If _on_redirect already published needs_auth+auth_url,
         # leave it; otherwise mark needs_auth (auth_url filled in once it fires).
@@ -813,8 +817,8 @@ class McpManager:
             )
         except asyncio.TimeoutError:
             logger.warning("Timed out connecting to %s", srv.name)
-            if self._connections.get(srv.id, {}).get("status") == "connected":
-                return  # a person connected it meanwhile
+            if srv.id not in self._resource_endpoints or self._connections.get(srv.id, {}).get("status") == "connected":
+                return  # a person switched it off or connected it meanwhile
             self._connections[srv.id] = {
                 "status": "timeout",
                 "error": f"Timed out after 20 seconds",

@@ -435,3 +435,44 @@ def test_what_was_asked_for_last_counts(world, tmp_path, first, then):  # noqa: 
         await asyncio.to_thread(_wait_for, lambda: not _running(script))
 
     asyncio.run(scenario())
+
+
+def test_a_connect_that_is_given_up_twice_still_ends_the_process(world, tmp_path):  # noqa: F811
+    import sys
+
+    script = tmp_path / "slow.py"
+    script.write_text(SLOW)
+
+    async def scenario():
+        early = asyncio.create_task(world.manager.connect_server(
+            "other", "Other", "stdio", command=sys.executable, args=[str(script), "never"]))
+        while not _running(script):
+            await asyncio.sleep(0.02)
+        await asyncio.sleep(0.5)  # real-wait: the server waits for an answer
+        await world.manager.disconnect_server("other")
+        await asyncio.sleep(0.1)  # real-wait: the process is being closed
+        early.cancel()
+        await asyncio.to_thread(_wait_for, lambda: not _running(script))
+
+    asyncio.run(scenario())
+
+
+def test_an_old_sign_in_attempt_does_not_overwrite_what_came_after(world, monkeypatch):  # noqa: F811
+    async def slow_to_end(*_args):
+        try:
+            await asyncio.sleep(60)
+        except asyncio.CancelledError:
+            await asyncio.sleep(0.5)  # real-wait: longer than the wait below
+
+    manager = world.manager
+    monkeypatch.setattr(manager, "_connect_http", slow_to_end)
+    start = manager._start_http_connect
+    monkeypatch.setattr(manager, "_start_http_connect", lambda *args: start(*args, wait=0.2))
+
+    async def scenario():
+        early = asyncio.create_task(manager.connect_server("other", "Other", "http", url="https://x.test"))
+        await asyncio.sleep(0.05)
+        await manager.disconnect_server("other")
+        assert await early is False and "other" not in manager._connections
+
+    asyncio.run(scenario())
