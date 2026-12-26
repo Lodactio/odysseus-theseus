@@ -4352,8 +4352,8 @@ def conversation(history_session, messages, *, owner=None, diagnostics=None,
         metadata = item.get('metadata', {}) if isinstance(item, dict) else getattr(item, 'metadata', {})
         if role == 'user':
             if typed_only:
-                if ((metadata or {}).get('trusted') is False
-                        or (metadata or {}).get('tool_gate_untrusted')):
+                flags = message_metadata(item)
+                if flags.get('trusted') is False or flags.get('tool_gate_untrusted'):
                     continue
                 groups.append([{'role': 'user', 'content': request_text(item)}])
                 continue
@@ -5921,10 +5921,8 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
     # The typed text, where it is recorded: a turn with a document also holds
     # the document, which must not choose tools or targets.
     direct_user_text = next(
-        (request_text(m) if REQUEST_TEXT_KEY in (m.get('metadata') or {})
-         else _conversation_user_text(m.get('content', ''))
-         for m in reversed(messages) if m.get('role') == 'user'
-         and (m.get('metadata') or {}).get('trusted') is not False),
+        (request_text(m) for m in reversed(messages) if m.get('role') == 'user'
+         and message_metadata(m).get('trusted') is not False),
         '',
     )
     direct_user_text = editor_request_instructions(direct_user_text)

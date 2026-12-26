@@ -82,6 +82,7 @@ test('each row group has an admin-only registry section that only admins can fin
     'scheduled-tasks': ['tools', 'scheduled-tasks'],
     'deep-research': ['search', 'deep-research'],
     'notes-documents': ['system', 'notes-documents'],
+    'worker-processes': ['system', 'worker-processes'],
   };
   assert.deepEqual(Object.keys(SERVER_SETTING_GROUPS).sort(), Object.keys(groupSection).sort());
   for (const [group, [panel, section]] of Object.entries(groupSection)) {
