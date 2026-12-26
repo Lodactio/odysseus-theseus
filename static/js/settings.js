@@ -37,7 +37,7 @@ import { initShortcuts } from './settings/shortcuts.js';
 import { initAccount } from './settings/account.js';
 import { initIntegrations } from './settings/integrations/legacy.js';
 import { initEmailSettings, initEmailAccountsSettings } from './settings/email.js';
-import { initReminderSettings } from './settings/reminders.js';
+import { initReminderSettings, refreshRemindersForAccess } from './settings/reminders.js';
 import {
   initUnifiedIntegrations as _initUnifiedIntegrations,
   refreshIntegrationsForAccess,
@@ -65,9 +65,12 @@ function _applySettingsAccess(access) {
 const _access = createSettingsAccess({
   onResolved(access) {
     _applySettingsAccess(access);
-    // A list built while the lookup was failing is filled in once, now.
+    // Panels built while the lookup was failing are filled in once, now.
     refreshIntegrationsForAccess().catch(function(error) {
       console.warn('Could not refresh integrations after access resolved', error);
+    });
+    refreshRemindersForAccess().catch(function(error) {
+      console.warn('Could not refresh reminder channels after access resolved', error);
     });
   },
 });
@@ -156,7 +159,7 @@ function initAll() {
   initIntegrations();
   initEmailSettings({ restricted: _access.restricted });
   initEmailAccountsSettings({ openSettings: open });
-  initReminderSettings(modalEl, { canManage: _access.canManage, restricted: _access.restricted });
+  initReminderSettings(modalEl, { canManage: _access.canManage, restricted: _access.restricted, accessKnown: _access.known });
   initUnifiedIntegrations();
   initDocumentWritingStyle();
   // Rows for server-wide settings that were API-only. Their cards are

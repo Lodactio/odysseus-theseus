@@ -1337,6 +1337,7 @@ def setup_session_routes(
             _last_stored_message_id,
             _prior_compaction_count,
             build_compaction_record,
+            summary_from_answer,
         )
         def _as_dict(message) -> dict:
             return {
@@ -1368,7 +1369,9 @@ def setup_session_routes(
                 headers=headers,
                 timeout=background_llm_timeout(_COMPACT_TIMEOUT_SECONDS, url),
                 reasoning_effort=effort_for_call(url, model, owner, session),
+                answer_only=True,
             )
+            summary = summary_from_answer(summary)
         except Exception as e:
             logger.error("Manual compaction failed: %s", e)
             raise HTTPException(500, "Compaction failed")
