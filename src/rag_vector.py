@@ -54,6 +54,27 @@ _PASSAGE_BATCH = 100
 _MAX_FAILURES_IN_A_ROW = 3
 
 
+def _file_version(path: str) -> Optional[Tuple[int, int]]:
+    """Changes when the file is written to; None when it cannot be looked at."""
+    try:
+        stat = os.stat(path)
+    except OSError:
+        return None
+    return stat.st_mtime_ns, stat.st_size
+
+
+def _file_is_gone(path: str) -> bool:
+    """True only when nothing is at ``path``. A file that cannot be looked at
+    (no permission, I/O error) is not known to be gone."""
+    try:
+        os.stat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return True
+    except OSError:
+        return False
+    return False
+
+
 def _passage_key(text: str, metadata: Optional[Dict[str, Any]]) -> Tuple[str, str, str]:
     """What makes two rows the same passage: owner, file and text.
 
@@ -568,6 +589,9 @@ class VectorRAG:
 
         indexed = 0
         failed = 0
+        # What each file that could be read holds now, and its size and
+        # modification time from just before it was read.
+        current: Dict[str, tuple] = {}
 
         try:
             for root, dirs, files in os.walk(directory):
@@ -585,6 +609,7 @@ class VectorRAG:
                         continue
 
                     try:
+                        seen = _file_version(fpath)
                         if ext == '.pdf':
                             from src.personal_docs import extract_pdf_text
                             content = extract_pdf_text(fpath)
@@ -593,6 +618,10 @@ class VectorRAG:
                                 content = f.read()
 
                         if not content or not content.strip():
+                            # An emptied file has no passages left. For a PDF,
+                            # no text can also mean extraction failed.
+                            if ext != '.pdf':
+                                current[os.path.abspath(fpath)] = (set(), seen)
                             continue
 
                         meta = {
@@ -604,26 +633,113 @@ class VectorRAG:
                         if owner:
                             meta['owner'] = owner
 
-                        chunks = [
-                            (chunk, {**meta, 'chunk_id': i})
-                            for i, chunk in enumerate(self._split_into_chunks(content))
-                        ]
-                        stored = set().union(*self._store_passages(chunks).values())
+                        chunks = self._split_into_chunks(content)
+                        current[os.path.abspath(fpath)] = (set(chunks), seen)
+                        docs = [(chunk, {**meta, 'chunk_id': i}) for i, chunk in enumerate(chunks)]
+                        stored = set().union(*self._store_passages(docs).values())
                         indexed += len(stored)
                         failed += len(chunks) - len(stored)
                     except Exception as e:
                         logger.error(f"index {fpath}: {e}")
                         failed += 1
 
+            removed, incomplete = self._remove_outdated(directory, current, owner)
+
             return {
                 'success': True,
                 'indexed_count': indexed,
                 'failed_count': failed,
+                'removed_count': removed,
+                'incomplete_count': incomplete,
                 'message': f'Indexed {indexed} chunks from {directory}',
             }
         except Exception as e:
             logger.error(f"index_personal_documents {directory}: {e}")
             return {'success': False, 'indexed_count': indexed, 'failed_count': failed, 'message': str(e)}
+
+    def _remove_outdated(
+        self, directory: str, current: Dict[str, tuple], owner: Optional[str]
+    ) -> Tuple[int, int]:
+        """Remove the passages under ``directory`` that its files no longer hold.
+
+        Only the passages of ``owner`` and ownerless ones are touched, or only
+        ownerless ones when there is no owner. A collection loses the old
+        passages of a file only once it holds every new one for ``owner``. The
+        unsuffixed collection of old installs is never searched, only copied
+        into empty lanes, so it follows the active lanes.
+
+        Returns how many passages were removed, and how many current ones are
+        missing from at least one active lane.
+        """
+        directory = os.path.abspath(directory)
+        # A folder that is missing as a whole may only be out of reach.
+        if not os.path.isdir(directory):
+            return 0, 0
+        prefix = os.path.join(directory, "")
+        run_owner = owner or ""
+        active = {lane.collection.name for lane in getattr(self, "_lanes", None) or []}
+        behind: set = set()  # files an active lane does not fully hold
+        missing: set = set()
+        unchecked = False
+        removed_ids = set()
+
+        for lane_name, collection in self._collections_for_delete():
+            is_active = collection.name in active
+            try:
+                results = collection.get(include=["metadatas"])
+                rows: Dict[str, list] = {}
+                for doc_id, meta in zip(results["ids"], results["metadatas"]):
+                    if not isinstance(meta, dict) or not isinstance(meta.get("source"), str):
+                        continue
+                    row_owner = meta.get("owner") or ""
+                    if row_owner not in ("", run_owner):
+                        continue
+                    source = os.path.abspath(meta["source"])
+                    if source.startswith(prefix):
+                        rows.setdefault(source, []).append((doc_id, row_owner))
+
+                wanted = [doc_id for source in rows if source in current for doc_id, _ in rows[source]]
+                texts: Dict[str, str] = {}
+                for i in range(0, len(wanted), _PASSAGE_BATCH):
+                    found = collection.get(ids=wanted[i:i + _PASSAGE_BATCH], include=["documents"])
+                    texts.update(zip(found["ids"], found["documents"]))
+
+                stale = []
+                for source, (chunks, seen) in current.items():
+                    held = rows.get(source, [])
+                    lacking = chunks - {texts.get(i) for i, o in held if o == run_owner}
+                    if is_active:
+                        if lacking:
+                            behind.add(source)
+                            missing.update((source, text) for text in lacking)
+                    if lane_name == "legacy":
+                        if unchecked or source in behind:
+                            continue
+                    elif lacking:
+                        continue
+                    # A file that changed while this run was at work may have
+                    # newer passages from another run.
+                    if _file_version(source) != seen:
+                        continue
+                    stale += [i for i, _ in held if texts.get(i) not in chunks]
+                for source, held in rows.items():
+                    if source not in current and _file_is_gone(source):
+                        stale += [i for i, _ in held]
+
+                for i in range(0, len(stale), _PASSAGE_BATCH):
+                    collection.delete(ids=stale[i:i + _PASSAGE_BATCH])
+                    removed_ids.update(stale[i:i + _PASSAGE_BATCH])
+            except Exception as e:
+                unchecked = unchecked or is_active
+                logger.warning("removing outdated passages failed in %s lane: %s", lane_name, e)
+        if removed_ids:
+            logger.info(f"Removed {len(removed_ids)} outdated chunks from {directory}")
+        if missing:
+            logger.warning(
+                f"{len(missing)} passages under {directory} are not in every embedding lane; "
+                "their files keep older passages there until indexed again"
+            )
+        return len(removed_ids), len(missing)
 
     def remove_directory(self, directory: str) -> Dict[str, Any]:
         """Remove all chunks under ``directory`` (recursively), and nothing else.
