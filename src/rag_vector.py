@@ -15,6 +15,7 @@ from typing import List, Dict, Any, Optional, Set, Tuple
 
 from src.constants import CHROMA_DIR
 from src.index_walk import prune_index_dirs, is_indexable_file
+from src.keyword_match import match_score, query_terms
 from pathlib import Path
 
 from src.embedding_lanes import (
@@ -475,7 +476,7 @@ class VectorRAG:
             if not self._active_collections():
                 return []
 
-            query_words = query.lower().split()
+            terms = query_terms(query)
             scored = []
             for lane_name, collection in self._active_collections():
                 if collection.count() == 0:
@@ -487,15 +488,14 @@ class VectorRAG:
                     meta = all_docs["metadatas"][i]
                     if owner and meta.get("owner") != owner:
                         continue
-                    doc_lower = doc.lower()
-                    score = sum(1 for w in query_words if w in doc_lower)
+                    score = match_score(terms, doc)
                     if score > 0:
                         scored.append({
                             "id": all_docs["ids"][i],
                             "document": doc,
                             "metadata": meta,
                             "distance": 0,
-                            "similarity": score,
+                            "similarity": round(score, 4),
                             "search_type": "keyword_fallback",
                             "embedding_lane": lane_name,
                         })

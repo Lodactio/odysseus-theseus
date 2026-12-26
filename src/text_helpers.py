@@ -207,3 +207,26 @@ def strip_closed_think_blocks(text: str) -> str:
     flood in model output stays O(n) instead of O(n^2).
     """
     return _sub_delimited(text or "", _CLOSED_THINK_OPEN_RE, _CLOSED_THINK_CLOSE_RE, lambda _inner: "")
+
+
+# Words too common to say what a message is about.
+STOPWORDS = frozenset(
+    "a an the is am are was were be been being have has had do does did "
+    "will would shall should can could may might must need ought dare "
+    "i me my mine we us our ours you your yours he him his she her hers "
+    "it its they them their theirs this that these those "
+    "and but or nor not no so if then else than too also very "
+    "in on at to for of by with from up out about into over after "
+    "what when where which who whom how why all each every some any "
+    "just very really actually like well also still already even "
+    "oh ok okay yes yeah hey hi hello thanks thank please sorry "
+    "much more most own other another such only same here there "
+    "because while during before until since through between both "
+    "few many several some none nothing something anything everything "
+    "get got make made go going went been come came take took "
+    "know think want let say tell give see look find way thing "
+    "don doesn didn won wouldn couldn shouldn wasn weren isn aren haven hasn "
+    "don't doesn't didn't won't wouldn't couldn't shouldn't "
+    "it's i'm i've i'll i'd you're you've you'll he's she's we're we've they're they've "
+    "that's there's here's what's who's how's let's can't".split()
+)
