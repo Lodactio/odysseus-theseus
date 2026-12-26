@@ -7,7 +7,19 @@ import { postSettings as _postSettings } from './api.js';
 import { esc } from './html.js';
 import uiModule from '../ui.js?v=20260916largetoolscroll1';
 
-export async function initReminderSettings(modalEl, { canManage, restricted = () => false }) {
+let _refreshForAccess = null;
+
+/**
+ * Tell the panel that Settings access has just been resolved. Only a panel that
+ * skipped the integrations check because access was unknown (a failed
+ * /api/auth/status lookup) checks again, once, and then shows the saved channel.
+ * Any other case is a no-op, so a normal open never fetches twice.
+ */
+export function refreshRemindersForAccess() {
+  return _refreshForAccess ? _refreshForAccess() : Promise.resolve();
+}
+
+export async function initReminderSettings(modalEl, { canManage, restricted = () => false, accessKnown = () => true }) {
   const root = el('settings-modal');
   const panel = root && root.querySelector('[data-settings-panel="reminders"]');
   if (!panel) return;
@@ -87,25 +99,45 @@ export async function initReminderSettings(modalEl, { canManage, restricted = ()
     emailOpt.textContent = 'Email (add an account in Integrations)';
   }
 
-  // Detect whether ntfy integration exists: try admin endpoint, fall back to
-  // checking if an ntfy integration was saved in settings (non-admin users).
-  // A caller already known not to manage settings skips the admin request.
+  // Which integrations can deliver reminders: ntfy needs an ntfy integration,
+  // webhook needs at least one integration with a base_url. The list is
+  // admin-only, so a caller who may not manage settings never requests it.
   let ntfyConfigured = false;
-  try {
-    const isRestricted = typeof restricted === 'function' ? await restricted() : false;
-    let res = null;
-    if (!isRestricted) {
-      res = await fetch('/api/auth/integrations', { credentials: 'same-origin' });
-    }
-    if (res && res.ok) {
-      const data = await res.json();
-      ntfyConfigured = (data.integrations || []).some(
-        i => (i.preset === 'ntfy' || (i.name || '').toLowerCase() === 'ntfy') && i.enabled !== false && i.base_url
-      );
-    } else if (res && !res.ok && res.status !== 401 && res.status !== 403) {
-      console.warn('[settings] unexpected response from /api/auth/integrations: HTTP ' + res.status);
-    }
-  } catch (_) {}
+  let allIntegrations = [];
+  let webhookConfigured = false;
+  // Set when the check was skipped only because the caller's access was still
+  // unknown, so a later answer can complete it.
+  let integrationsSkippedWhileUnknown = false;
+  // A refusal forgets the list. Any other failure keeps what was last loaded,
+  // so a passing server error does not disable a channel that was working.
+  function forgetIntegrations() {
+    ntfyConfigured = false;
+    allIntegrations = [];
+    webhookConfigured = false;
+  }
+  async function loadIntegrations() {
+    try {
+      if (await restricted()) {
+        if (!accessKnown()) integrationsSkippedWhileUnknown = true;
+        forgetIntegrations();
+        return;
+      }
+      const res = await fetch('/api/auth/integrations', { credentials: 'same-origin' });
+      if (res.ok) {
+        const data = await res.json();
+        ntfyConfigured = (data.integrations || []).some(
+          i => (i.preset === 'ntfy' || (i.name || '').toLowerCase() === 'ntfy') && i.enabled !== false && i.base_url
+        );
+        allIntegrations = (data.integrations || []).filter(i => i.base_url && i.enabled !== false);
+        webhookConfigured = allIntegrations.length > 0;
+      } else if (res.status === 401 || res.status === 403) {
+        forgetIntegrations();
+      } else {
+        console.warn('[settings] unexpected response from /api/auth/integrations: HTTP ' + res.status);
+      }
+    } catch (_) {}
+  }
+  await loadIntegrations();
   // If admin check failed, check if ntfy was previously selected (trust the saved setting)
   if (!ntfyConfigured) {
     try {
@@ -120,24 +152,6 @@ export async function initReminderSettings(modalEl, { canManage, restricted = ()
     ntfyOpt.textContent = 'ntfy (add in Integrations first)';
   }
 
-  // Webhook: available whenever at least one integration with a base_url exists.
-  // The user picks which integration to target and supplies a payload template.
-  let allIntegrations = [];
-  let webhookConfigured = false;
-  try {
-    const isRestricted = typeof restricted === 'function' ? await restricted() : false;
-    let res = null;
-    if (!isRestricted) {
-      res = await fetch('/api/auth/integrations', { credentials: 'same-origin' });
-    }
-    if (res && res.ok) {
-      const data = await res.json();
-      allIntegrations = (data.integrations || []).filter(i => i.base_url && i.enabled !== false);
-      webhookConfigured = allIntegrations.length > 0;
-    } else if (res && !res.ok && res.status !== 401 && res.status !== 403) {
-      console.warn('[settings] unexpected response from /api/auth/integrations: HTTP ' + res.status);
-    }
-  } catch (_) {}
   if (!webhookConfigured && webhookOpt) {
     webhookOpt.disabled = true;
     webhookOpt.textContent = 'Webhook (add an Integration first)';
@@ -186,10 +200,12 @@ export async function initReminderSettings(modalEl, { canManage, restricted = ()
     }
   }
 
-  async function refreshReminderChannelAvailability() {
-    const currentChannel = channelSel.value || 'browser';
-    const currentEmailAccount = emailAcctSel?.value || '';
-    const currentWebhookIntg = webhookIntgSel?.value || '';
+  // Controls the user has changed; showing the saved values must not undo that.
+  const changedByUser = new Set();
+
+  // Keeps what the panel shows, or with `showSaved` shows the stored settings
+  // (startup falls back to 'browser' when the saved channel looks unavailable).
+  async function refreshReminderChannelAvailability({ showSaved = false } = {}) {
     try {
       const res = await fetch('/api/email/accounts', { credentials: 'same-origin' });
       if (res.ok) {
@@ -199,26 +215,25 @@ export async function initReminderSettings(modalEl, { canManage, restricted = ()
     } catch (_) {}
     smtpConfigured = emailAccounts.length > 0;
 
-    ntfyConfigured = false;
-    try {
-      const res = await fetch('/api/auth/integrations', { credentials: 'same-origin' });
-      if (res.ok) {
-        const data = await res.json();
-        ntfyConfigured = (data.integrations || []).some(
-          i => (i.preset === 'ntfy' || (i.name || '').toLowerCase() === 'ntfy') && i.enabled !== false && i.base_url
-        );
-        allIntegrations = (data.integrations || []).filter(i => i.base_url && i.enabled !== false);
-        webhookConfigured = allIntegrations.length > 0;
-      }
-    } catch (_) {}
-    if (!ntfyConfigured) {
+    await loadIntegrations();
+    let saved = null;
+    if (showSaved || !ntfyConfigured) {
       try {
         const res = await fetch('/api/auth/settings', { credentials: 'same-origin' });
-        const s = await res.json();
-        if (s.reminder_channel === 'ntfy') ntfyConfigured = true;
+        if (res.ok) saved = await res.json();
+        if (saved?.reminder_channel === 'ntfy') ntfyConfigured = true;
       } catch (_) {}
     }
 
+    // Read after the requests above, so a choice made meanwhile is kept.
+    const valueFor = (control, key) => {
+      const useSaved = showSaved && saved && !changedByUser.has(control);
+      return (useSaved ? saved[key] : control?.value) || '';
+    };
+    const currentChannel = valueFor(channelSel, 'reminder_channel') || 'browser';
+    const currentEmailAccount = valueFor(emailAcctSel, 'reminder_email_account_id');
+    const currentWebhookIntg = valueFor(webhookIntgSel, 'reminder_webhook_integration_id');
+    if (showSaved && webhookTemplateIn) webhookTemplateIn.value = valueFor(webhookTemplateIn, 'reminder_webhook_payload_template');
     applyReminderChannelAvailability();
     populateReminderEmailAccounts(currentEmailAccount);
     populateWebhookIntegrations(currentWebhookIntg);
@@ -353,6 +368,9 @@ export async function initReminderSettings(modalEl, { canManage, restricted = ()
     }
   }
 
+  for (const control of [channelSel, emailAcctSel, webhookIntgSel, webhookTemplateIn]) {
+    control?.addEventListener('input', () => changedByUser.add(control));
+  }
   channelSel.addEventListener('change', () => {
     if (hint) hint.textContent = CHANNEL_HINTS[channelSel.value] || '';
     syncChannelRows();
@@ -490,4 +508,14 @@ export async function initReminderSettings(modalEl, { canManage, restricted = ()
     });
   }
   panel.dataset.ready = 'true';
+
+  _refreshForAccess = async () => {
+    if (!integrationsSkippedWhileUnknown) return;
+    integrationsSkippedWhileUnknown = false;
+    // A caller who may not manage settings already sees what they would see now.
+    if (await restricted()) return;
+    await refreshReminderChannelAvailability({ showSaved: true });
+  };
+  // Access may have been resolved while the panel was still starting.
+  if (accessKnown()) await _refreshForAccess();
 }

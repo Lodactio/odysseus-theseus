@@ -57,6 +57,7 @@ from src.turn_contract import (
 )
 from src.message_text import REQUEST_TEXT_KEY, content_text, request_text
 from src.context_share import scaled_chars
+from src.context_receipts import carried_metadata, received
 from src.prompt_security import untrusted_context_message
 from src.provider_wait import provider_wait
 from src.model_profiles import (
@@ -5718,6 +5719,8 @@ def provider_request_messages(messages):
     for message in messages:
         item = dict(message)
         item.pop('metadata', None)
+        if carried := carried_metadata(message):
+            item['metadata'] = carried
         cleaned.append(item)
     return cleaned
 
@@ -5727,6 +5730,7 @@ def provider_wire_messages(messages):
     cleaned = []
     for item in provider_request_messages(messages):
         item.pop('_harness_control', None)
+        item.pop('metadata', None)
         # A reasoning-only/contentless model turn may be followed by a
         # harness-owned completion recovery.  Persisting that empty assistant
         # placeholder makes strict OpenAI-compatible providers reject the next
@@ -6974,6 +6978,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                 finish_during_stream = False
                 if context_run is not None:
                     context_run.begin('compact_agent', round_number)
+                reported_received = False
                 async with preview_model_response(client, endpoint_url, headers, request, context_recovery) as response:
                     response.raise_for_status()
                     finish_event = (
@@ -7024,6 +7029,13 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                         if reasoning:
                             round_reasoning += str(reasoning)
                         text = delta.get('content') or ''
+                        # An HTTP 200 can still fail before the model says
+                        # anything, so only its output shows it got the request.
+                        if not reported_received and (
+                            str(text).strip() or str(reasoning).strip() or delta.get('tool_calls')
+                        ):
+                            reported_received = True
+                            received(request['messages'])
                         if text:
                             first_token = first_token or time.monotonic()
                             content += text
