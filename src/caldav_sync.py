@@ -31,7 +31,8 @@ import os
 import socket
 import uuid
 from datetime import date, datetime, timedelta, timezone
-from urllib.parse import urlparse, urlunparse
+from urllib.parse import urlparse, urlunparse, urlsplit
+from src import tls_policy
 from src.flag_values import TRUTHY_VALUES_WITHOUT_ON
 
 logger = logging.getLogger(__name__)
@@ -239,6 +240,17 @@ def _open_url_as_calendar(client, url: str):
     return client.calendar(url=target)
 
 
+def _under_context(adapter_class, context):
+    """``adapter_class`` with every TLS connection verified by ``context``."""
+
+    class _UnderContext(adapter_class):
+        def init_poolmanager(self, *args, **kwargs):
+            kwargs["ssl_context"] = context
+            super().init_poolmanager(*args, **kwargs)
+
+    return _UnderContext
+
+
 def _build_dav_client(url: str, username: str, password: str):
     """Construct a CalDAV client with automatic redirects disabled.
 
@@ -316,6 +328,13 @@ def _build_dav_client(url: str, username: str, password: str):
             }
 
     client = caldav.DAVClient(url=url, username=username, password=password)
+    # src/tls_policy.py: strict checks everywhere, and the legacy exception only
+    # on the configured server's own origin, never on one it points to.
+    parts = urlsplit(url)
+    server = (parts.hostname or "", parts.port or (80 if parts.scheme == "http" else 443))
+    strict_context = tls_policy.context_for("", 0)
+    legacy_origin = f"{parts.scheme}://{parts.netloc}/" if tls_policy.allows_legacy(*server) else ""
+    server_context = tls_policy.context_for(*server) if legacy_origin else None
     # Unconditional: a redirect-disable that only sometimes applies is not a
     # control. The session exists right after __init__ on every real client;
     # test_build_dav_client_disables_redirects asserts it against installed
@@ -374,13 +393,23 @@ def _build_dav_client(url: str, username: str, password: str):
         if hasattr(client.session, "mount") and hasattr(client.session, "adapters"):
             existing_adapter = client.session.adapters.get("https://") or client.session.adapters.get("http://")
             if existing_adapter is not None:
-                adapter = type(existing_adapter)(resolver=validating_resolver)
+                def adapter_for(context):
+                    # HTTP/3 has its own TLS stack, which the context does not reach.
+                    return _under_context(type(existing_adapter), context)(
+                        resolver=validating_resolver, disable_http3=True,
+                    )
+
+                adapter = adapter_for(strict_context)
                 client.session.mount("http://", adapter)
                 client.session.mount("https://", adapter)
+                if legacy_origin:
+                    client.session.mount(legacy_origin, adapter_for(server_context))
     elif hasattr(client.session, "mount"):
-        adapter = _PinnedCalDAVAdapter()
+        adapter = _under_context(_PinnedCalDAVAdapter, strict_context)()
         client.session.mount("http://", adapter)
         client.session.mount("https://", adapter)
+        if legacy_origin:
+            client.session.mount(legacy_origin, _under_context(_PinnedCalDAVAdapter, server_context)())
     return client
 
 

@@ -30,6 +30,8 @@ import socket
 from typing import Callable, List, Optional, Tuple
 from urllib.parse import urlparse
 
+from src import tls_policy
+
 ALLOWED_SCHEMES = ("http", "https")
 
 # RFC 6598 shared address space (carrier-grade NAT). It is not globally
@@ -362,8 +364,12 @@ class SafeOutboundBackend(_SyncBackend):
     certificate verification intact via ``SyncStream.start_tls``.
     """
 
-    def __init__(self, *, block_private: bool = False) -> None:
+    def __init__(self, *, block_private: bool = False, contexts=None) -> None:
         self.block_private = bool(block_private)
+        self._contexts = contexts
+
+    def _under_policy(self, stream, host: str, port: int):
+        return self._contexts.apply_to(stream, host, port) if self._contexts else stream
 
     def connect_tcp(
         self,
@@ -406,7 +412,7 @@ class SafeOutboundBackend(_SyncBackend):
                         for opt in socket_options:
                             sock.setsockopt(*opt)
                     sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-                    return _SyncStream(sock)
+                    return self._under_policy(_SyncStream(sock), host, port)
                 except OSError as exc:
                     last_err = exc
                     sock.close()
@@ -467,16 +473,25 @@ class _SafeSyncResponseStream(_SyncByteStream):
         self._core_response.close()
 
 
-def _pinned_ssl_context(mod, verify):
-    """Build the TLS context for the pinned transports.
+def _pinned_tls(mod, verify):
+    """The TLS context for a pinned pool, and the per-server policy for it.
 
-    Uses the same CA selection as a default httpx client: certifi, or the
-    operator's SSL_CERT_FILE / SSL_CERT_DIR when set. In create_ssl_context,
-    trust_env only selects those CA variables. Proxies are unaffected: the
-    pinned pool never uses one, and safe_httpx_request's client keeps
-    trust_env=False.
+    Trust is that of a default httpx client: certifi, or the operator's
+    SSL_CERT_FILE / SSL_CERT_DIR when set. In create_ssl_context, trust_env
+    only selects those CA variables. Proxies are unaffected: the pinned pool
+    never uses one, and safe_httpx_request's client keeps trust_env=False.
+
+    A context the caller built is used as it is, unless it says how to build
+    another (``theseus_rebuild``) for the servers src/tls_policy.py lists.
     """
-    return mod.create_ssl_context(verify=verify, trust_env=True)
+    if verify is True:
+        build = lambda: mod.create_ssl_context(verify=True, trust_env=True)
+    else:
+        build = getattr(verify, "theseus_rebuild", None)
+    if build is None:
+        return mod.create_ssl_context(verify=verify, trust_env=True), None
+    contexts = tls_policy.ServerContexts(build)
+    return contexts.strict, contexts
 
 
 class SafeSyncTransport(_BaseTransport):
@@ -487,10 +502,10 @@ class SafeSyncTransport(_BaseTransport):
         if mod is None:
             import httpx as mod
         self._httpx = mod
-        ssl_context = _pinned_ssl_context(mod, verify)
+        ssl_context, contexts = _pinned_tls(mod, verify)
         self._pool = _httpcore_mod.ConnectionPool(
             ssl_context=ssl_context,
-            network_backend=SafeOutboundBackend(block_private=block_private),
+            network_backend=SafeOutboundBackend(block_private=block_private, contexts=contexts),
         )
 
     def handle_request(self, request):
@@ -527,8 +542,9 @@ class SafeSyncTransport(_BaseTransport):
 class SafeAsyncOutboundBackend(_AsyncNetworkBackend):
     """httpcore async network backend enforcing outbound IP policy at connect time."""
 
-    def __init__(self, *, block_private: bool = False) -> None:
+    def __init__(self, *, block_private: bool = False, contexts=None) -> None:
         self.block_private = bool(block_private)
+        self._contexts = contexts
         self._real = _httpcore_mod.AnyIOBackend()
 
     async def connect_tcp(
@@ -565,13 +581,14 @@ class SafeAsyncOutboundBackend(_AsyncNetworkBackend):
         last_err: Optional[Exception] = None
         for ip_str in vetted_ips:
             try:
-                return await self._real.connect_tcp(
+                stream = await self._real.connect_tcp(
                     ip_str,
                     port,
                     timeout=timeout,
                     local_address=local_address,
                     socket_options=socket_options,
                 )
+                return self._contexts.apply_to(stream, host, port) if self._contexts else stream
             except Exception as exc:
                 last_err = exc
         if last_err is not None:
@@ -613,7 +630,7 @@ class SafeAsyncTransport(_AsyncBaseTransport):
         if mod is None:
             import httpx as mod
         self._httpx = mod
-        ssl_context = _pinned_ssl_context(mod, verify)
+        ssl_context, contexts = _pinned_tls(mod, verify)
         pool_options = {}
         if limits is not None:
             pool_options = {
@@ -623,7 +640,7 @@ class SafeAsyncTransport(_AsyncBaseTransport):
             }
         self._pool = _httpcore_mod.AsyncConnectionPool(
             ssl_context=ssl_context,
-            network_backend=SafeAsyncOutboundBackend(block_private=block_private),
+            network_backend=SafeAsyncOutboundBackend(block_private=block_private, contexts=contexts),
             **pool_options,
         )
 

@@ -39,6 +39,13 @@ const BOOL_CHOICES = choices([
  * container the rows are rendered into.
  */
 export const SERVER_SETTING_GROUPS = Object.freeze({
+  'tls-compatibility': Object.freeze([
+    field({
+      key: 'tls_legacy_certificate_servers', label: 'Servers with older certificates', kind: 'list', default: Object.freeze([]),
+      placeholder: 'mail.home.lan:993, mail.home.lan:465',
+      help: 'Only for your own servers whose certificate is refused for lacking modern fields, typically one signed by a hand-made private CA. Enter host:port, separated by commas. Signature, trusted CA, expiry and host name are still checked. Mail needs one entry for each port it uses.',
+    }),
+  ]),
   'email-ai-admin': Object.freeze([
     field({
       key: 'email_reply_max_tokens', label: 'Reply output tokens', unit: 'tokens',
@@ -504,6 +511,7 @@ export function describeValue(spec, value) {
 
 /** "1 to 10080 minutes, default 60". */
 export function describeRange(spec) {
+  if (spec.kind === 'list') return 'Default: none.';
   if (spec.kind === 'bool') return 'Default ' + (spec.default ? 'on' : 'off') + '.';
   if (spec.kind === 'choice') {
     const option = spec.choices.find(item => item.value === spec.default);
@@ -517,6 +525,7 @@ export function describeRange(spec) {
 /** What the input shows for a stored value. */
 export function toInputValue(spec, stored) {
   if (stored == null) return '';
+  if (spec.kind === 'list') return Array.isArray(stored) ? stored.join(', ') : '';
   if (spec.kind === 'bool') return stored === true || stored === 'true' ? 'true' : 'false';
   if (spec.kind === 'choice') {
     return spec.choices.some(item => item.value === stored) ? stored : spec.default;
@@ -540,6 +549,10 @@ export function parseInputValue(spec, raw) {
   if (spec.kind === 'choice') {
     if (spec.choices.some(item => item.value === text)) return { ok: true, value: text, note: '' };
     return { ok: true, value: spec.default, note: 'Set to the default.' };
+  }
+  if (spec.kind === 'list') {
+    // The server checks each entry and refuses the whole list if one is wrong.
+    return { ok: true, value: text.split(/[,\s]+/).filter(Boolean), note: '' };
   }
   if (!text) return { ok: true, value: spec.default, note: 'Blank: set to the default, ' + groupDigits(spec.default) + '.' };
   const normalized = text.replace(/[,_\s]/g, '');

@@ -9,7 +9,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import json
+import unicodedata
 from typing import Any
+
+from src.task_action_policy import SHELL_TASK_ACTIONS
 
 _COMMAND_TOOLS = frozenset({"bash", "python", "host_shell"})
 _MAX_SHOWN_CHARS = 400
@@ -38,6 +41,22 @@ def _line(value: Any) -> str:
     return " ".join(str(value or "").split())[:_MAX_SHOWN_CHARS]
 
 
+def _shown(char: str) -> str:
+    """Spell out a character that would hide, reorder or seem to break a command."""
+    if char in "\n\t" or unicodedata.category(char) not in {"Cc", "Cf", "Zl", "Zp"}:
+        return char
+    return char.encode("unicode_escape").decode("ascii")
+
+
+def _whole(value: Any) -> str:
+    """A command as it will run: every line, indented so none poses as a field.
+
+    The shell ends a line only at a newline, so only that one breaks a line here.
+    """
+    text = "".join(map(_shown, str(value or "")))
+    return "\n".join(f"    {line}" for line in text.split("\n")) if text else ""
+
+
 def _arguments(content: Any) -> dict:
     if isinstance(content, dict):
         return content
@@ -60,6 +79,24 @@ def _schedules_own_launch(content: Any) -> bool:
         return False
     configs = (_arguments(args.get(field)) for field in ("prompt", "task", "description"))
     return any(str(config.get("cmd") or "").strip() for config in configs)
+
+
+def _task_command(content: Any) -> dict | None:
+    """The arguments of a task call that writes or starts a command, or None.
+
+    ``do_manage_tasks`` refuses to change or start such a task unless the call
+    states its action and command, so this sees every one of them.
+    """
+    from src.tool_utils import _parse_tool_args
+
+    try:
+        args = _parse_tool_args(content)
+    except (TypeError, ValueError):
+        return None  # the tool refuses it too
+    if (not isinstance(args, dict) or str(args.get("action_name") or "") not in SHELL_TASK_ACTIONS
+            or args.get("action") in ("list", "delete", "pause")):
+        return None
+    return args
 
 
 def _request(what: str, where: str, folder: str, purpose: Any, permissions: str) -> str:
@@ -93,6 +130,13 @@ def privileged_request(tool_name: Any, content: Any, client: ClientMachine | Non
             "the home folder of the account it runs as", args.get("purpose"),
             "everything that account may do, including code that comes with the model",
         )
+    if tool_name == "manage_tasks" and (task := _task_command(content)) is not None:
+        command = task.get("prompt") or task.get("task") or task.get("description")
+        return _request(
+            "This task runs a command", "the computer that Theseus runs on, or the host the command reaches",
+            "the folder Theseus runs in", task.get("purpose"),
+            "everything the account that Theseus runs as may do, at every run of the task",
+        ) + f"\nCommand:\n{_whole(command) or '    none given'}"
     if tool_name == "manage_tasks" and _schedules_own_launch(content):
         return _request(
             "This schedules a model server, which starts", "the server named in the task, or the one Theseus runs on",

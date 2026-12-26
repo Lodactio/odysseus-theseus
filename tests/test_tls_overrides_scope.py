@@ -40,6 +40,17 @@ ALLOWED_CALLERS = frozenset({
     "src/llm_core.py",          # shared AsyncClient used by stream_llm
     "routes/model_routes.py",   # _probe_endpoint + _ping_endpoint
     "src/url_safety.py",        # configured image model APIs only, never image downloads
+    # llm_tls_options(): the other clients that send to a configured model
+    # endpoint, so a private-CA provider works on every model path (PR #191).
+    "src/clean_agent_preview.py",              # compact agent's model calls
+    "src/editor_agent_model.py",               # editor agent's model calls
+    "src/model_context.py",                    # context-window probes
+    "src/agent_runtime/context_resolution.py",  # context-window probes
+    "src/chat_helpers.py",                     # chat endpoint probes
+    "routes/webhook/webhook_routes.py",        # model list for API chat
+    "routes/gallery/gallery_routes.py",        # configured image model server
+    "services/tts/tts_service.py",             # configured speech endpoint
+    "services/stt/stt_service.py",             # configured transcription endpoint
 })
 
 
@@ -75,7 +86,7 @@ def test_llm_verify_only_used_in_allowlisted_files():
     arbitrary-URL caller, that's a scope expansion and a security review.
     Adding a file to ALLOWED_CALLERS requires a written justification.
     """
-    callers = _grep_files(r"\bllm_verify\s*\(")
+    callers = _grep_files(r"\bllm_(verify|tls_options)\s*\(")
     unexpected = callers - ALLOWED_CALLERS
     missing = ALLOWED_CALLERS - callers
     assert not unexpected, (
