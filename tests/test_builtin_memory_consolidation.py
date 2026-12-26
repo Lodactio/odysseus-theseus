@@ -1,5 +1,6 @@
 import json
 import sys
+from unittest.mock import patch
 
 import pytest
 
@@ -15,9 +16,11 @@ def _import_consolidate_action():
     return action_consolidate_memory
 
 
-def _seed(store, memories):
-    for entry in memories:
-        store.memories.add_many([entry], owner=entry.get("owner"), learned=False)
+def _seed(store, memories, *, start=1_700_000_000.0):
+    # Of two equal memories the newer second wins, so the clock stands within one.
+    for number, entry in enumerate(memories):
+        with patch("src.memory.time.time", return_value=start + number / 1000):
+            store.memories.add_many([entry], owner=entry.get("owner"), learned=False)
 
 
 def _saved(store):
