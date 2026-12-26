@@ -135,7 +135,7 @@ Finished jobs, their events and repeat keys are kept for `job_history_retention_
 
 There is no prototype of worker grants or the scheduler. The store was tested on SQLite with threads of one process and by killing and restarting the app, not with two app processes at once and not on PostgreSQL. GPU memory contention, local speech, crashes in native libraries and slow or network disks were not tested.
 
-The supervisor is tested on Linux and Windows. CI has a macOS job that has not had a free runner yet ([#219](https://github.com/Lodactio/odysseus-theseus/issues/219)). `.github/workflows/worker-processes.yml` also builds the Docker image and the portable Windows app and sharpens pictures on both. A real lack of memory was tried once in a container with 400 MB. On macOS a worker ends when its pipe closes, and one that is stuck ends at the next start of Theseus. A program that the work starts in a session of its own survives if the worker crashes; no current operation starts one.
+The supervisor is tested on Linux, Windows and macOS. `.github/workflows/worker-processes.yml` also builds the Docker image and the portable Windows app and sharpens pictures on both. A real lack of memory was tried once in a container with 400 MB. On macOS a worker ends when its pipe closes, and one that is stuck ends at the next start of Theseus. A program that the work starts in a session of its own survives if the worker crashes; no current operation starts one.
 
 ## Deferred
 

@@ -346,8 +346,10 @@ def test_a_thread_that_cannot_start_fails_one_piece_of_work(workers, monkeypatch
         begin(thread)
 
     def start_process(*args, **options):
-        processes.append(popen(*args, **options))
-        return processes[-1]
+        process = popen(*args, **options)
+        if "worker_operations.py" in str(args[0]):  # macOS also runs ps, to identify a process
+            processes.append(process)
+        return process
 
     monkeypatch.setattr(worker_supervisor.subprocess, "Popen", start_process)
     if warm:
