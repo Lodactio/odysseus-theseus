@@ -12,19 +12,19 @@ This is an organization skill, not a KASE skill. The policy is `docs/theseus/rul
 ## Coordinator workflow
 1. **Discover.** Look for a campaign that already covers the objective: `gh api -X GET search/issues -f q='repo:Lodactio/odysseus-theseus is:issue is:open in:title Campaign'`. Also search issues, open pull requests and branches for overlapping work. Join or extend what exists. If one reviewable change is enough, use the standalone route.
 2. **Propose.** Open the parent issue with the objective, scope, exclusions, acceptance criteria, slices with their dependencies, and the campaign record without `[grant]`. Label it `approval: proposed`. Ask the owner once, for the scope and for the operations together.
-3. **Record the grant.** Copy the owner's words, the date, the source and the approved version into `[grant]`, and list only the operations that the words cover. Mark your own reading as such. If the owner's request already contains the grant, record it and start.
+3. **Record the grant.** Copy the owner's words, the date, the source and the approved version into `[grant]`, and list only the operations that the words cover. Leave out what you would have to infer, and ask for it once, while the rest goes on. If the owner's request already contains the grant, record it and start.
 4. **Create the branch** from the recorded upstream commit, and claim the coordinator role in the record.
-5. **Assign slices.** Give each worker the parent issue, the slice's criteria, the KASE skill to use, the branch to start from and to return to, the files or interfaces that other slices own, and what it may not do. Workers push their own branch and publish evidence. They do not merge. Use separate checkouts for parallel work.
+5. **Assign slices.** Give each worker the parent issue, the slice's criteria, the KASE skill to use, the branch to start from and to return to, the files or interfaces that other slices own, and what it may not do. Workers push their own branch and publish evidence, also about high-risk parts. They do not merge. Use separate checkouts for parallel work.
 6. **Integrate one slice at a time:**
    1. Check that the slice stays in scope, that its dependencies are integrated, and that someone else validated this exact commit (`engineering-validation`).
    2. Check the grant again, because it can have been revoked: `python scripts/campaign.py check <issue> slice_merge --into <branch> --expect-head <commit you start from>`.
    3. `git merge --no-ff <slice commit>`, start the application if the slice can affect it, and run the checks that the combination can affect.
-   4. `git push origin <branch>`, never with force. If it is refused, fetch, look at what changed and repeat from 6.1.
+   4. `git push origin <branch>`, never with force. If it is refused, drop your local merge, start again from the fetched branch, look at what changed and repeat from 6.1.
    5. Update the slice's row in the parent issue: commit, validation, merge commit, what remains.
    6. After the first slice, open the draft promotion pull request, so that GitHub's checks run on every push. Read their results. A red check on the campaign's branch is the next task.
 7. **Synchronize** when `dev` changes something the campaign uses, and before the final validation. Check `upstream_sync`, merge `dev` without rewriting history, resolve conflicts within the scope, and test again. Record the upstream commit.
 8. **Validate the whole.** Give an independent validator the parent issue and the pushed commit, not your conclusions. It checks every acceptance criterion on the combined candidate, runs the application, and reads the GitHub checks. Fix defects within the scope and have the fixes checked. Record `[evidence]`.
-9. **Promote.** Run `python scripts/campaign.py check <issue> promote`. Mark the pull request ready and ask the owner once, with the commit, the evidence and the open risks. Record the answer, run the check again, and merge only what it allows.
+9. **Promote.** Run `python scripts/campaign.py check <issue> promote`. With `mode = "manual"` the only objection left should be the missing approval: mark the pull request ready and ask the owner once, with the commit, the evidence, the high-risk changes and the open risks. Record the answer and run the check again. With `mode = "conditional"`, do not ask again. Merge only what the check allows.
 10. **Close.** Record the merge commit, reconcile the documentation, close or supersede duplicate pull requests, open issues for what remains, and close the parent. Delete a branch only when the owner allowed it and nothing depends on it.
 
 ## As a worker
@@ -41,7 +41,7 @@ When you stop for any reason, the parent issue must be enough to continue. Use t
 - merges that were started and not finished, and pull requests that duplicate integrated work;
 - the next action, and who has to take it.
 
-To take over, read the record and the comments, open the source of the grant, compare the table with `git log --first-parent <base>..<branch>`, and put yourself in `coordinator`. When the table and Git disagree, Git shows what was merged and the table has to be corrected.
+To take over, make sure that you were assigned to and that the previous coordinator left a handoff or has evidently stopped, and claim it in a comment. Read the record and the comments and open the source of the grant. If you cannot open it, ask the owner to confirm the grant before you merge. Compare the table with `git log --first-parent <base>..<branch>`, and put yourself in `coordinator`. When the table and Git disagree, Git shows what was merged and the table has to be corrected.
 
 ## Report
 At promotion or closure, publish what can be measured: time from grant to promotion request, questions the owner had to answer and how long they waited, slices that a validator rejected, conflicts, rework, defects found after integration, and tokens where the host reports them, with cache reads apart. Compare with other work only when the scope is comparable. Do not close early or skip a check to improve a number.

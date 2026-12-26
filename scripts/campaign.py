@@ -40,14 +40,14 @@ MODES = ("not_granted", "manual", "conditional")
 REQUIRED_GATES = ("independent_validation", "combined_checks")
 # A check run with one of these conclusions does not object to the commit.
 PASSING_CONCLUSIONS = frozenset({"success", "neutral", "skipped"})
+# The app whose check runs are the jobs of workflows.
+ACTIONS_APP = "github-actions"
 # The largest page GitHub returns.
 PAGE_SIZE = 100
 
-BLOCK = re.compile(
-    r"^```toml[ \t]*\n(?P<text>[ \t]*" + re.escape(MARKER) + r"[ \t]*\n.*?)^```[ \t]*$",
-    re.MULTILINE | re.DOTALL,
-)
+FENCE = re.compile(r" {0,3}(`{3,}|~{3,})[ \t]*(.*?)[ \t]*")
 SHA = re.compile(r"[0-9a-f]{40}")
+LINK = re.compile(r"https://[\w.-]+/\S+")
 
 # Table -> key -> (type, required). An unknown key is an error, because a
 # misspelt "revoked" must not be ignored.
@@ -130,17 +130,38 @@ class GitHub:
         """How many commits of ``wanted`` are not in ``head``."""
         return self.get(f"compare/{wanted}...{head}")["behind_by"]
 
-    def check_runs(self, sha: str) -> list[dict]:
-        runs: list[dict] = []
+    def _all(self, path: str, key: str) -> list[dict]:
+        rows: list[dict] = []
         page = 1
         while True:
-            answer = self.get(f"commits/{sha}/check-runs?per_page={PAGE_SIZE}&page={page}")
-            runs += answer["check_runs"]
-            if len(runs) >= answer["total_count"]:
-                return runs
-            if not answer["check_runs"]:
-                raise GitHubError("GitHub returned fewer check runs than it counted")
+            join = "&" if "?" in path else "?"
+            answer = self.get(f"{path}{join}per_page={PAGE_SIZE}&page={page}")
+            rows += answer[key]
+            if len(rows) >= answer["total_count"]:
+                return rows
+            if not answer[key]:
+                raise GitHubError(f"GitHub returned fewer {key} than it counted")
             page += 1
+
+    def checks(self, sha: str) -> list[dict]:
+        """The latest run of every workflow on a commit, and of every check by another app.
+
+        Workflow runs are read instead of their jobs, because GitHub adds a job
+        only when the jobs before it have finished. An edited description or a
+        repeated run adds another run of the same workflow.
+        """
+        latest: dict[tuple, dict] = {}
+        for run in self._all(f"actions/runs?head_sha={sha}", "workflow_runs"):
+            _keep_latest(latest, (run["workflow_id"], run["event"]), run)
+        for run in self._all(f"commits/{sha}/check-runs", "check_runs"):
+            if run["app"]["slug"] != ACTIONS_APP:
+                _keep_latest(latest, (run["app"]["slug"], run["name"]), run)
+        return list(latest.values())
+
+
+def _keep_latest(latest: dict[tuple, dict], key: tuple, run: dict) -> None:
+    if key not in latest or latest[key]["id"] < run["id"]:
+        latest[key] = run
 
 
 # ---------------------------------------------------------------------------
@@ -178,15 +199,41 @@ def _path(table: str, key: str) -> str:
     return f"{table}.{key}" if table else key
 
 
+def _visible_toml_blocks(body: str) -> list[str]:
+    """The text of every ```toml block that a reader of the page sees as one."""
+    blocks: list[str] = []
+    lines: list[str] = []
+    fence = ""  # the open code block's fence
+    wanted = comment = False
+    for line in body.split("\n"):
+        mark = FENCE.fullmatch(line)
+        if comment:
+            comment = "-->" not in line
+        elif fence:
+            if mark and not mark[2] and mark[1].startswith(fence):
+                if wanted:
+                    blocks.append("\n".join(lines))
+                fence = ""
+            else:
+                lines.append(line)
+        elif mark:
+            fence, wanted, lines = mark[1], mark[2] == "toml", []
+        else:
+            comment = line.rfind("<!--") > line.rfind("-->")
+    return blocks
+
+
 def parse_record(body: str, number: int) -> dict:
     """The record in an issue description, or ``RecordError`` with every problem."""
     body = (body or "").replace("\r\n", "\n")
-    blocks = [match["text"] for match in BLOCK.finditer(body)]
-    if len(blocks) != 1 or body.count(MARKER) != 1:
+    blocks = [text for text in _visible_toml_blocks(body) if text.split("\n", 1)[0].strip() == MARKER]
+    if body.count(MARKER) != 1:
         raise RecordError(f"the description must contain exactly one campaign record, not {body.count(MARKER)}")
+    if len(blocks) != 1:
+        raise RecordError(f"{MARKER!r} must be the first line of a visible, closed ```toml block")
     try:
         record = tomllib.loads(blocks[0])
-    except tomllib.TOMLDecodeError as exc:
+    except (ValueError, RecursionError) as exc:  # also numbers and nesting that Python refuses
         raise RecordError(f"the record is not valid TOML: {exc}") from exc
     errors = _check_table("", record)
     if errors:
@@ -216,6 +263,7 @@ def parse_record(body: str, number: int) -> dict:
 class Verdict:
     objections: list[str] = field(default_factory=list)
     head: str | None = None
+    target: str | None = None
 
     def need(self, condition: bool, objection: str) -> bool:
         if not condition:
@@ -223,9 +271,16 @@ class Verdict:
         return condition
 
 
-def _check_grant(verdict: Verdict, issue: dict, record: dict, owner: str, today: dt.date) -> None:
+def _check_grant(verdict: Verdict, issue: dict, record: dict, gh: GitHub, today: dt.date) -> None:
+    owner = gh.owner
     verdict.need("pull_request" not in issue, "the number belongs to a pull request, not to a parent issue")
     verdict.need(issue["state"] == "open", "the parent issue is closed")
+    # GitHub follows a transferred issue to its new repository.
+    place = issue["repository_url"].split("/repos/", 1)[-1]
+    verdict.need(
+        issue["number"] == record["campaign"] and place.casefold() == gh.repo.casefold(),
+        f"GitHub answered with #{issue['number']} of {place!r}",
+    )
     # The author of an issue can always edit its description.
     author = issue["user"]["login"]
     verdict.need(author.casefold() == owner.casefold(), f"the parent issue was opened by {author!r}, not by {owner!r}")
@@ -249,6 +304,7 @@ def _check_branch(verdict: Verdict, gh: GitHub, record: dict) -> None:
     default = gh.get("")["default_branch"]
     verdict.need(record["branch"] != default, "the campaign's branch is the repository's default branch")
     verdict.head = gh.head(record["branch"])
+    verdict.target = record["branch"]
     verdict.need(
         gh.missing_commits(record["base"], verdict.head) == 0,
         "the campaign's branch does not contain the recorded base",
@@ -261,7 +317,7 @@ def check_branch_operation(
     issue = gh.issue(number)
     record = parse_record(issue["body"], number)
     verdict = Verdict()
-    _check_grant(verdict, issue, record, gh.owner, today)
+    _check_grant(verdict, issue, record, gh, today)
     if "grant" in record:
         verdict.need(operation in record["grant"]["operations"], f"the grant does not include {operation}")
     if verdict.need(into == record["branch"], f"the campaign's branch is {record['branch']!r}, not {into!r}"):
@@ -278,8 +334,9 @@ def check_promotion(gh: GitHub, number: int, today: dt.date) -> Verdict:
     record = parse_record(issue["body"], number)
     promotion = record["promotion"]
     verdict = Verdict()
-    _check_grant(verdict, issue, record, gh.owner, today)
+    _check_grant(verdict, issue, record, gh, today)
     _check_branch(verdict, gh, record)
+    verdict.target = promotion["destination"]
     head = verdict.head
     # Upstream is where the work came from, and need not be where it goes.
     for branch in sorted({record["upstream"], promotion["destination"]}):
@@ -291,13 +348,9 @@ def check_promotion(gh: GitHub, number: int, today: dt.date) -> Verdict:
         verdict.need(evidence["head"] == head, f"the evidence is for {evidence['head']}, the branch is at {head}")
         for gate in sorted({*REQUIRED_GATES, *promotion["gates"]}):
             link = evidence["gates"].get(gate)
-            verdict.need(isinstance(link, str) and link.startswith("https://"), f"gate {gate!r} has no link to evidence")
+            verdict.need(isinstance(link, str) and LINK.fullmatch(link) is not None, f"gate {gate!r} has no link to evidence")
 
-    # An edited description or a repeated run adds a second run under the same name.
-    latest: dict[tuple, dict] = {}
-    for run in sorted(gh.check_runs(head), key=lambda run: run["id"]):
-        latest[run["app"]["slug"], run["name"]] = run
-    runs = list(latest.values())
+    runs = gh.checks(head)
     verdict.need(bool(runs), "GitHub has run no checks on this commit")
     for run in runs:
         if run["status"] != "completed":
@@ -310,7 +363,7 @@ def check_promotion(gh: GitHub, number: int, today: dt.date) -> Verdict:
         verdict.need(False, "promotion is not granted")
     elif verdict.need(approval is not None, "the owner's approval of the promotion is not recorded"):
         verdict.need(approval["date"] <= today, "the approval of the promotion is dated in the future")
-        if promotion["mode"] == "manual":
+        if promotion["mode"] == "manual" or "head" in approval:
             verdict.need(approval.get("head") == head, "the owner's approval does not name this commit")
     return verdict
 
@@ -320,25 +373,32 @@ def check_promotion(gh: GitHub, number: int, today: dt.date) -> Verdict:
 # ---------------------------------------------------------------------------
 
 
+def say(text: str, file: Any = None) -> None:
+    """Print one line. Text from GitHub must not control the terminal."""
+    line = "".join(c if c.isprintable() else c.encode("unicode_escape").decode() for c in text)
+    out = file or sys.stdout
+    print(line.encode(out.encoding or "utf-8", "backslashreplace").decode(out.encoding or "utf-8"), file=out)
+
+
 def show(gh: GitHub, number: int) -> None:
     record = parse_record(gh.issue(number)["body"], number)
     head = gh.head(record["branch"])
     behind = gh.missing_commits(gh.head(record["upstream"]), head)
     grant = record.get("grant")
-    print(f"Campaign #{number} on {record['branch']!r} at {head}")
-    print(f"Coordinator: {record['coordinator']!r}")
-    print(f"Commits of {record['upstream']!r} that it lacks: {behind}")
+    say(f"Campaign #{number} on {record['branch']!r} at {head}")
+    say(f"Coordinator: {record['coordinator']!r}")
+    say(f"Commits of {record['upstream']!r} that it lacks: {behind}")
     if grant is None:
-        print("Grant: none")
+        say("Grant: none")
     else:
         state = "REVOKED" if "revoked" in grant else "recorded"
-        print(f"Grant: {state}, {grant['date']}, for {', '.join(grant['operations']) or 'no operation'}")
-        print(f"  Decision: {grant['decision']!r}")
-        print(f"  Source: {grant['source']!r}")
+        say(f"Grant: {state}, {grant['date']}, for {', '.join(grant['operations']) or 'no operation'}")
+        say(f"  Decision: {grant['decision']!r}")
+        say(f"  Source: {grant['source']!r}")
     promotion = record["promotion"]
-    print(f"Promotion into {promotion['destination']!r}: {promotion['mode']}")
+    say(f"Promotion into {promotion['destination']!r}: {promotion['mode']}")
     validated = record.get("evidence", {}).get("head")
-    print(f"Validated commit: {validated or 'none'}" + ("" if validated in (None, head) else " (stale)"))
+    say(f"Validated commit: {validated or 'none'}" + ("" if validated in (None, head) else " (stale)"))
 
 
 def main(argv: list[str] | None = None, run: Callable[[list[str]], str] = run_gh) -> int:
@@ -373,17 +433,17 @@ def main(argv: list[str] | None = None, run: Callable[[list[str]], str] = run_gh
         else:
             verdict = check_branch_operation(gh, args.issue, args.operation, args.into, args.expect_head, today)
     except RecordError as exc:
-        print(f"Refused: {exc}", file=sys.stderr)
+        say(f"Refused: {exc}", file=sys.stderr)
         return 1
     except (GitHubError, json.JSONDecodeError, KeyError, TypeError) as exc:
-        print(f"Could not decide, so do not merge: {exc}", file=sys.stderr)
+        say(f"Could not decide, so do not merge: {exc}", file=sys.stderr)
         return 2
     if verdict.objections:
         for objection in verdict.objections:
-            print(f"Refused: {objection}", file=sys.stderr)
+            say(f"Refused: {objection}", file=sys.stderr)
         return 1
-    print(f"No objection to {args.operation} for #{args.issue} at {verdict.head}.")
-    print("This does not show that the owner decided it. Open the source that the record cites.")
+    say(f"No objection to {args.operation} for #{args.issue} into {verdict.target!r} at {verdict.head}.")
+    say("This does not show that the owner decided it. Open the source that the record cites.")
     return 0
 
 

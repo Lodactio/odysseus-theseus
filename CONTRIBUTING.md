@@ -36,7 +36,7 @@ Theseus is a fork of [Odysseus](https://github.com/odysseus-dev/odysseus). Use t
 | Discussions | Disabled |
 | GitHub Pages | Not enabled on this fork. Setup notes still live in `website/` and are linked from the README |
 
-The exception is a slice of an authorized campaign, which targets the branch named in the campaign's parent issue and reaches `dev` when the owner approves the whole campaign. See [authority, campaigns and promotion](docs/theseus/rules/campaigns.md). If you are not working on a campaign, this does not concern you.
+The exception is a slice of an authorized campaign, which targets the branch named in the campaign's parent issue and reaches `dev` when the owner approves the whole campaign. See [authority, campaigns and promotion](docs/theseus/rules/campaigns.md). Contributions from outside always target `dev`.
 
 If a pull request accidentally targets the wrong base, use **Edit** on GitHub and set the base to `dev`, or to the campaign's branch for a slice.
 

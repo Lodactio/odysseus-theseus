@@ -60,9 +60,24 @@ def described(record: str) -> str:
     return f"Objective\n\n```toml\n{record}```\n\nSlices"
 
 
+def workflow(name, conclusion="success", number=1, event="pull_request"):
+    status = "completed" if conclusion else "in_progress"
+    return {
+        "id": number, "workflow_id": name, "event": event,
+        "name": name, "status": status, "conclusion": conclusion,
+    }
+
+
+def check(name, app, conclusion):
+    status = "completed" if conclusion else "queued"
+    return {"id": 1, "app": {"slug": app}, "name": name, "status": status, "conclusion": conclusion}
+
+
 class FakeGitHub:
     def __init__(self, record: str = RECORD):
         self.issue = {
+            "number": NUMBER,
+            "repository_url": f"https://api.github.com/repos/{REPO}",
             "state": "open",
             "user": {"login": "Octo"},
             "labels": [{"name": "approval: approved"}, {"name": "stage: implementation"}],
@@ -71,10 +86,10 @@ class FakeGitHub:
         self.default = "dev"
         self.heads = {BRANCH: HEAD, "dev": UPSTREAM}
         self.missing: dict[str, int] = {}
-        self.runs = [
-            {"name": "tests", "status": "completed", "conclusion": "success"},
-            {"name": "image", "status": "completed", "conclusion": "skipped"},
-        ]
+        self.workflows = [workflow("tests"), workflow("image", "skipped")]
+        # A job of a workflow, which its workflow run already covers, and another app's check.
+        self.checks = [check("job", "github-actions", None), check("scan", "scanner", "neutral")]
+        self.short = False
         self.refuse = False
 
     def run(self, args: list[str]) -> str:
@@ -95,11 +110,16 @@ class FakeGitHub:
             assert head == self.heads[BRANCH]
             answer = {"behind_by": self.missing.get(wanted, 0)}
         else:
-            assert rest == f"{self.heads[BRANCH]}/check-runs"
             query = parse_qs(url.query)
             size, page = int(query["per_page"][0]), int(query["page"][0])
-            rows = [{"id": at, "app": {"slug": "ci"}, **run} for at, run in enumerate(self.runs)]
-            answer = {"total_count": len(rows), "check_runs": rows[(page - 1) * size : page * size]}
+            if kind == "actions":
+                assert query["head_sha"] == [self.heads[BRANCH]]
+                key, rows = "workflow_runs", self.workflows
+            else:
+                assert rest == f"{self.heads[BRANCH]}/check-runs"
+                key, rows = "check_runs", self.checks
+            total = len(rows) + self.short
+            answer = {"total_count": total, key: rows[(page - 1) * size : page * size]}
         return json.dumps(answer)
 
 
@@ -161,6 +181,8 @@ def test_no_grant_allows_nothing():
         ({"state": "closed"}, "closed"),
         ({"user": {"login": "mallory"}}, "opened by"),
         ({"pull_request": {}}, "pull request"),
+        ({"number": 99}, "answered with #99"),
+        ({"repository_url": "https://api.github.com/repos/octo/other"}, "octo/other"),
         ({"labels": []}, "found none"),
         ({"labels": [{"name": "approval: proposed"}]}, "found approval: proposed"),
         ({"labels": [{"name": "approval: approved"}, {"name": "approval: proposed"}]}, "approval label"),
@@ -207,7 +229,11 @@ def test_a_branch_that_lost_its_base_is_refused():
         (RECORD.replace('source = "chat"', 'source = " "', 1), "grant.source is empty"),
         (RECORD.replace('decision = "You may merge validated slices"\n', ""), "grant.decision is missing"),
         (RECORD.replace("date = 2026-12-20", 'date = "yesterday"'), "grant.date must be"),
+        (RECORD.replace("date = 2026-12-20", "date = 2026-12-20T10:00:00Z"), "grant.date must be"),
+        (RECORD.replace("schema = 1", "schema = " + "[" * 5000), "not valid TOML"),
+        (RECORD.replace("schema = 1", "schema = " + "1" * 5000), "not valid TOML"),
         (RECORD.replace(BASE, "9e227d3c"), "full commit id"),
+        (RECORD.replace('destination = "dev"', f'destination = "{BRANCH}"'), "or its destination"),
         (RECORD.replace(f'branch = "{BRANCH}"', 'branch = "dev"'), "also its upstream"),
         (RECORD.replace('mode = "manual"', 'mode = "automatic"'), "promotion.mode"),
         (RECORD.replace('"slice_merge", ', '"promote", '), "unknown operation 'promote'"),
@@ -228,6 +254,43 @@ def test_a_record_quoted_beside_the_real_one_is_refused():
         merge(hub)
 
 
+@pytest.mark.parametrize(
+    "body",
+    [
+        "<!--\n```toml\n{}```\n-->",
+        "````markdown\n```toml\n{}```\n````",
+        "```\n{}```",
+        "```toml\n\n{}",
+    ],
+)
+def test_a_record_that_the_page_does_not_show_as_one_is_refused(body):
+    hub = FakeGitHub()
+    hub.issue["body"] = body.replace("{}", RECORD)
+    with pytest.raises(ca.RecordError, match="visible"):
+        merge(hub)
+
+
+def test_other_blocks_and_comments_do_not_hide_the_record():
+    hub = FakeGitHub()
+    before = "<!-- one line --> text\n<!--\n```\n-->\n~~~\n```toml\n~~~\n"
+    hub.issue["body"] = before + hub.issue["body"] + "\n```toml\nother = 1\n```\n"
+    assert merge(hub) == []
+
+
+def test_branch_names_are_quoted():
+    name = "campaign/a b#1"
+    hub = FakeGitHub(RECORD.replace(BRANCH, name))
+    hub.heads[name] = HEAD
+    assert merge(hub, into=name) == []
+
+
+def test_text_from_github_cannot_control_the_terminal(capsys):
+    hub = FakeGitHub()
+    hub.issue["labels"] = [{"name": "approval: \x1b[2J"}]
+    assert ca.main(["--repo", REPO, "check", str(NUMBER), "promote"], hub.run) == 1
+    assert "\x1b" not in capsys.readouterr().err
+
+
 def test_windows_line_ends_are_read():
     hub = FakeGitHub()
     hub.issue["body"] = hub.issue["body"].replace("\n", "\r\n")
@@ -246,6 +309,7 @@ def test_every_gate_needs_a_link(gate):
     """``docs`` is required by this record, the other two by the policy."""
     assert refused_for(promote(FakeGitHub(re.sub(rf"{gate} = .*\n", "", RECORD))), gate)
     assert refused_for(promote(FakeGitHub(re.sub(rf"{gate} = .*\n", f'{gate} = "passed"\n', RECORD))), gate)
+    assert refused_for(promote(FakeGitHub(re.sub(rf"{gate} = .*\n", f'{gate} = "https:// failed"\n', RECORD))), gate)
 
 
 def test_promotion_needs_the_current_destination():
@@ -254,36 +318,48 @@ def test_promotion_needs_the_current_destination():
     assert refused_for(promote(hub), "3 commits of 'dev'")
 
 
-@pytest.mark.parametrize(
-    ("run", "reason"),
-    [
-        ({"status": "completed", "conclusion": "failure"}, "failure"),
-        ({"status": "completed", "conclusion": "cancelled"}, "cancelled"),
-        ({"status": "in_progress", "conclusion": None}, "not finished"),
-    ],
-)
-def test_promotion_needs_every_github_check(run, reason):
-    hub = FakeGitHub()
-    hub.runs = hub.runs * ca.PAGE_SIZE + [{"name": "last", **run}]  # on a later page
-    assert refused_for(promote(hub), rf"'last'.*{reason}")
-
-
-def test_the_latest_run_of_a_check_counts():
-    passed = {"name": "tests", "status": "completed", "conclusion": "success"}
-    failed = {**passed, "conclusion": "failure"}
-    hub = FakeGitHub()
-    hub.runs = [failed, passed]
+@pytest.mark.parametrize("behind", ["dev", "next"])
+def test_upstream_and_destination_can_differ(behind):
+    hub = FakeGitHub(RECORD.replace('upstream = "dev"', 'upstream = "next"'))
+    hub.heads["next"] = OLD
     assert promote(hub) == []
-    hub.runs = [passed, failed]
+    hub.missing[hub.heads[behind]] = 1
+    assert refused_for(promote(hub), f"1 commits of '{behind}'")
+
+
+@pytest.mark.parametrize(
+    "conclusion", ["failure", "cancelled", "timed_out", "action_required", "stale", "startup_failure", None]
+)
+def test_promotion_needs_every_github_check(conclusion):
+    reason = conclusion or "not finished"
+    hub = FakeGitHub()
+    hub.workflows = [workflow(f"w{at}") for at in range(ca.PAGE_SIZE)] + [workflow("last", conclusion)]
+    assert refused_for(promote(hub), rf"'last'.*{reason}")
+    hub = FakeGitHub()
+    hub.checks.append(check("other", "scanner", conclusion))
+    assert refused_for(promote(hub), rf"'other'.*{reason}")
+
+
+def test_the_latest_run_of_a_workflow_counts():
+    hub = FakeGitHub()
+    hub.workflows = [workflow("tests", "success", 2), workflow("tests", "cancelled", 1)]
+    assert promote(hub) == []
+    hub.workflows = [workflow("tests", "failure", 2), workflow("tests", "success", 1)]
     assert refused_for(promote(hub), "'tests': failure")
-    hub.runs = [failed, {**passed, "app": {"slug": "other"}}]
+    hub.workflows = [workflow("tests", "failure", 1), workflow("tests", "success", 2, event="push")]
     assert refused_for(promote(hub), "'tests': failure")
 
 
 def test_promotion_without_any_github_check_is_refused():
     hub = FakeGitHub()
-    hub.runs = []
+    hub.workflows, hub.checks = [], []
     assert refused_for(promote(hub), "no checks")
+
+
+def test_an_incomplete_list_of_checks_decides_nothing():
+    hub = FakeGitHub()
+    hub.short = True
+    assert ca.main(["--repo", REPO, "check", str(NUMBER), "promote"], hub.run) == 2
 
 
 def test_promotion_needs_the_owners_approval():
@@ -300,8 +376,10 @@ def test_only_a_conditional_approval_may_leave_the_commit_out():
     record = RECORD.replace(f'decision = "Merge it"\nhead = "{HEAD}"', 'decision = "Merge it"')
     assert refused_for(promote(FakeGitHub(record)), "does not name this commit")
     assert promote(FakeGitHub(record.replace('mode = "manual"', 'mode = "conditional"'))) == []
+    # A commit that is named must be the right one.
     other = RECORD.replace(f'decision = "Merge it"\nhead = "{HEAD}"', f'decision = "Merge it"\nhead = "{OLD}"')
     assert refused_for(promote(FakeGitHub(other)), "does not name this commit")
+    assert refused_for(promote(FakeGitHub(other.replace('"manual"', '"conditional"'))), "does not name this commit")
 
 
 def test_command_line_results(capsys):
