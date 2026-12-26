@@ -5,7 +5,7 @@ import re
 import time
 from collections import Counter
 from dataclasses import dataclass, field
-from typing import List, Dict, Any, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 from src.llm_timeouts import quick_llm_timeout
 from src.chat_helpers import extract_urls
 from src.youtube_handler import is_youtube_url
@@ -13,6 +13,7 @@ from src.context.builder import FoundItem
 from src.context.types import ItemRef, Reason, SourceReport, SourceState
 from src.context.wire import digest
 from src.search import comprehensive_web_search, fetch_webpage_content
+from src.context_receipts import carry
 from src.prompt_security import UNTRUSTED_CONTEXT_POLICY, untrusted_context_message
 from src.memory import MemoryStoreUnreadable, memory_version
 from src.skill_catalog import format_skill_catalog, skill_context_message
@@ -170,6 +171,10 @@ def memory_recall_count(owner: Optional[str] = None) -> int:
 class MemoryUse:
     """The memories one context build injected, and what else it found.
 
+    ``memories`` is what was put in the request preface. ``received`` and
+    ``documents`` fill up as the model answers requests that still hold them,
+    so they are what a reply may claim to have used.
+
     ``found`` and ``sources`` are for the record of the request.
     """
 
@@ -180,6 +185,41 @@ class MemoryUse:
     sources: List[Tuple[SourceReport, str]] = field(default_factory=list)
     # Set when the memory index could not be searched, so only words were used.
     index_failed: bool = False
+    received: List[Dict[str, Any]] = field(default_factory=list)
+    documents: List[Dict[str, Any]] = field(default_factory=list)
+    _uncounted: List[str] = field(default_factory=list)
+    _seen: set = field(default_factory=set)
+
+    def carry_memories(self, message: Dict[str, Any], memories: List[Dict[str, Any]]) -> None:
+        """``message`` holds the text of ``memories``, the last ones added."""
+        entries = self.memories[-len(memories):]
+
+        def report(entry: Dict[str, Any], memory_id: Any) -> Callable[[], None]:
+            def received() -> None:
+                if id(entry) in self._seen:
+                    return
+                self._seen.add(id(entry))
+                self.received.append(entry)
+                if memory_id:
+                    self._uncounted.append(memory_id)
+            return received
+
+        carry(message, [(m["text"], report(entry, m.get("id"))) for m, entry in zip(memories, entries)])
+
+    def carry_documents(self, message: Dict[str, Any], sources: List[Dict[str, Any]]) -> None:
+        def report(source: Dict[str, Any]) -> Callable[[], None]:
+            def received() -> None:
+                if id(source) not in self._seen:
+                    self._seen.add(id(source))
+                    self.documents.append(source)
+            return received
+
+        carry(message, [(f"[{s['filename']}]\n{s['snippet']}", report(s)) for s in sources])
+
+    def take_uncounted(self) -> List[str]:
+        """Ids of received memories whose use has not been counted yet."""
+        ids, self._uncounted = self._uncounted, []
+        return ids
 
     def add_found(self, kind: str, item_id: Any, text: str, *, part: str = "", **details: Any) -> None:
         self.found.append(FoundItem(
@@ -498,6 +538,7 @@ class ChatProcessor:
                 ))
                 for m in selected_pinned:
                     memory_use.add_memory(m, "pinned", "saved memory: pinned context")
+                memory_use.carry_memories(preface[-1], selected_pinned)
 
             remaining_memory_slots = max(memory_limit - len(used), 0)
             if extended and remaining_memory_slots:
@@ -514,6 +555,7 @@ class ChatProcessor:
                     ))
                     for m in relevant:
                         memory_use.add_memory(m, "recalled", "saved memory: retrieved context")
+                    memory_use.carry_memories(preface[-1], relevant)
 
             memory_use.searched(
                 "saved memory", method="words" if memory_use.index_failed else "words and vectors", used=len(used),
@@ -580,6 +622,7 @@ class ChatProcessor:
                             "retrieved documents",
                             rag_content,
                         ))
+                        memory_use.carry_documents(preface[-1], rag_sources)
             except Exception as e:
                 logger.warning(f"RAG retrieval failed: {e}")
                 memory_use.searched(
