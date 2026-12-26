@@ -924,6 +924,9 @@ _APP_API_BLOCKLIST_METHOD_PATH = (
     ("POST",   "/api/tasks"),
     ("PUT",    "/api/tasks"),
     ("PATCH",  "/api/tasks"),
+    # These start or retime scheduled tasks, so they would get around that.
+    ("POST",   "/api/assistant/run"),
+    ("PATCH",  "/api/assistant/settings"),
     # Use trigger_research — it returns a UI hint so the Deep Research
     # sidebar surfaces the session. Raw start works but the agent
     # fumbles the payload + the session doesn't reliably show up.

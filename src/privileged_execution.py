@@ -40,6 +40,11 @@ def _line(value: Any) -> str:
     return " ".join(str(value or "").split())[:_MAX_SHOWN_CHARS]
 
 
+def _whole(value: Any) -> str:
+    """A command as it will run: every line, indented so none poses as a field."""
+    return "\n".join(f"    {line}" for line in str(value or "").splitlines())
+
+
 def _arguments(content: Any) -> dict:
     if isinstance(content, dict):
         return content
@@ -119,7 +124,7 @@ def privileged_request(tool_name: Any, content: Any, client: ClientMachine | Non
             "This task runs a command", "the computer that Theseus runs on, or the host the command reaches",
             "the folder Theseus runs in", task.get("purpose"),
             "everything the account that Theseus runs as may do, at every run of the task",
-        ) + f"\nCommand: {_line(command) or 'none given'}"
+        ) + f"\nCommand:\n{_whole(command) or '    none given'}"
     if tool_name == "manage_tasks" and _schedules_own_launch(content):
         return _request(
             "This schedules a model server, which starts", "the server named in the task, or the one Theseus runs on",
