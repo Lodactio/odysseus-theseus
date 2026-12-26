@@ -728,11 +728,10 @@ def _signal_session(pgid: int | None, pid: int | None, sig: int) -> bool:
 
 
 def _session_alive(pgid: int | None, pid: int) -> bool:
-    """True while any member of the process group can still run.
+    """True while any member of the process group still exists.
 
-    Members that have exited but not been collected do not count where procfs
-    can show it (:func:`src.process_lifecycle.group_present`); elsewhere they
-    read as present. Without a group id this can
+    An unreaped zombie is still signallable, so a True here can also mean the
+    leader has exited but not yet been collected. Without a group id this can
     only speak for the child itself, not for anything it spawned. Only ESRCH
     proves a group is gone; EPERM is a live group we may not signal, and
     reporting a surviving session as contained is the one outcome teardown
