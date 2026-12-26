@@ -720,10 +720,112 @@ export async function sendMessage(msg) {
     }).catch(() => {});
   }
 
-  if (_mode === 'parallel') {
-    await _sendParallel(msg, box);
-  } else {
-    await _sendRoundRobin(msg, box);
+  await _sendServerTurn(msg, box);
+}
+
+let _activeGroupTurnId = null;
+
+async function _sendServerTurn(msg, box) {
+  const participants = _models.map((m, i) => ({
+    participant_id: `p${i}`,
+    session_id: _participantSessions[i] || '',
+    display_name: m._groupName || (m.character ? m.character.characterName : chatRenderer.shortModel(m.mid)),
+    model: m.mid || '',
+  })).filter(p => p.session_id);
+  if (!participants.length) return;
+
+  const ac = new AbortController();
+  _abortControllers = [ac];
+  const bubbles = new Map();
+  let turnId = null;
+  const onAbort = () => {
+    if (turnId) {
+      fetch(`${API_BASE}/api/group/turns/${encodeURIComponent(turnId)}/cancel`, {
+        method: 'POST',
+        credentials: 'same-origin',
+      }).catch(() => {});
+    }
+  };
+  ac.signal.addEventListener('abort', onAbort, { once: true });
+
+  try {
+    const res = await fetch(`${API_BASE}/api/group/turns`, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        participants,
+        message: msg,
+        mode: _mode === 'parallel' ? 'parallel' : 'round_robin',
+        shuffle: _mode !== 'parallel',
+      }),
+      signal: ac.signal,
+    });
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status}`);
+    }
+    turnId = res.headers.get('X-Group-Turn-Id');
+    _activeGroupTurnId = turnId;
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split('\n');
+      buffer = lines.pop();
+      for (const line of lines) {
+        if (!line.startsWith('data: ')) continue;
+        let ev;
+        try { ev = JSON.parse(line.slice(6)); } catch { continue; }
+        if (ev.turn_id && !turnId) {
+          turnId = ev.turn_id;
+          _activeGroupTurnId = turnId;
+        }
+        if (ev.event === 'participant_started') {
+          const idx = Number(String(ev.participant_id || '').replace(/^p/, ''));
+          const model = _models[idx];
+          if (model && !bubbles.has(ev.participant_id)) {
+            bubbles.set(ev.participant_id, _createGroupBubble(model, box));
+            uiModule.scrollHistory();
+          }
+        } else if (ev.event === 'participant_completed') {
+          const wrap = bubbles.get(ev.participant_id);
+          if (wrap) {
+            if (wrap._spinner) { wrap._spinner.destroy(); delete wrap._spinner; }
+            const bodyEl = wrap.querySelector('.body');
+            const text = String(ev.content || '');
+            wrap.dataset.raw = text;
+            if (bodyEl) {
+              bodyEl.innerHTML = markdownModule.processWithThinking(
+                markdownModule.squashOutsideCode(text)
+              );
+            }
+            uiModule.scrollHistory();
+          }
+        } else if (ev.event === 'participant_failed') {
+          const wrap = bubbles.get(ev.participant_id);
+          if (wrap) {
+            if (wrap._spinner) { wrap._spinner.destroy(); delete wrap._spinner; }
+            const bodyEl = wrap.querySelector('.body');
+            if (bodyEl) {
+              bodyEl.innerHTML = `<i style="opacity:0.6;">[Error: ${uiModule.esc(ev.error || 'failed')}]</i>`;
+            }
+            uiModule.scrollHistory();
+          }
+        }
+      }
+    }
+    _saveState();
+  } catch (e) {
+    if (e?.name !== 'AbortError') {
+      console.warn('[group] server turn failed:', e);
+    }
+  } finally {
+    ac.signal.removeEventListener('abort', onAbort);
+    _activeGroupTurnId = null;
+    _abortControllers = [];
   }
 }
 
