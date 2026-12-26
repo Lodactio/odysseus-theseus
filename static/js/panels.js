@@ -16,6 +16,16 @@
 
 const LOADERS = {
   editor: () => import('./galleryEditor.js?v=20260909movepicklayer1'),
+  cookbook: async () => {
+    // IMPORTANT: keep plain unversioned specifiers so every Cookbook importer
+    // shares the same module instance (and single _envState object).
+    const [mod] = await Promise.all([
+      import('./cookbook.js'),
+      import('./cookbookSchedule.js'),
+    ]);
+    if (mod?.default) window.cookbookModule = mod.default;
+    return mod;
+  },
 };
 
 /**
