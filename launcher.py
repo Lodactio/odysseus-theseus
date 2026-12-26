@@ -94,7 +94,7 @@ def create_tray_image():
 
 
 def on_open_browser(icon, item, url):
-    webbrowser.open(url)
+    webbrowser.open(sign_in_url(url))
 
 
 def on_exit(icon, item):
@@ -133,7 +133,15 @@ def open_browser(url):
     except Exception:
         pass
 
-    webbrowser.open(url)
+    webbrowser.open(sign_in_url(url))
+
+
+def sign_in_url(url):
+    """The address to open: with login off, the link that signs the browser in."""
+    from src import local_operator
+    from src.owner_identity import login_is_off
+
+    return local_operator.sign_in_link(url) if login_is_off() else url
 
 
 if __name__ == "__main__":

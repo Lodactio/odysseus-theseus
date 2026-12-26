@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { tolerateNoAuthNotificationLogs } from './realAppHelpers.mjs';
+import { enterAppWithoutLogin } from './realAppHelpers.mjs';
 import { chromium } from 'playwright';
 
 // No default: a missing origin must never fall back to a service already running on this machine.
@@ -9,7 +9,7 @@ const browser = await chromium.launch({ headless: true });
 
 try {
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
-  await tolerateNoAuthNotificationLogs(context);
+  await enterAppWithoutLogin(context);
   const page = await context.newPage();
   page.setDefaultTimeout(15000);
   await page.goto(origin, { waitUntil: 'domcontentloaded' });

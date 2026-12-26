@@ -93,7 +93,9 @@ Tests must kill only the PIDs they started, never processes by name
 How auth works today: `AuthMiddleware` in `app.py` authenticates every request
 (session cookie, API bearer token, or the loopback internal-tool header) when
 `AUTH_ENABLED`, except the paths in `AUTH_EXEMPT_EXACT`, `AUTH_EXEMPT_PREFIXES`
-and `AUTH_EXEMPT_PATTERNS`. Authentication only says *someone* is signed in.
+and `AUTH_EXEMPT_PATTERNS`. With login off, `LocalOperatorMiddleware`
+(`src/local_operator.py`) asks every request for the local sign-in instead.
+Authentication only says *someone* is signed in.
 Scoping data to the caller and checking privileges is each handler's job:
 `require_user` / `get_current_user` / `effective_user`, `require_admin`,
 `require_privilege(...)`, owner checks, or reading

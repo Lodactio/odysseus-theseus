@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="color-scheme" content="dark light">
+<meta name="referrer" content="no-referrer">
+<title>Odysseus — Sign in this browser</title>
+<style>
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #1a1c23; color: #d1d4e0; font: 15px/1.5 system-ui, sans-serif; }
+  main { box-sizing: border-box; width: min(30rem, 100%); padding: 1.5rem; }
+  h1 { font-size: 1.3rem; margin: 0 0 .5rem; }
+  code { display: block; padding: .6rem .8rem; margin: .5rem 0 1rem; border-radius: 6px; background: #262933; overflow-wrap: anywhere; }
+  label { display: block; margin-bottom: .3rem; }
+  input, button { box-sizing: border-box; width: 100%; padding: .6rem .8rem; border-radius: 6px; font: inherit; }
+  input { border: 1px solid #4a4f5e; background: #262933; color: inherit; }
+  button { margin-top: .8rem; border: 0; background: #e06c75; color: #1a1c23; font-weight: 600; cursor: pointer; }
+  [role=alert] { min-height: 1.5em; margin: .6rem 0 0; color: #f0a0a6; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Sign in this browser</h1>
+  <p>Login is off, so there is no password. Theseus only needs to know once that this browser is yours. In the folder where Theseus is installed, or in its container, run:</p>
+  <code>python -m src.local_operator</code>
+  <form id="form">
+    <label for="key">Open the link it shows, or paste the link here</label>
+    <input id="key" type="password" autocomplete="off" required autofocus>
+    <button type="submit">Sign in</button>
+    <p id="error" role="alert"></p>
+  </form>
+</main>
+<script nonce="{{CSP_NONCE}}">
+(function () {
+  var page = '/local-sign-in';
+  var root = location.pathname.endsWith(page) ? location.pathname.slice(0, -page.length) : '';
+  var error = document.getElementById('error');
+
+  function destination() {
+    var next = new URLSearchParams(location.search).get('next') || '/';
+    var url;
+    try { url = new URL(root + next, location.origin); } catch (_) { return root + '/'; }
+    return next.charAt(0) === '/' && url.origin === location.origin ? url.href : root + '/';
+  }
+
+  async function signIn(text) {
+    var key = text.trim().split('#key=').pop();
+    error.textContent = '';
+    try {
+      var answer = await fetch(root + '/api/auth/local', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ key: key })
+      });
+      if (answer.ok) { location.replace(destination()); return; }
+      error.textContent = answer.status === 401
+        ? 'That is not the current sign-in link. Run the command again and use the link it shows.'
+        : 'Theseus could not sign this browser in (error ' + answer.status + ').';
+    } catch (_) {
+      error.textContent = 'Theseus did not answer. Check that it is running.';
+    }
+  }
+
+  document.getElementById('form').addEventListener('submit', function (event) {
+    event.preventDefault();
+    signIn(document.getElementById('key').value);
+  });
+  if (location.hash.indexOf('#key=') === 0) {
+    var link = location.hash;
+    history.replaceState(null, '', location.pathname + location.search);
+    signIn(link);
+  }
+})();
+</script>
+</body>
+</html>

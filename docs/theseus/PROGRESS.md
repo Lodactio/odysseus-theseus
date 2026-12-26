@@ -178,6 +178,13 @@ Verified from `git log` and merged pull requests on `dev` through `d1c7f02b748ef
 - The missing protection was simulated. No real kernel older than 6.7 was tried.
 - Open in [#181](https://github.com/Lodactio/odysseus-theseus/issues/181): a reverse proxy on the same machine while login is off, API tokens that may start models, file edits through the terminal connection, and standing permissions together with [#174](https://github.com/Lodactio/odysseus-theseus/issues/174).
 
+## 2026-12-26 — Login off: a browser proves once that it is yours
+
+- [#181](https://github.com/Lodactio/odysseus-theseus/issues/181): with login off, a sandboxed command could go through a reverse proxy on the same machine and read settings and mail. Through a proxy that adds no forwarding header it could also run commands outside the sandbox. Now nothing about where a request comes from gives it authority. Each browser opens a secret link once and holds a cookie, a script sends the key, and every other request is refused (`src/local_operator.py`). There is still no password.
+- `LOCALHOST_BYPASS=true` needs the same proof. Refusing agent commands when the port cannot be blocked stays, as a second barrier.
+- Checked in the running app: direct, through a proxy that marks its requests and one that does not, with forged headers, with `LOCALHOST_BYPASS`, and from inside the sandbox. Browser use, a chat command and a scheduled task still work. The proxies were stand-ins. No real nginx, Caddy or Traefik, no Docker and no Windows or macOS launcher was tried.
+- Open in [#181](https://github.com/Lodactio/odysseus-theseus/issues/181): a browser sends Theseus' cookie also to a page that an agent's program serves on the same host name, with login on or off; API tokens that may start models; file edits through the terminal connection; standing permissions together with [#174](https://github.com/Lodactio/odysseus-theseus/issues/174).
+
 ## 2026-12-26 — Review of December 23–25
 
 - [Three-day development review](validation/2026-12-25-three-day-development-review.md): the project owner's milestone note on responsiveness, mail, agent authority, memory, durable jobs and what comes next, under the theme "Foundation for Autonomous Work". Statuses were checked on GitHub on 2026-12-26; many of the fixes it lists as open have pull requests that are not merged yet.

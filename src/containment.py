@@ -67,7 +67,7 @@ from core.atomic_io import atomic_write_json, store_transaction
 from core.platform_compat import IS_WINDOWS, find_bash, pid_alive
 
 from src import port_guard, process_lifecycle, process_ownership
-from src.owner_identity import loopback_is_trusted
+from src.owner_identity import login_is_off
 from src.constants import (
     CONTAINMENT_STATE_FILE,
     MAX_OUTPUT_CHARS,
@@ -642,7 +642,7 @@ def agent_spec(
         workspace=workspace,
         env=env,
         wall_clock_s=wall_clock_s,
-        required=DEFAULT_REQUIRED | ({APP_PORT} if loopback_is_trusted() else set()),
+        required=DEFAULT_REQUIRED | ({APP_PORT} if login_is_off() else set()),
         **overrides,
     )
 

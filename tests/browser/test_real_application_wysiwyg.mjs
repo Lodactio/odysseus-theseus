@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { chromium, firefox, webkit } from 'playwright';
-import { tolerateNoAuthNotificationLogs } from './realAppHelpers.mjs';
+import { enterAppWithoutLogin } from './realAppHelpers.mjs';
 
 // No default: a missing origin must never fall back to a service already running on this machine.
 const origin = process.env.ODYSSEUS_VALIDATION_ORIGIN;
@@ -105,7 +105,7 @@ try {
   const context = await browser.newContext({
     viewport: { width: 1440, height: 900 },
   });
-  await tolerateNoAuthNotificationLogs(context);
+  await enterAppWithoutLogin(context);
   let page = await context.newPage();
   wirePage(page);
 
@@ -1006,7 +1006,7 @@ try {
   log('Firefox', 'Launching visual-admission smoke test');
   const ffBrowser = await firefox.launch({ headless: true });
   const ffContext = await ffBrowser.newContext({ viewport: { width: 1440, height: 900 } });
-  await tolerateNoAuthNotificationLogs(ffContext);
+  await enterAppWithoutLogin(ffContext);
   const ffPage = await ffContext.newPage();
   await ffPage.goto(origin, { waitUntil: 'domcontentloaded' });
 
@@ -1042,7 +1042,7 @@ try {
   log('WebKit', 'Launching visual-admission smoke test');
   const wkBrowser = await webkit.launch({ headless: true });
   const wkContext = await wkBrowser.newContext({ viewport: { width: 1440, height: 900 } });
-  await tolerateNoAuthNotificationLogs(wkContext);
+  await enterAppWithoutLogin(wkContext);
   const wkPage = await wkContext.newPage();
   await wkPage.goto(origin, { waitUntil: 'domcontentloaded' });
 

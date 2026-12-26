@@ -424,6 +424,9 @@ Use to check that a slow provider holds up only the request that needs it.
 `LiveApp` runs the real app in a child process, `HeldProvider` is a provider
 that takes each request and stays silent until the test releases it, and
 `unrelated_request_report` says how long another request waited meanwhile.
+Login is off in it: `LiveApp.client()` carries the local sign-in, and a plain
+`httpx` client is a stranger that gets 401. Browser tests sign in with
+`tests/helpers/localSignIn.cjs`.
 
 - A feature that calls another server gets a case in
   `tests/test_slow_provider_responsiveness.py`.

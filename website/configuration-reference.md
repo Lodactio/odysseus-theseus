@@ -53,7 +53,7 @@ The source tree reads **169** `ODYSSEUS_*` variables: 106 an operator may want t
 |---|---|---|---|
 | `ODYSSEUS_ALLOW_DB_DOWNGRADE` | *unset* | `core/migrations.py` | Start even though the database records migrations or a schema version this build does not know (a newer build upgraded it). Set only to roll back deliberately, at your own risk; restore a pre-migration backup instead when you can. |
 | `ODYSSEUS_ALLOW_FAILED_MIGRATIONS` | *unset* | `core/migrations.py` | Carry on after a database migration fails, as older builds did, instead of stopping startup. The failed migration stays marked failed in the schema_migrations ledger. |
-| `ODYSSEUS_DATA_DIR` | `get_default_data_dir()` | `src/constants.py` (+1 more) | Root directory for every persisted file. Prefer this over the per-path overrides; the rest of `src/constants.py` derives from it. |
+| `ODYSSEUS_DATA_DIR` | `get_default_data_dir()` | `src/constants.py` (+2 more) | Root directory for every persisted file. Prefer this over the per-path overrides; the rest of `src/constants.py` derives from it. |
 | `ODYSSEUS_MAIL_ATTACHMENTS_DIR` | `os.path.join(DATA_DIR, 'mail-attachments')` | `src/constants.py` | Dedicated override for the mail attachment store, which otherwise lives under the data directory. |
 | `ODYSSEUS_REALESRGAN_CACHE_DIR` | `''` | `tests/test_realesrgan_wheel_security.py` | Override the cache directory used when building and storing patched BasicSR and Real-ESRGAN wheels. |
 | `ODYSSEUS_REALESRGAN_SDIST_DIR` | `''` | `tests/test_realesrgan_wheel_security.py` | Local directory containing pinned BasicSR source distributions for offline patched wheel builds. |

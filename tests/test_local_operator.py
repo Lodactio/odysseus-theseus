@@ -1,0 +1,126 @@
+"""With login off, only a request that proves it is the person's gets in."""
+import os
+import stat
+
+import pytest
+from fastapi import FastAPI, Request
+from fastapi.testclient import TestClient
+
+from core.middleware import INTERNAL_TOOL_HEADER, INTERNAL_TOOL_TOKEN
+from src import local_operator
+
+FORWARDED = {"X-Forwarded-For": "203.0.113.7", "X-Real-IP": "203.0.113.7", "Forwarded": "for=203.0.113.7"}
+SPOOFED = {"X-Forwarded-For": "127.0.0.1", "X-Real-IP": "127.0.0.1", "Host": "localhost"}
+
+
+@pytest.fixture
+def key(tmp_path, monkeypatch):
+    monkeypatch.setenv("AUTH_ENABLED", "false")
+    monkeypatch.setattr("src.constants.DATA_DIR", str(tmp_path))
+    local_operator.ensure_key()
+    yield (tmp_path / local_operator.KEY_FILE).read_text().strip()
+    local_operator._read_key.cache_clear()
+
+
+@pytest.fixture
+def client(key):
+    from routes.auth_routes import setup_auth_routes
+
+    app = FastAPI()
+    app.include_router(setup_auth_routes(object()))
+
+    @app.post("/api/email/send")
+    async def act(request: Request):
+        return {"acted": True}
+
+    @app.get("/{path:path}")
+    async def page(path: str):
+        return {"path": path}
+
+    app.add_middleware(local_operator.LocalOperatorMiddleware)
+    return TestClient(app, client=("127.0.0.1", 50000), follow_redirects=False)
+
+
+@pytest.mark.parametrize("headers", [
+    {}, FORWARDED, SPOOFED, {"Authorization": "Bearer wrong"}, {"Authorization": "Bearer "},
+    {"Cookie": f"{local_operator.COOKIE}=wrong"}, {INTERNAL_TOOL_HEADER: "wrong"}, {INTERNAL_TOOL_HEADER: ""},
+])
+def test_a_local_address_and_headers_prove_nothing(client, headers):
+    assert client.post("/api/email/send", headers=headers).status_code == 401
+    assert client.get("/api/auth/settings", headers=headers).status_code == 401
+
+
+@pytest.mark.parametrize("arrival", [{}, FORWARDED])
+def test_a_browser_that_opened_the_link_works_on_every_route(client, key, arrival):
+    answer = client.post(local_operator.SIGN_IN_API, json={"key": key}, headers=arrival)
+    assert answer.status_code == 200
+    cookie = answer.headers["set-cookie"]
+    assert "HttpOnly" in cookie and "SameSite=lax" in cookie and key not in cookie
+    assert client.post("/api/email/send", headers=arrival).json() == {"acted": True}
+    assert client.get("/", headers=arrival).status_code == 200
+
+
+def test_a_wrong_link_does_not_sign_in(client):
+    answer = client.post(local_operator.SIGN_IN_API, json={"key": "wrong"})
+    assert answer.status_code == 401 and "set-cookie" not in answer.headers
+
+
+def test_a_script_and_theseus_itself_can_prove_who_they_are(client, key):
+    assert client.post("/api/email/send", headers={"Authorization": f"Bearer {key}"}).status_code == 200
+    assert client.post("/api/email/send", headers={INTERNAL_TOOL_HEADER: INTERNAL_TOOL_TOKEN}).status_code == 200
+
+
+def test_a_page_leads_to_the_sign_in_and_keeps_its_destination(client):
+    answer = client.get("/calendar?day=1&x=2")
+    assert answer.status_code == 302
+    assert answer.headers["location"] == "/local-sign-in?next=%2Fcalendar%3Fday%3D1%26x%3D2"
+    returned = client.get("/api/oauth/callback?code=1", headers={"Sec-Fetch-Mode": "navigate"})
+    assert returned.headers["location"].startswith("/local-sign-in?next=%2Fapi%2Foauth")
+
+
+@pytest.mark.parametrize("path", ["/api/health", "/api/version", "/static/app.js", "/local-sign-in", "/api/tasks/1/webhook/secret"])
+def test_what_carries_no_authority_stays_open(client, path):
+    assert client.get(path).status_code == 200
+
+
+def test_the_key_is_private_kept_and_replaced_when_deleted(key, tmp_path):
+    path = tmp_path / local_operator.KEY_FILE
+    if os.name != "nt":
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    cookie = local_operator.cookie_value()
+    local_operator.ensure_key()
+    assert local_operator.cookie_value() == cookie
+    path.unlink()
+    local_operator.ensure_key()
+    assert local_operator.cookie_value() != cookie and not local_operator.key_matches(key)
+
+
+def test_without_a_key_nobody_gets_in(client, key, tmp_path):
+    (tmp_path / local_operator.KEY_FILE).unlink()
+    local_operator._read_key.cache_clear()
+    assert client.post("/api/email/send", headers={"Authorization": f"Bearer {key}"}).status_code == 401
+    assert client.post("/api/email/send", cookies={local_operator.COOKIE: "x"}).status_code == 401
+
+
+def test_an_agent_cannot_read_the_key(key, tmp_path, monkeypatch):
+    from src import tool_execution
+
+    monkeypatch.setattr(tool_execution, "DATA_DIR", str(tmp_path))
+    assert tool_execution._is_app_state_path(os.path.realpath(tmp_path / local_operator.KEY_FILE))
+
+
+def test_the_key_does_not_go_to_a_log(key, monkeypatch):
+    class Stream:
+        def __init__(self, terminal):
+            self.isatty = lambda: terminal
+
+    monkeypatch.setattr(local_operator.sys, "stderr", Stream(False))
+    assert key not in local_operator.startup_hint("http://127.0.0.1:7011")
+    monkeypatch.setattr(local_operator.sys, "stderr", Stream(True))
+    assert f"http://127.0.0.1:7011/local-sign-in#key={key}" in local_operator.startup_hint("http://127.0.0.1:7011")
+
+
+def test_with_login_on_the_link_does_nothing(client, key, monkeypatch):
+    monkeypatch.setenv("AUTH_ENABLED", "true")
+    monkeypatch.setenv("LOCALHOST_BYPASS", "false")
+    assert client.post(local_operator.SIGN_IN_API, json={"key": key}).status_code == 404

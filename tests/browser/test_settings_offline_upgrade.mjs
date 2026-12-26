@@ -42,6 +42,7 @@ import { join, resolve } from 'path';
 import { tmpdir, homedir } from 'os';
 import { fileURLToPath } from 'url';
 import net from 'net';
+import localSignIn from '../helpers/localSignIn.cjs';
 
 const REPO_ROOT = resolve(process.env.REPO_ROOT || join(fileURLToPath(import.meta.url), '..', '..', '..'));
 const PINNED_PREVIOUS_REVISION = 'e195177ffe7427af30402fcaada715d2e5e35918';
@@ -117,6 +118,7 @@ function extractPrevious() {
 async function startApp(name, appRoot, port) {
   const root = tempDir(`${name}-data`);
   for (const sub of ['data', 'fastembed', 'mail', 'runtime']) mkdirSync(join(root, sub), { recursive: true });
+  localSignIn.writeLocalKey(join(root, 'data'));
   const env = {
     ...process.env,
     ODYSSEUS_DATA_DIR: join(root, 'data'),
@@ -229,6 +231,7 @@ async function main() {
   // 1. Previous application, with its own worker.
   const previousServer = await startApp('previous', previousRoot, port);
   context = await launch();
+  await context.addCookies([localSignIn.localCookie(origin)]);
   let page = await context.newPage();
   await page.goto(`${origin}/`, { waitUntil: 'domcontentloaded' });
   // `serviceWorker.ready` never settles for a page outside the worker's scope.
@@ -256,6 +259,7 @@ async function main() {
   // 2. Candidate application on the same origin, same profile.
   await startApp('candidate', REPO_ROOT, port);
   context = await launch();
+  await context.addCookies([localSignIn.localCookie(origin)]);
   const settingsRequests = [];
   const workerWarnings = [];
   context.on('request', request => {
@@ -291,7 +295,7 @@ async function main() {
 
   // The shell markup is read here, from outside the browser, so nothing in the
   // browser's own caches ever holds a Settings module.
-  const indexHtml = await (await fetch(`${origin}/`)).text();
+  const indexHtml = await (await fetch(`${origin}/`, { headers: localSignIn.localHeaders })).text();
 
   // 4. No HTTP cache, no server, no network.
   const cdp = await context.newCDPSession(page);

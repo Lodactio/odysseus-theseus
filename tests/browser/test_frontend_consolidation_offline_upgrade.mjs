@@ -19,6 +19,7 @@ import { fileURLToPath } from 'url';
 import net from 'net';
 
 import { tmpdir, homedir } from 'os';
+import localSignIn from '../helpers/localSignIn.cjs';
 
 const REPO_ROOT = resolve(join(fileURLToPath(import.meta.url), '..', '..', '..'));
 const CANDIDATE_ROOT = process.env.CANDIDATE_ROOT || REPO_ROOT;
@@ -97,6 +98,7 @@ function extractBase() {
 async function startApp(name, appRoot, port) {
   const root = tempDir(`${name}-data`);
   for (const sub of ['data', 'fastembed', 'mail', 'runtime']) mkdirSync(join(root, sub), { recursive: true });
+  localSignIn.writeLocalKey(join(root, 'data'));
   const env = {
     ...process.env,
     ODYSSEUS_DATA_DIR: join(root, 'data'),
@@ -195,6 +197,7 @@ async function main() {
   console.log(`Starting base app server on port ${port}...`);
   const baseServer = await startApp('base', baseRoot, port);
   context = await launch();
+  await context.addCookies([localSignIn.localCookie(origin)]);
   let page = await context.newPage();
   await page.goto(`${origin}/`, { waitUntil: 'domcontentloaded' });
   await until(page, async () => (await navigator.serviceWorker.getRegistrations()).length > 0, null, 30000);
@@ -216,6 +219,7 @@ async function main() {
   // Step 2: Run candidate app server and upgrade service worker
   await startApp('candidate', CANDIDATE_ROOT, port);
   context = await launch();
+  await context.addCookies([localSignIn.localCookie(origin)]);
   page = await context.newPage();
   await page.goto(`${origin}${probePage}`, { waitUntil: 'domcontentloaded' });
 

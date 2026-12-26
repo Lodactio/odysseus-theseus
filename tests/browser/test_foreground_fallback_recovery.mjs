@@ -5,6 +5,7 @@ import { resolve, join } from 'path';
 import { tmpdir, homedir } from 'os';
 import { fileURLToPath } from 'url';
 import net from 'net';
+import localSignIn from '../helpers/localSignIn.cjs';
 
 const REPO_ROOT = resolve(process.env.REPO_ROOT || '.');
 const isPosix = process.platform !== 'win32';
@@ -97,7 +98,7 @@ function resolvePython() {
 function initTestEnvironment() {
   TEST_TEMP_DIR = mkdtempSync(join(tmpdir(), 'odysseus-fallback-test-'));
   DATA_DIR = join(TEST_TEMP_DIR, 'data');
-  mkdirSync(DATA_DIR, { recursive: true });
+  localSignIn.writeLocalKey(DATA_DIR);
   DB_PATH = join(TEST_TEMP_DIR, 'test.db');
   FASTEMBED_DIR = join(TEST_TEMP_DIR, 'fastembed');
   mkdirSync(FASTEMBED_DIR, { recursive: true });
@@ -255,7 +256,7 @@ export async function runBrowserTests() {
   });
 
   const baseUrl = `http://127.0.0.1:${port}`;
-  await waitForServer(`${baseUrl}/api/auth/status`, 25000);
+  await waitForServer(`${baseUrl}/api/health`, 25000);
   console.log(`Server is healthy at ${baseUrl}. Launching Playwright browser...`);
 
   mkdirSync(ARTIFACT_DIR, { recursive: true });
@@ -268,6 +269,7 @@ export async function runBrowserTests() {
   const context = await browserInstance.newContext({
     viewport: { width: 1440, height: 900 },
   });
+  await context.addCookies([localSignIn.localCookie(baseUrl)]);
 
   await context.tracing.start({ screenshots: true, snapshots: true });
 
@@ -563,7 +565,7 @@ export async function runBrowserTests() {
 
     // 13. Reload preferences and verify final candidate list and order were persisted
     console.log('Step 13: Verifying persistence in backend preferences...');
-    const verifyPrefsRes = await fetch(`${baseUrl}/api/prefs`);
+    const verifyPrefsRes = await fetch(`${baseUrl}/api/prefs`, { headers: localSignIn.localHeaders });
     const verifyPrefsData = await verifyPrefsRes.json();
     console.log(`Persisted prefs: ${JSON.stringify(verifyPrefsData)}`);
 

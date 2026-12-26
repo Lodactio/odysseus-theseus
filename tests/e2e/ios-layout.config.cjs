@@ -3,6 +3,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { defineConfig } = require('@playwright/test');
+const { writeLocalKey, localHeaders } = require('../helpers/localSignIn.cjs');
 
 const repositoryRoot = path.resolve(__dirname, '../..');
 const port = Number(process.env.ODYSSEUS_LAYOUT_PORT || '17739');
@@ -16,6 +17,7 @@ const python = process.env.ODYSSEUS_TEST_PYTHON
 const dataDirectory = process.env.ODYSSEUS_LAYOUT_DATA_DIR
   || fs.mkdtempSync(path.join(os.tmpdir(), 'odysseus-ios-layout-'));
 process.env.ODYSSEUS_LAYOUT_DATA_DIR = dataDirectory;
+writeLocalKey(dataDirectory);
 
 // Default evidence directory to repository-relative test-results/ios-layout
 // while preserving the environment-variable override if provided.
@@ -119,6 +121,7 @@ module.exports = defineConfig({
   use: {
     baseURL,
     headless: true,
+    extraHTTPHeaders: localHeaders,
     serviceWorkers: 'block',
     screenshot: 'only-on-failure',
     trace: 'retain-on-failure',
@@ -128,7 +131,7 @@ module.exports = defineConfig({
   webServer: {
     command: `${JSON.stringify(python)} -m uvicorn app:app --host 127.0.0.1 --port ${port}`,
     cwd: repositoryRoot,
-    url: baseURL,
+    url: `${baseURL}/api/health`,
     timeout: 120_000,
     reuseExistingServer: false,
     env: {

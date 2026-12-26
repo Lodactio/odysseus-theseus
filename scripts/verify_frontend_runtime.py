@@ -15,6 +15,7 @@ PROBE = """
 from pathlib import Path
 import shutil
 import json
+import os
 import sys
 from starlette.testclient import TestClient
 from app import app
@@ -34,6 +35,9 @@ with TestClient(app) as client:
     assert response.headers['content-type'].startswith('text/javascript'), response.headers
     assert response.headers['cache-control'] == 'no-cache', response.headers
     assert "script-src 'self' 'nonce-" in response.headers['content-security-policy'], response.headers
+    assert client.get('/', follow_redirects=False).status_code == 302
+    key = Path(os.environ['ODYSSEUS_DATA_DIR'], 'local_access_key').read_text().strip()
+    assert client.post('/api/auth/local', json={'key': key}).status_code == 200
     assert client.get('/frontend/src/shared/actionMenuOrder.js').status_code == 404
     assert client.get('/static/%2e%2e/app.py').status_code == 404
     shell = client.get('/')

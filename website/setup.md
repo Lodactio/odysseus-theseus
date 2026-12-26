@@ -548,8 +548,23 @@ Odysseus serves plain HTTP on its app port. Docker Compose binds Odysseus and th
 3. Put the authenticated Odysseus web/API entrypoint behind that layer.
 4. Keep raw service and model ports internal-only.
 
-Cloudflare Access, Tailscale, Caddy, nginx, and Traefik can all fit this pattern; none are required by Odysseus. If your access layer reaches Odysseus on the same host, proxy to `http://127.0.0.1:7000` and keep `AUTH_ENABLED=true` and `LOCALHOST_BYPASS=false`. Any proxy that forwards `X-Forwarded-Proto: https` gets `Secure` session cookies without configuration, so `SECURE_COOKIES` only needs setting when you want to override that — force it on for a proxy that forwards no scheme at all, or off while you still serve plain HTTP.
+Cloudflare Access, Tailscale, Caddy, nginx, and Traefik can all fit this pattern; none are required by Odysseus. If your access layer reaches Odysseus on the same host, proxy to `http://127.0.0.1:7000` and keep `AUTH_ENABLED=true` and `LOCALHOST_BYPASS=false`. With login off, a request through the proxy is refused like any other until the browser has opened the [sign-in link](#using-theseus-without-a-login). A proxy that signs people in itself can add `Authorization: Bearer <key>` to requests after it did so, with the key from `data/local_access_key`. Everyone it lets through then acts as you. Any proxy that forwards `X-Forwarded-Proto: https` gets `Secure` session cookies without configuration, so `SECURE_COOKIES` only needs setting when you want to override that — force it on for a proxy that forwards no scheme at all, or off while you still serve plain HTTP.
 `ALLOWED_ORIGINS` lists exact permitted origins for cross-origin browser/API clients; ordinary same-origin reverse-proxy access usually does not need a special CORS entry.
+
+#### Using Theseus without a login
+
+With `AUTH_ENABLED=false` there is no password, but each browser has to show once that it is yours. Theseus prints a sign-in link when it starts in a terminal. Open it in the browser, and that browser stays signed in for a year. The launchers for Windows and macOS open the link for you. To show it again:
+
+```bash
+python -m src.local_operator                                    # in the Theseus folder, with its virtual environment
+python -m src.local_operator --url https://theseus.example.com  # when you open Theseus at another address
+docker compose exec odysseus python -m src.local_operator       # in Docker
+```
+
+- The link holds a secret key. Treat it like a password.
+- A script sends the key from `data/local_access_key` as `Authorization: Bearer <key>`.
+- To sign every browser out, delete that file and restart Theseus.
+- `LOCALHOST_BYPASS=true` asks for the same proof.
 
 #### Faster over the network: HTTP/2
 
@@ -735,8 +750,8 @@ Key settings:
 | `APP_PORT` | `7011` | Docker Compose host port for the web UI. The container still listens on `7000`. Native `python app.py` also defaults to `7011` when `APP_PORT` is unset. |
 | `APP_DATA_DIR` | `./data` | Docker Compose host directory for application data volumes. |
 | `APP_LOGS_DIR` | `./logs` | Docker Compose host directory for application logs. |
-| `AUTH_ENABLED` | `true` | Enable/disable login. With login off, the agent's commands and browser only run on Linux 6.7 or later, where Theseus can keep them away from its own port. |
-| `LOCALHOST_BYPASS` | `false` | Development-only auth bypass for loopback requests. Keep false for shared/network deployments. Limits the agent's commands and browser in the same way as `AUTH_ENABLED=false`. |
+| `AUTH_ENABLED` | `true` | Enable/disable login. With login off, each browser opens a [sign-in link](#using-theseus-without-a-login) once, and the agent's commands and browser only run on Linux 6.7 or later, where Theseus can keep them away from its own port. |
+| `LOCALHOST_BYPASS` | `false` | Development-only auth bypass for loopback requests that carry the [local sign-in](#using-theseus-without-a-login). Keep false for shared/network deployments. Limits the agent's commands and browser in the same way as `AUTH_ENABLED=false`. |
 | `ALLOWED_ORIGINS` | `http://localhost,http://127.0.0.1` | Comma-separated exact permitted origins for cross-origin browser/API clients. |
 | `SECURE_COOKIES` | derived from the request scheme | Marks session cookies `Secure` on HTTPS requests. Set true to force it on, false to force it off. |
 | `DATABASE_URL` | `sqlite:///./data/app.db` | Database connection string |

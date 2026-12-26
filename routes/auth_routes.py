@@ -30,7 +30,8 @@ from src.constants import DEEP_RESEARCH_DIR, PASSWORD_MIN_LENGTH, SKILLS_DIR
 from src.auth_helpers import _auth_disabled, is_delegated_credential
 from src.rate_limiter import RateLimiter, extract_client_ip
 from src.settings_scrub import project_user_settings, scrub_settings
-from src import account_files, tool_capabilities
+from src import account_files, local_operator, tool_capabilities
+from src.owner_identity import login_is_off
 from src.settings import (
     load_settings as _load_settings,
     save_settings as _save_settings,
@@ -60,6 +61,10 @@ class LoginRequest(BaseModel):
     password: str
     remember: bool = True
     totp_code: Optional[str] = None
+
+
+class LocalSignInRequest(BaseModel):
+    key: str
 
 
 class SetupRequest(BaseModel):
@@ -633,6 +638,24 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
             cookie_kwargs["max_age"] = TOKEN_TTL
         response.set_cookie(**cookie_kwargs)
         return {"ok": True, "username": username}
+
+    @router.post("/local")
+    async def local_sign_in(body: LocalSignInRequest, request: Request, response: Response):
+        """Sign a browser in while login is off. The key is the proof."""
+        if not login_is_off():
+            raise HTTPException(404, "Login is on")
+        if not local_operator.key_matches(body.key):
+            raise HTTPException(401, "Not the current sign-in link")
+        response.set_cookie(
+            key=local_operator.COOKIE,
+            value=local_operator.cookie_value(),
+            max_age=local_operator.COOKIE_MAX_AGE_SECONDS,
+            httponly=True,
+            samesite="lax",
+            secure=_secure_cookie(request),
+            path="/",
+        )
+        return {"ok": True}
 
     @router.post("/logout")
     async def logout(request: Request, response: Response):

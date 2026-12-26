@@ -132,7 +132,8 @@ import bcrypt as _bcrypt
 
 from src.app_helpers import abs_join, serve_html_with_nonce
 from src.generated_images import GENERATED_IMAGE_HEADERS, resolve_generated_image_path
-from src.owner_identity import auth_disabled, localhost_bypass_enabled
+from src import local_operator
+from src.owner_identity import auth_disabled, localhost_bypass_enabled, login_is_off
 from starlette.responses import RedirectResponse
 
 # ========= LOGGING =========
@@ -399,7 +400,8 @@ app.state.auth_manager = auth_manager
 AUTH_ENABLED = not auth_disabled()
 LOCALHOST_BYPASS = localhost_bypass_enabled()
 if LOCALHOST_BYPASS:
-    logger.warning("LOCALHOST_BYPASS is enabled, loopback requests bypass authentication. Do not expose this instance to a network.")
+    logger.warning("LOCALHOST_BYPASS is enabled: a browser on this machine that opened the local sign-in link needs no account. "
+                   "Do not expose this instance to a network.")
 
 if AUTH_ENABLED:
     AUTH_EXEMPT_EXACT = {
@@ -413,6 +415,8 @@ if AUTH_ENABLED:
         "/api/health",
         "/api/version",
         "/login",
+        local_operator.SIGN_IN_PAGE,
+        local_operator.SIGN_IN_API,
     }
     AUTH_EXEMPT_PREFIXES = ["/static"]
     # Dynamic paths whose own handler proves identity via a path-embedded
@@ -423,10 +427,7 @@ if AUTH_ENABLED:
     # callers (Zapier, n8n, curl) can't supply a session cookie. Without
     # this exemption AuthMiddleware rejects every POST with 401 before
     # the token is ever checked.
-    import re as _re
-    AUTH_EXEMPT_PATTERNS = [
-        _re.compile(r"^/api/tasks/[^/]+/webhook/[^/]+/?$"),
-    ]
+    AUTH_EXEMPT_PATTERNS = [local_operator.TASK_WEBHOOK]
 
     def _is_auth_exempt(path: str) -> bool:
         if path in AUTH_EXEMPT_EXACT:
@@ -545,12 +546,13 @@ if AUTH_ENABLED:
                     return await call_next(request)
             except Exception as _e:
                 logger.warning("Internal tool auth header check failed", exc_info=_e)
-            # Allow DIRECT localhost requests (internal service calls from
-            # heartbeats etc.). Tunnel/proxy-forwarded requests are excluded by
-            # _is_trusted_loopback so LOCALHOST_BYPASS can't be abused over a
-            # Cloudflare tunnel / reverse proxy. Keep LOCALHOST_BYPASS=false for
-            # network-exposed deployments regardless.
-            if LOCALHOST_BYPASS and _is_trusted_loopback(request):
+            # Localhost requests need no account, but the address alone proves
+            # nothing: an agent's command or an unmarked reverse proxy also
+            # connects from here. The request must hold the local sign-in, and
+            # tunnel/proxy-forwarded requests stay excluded. Keep
+            # LOCALHOST_BYPASS=false for network-exposed deployments regardless.
+            if (LOCALHOST_BYPASS and _is_trusted_loopback(request)
+                    and local_operator.is_proven(request.headers, request.cookies)):
                 return await call_next(request)
             if not auth_manager.is_configured:
                 # No users yet — redirect to login for first-time setup
@@ -656,7 +658,8 @@ if AUTH_ENABLED:
     app.add_middleware(AuthMiddleware)
     logger.info("Auth middleware enabled (AUTH_ENABLED=true)")
 else:
-    logger.info("Auth middleware disabled (set AUTH_ENABLED=true to enable)")
+    app.add_middleware(local_operator.LocalOperatorMiddleware)
+    logger.info("Login is off (AUTH_ENABLED=false): requests need the local sign-in instead")
 
 # ========= STATIC FILES =========
 os.makedirs(STATIC_DIR, exist_ok=True)
@@ -1184,6 +1187,13 @@ async def serve_login(request: Request):
         return RedirectResponse(url="/", status_code=302)
     return serve_html_with_nonce(request, abs_join(BASE_DIR, "static/login.html"))
 
+@app.get(local_operator.SIGN_IN_PAGE)
+async def serve_local_sign_in(request: Request):
+    """The page that signs a browser in while login is off. It holds no secret."""
+    if not login_is_off():
+        return RedirectResponse(url=with_asgi_root_path(request.scope, "/login"), status_code=302)
+    return serve_html_with_nonce(request, abs_join(BASE_DIR, "static/local-sign-in.html"))
+
 @app.get("/api/version")
 async def get_version():
     from core.constants import APP_BUILD_VERSION, APP_SOURCE_COMMIT, APP_VERSION
@@ -1382,6 +1392,11 @@ async def _startup_event():
             raise RuntimeError(
                 f"Concurrent writer deployment detected on {_writer_lock_path}; another process is running. Aborting startup."
             ) from e
+
+    if login_is_off():
+        from src.constants import internal_api_base
+        local_operator.ensure_key()
+        print(local_operator.startup_hint(internal_api_base()), file=sys.stderr, flush=True)
 
     # Before the first request: afterwards accounts can be renamed or removed.
     await asyncio.to_thread(_settle_library_folders)

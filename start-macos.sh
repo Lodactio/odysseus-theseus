@@ -259,7 +259,8 @@ if [ -z "$ODYSSEUS_NO_OPEN" ] && command -v open >/dev/null 2>&1; then
                 printf '  │     %-40s │\n' "$URL"
                 printf '  │     (Press Ctrl+C in this window to stop)    │\n'
                 printf '  └────────────────────────────────────────────┘\n\n'
-                open "$URL"
+                # With login off this is the link that signs the browser in.
+                open "$("$VENV_PY" -m src.local_operator --url "$URL" 2>/dev/null || printf '%s' "$URL")"
                 break
             fi
             sleep 1
