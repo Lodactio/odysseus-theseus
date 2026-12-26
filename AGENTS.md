@@ -23,7 +23,7 @@ GitHub is the durable coordination and handoff surface for Theseus development. 
 - Reference existing artifacts rather than reconstructing them.
 - Record blockers, dependencies, verification results and remaining work before suspending or terminating a task. Work awaiting approval must be resumable without the original agent.
 - Never rely on another agent having access to your conversation, terminal, local workspace or provider-specific artifact.
-- Never publish credentials, private user information, unredacted sensitive logs or exploit details of an unfixed vulnerability. This repository is public.
+- Never publish credentials, private user information or unredacted sensitive logs. This repository is public. The policy below says which security work is public and which goes in a private advisory.
 
 **A task is not ready for handoff if its essential artifacts exist only within the originating agent's working context.**
 
