@@ -81,8 +81,8 @@ The source tree reads **169** `ODYSSEUS_*` variables: 106 an operator may want t
 | Variable | Default | Read in | What it does |
 |---|---|---|---|
 | `ODYSSEUS_DISABLE_MCP` | `''` | `src/builtin_mcp.py` | Truthy disables MCP entirely, as an escape hatch for compatibility problems with a server. |
-| `ODYSSEUS_LOCAL_MCP_READ_TOOLS` | *unset* | `src/mcp_manager.py` | Grants nothing any more. Decide about each tool of an external server instead. A value only causes a warning in the log. |
-| `ODYSSEUS_LOCAL_MCP_WRITE_TOOLS` | *unset* | `src/mcp_manager.py` | Grants nothing any more. Decide about each tool of an external server instead. A value only causes a warning in the log. |
+| `ODYSSEUS_LOCAL_MCP_READ_TOOLS` | *unset* | `src/mcp_manager.py` | Grants nothing any more. Settings > Integrations shows the listed tools as suggestions, and a person decides about each. |
+| `ODYSSEUS_LOCAL_MCP_WRITE_TOOLS` | *unset* | `src/mcp_manager.py` | Grants nothing any more. Settings > Integrations shows the listed tools as suggestions, and a person decides about each. |
 | `ODYSSEUS_MAX_VISUAL_EVIDENCE_FRAMES` | `'3'` | `src/agent_loop.py` | How many video frames one tool result may contribute. Clamped to 1-8. |
 | `ODYSSEUS_MAX_VISUAL_EVIDENCE_IMAGES` | `'1'` | `src/agent_loop.py` | How many images one tool result may contribute to the model turn. Clamped to 1-8. |
 | `ODYSSEUS_MCP_ALLOWED_COMMANDS` | `''` | `src/agent_tools/admin_tools.py` | Security-relevant. Comma-separated allowlist of MCP launcher basenames the agent may start. Empty by default, and the deny list still wins. |

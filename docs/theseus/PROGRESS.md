@@ -192,4 +192,5 @@ Verified from `git log` and merged pull requests on `dev` through `d1c7f02b748ef
 
 - [#215](https://github.com/Lodactio/odysseus-theseus/issues/215), step 1: connecting a server grants nothing. One check (`src/tool_permissions.py`) answers for chats, tasks, plan mode and check-ins, and `McpManager.call_tool` asks it again just before a call is sent. `ODYSSEUS_LOCAL_MCP_READ_TOOLS` and `_WRITE_TOOLS` grant nothing any more. **Existing setups change:** listed tools stop running, and tasks that hand results to an external tool keep the call in Tasks > Activity.
 - Step 2: a person decides on the server's page in Settings > Integrations, or over the same routes. A chat says which tool it could not use and leads there. Tools that were switched off count as denied. A local server added or reconnected in Settings no longer stops when that request ends.
-- Open: the administrator command (step 3). A real sign-in with two accounts and a real provider were not tried.
+- Step 3: `scripts/odysseus-tool-permissions` decides from a terminal after an administrator signs in there. It shows a change first and refuses denied and high-impact tools. Tools in the older settings are shown as suggestions.
+- Open: reviewed lists for known services, and permissions for `api_call`. A real sign-in with two accounts and a real provider were not tried.

@@ -476,3 +476,14 @@ def test_an_old_sign_in_attempt_does_not_overwrite_what_came_after(world, monkey
         assert await early is False and "other" not in manager._connections
 
     asyncio.run(scenario())
+
+
+def test_the_older_settings_only_suggest(client, monkeypatch):
+    monkeypatch.setenv("ODYSSEUS_LOCAL_MCP_READ_TOOLS", f" {LIST},{ADD}")
+    monkeypatch.setenv("ODYSSEUS_LOCAL_MCP_WRITE_TOOLS", ADD)
+    shown = tools(client)
+    assert {name: entry.get("suggestion") for name, entry in shown.items()} == {
+        "list_rows": "read", "add_row": "change", "drop_table": None}
+    assert {entry["state"] for entry in shown.values()} == {"undecided"} and now() is Answer.DENIED
+    choose(client, LIST, "ask")
+    assert "suggestion" not in tools(client)["list_rows"]

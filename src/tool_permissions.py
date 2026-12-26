@@ -23,6 +23,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import os
 import re
 import unicodedata
 import uuid
@@ -718,6 +719,17 @@ def note_call(call: ExternalCall, tool: str, result: Optional[Mapping[str, Any]]
         logger.warning("The call of %s could not be noted", tool, exc_info=True)
 
 
+def _suggested() -> dict[str, Effect]:
+    """What the older settings said that tools do. It only helps a person to
+    decide, and grants nothing."""
+    said = {}
+    for variable, effect in (("ODYSSEUS_LOCAL_MCP_READ_TOOLS", Effect.READ),
+                             ("ODYSSEUS_LOCAL_MCP_WRITE_TOOLS", Effect.CHANGE)):
+        for tool in os.getenv(variable, "").split(","):
+            said[tool.strip()] = effect
+    return said
+
+
 def _sendable(value: Any) -> Any:
     """What a server says may hold values that JSON has no way to write."""
     text = json.dumps(value, ensure_ascii=False, default=str).encode(errors="replace").decode()
@@ -738,6 +750,7 @@ def describe(caller: Caller, server_id: str) -> list[dict[str, Any]]:
     manager = _manager(None)
     if manager is None:
         raise _error(ErrorCode.UNAVAILABLE, "External tools are not running")
+    suggested = _suggested()
     listed = [row["qualified_name"] for row in manager.get_all_tools() if row["server_id"] == server_id]
     shown = []
     with SessionLocal() as db:
@@ -775,6 +788,8 @@ def describe(caller: Caller, server_id: str) -> list[dict[str, Any]]:
                              reason=decision.reason if decision.answer.value != row.answer else "",
                              effect=row.effect, places=row.places, limits=row.limits, until=_utc(row.until),
                              decided_at=_utc(row.updated_at))
+            if entry["state"] == _UNDECIDED and tool in suggested:
+                entry["suggestion"] = suggested[tool].value
     return _sendable(shown)
 
 

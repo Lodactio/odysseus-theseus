@@ -164,9 +164,25 @@ A tool with a high impact can only ask, never be allowed. That is what you call 
 
 Theseus sees the inputs and the connection, not what the server does with them. It notices a changed tool when the server announces it or connects again, not when a server changes it silently. **Give the server a key with few rights**, for example a read-only one. That limit holds whatever the tool does.
 
+### Deciding from a terminal
+
+For a machine where Settings is hard to reach, an administrator can decide with a command. It signs in to the running app and uses the same routes, record and check as Settings > Integrations.
+
+```bash
+scripts/odysseus-tool-permissions list GitHub --user alice
+scripts/odysseus-tool-permissions allow GitHub list_issues --user alice --effect read --limit 'repo="me/app"' --until 2027-01-31
+```
+
+With Docker: `docker compose exec odysseus python scripts/odysseus-tool-permissions ...`. Also available: `ask`, `deny` and `revoke`. `--help` lists the options.
+
+- **Nothing changes at first.** The command shows the server, the tool, what is decided and what would change, with a code. Run it again with `--write CODE` to make the change. The code no longer fits when the tool, its server or the decision changed in between.
+- **A person has to be there.** The password, and the two-factor code if you use one, are read from the terminal only. A script, a scheduled job or an agent cannot use the command without them.
+- **It refuses** tools that you denied, tools with a high impact, and tools whose effect you do not state with `--effect`. Decide about those in Settings > Integrations.
+- **It needs login to be on**, because the app cannot tell otherwise who you are. The password is sent only to the same machine or over https (`--url`).
+
 ### Declared tools
 
-`ODYSSEUS_LOCAL_MCP_READ_TOOLS` and `ODYSSEUS_LOCAL_MCP_WRITE_TOOLS` **grant nothing any more.** They used to let the listed tools run without asking. Theseus only writes a warning to its log when one is still set. Decide about each of these tools like about any other. Do not trust a list that an AI assistant, a web page or a server's own instructions wrote for you.
+`ODYSSEUS_LOCAL_MCP_READ_TOOLS` and `ODYSSEUS_LOCAL_MCP_WRITE_TOOLS` **grant nothing any more.** They used to let the listed tools run without asking. When one is still set, Theseus writes a warning to its log, and Settings > Integrations says for each listed tool what the setting claimed. That is a suggestion: the tool stays denied until you decide about it like about any other. Do not trust a list that an AI assistant, a web page or a server's own instructions wrote for you.
 
 ### When approval is off
 

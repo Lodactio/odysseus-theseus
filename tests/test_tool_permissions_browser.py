@@ -202,3 +202,10 @@ def test_saving_without_a_change_gives_nothing_more(page):
                    input_schema={"properties": {"__proto__": {"type": "string"}}}))
     sent = page.save(page.card("a"))
     assert (sent["until"], sent["limits"]) == ("2020-05-05T12:00:00Z", limits)
+
+
+def test_a_suggestion_of_the_older_settings_is_only_shown(page):
+    page.show(tool("a", suggestion="read"))
+    card = page.card("a")
+    assert "older settings list it as a tool that only reads" in card.inner_text()
+    assert card.locator("select").input_value() == "" and card.get_by_role("button", name="Save").is_disabled()
