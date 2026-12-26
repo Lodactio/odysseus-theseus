@@ -86,16 +86,26 @@ def register(provider: Provider) -> Provider:
     return provider
 
 
+# Import statements, not names passed to __import__: PyInstaller packs only the
+# modules it can see being imported (tests/test_packaged_imports.py).
+def _load_calendar_reminders() -> None:
+    import src.calendar_reminders  # noqa: F401
+
+
+def _load_email_reply_reminders() -> None:
+    import src.email_reply_reminders  # noqa: F401
+
+
 def providers() -> List[Provider]:
     global _BUILTINS_LOADED
     if not _BUILTINS_LOADED:
         _BUILTINS_LOADED = True
         # Each app's provider registers itself on import.
-        for module in ("src.calendar_reminders", "src.email_reply_reminders"):
+        for load in (_load_calendar_reminders, _load_email_reply_reminders):
             try:
-                __import__(module)
+                load()
             except Exception:
-                logger.exception("reminder provider %s failed to load", module)
+                logger.exception("reminder provider failed to load (%s)", load.__name__)
     return list(_PROVIDERS.values())
 
 

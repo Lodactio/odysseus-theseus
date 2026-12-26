@@ -20,7 +20,7 @@ START_LIMIT = 300
 REQUESTS = 4
 
 
-def wait_until_ready(client: httpx.Client) -> None:
+def wait_until_ready(client: httpx.Client, app: subprocess.Popen | None = None) -> None:
     deadline = time.monotonic() + START_LIMIT
     pause = threading.Event()
     while True:
@@ -29,6 +29,8 @@ def wait_until_ready(client: httpx.Client) -> None:
                 return
         except httpx.HTTPError:
             pass
+        if app is not None and app.poll() is not None:
+            raise SystemExit(f"The app ended with code {app.returncode} before it was ready.")
         if time.monotonic() > deadline:
             raise SystemExit("The app did not start.")
         pause.wait(1)
@@ -58,7 +60,7 @@ def main() -> None:
     app = subprocess.Popen([options.start]) if options.start else None
     try:
         with httpx.Client(base_url=options.url, timeout=120, trust_env=False) as client:
-            wait_until_ready(client)
+            wait_until_ready(client, app)
             check(client)
     finally:
         if app is not None:
