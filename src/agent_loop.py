@@ -26566,15 +26566,12 @@ async def stream_agent_loop(
 
         def _apply_candidate_compaction(index: int) -> bool:
             state = _candidate_request_states.get(index) or {}
+            # A fallback route answering a later round sends the messages this
+            # round already compacted, so it commits that plan too.
+            plan = state.get("compaction_state") or _round_compaction_state
             if history_session is not None:
-                return apply_compaction_state(
-                    history_session,
-                    state.get("compaction_state"),
-                )
-            return apply_compaction_state_for_session(
-                session_id,
-                state.get("compaction_state"),
-            )
+                return apply_compaction_state(history_session, plan)
+            return apply_compaction_state_for_session(session_id, plan)
         # stream_llm enforces a per-read INACTIVITY timeout (httpx read=timeout),
         # which kills a wedged/silent endpoint. This wall-clock deadline is the
         # complementary cap for the rare stream that trickles bytes forever and
