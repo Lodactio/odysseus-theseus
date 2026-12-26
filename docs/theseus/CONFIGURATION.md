@@ -381,7 +381,7 @@ Calendar reminders are delivered by the shared reminder service (`src/reminders/
 
 | Setting | Default | Where | What it does |
 |---|---|---|---|
-| `tls_legacy_certificate_servers` | `[]` | Settings > Integrations > Older private certificates (admins) | `host:port` of servers whose certificate may lack the fields the strict checks require. Every other server you configure is checked strictly. See [Strict checks and older certificates](../tls-trust.md#strict-checks-and-older-certificates). The agent cannot change it. |
+| `tls_legacy_certificate_servers` | `[]` | Settings > Integrations > Older private certificates (admins) | `host:port` of servers whose certificate may lack the fields the strict checks require. Other servers are checked strictly. See [Strict checks and older certificates](../tls-trust.md#strict-checks-and-older-certificates). The agent cannot change it. |
 
 ## Runtime behaviour
 

@@ -7,6 +7,7 @@ strict extension checks and nothing else.
 
 import asyncio
 import datetime
+import ipaddress
 import socket
 import ssl
 import threading
@@ -19,7 +20,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import NameOID
 
-from src import email_imap, settings, tls_overrides, tls_policy
+from src import email_imap, integrations, settings, tls_overrides, tls_policy, webhook_manager
 from src.mail.server import connections
 from src.url_safety import SafeAsyncTransport, safe_httpx_request
 
@@ -91,6 +92,10 @@ class _Ok(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(b"ok")
 
+    def do_POST(self):
+        self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        self.do_GET()
+
     def log_message(self, *args):
         pass
 
@@ -106,6 +111,7 @@ def serve(pki):
 
     def start(certificate="good"):
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
         context.load_cert_chain(pki[certificate], pki["key"])
         server = _Server(("127.0.0.1", 0), _Ok)
         server.socket = context.wrap_socket(server.socket, server_side=True)
@@ -152,10 +158,21 @@ def _pinned_async(port):  # model calls, Miniflux, reminder webhooks and ntfy
     asyncio.run(get())
 
 
-def _integration(port):  # API integrations
+def _integration(port):  # API integrations, through the call the agent makes
+    record = {"id": "i", "name": "i", "enabled": True, "auth_type": "none",
+              "base_url": f"https://localhost:{port}"}
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(integrations, "_find_integration", lambda _id: record)
+        result = asyncio.run(integrations.execute_api_call("i", "GET", "/"))
+    if result.get("exit_code") != 0:
+        raise ssl.SSLError(result.get("error"))
+
+
+def _webhook(port):  # outgoing webhooks, through the delivery seam
+    send = webhook_manager.WebhookManager._send_request
     url = f"https://localhost:{port}/"
-    with httpx.Client(verify=tls_policy.http_context_for(url), trust_env=False) as client:
-        assert client.get(url, timeout=5).text == "ok"
+    response = asyncio.run(send(None, url, "{}", {}, ipaddress.ip_address("127.0.0.1")))
+    assert response.status_code == 200
 
 
 def _caldav(port):
@@ -165,7 +182,7 @@ def _caldav(port):
     assert client.session.get(f"https://localhost:{port}/", timeout=5).status_code == 200
 
 
-CLIENTS = [_mail, _pinned_sync, _pinned_async, _integration, _caldav]
+CLIENTS = [_mail, _pinned_sync, _pinned_async, _integration, _webhook, _caldav]
 
 
 @pytest.fixture(autouse=True)
