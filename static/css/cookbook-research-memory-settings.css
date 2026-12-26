@@ -1714,8 +1714,8 @@ body.settings-sidebar-resize-active {
   text-align: left;
   cursor: pointer;
 }
-.tperm-head { min-height: 44px; padding: 6px 10px; }
-.tperm-more-head { justify-content: flex-start; padding: 4px 0; font-size: 11px; opacity: 0.8; }
+.tperm-head { height: auto; min-height: 44px; padding: 6px 10px; }
+.tperm-more-head { height: auto; min-height: 32px; justify-content: flex-start; padding: 4px 0; font-size: 11px; opacity: 0.8; }
 .tperm-head:focus-visible,
 .tperm-more-head:focus-visible { outline: 2px solid var(--red); outline-offset: -2px; }
 .tperm-tool.is-open > .tperm-head > .held-chevron,

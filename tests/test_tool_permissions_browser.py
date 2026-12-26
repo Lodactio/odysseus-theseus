@@ -207,5 +207,14 @@ def test_saving_without_a_change_gives_nothing_more(page):
 def test_a_suggestion_of_the_older_settings_is_only_shown(page):
     page.show(tool("a", suggestion="read"))
     card = page.card("a")
-    assert "older settings list it as a tool that only reads" in card.inner_text()
+    assert "older settings say that it only reads" in card.inner_text()
     assert card.locator("select").input_value() == "" and card.get_by_role("button", name="Save").is_disabled()
+
+
+def test_a_long_text_fits_its_box_on_a_phone(page):
+    page.set_viewport_size({"width": 360, "height": 700})
+    for sheet in ("01-agent-chat.css", "cookbook-research-memory-settings.css"):
+        page.add_style_tag(path=str(ROOT / "static/css" / sheet))
+    page.show(tool("a", reason="The server changed this tool since you decided about it. " * 2))
+    head = page.locator(".tperm-head")
+    assert head.evaluate("node => node.scrollHeight <= node.clientHeight"), head.bounding_box()

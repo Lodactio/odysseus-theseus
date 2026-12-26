@@ -135,7 +135,7 @@ export function summaryOf(tool, formatDay) {
   if (!tool.available) return tool.reason;
   if (tool.state === 'denied') return 'Agents cannot see or use it';
   if (tool.suggestion) {
-    return `Your older settings list it as a tool that ${tool.suggestion === 'read' ? 'only reads' : 'changes something'}. Agents cannot use it until you decide`;
+    return `Your older settings say that it ${tool.suggestion === 'read' ? 'only reads' : 'changes something'}. Agents cannot use it until you decide`;
   }
   if (tool.state === 'undecided') return tool.reason || 'Agents cannot see or use it until you decide';
   if (tool.state === 'ask') return 'You approve every call';
