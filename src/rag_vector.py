@@ -11,7 +11,7 @@ import hashlib
 import re
 import logging
 import numpy as np
-from typing import List, Dict, Any, Optional, Set
+from typing import List, Dict, Any, Optional, Set, Tuple
 
 from src.constants import CHROMA_DIR
 from src.index_walk import prune_index_dirs, is_indexable_file
@@ -50,14 +50,60 @@ _DEFAULT_CHUNK_SIZE = 1000
 _DEFAULT_CHUNK_OVERLAP = 200
 
 
-def _generate_doc_id(text: str, owner: str = "") -> str:
-    # Owner-scope the id so two owners can index byte-identical chunks
-    # without the second one's add early-returning on the first's id and
-    # being silently dropped from their owner-filtered search results.
-    # Empty owner reproduces the legacy text-only id so the unowned/base
-    # index keeps its existing ids and isn't re-churned.
+def _generate_doc_id(text: str, owner: str = "", source: str = "") -> str:
+    # Each owner's file keeps its own passages: two files (or two owners) with
+    # byte-identical text must not share a row, or deleting one removes it for
+    # the other. Without owner and source this is the text-only id.
     key = f"{owner}\x00{text}" if owner else text
+    if source:
+        key = f"source\x00{owner}\x00{source}\x00{text}"
     return f"doc_{hashlib.sha256(key.encode('utf-8')).hexdigest()[:16]}"
+
+
+def _passage_id(collection, text: str, metadata: Dict[str, Any]) -> Tuple[str, bool]:
+    """The row for this file's passage, and whether ``collection`` has it already.
+
+    Rows indexed before the ID included the source keep their owner-and-text ID.
+    Either row counts only when it belongs to the same file and owner.
+    """
+    owner = metadata.get("owner") or ""
+    source = metadata.get("source") or ""
+    doc_id = _generate_doc_id(text, owner, source)
+    candidates = list(dict.fromkeys((doc_id, _generate_doc_id(text, owner))))
+    found = collection.get(ids=candidates, include=["metadatas"])
+    rows = dict(zip(found.get("ids") or [], found.get("metadatas") or []))
+    for candidate in candidates:
+        if candidate in rows:
+            row = rows[candidate] or {}
+            if (row.get("owner") or "") == owner and (row.get("source") or "") == source:
+                return candidate, True
+    # A moved file or a renamed account keeps its row's ID, so the ID made
+    # from the old path or name can be taken by a row that is no longer this one.
+    taken = doc_id in rows
+    while taken:
+        doc_id = _generate_doc_id(doc_id, owner, source)
+        row = collection.get(ids=[doc_id], include=["metadatas"])
+        taken = bool(row.get("ids"))
+        if taken:
+            meta = (row.get("metadatas") or [None])[0] or {}
+            if (meta.get("owner") or "") == owner and (meta.get("source") or "") == source:
+                return doc_id, True
+    return doc_id, False
+
+
+def _unique_passages(rows: List[Dict[str, Any]], limit: int) -> List[Dict[str, Any]]:
+    """The best ``limit`` rows, without the copies that identical files leave."""
+    seen: Set[Tuple[str, str]] = set()
+    unique = []
+    for row in dedupe_results(rows):
+        key = ((row.get("metadata") or {}).get("owner") or "", row.get("document") or "")
+        if key in seen:
+            continue
+        seen.add(key)
+        unique.append(row)
+        if len(unique) >= limit:
+            break
+    return unique
 
 
 class VectorRAG:
@@ -180,12 +226,11 @@ class VectorRAG:
         if not metadata or not isinstance(metadata, dict):
             return False
 
-        doc_id = _generate_doc_id(text, metadata.get("owner") or "")
         wrote = False
         for lane in self._lanes:
             try:
-                existing = lane.collection.get(ids=[doc_id])
-                if existing["ids"]:
+                doc_id, stored = _passage_id(lane.collection, text, metadata)
+                if stored:
                     wrote = True
                     continue
                 lane.collection.add(
@@ -216,18 +261,16 @@ class VectorRAG:
         attempted_new = False
         write_failed = False
         for lane in self._lanes:
-            all_ids = [_generate_doc_id(t, m.get("owner") or "") for t, m in valid]
-            try:
-                existing = lane.collection.get(ids=all_ids)
-                existing_ids = set(existing.get("ids") or [])
-            except Exception:
-                existing_ids = set()
-
             new_texts = []
             new_metas = []
             new_ids = []
-            for (text, meta), doc_id in zip(valid, all_ids):
-                if doc_id not in existing_ids:
+            for text, meta in valid:
+                try:
+                    doc_id, stored = _passage_id(lane.collection, text, meta)
+                except Exception:
+                    doc_id = _generate_doc_id(text, meta.get("owner") or "", meta.get("source") or "")
+                    stored = False
+                if not stored and doc_id not in new_ids:
                     new_texts.append(text)
                     new_metas.append(meta)
                     new_ids.append(doc_id)
@@ -341,45 +384,50 @@ class VectorRAG:
         try:
             where_filter = {"owner": owner} if owner else None
             query_words = set(query.lower().split())
-            candidates = []
+            pool = min(k * 6 if owner else k * 3, max(k, 20))
 
-            for lane, results in query_lanes(
-                self._lanes,
-                query,
-                n_results=lambda lane: min(
-                    (k * 6 if owner else k * 3),
-                    max(k, 20),
-                    lane.count(),
-                ),
-                where=where_filter,
-                include=["documents", "metadatas", "distances"],
-                raise_if_all_failed=True,
-            ):
-                for idx in range(len(results["ids"][0])):
-                    doc_id = results["ids"][0][idx]
-                    distance = results["distances"][0][idx]
-                    doc_text = results["documents"][0][idx]
-                    meta = results["metadatas"][0][idx]
+            while True:
+                candidates = []
+                more = False
+                for lane, results in query_lanes(
+                    self._lanes,
+                    query,
+                    n_results=lambda lane: min(pool, lane.count()),
+                    where=where_filter,
+                    include=["documents", "metadatas", "distances"],
+                    raise_if_all_failed=True,
+                ):
+                    more = more or len(results["ids"][0]) == pool
+                    for idx in range(len(results["ids"][0])):
+                        doc_id = results["ids"][0][idx]
+                        distance = results["distances"][0][idx]
+                        doc_text = results["documents"][0][idx]
+                        meta = results["metadatas"][0][idx]
 
-                    vector_sim = 1.0 - distance
-                    doc_words = set(doc_text.lower().split())
-                    overlap = len(query_words & doc_words)
-                    keyword_score = overlap / len(query_words) if query_words else 0.0
-                    hybrid_score = (VECTOR_WEIGHT * vector_sim) + (KEYWORD_WEIGHT * keyword_score)
+                        vector_sim = 1.0 - distance
+                        doc_words = set(doc_text.lower().split())
+                        overlap = len(query_words & doc_words)
+                        keyword_score = overlap / len(query_words) if query_words else 0.0
+                        hybrid_score = (VECTOR_WEIGHT * vector_sim) + (KEYWORD_WEIGHT * keyword_score)
 
-                    candidates.append({
-                        "id": doc_id,
-                        "document": doc_text,
-                        "metadata": meta,
-                        "distance": round(distance, 4),
-                        "similarity": round(hybrid_score, 4),
-                        "vector_similarity": round(vector_sim, 4),
-                        "keyword_score": round(keyword_score, 4),
-                        "embedding_lane": lane.name,
-                    })
+                        candidates.append({
+                            "id": doc_id,
+                            "document": doc_text,
+                            "metadata": meta,
+                            "distance": round(distance, 4),
+                            "similarity": round(hybrid_score, 4),
+                            "vector_similarity": round(vector_sim, 4),
+                            "keyword_score": round(keyword_score, 4),
+                            "embedding_lane": lane.name,
+                        })
 
-            candidates.sort(key=lambda c: c["similarity"], reverse=True)
-            top = dedupe_results(candidates, limit=k)
+                candidates.sort(key=lambda c: c["similarity"], reverse=True)
+                top = _unique_passages(candidates, k)
+                # Copies of one passage can use up the pool; then look deeper.
+                if len(top) >= k or not more:
+                    break
+                pool *= 4
+
             logger.info(f"Hybrid search for '{query[:60]}': {len(top)} results")
             return top
 
@@ -418,7 +466,7 @@ class VectorRAG:
                         })
 
             scored.sort(key=lambda x: x["similarity"], reverse=True)
-            return dedupe_results(scored, limit=k)
+            return _unique_passages(scored, k)
         except Exception as e:
             logger.error(f"keyword fallback failed: {e}")
             return []
