@@ -186,7 +186,8 @@ Verified from `git log` and merged pull requests on `dev` through `d1c7f02b748ef
 - A command in the sandbox can still read the key, like any other secret, in a copy of the data folder that somebody puts into its workspace.
 - `LOCALHOST_BYPASS=true` needs the same proof. Refusing agent commands when the port cannot be blocked stays, as a second barrier.
 - Checked in the running app: direct, through a proxy that marks its requests and one that does not, with forged headers, with `LOCALHOST_BYPASS`, and from inside the sandbox. Browser use, a chat command and a scheduled task still work. The proxies were stand-ins. No real nginx, Caddy or Traefik, no Docker and no Windows or macOS launcher was tried.
-- Open in [#181](https://github.com/Lodactio/odysseus-theseus/issues/181): a browser sends Theseus' cookie also to a page that an agent's program serves on the same host name, with login on or off; API tokens that may start models; file edits through the terminal connection; standing permissions together with [#174](https://github.com/Lodactio/odysseus-theseus/issues/174).
+- Open in [#214](https://github.com/Lodactio/odysseus-theseus/issues/214): a browser sends Theseus' cookie also to a page that an agent's program serves on the same host name, with login on or off.
+- Open in [#181](https://github.com/Lodactio/odysseus-theseus/issues/181): API tokens that may start models; file edits through the terminal connection; standing permissions together with [#174](https://github.com/Lodactio/odysseus-theseus/issues/174).
 
 ## 2026-12-26 — Review of December 23–25
 
