@@ -667,6 +667,40 @@ def test_a_check_in_names_every_fitting_tool_that_it_did_not_read(world):
     assert world.manager.calls == []
 
 
+def test_a_check_in_goes_on_to_the_next_allowed_tool_when_one_fails(world):
+    world.manager._tools["ext"].append({"name": "search_emails"})
+    decide_about("mcp__ext__search_emails", "read", places=(tool_permissions.CHECK_INS,))
+    call_tool = world.manager.call_tool
+
+    async def failing(name, arguments, **more):
+        result = await call_tool(name, arguments, **more)
+        return {"error": "x", "exit_code": 1} if name == LIST_EMAILS else result
+
+    world.monkeypatch.setattr(world.manager, "call_tool", failing)
+    data = check_in(world, {"name": "list_emails"}, {"name": "search_emails"}, allowed=True)
+    assert "Unread mail" in data and len(world.manager.calls) == 2 and "Not read" not in data
+
+
+def test_a_check_in_says_when_the_allowed_tool_failed(world):
+    async def failing(*_a, **_k):
+        raise OSError("gone")
+
+    world.monkeypatch.setattr(world.manager, "call_tool", failing)
+    data = check_in(world, {"name": "list_emails"}, {"name": "search_emails"}, allowed=True)
+    assert f"Not read: {LIST_EMAILS}. The call failed." in data and "Not read: mcp__ext__search_emails" in data
+
+
+def test_a_server_that_connects_during_a_check_in_does_not_end_it(world):
+    call_tool = world.manager.call_tool
+
+    async def meanwhile(*args, **more):
+        world.manager._tools["later"] = []
+        return await call_tool(*args, **more)
+
+    world.monkeypatch.setattr(world.manager, "call_tool", meanwhile)
+    assert "Unread mail" in check_in(world, {"name": "list_emails"}, allowed=True)
+
+
 def test_a_server_that_was_not_read_does_not_hide_the_mail_of_another(world):
     with world.factory.begin() as db:
         db.add(cdb.McpServer(id="two", name="Two", transport="stdio", command="run", args="[]", env="{}"))

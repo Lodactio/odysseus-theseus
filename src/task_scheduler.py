@@ -2327,7 +2327,8 @@ class TaskScheduler:
 
         mcp = get_mcp_manager()
         if mcp:
-            for server_id, tools in mcp._tools.items():
+            # A copy: a server may connect while another one is read.
+            for server_id, tools in list(mcp._tools.items()):
                 if mcp.is_builtin(server_id):
                     continue
                 conn = mcp._connections.get(server_id, {})
@@ -2336,7 +2337,7 @@ class TaskScheduler:
                 identity = conn.get("identity") or ""
                 rows = {t["name"]: t for t in tools}
                 read = set()       # sections that one of the server's tools answered
-                refused = {}       # why the others were not asked, by section
+                refused = {}       # why the others did not, by section
                 for pattern in self.CHECKIN_MCP_PATTERNS:
                     section, row = pattern["section"], rows.get(pattern["tool"])
                     if section in read or row is None or not mcp_tool_is_readonly(row):
@@ -2349,9 +2350,6 @@ class TaskScheduler:
                         logger.info("Check-in did not read %s: %s", qualified, decision.reason)
                         refused.setdefault(section, []).append(f"Not read: {qualified}. {decision.reason}")
                         continue
-                    # Only a tool that may be asked takes the section: another
-                    # one that fits may have come first and wait for a decision.
-                    read.add(section)
                     try:
                         # Cache 3 min: different scheduled tasks firing at the
                         # same minute share the same MCP snapshot.
@@ -2359,13 +2357,19 @@ class TaskScheduler:
                             return await mcp.call_tool(_q, _args, call=ExternalCall(task.owner or "", CHECK_INS))
                         cache_key = ("mcp_snapshot", task.owner or "", qualified, json.dumps(args, sort_keys=True))
                         result = await _cached(cache_key, 180, _call_mcp)
-                        if result.get("exit_code", 0) != 0:
-                            continue
-                        content = result.get("stdout") or result.get("output") or ""
-                        if content.strip():
-                            raw[_label(section, identity, conn.get("name"))] = content[:3000]
+                        failed = result.get("exit_code", 0) != 0
                     except Exception:
-                        pass
+                        logger.warning("Check-in could not read %s", qualified, exc_info=True)
+                        failed = True
+                    if failed:
+                        refused.setdefault(section, []).append(f"Not read: {qualified}. The call failed.")
+                        continue
+                    # Only a tool that answered takes the section: another one
+                    # that fits may have come first, undecided or failing.
+                    read.add(section)
+                    content = result.get("stdout") or result.get("output") or ""
+                    if content.strip():
+                        raw[_label(section, identity, conn.get("name"))] = content[:3000]
                 if owner_is_admin_or_single_user(task.owner):
                     for section, reasons in refused.items():
                         if section not in read:
@@ -2976,9 +2980,9 @@ class TaskScheduler:
         if approval_pause is not None:
             return (
                 "Scheduled task paused safely: "
-                f"{approval_pause['tool']} requested an exact action after "
-                "untrusted context. That action was not executed. Run this task "
-                "interactively to inspect and approve the action."
+                f"{approval_pause['tool']} needed a person's approval for this "
+                "exact action, and a scheduled task cannot wait for it. The action "
+                "was not executed. Ask for it in a chat to inspect and approve it."
             )
 
         # Grace summarization — if the model exhausted rounds on tool calls
