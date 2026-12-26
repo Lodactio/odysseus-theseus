@@ -219,6 +219,10 @@ Everything below is merged on `dev`. Upstream features are unchanged unless list
 - For chat and agent requests, Theseus records which messages, memories and documents were sent, which were cut or summarized, which sources could not be searched, and the provider's token counts including cached ones. It keeps references, sizes and hashes, not the text. There is no screen for it yet; `GET /api/context-records` returns your own records.
 - Recording can be turned off. Saving the full text is a separate setting, off by default. Temporary chats are never recorded, and deleting a chat deletes its records.
 
+**Token counts in Message stats**
+
+- Counts the provider reports are no longer marked as estimates in plain chat. When a provider reports only one of the input and output counts, the other is estimated and the message is marked as estimated, in chat and agent mode.
+
 **Safer retries and tool execution** ([#8](https://github.com/lodactio/odysseus-theseus/pull/8))
 - Model requests retry with error-aware, jittered backoff. Rate limits wait longer, quota and billing errors are not retried, and nothing is retried once output has started.
 - Failed or timed-out MCP calls are never repeated automatically, because a write could run twice, and every MCP call has a timeout.
