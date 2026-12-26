@@ -233,3 +233,36 @@ def test_compact_response_includes_context_tokens_estimate():
     source = Path(__file__).parents[1].joinpath("routes/session_routes.py").read_text()
     assert '"context_tokens_estimate": context_tokens_estimate' in source
     assert "len(_message_text(m) or \"\") // 4 + 8" in source
+
+
+# issue #149: newer models used to inherit the generic "gpt-5" / "claude-opus-4"
+# price because no specific key existed, so the estimate was 10-25x too high.
+@pytest.mark.parametrize(
+    ("model", "inp", "out"),
+    [
+        ("gpt-5.6-sol", 5.00, 30.00),
+        ("gpt-5.4-nano", 0.20, 1.25),
+        ("gpt-5.1", 1.25, 10.00),
+        ("openai/gpt-5.6-sol", 5.00, 30.00),
+    ],
+)
+def test_newer_openai_models_do_not_inherit_gpt_5(model, inp, out):
+    assert model_pricing.MODEL_PRICING[model_pricing.match_model_key(model, model_pricing.MODEL_PRICING)] == (inp, out)
+
+
+@pytest.mark.parametrize(
+    ("model", "inp", "out", "cache_read"),
+    [
+        ("claude-opus-4-6", 5.00, 25.00, 0.05),
+        ("claude-opus-4-8", 5.00, 25.00, 0.05),
+        ("claude-opus-5-6", 4.00, 20.00, 0.05),
+        ("claude-sonnet-5-6", 2.00, 10.00, 0.05),
+        ("claude-haiku-5-5", 0.10, 0.50, 0.10),
+        ("claude-haiku-4-5", 1.00, 5.00, 0.10),
+        ("claude-fable-5-2", 8.00, 40.00, 0.025),
+    ],
+)
+def test_newer_claude_models_carry_their_own_price_and_cache_rate(model, inp, out, cache_read):
+    key = model_pricing.match_model_key(model, model_pricing.MODEL_PRICING)
+    assert model_pricing.MODEL_PRICING[key] == (inp, out)
+    assert model_pricing.CACHE_PRICING[key][0] == cache_read
