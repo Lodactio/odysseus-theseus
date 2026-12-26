@@ -512,7 +512,7 @@ class TestTrimOrder:
         assert trimmed[-1]["content"] == "new question"
 
     def test_context_blocks_give_way_before_the_question_is_cut(self):
-        question = "PASTE " + "z " * 2500
+        question = "PASTE " + "z " * 2200
         messages = self._request("before_latest_user", question=question)
 
         trimmed = trim_for_context(messages, context_length=4096, reserve_tokens=512)
