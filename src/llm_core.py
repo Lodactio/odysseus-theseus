@@ -3715,7 +3715,9 @@ async def _stream_llm_inner(url: str, model: str, messages: List[Dict], temperat
                                     _responses_actual_model,
                                 )
                                 yield _usage_event(
-                                    normalized_usage, usage, ("input_tokens", "prompt_tokens"), ("output_tokens", "completion_tokens"),
+                                    normalized_usage, usage,
+                                    ("input_tokens", "prompt_tokens"),
+                                    ("output_tokens", "completion_tokens"),
                                 )
                         yield "data: [DONE]\n\n"
                         return
