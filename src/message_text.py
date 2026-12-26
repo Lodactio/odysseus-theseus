@@ -81,7 +81,7 @@ _PASTED_LINE = re.compile(
 _PASTED_RUN_LINES = 8
 
 
-_FENCE_LINE = re.compile(r"[ \t]*(```|~~~)")
+_FENCES = ("```", "~~~")
 
 
 def _without_long_fences(text: str) -> str:
@@ -90,10 +90,10 @@ def _without_long_fences(text: str) -> str:
     block: list[str] = []
     fence = ""
     for line in text.split("\n"):
-        opened = _FENCE_LINE.match(line)
         if not fence:
-            if opened:
-                fence, block = opened[1], [line]
+            opened = line.lstrip(" \t")[:3]
+            if opened in _FENCES:
+                fence, block = opened, [line]
             else:
                 kept.append(line)
             continue
