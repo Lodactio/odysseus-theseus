@@ -17,6 +17,8 @@ index; ``client()`` proves that the test is its person.
 from __future__ import annotations
 
 import json
+import hashlib
+import hmac
 import os
 import queue
 import socket
@@ -33,7 +35,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from src.local_operator import KEY_FILE
+from src.local_operator import _COOKIE_PURPOSE, COOKIE, KEY_FILE
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -45,6 +47,7 @@ _START_LIMIT_SECONDS = 120.0
 _FEATURE_LIMIT_SECONDS = 120.0
 # The app runs with login off; this proves that the test is its person.
 _LOCAL_KEY = "live-app-test-key-that-guards-nothing-at-all"
+_LOCAL_COOKIE = hmac.new(_LOCAL_KEY.encode(), _COOKIE_PURPOSE, hashlib.sha256).hexdigest()
 
 _SEED = """
 import os
@@ -232,7 +235,7 @@ class LiveApp:
 
     def client(self, timeout: float = _FEATURE_LIMIT_SECONDS) -> httpx.Client:
         return httpx.Client(base_url=self.url, timeout=timeout, trust_env=False,
-                            headers={"Authorization": f"Bearer {_LOCAL_KEY}"})
+                            cookies={COOKIE: _LOCAL_COOKIE})
 
     def answers_unrelated_request(self) -> bool:
         try:

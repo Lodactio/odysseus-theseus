@@ -108,8 +108,13 @@ def test_an_api_token_needs_an_account(client):
     assert answer.status_code == 401 and answer.json()["detail"] == LoginNeededForTokens.MESSAGE
 
 
-def test_a_script_and_theseus_itself_can_prove_who_they_are(client, key):
-    assert client.post("/api/email/send", headers={"Authorization": f"Bearer {key}"}).status_code == 200
+def test_the_key_itself_opens_nothing(client, key):
+    """A program that holds it must not act, or grant permissions, as the person."""
+    for headers in ({"Authorization": f"Bearer {key}"}, {"Cookie": f"{local_operator.COOKIE}={key}"}):
+        assert client.post("/api/email/send", headers=headers).status_code == 401
+
+
+def test_theseus_itself_can_prove_who_it_is(client):
     assert client.post("/api/email/send", headers={INTERNAL_TOOL_HEADER: INTERNAL_TOOL_TOKEN}).status_code == 200
 
 
@@ -135,14 +140,14 @@ def test_the_key_is_private_kept_and_replaced_when_deleted(key, tmp_path):
     assert local_operator.cookie_value() == cookie
     path.unlink()
     local_operator.ensure_key()
-    assert local_operator.cookie_value() != cookie and not local_operator.is_proven({"authorization": f"Bearer {key}"}, {})
+    assert local_operator.cookie_value() != cookie and not local_operator.is_proven({local_operator.COOKIE: cookie})
 
 
 def test_without_a_key_nobody_gets_in(client, key, tmp_path):
+    cookie = local_operator.cookie_value()
     (tmp_path / local_operator.KEY_FILE).unlink()
     local_operator._read_key.cache_clear()
-    assert client.post("/api/email/send", headers={"Authorization": f"Bearer {key}"}).status_code == 401
-    assert client.post("/api/email/send", cookies={local_operator.COOKIE: "x"}).status_code == 401
+    assert client.post("/api/email/send", cookies={local_operator.COOKIE: cookie}).status_code == 401
 
 
 def test_an_agent_cannot_read_the_key(key, tmp_path, monkeypatch):

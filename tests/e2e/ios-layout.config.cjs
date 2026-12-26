@@ -3,7 +3,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { defineConfig } = require('@playwright/test');
-const { writeLocalKey, localHeaders } = require('../helpers/localSignIn.cjs');
+const { writeLocalKey, localStorageState } = require('../helpers/localSignIn.cjs');
 
 const repositoryRoot = path.resolve(__dirname, '../..');
 const port = Number(process.env.ODYSSEUS_LAYOUT_PORT || '17739');
@@ -121,7 +121,7 @@ module.exports = defineConfig({
   use: {
     baseURL,
     headless: true,
-    extraHTTPHeaders: localHeaders,
+    storageState: localStorageState(baseURL),
     serviceWorkers: 'block',
     screenshot: 'only-on-failure',
     trace: 'retain-on-failure',

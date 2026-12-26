@@ -19,6 +19,13 @@ function writeLocalKey(dataDirectory) {
 const localCookie = origin => ({ name: COOKIE, value: VALUE, url: origin });
 
 /** Headers for a request that a test makes outside the browser. */
-const localHeaders = { Authorization: `Bearer ${KEY}` };
+const localHeaders = { Cookie: `${COOKIE}=${VALUE}` };
 
-module.exports = { writeLocalKey, localCookie, localHeaders, localCookieHeader: `${COOKIE}=${VALUE}` };
+/** A signed-in browser for Playwright's `storageState` option. */
+const localStorageState = origin => ({
+  cookies: [{ name: COOKIE, value: VALUE, domain: new URL(origin).hostname, path: '/', expires: -1,
+    httpOnly: true, secure: false, sameSite: 'Lax' }],
+  origins: [],
+});
+
+module.exports = { writeLocalKey, localCookie, localHeaders, localStorageState, localCookieHeader: `${COOKIE}=${VALUE}` };

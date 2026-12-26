@@ -10,8 +10,8 @@ This directory contains the Codex plugin/skill bundle for Odysseus.
 4. Toggle the tools Codex is allowed to use.
 5. Configure the terminal Codex session:
 
-Tokens need login on. With login off, use the key in `data/local_access_key` as
-the token instead. It allows everything that you may do yourself.
+Tokens need login on (`AUTH_ENABLED=true`): without an account their permissions
+would not be checked.
 
 ```bash
 export ODYSSEUS_URL=http://your-odysseus-host:7011

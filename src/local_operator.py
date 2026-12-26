@@ -4,15 +4,16 @@ With login off (``AUTH_ENABLED=false``, or ``LOCALHOST_BYPASS=true`` for this
 machine) there is no account to sign in to. A network address does not tell who
 asks: a command of the agent, a reverse proxy and the person's browser all reach
 the app from this machine. So Theseus keeps a random key in its data folder,
-which the agent's sandbox and file tools cannot read, and a request counts as
-the person only when it proves knowledge of that key:
+which the agent's sandbox and file tools cannot read, and signs links with it.
+Whoever opens such a link, in a browser or another client, exchanges its
+one-time code for a session cookie. Only that session is the person.
 
-* a browser opens a sign-in link, which works once, and then holds a cookie;
-* a script sends ``Authorization: Bearer <key>``.
+The key itself opens nothing, and there is no credential for programs in this
+mode. One would act with the person's full rights, so an integration could grant
+itself permissions. Programs use an API token with scopes, which needs login on.
 
 How a request arrives plays no part, neither its address nor any forwarding
-header. A proxy that signs people in may add the ``Authorization`` header after
-it did so.
+header.
 
 Show a new link with ``python -m src.local_operator``. To sign every browser out,
 delete the key file and restart.
@@ -99,13 +100,6 @@ def _same(given: str, expected: str) -> bool:
     return secrets.compare_digest(given.encode("utf-8", "surrogatepass"), expected.encode())
 
 
-def _key_matches(given: str) -> bool:
-    try:
-        return _same(given, _read_key(_key_path()))
-    except OSError:
-        return False
-
-
 def _link_signature(body: str) -> str:
     return hmac.new(_read_key(_key_path()).encode(), _LINK_PURPOSE + body.encode(), hashlib.sha256).hexdigest()
 
@@ -137,16 +131,13 @@ def redeem(code: str) -> bool:
     return True
 
 
-def is_proven(headers: Mapping[str, str], cookies: Mapping[str, str]) -> bool:
-    """True when the request proves that it is the person's own."""
+def is_proven(cookies: Mapping[str, str]) -> bool:
+    """True when the request belongs to a session that a sign-in link opened."""
     cookie = cookies.get(COOKIE)
     try:
-        if cookie and _same(cookie, cookie_value()):
-            return True
+        return bool(cookie) and _same(cookie, cookie_value())
     except OSError:
         return False
-    authorization = headers.get("authorization", "")
-    return authorization.startswith(_BEARER) and _key_matches(authorization[len(_BEARER):].strip())
 
 
 def _may_pass(connection: HTTPConnection) -> bool:
@@ -157,7 +148,7 @@ def _may_pass(connection: HTTPConnection) -> bool:
         return True
     if _same(connection.headers.get(INTERNAL_TOOL_HEADER, ""), INTERNAL_TOOL_TOKEN):
         return True
-    return is_proven(connection.headers, connection.cookies)
+    return is_proven(connection.cookies)
 
 
 class LocalOperatorMiddleware:

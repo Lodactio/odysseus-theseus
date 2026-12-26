@@ -30,8 +30,8 @@ class LoginNeededForTokens(ValueError):
     """A token acts for an account within its scopes. With login off there is no
     account, and the scopes would not be checked."""
 
-    MESSAGE = ("API tokens need login on (AUTH_ENABLED=true). With login off, a program sends the key in "
-               "data/local_access_key instead, and may then do everything you may.")
+    MESSAGE = ("API tokens need login on (AUTH_ENABLED=true). Without an account their permissions "
+               "would not be checked, so programs cannot sign in while login is off.")
 
     def __init__(self) -> None:
         super().__init__(self.MESSAGE)

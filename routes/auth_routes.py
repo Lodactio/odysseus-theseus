@@ -645,7 +645,7 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
         if not login_is_off():
             raise HTTPException(404, "Login is on")
         # A signed-in browser may open an old link again, for example from its history.
-        if not local_operator.redeem(body.code) and not local_operator.is_proven(request.headers, request.cookies):
+        if not local_operator.redeem(body.code) and not local_operator.is_proven(request.cookies):
             raise HTTPException(401, "Not a current sign-in link")
         response.set_cookie(
             key=local_operator.COOKIE,

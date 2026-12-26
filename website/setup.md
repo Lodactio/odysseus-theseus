@@ -548,7 +548,7 @@ Odysseus serves plain HTTP on its app port. Docker Compose binds Odysseus and th
 3. Put the authenticated Odysseus web/API entrypoint behind that layer.
 4. Keep raw service and model ports internal-only.
 
-Cloudflare Access, Tailscale, Caddy, nginx, and Traefik can all fit this pattern; none are required by Odysseus. If your access layer reaches Odysseus on the same host, proxy to `http://127.0.0.1:7000` and keep `AUTH_ENABLED=true` and `LOCALHOST_BYPASS=false`. With login off, a request through the proxy is refused like any other until the browser has opened the [sign-in link](#using-theseus-without-a-login). A proxy that signs people in itself can add `Authorization: Bearer <key>` to requests after it did so, with the key from `data/local_access_key`. Everyone it lets through then acts as you. Any proxy that forwards `X-Forwarded-Proto: https` gets `Secure` session cookies without configuration, so `SECURE_COOKIES` only needs setting when you want to override that — force it on for a proxy that forwards no scheme at all, or off while you still serve plain HTTP.
+Cloudflare Access, Tailscale, Caddy, nginx, and Traefik can all fit this pattern; none are required by Odysseus. If your access layer reaches Odysseus on the same host, proxy to `http://127.0.0.1:7000` and keep `AUTH_ENABLED=true` and `LOCALHOST_BYPASS=false`. With login off, a request through the proxy is refused like any other until the browser has opened the [sign-in link](#using-theseus-without-a-login). Any proxy that forwards `X-Forwarded-Proto: https` gets `Secure` session cookies without configuration, so `SECURE_COOKIES` only needs setting when you want to override that — force it on for a proxy that forwards no scheme at all, or off while you still serve plain HTTP.
 `ALLOWED_ORIGINS` lists exact permitted origins for cross-origin browser/API clients; ordinary same-origin reverse-proxy access usually does not need a special CORS entry.
 
 #### Using Theseus without a login
@@ -563,8 +563,8 @@ docker compose exec odysseus python -m src.local_operator --url http://localhost
 
 - A link works once and for 10 minutes, or until Theseus restarts. For another browser or device, ask for another one.
 - `--url` is the address at which you open Theseus. You can also paste a link into the page that Theseus shows.
-- A script sends the key from `data/local_access_key` as `Authorization: Bearer <key>`, and may then do everything you may. Treat the key like a password. The [Codex](https://github.com/Lodactio/odysseus-theseus/blob/dev/integrations/codex/README.md) and [Claude](https://github.com/Lodactio/odysseus-theseus/blob/dev/integrations/claude/README.md) integrations take it as `ODYSSEUS_API_TOKEN`.
-- API tokens and pairing a phone need login on, because a token belongs to an account. Without a login its permissions were never checked.
+- The link stands for you, not for a program. Do not give one to an agent or a script.
+- API tokens, pairing a phone and the Codex and Claude integrations need login on. A token belongs to an account, and without a login its permissions were never checked.
 - Backups made with `scripts/odysseus-backup` leave the key out, so each browser signs in again after a restore. Do not leave your own copies of the data folder where the agent works: its commands can read them, including the key.
 - To sign every browser out, delete that file and restart Theseus.
 - `LOCALHOST_BYPASS=true` asks for the same proof.

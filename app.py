@@ -552,7 +552,7 @@ if AUTH_ENABLED:
             # tunnel/proxy-forwarded requests stay excluded. Keep
             # LOCALHOST_BYPASS=false for network-exposed deployments regardless.
             if (LOCALHOST_BYPASS and _is_trusted_loopback(request)
-                    and local_operator.is_proven(request.headers, request.cookies)):
+                    and local_operator.is_proven(request.cookies)):
                 return await call_next(request)
             if not auth_manager.is_configured:
                 # No users yet — redirect to login for first-time setup
