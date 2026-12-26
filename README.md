@@ -187,6 +187,7 @@ Everything below is merged on `dev`. Upstream features are unchanged unless list
 **Web search and research** ([prompt inventory](docs/theseus/research/2026-12-20-agent-prompts.md))
 
 - The agent distinguishes quick lookups, known pages, new research and saved reports. When search is unavailable, browser session details and empty fetches no longer trigger an answer based on supposedly retrieved pages.
+- Words and file paths inside long pasted code or logs are no longer read as requests, so a paste cannot by itself ask for web access or for a file to be written. The model still receives the whole message.
 
 **Photo Editor** ([agent API](docs/EDITOR_AGENT_API.md))
 

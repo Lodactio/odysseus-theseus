@@ -9,6 +9,7 @@ from dataclasses import asdict, dataclass, field
 from enum import Enum
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
+from src.message_text import without_pasted_blocks
 from src.agent_runtime.identity import artifact_identity, artifact_version, executable_words, is_test_command, is_validation_command
 
 
@@ -335,7 +336,7 @@ def infer_completion_requirements(
         r'^\s*(?:please\s+|(?:can|could|would)\s+you\s+)?'
         r'(?:explain|describe|summari[sz]e|teach|discuss|'
         r'show\s+(?:me\s+)?(?:an?\s+)?example|how\b)', re.I)
-    text = ''.join(scoped for _, scoped in _unquoted_statements(str(instruction or ''))
+    text = ''.join(scoped for _, scoped in _unquoted_statements(without_pasted_blocks(instruction))
                    if not explanatory_request.search(scoped))
     paths: list[str] = []
     for pattern in (
