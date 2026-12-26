@@ -573,7 +573,11 @@ def require_user_approval_request(request):
 import threading as _threading
 
 AUTHORITY_TICKET_HEADER = "X-Odysseus-Authority-Ticket"
+_MAX_DELEGATED_TICKETS = 4096
 _DELEGATED_TICKETS_LOCK = _threading.Lock()
+# Process-local in-memory store (same boundary as ToolApprovalStore._pending and
+# agent_runs._RUNS). Multi-process / separate worker-process deployments require
+# a shared store or DB-backed revocation ledger before tickets can cross processes.
 _DELEGATED_TICKETS: dict[str, tuple[RequestAuthority, str, str, float]] = {}
 
 
@@ -597,7 +601,8 @@ def issue_delegated_authority_ticket(
 
     Only trusted server-side request handlers should call this with an authority
     derived from a real human request. Callers must revoke unused tickets in a
-    ``finally`` block.
+    ``finally`` block. Tickets are stored process-locally in memory and are
+    bounded by ``_MAX_DELEGATED_TICKETS``.
     """
     import secrets
     import time
@@ -615,6 +620,8 @@ def issue_delegated_authority_ticket(
     scoped = replace(authority, session_id=sid, inherited=True)
     with _tickets_lock():
         _purge_expired_tickets_locked(now)
+        if len(_DELEGATED_TICKETS) >= _MAX_DELEGATED_TICKETS:
+            raise RuntimeError("Delegated authority ticket capacity exceeded")
         _DELEGATED_TICKETS[ticket] = (scoped, _owner(authority.owner), sid, now + ttl)
     return ticket
 

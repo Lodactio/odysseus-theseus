@@ -511,3 +511,166 @@ def test_setup_failure_revokes_already_minted_tickets():
     with _tickets_lock():
         assert _DELEGATED_TICKETS == {}
 
+
+def test_concurrent_ticket_consumption_allows_exactly_one_winner():
+    import concurrent.futures
+
+    origin = _grant_authority("alice", "s1", ("web_search",))
+    with patch("src.agent_runtime.authority._owner_created", return_value=100.0):
+        ticket = issue_delegated_authority_ticket(origin, target_session_id="s1")
+
+        def _try_consume(_idx: int):
+            return consume_delegated_authority_ticket(ticket, owner="alice", session_id="s1")
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=16) as pool:
+            results = list(pool.map(_try_consume, range(16)))
+
+    winners = [r for r in results if r is not None]
+    assert len(winners) == 1
+    assert winners[0].owner == "alice"
+    assert winners[0].session_id == "s1"
+
+
+def test_ticket_registry_enforces_max_capacity_and_purges_expired():
+    from src.agent_runtime.authority import _MAX_DELEGATED_TICKETS
+
+    origin = _grant_authority("alice", "s1", ("web_search",))
+    with patch("src.agent_runtime.authority._owner_created", return_value=100.0):
+        now = time.monotonic()
+        with _tickets_lock():
+            _DELEGATED_TICKETS.clear()
+            for i in range(_MAX_DELEGATED_TICKETS):
+                _DELEGATED_TICKETS[f"active-{i}"] = (origin, "alice", "s1", now + 60.0)
+        with pytest.raises(RuntimeError, match="capacity exceeded"):
+            issue_delegated_authority_ticket(origin, target_session_id="s1")
+
+        # Expired entries are purged before rejecting a new ticket.
+        with _tickets_lock():
+            _DELEGATED_TICKETS.pop("active-0")
+            _DELEGATED_TICKETS["expired-0"] = (origin, "alice", "s1", now - 1.0)
+        minted = issue_delegated_authority_ticket(origin, target_session_id="s1")
+        assert minted
+        with _tickets_lock():
+            assert "expired-0" not in _DELEGATED_TICKETS
+            assert len(_DELEGATED_TICKETS) == _MAX_DELEGATED_TICKETS
+
+
+def test_consumed_authority_detects_mid_turn_account_revocation():
+    origin = _grant_authority("alice", "s1", ("web_search",))
+    with patch("src.agent_runtime.authority._owner_created", return_value=100.0):
+        ticket = issue_delegated_authority_ticket(origin, target_session_id="s1")
+        delegated = request_authority_for_http(
+            _internal_req(ticket=ticket), "", owner="alice", session_id="s1"
+        )
+    assert delegated is not None and delegated.grants
+
+    with patch("core.account_operations.account_generation_is_current", return_value=True):
+        assert delegated.owner_is_current() is True
+    with patch("core.account_operations.account_generation_is_current", return_value=False):
+        assert delegated.owner_is_current() is False
+
+
+def test_internal_tool_request_cannot_submit_user_approval():
+    from fastapi import HTTPException
+    from src.agent_runtime.authority import require_user_approval_request
+
+    with pytest.raises(HTTPException) as exc_info:
+        require_user_approval_request(_internal_req())
+    assert exc_info.value.status_code == 403
+
+    # Human request is permitted through require_user_approval_request.
+    require_user_approval_request(_fake_request(current_user="alice"))
+
+
+def test_participant_failure_isolation_and_ticket_cleanup():
+    captured_tickets: dict[str, str] = {}
+    app = FastAPI()
+
+    @app.middleware("http")
+    async def _attach_user(request, call_next):
+        request.state.current_user = "alice"
+        return await call_next(request)
+
+    class _MixedStream:
+        def __init__(self, status_code: int, lines: list[str]):
+            self.status_code = status_code
+            self._lines = lines
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def aiter_lines(self):
+            for line in self._lines:
+                yield line
+
+    class _MixedClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        def stream(self, method, url, data=None, headers=None):
+            sid = data["session"]
+            captured_tickets[sid] = headers.get(AUTHORITY_TICKET_HEADER, "")
+            if sid == "s0":
+                return _MixedStream(500, [])
+            return _MixedStream(200, [f'data: {{"type": "done", "content": "ok-{sid}"}}'])
+
+        async def post(self, *args, **kwargs):
+            return SimpleNamespace(status_code=200)
+
+    app.include_router(setup_group_routes())
+    client = TestClient(app)
+
+    with patch("routes.group_routes.httpx.AsyncClient", _MixedClient):
+        r = client.post(
+            "/api/group/turns",
+            json={
+                "participants": [
+                    {"participant_id": "p0", "session_id": "s0"},
+                    {"participant_id": "p1", "session_id": "s1"},
+                ],
+                "message": "check status",
+                "mode": "round_robin",
+                "shuffle": False,
+            },
+        )
+    assert r.status_code == 200
+    events = _parse_sse(r.text)
+    failed = [e for e in events if e["event"] == "participant_failed"]
+    completed = [e for e in events if e["event"] == "round_completed"]
+    assert len(failed) == 1 and failed[0]["participant_id"] == "p0"
+    assert len(completed) == 1 and completed[0]["completed_count"] == 1
+    assert completed[0]["failed_count"] == 1
+    with _tickets_lock():
+        assert _DELEGATED_TICKETS == {}
+
+
+def test_ordinary_and_delegated_authority_policy_parity():
+    from src.tool_policy import ToolPolicy
+
+    origin = _grant_authority("alice", "s1", ("bash", "web_search"))
+    policy = ToolPolicy(disabled_tools=frozenset({"bash"}))
+    direct = origin.restrict(policy)
+    with patch("src.agent_runtime.authority._owner_created", return_value=100.0):
+        ticket = issue_delegated_authority_ticket(origin, target_session_id="s1")
+        delegated = request_authority_for_http(
+            _internal_req(ticket=ticket),
+            "different wording should not alter delegated grants",
+            owner="alice",
+            session_id="s1",
+            policy=policy,
+        )
+    assert delegated.denied == direct.denied
+    assert {g.tool for g in delegated.grants} == {g.tool for g in direct.grants}
+    assert delegated.block_all == direct.block_all
+    assert delegated.disable_mcp == direct.disable_mcp
+
+
