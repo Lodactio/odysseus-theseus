@@ -13,6 +13,7 @@ on:
       - 'src/worker_request.py'
       - 'src/compute_worker.py'
       - 'src/process_*.py'
+      - 'src/local_operator.py'
       - 'src/runtime_paths.py'
       - 'core/platform_compat.py'
       - 'launcher.py'
@@ -63,7 +64,9 @@ jobs:
           AUTH_ENABLED: "false"
           ODYSSEUS_DISABLE_MCP: "1"
           ODYSSEUS_DATA_DIR: ${{ runner.temp }}\data
-        run: .venv/Scripts/python.exe tests/check_running_workers.py http://127.0.0.1:7011 --start dist/Odysseus/Odysseus.exe
+        run: >-
+          .venv/Scripts/python.exe tests/check_running_workers.py http://127.0.0.1:7011
+          --start dist/Odysseus/Odysseus.exe --link-command ".venv/Scripts/python.exe -m src.local_operator"
 
   macos:
     name: macOS
@@ -103,7 +106,8 @@ jobs:
         run: |
           docker run --detach --name theseus --publish 127.0.0.1:7000:7000 \
             --env AUTH_ENABLED=false --env ODYSSEUS_DISABLE_MCP=1 theseus:workers
-          python tests/check_running_workers.py http://127.0.0.1:7000 || { docker logs theseus; exit 1; }
+          python tests/check_running_workers.py http://127.0.0.1:7000 \
+            --link-command "docker exec theseus python -m src.local_operator" || { docker logs theseus; exit 1; }
       # The test tools are not part of the image, so they are added to a copy.
       - name: pytest (worker processes) on the image's Python
         run: |

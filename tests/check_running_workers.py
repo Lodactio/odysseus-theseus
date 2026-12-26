@@ -1,13 +1,17 @@
 """Sharpen pictures on an installed Theseus: the Docker image or the portable Windows app.
 
-    python tests/check_running_workers.py http://127.0.0.1:7000
-    python tests/check_running_workers.py http://127.0.0.1:7011 --start dist/Odysseus/Odysseus.exe
+    python tests/check_running_workers.py http://127.0.0.1:7000 \
+        --link-command "docker exec theseus python -m src.local_operator"
+    python tests/check_running_workers.py http://127.0.0.1:7011 --start dist/Odysseus/Odysseus.exe \
+        --link-command "python -m src.local_operator"
 
 Runs in .github/workflows/worker-processes.yml, against an app without accounts.
+It signs in as a person does, with the link that the command shows.
 """
 import argparse
 import base64
 import io
+import shlex
 import subprocess
 import threading
 import time
@@ -34,6 +38,11 @@ def wait_until_ready(client: httpx.Client) -> None:
         pause.wait(1)
 
 
+def sign_in(client: httpx.Client, link_command: str) -> None:
+    link = subprocess.run(shlex.split(link_command), check=True, stdout=subprocess.PIPE, text=True).stdout
+    client.post("/api/auth/local", json={"code": link.strip().partition("#code=")[2]}).raise_for_status()
+
+
 def check(client: httpx.Client) -> None:
     picture = io.BytesIO()
     Image.effect_noise((1600, 1200), 60).convert("RGB").save(picture, "PNG")
@@ -54,11 +63,13 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("url")
     parser.add_argument("--start", metavar="PROGRAM")
+    parser.add_argument("--link-command", required=True, metavar="COMMAND", help="prints a sign-in link of this app")
     options = parser.parse_args()
     app = subprocess.Popen([options.start]) if options.start else None
     try:
         with httpx.Client(base_url=options.url, timeout=120, trust_env=False) as client:
             wait_until_ready(client)
+            sign_in(client, options.link_command)
             check(client)
     finally:
         if app is not None:
