@@ -2313,54 +2313,63 @@ class TaskScheduler:
         from src.tool_permissions import CHECK_INS, Answer, ExternalCall
         from src.mail.contract import task_caller
         from src.mcp_manager import mcp_tool_is_readonly
-        from src.tool_capabilities import approval_is_off
         from src.tool_security import owner_is_admin_or_single_user
+
+        def _label(section: str, identity: str, server: str | None) -> str:
+            """A name of its own for each server, so that none hides another's."""
+            label = f"{section} ({identity})" if identity else section
+            if label in raw:
+                label = f"{section} ({', '.join(filter(None, (identity, server)))})"
+            number, unique = 2, label
+            while unique in raw:
+                unique, number = f"{label} {number}", number + 1
+            return unique
+
         mcp = get_mcp_manager()
         if mcp:
-            discovered = set()
             for server_id, tools in mcp._tools.items():
                 if mcp.is_builtin(server_id):
                     continue
                 conn = mcp._connections.get(server_id, {})
                 if conn.get("status") != "connected":
                     continue
-                identity = conn.get("identity", "")
-                tool_names = {t["name"] for t in tools}
+                identity = conn.get("identity") or ""
+                rows = {t["name"]: t for t in tools}
+                read = set()       # sections that one of the server's tools answered
+                refused = {}       # why the others were not asked, by section
                 for pattern in self.CHECKIN_MCP_PATTERNS:
-                    if pattern["detect"] not in tool_names:
-                        continue
-                    key = f"{pattern['section']}_{server_id}"
-                    if key in discovered:
-                        continue
-                    discovered.add(key)
-                    label = f"{pattern['section']} ({identity})" if identity else pattern["section"]
-                    row = next((t for t in tools if t["name"] == pattern["tool"]), None)
-                    if row is None or not mcp_tool_is_readonly(row):
-                        continue  # the server says that it does more than read
+                    section, row = pattern["section"], rows.get(pattern["tool"])
+                    if section in read or row is None or not mcp_tool_is_readonly(row):
+                        continue  # the last: the server says that it does more than read
                     qualified = f"mcp__{server_id}__{pattern['tool']}"
                     args = dict(pattern.get("args", {}))
                     args["account"] = "default"
                     decision = may_run_unasked(task_caller(task.owner or ""), qualified, args, place=CHECK_INS)
                     if decision.answer is not Answer.ALLOWED:
                         logger.info("Check-in did not read %s: %s", qualified, decision.reason)
-                        if owner_is_admin_or_single_user(task.owner):
-                            raw[label] = f"Not read: {qualified}. {decision.reason}"
+                        refused.setdefault(section, []).append(f"Not read: {qualified}. {decision.reason}")
                         continue
+                    # Only a tool that may be asked takes the section: another
+                    # one that fits may have come first and wait for a decision.
+                    read.add(section)
                     try:
                         # Cache 3 min: different scheduled tasks firing at the
                         # same minute share the same MCP snapshot.
                         async def _call_mcp(_q=qualified, _args=args):
-                            return await mcp.call_tool(_q, _args, call=ExternalCall(
-                                task.owner or "", CHECK_INS, settled=approval_is_off()))
+                            return await mcp.call_tool(_q, _args, call=ExternalCall(task.owner or "", CHECK_INS))
                         cache_key = ("mcp_snapshot", task.owner or "", qualified, json.dumps(args, sort_keys=True))
                         result = await _cached(cache_key, 180, _call_mcp)
                         if result.get("exit_code", 0) != 0:
                             continue
                         content = result.get("stdout") or result.get("output") or ""
                         if content.strip():
-                            raw[label] = content[:3000]
+                            raw[_label(section, identity, conn.get("name"))] = content[:3000]
                     except Exception:
                         pass
+                if owner_is_admin_or_single_user(task.owner):
+                    for section, reasons in refused.items():
+                        if section not in read:
+                            raw[_label(section, identity, conn.get("name"))] = "\n".join(reasons)
 
         # Build an explicitly delimited untrusted data payload separate from
         # the trusted task instructions. Check-ins have already gathered their

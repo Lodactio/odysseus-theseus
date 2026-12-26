@@ -100,7 +100,7 @@ class Decision:
 @dataclass(frozen=True)
 class ExternalCall:
     """Who a call is made for. ``settled`` says that a person approved this very
-    call or has turned approval off, so that ``ASK`` is answered. It never
+    call, so that ``ASK`` is answered. No setting does that, and nothing here
     answers ``DENIED``. ``seen`` is set only by :func:`run_once`: the person
     makes this call themselves, for the tool with this mark."""
 

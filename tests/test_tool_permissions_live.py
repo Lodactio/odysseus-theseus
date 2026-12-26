@@ -78,7 +78,10 @@ def world(tmp_path):
                                        card=next((e["ask_user"] for e in events if e.get("ask_user")), None),
                                        waiting=[e["tools"] for e in events if e.get("type") == "tools_undecided"])
 
-            yield SimpleNamespace(chat=chat, seen=seen, decide=decide, tools=tools,
+            def approval_off():
+                client.post("/api/auth/settings", json={"tool_approval_mode": "off"}).raise_for_status()
+
+            yield SimpleNamespace(chat=chat, seen=seen, decide=decide, tools=tools, approval_off=approval_off,
                                   sent=lambda: sent.read_text().split("\n")[:-1])
     finally:
         app.close()
@@ -105,3 +108,11 @@ def test_a_chat_uses_an_external_tool_only_after_a_person_decided(world):
     assert answer.card["allowed_scopes"] == ["single_action"] and world.sent() == ["read_shelf"]
     world.chat("", session=answer.session, tool_approval_id=answer.card["approval_id"], tool_approval_decision="approve")
     assert world.sent() == ["read_shelf", "greet Eve"]
+
+    world.approval_off()  # a general setting does not answer for a tool that asks
+    answer = world.chat(greet)
+    assert answer.card["action"]["tool"] == world.tools["greet"]["tool"]
+    assert answer.card["allowed_scopes"] == ["single_action"] and world.sent() == ["read_shelf", "greet Eve"]
+    world.chat("", session=answer.session, tool_approval_id=answer.card["approval_id"], tool_approval_decision="approve")
+    assert world.sent() == ["read_shelf", "greet Eve", "greet Eve"]
+    assert world.chat(read).card is None and world.sent()[-1] == "read_shelf"

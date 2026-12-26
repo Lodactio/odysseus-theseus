@@ -130,6 +130,12 @@ export function parseArguments(text) {
   return { value: null, problem: 'The inputs must be a JSON object, such as {"name": "value"}' };
 }
 
+/** What to know first about a server whose tools cannot be listed now. */
+export function serverNote(name, { enabled = true, connected = true } = {}) {
+  if (!enabled) return `${name} is switched off, so its tools cannot be shown and agents cannot use them. Enable it to decide about them. Until you do, each stays denied.`;
+  return connected ? '' : `${name} is not connected, so its tools cannot be shown. Reconnect it to decide about them. Agents cannot use them now.`;
+}
+
 /** One line about what is decided. */
 export function summaryOf(tool, formatDay) {
   if (!tool.available) return tool.reason;
@@ -138,7 +144,7 @@ export function summaryOf(tool, formatDay) {
     return `Your older settings say that it ${tool.suggestion === 'read' ? 'only reads' : 'changes something'}. Agents cannot use it until you decide`;
   }
   if (tool.state === 'undecided') return tool.reason || 'Agents cannot see or use it until you decide';
-  if (tool.state === 'ask') return 'You approve every call';
+  if (tool.state === 'ask') return 'You approve every call, also when tool approval is off';
   if (tool.reason) return `${tool.reason} It asks each time.`;
   const where = PLACES.filter(([place]) => tool.places.includes(place)).map(([, name]) => name);
   const limits = Object.keys(tool.limits || {});

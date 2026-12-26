@@ -1412,8 +1412,9 @@ class ToolRunSecurityContext:
         external = external_tool_decision(tool_name, content, self.user) if is_external(tool_name) else None
         if external is not None and external.answer is Answer.DENIED:
             return ToolGateDecision(False, external.reason, refused=True)
-        if external is not None and external.answer is Answer.ASK and not approval_is_off():
-            # Each call, also after an approval for the whole task or chat.
+        if external is not None and external.answer is Answer.ASK:
+            # Each call, also after an approval for the whole task or chat, and
+            # with tool approval off: a person said so about this very tool.
             return ToolGateDecision(False, external.reason)
         if not TOOL_APPROVAL_GATE_ENABLED:
             return ToolGateDecision(True)
