@@ -185,6 +185,43 @@ def _normalize_usage_counts(input_value=0, output_value=0, provider_usage=None):
     return counts
 
 
+def _usage_event(counts: dict, usage: dict, input_keys, output_keys) -> str:
+    """A ``usage`` stream event for ``counts``, normalized from ``usage``.
+
+    A count the provider did not report is zero or a placeholder in ``counts``.
+    ``missing_counts`` beside them names it, so that it cannot pass for a
+    reported number. It is absent when both were reported.
+    """
+    event = {"type": "usage", "data": counts}
+    missing = [
+        name
+        for name, keys in (("input_tokens", input_keys), ("output_tokens", output_keys))
+        if all(usage.get(key) is None for key in keys)
+    ]
+    if missing:
+        event["missing_counts"] = missing
+    return f"data: {json.dumps(event)}\n\n"
+
+
+def fill_missing_usage(counts: dict, missing, messages, output_text: str) -> dict:
+    """Return ``counts`` with each count named in ``missing`` estimated.
+
+    ``counts`` is the data of a ``usage`` event and ``missing`` its
+    ``missing_counts``. A placeholder already above the estimate (cached input
+    the provider did report) is kept. The result is not provider-reported, so
+    the caller marks it estimated.
+    """
+    from src.model_context import estimate_tokens
+
+    filled = dict(counts)
+    for name in missing:
+        estimate = (
+            estimate_tokens(messages) if name == "input_tokens" else len(output_text) // 4
+        )
+        filled[name] = max(estimate, filled.get(name) or 0)
+    return filled
+
+
 def _normalize_http_status(value) -> Optional[int]:
     """Accept only genuine three-digit integral HTTP status values."""
 
@@ -3707,7 +3744,11 @@ async def _stream_llm_inner(url: str, model: str, messages: List[Dict], temperat
                                     model,
                                     _responses_actual_model,
                                 )
-                                yield f'data: {json.dumps({"type": "usage", "data": normalized_usage})}\n\n'
+                                yield _usage_event(
+                                    normalized_usage, usage,
+                                    ("input_tokens", "prompt_tokens"),
+                                    ("output_tokens", "completion_tokens"),
+                                )
                         yield "data: [DONE]\n\n"
                         return
                     elif evt in ("response.failed", "error"):
@@ -3815,7 +3856,9 @@ async def _stream_llm_inner(url: str, model: str, messages: List[Dict], temperat
                                     model,
                                     _ollama_actual_model,
                                 )
-                                yield f'data: {json.dumps({"type": "usage", "data": normalized_usage})}\n\n'
+                                yield _usage_event(
+                                    normalized_usage, j, ("prompt_eval_count",), ("eval_count",),
+                                )
                         yield "data: [DONE]\n\n"
                         return
                 for part, is_thinking in _harmony_router.flush():
@@ -3970,7 +4013,9 @@ async def _stream_llm_inner(url: str, model: str, messages: List[Dict], temperat
                                     model,
                                     _anth_actual_model,
                                 )
-                                yield f'data: {json.dumps({"type": "usage", "data": normalized_usage})}\n\n'
+                                yield _usage_event(
+                                    normalized_usage, _anth_usage, ("input_tokens",), ("output_tokens",),
+                                )
                             yield "data: [DONE]\n\n"
                             return
                         elif evt == "error":
@@ -4243,7 +4288,9 @@ async def _stream_llm_inner(url: str, model: str, messages: List[Dict], temperat
                                         _usage_data["model"] = _actual_model
                                         if not _same_model_identity(_actual_model, model):
                                             _usage_data["requested_model"] = model
-                                    yield f'data: {json.dumps({"type": "usage", "data": _usage_data})}\n\n'
+                                    yield _usage_event(
+                                        _usage_data, u, ("prompt_tokens",), ("completion_tokens",),
+                                    )
                                 elif "choices" in j:
                                     _c0 = (j["choices"] or [None])[0]
                                     if _c0 is None:
