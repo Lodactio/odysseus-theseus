@@ -723,8 +723,6 @@ export async function sendMessage(msg) {
   await _sendServerTurn(msg, box);
 }
 
-let _activeGroupTurnId = null;
-
 async function _sendServerTurn(msg, box) {
   const participants = _models.map((m, i) => ({
     participant_id: `p${i}`,
@@ -765,7 +763,6 @@ async function _sendServerTurn(msg, box) {
       throw new Error(`HTTP ${res.status}`);
     }
     turnId = res.headers.get('X-Group-Turn-Id');
-    _activeGroupTurnId = turnId;
     const reader = res.body.getReader();
     const decoder = new TextDecoder();
     let buffer = '';
@@ -781,7 +778,6 @@ async function _sendServerTurn(msg, box) {
         try { ev = JSON.parse(line.slice(6)); } catch { continue; }
         if (ev.turn_id && !turnId) {
           turnId = ev.turn_id;
-          _activeGroupTurnId = turnId;
         }
         if (ev.event === 'participant_started') {
           const idx = Number(String(ev.participant_id || '').replace(/^p/, ''));
@@ -814,7 +810,7 @@ async function _sendServerTurn(msg, box) {
             }
             if (text && _parentSessionId && model) {
               const gName = model._groupName || model.display;
-              fetch(`${API_BASE}/api/session/${_parentSessionId}/inject_messages`, {
+              fetch(`${API_BASE}/api/session/${encodeURIComponent(_parentSessionId)}/inject_messages`, {
                 method: 'POST', credentials: 'same-origin',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ messages: [{
@@ -842,10 +838,10 @@ async function _sendServerTurn(msg, box) {
   } catch (e) {
     if (e?.name !== 'AbortError') {
       console.warn('[group] server turn failed:', e);
+      uiModule?.showError?.(`Group turn failed: ${e?.message || e}`);
     }
   } finally {
     ac.signal.removeEventListener('abort', onAbort);
-    _activeGroupTurnId = null;
     _abortControllers = [];
   }
 }

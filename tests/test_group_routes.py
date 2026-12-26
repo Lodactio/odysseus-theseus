@@ -89,3 +89,24 @@ def test_cancel_unknown_or_other_users_turn_returns_404():
     client = TestClient(_make_app("alice", injected))
     r = client.post("/api/group/turns/does-not-exist/cancel")
     assert r.status_code == 404
+
+
+def test_group_turn_rejects_path_traversal_ids():
+    injected: list = []
+    client = TestClient(_make_app("alice", injected))
+    for bad_sid in ["../admin/wipe", "s0?x=1", "s0#frag", "a/b"]:
+        r = client.post(
+            "/api/group/turns",
+            json={"participants": [{"participant_id": "p0", "session_id": bad_sid}], "message": "hi"},
+        )
+        assert r.status_code == 400, f"Expected 400 for session_id={bad_sid!r}, got {r.status_code}"
+    r_turn = client.post(
+        "/api/group/turns",
+        json={
+            "participants": [{"participant_id": "p0", "session_id": "s0"}],
+            "message": "hi",
+            "turn_id": "../bad",
+        },
+    )
+    assert r_turn.status_code == 400
+
