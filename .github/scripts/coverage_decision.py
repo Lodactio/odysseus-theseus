@@ -93,6 +93,7 @@ CI_TEST_INFRA_PATTERNS = (
     re.compile(r"^\.github/scripts/verify_sanitized_artifacts\.py$"),
     re.compile(r"^scripts/sanitize_trace_artifacts\.py$"),
     re.compile(r"^tests/native-ci-manifest\.json$"),
+    re.compile(r"^tests/native-ci-inventory\.json$"),
     re.compile(r"^tests/test_verify_sanitized_artifacts\.py$"),
     re.compile(r"^tests/test_playwright_teardown_security\.py$"),
     re.compile(r"^tests/test_trace_artifact_sanitizer\.py$"),

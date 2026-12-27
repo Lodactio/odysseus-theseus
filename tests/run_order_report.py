@@ -6,9 +6,9 @@ order-sensitive tests (hidden coupling through shared import state, module
 caches, databases, etc.) surface locally. The seed is always printed, so any
 failing order is reproducible with ``--seed``.
 
-This runner is report-only: it is not wired into CI, adds no gate, and does
-not change normal pytest collection or ordering. Failures it discovers should
-be fixed in separate scoped PRs, not silenced here.
+This runner is report-only: it adds no gate (test-order.yml runs it every week
+and only reports), and does not change normal pytest collection or ordering.
+Failures it discovers should be fixed in separate scoped PRs, not silenced here.
 
 Examples:
     python3 tests/run_order_report.py --seed 123 -- tests/cli/ -q

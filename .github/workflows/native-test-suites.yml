@@ -43,6 +43,7 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           if [ "$EVENT_NAME" = "pull_request" ]; then
+            python3 .github/scripts/check_test_execution.py --inventory tests/native-ci-inventory.json --base-ref "$BASE_SHA"
             python3 .github/scripts/coverage_decision.py --base "$BASE_SHA" --head "$HEAD_SHA"
           else
             python3 .github/scripts/coverage_decision.py --full
@@ -84,7 +85,7 @@ jobs:
       - name: Validate exhaustive disjoint runner mapping and execute native suites
         run: |
           node .github/scripts/run_native_tests.mjs
-          python .github/scripts/check_test_execution.py test-results/native-node/junit.xml --minimum 157
+          python .github/scripts/check_test_execution.py test-results/native-node/junit.xml --inventory tests/native-ci-inventory.json
       - name: Verify and sanitize native test results fail-closed
         id: verify-native-results
         if: always()
