@@ -3,7 +3,7 @@
 Version 1.1. A model-agnostic skill collection derived from the Gameflix maintenance and development workflow. The workflow is orchestration guidance, not an automatically invoked skill. Load only the task-specific skill(s) needed.
 
 ## Installation
-Each named directory contains its own `SKILL.md`. Copy the individual directories to the target agent's supported skills location. The root README, audit and evaluation fixtures are companion documents, not runtime skills. No external tools or plugins are required by the text; actual repository access, test execution and external research depend on the host. Installation and runtime discovery have not been tested.
+In Theseus, open `.agents/skills/<name>/SKILL.md` from the repository root. No installation is required. For example, `cat .agents/skills/feature-slice-implementation/SKILL.md` loads the build procedure. Use the same path pattern for the organization skills below. Revisit selection as the task changes. If a required file is inaccessible, report the gap and continue unaffected work.
 
 ## Workflow
 
@@ -19,7 +19,13 @@ Each named directory contains its own `SKILL.md`. Copy the individual directorie
 | Periodic structural review | `architectural-conformance` | Conformance report and scoped remediation |
 | Before public exposure | `publication-readiness` | Redacted blockers, coverage and release recommendation |
 
-Planning and research can alternate. Narrow changes need not run all stages; implementation includes local validation, while independent validation is useful for meaningful changes and reported fixes. Reconciliation and consolidation are independent maintenance passes, not mandatory work on every request. Preserve useful knowledge, decisions, evidence, and meaningful history at each relevant stage. Do not treat a skill's handoff as authorization to run another skill or take external action.
+Planning and research can alternate. Narrow changes need not run all stages. Establish the intended change, preserved behavior and unacceptable outcomes before building. Investigate root causes and validate locally, including relevant failure paths.
+
+Meaningful changes to shared infrastructure, security, persistence, execution, context assembly or cross-component contracts require independent engineering validation before integration. Have someone other than the builder check overlapping changes together at the intended integration revision. If unavailable, report validation pending. Follow [acceptance](../rules/acceptance.md) and any additional campaign gates.
+
+Resolve routine details within scope. If evidence invalidates the design, requirements conflict or a breaking change lacks approval, pause the affected work. Record evidence, alternatives, consequences and a recommendation for the decision owner. Continue independent work and mark the unresolved portion blocked.
+
+Reconciliation and consolidation are independent maintenance passes, not mandatory work on every request. Preserve useful knowledge, decisions, evidence, and meaningful history at each relevant stage. Do not treat a skill's handoff as authorization to run another skill or take external action.
 
 ## Not part of KASE
 `.agents/skills/` also holds two organization skills. KASE governs the engineering; they govern how it is organized. Use them alongside any stage above.
