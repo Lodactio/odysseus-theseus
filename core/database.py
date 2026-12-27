@@ -510,6 +510,17 @@ class ExecutionArtifact(Base):
     created_at = Column(DateTime, nullable=False, default=utcnow_naive)
 
 
+class DelegatedAuthorityTicket(Base):
+    """Single-use, wall-clock expiring delegated authority ticket (shared across processes)."""
+    __tablename__ = "delegated_authority_tickets"
+    ticket_hash = Column(String(64), primary_key=True)
+    owner = Column(String, nullable=False, index=True)
+    session_id = Column(String, nullable=False, index=True)
+    expires_at_ms = Column(Integer, nullable=False, index=True)
+    payload = Column(Text, nullable=False)
+    created_at = Column(DateTime, nullable=False, default=utcnow_naive)
+
+
 class Document(TimestampMixin, Base):
     """Living document that the AI can create and edit in-place."""
     __tablename__ = "documents"

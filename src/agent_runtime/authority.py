@@ -572,25 +572,25 @@ def require_user_approval_request(request):
         raise HTTPException(403, "Tool requests cannot submit user approval decisions.")
 
 
-import threading as _threading
-
 AUTHORITY_TICKET_HEADER = "X-Odysseus-Authority-Ticket"
 _MAX_DELEGATED_TICKETS = 4096
-_DELEGATED_TICKETS_LOCK = _threading.Lock()
-# Process-local in-memory store (same boundary as ToolApprovalStore._pending and
-# agent_runs._RUNS). Multi-process / separate worker-process deployments require
-# a shared store or DB-backed revocation ledger before tickets can cross processes.
-_DELEGATED_TICKETS: dict[str, tuple[RequestAuthority, str, str, float]] = {}
 
 
-def _tickets_lock():
-    return _DELEGATED_TICKETS_LOCK
+def get_delegated_ticket_store():
+    """Return the shared, atomic SQLite-backed delegated ticket store."""
+    from src.delegated_ticket_store import delegated_ticket_store
+
+    return delegated_ticket_store
 
 
-def _purge_expired_tickets_locked(now: float) -> None:
-    expired = [k for k, (_, _, _, exp) in _DELEGATED_TICKETS.items() if exp <= now]
-    for k in expired:
-        _DELEGATED_TICKETS.pop(k, None)
+def clear_delegated_authority_tickets() -> int:
+    """Remove all delegated authority tickets (intended for test isolation)."""
+    return get_delegated_ticket_store().clear()
+
+
+def count_delegated_authority_tickets() -> int:
+    """Return the number of stored delegated authority tickets."""
+    return get_delegated_ticket_store().count()
 
 
 def issue_delegated_authority_ticket(
@@ -603,12 +603,9 @@ def issue_delegated_authority_ticket(
 
     Only trusted server-side request handlers should call this with an authority
     derived from a real human request. Callers must revoke unused tickets in a
-    ``finally`` block. Tickets are stored process-locally in memory and are
-    bounded by ``_MAX_DELEGATED_TICKETS``.
+    ``finally`` block. Tickets are persisted in the shared SQLite store with
+    wall-clock UTC expiry and bounded by ``_MAX_DELEGATED_TICKETS``.
     """
-    import secrets
-    import time
-
     if not isinstance(authority, RequestAuthority):
         raise TypeError("authority must be a RequestAuthority")
     sid = str(target_session_id or "").strip()
@@ -616,16 +613,13 @@ def issue_delegated_authority_ticket(
         raise ValueError("target_session_id is required")
     if authority.session_id and authority.session_id != sid:
         raise ValueError("target_session_id must match authority.session_id")
-    ttl = max(1.0, min(float(ttl_seconds), 600.0))
-    now = time.monotonic()
-    ticket = secrets.token_urlsafe(32)
     scoped = replace(authority, session_id=sid, inherited=True)
-    with _tickets_lock():
-        _purge_expired_tickets_locked(now)
-        if len(_DELEGATED_TICKETS) >= _MAX_DELEGATED_TICKETS:
-            raise RuntimeError("Delegated authority ticket capacity exceeded")
-        _DELEGATED_TICKETS[ticket] = (scoped, _owner(authority.owner), sid, now + ttl)
-    return ticket
+    return get_delegated_ticket_store().issue(
+        scoped,
+        owner=_owner(authority.owner),
+        session_id=sid,
+        ttl_seconds=ttl_seconds,
+    )
 
 
 def consume_delegated_authority_ticket(
@@ -637,38 +631,19 @@ def consume_delegated_authority_ticket(
     """Consume a single-use delegated ticket if valid for ``(owner, session_id)``.
 
     Always fails closed: returns ``None`` on missing, unknown, expired, reused,
-    wrong-owner, wrong-session, or revoked-account tickets.
+    wrong-owner, wrong-session, revoked-account, or tampered tickets.
     """
-    import time
-
-    raw = str(ticket or "").strip()
-    if not raw:
-        return None
-    now = time.monotonic()
-    with _tickets_lock():
-        _purge_expired_tickets_locked(now)
-        entry = _DELEGATED_TICKETS.pop(raw, None)
-    if entry is None:
-        return None
-    scoped, ticket_owner, ticket_sid, expires_at = entry
-    if expires_at <= now:
-        return None
-    if ticket_owner != _owner(owner) or ticket_sid != str(session_id or "").strip():
-        return None
-    if scoped.owner_created is not None:
-        current_stamp = _owner_created(ticket_owner)
-        if current_stamp is None or current_stamp != scoped.owner_created:
-            return None
-    return scoped
+    return get_delegated_ticket_store().consume(
+        ticket,
+        owner=_owner(owner),
+        session_id=str(session_id or "").strip(),
+        owner_created_lookup=_owner_created,
+    )
 
 
 def revoke_delegated_authority_ticket(ticket: str | None) -> bool:
     """Revoke an unused delegated ticket (idempotent)."""
-    raw = str(ticket or "").strip()
-    if not raw:
-        return False
-    with _tickets_lock():
-        return _DELEGATED_TICKETS.pop(raw, None) is not None
+    return get_delegated_ticket_store().revoke(ticket)
 
 
 def _is_direct_internal_loopback(request) -> bool:
