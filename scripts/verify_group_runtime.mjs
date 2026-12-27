@@ -38,11 +38,39 @@ function startMockLLM() {
     slowStreamClosed: false,
     slowStreamFinished: false,
     slowTicksEmitted: 0,
+    _settled: false,
+    _closeResolvers: [],
     resetSlow() {
       this.slowStreamStarted = false;
       this.slowStreamClosed = false;
       this.slowStreamFinished = false;
       this.slowTicksEmitted = 0;
+      this._settled = false;
+      this._closeResolvers = [];
+    },
+    _notifySettled() {
+      if (this._settled) return;
+      this._settled = true;
+      const resolvers = this._closeResolvers;
+      this._closeResolvers = [];
+      for (const resolve of resolvers) resolve(true);
+    },
+    waitForSlowClose(timeoutMs = 3000) {
+      if (this._settled || this.slowStreamClosed || this.slowStreamFinished) {
+        return Promise.resolve(true);
+      }
+      return new Promise((resolve) => {
+        const onSettled = (settled) => {
+          clearTimeout(timer);
+          resolve(settled);
+        };
+        const timer = setTimeout(() => {
+          const idx = this._closeResolvers.indexOf(onSettled);
+          if (idx !== -1) this._closeResolvers.splice(idx, 1);
+          resolve(false);
+        }, timeoutMs);
+        this._closeResolvers.push(onSettled);
+      });
     },
   };
 
@@ -105,6 +133,7 @@ function startMockLLM() {
               ended = true;
               clearInterval(timer);
               telemetry.slowStreamFinished = true;
+              telemetry._notifySettled();
             });
             res.on('close', () => {
               ended = true;
@@ -112,6 +141,7 @@ function startMockLLM() {
               if (!res.writableEnded) {
                 telemetry.slowStreamClosed = true;
               }
+              telemetry._notifySettled();
             });
             return;
           }
@@ -458,6 +488,8 @@ async function runPass({ authEnabled, llmUrl, telemetry, browser }) {
     assert.equal(serverCancelRes.startStatus, 200);
     assert.equal(serverCancelRes.cancelStatus, 200);
     assert.equal(serverCancelRes.reuseStatus, 200);
+    const serverCancelSettled = await telemetry.waitForSlowClose(3000);
+    assert.equal(serverCancelSettled, true, `${label}: server cancel response did not settle within 3000ms`);
     assert.equal(telemetry.slowStreamStarted, true, `${label}: server cancel stream never started`);
     assert.equal(telemetry.slowStreamClosed, true, `${label}: server cancel did not close inference response`);
     assert.equal(telemetry.slowStreamFinished, false, `${label}: server cancel stream finished normally`);
@@ -517,6 +549,8 @@ async function runPass({ authEnabled, llmUrl, telemetry, browser }) {
     );
     assert.equal(disconnectRes.startStatus, 200);
     assert.equal(disconnectRes.reuseStatus, 200);
+    const disconnectSettled = await telemetry.waitForSlowClose(3000);
+    assert.equal(disconnectSettled, true, `${label}: client disconnect response did not settle within 3000ms`);
     assert.equal(telemetry.slowStreamStarted, true, `${label}: disconnect stream never started`);
     assert.equal(telemetry.slowStreamClosed, true, `${label}: client disconnect did not close inference response`);
     assert.equal(telemetry.slowStreamFinished, false, `${label}: client disconnect stream finished normally`);
