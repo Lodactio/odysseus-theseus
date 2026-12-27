@@ -999,6 +999,147 @@ asyncio.run(main())
     assert "OK_CLOSED_CLEANLY" in res.stdout
 
 
+def test_outer_cancellation_during_stalled_upstream_cleans_up_tasks_and_resources():
+    """Outer _stream()/_generate() cancel while line_task stalls must clean up all tasks and state.
+
+    Uses an isolated subprocess with an external watchdog (no asyncio.wait_for around
+    it.aclose()) so a hang during cancellation cleanup cannot be masked by a second cancel.
+    """
+    import subprocess
+    import sys
+
+    sub_script = """
+import asyncio
+from types import SimpleNamespace
+from unittest.mock import patch
+from routes.group_routes import GroupParticipantIn, GroupTurnCreate, setup_group_routes
+from src.agent_runtime.authority import _DELEGATED_TICKETS, _tickets_lock
+
+async def main():
+    stream_entered = asyncio.Event()
+    reader_stalled = asyncio.Event()
+    stream_closed = False
+    reader_cancelled = False
+    call_count = 0
+
+    class _StalledStream:
+        status_code = 200
+
+        async def __aenter__(self):
+            stream_entered.set()
+            return self
+
+        async def __aexit__(self, *args):
+            nonlocal stream_closed
+            stream_closed = True
+            return None
+
+        async def aiter_lines(self):
+            nonlocal reader_cancelled
+            reader_stalled.set()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                reader_cancelled = True
+                raise
+            yield ""
+
+    class _ImmediateStream:
+        status_code = 200
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def aiter_lines(self):
+            yield 'data: {"type": "done", "content": "reused"}'
+
+    class _FakeClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        def stream(self, method, url, data=None, headers=None):
+            nonlocal call_count
+            call_count += 1
+            if call_count == 1:
+                return _StalledStream()
+            return _ImmediateStream()
+
+    router = setup_group_routes()
+    endpoint = next(
+        r.endpoint for r in router.routes if getattr(r, "path", None) == "/api/group/turns"
+    )
+    req_obj = SimpleNamespace(
+        headers={},
+        client=SimpleNamespace(host="127.0.0.1"),
+        state=SimpleNamespace(current_user="alice"),
+    )
+    payload = GroupTurnCreate(
+        participants=[GroupParticipantIn(participant_id="p0", session_id="s0")],
+        message="stalled upstream test",
+        turn_id="grp-outer-cancel",
+    )
+
+    with (
+        patch("routes.group_routes.httpx.AsyncClient", _FakeClient),
+        patch("src.agent_runtime.authority._owner_created", return_value=100.0),
+    ):
+        resp = await endpoint(req=payload, request=req_obj)
+        it = resp.body_iterator
+        first = await it.__anext__()
+        assert first.startswith("data: ")
+        await stream_entered.wait()
+        await reader_stalled.wait()
+        # No asyncio.wait_for(): external subprocess watchdog detects any stall.
+        await it.aclose()
+
+    assert reader_cancelled is True
+    assert stream_closed is True
+    leftover = [
+        t for t in asyncio.all_tasks() if t is not asyncio.current_task() and not t.done()
+    ]
+    assert leftover == []
+    with _tickets_lock():
+        assert _DELEGATED_TICKETS == {}
+
+    # Verify active_turns was released: reusing turn_id must NOT raise 409.
+    with (
+        patch("routes.group_routes.httpx.AsyncClient", _FakeClient),
+        patch("src.agent_runtime.authority._owner_created", return_value=100.0),
+    ):
+        resp2 = await endpoint(req=payload, request=req_obj)
+        it2 = resp2.body_iterator
+        frames = [frame async for frame in it2]
+        assert any("round_completed" in f for f in frames)
+
+    with _tickets_lock():
+        assert _DELEGATED_TICKETS == {}
+
+    print("OK_OUTER_CANCEL_CLEAN")
+
+asyncio.run(main())
+"""
+    res = subprocess.run(
+        [sys.executable, "-c", sub_script],
+        capture_output=True,
+        text=True,
+        timeout=5.0,
+        check=False,
+    )
+    assert res.returncode == 0, f"stdout={res.stdout!r} stderr={res.stderr!r}"
+    assert "OK_OUTER_CANCEL_CLEAN" in res.stdout
+
+
+
+
 
 
 
