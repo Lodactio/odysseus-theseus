@@ -3822,9 +3822,14 @@ def setup_chat_routes(
                     or RequestAuthority.admitted_empty(owner=_user, session_id=session, workspace=workspace)
                 ).restrict(tool_policy)
                 # Verified human approval continuation (require_user_approval_request
-                # already rejected internal callers): allow exact_admission while
-                # keeping owner_created, denied, and all policy restrictions intact.
-                if _request_authority.inherited:
+                # already rejected internal callers): allow exact_admission only when
+                # the pending approval actually passed the originating-authority fence
+                # and bound its backend operation. Keeps owner_created, denied, and
+                # all policy restrictions intact.
+                if (
+                    _request_authority.inherited
+                    and exact_tool_approval.pending.backend_operation is not None
+                ):
                     _request_authority = _replace_authority(_request_authority, inherited=False)
             elif note_edit_scope is not None:
                 # A chat started from a note may edit that note whatever the turn

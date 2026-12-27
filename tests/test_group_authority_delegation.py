@@ -55,7 +55,7 @@ def _internal_req(
 
 
 def _grant_authority(owner: str, session_id: str, tools: tuple[str, ...]) -> RequestAuthority:
-    grants = tuple(OperationGrant(name, frozenset(), frozenset()) for name in tools)
+    grants = tuple(OperationGrant(name) for name in tools)
     return RequestAuthority(
         request_id="req-test",
         owner=owner,
@@ -721,6 +721,102 @@ def test_exact_approval_resume_clears_inherited_flag_preserving_restrictions():
     assert resumed.owner_created == 100.0
     assert "web_search" in resumed.denied
     assert resumed.owner == "alice" and resumed.session_id == "s1"
+
+
+def test_real_tool_approval_store_fences_inherited_approvals_and_negative_cases():
+    from src.tool_approvals import ToolApprovalStore
+    from src.tool_capabilities import ToolCapabilities
+
+    store = ToolApprovalStore()
+    caps = ToolCapabilities(effects=frozenset())
+    origin = _grant_authority("alice", "s1", ("web_search",))
+    with patch("src.agent_runtime.authority._owner_created", return_value=100.0):
+        ticket = issue_delegated_authority_ticket(origin, target_session_id="s1")
+        delegated = request_authority_for_http(
+            _internal_req(ticket=ticket), "", owner="alice", session_id="s1"
+        )
+    assert delegated.inherited is True
+
+    # 1. Delegated authority cannot bind a child approval for an ungranted tool:
+    # ToolApprovalStore.create swallows ValueError and leaves backend_operation=None,
+    # so chat_routes.py refuses to clear inherited=False on resume.
+    pending_ungranted = store.create(
+        owner="alice",
+        session_id="s1",
+        origin_run_id="run-1",
+        tool_name="bash",
+        content='{"command": "echo hi"}',
+        workspace="",
+        external_untrusted_context_seen=False,
+        capabilities=caps,
+        request_authority=delegated,
+    )
+    assert pending_ungranted.backend_operation is None
+
+    # 2. Create a valid pending approval within originating authority.
+    pending = store.create(
+        owner="alice",
+        session_id="s1",
+        origin_run_id="run-1",
+        tool_name="web_search",
+        content='{"query": "test"}',
+        workspace="",
+        external_untrusted_context_seen=False,
+        capabilities=caps,
+        request_authority=delegated,
+    )
+    assert pending.backend_operation is not None
+    aid = pending.approval_id
+
+    # 3. Forged / unknown approval_id fails closed.
+    assert store.consume("forged-id", decision="approve", owner="alice", session_id="s1") is None
+
+    # 4. Mismatched owner and mismatched session fail closed WITHOUT consuming.
+    assert store.consume(aid, decision="approve", owner="bob", session_id="s1") is None
+    assert store.consume(aid, decision="approve", owner="alice", session_id="s2") is None
+    assert store.peek(aid) is not None
+
+    # 5. Valid human approval consumes atomically once; replay fails closed.
+    approved = store.consume(aid, decision="approve", owner="alice", session_id="s1")
+    assert approved is not None
+    assert store.consume(aid, decision="approve", owner="alice", session_id="s1") is None
+
+    # 6. Deny decision returns None and burns the pending approval.
+    pending_deny = store.create(
+        owner="alice",
+        session_id="s1",
+        origin_run_id="run-2",
+        tool_name="web_search",
+        content='{"query": "deny"}',
+        workspace="",
+        external_untrusted_context_seen=False,
+        capabilities=caps,
+        request_authority=delegated,
+    )
+    assert store.consume(pending_deny.approval_id, decision="deny", owner="alice", session_id="s1") is None
+    assert store.peek(pending_deny.approval_id) is None
+
+    # 7. Expired approval fails closed.
+    pending_exp = store.create(
+        owner="alice",
+        session_id="s1",
+        origin_run_id="run-3",
+        tool_name="web_search",
+        content='{"query": "exp"}',
+        workspace="",
+        external_untrusted_context_seen=False,
+        capabilities=caps,
+        request_authority=delegated,
+    )
+    with patch("src.tool_approvals.time.time", return_value=time.time() + 10_000.0):
+        assert store.consume(pending_exp.approval_id, decision="approve", owner="alice", session_id="s1") is None
+
+    # 8. Revoked account is still blocked after inherited=False transition.
+    from dataclasses import replace as _replace
+    resumed = _replace(approved.pending.request_authority, inherited=False)
+    with patch("core.account_operations.account_generation_is_current", return_value=False):
+        assert resumed.owner_is_current() is False
+
 
 
 
