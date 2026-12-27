@@ -565,7 +565,8 @@ docker compose exec odysseus python -m src.local_operator       # with Docker Co
 - `--url` is the address at which you open Theseus. Without it the link has the port that Theseus listens on, or the host port (`APP_PORT`) with Docker Compose. A container that you started with `docker run` does not know its host port, so add `--url` there. You can also paste a link into the page that Theseus shows.
 - The link stands for you, not for a program. Do not give one to an agent or a script.
 - Any program that runs as your user outside the agent's sandbox, such as a local MCP server, can read that file and make a link. Turn login on if you don't trust one.
-- API tokens, pairing a phone and the Codex and Claude integrations need login on. A token belongs to an account, and without a login its permissions were never checked.
+- For now, API tokens, pairing a phone and the Codex and Claude integrations need login on. A token belongs to an account, and without a login its permissions were never checked. [Issue 277](https://github.com/Lodactio/odysseus-theseus/issues/277) proposes scoped tokens without a login.
+- The sign-in decides who may open your chats and jobs, not whether they go on. A chat or a research that is running continues when you close the browser or its sign-in ends. Sign in again to see it.
 - Backups made with `scripts/odysseus-backup` leave the key out, so each browser signs in again after a restore. Do not leave your own copies of the data folder where the agent works: its commands can read them, including this key.
 - To sign every browser out, delete `data/local_access_key` and restart Theseus. Theseus signs the links with it.
 - `LOCALHOST_BYPASS=true` asks for the same proof.
