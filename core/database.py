@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 from urllib.parse import unquote, urlparse
-from sqlalchemy import DDL, event, create_engine, Column, String, Text, Boolean, DateTime, Integer, Float, ForeignKey, JSON, Index, func, inspect, text
+from sqlalchemy import DDL, event, create_engine, BigInteger, Column, String, Text, Boolean, DateTime, Integer, Float, ForeignKey, JSON, Index, func, inspect, text
 from sqlalchemy.engine import Engine, make_url
 from sqlalchemy.types import TypeDecorator
 from sqlalchemy.ext.declarative import declarative_base, declared_attr
@@ -516,7 +516,7 @@ class DelegatedAuthorityTicket(Base):
     ticket_hash = Column(String(64), primary_key=True)
     owner = Column(String, nullable=False, index=True)
     session_id = Column(String, nullable=False, index=True)
-    expires_at_ms = Column(Integer, nullable=False, index=True)
+    expires_at_ms = Column(BigInteger, nullable=False, index=True)
     payload = Column(Text, nullable=False)
     created_at = Column(DateTime, nullable=False, default=utcnow_naive)
 

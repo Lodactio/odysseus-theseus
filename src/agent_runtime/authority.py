@@ -572,8 +572,9 @@ def require_user_approval_request(request):
         raise HTTPException(403, "Tool requests cannot submit user approval decisions.")
 
 
+from src.delegated_ticket_store import DEFAULT_MAX_DELEGATED_TICKETS as _MAX_DELEGATED_TICKETS
+
 AUTHORITY_TICKET_HEADER = "X-Odysseus-Authority-Ticket"
-_MAX_DELEGATED_TICKETS = 4096
 
 
 def get_delegated_ticket_store():

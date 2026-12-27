@@ -28,7 +28,7 @@ from sqlalchemy import func, select, text
 
 from core import database
 from core.database import DelegatedAuthorityTicket
-from src.secret_storage import decrypt_json_strict, encrypt_json
+from src.secret_storage import decrypt_json_strict, encrypt_json, is_encrypted
 
 DEFAULT_MAX_DELEGATED_TICKETS = 4096
 _MIN_TTL_MS = 1000
@@ -144,7 +144,8 @@ class DelegatedTicketStore:
         """Atomically consume and validate a single-use delegated ticket.
 
         Always fails closed: returns ``None`` on missing, unknown, expired,
-        reused, wrong-owner, wrong-session, revoked-account, or tampered tickets.
+        reused, wrong-owner, wrong-session, revoked-account, unencrypted, or
+        tampered tickets. Database lock/transport errors propagate loudly.
         """
         from src.agent_runtime.authority import RequestAuthority
 
@@ -181,6 +182,8 @@ class DelegatedTicketStore:
         if row_expires_int <= now_ms:
             return None
         if row_hash != ticket_hash or row_owner != norm_owner or row_session_id != sid:
+            return None
+        if not isinstance(row_payload, str) or not is_encrypted(row_payload):
             return None
 
         try:

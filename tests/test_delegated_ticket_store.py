@@ -276,14 +276,171 @@ def test_adversarial_sqlite_row_tampering_fails_closed_and_deletes_row(tmp_path:
         assert store.consume(t_b, owner="alice", session_id="s1", owner_created_lookup=lambda _o: 123.5) is None
         assert store.count() == 0
 
-        # 6. Raw plaintext JSON injected directly (bypassing Fernet)
+        # 6. Raw plaintext JSON with ALL matching envelope fields + escalated bash grant (must reject!)
         t_plain = store.issue(origin, owner="alice", session_id="s1")
-        fake_json = json.dumps({"v": 1, "owner": "alice", "session_id": "s1", "authority": origin.to_dict()})
-        _tamper("UPDATE delegated_authority_tickets SET payload = ?", (fake_json,))
+        plain_hash = _hash_ticket(t_plain)
+        con = sqlite3.connect(str(db_file))
+        plain_exp = con.execute(
+            "SELECT expires_at_ms FROM delegated_authority_tickets WHERE ticket_hash = ?",
+            (plain_hash,),
+        ).fetchone()[0]
+        con.close()
+        escalated = RequestAuthority(
+            request_id="req-escalated",
+            owner="alice",
+            session_id="s1",
+            workspace="",
+            grants=(OperationGrant("bash"),),
+            inherited=True,
+            owner_created=123.5,
+        )
+        fake_json = json.dumps({
+            "v": 1,
+            "ticket_hash": plain_hash,
+            "owner": "alice",
+            "session_id": "s1",
+            "expires_at_ms": plain_exp,
+            "authority": escalated.to_dict(),
+        })
+        _tamper(
+            "UPDATE delegated_authority_tickets SET payload = ? WHERE ticket_hash = ?",
+            (fake_json, plain_hash),
+        )
         assert store.consume(t_plain, owner="alice", session_id="s1", owner_created_lookup=lambda _o: 123.5) is None
+        assert store.count() == 0
+
+        # 7. Validly sealed envelope with inherited=False must fail closed and delete row
+        from src.secret_storage import encrypt_json
+        t_inh = store.issue(origin, owner="alice", session_id="s1")
+        inh_hash = _hash_ticket(t_inh)
+        con = sqlite3.connect(str(db_file))
+        inh_exp = con.execute(
+            "SELECT expires_at_ms FROM delegated_authority_tickets WHERE ticket_hash = ?",
+            (inh_hash,),
+        ).fetchone()[0]
+        con.close()
+        non_inherited = RequestAuthority(
+            request_id="req-non-inh",
+            owner="alice",
+            session_id="s1",
+            workspace="",
+            grants=(OperationGrant("web_search"),),
+            inherited=False,
+            owner_created=123.5,
+        )
+        sealed_bad = encrypt_json({
+            "v": 1,
+            "ticket_hash": inh_hash,
+            "owner": "alice",
+            "session_id": "s1",
+            "expires_at_ms": inh_exp,
+            "authority": non_inherited.to_dict(),
+        })
+        _tamper(
+            "UPDATE delegated_authority_tickets SET payload = ? WHERE ticket_hash = ?",
+            (sealed_bad, inh_hash),
+        )
+        assert store.consume(t_inh, owner="alice", session_id="s1", owner_created_lookup=lambda _o: 123.5) is None
         assert store.count() == 0
     finally:
         engine.dispose()
+
+
+def test_expires_at_ms_compiles_as_bigint_on_postgresql():
+    from sqlalchemy.dialects import postgresql
+    from sqlalchemy.schema import CreateTable
+
+    ddl = str(CreateTable(DelegatedAuthorityTicket.__table__).compile(dialect=postgresql.dialect()))
+    assert "expires_at_ms BIGINT NOT NULL" in ddl
+
+
+def test_missing_or_rotated_key_fails_closed_and_deletes_row(tmp_path: Path):
+    data_a = tmp_path / "key_a"
+    data_b = tmp_path / "key_b"
+    data_a.mkdir()
+    data_b.mkdir()
+    env_a = _subproc_env(data_a)
+    env_b = _subproc_env(data_b)
+    # Point both processes at the same DB file but different .app_key dirs.
+    shared_db = f"sqlite:///{tmp_path / 'shared.db'}"
+    env_a["DATABASE_URL"] = shared_db
+    env_b["DATABASE_URL"] = shared_db
+
+    issue_code = (
+        "from src.agent_runtime.authority import OperationGrant, RequestAuthority, issue_delegated_authority_ticket\n"
+        "auth = RequestAuthority(request_id='k1', owner='alice', session_id='', workspace='', "
+        "grants=(OperationGrant('web_search'),), owner_created=1.0)\n"
+        "print(issue_delegated_authority_ticket(auth, target_session_id='s1'))\n"
+    )
+    p1 = subprocess.run([sys.executable, "-c", issue_code], cwd=_REPO_ROOT, env=env_a, capture_output=True, text=True, timeout=15.0)
+    assert p1.returncode == 0, f"stderr={p1.stderr}"
+    ticket = p1.stdout.strip()
+
+    # Different/missing key must fail closed and delete the row.
+    consume_code = (
+        "import json, sys\n"
+        "from unittest.mock import patch\n"
+        "from src.agent_runtime.authority import consume_delegated_authority_ticket, count_delegated_authority_tickets\n"
+        "with patch('src.agent_runtime.authority._owner_created', return_value=1.0):\n"
+        "    got = consume_delegated_authority_ticket(sys.argv[1], owner='alice', session_id='s1')\n"
+        "print(json.dumps({'got_is_none': got is None, 'count': count_delegated_authority_tickets()}))\n"
+    )
+    p2 = subprocess.run([sys.executable, "-c", consume_code, ticket], cwd=_REPO_ROOT, env=env_b, capture_output=True, text=True, timeout=15.0)
+    assert p2.returncode == 0, f"stderr={p2.stderr}"
+    assert json.loads(p2.stdout.strip()) == {"got_is_none": True, "count": 0}
+
+
+def test_cross_process_concurrent_issue_enforces_capacity_strictly(tmp_path: Path):
+    data_dir = tmp_path / "cap_data"
+    data_dir.mkdir()
+    env = _subproc_env(data_dir)
+    # Pre-initialize DB + .app_key so all 8 workers race purely on issue().
+    init_code = "from src.agent_runtime.authority import count_delegated_authority_tickets; print(count_delegated_authority_tickets())"
+    p_init = subprocess.run([sys.executable, "-c", init_code], cwd=_REPO_ROOT, env=env, capture_output=True, text=True, timeout=15.0)
+    assert p_init.returncode == 0, f"stderr={p_init.stderr}"
+
+    worker_code = (
+        "import json, sys\n"
+        "from src.agent_runtime.authority import OperationGrant, RequestAuthority\n"
+        "from src.delegated_ticket_store import DelegatedTicketStore\n"
+        "store = DelegatedTicketStore(max_tickets=2)\n"
+        "auth = RequestAuthority(request_id='cap-race', owner='alice', session_id='s1', workspace='', "
+        "grants=(OperationGrant('web_search'),), inherited=True, owner_created=1.0)\n"
+        "sys.stdout.write('R\\n'); sys.stdout.flush()\n"
+        "sys.stdin.readline()\n"
+        "try:\n"
+        "    store.issue(auth, owner='alice', session_id='s1', ttl_seconds=60.0)\n"
+        "    sys.stdout.write(json.dumps({'ok': True}) + '\\n')\n"
+        "except RuntimeError:\n"
+        "    sys.stdout.write(json.dumps({'ok': False}) + '\\n')\n"
+        "sys.stdout.flush()\n"
+    )
+    workers = [
+        subprocess.Popen(
+            [sys.executable, "-c", worker_code],
+            cwd=_REPO_ROOT, env=env,
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        )
+        for _ in range(8)
+    ]
+    try:
+        for w in workers:
+            assert w.stdout is not None and w.stdout.readline().strip() == "R"
+        for w in workers:
+            assert w.stdin is not None
+            w.stdin.write("GO\n")
+            w.stdin.flush()
+        results = []
+        for w in workers:
+            out, err = w.communicate(timeout=15.0)
+            assert w.returncode == 0, f"stderr={err}"
+            results.append(json.loads(out.strip()))
+    finally:
+        for w in workers:
+            if w.poll() is None:
+                w.kill()
+
+    assert sum(1 for r in results if r["ok"]) == 2, f"expected 2 winners, got {results}"
 
 
 def test_fail_closed_and_destructive_mismatch_and_capacity_pruning(tmp_path: Path):
