@@ -13,7 +13,7 @@ from typing import Optional
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 
-from src.auth_helpers import get_current_user
+from src.auth_helpers import require_user
 from src.execution.caller import Caller
 from src.execution.resume import (
     DEFAULT_FALLBACK_POLL_MS,
@@ -26,9 +26,7 @@ _MAX_STREAM_TICKS = 120
 
 
 def _require_caller(request: Request) -> Caller:
-    user = get_current_user(request)
-    if not user:
-        raise HTTPException(401, "Authentication required")
+    user = require_user(request)
     return Caller(user=user, kind="app")
 
 

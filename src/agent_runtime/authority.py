@@ -534,8 +534,10 @@ def active_request_authority():
 
 def is_internal_tool_request(request):
     """HTTP authentication/owner attribution does not make a tool payload user intent."""
+    import secrets
     from core.middleware import INTERNAL_TOOL_HEADER, INTERNAL_TOOL_TOKEN
-    return (request.headers.get(INTERNAL_TOOL_HEADER) == INTERNAL_TOOL_TOKEN
+    provided = request.headers.get(INTERNAL_TOOL_HEADER) or ""
+    return (bool(INTERNAL_TOOL_TOKEN) and secrets.compare_digest(provided, INTERNAL_TOOL_TOKEN)
             or getattr(request.state, "current_user", None) == "internal-tool")
 
 
@@ -545,9 +547,136 @@ def require_user_approval_request(request):
         raise HTTPException(403, "Tool requests cannot submit user approval decisions.")
 
 
+import threading as _threading
+
+AUTHORITY_TICKET_HEADER = "X-Odysseus-Authority-Ticket"
+_MAX_DELEGATED_TICKETS = 4096
+_DELEGATED_TICKETS_LOCK = _threading.Lock()
+# Process-local in-memory store (same boundary as ToolApprovalStore._pending and
+# agent_runs._RUNS). Multi-process / separate worker-process deployments require
+# a shared store or DB-backed revocation ledger before tickets can cross processes.
+_DELEGATED_TICKETS: dict[str, tuple[RequestAuthority, str, str, float]] = {}
+
+
+def _tickets_lock():
+    return _DELEGATED_TICKETS_LOCK
+
+
+def _purge_expired_tickets_locked(now: float) -> None:
+    expired = [k for k, (_, _, _, exp) in _DELEGATED_TICKETS.items() if exp <= now]
+    for k in expired:
+        _DELEGATED_TICKETS.pop(k, None)
+
+
+def issue_delegated_authority_ticket(
+    authority: RequestAuthority,
+    *,
+    target_session_id: str,
+    ttl_seconds: float = 300.0,
+) -> str:
+    """Mint a single-use, unguessable ticket delegating ``authority`` to one session.
+
+    Only trusted server-side request handlers should call this with an authority
+    derived from a real human request. Callers must revoke unused tickets in a
+    ``finally`` block. Tickets are stored process-locally in memory and are
+    bounded by ``_MAX_DELEGATED_TICKETS``.
+    """
+    import secrets
+    import time
+
+    if not isinstance(authority, RequestAuthority):
+        raise TypeError("authority must be a RequestAuthority")
+    sid = str(target_session_id or "").strip()
+    if not sid:
+        raise ValueError("target_session_id is required")
+    if authority.session_id and authority.session_id != sid:
+        raise ValueError("target_session_id must match authority.session_id")
+    ttl = max(1.0, min(float(ttl_seconds), 600.0))
+    now = time.monotonic()
+    ticket = secrets.token_urlsafe(32)
+    scoped = replace(authority, session_id=sid, inherited=True)
+    with _tickets_lock():
+        _purge_expired_tickets_locked(now)
+        if len(_DELEGATED_TICKETS) >= _MAX_DELEGATED_TICKETS:
+            raise RuntimeError("Delegated authority ticket capacity exceeded")
+        _DELEGATED_TICKETS[ticket] = (scoped, _owner(authority.owner), sid, now + ttl)
+    return ticket
+
+
+def consume_delegated_authority_ticket(
+    ticket: str,
+    *,
+    owner: str | None,
+    session_id: str | None,
+) -> RequestAuthority | None:
+    """Consume a single-use delegated ticket if valid for ``(owner, session_id)``.
+
+    Always fails closed: returns ``None`` on missing, unknown, expired, reused,
+    wrong-owner, wrong-session, or revoked-account tickets.
+    """
+    import time
+
+    raw = str(ticket or "").strip()
+    if not raw:
+        return None
+    now = time.monotonic()
+    with _tickets_lock():
+        _purge_expired_tickets_locked(now)
+        entry = _DELEGATED_TICKETS.pop(raw, None)
+    if entry is None:
+        return None
+    scoped, ticket_owner, ticket_sid, expires_at = entry
+    if expires_at <= now:
+        return None
+    if ticket_owner != _owner(owner) or ticket_sid != str(session_id or "").strip():
+        return None
+    if scoped.owner_created is not None:
+        current_stamp = _owner_created(ticket_owner)
+        if current_stamp is None or current_stamp != scoped.owner_created:
+            return None
+    return scoped
+
+
+def revoke_delegated_authority_ticket(ticket: str | None) -> bool:
+    """Revoke an unused delegated ticket (idempotent)."""
+    raw = str(ticket or "").strip()
+    if not raw:
+        return False
+    with _tickets_lock():
+        return _DELEGATED_TICKETS.pop(raw, None) is not None
+
+
+def _is_direct_internal_loopback(request) -> bool:
+    client = getattr(request, "client", None)
+    if not client or getattr(client, "host", None) not in {"127.0.0.1", "::1"}:
+        return False
+    forwarding = {
+        "cf-connecting-ip", "cf-ray", "cf-visitor", "x-forwarded-for",
+        "x-forwarded-host", "x-forwarded-proto", "x-real-ip", "forwarded",
+    }
+    headers = request.headers
+    if any(str(k).lower() in forwarding and v for k, v in headers.items()):
+        return False
+    return True
+
+
 def request_authority_for_http(request, request_text, **context):
-    """Known tool loopback is a continuation, never a fresh user grant source."""
+    """Known tool loopback is a continuation, never a fresh user grant source.
+
+    When an internal loopback request carries a valid, single-use server-issued
+    delegation ticket matching ``(owner, session_id)``, intersect that authority
+    with the participant's policy. Otherwise fail closed to ``admitted_empty``.
+    """
     if is_internal_tool_request(request):
+        ticket = request.headers.get(AUTHORITY_TICKET_HEADER, "")
+        if ticket and _is_direct_internal_loopback(request):
+            delegated = consume_delegated_authority_ticket(
+                ticket,
+                owner=context.get("owner"),
+                session_id=context.get("session_id"),
+            )
+            if delegated is not None:
+                return delegated.restrict(context.get("policy"))
         return RequestAuthority.admitted_empty(owner=context.get("owner"),
             session_id=context.get("session_id"), workspace=context.get("workspace")).restrict(context.get("policy"))
     authority = create_request_authority(request_text, **context)

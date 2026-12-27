@@ -1,0 +1,1147 @@
+"""Tests for group-chat delegated request authority and tool event forwarding (#258)."""
+from __future__ import annotations
+
+import asyncio
+import json
+import time
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from core.middleware import INTERNAL_TOOL_HEADER, INTERNAL_TOOL_TOKEN
+from routes.group_routes import _tool_event_from_sse, setup_group_routes
+from services.group.orchestrator import GroupParticipant
+from src.agent_runtime.authority import (
+    AUTHORITY_TICKET_HEADER,
+    OperationGrant,
+    RequestAuthority,
+    _DELEGATED_TICKETS,
+    _tickets_lock,
+    consume_delegated_authority_ticket,
+    issue_delegated_authority_ticket,
+    request_authority_for_http,
+    revoke_delegated_authority_ticket,
+)
+
+
+def _fake_request(
+    *,
+    headers: dict[str, str] | None = None,
+    client_host: str = "127.0.0.1",
+    current_user: str | None = None,
+):
+    return SimpleNamespace(
+        headers=dict(headers or {}),
+        client=SimpleNamespace(host=client_host),
+        state=SimpleNamespace(current_user=current_user),
+    )
+
+
+def _internal_req(
+    *,
+    ticket: str = "",
+    extra_headers: dict[str, str] | None = None,
+    client_host: str = "127.0.0.1",
+):
+    headers = {INTERNAL_TOOL_HEADER: INTERNAL_TOOL_TOKEN}
+    if ticket:
+        headers[AUTHORITY_TICKET_HEADER] = ticket
+    if extra_headers:
+        headers.update(extra_headers)
+    return _fake_request(headers=headers, client_host=client_host, current_user="internal-tool")
+
+
+def _grant_authority(owner: str, session_id: str, tools: tuple[str, ...]) -> RequestAuthority:
+    grants = tuple(OperationGrant(name) for name in tools)
+    return RequestAuthority(
+        request_id="req-test",
+        owner=owner,
+        session_id=session_id,
+        workspace="",
+        grants=grants,
+        owner_created=100.0,
+    )
+
+
+def _clear_tickets() -> None:
+    with _tickets_lock():
+        _DELEGATED_TICKETS.clear()
+
+
+def _parse_sse(text: str) -> list[dict]:
+    events = []
+    for line in text.splitlines():
+        if line.startswith("data: "):
+            events.append(json.loads(line[6:]))
+    return events
+
+
+def setup_function() -> None:
+    _clear_tickets()
+
+
+def teardown_function() -> None:
+    _clear_tickets()
+
+
+def test_internal_token_alone_stays_admitted_empty():
+    req = _internal_req()
+    auth = request_authority_for_http(req, "run bash", owner="alice", session_id="s1")
+    assert auth.grants == ()
+
+
+def test_valid_ticket_delegates_and_intersects_with_policy():
+    from src.agent_runtime.authority import ToolPolicy
+
+    origin = _grant_authority("alice", "s1", ("bash", "web_search"))
+    with patch("src.agent_runtime.authority._owner_created", return_value=100.0):
+        ticket = issue_delegated_authority_ticket(origin, target_session_id="s1")
+        # Restrict participant policy to deny bash.
+        policy = ToolPolicy(disabled_tools=frozenset({"bash"}))
+        req = _internal_req(ticket=ticket)
+        auth = request_authority_for_http(
+            req,
+            "ignored internal text",
+            owner="alice",
+            session_id="s1",
+            policy=policy,
+        )
+        assert auth.inherited is True
+        assert auth.owner == "alice"
+        assert auth.session_id == "s1"
+        assert "bash" in auth.denied
+        assert "web_search" not in auth.denied
+        assert {g.tool for g in auth.grants} == {"bash", "web_search"}
+
+
+def test_ticket_is_single_use():
+    origin = _grant_authority("alice", "s1", ("web_search",))
+    with patch("src.agent_runtime.authority._owner_created", return_value=100.0):
+        ticket = issue_delegated_authority_ticket(origin, target_session_id="s1")
+        first = request_authority_for_http(
+            _internal_req(ticket=ticket), "", owner="alice", session_id="s1"
+        )
+        second = request_authority_for_http(
+            _internal_req(ticket=ticket), "", owner="alice", session_id="s1"
+        )
+    assert [g.tool for g in first.grants] == ["web_search"]
+    assert second.grants == ()
+
+
+def test_forged_wrong_owner_wrong_session_and_proxied_tickets_fail_closed():
+    origin = _grant_authority("alice", "s1", ("web_search",))
+    with patch("src.agent_runtime.authority._owner_created", return_value=100.0):
+        # Forged ticket.
+        assert (
+            request_authority_for_http(
+                _internal_req(ticket="forged-ticket"), "", owner="alice", session_id="s1"
+            ).grants
+            == ()
+        )
+        # Wrong owner.
+        t_owner = issue_delegated_authority_ticket(origin, target_session_id="s1")
+        assert (
+            request_authority_for_http(
+                _internal_req(ticket=t_owner), "", owner="bob", session_id="s1"
+            ).grants
+            == ()
+        )
+        # Wrong session.
+        t_sess = issue_delegated_authority_ticket(origin, target_session_id="s1")
+        assert (
+            request_authority_for_http(
+                _internal_req(ticket=t_sess), "", owner="alice", session_id="s2"
+            ).grants
+            == ()
+        )
+        # Proxied request (X-Forwarded-For).
+        t_proxy = issue_delegated_authority_ticket(origin, target_session_id="s1")
+        assert (
+            request_authority_for_http(
+                _internal_req(ticket=t_proxy, extra_headers={"X-Forwarded-For": "203.0.113.5"}),
+                "",
+                owner="alice",
+                session_id="s1",
+            ).grants
+            == ()
+        )
+        # Non-loopback client host.
+        t_host = issue_delegated_authority_ticket(origin, target_session_id="s1")
+        assert (
+            request_authority_for_http(
+                _internal_req(ticket=t_host, client_host="203.0.113.5"),
+                "",
+                owner="alice",
+                session_id="s1",
+            ).grants
+            == ()
+        )
+
+
+def test_expired_and_revoked_account_tickets_fail_closed():
+    origin = _grant_authority("alice", "s1", ("web_search",))
+    with patch("src.agent_runtime.authority._owner_created", return_value=100.0):
+        ticket = issue_delegated_authority_ticket(origin, target_session_id="s1", ttl_seconds=1.0)
+        # Simulate expiry by advancing clock past TTL.
+        with patch.object(time, "monotonic", return_value=time.monotonic() + 5.0):
+            assert (
+                consume_delegated_authority_ticket(ticket, owner="alice", session_id="s1") is None
+            )
+
+        # Simulate revoked/rotated account generation stamp.
+        ticket2 = issue_delegated_authority_ticket(origin, target_session_id="s1")
+    with patch("src.agent_runtime.authority._owner_created", return_value=200.0):
+        assert consume_delegated_authority_ticket(ticket2, owner="alice", session_id="s1") is None
+
+
+def test_issue_rejects_mismatched_target_session():
+    origin = _grant_authority("alice", "s1", ("web_search",))
+    with pytest.raises(ValueError, match="target_session_id"):
+        issue_delegated_authority_ticket(origin, target_session_id="s2")
+
+
+def test_revoke_delegated_authority_ticket_is_idempotent():
+    origin = _grant_authority("alice", "s1", ("web_search",))
+    ticket = issue_delegated_authority_ticket(origin, target_session_id="s1")
+    assert revoke_delegated_authority_ticket(ticket) is True
+    assert revoke_delegated_authority_ticket(ticket) is False
+    assert consume_delegated_authority_ticket(ticket, owner="alice", session_id="s1") is None
+
+
+def test_tool_event_from_sse_tags_participant_and_filters_unknown_types():
+    p = GroupParticipant(participant_id="p1", session_id="s1", display_name="M1", model="m1")
+    ev = _tool_event_from_sse(
+        {"type": "tool_start", "tool": "bash", "command": "ls -la", "extra_secret": "drop"},
+        turn_id="grp-1",
+        participant=p,
+    )
+    assert ev == {
+        "event": "tool_start",
+        "turn_id": "grp-1",
+        "participant_id": "p1",
+        "session_id": "s1",
+        "tool": "bash",
+        "command": "ls -la",
+    }
+    apr = _tool_event_from_sse(
+        {"type": "approval_required", "tool": "bash", "approval_id": "apr-9", "reason": "confirm"},
+        turn_id="grp-1",
+        participant=p,
+    )
+    assert apr is not None and apr["approval_id"] == "apr-9" and apr["participant_id"] == "p1"
+    assert _tool_event_from_sse({"type": "token", "text": "hi"}, turn_id="grp-1", participant=p) is None
+
+
+def test_group_turn_rejects_duplicate_participant_id():
+    app = FastAPI()
+
+    @app.middleware("http")
+    async def _attach_user(request, call_next):
+        request.state.current_user = "alice"
+        return await call_next(request)
+
+    app.include_router(setup_group_routes())
+    client = TestClient(app)
+    r = client.post(
+        "/api/group/turns",
+        json={
+            "participants": [
+                {"participant_id": "p0", "session_id": "s0"},
+                {"participant_id": "p0", "session_id": "s1"},
+            ],
+            "message": "hi",
+        },
+    )
+    assert r.status_code == 400
+
+
+def test_group_turn_streams_tool_events_isolated_per_participant_and_revokes_tickets():
+    captured_tickets: dict[str, str] = {}
+    app = FastAPI()
+
+    @app.middleware("http")
+    async def _attach_user(request, call_next):
+        request.state.current_user = "alice"
+        return await call_next(request)
+
+    class _FakeStreamResponse:
+        status_code = 200
+
+        def __init__(self, lines: list[str]):
+            self._lines = lines
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def aiter_lines(self):
+            for line in self._lines:
+                yield line
+
+    class _FakeClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        def stream(self, method, url, data=None, headers=None):
+            sid = data["session"]
+            captured_tickets[sid] = headers.get(AUTHORITY_TICKET_HEADER, "")
+            assert headers.get(INTERNAL_TOOL_HEADER) == INTERNAL_TOOL_TOKEN
+            assert headers.get("X-Odysseus-Owner") == "alice"
+            return _FakeStreamResponse(
+                [
+                    f'data: {{"type": "tool_start", "tool": "web_search", "command": "{sid}"}}',
+                    f'data: {{"type": "tool_output", "output": "out-{sid}"}}',
+                    f'data: {{"type": "approval_required", "tool": "bash", "reason": "ask-{sid}"}}',
+                    f'data: {{"type": "done", "content": "reply-{sid}"}}',
+                ]
+            )
+
+        async def post(self, *args, **kwargs):
+            return SimpleNamespace(status_code=200)
+
+    app.include_router(setup_group_routes())
+    client = TestClient(app)
+
+    with patch("routes.group_routes.httpx.AsyncClient", _FakeClient):
+        r = client.post(
+            "/api/group/turns",
+            json={
+                "participants": [
+                    {"participant_id": "p0", "session_id": "s0"},
+                    {"participant_id": "p1", "session_id": "s1"},
+                ],
+                "message": "check status",
+                "mode": "round_robin",
+                "shuffle": False,
+            },
+        )
+    assert r.status_code == 200
+    events = _parse_sse(r.text)
+    tool_events = [e for e in events if e["event"] in ("tool_start", "tool_output", "approval_required")]
+    assert len(tool_events) == 6
+    p0_events = [e for e in tool_events if e["participant_id"] == "p0"]
+    p1_events = [e for e in tool_events if e["participant_id"] == "p1"]
+    assert all(e["session_id"] == "s0" for e in p0_events)
+    assert all(e["session_id"] == "s1" for e in p1_events)
+    assert captured_tickets["s0"] and captured_tickets["s1"]
+    assert captured_tickets["s0"] != captured_tickets["s1"]
+    # Both tickets must be cleaned up after the round finishes.
+    assert consume_delegated_authority_ticket(captured_tickets["s0"], owner="alice", session_id="s0") is None
+    assert consume_delegated_authority_ticket(captured_tickets["s1"], owner="alice", session_id="s1") is None
+
+
+def test_group_turn_auth_disabled_and_auth_enabled_behavior():
+    app = FastAPI()
+
+    app.include_router(setup_group_routes(generate_reply_factory=lambda _u: _noop_gen))
+    client = TestClient(app)
+
+    with patch("src.auth_helpers.auth_disabled", return_value=False):
+        r_401 = client.post(
+            "/api/group/turns",
+            json={"participants": [{"participant_id": "p0", "session_id": "s0"}], "message": "hi"},
+        )
+        assert r_401.status_code == 401
+
+    with patch("src.auth_helpers.auth_disabled", return_value=True):
+        r_200 = client.post(
+            "/api/group/turns",
+            json={"participants": [{"participant_id": "p0", "session_id": "s0"}], "message": "hi"},
+        )
+        assert r_200.status_code == 200
+        assert _parse_sse(r_200.text)[-1]["event"] == "round_completed"
+
+
+async def _noop_gen(p: GroupParticipant, msg: str) -> str:
+    return f"{p.participant_id}:{msg}"
+
+
+def test_group_turn_from_internal_caller_omits_authority_ticket():
+    seen_headers: list[dict] = []
+    app = FastAPI()
+
+    @app.middleware("http")
+    async def _attach_user(request, call_next):
+        request.state.current_user = "alice"
+        return await call_next(request)
+
+    class _CaptureClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        def stream(self, method, url, data=None, headers=None):
+            seen_headers.append(dict(headers or {}))
+
+            class _Ctx:
+                status_code = 200
+
+                async def __aenter__(self):
+                    return self
+
+                async def __aexit__(self, *args):
+                    return None
+
+                async def aiter_lines(self):
+                    yield 'data: {"type": "done", "content": "ok"}'
+
+            return _Ctx()
+
+    app.include_router(setup_group_routes())
+    client = TestClient(app)
+
+    with patch("routes.group_routes.httpx.AsyncClient", _CaptureClient):
+        r = client.post(
+            "/api/group/turns",
+            headers={INTERNAL_TOOL_HEADER: INTERNAL_TOOL_TOKEN},
+            json={"participants": [{"participant_id": "p0", "session_id": "s0"}], "message": "run bash"},
+        )
+    assert r.status_code == 200
+    assert len(seen_headers) == 1
+    assert AUTHORITY_TICKET_HEADER not in seen_headers[0]
+    with _tickets_lock():
+        assert _DELEGATED_TICKETS == {}
+
+
+def test_external_caller_cannot_consume_valid_ticket_header():
+    origin = _grant_authority("alice", "s1", ("web_search",))
+    with patch("src.agent_runtime.authority._owner_created", return_value=100.0):
+        ticket = issue_delegated_authority_ticket(origin, target_session_id="s1")
+        # Non-internal request carrying the valid ticket header must not consume it.
+        ext_req = _fake_request(headers={AUTHORITY_TICKET_HEADER: ticket}, client_host="127.0.0.1")
+        with patch("src.agent_runtime.authority.create_request_authority") as mock_create:
+            mock_create.return_value = RequestAuthority.admitted_empty(owner="alice", session_id="s1")
+            request_authority_for_http(ext_req, "hi", owner="alice", session_id="s1")
+            mock_create.assert_called_once()
+        # Ticket remains intact until revoked.
+        assert consume_delegated_authority_ticket(ticket, owner="alice", session_id="s1") is not None
+
+
+def test_missing_client_and_mixed_case_forwarding_headers_fail_closed():
+    origin = _grant_authority("alice", "s1", ("web_search",))
+    with patch("src.agent_runtime.authority._owner_created", return_value=100.0):
+        t_none = issue_delegated_authority_ticket(origin, target_session_id="s1")
+        req_none = SimpleNamespace(
+            headers={INTERNAL_TOOL_HEADER: INTERNAL_TOOL_TOKEN, AUTHORITY_TICKET_HEADER: t_none},
+            client=None,
+            state=SimpleNamespace(current_user="internal-tool"),
+        )
+        assert request_authority_for_http(req_none, "", owner="alice", session_id="s1").grants == ()
+
+        for hdr in ({"X-REAL-IP": "1.2.3.4"}, {"Forwarded": "for=1.2.3.4"}):
+            t_fwd = issue_delegated_authority_ticket(origin, target_session_id="s1")
+            assert (
+                request_authority_for_http(
+                    _internal_req(ticket=t_fwd, extra_headers=hdr),
+                    "",
+                    owner="alice",
+                    session_id="s1",
+                ).grants
+                == ()
+            )
+
+
+def test_auth_disabled_empty_owner_ticket_roundtrip():
+    origin = RequestAuthority(
+        request_id="req-local",
+        owner="",
+        session_id="s1",
+        workspace="",
+        grants=(OperationGrant("web_search", frozenset(), frozenset()),),
+        owner_created=None,
+    )
+    ticket = issue_delegated_authority_ticket(origin, target_session_id="s1")
+    auth = request_authority_for_http(
+        _internal_req(ticket=ticket), "", owner="", session_id="s1"
+    )
+    assert auth.inherited is True
+    assert [g.tool for g in auth.grants] == ["web_search"]
+
+
+def test_generated_image_event_forwarded_and_tagged():
+    p = GroupParticipant(participant_id="p2", session_id="s2", display_name="M2", model="m2")
+    ev = _tool_event_from_sse(
+        {"type": "generated_image", "url": "/generated/img.png"},
+        turn_id="grp-9",
+        participant=p,
+    )
+    assert ev == {
+        "event": "generated_image",
+        "turn_id": "grp-9",
+        "participant_id": "p2",
+        "session_id": "s2",
+        "url": "/generated/img.png",
+    }
+
+
+def test_setup_failure_revokes_already_minted_tickets():
+    app = FastAPI()
+
+    @app.middleware("http")
+    async def _attach_user(request, call_next):
+        request.state.current_user = "alice"
+        return await call_next(request)
+
+    def _boom(_owner: str):
+        raise RuntimeError("factory boom")
+
+    app.include_router(setup_group_routes(generate_reply_factory=_boom))
+    client = TestClient(app, raise_server_exceptions=False)
+    r = client.post(
+        "/api/group/turns",
+        json={"participants": [{"participant_id": "p0", "session_id": "s0"}], "message": "hi"},
+    )
+    assert r.status_code == 500
+    with _tickets_lock():
+        assert _DELEGATED_TICKETS == {}
+
+
+def test_concurrent_ticket_consumption_allows_exactly_one_winner():
+    import concurrent.futures
+
+    origin = _grant_authority("alice", "s1", ("web_search",))
+    with patch("src.agent_runtime.authority._owner_created", return_value=100.0):
+        ticket = issue_delegated_authority_ticket(origin, target_session_id="s1")
+
+        def _try_consume(_idx: int):
+            return consume_delegated_authority_ticket(ticket, owner="alice", session_id="s1")
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=16) as pool:
+            results = list(pool.map(_try_consume, range(16)))
+
+    winners = [r for r in results if r is not None]
+    assert len(winners) == 1
+    assert winners[0].owner == "alice"
+    assert winners[0].session_id == "s1"
+
+
+def test_ticket_registry_enforces_max_capacity_and_purges_expired():
+    from src.agent_runtime.authority import _MAX_DELEGATED_TICKETS
+
+    origin = _grant_authority("alice", "s1", ("web_search",))
+    with patch("src.agent_runtime.authority._owner_created", return_value=100.0):
+        now = time.monotonic()
+        with _tickets_lock():
+            _DELEGATED_TICKETS.clear()
+            for i in range(_MAX_DELEGATED_TICKETS):
+                _DELEGATED_TICKETS[f"active-{i}"] = (origin, "alice", "s1", now + 60.0)
+        with pytest.raises(RuntimeError, match="capacity exceeded"):
+            issue_delegated_authority_ticket(origin, target_session_id="s1")
+
+        # Expired entries are purged before rejecting a new ticket.
+        with _tickets_lock():
+            _DELEGATED_TICKETS.pop("active-0")
+            _DELEGATED_TICKETS["expired-0"] = (origin, "alice", "s1", now - 1.0)
+        minted = issue_delegated_authority_ticket(origin, target_session_id="s1")
+        assert minted
+        with _tickets_lock():
+            assert "expired-0" not in _DELEGATED_TICKETS
+            assert len(_DELEGATED_TICKETS) == _MAX_DELEGATED_TICKETS
+
+
+def test_consumed_authority_detects_mid_turn_account_revocation():
+    origin = _grant_authority("alice", "s1", ("web_search",))
+    with patch("src.agent_runtime.authority._owner_created", return_value=100.0):
+        ticket = issue_delegated_authority_ticket(origin, target_session_id="s1")
+        delegated = request_authority_for_http(
+            _internal_req(ticket=ticket), "", owner="alice", session_id="s1"
+        )
+    assert delegated is not None and delegated.grants
+
+    with patch("core.account_operations.account_generation_is_current", return_value=True):
+        assert delegated.owner_is_current() is True
+    with patch("core.account_operations.account_generation_is_current", return_value=False):
+        assert delegated.owner_is_current() is False
+
+
+def test_internal_tool_request_cannot_submit_user_approval():
+    from fastapi import HTTPException
+    from src.agent_runtime.authority import require_user_approval_request
+
+    with pytest.raises(HTTPException) as exc_info:
+        require_user_approval_request(_internal_req())
+    assert exc_info.value.status_code == 403
+
+    # Human request is permitted through require_user_approval_request.
+    require_user_approval_request(_fake_request(current_user="alice"))
+
+
+def test_participant_failure_isolation_and_ticket_cleanup():
+    captured_tickets: dict[str, str] = {}
+    app = FastAPI()
+
+    @app.middleware("http")
+    async def _attach_user(request, call_next):
+        request.state.current_user = "alice"
+        return await call_next(request)
+
+    class _MixedStream:
+        def __init__(self, status_code: int, lines: list[str]):
+            self.status_code = status_code
+            self._lines = lines
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def aiter_lines(self):
+            for line in self._lines:
+                yield line
+
+    class _MixedClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        def stream(self, method, url, data=None, headers=None):
+            sid = data["session"]
+            captured_tickets[sid] = headers.get(AUTHORITY_TICKET_HEADER, "")
+            if sid == "s0":
+                return _MixedStream(500, [])
+            return _MixedStream(200, [f'data: {{"type": "done", "content": "ok-{sid}"}}'])
+
+        async def post(self, *args, **kwargs):
+            return SimpleNamespace(status_code=200)
+
+    app.include_router(setup_group_routes())
+    client = TestClient(app)
+
+    with patch("routes.group_routes.httpx.AsyncClient", _MixedClient):
+        r = client.post(
+            "/api/group/turns",
+            json={
+                "participants": [
+                    {"participant_id": "p0", "session_id": "s0"},
+                    {"participant_id": "p1", "session_id": "s1"},
+                ],
+                "message": "check status",
+                "mode": "round_robin",
+                "shuffle": False,
+            },
+        )
+    assert r.status_code == 200
+    events = _parse_sse(r.text)
+    failed = [e for e in events if e["event"] == "participant_failed"]
+    completed = [e for e in events if e["event"] == "round_completed"]
+    assert len(failed) == 1 and failed[0]["participant_id"] == "p0"
+    assert len(completed) == 1 and completed[0]["completed_count"] == 1
+    assert completed[0]["failed_count"] == 1
+    with _tickets_lock():
+        assert _DELEGATED_TICKETS == {}
+
+
+def test_ordinary_and_delegated_authority_policy_parity():
+    from src.tool_policy import ToolPolicy
+
+    origin = _grant_authority("alice", "s1", ("bash", "web_search"))
+    policy = ToolPolicy(disabled_tools=frozenset({"bash"}))
+    direct = origin.restrict(policy)
+    with patch("src.agent_runtime.authority._owner_created", return_value=100.0):
+        ticket = issue_delegated_authority_ticket(origin, target_session_id="s1")
+        delegated = request_authority_for_http(
+            _internal_req(ticket=ticket),
+            "different wording should not alter delegated grants",
+            owner="alice",
+            session_id="s1",
+            policy=policy,
+        )
+    assert delegated.denied == direct.denied
+    assert {g.tool for g in delegated.grants} == {g.tool for g in direct.grants}
+    assert delegated.block_all == direct.block_all
+    assert delegated.disable_mcp == direct.disable_mcp
+
+
+def test_tool_output_with_ask_user_approval_emits_approval_required():
+    p = GroupParticipant(participant_id="p3", session_id="s3", display_name="M3", model="m3")
+    ev = _tool_event_from_sse(
+        {
+            "type": "tool_output",
+            "tool": "bash",
+            "output": "Waiting for approval",
+            "ask_user": {
+                "kind": "tool_approval",
+                "approval_id": "apr-real-42",
+                "question": "Allow running rm?",
+            },
+        },
+        turn_id="grp-real",
+        participant=p,
+    )
+    assert ev == {
+        "event": "approval_required",
+        "turn_id": "grp-real",
+        "participant_id": "p3",
+        "session_id": "s3",
+        "approval_id": "apr-real-42",
+        "tool": "bash",
+        "reason": "Allow running rm?",
+    }
+
+
+def test_exact_approval_resume_clears_inherited_flag_preserving_restrictions():
+    from dataclasses import replace as _replace
+    from src.tool_policy import ToolPolicy
+
+    origin = _grant_authority("alice", "s1", ("bash", "web_search"))
+    with patch("src.agent_runtime.authority._owner_created", return_value=100.0):
+        ticket = issue_delegated_authority_ticket(origin, target_session_id="s1")
+        delegated = request_authority_for_http(
+            _internal_req(ticket=ticket), "", owner="alice", session_id="s1"
+        )
+    assert delegated.inherited is True
+    # Mirror routes/chat_routes.py exact_tool_approval resumption path.
+    policy = ToolPolicy(disabled_tools=frozenset({"web_search"}))
+    resumed = delegated.restrict(policy)
+    if resumed.inherited:
+        resumed = _replace(resumed, inherited=False)
+    assert resumed.inherited is False
+    assert resumed.owner_created == 100.0
+    assert "web_search" in resumed.denied
+    assert resumed.owner == "alice" and resumed.session_id == "s1"
+
+
+def test_real_tool_approval_store_fences_inherited_approvals_and_negative_cases():
+    from src.tool_approvals import ToolApprovalStore
+    from src.tool_capabilities import ToolCapabilities
+
+    store = ToolApprovalStore()
+    caps = ToolCapabilities(effects=frozenset())
+    origin = _grant_authority("alice", "s1", ("web_search",))
+    with patch("src.agent_runtime.authority._owner_created", return_value=100.0):
+        ticket = issue_delegated_authority_ticket(origin, target_session_id="s1")
+        delegated = request_authority_for_http(
+            _internal_req(ticket=ticket), "", owner="alice", session_id="s1"
+        )
+    assert delegated.inherited is True
+
+    # 1. Delegated authority cannot bind a child approval for an ungranted tool:
+    # ToolApprovalStore.create swallows ValueError and leaves backend_operation=None,
+    # so chat_routes.py refuses to clear inherited=False on resume.
+    pending_ungranted = store.create(
+        owner="alice",
+        session_id="s1",
+        origin_run_id="run-1",
+        tool_name="bash",
+        content='{"command": "echo hi"}',
+        workspace="",
+        external_untrusted_context_seen=False,
+        capabilities=caps,
+        request_authority=delegated,
+    )
+    assert pending_ungranted.backend_operation is None
+
+    # 2. Create a valid pending approval within originating authority.
+    pending = store.create(
+        owner="alice",
+        session_id="s1",
+        origin_run_id="run-1",
+        tool_name="web_search",
+        content='{"query": "test"}',
+        workspace="",
+        external_untrusted_context_seen=False,
+        capabilities=caps,
+        request_authority=delegated,
+    )
+    assert pending.backend_operation is not None
+    aid = pending.approval_id
+
+    # 3. Forged / unknown approval_id fails closed.
+    assert store.consume("forged-id", decision="approve", owner="alice", session_id="s1") is None
+
+    # 4. Mismatched owner and mismatched session fail closed WITHOUT consuming.
+    assert store.consume(aid, decision="approve", owner="bob", session_id="s1") is None
+    assert store.consume(aid, decision="approve", owner="alice", session_id="s2") is None
+    assert store.peek(aid) is not None
+
+    # 5. Valid human approval consumes atomically once; replay fails closed.
+    approved = store.consume(aid, decision="approve", owner="alice", session_id="s1")
+    assert approved is not None
+    assert store.consume(aid, decision="approve", owner="alice", session_id="s1") is None
+
+    # 6. Deny decision returns None and burns the pending approval.
+    pending_deny = store.create(
+        owner="alice",
+        session_id="s1",
+        origin_run_id="run-2",
+        tool_name="web_search",
+        content='{"query": "deny"}',
+        workspace="",
+        external_untrusted_context_seen=False,
+        capabilities=caps,
+        request_authority=delegated,
+    )
+    assert store.consume(pending_deny.approval_id, decision="deny", owner="alice", session_id="s1") is None
+    assert store.peek(pending_deny.approval_id) is None
+
+    # 7. Expired approval fails closed.
+    pending_exp = store.create(
+        owner="alice",
+        session_id="s1",
+        origin_run_id="run-3",
+        tool_name="web_search",
+        content='{"query": "exp"}',
+        workspace="",
+        external_untrusted_context_seen=False,
+        capabilities=caps,
+        request_authority=delegated,
+    )
+    with patch("src.tool_approvals.time.time", return_value=time.time() + 10_000.0):
+        assert store.consume(pending_exp.approval_id, decision="approve", owner="alice", session_id="s1") is None
+
+    # 8. Revoked account is still blocked after inherited=False transition.
+    from dataclasses import replace as _replace
+    resumed = _replace(approved.pending.request_authority, inherited=False)
+    with patch("core.account_operations.account_generation_is_current", return_value=False):
+        assert resumed.owner_is_current() is False
+
+
+def test_group_turn_forwards_tool_toggles_and_filters_capabilities():
+    captured_forms: list[dict] = []
+    captured_caps: list[set] = []
+    app = FastAPI()
+
+    @app.middleware("http")
+    async def _attach_user(request, call_next):
+        request.state.current_user = "alice"
+        return await call_next(request)
+
+    class _FormClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        def stream(self, method, url, data=None, headers=None):
+            captured_forms.append(dict(data or {}))
+
+            class _Ctx:
+                status_code = 200
+
+                async def __aenter__(self):
+                    return self
+
+                async def __aexit__(self, *args):
+                    return None
+
+                async def aiter_lines(self):
+                    yield 'data: {"type": "done", "content": "ok"}'
+
+            return _Ctx()
+
+    def _spy_authority(request, text, **ctx):
+        captured_caps.append(set(ctx.get("capabilities") or ()))
+        return RequestAuthority.admitted_empty(
+            owner=ctx.get("owner"), session_id=ctx.get("session_id"), workspace=ctx.get("workspace")
+        )
+
+    app.include_router(setup_group_routes())
+    client = TestClient(app)
+
+    with (
+        patch("routes.group_routes.httpx.AsyncClient", _FormClient),
+        patch("routes.group_routes.request_authority_for_http", _spy_authority),
+    ):
+        r = client.post(
+            "/api/group/turns",
+            json={
+                "participants": [{"participant_id": "p0", "session_id": "s0"}],
+                "message": "search and run",
+                "allow_bash": True,
+                "allow_web_search": True,
+                "use_web": True,
+                "workspace": "/tmp/ws",
+                "capabilities": ["search_browser", "untrusted_admin_cap"],
+            },
+        )
+    assert r.status_code == 200
+    assert captured_forms == [
+        {
+            "message": "search and run",
+            "session": "s0",
+            "allow_bash": "true",
+            "allow_web_search": "true",
+            "use_web": "true",
+            "workspace": "/tmp/ws",
+        }
+    ]
+    assert captured_caps == [{"search_browser"}]
+
+
+def test_group_turn_rejects_invalid_workspace():
+    app = FastAPI()
+
+    @app.middleware("http")
+    async def _attach_user(request, call_next):
+        request.state.current_user = "alice"
+        return await call_next(request)
+
+    app.include_router(setup_group_routes())
+    client = TestClient(app)
+    r = client.post(
+        "/api/group/turns",
+        json={
+            "participants": [{"participant_id": "p0", "session_id": "s0"}],
+            "message": "hi",
+            "workspace": "bad\x00path",
+        },
+    )
+    assert r.status_code == 400
+
+
+def test_full_event_queue_early_disconnect_terminates_and_cleans_up():
+    """Fill bounded event_queue in an isolated subprocess and close early with an external watchdog.
+
+    Uses subprocess.run(timeout=5.0) instead of asyncio.wait_for() so the observer
+    cannot mask a deadlock inside finally by injecting a second cancellation.
+    """
+    import subprocess
+    import sys
+
+    sub_script = """
+import asyncio
+from types import SimpleNamespace
+from unittest.mock import patch
+import routes.group_routes as gr
+from src.agent_runtime.authority import _DELEGATED_TICKETS, _tickets_lock
+
+async def main():
+    q_filled = asyncio.Event()
+
+    async def _flood_round(**_kwargs):
+        for i in range(gr._EVENT_QUEUE_MAXSIZE + 64):
+            if i == gr._EVENT_QUEUE_MAXSIZE + 1:
+                q_filled.set()
+            yield {"event": "flood", "index": i}
+
+    router = gr.setup_group_routes()
+    endpoint = next(
+        r.endpoint for r in router.routes if getattr(r, "path", None) == "/api/group/turns"
+    )
+    req_obj = SimpleNamespace(
+        headers={},
+        client=SimpleNamespace(host="127.0.0.1"),
+        state=SimpleNamespace(current_user="alice"),
+    )
+    payload = gr.GroupTurnCreate(
+        participants=[gr.GroupParticipantIn(participant_id="p0", session_id="s0")],
+        message="flood test",
+        turn_id="grp-fullq",
+    )
+    with (
+        patch("routes.group_routes.run_group_round", _flood_round),
+        patch("src.agent_runtime.authority._owner_created", return_value=100.0),
+    ):
+        resp = await endpoint(req=payload, request=req_obj)
+        it = resp.body_iterator
+        first = await it.__anext__()
+        assert first.startswith("data: ")
+        await q_filled.wait()
+        await asyncio.sleep(0.01)
+        # No asyncio.wait_for(): external process watchdog detects any stall.
+        await it.aclose()
+
+    with _tickets_lock():
+        assert _DELEGATED_TICKETS == {}
+
+    # Reusing turn_id must NOT raise 409 (proves active_turns was released).
+    with (
+        patch("routes.group_routes.run_group_round", _flood_round),
+        patch("src.agent_runtime.authority._owner_created", return_value=100.0),
+    ):
+        resp2 = await endpoint(req=payload, request=req_obj)
+        it2 = resp2.body_iterator
+        first2 = await it2.__anext__()
+        assert first2.startswith("data: ")
+        await it2.aclose()
+
+    with _tickets_lock():
+        assert _DELEGATED_TICKETS == {}
+
+    print("OK_CLOSED_CLEANLY")
+
+asyncio.run(main())
+"""
+    res = subprocess.run(
+        [sys.executable, "-c", sub_script],
+        capture_output=True,
+        text=True,
+        timeout=5.0,
+        check=False,
+    )
+    assert res.returncode == 0, f"stdout={res.stdout!r} stderr={res.stderr!r}"
+    assert "OK_CLOSED_CLEANLY" in res.stdout
+
+
+def test_outer_cancellation_during_stalled_upstream_cleans_up_tasks_and_resources():
+    """Outer _stream()/_generate() cancel while line_task stalls must clean up all tasks and state.
+
+    Uses an isolated subprocess with an external watchdog (no asyncio.wait_for around
+    it.aclose()) so a hang during cancellation cleanup cannot be masked by a second cancel.
+    """
+    import subprocess
+    import sys
+
+    sub_script = """
+import asyncio
+from types import SimpleNamespace
+from unittest.mock import patch
+from routes.group_routes import GroupParticipantIn, GroupTurnCreate, setup_group_routes
+from src.agent_runtime.authority import _DELEGATED_TICKETS, _tickets_lock
+
+async def main():
+    stream_entered = asyncio.Event()
+    reader_stalled = asyncio.Event()
+    stream_closed = False
+    reader_cancelled = False
+    call_count = 0
+
+    class _StalledStream:
+        status_code = 200
+
+        async def __aenter__(self):
+            stream_entered.set()
+            return self
+
+        async def __aexit__(self, *args):
+            nonlocal stream_closed
+            stream_closed = True
+            return None
+
+        async def aiter_lines(self):
+            nonlocal reader_cancelled
+            reader_stalled.set()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                reader_cancelled = True
+                raise
+            yield ""
+
+    class _ImmediateStream:
+        status_code = 200
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def aiter_lines(self):
+            yield 'data: {"type": "done", "content": "reused"}'
+
+    class _FakeClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        def stream(self, method, url, data=None, headers=None):
+            nonlocal call_count
+            call_count += 1
+            if call_count == 1:
+                return _StalledStream()
+            return _ImmediateStream()
+
+    router = setup_group_routes()
+    endpoint = next(
+        r.endpoint for r in router.routes if getattr(r, "path", None) == "/api/group/turns"
+    )
+    req_obj = SimpleNamespace(
+        headers={},
+        client=SimpleNamespace(host="127.0.0.1"),
+        state=SimpleNamespace(current_user="alice"),
+    )
+    payload = GroupTurnCreate(
+        participants=[GroupParticipantIn(participant_id="p0", session_id="s0")],
+        message="stalled upstream test",
+        turn_id="grp-outer-cancel",
+    )
+
+    with (
+        patch("routes.group_routes.httpx.AsyncClient", _FakeClient),
+        patch("src.agent_runtime.authority._owner_created", return_value=100.0),
+    ):
+        resp = await endpoint(req=payload, request=req_obj)
+        it = resp.body_iterator
+        first = await it.__anext__()
+        assert first.startswith("data: ")
+        await stream_entered.wait()
+        await reader_stalled.wait()
+        # No asyncio.wait_for(): external subprocess watchdog detects any stall.
+        await it.aclose()
+
+    assert reader_cancelled is True
+    assert stream_closed is True
+    leftover = [
+        t for t in asyncio.all_tasks() if t is not asyncio.current_task() and not t.done()
+    ]
+    assert leftover == []
+    with _tickets_lock():
+        assert _DELEGATED_TICKETS == {}
+
+    # Verify active_turns was released: reusing turn_id must NOT raise 409.
+    with (
+        patch("routes.group_routes.httpx.AsyncClient", _FakeClient),
+        patch("src.agent_runtime.authority._owner_created", return_value=100.0),
+    ):
+        resp2 = await endpoint(req=payload, request=req_obj)
+        it2 = resp2.body_iterator
+        frames = [frame async for frame in it2]
+        assert any("round_completed" in f for f in frames)
+
+    with _tickets_lock():
+        assert _DELEGATED_TICKETS == {}
+
+    print("OK_OUTER_CANCEL_CLEAN")
+
+asyncio.run(main())
+"""
+    res = subprocess.run(
+        [sys.executable, "-c", sub_script],
+        capture_output=True,
+        text=True,
+        timeout=5.0,
+        check=False,
+    )
+    assert res.returncode == 0, f"stdout={res.stdout!r} stderr={res.stderr!r}"
+    assert "OK_OUTER_CANCEL_CLEAN" in res.stdout
+
+
+
+
+
+
+
+
+

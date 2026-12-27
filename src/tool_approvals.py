@@ -495,7 +495,10 @@ class ToolApprovalStore:
                     document_version = owned_operation.document_version
                     document_digest = owned_operation.document_digest
         except (ValueError, TypeError, OSError, RuntimeError, AttributeError):
-            pass  # Unresolved proposals are never reconstructed at execution.
+            backend_operation = None
+            process_operation = None
+            browser_operation = None
+            owned_operation = None
         if tool_name in NATIVE_FILESYSTEM_TOOLS and backend_operation is not None and isinstance(backend_operation.resource, NativeBackendResource):
             try:
                 roots = request_authority.resource_roots if request_authority is not None else ()
@@ -509,7 +512,8 @@ class ToolApprovalStore:
             except (ValueError, TypeError, OSError, RuntimeError):
                 # An unresolved proposal may be displayed, but it cannot execute
                 # after approval by reconstructing its targets at claim time.
-                pass
+                backend_operation = None
+                resource_operation = None
         effects = tuple(sorted(effect.value for effect in capabilities.effects))
         result_integrity = capabilities.result_integrity.value
         payload = _binding_payload(

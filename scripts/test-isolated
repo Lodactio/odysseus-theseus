@@ -1,5 +1,9 @@
 #!/usr/bin/env bash
 # Run maintained Linux regression suites with private loopback and no host egress.
+# The command always runs as an ordinary user. An ordinary caller needs sudo
+# without a password. Root, as in cloud agent containers, needs an ordinary
+# account to run as: ODYSSEUS_TEST_USER, or else the account with user id 1000.
+# There is no fallback: if any part cannot be set up, the command does not run.
 set -euo pipefail
 
 if (($# == 0)); then
@@ -7,10 +11,10 @@ if (($# == 0)); then
     exit 2
 fi
 
-if ((UID == 0)); then
-    echo "Invoke the regression runner as a non-root user." >&2
+refuse() {
+    echo "test-isolated: $1" >&2
     exit 1
-fi
+}
 
 test_environment=()
 for name in PATH HOME LANG LC_ALL CI PLAYWRIGHT_BROWSERS_PATH PYTEST_COLLECTION_EXPORT TEST_WHEELHOUSE; do
@@ -19,14 +23,106 @@ for name in PATH HOME LANG LC_ALL CI PLAYWRIGHT_BROWSERS_PATH PYTEST_COLLECTION_
     fi
 done
 
+uid=$UID
+gid=$(/usr/bin/id -g)
+checkout=""
+processes=()
+if ((UID == 0)); then
+    account=$(/usr/bin/getent passwd "${ODYSSEUS_TEST_USER:-1000}") ||
+        refuse "root needs an ordinary account to run the tests as. Set ODYSSEUS_TEST_USER to one."
+    IFS=: read -r _ _ uid gid _ home _ <<<"$account"
+    ((uid != 0 && gid != 0)) || refuse "ODYSSEUS_TEST_USER must not be root or in root's group."
+    # setpriv prefers an account or a group that is named like the number.
+    [[ $(/usr/bin/id -u -- "$uid") == "$uid" ]] || refuse "the user id $uid is ambiguous."
+    if /usr/bin/cut -d: -f1 /etc/group | /usr/bin/grep -qxF -- "$gid"; then refuse "the group id $gid is ambiguous."; fi
+    [[ $(/usr/bin/stat -c %u -- "$home") == "$uid" ]] || refuse "the test user has no home directory of its own."
+    test_environment+=("HOME=$home")
+    processes=(--pid --mount-proc --kill-child)
+    checkout=$(/usr/bin/dirname -- "$(/usr/bin/dirname -- "$(/usr/bin/readlink -f -- "${BASH_SOURCE[0]}")")")
+    case $checkout/ in
+        /tmp/* | /run/*) refuse "the checkout is under /tmp or /run, which are empty inside." ;;
+    esac
+fi
+
 # The root helper only sets up disposable namespaces. Keeping the original
 # user namespace lets tests exercise the real unprivileged bubblewrap path.
-exec sudo -n -- /usr/bin/env -i /usr/bin/unshare --net --mount --propagation private /bin/bash -ec '
+isolated=(/usr/bin/env -i /usr/bin/unshare --net --mount --propagation private "${processes[@]}" /bin/bash -ec '
+    # An open file or socket of the caller would reach past the namespaces.
+    for descriptor in /proc/self/fd/*; do
+        descriptor=${descriptor##*/}
+        if ((descriptor > 2)); then eval "exec $descriptor>&-"; fi
+    done
+    uid=$1 gid=$2 checkout=$3 cwd=$PWD
+    shift 3
+    stopped=""
+    if [[ -n $checkout ]]; then trap "stopped=1; kill -TERM -1 2>/dev/null || true" TERM; fi
     /usr/sbin/ip link set up dev lo
+    if [[ -n $checkout ]]; then
+        # The test user gets the checkout as its own. What it writes there stays
+        # in memory, so a test cannot leave files of root or git hooks behind.
+        /usr/bin/mount -t tmpfs -o mode=0700 tmpfs /tmp
+        /usr/bin/mkdir /tmp/checkout /tmp/changes /tmp/work
+        /usr/bin/mount --bind -o "ro,X-mount.idmap=u:0:$uid:1 g:0:$gid:1" -- "$checkout" /tmp/checkout
+        /usr/bin/chown "$uid:$gid" /tmp/changes
+        /usr/bin/chmod --reference=/tmp/checkout /tmp/changes
+        /usr/bin/mount -t overlay -o nosuid,nodev,lowerdir=/tmp/checkout,upperdir=/tmp/changes,workdir=/tmp/work \
+            overlay "$checkout"
+        if [[ $(/usr/bin/stat -c %u -- "$checkout/scripts/test-isolated") != "$uid" ]]; then
+            echo "test-isolated: the checkout could not be given to the test user." >&2
+            exit 1
+        fi
+    fi
     /usr/bin/mount -t tmpfs -o mode=0755,nosuid,nodev tmpfs /run
     /usr/bin/mount -t tmpfs -o mode=1777,nosuid,nodev tmpfs /tmp
-    uid=$1 gid=$2
-    shift 2
-    exec /usr/bin/setpriv --reuid "$uid" --regid "$gid" --clear-groups --no-new-privs \
-        /usr/bin/env -i -- PYTHON_DOTENV_DISABLED=1 "$@"
-' sh "$UID" "$(/usr/bin/id -g)" "${test_environment[@]}" "$@"
+    # Enter the directory again: the old one may be below a new mount.
+    cd -- "$cwd"
+    if [[ $(/usr/sbin/ip -o link show | /usr/bin/wc -l) != 1 ]]; then
+        echo "test-isolated: the network is not private, it has more than loopback." >&2
+        exit 1
+    fi
+    command=(/usr/bin/setpriv --reuid "$uid" --regid "$gid" --clear-groups --no-new-privs
+        /usr/bin/env -i --default-signal=INT,QUIT -- PYTHON_DOTENV_DISABLED=1 "$@")
+    if [[ -z $checkout ]]; then exec "${command[@]}"; fi
+    # This is the first process of its namespace. It stays, to collect the
+    # processes that lose their parent, and to pass a stop signal to every process:
+    # some leave the group of the command. The command gets a group of its own,
+    # so that the signal reaches it once.
+    if [[ -n $stopped ]]; then exit 143; fi
+    set -m
+    "${command[@]}" <&0 &
+    set +m
+    if [[ -n $stopped ]]; then kill -TERM -1 2>/dev/null || true; fi
+    while :; do
+        code=0 stopped=""
+        wait "$!" || code=$?
+        [[ -n $stopped ]] || break
+    done
+    exit "$code"
+' sh "$uid" "$gid" "$checkout" "${test_environment[@]}" "$@")
+
+if ((UID != 0)); then
+    exec sudo -n -- "${isolated[@]}"
+fi
+
+# sudo keeps the command away from the terminal. Root has to do it here, because
+# the command could otherwise type into the shell of root: it gets a session of
+# its own. Signals are passed on, and the process namespace ends every process of
+# the run with its first one, also when this script is killed outright.
+stopped=""
+session=""
+stop() {
+    stopped=1
+    # The group does not exist until setsid has run.
+    if [[ -n $session ]]; then kill -TERM -- "-$session" 2>/dev/null || kill -TERM "$session" 2>/dev/null || true; fi
+}
+trap stop TERM INT HUP
+/usr/bin/setpriv --pdeathsig KILL /usr/bin/setsid -- "${isolated[@]}" <&0 &
+session=$!
+if [[ -n $stopped ]]; then stop; fi
+# A signal ends a wait early. Another wait still gets the exit status.
+while :; do
+    code=0 stopped=""
+    wait "$session" || code=$?
+    [[ -n $stopped ]] || break
+done
+exit "$code"
