@@ -29,10 +29,12 @@ from src.mail.contract import app_caller
 from src.mail_workers import WORKER_THREADS_RANGE as MAIL_WORKER_THREADS_RANGE
 from src.worker_supervisor import SETTING_RANGES as WORKER_SETTING_RANGES
 from src.constants import DEEP_RESEARCH_DIR, PASSWORD_MIN_LENGTH, SKILLS_DIR
+from src.agent_runtime.authority import require_user_approval_request
 from src.auth_helpers import _auth_disabled, is_delegated_credential
 from src.rate_limiter import RateLimiter, extract_client_ip
 from src.settings_scrub import project_user_settings, scrub_settings
-from src import account_files, tool_capabilities
+from src import account_files, local_operator, tool_capabilities
+from src.owner_identity import login_is_off
 from src.settings import (
     load_settings as _load_settings,
     save_settings as _save_settings,
@@ -62,6 +64,10 @@ class LoginRequest(BaseModel):
     password: str
     remember: bool = True
     totp_code: Optional[str] = None
+
+
+class LocalSignInRequest(BaseModel):
+    code: str
 
 
 class SetupRequest(BaseModel):
@@ -636,12 +642,35 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
         response.set_cookie(**cookie_kwargs)
         return {"ok": True, "username": username}
 
+    @router.post("/local")
+    async def local_sign_in(body: LocalSignInRequest, request: Request, response: Response):
+        """Sign a browser in while login is off. The link's code is the proof."""
+        if not login_is_off():
+            raise HTTPException(404, "Login is on")
+        if not local_operator.redeem(body.code):
+            # A signed-in browser may open an old link again, for example from
+            # its history. Its session goes on and is not extended.
+            if local_operator.is_proven(request.cookies):
+                return {"ok": True}
+            raise HTTPException(401, "Not a current sign-in link")
+        response.set_cookie(
+            key=local_operator.COOKIE,
+            value=local_operator.cookie_value(),
+            max_age=local_operator.COOKIE_MAX_AGE_SECONDS,
+            httponly=True,
+            samesite="lax",
+            secure=_secure_cookie(request),
+            path="/",
+        )
+        return {"ok": True}
+
     @router.post("/logout")
     async def logout(request: Request, response: Response):
         token = request.cookies.get(SESSION_COOKIE)
         if token:
             auth_manager.revoke_token(token)
         response.delete_cookie(SESSION_COOKIE, path="/")
+        response.delete_cookie(local_operator.COOKIE, path="/")
         return {"ok": True}
 
     @router.get("/status")
@@ -1442,7 +1471,8 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
 
     @router.post("/settings")
     async def set_settings(request: Request):
-        """Admin only: update app settings."""
+        """Admin only: update app settings. Some turn approvals off, so a person asks."""
+        require_user_approval_request(request)
         _require_admin_user(request)
         body = await request.json()
         current = _load_settings()

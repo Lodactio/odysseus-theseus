@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { tolerateNoAuthNotificationLogs } from './realAppHelpers.mjs';
+import { enterAppWithoutLogin } from './realAppHelpers.mjs';
 import { chromium } from 'playwright';
 
 // No default: a missing origin must never fall back to a service already running on this machine.
@@ -25,7 +25,7 @@ try {
   ]) {
     const { name: profileName, ...contextOptions } = profile;
     const context = await browser.newContext(contextOptions);
-    await tolerateNoAuthNotificationLogs(context);
+    await enterAppWithoutLogin(context);
     const page = await context.newPage();
     const pageErrors = [];
     page.on('pageerror', error => pageErrors.push(String(error?.message || error)));

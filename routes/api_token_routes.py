@@ -6,7 +6,8 @@ from fastapi import APIRouter, HTTPException, Request, Form
 
 from core.database import get_db_session, ApiToken
 from core.middleware import require_admin
-from src.api_tokens import mint_api_token, normalize_token_owner
+from src.agent_runtime.authority import require_user_approval_request
+from src.api_tokens import LoginNeededForTokens, mint_api_token, normalize_token_owner
 from src.auth_helpers import get_current_user, require_user
 
 MAX_NAME_LEN = 100
@@ -136,6 +137,7 @@ def setup_api_token_routes() -> APIRouter:
         scopes: str = Form(None),
         profile: str = Form(None),
     ):
+        require_user_approval_request(request)
         require_admin(request)
         name = name.strip()[:MAX_NAME_LEN]
         if not name:
@@ -144,7 +146,10 @@ def setup_api_token_routes() -> APIRouter:
         scope_list = _normalize_scopes(scopes, profile)
         scopes_value = ",".join(scope_list)
 
-        minted = mint_api_token()
+        try:
+            minted = mint_api_token()
+        except LoginNeededForTokens as exc:
+            raise HTTPException(409, str(exc)) from None
 
         with get_db_session() as db:
             db.add(ApiToken(
@@ -169,6 +174,7 @@ def setup_api_token_routes() -> APIRouter:
 
     @router.patch("/tokens/{token_id}")
     async def update_token(request: Request, token_id: str):
+        require_user_approval_request(request)
         require_admin(request)
         current_user = get_current_user(request)
         try:
@@ -268,6 +274,7 @@ def setup_api_token_routes() -> APIRouter:
         profile: str = Form(None),
     ):
         """Create an API token for the current user. Cookie session only."""
+        require_user_approval_request(request)
         user = normalize_token_owner(_require_self_token_user(request))
         name = name.strip()[:MAX_NAME_LEN]
         if not name:

@@ -9,7 +9,7 @@ _SENSITIVE_BASENAMES: set[str] = {
     ".bashrc", ".bash_profile", ".bash_logout",
     ".zshrc", ".zprofile", ".zshenv",
     ".profile", ".tcshrc", ".cshrc", ".env", ".netrc",
-    ".app_key", ".initial_admin_password", "mcp_oauth",
+    ".app_key", "local_access_key", ".initial_admin_password", "mcp_oauth",
     # Cloud, cluster and package-manager credentials. A directory name here
     # denies the whole subtree wherever it appears in the path.
     ".aws", ".azure", ".kube",
