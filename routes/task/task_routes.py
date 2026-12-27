@@ -64,11 +64,37 @@ _DRAFT_TIMEOUT_SECONDS = 45
 
 
 def _seal_request_task_authority(request, prompt, task_type, action, owner):
+    from core.settings_authority import DEFAULT_MODEL_CHANGE_OPERATOR
     from src.agent_runtime.authority import MISSING_AUTHORITY, is_internal_tool_request, seal_task_authority
     # A tool HTTP call starts another ASGI context. Its model-produced body is
     # not a fresh user request, even though the internal token authenticates it.
-    parent = None if is_internal_tool_request(request) else MISSING_AUTHORITY
-    return seal_task_authority(prompt, task_type, action, owner=owner, parent_authority=parent)
+    internal = is_internal_tool_request(request)
+    parent = None if internal else MISSING_AUTHORITY
+    default_model_change = (
+        DEFAULT_MODEL_CHANGE_OPERATOR
+        if (not internal and task_type == "action" and action == "cookbook_serve")
+        else None
+    )
+    return seal_task_authority(
+        prompt,
+        task_type,
+        action,
+        owner=owner,
+        parent_authority=parent,
+        default_model_change=default_model_change,
+    )
+
+
+def _require_person_for_default_changing_cookbook_serve(
+    request, task_type: str | None, action: str | None, prompt: Any
+) -> None:
+    """Block internal tool HTTP requests from creating or editing default-changing cookbook_serve tasks."""
+    if task_type != "action" or action != "cookbook_serve":
+        return
+    from core.settings_authority import parse_cookbook_serve_set_default
+
+    if parse_cookbook_serve_set_default(prompt):
+        person_only(request)
 
 
 def _maybe_cascade_calendar_event(task) -> None:
@@ -646,6 +672,7 @@ def setup_task_routes(task_scheduler) -> APIRouter:
         # uses subprocess.run(shell=True) and ssh_command / run_script run
         # arbitrary commands.
         _require_admin_for_task_action(user, req.task_type, req.action)
+        _require_person_for_default_changing_cookbook_serve(request, req.task_type, req.action, req.prompt)
         precheck_command, precheck_authority = _precheck_fields(request, user, req.precheck_command)
         if req.model:
             from src.model_policy import require_model_allowed_for_owner
@@ -886,6 +913,7 @@ def setup_task_routes(task_scheduler) -> APIRouter:
             raise HTTPException(400, str(exc)) from exc
 
         prompt_json = spec.prompt_json()
+        _require_person_for_default_changing_cookbook_serve(request, "action", "cookbook_serve", prompt_json)
         task_id = str(uuid.uuid4())
         authority = await read_request(
             _seal_request_task_authority,
@@ -1183,7 +1211,11 @@ def setup_task_routes(task_scheduler) -> APIRouter:
 
             next_task_type = req.task_type if req.task_type is not None else task.task_type
             next_action = req.action if req.action is not None else task.action
+            next_prompt = req.prompt if req.prompt is not None else task.prompt
             _require_admin_for_task_action(user, next_task_type, next_action)
+            _require_person_for_default_changing_cookbook_serve(
+                request, next_task_type, next_action, next_prompt
+            )
 
             if req.name is not None:
                 task.name = req.name

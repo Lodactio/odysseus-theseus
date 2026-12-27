@@ -831,6 +831,11 @@ def changes_a_way_out(tool_name: Any, content: Any = None) -> str | None:
         return "This adds a model server that chats can be sent to, so it needs your approval."
     if tool_name == "manage_settings" and action in _PRIVATE_ACTION_WRITES["manage_settings"]:
         return "This changes your saved settings, so it needs your approval."
+    if tool_name == "manage_tasks":
+        from core.settings_authority import cookbook_serve_task_changes_default
+
+        if cookbook_serve_task_changes_default(content):
+            return "This schedules a model launch that changes your default models, so it needs your approval."
     return None
 
 

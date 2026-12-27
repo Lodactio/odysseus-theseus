@@ -806,8 +806,17 @@ def _with_bash_launch(authority):
         *(scope for scope in scopes if (scope.backend, scope.root) not in existing)))
 
 
-def seal_task_authority(prompt, task_type, action, *, owner=None, parent_authority=MISSING_AUTHORITY):
+def seal_task_authority(
+    prompt, task_type, action, *, owner=None, parent_authority=MISSING_AUTHORITY,
+    default_model_change=None,
+):
     """Only direct ingress grants; a model-created task is capped by its parent."""
+    from core.settings_authority import (
+        ALLOWED_DEFAULT_MODEL_CHANGE_SOURCES,
+        DEFAULT_MODEL_CHANGE_AUTHORITY_KEY,
+        DEFAULT_MODEL_CHANGE_OPERATOR,
+    )
+
     operation = task_operation(task_type, action, prompt)
     authority = create_request_authority(str(prompt or ""), owner=owner)
     if operation is not None:
@@ -841,7 +850,18 @@ def seal_task_authority(prompt, task_type, action, *, owner=None, parent_authori
                                             job_resources=parent.job_resources,
                                             browser_sessions=parent.browser_sessions,
                                             browser_pages=parent.browser_pages))
-    return _json({"task_input": [prompt, task_type, action], "authority": authority.to_dict()})
+    envelope = {"task_input": [prompt, task_type, action], "authority": authority.to_dict()}
+    if (
+        task_type == "action"
+        and action == "cookbook_serve"
+        and default_model_change in ALLOWED_DEFAULT_MODEL_CHANGE_SOURCES
+        and not (
+            default_model_change == DEFAULT_MODEL_CHANGE_OPERATOR
+            and (parent is not None or authority.inherited)
+        )
+    ):
+        envelope[DEFAULT_MODEL_CHANGE_AUTHORITY_KEY] = default_model_change
+    return _json(envelope)
 
 
 def restore_task_authority(snapshot, prompt, task_type, action, *, owner=None, session_id=None):

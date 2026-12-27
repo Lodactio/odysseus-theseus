@@ -3247,7 +3247,11 @@ async def action_cookbook_serve(
         end_after_min = int(cfg.get("end_after_min") or 0)
     except Exception:
         end_after_min = 0
-    set_default = bool(cfg.get("set_default", True))
+    from core.settings_authority import (
+        cookbook_default_change_allowed,
+        parse_cookbook_serve_set_default,
+    )
+    set_default = parse_cookbook_serve_set_default(command)
 
     state_path = Path(COOKBOOK_STATE_FILE)
     try:
@@ -3342,7 +3346,14 @@ async def action_cookbook_serve(
     # chat/tools while their time window is open. Persist both endpoint and
     # model so task/utility/default resolution does not keep routing to a stale
     # API fallback. Allow explicit opt-out with {"set_default": false}.
-    if endpoint_id and set_default:
+    default_skipped = False
+    if endpoint_id and set_default and not cookbook_default_change_allowed():
+        logger.info(
+            "cookbook_serve: skipping default model update for task %r (no verified default-change authority)",
+            task_name,
+        )
+        default_skipped = True
+    elif endpoint_id and set_default:
         try:
             selected_model = repo_id
             try:
@@ -3444,12 +3455,17 @@ async def action_cookbook_serve(
     # have a reliable handle on. The Tasks UI already shows the RUN
     # timestamp in the user's local time right above this message, so
     # "stops 8 min after that" gives the user everything they need.
+    note = (
+        " (default model unchanged: no verified default-change authority)"
+        if default_skipped
+        else ""
+    )
     if end_after_min:
         return (
-            f"Launched {repo_id} (session {sid}); stops {end_after_min} min after this ran",
+            f"Launched {repo_id} (session {sid}); stops {end_after_min} min after this ran{note}",
             True,
         )
-    return f"Launched {repo_id} (session {sid})", True
+    return f"Launched {repo_id} (session {sid}){note}", True
 
 
 BUILTIN_ACTIONS = {
