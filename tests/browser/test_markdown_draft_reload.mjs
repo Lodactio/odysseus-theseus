@@ -4,7 +4,7 @@
 // diagnostics). Reload recovery has to be proven in an engine that survives a reload.
 import assert from 'node:assert/strict';
 import { firefox, webkit } from 'playwright';
-import { openApp, origin, tolerateNoAuthNotificationLogs } from './realAppHelpers.mjs';
+import { openApp, origin, enterAppWithoutLogin } from './realAppHelpers.mjs';
 
 const secret = `RELOAD-DRAFT-${Date.now()}`;
 let failures = 0;
@@ -12,7 +12,7 @@ for (const [name, engine] of [['firefox', firefox], ['webkit', webkit]]) {
   const browser = await engine.launch();
   try {
     const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
-    await tolerateNoAuthNotificationLogs(context);
+    await enterAppWithoutLogin(context);
     const page = await context.newPage();
     page.setDefaultTimeout(30000);
     page.on('dialog', (dialog) => dialog.accept().catch(() => {}));

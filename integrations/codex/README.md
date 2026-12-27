@@ -10,6 +10,9 @@ This directory contains the Codex plugin/skill bundle for Odysseus.
 4. Toggle the tools Codex is allowed to use.
 5. Configure the terminal Codex session:
 
+Tokens need login on (`AUTH_ENABLED=true`): without an account their permissions
+would not be checked.
+
 ```bash
 export ODYSSEUS_URL=http://your-odysseus-host:7011
 # Native uvicorn examples often use port 7000; Docker Compose publishes host port 7011.
