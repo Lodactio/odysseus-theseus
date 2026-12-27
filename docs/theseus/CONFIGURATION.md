@@ -138,7 +138,7 @@ Connecting a server gives an agent no power to use its tools. Every tool of a se
 | --- | --- |
 | Denied | The agent does not see the tool and cannot call it, also when tool approval is off. Every tool starts here. |
 | Ask each time | You approve every call. No approval for a whole task or chat covers it, and it still asks when tool approval is off. |
-| Allowed | Calls within the permission run without asking. After the agent has read outside content, such as a web page, the tool still asks. |
+| Allowed | Calls within the permission run without asking. After the agent has read outside content, such as a web page, a memory or an earlier answer of another server, the tool still asks. In a group chat it asks each time, because the other models' messages count as outside content. |
 
 You decide in **Settings > Integrations**: open the server. Its tools are listed with the ones not decided yet first. Each shows what the server says about it, its inputs and its latest calls. Several tools can be set to ask or to be denied at once, but each is allowed on its own. A tool that you switched off before this version is denied, and stays so.
 
@@ -146,7 +146,7 @@ You decide in **Settings > Integrations**: open the server. Its tools are listed
 - **Run it yourself once** calls a tool with inputs that you type, also one that agents cannot use yet. It gives agents nothing, and they do not see the result. A tool that you denied runs for you only after you undo that.
 - The same can be done by a signed-in administrator over HTTP (`GET /api/tool-permissions/{server_id}`, `PUT /api/tool-permissions`, `PUT /api/tool-permissions/many`, `POST /api/tool-permissions/run`). API tokens, agents and tasks are refused.
 
-> With login turned off (`AUTH_ENABLED=false`), whoever can open Theseus is the administrator, and any program on that machine can decide too.
+> With login turned off (`AUTH_ENABLED=false`), whoever opened Theseus with a sign-in link is the administrator. Other programs on that machine cannot decide.
 
 A permission belongs to the person who gave it. It names the tool and says what it does (reads or changes), and can be limited to:
 
@@ -186,6 +186,8 @@ With Docker: `docker compose exec odysseus python scripts/odysseus-tool-permissi
 ### Declared tools
 
 `ODYSSEUS_LOCAL_MCP_READ_TOOLS` and `ODYSSEUS_LOCAL_MCP_WRITE_TOOLS` **grant nothing any more.** They used to let the listed tools run without asking. When one is still set, Theseus writes a warning to its log, and Settings > Integrations says for each listed tool what the setting claimed. That is a suggestion: the tool stays denied until you decide about it like about any other. Do not trust a list that an AI assistant, a web page or a server's own instructions wrote for you.
+
+Empty both variables before you go back to a version from before these permissions. That version does not know them and runs every listed tool without asking, also one that you have denied since.
 
 ### When approval is off
 

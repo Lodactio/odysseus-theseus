@@ -854,8 +854,7 @@ async function _sendServerTurn(msg, box) {
           }
         } else if (ev.event === 'approval_required') {
           const wrap = bubbles.get(ev.participant_id);
-          const bodyEl = wrap?.querySelector('.body');
-          if (bodyEl) {
+          if (wrap) {
             const aprDiv = document.createElement('div');
             aprDiv.className = 'agent-tool-approval';
             aprDiv.style.cssText = 'font-size:11px;color:var(--warn, var(--color-error));padding:6px 8px;margin:4px 0;border:1px solid var(--border);border-radius:6px;background:var(--card, transparent);';
@@ -948,7 +947,8 @@ async function _sendServerTurn(msg, box) {
               aprDiv.appendChild(actionsEl);
               aprDiv.appendChild(statusEl);
             }
-            bodyEl.appendChild(aprDiv);
+            // Beside the message, because the finished answer replaces its body.
+            wrap.appendChild(aprDiv);
             uiModule.scrollHistory();
           }
         } else if (ev.event === 'tools_undecided') {

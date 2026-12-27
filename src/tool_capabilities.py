@@ -1048,6 +1048,12 @@ _SERVER_OWNED_CONTROL_PLANE_SOURCES = frozenset(
     }
 )
 
+# Prompt context every agent run may carry that is server-owned descriptors
+# (the owner's skills and their index, runtime and integration descriptors),
+# not content read from outside. The open editor document, the open email,
+# uploads, memories and earlier tool output are content.
+_RUN_DESCRIPTOR_SOURCES = _SERVER_OWNED_CONTROL_PLANE_SOURCES | {"available skills index"}
+
 _PROHIBITED_CONTINUATION_EFFECTS = frozenset(
     {
         ToolEffect.NETWORK_EGRESS,
@@ -1147,7 +1153,7 @@ def _is_authorized_local_mcp_continuation(
 
     has_local_tool = False
     for source in sources:
-        if source in _SERVER_OWNED_CONTROL_PLANE_SOURCES:
+        if source in _RUN_DESCRIPTOR_SOURCES:
             continue
         if not str(source).startswith(f"mcp__{server_id}__"):
             return False
@@ -1173,12 +1179,8 @@ def _is_authorized_local_mcp_continuation(
     return has_local_tool
 
 
-# Prompt context every agent run may carry that is server-owned descriptors
-# (the owner's skills and their index, runtime and integration descriptors),
-# not content read from outside. It does not count as untrusted content for a
-# chat started from a private note. The open editor document, the open email,
-# uploads, memories and earlier tool output do.
-_NOTE_SCOPE_CONTROL_PLANE_SOURCES = _SERVER_OWNED_CONTROL_PLANE_SOURCES | {"available skills index"}
+# Metadata key on a tool-result message: the tools whose results it holds.
+RESULT_TOOLS_KEY = "result_tools"
 
 
 # Metadata key on a tool-result message holding only the answers to the run's
@@ -1217,6 +1219,15 @@ def _is_own_note_result_message(message: dict, note_id: str | None) -> bool:
     )
 
 
+def _is_run_descriptor(message: Any) -> bool:
+    metadata = message.get("metadata") if isinstance(message, dict) else None
+    return (
+        isinstance(metadata, dict)
+        and metadata.get("tool_gate_untrusted") is True
+        and str(metadata.get("source") or "").strip().casefold() in _RUN_DESCRIPTOR_SOURCES
+    )
+
+
 def messages_contain_untrusted_beyond_note(messages: Iterable[dict]) -> bool:
     """Whether the run's messages hold untrusted context other than server-owned descriptors.
 
@@ -1232,15 +1243,7 @@ def messages_contain_untrusted_beyond_note(messages: Iterable[dict]) -> bool:
         for message in messages or ()
         if not (
             isinstance(message, dict)
-            and isinstance(message.get("metadata"), dict)
-            and (
-                (
-                    message["metadata"].get("tool_gate_untrusted") is True
-                    and str(message["metadata"].get("source") or "").strip().casefold()
-                    in _NOTE_SCOPE_CONTROL_PLANE_SOURCES
-                )
-                or _is_own_note_result_message(message, note_id)
-            )
+            and (_is_run_descriptor(message) or _is_own_note_result_message(message, note_id))
         )
     )
 
@@ -1329,6 +1332,8 @@ class ToolRunSecurityContext:
     # tools are refused outright and no approval can lift that.
     delegated_credential: bool = False
     explicit_untrusted_seen: bool = False
+    # The prompt holds outside content that is neither a descriptor every run
+    # carries nor the result of a tool in ``external_sources``.
     prompt_external_untrusted_seen: bool = False
     # Untrusted content other than the note a chat was started from and the
     # server-owned descriptors every run carries: what makes a change to a
@@ -1343,13 +1348,14 @@ class ToolRunSecurityContext:
     user: str | None = None
 
     def __post_init__(self) -> None:
+        only_descriptors = self.untrusted_beyond_note is False
         if self.untrusted_beyond_note is None:
             self.untrusted_beyond_note = bool(self.external_untrusted_context_seen)
-        if self.external_untrusted_context_seen and (
+        if self.external_untrusted_context_seen and not only_descriptors and (
             not self.external_sources
             or any(
                 _external_tool_capabilities(s) is None
-                and s not in _SERVER_OWNED_CONTROL_PLANE_SOURCES
+                and s not in _RUN_DESCRIPTOR_SOURCES
                 for s in self.external_sources
             )
         ):
@@ -1380,16 +1386,30 @@ class ToolRunSecurityContext:
                 continue
             if metadata.get("tool_gate_untrusted") is not True:
                 continue
+            self.external_untrusted_context_seen = True
+            if self._is_own_result(message):
+                continue  # observe_tool_result counted it
             source = str(metadata.get("source") or "").strip().casefold()
             if source and source not in self.external_sources:
                 self.external_sources.append(source)
-            self.external_untrusted_context_seen = True
-            self.prompt_external_untrusted_seen = True
+            if source not in _RUN_DESCRIPTOR_SOURCES:
+                self.prompt_external_untrusted_seen = True
         if messages_contain_external_untrusted_context(message_list):
             self.external_untrusted_context_seen = True
+        if messages_contain_external_untrusted_context(
+            message for message in message_list
+            if not _is_run_descriptor(message) and not self._is_own_result(message)
+        ):
             self.prompt_external_untrusted_seen = True
         if messages_contain_untrusted_beyond_note(message_list):
             self.untrusted_beyond_note = True
+
+    def _is_own_result(self, message: Any) -> bool:
+        """A result message of tools that this run called and that are already
+        in ``external_sources``."""
+        metadata = message.get("metadata") if isinstance(message, dict) else None
+        tools = metadata.get(RESULT_TOOLS_KEY) if isinstance(metadata, dict) else None
+        return isinstance(tools, list) and bool(tools) and all(tool in self.external_sources for tool in tools)
 
     def decision_for(self, tool_name: Any, content: Any = None) -> ToolGateDecision:
         # Checked before the bypasses below, because neither may lift it, and
@@ -1436,6 +1456,17 @@ class ToolRunSecurityContext:
         if reason:
             return ToolGateDecision(False, reason)
         if not self.external_untrusted_context_seen:
+            return ToolGateDecision(True)
+
+        # A permission says that the tool runs without asking until the run has
+        # read something from outside. The descriptors that Theseus adds to
+        # every run are not that. Without this every new chat would ask.
+        if (
+            external is not None
+            and not self.prompt_external_untrusted_seen
+            and not self.explicit_untrusted_seen
+            and set(self.external_sources) <= _RUN_DESCRIPTOR_SOURCES
+        ):
             return ToolGateDecision(True)
 
         # Scoped continuation exception for tools of a local external server:
