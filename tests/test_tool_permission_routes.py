@@ -499,11 +499,13 @@ def test_a_suggestion_does_not_hide_what_matters_more(client, world, monkeypatch
 
 
 def test_an_agent_does_not_read_what_a_server_says_about_an_undecided_tool(world, monkeypatch):  # noqa: F811
-    from routes.mcp.mcp_routes import setup_mcp_routes
+    from routes.mcp import mcp_routes
 
     monkeypatch.setenv("AUTH_ENABLED", "false")
+    # The module keeps one router, which collects the routes of every setup.
+    monkeypatch.setattr(mcp_routes, "router", APIRouter(prefix="/api/mcp"))
     app = FastAPI()
-    app.include_router(setup_mcp_routes(world.manager))
+    app.include_router(mcp_routes.setup_mcp_routes(world.manager))
     client = TestClient(app)
     agent = {INTERNAL_TOOL_HEADER: INTERNAL_TOOL_TOKEN}
     for path in ("/api/mcp/tools", "/api/mcp/servers/ext/tools"):
