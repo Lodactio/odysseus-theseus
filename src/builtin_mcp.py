@@ -7,7 +7,6 @@ which runs inside this process.
 """
 
 import asyncio
-import importlib
 import json
 import logging
 import os
@@ -83,11 +82,18 @@ _BUILTIN_SERVERS = {
     "rag":        ("mcp_servers/rag_server.py",        "Built-in: RAG"),
 }
 
-# Servers connected in memory instead of started as a process: id -> (module
-# holding the MCP ``server``, display name). Email shares the web app's
+def _email_server():
+    # An import statement, so that PyInstaller packs the module and everything
+    # it imports (tests/test_packaged_imports.py).
+    from mcp_servers.email_server import server
+    return server
+
+
+# Servers connected in memory instead of started as a process: id -> (function
+# returning the MCP ``server``, display name). Email shares the web app's
 # mailbox state, credentials and mail threads.
 _IN_PROCESS_SERVERS = {
-    "email": ("mcp_servers.email_server", "Built-in: Email"),
+    "email": (_email_server, "Built-in: Email"),
 }
 
 # NPX-based built-in servers (run via npx, not Python)
@@ -223,12 +229,12 @@ def builtin_connect_arguments(server_id: str) -> dict | None:
     """``McpManager.connect_server`` arguments for a built-in Python server,
     or None when it is unknown or its script is missing."""
     if server_id in _IN_PROCESS_SERVERS:
-        module, name = _IN_PROCESS_SERVERS[server_id]
+        load, name = _IN_PROCESS_SERVERS[server_id]
         return dict(
             server_id=server_id,
             name=name,
             transport="in_process",
-            in_process_server=importlib.import_module(module).server,
+            in_process_server=load(),
         )
     if server_id not in _BUILTIN_SERVERS:
         return None
