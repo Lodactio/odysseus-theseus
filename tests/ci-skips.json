@@ -1,0 +1,132 @@
+{
+  "linux": {
+    "Covers a platform limitation that the runner does not have": [
+      "tests.test_containment_process_tree::test_an_unenforceable_required_limit_refuses_instead_of_crashing_the_spawn",
+      "tests.test_inspect_media_tool::test_inspect_media_reports_a_missing_encoder_instead_of_crashing",
+      "tests.test_path_confinement_boundary::test_root_reached_through_a_symlink_still_contains_its_own_files"
+    ],
+    "Needs a locally built Docker image": [
+      "tests.test_docker_devops_hardening::test_docker_entrypoint_cache_parent_with_nested_volume",
+      "tests.test_docker_devops_hardening::test_docker_entrypoint_enforces_non_root_ids_existing_gid_and_symlink_safety",
+      "tests.test_s1_docker_mount_compat::test_real_entrypoint_dedicated_cache_and_config_mounts"
+    ],
+    "Needs the upstream source archives, which are not downloaded in CI": [
+      "tests.test_realesrgan_wheel_security::test_real_archive_patched_files_match_verified_sha256_hashes",
+      "tests.test_realesrgan_wheel_security::test_real_basicsr_options_hardening_end_to_end",
+      "tests.test_realesrgan_wheel_security::test_real_basicsr_options_safe_yaml_preserves_ordered_mappings",
+      "tests.test_realesrgan_wheel_security::test_real_basicsr_options_valid_nested_force_yml_overrides",
+      "tests.test_realesrgan_wheel_security::test_real_basicsr_slurm_hardening_end_to_end",
+      "tests.test_realesrgan_wheel_security::test_upstream_source_archives_match_pinned_sha256"
+    ],
+    "Opt-in: needs the live Ajax model endpoint": [
+      "tests.test_ajax_email_live::test_live_ajax_email_evidence_requirement[How much do I owe on the invoice in my latest email?-True]",
+      "tests.test_ajax_email_live::test_live_ajax_email_evidence_requirement[What is the subject of the last email from Morgan?-False]",
+      "tests.test_ajax_email_live::test_live_ajax_email_evidence_requirement[What time did Morgan send the latest email about the design review?-False]",
+      "tests.test_ajax_email_live::test_live_ajax_email_evidence_requirement[When does the design review start? Check my mail.-True]",
+      "tests.test_ajax_email_live::test_live_ajax_email_evidence_requirement[Who sent the latest invoice email in my inbox?-False]",
+      "tests.test_ajax_email_live::test_live_ajax_email_followup_keeps_original_question[Morgan sent the email at 09:00 UTC.-Not when it was sent. When does it start? Check my email.]",
+      "tests.test_ajax_email_live::test_live_ajax_email_followup_keeps_original_question[Please check your email manually.-Search my email again.]",
+      "tests.test_ajax_email_live::test_live_ajax_email_harness[cancel]",
+      "tests.test_ajax_email_live::test_live_ajax_email_harness[editor]",
+      "tests.test_ajax_email_live::test_live_ajax_email_harness[followup]",
+      "tests.test_ajax_email_live::test_live_ajax_email_harness[lookup]",
+      "tests.test_ajax_email_live::test_live_ajax_email_harness[missing]",
+      "tests.test_ajax_email_live::test_live_ajax_email_harness[revision]",
+      "tests.test_ajax_email_live::test_live_ajax_email_harness[send]",
+      "tests.test_ajax_email_live::test_live_ajax_email_harness[supplied]",
+      "tests.test_ajax_email_live::test_live_ajax_latest_email_is_not_web_discovery[archive-Any update on the design review in my inbox? Read the newest message.]",
+      "tests.test_ajax_email_live::test_live_ajax_latest_email_is_not_web_discovery[archive-Look in my email. When is the design review?]",
+      "tests.test_ajax_email_live::test_live_ajax_latest_email_is_not_web_discovery[archive-What time did Morgan say the review starts? Check my mail.]",
+      "tests.test_ajax_email_live::test_live_ajax_latest_email_is_not_web_discovery[archive-What time did Morgan send the latest email about the design review?]",
+      "tests.test_ajax_email_live::test_live_ajax_latest_email_is_not_web_discovery[archive-prompt0]",
+      "tests.test_ajax_email_live::test_live_ajax_latest_email_is_not_web_discovery[archive-prompt1]",
+      "tests.test_ajax_email_live::test_live_ajax_latest_email_is_not_web_discovery[inbox-Any update on the design review in my inbox? Read the newest message.]",
+      "tests.test_ajax_email_live::test_live_ajax_latest_email_is_not_web_discovery[inbox-Look in my email. When is the design review?]",
+      "tests.test_ajax_email_live::test_live_ajax_latest_email_is_not_web_discovery[inbox-What time did Morgan say the review starts? Check my mail.]",
+      "tests.test_ajax_email_live::test_live_ajax_latest_email_is_not_web_discovery[inbox-What time did Morgan send the latest email about the design review?]",
+      "tests.test_ajax_email_live::test_live_ajax_latest_email_is_not_web_discovery[inbox-prompt0]",
+      "tests.test_ajax_email_live::test_live_ajax_latest_email_is_not_web_discovery[inbox-prompt1]",
+      "tests.test_ajax_email_live::test_live_named_recipient_is_resolved_before_draft",
+      "tests.test_email_attachment_text::test_live_ajax_reads_attachment",
+      "tests.test_result_reference_followup::test_live_ajax_links_observed_sources_without_local_files"
+    ],
+    "Opt-in: needs the pinned agent-browser release image": [
+      "tests.test_browser_producer_live_contract::test_live_af_target_switch_is_exact_but_never_grants_page_execution",
+      "tests.test_browser_producer_live_contract::test_live_document_navigation_reload_hash_and_identical_tabs",
+      "tests.test_browser_producer_live_contract::test_live_exact_schema_target_loader_and_observation_stability",
+      "tests.test_browser_producer_live_contract::test_live_local_launch_rearm_drops_flags_and_retargets_destroyed_page"
+    ],
+    "Optional package from requirements-optional.txt is not installed": [
+      "tests.test_docx_import_mammoth",
+      "tests.test_email_attachment_text::test_real_pdf_text",
+      "tests.test_email_attachment_text::test_xlsx",
+      "tests.test_markitdown_runtime::test_convert_extracts_real_docx",
+      "tests.test_pdf_form_checkbox_state::test_choice_group_keeps_selection_on_a_later_widget",
+      "tests.test_pdf_form_checkbox_state::test_unchecked_checkbox_stays_unchecked_through_import_and_export"
+    ],
+    "Release smoke suite: needs an application started by scripts/odysseus-smoke": [
+      "tests.smoke.test_calendar_smoke::test_an_event_round_trips",
+      "tests.smoke.test_chat_smoke::test_buffered_turn_returns_the_provider_reply",
+      "tests.smoke.test_chat_smoke::test_streamed_turn_emits_the_reply_and_saves_the_message",
+      "tests.smoke.test_chat_smoke::test_the_turn_is_in_the_session_history",
+      "tests.smoke.test_compare_smoke::test_a_blind_comparison_streams_and_reveals",
+      "tests.smoke.test_cookbook_smoke::test_cookbook_state_persists",
+      "tests.smoke.test_cookbook_smoke::test_fresh_install_explains_how_to_populate_the_catalog",
+      "tests.smoke.test_cookbook_smoke::test_hardware_is_detected",
+      "tests.smoke.test_documents_rag_smoke::test_an_uploaded_file_is_indexed_and_listed",
+      "tests.smoke.test_documents_smoke::test_a_document_round_trips_with_its_versions",
+      "tests.smoke.test_email_smoke::test_the_inbox_lists_opens_and_marks_a_message",
+      "tests.smoke.test_memory_smoke::test_a_memory_round_trips",
+      "tests.smoke.test_notes_smoke::test_a_note_round_trips",
+      "tests.smoke.test_settings_smoke::test_a_preference_survives_a_new_login",
+      "tests.smoke.test_tasks_smoke::test_a_scheduled_task_round_trips",
+      "tests.smoke.test_uploads_smoke::test_an_upload_reads_back_unchanged"
+    ],
+    "The runner has no ripgrep, so only the fallback search is tested": [
+      "tests.test_agent_state_dir_confinement::test_empty_partition_still_reports_invalid_rg_regex",
+      "tests.test_agent_state_dir_confinement::test_grep_reports_invalid_regex_as_error[True]",
+      "tests.test_agent_state_dir_confinement::test_state_spanning_grep_bounds_dangerous_regex",
+      "tests.test_agent_state_dir_confinement::test_state_spanning_grep_hides_sibling_symlink[True]",
+      "tests.test_agent_state_dir_confinement::test_state_spanning_grep_keeps_relative_glob_semantics",
+      "tests.test_agent_state_dir_confinement::test_state_spanning_grep_keeps_relative_glob_semantics_in_both_modes[True]",
+      "tests.test_code_nav_tools::test_grep_skips_case_variant_sensitive_files_rg",
+      "tests.test_grep_followup_integrity::test_invalid_regex_is_error_not_empty_search"
+    ],
+    "The runner has no rsvg-convert": [
+      "tests.test_inspect_media_tool::test_inspect_media_renders_svg_to_png"
+    ],
+    "Windows only": [
+      "tests.test_command_execution_boundaries::test_remote_windows_runner_is_literal_under_windows_powershell[powershell-5.1-llama-server --alias \"caf\\xe9\"-activation_fixture-argv4]",
+      "tests.test_command_execution_boundaries::test_remote_windows_runner_is_literal_under_windows_powershell[powershell-5.1-llama-server --alias \"x\\u0442; New-Item -ItemType File -Path {marker} | Out-Null; \\u0442\"-None-argv1]",
+      "tests.test_command_execution_boundaries::test_remote_windows_runner_is_literal_under_windows_powershell[powershell-5.1-llama-server --alias \"x\\u0451; New-Item -ItemType File -Path {marker} | Out-Null; \\u0451\"-None-argv0]",
+      "tests.test_command_execution_boundaries::test_remote_windows_runner_is_literal_under_windows_powershell[powershell-5.1-llama-server --port 8080-& \"C:/venv\\u0451 (New-Item -ItemType File -Path {marker}) \\u0451/Activate.ps1\"-argv3]",
+      "tests.test_command_execution_boundaries::test_remote_windows_runner_is_literal_under_windows_powershell[powershell-5.1-llama-server --port 8080-& \"C:/venv\\u2019 (New-Item -ItemType File -Path {marker}) \\u2019/Activate.ps1\"-argv2]",
+      "tests.test_cookbook_helpers::test_cached_model_scan_does_not_launch_ollama_cli_on_windows"
+    ],
+    "python-magic belongs to the Docker image and is not installed": [
+      "tests.test_upload_content_detection_magic::test_content_detection_overrides_misleading_extension"
+    ]
+  },
+  "macos": {
+    "A Linux kernel feature": [
+      "tests.test_worker_supervisor::test_a_full_disk_is_named",
+      "tests.test_worker_supervisor::test_a_kill_counts_as_memory_only_when_the_system_counted_one",
+      "tests.test_worker_supervisor::test_a_worker_outlives_the_thread_that_asked_for_it",
+      "tests.test_image_worker_live::test_large_pictures_at_once_do_not_go_through_the_memory_of_the_app"
+    ],
+    "macOS relies on the cleanup at the next start": [
+      "tests.test_worker_supervisor::test_a_stuck_worker_ends_with_the_app"
+    ]
+  },
+  "windows": {
+    "A Linux kernel feature": [
+      "tests.test_worker_supervisor::test_a_full_disk_is_named",
+      "tests.test_worker_supervisor::test_a_kill_counts_as_memory_only_when_the_system_counted_one",
+      "tests.test_worker_supervisor::test_a_worker_outlives_the_thread_that_asked_for_it"
+    ],
+    "Needs POSIX signals, groups or links": [
+      "tests.test_worker_supervisor::test_a_file_that_is_not_what_was_named_is_refused[link_outside]",
+      "tests.test_worker_supervisor::test_only_this_account_can_read_the_files"
+    ]
+  }
+}

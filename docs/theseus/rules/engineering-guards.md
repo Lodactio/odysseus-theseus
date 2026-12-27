@@ -14,6 +14,11 @@ paths:
 
 # Engineering guards
 
+What a good test looks like is in
+[the testing standard](../../../tests/TESTING_STANDARD.md), and what a test
+proves is in [evidence and acceptance](acceptance.md#tests-that-count-as-evidence).
+This page describes the parts that a script checks.
+
 `scripts/check_rules.py` runs two kinds of rule (standard library only):
 
 - **strict**: any finding fails the check.

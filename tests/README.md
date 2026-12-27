@@ -20,6 +20,20 @@ CI. Use a clean checkout and keep the virtualenv and browser cache outside
 `/tmp`. The runner uses non-interactive sudo to create disposable network and
 mount namespaces, then drops to the invoking user before starting the suite.
 It starts with a small environment allowlist and disables dotenv loading.
+
+Root can use it too, as in cloud agent containers. The tests then run as the
+account with user id 1000, or as the one that `ODYSSEUS_TEST_USER` names. That
+account sees the checkout as its own, but its changes stay in memory and are
+gone afterwards, like everything in `/tmp`. Read results from the output. The
+checkout may not be under `/tmp` or `/run`. The runner has no
+fallback: when it cannot set up any part, it stops with an error. Files in the
+checkout that do not belong to root look like files of `nobody`, and folders
+mounted into it are empty. In the background, start it with `</dev/null`, or it
+reads what you type. Do not run the
+suite without it instead. Report the check as not run.
+`tests/check_test_isolation.sh` checks the isolation on your machine, also with
+an attempt to type into the terminal of root.
+
 Tests can create loopback listeners and exercise bubblewrap inside the namespace.
 
 ```bash
@@ -150,6 +164,25 @@ generation expects a report and sidecar from each CI shard. To use reports
 from a different matrix size, pass `--expected-shards` to
 `scripts/generate_shard_durations.py`.
 
+## Skipped tests in CI
+
+`tests/ci-skips.json` lists every test that CI may skip, by platform and reason.
+`.github/scripts/check_test_skips.py` compares it with the report of each run. A
+skip that is not listed fails the job, and so does a listed test that ran. When
+your new test skips in CI, install what it needs if you can. Otherwise list it
+with the reason. The list does not describe other machines.
+
+## Tests that need PostgreSQL
+
+`scripts/with-test-postgres` starts a disposable server for one command, on a
+Unix socket in a private directory, and sets `ODYSSEUS_TEST_PG_URL`. It needs
+the PostgreSQL server programs and an ordinary user. CI runs every shard with it:
+
+```bash
+scripts/test-isolated scripts/with-test-postgres ./venv/bin/python -m pytest \
+  tests/test_notes_lifecycle_lock_order.py tests/test_finding_a_revocation_race.py
+```
+
 ## Local pytest workers
 
 Install the application environment and parallel test tooling with
@@ -191,9 +224,10 @@ remain immediately visible. No test retries or default worker count are added.
 
 `tests/run_order_report.py` runs pytest with the collected test items shuffled
 by a seeded RNG, to surface order-sensitive tests (hidden coupling through
-shared import state, module caches, databases, etc.). It is report-only: it is
-not wired into CI, adds no gate, and changes no normal pytest collection or
-ordering - the shuffle exists only inside this runner. The seed is always
+shared import state, module caches, databases, etc.). It is report-only: it
+adds no gate, and changes no normal pytest collection or ordering - the shuffle
+exists only inside this runner. `.github/workflows/test-order.yml` runs it on the
+whole suite every week, with a new seed, and puts failures in the job's summary. The seed is always
 printed, and pytest targets/options go after a literal `--`:
 
 ```bash
