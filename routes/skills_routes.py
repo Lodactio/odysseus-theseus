@@ -596,7 +596,7 @@ def setup_skills_routes(skills_manager: SkillsManager) -> APIRouter:
             raise HTTPException(404, "Skill source unavailable (legacy entry?)")
         return {"name": skill_name, "markdown": md}
 
-    @router.post("/{skill_id}/test")
+    @router.post("/{skill_id}/test", dependencies=[Depends(person_only)])
     async def test_skill(request: Request, skill_id: str):
         """Kick off a background skill test (agent run + LLM judge). Returns
         immediately; the run executes server-side so it survives the modal being
@@ -731,7 +731,7 @@ def setup_skills_routes(skills_manager: SkillsManager) -> APIRouter:
         name = (match or {}).get("name", skill_id)
         return _job_coordinator.test_status(user, name, deps=_audit_dependencies())
 
-    @router.post("/audit-all")
+    @router.post("/audit-all", dependencies=[Depends(person_only)])
     async def audit_all_skills(request: Request):
         """Kick off a background audit of skills: each is tested + judged; if it
         needs work the model self-edits and retries; if a teacher model is
@@ -786,7 +786,7 @@ def setup_skills_routes(skills_manager: SkillsManager) -> APIRouter:
         user = _owner(request)
         return _job_coordinator.audit_status(user, deps=_audit_dependencies())
 
-    @router.post("/audit-all/cancel")
+    @router.post("/audit-all/cancel", dependencies=[Depends(person_only)])
     async def audit_cancel(request: Request):
         user = _owner(request)
         return _job_coordinator.cancel_audit(user, deps=_audit_dependencies())
@@ -867,7 +867,7 @@ def setup_skills_routes(skills_manager: SkillsManager) -> APIRouter:
             _fire_skill_added(user)
         return {"ok": True}
 
-    @router.delete("/{skill_id}")
+    @router.delete("/{skill_id}", dependencies=[Depends(person_only)])
     async def delete_skill(request: Request, skill_id: str):
         user = _owner(request)
         skills = skills_manager.load(owner=user)

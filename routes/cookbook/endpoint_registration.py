@@ -20,6 +20,8 @@ def _auto_register_image_endpoint(
     req: ServeRequest,
     remote: str | None,
     serve_session_id: str | None = None,
+    *,
+    update_settings: bool = False,
 ) -> str | None:
     """Register a diffusion model as an image endpoint so it appears in the model selector."""
     import re
@@ -63,10 +65,11 @@ def _auto_register_image_endpoint(
                 existing.cached_models = json.dumps(pinned_models)
                 existing.pinned_models = json.dumps(pinned_models)
             db.commit()
-            settings = load_settings()
-            if settings.get("image_gen_enabled") is not True:
-                settings["image_gen_enabled"] = True
-                save_settings(settings)
+            if update_settings:
+                settings = load_settings()
+                if settings.get("image_gen_enabled") is not True:
+                    settings["image_gen_enabled"] = True
+                    save_settings(settings)
             logger.info(f"Updated existing image endpoint: {base_url}")
             return existing.id
 
@@ -86,11 +89,12 @@ def _auto_register_image_endpoint(
         )
         db.add(ep)
         db.commit()
-        settings = load_settings()
-        settings["image_gen_enabled"] = True
-        if not settings.get("image_model"):
-            settings["image_model"] = req.repo_id
-        save_settings(settings)
+        if update_settings:
+            settings = load_settings()
+            settings["image_gen_enabled"] = True
+            if not settings.get("image_model"):
+                settings["image_model"] = req.repo_id
+            save_settings(settings)
         logger.info(f"Auto-registered image endpoint: {display_name} @ {base_url}")
         return ep_id
     except Exception as e:

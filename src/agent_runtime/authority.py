@@ -571,6 +571,8 @@ def person_only(request: Request) -> None:
         path = _OWN_REQUESTS.pop(request.headers.get(OWN_REQUEST_HEADER) or "", None)
         if path is None or path != get_application_route_path(request.scope):
             raise HTTPException(403, "Only the user can do this, in the app. An agent cannot.")
+        from core.settings_authority import confirm_server_step
+        confirm_server_step()
 
 
 import threading as _threading

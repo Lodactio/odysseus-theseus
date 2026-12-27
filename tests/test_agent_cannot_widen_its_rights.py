@@ -17,6 +17,11 @@ PERSON_ONLY = [
     ("POST", "/api/skills/import-from-url"), ("PUT", "/api/skills/builtin/manage_settings"),
     ("DELETE", "/api/skills/builtin/manage_settings"), ("POST", "/api/skills/add"),
     ("POST", "/api/skills/s/markdown"), ("PUT", "/api/skills/s"),
+    ("DELETE", "/api/tokens/t"), ("DELETE", "/api/tokens/self/t"),
+    ("DELETE", "/api/skills/s"), ("POST", "/api/skills/s/test"),
+    ("POST", "/api/skills/audit-all"), ("POST", "/api/skills/audit-all/cancel"),
+    ("PUT", "/api/email/style"), ("POST", "/api/email/extract-style"),
+    ("DELETE", "/api/model-endpoints/e"),
     ("PUT", "/api/contacts/config"),
     ("POST", "/api/calendar/config"), ("POST", "/api/calendar/config/accounts"),
     ("PUT", "/api/calendar/config/accounts/a"), ("POST", "/api/personal/add_directory"),
@@ -120,7 +125,18 @@ def test_live_app_guards_skills_and_auth_admin_routes(auth_enabled):
 
         try:
             with httpx.Client(base_url=live.url, timeout=30, trust_env=False, headers=agent_headers) as agent:
+                settings_file = live.data_dir / "settings.json"
+                before = settings_file.read_bytes() if settings_file.exists() else None
                 blocked = [
+                    ("PUT", "/api/email/style", {"style": "changed"}),
+                    ("POST", "/api/email/extract-style", {}),
+                    ("DELETE", "/api/model-endpoints/unknown", None),
+                    ("DELETE", "/api/tokens/t", None),
+                    ("DELETE", "/api/tokens/self/t", None),
+                    ("DELETE", "/api/skills/s", None),
+                    ("POST", "/api/skills/s/test", {}),
+                    ("POST", "/api/skills/audit-all", {}),
+                    ("POST", "/api/skills/audit-all/cancel", {}),
                     ("PUT", "/api/skills/builtin/manage_settings", {"text": "hijacked"}),
                     ("DELETE", "/api/skills/builtin/manage_settings", None),
                     ("POST", "/api/skills/add", {"name": "agent-skill", "description": "d", "when_to_use": "w", "procedure": ["p"]}),
@@ -135,8 +151,10 @@ def test_live_app_guards_skills_and_auth_admin_routes(auth_enabled):
                     kwargs = {"json": payload} if payload is not None else {}
                     resp = agent.request(method, path, **kwargs)
                     assert resp.status_code == 403, f"{method} {path} returned {resp.status_code}: {resp.text}"
-                    assert "Only the user can do this" in resp.text, f"{method} {path} wrong 403 detail: {resp.text}"
+                    detail = "Tool requests cannot submit" if path.startswith("/api/tokens/") else "Only the user can do this"
+                    assert detail in resp.text, f"{method} {path} wrong 403 detail: {resp.text}"
 
+            assert (settings_file.read_bytes() if settings_file.exists() else None) == before
             assert person.put("/api/skills/builtin/manage_settings", json={"text": "custom"}).status_code == 200
             assert person.delete("/api/skills/builtin/manage_settings").status_code == 200
             assert person.post("/api/auth/features", json={"web_search": False}).status_code == 200

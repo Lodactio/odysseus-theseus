@@ -388,6 +388,9 @@ class _SlowRequestLogMiddleware(_BaseHTTPMiddleware):
                 )
 
 
+from core.settings_authority import SettingsAuthorityMiddleware
+
+app.add_middleware(SettingsAuthorityMiddleware)
 app.add_middleware(_RequestTimeoutMiddleware)
 app.add_middleware(_InteractiveActivityMiddleware)
 app.add_middleware(_SlowRequestLogMiddleware)

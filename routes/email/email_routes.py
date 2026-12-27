@@ -2714,7 +2714,7 @@ def setup_email_routes():
             return {"success": False, "error": e.message if isinstance(e, ExecutionError) else "Mail operation failed"}
         return {"success": True, "message": "Draft saved", "draft_folder": saved.folder, "draft_uid": saved.uid}
 
-    @router.post("/extract-style")
+    @router.post("/extract-style", dependencies=[Depends(person_only)])
     async def extract_writing_style(
         req: ExtractStyleRequest,
         account_id: str | None = Query(None),
@@ -3391,7 +3391,7 @@ def setup_email_routes():
         response.headers["Cache-Control"] = "no-store"
         return {"style": _get_email_writing_style_for_account(settings, account_id, owner)}
 
-    @router.put("/style")
+    @router.put("/style", dependencies=[Depends(person_only)])
     async def update_writing_style(
         data: dict,
         account_id: str | None = Query(None),
