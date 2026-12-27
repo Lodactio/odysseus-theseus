@@ -155,10 +155,13 @@ def setup_group_routes(
         tickets: dict[str, str],
         event_queue: asyncio.Queue[Optional[dict[str, Any]]],
         tool_form: Optional[dict[str, str]] = None,
+        cancel_event: Optional[asyncio.Event] = None,
     ):
         extra_form = dict(tool_form or {})
 
         async def _generate(participant: GroupParticipant, message: str) -> str:
+            if cancel_event is not None and cancel_event.is_set():
+                return ""
             ticket = tickets.get(participant.participant_id, "")
             headers = _internal_headers(owner, authority_ticket=ticket)
             form_data = {"message": message, "session": participant.session_id, **extra_form}
@@ -172,24 +175,82 @@ def setup_group_routes(
                 ) as resp:
                     if resp.status_code >= 400:
                         raise RuntimeError(f"chat_stream returned HTTP {resp.status_code}")
-                    async for line in resp.aiter_lines():
-                        if not line or not line.startswith("data: "):
-                            continue
-                        if line == "data: [DONE]":
-                            break
+                    line_iter = resp.aiter_lines().__aiter__()
+                    line_task: Optional[asyncio.Task[str]] = None
+                    cur_task = asyncio.current_task()
+                    base_cancelling = cur_task.cancelling() if cur_task is not None else 0
+                    cancel_task = (
+                        asyncio.create_task(cancel_event.wait())
+                        if cancel_event is not None
+                        else None
+                    )
+                    try:
+                        while True:
+                            if cancel_event is not None and cancel_event.is_set():
+                                break
+                            if cancel_task is None:
+                                try:
+                                    line = await line_iter.__anext__()
+                                except StopAsyncIteration:
+                                    break
+                            else:
+                                line_task = asyncio.create_task(line_iter.__anext__())
+                                done, _pending = await asyncio.wait(
+                                    (line_task, cancel_task),
+                                    return_when=asyncio.FIRST_COMPLETED,
+                                )
+                                if cancel_task in done:
+                                    break
+                                try:
+                                    line = line_task.result()
+                                except StopAsyncIteration:
+                                    break
+                                finally:
+                                    line_task = None
+                            if not line or not line.startswith("data: "):
+                                continue
+                            if line == "data: [DONE]":
+                                break
+                            try:
+                                data = json.loads(line[6:])
+                            except json.JSONDecodeError:
+                                continue
+                            if not isinstance(data, dict):
+                                continue
+                            tool_ev = _tool_event_from_sse(
+                                data, turn_id=turn_id, participant=participant
+                            )
+                            if tool_ev is not None:
+                                await event_queue.put(tool_ev)
+                                continue
+                            accumulated = _extract_sse_text(data, accumulated)
+                    finally:
                         try:
-                            data = json.loads(line[6:])
-                        except json.JSONDecodeError:
-                            continue
-                        if not isinstance(data, dict):
-                            continue
-                        tool_ev = _tool_event_from_sse(
-                            data, turn_id=turn_id, participant=participant
-                        )
-                        if tool_ev is not None:
-                            await event_queue.put(tool_ev)
-                            continue
-                        accumulated = _extract_sse_text(data, accumulated)
+                            if line_task is not None:
+                                if not line_task.done():
+                                    line_task.cancel()
+                                try:
+                                    await line_task
+                                except asyncio.CancelledError:
+                                    if (
+                                        cur_task is not None
+                                        and cur_task.cancelling() > base_cancelling
+                                    ):
+                                        raise
+                                except (StopAsyncIteration, Exception):
+                                    pass
+                        finally:
+                            if cancel_task is not None:
+                                if not cancel_task.done():
+                                    cancel_task.cancel()
+                                try:
+                                    await cancel_task
+                                except asyncio.CancelledError:
+                                    if (
+                                        cur_task is not None
+                                        and cur_task.cancelling() > base_cancelling
+                                    ):
+                                        raise
             return accumulated
 
         return _generate
@@ -299,6 +360,7 @@ def setup_group_routes(
                     tickets=tickets,
                     event_queue=event_queue,
                     tool_form=tool_form,
+                    cancel_event=cancel_event,
                 )
             )
             inj_fn = inject_peer_factory(owner) if inject_peer_factory else _default_inject_peer(owner)
