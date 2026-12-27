@@ -3828,6 +3828,7 @@ def setup_chat_routes(
                 # all policy restrictions intact.
                 if (
                     _request_authority.inherited
+                    and _request_authority.owner_is_current()
                     and exact_tool_approval.pending.backend_operation is not None
                 ):
                     _request_authority = _replace_authority(_request_authority, inherited=False)
