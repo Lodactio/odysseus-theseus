@@ -1528,7 +1528,9 @@ async def main():
 
         # Explicit authorized cancel terminates execution and cleans up all tasks & tickets.
         await cancel_ep(request=req_obj, turn_id="grp-explicit-cancel")
-        for _ in range(20):
+        # Wait for durable finalization. The outer process watchdog detects
+        # stalls without injecting a cancellation into the runner.
+        while True:
             leftover = [
                 t for t in asyncio.all_tasks() if t is not asyncio.current_task() and not t.done()
             ]
@@ -1544,7 +1546,9 @@ async def main():
     assert leftover == []
     assert count_delegated_authority_tickets() == 0
 
-    # Reusing turn_id must now succeed (not 409).
+    # An intentional new invocation uses a new ID. Retrying the original
+    # POST cannot safely repeat the already dispatched external work.
+    payload.turn_id = "grp-explicit-next"
     with (
         patch("routes.group_routes.httpx.AsyncClient", _FakeClient),
         patch("src.agent_runtime.authority._owner_created", return_value=100.0),
@@ -1658,9 +1662,11 @@ async def test_group_turn_resume_stream_and_pending_approval_recovery():
             first_frame = await it.__anext__()
             assert "id: 1\n" in first_frame
             await it.aclose()
-            # Let background execution finish.
-            await asyncio.sleep(0)
-            await asyncio.sleep(0)
+            # DB writes run in a thread, so a fixed number of loop ticks is
+            # not a completion condition. Observe the owner-facing state.
+            async with asyncio.timeout(5):
+                while not (await resume_ep(request=alice, turn_id="grp-rec", last_event_id=0))["finished"]:
+                    await asyncio.sleep(0)
 
             # Bob cannot inspect or stream Alice's turn.
             with pytest.raises(HTTPException) as exc_r:

@@ -251,6 +251,7 @@ Everything below is merged on `dev`. Upstream features are unchanged unless list
 - Logs redact JWTs, private-key blocks, secret-named fields and Authorization, Cookie and API-key headers.
 
 **Runtime reliability, savepoints and migrations** ([#10](https://github.com/lodactio/odysseus-theseus/pull/10), [#11](https://github.com/lodactio/odysseus-theseus/pull/11))
+- Group chat saves turn events on the server. Reconnecting can replay completed turns. If the server stops during a turn, the turn shows as recovering until its claim expires, then as interrupted. Check whether external actions took effect before starting a new turn. Theseus never automatically retries them or restores a lost approval. Use a fresh turn ID for a new request, including after cancellation.
 - Live chat turns buffer stream events for reconnecting-tab replay and Resume after restart (`agent_run_event_buffer_max`).
 - Truncated tool output is stored on disk so the agent can page through the full result with `read_tool_output` (`tool_output_store_max_mb`, `tool_output_store_ttl_minutes`).
 - Failover skips fallback models on plain HTTP 400/422, context-overflow and content-filter errors unless `failover_on_invalid_request` is enabled.

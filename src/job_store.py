@@ -119,6 +119,13 @@ class Job:
     def finished(self) -> bool:
         return self.phase in TERMINAL_PHASES
 
+    def owner_is_current(self) -> bool:
+        """Jobs admitted with an account stamp cannot outlive that identity."""
+        if "owner_created" not in self.input.options:
+            return True
+        from core.account_operations import account_generation_is_current
+        return account_generation_is_current(self.owner, self.input.options["owner_created"])
+
     def can_be_claimed(self, now: datetime) -> bool:
         return (
             not self.finished
@@ -254,7 +261,7 @@ class JobStore:
     def get(self, job_id: str, caller: Caller) -> Optional[Job]:
         """The job, if it is this caller's now. Someone else's reads as missing."""
         job = self.load(job_id)
-        return job if job is not None and job.owner == caller.user else None
+        return job if job is not None and job.owner == caller.user and job.owner_is_current() else None
 
     def latest(self, kind: str, subject: str, caller: Caller) -> Optional[Job]:
         with self._transaction() as db:
@@ -288,18 +295,29 @@ class JobStore:
         It takes effect at once: raising the number makes the runner's next
         write fail, wherever the runner is.
         """
+        job = self.get(job_id, caller)
+        if job is None:
+            return False
+        final_event = job.input.options.get("cancel_event")
+        extra = {} if not final_event else {
+            "event_number": ExecutionJob.event_number + 1, "progress": final_event,
+        }
         now = utcnow_naive()
         with self._transaction() as db:
             changed = db.execute(update(ExecutionJob).where(
                 ExecutionJob.id == job_id, ExecutionJob.owner == caller.user,
                 ExecutionJob.phase.in_(_OPEN),
             ).values(
+                **extra,
                 phase=RunPhase.CANCELLED.value, claim_number=ExecutionJob.claim_number + 1,
                 claim_owner=None, claim_expires_at=None, checkpoint=None, finished_at=now,
-                error=ExecutionError(ErrorCode.CANCELLED, "Research cancelled.").to_dict(),
+                error=ExecutionError(ErrorCode.CANCELLED, "Job cancelled." if final_event else "Research cancelled.").to_dict(),
                 delivery_status=DELIVERY_READY,
             ).execution_options(synchronize_session=False)).rowcount
             if changed:
+                if final_event:
+                    last = db.scalar(select(ExecutionJob.event_number).where(ExecutionJob.id == job_id))
+                    db.add(ExecutionEvent(job_id=job_id, number=last, data=final_event))
                 self._end_attempts(db, job_id, RunPhase.CANCELLED)
             return bool(changed)
 
@@ -416,6 +434,7 @@ class JobStore:
         artifact: Optional[ArtifactRef] = None,
         location: str = "",
         publish: Optional[Callable[[], None]] = None,
+        final_event: Optional[Mapping[str, Any]] = None,
         task_progress: Optional[Mapping[str, Any]] = None,
     ) -> None:
         """Save the end state, and with it the artifact.
@@ -428,13 +447,22 @@ class JobStore:
         if phase not in TERMINAL_PHASES:
             raise ValueError(f"{phase} is not an end state")
         with self._transaction() as db:
+            # Commit the terminal frame and state together. Reconnect must
+            # never see a successful final frame on a crashed attempt.
+            extra = {} if final_event is None else {
+                "event_number": ExecutionJob.event_number + 1, "progress": dict(final_event),
+            }
             self._fenced(db, claim, {
+                **extra,
                 "phase": phase.value, "claim_owner": None, "claim_expires_at": None,
                 "checkpoint": None, "finished_at": utcnow_naive(),
                 "result": result.to_dict() if result else None,
                 "error": error.to_dict() if error else None,
                 "delivery_status": DELIVERY_READY,
             })
+            if final_event is not None:
+                last = db.scalar(select(ExecutionJob.event_number).where(ExecutionJob.id == claim.job_id))
+                db.add(ExecutionEvent(job_id=claim.job_id, number=last, data=dict(final_event)))
             self._end_attempts(db, claim.job_id, phase)
             if task_progress is not None:
                 self._set_task_progress(db, claim, task_progress)

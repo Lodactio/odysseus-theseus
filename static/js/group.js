@@ -1056,7 +1056,8 @@ function _applyGroupEvent(ev, bubbles, box, { allowParentPersist = true, turnId 
       }
       uiModule.scrollHistory();
     }
-  } else if (ev.event === 'round_completed' || ev.event === 'round_cancelled') {
+  } else if (ev.event === 'round_completed' || ev.event === 'round_cancelled' || ev.event === 'round_interrupted') {
+    if (ev.event === 'round_interrupted') uiModule?.showError?.(ev.error);
     bubbles.forEach((wrap) => {
       if (wrap._spinner) { wrap._spinner.destroy(); delete wrap._spinner; }
     });
@@ -1111,7 +1112,7 @@ async function _readSseStream(res, { ac, epoch, streamParentSessionId, bubbles, 
         _activeTurnId = ev.turn_id;
         _saveState();
       }
-      if (ev.event === 'round_completed' || ev.event === 'round_cancelled') {
+      if (ev.event === 'round_completed' || ev.event === 'round_cancelled' || ev.event === 'round_interrupted') {
         sawTerminal = true;
       }
       _applyGroupEvent(ev, bubbles, box, {

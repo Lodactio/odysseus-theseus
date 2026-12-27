@@ -198,7 +198,7 @@ class LiveApp:
         self._process = subprocess.Popen(
             [sys.executable, "-m", "uvicorn", self._module, "--host", "127.0.0.1", "--port", str(port),
              "--no-access-log"],
-            cwd=ROOT, env=self._env, stdout=self._log, stderr=subprocess.STDOUT,
+            cwd=ROOT, env={**self._env, "ODYSSEUS_INTERNAL_BASE": self.url}, stdout=self._log, stderr=subprocess.STDOUT,
         )
         try:
             self._wait_until_ready()
