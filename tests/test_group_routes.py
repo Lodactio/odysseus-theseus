@@ -110,3 +110,34 @@ def test_group_turn_rejects_path_traversal_ids():
     )
     assert r_turn.status_code == 400
 
+
+def test_group_turn_works_with_auth_disabled_and_omits_empty_owner_header(monkeypatch):
+    from routes.group_routes import _internal_headers
+
+    assert "X-Odysseus-Owner" not in _internal_headers("")
+    assert _internal_headers("alice")["X-Odysseus-Owner"] == "alice"
+
+    monkeypatch.setenv("AUTH_ENABLED", "false")
+    injected: list = []
+    client = TestClient(_make_app(None, injected))
+    r = client.post(
+        "/api/group/turns",
+        json={"participants": [{"participant_id": "p0", "session_id": "s0"}], "message": "hello"},
+    )
+    assert r.status_code == 200
+    events = _parse_sse(r.text)
+    assert events[0]["event"] == "round_started"
+    assert events[-1]["event"] == "round_completed"
+    assert events[-1]["completed_count"] == 1
+
+
+def test_group_turn_rejects_unauthenticated_when_auth_enabled(monkeypatch):
+    monkeypatch.setenv("AUTH_ENABLED", "true")
+    client = TestClient(_make_app(None, []))
+    r = client.post(
+        "/api/group/turns",
+        json={"participants": [{"participant_id": "p0", "session_id": "s0"}], "message": "hi"},
+    )
+    assert r.status_code == 401
+
+

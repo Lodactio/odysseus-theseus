@@ -5,6 +5,7 @@
 ## Target branch
 
 - [ ] This PR targets **`dev`** of **Lodactio/odysseus-theseus**. Theseus work lands in this repository. Upstream Odysseus contributions go to [odysseus-dev/odysseus](https://github.com/odysseus-dev/odysseus), not here.
+- [ ] Or: this is a slice of an authorized campaign and targets that campaign's branch. Name the parent issue under **Linked Issue**, with `Part of`. See [the campaign policy](https://github.com/Lodactio/odysseus-theseus/blob/dev/docs/theseus/rules/campaigns.md).
 
 <!-- Inherited note: the previous template also mentioned **`lab`** in a private upstream maintainer-preview repository. That route is not the Theseus workflow. -->
 
@@ -13,6 +14,9 @@
 <!-- Link the Theseus issue this resolves, or related Theseus work, for example:
      Fixes #NNN
      Part of #NNN
+
+     A slice of a campaign uses "Part of", also in its commit messages: a
+     closing keyword there closes the issue when the commit reaches dev.
 
      Upstream Odysseus issues belong on odysseus-dev/odysseus, for example
      upstream modularization tracker #4071. Label those as upstream.
@@ -48,7 +52,7 @@ Part of #
 ## Checklist
 
 - [ ] I searched [Theseus pull requests](https://github.com/Lodactio/odysseus-theseus/pulls) — this is not a duplicate.
-- [ ] This PR targets `dev` of Lodactio/odysseus-theseus
+- [ ] This PR targets `dev` of Lodactio/odysseus-theseus, or the branch of the authorized campaign linked above
 - [ ] My changes are limited to the scope described above — no unrelated refactors or whitespace changes mixed in.
 - [ ] I actually ran the app (`docker compose up` or `uvicorn app:app`) and verified the change works end-to-end. Type-checks and unit tests are not enough.
 - [ ] I did not run the app/runtime validation and stated that gap in **How to Test**. Leave this unchecked when the app-run box above is checked.

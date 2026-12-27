@@ -455,6 +455,9 @@ Everything below is merged on `dev`. Upstream features are unchanged unless list
 **Commands that are stopped in Docker**
 - A terminal command that runs into its time limit no longer claims that processes survived when all of them were killed, and stopped commands no longer leave dead process entries behind until the container restarts. The image now starts [tini](https://github.com/krallin/tini) as its first process.
 
+**Commands stop when they should**
+- A shell command that runs into its time limit ends together with everything it started, and the answer comes within seconds. In upstream, a command without a terminal could go on until its last child process ended. The same happens to a command whose page is closed while its output is streaming.
+
 **Behaviour changes to know when switching from upstream**
 - On first start, calendar reminder notes the app made for you become the event's own reminder and the notes are deleted. A reminder note you edited by hand is kept as an ordinary note with its own due date.
 - Primary accent buttons (send, confirm, admin add) use CSS `contrast-color()` where supported, choosing black or white text automatically for higher legibility against the active theme accent.
@@ -499,7 +502,7 @@ Foundational harness contract, capability, transcript, registry and handoff modu
 
 ## Contributing
 
-Theseus changes target the `dev` branch of [Lodactio/odysseus-theseus](https://github.com/Lodactio/odysseus-theseus). Start with [CONTRIBUTING.md](CONTRIBUTING.md), which describes this fork first. Agent and project rules are in [AGENTS.md](AGENTS.md), the documentation map is [docs/README.md](docs/README.md), and engineering knowledge is in [docs/theseus/](docs/theseus/README.md). Changes that belong in upstream Odysseus go to [odysseus-dev/odysseus](https://github.com/odysseus-dev/odysseus); that route is labeled separately in the contributing guide.
+Theseus changes target the `dev` branch of [Lodactio/odysseus-theseus](https://github.com/Lodactio/odysseus-theseus), except slices of an [authorized campaign](docs/theseus/rules/campaigns.md), which go to its own branch. Start with [CONTRIBUTING.md](CONTRIBUTING.md), which describes this fork first. Agent and project rules are in [AGENTS.md](AGENTS.md), the documentation map is [docs/README.md](docs/README.md), and engineering knowledge is in [docs/theseus/](docs/theseus/README.md). Changes that belong in upstream Odysseus go to [odysseus-dev/odysseus](https://github.com/odysseus-dev/odysseus); that route is labeled separately in the contributing guide.
 
 ## Security
 
