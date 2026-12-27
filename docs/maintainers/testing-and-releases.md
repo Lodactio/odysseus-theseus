@@ -1,4 +1,4 @@
-> **Inherited upstream guidance.** This fork integrates on `dev` and currently has no `main` branch. The release checklist below that promotes `dev` to `main` is upstream Odysseus process. See [CONTRIBUTING.md](../../CONTRIBUTING.md).
+> **Inherited upstream guidance.** This fork integrates on `dev` and currently has no `main` branch. The release checklist below that promotes `dev` to `main` is upstream Odysseus process. See [CONTRIBUTING.md](../../CONTRIBUTING.md). "Runtime isolation", "Change validation" and "Supported-environment evidence" apply in Theseus, together with [evidence and acceptance](../theseus/rules/acceptance.md), which wins where they differ.
 
 # Testing and releases
 

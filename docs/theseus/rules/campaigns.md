@@ -169,10 +169,9 @@ with GitHub and refuses when something is missing, stale or contradictory.
 
 - A campaign's branch starts from the recorded upstream commit. It is never
   `dev` or a branch that someone else's work depends on.
-- Before a slice is merged, someone who did not write it has validated it
-  against its acceptance criteria, at the exact commit, and the report is
-  published. An agent counts when
-  it worked from the pushed commit and not from the author's conclusions.
+- Before a slice is merged, it has passed an
+  [independent validation](acceptance.md#name-the-evidence) against its
+  acceptance criteria, at the exact commit, and the report is published.
 - Merge slices with `--no-ff`, so that each stays visible. A pull request for
   each slice helps when several people work at once, and is not required. The
   pushed commit, the validation and the row in the table are.
