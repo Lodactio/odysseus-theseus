@@ -33,6 +33,7 @@ from src.tool_security import (
 )
 from src.privileged_execution import client_machine
 from src.tool_capabilities import ToolRunSecurityContext, blocked_tool_result, needs_a_person
+from src.tool_permissions import ExternalCall, current_mark, current_place, is_external
 from src.tool_approvals import ExactToolApproval
 from src.tool_policy import ToolPolicy
 from src.client_tool_contract import TUI_ROUTED_BRIDGE_TOOL_NAMES
@@ -1734,6 +1735,7 @@ async def execute_tool_block(
 
     if isinstance(security_context, ToolRunSecurityContext):
         security_context.client = client_machine(client_runtime_context)
+        security_context.user = owner or ""
 
     # Credential denial precedes authority, exact approval claim and bridges.
     if (isinstance(security_context, ToolRunSecurityContext)
@@ -1889,9 +1891,12 @@ async def execute_tool_block(
             or not (
                 (security_context.external_untrusted_context_seen
                  and exact_approval.pending.external_untrusted_context_seen)
-                # Asked about whatever the run has read.
+                # Asked about whatever the run has read. For an external tool the
+                # person may have allowed it since. Its permission is checked below.
+                or is_external(getattr(block, "tool_type", None))
                 or needs_a_person(
-                    getattr(block, "tool_type", None), getattr(block, "content", None), security_context.client)
+                    getattr(block, "tool_type", None), getattr(block, "content", None), security_context.client,
+                    security_context.user)
             )
         ):
             return (
@@ -1919,6 +1924,18 @@ async def execute_tool_block(
                         "The approved document action has no sealed target and "
                         "cannot be executed."
                     ),
+                    "exit_code": 1,
+                    "blocked": True,
+                    "policy": "exact_tool_approval",
+                },
+            )
+        mark = current_mark(getattr(block, "tool_type", None))
+        if exact_approval.pending.external_tool_mark != mark or (
+                not mark and is_external(getattr(block, "tool_type", None))):
+            return (
+                f"{getattr(block, 'tool_type', None)}: BLOCKED",
+                {
+                    "error": "The external tool changed since you were asked. Review the action again.",
                     "exit_code": 1,
                     "blocked": True,
                     "policy": "exact_tool_approval",
@@ -2013,6 +2030,7 @@ async def execute_tool_block(
                 approved_document_digest=sealed_document.document_digest if sealed_document is not None else None,
                 active_document_id=active_document_id,
                 client_runtime_context=client_runtime_context,
+                question_settled=approval_claimed,
             )
         if isinstance(security_context, ToolRunSecurityContext):
             security_context.observe_tool_result(
@@ -2049,6 +2067,7 @@ async def _execute_tool_block_impl(
     approved_document_digest: Optional[str] = None,
     active_document_id: Optional[str] = None,
     client_runtime_context: Optional[Dict[str, Any]] = None,
+    question_settled: bool = False,
 ) -> Tuple[str, Dict]:
     """Execute a single tool block. Returns (description, result_dict).
 
@@ -2540,7 +2559,8 @@ async def _execute_tool_block_impl(
                 elif tool == "mcp__image_gen__generate_image" or tool.startswith("mcp__image_gen__"):
                     if owner:
                         args["_odysseus_owner"] = owner
-                result = _normalize_mcp_text_error(await dispatched(mcp.call_tool(tool, args)))
+                result = _normalize_mcp_text_error(await dispatched(mcp.call_tool(tool, args, call=ExternalCall(
+                    owner or "", current_place(), settled=question_settled))))
                 if tool == "mcp__image_gen__generate_image" or tool.startswith("mcp__image_gen__"):
                     _promote_image_fields(result)
         else:

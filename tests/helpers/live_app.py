@@ -11,8 +11,9 @@ blocked. ``unrelated_request_report`` does that for every provider request one
 feature makes.
 
 Do not stretch this to cover ordinary route tests; ``TestClient`` is far
-cheaper. The app runs with login off, without MCP servers or the tool
-index; ``client()`` proves that the test is its person.
+cheaper. The app runs with login off, without the tool index, and without MCP
+servers unless a test asks for them; ``client()`` proves that the test is its
+person.
 """
 from __future__ import annotations
 
@@ -184,7 +185,7 @@ def _answer(target: str, body: bytes) -> tuple[int, str, bytes]:
 class LiveApp:
     """The app in a child process, with its own data directory."""
 
-    def __init__(self, provider: HeldProvider, *, module: str = "app:app",
+    def __init__(self, provider: HeldProvider, *, module: str = "app:app", mcp: bool = False,
                  env: dict[str, str] | None = None) -> None:
         self._module = module
         self._dir = tempfile.TemporaryDirectory(prefix="live-app-")
@@ -193,7 +194,7 @@ class LiveApp:
         env = {k: v for k, v in os.environ.items() if not k.lower().endswith("_proxy")}
         env.update(
             ODYSSEUS_DATA_DIR=str(data), DATABASE_URL=f"sqlite:///{data / 'app.db'}",
-            AUTH_ENABLED="false", ODYSSEUS_DISABLE_MCP="1", ODYSSEUS_TOOL_INDEX_PREWARM="0",
+            AUTH_ENABLED="false", ODYSSEUS_DISABLE_MCP="0" if mcp else "1", ODYSSEUS_TOOL_INDEX_PREWARM="0",
             SEARXNG_INSTANCE=provider.url, HELD_PROVIDER=provider.url,
             PYTHONPATH=str(ROOT), PYTHONDONTWRITEBYTECODE="1", PYTHON_DOTENV_DISABLED="1",
         )

@@ -1351,9 +1351,16 @@ class TaskScheduler:
         finally:
             db.close()
 
-    async def _execute_task(self, task_id: str, *, bypass_model_slot: bool = False,
-                            release_executing: bool = True, run_id: str | None = None,
-                            trigger_input: str | None = None):
+    async def _execute_task(self, task_id: str, **options):
+        # A chat may have started this. What is allowed in chats does not cover
+        # its tasks.
+        from src.tool_permissions import used_in
+        with used_in(""):
+            await self._execute_queued_task(task_id, **options)
+
+    async def _execute_queued_task(self, task_id: str, *, bypass_model_slot: bool = False,
+                                   release_executing: bool = True, run_id: str | None = None,
+                                   trigger_input: str | None = None):
         # Create the run record with status="queued" BEFORE waiting on the
         # semaphore so the UI can show that a manually-triggered task is in
         # line behind another. Once we acquire the slot, flip to "running"
@@ -2303,54 +2310,70 @@ class TaskScheduler:
         # Auto-discover MCP sources. That a server offers a tool with a fitting
         # name, or calls it read-only, does not allow the call: the owner does.
         from src.external_actions import may_run_unasked
+        from src.tool_permissions import CHECK_INS, Answer, ExternalCall
         from src.mail.contract import task_caller
         from src.mcp_manager import mcp_tool_is_readonly
         from src.tool_security import owner_is_admin_or_single_user
+
+        def _label(section: str, identity: str, server: str | None) -> str:
+            """A name of its own for each server, so that none hides another's."""
+            label = f"{section} ({identity})" if identity else section
+            if label in raw:
+                label = f"{section} ({', '.join(filter(None, (identity, server)))})"
+            number, unique = 2, label
+            while unique in raw:
+                unique, number = f"{label} {number}", number + 1
+            return unique
+
         mcp = get_mcp_manager()
         if mcp:
-            discovered = set()
-            for server_id, tools in mcp._tools.items():
+            # A copy: a server may connect while another one is read.
+            for server_id, tools in list(mcp._tools.items()):
                 if mcp.is_builtin(server_id):
                     continue
                 conn = mcp._connections.get(server_id, {})
                 if conn.get("status") != "connected":
                     continue
-                identity = conn.get("identity", "")
-                tool_names = {t["name"] for t in tools}
+                identity = conn.get("identity") or ""
+                rows = {t["name"]: t for t in tools}
+                read = set()       # sections that one of the server's tools answered
+                refused = {}       # why the others did not, by section
                 for pattern in self.CHECKIN_MCP_PATTERNS:
-                    if pattern["detect"] not in tool_names:
-                        continue
-                    key = f"{pattern['section']}_{server_id}"
-                    if key in discovered:
-                        continue
-                    discovered.add(key)
-                    label = f"{pattern['section']} ({identity})" if identity else pattern["section"]
-                    row = next((t for t in tools if t["name"] == pattern["tool"]), None)
-                    if row is None or not mcp_tool_is_readonly(row):
-                        continue  # the server says that it does more than read
+                    section, row = pattern["section"], rows.get(pattern["tool"])
+                    if section in read or row is None or not mcp_tool_is_readonly(row):
+                        continue  # the last: the server says that it does more than read
                     qualified = f"mcp__{server_id}__{pattern['tool']}"
                     args = dict(pattern.get("args", {}))
                     args["account"] = "default"
-                    if not may_run_unasked(task_caller(task.owner or ""), qualified, args):
-                        logger.info("Check-in did not read %s: it is an external tool that is not declared", qualified)
-                        if owner_is_admin_or_single_user(task.owner):
-                            raw[label] = (f"Not read: {qualified} is an external tool that the owner has not declared "
-                                          "as a read (ODYSSEUS_LOCAL_MCP_READ_TOOLS).")
+                    decision = may_run_unasked(task_caller(task.owner or ""), qualified, args, place=CHECK_INS)
+                    if decision.answer is not Answer.ALLOWED:
+                        logger.info("Check-in did not read %s: %s", qualified, decision.reason)
+                        refused.setdefault(section, []).append(f"Not read: {qualified}. {decision.reason}")
                         continue
                     try:
                         # Cache 3 min: different scheduled tasks firing at the
                         # same minute share the same MCP snapshot.
                         async def _call_mcp(_q=qualified, _args=args):
-                            return await mcp.call_tool(_q, _args)
-                        cache_key = ("mcp_snapshot", qualified, json.dumps(args, sort_keys=True))
+                            return await mcp.call_tool(_q, _args, call=ExternalCall(task.owner or "", CHECK_INS))
+                        cache_key = ("mcp_snapshot", task.owner or "", qualified, json.dumps(args, sort_keys=True))
                         result = await _cached(cache_key, 180, _call_mcp)
-                        if result.get("exit_code", 0) != 0:
-                            continue
-                        content = result.get("stdout") or result.get("output") or ""
-                        if content.strip():
-                            raw[label] = content[:3000]
+                        failed = result.get("exit_code", 0) != 0
                     except Exception:
-                        pass
+                        logger.warning("Check-in could not read %s", qualified, exc_info=True)
+                        failed = True
+                    if failed:
+                        refused.setdefault(section, []).append(f"Not read: {qualified}. The call failed.")
+                        continue
+                    # Only a tool that answered takes the section: another one
+                    # that fits may have come first, undecided or failing.
+                    read.add(section)
+                    content = result.get("stdout") or result.get("output") or ""
+                    if content.strip():
+                        raw[_label(section, identity, conn.get("name"))] = content[:3000]
+                if owner_is_admin_or_single_user(task.owner):
+                    for section, reasons in refused.items():
+                        if section not in read:
+                            raw[_label(section, identity, conn.get("name"))] = "\n".join(reasons)
 
         # Build an explicitly delimited untrusted data payload separate from
         # the trusted task instructions. Check-ins have already gathered their
@@ -2957,9 +2980,9 @@ class TaskScheduler:
         if approval_pause is not None:
             return (
                 "Scheduled task paused safely: "
-                f"{approval_pause['tool']} requested an exact action after "
-                "untrusted context. That action was not executed. Run this task "
-                "interactively to inspect and approve the action."
+                f"{approval_pause['tool']} needed a person's approval for this "
+                "exact action, and a scheduled task cannot wait for it. That action "
+                "was not executed. Ask for it in a chat to inspect and approve it."
             )
 
         # Grace summarization — if the model exhausted rounds on tool calls
@@ -3261,7 +3284,10 @@ class TaskScheduler:
             logger.error(f"Task {task.id} MCP delivery failed: {e}")
             raise
         if outcome.status == external_actions.HELD:
-            logger.info("Task %s wrote a call to %s that waits for approval", task.id, tool_name)
+            logger.info("Task %s wrote a call to %s that waits: %s", task.id, tool_name, outcome.denied or "approval")
+            if outcome.denied:
+                return (f"This result has not been given to the external tool {tool_name}. {outcome.denied} "
+                        "The unsent call is in Tasks, under Activity.")
             return (f"This result has not been given to the external tool {tool_name}. "
                     "It waits for your approval in Tasks, under Activity.")
         logger.info("Task %s delivered via MCP tool %s (recipient_set=%s, body=%sb)",

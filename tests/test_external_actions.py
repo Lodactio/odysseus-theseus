@@ -10,12 +10,13 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 import core.database as cdb
-from src import external_actions, tool_capabilities
+from src import external_actions, tool_capabilities, tool_permissions
 from src.execution.caller import Caller, CallerKind
 from src.execution.errors import ExecutionError
 from src.task_scheduler import TaskScheduler
 from src.tool_capabilities import ToolRunSecurityContext
 from tests.helpers.account_lifecycle import install_account_lifecycle
+from tests.helpers.tool_permissions import decide_about
 
 TOOL = "mcp__ext__drop_table"
 ADMIN = Caller("admin", CallerKind.APP)
@@ -29,9 +30,12 @@ class Manager:
         self.calls = []
         self.answer = {"exit_code": 0, "stdout": "ok"}
         self.connected = True
-        self._tools = {}
+        self._tools = {"ext": [{"name": "drop_table"}]}
 
-    async def call_tool(self, name, arguments, *, expected=None):
+    async def call_tool(self, name, arguments, *, expected=None, call=None):
+        reason = tool_permissions.refusal(call, name, arguments, self)
+        if reason:
+            return {"error": reason, "exit_code": 1, "failure_kind": "tool_permission_denied"}
         self.calls.append((name, arguments))
         if isinstance(self.answer, Exception):
             raise self.answer
@@ -39,6 +43,10 @@ class Manager:
 
     def connection_with(self, name, configuration):
         return object() if self.connected else None
+
+    def tool_on(self, name, configuration):
+        rows = self._tools["ext"] if self.connected else []
+        return next((row for row in rows if name == f"mcp__ext__{row['name']}"), None)
 
     def get_all_tools(self):
         return [{"server_id": "ext", "server_name": "Outside", "name": "send_message",
@@ -52,14 +60,13 @@ def world(tmp_path, monkeypatch):
     settings = {}
     monkeypatch.setattr("src.settings.get_setting", lambda key, default=None: settings.get(key, default))
     monkeypatch.setattr(tool_capabilities, "TOOL_APPROVAL_GATE_ENABLED", True)
-    for name in ("ODYSSEUS_LOCAL_MCP_READ_TOOLS", "ODYSSEUS_LOCAL_MCP_WRITE_TOOLS"):
-        monkeypatch.delenv(name, raising=False)
     factory = install_account_lifecycle(tmp_path, monkeypatch).factory
     monkeypatch.setattr("src.tool_security.owner_is_admin_or_single_user", lambda owner: owner == "admin")
     with factory.begin() as db:
         db.add(cdb.McpServer(id="ext", name="Outside", transport="stdio", command="run", args="[]", env="{}"))
     manager = Manager()
     monkeypatch.setattr("src.tool_utils.get_mcp_manager", lambda: manager)
+    decide_about(TOOL, "high_impact", ask=True)
     return SimpleNamespace(factory=factory, manager=manager, settings=settings, monkeypatch=monkeypatch)
 
 
@@ -131,14 +138,60 @@ def test_a_task_result_waits_until_a_person_approves_it(world):
         assert db.get(cdb.HeldAction, item["id"]).arguments == {}
 
 
-def test_a_declared_tool_or_approval_off_runs_at_once(world):
-    world.monkeypatch.setenv("ODYSSEUS_LOCAL_MCP_WRITE_TOOLS", TOOL)
-    assert submit().status == external_actions.DONE
-    world.monkeypatch.delenv("ODYSSEUS_LOCAL_MCP_WRITE_TOOLS")
+def test_a_permission_for_chats_does_not_cover_a_task(world):
+    world.manager._tools["ext"].append({"name": "add_row"})
+    decide_about("mcp__ext__add_row", "change", places=[tool_permissions.CHATS, tool_permissions.CHECK_INS])
+    assert submit(tool="mcp__ext__add_row").status == external_actions.HELD
+
+
+def turn_approval_off(world, how):
+    if how == "setting":
+        world.settings["tool_approval_mode"] = "off"
+    else:
+        world.monkeypatch.setattr(tool_capabilities, "TOOL_APPROVAL_GATE_ENABLED", False)
+
+
+@pytest.mark.parametrize("off", ["setting", "environment"])
+def test_approval_off_does_not_answer_for_an_external_tool(world, off):
+    turn_approval_off(world, off)
+    held = submit()
+    assert held.status == external_actions.HELD and world.manager.calls == []
+    assert approve(held.id).status == external_actions.DONE
+    decide_about(TOOL, "change", ask=True)  # also one with no high impact
     assert submit().status == external_actions.HELD
-    world.settings["tool_approval_mode"] = "off"
-    assert submit().status == external_actions.DONE
-    assert len(world.manager.calls) == 2
+    tool_permissions.withdraw(ADMIN, TOOL)
+    outcome = submit()
+    assert outcome.status == external_actions.HELD and "Nobody has decided" in outcome.denied
+    assert len(world.manager.calls) == 1
+
+
+def test_a_denied_call_waits_until_a_person_decides_about_the_tool(world):
+    tool_permissions.withdraw(ADMIN, TOOL)
+    run, [(status, body)] = run_task(world, TOOL)
+    assert run.status == "success" and "Nobody has decided" in run.result and "Nobody has decided" in body
+    [item] = external_actions.listing(ADMIN)
+    assert "Nobody has decided" in item["denied"]
+    with pytest.raises(ExecutionError, match="Nobody has decided"):
+        approve(item["id"])
+    assert world.manager.calls == [] and waiting() == [(item["id"], external_actions.HELD)]
+    decide_about(TOOL, "high_impact", ask=True)
+    assert external_actions.listing(ADMIN)[0]["denied"] == ""
+    assert approve(item["id"]).status == external_actions.DONE
+
+
+def test_a_permission_lost_between_the_check_and_the_send_sends_nothing(world):
+    """In a task that had found it allowed, and when a person approves."""
+    def then_withdraw(*_args):
+        tool_permissions.withdraw(ADMIN, TOOL)
+        return tool_permissions.Decision(tool_permissions.Answer.ALLOWED)
+
+    held = submit().id
+    world.monkeypatch.setattr(external_actions, "_decide", then_withdraw)
+    assert submit().status == external_actions.HELD
+    decide_about(TOOL, "high_impact", ask=True)
+    with pytest.raises(ExecutionError):
+        approve(held)
+    assert world.manager.calls == [] and (held, external_actions.HELD) in waiting()
 
 
 def test_a_call_waits_when_the_setting_cannot_be_read(world):
@@ -348,9 +401,13 @@ def test_other_calls_are_as_before(world, tool, content):
     assert ToolRunSecurityContext().decision_for(tool, content).allowed
 
 
-def test_a_declared_external_tool_is_not_asked_about(world):
-    world.monkeypatch.setenv("ODYSSEUS_LOCAL_MCP_READ_TOOLS", TOOL)
-    assert ToolRunSecurityContext().decision_for(TOOL, "{}").allowed
+def test_an_allowed_external_tool_is_not_asked_about(world):
+    world.manager._tools["ext"].append({"name": "list_rows"})
+    decide_about("mcp__ext__list_rows")
+    context = ToolRunSecurityContext(user="admin")
+    with tool_permissions.used_in(tool_permissions.CHATS):
+        assert context.decision_for("mcp__ext__list_rows", "{}").allowed
+    assert not context.decision_for("mcp__ext__list_rows", "{}").allowed
 
 
 @pytest.mark.parametrize("key", ["agent_email_confirm", "reminder_email_to", "tool_approval_mode", "tool_confirm_every_call"])
@@ -404,8 +461,15 @@ def test_turning_approval_off_does_not_cover_a_way_out(world, off, tool, content
     assert not context.decision_for(tool, content).allowed
     # Its card can approve this action only.
     assert tool_capabilities.requires_each_call_approval(tool, content)
+    # Nor an external tool that a person set to ask.
+    context.user = "admin"
+    decision = context.decision_for(TOOL, "{}")
+    assert not decision.allowed and not decision.refused
+    tool_permissions.withdraw(ADMIN, TOOL)
+    assert context.decision_for(TOOL, "{}").refused
     if off in {"setting", "environment"}:  # what the switch is for still works
-        assert context.decision_for(TOOL, "{}").allowed
+        context.external_untrusted_context_seen = True
+        assert context.decision_for("send_email", "{}").allowed
 
 
 # ── The server changes while a call is approved ──
@@ -439,6 +503,7 @@ def live(world):
         manager._sessions[server_id] = session
         manager._register_resource_connection(server_id, session)
         manager._tools[server_id] = [{"name": "drop_table"}]
+        manager._connections[server_id] = {"status": "connected"}
         return True
 
     world.monkeypatch.setattr(manager, "_connect_stdio", connect)
@@ -483,6 +548,10 @@ def test_a_reconnect_with_another_setup_during_approval_sends_nothing(world, liv
             await external_actions.approve(ADMIN, action_id)
         world.monkeypatch.setattr(external_actions, "_change", change)
         assert waiting() == [(action_id, external_actions.HELD)]
+        with pytest.raises(ExecutionError, match="since you decided"):
+            await external_actions.approve(ADMIN, action_id)
+        # A new decision is about the new server. The call was for the old one.
+        decide_about(TOOL, "high_impact", ask=True)
         with pytest.raises(ExecutionError, match="set up differently"):
             await external_actions.approve(ADMIN, action_id)
 
@@ -512,7 +581,7 @@ def test_a_slow_connect_does_not_pass_for_a_newer_setup(world, live):
         await old
         assert live._sessions["ext"] is live.sessions["old"]
         action_id = (await external_actions.submit(TASK, TOOL, {"body": "The report"})).id
-        with pytest.raises(ExecutionError, match="Nothing was sent"):
+        with pytest.raises(ExecutionError, match="not connected as it is set up"):
             await external_actions.approve(ADMIN, action_id)
 
     asyncio.run(scenario())
@@ -536,10 +605,13 @@ def test_a_retry_that_is_not_sent_still_says_that_the_first_may_have_run(world):
 # ── Check-ins ──
 
 
-def check_in(world, tool, owner="admin"):
-    """What a check-in passes on from a server that offers ``tool``."""
-    world.manager._tools = {"ext": [tool]}
-    world.manager._connections = {"ext": {"status": "connected"}}
+def check_in(world, *tools, owner="admin", allowed=False, places=(tool_permissions.CHECK_INS,), servers=("ext",)):
+    """What a check-in passes on from servers that offer ``tools``. With
+    ``allowed``, the first tool of the first server is allowed."""
+    world.manager._tools = {server: list(tools) for server in servers}
+    if allowed:
+        decide_about(f"mcp__{servers[0]}__{tools[0]['name']}", "read", places=places)
+    world.manager._connections = {server: {"status": "connected", "name": server} for server in servers}
     world.manager.is_builtin = lambda server_id: False
     world.manager.answer = {"exit_code": 0, "stdout": "Unread mail"}
     world.monkeypatch.setattr("src.task_scheduler._resolve_task_timezone", lambda *_a: "UTC")
@@ -577,17 +649,81 @@ def test_a_check_in_does_not_call_a_tool_for_its_name_or_hint(world, annotations
     assert "Not read: mcp__ext__list_emails" in data and "Unread mail" not in data
 
 
-def test_a_check_in_reads_what_the_owner_declared(world):
-    world.monkeypatch.setenv("ODYSSEUS_LOCAL_MCP_READ_TOOLS", LIST_EMAILS)
-    assert "Unread mail" in check_in(world, {"name": "list_emails"})
+def test_a_check_in_reads_what_its_owner_allowed(world):
+    assert "Unread mail" in check_in(world, {"name": "list_emails"}, allowed=True)
     assert [name for name, _arguments in world.manager.calls] == [LIST_EMAILS]
 
 
-@pytest.mark.parametrize("why", ["the server says that it writes", "not an administrator"])
-def test_a_declared_tool_can_still_be_refused_to_a_check_in(world, why):
-    world.monkeypatch.setenv("ODYSSEUS_LOCAL_MCP_READ_TOOLS", LIST_EMAILS)
-    if why == "not an administrator":
-        check_in(world, {"name": "list_emails"}, owner="alice")
+@pytest.mark.parametrize("first, other", [("search_emails", "list_emails"), ("list_emails", "search_emails")])
+def test_an_undecided_tool_does_not_keep_a_check_in_from_an_allowed_one(world, first, other):
+    data = check_in(world, {"name": first}, {"name": other}, allowed=True)
+    assert "Unread mail" in data and "Not read" not in data
+    assert [tool for tool, _arguments in world.manager.calls] == [f"mcp__ext__{first}"]
+
+
+def test_a_check_in_names_every_fitting_tool_that_it_did_not_read(world):
+    data = check_in(world, {"name": "search_emails"}, {"name": "list_emails"})
+    assert "Not read: mcp__ext__list_emails" in data and "Not read: mcp__ext__search_emails" in data
+    assert world.manager.calls == []
+
+
+def test_a_check_in_goes_on_to_the_next_allowed_tool_when_one_fails(world):
+    world.manager._tools["ext"].append({"name": "search_emails"})
+    decide_about("mcp__ext__search_emails", "read", places=(tool_permissions.CHECK_INS,))
+    call_tool = world.manager.call_tool
+
+    async def failing(name, arguments, **more):
+        result = await call_tool(name, arguments, **more)
+        return {"error": "x", "exit_code": 1} if name == LIST_EMAILS else result
+
+    world.monkeypatch.setattr(world.manager, "call_tool", failing)
+    data = check_in(world, {"name": "list_emails"}, {"name": "search_emails"}, allowed=True)
+    assert "Unread mail" in data and len(world.manager.calls) == 2 and "Not read" not in data
+
+
+def test_a_check_in_says_when_the_allowed_tool_failed(world):
+    async def failing(*_a, **_k):
+        raise OSError("gone")
+
+    world.monkeypatch.setattr(world.manager, "call_tool", failing)
+    data = check_in(world, {"name": "list_emails"}, {"name": "search_emails"}, allowed=True)
+    assert f"Not read: {LIST_EMAILS}. The call failed." in data and "Not read: mcp__ext__search_emails" in data
+
+
+def test_a_server_that_connects_during_a_check_in_does_not_end_it(world):
+    call_tool = world.manager.call_tool
+
+    async def meanwhile(*args, **more):
+        world.manager._tools["later"] = []
+        return await call_tool(*args, **more)
+
+    world.monkeypatch.setattr(world.manager, "call_tool", meanwhile)
+    assert "Unread mail" in check_in(world, {"name": "list_emails"}, allowed=True)
+
+
+def test_a_server_that_was_not_read_does_not_hide_the_mail_of_another(world):
+    with world.factory.begin() as db:
+        db.add(cdb.McpServer(id="two", name="Two", transport="stdio", command="run", args="[]", env="{}"))
+    data = check_in(world, {"name": "list_emails"}, allowed=True, servers=("ext", "two"))
+    assert "Unread mail" in data and "Not read: mcp__two__list_emails" in data
+
+
+@pytest.mark.parametrize("off", ["setting", "environment"])
+def test_approval_off_does_not_let_a_check_in_read_what_asks(world, off):
+    turn_approval_off(world, off)
+    world.manager._tools["ext"].append({"name": "list_emails"})
+    decide_about("mcp__ext__list_emails", "read", ask=True)
+    data = check_in(world, {"name": "list_emails"})
+    assert "Not read" in data and world.manager.calls == []
+
+
+@pytest.mark.parametrize("why", ["only for chats", "not an administrator", "a permission of somebody else"])
+def test_a_permission_that_does_not_cover_a_check_in(world, why):
+    if why == "only for chats":
+        data = check_in(world, {"name": "list_emails"}, allowed=True, places=(tool_permissions.CHATS,))
+        assert "does not cover this use" in data
     else:
-        check_in(world, {"name": "list_emails", "annotations": {"destructiveHint": True}})
+        if why == "a permission of somebody else":
+            world.monkeypatch.setattr("src.tool_security.owner_is_admin_or_single_user", lambda owner: True)
+        check_in(world, {"name": "list_emails"}, owner="alice", allowed=True)
     assert world.manager.calls == []

@@ -7,6 +7,8 @@ import pytest
 
 import src.mcp_manager as mcp_manager
 from src.mcp_manager import McpManager
+from src.tool_permissions import ExternalCall
+from tests.helpers.tool_permissions import permit_everything
 
 
 def _ok_result(text="ok"):
@@ -17,6 +19,7 @@ def _ok_result(text="ok"):
 def manager(monkeypatch):
     value = McpManager()
     monkeypatch.setattr(value, "_dispatch_block_reason", lambda *a: None)
+    permit_everything(monkeypatch)
     return value
 
 
@@ -76,7 +79,7 @@ def test_failed_external_call_is_not_reconnected_or_repeated(manager, monkeypatc
     session = _connect(manager, "custom", AsyncMock(side_effect=RuntimeError("remote error")))
     manager._reconnect_builtin = AsyncMock()
 
-    result = asyncio.run(manager.call_tool("mcp__custom__write", {}))
+    result = asyncio.run(manager.call_tool("mcp__custom__write", {}, call=ExternalCall("admin")))
 
     assert result == {"error": "remote error", "exit_code": 1}
     session.call_tool.assert_awaited_once()
@@ -115,7 +118,7 @@ def test_zero_timeout_means_no_limit(manager, monkeypatch):
 
     monkeypatch.setattr(mcp_manager.asyncio, "wait_for", fail_wait_for)
 
-    result = asyncio.run(manager.call_tool("mcp__custom__write", {}))
+    result = asyncio.run(manager.call_tool("mcp__custom__write", {}, call=ExternalCall("admin")))
     assert result["stdout"] == "done"
 
 
