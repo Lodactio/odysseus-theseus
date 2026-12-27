@@ -425,7 +425,7 @@ def setup_skills_routes(skills_manager: SkillsManager) -> APIRouter:
             "is_overridden": name in overrides,
         }
 
-    @router.put("/builtin/{name}")
+    @router.put("/builtin/{name}", dependencies=[Depends(person_only)])
     async def set_builtin_override(name: str, request: Request):
         """Save a user override for a built-in tool's instruction block.
         WARNING surfaced in the UI — this changes how the assistant is
@@ -451,7 +451,7 @@ def setup_skills_routes(skills_manager: SkillsManager) -> APIRouter:
         save_settings(settings)
         return {"ok": True, "name": name, "is_overridden": True}
 
-    @router.delete("/builtin/{name}")
+    @router.delete("/builtin/{name}", dependencies=[Depends(person_only)])
     async def reset_builtin_override(name: str, request: Request):
         """Revert a built-in tool to its shipped instruction block."""
         require_admin(request)
@@ -494,7 +494,7 @@ def setup_skills_routes(skills_manager: SkillsManager) -> APIRouter:
         _fire_skill_added(user)
         return {"ok": True, "skill": entry, "files": len(files)}
 
-    @router.post("/add")
+    @router.post("/add", dependencies=[Depends(person_only)])
     async def add_skill(request: Request, body: SkillAddRequest):
         user = _owner(request)
         entry = skills_manager.add_skill(
@@ -791,7 +791,7 @@ def setup_skills_routes(skills_manager: SkillsManager) -> APIRouter:
         user = _owner(request)
         return _job_coordinator.cancel_audit(user, deps=_audit_dependencies())
 
-    @router.post("/{skill_id}/markdown")
+    @router.post("/{skill_id}/markdown", dependencies=[Depends(person_only)])
     async def save_skill_markdown(request: Request, skill_id: str):
         """Replace SKILL.md with new raw content. Parses + validates first."""
         from services.memory.skill_format import Skill
@@ -844,7 +844,7 @@ def setup_skills_routes(skills_manager: SkillsManager) -> APIRouter:
             _fire_skill_added(user)
         return {"ok": True, "name": sk.name}
 
-    @router.put("/{skill_id}")
+    @router.put("/{skill_id}", dependencies=[Depends(person_only)])
     async def update_skill(request: Request, skill_id: str, body: SkillUpdateRequest):
         user = _owner(request)
         skills = skills_manager.load(owner=user)

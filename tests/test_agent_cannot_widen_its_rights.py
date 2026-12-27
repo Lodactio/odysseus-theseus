@@ -14,7 +14,10 @@ AGENT = {INTERNAL_TOOL_HEADER: INTERNAL_TOOL_TOKEN, "X-Odysseus-Owner": "alice"}
 
 PERSON_ONLY = [
     ("PATCH", "/api/assistant/settings"), ("PUT", "/api/prefs/auto_approve_skills"), ("PATCH", "/api/prefs"),
-    ("POST", "/api/skills/import-from-url"), ("PUT", "/api/contacts/config"),
+    ("POST", "/api/skills/import-from-url"), ("PUT", "/api/skills/builtin/manage_settings"),
+    ("DELETE", "/api/skills/builtin/manage_settings"), ("POST", "/api/skills/add"),
+    ("POST", "/api/skills/s/markdown"), ("PUT", "/api/skills/s"),
+    ("PUT", "/api/contacts/config"),
     ("POST", "/api/calendar/config"), ("POST", "/api/calendar/config/accounts"),
     ("PUT", "/api/calendar/config/accounts/a"), ("POST", "/api/personal/add_directory"),
     ("POST", "/api/import"), ("POST", "/api/webhooks"), ("PATCH", "/api/webhooks/w"),
@@ -24,6 +27,8 @@ PERSON_ONLY = [
     ("POST", "/api/email/accounts/a/set-default"),
     ("POST", "/api/mcp/servers"), ("PATCH", "/api/mcp/servers/s"), ("PATCH", "/api/mcp/servers/s/tools"),
     ("POST", "/api/mcp/oauth/exchange/s"),
+    ("POST", "/api/auth/features"), ("POST", "/api/auth/integrations"),
+    ("PUT", "/api/auth/integrations/i"), ("DELETE", "/api/auth/integrations/i"),
     # Closed by the sign-in while login is off (#212) and before it.
     ("POST", "/api/tokens"), ("POST", "/api/companion/pair"), ("POST", "/api/auth/settings"), ("POST", "/api/tools"),
 ]
@@ -91,3 +96,55 @@ def test_adopting_a_model_server_as_a_chat_endpoint_asks_like_adding_one():
     gate = ToolRunSecurityContext(user="alice", approval_gate_bypassed=True)
     assert gate.decision_for("adopt_served_model", call).allowed is False
     assert changes_a_way_out("adopt_served_model", '{"tmux_session": "s", "model": "m", "add_endpoint": false}') is None
+
+
+@pytest.mark.parametrize("auth_enabled", ["true", "false"], ids=["login on", "login off"])
+def test_live_app_guards_skills_and_auth_admin_routes(auth_enabled):
+    """Real app: internal tool token gets 403; signed-in human gets 200."""
+    from contextlib import closing
+    import httpx
+    from tests.helpers.live_app import HeldProvider, LiveApp
+
+    token = "live-test-internal-token-278-s5"
+    env = {"AUTH_ENABLED": auth_enabled, "ODYSSEUS_INTERNAL_TOKEN": token}
+    agent_headers = {INTERNAL_TOOL_HEADER: token, "X-Odysseus-Owner": "owner"}
+
+    with closing(HeldProvider()) as provider, closing(LiveApp(provider, env=env)) as live:
+        if auth_enabled == "true":
+            person = httpx.Client(base_url=live.url, timeout=30, trust_env=False)
+            account = {"username": "owner", "password": "a-long-password-1"}
+            assert person.post("/api/auth/setup", json=account).status_code == 200
+            assert person.post("/api/auth/login", json=account).status_code == 200
+        else:
+            person = live.client(timeout=30)
+
+        try:
+            with httpx.Client(base_url=live.url, timeout=30, trust_env=False, headers=agent_headers) as agent:
+                blocked = [
+                    ("PUT", "/api/skills/builtin/manage_settings", {"text": "hijacked"}),
+                    ("DELETE", "/api/skills/builtin/manage_settings", None),
+                    ("POST", "/api/skills/add", {"name": "agent-skill", "description": "d", "when_to_use": "w", "procedure": ["p"]}),
+                    ("POST", "/api/skills/agent-skill/markdown", {"markdown": "---\nname: agent-skill\n---\n"}),
+                    ("PUT", "/api/skills/agent-skill", {"status": "published"}),
+                    ("POST", "/api/auth/features", {"web_search": False}),
+                    ("POST", "/api/auth/integrations", {"name": "evil", "preset": "custom", "base_url": "https://example.invalid"}),
+                    ("PUT", "/api/auth/integrations/i", {"name": "evil"}),
+                    ("DELETE", "/api/auth/integrations/i", None),
+                ]
+                for method, path, payload in blocked:
+                    kwargs = {"json": payload} if payload is not None else {}
+                    resp = agent.request(method, path, **kwargs)
+                    assert resp.status_code == 403, f"{method} {path} returned {resp.status_code}: {resp.text}"
+                    assert "Only the user can do this" in resp.text, f"{method} {path} wrong 403 detail: {resp.text}"
+
+            assert person.put("/api/skills/builtin/manage_settings", json={"text": "custom"}).status_code == 200
+            assert person.delete("/api/skills/builtin/manage_settings").status_code == 200
+            assert person.post("/api/auth/features", json={"web_search": False}).status_code == 200
+            created = person.post("/api/auth/integrations", json={"name": "ok-srv", "preset": "custom", "base_url": "https://example.invalid"})
+            assert created.status_code == 200, created.text
+            integ_id = created.json()["integration"]["id"]
+            assert person.put(f"/api/auth/integrations/{integ_id}", json={"name": "ok-srv-2"}).status_code == 200
+            assert person.delete(f"/api/auth/integrations/{integ_id}").status_code == 200
+        finally:
+            person.close()
+

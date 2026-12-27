@@ -29,7 +29,7 @@ from src.mail.contract import app_caller
 from src.mail_workers import WORKER_THREADS_RANGE as MAIL_WORKER_THREADS_RANGE
 from src.worker_supervisor import SETTING_RANGES as WORKER_SETTING_RANGES
 from src.constants import DEEP_RESEARCH_DIR, PASSWORD_MIN_LENGTH, SKILLS_DIR
-from src.agent_runtime.authority import require_user_approval_request
+from src.agent_runtime.authority import person_only, require_user_approval_request
 from src.auth_helpers import _auth_disabled, is_delegated_credential
 from src.rate_limiter import RateLimiter, extract_client_ip
 from src.settings_scrub import project_user_settings, scrub_settings
@@ -537,11 +537,13 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
     def _require_admin_user(request: Request) -> Optional[str]:
         """Resolve the current user, enforcing admin access.
 
+        Refuses internal tool requests even when auth is disabled.
         Honors AUTH_ENABLED=false the same way core.middleware.require_admin
         does: when the operator has explicitly disabled auth (e.g. behind a
         reverse proxy that handles login), there is no session user, and
         admin-gated app configuration must stay reachable.
         """
+        person_only(request)
         user = _get_current_user(request)
         if _auth_disabled():
             return user
