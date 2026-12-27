@@ -806,14 +806,25 @@ async function _sendServerTurn(msg, box) {
             if (model) wrap.dataset.groupModel = model.mid;
             if (bodyEl) {
               if (text) {
-                bodyEl.innerHTML = markdownModule.processWithThinking(
+                const replyEl = document.createElement('div');
+                replyEl.className = 'group-reply-text';
+                replyEl.innerHTML = markdownModule.processWithThinking(
                   markdownModule.squashOutsideCode(text)
                 );
+                const firstApproval = bodyEl.querySelector('.agent-tool-approval');
+                if (firstApproval) {
+                  bodyEl.insertBefore(replyEl, firstApproval);
+                } else {
+                  bodyEl.appendChild(replyEl);
+                }
                 if (window.hljs) wrap.querySelectorAll('pre code').forEach(b => window.hljs.highlightElement(b));
                 if (markdownModule.renderMermaid) markdownModule.renderMermaid(wrap);
                 wrap.appendChild(chatRenderer.createMsgFooter(wrap));
-              } else {
-                bodyEl.innerHTML = '<i style="opacity:0.5;">[No response]</i>';
+              } else if (!bodyEl.querySelector('.agent-tool-approval, .agent-tool-event, .agent-tool-output, img')) {
+                const emptyEl = document.createElement('i');
+                emptyEl.style.opacity = '0.5';
+                emptyEl.textContent = '[No response]';
+                bodyEl.appendChild(emptyEl);
               }
             }
             if (text && _parentSessionId && model) {
@@ -880,6 +891,7 @@ async function _sendServerTurn(msg, box) {
                 statusEl.textContent = decision === 'deny' ? 'Denying...' : 'Approving...';
                 try {
                   const fd = new FormData();
+                  fd.append('message', '');
                   fd.append('session', String(ev.session_id));
                   fd.append('tool_approval_id', String(ev.approval_id));
                   fd.append('tool_approval_decision', decision);

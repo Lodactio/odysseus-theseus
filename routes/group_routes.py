@@ -22,6 +22,7 @@ from src.agent_runtime.authority import (
     request_authority_for_http,
     revoke_delegated_authority_ticket,
 )
+from src.agent_runs import stop as stop_agent_run
 from src.auth_helpers import require_user
 from core.constants import internal_api_base
 from core.middleware import INTERNAL_TOOL_HEADER, INTERNAL_TOOL_TOKEN
@@ -49,7 +50,6 @@ class GroupParticipantIn(BaseModel):
     model: str = ""
 
 
-_ALLOWED_GROUP_CAPABILITIES = frozenset(("photo_editor", "search_browser"))
 _EVENT_QUEUE_MAXSIZE = 1024
 
 
@@ -63,6 +63,8 @@ class GroupTurnCreate(BaseModel):
     allow_web_search: Optional[bool] = None
     use_web: Optional[bool] = None
     workspace: str = ""
+    # Retained for JSON payload compatibility only; untrusted client claims
+    # MUST NOT be used to mint or widen RequestAuthority.
     active_document: bool = False
     image_attachment: bool = False
     capabilities: list[str] = Field(default_factory=list)
@@ -175,6 +177,13 @@ def setup_group_routes(
                 ) as resp:
                     if resp.status_code >= 400:
                         raise RuntimeError(f"chat_stream returned HTTP {resp.status_code}")
+                    resp_headers = getattr(resp, "headers", None)
+                    run_id = (
+                        (resp_headers.get("x-odysseus-run-id") or "")
+                        if resp_headers is not None
+                        else ""
+                    )
+                    stream_finished = False
                     line_iter = resp.aiter_lines().__aiter__()
                     line_task: Optional[asyncio.Task[str]] = None
                     cur_task = asyncio.current_task()
@@ -192,6 +201,7 @@ def setup_group_routes(
                                 try:
                                     line = await line_iter.__anext__()
                                 except StopAsyncIteration:
+                                    stream_finished = True
                                     break
                             else:
                                 line_task = asyncio.create_task(line_iter.__anext__())
@@ -204,12 +214,14 @@ def setup_group_routes(
                                 try:
                                     line = line_task.result()
                                 except StopAsyncIteration:
+                                    stream_finished = True
                                     break
                                 finally:
                                     line_task = None
                             if not line or not line.startswith("data: "):
                                 continue
                             if line == "data: [DONE]":
+                                stream_finished = True
                                 break
                             try:
                                 data = json.loads(line[6:])
@@ -226,31 +238,35 @@ def setup_group_routes(
                             accumulated = _extract_sse_text(data, accumulated)
                     finally:
                         try:
-                            if line_task is not None:
-                                if not line_task.done():
-                                    line_task.cancel()
-                                try:
-                                    await line_task
-                                except asyncio.CancelledError:
-                                    if (
-                                        cur_task is not None
-                                        and cur_task.cancelling() > base_cancelling
-                                    ):
-                                        raise
-                                except (StopAsyncIteration, Exception):
-                                    pass
+                            if not stream_finished and run_id:
+                                stop_agent_run(participant.session_id, run_id)
                         finally:
-                            if cancel_task is not None:
-                                if not cancel_task.done():
-                                    cancel_task.cancel()
-                                try:
-                                    await cancel_task
-                                except asyncio.CancelledError:
-                                    if (
-                                        cur_task is not None
-                                        and cur_task.cancelling() > base_cancelling
-                                    ):
-                                        raise
+                            try:
+                                if line_task is not None:
+                                    if not line_task.done():
+                                        line_task.cancel()
+                                    try:
+                                        await line_task
+                                    except asyncio.CancelledError:
+                                        if (
+                                            cur_task is not None
+                                            and cur_task.cancelling() > base_cancelling
+                                        ):
+                                            raise
+                                    except (StopAsyncIteration, Exception):
+                                        pass
+                            finally:
+                                if cancel_task is not None:
+                                    if not cancel_task.done():
+                                        cancel_task.cancel()
+                                    try:
+                                        await cancel_task
+                                    except asyncio.CancelledError:
+                                        if (
+                                            cur_task is not None
+                                            and cur_task.cancelling() > base_cancelling
+                                        ):
+                                            raise
             return accumulated
 
         return _generate
@@ -294,10 +310,13 @@ def setup_group_routes(
         workspace = str(req.workspace or "").strip()
         if "\x00" in workspace or len(workspace) > 1024:
             raise HTTPException(400, "Invalid workspace")
-        caps = {
-            c for c in (str(item).strip() for item in req.capabilities)
-            if c in _ALLOWED_GROUP_CAPABILITIES
-        }
+        # Resolve and authorize workspace server-side so untrusted client paths
+        # cannot mint unverified filesystem roots or leak host path existence.
+        resolved_workspace = ""
+        if workspace:
+            from routes.chat_routes import _resolve_request_workspace
+
+            resolved_workspace, _ws_rejected = _resolve_request_workspace(request, workspace)
         tool_form: dict[str, str] = {}
         if req.allow_bash is not None:
             tool_form["allow_bash"] = "true" if req.allow_bash else "false"
@@ -305,8 +324,8 @@ def setup_group_routes(
             tool_form["allow_web_search"] = "true" if req.allow_web_search else "false"
         if req.use_web is not None:
             tool_form["use_web"] = "true" if req.use_web else "false"
-        if workspace:
-            tool_form["workspace"] = workspace
+        if resolved_workspace:
+            tool_form["workspace"] = resolved_workspace
 
         seen_ids: set[str] = set()
         members: list[GroupParticipant] = []
@@ -327,6 +346,8 @@ def setup_group_routes(
         # Derive originating user authority per participant from the real HTTP request
         # so session-bound resources never cross between participants. Internal-tool
         # callers cannot mint delegated authority tickets from a group turn.
+        # Client-supplied capabilities/active_document/image_attachment claims are
+        # never trusted here; only server-owned defaults are passed.
         is_internal = is_internal_tool_request(request)
         tickets: dict[str, str] = {}
         event_queue: asyncio.Queue[Optional[dict[str, Any]]] = asyncio.Queue(
@@ -342,10 +363,10 @@ def setup_group_routes(
                         req.message,
                         owner=owner,
                         session_id=m.session_id,
-                        workspace=workspace,
-                        active_document=bool(req.active_document),
-                        image_attachment=bool(req.image_attachment),
-                        capabilities=caps,
+                        workspace=resolved_workspace,
+                        active_document=False,
+                        image_attachment=False,
+                        capabilities=None,
                     )
                     tickets[m.participant_id] = issue_delegated_authority_ticket(
                         member_authority,
