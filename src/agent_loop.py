@@ -102,6 +102,7 @@ from src.tool_capabilities import (
     messages_contain_untrusted_beyond_note,
     note_scope_own_result_marker,
     NOTE_SCOPE_OWN_RESULT_KEY,
+    RESULT_TOOLS_KEY,
     tool_result_is_successful,
     tool_result_should_arm_gate,
 )
@@ -15875,6 +15876,7 @@ def _append_tool_results(
                     "trusted": False,
                     "source": f"tool result: {tool_name}",
                     "tool_gate_untrusted": should_arm_gate,
+                    RESULT_TOOLS_KEY: [tool_name],
                 }
                 own_note = note_scope_own_result_marker(tool_name, result)
                 if own_note:
@@ -15922,6 +15924,8 @@ def _append_tool_results(
             tool_output_text,
             arm_tool_gate=arm_tool_gate,
         )
+        result_message["metadata"][RESULT_TOOLS_KEY] = [
+            str(record.get("tool_name") or "") for record in tool_result_records]
         # One message carries the whole round here, so it is the note's own
         # answer only when every call in it was on the chat's note.
         own_notes = {
