@@ -141,3 +141,139 @@ def test_group_turn_rejects_unauthenticated_when_auth_enabled(monkeypatch):
     assert r.status_code == 401
 
 
+def test_round_robin_full_queue_eviction_and_cancel_releases_turn_and_tickets():
+    """Isolated-subprocess watchdog regression for #273 (no sleep calls)."""
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    repo_root = str(Path(__file__).resolve().parents[1])
+    script = r"""
+import asyncio
+import json
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from routes.group_routes import _EVENT_QUEUE_MAXSIZE, _GroupTurnExecution, setup_group_routes
+from services.group.orchestrator import GroupParticipant, run_group_round
+from src.agent_runtime.authority import (
+    OperationGrant,
+    RequestAuthority,
+    consume_delegated_authority_ticket,
+    issue_delegated_authority_ticket,
+    revoke_delegated_authority_ticket,
+)
+
+async def main():
+    auth = RequestAuthority(
+        request_id="req-full-q",
+        owner="alice",
+        session_id="",
+        workspace="",
+        grants=(OperationGrant("bash"),),
+        owner_created=100.0,
+    )
+    ticket = issue_delegated_authority_ticket(auth, target_session_id="s0", ttl_seconds=60.0)
+    exec_state = _GroupTurnExecution(owner="alice", turn_id="t-full-q")
+    exec_state.tickets["p0"] = ticket
+
+    # Fill a slow subscriber queue to _EVENT_QUEUE_MAXSIZE without draining it.
+    slow_q: asyncio.Queue = asyncio.Queue(maxsize=_EVENT_QUEUE_MAXSIZE)
+    exec_state.subscribers.add(slow_q)
+    for i in range(_EVENT_QUEUE_MAXSIZE):
+        exec_state.publish({"event": "progress", "turn_id": "t-full-q", "seq": i})
+    assert slow_q.full()
+
+    # Drive a live round_robin turn that blocks inside generate_reply while the queue is full.
+    started = asyncio.Event()
+    blocked = asyncio.Event()
+    members = [GroupParticipant(participant_id="p0", session_id="s0", display_name="M0", model="m0")]
+
+    async def gen(_p: GroupParticipant, _msg: str) -> str:
+        started.set()
+        await blocked.wait()
+        return "never"
+
+    async def inj(_sid: str, _payload: dict) -> None:
+        return None
+
+    async def run_turn() -> None:
+        try:
+            async for event in run_group_round(
+                participants=members,
+                message="hi",
+                generate_reply=gen,
+                inject_peer_message=inj,
+                mode="round_robin",
+                cancel_event=exec_state.cancel_event,
+            ):
+                exec_state.publish(event)
+        finally:
+            exec_state.status = "cancelled" if exec_state.cancel_event.is_set() else "completed"
+            for tok in list(exec_state.tickets.values()):
+                revoke_delegated_authority_ticket(tok)
+            exec_state.tickets.clear()
+            exec_state.close_subscribers()
+
+    task = asyncio.create_task(run_turn())
+    await started.wait()
+
+    # Cancel while slow_q is full: publish("round_cancelled") must evict slow_q without blocking.
+    exec_state.cancel_event.set()
+    task.cancel()
+    try:
+        await task
+    except asyncio.CancelledError:
+        pass
+
+    assert exec_state.status == "cancelled"
+    assert slow_q not in exec_state.subscribers, "slow subscriber must be evicted on QueueFull"
+    assert consume_delegated_authority_ticket(ticket, owner="alice", session_id="s0") is None
+
+    drained = []
+    while not slow_q.empty():
+        drained.append(slow_q.get_nowait())
+    assert drained[-1] is None, "evicted slow subscriber queue should end with sentinel"
+
+    # Also verify HTTP round_robin turn_id can be reused cleanly after completion (no 409).
+    app = FastAPI()
+    @app.middleware("http")
+    async def _attach_user(request, call_next):
+        request.state.current_user = "alice"
+        return await call_next(request)
+
+    def gen_factory(_user: str):
+        async def _gen(p: GroupParticipant, msg: str) -> str:
+            return f"{p.display_name}: {msg}"
+        return _gen
+
+    def inj_factory(_user: str):
+        async def _inj(_sid: str, _payload: dict) -> None:
+            return None
+        return _inj
+
+    app.include_router(setup_group_routes(generate_reply_factory=gen_factory, inject_peer_factory=inj_factory))
+    client = TestClient(app)
+    payload = {
+        "participants": [{"participant_id": "p0", "session_id": "s0", "display_name": "M0", "model": "m0"}],
+        "message": "hi",
+        "mode": "round_robin",
+        "turn_id": "reusable-turn-id",
+    }
+    r1 = client.post("/api/group/turns", json=payload)
+    assert r1.status_code == 200, r1.text
+    r2 = client.post("/api/group/turns", json=payload)
+    assert r2.status_code == 200, r2.text
+
+    print(json.dumps({"ok": True}))
+
+asyncio.run(main())
+"""
+    proc = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        timeout=10.0,
+    )
+    assert proc.returncode == 0, f"stdout={proc.stdout}\nstderr={proc.stderr}"
+    assert json.loads(proc.stdout.strip()) == {"ok": True}
