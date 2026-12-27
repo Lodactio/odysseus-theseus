@@ -149,6 +149,9 @@ def setup_mcp_routes(mcp_manager: McpManager):
         db = SessionLocal()
         try:
             servers = db.query(McpServer).all()
+            from src.auth_helpers import effective_user
+            from src.tool_permissions import undecided
+            waiting = undecided(effective_user(request) or "", mcp_manager)
             result = []
             for srv in servers:
                 status = mcp_manager.get_server_status(srv.id)
@@ -171,6 +174,7 @@ def setup_mcp_routes(mcp_manager: McpManager):
                     "tool_count": total_tools,
                     "disabled_tool_count": len(disabled_list),
                     "enabled_tool_count": max(0, total_tools - len(disabled_list)),
+                    "undecided_tool_count": len(waiting.get(srv.id, ())),
                     "error": status.get("error"),
                     "auth_url": status.get("auth_url"),
                     "has_oauth": oauth_cfg is not None,
@@ -330,7 +334,14 @@ def setup_mcp_routes(mcp_manager: McpManager):
             if not srv:
                 raise HTTPException(404, "Server not found")
 
+            was_enabled = srv.is_enabled
             await mcp_manager.disconnect_server(server_id)
+
+            # It may have been deleted or switched off meanwhile.
+            db.rollback()
+            srv = db.query(McpServer).filter(McpServer.id == server_id).first()
+            if not srv or (was_enabled and not srv.is_enabled):
+                raise HTTPException(409, "The server was deleted or switched off meanwhile")
 
             args = json.loads(srv.args) if srv.args else []
             env = json.loads(srv.env) if srv.env else {}
@@ -401,12 +412,12 @@ def setup_mcp_routes(mcp_manager: McpManager):
             if not srv:
                 raise HTTPException(404, "Server not found")
 
-            await mcp_manager.disconnect_server(server_id)
-
             db.delete(srv)
             from src.tool_permissions import forget_server
             forget_server(db, server_id)
             db.commit()
+            # Afterwards, so that nothing can connect it again in between.
+            await mcp_manager.disconnect_server(server_id)
             return {"status": "deleted"}
         finally:
             db.close()
@@ -461,10 +472,12 @@ def setup_mcp_routes(mcp_manager: McpManager):
 
             body = await request.json()
             disabled = body.get("disabled", [])
-            if not isinstance(disabled, list):
+            if not isinstance(disabled, list) or not all(isinstance(name, str) for name in disabled):
                 raise HTTPException(400, "disabled must be a list of tool names")
 
             srv.disabled_tools = json.dumps(disabled) if disabled else None
+            from src.tool_permissions import switched_off
+            switched_off(db, server_id, disabled)
             db.commit()
 
             return {"id": server_id, "disabled_count": len(disabled)}

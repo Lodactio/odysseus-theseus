@@ -19,18 +19,23 @@ Decision 16 in docs/theseus/decisions/0004-execution-contract.md.
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import logging
+import re
+import unicodedata
 import uuid
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from enum import Enum
-from typing import Any, Iterable, Iterator, Mapping, Optional
+from functools import wraps
+from typing import Any, Callable, Iterable, Iterator, Mapping, Optional
 
 from sqlalchemy import func
+from sqlalchemy.exc import IntegrityError
 
 from src.execution.caller import Caller, CallerKind
 from src.execution.errors import ErrorCode, ExecutionError
@@ -65,6 +70,10 @@ _SEVERITY = {effect: rank for rank, effect in enumerate(Effect)}
 CHATS = "chats"
 CHECK_INS = "check_ins"
 _PLACES = frozenset({CHATS, CHECK_INS})
+YOU = "you"  # the person's own call, see run_once
+
+_DENIED_BY_YOU = "You denied this tool in Settings > Integrations."
+_CHANGED_SINCE_OPENED = "The tool changed since you opened it. Look at it again."
 
 _place: ContextVar[str] = ContextVar("tool_permission_place", default="")
 
@@ -84,17 +93,20 @@ class Decision:
     answer: Answer
     reason: str = ""
     effect: Optional[Effect] = None
+    undecided: bool = False  # denied only because the person has yet to decide
 
 
 @dataclass(frozen=True)
 class ExternalCall:
     """Who a call is made for. ``settled`` says that a person approved this very
     call, so that ``ASK`` is answered. No setting does that, and nothing here
-    answers ``DENIED``."""
+    answers ``DENIED``. ``seen`` is set only by :func:`run_once`: the person
+    makes this call themselves, for the tool with this mark."""
 
     user: str
     place: str = ""
     settled: bool = False
+    seen: str = ""
 
 
 def _error(code: ErrorCode, message: str) -> ExecutionError:
@@ -128,7 +140,8 @@ def is_external(tool: Any) -> bool:
 
 def _parts(tool: str) -> tuple[str, str]:
     parts = tool.split("__", 2)
-    if len(parts) != 3 or not parts[1] or not parts[2] or any(c.isspace() for c in tool):
+    if len(parts) != 3 or not parts[1] or not parts[2] or any(
+            c.isspace() or unicodedata.category(c) in ("Cc", "Cs") for c in tool):
         raise _Unavailable(f"{tool!r} is not the name of an external tool.")
     return parts[1], parts[2]
 
@@ -170,6 +183,11 @@ class _Server:
     mark: str
 
 
+def _names(server_id: str, switched_off: Iterable[str]) -> frozenset[str]:
+    """Tools were switched off by their name or their full name."""
+    return frozenset(name.removeprefix(f"mcp__{server_id}__") for name in switched_off)
+
+
 def _server(db: Any, server_id: str) -> Optional[_Server]:
     from core.database import McpServer
     from src.mcp_manager import server_configuration
@@ -177,19 +195,19 @@ def _server(db: Any, server_id: str) -> Optional[_Server]:
     row = db.get(McpServer, server_id)
     if row is None:
         return None
-    return _Server(row.name, bool(row.is_enabled), frozenset(json.loads(row.disabled_tools or "[]")),
+    return _Server(row.name, bool(row.is_enabled), _names(server_id, json.loads(row.disabled_tools or "[]")),
                    server_configuration(row.transport, row.url, row.command, json.loads(row.args or "[]"),
                                         json.loads(row.env or "{}")), server_mark(row))
 
 
-def _now_on(server: Optional[_Server], manager: Any, tool: str) -> _Now:
+def _now_on(server: Optional[_Server], manager: Any, tool: str, *, also_denied: bool = False) -> _Now:
     server_id, name = _parts(tool)
     if server is None:
         raise _Unavailable("Its server is no longer set up.")
     if not server.enabled:
         raise _Unavailable(f"The server {server.name} is switched off.")
-    if name in server.switched_off:
-        raise _Unavailable("You denied this tool in Settings > Integrations.")
+    if name in server.switched_off and not also_denied:
+        raise _Unavailable(_DENIED_BY_YOU)
     # The live connection must be the one that this setup describes.
     row = manager.tool_on(tool, server.configuration) if manager is not None else None
     if row is None:
@@ -198,8 +216,8 @@ def _now_on(server: Optional[_Server], manager: Any, tool: str) -> _Now:
     return _Now(server_id, name, server.mark, tool_mark(row), row)
 
 
-def _now(db: Any, manager: Any, tool: str) -> _Now:
-    return _now_on(_server(db, _parts(tool)[0]), manager, tool)
+def _now(db: Any, manager: Any, tool: str, *, also_denied: bool = False) -> _Now:
+    return _now_on(_server(db, _parts(tool)[0]), manager, tool, also_denied=also_denied)
 
 
 # ── The decision ──
@@ -248,13 +266,16 @@ def _find(db: Any, user: str, tool: str) -> Any:
 
 def _judge(row: Any, now: _Now, arguments: Optional[Mapping[str, Any]], place: str) -> Decision:
     if row is None:
-        return Decision(Answer.DENIED, "Nobody has decided about this tool yet. Decide in Settings > Integrations.")
+        return Decision(Answer.DENIED, "Nobody has decided about this tool yet. Decide in Settings > Integrations.",
+                        undecided=True)
+    if Answer(row.answer) is Answer.DENIED:
+        return Decision(Answer.DENIED, _DENIED_BY_YOU)
     if row.setup_mark != now.setup_mark:
         return Decision(Answer.DENIED, "Its server was set up or signed in to differently since you decided about "
-                                       "this tool. Decide again in Settings > Integrations.")
+                                       "this tool. Decide again in Settings > Integrations.", undecided=True)
     if row.tool_mark != now.tool_mark:
         return Decision(Answer.DENIED, "The server changed this tool since you decided about it. "
-                                       "Decide again in Settings > Integrations.")
+                                       "Decide again in Settings > Integrations.", undecided=True)
     effect = _at_least(Effect(row.effect), now.row) if row.effect else None
     if Answer(row.answer) is Answer.ASK:
         return Decision(Answer.ASK, "You chose to be asked each time about this external tool.", effect)
@@ -344,10 +365,32 @@ def refusal(call: Optional[ExternalCall], tool: str, arguments: Mapping[str, Any
     leaves: what was true when it was asked for may have changed."""
     if call is None:
         return "Nobody is named for whom this external tool is called."
+    if call.seen:
+        return _refusal_of_own_call(call, tool, manager)
     decision = decide(call.user, tool, arguments, place=call.place, manager=manager)
     if decision.answer is Answer.ALLOWED or (decision.answer is Answer.ASK and call.settled):
         return ""
     return decision.reason
+
+
+def _refusal_of_own_call(call: ExternalCall, tool: str, manager: Any) -> str:
+    from core.database import SessionLocal
+    from src.tool_security import owner_is_admin_or_single_user
+
+    try:
+        if not owner_is_admin_or_single_user(call.user):
+            return _NOT_AN_ADMINISTRATOR
+        with SessionLocal() as db:
+            now = _now(db, _manager(manager), tool)
+            row = _find(db, call.user, tool)
+            if row is not None and Answer(row.answer) is Answer.DENIED:
+                return _DENIED_BY_YOU
+        return "" if _seen_mark(now.setup_mark, now.tool_mark) == call.seen else _CHANGED_SINCE_OPENED
+    except _Unavailable as exc:
+        return str(exc)
+    except Exception:
+        logger.warning("Whether %s may be called could not be read", tool, exc_info=True)
+        return "The permission for this tool could not be read."
 
 
 def current_place() -> str:
@@ -439,22 +482,52 @@ def _require_person(caller: Caller) -> None:
         raise _error(ErrorCode.NOT_ALLOWED, "Only an administrator can use tools of external servers")
 
 
-def _save(caller: Caller, tool: str, seen: str, values: Mapping[str, Any]) -> None:
+def _external_parts(tool: str) -> tuple[str, str]:
+    try:
+        if is_external(tool):
+            return _parts(tool)
+    except _Unavailable:
+        pass
+    raise _error(ErrorCode.INVALID_REQUEST, f"{tool!r} is not the name of an external tool")
+
+
+def _again_when_first(save: Callable[..., None]) -> Callable[..., None]:
+    """Two first decisions about a tool can meet. The later one then finds the
+    other one's row."""
+    @wraps(save)
+    def saved(*args: Any, **kwargs: Any) -> None:
+        for _ in range(4):
+            try:
+                return save(*args, **kwargs)
+            except IntegrityError:
+                pass
+        raise _error(ErrorCode.UNAVAILABLE, "Someone else is deciding about this tool. Try again.")
+    return saved
+
+
+@_again_when_first
+def _save(caller: Caller, tool: str, seen: str, values: Mapping[str, Any], *, only_undecided: bool = False) -> None:
     from core.database import OperationPermission, SessionLocal
 
     _require_person(caller)
-    if not is_external(tool):
-        raise _error(ErrorCode.INVALID_REQUEST, f"{tool!r} is not the name of an external tool")
+    _external_parts(tool)
     with SessionLocal.begin() as db:
         try:
-            now = _now(db, _manager(None), tool)
+            now = _now(db, _manager(None), tool, also_denied=True)
         except _Unavailable as exc:
             raise _error(ErrorCode.UNAVAILABLE, str(exc)) from exc
         if seen != _seen_mark(now.setup_mark, now.tool_mark):
-            raise _error(ErrorCode.INVALID_REQUEST, "The tool changed since you opened it. Look at it again.")
+            raise _error(ErrorCode.INVALID_REQUEST, _CHANGED_SINCE_OPENED)
         if values["answer"] is Answer.ALLOWED and _at_least(values["effect"], now.row) is Effect.HIGH_IMPACT:
             raise _error(ErrorCode.INVALID_REQUEST, "A tool with a high impact can only ask each time")
         row = _find(db, caller.user, tool)
+        if only_undecided:
+            is_off = now.tool in _server(db, now.server_id).switched_off
+            if is_off or not _judge(row, now, None, "").undecided:
+                if not is_off and row.answer == values["answer"].value:
+                    return
+                raise _error(ErrorCode.INVALID_REQUEST, "You decided about this tool in the meantime.")
+        _switch_on(db, tool)
         if row is None:
             row = OperationPermission(id=uuid.uuid4().hex, owner=_user(caller.user), operation=_OPERATION, target=tool)
             db.add(row)
@@ -475,7 +548,7 @@ def mark_of(tool: str) -> str:
 
     with SessionLocal() as db:
         try:
-            now = _now(db, _manager(None), tool)
+            now = _now(db, _manager(None), tool, also_denied=True)
         except _Unavailable as exc:
             raise _error(ErrorCode.UNAVAILABLE, str(exc)) from exc
     return _seen_mark(now.setup_mark, now.tool_mark)
@@ -489,10 +562,17 @@ def current_mark(tool: Any) -> str:
         return ""
 
 
-def ask_each_time(caller: Caller, tool: str, seen: str, *, effect: Optional[Effect] = None) -> None:
+def ask_each_time(caller: Caller, tool: str, seen: str, *, effect: Optional[Effect] = None,
+                  only_undecided: bool = False) -> None:
     """Let agents ask for this tool. A person approves every call."""
     _save(caller, tool, seen, {"answer": Answer.ASK, "effect": effect and Effect(effect), "places": [],
-                               "limits": {}, "until": None})
+                               "limits": {}, "until": None}, only_undecided=only_undecided)
+
+
+def _exact(number: str) -> int:
+    if abs(int(number)) >= 2 ** 53:
+        raise ValueError("a browser would show and send another number")
+    return int(number)
 
 
 def allow(caller: Caller, tool: str, seen: str, *, effect: Effect, limits: Mapping[str, list],
@@ -504,35 +584,245 @@ def allow(caller: Caller, tool: str, seen: str, *, effect: Effect, limits: Mappi
         raise _error(ErrorCode.INVALID_REQUEST, "Say where the permission applies")
     try:
         _beyond_limits(limits, {})
+        written = json.dumps(dict(limits), allow_nan=False, ensure_ascii=False)
+        written.encode()  # fails for half a character
+        json.loads(written, parse_int=_exact)
     except (TypeError, ValueError) as exc:
-        raise _error(ErrorCode.INVALID_REQUEST, "A limit is a list of the values that an input may have") from exc
+        raise _error(ErrorCode.INVALID_REQUEST, "A limit is a list of the values that an input may have, as plain "
+                                                "text or numbers below 2^53") from exc
     if until is not None and until.tzinfo is not None:
-        until = until.astimezone(timezone.utc).replace(tzinfo=None)
+        try:
+            until = until.astimezone(timezone.utc).replace(tzinfo=None)
+        except OverflowError as exc:
+            raise _error(ErrorCode.INVALID_REQUEST, "The end is too far away") from exc
     _save(caller, tool, seen, {"answer": Answer.ALLOWED, "effect": Effect(effect), "places": places,
                                "limits": dict(limits), "until": until})
 
 
-def withdraw(caller: Caller, tool: str) -> bool:
-    """Back to "not decided yet", from the next call on."""
+@_again_when_first
+def deny(caller: Caller, tool: str) -> None:
+    """Never let agents use this tool, whatever its server makes of it later."""
     from core.database import OperationPermission, SessionLocal
 
     _require_person(caller)
+    server_id, _name = _external_parts(tool)
     with SessionLocal.begin() as db:
+        if _server(db, server_id) is None:
+            raise _error(ErrorCode.UNAVAILABLE, "Its server is no longer set up.")
+        row = _find(db, caller.user, tool)
+        if row is None:
+            row = OperationPermission(id=uuid.uuid4().hex, owner=_user(caller.user), operation=_OPERATION, target=tool)
+            db.add(row)
+        row.answer, row.effect, row.setup_mark, row.tool_mark = Answer.DENIED.value, "", _ENDED, _ENDED
+        row.places, row.limits, row.until = [], {}, None
+
+
+def _switch_on(db: Any, tool: str) -> None:
+    """Before there were permissions, a tool was switched off for everyone.
+    That counts as denied until an administrator decides about the tool."""
+    from core.database import McpServer
+
+    _prefix, server_id, name = tool.split("__", 2)
+    server = db.get(McpServer, server_id)
+    off = json.loads(server.disabled_tools or "[]")
+    if name in _names(server_id, off):
+        rest = [other for other in off if other not in (name, tool)]
+        server.disabled_tools = json.dumps(rest) if rest else None
+
+
+def switched_off(db: Any, server_id: str, tools: Iterable[str]) -> None:
+    """An administrator switched these tools off for everyone. That ends what
+    was allowed, so that switching one on again brings no permission back."""
+    from core.database import OperationPermission
+
+    targets = [f"mcp__{server_id}__{name}" for name in _names(server_id, tools)]
+    db.query(OperationPermission).filter(
+        OperationPermission.operation == _OPERATION, OperationPermission.target.in_(targets)).update(
+        {"setup_mark": _ENDED}, synchronize_session=False)
+
+
+async def run_once(caller: Caller, tool: str, seen: str, arguments: Mapping[str, Any]) -> dict[str, Any]:
+    """The person uses the tool themselves. It gives agents nothing."""
+    _require_person(caller)
+    if not is_external(tool) or not seen:
+        raise _error(ErrorCode.INVALID_REQUEST, "Say which external tool to run")
+    manager = _manager(None)
+    if manager is None:
+        raise _error(ErrorCode.UNAVAILABLE, "External tools are not running")
+    call = ExternalCall(caller.user, YOU, seen=seen)
+    reason = await asyncio.to_thread(_refusal_of_own_call, call, tool, manager)
+    if reason:
+        raise _error(ErrorCode.UNAVAILABLE, reason)
+    result = await manager.call_tool(tool, dict(arguments), call=call)
+    if result.get("failure_kind") == "tool_permission_denied":
+        raise _error(ErrorCode.UNAVAILABLE, str(result["error"]))
+    return result
+
+
+def withdraw(caller: Caller, tool: str) -> bool:
+    """Back to "not decided yet", from the next call on. A tool that you denied
+    stays out of reach of agents either way."""
+    from core.database import OperationPermission, SessionLocal
+
+    _require_person(caller)
+    # Also for names that cannot be used: a tool with one may be switched off.
+    parts = tool.split("__", 2)
+    if not is_external(tool) or len(parts) != 3 or not parts[2] or re.search("[\ud800-\udfff]", tool):
+        raise _error(ErrorCode.INVALID_REQUEST, f"{tool!r} is not the name of an external tool")
+    with SessionLocal.begin() as db:
+        if _server(db, parts[1]) is not None:
+            _switch_on(db, tool)
         return bool(db.query(OperationPermission).filter(
             OperationPermission.owner == _user(caller.user), OperationPermission.operation == _OPERATION,
             OperationPermission.target == tool).delete(synchronize_session=False))
 
 
-def _on_server(server_id: str) -> Any:
+def _on_server(server_id: str, column: Any = None) -> Any:
     from core.database import OperationPermission
 
     prefix = f"mcp__{server_id}__"
-    return func.substr(OperationPermission.target, 1, len(prefix)) == prefix  # LIKE would ignore case
+    column = OperationPermission.target if column is None else column
+    return func.substr(column, 1, len(prefix)) == prefix  # LIKE would ignore case
+
+
+# ── What a person is shown ──
+
+
+_UNDECIDED = "undecided"
+_KEPT_CALLS = 20  # of each tool
+
+
+def note_call(call: ExternalCall, tool: str, result: Optional[Mapping[str, Any]]) -> None:
+    """Keep that the tool was called, for the page where people decide. Without
+    ``result`` nobody waited for the answer."""
+    from core.database import ExternalToolCall, SessionLocal
+
+    if not is_external(tool):
+        return
+    if result is None:
+        outcome = "unknown"
+    elif result.get("failure_kind") in ("tool_permission_denied", "resource_identity_denied"):
+        outcome = "refused"
+    else:
+        outcome = "done" if result.get("exit_code") == 0 else "failed"
+    try:
+        with SessionLocal.begin() as db:
+            db.add(ExternalToolCall(id=uuid.uuid4().hex, owner=_user(call.user), tool=tool,
+                                    place=call.place or "tasks", outcome=outcome))
+            db.flush()
+            for old in db.query(ExternalToolCall).filter(
+                    ExternalToolCall.owner == _user(call.user), ExternalToolCall.tool == tool).order_by(
+                    ExternalToolCall.created_at.desc()).offset(_KEPT_CALLS):
+                db.delete(old)
+    except Exception:
+        logger.warning("The call of %s could not be noted", tool, exc_info=True)
+
+
+def _sendable(value: Any) -> Any:
+    """What a server says may hold values that JSON has no way to write."""
+    text = json.dumps(value, ensure_ascii=False, default=str).encode(errors="replace").decode()
+    return json.loads(text, parse_constant=lambda _constant: None)
+
+
+def _utc(moment: Optional[datetime]) -> Optional[str]:
+    return moment.isoformat() + "Z" if moment else None
+
+
+def describe(caller: Caller, server_id: str) -> list[dict[str, Any]]:
+    """The tools of a server, with what this person decided about each. What
+    the server says about its tools is its own claim. Tools that were decided
+    about and are not there now are listed as well, so that it can be undone."""
+    from core.database import ExternalToolCall, OperationPermission, SessionLocal
+
+    _require_person(caller)
+    manager = _manager(None)
+    if manager is None:
+        raise _error(ErrorCode.UNAVAILABLE, "External tools are not running")
+    listed = [row["qualified_name"] for row in manager.get_all_tools() if row["server_id"] == server_id]
+    shown = []
+    with SessionLocal() as db:
+        server = _server(db, server_id)
+        if server is None or not is_external(f"mcp__{server_id}__x"):
+            raise _error(ErrorCode.INVALID_REQUEST, "There is no such server")
+        rows = {row.target: row for row in db.query(OperationPermission).filter(
+            OperationPermission.owner == _user(caller.user), OperationPermission.operation == _OPERATION,
+            _on_server(server_id))}
+        calls: dict[str, list] = {}
+        for call in db.query(ExternalToolCall).filter(
+                ExternalToolCall.owner == _user(caller.user), _on_server(server_id, ExternalToolCall.tool)).order_by(
+                ExternalToolCall.created_at.desc()):
+            calls.setdefault(call.tool, []).append(
+                {"at": _utc(call.created_at), "place": call.place, "outcome": call.outcome})
+        for tool in [*listed, *sorted(set(rows) - set(listed))]:
+            row, name = rows.get(tool), tool.split("__", 2)[2]
+            entry = {"tool": tool, "name": name, "state": _UNDECIDED, "reason": "", "available": True,
+                     "calls": calls.get(tool, [])}
+            shown.append(entry)
+            try:
+                now = _now_on(server, manager, tool, also_denied=True)
+            except _Unavailable as exc:
+                entry.update(available=False, reason=str(exc), state=row.answer if row else _UNDECIDED)
+                continue
+            entry.update(
+                description=now.row.get("description") or "", input_schema=now.row.get("input_schema") or {},
+                hints=_hints(now.row), seen=_seen_mark(now.setup_mark, now.tool_mark),
+                least_effect=_at_least(Effect.READ, now.row).value)
+            if name in server.switched_off or (row and Answer(row.answer) is Answer.DENIED):
+                entry["state"] = Answer.DENIED.value
+            elif row:
+                decision = _judge(row, now, None, row.places[0] if row.places else "")
+                entry.update(state=_UNDECIDED if decision.answer is Answer.DENIED else row.answer,
+                             reason=decision.reason if decision.answer.value != row.answer else "",
+                             effect=row.effect, places=row.places, limits=row.limits, until=_utc(row.until),
+                             decided_at=_utc(row.updated_at))
+    return _sendable(shown)
+
+
+def undecided(user: str, manager: Any) -> dict[str, set[str]]:
+    """The tools of each connected server that wait for this person's decision."""
+    waiting: dict[str, set[str]] = {}
+    for tool, decision in decide_all(user, manager).items():
+        if decision.undecided:
+            server_id, name = _parts(tool)
+            waiting.setdefault(server_id, set()).add(name)
+    return waiting
+
+
+def is_named(name: Any, text: str) -> bool:
+    name = str(name or "").strip().casefold()
+    return bool(name) and bool(re.search(rf"(?<!\w){re.escape(name)}(?!\w)", text.casefold()))
+
+
+def named_but_undecided(user: str, text: str) -> list[dict[str, Any]]:
+    """What a person seems to ask for and agents cannot do, because nobody has
+    decided about the tool: a tool that the text names, or a server that it
+    names of which agents can use nothing. For the person only. Agents are not
+    told about tools that they cannot use."""
+    try:
+        return _named_but_undecided(user, text, _manager(None))
+    except Exception:  # a server can go away meanwhile, and the chat goes on
+        logger.warning("Which tools wait for a decision could not be read", exc_info=True)
+        return []
+
+
+def _named_but_undecided(user: str, text: str, manager: Any) -> list[dict[str, Any]]:
+    waiting = undecided(user, manager) if manager is not None and text else {}
+    denied = denied_tools(user, manager) if waiting else {}
+    found = []
+    for server_id, names in waiting.items():
+        rows = [row for row in manager.get_all_tools() if row["server_id"] == server_id]
+        asked = {name for name in names if is_named(name, text)}
+        if not asked and is_named(rows[0]["server_name"], text) and len(denied[server_id]) == len(rows):
+            asked = names
+        if asked:
+            found.append({"server_id": server_id, "server": rows[0]["server_name"], "tools": sorted(asked)})
+    return found
 
 
 def forget_server(db: Any, server_id: str) -> None:
     """Remove what was decided about a server that is being deleted."""
-    from core.database import OperationPermission
+    from core.database import ExternalToolCall, OperationPermission
 
     db.query(OperationPermission).filter(
         OperationPermission.operation == _OPERATION, _on_server(server_id)).delete(synchronize_session=False)
+    db.query(ExternalToolCall).filter(_on_server(server_id, ExternalToolCall.tool)).delete(synchronize_session=False)

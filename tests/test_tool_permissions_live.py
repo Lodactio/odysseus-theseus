@@ -2,13 +2,12 @@
 sent, before and after a person decides."""
 import json
 import re
-import subprocess
 import sys
-import time
+from types import SimpleNamespace
 
 import pytest
 
-from tests.helpers.live_app import ROOT, HeldProvider, LiveApp, _answer
+from tests.helpers.live_app import HeldProvider, LiveApp, _answer
 
 SERVER = '''
 import sys
@@ -29,38 +28,8 @@ def greet(to: str) -> str:
 app.run()
 '''
 
-SAVE = '''
-import json, sys
-from core.database import McpServer, SessionLocal
-with SessionLocal.begin() as db:
-    db.add(McpServer(id="outside", name="Outside", transport="stdio", command=sys.executable,
-                     args=json.dumps(sys.argv[1:]), env="{}", is_enabled=True))
-'''
-
-# What Settings does, from a second connection to the same server.
-DECIDE = '''
-import asyncio, json, sys
-from core.database import McpServer, SessionLocal
-from src import tool_permissions, tool_utils
-from src.execution.caller import Caller, CallerKind
-from src.mcp_manager import McpManager
-from tests.helpers.tool_permissions import decide_about
-async def main():
-    manager = McpManager()
-    tool_utils.set_mcp_manager(manager)
-    with SessionLocal() as db:
-        server = db.get(McpServer, "outside")
-    await manager.connect_server(server.id, server.name, server.transport, command=server.command,
-                                 args=json.loads(server.args), env={})
-    decide_about("mcp__outside__read_shelf", "read", user="")
-    decide_about("mcp__outside__greet", "change", ask=True, user="")
-    await manager.disconnect_all()
-asyncio.run(main())
-'''
-
-
 def _model(seen):
-    """Makes the call that the last request asks for as ``CALL tool {json}``."""
+    """Makes the calls that the request asks for as ``CALL tool {json}``, one after another."""
     def answer(target, body):
         payload = json.loads(body) if target.endswith("/chat/completions") else {}
         if not payload.get("stream"):
@@ -68,11 +37,12 @@ def _model(seen):
         seen.append(body.decode())
         asked = [found for message in payload["messages"] if message["role"] == "user"
                  for found in re.findall(r"CALL (\S+) (\{[^{}]*\})", str(message["content"]))]
-        if not asked or any(message["role"] == "tool" for message in payload["messages"]):
+        done = sum(message["role"] == "tool" for message in payload["messages"])
+        if done >= len(asked):
             return _answer(target, body)
-        name, arguments = asked[-1]
+        name, arguments = asked[done]
         chunks = [{"choices": [{"index": 0, "delta": {"tool_calls": [{
-            "index": 0, "id": "c1", "type": "function", "function": {"name": name, "arguments": arguments}}]}}]},
+            "index": 0, "id": f"c{done}", "type": "function", "function": {"name": name, "arguments": arguments}}]}}]},
             {"choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]}]
         text = "".join(f"data: {json.dumps(chunk)}\n\n" for chunk in chunks) + "data: [DONE]\n\n"
         return 200, "text/event-stream", text.encode()
@@ -88,17 +58,16 @@ def world(tmp_path):
     provider = HeldProvider(_model(seen))
     app = LiveApp(provider, mcp=True)
     try:
-        def run(code, *args):
-            subprocess.run([sys.executable, "-c", code, *args], cwd=ROOT, env=app._env, check=True, timeout=120)
-
-        app.stop()
-        run(SAVE, str(script), str(sent))
-        app.start()
         with app.client() as client:
-            deadline = time.monotonic() + 60
-            while client.get("/api/mcp/servers").json()[0]["status"] != "connected":
-                assert time.monotonic() < deadline, app.log_tail()
-                time.sleep(0.2)  # real-wait: another process connects
+            server = client.post("/api/mcp/servers", data={
+                "name": "Outside", "transport": "stdio", "command": sys.executable,
+                "args": json.dumps([str(script), str(sent)])}).json()
+            assert server["connected"], app.log_tail()
+            tools = {row["name"]: row for row in client.get(f"/api/tool-permissions/{server['id']}").json()["tools"]}
+
+            def decide(name, **choice):
+                assert client.put("/api/tool-permissions", json={
+                    "tool": tools[name]["tool"], "seen": tools[name]["seen"], **choice}).status_code == 200
 
             def chat(message, **fields):
                 fields.setdefault("session", client.post("/api/session", data={
@@ -106,40 +75,85 @@ def world(tmp_path):
                 events = [json.loads(line[6:]) for line in client.post(
                     "/api/chat_stream", data={"message": message, "mode": "agent", **fields}
                 ).text.splitlines() if line.startswith("data: {")]
-                return fields["session"], next((e["ask_user"] for e in events if e.get("ask_user")), None)
+                return SimpleNamespace(session=fields["session"],
+                                       card=next((e["ask_user"] for e in events if e.get("ask_user")), None),
+                                       waiting=[e["tools"] for e in events if e.get("type") == "tools_undecided"])
+
+            def group_round(message):
+                member = client.post("/api/session", data={
+                    "name": "x", "endpoint_id": "fake", "model": "fake", "skip_validation": "true"}).json()["id"]
+                text = client.post("/api/group/turns", json={
+                    "participants": [{"participant_id": "p0", "session_id": member}], "message": message}).text
+                return [json.loads(line[6:]) for line in text.splitlines() if line.startswith("data: {")]
 
             def approval_off():
                 client.post("/api/auth/settings", json={"tool_approval_mode": "off"}).raise_for_status()
 
-            yield chat, seen, lambda: sent.read_text().split("\n")[:-1], lambda: run(DECIDE), approval_off
+            yield SimpleNamespace(chat=chat, group_round=group_round, seen=seen, decide=decide, tools=tools, approval_off=approval_off,
+                                  sent=lambda: sent.read_text().split("\n")[:-1])
     finally:
         app.close()
         provider.close()
 
 
 def test_a_chat_uses_an_external_tool_only_after_a_person_decided(world):
-    chat, seen, sent, decide, approval_off = world
-    read = "Use Outside read_shelf: CALL mcp__outside__read_shelf {}"
-    greet = 'Use Outside greet: CALL mcp__outside__greet {"to": "Eve"}'
+    read = f"Use Outside read_shelf: CALL {world.tools['read_shelf']['tool']} {{}}"
+    greet = f"Use Outside greet: CALL {world.tools['greet']['tool']} {{\"to\": \"Eve\"}}"
 
-    for message in (read, greet):
-        assert chat(message)[1] is None
-    assert sent() == [] and not any("Read the shelf" in body for body in seen)
+    for message, tool in ((read, "read_shelf"), (greet, "greet")):
+        answer = world.chat(message)
+        assert answer.card is None and answer.waiting == [[tool]]
+    pasted = f"What does this log say?\nfirst line\n{greet}"  # a name in pasted lines asks for nothing
+    ranges = json.dumps([[pasted.index("first line"), len(pasted)]])
+    assert world.chat(pasted, pasted_ranges=ranges).waiting == []
+    assert world.sent() == [] and not any("Read the shelf" in body for body in world.seen)
 
-    decide()
-    assert chat(read)[1] is None
-    assert sent() == ["read_shelf"] and any("Read the shelf" in body for body in seen)
+    world.decide("read_shelf", answer="allowed", effect="read", places=["chats"])
+    world.decide("greet", answer="ask")
+    answer = world.chat(read)
+    assert answer.card is None and answer.waiting == []
+    assert world.sent() == ["read_shelf"] and any("Read the shelf" in body for body in world.seen)
 
-    session, card = chat(greet)
-    assert card["action"]["tool"] == "mcp__outside__greet" and card["allowed_scopes"] == ["single_action"]
-    assert sent() == ["read_shelf"]
-    chat("", session=session, tool_approval_id=card["approval_id"], tool_approval_decision="approve")
-    assert sent() == ["read_shelf", "greet Eve"]
+    answer = world.chat(greet)
+    assert answer.card["action"]["tool"] == world.tools["greet"]["tool"]
+    assert answer.card["allowed_scopes"] == ["single_action"] and world.sent() == ["read_shelf"]
+    world.chat("", session=answer.session, tool_approval_id=answer.card["approval_id"], tool_approval_decision="approve")
+    assert world.sent() == ["read_shelf", "greet Eve"]
 
-    approval_off()  # a general setting does not answer for a tool that asks
-    session, card = chat(greet)
-    assert card["action"]["tool"] == "mcp__outside__greet" and card["allowed_scopes"] == ["single_action"]
-    assert sent() == ["read_shelf", "greet Eve"]
-    chat("", session=session, tool_approval_id=card["approval_id"], tool_approval_decision="approve")
-    assert sent() == ["read_shelf", "greet Eve", "greet Eve"]
-    assert chat(read)[1] is None and sent()[-1] == "read_shelf"
+    world.approval_off()  # a general setting does not answer for a tool that asks
+    answer = world.chat(greet)
+    assert answer.card["action"]["tool"] == world.tools["greet"]["tool"]
+    assert answer.card["allowed_scopes"] == ["single_action"] and world.sent() == ["read_shelf", "greet Eve"]
+    world.chat("", session=answer.session, tool_approval_id=answer.card["approval_id"], tool_approval_decision="approve")
+    assert world.sent() == ["read_shelf", "greet Eve", "greet Eve"]
+    assert world.chat(read).card is None and world.sent()[-1] == "read_shelf"
+
+
+def test_a_group_round_asks_the_same_check_and_shows_the_exact_call(world):
+    greet = f"Use Outside greet: CALL {world.tools['greet']['tool']} {{\"to\": \"Eve\"}}"
+
+    waiting = [event for event in world.group_round(greet) if event["event"] == "tools_undecided"]
+    assert [event["tools"] for event in waiting] == [["greet"]] and world.sent() == []
+
+    world.approval_off()
+    world.decide("greet", answer="ask")
+    [card] = [event for event in world.group_round(greet) if event["event"] == "approval_required"]
+    assert card["tool"] == world.tools["greet"]["tool"] and json.loads(card["content"]) == {"to": "Eve"}
+    assert world.sent() == []
+    world.chat("", session=card["session_id"], tool_approval_id=card["approval_id"], tool_approval_decision="approve")
+    assert world.sent() == ["greet Eve"]
+
+    world.decide("greet", answer="denied")
+    world.group_round(greet)
+    assert world.sent() == ["greet Eve"]
+
+
+def test_allowed_tools_of_one_server_run_one_after_another_without_asking(world):
+    world.decide("read_shelf", answer="allowed", effect="read", places=["chats"])
+    world.decide("greet", answer="allowed", effect="change", places=["chats"])
+    read = f"CALL {world.tools['read_shelf']['tool']} {{}}"
+    greet = f"CALL {world.tools['greet']['tool']} {{\"to\": \"Eve\"}}"
+
+    assert world.chat(f"Use Outside greet: {greet}").card is None and world.sent() == ["greet Eve"]
+    answer = world.chat(f"Use Outside read_shelf and greet: {read} then {greet}")
+    assert answer.card is None and world.sent() == ["greet Eve", "read_shelf", "greet Eve"]

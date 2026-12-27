@@ -448,7 +448,7 @@ def _requested_external_tools(request_text: str, history, owner, intent: Semanti
     each time still asks. A tool that is denied, which includes every tool that
     nobody has decided about, is never offered.
     """
-    from src.tool_permissions import Answer, decide_all
+    from src.tool_permissions import Answer, decide_all, is_named
     from src.tool_utils import get_mcp_manager
 
     manager = get_mcp_manager()
@@ -457,10 +457,6 @@ def _requested_external_tools(request_text: str, history, owner, intent: Semanti
     typed = [message_request_text(message) for message in typed_history(tuple(history or ()), current=request_text)]
     said = "\n".join([request_text, *typed]).casefold()
 
-    def named(name: str) -> bool:
-        name = str(name or "").strip().casefold()
-        return bool(name) and bool(re.search(rf"(?<!\w){re.escape(name)}(?!\w)", said))
-
     admitted = set()
     decisions = decide_all(_owner(owner), manager)
     for row in manager.get_all_tools():
@@ -468,7 +464,7 @@ def _requested_external_tools(request_text: str, history, owner, intent: Semanti
         decision = decisions.get(tool)
         if decision is None or decision.answer is Answer.DENIED:
             continue
-        by_name = named(row["server_name"]) or named(row["name"]) or named(tool)
+        by_name = any(is_named(name, said) for name in (row["server_name"], row["name"], tool))
         if not by_name and not ("note" in said and manager.get_server_status(
                 row["server_id"]).get("transport") == "stdio"):
             continue
