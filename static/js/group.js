@@ -747,16 +747,24 @@ async function _sendServerTurn(msg, box) {
   ac.signal.addEventListener('abort', onAbort, { once: true });
 
   try {
+    const bashToggle = document.getElementById('bash-toggle');
+    const webToggle = document.getElementById('web-toggle');
+    const turnPayload = {
+      participants,
+      message: msg,
+      mode: _mode === 'parallel' ? 'parallel' : 'round_robin',
+      shuffle: _mode !== 'parallel',
+    };
+    if (bashToggle) turnPayload.allow_bash = !!bashToggle.checked;
+    if (webToggle) {
+      turnPayload.allow_web_search = !!webToggle.checked;
+      if (webToggle.checked) turnPayload.use_web = true;
+    }
     const res = await fetch(`${API_BASE}/api/group/turns`, {
       method: 'POST',
       credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        participants,
-        message: msg,
-        mode: _mode === 'parallel' ? 'parallel' : 'round_robin',
-        shuffle: _mode !== 'parallel',
-      }),
+      body: JSON.stringify(turnPayload),
       signal: ac.signal,
     });
     if (!res.ok) {
@@ -819,6 +827,121 @@ async function _sendServerTurn(msg, box) {
                 }]}),
               }).catch(() => {});
             }
+            uiModule.scrollHistory();
+          }
+        } else if (ev.event === 'tool_start') {
+          const wrap = bubbles.get(ev.participant_id);
+          const bodyEl = wrap?.querySelector('.body');
+          if (bodyEl) {
+            const toolDiv = document.createElement('div');
+            toolDiv.className = 'agent-tool-event';
+            toolDiv.style.cssText = 'font-size:11px;opacity:0.6;padding:2px 0;font-family:monospace;';
+            const cmd = ev.command ? `: ${String(ev.command).substring(0, 60)}` : '';
+            toolDiv.textContent = `[tool] ${ev.tool || 'tool'}${cmd}`;
+            bodyEl.appendChild(toolDiv);
+            uiModule.scrollHistory();
+          }
+        } else if (ev.event === 'tool_output') {
+          const wrap = bubbles.get(ev.participant_id);
+          const bodyEl = wrap?.querySelector('.body');
+          if (bodyEl) {
+            const outDiv = document.createElement('div');
+            outDiv.className = 'agent-tool-output';
+            outDiv.style.cssText = 'font-size:10px;opacity:0.5;padding:2px 0;font-family:monospace;max-height:60px;overflow:hidden;';
+            outDiv.textContent = String(ev.output || '').substring(0, 200);
+            bodyEl.appendChild(outDiv);
+            uiModule.scrollHistory();
+          }
+        } else if (ev.event === 'approval_required') {
+          const wrap = bubbles.get(ev.participant_id);
+          const bodyEl = wrap?.querySelector('.body');
+          if (bodyEl) {
+            const aprDiv = document.createElement('div');
+            aprDiv.className = 'agent-tool-approval';
+            aprDiv.style.cssText = 'font-size:11px;color:var(--warn, var(--color-error));padding:6px 8px;margin:4px 0;border:1px solid var(--border);border-radius:6px;background:var(--card, transparent);';
+            const labelEl = document.createElement('div');
+            labelEl.style.cssText = 'font-style:italic;';
+            labelEl.textContent = `[Approval required] ${ev.tool || 'tool'}${ev.reason ? ` — ${ev.reason}` : ''}`;
+            aprDiv.appendChild(labelEl);
+            if (ev.approval_id && ev.session_id) {
+              const actionsEl = document.createElement('div');
+              actionsEl.style.cssText = 'display:flex;gap:8px;margin-top:6px;';
+              const statusEl = document.createElement('div');
+              statusEl.style.cssText = 'font-size:10px;opacity:0.8;margin-top:4px;';
+              const approveBtn = document.createElement('button');
+              approveBtn.type = 'button';
+              approveBtn.textContent = 'Allow once';
+              const denyBtn = document.createElement('button');
+              denyBtn.type = 'button';
+              denyBtn.textContent = 'Deny';
+              const submitDecision = async (decision) => {
+                approveBtn.disabled = true;
+                denyBtn.disabled = true;
+                statusEl.textContent = decision === 'deny' ? 'Denying...' : 'Approving...';
+                try {
+                  const fd = new FormData();
+                  fd.append('session', String(ev.session_id));
+                  fd.append('tool_approval_id', String(ev.approval_id));
+                  fd.append('tool_approval_decision', decision);
+                  const resp = await fetch(`${API_BASE}/api/chat_stream`, {
+                    method: 'POST',
+                    body: fd,
+                    credentials: 'same-origin',
+                  });
+                  if (!resp.ok) {
+                    const errText = await resp.text().catch(() => '');
+                    statusEl.textContent = `Decision failed (HTTP ${resp.status})${errText ? `: ${errText.substring(0, 120)}` : ''}`;
+                    if (resp.status >= 500) {
+                      approveBtn.disabled = false;
+                      denyBtn.disabled = false;
+                    }
+                    return;
+                  }
+                  statusEl.textContent = decision === 'deny' ? 'Denied.' : 'Approved (running)...';
+                  const reader = resp.body?.getReader?.();
+                  if (reader) {
+                    const decoder = new TextDecoder();
+                    let buf = '';
+                    let out = '';
+                    while (true) {
+                      const { value, done } = await reader.read();
+                      if (done) break;
+                      buf += decoder.decode(value, { stream: true });
+                      const lines = buf.split('\n');
+                      buf = lines.pop() || '';
+                      for (const line of lines) {
+                        if (!line.startsWith('data: ') || line === 'data: [DONE]') continue;
+                        try {
+                          const data = JSON.parse(line.slice(6));
+                          if (typeof data.delta === 'string') out += data.delta;
+                          else if (typeof data.token === 'string') out += data.token;
+                          else if (typeof data.content === 'string') out = data.content;
+                        } catch { /* ignore malformed frame */ }
+                      }
+                    }
+                    if (out) {
+                      const resDiv = document.createElement('div');
+                      resDiv.style.cssText = 'color:var(--fg);font-style:normal;margin-top:4px;white-space:pre-wrap;';
+                      resDiv.textContent = out;
+                      aprDiv.appendChild(resDiv);
+                    }
+                    if (decision !== 'deny') statusEl.textContent = 'Approved.';
+                  }
+                } catch (err) {
+                  statusEl.textContent = `Decision error: ${err?.message || 'network failure'}`;
+                  approveBtn.disabled = false;
+                  denyBtn.disabled = false;
+                }
+                uiModule.scrollHistory();
+              };
+              approveBtn.addEventListener('click', () => submitDecision('approve'));
+              denyBtn.addEventListener('click', () => submitDecision('deny'));
+              actionsEl.appendChild(approveBtn);
+              actionsEl.appendChild(denyBtn);
+              aprDiv.appendChild(actionsEl);
+              aprDiv.appendChild(statusEl);
+            }
+            bodyEl.appendChild(aprDiv);
             uiModule.scrollHistory();
           }
         } else if (ev.event === 'generated_image' && ev.url) {
