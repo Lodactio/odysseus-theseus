@@ -808,6 +808,16 @@ _ALWAYS_ASK_ACTIONS: Mapping[str, frozenset[str]] = MappingProxyType(
 )
 
 
+def _adds_a_model_endpoint(content: Any) -> bool:
+    from src.tool_utils import _parse_tool_args
+
+    try:
+        args = _parse_tool_args(content)
+    except ValueError:
+        return False  # the tool refuses it too
+    return isinstance(args, dict) and bool(args.get("add_endpoint", True)) and not args.get("dry_run")
+
+
 def changes_a_way_out(tool_name: Any, content: Any = None) -> str | None:
     """Why this change always needs a person, or None.
 
@@ -817,6 +827,8 @@ def changes_a_way_out(tool_name: Any, content: Any = None) -> str | None:
     action = _action_from_content(tool_name, content) if isinstance(tool_name, str) else None
     if action in _ALWAYS_ASK_ACTIONS.get(tool_name, ()):
         return "This lets data out of Theseus or gives access to it, so it needs your approval."
+    if tool_name == "adopt_served_model" and _adds_a_model_endpoint(content):
+        return "This adds a model server that chats can be sent to, so it needs your approval."
     if tool_name == "manage_settings" and action in {"set", "reset", "delete"}:
         from src.agent_tools.admin_tools import SENSITIVE_SETTINGS, resolve_setting_key
         from src.tool_utils import _parse_tool_args

@@ -2,9 +2,10 @@
 import json
 import os
 from typing import Any, Optional
-from fastapi import APIRouter, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from starlette.concurrency import run_in_threadpool
 from core.atomic_io import atomic_write_json, store_transaction
+from src.agent_runtime.authority import person_only
 from src.auth_helpers import get_current_user, is_delegated_credential
 from src.owner_identity import auth_disabled, owner_key, is_request_sentinel_owner, is_default_local_owner
 from src.document_writing_style import DOCUMENT_STYLE_KEY, MAX_PERSONAL_STYLE_CHARS
@@ -314,7 +315,7 @@ def setup_prefs_routes():
         prefs = _load_for_user(user)
         return {"key": key, "value": prefs.get(key)}
 
-    @router.put("/{key}")
+    @router.put("/{key}", dependencies=[Depends(person_only)])
     async def set_pref(request: Request, key: str, body: dict):
         user = get_current_user(request)
         _reject_reserved_updates((key,))
@@ -323,7 +324,7 @@ def setup_prefs_routes():
         prefs = await _update_off_loop(user, {key: val})
         return {"key": key, "value": prefs.get(key)}
 
-    @router.patch("")
+    @router.patch("", dependencies=[Depends(person_only)])
     async def set_prefs(request: Request, body: dict):
         """Write several preferences for the caller in one store write.
 

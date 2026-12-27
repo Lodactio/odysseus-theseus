@@ -21,6 +21,7 @@ from fastapi import HTTPException
 from core import platform_compat
 from routes._validators import validate_remote_host, validate_ssh_port
 
+from src.agent_runtime.authority import own_request
 from src.tools._common import _parse_tool_args
 from src.constants import OLLAMA_DEFAULT_PORT
 from src.cookbook_states import (
@@ -440,12 +441,13 @@ async def _ensure_served_endpoint(
         "container_local": "true" if container_local else "false",
     }
     try:
-        async with httpx.AsyncClient(timeout=_ENDPOINT_REGISTER_TIMEOUT_SECONDS) as client:
-            resp = await client.post(
-                f"{_INTERNAL_BASE}/api/model-endpoints",
-                data=payload,
-                headers=_internal_headers(),
-            )
+        with own_request("/api/model-endpoints") as allowed_once:
+            async with httpx.AsyncClient(timeout=_ENDPOINT_REGISTER_TIMEOUT_SECONDS) as client:
+                resp = await client.post(
+                    f"{_INTERNAL_BASE}/api/model-endpoints",
+                    data=payload,
+                    headers={**_internal_headers(), **allowed_once},
+                )
             data = resp.json() if resp.headers.get("content-type", "").startswith("application/json") else {}
         if resp.status_code >= 400:
             logger.debug(

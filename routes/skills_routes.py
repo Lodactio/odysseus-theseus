@@ -12,12 +12,13 @@ from typing import List, Optional
 
 import httpx
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from services.memory.skill_format import DEFAULT_SKILL_CONFIDENCE, slugify
 from services.memory.skills import SkillsManager
 from src.request_reading import read_request
+from src.agent_runtime.authority import person_only
 from src.auth_helpers import get_current_user
 from src.provider_wait import provider_wait
 from services.skills import evaluation as _evaluation
@@ -463,7 +464,7 @@ def setup_skills_routes(skills_manager: SkillsManager) -> APIRouter:
             save_settings(settings)
         return {"ok": True, "name": name, "is_overridden": False}
 
-    @router.post("/import-from-url")
+    @router.post("/import-from-url", dependencies=[Depends(person_only)])
     async def import_skill_from_url(request: Request, body: SkillImportUrlRequest):
         """Install a SKILL.md bundle from a public GitHub URL (skills.sh links supported)."""
         require_admin(request)

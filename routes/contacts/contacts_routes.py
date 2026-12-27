@@ -25,6 +25,7 @@ from fastapi import APIRouter, Query, Depends, Request, Response, HTTPException
 from typing import List, Dict, Optional
 
 from core.middleware import require_admin
+from src.agent_runtime.authority import person_only
 from src.auth_helpers import effective_user, require_user
 from src.url_safety import check_outbound_url
 
@@ -1323,7 +1324,7 @@ def setup_contacts_routes():
             cfg["password"] = "***"
         return cfg
 
-    @router.put("/config")
+    @router.put("/config", dependencies=[Depends(person_only)])
     async def update_config(data: dict, _admin: str = Depends(require_admin)):
         settings = _load_settings()
         for key in ("carddav_url", "carddav_username", "carddav_password"):

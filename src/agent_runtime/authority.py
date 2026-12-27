@@ -11,8 +11,12 @@ import logging
 import os
 from pathlib import Path
 import re
+import secrets
 from uuid import uuid4
 
+from fastapi import HTTPException, Request
+
+from core.middleware import get_application_route_path
 from src.agent_runtime.resources import (
     FilesystemRoot, ExternalResource, NativeBackendResource, OwnedScope,
     ProcessLaunchScope, ProcessResource, BackgroundJobResource,
@@ -530,7 +534,6 @@ def active_request_authority():
 
 def is_internal_tool_request(request):
     """HTTP authentication/owner attribution does not make a tool payload user intent."""
-    import secrets
     from core.middleware import INTERNAL_TOOL_HEADER, INTERNAL_TOOL_TOKEN
     provided = request.headers.get(INTERNAL_TOOL_HEADER) or ""
     return (bool(INTERNAL_TOOL_TOKEN) and secrets.compare_digest(provided, INTERNAL_TOOL_TOKEN)
@@ -539,8 +542,35 @@ def is_internal_tool_request(request):
 
 def require_user_approval_request(request):
     if is_internal_tool_request(request):
-        from fastapi import HTTPException
         raise HTTPException(403, "Tool requests cannot submit user approval decisions.")
+
+
+# One request each, made by Theseus' own code. In memory, so none survives a restart.
+_OWN_REQUESTS: dict[str, str] = {}
+OWN_REQUEST_HEADER = "X-Odysseus-Own-Request"
+
+
+@contextmanager
+def own_request(path: str):
+    """The header for one request to a ``person_only`` route that is a step of an
+    operation which was already allowed, such as listing the model server that
+    an approved call started. Agents choose neither the header nor the route."""
+    key = secrets.token_urlsafe(32)
+    _OWN_REQUESTS[key] = path
+    try:
+        yield {OWN_REQUEST_HEADER: key}
+    finally:
+        _OWN_REQUESTS.pop(key, None)
+
+
+def person_only(request: Request) -> None:
+    """A route dependency: refuses the agent's own requests, also under the
+    person's name. For routes that widen what agents may do or decide where
+    data goes, because only a person does that."""
+    if is_internal_tool_request(request):
+        path = _OWN_REQUESTS.pop(request.headers.get(OWN_REQUEST_HEADER) or "", None)
+        if path is None or path != get_application_route_path(request.scope):
+            raise HTTPException(403, "Only the user can do this, in the app. An agent cannot.")
 
 
 import threading as _threading

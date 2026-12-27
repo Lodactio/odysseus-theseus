@@ -7,7 +7,7 @@ import uuid
 from datetime import datetime
 from typing import Optional, Dict, Any
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 
 from core.database import SessionLocal, ScheduledTask, TaskRun, NotificationLog
@@ -15,6 +15,7 @@ from core.constants import internal_api_base
 from src.request_reading import read_request
 from src.llm_timeouts import background_llm_timeout, quick_llm_timeout
 from src.provider_wait import provider_wait
+from src.agent_runtime.authority import person_only
 from src.auth_helpers import get_current_user, storage_owner_for_request
 from src.constants import DATA_DIR, EMAIL_URGENCY_CACHE_DIR
 from src.endpoint_resolver import resolve_owner_registered_endpoint_url
@@ -1661,7 +1662,7 @@ def setup_task_routes(task_scheduler) -> APIRouter:
             })
         return {"ok": True, "message": "Task triggered via webhook"}
 
-    @router.post("/{task_id}/webhook-regenerate")
+    @router.post("/{task_id}/webhook-regenerate", dependencies=[Depends(person_only)])
     async def regenerate_webhook(request: Request, task_id: str):
         user = _owner(request)
         db = SessionLocal()

@@ -16,7 +16,7 @@ import httpx
 from datetime import datetime
 from typing import List, Dict, Any, Optional
 from urllib.parse import urlparse, urlunparse
-from fastapi import APIRouter, HTTPException, Form, Query, Body, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Form, Query, Body, Request, Response
 from pydantic import BaseModel
 from fastapi.responses import StreamingResponse
 from core.database import SessionLocal, ModelEndpoint, Session as DbSession
@@ -49,6 +49,7 @@ from src.endpoint_resolver import (
     build_headers,
     resolve_endpoint_runtime,
 )
+from src.agent_runtime.authority import person_only
 from src.auth_helpers import _auth_disabled, effective_user, owner_filter
 from src.url_safety import check_outbound_url
 from src.flag_values import FALSY_VALUES, TRUTHY_VALUES, TRUTHY_VALUES_WITHOUT_ON
@@ -2491,7 +2492,7 @@ def setup_model_routes(model_discovery):
         finally:
             db.close()
 
-    @router.post("/model-endpoints")
+    @router.post("/model-endpoints", dependencies=[Depends(person_only)])
     def create_model_endpoint(
         request: Request,
         name: str = Form(""),
@@ -3225,7 +3226,7 @@ def setup_model_routes(model_discovery):
         finally:
             db.close()
 
-    @router.patch("/model-endpoints/{ep_id}")
+    @router.patch("/model-endpoints/{ep_id}", dependencies=[Depends(person_only)])
     async def toggle_model_endpoint(ep_id: str, request: Request):
         require_admin(request)
         # Optional JSON body for field-targeted updates. No body -> toggle is_enabled (legacy behavior).

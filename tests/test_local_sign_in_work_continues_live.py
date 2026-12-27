@@ -69,6 +69,34 @@ def test_a_chat_goes_on_after_its_browser_left_and_its_sign_in_ended():
         provider.close()
 
 
+def test_a_scheduled_task_goes_on_after_the_sign_in_that_made_it_ended():
+    provider = HeldProvider()
+    app = LiveApp(provider)
+    try:
+        with _short_session(app, 6) as leaving:
+            made = leaving.post("/api/tasks", json={
+                "name": "Report", "prompt": "write the report", "schedule": "daily", "scheduled_time": "03:00",
+                "model": "fake", "endpoint_url": f"{provider.url}/v1/chat/completions"})
+            assert made.status_code == 200, made.text
+            task = made.json().get("id") or made.json()["task"]["id"]
+            provider.holding = True
+            assert leaving.post(f"/api/tasks/{task}/run").status_code == 200
+            _wait(lambda: not provider.arrivals.empty())
+            _wait(lambda: leaving.get(f"/api/tasks/{task}/runs").status_code == 401)
+
+        with app.client(timeout=LIMIT) as back:
+            def newest():
+                runs = back.get(f"/api/tasks/{task}/runs").json()
+                return (runs["runs"] if isinstance(runs, dict) else runs)[0]
+            assert newest()["status"] == "running"
+            provider.stop_holding()
+            done = _wait(lambda: newest()["status"] != "running" and newest())
+            assert done["status"] == "success" and "hello" in done["result"], done
+    finally:
+        app.close()
+        provider.close()
+
+
 @pytest.mark.parametrize("ending", ["kill", "stop"])
 def test_research_goes_on_after_every_browser_was_signed_out(ending):
     model = ResearchModel()
