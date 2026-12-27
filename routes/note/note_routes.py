@@ -11,7 +11,7 @@ import threading
 from collections import OrderedDict
 from typing import Dict, Any, Optional, Sequence, Tuple
 
-from fastapi import APIRouter, Body, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, Body, HTTPException, Query, Request
 from fastapi.responses import Response
 from sqlalchemy import case, func, or_
 from pydantic import BaseModel
@@ -74,6 +74,7 @@ from core.notes_markdown import (
     toggle_task,
 )
 from core.middleware import INTERNAL_TOOL_USER
+from src.agent_runtime.authority import person_only
 from src.auth_helpers import require_privilege, require_user
 from src.constants import (
     NOTE_MEDIA_ATTACHMENT_TYPES,
@@ -1288,7 +1289,7 @@ def setup_note_routes(task_scheduler=None, upload_handler=None):
         finally:
             db.close()
 
-    @router.post("/{note_id}/share")
+    @router.post("/{note_id}/share", dependencies=[Depends(person_only)])
     def share_note(request: Request, note_id: str, body: NoteShareRequest):
         """Grant `view` or `edit` to accounts on this instance (owner only).
 

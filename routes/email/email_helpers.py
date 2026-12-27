@@ -831,8 +831,9 @@ def _load_settings():
 
 
 def _save_settings(settings):
-    from core.optional_json import write_optional_json
-    write_optional_json(SETTINGS_FILE, settings, store="settings", indent=2)
+    # Preserve sparse reads while sharing the settings write policy and cache invalidation.
+    from src.settings import save_settings
+    save_settings(settings)
 
 
 def _extract_attachment_text(msg, max_chars: int = _ATTACHMENT_TEXT_MAX_CHARS) -> str:

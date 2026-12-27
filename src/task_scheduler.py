@@ -2109,7 +2109,20 @@ class TaskScheduler:
             if getattr(task, "model", None):
                 kwargs["model"] = task.model
                 kwargs["endpoint_url"] = getattr(task, "endpoint_url", None)
-            with bind_request_authority(authority):
+            from core.settings_authority import (
+                bind_cookbook_default_change,
+                task_snapshot_allows_default_model_change,
+            )
+            allow_default_change = (
+                task.action == "cookbook_serve"
+                and task_snapshot_allows_default_model_change(
+                    getattr(task, "request_authority_json", None),
+                    task.prompt,
+                    task.task_type,
+                    task.action,
+                )
+            )
+            with bind_request_authority(authority), bind_cookbook_default_change(allow_default_change):
                 result, success = await action_fn(**kwargs)
             if getattr(task, "model", None):
                 _record_run_model(task.model)

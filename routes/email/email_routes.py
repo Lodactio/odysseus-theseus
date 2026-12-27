@@ -35,6 +35,7 @@ from pathlib import Path
 from fastapi import APIRouter, Query, UploadFile, File, HTTPException, Depends, Request, Response
 from fastapi.responses import FileResponse, StreamingResponse
 from src.llm_timeouts import background_llm_timeout, first_candidate_url
+from src.agent_runtime.authority import person_only
 from src.constants import DATA_DIR
 from src import shutdown as _shutdown
 
@@ -2713,7 +2714,7 @@ def setup_email_routes():
             return {"success": False, "error": e.message if isinstance(e, ExecutionError) else "Mail operation failed"}
         return {"success": True, "message": "Draft saved", "draft_folder": saved.folder, "draft_uid": saved.uid}
 
-    @router.post("/extract-style")
+    @router.post("/extract-style", dependencies=[Depends(person_only)])
     async def extract_writing_style(
         req: ExtractStyleRequest,
         account_id: str | None = Query(None),
@@ -3390,7 +3391,7 @@ def setup_email_routes():
         response.headers["Cache-Control"] = "no-store"
         return {"style": _get_email_writing_style_for_account(settings, account_id, owner)}
 
-    @router.put("/style")
+    @router.put("/style", dependencies=[Depends(person_only)])
     async def update_writing_style(
         data: dict,
         account_id: str | None = Query(None),
@@ -3448,7 +3449,7 @@ def setup_email_routes():
             return {"ok": False, "error": exc.message}
         raise mail_http_error(exc) from exc
 
-    @router.put("/config")
+    @router.put("/config", dependencies=[Depends(person_only)])
     async def update_email_config(
         data: dict,
         account_id: str | None = Query(None),
@@ -3526,7 +3527,7 @@ def setup_email_routes():
         """List all email accounts with credentials masked."""
         return {"accounts": [account.to_dict() for account in mail.list_accounts(app_caller(owner))]}
 
-    @router.post("/accounts")
+    @router.post("/accounts", dependencies=[Depends(person_only)])
     async def create_email_account(data: dict, owner: str = Depends(require_email_browser_session),
                                    request: Request = None):
         """Create a new email account."""
@@ -3535,7 +3536,7 @@ def setup_email_routes():
         except ExecutionError as exc:
             return _refused(exc)
 
-    @router.put("/accounts/{account_id}")
+    @router.put("/accounts/{account_id}", dependencies=[Depends(person_only)])
     async def update_email_account(account_id: str, data: dict, owner: str = Depends(require_email_browser_session),
                                    request: Request = None):
         """Update an email account. Passwords only overwrite if non-empty."""
@@ -3572,7 +3573,7 @@ def setup_email_routes():
         except ExecutionError as exc:
             raise mail_http_error(exc) from exc
 
-    @router.post("/accounts/{account_id}/set-default")
+    @router.post("/accounts/{account_id}/set-default", dependencies=[Depends(person_only)])
     async def set_default_account(account_id: str, owner: str = Depends(require_email_browser_session),
                                   request: Request = None):
         try:

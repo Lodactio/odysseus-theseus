@@ -5,13 +5,14 @@ import logging
 from typing import Optional
 
 import httpx
-from fastapi import APIRouter, HTTPException, Request, Form
+from fastapi import APIRouter, Depends, HTTPException, Request, Form
 from pydantic import BaseModel, Field
 
 from src.tls_overrides import llm_tls_options
 from core.database import SessionLocal, Webhook, ModelEndpoint
 from core.models import compaction_view
 from src.llm_timeouts import background_llm_timeout
+from src.agent_runtime.authority import person_only
 from src.auth_helpers import effective_user, get_current_user, owner_filter
 from src.owner_identity import effective_storage_owner
 from src.url_security import validate_public_http_url
@@ -101,7 +102,7 @@ def setup_webhook_routes(
         finally:
             db.close()
 
-    @router.post("/webhooks")
+    @router.post("/webhooks", dependencies=[Depends(person_only)])
     def create_webhook(
         request: Request,
         name: str = Form(""),
@@ -163,7 +164,7 @@ def setup_webhook_routes(
         await webhook_manager.deliver_test(webhook_id, url, secret)
         return {"status": "sent"}
 
-    @router.patch("/webhooks/{webhook_id}")
+    @router.patch("/webhooks/{webhook_id}", dependencies=[Depends(person_only)])
     def toggle_webhook(request: Request, webhook_id: str):
         _require_admin(request)
         db = SessionLocal()

@@ -2406,7 +2406,13 @@ async def _execute_tool_block_impl(
         desc, result = await dispatched(dispatch_ai_tool(tool, content, session_id, owner=owner))
     elif tool == "manage_tasks":
         desc = "manage_tasks"
-        result = await dispatched(do_manage_tasks(content, owner=owner))
+        result = await dispatched(
+            do_manage_tasks(
+                content,
+                owner=owner,
+                default_model_change_approved=bool(question_settled),
+            )
+        )
     elif tool == "manage_skills":
         desc = "manage_skills"
         result = await dispatched(do_manage_skills(content, owner=owner))

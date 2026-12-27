@@ -217,6 +217,7 @@ def setup_api_token_routes() -> APIRouter:
 
     @router.delete("/tokens/{token_id}")
     def delete_token(request: Request, token_id: str):
+        require_user_approval_request(request)
         require_admin(request)
         current_user = get_current_user(request)
         with get_db_session() as db:
@@ -309,6 +310,7 @@ def setup_api_token_routes() -> APIRouter:
     @router.delete("/tokens/self/{token_id}")
     def delete_self_token(request: Request, token_id: str):
         """Delete one of the current user's own API tokens. Cookie session only."""
+        require_user_approval_request(request)
         user = _require_self_token_user(request)
         norm_user = (user or "").strip().lower()
         with get_db_session() as db:

@@ -11,8 +11,12 @@ import logging
 import os
 from pathlib import Path
 import re
+import secrets
 from uuid import uuid4
 
+from fastapi import HTTPException, Request
+
+from core.middleware import get_application_route_path
 from src.agent_runtime.resources import (
     FilesystemRoot, ExternalResource, NativeBackendResource, OwnedScope,
     ProcessLaunchScope, ProcessResource, BackgroundJobResource,
@@ -530,7 +534,6 @@ def active_request_authority():
 
 def is_internal_tool_request(request):
     """HTTP authentication/owner attribution does not make a tool payload user intent."""
-    import secrets
     from core.middleware import INTERNAL_TOOL_HEADER, INTERNAL_TOOL_TOKEN
     provided = request.headers.get(INTERNAL_TOOL_HEADER) or ""
     return (bool(INTERNAL_TOOL_TOKEN) and secrets.compare_digest(provided, INTERNAL_TOOL_TOKEN)
@@ -539,8 +542,37 @@ def is_internal_tool_request(request):
 
 def require_user_approval_request(request):
     if is_internal_tool_request(request):
-        from fastapi import HTTPException
         raise HTTPException(403, "Tool requests cannot submit user approval decisions.")
+
+
+# One request each, made by Theseus' own code. In memory, so none survives a restart.
+_OWN_REQUESTS: dict[str, str] = {}
+OWN_REQUEST_HEADER = "X-Odysseus-Own-Request"
+
+
+@contextmanager
+def own_request(path: str):
+    """The header for one request to a ``person_only`` route that is a step of an
+    operation which was already allowed, such as listing the model server that
+    an approved call started. Agents choose neither the header nor the route."""
+    key = secrets.token_urlsafe(32)
+    _OWN_REQUESTS[key] = path
+    try:
+        yield {OWN_REQUEST_HEADER: key}
+    finally:
+        _OWN_REQUESTS.pop(key, None)
+
+
+def person_only(request: Request) -> None:
+    """A route dependency: refuses the agent's own requests, also under the
+    person's name. For routes that widen what agents may do or decide where
+    data goes, because only a person does that."""
+    if is_internal_tool_request(request):
+        path = _OWN_REQUESTS.pop(request.headers.get(OWN_REQUEST_HEADER) or "", None)
+        if path is None or path != get_application_route_path(request.scope):
+            raise HTTPException(403, "Only the user can do this, in the app. An agent cannot.")
+        from core.settings_authority import confirm_server_step
+        confirm_server_step()
 
 
 import threading as _threading
@@ -774,8 +806,17 @@ def _with_bash_launch(authority):
         *(scope for scope in scopes if (scope.backend, scope.root) not in existing)))
 
 
-def seal_task_authority(prompt, task_type, action, *, owner=None, parent_authority=MISSING_AUTHORITY):
+def seal_task_authority(
+    prompt, task_type, action, *, owner=None, parent_authority=MISSING_AUTHORITY,
+    default_model_change=None,
+):
     """Only direct ingress grants; a model-created task is capped by its parent."""
+    from core.settings_authority import (
+        ALLOWED_DEFAULT_MODEL_CHANGE_SOURCES,
+        DEFAULT_MODEL_CHANGE_AUTHORITY_KEY,
+        DEFAULT_MODEL_CHANGE_OPERATOR,
+    )
+
     operation = task_operation(task_type, action, prompt)
     authority = create_request_authority(str(prompt or ""), owner=owner)
     if operation is not None:
@@ -809,7 +850,18 @@ def seal_task_authority(prompt, task_type, action, *, owner=None, parent_authori
                                             job_resources=parent.job_resources,
                                             browser_sessions=parent.browser_sessions,
                                             browser_pages=parent.browser_pages))
-    return _json({"task_input": [prompt, task_type, action], "authority": authority.to_dict()})
+    envelope = {"task_input": [prompt, task_type, action], "authority": authority.to_dict()}
+    if (
+        task_type == "action"
+        and action == "cookbook_serve"
+        and default_model_change in ALLOWED_DEFAULT_MODEL_CHANGE_SOURCES
+        and not (
+            default_model_change == DEFAULT_MODEL_CHANGE_OPERATOR
+            and (parent is not None or authority.inherited)
+        )
+    ):
+        envelope[DEFAULT_MODEL_CHANGE_AUTHORITY_KEY] = default_model_change
+    return _json(envelope)
 
 
 def restore_task_authority(snapshot, prompt, task_type, action, *, owner=None, session_id=None):

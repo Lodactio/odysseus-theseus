@@ -803,9 +803,19 @@ _ALWAYS_ASK_ACTIONS: Mapping[str, frozenset[str]] = MappingProxyType(
         "manage_webhooks": frozenset({"add", "enable"}),
         "manage_mcp": frozenset({"add", "enable"}),
         "manage_endpoints": frozenset({"add", "enable"}),
-        "manage_tokens": frozenset({"create"}),
+        "manage_tokens": _PRIVATE_ACTION_WRITES["manage_tokens"],
     }
 )
+
+
+def _adds_a_model_endpoint(content: Any) -> bool:
+    from src.tool_utils import _parse_tool_args
+
+    try:
+        args = _parse_tool_args(content)
+    except ValueError:
+        return False  # the tool refuses it too
+    return isinstance(args, dict) and bool(args.get("add_endpoint", True)) and not args.get("dry_run")
 
 
 def changes_a_way_out(tool_name: Any, content: Any = None) -> str | None:
@@ -817,16 +827,15 @@ def changes_a_way_out(tool_name: Any, content: Any = None) -> str | None:
     action = _action_from_content(tool_name, content) if isinstance(tool_name, str) else None
     if action in _ALWAYS_ASK_ACTIONS.get(tool_name, ()):
         return "This lets data out of Theseus or gives access to it, so it needs your approval."
-    if tool_name == "manage_settings" and action in {"set", "reset", "delete"}:
-        from src.agent_tools.admin_tools import SENSITIVE_SETTINGS, resolve_setting_key
-        from src.tool_utils import _parse_tool_args
+    if tool_name == "adopt_served_model" and _adds_a_model_endpoint(content):
+        return "This adds a model server that chats can be sent to, so it needs your approval."
+    if tool_name == "manage_settings" and action in _PRIVATE_ACTION_WRITES["manage_settings"]:
+        return "This changes your saved settings, so it needs your approval."
+    if tool_name == "manage_tasks":
+        from core.settings_authority import cookbook_serve_task_changes_default
 
-        try:
-            key = resolve_setting_key(_parse_tool_args(content).get("key"))
-        except (ValueError, AttributeError):
-            return None  # the tool refuses it too
-        if key in SENSITIVE_SETTINGS:
-            return f"This changes where your data is sent or who sees it ({key}), so it needs your approval."
+        if cookbook_serve_task_changes_default(content):
+            return "This schedules a model launch that changes your default models, so it needs your approval."
     return None
 
 

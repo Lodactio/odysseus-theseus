@@ -7,7 +7,7 @@ import urllib.parse
 import html
 import secrets
 from pathlib import Path
-from fastapi import APIRouter, Form, HTTPException, Request
+from fastapi import APIRouter, Depends, Form, HTTPException, Request
 from fastapi.responses import RedirectResponse, HTMLResponse
 import logging
 import httpx
@@ -15,7 +15,7 @@ import httpx
 from core.database import McpServer, SessionLocal
 from core.middleware import INTERNAL_TOOL_HEADER, INTERNAL_TOOL_TOKEN, require_admin
 from core.platform_compat import safe_chmod
-from src.agent_runtime.authority import is_internal_tool_request
+from src.agent_runtime.authority import is_internal_tool_request, person_only
 from src.auth_helpers import effective_user
 from src.constants import DATA_DIR, MCP_OAUTH_DIR
 from src.mcp_manager import McpManager
@@ -184,7 +184,7 @@ def setup_mcp_routes(mcp_manager: McpManager):
         finally:
             db.close()
 
-    @router.post("/servers")
+    @router.post("/servers", dependencies=[Depends(person_only)])
     async def add_server(
         request: Request,
         name: str = Form(...),
@@ -367,7 +367,7 @@ def setup_mcp_routes(mcp_manager: McpManager):
         finally:
             db.close()
 
-    @router.patch("/servers/{server_id}")
+    @router.patch("/servers/{server_id}", dependencies=[Depends(person_only)])
     async def toggle_server(server_id: str, request: Request, is_enabled: str = Form(...)):
         """Enable or disable an MCP server."""
         require_admin(request)
@@ -456,7 +456,7 @@ def setup_mcp_routes(mcp_manager: McpManager):
             t["is_disabled"] = t["name"] in disabled_set
         return _shown_to(request, server_tools)
 
-    @router.patch("/servers/{server_id}/tools")
+    @router.patch("/servers/{server_id}/tools", dependencies=[Depends(person_only)])
     async def update_disabled_tools(server_id: str, request: Request):
         """Bulk update disabled tools list for a server.
 
@@ -568,7 +568,7 @@ def setup_mcp_routes(mcp_manager: McpManager):
             "This authorization round has expired. Press Reconnect in Odysseus and try again.",
         ), status_code=400)
 
-    @router.post("/oauth/exchange/{server_id}")
+    @router.post("/oauth/exchange/{server_id}", dependencies=[Depends(person_only)])
     async def oauth_exchange(server_id: str, request: Request, callback_url: str = Form(...)):
         """Manual code exchange — user pastes the callback URL from their browser."""
         require_admin(request)

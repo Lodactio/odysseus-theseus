@@ -996,6 +996,7 @@ class _PinnedFakeRequest:
     def __init__(self, body=None, headers=None):
         self._body = body if body is not None else {}
         self.headers = headers or {}
+        self.state = SimpleNamespace()
 
     async def json(self):
         return self._body
@@ -1725,6 +1726,7 @@ def _route_ep(
 
 def _route_request():
     return SimpleNamespace(
+        headers={},
         state=SimpleNamespace(current_user=None),
         app=SimpleNamespace(state=SimpleNamespace(auth_manager=None)),
     )
@@ -1839,6 +1841,7 @@ def test_foreground_fallback_catalog_is_owner_scoped_and_allowlist_filtered(
     monkeypatch.setattr(threading, "Thread", _NoopThread)
 
     request = SimpleNamespace(
+        headers={},
         state=SimpleNamespace(current_user="alice"),
         app=SimpleNamespace(
             state=SimpleNamespace(
@@ -1905,6 +1908,7 @@ def test_foreground_fallback_catalog_distinguishes_unknown_and_hidden_models(
     monkeypatch.setattr(threading, "Thread", _NoopThread)
 
     request = SimpleNamespace(
+        headers={},
         state=SimpleNamespace(current_user="alice"),
         app=SimpleNamespace(
             state=SimpleNamespace(
@@ -1971,6 +1975,7 @@ def test_foreground_fallback_catalog_keeps_admin_on_exact_owner_boundary(
     monkeypatch.setattr(threading, "Thread", _NoopThread)
 
     request = SimpleNamespace(
+        headers={},
         state=SimpleNamespace(current_user="admin"),
         app=SimpleNamespace(
             state=SimpleNamespace(
@@ -2033,6 +2038,7 @@ def test_foreground_fallback_catalog_omits_runtime_unresolvable_credentials(
     )
 
     request = SimpleNamespace(
+        headers={},
         state=SimpleNamespace(current_user="alice"),
         app=SimpleNamespace(
             state=SimpleNamespace(
@@ -2093,6 +2099,7 @@ def test_foreground_fallback_catalog_applies_allowlist_before_credentials(
 
     monkeypatch.setattr(model_routes, "resolve_endpoint_runtime", resolve_runtime)
     request = SimpleNamespace(
+        headers={},
         state=SimpleNamespace(current_user="alice"),
         app=SimpleNamespace(
             state=SimpleNamespace(
