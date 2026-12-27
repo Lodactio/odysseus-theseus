@@ -916,74 +916,88 @@ def test_group_turn_rejects_invalid_workspace():
 
 
 def test_full_event_queue_early_disconnect_terminates_and_cleans_up():
-    """Fill the bounded event_queue, close the SSE consumer early, and assert no deadlock."""
-    from routes.group_routes import _EVENT_QUEUE_MAXSIZE
+    """Fill bounded event_queue in an isolated subprocess and close early with an external watchdog.
 
-    async def _scenario():
-        app = FastAPI()
+    Uses subprocess.run(timeout=5.0) instead of asyncio.wait_for() so the observer
+    cannot mask a deadlock inside finally by injecting a second cancellation.
+    """
+    import subprocess
+    import sys
 
-        @app.middleware("http")
-        async def _attach_user(request, call_next):
-            request.state.current_user = "alice"
-            return await call_next(request)
+    sub_script = """
+import asyncio
+from types import SimpleNamespace
+from unittest.mock import patch
+import routes.group_routes as gr
+from src.agent_runtime.authority import _DELEGATED_TICKETS, _tickets_lock
 
-        # Fake run_group_round yielding far more events than _EVENT_QUEUE_MAXSIZE.
-        queue_filled = asyncio.Event()
+async def main():
+    q_filled = asyncio.Event()
 
-        async def _flood_round(**_kwargs):
-            for i in range(_EVENT_QUEUE_MAXSIZE + 64):
-                if i == _EVENT_QUEUE_MAXSIZE + 1:
-                    queue_filled.set()
-                yield {"event": "flood", "index": i}
+    async def _flood_round(**_kwargs):
+        for i in range(gr._EVENT_QUEUE_MAXSIZE + 64):
+            if i == gr._EVENT_QUEUE_MAXSIZE + 1:
+                q_filled.set()
+            yield {"event": "flood", "index": i}
 
-        router = setup_group_routes()
-        endpoint = next(
-            r.endpoint for r in router.routes if getattr(r, "path", None) == "/api/group/turns"
-        )
-        req_obj = SimpleNamespace(
-            headers={},
-            client=SimpleNamespace(host="127.0.0.1"),
-            state=SimpleNamespace(current_user="alice"),
-        )
-        from routes.group_routes import GroupParticipantIn, GroupTurnCreate
+    router = gr.setup_group_routes()
+    endpoint = next(
+        r.endpoint for r in router.routes if getattr(r, "path", None) == "/api/group/turns"
+    )
+    req_obj = SimpleNamespace(
+        headers={},
+        client=SimpleNamespace(host="127.0.0.1"),
+        state=SimpleNamespace(current_user="alice"),
+    )
+    payload = gr.GroupTurnCreate(
+        participants=[gr.GroupParticipantIn(participant_id="p0", session_id="s0")],
+        message="flood test",
+        turn_id="grp-fullq",
+    )
+    with (
+        patch("routes.group_routes.run_group_round", _flood_round),
+        patch("src.agent_runtime.authority._owner_created", return_value=100.0),
+    ):
+        resp = await endpoint(req=payload, request=req_obj)
+        it = resp.body_iterator
+        first = await it.__anext__()
+        assert first.startswith("data: ")
+        await q_filled.wait()
+        await asyncio.sleep(0.01)
+        # No asyncio.wait_for(): external process watchdog detects any stall.
+        await it.aclose()
 
-        payload = GroupTurnCreate(
-            participants=[GroupParticipantIn(participant_id="p0", session_id="s0")],
-            message="flood test",
-            turn_id="grp-fullq",
-        )
-        with (
-            patch("routes.group_routes.run_group_round", _flood_round),
-            patch("src.agent_runtime.authority._owner_created", return_value=100.0),
-        ):
-            resp = await endpoint(req=payload, request=req_obj)
-            # Read exactly one event so the producer races ahead and fills the queue.
-            it = resp.body_iterator
-            first = await asyncio.wait_for(it.__anext__(), timeout=2.0)
-            assert first.startswith("data: ")
-            # Wait deterministically until the producer has filled the bounded queue.
-            await asyncio.wait_for(queue_filled.wait(), timeout=2.0)
-            # Must terminate promptly without deadlocking on event_queue.put(None).
-            await asyncio.wait_for(it.aclose(), timeout=2.0)
+    with _tickets_lock():
+        assert _DELEGATED_TICKETS == {}
 
-        with _tickets_lock():
-            assert _DELEGATED_TICKETS == {}
+    # Reusing turn_id must NOT raise 409 (proves active_turns was released).
+    with (
+        patch("routes.group_routes.run_group_round", _flood_round),
+        patch("src.agent_runtime.authority._owner_created", return_value=100.0),
+    ):
+        resp2 = await endpoint(req=payload, request=req_obj)
+        it2 = resp2.body_iterator
+        first2 = await it2.__anext__()
+        assert first2.startswith("data: ")
+        await it2.aclose()
 
-        # Verify active_turns was released: reusing turn_id must NOT raise 409.
-        with (
-            patch("routes.group_routes.run_group_round", _flood_round),
-            patch("src.agent_runtime.authority._owner_created", return_value=100.0),
-        ):
-            resp2 = await endpoint(req=payload, request=req_obj)
-            it2 = resp2.body_iterator
-            first2 = await asyncio.wait_for(it2.__anext__(), timeout=2.0)
-            assert first2.startswith("data: ")
-            await asyncio.wait_for(it2.aclose(), timeout=2.0)
+    with _tickets_lock():
+        assert _DELEGATED_TICKETS == {}
 
-        with _tickets_lock():
-            assert _DELEGATED_TICKETS == {}
+    print("OK_CLOSED_CLEANLY")
 
-    asyncio.run(_scenario())
+asyncio.run(main())
+"""
+    res = subprocess.run(
+        [sys.executable, "-c", sub_script],
+        capture_output=True,
+        text=True,
+        timeout=5.0,
+        check=False,
+    )
+    assert res.returncode == 0, f"stdout={res.stdout!r} stderr={res.stderr!r}"
+    assert "OK_CLOSED_CLEANLY" in res.stdout
+
 
 
 
