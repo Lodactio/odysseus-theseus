@@ -11,6 +11,11 @@ if (($# == 0)); then
     exit 2
 fi
 
+refuse() {
+    echo "test-isolated: $1" >&2
+    exit 1
+}
+
 test_environment=()
 for name in PATH HOME LANG LC_ALL CI PLAYWRIGHT_BROWSERS_PATH PYTEST_COLLECTION_EXPORT TEST_WHEELHOUSE; do
     if [[ -v $name ]]; then
@@ -21,45 +26,74 @@ done
 uid=$UID
 gid=$(/usr/bin/id -g)
 checkout=""
-as_root=(sudo -n --)
 if ((UID == 0)); then
-    account=$(/usr/bin/getent passwd "${ODYSSEUS_TEST_USER:-1000}") || {
-        echo "Root needs an ordinary account to run the tests as. Set ODYSSEUS_TEST_USER to one." >&2
-        exit 1
-    }
+    account=$(/usr/bin/getent passwd "${ODYSSEUS_TEST_USER:-1000}") ||
+        refuse "root needs an ordinary account to run the tests as. Set ODYSSEUS_TEST_USER to one."
     IFS=: read -r _ _ uid gid _ home _ <<<"$account"
-    if ((uid == 0 || gid == 0)); then
-        echo "ODYSSEUS_TEST_USER must be an ordinary account, not root or in root's group." >&2
-        exit 1
-    fi
+    ((uid != 0 && gid != 0)) || refuse "ODYSSEUS_TEST_USER must not be root or in root's group."
+    # setpriv prefers an account that is named like the number.
+    [[ $(/usr/bin/id -u -- "$uid") == "$uid" ]] || refuse "the user id $uid is ambiguous."
+    [[ $(/usr/bin/stat -c %u -- "$home") == "$uid" ]] || refuse "the test user has no home directory of its own."
     test_environment+=("HOME=$home")
-    checkout=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
-    as_root=()
+    checkout=$(/usr/bin/dirname -- "$(/usr/bin/dirname -- "$(/usr/bin/readlink -f -- "${BASH_SOURCE[0]}")")")
+    case $checkout/ in
+        /tmp/* | /run/*) refuse "the checkout is under /tmp or /run, which are empty inside." ;;
+    esac
 fi
 
 # The root helper only sets up disposable namespaces. Keeping the original
 # user namespace lets tests exercise the real unprivileged bubblewrap path.
-exec "${as_root[@]}" /usr/bin/env -i /usr/bin/unshare --net --mount --propagation private /bin/bash -ec '
-    /usr/sbin/ip link set up dev lo
-    uid=$1 gid=$2 checkout=$3
+isolated=(/usr/bin/env -i /usr/bin/unshare --net --mount --propagation private /bin/bash -ec '
+    # An open file or socket of the caller would reach past the namespaces.
+    for descriptor in /proc/self/fd/*; do
+        descriptor=${descriptor##*/}
+        if ((descriptor > 2)); then eval "exec $descriptor>&-"; fi
+    done
+    uid=$1 gid=$2 checkout=$3 cwd=$PWD
     shift 3
+    /usr/sbin/ip link set up dev lo
     if [[ -n $checkout ]]; then
-        # Inside this mount namespace only, files of root in the checkout belong
-        # to the test user. On disk, what the tests write there belongs to root.
-        cwd=$PWD
-        /usr/bin/mount --bind -o "X-mount.idmap=u:0:$uid:1 g:0:$gid:1" -- "$checkout" "$checkout"
-        cd -- "$cwd"
-        if [[ $(/usr/bin/stat -c %u -- "$checkout") != "$uid" ]]; then
-            echo "The checkout could not be given to the test user." >&2
+        # The test user gets the checkout as its own. What it writes there stays
+        # in memory, so a test cannot leave files of root or git hooks behind.
+        /usr/bin/mount -t tmpfs -o mode=0700 tmpfs /tmp
+        /usr/bin/mkdir /tmp/checkout /tmp/changes /tmp/work
+        /usr/bin/mount --bind -o "ro,X-mount.idmap=u:0:$uid:1 g:0:$gid:1" -- "$checkout" /tmp/checkout
+        /usr/bin/chown "$uid:$gid" /tmp/changes
+        /usr/bin/chmod --reference=/tmp/checkout /tmp/changes
+        /usr/bin/mount -t overlay -o nosuid,nodev,lowerdir=/tmp/checkout,upperdir=/tmp/changes,workdir=/tmp/work \
+            overlay "$checkout"
+        if [[ $(/usr/bin/stat -c %u -- "$checkout/scripts/test-isolated") != "$uid" ]]; then
+            echo "test-isolated: the checkout could not be given to the test user." >&2
             exit 1
         fi
     fi
     /usr/bin/mount -t tmpfs -o mode=0755,nosuid,nodev tmpfs /run
     /usr/bin/mount -t tmpfs -o mode=1777,nosuid,nodev tmpfs /tmp
+    # Enter the directory again: the old one may be below a new mount.
+    cd -- "$cwd"
     if [[ $(/usr/sbin/ip -o link show | /usr/bin/wc -l) != 1 ]]; then
-        echo "The test network is not private: it has more than loopback." >&2
+        echo "test-isolated: the network is not private, it has more than loopback." >&2
         exit 1
     fi
     exec /usr/bin/setpriv --reuid "$uid" --regid "$gid" --clear-groups --no-new-privs \
-        /usr/bin/env -i -- PYTHON_DOTENV_DISABLED=1 "$@"
-' sh "$uid" "$gid" "$checkout" "${test_environment[@]}" "$@"
+        /usr/bin/env -i --default-signal=INT,QUIT -- PYTHON_DOTENV_DISABLED=1 "$@"
+' sh "$uid" "$gid" "$checkout" "${test_environment[@]}" "$@")
+
+if ((UID != 0)); then
+    exec sudo -n -- "${isolated[@]}"
+fi
+
+# sudo keeps the command away from the terminal. Root has to do it here, because
+# the command could otherwise type into the shell of root: it gets a session of
+# its own. That also means passing on the signals that end the run.
+/usr/bin/setsid -- "${isolated[@]}" <&0 &
+session=$!
+trap 'kill -TERM -- "-$session" 2>/dev/null' TERM INT HUP
+code=0
+wait "$session" || code=$?
+# A signal ends the first wait early. The second one returns the real status.
+if kill -0 "$session" 2>/dev/null; then
+    code=0
+    wait "$session" || code=$?
+fi
+exit "$code"

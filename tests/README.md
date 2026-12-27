@@ -22,9 +22,10 @@ mount namespaces, then drops to the invoking user before starting the suite.
 It starts with a small environment allowlist and disables dotenv loading.
 
 Root can use it too, as in cloud agent containers. The tests then run as the
-account with user id 1000, or as the one that `ODYSSEUS_TEST_USER` names, and a
-mount gives that account the checkout while they run. `/tmp` inside is empty and
-is gone afterwards, so write reports into the checkout. The runner has no
+account with user id 1000, or as the one that `ODYSSEUS_TEST_USER` names. That
+account sees the checkout as its own, but its changes stay in memory and are
+gone afterwards, like everything in `/tmp`. Read results from the output. The
+checkout may not be under `/tmp` or `/run`. The runner has no
 fallback: when it cannot set up any part, it stops with an error. Do not run the
 suite without it instead. Report the check as not run.
 `tests/check_test_isolation.sh` checks all of this on your machine.

@@ -94,6 +94,17 @@ def test_a_removal_needs_a_reason(repository, tests, removed, passes):
     assert (code == 0) is passes, output
 
 
+def test_the_reason_for_an_earlier_removal_does_not_count_again(repository):
+    old = {"a": "removed last year, added again since"}
+    inventory(repository / "i.json", ["a", "b"], old)
+    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qam", "x"],
+                   cwd=repository, check=True)
+    inventory(repository / "i.json", ["b"], old)
+    assert run(EXECUTION, "--inventory", "i.json", "--base-ref", "HEAD", cwd=repository)[0] != 0
+    inventory(repository / "i.json", ["b"], {"a": "removed for good"})
+    assert run(EXECUTION, "--inventory", "i.json", "--base-ref", "HEAD", cwd=repository)[0] == 0
+
+
 def test_the_base_must_be_readable(repository):
     assert run(EXECUTION, "--inventory", "i.json", "--base-ref", "without-list", cwd=repository)[0] == 0
     code, output = run(EXECUTION, "--inventory", "i.json", "--base-ref", "0" * 40, cwd=repository)
@@ -145,6 +156,12 @@ def test_a_listed_test_that_runs_fails(pytest_report, tmp_path):
     code, output = check_skips(pytest_report, [*ALL_SKIPS, "test_cases::test_runs"], tmp_path)
     assert code != 0
     assert "listed but it ran: test_cases::test_runs" in output
+
+
+def test_a_module_listed_as_a_whole_that_runs_fails(pytest_report, tmp_path):
+    code, output = check_skips(pytest_report, [*ALL_SKIPS, "test_cases"], tmp_path)
+    assert code != 0
+    assert "listed but it ran: test_cases\n" in output
 
 
 def test_a_report_without_tests_fails(tmp_path):

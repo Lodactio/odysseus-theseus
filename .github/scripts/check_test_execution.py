@@ -78,11 +78,14 @@ def check_removals(path, base_ref):
     shown = git('show', f'{base_ref}:./{path.as_posix()}')
     if shown.returncode:
         raise SystemExit(f'Cannot read {path} at {base_ref}: {shown.stderr.strip()}')
-    before = Counter(load_inventory(shown.stdout, f'{path} at {base_ref}')[0])
+    base_tests, base_removed = load_inventory(shown.stdout, f'{path} at {base_ref}')
+    before = Counter(base_tests)
     tests, removed = load_inventory(path.read_text(encoding='utf-8'), path)
-    unexplained = Counter({name: count for name, count in (before - Counter(tests)).items() if name not in removed})
+    # A reason that the base already has was given for an earlier removal.
+    explained = {name for name, reason in removed.items() if base_removed.get(name) != reason}
+    unexplained = Counter({name: count for name, count in (before - Counter(tests)).items() if name not in explained})
     if unexplained:
-        raise SystemExit(f'Removed from {path} without a reason in "removed":{describe(unexplained)}')
+        raise SystemExit(f'Removed from {path} without a new reason in "removed":{describe(unexplained)}')
     print(f'Every test removed since {base_ref} has a reason')
 
 

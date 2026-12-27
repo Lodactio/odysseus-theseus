@@ -51,8 +51,8 @@ or judge a test. In addition:
   that the same test passes. Say so when you could not.
 - **Do not let the test change what it observes.** A timeout inside the event
   loop, such as `asyncio.wait_for`, cancels the code a second time and can hide
-  a deadlock in its cancellation. Observe a hang from outside, with a separate
-  process and a time limit on that process
+  a deadlock in its cancellation. Observe such a deadlock from outside, with a
+  separate process and a time limit on that process
   ([finding](https://github.com/Lodactio/odysseus-theseus/issues/251#issuecomment-8109814243)).
 - **Take shapes from the real producer.** A hand-written event or reply only
   proves that the consumer accepts what the author imagined. Take it from the
@@ -68,13 +68,14 @@ Some work needs more, as the
 [testing handbook](../../maintainers/testing-and-releases.md#change-validation)
 and the [review playbook](../../maintainers/review-playbook.md) describe:
 
-- **High-risk changes** need adversarial tests, and a test or a rehearsal of the
-  way back: that the previous version still works with the data that the new one
-  wrote, or what to do when it does not.
+- **[High-risk changes](../../maintainers/changes-and-review.md#high-risk-changes)**
+  need adversarial tests and a rollback test, including that the previous version
+  works with data that the new one wrote. Where a test is impractical, record a
+  rehearsal. A rollback that fails is a finding, and needs a recovery plan too.
 - **CodeQL** passes when the analysis ran, not when it found nothing. Read the
   alerts for the change apart from the job's result. If you may not read them,
   that check is not verified.
-- **Code from outside the project** runs only where there are no credentials,
+- **An outside contributor's code** runs only where there are no credentials,
   private data or container sockets. An agent's usual session holds the owner's
   access, so it is not such a place. Without one, record the check as not run.
 

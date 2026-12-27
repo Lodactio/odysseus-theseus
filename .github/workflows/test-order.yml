@@ -63,10 +63,11 @@ jobs:
           scripts/test-isolated scripts/with-test-postgres python tests/run_order_report.py --seed "$seed" \
             -- -q -p no:cacheprovider --shard "$SHARD" > "$RUNNER_TEMP/order.log" 2>&1 || code=$?
           cat "$RUNNER_TEMP/order.log"
-          # 0 and 1 are results. Anything else means that the tests did not run.
-          if [ "$code" -gt 1 ]; then
+          # 0 and 1 are results, but the setup also ends with 1 when it fails. Only
+          # pytest's closing line shows that the tests ran.
+          if [ "$code" -gt 1 ] || ! grep -qE '[0-9]+ passed.* in [0-9.]+s' "$RUNNER_TEMP/order.log"; then
             echo "::error::The shuffled run did not finish (exit code $code)."
-            exit "$code"
+            exit 1
           fi
           {
             echo "### Shuffled tests, shard $SHARD, seed $seed"
