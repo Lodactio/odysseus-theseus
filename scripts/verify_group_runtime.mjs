@@ -1127,6 +1127,363 @@ async function runPass({ authEnabled, llmUrl, telemetry, browser }) {
 
     const grpErr = await page.evaluate(() => window.__grpSendErr);
     assert.equal(grpErr, null, `${label}: groupModule.sendMessage errored: ${grpErr}`);
+
+    // ── Part C: Browser detach / reload / reconnect / explicit cancel lifecycle (#281) ──
+    const cancelRequests = [];
+    const onCancelRequest = (req) => {
+      if (req.method() === 'POST' && /\/api\/group\/turns\/[^/]+\/cancel$/.test(new URL(req.url()).pathname)) {
+        cancelRequests.push(req.url());
+      }
+    };
+    page.on('request', onCancelRequest);
+    try {
+      // C1. detachGroup() (session switch / preset change) never cancels; reconnect replays completed turn
+      telemetry.resetSlow();
+      const c1ParentId = await page.evaluate(
+        async ({ llmUrl }) => {
+          const box = document.getElementById('chat-history');
+          if (box) box.replaceChildren();
+          window.groupModule.setMode('parallel');
+          await window.groupModule.startGroup(
+            [{ mid: 'mock-a', display: 'MockA', url: llmUrl }],
+            'group-client-lifecycle-test',
+          );
+          const pid = JSON.parse(localStorage.getItem('odysseus-group-state') || 'null')?.parentSessionId || null;
+          window.__partCSendErr = null;
+          window.__partCSend = window.groupModule
+            .sendMessage('DISCONNECT_CONTINUITY_TEST')
+            .catch((e) => {
+              window.__partCSendErr = String(e);
+            });
+          return pid;
+        },
+        { llmUrl },
+      );
+      assert.ok(c1ParentId, `${label}: C1 parentSessionId was not persisted by startGroup()`);
+      const waitC1 = Date.now();
+      let c1TurnId = null;
+      while (Date.now() - waitC1 < 10000) {
+        const s = telemetry.slowStreams.find((x) => x.kind === 'continuity');
+        c1TurnId = await page.evaluate(() => window.groupModule.getActiveTurnId());
+        if (s && s.ticks >= 1 && c1TurnId) break;
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      assert.ok(c1TurnId, `${label}: C1 activeTurnId was not captured from X-Group-Turn-Id`);
+      await page.evaluate(() => window.groupModule.detachGroup());
+      assert.equal(cancelRequests.length, 0, `${label}: C1 detachGroup() must never send POST /cancel: ${cancelRequests.join(', ')}`);
+      const c1Settled = await telemetry.waitForSlowClose(5000);
+      assert.equal(c1Settled, true, `${label}: C1 continuity stream did not finish after detachGroup()`);
+      const c1Stream = telemetry.slowStreams.find((x) => x.kind === 'continuity');
+      assert.ok(c1Stream && c1Stream.closed === false && c1Stream.finished === true && c1Stream.ticks === CONTINUITY_TICKS,
+        `${label}: C1 continuity stream aborted or incomplete: ${JSON.stringify(c1Stream)}`);
+
+      const c1Reconnected = await page.evaluate(async ({ parentId }) => {
+        const box = document.getElementById('chat-history');
+        if (box) box.replaceChildren();
+        const restored = window.groupModule.restoreState(parentId);
+        if (!restored) return { restored: false, reconnected: false, text: '', activeTurnId: null };
+        const reconnected = await window.groupModule.reconnectTurn();
+        return {
+          restored,
+          reconnected,
+          text: Array.from(document.querySelectorAll('.msg-group')).map((el) => el.textContent || '').join('\n'),
+          activeTurnId: window.groupModule.getActiveTurnId(),
+        };
+      }, { parentId: c1ParentId });
+      assert.equal(cancelRequests.length, 0, `${label}: C1 reconnect must never send POST /cancel`);
+      assert.equal(c1Reconnected.restored, true, `${label}: C1 restoreState failed`);
+      assert.equal(c1Reconnected.reconnected, true, `${label}: C1 reconnectTurn failed`);
+      assert.ok(c1Reconnected.text.includes(`tick-${CONTINUITY_TICKS}`), `${label}: C1 replayed DOM missing tick-${CONTINUITY_TICKS}`);
+      assert.equal(c1Reconnected.activeTurnId, null, `${label}: C1 activeTurnId should clear after completed reconnect`);
+      await page.evaluate(() => window.__partCSend);
+      assert.equal(await page.evaluate(() => window.__partCSendErr), null, `${label}: C1 sendMessage errored on detach`);
+      results.client_detach_continuity_and_reconnect = `PASS (cancel_reqs=0, ticks=${c1Stream.ticks}/${CONTINUITY_TICKS}, replayed=true)`;
+
+      // C2. Real page reload never cancels; restoreState + reconnectTurn replays completed turn
+      telemetry.resetSlow();
+      const c2ParentId = await page.evaluate(
+        async ({ llmUrl }) => {
+          const box = document.getElementById('chat-history');
+          if (box) box.replaceChildren();
+          window.groupModule.setMode('parallel');
+          await window.groupModule.startGroup(
+            [{ mid: 'mock-a', display: 'MockA', url: llmUrl }],
+            'group-reload-test',
+          );
+          const pid = JSON.parse(localStorage.getItem('odysseus-group-state') || 'null')?.parentSessionId || null;
+          window.__partCSend = window.groupModule.sendMessage('DISCONNECT_CONTINUITY_TEST').catch(() => {});
+          return pid;
+        },
+        { llmUrl },
+      );
+      assert.ok(c2ParentId, `${label}: C2 parentSessionId was not persisted by startGroup()`);
+      const waitC2 = Date.now();
+      let c2TurnId = null;
+      while (Date.now() - waitC2 < 10000) {
+        const s = telemetry.slowStreams.find((x) => x.kind === 'continuity');
+        c2TurnId = await page.evaluate(() => window.groupModule.getActiveTurnId());
+        if (s && s.ticks >= 1 && c2TurnId) break;
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      assert.ok(c2TurnId, `${label}: C2 activeTurnId was not captured before reload`);
+      await page.reload({ waitUntil: 'domcontentloaded' });
+      await page.waitForFunction(() => Boolean(window.groupModule && document.getElementById('chat-history')), null, {
+        timeout: 10000,
+      });
+      assert.equal(cancelRequests.length, 0, `${label}: C2 page reload must never send POST /cancel: ${cancelRequests.join(', ')}`);
+      const c2StreamWait = Date.now();
+      while (Date.now() - c2StreamWait < 8000) {
+        const s = telemetry.slowStreams[0];
+        if (s && (s.closed || s.finished)) break;
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      const c2Stream = telemetry.slowStreams[0];
+      assert.ok(c2Stream && c2Stream.kind === 'continuity' && c2Stream.closed === false && c2Stream.finished === true && c2Stream.ticks === CONTINUITY_TICKS,
+        `${label}: C2 continuity stream aborted or incomplete: ${JSON.stringify(c2Stream)}`);
+
+      // Wait for the app's own automatic reload reconnect (selectSession -> restoreState -> reconnectTurn)
+      await page.waitForFunction(
+        ({ expectedTick }) => {
+          const text = Array.from(document.querySelectorAll('.msg-group'))
+            .map((el) => el.textContent || '')
+            .join('\n');
+          return text.includes(`tick-${expectedTick}`) && window.groupModule?.getActiveTurnId?.() === null;
+        },
+        { expectedTick: CONTINUITY_TICKS },
+        { timeout: 20000 },
+      );
+      assert.equal(cancelRequests.length, 0, `${label}: C2 post-reload reconnect must never send POST /cancel`);
+      results.client_reload_continuity_and_reconnect = `PASS (cancel_reqs=0, ticks=${c2Stream.ticks}/${CONTINUITY_TICKS}, auto_reconnected=true)`;
+
+      // C3. Detach + reconnect recovers exactly 1 deduplicated approval card and completes Deny
+      const detachAprProbeName = 'probe-detach-apr.txt';
+      const detachAprProbe = path.join(tmpDir, 'agent_workspace', detachAprProbeName);
+      const c3ParentId = await page.evaluate(
+        async ({ llmUrl, msg }) => {
+          const box = document.getElementById('chat-history');
+          if (box) box.replaceChildren();
+          const bashToggle = document.getElementById('bash-toggle');
+          if (bashToggle) bashToggle.checked = true;
+          window.groupModule.setMode('parallel');
+          await window.groupModule.startGroup(
+            [{ mid: 'mock-a', display: 'MockA', url: llmUrl }],
+            'group-detach-apr-test',
+          );
+          const pid = JSON.parse(localStorage.getItem('odysseus-group-state') || 'null')?.parentSessionId || null;
+          window.__partCAprSend = window.groupModule.sendMessage(msg).catch(() => {});
+          return pid;
+        },
+        {
+          llmUrl,
+          msg: `Use bash to run APPROVAL_BASH_TEST:detachapr1:${detachAprProbeName}`,
+        },
+      );
+      assert.ok(c3ParentId, `${label}: C3 parentSessionId was not persisted by startGroup()`);
+      const waitC3 = Date.now();
+      let c3TurnId = null;
+      while (Date.now() - waitC3 < 10000) {
+        c3TurnId = await page.evaluate(() => window.groupModule.getActiveTurnId());
+        if (c3TurnId) break;
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      assert.ok(c3TurnId, `${label}: C3 activeTurnId not set`);
+      await page.evaluate(() => window.groupModule.detachGroup());
+      assert.equal(cancelRequests.length, 0, `${label}: C3 detachGroup() during approval must never send POST /cancel`);
+
+      const c3Snap = await page.evaluate(
+        async ({ baseUrl, turnId }) => {
+          for (let i = 0; i < 60; i++) {
+            const r = await fetch(`${baseUrl}/api/group/turns/${encodeURIComponent(turnId)}/resume?last_event_id=0`, {
+              credentials: 'same-origin',
+            });
+            if (r.status === 200) {
+              const snap = await r.json();
+              if (snap.finished && Array.isArray(snap.pending_approvals) && snap.pending_approvals.length === 1) {
+                return snap;
+              }
+            }
+            await new Promise((res) => setTimeout(res, 150));
+          }
+          return null;
+        },
+        { baseUrl, turnId: c3TurnId },
+      );
+      assert.ok(c3Snap, `${label}: C3 pending approval was not ready after detach`);
+
+      const c3Cards = await page.evaluate(async ({ parentId }) => {
+        const box = document.getElementById('chat-history');
+        if (box) box.replaceChildren();
+        const restored = window.groupModule.restoreState(parentId);
+        const reconnected = restored ? await window.groupModule.reconnectTurn() : false;
+        return {
+          restored,
+          reconnected,
+          cardCount: document.querySelectorAll('.msg-group .agent-tool-approval').length,
+          activeTurnId: window.groupModule.getActiveTurnId(),
+        };
+      }, { parentId: c3ParentId });
+      assert.equal(c3Cards.restored, true, `${label}: C3 restoreState failed`);
+      assert.equal(c3Cards.reconnected, true, `${label}: C3 reconnectTurn failed`);
+      assert.equal(c3Cards.cardCount, 1, `${label}: C3 expected exactly 1 deduplicated approval card, got ${c3Cards.cardCount}`);
+      assert.equal(c3Cards.activeTurnId, c3TurnId, `${label}: C3 activeTurnId must remain retained while approval is unresolved`);
+
+      const c3Card = page.locator('.msg-group .agent-tool-approval').first();
+      const c3DenyBtn = c3Card.getByRole('button', { name: 'Deny' });
+      const c3AllowBtn = c3Card.getByRole('button', { name: 'Allow once' });
+      await c3DenyBtn.click();
+      await c3Card.getByText('Denied.').waitFor({ state: 'visible', timeout: 10000 });
+      assert.equal(await c3DenyBtn.isDisabled(), true, `${label}: C3 Deny button should be disabled`);
+      assert.equal(await c3AllowBtn.isDisabled(), true, `${label}: C3 Allow once button should be disabled`);
+      assert.equal(fs.existsSync(detachAprProbe), false, `${label}: C3 denied probe unexpectedly created`);
+      assert.equal(cancelRequests.length, 0, `${label}: C3 approval recovery/deny must never send POST /cancel`);
+      results.client_detach_approval_recovery = 'PASS (cancel_reqs=0, cards=1, Denied., buttons_disabled)';
+
+      // C4. Explicit cancelTurn() sends exactly 1 POST /cancel and terminates active inference
+      telemetry.resetSlow();
+      const stopParentId = 'group-explicit-stop-test';
+      await page.evaluate(
+        async ({ llmUrl, parentId }) => {
+          const box = document.getElementById('chat-history');
+          if (box) box.replaceChildren();
+          window.groupModule.setMode('parallel');
+          await window.groupModule.startGroup(
+            [{ mid: 'mock-a', display: 'MockA', url: llmUrl }],
+            parentId,
+          );
+          window.__partCStopSend = window.groupModule.sendMessage('SLOW_CANCEL_TEST').catch(() => {});
+        },
+        { llmUrl, parentId: stopParentId },
+      );
+      const waitC4 = Date.now();
+      let c4TurnId = null;
+      while (Date.now() - waitC4 < 10000) {
+        const s = telemetry.slowStreams.find((x) => x.kind === 'cancel');
+        c4TurnId = await page.evaluate(() => window.groupModule.getActiveTurnId());
+        if (s && s.ticks >= 1 && c4TurnId) break;
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      assert.ok(c4TurnId, `${label}: C4 activeTurnId not set before cancelTurn()`);
+      cancelRequests.length = 0;
+      const cancelResult = await page.evaluate(() => window.groupModule.cancelTurn());
+      assert.equal(cancelResult, true, `${label}: C4 cancelTurn() did not return true`);
+      assert.equal(cancelRequests.length, 1, `${label}: C4 expected exactly 1 POST /cancel, got ${cancelRequests.length}: ${cancelRequests.join(', ')}`);
+      const c4Settled = await telemetry.waitForSlowClose(5000);
+      assert.equal(c4Settled, true, `${label}: C4 slow stream did not close after cancelTurn()`);
+      const c4Stream = telemetry.slowStreams.find((x) => x.kind === 'cancel');
+      assert.ok(c4Stream && c4Stream.closed === true && c4Stream.finished === false && c4Stream.ticks < SLOW_MAX_TICKS,
+        `${label}: C4 slow stream not terminated cleanly: ${JSON.stringify(c4Stream)}`);
+      await page.evaluate(() => window.__partCStopSend);
+      results.client_explicit_cancel = `PASS (cancel_reqs=1, closed=true, finished=false, ticks=${c4Stream.ticks}/${SLOW_MAX_TICKS})`;
+
+      // C5. Direct Group A -> Group B switch & rapid detach during in-flight reconnectTurn()
+      cancelRequests.length = 0;
+      const c5ParentB = await page.evaluate(
+        async ({ llmUrl }) => {
+          window.groupModule.setMode('parallel');
+          await window.groupModule.startGroup(
+            [{ mid: 'mock-b', display: 'MockB', url: llmUrl }],
+            'group-c5-b',
+          );
+          const pid = JSON.parse(localStorage.getItem('odysseus-group-state') || 'null')?.parentSessionId || null;
+          window.groupModule.detachGroup();
+          return pid;
+        },
+        { llmUrl },
+      );
+      assert.ok(c5ParentB, `${label}: C5 parentB not persisted`);
+
+      telemetry.resetSlow();
+      const c5ParentA = await page.evaluate(
+        async ({ llmUrl }) => {
+          const box = document.getElementById('chat-history');
+          if (box) box.replaceChildren();
+          window.groupModule.setMode('parallel');
+          await window.groupModule.startGroup(
+            [{ mid: 'mock-a', display: 'MockA', url: llmUrl }],
+            'group-c5-a',
+          );
+          const pid = JSON.parse(localStorage.getItem('odysseus-group-state') || 'null')?.parentSessionId || null;
+          window.__partC5Send = window.groupModule.sendMessage('DISCONNECT_CONTINUITY_TEST').catch(() => {});
+          return pid;
+        },
+        { llmUrl },
+      );
+      assert.ok(c5ParentA, `${label}: C5 parentA not persisted`);
+      const waitC5 = Date.now();
+      let c5TurnId = null;
+      while (Date.now() - waitC5 < 10000) {
+        const s = telemetry.slowStreams.find((x) => x.kind === 'continuity');
+        c5TurnId = await page.evaluate(() => window.groupModule.getActiveTurnId());
+        if (s && s.ticks >= 1 && c5TurnId) break;
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      assert.ok(c5TurnId, `${label}: C5 activeTurnId not set`);
+
+      // Switch directly from streaming Group A to Group B without calling detachGroup() first (verifies B2)
+      const directSwitch = await page.evaluate(({ parentB, parentA }) => {
+        const restoredB = window.groupModule.restoreState(parentB);
+        const map = JSON.parse(localStorage.getItem('odysseus-group-state-by-session') || '{}');
+        return {
+          restoredB,
+          isStreaming: window.groupModule.isStreaming(),
+          savedA: map[parentA] || null,
+        };
+      }, { parentB: c5ParentB, parentA: c5ParentA });
+      assert.equal(directSwitch.restoredB, true, `${label}: C5 direct restoreState(B) failed`);
+      assert.equal(directSwitch.isStreaming, false, `${label}: C5 switching A->B left streaming=true`);
+      assert.ok(directSwitch.savedA && directSwitch.savedA.active === true && directSwitch.savedA.activeTurnId === c5TurnId,
+        `${label}: C5 Group A active state/turnId not saved on direct switch: ${JSON.stringify(directSwitch.savedA)}`);
+      assert.equal(cancelRequests.length, 0, `${label}: C5 direct switch A->B must never send POST /cancel`);
+
+      const c5Settled = await telemetry.waitForSlowClose(5000);
+      assert.equal(c5Settled, true, `${label}: C5 Group A stream did not finish after direct switch`);
+      const c5Stream = telemetry.slowStreams.find((x) => x.kind === 'continuity');
+      assert.ok(c5Stream && c5Stream.closed === false && c5Stream.finished === true && c5Stream.ticks === CONTINUITY_TICKS,
+        `${label}: C5 Group A stream aborted or incomplete: ${JSON.stringify(c5Stream)}`);
+
+      // Rapid detach while reconnectTurn() /resume fetch is in flight (verifies B1)
+      const rapidDetach = await page.evaluate(async ({ parentA }) => {
+        const box = document.getElementById('chat-history');
+        if (box) box.replaceChildren();
+        const restoredA = window.groupModule.restoreState(parentA);
+        const reconnectPromise = window.groupModule.reconnectTurn();
+        window.groupModule.detachGroup();
+        const reconnectResult = await reconnectPromise;
+        const map = JSON.parse(localStorage.getItem('odysseus-group-state-by-session') || '{}');
+        return {
+          restoredA,
+          reconnectResult,
+          isActive: window.groupModule.isActive(),
+          isStreaming: window.groupModule.isStreaming(),
+          domBubbles: document.querySelectorAll('.msg-group').length,
+          savedAAfter: map[parentA] || null,
+        };
+      }, { parentA: c5ParentA });
+      assert.equal(rapidDetach.restoredA, true, `${label}: C5 restoreState(A) failed`);
+      assert.equal(rapidDetach.isActive, false, `${label}: C5 isActive should be false after detach`);
+      assert.equal(rapidDetach.isStreaming, false, `${label}: C5 isStreaming should be false after detach`);
+      assert.equal(rapidDetach.domBubbles, 0, `${label}: C5 stale reconnectTurn leaked DOM bubbles after detach`);
+      assert.ok(rapidDetach.savedAAfter && rapidDetach.savedAAfter.active === true,
+        `${label}: C5 rapid detach poisoned Group A active flag: ${JSON.stringify(rapidDetach.savedAAfter)}`);
+      assert.equal(cancelRequests.length, 0, `${label}: C5 rapid detach must never send POST /cancel`);
+
+      const c5FinalReplay = await page.evaluate(async ({ parentA }) => {
+        const restored = window.groupModule.restoreState(parentA);
+        const reconnected = restored ? await window.groupModule.reconnectTurn() : false;
+        return {
+          restored,
+          reconnected,
+          text: Array.from(document.querySelectorAll('.msg-group')).map((el) => el.textContent || '').join('\n'),
+        };
+      }, { parentA: c5ParentA });
+      assert.equal(c5FinalReplay.restored, true, `${label}: C5 final restoreState(A) failed`);
+      assert.equal(c5FinalReplay.reconnected, true, `${label}: C5 final reconnectTurn(A) failed`);
+      assert.ok(c5FinalReplay.text.includes(`tick-${CONTINUITY_TICKS}`), `${label}: C5 final replay missing tick-${CONTINUITY_TICKS}`);
+      results.client_switch_and_rapid_detach_race = `PASS (cancel_reqs=0, A->B_streaming=false, rapid_detach_bubbles=0, A_active=true, replayed=true)`;
+    } finally {
+      page.off('request', onCancelRequest);
+    }
+
     assert.equal(pageErrors.length, 0, `${label}: browser page errors after DOM flows: ${pageErrors.join('; ')}`);
 
     console.log(`${label} RESULTS:`, JSON.stringify(results, null, 2));

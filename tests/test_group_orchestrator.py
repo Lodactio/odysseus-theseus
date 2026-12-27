@@ -123,8 +123,48 @@ def test_round_respects_cancellation_mid_round():
         ]
 
         assert calls == ["p0", "p1"]
+        completed_ids = [ev["participant_id"] for ev in events if ev["event"] == "participant_completed"]
+        assert completed_ids == ["p0"]
         assert events[-1]["event"] == "round_cancelled"
-        assert events[-1]["completed_count"] == 2
+        assert events[-1]["completed_count"] == 1
+
+    asyncio.run(_run())
+
+
+def test_round_robin_cancel_mid_participant_does_not_emit_completed_or_sync_peers():
+    async def _run():
+        members = _participants(3)
+        cancel = asyncio.Event()
+        calls: list[str] = []
+        injected: list[tuple[str, dict]] = []
+
+        async def generate_reply(p: GroupParticipant, _msg: str) -> str:
+            calls.append(p.participant_id)
+            cancel.set()
+            return "partial-text"
+
+        async def inject_peer(target_sid: str, payload: dict) -> None:
+            injected.append((target_sid, payload))
+
+        events = [
+            ev
+            async for ev in run_group_round(
+                participants=members,
+                message="cancel during p0",
+                generate_reply=generate_reply,
+                inject_peer_message=inject_peer,
+                mode="round_robin",
+                shuffle=False,
+                cancel_event=cancel,
+            )
+        ]
+
+        assert calls == ["p0"]
+        assert injected == []
+        assert not any(ev["event"] == "participant_completed" for ev in events)
+        assert events[-1]["event"] == "round_cancelled"
+        assert events[-1]["completed_count"] == 0
+        assert events[-1]["peer_sync_calls"] == 0
 
     asyncio.run(_run())
 
@@ -165,3 +205,73 @@ def test_parallel_round_preserves_event_order_and_syncs_peers():
         assert synced == 9
 
     asyncio.run(_run())
+
+
+def test_parallel_round_handles_participant_cancelled_error():
+    async def _run():
+        members = _participants(2)
+        injected = []
+
+        async def generate_reply(p: GroupParticipant, _msg: str) -> str:
+            if p.participant_id == "p0":
+                raise asyncio.CancelledError()
+            return f"par-{p.participant_id}"
+
+        async def inject_peer(sid: str, payload: dict) -> None:
+            injected.append((sid, payload))
+
+        events = [
+            ev
+            async for ev in run_group_round(
+                participants=members,
+                message="hi",
+                generate_reply=generate_reply,
+                inject_peer_message=inject_peer,
+                mode="parallel",
+            )
+        ]
+
+        assert injected == []
+        assert not any(ev["event"] == "participant_completed" for ev in events)
+        assert events[-1]["event"] == "round_cancelled"
+        assert events[-1]["completed_count"] == 0
+        assert events[-1]["peer_sync_calls"] == 0
+
+    asyncio.run(_run())
+
+
+def test_parallel_round_cancel_during_sync_stops_remaining_participants():
+    async def _run():
+        members = _participants(3)
+        cancel = asyncio.Event()
+        synced_from = []
+
+        async def generate_reply(p: GroupParticipant, _msg: str) -> str:
+            return f"par-{p.participant_id}"
+
+        async def inject_peer(sid: str, payload: dict) -> None:
+            synced_from.append((sid, payload.get("content", "")))
+            cancel.set()
+
+        events = [
+            ev
+            async for ev in run_group_round(
+                participants=members,
+                message="hi",
+                generate_reply=generate_reply,
+                inject_peer_message=inject_peer,
+                mode="parallel",
+                cancel_event=cancel,
+            )
+        ]
+
+        completed_ids = [
+            ev["participant_id"] for ev in events if ev["event"] == "participant_completed"
+        ]
+        assert completed_ids == ["p0"]
+        assert all("par-p0" in content for _, content in synced_from)
+        assert events[-1]["event"] == "round_cancelled"
+        assert events[-1]["completed_count"] == 1
+
+    asyncio.run(_run())
+
