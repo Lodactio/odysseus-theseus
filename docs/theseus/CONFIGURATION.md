@@ -164,6 +164,8 @@ Theseus sees the inputs and the connection, not what the server does with them. 
 
 `ODYSSEUS_LOCAL_MCP_READ_TOOLS` and `ODYSSEUS_LOCAL_MCP_WRITE_TOOLS` **grant nothing any more.** They used to let the listed tools run without asking. Theseus only writes a warning to its log when one is still set. Decide about each of these tools like about any other. Do not trust a list that an AI assistant, a web page or a server's own instructions wrote for you.
 
+Empty both variables before you go back to a version from before these permissions. That version does not know them and runs every listed tool without asking, also one that you have denied since.
+
 ### When approval is off
 
 `tool_approval_mode` off does not change what you decided about a tool of an external server: a denied tool does not run, and one that asks each time still asks. In a chat you get the question. A result that a scheduled task hands to such a tool waits in Tasks > Activity. An allowed tool runs in chats without asking also after the agent has read outside content. The setting does not cover changes that decide where data goes or who has access. The agent asks before each of these, also with `ODYSSEUS_TOOL_APPROVAL_GATE=0` or after a chat-wide approval: adding or turning on a webhook, MCP server or model endpoint, creating an API token, and changing the reminder destinations, `search_url`, the editor service addresses, `share_defaults_with_users` or `contacts_shared_book_for_users`.

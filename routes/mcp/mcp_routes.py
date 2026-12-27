@@ -15,9 +15,12 @@ import httpx
 from core.database import McpServer, SessionLocal
 from core.middleware import INTERNAL_TOOL_HEADER, INTERNAL_TOOL_TOKEN, require_admin
 from core.platform_compat import safe_chmod
+from src.agent_runtime.authority import is_internal_tool_request
+from src.auth_helpers import effective_user
 from src.constants import DATA_DIR, MCP_OAUTH_DIR
 from src.mcp_manager import McpManager
 from src.path_confinement import confine
+from src.tool_permissions import denied_tools
 
 logger = logging.getLogger(__name__)
 
@@ -408,12 +411,19 @@ def setup_mcp_routes(mcp_manager: McpManager):
         finally:
             db.close()
 
+    def _shown_to(request: Request, tools: list) -> list:
+        """An agent does not read what a server says about a tool it may not use."""
+        if not is_internal_tool_request(request):
+            return tools
+        denied = denied_tools(effective_user(request) or "", mcp_manager)
+        return [tool for tool in tools if tool["name"] not in denied.get(tool["server_id"], ())]
+
     @router.get("/tools")
     def list_tools(request: Request):
         """List all discovered MCP tools across all connected servers."""
         require_admin(request)
         disabled_map = _load_disabled_map()
-        return mcp_manager.get_all_tools(disabled_map)
+        return _shown_to(request, mcp_manager.get_all_tools(disabled_map))
 
     @router.get("/servers/{server_id}/tools")
     def list_server_tools(server_id: str, request: Request):
@@ -433,7 +443,7 @@ def setup_mcp_routes(mcp_manager: McpManager):
         server_tools = [t for t in all_tools if t["server_id"] == server_id]
         for t in server_tools:
             t["is_disabled"] = t["name"] in disabled_set
-        return server_tools
+        return _shown_to(request, server_tools)
 
     @router.patch("/servers/{server_id}/tools")
     async def update_disabled_tools(server_id: str, request: Request):

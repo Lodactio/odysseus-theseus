@@ -797,6 +797,61 @@ def test_server_owned_control_plane_sources_allow_continuation(declared, server_
     assert _authorized_decision(context, WRITE_TOOL).allowed is True
 
 
+# 29b. The same through the messages of a real run: descriptors, then results.
+def _run_messages():
+    from src.prompt_security import untrusted_context_message
+    return [{"role": "user", "content": "Create a note"},
+            untrusted_context_message("available skills index", "names"),
+            untrusted_context_message("mcp tools", "descriptions")]
+
+
+def _result_message(*tools):
+    from src.tool_capabilities import RESULT_TOOLS_KEY
+    return {"role": "tool", "content": "text", "metadata": {
+        "trusted": False, "source": f"tool result: {tools[0]}", "tool_gate_untrusted": True,
+        RESULT_TOOLS_KEY: list(tools)}}
+
+
+def _run_context():
+    """As the agent loop starts a run."""
+    from src.tool_capabilities import (
+        messages_contain_external_untrusted_context, messages_contain_untrusted_beyond_note)
+    messages = _run_messages()
+    context = ToolRunSecurityContext(
+        user="alice", external_untrusted_context_seen=messages_contain_external_untrusted_context(messages),
+        untrusted_beyond_note=messages_contain_untrusted_beyond_note(messages))
+    context.observe_messages(messages)
+    return context, messages
+
+
+def test_an_allowed_change_does_not_ask_in_a_new_chat(declared):
+    context, _messages = _run_context()
+    assert context.external_untrusted_context_seen is True
+    assert _authorized_decision(context, WRITE_TOOL).allowed is True
+    assert context.decision_for("bash", "ls").allowed is False  # the exception is for the decided tool
+
+
+def test_allowed_tools_go_on_after_results_of_their_own_server_only(declared):
+    context, messages = _run_context()
+    context.observe_tool_result(READ_TOOL, {"stdout": "text", "exit_code": 0})
+    messages.append(_result_message(READ_TOOL))
+    context.observe_messages(messages)
+    assert _authorized_decision(context, WRITE_TOOL).allowed is True
+
+    # The same mark on a result that this run did not see being made counts as outside content.
+    context.observe_messages([*messages, _result_message("web_fetch")])
+    assert _authorized_decision(context, WRITE_TOOL).allowed is False
+
+
+@pytest.mark.parametrize("label", ["web page: x", "saved memory: retrieved context", "current chat uploaded files",
+                                   "internal tool request", "active email reader"])
+def test_outside_content_beside_the_descriptors_asks_again(declared, label):
+    from src.prompt_security import untrusted_context_message
+    context, messages = _run_context()
+    context.observe_messages([*messages, untrusted_context_message(label, "text")])
+    assert _authorized_decision(context, WRITE_TOOL).allowed is False
+
+
 # 30. Deterministic runtime validation against a disposable stdio MCP server subprocess.
 @pytest.mark.asyncio
 async def test_disposable_stdio_mcp_runtime_validation(servers, monkeypatch):
