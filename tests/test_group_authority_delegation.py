@@ -915,6 +915,78 @@ def test_group_turn_rejects_invalid_workspace():
     assert r.status_code == 400
 
 
+def test_full_event_queue_early_disconnect_terminates_and_cleans_up():
+    """Fill the bounded event_queue, close the SSE consumer early, and assert no deadlock."""
+    from routes.group_routes import _EVENT_QUEUE_MAXSIZE
+
+    async def _scenario():
+        app = FastAPI()
+
+        @app.middleware("http")
+        async def _attach_user(request, call_next):
+            request.state.current_user = "alice"
+            return await call_next(request)
+
+        # Fake run_group_round yielding far more events than _EVENT_QUEUE_MAXSIZE.
+        queue_filled = asyncio.Event()
+
+        async def _flood_round(**_kwargs):
+            for i in range(_EVENT_QUEUE_MAXSIZE + 64):
+                if i == _EVENT_QUEUE_MAXSIZE + 1:
+                    queue_filled.set()
+                yield {"event": "flood", "index": i}
+
+        router = setup_group_routes()
+        endpoint = next(
+            r.endpoint for r in router.routes if getattr(r, "path", None) == "/api/group/turns"
+        )
+        req_obj = SimpleNamespace(
+            headers={},
+            client=SimpleNamespace(host="127.0.0.1"),
+            state=SimpleNamespace(current_user="alice"),
+        )
+        from routes.group_routes import GroupParticipantIn, GroupTurnCreate
+
+        payload = GroupTurnCreate(
+            participants=[GroupParticipantIn(participant_id="p0", session_id="s0")],
+            message="flood test",
+            turn_id="grp-fullq",
+        )
+        with (
+            patch("routes.group_routes.run_group_round", _flood_round),
+            patch("src.agent_runtime.authority._owner_created", return_value=100.0),
+        ):
+            resp = await endpoint(req=payload, request=req_obj)
+            # Read exactly one event so the producer races ahead and fills the queue.
+            it = resp.body_iterator
+            first = await asyncio.wait_for(it.__anext__(), timeout=2.0)
+            assert first.startswith("data: ")
+            # Wait deterministically until the producer has filled the bounded queue.
+            await asyncio.wait_for(queue_filled.wait(), timeout=2.0)
+            # Must terminate promptly without deadlocking on event_queue.put(None).
+            await asyncio.wait_for(it.aclose(), timeout=2.0)
+
+        with _tickets_lock():
+            assert _DELEGATED_TICKETS == {}
+
+        # Verify active_turns was released: reusing turn_id must NOT raise 409.
+        with (
+            patch("routes.group_routes.run_group_round", _flood_round),
+            patch("src.agent_runtime.authority._owner_created", return_value=100.0),
+        ):
+            resp2 = await endpoint(req=payload, request=req_obj)
+            it2 = resp2.body_iterator
+            first2 = await asyncio.wait_for(it2.__anext__(), timeout=2.0)
+            assert first2.startswith("data: ")
+            await asyncio.wait_for(it2.aclose(), timeout=2.0)
+
+        with _tickets_lock():
+            assert _DELEGATED_TICKETS == {}
+
+    asyncio.run(_scenario())
+
+
+
 
 
 
