@@ -1549,9 +1549,17 @@ def setup_task_routes(task_scheduler) -> APIRouter:
             "tag", "label", "move", "archive", "delete", "mark", "schedule",
         )
         try:
+            from src.agent_runtime.authority import is_internal_tool_request
+            from src.auth_helpers import effective_user
+            from src.tool_permissions import denied_tools
             from src.tool_utils import get_mcp_manager
             mcp = get_mcp_manager()
             if mcp:
+                denied = (
+                    denied_tools(effective_user(request) or "", mcp)
+                    if is_internal_tool_request(request)
+                    else {}
+                )
                 for tool in mcp.get_all_tools():
                     name_lower = tool.get("name", "").lower()
                     if any(x in name_lower for x in _NON_DELIVERY):
@@ -1559,6 +1567,8 @@ def setup_task_routes(task_scheduler) -> APIRouter:
                     if not any(v in name_lower for v in _DELIVERY_VERBS):
                         continue
                     if not may_use_external and not McpManager.is_builtin(tool["server_id"]):
+                        continue
+                    if tool["name"] in denied.get(tool["server_id"], ()):
                         continue
                     targets.append({
                         "value": tool["qualified_name"],

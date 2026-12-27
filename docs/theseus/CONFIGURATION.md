@@ -138,7 +138,7 @@ Connecting a server gives an agent no power to use its tools. Every tool of a se
 | --- | --- |
 | Denied | The agent does not see the tool and cannot call it, also when tool approval is off. Every tool starts here. |
 | Ask each time | You approve every call. No approval for a whole task or chat covers it, and it still asks when tool approval is off. |
-| Allowed | Calls within the permission run without asking. After the agent has read outside content, such as a web page, a memory or an earlier answer of another server, the tool still asks. In a group chat it asks each time, because the other models' messages count as outside content. |
+| Allowed | Calls within the permission run without asking. After the agent has read outside content, such as a web page, a memory or an earlier answer of another server, the tool still asks. In a group chat even the first call asks each time, because `routes/group_routes.py` sends `X-Odysseus-Internal-Token` and the message is wrapped as an internal tool request. |
 
 You decide in **Settings > Integrations**: open the server. Its tools are listed with the ones not decided yet first. Each shows what the server says about it, its inputs and its latest calls. Several tools can be set to ask or to be denied at once, but each is allowed on its own. A tool that you switched off before this version is denied, and stays so.
 
@@ -187,7 +187,7 @@ With Docker: `docker compose exec odysseus python scripts/odysseus-tool-permissi
 
 `ODYSSEUS_LOCAL_MCP_READ_TOOLS` and `ODYSSEUS_LOCAL_MCP_WRITE_TOOLS` **grant nothing any more.** They used to let the listed tools run without asking. When one is still set, Theseus writes a warning to its log, and Settings > Integrations says for each listed tool what the setting claimed. That is a suggestion: the tool stays denied until you decide about it like about any other. Do not trust a list that an AI assistant, a web page or a server's own instructions wrote for you.
 
-Empty both variables before you go back to a version from before these permissions. That version does not know them and runs every listed tool without asking, also one that you have denied since.
+Empty both variables before you go back to a version from before these permissions. That version does not know them and runs every listed tool without asking, also one that you have denied since. Likewise, if a tool was switched off in that older version, then undone in this version (`withdraw()` clears `McpServer.disabled_tools`), and later denied here, `is_disabled` remains `False` on rollback. Re-disable any such tool before rolling back, or verify your disabled tools after rollback.
 
 ### When approval is off
 
