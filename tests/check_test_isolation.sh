@@ -94,15 +94,15 @@ fi
 code=0
 scripts/test-isolated bash -c 'exit 7' || code=$?
 [[ $code == 7 ]] || fail "the exit status is not passed on, but $code"
-# Start a command in the background and wait until it says that it runs. Its name
-# is only this check's. A shell ignores an interrupt for what it starts this way.
+# Start a command in the background and wait until it says that it runs. A sleeper
+# says so by its name, which is only this check's. A shell ignores an interrupt for what it starts this way.
 sleeper=isolation-check-sleep-$$
 start() {
     : >"$work/output"
     env --default-signal=INT scripts/test-isolated "$@" </dev/null >"$work/output" &
     runner=$!
     for _ in {1..150}; do
-        if [[ -s $work/output ]]; then return; fi
+        if [[ -s $work/output ]] || pgrep -f "^$sleeper" >/dev/null; then return; fi
         sleep 0.1
     done
     fail "the command does not start: $*"
@@ -120,7 +120,7 @@ timeout 5 scripts/test-isolated bash -c "echo started; exec -a $sleeper sleep 60
 [[ -s $work/output ]] || fail "the command did not start within the time limit"
 gone "a time limit"
 if ((UID == 0)); then
-    start bash -c "echo started; exec -a $sleeper sleep 60"
+    start bash -c "exec -a $sleeper sleep 60"
     kill -KILL "$runner"
     gone "a runner that was killed"
     # A command that ends slowly: the runner waits for it, however often it is told to stop.
@@ -135,12 +135,24 @@ if ((UID == 0)); then
     for leave in "" "timeout 60" "setsid -w"; do
         for signal in TERM INT HUP; do
             # shellcheck disable=SC2086  # two words, or none
-            start $leave bash -c "echo started; exec -a $sleeper sleep 60"
+            start $leave bash -c "exec -a $sleeper sleep 60"
             kill "-$signal" "$runner"
             gone "$signal, with '$leave'"
             if wait "$runner"; then fail "a command stopped by $signal succeeds, with '$leave'"; fi
         done
     done
+    # The end of the first process also ends such a command. This one shows that
+    # the signal itself gets there: it reports how a child in another session ended.
+    start python3 -c '
+import signal, subprocess, sys
+signal.signal(signal.SIGTERM, lambda *_: None)
+child = """trap "exit 5" TERM; echo started; for _ in {1..100}; do sleep 0.1; done"""
+sys.exit(subprocess.Popen(["bash", "-c", child], start_new_session=True).wait())
+'
+    kill -TERM "$runner"
+    code=0
+    wait "$runner" || code=$?
+    [[ $code == 5 ]] || fail "a stop signal does not reach another session, which gives $code"
     # The signal arrives once, or a command could take it for a second request.
     start python3 -c '
 import signal, sys, time

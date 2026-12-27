@@ -186,7 +186,7 @@ No script checks this. Code that starts a task owns it on every way out: a
 normal end, an error, and a cancellation from outside. Cancel the task and wait
 for it in a `finally` block. A cancellation from outside can arrive during that
 wait, and `except asyncio.CancelledError: pass` would swallow it. Note
-`asyncio.current_task().cancelling()` before the `try`, and raise again when it
-has gone up
-([finding](https://github.com/Lodactio/odysseus-theseus/issues/267#issuecomment-8111639626),
-example: `_default_generate_reply` in `routes/group_routes.py`).
+`asyncio.current_task().cancelling()` before the `try`. After the wait, raise
+`CancelledError` when the number has gone up. Check this also when the wait
+raised nothing, because the child can absorb the cancellation
+([finding](https://github.com/Lodactio/odysseus-theseus/issues/267#issuecomment-8111639626)).
