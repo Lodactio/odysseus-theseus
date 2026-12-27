@@ -834,9 +834,10 @@ def test_real_tool_approval_store_fences_inherited_approvals_and_negative_cases(
         assert resumed.owner_is_current() is False
 
 
-def test_group_turn_forwards_tool_toggles_and_filters_capabilities():
+def test_group_turn_ignores_client_authority_claims_and_vets_workspace(tmp_path):
     captured_forms: list[dict] = []
-    captured_caps: list[set] = []
+    captured_ctx: list[dict] = []
+    vetted_ws = str(tmp_path)
     app = FastAPI()
 
     @app.middleware("http")
@@ -872,7 +873,7 @@ def test_group_turn_forwards_tool_toggles_and_filters_capabilities():
             return _Ctx()
 
     def _spy_authority(request, text, **ctx):
-        captured_caps.append(set(ctx.get("capabilities") or ()))
+        captured_ctx.append(dict(ctx))
         return RequestAuthority.admitted_empty(
             owner=ctx.get("owner"), session_id=ctx.get("session_id"), workspace=ctx.get("workspace")
         )
@@ -880,9 +881,12 @@ def test_group_turn_forwards_tool_toggles_and_filters_capabilities():
     app.include_router(setup_group_routes())
     client = TestClient(app)
 
+    # 1. Forged capabilities/active_document/image_attachment must never reach authority minting,
+    #    and a rejected workspace must be stripped from both authority and tool_form.
     with (
         patch("routes.group_routes.httpx.AsyncClient", _FormClient),
         patch("routes.group_routes.request_authority_for_http", _spy_authority),
+        patch("routes.chat_routes._resolve_request_workspace", return_value=("", "/etc")),
     ):
         r = client.post(
             "/api/group/turns",
@@ -892,8 +896,10 @@ def test_group_turn_forwards_tool_toggles_and_filters_capabilities():
                 "allow_bash": True,
                 "allow_web_search": True,
                 "use_web": True,
-                "workspace": "/tmp/ws",
-                "capabilities": ["search_browser", "untrusted_admin_cap"],
+                "workspace": "/etc",
+                "active_document": True,
+                "image_attachment": True,
+                "capabilities": ["photo_editor", "search_browser", "untrusted_admin_cap"],
             },
         )
     assert r.status_code == 200
@@ -904,10 +910,419 @@ def test_group_turn_forwards_tool_toggles_and_filters_capabilities():
             "allow_bash": "true",
             "allow_web_search": "true",
             "use_web": "true",
-            "workspace": "/tmp/ws",
         }
     ]
-    assert captured_caps == [{"search_browser"}]
+    assert captured_ctx[0]["capabilities"] is None
+    assert captured_ctx[0]["active_document"] is False
+    assert captured_ctx[0]["image_attachment"] is False
+    assert captured_ctx[0]["workspace"] == ""
+
+    # 2. Server-vetted workspace is forwarded cleanly.
+    captured_forms.clear()
+    captured_ctx.clear()
+    with (
+        patch("routes.group_routes.httpx.AsyncClient", _FormClient),
+        patch("routes.group_routes.request_authority_for_http", _spy_authority),
+        patch("routes.chat_routes._resolve_request_workspace", return_value=(vetted_ws, "")),
+    ):
+        r2 = client.post(
+            "/api/group/turns",
+            json={
+                "participants": [{"participant_id": "p0", "session_id": "s0"}],
+                "message": "inspect workspace",
+                "workspace": vetted_ws,
+            },
+        )
+    assert r2.status_code == 200
+    assert captured_forms[0]["workspace"] == vetted_ws
+    assert captured_ctx[0]["workspace"] == vetted_ws
+
+    # 3. Unmocked request_authority_for_http: forged flags yield strictly identical grants.
+    minted: list[RequestAuthority] = []
+    real_request_authority = request_authority_for_http
+
+    def _capture_real(request, text, **ctx):
+        auth = real_request_authority(request, text, **ctx)
+        minted.append(auth)
+        return auth
+
+    with (
+        patch("routes.group_routes.httpx.AsyncClient", _FormClient),
+        patch("routes.group_routes.request_authority_for_http", _capture_real),
+        patch("routes.chat_routes._resolve_request_workspace", return_value=("", "")),
+        patch("src.agent_runtime.authority._owner_created", return_value=100.0),
+    ):
+        rp = client.post(
+            "/api/group/turns",
+            json={
+                "participants": [{"participant_id": "p0", "session_id": "s0"}],
+                "message": "hello",
+            },
+        )
+        rf = client.post(
+            "/api/group/turns",
+            json={
+                "participants": [{"participant_id": "p0", "session_id": "s0"}],
+                "message": "hello",
+                "active_document": True,
+                "image_attachment": True,
+                "capabilities": ["photo_editor", "search_browser", "untrusted_admin_cap"],
+            },
+        )
+    assert rp.status_code == 200 and rf.status_code == 200
+    assert len(minted) == 2
+    assert minted[1].grants == minted[0].grants
+    assert minted[1].workspace == minted[0].workspace
+
+
+def test_cross_user_cannot_cancel_active_group_turn():
+    """User B POSTing /api/group/turns/{id}/cancel gets 404 and does not cancel user A's turn."""
+    import threading
+
+    app = FastAPI()
+    current_user = {"name": "alice"}
+
+    @app.middleware("http")
+    async def _attach_user(request, call_next):
+        request.state.current_user = current_user["name"]
+        return await call_next(request)
+
+    started = threading.Event()
+    release = threading.Event()
+
+    def _gen_factory(_owner: str):
+        async def _gen(participant: GroupParticipant, message: str) -> str:
+            started.set()
+            await asyncio.to_thread(release.wait, 5.0)
+            return "alice-done"
+
+        return _gen
+
+    app.include_router(setup_group_routes(generate_reply_factory=_gen_factory))
+    client = TestClient(app)
+
+    result_holder: dict = {}
+
+    def _run_alice_turn():
+        current_user["name"] = "alice"
+        with client.stream(
+            "POST",
+            "/api/group/turns",
+            json={
+                "participants": [{"participant_id": "p0", "session_id": "s0"}],
+                "message": "hello",
+                "turn_id": "grp-alice-owned",
+            },
+        ) as resp:
+            result_holder["status"] = resp.status_code
+            result_holder["body"] = "".join(resp.iter_text())
+
+    t = threading.Thread(target=_run_alice_turn)
+    t.start()
+    assert started.wait(timeout=3.0)
+
+    # Bob attempts to cancel Alice's active turn directly via API.
+    bob_client = TestClient(app)
+    current_user["name"] = "bob"
+    bob_cancel = bob_client.post("/api/group/turns/grp-alice-owned/cancel")
+    assert bob_cancel.status_code == 404
+
+    # Re-check Alice's turn is still active (409 on duplicate turn_id for Alice).
+    current_user["name"] = "alice"
+    dup = bob_client.post(
+        "/api/group/turns",
+        json={
+            "participants": [{"participant_id": "p0", "session_id": "s0"}],
+            "message": "dup",
+            "turn_id": "grp-alice-owned",
+        },
+    )
+    assert dup.status_code == 409
+
+    release.set()
+    t.join(timeout=3.0)
+    assert result_holder["status"] == 200
+    assert "alice-done" in result_holder["body"]
+
+
+def test_allow_bash_toggle_cannot_override_disabled_tool_policy():
+    from src.agent_runtime.authority import ToolPolicy
+
+    captured_tickets: list[str] = []
+    app = FastAPI()
+
+    @app.middleware("http")
+    async def _attach_user(request, call_next):
+        request.state.current_user = "alice"
+        return await call_next(request)
+
+    class _CaptureClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        def stream(self, method, url, data=None, headers=None):
+            captured_tickets.append((headers or {}).get(AUTHORITY_TICKET_HEADER, ""))
+
+            class _Ctx:
+                status_code = 200
+
+                async def __aenter__(self):
+                    return self
+
+                async def __aexit__(self, *args):
+                    return None
+
+                async def aiter_lines(self):
+                    yield 'data: {"type": "done", "content": "ok"}'
+
+            return _Ctx()
+
+    app.include_router(setup_group_routes())
+    client = TestClient(app)
+
+    # Intercept ticket issuance to inspect what the delegated request produces under a disabled policy.
+    issued: list[str] = []
+    real_issue = issue_delegated_authority_ticket
+
+    def _spy_issue(authority, *, target_session_id, ttl_seconds=60.0):
+        tok = real_issue(authority, target_session_id=target_session_id, ttl_seconds=ttl_seconds)
+        issued.append(tok)
+        # Immediately verify consuming with bash disabled keeps bash denied.
+        policy = ToolPolicy(disabled_tools=frozenset({"bash"}))
+        auth = request_authority_for_http(
+            _internal_req(ticket=tok),
+            "run bash",
+            owner="alice",
+            session_id=target_session_id,
+            policy=policy,
+        )
+        assert "bash" in auth.denied
+        # Re-issue a fresh ticket for the stream cleanup path.
+        return real_issue(authority, target_session_id=target_session_id, ttl_seconds=ttl_seconds)
+
+    with (
+        patch("routes.group_routes.httpx.AsyncClient", _CaptureClient),
+        patch("routes.group_routes.issue_delegated_authority_ticket", _spy_issue),
+        patch("routes.chat_routes._resolve_request_workspace", return_value=("", "")),
+        patch("src.agent_runtime.authority._owner_created", return_value=100.0),
+    ):
+        r = client.post(
+            "/api/group/turns",
+            json={
+                "participants": [{"participant_id": "p0", "session_id": "s0"}],
+                "message": "run bash ls",
+                "allow_bash": True,
+            },
+        )
+    assert r.status_code == 200
+    assert len(issued) == 1
+    assert len(captured_tickets) == 1
+
+
+def test_direct_approval_api_rejects_forged_replayed_and_cross_user_ids():
+    from src.tool_approvals import ToolApprovalStore
+    from src.tool_capabilities import capabilities_for_action
+    import tempfile
+
+    store = ToolApprovalStore()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        origin = RequestAuthority(
+            request_id="req-apr",
+            owner="alice",
+            session_id="s-alice",
+            workspace="",
+            grants=(OperationGrant("bash"),),
+            owner_created=100.0,
+        )
+        pending = store.create(
+            owner="alice",
+            session_id="s-alice",
+            origin_run_id="run-1",
+            tool_name="bash",
+            content="echo hi",
+            workspace=tmpdir,
+            document_id=None,
+            document_version=None,
+            document_digest=None,
+            external_untrusted_context_seen=False,
+            selected_tools={"bash"},
+            continuation_query="echo hi",
+            capabilities=capabilities_for_action("bash", "echo hi"),
+            request_text="echo hi",
+            request_authority=origin,
+        )
+        # Forged / unknown approval id.
+        assert (
+            store.consume("forged-id", owner="alice", session_id="s-alice", decision="approve")
+            is None
+        )
+        # Cross-user approval attempt.
+        assert (
+            store.consume(pending.approval_id, owner="bob", session_id="s-alice", decision="approve")
+            is None
+        )
+        # Cross-session approval attempt.
+        assert (
+            store.consume(pending.approval_id, owner="alice", session_id="s-other", decision="approve")
+            is None
+        )
+        # First legitimate consume succeeds once; replay fails closed.
+        first = store.consume(pending.approval_id, owner="alice", session_id="s-alice", decision="approve")
+        assert first is not None
+        replay = store.consume(pending.approval_id, owner="alice", session_id="s-alice", decision="approve")
+        assert replay is None
+
+
+@pytest.mark.asyncio
+async def test_group_turn_stops_detached_run_only_on_explicit_cancel():
+    """stop_agent_run fires on explicit POST /cancel, NEVER on [DONE] or subscriber disconnect."""
+    from routes.group_routes import GroupParticipantIn, GroupTurnCreate
+
+    stopped: list[tuple[str, str]] = []
+
+    def _spy_stop(session_id: str, expected_run_id: str | None = None) -> bool:
+        stopped.append((session_id, str(expected_run_id or "")))
+        return True
+
+    class _DoneStream:
+        status_code = 200
+        headers = {"x-odysseus-run-id": "run-done-1"}
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def aiter_lines(self):
+            yield 'data: {"delta": "ok"}'
+            yield "data: [DONE]"
+
+    class _CancelStream:
+        status_code = 200
+        headers = {"x-odysseus-run-id": "run-cancel-1"}
+
+        def __init__(self, entered: asyncio.Event):
+            self._entered = entered
+
+        async def __aenter__(self):
+            self._entered.set()
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def aiter_lines(self):
+            await asyncio.Event().wait()
+            yield ""
+
+    entered = asyncio.Event()
+    mode = {"stream": "done"}
+
+    class _Client:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        def stream(self, *args, **kwargs):
+            if mode["stream"] == "done":
+                return _DoneStream()
+            return _CancelStream(entered)
+
+    router = setup_group_routes()
+    endpoint = next(r.endpoint for r in router.routes if getattr(r, "path", None) == "/api/group/turns")
+    cancel_ep = next(
+        r.endpoint for r in router.routes if getattr(r, "path", None) == "/api/group/turns/{turn_id}/cancel"
+    )
+    resume_ep = next(
+        r.endpoint for r in router.routes if getattr(r, "path", None) == "/api/group/turns/{turn_id}/resume"
+    )
+    req_obj = SimpleNamespace(
+        headers={},
+        client=SimpleNamespace(host="127.0.0.1"),
+        state=SimpleNamespace(current_user="alice"),
+    )
+
+    with (
+        patch("routes.group_routes.httpx.AsyncClient", _Client),
+        patch("routes.group_routes.stop_agent_run", _spy_stop),
+        patch("src.agent_runtime.authority._owner_created", return_value=100.0),
+    ):
+        # 1. Normal completion must NOT call stop_agent_run.
+        resp_done = await endpoint(
+            req=GroupTurnCreate(
+                participants=[GroupParticipantIn(participant_id="p0", session_id="s-done")],
+                message="hi",
+                turn_id="grp-done-test",
+            ),
+            request=req_obj,
+        )
+        _ = [frame async for frame in resp_done.body_iterator]
+        assert stopped == []
+
+        # 2. Explicit POST /cancel MUST call stop_agent_run with the exact run id.
+        mode["stream"] = "cancel"
+        resp_cancel = await endpoint(
+            req=GroupTurnCreate(
+                participants=[GroupParticipantIn(participant_id="p0", session_id="s-cancel")],
+                message="hi",
+                turn_id="grp-cancel-test",
+            ),
+            request=req_obj,
+        )
+        it = resp_cancel.body_iterator
+        _ = await it.__anext__()
+        await entered.wait()
+        await cancel_ep(request=req_obj, turn_id="grp-cancel-test")
+        _ = [frame async for frame in it]
+        assert ("s-cancel", "run-cancel-1") in stopped
+
+        # 3. Subscriber disconnect (aclose) must NOT call stop_agent_run; execution stays running
+        #    with zero subscribers until explicit POST /cancel terminates it.
+        stopped.clear()
+        entered.clear()
+        resp_disc = await endpoint(
+            req=GroupTurnCreate(
+                participants=[GroupParticipantIn(participant_id="p0", session_id="s-disc")],
+                message="hi",
+                turn_id="grp-disc-test",
+            ),
+            request=req_obj,
+        )
+        it2 = resp_disc.body_iterator
+        _ = await it2.__anext__()
+        await entered.wait()
+        await it2.aclose()
+        assert stopped == []
+        snap_running = await resume_ep(request=req_obj, turn_id="grp-disc-test", last_event_id=0)
+        assert snap_running["status"] == "running"
+        assert snap_running["finished"] is False
+
+        # Only explicit authorized cancel stops the detached run.
+        await cancel_ep(request=req_obj, turn_id="grp-disc-test")
+        assert ("s-disc", "run-cancel-1") in stopped
+        # Yield loop ticks so cancel_task -> line_task.cancel() -> finally finishes.
+        snap_cancelled = None
+        for _ in range(20):
+            await asyncio.sleep(0)
+            snap_cancelled = await resume_ep(request=req_obj, turn_id="grp-disc-test", last_event_id=0)
+            if snap_cancelled["finished"]:
+                break
+        assert snap_cancelled is not None
+        assert snap_cancelled["status"] == "cancelled"
+        assert snap_cancelled["finished"] is True
+
 
 
 def test_group_turn_rejects_invalid_workspace():
@@ -931,11 +1346,11 @@ def test_group_turn_rejects_invalid_workspace():
     assert r.status_code == 400
 
 
-def test_full_event_queue_early_disconnect_terminates_and_cleans_up():
-    """Fill bounded event_queue in an isolated subprocess and close early with an external watchdog.
+def test_full_event_queue_early_disconnect_does_not_block_execution():
+    """Slow subscriber with full queue is evicted without blocking execution or deadlocking aclose().
 
     Uses subprocess.run(timeout=5.0) instead of asyncio.wait_for() so the observer
-    cannot mask a deadlock inside finally by injecting a second cancellation.
+    cannot mask a deadlock by injecting a second cancellation.
     """
     import subprocess
     import sys
@@ -949,16 +1364,23 @@ from src.agent_runtime.authority import _DELEGATED_TICKETS, _tickets_lock
 
 async def main():
     q_filled = asyncio.Event()
+    round_done = asyncio.Event()
+    total_events = gr._EVENT_QUEUE_MAXSIZE + 64
 
     async def _flood_round(**_kwargs):
-        for i in range(gr._EVENT_QUEUE_MAXSIZE + 64):
+        for i in range(total_events):
             if i == gr._EVENT_QUEUE_MAXSIZE + 1:
                 q_filled.set()
             yield {"event": "flood", "index": i}
+        yield {"event": "round_completed", "turn_id": "grp-fullq", "completed_count": 1, "failed_count": 0}
+        round_done.set()
 
     router = gr.setup_group_routes()
     endpoint = next(
         r.endpoint for r in router.routes if getattr(r, "path", None) == "/api/group/turns"
+    )
+    resume_ep = next(
+        r.endpoint for r in router.routes if getattr(r, "path", None) == "/api/group/turns/{turn_id}/resume"
     )
     req_obj = SimpleNamespace(
         headers={},
@@ -977,30 +1399,23 @@ async def main():
         resp = await endpoint(req=payload, request=req_obj)
         it = resp.body_iterator
         first = await it.__anext__()
-        assert first.startswith("data: ")
+        assert "data: " in first
         await q_filled.wait()
-        await asyncio.sleep(0.01)
         # No asyncio.wait_for(): external process watchdog detects any stall.
         await it.aclose()
+        await round_done.wait()
+        # Yield to let _run_execution finally revoke tickets and mark completed.
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
 
+    snap = await resume_ep(request=req_obj, turn_id="grp-fullq", last_event_id=0)
+    assert snap["status"] == "completed"
+    assert snap["finished"] is True
+    assert any(ev["data"].get("event") == "round_completed" for ev in snap["events"])
     with _tickets_lock():
         assert _DELEGATED_TICKETS == {}
 
-    # Reusing turn_id must NOT raise 409 (proves active_turns was released).
-    with (
-        patch("routes.group_routes.run_group_round", _flood_round),
-        patch("src.agent_runtime.authority._owner_created", return_value=100.0),
-    ):
-        resp2 = await endpoint(req=payload, request=req_obj)
-        it2 = resp2.body_iterator
-        first2 = await it2.__anext__()
-        assert first2.startswith("data: ")
-        await it2.aclose()
-
-    with _tickets_lock():
-        assert _DELEGATED_TICKETS == {}
-
-    print("OK_CLOSED_CLEANLY")
+    print("OK_EXECUTION_COMPLETED_CLEANLY")
 
 asyncio.run(main())
 """
@@ -1012,14 +1427,14 @@ asyncio.run(main())
         check=False,
     )
     assert res.returncode == 0, f"stdout={res.stdout!r} stderr={res.stderr!r}"
-    assert "OK_CLOSED_CLEANLY" in res.stdout
+    assert "OK_EXECUTION_COMPLETED_CLEANLY" in res.stdout
 
 
-def test_outer_cancellation_during_stalled_upstream_cleans_up_tasks_and_resources():
-    """Outer _stream()/_generate() cancel while line_task stalls must clean up all tasks and state.
+def test_explicit_cancel_during_stalled_upstream_cleans_up_tasks_and_resources():
+    """Subscriber disconnect leaves stalled execution alive; explicit /cancel cleans up all tasks and tickets.
 
-    Uses an isolated subprocess with an external watchdog (no asyncio.wait_for around
-    it.aclose()) so a hang during cancellation cleanup cannot be masked by a second cancel.
+    Uses an isolated subprocess with an external watchdog so any hang during
+    cancellation cleanup cannot be masked by a second cancellation.
     """
     import subprocess
     import sys
@@ -1093,6 +1508,9 @@ async def main():
     endpoint = next(
         r.endpoint for r in router.routes if getattr(r, "path", None) == "/api/group/turns"
     )
+    cancel_ep = next(
+        r.endpoint for r in router.routes if getattr(r, "path", None) == "/api/group/turns/{turn_id}/cancel"
+    )
     req_obj = SimpleNamespace(
         headers={},
         client=SimpleNamespace(host="127.0.0.1"),
@@ -1101,7 +1519,7 @@ async def main():
     payload = GroupTurnCreate(
         participants=[GroupParticipantIn(participant_id="p0", session_id="s0")],
         message="stalled upstream test",
-        turn_id="grp-outer-cancel",
+        turn_id="grp-explicit-cancel",
     )
 
     with (
@@ -1111,11 +1529,25 @@ async def main():
         resp = await endpoint(req=payload, request=req_obj)
         it = resp.body_iterator
         first = await it.__anext__()
-        assert first.startswith("data: ")
+        assert "data: " in first
         await stream_entered.wait()
         await reader_stalled.wait()
-        # No asyncio.wait_for(): external subprocess watchdog detects any stall.
+        # Subscriber disconnect MUST leave server-owned execution & ticket alive.
         await it.aclose()
+        assert reader_cancelled is False
+        assert stream_closed is False
+        with _tickets_lock():
+            assert len(_DELEGATED_TICKETS) == 1
+
+        # Explicit authorized cancel terminates execution and cleans up all tasks & tickets.
+        await cancel_ep(request=req_obj, turn_id="grp-explicit-cancel")
+        for _ in range(20):
+            leftover = [
+                t for t in asyncio.all_tasks() if t is not asyncio.current_task() and not t.done()
+            ]
+            if not leftover:
+                break
+            await asyncio.sleep(0)
 
     assert reader_cancelled is True
     assert stream_closed is True
@@ -1126,7 +1558,7 @@ async def main():
     with _tickets_lock():
         assert _DELEGATED_TICKETS == {}
 
-    # Verify active_turns was released: reusing turn_id must NOT raise 409.
+    # Reusing turn_id must now succeed (not 409).
     with (
         patch("routes.group_routes.httpx.AsyncClient", _FakeClient),
         patch("src.agent_runtime.authority._owner_created", return_value=100.0),
@@ -1139,7 +1571,7 @@ async def main():
     with _tickets_lock():
         assert _DELEGATED_TICKETS == {}
 
-    print("OK_OUTER_CANCEL_CLEAN")
+    print("OK_EXPLICIT_CANCEL_CLEAN")
 
 asyncio.run(main())
 """
@@ -1151,7 +1583,137 @@ asyncio.run(main())
         check=False,
     )
     assert res.returncode == 0, f"stdout={res.stdout!r} stderr={res.stderr!r}"
-    assert "OK_OUTER_CANCEL_CLEAN" in res.stdout
+    assert "OK_EXPLICIT_CANCEL_CLEAN" in res.stdout
+
+
+@pytest.mark.asyncio
+async def test_group_turn_resume_stream_and_pending_approval_recovery():
+    """Owner reconnects via /resume and /stream to recover missed events & live pending approvals; other user gets 404."""
+    import tempfile
+    from fastapi import HTTPException
+    from routes.group_routes import GroupParticipantIn, GroupTurnCreate
+    from src.tool_approvals import ToolApprovalStore
+    from src.tool_capabilities import capabilities_for_action
+
+    store = ToolApprovalStore()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        origin = RequestAuthority(
+            request_id="req-rec",
+            owner="alice",
+            session_id="s-rec",
+            workspace="",
+            grants=(OperationGrant("bash"),),
+            owner_created=100.0,
+        )
+        pending = store.create(
+            owner="alice",
+            session_id="s-rec",
+            origin_run_id="run-rec",
+            tool_name="bash",
+            content="echo ok",
+            workspace=tmpdir,
+            document_id=None,
+            document_version=None,
+            document_digest=None,
+            external_untrusted_context_seen=False,
+            selected_tools={"bash"},
+            continuation_query="echo ok",
+            capabilities=capabilities_for_action("bash", "echo ok"),
+            request_text="echo ok",
+            request_authority=origin,
+        )
+
+        async def _round_with_approval(**_kwargs):
+            yield {"event": "round_started", "turn_id": "grp-rec"}
+            yield {
+                "event": "approval_required",
+                "turn_id": "grp-rec",
+                "participant_id": "p0",
+                "session_id": "s-rec",
+                "approval_id": pending.approval_id,
+                "tool": "bash",
+                "reason": "confirm",
+            }
+            yield {"event": "round_completed", "turn_id": "grp-rec", "completed_count": 1, "failed_count": 0}
+
+        router = setup_group_routes()
+        endpoint = next(r.endpoint for r in router.routes if getattr(r, "path", None) == "/api/group/turns")
+        resume_ep = next(
+            r.endpoint for r in router.routes if getattr(r, "path", None) == "/api/group/turns/{turn_id}/resume"
+        )
+        stream_ep = next(
+            r.endpoint for r in router.routes if getattr(r, "path", None) == "/api/group/turns/{turn_id}/stream"
+        )
+        alice = SimpleNamespace(
+            headers={},
+            client=SimpleNamespace(host="127.0.0.1"),
+            state=SimpleNamespace(current_user="alice"),
+        )
+        bob = SimpleNamespace(
+            headers={},
+            client=SimpleNamespace(host="127.0.0.1"),
+            state=SimpleNamespace(current_user="bob"),
+        )
+
+        with (
+            patch("routes.group_routes.run_group_round", _round_with_approval),
+            patch("src.agent_runtime.authority._owner_created", return_value=100.0),
+            patch("src.tool_approvals.tool_approval_store", store),
+        ):
+            resp = await endpoint(
+                req=GroupTurnCreate(
+                    participants=[GroupParticipantIn(participant_id="p0", session_id="s-rec")],
+                    message="run bash",
+                    turn_id="grp-rec",
+                ),
+                request=alice,
+            )
+            # Consume only the first event, then disconnect.
+            it = resp.body_iterator
+            first_frame = await it.__anext__()
+            assert "id: 1\n" in first_frame
+            await it.aclose()
+            # Let background execution finish.
+            await asyncio.sleep(0)
+            await asyncio.sleep(0)
+
+            # Bob cannot inspect or stream Alice's turn.
+            with pytest.raises(HTTPException) as exc_r:
+                await resume_ep(request=bob, turn_id="grp-rec", last_event_id=0)
+            assert exc_r.value.status_code == 404
+            with pytest.raises(HTTPException) as exc_s:
+                await stream_ep(request=bob, turn_id="grp-rec", last_event_id=0)
+            assert exc_s.value.status_code == 404
+
+            # Alice recovers missed events and pending approval via /resume.
+            snap = await resume_ep(request=alice, turn_id="grp-rec", last_event_id=1)
+            assert snap["status"] == "completed"
+            assert snap["finished"] is True
+            assert [ev["data"]["event"] for ev in snap["events"]] == [
+                "approval_required",
+                "round_completed",
+            ]
+            assert [a["approval_id"] for a in snap["pending_approvals"]] == [pending.approval_id]
+
+            # Alice also replays missed events via /stream honoring Last-Event-ID header.
+            alice_cursor = SimpleNamespace(
+                headers={"last-event-id": "1"},
+                client=SimpleNamespace(host="127.0.0.1"),
+                state=SimpleNamespace(current_user="alice"),
+            )
+            s_resp = await stream_ep(request=alice_cursor, turn_id="grp-rec", last_event_id=0)
+            frames = [f async for f in s_resp.body_iterator]
+            assert len(frames) == 2
+            assert frames[0].startswith("id: 2\n")
+            assert frames[1].startswith("id: 3\n")
+
+            # Once resolved via deny, consume returns None and peek() is empty.
+            assert store.consume(pending.approval_id, owner="alice", session_id="s-rec", decision="deny") is None
+            assert store.peek(pending.approval_id) is None
+            snap_after = await resume_ep(request=alice, turn_id="grp-rec", last_event_id=3)
+            assert snap_after["events"] == []
+            assert snap_after["pending_approvals"] == []
+
 
 
 

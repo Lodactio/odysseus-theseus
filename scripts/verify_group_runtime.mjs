@@ -32,6 +32,7 @@ const PYTHON =
     : 'python3');
 
 const SLOW_MAX_TICKS = 40;
+const CONTINUITY_TICKS = 8;
 
 function startMockLLM() {
   const telemetry = {
@@ -39,13 +40,20 @@ function startMockLLM() {
     slowStreamClosed: false,
     slowStreamFinished: false,
     slowTicksEmitted: 0,
+    slowStreams: [],
+    recentCalls: [],
     _settled: false,
     _closeResolvers: [],
+    recordCall(entry) {
+      this.recentCalls.push(entry);
+      if (this.recentCalls.length > 10) this.recentCalls.shift();
+    },
     resetSlow() {
       this.slowStreamStarted = false;
       this.slowStreamClosed = false;
       this.slowStreamFinished = false;
       this.slowTicksEmitted = 0;
+      this.slowStreams = [];
       this._settled = false;
       this._closeResolvers = [];
     },
@@ -100,7 +108,26 @@ function startMockLLM() {
           const text = typeof lastMsg === 'string' ? lastMsg : JSON.stringify(lastMsg);
           const allText = JSON.stringify(parsed.messages || []);
 
-          if (allText.includes('SLOW_CANCEL_TEST')) {
+          const lastUser = [...(parsed.messages || [])].reverse().find((m) => m.role === 'user');
+          const lastUserText = lastUser
+            ? typeof lastUser.content === 'string'
+              ? lastUser.content
+              : JSON.stringify(lastUser.content || '')
+            : text;
+          const isSlowCancel = lastUserText.includes('SLOW_CANCEL_TEST');
+          const isContinuity = lastUserText.includes('DISCONNECT_CONTINUITY_TEST');
+          if (isSlowCancel || isContinuity) {
+            const maxTicks = isContinuity ? CONTINUITY_TICKS : SLOW_MAX_TICKS;
+            const intervalMs = isContinuity ? 150 : 200;
+            const streamRec = {
+              id: telemetry.slowStreams.length + 1,
+              kind: isContinuity ? 'continuity' : 'cancel',
+              maxTicks,
+              ticks: 0,
+              closed: false,
+              finished: false,
+            };
+            telemetry.slowStreams.push(streamRec);
             telemetry.slowStreamStarted = true;
             res.writeHead(200, {
               'Content-Type': 'text/event-stream',
@@ -114,6 +141,7 @@ function startMockLLM() {
                 return;
               }
               ticks += 1;
+              streamRec.ticks = ticks;
               telemetry.slowTicksEmitted = ticks;
               res.write(
                 `data: ${JSON.stringify({
@@ -123,16 +151,17 @@ function startMockLLM() {
                   choices: [{ index: 0, delta: { content: `tick-${ticks} ` }, finish_reason: null }],
                 })}\n\n`,
               );
-              if (ticks >= SLOW_MAX_TICKS) {
+              if (ticks >= maxTicks) {
                 ended = true;
                 clearInterval(timer);
                 res.write('data: [DONE]\n\n');
                 res.end();
               }
-            }, 200);
+            }, intervalMs);
             res.on('finish', () => {
               ended = true;
               clearInterval(timer);
+              streamRec.finished = true;
               telemetry.slowStreamFinished = true;
               telemetry._notifySettled();
             });
@@ -140,10 +169,136 @@ function startMockLLM() {
               ended = true;
               clearInterval(timer);
               if (!res.writableEnded) {
+                streamRec.closed = true;
                 telemetry.slowStreamClosed = true;
               }
               telemetry._notifySettled();
             });
+            return;
+          }
+
+          const msgText = (m) => (typeof m.content === 'string' ? m.content : JSON.stringify(m.content || ''));
+          const nonAssistantText = JSON.stringify((parsed.messages || []).filter((m) => m.role !== 'assistant'));
+          const doneMatches = [...nonAssistantText.matchAll(/DONE_([A-Za-z0-9_-]+)/g)];
+          if (model === 'mock-a' && doneMatches.length) {
+            const tag = doneMatches[doneMatches.length - 1][1];
+            telemetry.recordCall({ model, tag, kind: 'text', action: 'continuation_complete' });
+            res.writeHead(200, {
+              'Content-Type': 'text/event-stream',
+              'Cache-Control': 'no-cache',
+            });
+            res.write(
+              `data: ${JSON.stringify({
+                id: `chatcmpl-apr-done-${tag}`,
+                object: 'chat.completion.chunk',
+                model,
+                choices: [
+                  { index: 0, delta: { role: 'assistant', content: `[mock-a] APPROVAL_CONTINUATION_COMPLETE_${tag}` }, finish_reason: null },
+                ],
+              })}\n\n`,
+            );
+            res.write(
+              `data: ${JSON.stringify({
+                id: `chatcmpl-apr-done-${tag}`,
+                object: 'chat.completion.chunk',
+                model,
+                choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
+              })}\n\n`,
+            );
+            res.write('data: [DONE]\n\n');
+            res.end();
+            return;
+          }
+
+          const approvalMatches = [...allText.matchAll(/APPROVAL_BASH_TEST:([A-Za-z0-9_-]+):([^\s"'\\]+)/g)];
+          const approvalMatch = approvalMatches.length ? approvalMatches[approvalMatches.length - 1] : null;
+          if (approvalMatch) {
+            const [, tag, probePath] = approvalMatch;
+            const streamToolCall = (callId, command) => {
+              res.writeHead(200, {
+                'Content-Type': 'text/event-stream',
+                'Cache-Control': 'no-cache',
+              });
+              res.write(
+                `data: ${JSON.stringify({
+                  id: `chatcmpl-tc-${tag}`,
+                  object: 'chat.completion.chunk',
+                  model,
+                  choices: [
+                    {
+                      index: 0,
+                      delta: {
+                        role: 'assistant',
+                        tool_calls: [
+                          {
+                            index: 0,
+                            id: callId,
+                            type: 'function',
+                            function: {
+                              name: 'bash',
+                              arguments: JSON.stringify({ command }),
+                            },
+                          },
+                        ],
+                      },
+                      finish_reason: null,
+                    },
+                  ],
+                })}\n\n`,
+              );
+              res.write(
+                `data: ${JSON.stringify({
+                  id: `chatcmpl-tc-${tag}`,
+                  object: 'chat.completion.chunk',
+                  model,
+                  choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }],
+                })}\n\n`,
+              );
+              res.write('data: [DONE]\n\n');
+              res.end();
+            };
+            const streamText = (replyText) => {
+              res.writeHead(200, {
+                'Content-Type': 'text/event-stream',
+                'Cache-Control': 'no-cache',
+              });
+              res.write(
+                `data: ${JSON.stringify({
+                  id: `chatcmpl-apr-${tag}`,
+                  object: 'chat.completion.chunk',
+                  model,
+                  choices: [{ index: 0, delta: { role: 'assistant', content: replyText }, finish_reason: null }],
+                })}\n\n`,
+              );
+              res.write(
+                `data: ${JSON.stringify({
+                  id: `chatcmpl-apr-${tag}`,
+                  object: 'chat.completion.chunk',
+                  model,
+                  choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
+                })}\n\n`,
+              );
+              res.write('data: [DONE]\n\n');
+              res.end();
+            };
+
+            if (model === 'mock-a') {
+              const toolOutputText = JSON.stringify(
+                (parsed.messages || []).filter(
+                  (m) => m.role === 'tool' || (m.role !== 'assistant' && !msgText(m).includes('APPROVAL_BASH_TEST:')),
+                ),
+              );
+              if (toolOutputText.includes(`DONE_${tag}`)) {
+                telemetry.recordCall({ model, tag, kind: 'text', action: 'continuation_complete' });
+                streamText(`[mock-a] APPROVAL_CONTINUATION_COMPLETE_${tag}`);
+              } else {
+                telemetry.recordCall({ model, tag, kind: 'tool_calls', action: 'probe' });
+                streamToolCall(`call-probe-${tag}`, `touch ${probePath} && echo DONE_${tag}`);
+              }
+              return;
+            }
+            telemetry.recordCall({ model, tag, kind: 'text', action: 'isolated_ok' });
+            streamText(`[mock-b] isolated-ok_${tag}`);
             return;
           }
 
@@ -344,6 +499,7 @@ async function runPass({ authEnabled, llmUrl, telemetry, browser }) {
   let proc = null;
   let logs = [];
   let context = null;
+  let bobContext = null;
 
   const results = {};
   try {
@@ -431,37 +587,52 @@ async function runPass({ authEnabled, llmUrl, telemetry, browser }) {
 
     // 1. Independent server-side cancellation check (keep browser SSE reader open; no ac.abort()).
     telemetry.resetSlow();
-    const serverCancelRes = await page.evaluate(
-      async ({ baseUrl, sA }) => {
-        const turnId = 'grp-rt-server-cancel';
-        const r = await fetch(`${baseUrl}/api/group/turns`, {
-          method: 'POST',
-          credentials: 'same-origin',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            participants: [{ participant_id: 'p0', session_id: sA, display_name: 'MockA', model: 'mock-a' }],
-            message: 'SLOW_CANCEL_TEST',
-            turn_id: turnId,
-          }),
-        });
-        const reader = r.body.getReader();
-        const firstChunk = await reader.read();
-        await new Promise((res) => setTimeout(res, 250));
-        const cancelResp = await fetch(`${baseUrl}/api/group/turns/${turnId}/cancel`, {
-          method: 'POST',
-          credentials: 'same-origin',
-        });
-        // Drain the server-terminated SSE stream without aborting the client fetch.
-        const drain = async () => {
+    const serverTurnId = 'grp-rt-server-cancel';
+    await page.evaluate(
+      ({ baseUrl, sA, turnId }) => {
+        window.__scPromise = (async () => {
+          const r = await fetch(`${baseUrl}/api/group/turns`, {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              participants: [{ participant_id: 'p0', session_id: sA, display_name: 'MockA', model: 'mock-a' }],
+              message: 'SLOW_CANCEL_TEST',
+              turn_id: turnId,
+            }),
+          });
+          const reader = r.body.getReader();
           while (true) {
             const { done } = await reader.read();
             if (done) break;
           }
-        };
-        await drain();
-        let reuseStatus = 0;
+          return { startStatus: r.status };
+        })();
+      },
+      { baseUrl, sA, turnId: serverTurnId },
+    );
+    const scWaitStart = Date.now();
+    while ((!telemetry.slowStreamStarted || telemetry.slowTicksEmitted < 1) && Date.now() - scWaitStart < 10000) {
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    assert.equal(telemetry.slowStreamStarted, true, `${label}: server cancel stream never started`);
+    assert.ok(telemetry.slowTicksEmitted >= 1, `${label}: server cancel stream emitted no ticks before cancel`);
+    const scCancelResp = await page.request.post(`${baseUrl}/api/group/turns/${serverTurnId}/cancel`);
+    assert.equal(scCancelResp.status(), 200);
+    const serverCancelRes = await page.evaluate(() => window.__scPromise);
+    assert.equal(serverCancelRes.startStatus, 200);
+    const serverCancelSettled = await telemetry.waitForSlowClose(5000);
+    assert.equal(serverCancelSettled, true, `${label}: server cancel response did not settle within 5000ms`);
+    assert.equal(telemetry.slowStreamStarted, true, `${label}: server cancel stream never started`);
+    assert.equal(telemetry.slowStreamClosed, true, `${label}: server cancel did not close inference response`);
+    assert.equal(telemetry.slowStreamFinished, false, `${label}: server cancel stream finished normally`);
+    assert.ok(
+      telemetry.slowTicksEmitted < SLOW_MAX_TICKS,
+      `${label}: server cancel stream ran to completion (${telemetry.slowTicksEmitted} ticks)`,
+    );
+    const serverReuseStatus = await page.evaluate(
+      async ({ baseUrl, sA, turnId }) => {
         for (let i = 0; i < 12; i++) {
-          await new Promise((res) => setTimeout(res, 150));
           const r2 = await fetch(`${baseUrl}/api/group/turns`, {
             method: 'POST',
             credentials: 'same-origin',
@@ -472,95 +643,198 @@ async function runPass({ authEnabled, llmUrl, telemetry, browser }) {
               turn_id: turnId,
             }),
           });
-          reuseStatus = r2.status;
-          if (reuseStatus === 200) {
+          if (r2.status === 200) {
             await r2.text();
-            break;
+            return 200;
           }
+          await new Promise((res) => setTimeout(res, 150));
         }
-        return {
-          startStatus: r.status,
-          hadFirst: firstChunk.value?.length > 0,
-          cancelStatus: cancelResp.status,
-          reuseStatus,
-        };
+        return 0;
       },
-      { baseUrl, sA },
+      { baseUrl, sA, turnId: serverTurnId },
     );
-    assert.equal(serverCancelRes.startStatus, 200);
-    assert.equal(serverCancelRes.cancelStatus, 200);
-    assert.equal(serverCancelRes.reuseStatus, 200);
-    const serverCancelSettled = await telemetry.waitForSlowClose(3000);
-    assert.equal(serverCancelSettled, true, `${label}: server cancel response did not settle within 3000ms`);
-    assert.equal(telemetry.slowStreamStarted, true, `${label}: server cancel stream never started`);
-    assert.equal(telemetry.slowStreamClosed, true, `${label}: server cancel did not close inference response`);
-    assert.equal(telemetry.slowStreamFinished, false, `${label}: server cancel stream finished normally`);
-    assert.ok(
-      telemetry.slowTicksEmitted < SLOW_MAX_TICKS,
-      `${label}: server cancel stream ran to completion (${telemetry.slowTicksEmitted} ticks)`,
-    );
+    assert.equal(serverReuseStatus, 200);
     results.server_cancel = `PASS (closed=${telemetry.slowStreamClosed}, finished=${telemetry.slowStreamFinished}, ticks=${telemetry.slowTicksEmitted}/${SLOW_MAX_TICKS})`;
 
-    // 2. Independent browser disconnect check (abort fetch WITHOUT calling /cancel endpoint).
+    // 2. Client disconnect continuity & reconnect check (abort fetch WITHOUT calling /cancel).
+    // Execution MUST continue with zero connected clients and complete all ticks.
     telemetry.resetSlow();
-    const disconnectRes = await page.evaluate(
-      async ({ baseUrl, sA }) => {
+    const continuityTurnId = 'grp-rt-continuity';
+    await page.evaluate(
+      ({ baseUrl, sA, turnId }) => {
         const ac = new AbortController();
-        const turnId = 'grp-rt-disconnect';
-        const r = await fetch(`${baseUrl}/api/group/turns`, {
+        window.__dcAbort = () => ac.abort();
+        window.__dcStatus = 0;
+        fetch(`${baseUrl}/api/group/turns`, {
           method: 'POST',
           credentials: 'same-origin',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             participants: [{ participant_id: 'p0', session_id: sA, display_name: 'MockA', model: 'mock-a' }],
-            message: 'SLOW_CANCEL_TEST',
+            message: 'DISCONNECT_CONTINUITY_TEST',
             turn_id: turnId,
           }),
           signal: ac.signal,
-        });
-        const reader = r.body.getReader();
-        const firstChunk = await reader.read();
-        await new Promise((res) => setTimeout(res, 250));
-        ac.abort();
-        let reuseStatus = 0;
-        for (let i = 0; i < 12; i++) {
-          await new Promise((res) => setTimeout(res, 150));
-          const r2 = await fetch(`${baseUrl}/api/group/turns`, {
-            method: 'POST',
-            credentials: 'same-origin',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              participants: [{ participant_id: 'p0', session_id: sA, display_name: 'MockA', model: 'mock-a' }],
-              message: 'AFTER_DISCONNECT',
-              turn_id: turnId,
-            }),
-          });
-          reuseStatus = r2.status;
-          if (reuseStatus === 200) {
-            await r2.text();
-            break;
-          }
-        }
-        return {
-          startStatus: r.status,
-          hadFirst: firstChunk.value?.length > 0,
-          reuseStatus,
-        };
+        })
+          .then((r) => {
+            window.__dcStatus = r.status;
+            return r.text();
+          })
+          .catch(() => {});
       },
-      { baseUrl, sA },
+      { baseUrl, sA, turnId: continuityTurnId },
     );
-    assert.equal(disconnectRes.startStatus, 200);
-    assert.equal(disconnectRes.reuseStatus, 200);
-    const disconnectSettled = await telemetry.waitForSlowClose(3000);
-    assert.equal(disconnectSettled, true, `${label}: client disconnect response did not settle within 3000ms`);
-    assert.equal(telemetry.slowStreamStarted, true, `${label}: disconnect stream never started`);
-    assert.equal(telemetry.slowStreamClosed, true, `${label}: client disconnect did not close inference response`);
-    assert.equal(telemetry.slowStreamFinished, false, `${label}: client disconnect stream finished normally`);
+    const dcWaitStart = Date.now();
+    while ((!telemetry.slowStreamStarted || telemetry.slowTicksEmitted < 1) && Date.now() - dcWaitStart < 10000) {
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    assert.equal(telemetry.slowStreamStarted, true, `${label}: continuity stream never started`);
+    assert.ok(telemetry.slowTicksEmitted >= 1, `${label}: continuity stream emitted no ticks before abort`);
+    const dcStartStatus = await page.evaluate(() => {
+      const s = window.__dcStatus;
+      window.__dcAbort();
+      return s;
+    });
+    assert.equal(dcStartStatus, 200);
+    const continuitySettled = await telemetry.waitForSlowClose(8000);
+    assert.equal(continuitySettled, true, `${label}: disconnected execution did not finish within 8000ms`);
+    const continuityStream = telemetry.slowStreams.find((s) => s.kind === 'continuity');
+    assert.ok(continuityStream, `${label}: missing continuity stream record in ${JSON.stringify(telemetry.slowStreams)}`);
+    assert.equal(continuityStream.closed, false, `${label}: client disconnect erroneously closed server inference`);
+    assert.equal(continuityStream.finished, true, `${label}: disconnected execution did not finish normally`);
+    assert.equal(
+      continuityStream.ticks,
+      CONTINUITY_TICKS,
+      `${label}: expected ${CONTINUITY_TICKS} ticks after disconnect, got ${JSON.stringify(telemetry.slowStreams)}`,
+    );
+
+    const resumeSnap = await page.evaluate(
+      async ({ baseUrl, turnId }) => {
+        let last = { status: 0, snap: null };
+        for (let i = 0; i < 40; i++) {
+          const r = await fetch(`${baseUrl}/api/group/turns/${turnId}/resume?last_event_id=0`, {
+            credentials: 'same-origin',
+          });
+          if (r.status === 200) {
+            const snap = await r.json();
+            last = { status: r.status, snap };
+            if (snap.finished) return last;
+          } else {
+            last = { status: r.status, snap: await r.text() };
+          }
+          await new Promise((res) => setTimeout(res, 150));
+        }
+        return last;
+      },
+      { baseUrl, turnId: continuityTurnId },
+    );
+    assert.equal(resumeSnap.status, 200, `${label}: /resume failed after disconnect: ${JSON.stringify(resumeSnap)}`);
+    assert.equal(resumeSnap.snap.finished, true, `${label}: /resume stayed unfinished: ${JSON.stringify(resumeSnap.snap)}`);
+    assert.equal(resumeSnap.snap.status, 'completed');
+    const recoveredCompleted = resumeSnap.snap.events.find((e) => e.data?.event === 'participant_completed');
+    const recoveredRoundDone = resumeSnap.snap.events.find((e) => e.data?.event === 'round_completed');
+    assert.ok(recoveredCompleted, `${label}: /resume missing participant_completed`);
+    assert.ok(recoveredRoundDone, `${label}: /resume missing round_completed`);
     assert.ok(
-      telemetry.slowTicksEmitted < SLOW_MAX_TICKS,
-      `${label}: client disconnect stream ran to completion (${telemetry.slowTicksEmitted} ticks)`,
+      String(recoveredCompleted.data.content || '').includes(`tick-${CONTINUITY_TICKS}`),
+      `${label}: /resume participant_completed missing final tick-${CONTINUITY_TICKS}`,
     );
-    results.client_disconnect = `PASS (closed=${telemetry.slowStreamClosed}, finished=${telemetry.slowStreamFinished}, ticks=${telemetry.slowTicksEmitted}/${SLOW_MAX_TICKS})`;
+
+    const streamReplay = await page.evaluate(
+      async ({ baseUrl, turnId }) => {
+        const r = await fetch(`${baseUrl}/api/group/turns/${turnId}/stream?last_event_id=0`, {
+          credentials: 'same-origin',
+        });
+        return { status: r.status, text: await r.text() };
+      },
+      { baseUrl, turnId: continuityTurnId },
+    );
+    assert.equal(streamReplay.status, 200, `${label}: /stream replay failed`);
+    const replayedEvents = parseSSE(streamReplay.text);
+    assert.ok(replayedEvents.find((e) => e.event === 'round_completed'), `${label}: /stream replay missing round_completed`);
+    results.client_disconnect_continuity_and_reconnect = `PASS (closed=false, finished=true, ticks=${continuityStream.ticks}/${CONTINUITY_TICKS}, resume=completed, stream_replay=ok)`;
+
+    // 3. Pending approval recovery across disconnect.
+    const aprRecoverTurnId = 'grp-rt-apr-recover';
+    const aprRecoverProbe = 'probe-recover-unused.txt';
+    await page.evaluate(
+      ({ baseUrl, sA, turnId, probe }) => {
+        const ac = new AbortController();
+        fetch(`${baseUrl}/api/group/turns`, {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            participants: [{ participant_id: 'p0', session_id: sA, display_name: 'MockA', model: 'mock-a' }],
+            message: `Use bash to run APPROVAL_BASH_TEST:recover1:${probe}`,
+            allow_bash: true,
+            turn_id: turnId,
+          }),
+          signal: ac.signal,
+        })
+          .then(async (r) => {
+            const reader = r.body.getReader();
+            await reader.read();
+            ac.abort();
+          })
+          .catch(() => {});
+      },
+      { baseUrl, sA, turnId: aprRecoverTurnId, probe: aprRecoverProbe },
+    );
+    const aprSnap = await page.evaluate(
+      async ({ baseUrl, turnId }) => {
+        for (let i = 0; i < 40; i++) {
+          const r = await fetch(`${baseUrl}/api/group/turns/${turnId}/resume?last_event_id=0`, {
+            credentials: 'same-origin',
+          });
+          if (r.status === 200) {
+            const snap = await r.json();
+            if (snap.finished) return snap;
+          }
+          await new Promise((res) => setTimeout(res, 150));
+        }
+        return null;
+      },
+      { baseUrl, turnId: aprRecoverTurnId },
+    );
+    assert.ok(aprSnap && aprSnap.finished, `${label}: approval recovery turn did not finish after disconnect`);
+    assert.ok(
+      Array.isArray(aprSnap.pending_approvals) && aprSnap.pending_approvals.length === 1,
+      `${label}: expected 1 recovered pending approval, got ${JSON.stringify(aprSnap.pending_approvals)}`,
+    );
+    const recoveredApprovalId = aprSnap.pending_approvals[0].approval_id;
+    const denyRecoveredRes = await page.evaluate(
+      async ({ baseUrl, sA, aid }) => {
+        const fd = new FormData();
+        fd.append('message', '');
+        fd.append('session', sA);
+        fd.append('tool_approval_id', aid);
+        fd.append('tool_approval_decision', 'deny');
+        const r = await fetch(`${baseUrl}/api/chat_stream`, {
+          method: 'POST',
+          credentials: 'same-origin',
+          body: fd,
+        });
+        return { status: r.status, text: await r.text() };
+      },
+      { baseUrl, sA, aid: recoveredApprovalId },
+    );
+    assert.equal(denyRecoveredRes.status, 200, `${label}: denying recovered approval failed: ${denyRecoveredRes.status}`);
+    const aprSnapAfter = await page.evaluate(
+      async ({ baseUrl, turnId }) => {
+        const r = await fetch(`${baseUrl}/api/group/turns/${turnId}/resume?last_event_id=0`, {
+          credentials: 'same-origin',
+        });
+        return r.json();
+      },
+      { baseUrl, turnId: aprRecoverTurnId },
+    );
+    assert.equal(
+      aprSnapAfter.pending_approvals.length,
+      0,
+      `${label}: resolved approval still listed as pending`,
+    );
+    results.pending_approval_recovery_across_disconnect = 'PASS (recovered=1, denied=200, after=0)';
 
     if (authEnabled) {
       const crossCancel = await page.request.post(`${baseUrl}/api/group/turns/does-not-exist/cancel`);
@@ -568,13 +842,688 @@ async function runPass({ authEnabled, llmUrl, telemetry, browser }) {
       results.cancel_unknown_404 = 'PASS (404)';
     }
 
+    // ── Part A: Direct adversarial API checks (bypassing group.js) ──────────
+    const forgedTurnRes = await page.evaluate(
+      async ({ baseUrl, sA }) => {
+        const r = await fetch(`${baseUrl}/api/group/turns`, {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            participants: [{ participant_id: 'p0', session_id: sA, display_name: 'MockA', model: 'mock-a' }],
+            message: 'FORGED_CLAIMS_TEST',
+            capabilities: ['photo_editor', 'search_browser', 'admin'],
+            active_document: true,
+            image_attachment: true,
+            workspace: '/etc',
+          }),
+        });
+        return { status: r.status, text: await r.text() };
+      },
+      { baseUrl, sA },
+    );
+    assert.equal(forgedTurnRes.status, 200, `${label}: forged-claims turn failed: ${forgedTurnRes.status}`);
+    const forgedEvents = parseSSE(forgedTurnRes.text);
+    assert.ok(forgedEvents.find((e) => e.event === 'round_completed'), `${label}: forged-claims turn missing round_completed`);
+    results.adversarial_forged_claims = 'PASS (200, ignored client authority claims)';
+
+    const forgedApprovalRes = await page.evaluate(
+      async ({ baseUrl, sA }) => {
+        const fd = new FormData();
+        fd.append('message', '');
+        fd.append('session', sA);
+        fd.append('tool_approval_id', 'forged-approval-id');
+        fd.append('tool_approval_decision', 'approve');
+        const r = await fetch(`${baseUrl}/api/chat_stream`, {
+          method: 'POST',
+          credentials: 'same-origin',
+          body: fd,
+        });
+        return { status: r.status, body: await r.text() };
+      },
+      { baseUrl, sA },
+    );
+    assert.equal(forgedApprovalRes.status, 409, `${label}: forged approval ID should return 409, got ${forgedApprovalRes.status}: ${forgedApprovalRes.body}`);
+    results.adversarial_forged_approval = 'PASS (409)';
+
+    if (authEnabled) {
+      const createBob = await page.request.post(`${baseUrl}/api/auth/users`, {
+        data: { username: 'bob', password: 'disposable-bob-password-123', is_admin: false },
+      });
+      assert.equal(createBob.ok(), true, `${label}: creating user bob failed: ${createBob.status()}`);
+      bobContext = await browser.newContext();
+      const bobPage = await bobContext.newPage();
+      const bobLogin = await bobPage.request.post(`${baseUrl}/api/auth/login`, {
+        data: { username: 'bob', password: 'disposable-bob-password-123' },
+      });
+      assert.equal(bobLogin.ok(), true, `${label}: bob login failed: ${bobLogin.status()}`);
+
+      telemetry.resetSlow();
+      const crossTurnId = 'grp-rt-cross-cancel';
+      await page.evaluate(
+        ({ baseUrl, sA, crossTurnId }) => {
+          window.__aliceSlowTurn = fetch(`${baseUrl}/api/group/turns`, {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              participants: [{ participant_id: 'p0', session_id: sA, display_name: 'MockA', model: 'mock-a' }],
+              message: 'SLOW_CANCEL_TEST',
+              turn_id: crossTurnId,
+            }),
+          }).then(async (r) => ({ status: r.status, text: await r.text() }));
+        },
+        { baseUrl, sA, crossTurnId },
+      );
+
+      const waitStarted = Date.now();
+      while ((!telemetry.slowStreamStarted || telemetry.slowTicksEmitted < 1) && Date.now() - waitStarted < 5000) {
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      assert.equal(telemetry.slowStreamStarted, true, `${label}: cross-cancel slow stream never started`);
+      assert.ok(telemetry.slowTicksEmitted >= 1, `${label}: cross-cancel slow stream emitted no ticks before cancel`);
+
+      const bobResume = await bobPage.request.get(`${baseUrl}/api/group/turns/${continuityTurnId}/resume?last_event_id=0`);
+      assert.equal(bobResume.status(), 404, `${label}: bob resuming alice's turn must return 404`);
+      const bobCancel = await bobPage.request.post(`${baseUrl}/api/group/turns/${crossTurnId}/cancel`);
+      assert.equal(bobCancel.status(), 404, `${label}: bob cancelling alice's turn must return 404`);
+      assert.equal(telemetry.slowStreamClosed, false, `${label}: bob cancel closed alice's stream`);
+
+      const aliceCancel = await page.request.post(`${baseUrl}/api/group/turns/${crossTurnId}/cancel`);
+      assert.equal(aliceCancel.status(), 200, `${label}: alice cancel should return 200`);
+      await Promise.race([
+        page.evaluate(() => window.__aliceSlowTurn),
+        new Promise((_, reject) =>
+          setTimeout(() => reject(new Error(`${label}: __aliceSlowTurn did not finish within 5000ms`)), 5000),
+        ),
+      ]);
+      const crossSettled = await telemetry.waitForSlowClose(5000);
+      assert.equal(crossSettled, true, `${label}: alice cancel after bob 404 did not settle`);
+      assert.equal(telemetry.slowStreamClosed, true, `${label}: alice cancel did not close stream`);
+      assert.equal(telemetry.slowStreamFinished, false, `${label}: alice cancel stream finished normally`);
+      assert.ok(
+        telemetry.slowTicksEmitted < SLOW_MAX_TICKS,
+        `${label}: alice cancel stream ran to completion (${telemetry.slowTicksEmitted} ticks)`,
+      );
+      results.adversarial_cross_user_cancel = `PASS (bob=404, stream_alive, alice=200, ticks=${telemetry.slowTicksEmitted}/${SLOW_MAX_TICKS})`;
+    }
+
+    // ── Part B: Interactive browser DOM click-through (real static/js/group.js) ──
+    await page.waitForFunction(() => Boolean(window.groupModule && document.getElementById('chat-history')), null, {
+      timeout: 10000,
+    });
+    await page.evaluate(
+      async ({ llmUrl }) => {
+        const bashToggle = document.getElementById('bash-toggle');
+        if (bashToggle) bashToggle.checked = true;
+        window.groupModule.setMode('parallel');
+        await window.groupModule.startGroup(
+          [
+            { mid: 'mock-a', display: 'MockA', url: llmUrl },
+            { mid: 'mock-b', display: 'MockB', url: llmUrl },
+          ],
+          'group-approval-test',
+        );
+      },
+      { llmUrl },
+    );
+
+    const isGroupActive = await page.evaluate(() => window.groupModule.isActive());
+    assert.equal(isGroupActive, true, `${label}: groupModule failed to activate`);
+
+    // B1. Deny flow + participant isolation + approval-card preservation across participant_completed
+    telemetry.recentCalls = [];
+    const denyProbeName = 'probe-deny.txt';
+    const denyProbe = path.join(tmpDir, 'agent_workspace', denyProbeName);
+    await page.evaluate(
+      ({ msg }) => {
+        window.__grpSendErr = null;
+        window.__grpSendPromise = window.groupModule.sendMessage(msg).catch((e) => {
+          window.__grpSendErr = String(e);
+        });
+      },
+      { msg: `Use bash to run APPROVAL_BASH_TEST:deny1:${denyProbeName}` },
+    );
+    const denyCard = page.locator('.msg-group .agent-tool-approval').first();
+    await denyCard.waitFor({ state: 'visible', timeout: 15000 });
+    await page.waitForFunction(
+      () =>
+        Array.from(document.querySelectorAll('.msg-group')).some((el) =>
+          (el.textContent || '').includes('[mock-b] isolated-ok_deny1'),
+        ),
+      null,
+      { timeout: 15000 },
+    );
+    const denyIsolation = await page.evaluate(() => {
+      const bubbles = Array.from(document.querySelectorAll('.msg-group'));
+      const mockABubbles = bubbles.filter((b) => b.dataset.groupModel === 'mock-a' || (b.querySelector('.role')?.textContent || '').includes('MockA'));
+      const mockBBubbles = bubbles.filter((b) => b.dataset.groupModel === 'mock-b' || (b.querySelector('.role')?.textContent || '').includes('MockB'));
+      return {
+        totalCards: document.querySelectorAll('.msg-group .agent-tool-approval').length,
+        mockACards: mockABubbles.reduce((n, b) => n + b.querySelectorAll('.agent-tool-approval').length, 0),
+        mockBCards: mockBBubbles.reduce((n, b) => n + b.querySelectorAll('.agent-tool-approval').length, 0),
+      };
+    });
+    assert.equal(denyIsolation.totalCards, 1, `${label}: expected 1 approval card during deny flow, got ${JSON.stringify(denyIsolation)}`);
+    assert.equal(denyIsolation.mockACards, 1, `${label}: approval card missing from mock-a bubble`);
+    assert.equal(denyIsolation.mockBCards, 0, `${label}: approval card leaked into mock-b bubble`);
+    results.dom_participant_isolation = 'PASS (mock-a=1, mock-b=0)';
+
+    const denyBtn = denyCard.getByRole('button', { name: 'Deny' });
+    const denyApproveBtn = denyCard.getByRole('button', { name: 'Allow once' });
+    await denyBtn.click();
+    await denyCard.getByText('Denied.').waitFor({ state: 'visible', timeout: 10000 });
+    assert.equal(await denyBtn.isDisabled(), true, `${label}: Deny button should be disabled after deny`);
+    assert.equal(await denyApproveBtn.isDisabled(), true, `${label}: Allow once button should be disabled after deny`);
+    assert.equal(fs.existsSync(denyProbe), false, `${label}: denied bash command unexpectedly created ${denyProbe}`);
+    await page.evaluate(() => window.__grpSendPromise);
+    assert.equal(await page.evaluate(() => window.__grpSendErr), null, `${label}: B1 sendMessage errored`);
+    results.dom_approval_deny = 'PASS (Denied., buttons_disabled, probe_absent)';
+
+    // B2. Allow once flow in a fresh group session + actual bash execution + continuation + direct replay rejection (409)
+    await page.evaluate(
+      async ({ llmUrl }) => {
+        const box = document.getElementById('chat-history');
+        if (box) box.replaceChildren();
+        const bashToggle = document.getElementById('bash-toggle');
+        if (bashToggle) bashToggle.checked = true;
+        window.groupModule.setMode('parallel');
+        await window.groupModule.startGroup(
+          [
+            { mid: 'mock-a', display: 'MockA', url: llmUrl },
+            { mid: 'mock-b', display: 'MockB', url: llmUrl },
+          ],
+          'group-approval-allow-test',
+        );
+      },
+      { llmUrl },
+    );
+    assert.equal(await page.evaluate(() => window.groupModule.isActive()), true, `${label}: B2 groupModule failed to activate`);
+    const allowProbeName = 'probe-allow.txt';
+    const allowProbe = path.join(tmpDir, 'agent_workspace', allowProbeName);
+    let capturedApprovalId = null;
+    let capturedApprovalSession = null;
+    const onRequest = (req) => {
+      if (req.method() === 'POST' && req.url().includes('/api/chat_stream')) {
+        const body = req.postData() || '';
+        const idMatch = body.match(/name="tool_approval_id"\r?\n\r?\n([^\r\n]+)/);
+        const sessMatch = body.match(/name="session"\r?\n\r?\n([^\r\n]+)/);
+        if (idMatch && !capturedApprovalId) {
+          capturedApprovalId = idMatch[1].trim();
+          capturedApprovalSession = sessMatch ? sessMatch[1].trim() : null;
+        }
+      }
+    };
+    page.on('request', onRequest);
+    try {
+      await page.evaluate(
+        ({ msg }) => {
+          window.__grpSendErr = null;
+          window.__grpSendPromise = window.groupModule.sendMessage(msg).catch((e) => {
+            window.__grpSendErr = String(e);
+          });
+        },
+        { msg: `Use bash to run APPROVAL_BASH_TEST:allow1:${allowProbeName}` },
+      );
+      const allowCard = page.locator('.msg-group .agent-tool-approval').first();
+      await allowCard.waitFor({ state: 'visible', timeout: 15000 });
+      await page.waitForFunction(
+        () =>
+          Array.from(document.querySelectorAll('.msg-group')).some((el) =>
+            (el.textContent || '').includes('[mock-b] isolated-ok_allow1'),
+          ),
+        null,
+        { timeout: 15000 },
+      );
+      const allowIsolation = await page.evaluate(() => {
+        const bubbles = Array.from(document.querySelectorAll('.msg-group'));
+        const mockABubbles = bubbles.filter((b) => b.dataset.groupModel === 'mock-a' || (b.querySelector('.role')?.textContent || '').includes('MockA'));
+        const mockBBubbles = bubbles.filter((b) => b.dataset.groupModel === 'mock-b' || (b.querySelector('.role')?.textContent || '').includes('MockB'));
+        return {
+          totalCards: document.querySelectorAll('.msg-group .agent-tool-approval').length,
+          mockACards: mockABubbles.reduce((n, b) => n + b.querySelectorAll('.agent-tool-approval').length, 0),
+          mockBCards: mockBBubbles.reduce((n, b) => n + b.querySelectorAll('.agent-tool-approval').length, 0),
+        };
+      });
+      assert.equal(allowIsolation.totalCards, 1, `${label}: expected 1 approval card during allow flow, got ${JSON.stringify(allowIsolation)}`);
+      assert.equal(allowIsolation.mockACards, 1, `${label}: approval card missing from mock-a bubble in allow flow`);
+      assert.equal(allowIsolation.mockBCards, 0, `${label}: approval card leaked into mock-b bubble in allow flow`);
+      const allowBtn = allowCard.getByRole('button', { name: 'Allow once' });
+      const allowDenyBtn = allowCard.getByRole('button', { name: 'Deny' });
+      await allowBtn.click();
+      await allowCard.getByText('Approved.').waitFor({ state: 'visible', timeout: 10000 });
+      if (authEnabled) {
+        await allowCard.getByText('APPROVAL_CONTINUATION_COMPLETE_allow1').waitFor({ state: 'visible', timeout: 15000 });
+        assert.equal(fs.existsSync(allowProbe), true, `${label}: approved bash command did not create ${allowProbe}`);
+      } else {
+        await allowCard.getByText('containment unavailable (app_port)').waitFor({ state: 'visible', timeout: 10000 });
+        assert.equal(fs.existsSync(allowProbe), false, `${label}: uncontained bash should not have executed under AUTH_ENABLED=false`);
+      }
+      assert.equal(await allowBtn.isDisabled(), true, `${label}: Allow once button should be disabled after approve`);
+      assert.equal(await allowDenyBtn.isDisabled(), true, `${label}: Deny button should be disabled after approve`);
+    } finally {
+      page.off('request', onRequest);
+    }
+    await page.evaluate(() => window.__grpSendPromise);
+    assert.ok(capturedApprovalId && capturedApprovalSession, `${label}: failed to capture submitted tool_approval_id`);
+    const replayRes = await page.evaluate(
+      async ({ baseUrl, sess, aid }) => {
+        const fd = new FormData();
+        fd.append('message', '');
+        fd.append('session', sess);
+        fd.append('tool_approval_id', aid);
+        fd.append('tool_approval_decision', 'approve');
+        const r = await fetch(`${baseUrl}/api/chat_stream`, {
+          method: 'POST',
+          credentials: 'same-origin',
+          body: fd,
+        });
+        return { status: r.status };
+      },
+      { baseUrl, sess: capturedApprovalSession, aid: capturedApprovalId },
+    );
+    assert.equal(replayRes.status, 409, `${label}: replaying consumed tool_approval_id must return 409`);
+    results.dom_approval_allow_and_replay = authEnabled
+      ? 'PASS (Approved., probe_created, continuation_rendered, replay=409)'
+      : 'PASS (Approved., containment_fail_closed=app_port, probe_absent, replay=409)';
+
+    const grpErr = await page.evaluate(() => window.__grpSendErr);
+    assert.equal(grpErr, null, `${label}: groupModule.sendMessage errored: ${grpErr}`);
+
+    // ── Part C: Browser detach / reload / reconnect / explicit cancel lifecycle (#281) ──
+    const cancelRequests = [];
+    const onCancelRequest = (req) => {
+      if (req.method() === 'POST' && /\/api\/group\/turns\/[^/]+\/cancel$/.test(new URL(req.url()).pathname)) {
+        cancelRequests.push(req.url());
+      }
+    };
+    page.on('request', onCancelRequest);
+    try {
+      // C1. detachGroup() (session switch / preset change) never cancels; reconnect replays completed turn
+      telemetry.resetSlow();
+      const c1ParentId = await page.evaluate(
+        async ({ llmUrl }) => {
+          const box = document.getElementById('chat-history');
+          if (box) box.replaceChildren();
+          window.groupModule.setMode('parallel');
+          await window.groupModule.startGroup(
+            [{ mid: 'mock-a', display: 'MockA', url: llmUrl }],
+            'group-client-lifecycle-test',
+          );
+          const pid = JSON.parse(localStorage.getItem('odysseus-group-state') || 'null')?.parentSessionId || null;
+          window.__partCSendErr = null;
+          window.__partCSend = window.groupModule
+            .sendMessage('DISCONNECT_CONTINUITY_TEST')
+            .catch((e) => {
+              window.__partCSendErr = String(e);
+            });
+          return pid;
+        },
+        { llmUrl },
+      );
+      assert.ok(c1ParentId, `${label}: C1 parentSessionId was not persisted by startGroup()`);
+      const waitC1 = Date.now();
+      let c1TurnId = null;
+      while (Date.now() - waitC1 < 10000) {
+        const s = telemetry.slowStreams.find((x) => x.kind === 'continuity');
+        c1TurnId = await page.evaluate(() => window.groupModule.getActiveTurnId());
+        if (s && s.ticks >= 1 && c1TurnId) break;
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      assert.ok(c1TurnId, `${label}: C1 activeTurnId was not captured from X-Group-Turn-Id`);
+      await page.evaluate(() => window.groupModule.detachGroup());
+      assert.equal(cancelRequests.length, 0, `${label}: C1 detachGroup() must never send POST /cancel: ${cancelRequests.join(', ')}`);
+      const c1Settled = await telemetry.waitForSlowClose(5000);
+      assert.equal(c1Settled, true, `${label}: C1 continuity stream did not finish after detachGroup()`);
+      const c1Stream = telemetry.slowStreams.find((x) => x.kind === 'continuity');
+      assert.ok(c1Stream && c1Stream.closed === false && c1Stream.finished === true && c1Stream.ticks === CONTINUITY_TICKS,
+        `${label}: C1 continuity stream aborted or incomplete: ${JSON.stringify(c1Stream)}`);
+
+      const c1Reconnected = await page.evaluate(async ({ parentId }) => {
+        const box = document.getElementById('chat-history');
+        if (box) box.replaceChildren();
+        const restored = window.groupModule.restoreState(parentId);
+        if (!restored) return { restored: false, reconnected: false, text: '', activeTurnId: null };
+        const reconnected = await window.groupModule.reconnectTurn();
+        return {
+          restored,
+          reconnected,
+          text: Array.from(document.querySelectorAll('.msg-group')).map((el) => el.textContent || '').join('\n'),
+          activeTurnId: window.groupModule.getActiveTurnId(),
+        };
+      }, { parentId: c1ParentId });
+      assert.equal(cancelRequests.length, 0, `${label}: C1 reconnect must never send POST /cancel`);
+      assert.equal(c1Reconnected.restored, true, `${label}: C1 restoreState failed`);
+      assert.equal(c1Reconnected.reconnected, true, `${label}: C1 reconnectTurn failed`);
+      assert.ok(c1Reconnected.text.includes(`tick-${CONTINUITY_TICKS}`), `${label}: C1 replayed DOM missing tick-${CONTINUITY_TICKS}`);
+      assert.equal(c1Reconnected.activeTurnId, null, `${label}: C1 activeTurnId should clear after completed reconnect`);
+      await page.evaluate(() => window.__partCSend);
+      assert.equal(await page.evaluate(() => window.__partCSendErr), null, `${label}: C1 sendMessage errored on detach`);
+      results.client_detach_continuity_and_reconnect = `PASS (cancel_reqs=0, ticks=${c1Stream.ticks}/${CONTINUITY_TICKS}, replayed=true)`;
+
+      // C2. Real page reload never cancels; restoreState + reconnectTurn replays completed turn
+      telemetry.resetSlow();
+      const c2ParentId = await page.evaluate(
+        async ({ llmUrl }) => {
+          const box = document.getElementById('chat-history');
+          if (box) box.replaceChildren();
+          window.groupModule.setMode('parallel');
+          await window.groupModule.startGroup(
+            [{ mid: 'mock-a', display: 'MockA', url: llmUrl }],
+            'group-reload-test',
+          );
+          const pid = JSON.parse(localStorage.getItem('odysseus-group-state') || 'null')?.parentSessionId || null;
+          window.__partCSend = window.groupModule.sendMessage('DISCONNECT_CONTINUITY_TEST').catch(() => {});
+          return pid;
+        },
+        { llmUrl },
+      );
+      assert.ok(c2ParentId, `${label}: C2 parentSessionId was not persisted by startGroup()`);
+      const waitC2 = Date.now();
+      let c2TurnId = null;
+      while (Date.now() - waitC2 < 10000) {
+        const s = telemetry.slowStreams.find((x) => x.kind === 'continuity');
+        c2TurnId = await page.evaluate(() => window.groupModule.getActiveTurnId());
+        if (s && s.ticks >= 1 && c2TurnId) break;
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      assert.ok(c2TurnId, `${label}: C2 activeTurnId was not captured before reload`);
+      await page.reload({ waitUntil: 'domcontentloaded' });
+      await page.waitForFunction(() => Boolean(window.groupModule && document.getElementById('chat-history')), null, {
+        timeout: 10000,
+      });
+      assert.equal(cancelRequests.length, 0, `${label}: C2 page reload must never send POST /cancel: ${cancelRequests.join(', ')}`);
+      const c2StreamWait = Date.now();
+      while (Date.now() - c2StreamWait < 8000) {
+        const s = telemetry.slowStreams[0];
+        if (s && (s.closed || s.finished)) break;
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      const c2Stream = telemetry.slowStreams[0];
+      assert.ok(c2Stream && c2Stream.kind === 'continuity' && c2Stream.closed === false && c2Stream.finished === true && c2Stream.ticks === CONTINUITY_TICKS,
+        `${label}: C2 continuity stream aborted or incomplete: ${JSON.stringify(c2Stream)}`);
+
+      // Wait for the app's own automatic reload reconnect (selectSession -> restoreState -> reconnectTurn)
+      await page.waitForFunction(
+        ({ expectedTick }) => {
+          const text = Array.from(document.querySelectorAll('.msg-group'))
+            .map((el) => el.textContent || '')
+            .join('\n');
+          return text.includes(`tick-${expectedTick}`) && window.groupModule?.getActiveTurnId?.() === null;
+        },
+        { expectedTick: CONTINUITY_TICKS },
+        { timeout: 20000 },
+      );
+      assert.equal(cancelRequests.length, 0, `${label}: C2 post-reload reconnect must never send POST /cancel`);
+      results.client_reload_continuity_and_reconnect = `PASS (cancel_reqs=0, ticks=${c2Stream.ticks}/${CONTINUITY_TICKS}, auto_reconnected=true)`;
+
+      // C3. Detach + reconnect recovers exactly 1 deduplicated approval card and completes Deny
+      const detachAprProbeName = 'probe-detach-apr.txt';
+      const detachAprProbe = path.join(tmpDir, 'agent_workspace', detachAprProbeName);
+      const c3ParentId = await page.evaluate(
+        async ({ llmUrl, msg }) => {
+          const box = document.getElementById('chat-history');
+          if (box) box.replaceChildren();
+          const bashToggle = document.getElementById('bash-toggle');
+          if (bashToggle) bashToggle.checked = true;
+          window.groupModule.setMode('parallel');
+          await window.groupModule.startGroup(
+            [{ mid: 'mock-a', display: 'MockA', url: llmUrl }],
+            'group-detach-apr-test',
+          );
+          const pid = JSON.parse(localStorage.getItem('odysseus-group-state') || 'null')?.parentSessionId || null;
+          window.__partCAprSend = window.groupModule.sendMessage(msg).catch(() => {});
+          return pid;
+        },
+        {
+          llmUrl,
+          msg: `Use bash to run APPROVAL_BASH_TEST:detachapr1:${detachAprProbeName}`,
+        },
+      );
+      assert.ok(c3ParentId, `${label}: C3 parentSessionId was not persisted by startGroup()`);
+      const waitC3 = Date.now();
+      let c3TurnId = null;
+      while (Date.now() - waitC3 < 10000) {
+        c3TurnId = await page.evaluate(() => window.groupModule.getActiveTurnId());
+        if (c3TurnId) break;
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      assert.ok(c3TurnId, `${label}: C3 activeTurnId not set`);
+      await page.evaluate(() => window.groupModule.detachGroup());
+      assert.equal(cancelRequests.length, 0, `${label}: C3 detachGroup() during approval must never send POST /cancel`);
+
+      const c3Snap = await page.evaluate(
+        async ({ baseUrl, turnId }) => {
+          for (let i = 0; i < 60; i++) {
+            const r = await fetch(`${baseUrl}/api/group/turns/${encodeURIComponent(turnId)}/resume?last_event_id=0`, {
+              credentials: 'same-origin',
+            });
+            if (r.status === 200) {
+              const snap = await r.json();
+              if (snap.finished && Array.isArray(snap.pending_approvals) && snap.pending_approvals.length === 1) {
+                return snap;
+              }
+            }
+            await new Promise((res) => setTimeout(res, 150));
+          }
+          return null;
+        },
+        { baseUrl, turnId: c3TurnId },
+      );
+      assert.ok(c3Snap, `${label}: C3 pending approval was not ready after detach`);
+
+      const c3Cards = await page.evaluate(async ({ parentId }) => {
+        const box = document.getElementById('chat-history');
+        if (box) box.replaceChildren();
+        const restored = window.groupModule.restoreState(parentId);
+        const reconnected = restored ? await window.groupModule.reconnectTurn() : false;
+        return {
+          restored,
+          reconnected,
+          cardCount: document.querySelectorAll('.msg-group .agent-tool-approval').length,
+          activeTurnId: window.groupModule.getActiveTurnId(),
+        };
+      }, { parentId: c3ParentId });
+      assert.equal(c3Cards.restored, true, `${label}: C3 restoreState failed`);
+      assert.equal(c3Cards.reconnected, true, `${label}: C3 reconnectTurn failed`);
+      assert.equal(c3Cards.cardCount, 1, `${label}: C3 expected exactly 1 deduplicated approval card, got ${c3Cards.cardCount}`);
+      assert.equal(c3Cards.activeTurnId, c3TurnId, `${label}: C3 activeTurnId must remain retained while approval is unresolved`);
+
+      const c3Card = page.locator('.msg-group .agent-tool-approval').first();
+      const c3DenyBtn = c3Card.getByRole('button', { name: 'Deny' });
+      const c3AllowBtn = c3Card.getByRole('button', { name: 'Allow once' });
+      await c3DenyBtn.click();
+      await c3Card.getByText('Denied.').waitFor({ state: 'visible', timeout: 10000 });
+      assert.equal(await c3DenyBtn.isDisabled(), true, `${label}: C3 Deny button should be disabled`);
+      assert.equal(await c3AllowBtn.isDisabled(), true, `${label}: C3 Allow once button should be disabled`);
+      assert.equal(fs.existsSync(detachAprProbe), false, `${label}: C3 denied probe unexpectedly created`);
+      assert.equal(cancelRequests.length, 0, `${label}: C3 approval recovery/deny must never send POST /cancel`);
+      results.client_detach_approval_recovery = 'PASS (cancel_reqs=0, cards=1, Denied., buttons_disabled)';
+
+      // C4. Explicit cancelTurn() sends exactly 1 POST /cancel and terminates active inference
+      telemetry.resetSlow();
+      const stopParentId = 'group-explicit-stop-test';
+      await page.evaluate(
+        async ({ llmUrl, parentId }) => {
+          const box = document.getElementById('chat-history');
+          if (box) box.replaceChildren();
+          window.groupModule.setMode('parallel');
+          await window.groupModule.startGroup(
+            [{ mid: 'mock-a', display: 'MockA', url: llmUrl }],
+            parentId,
+          );
+          window.__partCStopSend = window.groupModule.sendMessage('SLOW_CANCEL_TEST').catch(() => {});
+        },
+        { llmUrl, parentId: stopParentId },
+      );
+      const waitC4 = Date.now();
+      let c4TurnId = null;
+      while (Date.now() - waitC4 < 10000) {
+        const s = telemetry.slowStreams.find((x) => x.kind === 'cancel');
+        c4TurnId = await page.evaluate(() => window.groupModule.getActiveTurnId());
+        if (s && s.ticks >= 1 && c4TurnId) break;
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      assert.ok(c4TurnId, `${label}: C4 activeTurnId not set before cancelTurn()`);
+      cancelRequests.length = 0;
+      const cancelResult = await page.evaluate(() => window.groupModule.cancelTurn());
+      assert.equal(cancelResult, true, `${label}: C4 cancelTurn() did not return true`);
+      assert.equal(cancelRequests.length, 1, `${label}: C4 expected exactly 1 POST /cancel, got ${cancelRequests.length}: ${cancelRequests.join(', ')}`);
+      const c4Settled = await telemetry.waitForSlowClose(5000);
+      assert.equal(c4Settled, true, `${label}: C4 slow stream did not close after cancelTurn()`);
+      const c4Stream = telemetry.slowStreams.find((x) => x.kind === 'cancel');
+      assert.ok(c4Stream && c4Stream.closed === true && c4Stream.finished === false && c4Stream.ticks < SLOW_MAX_TICKS,
+        `${label}: C4 slow stream not terminated cleanly: ${JSON.stringify(c4Stream)}`);
+      await page.evaluate(() => window.__partCStopSend);
+      results.client_explicit_cancel = `PASS (cancel_reqs=1, closed=true, finished=false, ticks=${c4Stream.ticks}/${SLOW_MAX_TICKS})`;
+
+      // C5. Direct Group A -> Group B switch & rapid detach during in-flight reconnectTurn()
+      cancelRequests.length = 0;
+      const c5ParentB = await page.evaluate(
+        async ({ llmUrl }) => {
+          window.groupModule.setMode('parallel');
+          await window.groupModule.startGroup(
+            [{ mid: 'mock-b', display: 'MockB', url: llmUrl }],
+            'group-c5-b',
+          );
+          const pid = JSON.parse(localStorage.getItem('odysseus-group-state') || 'null')?.parentSessionId || null;
+          window.groupModule.detachGroup();
+          return pid;
+        },
+        { llmUrl },
+      );
+      assert.ok(c5ParentB, `${label}: C5 parentB not persisted`);
+
+      telemetry.resetSlow();
+      const c5ParentA = await page.evaluate(
+        async ({ llmUrl }) => {
+          const box = document.getElementById('chat-history');
+          if (box) box.replaceChildren();
+          window.groupModule.setMode('parallel');
+          await window.groupModule.startGroup(
+            [{ mid: 'mock-a', display: 'MockA', url: llmUrl }],
+            'group-c5-a',
+          );
+          const pid = JSON.parse(localStorage.getItem('odysseus-group-state') || 'null')?.parentSessionId || null;
+          window.__partC5Send = window.groupModule.sendMessage('DISCONNECT_CONTINUITY_TEST').catch(() => {});
+          return pid;
+        },
+        { llmUrl },
+      );
+      assert.ok(c5ParentA, `${label}: C5 parentA not persisted`);
+      const waitC5 = Date.now();
+      let c5TurnId = null;
+      while (Date.now() - waitC5 < 10000) {
+        const s = telemetry.slowStreams.find((x) => x.kind === 'continuity');
+        c5TurnId = await page.evaluate(() => window.groupModule.getActiveTurnId());
+        if (s && s.ticks >= 1 && c5TurnId) break;
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      assert.ok(c5TurnId, `${label}: C5 activeTurnId not set`);
+
+      // Switch directly from streaming Group A to Group B without calling detachGroup() first (verifies B2)
+      const directSwitch = await page.evaluate(({ parentB, parentA }) => {
+        const restoredB = window.groupModule.restoreState(parentB);
+        const map = JSON.parse(localStorage.getItem('odysseus-group-state-by-session') || '{}');
+        return {
+          restoredB,
+          isStreaming: window.groupModule.isStreaming(),
+          savedA: map[parentA] || null,
+        };
+      }, { parentB: c5ParentB, parentA: c5ParentA });
+      assert.equal(directSwitch.restoredB, true, `${label}: C5 direct restoreState(B) failed`);
+      assert.equal(directSwitch.isStreaming, false, `${label}: C5 switching A->B left streaming=true`);
+      assert.ok(directSwitch.savedA && directSwitch.savedA.active === true && directSwitch.savedA.activeTurnId === c5TurnId,
+        `${label}: C5 Group A active state/turnId not saved on direct switch: ${JSON.stringify(directSwitch.savedA)}`);
+      assert.equal(cancelRequests.length, 0, `${label}: C5 direct switch A->B must never send POST /cancel`);
+
+      const c5Settled = await telemetry.waitForSlowClose(5000);
+      assert.equal(c5Settled, true, `${label}: C5 Group A stream did not finish after direct switch`);
+      const c5Stream = telemetry.slowStreams.find((x) => x.kind === 'continuity');
+      assert.ok(c5Stream && c5Stream.closed === false && c5Stream.finished === true && c5Stream.ticks === CONTINUITY_TICKS,
+        `${label}: C5 Group A stream aborted or incomplete: ${JSON.stringify(c5Stream)}`);
+
+      // Rapid detach while reconnectTurn() /resume fetch is in flight (verifies B1)
+      const rapidDetach = await page.evaluate(async ({ parentA }) => {
+        const box = document.getElementById('chat-history');
+        if (box) box.replaceChildren();
+        const restoredA = window.groupModule.restoreState(parentA);
+        const reconnectPromise = window.groupModule.reconnectTurn();
+        window.groupModule.detachGroup();
+        const reconnectResult = await reconnectPromise;
+        const map = JSON.parse(localStorage.getItem('odysseus-group-state-by-session') || '{}');
+        return {
+          restoredA,
+          reconnectResult,
+          isActive: window.groupModule.isActive(),
+          isStreaming: window.groupModule.isStreaming(),
+          domBubbles: document.querySelectorAll('.msg-group').length,
+          savedAAfter: map[parentA] || null,
+        };
+      }, { parentA: c5ParentA });
+      assert.equal(rapidDetach.restoredA, true, `${label}: C5 restoreState(A) failed`);
+      assert.equal(rapidDetach.isActive, false, `${label}: C5 isActive should be false after detach`);
+      assert.equal(rapidDetach.isStreaming, false, `${label}: C5 isStreaming should be false after detach`);
+      assert.equal(rapidDetach.domBubbles, 0, `${label}: C5 stale reconnectTurn leaked DOM bubbles after detach`);
+      assert.ok(rapidDetach.savedAAfter && rapidDetach.savedAAfter.active === true,
+        `${label}: C5 rapid detach poisoned Group A active flag: ${JSON.stringify(rapidDetach.savedAAfter)}`);
+      assert.equal(cancelRequests.length, 0, `${label}: C5 rapid detach must never send POST /cancel`);
+
+      const c5FinalReplay = await page.evaluate(async ({ parentA }) => {
+        const restored = window.groupModule.restoreState(parentA);
+        const reconnected = restored ? await window.groupModule.reconnectTurn() : false;
+        return {
+          restored,
+          reconnected,
+          text: Array.from(document.querySelectorAll('.msg-group')).map((el) => el.textContent || '').join('\n'),
+        };
+      }, { parentA: c5ParentA });
+      assert.equal(c5FinalReplay.restored, true, `${label}: C5 final restoreState(A) failed`);
+      assert.equal(c5FinalReplay.reconnected, true, `${label}: C5 final reconnectTurn(A) failed`);
+      assert.ok(c5FinalReplay.text.includes(`tick-${CONTINUITY_TICKS}`), `${label}: C5 final replay missing tick-${CONTINUITY_TICKS}`);
+      results.client_switch_and_rapid_detach_race = `PASS (cancel_reqs=0, A->B_streaming=false, rapid_detach_bubbles=0, A_active=true, replayed=true)`;
+    } finally {
+      page.off('request', onCancelRequest);
+    }
+
+    assert.equal(pageErrors.length, 0, `${label}: browser page errors after DOM flows: ${pageErrors.join('; ')}`);
+
     console.log(`${label} RESULTS:`, JSON.stringify(results, null, 2));
     return { label, results };
   } catch (err) {
     console.error(`${label} FAILED:`, err.message);
+    console.error(
+      '--- slowTelemetry ---\n' +
+        JSON.stringify(
+          {
+            slowStreamStarted: telemetry.slowStreamStarted,
+            slowStreamClosed: telemetry.slowStreamClosed,
+            slowStreamFinished: telemetry.slowStreamFinished,
+            slowTicksEmitted: telemetry.slowTicksEmitted,
+            slowStreams: telemetry.slowStreams,
+          },
+          null,
+          2,
+        ),
+    );
+    console.error('--- Mock LLM recentCalls ---\n' + JSON.stringify(telemetry.recentCalls, null, 2));
+    if (context) {
+      const diag = await context.pages()[0]?.evaluate(() => ({
+        isActive: window.groupModule?.isActive?.(),
+        grpSendErr: window.__grpSendErr ?? null,
+        approvalText: Array.from(document.querySelectorAll('.agent-tool-approval')).map((el) => el.textContent?.slice(0, 600)),
+        groupHtml: Array.from(document.querySelectorAll('.msg-group')).map((el) => el.outerHTML.slice(0, 400)),
+      })).catch(() => null);
+      if (diag) {
+        console.error('--- DOM diagnostics ---\n' + JSON.stringify(diag, null, 2));
+      }
+    }
     console.error('--- App logs (tail) ---\n' + logs.join('').slice(-2000));
     throw err;
   } finally {
+    if (bobContext) {
+      await bobContext.close().catch(() => {});
+    }
     if (context) {
       await context.close().catch(() => {});
     }
