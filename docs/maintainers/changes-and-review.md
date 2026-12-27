@@ -1,4 +1,4 @@
-> **Inherited upstream governance.** See the notice on the [maintainer handbook](README.md) and the Theseus workflow in [CONTRIBUTING.md](../../CONTRIBUTING.md). Who may merge Theseus work, and into which branch, is in [authority, campaigns and promotion](../theseus/rules/campaigns.md), which wins over the self-merge rules below.
+> **Inherited upstream governance.** See the notice on the [maintainer handbook](README.md) and the Theseus workflow in [CONTRIBUTING.md](../../CONTRIBUTING.md). Who may merge Theseus work, and into which branch, is in [authority, campaigns and promotion](../theseus/rules/campaigns.md), which wins over the self-merge rules below. The list of high-risk changes and the rule that their author cannot be the only reviewer apply in Theseus. Who counts as an independent reviewer is in [evidence and acceptance](../theseus/rules/acceptance.md#name-the-evidence).
 
 # Changes and review
 
