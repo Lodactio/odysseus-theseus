@@ -559,8 +559,10 @@ def active_request_authority():
 
 def is_internal_tool_request(request):
     """HTTP authentication/owner attribution does not make a tool payload user intent."""
+    import secrets
     from core.middleware import INTERNAL_TOOL_HEADER, INTERNAL_TOOL_TOKEN
-    return (request.headers.get(INTERNAL_TOOL_HEADER) == INTERNAL_TOOL_TOKEN
+    provided = request.headers.get(INTERNAL_TOOL_HEADER) or ""
+    return (bool(INTERNAL_TOOL_TOKEN) and secrets.compare_digest(provided, INTERNAL_TOOL_TOKEN)
             or getattr(request.state, "current_user", None) == "internal-tool")
 
 

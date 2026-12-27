@@ -747,16 +747,24 @@ async function _sendServerTurn(msg, box) {
   ac.signal.addEventListener('abort', onAbort, { once: true });
 
   try {
+    const bashToggle = document.getElementById('bash-toggle');
+    const webToggle = document.getElementById('web-toggle');
+    const turnPayload = {
+      participants,
+      message: msg,
+      mode: _mode === 'parallel' ? 'parallel' : 'round_robin',
+      shuffle: _mode !== 'parallel',
+    };
+    if (bashToggle) turnPayload.allow_bash = !!bashToggle.checked;
+    if (webToggle) {
+      turnPayload.allow_web_search = !!webToggle.checked;
+      if (webToggle.checked) turnPayload.use_web = true;
+    }
     const res = await fetch(`${API_BASE}/api/group/turns`, {
       method: 'POST',
       credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        participants,
-        message: msg,
-        mode: _mode === 'parallel' ? 'parallel' : 'round_robin',
-        shuffle: _mode !== 'parallel',
-      }),
+      body: JSON.stringify(turnPayload),
       signal: ac.signal,
     });
     if (!res.ok) {

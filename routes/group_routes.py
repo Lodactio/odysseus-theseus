@@ -49,12 +49,23 @@ class GroupParticipantIn(BaseModel):
     model: str = ""
 
 
+_ALLOWED_GROUP_CAPABILITIES = frozenset(("photo_editor", "search_browser"))
+_EVENT_QUEUE_MAXSIZE = 1024
+
+
 class GroupTurnCreate(BaseModel):
     participants: list[GroupParticipantIn] = Field(default_factory=list)
     message: str
     mode: Literal["round_robin", "parallel"] = "round_robin"
     shuffle: bool = False
     turn_id: Optional[str] = None
+    allow_bash: Optional[bool] = None
+    allow_web_search: Optional[bool] = None
+    use_web: Optional[bool] = None
+    workspace: str = ""
+    active_document: bool = False
+    image_attachment: bool = False
+    capabilities: list[str] = Field(default_factory=list)
 
 
 def _require_owner(request: Request) -> str:
@@ -142,17 +153,21 @@ def setup_group_routes(
         *,
         turn_id: str,
         tickets: dict[str, str],
-        event_queue: asyncio.Queue[dict[str, Any]],
+        event_queue: asyncio.Queue[Optional[dict[str, Any]]],
+        tool_form: Optional[dict[str, str]] = None,
     ):
+        extra_form = dict(tool_form or {})
+
         async def _generate(participant: GroupParticipant, message: str) -> str:
             ticket = tickets.get(participant.participant_id, "")
             headers = _internal_headers(owner, authority_ticket=ticket)
+            form_data = {"message": message, "session": participant.session_id, **extra_form}
             accumulated = ""
             async with httpx.AsyncClient(timeout=_HTTP_TIMEOUT_SECONDS) as client:
                 async with client.stream(
                     "POST",
                     f"{internal_api_base()}/api/chat_stream",
-                    data={"message": message, "session": participant.session_id},
+                    data=form_data,
                     headers=headers,
                 ) as resp:
                     if resp.status_code >= 400:
@@ -215,6 +230,23 @@ def setup_group_routes(
         if turn_key in active_turns:
             raise HTTPException(409, "Turn ID is already active")
 
+        workspace = str(req.workspace or "").strip()
+        if "\x00" in workspace or len(workspace) > 1024:
+            raise HTTPException(400, "Invalid workspace")
+        caps = {
+            c for c in (str(item).strip() for item in req.capabilities)
+            if c in _ALLOWED_GROUP_CAPABILITIES
+        }
+        tool_form: dict[str, str] = {}
+        if req.allow_bash is not None:
+            tool_form["allow_bash"] = "true" if req.allow_bash else "false"
+        if req.allow_web_search is not None:
+            tool_form["allow_web_search"] = "true" if req.allow_web_search else "false"
+        if req.use_web is not None:
+            tool_form["use_web"] = "true" if req.use_web else "false"
+        if workspace:
+            tool_form["workspace"] = workspace
+
         seen_ids: set[str] = set()
         members: list[GroupParticipant] = []
         for p in req.participants:
@@ -236,7 +268,9 @@ def setup_group_routes(
         # callers cannot mint delegated authority tickets from a group turn.
         is_internal = is_internal_tool_request(request)
         tickets: dict[str, str] = {}
-        event_queue: asyncio.Queue[Optional[dict[str, Any]]] = asyncio.Queue()
+        event_queue: asyncio.Queue[Optional[dict[str, Any]]] = asyncio.Queue(
+            maxsize=_EVENT_QUEUE_MAXSIZE
+        )
         cancel_event = asyncio.Event()
         active_turns[turn_key] = cancel_event
         try:
@@ -247,7 +281,10 @@ def setup_group_routes(
                         req.message,
                         owner=owner,
                         session_id=m.session_id,
-                        workspace="",
+                        workspace=workspace,
+                        active_document=bool(req.active_document),
+                        image_attachment=bool(req.image_attachment),
+                        capabilities=caps,
                     )
                     tickets[m.participant_id] = issue_delegated_authority_ticket(
                         member_authority,
@@ -257,7 +294,11 @@ def setup_group_routes(
                 generate_reply_factory(owner)
                 if generate_reply_factory
                 else _default_generate_reply(
-                    owner, turn_id=turn_id, tickets=tickets, event_queue=event_queue
+                    owner,
+                    turn_id=turn_id,
+                    tickets=tickets,
+                    event_queue=event_queue,
+                    tool_form=tool_form,
                 )
             )
             inj_fn = inject_peer_factory(owner) if inject_peer_factory else _default_inject_peer(owner)

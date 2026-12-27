@@ -818,5 +818,103 @@ def test_real_tool_approval_store_fences_inherited_approvals_and_negative_cases(
         assert resumed.owner_is_current() is False
 
 
+def test_group_turn_forwards_tool_toggles_and_filters_capabilities():
+    captured_forms: list[dict] = []
+    captured_caps: list[set] = []
+    app = FastAPI()
+
+    @app.middleware("http")
+    async def _attach_user(request, call_next):
+        request.state.current_user = "alice"
+        return await call_next(request)
+
+    class _FormClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        def stream(self, method, url, data=None, headers=None):
+            captured_forms.append(dict(data or {}))
+
+            class _Ctx:
+                status_code = 200
+
+                async def __aenter__(self):
+                    return self
+
+                async def __aexit__(self, *args):
+                    return None
+
+                async def aiter_lines(self):
+                    yield 'data: {"type": "done", "content": "ok"}'
+
+            return _Ctx()
+
+    def _spy_authority(request, text, **ctx):
+        captured_caps.append(set(ctx.get("capabilities") or ()))
+        return RequestAuthority.admitted_empty(
+            owner=ctx.get("owner"), session_id=ctx.get("session_id"), workspace=ctx.get("workspace")
+        )
+
+    app.include_router(setup_group_routes())
+    client = TestClient(app)
+
+    with (
+        patch("routes.group_routes.httpx.AsyncClient", _FormClient),
+        patch("routes.group_routes.request_authority_for_http", _spy_authority),
+    ):
+        r = client.post(
+            "/api/group/turns",
+            json={
+                "participants": [{"participant_id": "p0", "session_id": "s0"}],
+                "message": "search and run",
+                "allow_bash": True,
+                "allow_web_search": True,
+                "use_web": True,
+                "workspace": "/tmp/ws",
+                "capabilities": ["search_browser", "untrusted_admin_cap"],
+            },
+        )
+    assert r.status_code == 200
+    assert captured_forms == [
+        {
+            "message": "search and run",
+            "session": "s0",
+            "allow_bash": "true",
+            "allow_web_search": "true",
+            "use_web": "true",
+            "workspace": "/tmp/ws",
+        }
+    ]
+    assert captured_caps == [{"search_browser"}]
+
+
+def test_group_turn_rejects_invalid_workspace():
+    app = FastAPI()
+
+    @app.middleware("http")
+    async def _attach_user(request, call_next):
+        request.state.current_user = "alice"
+        return await call_next(request)
+
+    app.include_router(setup_group_routes())
+    client = TestClient(app)
+    r = client.post(
+        "/api/group/turns",
+        json={
+            "participants": [{"participant_id": "p0", "session_id": "s0"}],
+            "message": "hi",
+            "workspace": "bad\x00path",
+        },
+    )
+    assert r.status_code == 400
+
+
+
 
 
