@@ -31,6 +31,7 @@ const PYTHON =
     : 'python3');
 
 const SLOW_MAX_TICKS = 40;
+const CONTINUITY_TICKS = 8;
 
 function startMockLLM() {
   const telemetry = {
@@ -38,6 +39,7 @@ function startMockLLM() {
     slowStreamClosed: false,
     slowStreamFinished: false,
     slowTicksEmitted: 0,
+    slowStreams: [],
     recentCalls: [],
     _settled: false,
     _closeResolvers: [],
@@ -50,6 +52,7 @@ function startMockLLM() {
       this.slowStreamClosed = false;
       this.slowStreamFinished = false;
       this.slowTicksEmitted = 0;
+      this.slowStreams = [];
       this._settled = false;
       this._closeResolvers = [];
     },
@@ -110,7 +113,20 @@ function startMockLLM() {
               ? lastUser.content
               : JSON.stringify(lastUser.content || '')
             : text;
-          if (lastUserText.includes('SLOW_CANCEL_TEST')) {
+          const isSlowCancel = lastUserText.includes('SLOW_CANCEL_TEST');
+          const isContinuity = lastUserText.includes('DISCONNECT_CONTINUITY_TEST');
+          if (isSlowCancel || isContinuity) {
+            const maxTicks = isContinuity ? CONTINUITY_TICKS : SLOW_MAX_TICKS;
+            const intervalMs = isContinuity ? 150 : 200;
+            const streamRec = {
+              id: telemetry.slowStreams.length + 1,
+              kind: isContinuity ? 'continuity' : 'cancel',
+              maxTicks,
+              ticks: 0,
+              closed: false,
+              finished: false,
+            };
+            telemetry.slowStreams.push(streamRec);
             telemetry.slowStreamStarted = true;
             res.writeHead(200, {
               'Content-Type': 'text/event-stream',
@@ -124,6 +140,7 @@ function startMockLLM() {
                 return;
               }
               ticks += 1;
+              streamRec.ticks = ticks;
               telemetry.slowTicksEmitted = ticks;
               res.write(
                 `data: ${JSON.stringify({
@@ -133,16 +150,17 @@ function startMockLLM() {
                   choices: [{ index: 0, delta: { content: `tick-${ticks} ` }, finish_reason: null }],
                 })}\n\n`,
               );
-              if (ticks >= SLOW_MAX_TICKS) {
+              if (ticks >= maxTicks) {
                 ended = true;
                 clearInterval(timer);
                 res.write('data: [DONE]\n\n');
                 res.end();
               }
-            }, 200);
+            }, intervalMs);
             res.on('finish', () => {
               ended = true;
               clearInterval(timer);
+              streamRec.finished = true;
               telemetry.slowStreamFinished = true;
               telemetry._notifySettled();
             });
@@ -150,6 +168,7 @@ function startMockLLM() {
               ended = true;
               clearInterval(timer);
               if (!res.writableEnded) {
+                streamRec.closed = true;
                 telemetry.slowStreamClosed = true;
               }
               telemetry._notifySettled();
@@ -635,9 +654,10 @@ async function runPass({ authEnabled, llmUrl, telemetry, browser }) {
     assert.equal(serverReuseStatus, 200);
     results.server_cancel = `PASS (closed=${telemetry.slowStreamClosed}, finished=${telemetry.slowStreamFinished}, ticks=${telemetry.slowTicksEmitted}/${SLOW_MAX_TICKS})`;
 
-    // 2. Independent browser disconnect check (abort fetch WITHOUT calling /cancel endpoint).
+    // 2. Client disconnect continuity & reconnect check (abort fetch WITHOUT calling /cancel).
+    // Execution MUST continue with zero connected clients and complete all ticks.
     telemetry.resetSlow();
-    const discTurnId = 'grp-rt-disconnect';
+    const continuityTurnId = 'grp-rt-continuity';
     await page.evaluate(
       ({ baseUrl, sA, turnId }) => {
         const ac = new AbortController();
@@ -649,7 +669,7 @@ async function runPass({ authEnabled, llmUrl, telemetry, browser }) {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             participants: [{ participant_id: 'p0', session_id: sA, display_name: 'MockA', model: 'mock-a' }],
-            message: 'SLOW_CANCEL_TEST',
+            message: 'DISCONNECT_CONTINUITY_TEST',
             turn_id: turnId,
           }),
           signal: ac.signal,
@@ -660,54 +680,159 @@ async function runPass({ authEnabled, llmUrl, telemetry, browser }) {
           })
           .catch(() => {});
       },
-      { baseUrl, sA, turnId: discTurnId },
+      { baseUrl, sA, turnId: continuityTurnId },
     );
     const dcWaitStart = Date.now();
     while ((!telemetry.slowStreamStarted || telemetry.slowTicksEmitted < 1) && Date.now() - dcWaitStart < 10000) {
       await new Promise((r) => setTimeout(r, 50));
     }
-    assert.equal(telemetry.slowStreamStarted, true, `${label}: disconnect stream never started`);
-    assert.ok(telemetry.slowTicksEmitted >= 1, `${label}: disconnect stream emitted no ticks before abort`);
+    assert.equal(telemetry.slowStreamStarted, true, `${label}: continuity stream never started`);
+    assert.ok(telemetry.slowTicksEmitted >= 1, `${label}: continuity stream emitted no ticks before abort`);
     const dcStartStatus = await page.evaluate(() => {
       const s = window.__dcStatus;
       window.__dcAbort();
       return s;
     });
     assert.equal(dcStartStatus, 200);
-    const disconnectSettled = await telemetry.waitForSlowClose(5000);
-    assert.equal(disconnectSettled, true, `${label}: client disconnect response did not settle within 5000ms`);
-    assert.equal(telemetry.slowStreamStarted, true, `${label}: disconnect stream never started`);
-    assert.equal(telemetry.slowStreamClosed, true, `${label}: client disconnect did not close inference response`);
-    assert.equal(telemetry.slowStreamFinished, false, `${label}: client disconnect stream finished normally`);
-    assert.ok(
-      telemetry.slowTicksEmitted < SLOW_MAX_TICKS,
-      `${label}: client disconnect stream ran to completion (${telemetry.slowTicksEmitted} ticks)`,
+    const continuitySettled = await telemetry.waitForSlowClose(8000);
+    assert.equal(continuitySettled, true, `${label}: disconnected execution did not finish within 8000ms`);
+    const continuityStream = telemetry.slowStreams.find((s) => s.kind === 'continuity');
+    assert.ok(continuityStream, `${label}: missing continuity stream record in ${JSON.stringify(telemetry.slowStreams)}`);
+    assert.equal(continuityStream.closed, false, `${label}: client disconnect erroneously closed server inference`);
+    assert.equal(continuityStream.finished, true, `${label}: disconnected execution did not finish normally`);
+    assert.equal(
+      continuityStream.ticks,
+      CONTINUITY_TICKS,
+      `${label}: expected ${CONTINUITY_TICKS} ticks after disconnect, got ${JSON.stringify(telemetry.slowStreams)}`,
     );
-    const disconnectReuseStatus = await page.evaluate(
-      async ({ baseUrl, sA, turnId }) => {
-        for (let i = 0; i < 12; i++) {
-          const r2 = await fetch(`${baseUrl}/api/group/turns`, {
-            method: 'POST',
+
+    const resumeSnap = await page.evaluate(
+      async ({ baseUrl, turnId }) => {
+        let last = { status: 0, snap: null };
+        for (let i = 0; i < 40; i++) {
+          const r = await fetch(`${baseUrl}/api/group/turns/${turnId}/resume?last_event_id=0`, {
             credentials: 'same-origin',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              participants: [{ participant_id: 'p0', session_id: sA, display_name: 'MockA', model: 'mock-a' }],
-              message: 'AFTER_DISCONNECT',
-              turn_id: turnId,
-            }),
           });
-          if (r2.status === 200) {
-            await r2.text();
-            return 200;
+          if (r.status === 200) {
+            const snap = await r.json();
+            last = { status: r.status, snap };
+            if (snap.finished) return last;
+          } else {
+            last = { status: r.status, snap: await r.text() };
           }
           await new Promise((res) => setTimeout(res, 150));
         }
-        return 0;
+        return last;
       },
-      { baseUrl, sA, turnId: discTurnId },
+      { baseUrl, turnId: continuityTurnId },
     );
-    assert.equal(disconnectReuseStatus, 200);
-    results.client_disconnect = `PASS (closed=${telemetry.slowStreamClosed}, finished=${telemetry.slowStreamFinished}, ticks=${telemetry.slowTicksEmitted}/${SLOW_MAX_TICKS})`;
+    assert.equal(resumeSnap.status, 200, `${label}: /resume failed after disconnect: ${JSON.stringify(resumeSnap)}`);
+    assert.equal(resumeSnap.snap.finished, true, `${label}: /resume stayed unfinished: ${JSON.stringify(resumeSnap.snap)}`);
+    assert.equal(resumeSnap.snap.status, 'completed');
+    const recoveredCompleted = resumeSnap.snap.events.find((e) => e.data?.event === 'participant_completed');
+    const recoveredRoundDone = resumeSnap.snap.events.find((e) => e.data?.event === 'round_completed');
+    assert.ok(recoveredCompleted, `${label}: /resume missing participant_completed`);
+    assert.ok(recoveredRoundDone, `${label}: /resume missing round_completed`);
+    assert.ok(
+      String(recoveredCompleted.data.content || '').includes(`tick-${CONTINUITY_TICKS}`),
+      `${label}: /resume participant_completed missing final tick-${CONTINUITY_TICKS}`,
+    );
+
+    const streamReplay = await page.evaluate(
+      async ({ baseUrl, turnId }) => {
+        const r = await fetch(`${baseUrl}/api/group/turns/${turnId}/stream?last_event_id=0`, {
+          credentials: 'same-origin',
+        });
+        return { status: r.status, text: await r.text() };
+      },
+      { baseUrl, turnId: continuityTurnId },
+    );
+    assert.equal(streamReplay.status, 200, `${label}: /stream replay failed`);
+    const replayedEvents = parseSSE(streamReplay.text);
+    assert.ok(replayedEvents.find((e) => e.event === 'round_completed'), `${label}: /stream replay missing round_completed`);
+    results.client_disconnect_continuity_and_reconnect = `PASS (closed=false, finished=true, ticks=${continuityStream.ticks}/${CONTINUITY_TICKS}, resume=completed, stream_replay=ok)`;
+
+    // 3. Pending approval recovery across disconnect.
+    const aprRecoverTurnId = 'grp-rt-apr-recover';
+    const aprRecoverProbe = 'probe-recover-unused.txt';
+    await page.evaluate(
+      ({ baseUrl, sA, turnId, probe }) => {
+        const ac = new AbortController();
+        fetch(`${baseUrl}/api/group/turns`, {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            participants: [{ participant_id: 'p0', session_id: sA, display_name: 'MockA', model: 'mock-a' }],
+            message: `Use bash to run APPROVAL_BASH_TEST:recover1:${probe}`,
+            allow_bash: true,
+            turn_id: turnId,
+          }),
+          signal: ac.signal,
+        })
+          .then(async (r) => {
+            const reader = r.body.getReader();
+            await reader.read();
+            ac.abort();
+          })
+          .catch(() => {});
+      },
+      { baseUrl, sA, turnId: aprRecoverTurnId, probe: aprRecoverProbe },
+    );
+    const aprSnap = await page.evaluate(
+      async ({ baseUrl, turnId }) => {
+        for (let i = 0; i < 40; i++) {
+          const r = await fetch(`${baseUrl}/api/group/turns/${turnId}/resume?last_event_id=0`, {
+            credentials: 'same-origin',
+          });
+          if (r.status === 200) {
+            const snap = await r.json();
+            if (snap.finished) return snap;
+          }
+          await new Promise((res) => setTimeout(res, 150));
+        }
+        return null;
+      },
+      { baseUrl, turnId: aprRecoverTurnId },
+    );
+    assert.ok(aprSnap && aprSnap.finished, `${label}: approval recovery turn did not finish after disconnect`);
+    assert.ok(
+      Array.isArray(aprSnap.pending_approvals) && aprSnap.pending_approvals.length === 1,
+      `${label}: expected 1 recovered pending approval, got ${JSON.stringify(aprSnap.pending_approvals)}`,
+    );
+    const recoveredApprovalId = aprSnap.pending_approvals[0].approval_id;
+    const denyRecoveredRes = await page.evaluate(
+      async ({ baseUrl, sA, aid }) => {
+        const fd = new FormData();
+        fd.append('message', '');
+        fd.append('session', sA);
+        fd.append('tool_approval_id', aid);
+        fd.append('tool_approval_decision', 'deny');
+        const r = await fetch(`${baseUrl}/api/chat_stream`, {
+          method: 'POST',
+          credentials: 'same-origin',
+          body: fd,
+        });
+        return { status: r.status, text: await r.text() };
+      },
+      { baseUrl, sA, aid: recoveredApprovalId },
+    );
+    assert.equal(denyRecoveredRes.status, 200, `${label}: denying recovered approval failed: ${denyRecoveredRes.status}`);
+    const aprSnapAfter = await page.evaluate(
+      async ({ baseUrl, turnId }) => {
+        const r = await fetch(`${baseUrl}/api/group/turns/${turnId}/resume?last_event_id=0`, {
+          credentials: 'same-origin',
+        });
+        return r.json();
+      },
+      { baseUrl, turnId: aprRecoverTurnId },
+    );
+    assert.equal(
+      aprSnapAfter.pending_approvals.length,
+      0,
+      `${label}: resolved approval still listed as pending`,
+    );
+    results.pending_approval_recovery_across_disconnect = 'PASS (recovered=1, denied=200, after=0)';
 
     if (authEnabled) {
       const crossCancel = await page.request.post(`${baseUrl}/api/group/turns/does-not-exist/cancel`);
@@ -796,6 +921,8 @@ async function runPass({ authEnabled, llmUrl, telemetry, browser }) {
       assert.equal(telemetry.slowStreamStarted, true, `${label}: cross-cancel slow stream never started`);
       assert.ok(telemetry.slowTicksEmitted >= 1, `${label}: cross-cancel slow stream emitted no ticks before cancel`);
 
+      const bobResume = await bobPage.request.get(`${baseUrl}/api/group/turns/${continuityTurnId}/resume?last_event_id=0`);
+      assert.equal(bobResume.status(), 404, `${label}: bob resuming alice's turn must return 404`);
       const bobCancel = await bobPage.request.post(`${baseUrl}/api/group/turns/${crossTurnId}/cancel`);
       assert.equal(bobCancel.status(), 404, `${label}: bob cancelling alice's turn must return 404`);
       assert.equal(telemetry.slowStreamClosed, false, `${label}: bob cancel closed alice's stream`);
@@ -1014,6 +1141,7 @@ async function runPass({ authEnabled, llmUrl, telemetry, browser }) {
             slowStreamClosed: telemetry.slowStreamClosed,
             slowStreamFinished: telemetry.slowStreamFinished,
             slowTicksEmitted: telemetry.slowTicksEmitted,
+            slowStreams: telemetry.slowStreams,
           },
           null,
           2,
