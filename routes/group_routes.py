@@ -32,7 +32,8 @@ logger = logging.getLogger(__name__)
 _HTTP_TIMEOUT_SECONDS = 120.0
 _MAX_PARTICIPANTS = 32
 _SAFE_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
-_FORWARDED_TOOL_EVENTS = frozenset(("tool_start", "tool_output", "approval_required", "generated_image"))
+_FORWARDED_TOOL_EVENTS = frozenset((
+    "tool_start", "tool_output", "approval_required", "generated_image", "tools_undecided"))
 
 
 def _validate_safe_id(value: str, field_name: str) -> str:
@@ -115,22 +116,29 @@ def _tool_event_from_sse(
         and ask_user.get("kind") == "tool_approval"
         and ask_user.get("approval_id")
     ):
-        return {
+        approval = {
             "event": "approval_required",
             "turn_id": turn_id,
             "participant_id": participant.participant_id,
             "session_id": participant.session_id,
             "approval_id": ask_user["approval_id"],
             "tool": payload.get("tool") or ask_user.get("tool") or ask_user.get("tool_name") or "tool",
-            "reason": ask_user.get("reason") or ask_user.get("question") or ask_user.get("message") or "",
+            "reason": (ask_user.get("reason") or ask_user.get("description") or ask_user.get("question")
+                       or ask_user.get("message") or ""),
         }
+        # The person approves this exact call, so the card has to show all of it.
+        action = ask_user.get("action")
+        if isinstance(action, dict) and action.get("content"):
+            approval["content"] = action["content"]
+        return approval
     event: dict[str, Any] = {
         "event": ev_type,
         "turn_id": turn_id,
         "participant_id": participant.participant_id,
         "session_id": participant.session_id,
     }
-    for key in ("tool", "command", "output", "url", "approval_id", "message", "reason"):
+    for key in ("tool", "command", "output", "url", "approval_id", "message", "reason",
+                "server_id", "server", "tools"):
         if key in payload and payload[key] is not None:
             event[key] = payload[key]
     return event

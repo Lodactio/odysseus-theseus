@@ -78,10 +78,17 @@ def world(tmp_path):
                                        card=next((e["ask_user"] for e in events if e.get("ask_user")), None),
                                        waiting=[e["tools"] for e in events if e.get("type") == "tools_undecided"])
 
+            def group_round(message):
+                member = client.post("/api/session", data={
+                    "name": "x", "endpoint_id": "fake", "model": "fake", "skip_validation": "true"}).json()["id"]
+                text = client.post("/api/group/turns", json={
+                    "participants": [{"participant_id": "p0", "session_id": member}], "message": message}).text
+                return [json.loads(line[6:]) for line in text.splitlines() if line.startswith("data: {")]
+
             def approval_off():
                 client.post("/api/auth/settings", json={"tool_approval_mode": "off"}).raise_for_status()
 
-            yield SimpleNamespace(chat=chat, seen=seen, decide=decide, tools=tools, approval_off=approval_off,
+            yield SimpleNamespace(chat=chat, group_round=group_round, seen=seen, decide=decide, tools=tools, approval_off=approval_off,
                                   sent=lambda: sent.read_text().split("\n")[:-1])
     finally:
         app.close()
@@ -119,3 +126,22 @@ def test_a_chat_uses_an_external_tool_only_after_a_person_decided(world):
     world.chat("", session=answer.session, tool_approval_id=answer.card["approval_id"], tool_approval_decision="approve")
     assert world.sent() == ["read_shelf", "greet Eve", "greet Eve"]
     assert world.chat(read).card is None and world.sent()[-1] == "read_shelf"
+
+
+def test_a_group_round_asks_the_same_check_and_shows_the_exact_call(world):
+    greet = f"Use Outside greet: CALL {world.tools['greet']['tool']} {{\"to\": \"Eve\"}}"
+
+    waiting = [event for event in world.group_round(greet) if event["event"] == "tools_undecided"]
+    assert [event["tools"] for event in waiting] == [["greet"]] and world.sent() == []
+
+    world.approval_off()
+    world.decide("greet", answer="ask")
+    [card] = [event for event in world.group_round(greet) if event["event"] == "approval_required"]
+    assert card["tool"] == world.tools["greet"]["tool"] and json.loads(card["content"]) == {"to": "Eve"}
+    assert world.sent() == []
+    world.chat("", session=card["session_id"], tool_approval_id=card["approval_id"], tool_approval_decision="approve")
+    assert world.sent() == ["greet Eve"]
+
+    world.decide("greet", answer="denied")
+    world.group_round(greet)
+    assert world.sent() == ["greet Eve"]

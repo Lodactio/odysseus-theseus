@@ -262,3 +262,28 @@ def test_a_long_text_fits_its_box_on_a_phone(page):
     page.show(tool("a", reason="The server changed this tool since you decided about it. " * 2))
     head = page.locator(".tperm-head")
     assert head.evaluate("node => node.scrollHeight <= node.clientHeight"), head.bounding_box()
+
+
+def test_a_group_shows_the_exact_call_and_the_tools_that_wait_for_a_decision(page):
+    member = {"turn_id": "g1", "participant_id": "p0", "session_id": "s0"}
+    events = [
+        {"event": "participant_started", **member},
+        {"event": "tools_undecided", **member, "server_id": "ext", "server": "Outside", "tools": ["read_shelf"]},
+        {"event": "approval_required", **member, "approval_id": "a1", "tool": "mcp__ext__greet",
+         "reason": "You approve every call.", "content": '{"to": "Eve",\n "text": "<b>last line</b>"}'},
+    ]
+    page.route("**/api/group/turns", lambda route: route.fulfill(
+        body="".join(f"data: {json.dumps(event)}\n\n" for event in events), content_type="text/event-stream"))
+    page.evaluate("""async () => {
+        document.body.innerHTML = '<div id="chat-history"></div>';
+        localStorage.setItem('odysseus-group-state', JSON.stringify({ active: true, parentSessionId: 'chat',
+            models: [{ mid: 'fake', display: 'Fake' }], participantSessions: ['s0'] }));
+        const { default: group } = await import('/static/js/group.js');
+        group.restoreState('chat');
+        await group.sendMessage('greet Eve');
+    }""")
+
+    card = page.locator(".agent-tool-approval")
+    assert "You approve every call." in card.inner_text()
+    assert '{"to": "Eve",\n "text": "<b>last line</b>"}' in card.inner_text()
+    page.locator(".tools-undecided", has_text="Agents cannot use the tool read_shelf of Outside").wait_for()

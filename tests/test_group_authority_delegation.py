@@ -701,6 +701,22 @@ def test_tool_output_with_ask_user_approval_emits_approval_required():
     }
 
 
+def test_a_groups_approval_card_shows_the_exact_call_and_why_it_waits():
+    from src.tool_approvals import ToolApprovalStore
+    from src.tool_capabilities import capabilities_for_action
+
+    command = "rm -r notes\necho the last line"
+    pending = ToolApprovalStore().create(
+        owner="alice", session_id="s3", origin_run_id="r1", tool_name="bash", content=command, workspace=None,
+        external_untrusted_context_seen=False, capabilities=capabilities_for_action("bash", command))
+    card = pending.public_payload(reason="You approve every call.")
+    ev = _tool_event_from_sse(
+        {"type": "tool_output", "tool": "bash", "ask_user": card}, turn_id="grp-real",
+        participant=GroupParticipant(participant_id="p3", session_id="s3", display_name="M3", model="m3"))
+    assert ev["content"] == command
+    assert ev["reason"] == "You approve every call."
+
+
 def test_exact_approval_resume_clears_inherited_flag_preserving_restrictions():
     from dataclasses import replace as _replace
     from src.tool_policy import ToolPolicy
