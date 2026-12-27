@@ -176,6 +176,9 @@ def setup_group_routes(
                     if resp.status_code >= 400:
                         raise RuntimeError(f"chat_stream returned HTTP {resp.status_code}")
                     line_iter = resp.aiter_lines().__aiter__()
+                    line_task: Optional[asyncio.Task[str]] = None
+                    cur_task = asyncio.current_task()
+                    base_cancelling = cur_task.cancelling() if cur_task is not None else 0
                     cancel_task = (
                         asyncio.create_task(cancel_event.wait())
                         if cancel_event is not None
@@ -192,21 +195,18 @@ def setup_group_routes(
                                     break
                             else:
                                 line_task = asyncio.create_task(line_iter.__anext__())
-                                done, pending = await asyncio.wait(
+                                done, _pending = await asyncio.wait(
                                     (line_task, cancel_task),
                                     return_when=asyncio.FIRST_COMPLETED,
                                 )
                                 if cancel_task in done:
-                                    line_task.cancel()
-                                    try:
-                                        await line_task
-                                    except (asyncio.CancelledError, StopAsyncIteration):
-                                        pass
                                     break
                                 try:
                                     line = line_task.result()
                                 except StopAsyncIteration:
                                     break
+                                finally:
+                                    line_task = None
                             if not line or not line.startswith("data: "):
                                 continue
                             if line == "data: [DONE]":
@@ -225,12 +225,32 @@ def setup_group_routes(
                                 continue
                             accumulated = _extract_sse_text(data, accumulated)
                     finally:
-                        if cancel_task is not None and not cancel_task.done():
-                            cancel_task.cancel()
-                            try:
-                                await cancel_task
-                            except asyncio.CancelledError:
-                                pass
+                        try:
+                            if line_task is not None:
+                                if not line_task.done():
+                                    line_task.cancel()
+                                try:
+                                    await line_task
+                                except asyncio.CancelledError:
+                                    if (
+                                        cur_task is not None
+                                        and cur_task.cancelling() > base_cancelling
+                                    ):
+                                        raise
+                                except (StopAsyncIteration, Exception):
+                                    pass
+                        finally:
+                            if cancel_task is not None:
+                                if not cancel_task.done():
+                                    cancel_task.cancel()
+                                try:
+                                    await cancel_task
+                                except asyncio.CancelledError:
+                                    if (
+                                        cur_task is not None
+                                        and cur_task.cancelling() > base_cancelling
+                                    ):
+                                        raise
             return accumulated
 
         return _generate
