@@ -597,6 +597,7 @@ export async function showModelPicker() {
 // ── Start / Stop ─────────────────────────────────────
 
 export async function startGroup(models, parentSessionId) {
+  _abortLocalSubscribers();
   _models = models;
   _active = true;
   _roundRobinIdx = 0;
@@ -776,7 +777,10 @@ export async function cancelTurn(turnId = _activeTurnId) {
   const tid = turnId || _activeTurnId;
   _abortLocalSubscribers();
   _activeTurnId = null;
-  _saveState();
+  _lastEventId = 0;
+  if (_active) {
+    _saveState();
+  }
   if (!tid) return false;
   try {
     const resp = await fetch(`${API_BASE}/api/group/turns/${encodeURIComponent(tid)}/cancel`, {
@@ -814,7 +818,9 @@ export async function sendMessage(msg) {
 
 function _ensureParticipantBubble(participantId, bubbles, box, turnId = _activeTurnId) {
   let wrap = bubbles.get(participantId);
-  if (wrap && wrap.isConnected) return wrap;
+  if (wrap && wrap.isConnected && (!turnId || wrap.dataset.groupTurnId === String(turnId))) {
+    return wrap;
+  }
   if (box && turnId && participantId) {
     const existing = Array.from(box.querySelectorAll('.msg-group')).find(
       (el) => el.dataset.groupTurnId === String(turnId)
@@ -844,8 +850,16 @@ function _hasApprovalCard(box, approvalId) {
   );
 }
 
-function _hasUnresolvedApprovals(box) {
-  return Boolean(box && box.querySelector('.agent-tool-approval button:not(:disabled)'));
+function _hasUnresolvedApprovals(box, turnId = null) {
+  if (!box) return false;
+  if (!turnId) {
+    return Boolean(box.querySelector('.agent-tool-approval button:not(:disabled)'));
+  }
+  const target = String(turnId);
+  return Array.from(box.querySelectorAll('.msg-group')).some(
+    (el) => el.dataset.groupTurnId === target
+      && Boolean(el.querySelector('.agent-tool-approval button:not(:disabled)')),
+  );
 }
 
 function _applyGroupEvent(ev, bubbles, box, { allowParentPersist = true, turnId = null } = {}) {
@@ -1179,14 +1193,14 @@ async function _sendServerTurn(msg, box) {
       turnId: _activeTurnId,
     });
     if (sawTerminal && !isStale()) {
-      if (!_hasUnresolvedApprovals(box)) {
+      if (!_hasUnresolvedApprovals(box, _activeTurnId)) {
         _activeTurnId = null;
         _lastEventId = 0;
       }
       _saveState();
     }
   } catch (e) {
-    if (e?.name !== 'AbortError') {
+    if (e?.name !== 'AbortError' && !isStale()) {
       console.warn('[group] server turn failed:', e);
       uiModule?.showError?.(`Group turn failed: ${e?.message || e}`);
     }
@@ -1290,7 +1304,7 @@ export async function reconnectTurn() {
       turnId,
     });
     if (sawTerminal && !isStale()) {
-      if (!_hasUnresolvedApprovals(box)) {
+      if (!_hasUnresolvedApprovals(box, turnId)) {
         _activeTurnId = null;
         _lastEventId = 0;
       }
@@ -1379,10 +1393,6 @@ function _saveState() {
 
 export function restoreState(sessionId) {
   try {
-    if (_active && _parentSessionId && _parentSessionId !== sessionId) {
-      _saveState();
-    }
-    _abortLocalSubscribers();
     const map = _loadSessionStatesMap();
     let s = sessionId ? map[sessionId] : null;
     if (!s) {
@@ -1392,6 +1402,10 @@ export function restoreState(sessionId) {
       }
     }
     if (s && s.active && s.parentSessionId === sessionId) {
+      if (_active && _parentSessionId && _parentSessionId !== sessionId) {
+        _saveState();
+      }
+      _abortLocalSubscribers();
       _active = true;
       _mode = s.mode || 'parallel';
       _models = s.models || [];
