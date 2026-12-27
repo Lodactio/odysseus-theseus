@@ -94,48 +94,80 @@ fi
 code=0
 scripts/test-isolated bash -c 'exit 7' || code=$?
 [[ $code == 7 ]] || fail "the exit status is not passed on, but $code"
-code=0
-timeout 3 scripts/test-isolated bash -c 'exec -a isolation-check-sleep sleep 60' || code=$?
-[[ $code == 124 ]] || fail "a time limit ends with $code"
-gone() {
-    sleep 0.5
-    if pgrep -f '^isolation-check-sleep' >/dev/null; then fail "the command outlives $1"; fi
+# Start a command in the background and wait until it says that it runs. A sleeper
+# says so by its name, which is only this check's. A shell ignores an interrupt for what it starts this way.
+sleeper=isolation-check-sleep-$$
+start() {
+    : >"$work/output"
+    env --default-signal=INT scripts/test-isolated "$@" </dev/null >"$work/output" &
+    runner=$!
+    for _ in {1..150}; do
+        if [[ -s $work/output ]] || pgrep -f "^$sleeper" >/dev/null; then return; fi
+        sleep 0.1
+    done
+    fail "the command does not start: $*"
 }
+gone() {
+    for _ in {1..50}; do
+        if ! pgrep -f "^$sleeper" >/dev/null; then return; fi
+        sleep 0.1
+    done
+    fail "the command outlives $1"
+}
+code=0
+timeout 5 scripts/test-isolated bash -c "echo started; exec -a $sleeper sleep 60" >"$work/output" || code=$?
+[[ $code == 124 ]] || fail "a time limit ends with $code"
+[[ -s $work/output ]] || fail "the command did not start within the time limit"
 gone "a time limit"
 if ((UID == 0)); then
-    timeout -s KILL 2 scripts/test-isolated bash -c 'exec -a isolation-check-sleep sleep 60' || true
+    start bash -c "exec -a $sleeper sleep 60"
+    kill -KILL "$runner"
     gone "a runner that was killed"
     # A command that ends slowly: the runner waits for it, however often it is told to stop.
-    scripts/test-isolated bash -c 'trap "sleep 2; exit 5" TERM; while :; do sleep 0.1; done' </dev/null &
-    runner=$!
-    sleep 1
-    for _ in 1 2 3; do kill -TERM "$runner"; sleep 0.2; done
+    for signal in TERM INT HUP; do
+        start bash -c 'trap "sleep 1; exit 5" TERM; echo started; for _ in {1..100}; do sleep 0.1; done'
+        for _ in 1 2 3; do kill "-$signal" "$runner" || true; sleep 0.2; done
+        code=0
+        wait "$runner" || code=$?
+        [[ $code == 5 ]] || fail "a command that ends slowly after $signal gives $code"
+    done
+    # Some commands leave the process group, or the session, that they start in.
+    for leave in "" "timeout 60" "setsid -w"; do
+        for signal in TERM INT HUP; do
+            # shellcheck disable=SC2086  # two words, or none
+            start $leave bash -c "exec -a $sleeper sleep 60"
+            kill "-$signal" "$runner"
+            gone "$signal, with '$leave'"
+            if wait "$runner"; then fail "a command stopped by $signal succeeds, with '$leave'"; fi
+        done
+    done
+    # The end of the first process also ends such a command. This one shows that
+    # the signal itself gets there: it reports how a child in another session ended.
+    start python3 -c '
+import signal, subprocess, sys
+signal.signal(signal.SIGTERM, lambda *_: None)
+child = """trap "exit 5" TERM; echo started; for _ in {1..100}; do sleep 0.1; done"""
+sys.exit(subprocess.Popen(["bash", "-c", child], start_new_session=True).wait())
+'
+    kill -TERM "$runner"
     code=0
     wait "$runner" || code=$?
-    [[ $code == 5 ]] || fail "a command that ends slowly gives $code"
-    # Some commands leave the process group, or the session, that they start in.
-    for leave in "timeout 60" "setsid -w"; do
-        # shellcheck disable=SC2086  # two words
-        scripts/test-isolated $leave bash -c 'exec -a isolation-check-sleep sleep 60' </dev/null &
-        runner=$!
-        sleep 1
-        kill -TERM "$runner"
-        gone "a stop signal, with $leave"
-        wait "$runner" && fail "a stopped command with $leave succeeds"
-    done
+    [[ $code == 5 ]] || fail "a stop signal does not reach another session, which gives $code"
     # The signal arrives once, or a command could take it for a second request.
-    scripts/test-isolated python3 -c '
+    start python3 -c '
 import signal, sys, time
 count = 0
 def stop(*_):
     global count
     count += 1
 signal.signal(signal.SIGTERM, stop)
-time.sleep(2)
+print("started", flush=True)
+deadline = time.monotonic() + 20
+while not count and time.monotonic() < deadline:
+    time.sleep(0.05)
+time.sleep(1)
 sys.exit(count != 1)
-' </dev/null &
-    runner=$!
-    sleep 1
+'
     kill -TERM "$runner"
     wait "$runner" || fail "a stop signal does not arrive exactly once"
 fi

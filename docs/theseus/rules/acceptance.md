@@ -54,6 +54,15 @@ or judge a test. In addition:
   a deadlock in its cancellation. Observe such a deadlock from outside, with a
   separate process and a time limit on that process
   ([finding](https://github.com/Lodactio/odysseus-theseus/issues/251#issuecomment-8109814243)).
+- **Give the result one possible cause.** After the action, do nothing else that
+  could have the same effect, such as a second way to stop, or a new request
+  that replaces the old one. Check the result first
+  ([finding](https://github.com/Lodactio/odysseus-theseus/issues/267#issuecomment-8111369366),
+  [a check that passed over a defect](https://github.com/Lodactio/odysseus-theseus/issues/274)).
+- **Wait for a state, not for a time.** Wait, with a limit, until what you test
+  has started or ended. After a fixed delay, or after another event that usually
+  comes later, the test passes or fails by luck
+  ([finding](https://github.com/Lodactio/odysseus-theseus/issues/267#issuecomment-8111639626)).
 - **Take shapes from the real producer.** A hand-written event or reply only
   proves that the consumer accepts what the author imagined. Take it from the
   code that emits it, or run both ends together, and follow security flags

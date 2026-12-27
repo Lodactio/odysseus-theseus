@@ -61,7 +61,7 @@ jobs:
           seed=$((SEED % 4294967296))
           code=0
           scripts/test-isolated scripts/with-test-postgres python tests/run_order_report.py --seed "$seed" \
-            -- -q -p no:cacheprovider --shard "$SHARD" > "$RUNNER_TEMP/order.log" 2>&1 || code=$?
+            -- -q -rfEs --no-fold-skipped -p no:cacheprovider --shard "$SHARD" > "$RUNNER_TEMP/order.log" 2>&1 || code=$?
           cat "$RUNNER_TEMP/order.log"
           # 0 and 1 are results, but the setup also ends with 1 when it fails. Only
           # pytest's closing line shows that the tests ran.
@@ -72,7 +72,7 @@ jobs:
           {
             echo "### Shuffled tests, shard $SHARD, seed $seed"
             echo '```'
-            grep -E '^(FAILED|ERROR) |[0-9]+ (passed|failed)' "$RUNNER_TEMP/order.log" || true
+            grep -E '^(FAILED|ERROR|SKIPPED) |[0-9]+ (passed|failed)' "$RUNNER_TEMP/order.log" || true
             echo '```'
             echo "Repeat: \`python tests/run_order_report.py --seed $seed -- -q --shard $SHARD\`"
           } >> "$GITHUB_STEP_SUMMARY"
