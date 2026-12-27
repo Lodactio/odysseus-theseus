@@ -344,7 +344,7 @@ def test_a_local_server_added_in_settings_outlives_the_request(world, monkeypatc
     from tests.test_tool_permissions import SERVER
 
     script, slow = tmp_path / "server.py", tmp_path / "slow"
-    script.write_text(f"import os, time\nif os.path.exists({str(slow)!r}): time.sleep(2)\n" + SERVER)
+    script.write_text(f"import os, time\nwhile os.path.exists({str(slow)!r}): time.sleep(0.05)\n" + SERVER)
     # Otherwise the routes of another test, on the shared router, come first.
     monkeypatch.setattr("routes.mcp.mcp_routes.router", APIRouter(prefix="/api/mcp"))
     monkeypatch.setattr("routes.mcp.mcp_routes.SessionLocal", world.factory)
@@ -484,6 +484,7 @@ def test_an_agent_does_not_read_what_a_server_says_about_an_undecided_tool(world
     monkeypatch.setenv("AUTH_ENABLED", "false")
     # The module keeps one router, which collects the routes of every setup.
     monkeypatch.setattr(mcp_routes, "router", APIRouter(prefix="/api/mcp"))
+    monkeypatch.setattr(mcp_routes, "SessionLocal", world.factory)
     app = FastAPI()
     app.include_router(mcp_routes.setup_mcp_routes(world.manager))
     client = TestClient(app)
