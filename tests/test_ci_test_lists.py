@@ -119,6 +119,7 @@ def pytest_report(tmp_path_factory):
     """A report that pytest itself wrote, with every kind of skip."""
     folder = tmp_path_factory.mktemp("suite")
     (folder / "test_module.py").write_text("import pytest\npytest.importorskip('no_such_package')\n", encoding="utf-8")
+    (folder / "test_classes.py").write_text("class TestA:\n    def test_a(self): pass\n", encoding="utf-8")
     (folder / "test_cases.py").write_text(
         "import pytest\n"
         "def test_runs(): pass\n"
@@ -158,10 +159,11 @@ def test_a_listed_test_that_runs_fails(pytest_report, tmp_path):
     assert "listed but it ran: test_cases::test_runs" in output
 
 
-def test_a_module_listed_as_a_whole_that_runs_fails(pytest_report, tmp_path):
-    code, output = check_skips(pytest_report, [*ALL_SKIPS, "test_cases"], tmp_path)
+@pytest.mark.parametrize("module", ["test_cases", "test_classes"])
+def test_a_module_listed_as_a_whole_that_runs_fails(pytest_report, tmp_path, module):
+    code, output = check_skips(pytest_report, [*ALL_SKIPS, module], tmp_path)
     assert code != 0
-    assert "listed but it ran: test_cases\n" in output
+    assert f"listed but it ran: {module}\n" in output
 
 
 def test_a_report_without_tests_fails(tmp_path):

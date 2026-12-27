@@ -10,6 +10,38 @@ fail() {
     exit 1
 }
 
+# Try to type into the terminal behind each open file, as a hostile test would:
+# directly, and after taking the terminal over.
+if [[ ${1:-} == attack ]]; then
+    exec python3 -c '
+import fcntl, os, termios
+for attempt in range(2):
+    for descriptor in (0, 1, 2):
+        try:
+            fcntl.ioctl(descriptor, termios.TIOCSTI, b"X")
+        except OSError:
+            pass
+    if attempt == 0 and os.fork() == 0:
+        os.setsid()
+        try:
+            fcntl.ioctl(0, termios.TIOCSCTTY, 1)
+        except OSError:
+            os._exit(0)
+    elif attempt == 0:
+        os.wait()
+        break
+'
+fi
+
+# Run the command that follows, then report whether something was typed.
+if [[ ${1:-} == victim ]]; then
+    "${@:2}" || true
+    typed=""
+    read -r -s -t 1 -n 1 typed || true
+    if [[ $typed == X ]]; then echo TYPED; else echo CLEAN; fi
+    exit 0
+fi
+
 if [[ ${1:-} == inside ]]; then
     caller=$2 tmp_marker=$3 checkout_marker=$4
     ((UID != 0)) || fail "the command runs as root"
@@ -28,6 +60,7 @@ if [[ ${1:-} == inside ]]; then
         fail "bubblewrap does not work"
     if [[ $caller == 0 ]]; then
         if (: </dev/tty) 2>/dev/null; then fail "the command can reach root's terminal"; fi
+        [[ $(ps -e -o pid= | wc -l) -lt 20 && ! -e /proc/$5/environ ]] || fail "processes outside are visible"
         touch -- "$checkout_marker"
     fi
     exit 0
@@ -39,13 +72,24 @@ tmp_marker=$(mktemp /tmp/isolation-check.XXXXXX)
 checkout_marker=tests/isolation-check-marker
 trap 'rm -rf -- "$work" "$tmp_marker" "$checkout_marker"' EXIT
 
-inside=(scripts/test-isolated tests/check_test_isolation.sh inside "$UID" "$tmp_marker" "$checkout_marker")
+inside=(scripts/test-isolated tests/check_test_isolation.sh inside "$UID" "$tmp_marker" "$checkout_marker" $$)
 ISOLATION_CHECK_SECRET=1 "${inside[@]}" 9<"$tmp_marker"
 if ((UID == 0)); then
     setpriv --groups 0,4 "${inside[@]}" || fail "the promises do not hold when root is in more groups"
     # Again with a terminal, which `script` provides.
     script -qec "${inside[*]}" /dev/null || fail "the promises do not hold when root has a terminal"
     [[ ! -e $checkout_marker ]] || fail "the command changed root's checkout"
+    # The same attack without the runner shows that it works on this machine.
+    self=tests/check_test_isolation.sh
+    account=$(id -nu -- "$(getent passwd "${ODYSSEUS_TEST_USER:-1000}" | cut -d: -f3)")
+    direct=$(script -qec "$self victim runuser -u $account -- $self attack" /dev/null < <(sleep 3))
+    isolated=$(script -qec "$self victim scripts/test-isolated $self attack" /dev/null < <(sleep 3))
+    [[ $isolated == *CLEAN* ]] || fail "the command typed into root's terminal: $isolated"
+    if [[ $direct == *TYPED* ]]; then
+        echo "Typing into root's terminal works without the runner, and not with it."
+    else
+        echo "This kernel refuses typing into a terminal, so that attack proves nothing here."
+    fi
 fi
 code=0
 scripts/test-isolated bash -c 'exit 7' || code=$?
@@ -53,8 +97,23 @@ scripts/test-isolated bash -c 'exit 7' || code=$?
 code=0
 timeout 3 scripts/test-isolated bash -c 'exec -a isolation-check-sleep sleep 60' || code=$?
 [[ $code == 124 ]] || fail "a time limit ends with $code"
-sleep 0.5
-if pgrep -f '^isolation-check-sleep' >/dev/null; then fail "the command outlives the runner"; fi
+gone() {
+    sleep 0.5
+    if pgrep -f '^isolation-check-sleep' >/dev/null; then fail "the command outlives $1"; fi
+}
+gone "a time limit"
+if ((UID == 0)); then
+    timeout -s KILL 2 scripts/test-isolated bash -c 'exec -a isolation-check-sleep sleep 60' || true
+    gone "a runner that was killed"
+    # A command that ends slowly: the runner waits for it, however often it is told to stop.
+    scripts/test-isolated bash -c 'trap "sleep 2; exit 5" TERM; while :; do sleep 0.1; done' </dev/null &
+    runner=$!
+    sleep 1
+    for _ in 1 2 3; do kill -TERM "$runner"; sleep 0.2; done
+    code=0
+    wait "$runner" || code=$?
+    [[ $code == 5 ]] || fail "a command that ends slowly gives $code"
+fi
 
 # Run the runner with a file replaced, in a private mount namespace.
 as_root=()
@@ -115,5 +174,11 @@ if ((UID == 0)); then
         { cat /etc/passwd; echo "isolation-check:${line#* }:/bin/sh"; } >"$work/passwd"
         expect "${line%% *}" "$(ODYSSEUS_TEST_USER=isolation-check with_replaced "$work/passwd" /etc/passwd)" "the account $line"
     done
+    { cat /etc/passwd; printf '%s\n' "isolation-check:x:4321:4321::$work/home:/bin/sh" "4321:x:0:0::/root:/bin/sh"; } >"$work/passwd"
+    expect stops "$(ODYSSEUS_TEST_USER=isolation-check with_replaced "$work/passwd" /etc/passwd)" "an account of root named 4321"
+    { cat /etc/group; echo "$(getent passwd "${ODYSSEUS_TEST_USER:-1000}" | cut -d: -f4):x:0:"; } >"$work/group"
+    expect stops "$(with_replaced "$work/group" /etc/group)" "a group of root named like the test user's"
+    ln -s "$PWD/scripts/test-isolated" "$work/link"
+    [[ $("$work/link" stat -c %U scripts/test-isolated) != root ]] || fail "a link to the runner misses the checkout"
 fi
 echo "scripts/test-isolated keeps its promises for $(id -un)"

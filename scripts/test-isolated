@@ -26,15 +26,18 @@ done
 uid=$UID
 gid=$(/usr/bin/id -g)
 checkout=""
+processes=()
 if ((UID == 0)); then
     account=$(/usr/bin/getent passwd "${ODYSSEUS_TEST_USER:-1000}") ||
         refuse "root needs an ordinary account to run the tests as. Set ODYSSEUS_TEST_USER to one."
     IFS=: read -r _ _ uid gid _ home _ <<<"$account"
     ((uid != 0 && gid != 0)) || refuse "ODYSSEUS_TEST_USER must not be root or in root's group."
-    # setpriv prefers an account that is named like the number.
+    # setpriv prefers an account or a group that is named like the number.
     [[ $(/usr/bin/id -u -- "$uid") == "$uid" ]] || refuse "the user id $uid is ambiguous."
+    if /usr/bin/cut -d: -f1 /etc/group | /usr/bin/grep -qxF -- "$gid"; then refuse "the group id $gid is ambiguous."; fi
     [[ $(/usr/bin/stat -c %u -- "$home") == "$uid" ]] || refuse "the test user has no home directory of its own."
     test_environment+=("HOME=$home")
+    processes=(--pid --mount-proc --kill-child)
     checkout=$(/usr/bin/dirname -- "$(/usr/bin/dirname -- "$(/usr/bin/readlink -f -- "${BASH_SOURCE[0]}")")")
     case $checkout/ in
         /tmp/* | /run/*) refuse "the checkout is under /tmp or /run, which are empty inside." ;;
@@ -43,7 +46,7 @@ fi
 
 # The root helper only sets up disposable namespaces. Keeping the original
 # user namespace lets tests exercise the real unprivileged bubblewrap path.
-isolated=(/usr/bin/env -i /usr/bin/unshare --net --mount --propagation private /bin/bash -ec '
+isolated=(/usr/bin/env -i /usr/bin/unshare --net --mount --propagation private "${processes[@]}" /bin/bash -ec '
     # An open file or socket of the caller would reach past the namespaces.
     for descriptor in /proc/self/fd/*; do
         descriptor=${descriptor##*/}
@@ -75,8 +78,14 @@ isolated=(/usr/bin/env -i /usr/bin/unshare --net --mount --propagation private /
         echo "test-isolated: the network is not private, it has more than loopback." >&2
         exit 1
     fi
-    exec /usr/bin/setpriv --reuid "$uid" --regid "$gid" --clear-groups --no-new-privs \
-        /usr/bin/env -i --default-signal=INT,QUIT -- PYTHON_DOTENV_DISABLED=1 "$@"
+    command=(/usr/bin/setpriv --reuid "$uid" --regid "$gid" --clear-groups --no-new-privs
+        /usr/bin/env -i --default-signal=INT,QUIT -- PYTHON_DOTENV_DISABLED=1 "$@")
+    if [[ -z $checkout ]]; then exec "${command[@]}"; fi
+    # This is the first process of its namespace. It stays, to collect the
+    # processes that lose their parent. The command would not do that.
+    code=0
+    "${command[@]}" || code=$?
+    exit "$code"
 ' sh "$uid" "$gid" "$checkout" "${test_environment[@]}" "$@")
 
 if ((UID != 0)); then
@@ -85,15 +94,15 @@ fi
 
 # sudo keeps the command away from the terminal. Root has to do it here, because
 # the command could otherwise type into the shell of root: it gets a session of
-# its own. That also means passing on the signals that end the run.
-/usr/bin/setsid -- "${isolated[@]}" <&0 &
+# its own. Signals are passed on, and the process namespace ends every process of
+# the run with its first one, also when this script is killed outright.
+/usr/bin/setpriv --pdeathsig KILL /usr/bin/setsid -- "${isolated[@]}" <&0 &
 session=$!
-trap 'kill -TERM -- "-$session" 2>/dev/null' TERM INT HUP
-code=0
-wait "$session" || code=$?
-# A signal ends the first wait early. The second one returns the real status.
-if kill -0 "$session" 2>/dev/null; then
+trap 'kill -TERM -- "-$session" 2>/dev/null || true' TERM INT HUP
+# A signal ends a wait early, so wait until the session is really over.
+while :; do
     code=0
     wait "$session" || code=$?
-fi
+    kill -0 "$session" 2>/dev/null || break
+done
 exit "$code"

@@ -26,9 +26,13 @@ account with user id 1000, or as the one that `ODYSSEUS_TEST_USER` names. That
 account sees the checkout as its own, but its changes stay in memory and are
 gone afterwards, like everything in `/tmp`. Read results from the output. The
 checkout may not be under `/tmp` or `/run`. The runner has no
-fallback: when it cannot set up any part, it stops with an error. Do not run the
+fallback: when it cannot set up any part, it stops with an error. Files in the
+checkout that do not belong to root look like files of `nobody`, and folders
+mounted into it are empty. In the background, start it with `</dev/null`, or it
+reads what you type. Do not run the
 suite without it instead. Report the check as not run.
-`tests/check_test_isolation.sh` checks all of this on your machine.
+`tests/check_test_isolation.sh` checks the isolation on your machine, also with
+an attempt to type into the terminal of root.
 
 Tests can create loopback listeners and exercise bubblewrap inside the namespace.
 

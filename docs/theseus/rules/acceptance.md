@@ -70,8 +70,7 @@ and the [review playbook](../../maintainers/review-playbook.md) describe:
 
 - **[High-risk changes](../../maintainers/changes-and-review.md#high-risk-changes)**
   need adversarial tests and a rollback test, including that the previous version
-  works with data that the new one wrote. Where a test is impractical, record a
-  rehearsal. A rollback that fails is a finding, and needs a recovery plan too.
+  works with data that the new one wrote. A rollback that fails is a finding, and needs a recovery plan too.
 - **CodeQL** passes when the analysis ran, not when it found nothing. Read the
   alerts for the change apart from the job's result. If you may not read them,
   that check is not verified.

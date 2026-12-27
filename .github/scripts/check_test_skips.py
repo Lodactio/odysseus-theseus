@@ -51,8 +51,8 @@ def check(reports, allowed):
         raise SystemExit('No test ran according to ' + ', '.join(map(str, reports)))
     problems = [f'skipped but not listed: {test} ({why})' for test, why in sorted(skipped.items()) if test not in allowed]
     # A module that is listed as a whole reports its tests under their own names once it runs.
-    ran_modules = {test.split('::')[0] for test in ran}
-    problems += [f'listed but it ran: {test}' for test in sorted((ran | ran_modules) & allowed.keys())]
+    problems += [f'listed but it ran: {test}' for test in sorted(allowed)
+                 if test in ran or ('::' not in test and any(name.startswith((f'{test}::', f'{test}.')) for name in ran))]
     return problems, len(ran), len(skipped)
 
 

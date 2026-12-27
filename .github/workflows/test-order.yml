@@ -65,14 +65,14 @@ jobs:
           cat "$RUNNER_TEMP/order.log"
           # 0 and 1 are results, but the setup also ends with 1 when it fails. Only
           # pytest's closing line shows that the tests ran.
-          if [ "$code" -gt 1 ] || ! grep -qE '[0-9]+ passed.* in [0-9.]+s' "$RUNNER_TEMP/order.log"; then
+          if [ "$code" -gt 1 ] || ! grep -qE '[0-9]+ (passed|failed).* in [0-9.]+s' "$RUNNER_TEMP/order.log"; then
             echo "::error::The shuffled run did not finish (exit code $code)."
             exit 1
           fi
           {
             echo "### Shuffled tests, shard $SHARD, seed $seed"
             echo '```'
-            grep -E '^(FAILED|ERROR) |[0-9]+ passed' "$RUNNER_TEMP/order.log" || true
+            grep -E '^(FAILED|ERROR) |[0-9]+ (passed|failed)' "$RUNNER_TEMP/order.log" || true
             echo '```'
             echo "Repeat: \`python tests/run_order_report.py --seed $seed -- -q --shard $SHARD\`"
           } >> "$GITHUB_STEP_SUMMARY"
