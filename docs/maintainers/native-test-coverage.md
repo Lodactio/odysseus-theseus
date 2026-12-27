@@ -67,7 +67,7 @@ For a name that goes away, also add it to `removed` in that file, with the reaso
 
 ## Browser Testing and Performance Safeguards
 
-The Chromium browser job runs 137 test cases (136 Photo Editor scenarios and 1 native email reply contract driver) against a fresh authenticated loopback app.
+The Chromium browser job runs the Photo Editor scenarios and the native email reply contract driver against a fresh authenticated loopback app.
 - Server startup overhead is bounded by disabling background MCP server connections (`ODYSSEUS_DISABLE_MCP=1`), model warmups (`ODYSSEUS_STARTUP_WARMUPS=0`), and tool index prewarming (`ODYSSEUS_TOOL_INDEX_PREWARM=0`).
 - Tracing is disabled in CI by default (`trace: 'off'`) to prevent screencast and DOM capture overhead across all scenarios. Tracing requires explicit opt-in (`PLAYWRIGHT_ENABLE_TRACE=1`).
 - Failure screenshots (`screenshot: 'only-on-failure'`) remain active for diagnostics.
