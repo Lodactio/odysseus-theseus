@@ -248,6 +248,13 @@ def test_saving_without_a_change_gives_nothing_more(page):
     assert (sent["until"], sent["limits"]) == ("2020-05-05T12:00:00Z", limits)
 
 
+def test_a_suggestion_of_the_older_settings_is_only_shown(page):
+    page.show(tool("a", suggestion="read"))
+    card = page.card("a")
+    assert "older settings say that it only reads" in card.inner_text()
+    assert card.locator("select").input_value() == "" and card.get_by_role("button", name="Save").is_disabled()
+
+
 def test_a_long_text_fits_its_box_on_a_phone(page):
     page.set_viewport_size({"width": 360, "height": 700})
     for sheet in ("01-agent-chat.css", "cookbook-research-memory-settings.css"):

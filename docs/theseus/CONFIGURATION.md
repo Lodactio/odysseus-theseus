@@ -138,7 +138,7 @@ Connecting a server gives an agent no power to use its tools. Every tool of a se
 | --- | --- |
 | Denied | The agent does not see the tool and cannot call it, also when tool approval is off. Every tool starts here. |
 | Ask each time | You approve every call. No approval for a whole task or chat covers it, and it still asks when tool approval is off. |
-| Allowed | Calls within the permission run without asking. After the agent has read outside content, such as a web page, a memory or an earlier answer of another server, the tool still asks. In a group chat it asks each time, because the other models' messages count as outside content. |
+| Allowed | Calls within the permission run without asking. After the agent has read outside content, such as a web page, a memory or an earlier answer of another server, the tool still asks. In a group chat even the first call asks each time, because `routes/group_routes.py` sends `X-Odysseus-Internal-Token` and the message is wrapped as an internal tool request. |
 
 You decide in **Settings > Integrations**: open the server. Its tools are listed with the ones not decided yet first. Each shows what the server says about it, its inputs and its latest calls. Several tools can be set to ask or to be denied at once, but each is allowed on its own. A tool that you switched off before this version is denied, and stays so.
 
@@ -166,11 +166,28 @@ A tool with a high impact can only ask, never be allowed. That is what you call 
 
 Theseus sees the inputs and the connection, not what the server does with them. It notices a changed tool when the server announces it or connects again, not when a server changes it silently. **Give the server a key with few rights**, for example a read-only one. That limit holds whatever the tool does.
 
+### Deciding from a terminal
+
+For a machine where Settings is hard to reach, an administrator can decide with a command. It signs in to the running app and uses the same routes, record and check as Settings > Integrations.
+
+```bash
+scripts/odysseus-tool-permissions list GitHub --user alice
+scripts/odysseus-tool-permissions allow GitHub list_issues --user alice --effect read --limit 'repo="me/app"' --until 2027-01-31
+```
+
+With Docker: `docker compose exec odysseus python scripts/odysseus-tool-permissions ...`. Also available: `ask`, `deny` and `revoke`. `--help` lists the options.
+
+- **Nothing changes at first.** The command shows the server, the tool, what is decided and what would change, with a code. Run it again with `--write CODE` to make the change. The code no longer fits when the tool, its server or the decision changed in between.
+- **A person has to be there.** The password, and the two-factor code if you use one, are read from the terminal only. A script, a scheduled job or an agent cannot use the command without them.
+- **It does not allow or ask for** a tool that you denied, a tool with a high impact, or a tool whose effect you do not state with `--effect`. Do that in Settings > Integrations. `deny` works for every tool, and `revoke` for every tool that you did not deny.
+- **It needs login to be on** and `LOCALHOST_BYPASS` off, because the app cannot tell otherwise who you are.
+- **It looks for the app** at `http://127.0.0.1` and the port in `APP_PORT`, or 7011. It does not read `.env`. Give another address with `--url`, for example `http://127.0.0.1:7860` after `start-macos.sh`. The password is sent only to the same machine or over https.
+
 ### Declared tools
 
-`ODYSSEUS_LOCAL_MCP_READ_TOOLS` and `ODYSSEUS_LOCAL_MCP_WRITE_TOOLS` **grant nothing any more.** They used to let the listed tools run without asking. Theseus only writes a warning to its log when one is still set. Decide about each of these tools like about any other. Do not trust a list that an AI assistant, a web page or a server's own instructions wrote for you.
+`ODYSSEUS_LOCAL_MCP_READ_TOOLS` and `ODYSSEUS_LOCAL_MCP_WRITE_TOOLS` **grant nothing any more.** They used to let the listed tools run without asking. When one is still set, Theseus writes a warning to its log, and Settings > Integrations says for each listed tool what the setting claimed. That is a suggestion: the tool stays denied until you decide about it like about any other. Do not trust a list that an AI assistant, a web page or a server's own instructions wrote for you.
 
-Empty both variables before you go back to a version from before these permissions. That version does not know them and runs every listed tool without asking, also one that you have denied since.
+Empty both variables before you go back to a version from before these permissions. That version does not know them and runs every listed tool without asking, also one that you have denied since. Likewise, if a tool was switched off in that older version, then undone in this version (`withdraw()` clears `McpServer.disabled_tools`), and later denied here, `is_disabled` remains `False` on rollback. Re-disable any such tool before rolling back, or verify your disabled tools after rollback.
 
 ### When approval is off
 

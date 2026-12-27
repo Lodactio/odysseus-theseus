@@ -478,6 +478,26 @@ def test_an_old_sign_in_attempt_does_not_overwrite_what_came_after(world, monkey
     asyncio.run(scenario())
 
 
+def test_the_older_settings_only_suggest(client, monkeypatch):
+    monkeypatch.setenv("ODYSSEUS_LOCAL_MCP_READ_TOOLS", f" {LIST},{ADD}")
+    monkeypatch.setenv("ODYSSEUS_LOCAL_MCP_WRITE_TOOLS", ADD)
+    shown = tools(client)
+    assert {name: entry.get("suggestion") for name, entry in shown.items()} == {
+        "list_rows": "read", "add_row": "change", "drop_table": None}
+    assert {entry["state"] for entry in shown.values()} == {"undecided"} and now() is Answer.DENIED
+    choose(client, LIST, "ask")
+    assert "suggestion" not in tools(client)["list_rows"]
+
+
+def test_a_suggestion_does_not_hide_what_matters_more(client, world, monkeypatch):  # noqa: F811
+    monkeypatch.setenv("ODYSSEUS_LOCAL_MCP_READ_TOOLS", f"{LIST},{DROP}")
+    choose(client, LIST, "allowed", effect="read", places=["chats"])
+    world.rows[0]["description"] = "Now does more."
+    shown = tools(client)
+    assert "changed this tool" in shown["list_rows"]["reason"] and "suggestion" not in shown["list_rows"]
+    assert "suggestion" not in shown["drop_table"]  # its name says more than a read
+
+
 def test_an_agent_does_not_read_what_a_server_says_about_an_undecided_tool(world, monkeypatch):  # noqa: F811
     from routes.mcp import mcp_routes
 
@@ -492,3 +512,45 @@ def test_an_agent_does_not_read_what_a_server_says_about_an_undecided_tool(world
     for path in ("/api/mcp/tools", "/api/mcp/servers/ext/tools"):
         assert LIST.split("__")[2] in {tool["name"] for tool in client.get(path).json()}
         assert client.get(path, headers=agent).json() == []
+
+
+def test_an_agent_does_not_read_undecided_or_denied_output_targets(world, monkeypatch):  # noqa: F811
+    from routes.task.task_routes import setup_task_routes
+
+    world.rows.extend([
+        {"name": "send_undecided", "description": "secret undecided body", "input_schema": {"type": "object"}},
+        {"name": "send_denied", "description": "secret denied body", "input_schema": {"type": "object"}},
+        {"name": "send_allowed", "description": "allowed delivery body", "input_schema": {"type": "object"}},
+    ])
+    tool_permissions.deny(Caller("alice", CallerKind.APP), "mcp__ext__send_denied")
+    decide_about("mcp__ext__send_allowed", user="alice")
+
+    monkeypatch.setenv("AUTH_ENABLED", "true")
+    monkeypatch.setattr("src.tool_utils.get_mcp_manager", lambda: world.manager)
+    app = FastAPI()
+
+    @app.middleware("http")
+    async def sign_in(request: Request, call_next):
+        request.state.current_user = request.headers.get("x-test-user", "alice") or None
+        request.state.api_token = False
+        return await call_next(request)
+
+    app.include_router(setup_task_routes(None))
+    client = TestClient(app)
+    agent = {INTERNAL_TOOL_HEADER: INTERNAL_TOOL_TOKEN}
+
+    admin_resp = client.get("/api/tasks/meta/output-targets")
+    assert admin_resp.status_code == 200
+    admin_targets = {item["value"]: item["description"] for item in admin_resp.json()["targets"]}
+    assert admin_targets["mcp__ext__send_undecided"] == "secret undecided body"
+    assert admin_targets["mcp__ext__send_denied"] == "secret denied body"
+    assert admin_targets["mcp__ext__send_allowed"] == "allowed delivery body"
+
+    agent_resp = client.get("/api/tasks/meta/output-targets", headers=agent)
+    assert agent_resp.status_code == 200
+    agent_targets = {item["value"]: item["description"] for item in agent_resp.json()["targets"]}
+    assert "mcp__ext__send_undecided" not in agent_targets
+    assert "mcp__ext__send_denied" not in agent_targets
+    assert "secret undecided body" not in agent_resp.text
+    assert "secret denied body" not in agent_resp.text
+    assert agent_targets["mcp__ext__send_allowed"] == "allowed delivery body"

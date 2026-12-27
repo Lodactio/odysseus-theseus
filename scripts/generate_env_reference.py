@@ -520,13 +520,13 @@ VARIABLE_NOTES: dict[str, tuple[str, str, str]] = {
     ),
     "ODYSSEUS_LOCAL_MCP_READ_TOOLS": (
         "Agent loop and tool execution", USER,
-        "Grants nothing any more. Decide about each tool of an external server "
-        "instead. A value only causes a warning in the log.",
+        "Grants nothing any more. Settings > Integrations shows the listed tools "
+        "as suggestions, and a person decides about each.",
     ),
     "ODYSSEUS_LOCAL_MCP_WRITE_TOOLS": (
         "Agent loop and tool execution", USER,
-        "Grants nothing any more. Decide about each tool of an external server "
-        "instead. A value only causes a warning in the log.",
+        "Grants nothing any more. Settings > Integrations shows the listed tools "
+        "as suggestions, and a person decides about each.",
     ),
     "ODYSSEUS_MCP_ALLOWED_COMMANDS": (
         "Agent loop and tool execution", USER,
