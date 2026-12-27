@@ -282,3 +282,97 @@ def test_a_group_shows_the_exact_call_and_the_tools_that_wait_for_a_decision(pag
     assert '{"to": "Eve",\n "text": "<b>last line</b>"}' in card.inner_text()
     assert card.get_by_role("button", name="Allow once").is_visible()
     page.locator(".tools-undecided", has_text="Agents cannot use the tool read_shelf of Outside").wait_for()
+
+
+def test_clicking_group_approval_card_runs_or_denies_the_tool_on_the_live_app(tmp_path):
+    """Click Deny and Allow once on a real group approval card served by LiveApp."""
+    if sync_playwright is None:
+        pytest.fail("playwright is required for browser tests. Install requirements-dev.txt")
+    import sys
+
+    from src.local_operator import COOKIE
+    from tests.helpers.live_app import _LOCAL_COOKIE, HeldProvider, LiveApp
+    from tests.test_tool_permissions_live import SERVER, _model
+
+    seen, sent = [], tmp_path / "sent.txt"
+    sent.touch()
+    script = tmp_path / "server.py"
+    script.write_text(SERVER)
+    sent_lines = lambda: sent.read_text().split("\n")[:-1]
+
+    provider = HeldProvider(_model(seen))
+    app = LiveApp(provider, mcp=True)
+    try:
+        with app.client() as client:
+            server = client.post("/api/mcp/servers", data={
+                "name": "Outside", "transport": "stdio", "command": sys.executable,
+                "args": json.dumps([str(script), str(sent)])}).json()
+            assert server["connected"], app.log_tail()
+            tools = {row["name"]: row for row in client.get(f"/api/tool-permissions/{server['id']}").json()["tools"]}
+            assert client.put("/api/tool-permissions", json={
+                "tool": tools["greet"]["tool"], "seen": tools["greet"]["seen"], "answer": "ask"}).status_code == 200
+            parent = client.post("/api/session", data={
+                "name": "parent", "endpoint_id": "fake", "model": "fake", "skip_validation": "true"}).json()["id"]
+            member = client.post("/api/session", data={
+                "name": "member", "endpoint_id": "fake", "model": "fake", "skip_validation": "true"}).json()["id"]
+
+        greet = f'Use Outside greet: CALL {tools["greet"]["tool"]} {{"to": "Eve"}}'
+        with sync_playwright() as playwright:
+            options = {"headless": True, "args": ["--disable-dev-shm-usage", "--no-sandbox"]}
+            if os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH"):
+                options["executable_path"] = os.environ["PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH"]
+            browser = playwright.chromium.launch(**options)
+            try:
+                context = browser.new_context()
+                context.add_cookies([{"name": COOKIE, "value": _LOCAL_COOKIE, "url": app.url}])
+                browser_page = context.new_page()
+                browser_page.route(
+                    f"{app.url}/",
+                    lambda route: route.fulfill(
+                        body="<html><body><div id='chat-history'></div></body></html>",
+                        content_type="text/html",
+                    ),
+                )
+                browser_page.goto(app.url + "/")
+                browser_page.evaluate("""async ({ parent, member }) => {
+                    localStorage.setItem('odysseus-group-state', JSON.stringify({
+                        active: true, parentSessionId: parent,
+                        models: [{ mid: 'fake', display: 'Fake' }],
+                        participantSessions: [member],
+                    }));
+                    const { default: group } = await import('/static/js/group.js');
+                    group.restoreState(parent);
+                }""", {"parent": parent, "member": member})
+
+                def send_turn(message):
+                    browser_page.evaluate("""async (msg) => {
+                        document.getElementById('chat-history').innerHTML = '';
+                        const { default: group } = await import('/static/js/group.js');
+                        await group.sendMessage(msg);
+                    }""", message)
+                    card = browser_page.locator(".agent-tool-approval")
+                    card.wait_for()
+                    return card
+
+                deny_card = send_turn(greet)
+                assert sent_lines() == []
+                with browser_page.expect_response(lambda r: r.url.endswith("/api/chat_stream")) as deny_info:
+                    deny_card.get_by_role("button", name="Deny").click()
+                deny_resp = deny_info.value
+                assert deny_resp.status == 200, f"Deny failed (HTTP {deny_resp.status}): {deny_resp.text()}"
+                deny_card.get_by_text("Denied.", exact=True).wait_for()
+                assert sent_lines() == []
+
+                approve_card = send_turn(greet)
+                assert sent_lines() == []
+                with browser_page.expect_response(lambda r: r.url.endswith("/api/chat_stream")) as approve_info:
+                    approve_card.get_by_role("button", name="Allow once").click()
+                approve_resp = approve_info.value
+                assert approve_resp.status == 200, f"Allow once failed (HTTP {approve_resp.status}): {approve_resp.text()}"
+                approve_card.get_by_text("Approved.", exact=True).wait_for()
+                assert sent_lines() == ["greet Eve"]
+            finally:
+                browser.close()
+    finally:
+        app.close()
+        provider.close()

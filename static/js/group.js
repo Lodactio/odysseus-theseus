@@ -886,6 +886,7 @@ async function _sendServerTurn(msg, box) {
                 statusEl.textContent = decision === 'deny' ? 'Denying...' : 'Approving...';
                 try {
                   const fd = new FormData();
+                  fd.append('message', '');
                   fd.append('session', String(ev.session_id));
                   fd.append('tool_approval_id', String(ev.approval_id));
                   fd.append('tool_approval_decision', decision);
