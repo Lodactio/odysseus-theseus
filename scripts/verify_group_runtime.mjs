@@ -255,6 +255,7 @@ async function spawnApp({ authEnabled, port, dataDir, dbPath }) {
   try {
     await waitForServer(`http://127.0.0.1:${port}`);
   } catch (err) {
+    console.error('--- App startup logs (tail) ---\n' + logs.join('').slice(-2000));
     await stopApp(proc);
     throw err;
   }
@@ -311,6 +312,7 @@ async function runPass({ authEnabled, llmUrl, telemetry, browser }) {
   const dbPath = path.join(tmpDir, 'app.db');
   let proc = null;
   let logs = [];
+  let context = null;
 
   const results = {};
   try {
@@ -337,7 +339,7 @@ async function runPass({ authEnabled, llmUrl, telemetry, browser }) {
       results.auth_disabled_job_resume = `PASS (${unauthJob.status})`;
     }
 
-    const context = await browser.newContext();
+    context = await browser.newContext();
     const page = await context.newPage();
     const pageErrors = [];
     page.on('pageerror', (err) => pageErrors.push(err.message));
@@ -395,12 +397,11 @@ async function runPass({ authEnabled, llmUrl, telemetry, browser }) {
     assert.ok(p1Reply.includes('[mock-b]'), `${label}: p1 reply missing [mock-b]`);
     results.group_turn_two_participants = 'PASS';
 
-    // Active cancellation check: verify the mock LLM response socket closed before finishing.
+    // 1. Independent server-side cancellation check (keep browser SSE reader open; no ac.abort()).
     telemetry.resetSlow();
-    const cancelRes = await page.evaluate(
+    const serverCancelRes = await page.evaluate(
       async ({ baseUrl, sA }) => {
-        const ac = new AbortController();
-        const turnId = 'grp-rt-cancel';
+        const turnId = 'grp-rt-server-cancel';
         const r = await fetch(`${baseUrl}/api/group/turns`, {
           method: 'POST',
           credentials: 'same-origin',
@@ -410,17 +411,22 @@ async function runPass({ authEnabled, llmUrl, telemetry, browser }) {
             message: 'SLOW_CANCEL_TEST',
             turn_id: turnId,
           }),
-          signal: ac.signal,
         });
         const reader = r.body.getReader();
         const firstChunk = await reader.read();
-        // Wait briefly so the inference stream begins emitting ticks.
         await new Promise((res) => setTimeout(res, 250));
         const cancelResp = await fetch(`${baseUrl}/api/group/turns/${turnId}/cancel`, {
           method: 'POST',
           credentials: 'same-origin',
         });
-        ac.abort();
+        // Drain the server-terminated SSE stream without aborting the client fetch.
+        const drain = async () => {
+          while (true) {
+            const { done } = await reader.read();
+            if (done) break;
+          }
+        };
+        await drain();
         let reuseStatus = 0;
         for (let i = 0; i < 12; i++) {
           await new Promise((res) => setTimeout(res, 150));
@@ -430,7 +436,7 @@ async function runPass({ authEnabled, llmUrl, telemetry, browser }) {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
               participants: [{ participant_id: 'p0', session_id: sA, display_name: 'MockA', model: 'mock-a' }],
-              message: 'AFTER_CANCEL',
+              message: 'AFTER_SERVER_CANCEL',
               turn_id: turnId,
             }),
           });
@@ -449,17 +455,76 @@ async function runPass({ authEnabled, llmUrl, telemetry, browser }) {
       },
       { baseUrl, sA },
     );
-    assert.equal(cancelRes.startStatus, 200);
-    assert.equal(cancelRes.cancelStatus, 200);
-    assert.equal(cancelRes.reuseStatus, 200);
-    assert.equal(telemetry.slowStreamStarted, true, `${label}: slow inference stream never started`);
-    assert.equal(telemetry.slowStreamClosed, true, `${label}: slow inference response socket was not closed on cancel`);
-    assert.equal(telemetry.slowStreamFinished, false, `${label}: slow inference response finished normally instead of cancelling`);
+    assert.equal(serverCancelRes.startStatus, 200);
+    assert.equal(serverCancelRes.cancelStatus, 200);
+    assert.equal(serverCancelRes.reuseStatus, 200);
+    assert.equal(telemetry.slowStreamStarted, true, `${label}: server cancel stream never started`);
+    assert.equal(telemetry.slowStreamClosed, true, `${label}: server cancel did not close inference response`);
+    assert.equal(telemetry.slowStreamFinished, false, `${label}: server cancel stream finished normally`);
     assert.ok(
       telemetry.slowTicksEmitted < SLOW_MAX_TICKS,
-      `${label}: slow inference stream ran to completion (${telemetry.slowTicksEmitted} ticks) instead of cancelling`,
+      `${label}: server cancel stream ran to completion (${telemetry.slowTicksEmitted} ticks)`,
     );
-    results.active_cancel = `PASS (closed=${telemetry.slowStreamClosed}, finished=${telemetry.slowStreamFinished}, ticks=${telemetry.slowTicksEmitted}/${SLOW_MAX_TICKS})`;
+    results.server_cancel = `PASS (closed=${telemetry.slowStreamClosed}, finished=${telemetry.slowStreamFinished}, ticks=${telemetry.slowTicksEmitted}/${SLOW_MAX_TICKS})`;
+
+    // 2. Independent browser disconnect check (abort fetch WITHOUT calling /cancel endpoint).
+    telemetry.resetSlow();
+    const disconnectRes = await page.evaluate(
+      async ({ baseUrl, sA }) => {
+        const ac = new AbortController();
+        const turnId = 'grp-rt-disconnect';
+        const r = await fetch(`${baseUrl}/api/group/turns`, {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            participants: [{ participant_id: 'p0', session_id: sA, display_name: 'MockA', model: 'mock-a' }],
+            message: 'SLOW_CANCEL_TEST',
+            turn_id: turnId,
+          }),
+          signal: ac.signal,
+        });
+        const reader = r.body.getReader();
+        const firstChunk = await reader.read();
+        await new Promise((res) => setTimeout(res, 250));
+        ac.abort();
+        let reuseStatus = 0;
+        for (let i = 0; i < 12; i++) {
+          await new Promise((res) => setTimeout(res, 150));
+          const r2 = await fetch(`${baseUrl}/api/group/turns`, {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              participants: [{ participant_id: 'p0', session_id: sA, display_name: 'MockA', model: 'mock-a' }],
+              message: 'AFTER_DISCONNECT',
+              turn_id: turnId,
+            }),
+          });
+          reuseStatus = r2.status;
+          if (reuseStatus === 200) {
+            await r2.text();
+            break;
+          }
+        }
+        return {
+          startStatus: r.status,
+          hadFirst: firstChunk.value?.length > 0,
+          reuseStatus,
+        };
+      },
+      { baseUrl, sA },
+    );
+    assert.equal(disconnectRes.startStatus, 200);
+    assert.equal(disconnectRes.reuseStatus, 200);
+    assert.equal(telemetry.slowStreamStarted, true, `${label}: disconnect stream never started`);
+    assert.equal(telemetry.slowStreamClosed, true, `${label}: client disconnect did not close inference response`);
+    assert.equal(telemetry.slowStreamFinished, false, `${label}: client disconnect stream finished normally`);
+    assert.ok(
+      telemetry.slowTicksEmitted < SLOW_MAX_TICKS,
+      `${label}: client disconnect stream ran to completion (${telemetry.slowTicksEmitted} ticks)`,
+    );
+    results.client_disconnect = `PASS (closed=${telemetry.slowStreamClosed}, finished=${telemetry.slowStreamFinished}, ticks=${telemetry.slowTicksEmitted}/${SLOW_MAX_TICKS})`;
 
     if (authEnabled) {
       const crossCancel = await page.request.post(`${baseUrl}/api/group/turns/does-not-exist/cancel`);
@@ -467,7 +532,6 @@ async function runPass({ authEnabled, llmUrl, telemetry, browser }) {
       results.cancel_unknown_404 = 'PASS (404)';
     }
 
-    await context.close();
     console.log(`${label} RESULTS:`, JSON.stringify(results, null, 2));
     return { label, results };
   } catch (err) {
@@ -475,6 +539,9 @@ async function runPass({ authEnabled, llmUrl, telemetry, browser }) {
     console.error('--- App logs (tail) ---\n' + logs.join('').slice(-2000));
     throw err;
   } finally {
+    if (context) {
+      await context.close().catch(() => {});
+    }
     await stopApp(proc);
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
