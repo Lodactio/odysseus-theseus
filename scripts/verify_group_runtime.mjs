@@ -23,6 +23,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..');
 const require = createRequire(import.meta.url);
 const { chromium } = require(path.join(REPO_ROOT, 'node_modules/playwright'));
+const localSignIn = require(path.join(REPO_ROOT, 'tests/helpers/localSignIn.cjs'));
 
 const PYTHON =
   process.env.ODYSSEUS_TEST_PYTHON ||
@@ -348,6 +349,7 @@ async function runPass({ authEnabled, llmUrl, telemetry, browser }) {
   try {
     const port = await getFreePort();
     const baseUrl = `http://127.0.0.1:${port}`;
+    localSignIn.writeLocalKey(tmpDir);
     ({ proc, logs } = await spawnApp({ authEnabled, port, dataDir: tmpDir, dbPath }));
 
     const unauthGroup = await fetch(`${baseUrl}/api/group/turns`, {
@@ -359,17 +361,17 @@ async function runPass({ authEnabled, llmUrl, telemetry, browser }) {
       }),
     });
     const unauthJob = await fetch(`${baseUrl}/api/jobs/nonexistent/resume`);
-    if (authEnabled) {
-      assert.equal(unauthGroup.status, 401, `${label}: unauth /api/group/turns should be 401`);
-      assert.equal(unauthJob.status, 401, `${label}: unauth /api/jobs/.../resume should be 401`);
-      results.unauth_blocked = 'PASS (401/401)';
-    } else {
-      assert.notEqual(unauthGroup.status, 401, `${label}: /api/group/turns must NOT be 401`);
-      assert.equal(unauthJob.status, 404, `${label}: /api/jobs/nonexistent/resume should be 404`);
-      results.auth_disabled_job_resume = `PASS (${unauthJob.status})`;
+    assert.equal(unauthGroup.status, 401, `${label}: unauth /api/group/turns should be 401`);
+    assert.equal(unauthJob.status, 401, `${label}: unauth /api/jobs/.../resume should be 401`);
+    results.unauth_blocked = 'PASS (401/401)';
+    if (!authEnabled) {
+      const signedInJob = await fetch(`${baseUrl}/api/jobs/nonexistent/resume`, { headers: localSignIn.localHeaders });
+      assert.equal(signedInJob.status, 404, `${label}: /api/jobs/nonexistent/resume should be 404`);
+      results.local_sign_in_job_resume = `PASS (${signedInJob.status})`;
     }
 
     context = await browser.newContext();
+    if (!authEnabled) await context.addCookies([localSignIn.localCookie(baseUrl)]);
     const page = await context.newPage();
     const pageErrors = [];
     page.on('pageerror', (err) => pageErrors.push(err.message));

@@ -849,3 +849,26 @@ def test_create_self_forces_owner_from_session(monkeypatch, token_routes_mod):
     assert resp["owner"] == "alice"
     assert captured["owner"] == "alice"
     invalidator.assert_called_once()
+
+
+@pytest.mark.parametrize("method, path", [
+    ("post", "/api/tokens"), ("patch", "/api/tokens/1"), ("post", "/api/tokens/self"),
+    ("post", "/api/companion/pair"), ("post", "/api/auth/settings"),
+])
+def test_the_agents_own_requests_cannot_create_or_widen_permissions(method, path):
+    """The internal token stands for the agent, also when it names a person."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from companion.routes import setup_companion_routes
+    from core.middleware import INTERNAL_TOOL_HEADER, INTERNAL_TOOL_TOKEN
+    from routes.api_token_routes import setup_api_token_routes
+    from routes.auth_routes import setup_auth_routes
+
+    app = FastAPI()
+    for router in (setup_api_token_routes(), setup_companion_routes(), setup_auth_routes(object())):
+        app.include_router(router)
+    headers = {INTERNAL_TOOL_HEADER: INTERNAL_TOOL_TOKEN, "X-Odysseus-Owner": "admin"}
+    body = {"data": {"name": "x"}} if path != "/api/tokens/1" else {"json": {"scopes": "chat"}}
+    answer = getattr(TestClient(app), method)(path, headers=headers, **body)
+    assert answer.status_code == 403 and "approval decisions" in answer.json()["detail"]

@@ -1,20 +1,20 @@
 """Keep model-driven processes away from this server's own HTTP port.
 
 A contained command shares the host network, so installs, git and the user's
-own local services keep working. Theseus' HTTP port is the exception. With
-login turned off (``AUTH_ENABLED=false``, or ``LOCALHOST_BYPASS=true``) the app
-trusts a direct loopback caller as the person at the machine, and that includes
-``/api/shell/exec`` and ``/api/email/send``: one request would leave the sandbox
-and skip every approval.
+own local services keep working. Theseus' HTTP port is the exception: a request
+there that passes as the person's, for example to ``/api/shell/exec`` or
+``/api/email/send``, would leave the sandbox and skip every approval. With login
+off the app asks for the local sign-in (``src/local_operator.py``); this block is
+the second barrier.
 
 Linux Landlock (network rules, kernel 6.7 and later) closes it. The kernel
 refuses the TCP connection for the process and everything it starts, on every
 address of this machine, and the process cannot undo it. The rule only knows
 port numbers, so the same port on another computer is refused too.
 
-Where the kernel cannot do that and login is off, nothing keeps the process
-away, so it does not start (:func:`must_refuse`). With login on the port asks
-for a login itself, and the process runs without the block.
+Where the kernel cannot do that and login is off, the process does not start
+(:func:`must_refuse`). With login on the port asks for an account, and the
+process runs without the block.
 
 Runnable as a launcher, for processes that another library starts::
 
@@ -48,8 +48,8 @@ _PR_SET_NO_NEW_PRIVS = 38
 _PORTS = 65536
 _TCP_LISTEN = "0A"
 
-REMEDY = ("With login turned off, a process of the agent could act as you through Theseus' own port, and "
-          "this system cannot block that port. Turn login on (AUTH_ENABLED=true and LOCALHOST_BYPASS=false) "
+REMEDY = ("With login turned off, the agent's processes must be kept away from Theseus' own port, and "
+          "this system cannot block it. Turn login on (AUTH_ENABLED=true and LOCALHOST_BYPASS=false) "
           "or use Linux 6.7 or later with Landlock enabled.")
 
 
@@ -175,9 +175,9 @@ def app_ports() -> tuple[int, ...]:
 
 def must_refuse() -> bool:
     """True when the port is open to anyone on this machine and cannot be blocked."""
-    from src.owner_identity import loopback_is_trusted
+    from src.owner_identity import login_is_off
 
-    return loopback_is_trusted() and not available()
+    return login_is_off() and not available()
 
 
 def spawn_hook(what: str) -> Callable[[], None] | None:

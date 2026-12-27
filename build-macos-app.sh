@@ -105,20 +105,22 @@ python3.11 -m venv venv
 
 # Open the UI in a chrome-less app window (Chromium browsers), else default browser.
 open_ui() {
-  local b base exe bin
+  local b base exe bin link
+  # With login off this is the link that signs the browser in.
+  link="$(cd "$INSTALL_DIR" && "$VENV_PY" -m src.local_operator --url "$URL" 2>/dev/null)" || link="$URL"
   for b in "Google Chrome" "Microsoft Edge" "Brave Browser" "Chromium"; do
     for base in "/Applications" "$HOME/Applications"; do
       if [ -d "$base/$b.app" ]; then
         exe="$(/usr/bin/defaults read "$base/$b.app/Contents/Info" CFBundleExecutable 2>/dev/null)"
         bin="$base/$b.app/Contents/MacOS/$exe"
         if [ -x "$bin" ]; then
-          "$bin" --app="$URL" --new-window >/dev/null 2>&1 &
+          "$bin" --app="$link" --new-window >/dev/null 2>&1 &
           return 0
         fi
       fi
     done
   done
-  /usr/bin/open "$URL"
+  /usr/bin/open "$link"
 }
 
 mkdir -p "$INSTALL_DIR/logs"
