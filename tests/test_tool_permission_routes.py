@@ -476,3 +476,16 @@ def test_an_old_sign_in_attempt_does_not_overwrite_what_came_after(world, monkey
         assert await early is False and "other" not in manager._connections
 
     asyncio.run(scenario())
+
+
+def test_an_agent_does_not_read_what_a_server_says_about_an_undecided_tool(world, monkeypatch):  # noqa: F811
+    from routes.mcp.mcp_routes import setup_mcp_routes
+
+    monkeypatch.setenv("AUTH_ENABLED", "false")
+    app = FastAPI()
+    app.include_router(setup_mcp_routes(world.manager))
+    client = TestClient(app)
+    agent = {INTERNAL_TOOL_HEADER: INTERNAL_TOOL_TOKEN}
+    for path in ("/api/mcp/tools", "/api/mcp/servers/ext/tools"):
+        assert LIST.split("__")[2] in {tool["name"] for tool in client.get(path).json()}
+        assert client.get(path, headers=agent).json() == []

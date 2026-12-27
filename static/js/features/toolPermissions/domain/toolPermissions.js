@@ -146,9 +146,10 @@ export function summaryOf(tool, formatDay) {
   if (tool.reason) return `${tool.reason} It asks each time.`;
   const where = PLACES.filter(([place]) => tool.places.includes(place)).map(([, name]) => name);
   const limits = Object.keys(tool.limits || {});
-  return [`Runs without asking in ${where.join(' and ').toLowerCase()}`,
+  const scope = [`Runs without asking in ${where.join(' and ').toLowerCase()}`,
     limits.length ? `only with your values for ${limits.join(', ')}` : '',
     tool.until ? `until ${formatDay(tool.until)}` : ''].filter(Boolean).join(', ');
+  return tool.places.includes('chats') ? `${scope}. In a chat that has read something from outside, it asks` : scope;
 }
 
 export function describeCall(call) {

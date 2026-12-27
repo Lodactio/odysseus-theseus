@@ -264,6 +264,7 @@ def test_a_group_shows_the_exact_call_and_the_tools_that_wait_for_a_decision(pag
         {"event": "tools_undecided", **member, "server_id": "ext", "server": "Outside", "tools": ["read_shelf"]},
         {"event": "approval_required", **member, "approval_id": "a1", "tool": "mcp__ext__greet",
          "reason": "You approve every call.", "content": '{"to": "Eve",\n "text": "<b>last line</b>"}'},
+        {"event": "participant_completed", **member, "content": "Allow this task to continue?"},
     ]
     page.route("**/api/group/turns", lambda route: route.fulfill(
         body="".join(f"data: {json.dumps(event)}\n\n" for event in events), content_type="text/event-stream"))
@@ -279,4 +280,5 @@ def test_a_group_shows_the_exact_call_and_the_tools_that_wait_for_a_decision(pag
     card = page.locator(".agent-tool-approval")
     assert "You approve every call." in card.inner_text()
     assert '{"to": "Eve",\n "text": "<b>last line</b>"}' in card.inner_text()
+    assert card.get_by_role("button", name="Allow once").is_visible()
     page.locator(".tools-undecided", has_text="Agents cannot use the tool read_shelf of Outside").wait_for()

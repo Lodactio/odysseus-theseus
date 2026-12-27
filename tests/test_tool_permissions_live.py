@@ -29,7 +29,7 @@ app.run()
 '''
 
 def _model(seen):
-    """Makes the call that the last request asks for as ``CALL tool {json}``."""
+    """Makes the calls that the request asks for as ``CALL tool {json}``, one after another."""
     def answer(target, body):
         payload = json.loads(body) if target.endswith("/chat/completions") else {}
         if not payload.get("stream"):
@@ -37,11 +37,12 @@ def _model(seen):
         seen.append(body.decode())
         asked = [found for message in payload["messages"] if message["role"] == "user"
                  for found in re.findall(r"CALL (\S+) (\{[^{}]*\})", str(message["content"]))]
-        if not asked or any(message["role"] == "tool" for message in payload["messages"]):
+        done = sum(message["role"] == "tool" for message in payload["messages"])
+        if done >= len(asked):
             return _answer(target, body)
-        name, arguments = asked[-1]
+        name, arguments = asked[done]
         chunks = [{"choices": [{"index": 0, "delta": {"tool_calls": [{
-            "index": 0, "id": "c1", "type": "function", "function": {"name": name, "arguments": arguments}}]}}]},
+            "index": 0, "id": f"c{done}", "type": "function", "function": {"name": name, "arguments": arguments}}]}}]},
             {"choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]}]
         text = "".join(f"data: {json.dumps(chunk)}\n\n" for chunk in chunks) + "data: [DONE]\n\n"
         return 200, "text/event-stream", text.encode()
@@ -145,3 +146,14 @@ def test_a_group_round_asks_the_same_check_and_shows_the_exact_call(world):
     world.decide("greet", answer="denied")
     world.group_round(greet)
     assert world.sent() == ["greet Eve"]
+
+
+def test_allowed_tools_of_one_server_run_one_after_another_without_asking(world):
+    world.decide("read_shelf", answer="allowed", effect="read", places=["chats"])
+    world.decide("greet", answer="allowed", effect="change", places=["chats"])
+    read = f"CALL {world.tools['read_shelf']['tool']} {{}}"
+    greet = f"CALL {world.tools['greet']['tool']} {{\"to\": \"Eve\"}}"
+
+    assert world.chat(f"Use Outside greet: {greet}").card is None and world.sent() == ["greet Eve"]
+    answer = world.chat(f"Use Outside read_shelf and greet: {read} then {greet}")
+    assert answer.card is None and world.sent() == ["greet Eve", "read_shelf", "greet Eve"]
