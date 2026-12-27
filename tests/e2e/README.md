@@ -70,3 +70,21 @@ computed layout geometry, viewport meta tags, and JavaScript restoration. Howeve
 browser emulation is not a physical device substitute: physical iOS Safari and
 standalone installed PWAs should still be verified separately for native gesture
 pinch-zoom, software keyboard dismissal transitions, and dynamic hardware notch/island insets.
+
+## Group Chat Controlled-Inference Harness
+
+[`scripts/verify_group_runtime.mjs`](../../scripts/verify_group_runtime.mjs) launches
+an isolated Odysseus server with a local OpenAI-compatible mock inference provider
+and headless Chromium to verify group-chat orchestration under both
+`AUTH_ENABLED=false` and `AUTH_ENABLED=true`, participant response isolation,
+independent server-side cancellation, and independent browser disconnection:
+
+```bash
+node scripts/verify_group_runtime.mjs
+```
+
+Set `ODYSSEUS_TEST_PYTHON` to override the default `venv/bin/python` interpreter.
+The harness watches outgoing mock response sockets (`res.on('close')` guarded by
+`!res.writableEnded`, plus `res.on('finish')`) to confirm active inference streams
+terminate early rather than relying on `req.on('close')` or HTTP `200` status alone.
+

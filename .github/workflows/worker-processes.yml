@@ -27,6 +27,8 @@ on:
       - 'tests/test_image_worker_live.py'
       - 'tests/helpers/worker_operations.py'
       - 'tests/helpers/live_app.py'
+      - 'tests/ci-skips.json'
+      - '.github/scripts/check_test_skips.py'
   pull_request:
     paths: *paths
   workflow_dispatch:
@@ -57,7 +59,9 @@ jobs:
           python -m venv .venv
           .venv/Scripts/python.exe -m pip install --quiet -r requirements-dev.txt
       - name: pytest (worker processes and sharpening)
-        run: .venv/Scripts/python.exe -m pytest -q -rs tests/test_worker_supervisor.py tests/test_gallery_image_bad_input.py
+        run: .venv/Scripts/python.exe -m pytest -q -rs --junitxml=worker-tests.xml tests/test_worker_supervisor.py tests/test_gallery_image_bad_input.py
+      - name: Compare skipped tests with the committed list
+        run: .venv/Scripts/python.exe .github/scripts/check_test_skips.py worker-tests.xml
       - name: Build the portable app
         run: ./build-windows-portable.ps1
       - name: Sharpen pictures on the portable app
@@ -87,7 +91,9 @@ jobs:
       - name: pytest (worker processes and sharpening)
         run: |
           .venv/bin/python -m pytest -q -rs tests/test_worker_supervisor.py \
-            tests/test_gallery_image_bad_input.py tests/test_image_worker_live.py
+            tests/test_gallery_image_bad_input.py tests/test_image_worker_live.py \
+            --junitxml=worker-tests.xml
+          .venv/bin/python .github/scripts/check_test_skips.py worker-tests.xml
 
   docker:
     name: The Docker image
@@ -118,5 +124,6 @@ jobs:
       # The test tools are not part of the image, so they are added to a copy.
       - name: pytest (worker processes) on the image's Python
         run: |
-          docker run --rm --user 0 --entrypoint sh --volume "$PWD/tests:/app/tests:ro" theseus:workers -c \
-            'pip install --quiet -r requirements-dev.txt && python -m pytest -q -rs -p no:cacheprovider tests/test_worker_supervisor.py'
+          docker run --rm --user 0 --entrypoint sh --volume "$PWD/tests:/app/tests:ro" --volume "$RUNNER_TEMP:/reports" theseus:workers -c \
+            'pip install --quiet -r requirements-dev.txt && python -m pytest -q -rs -p no:cacheprovider --junitxml=/reports/worker-tests.xml tests/test_worker_supervisor.py'
+          python .github/scripts/check_test_skips.py "$RUNNER_TEMP/worker-tests.xml"

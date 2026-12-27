@@ -34,7 +34,58 @@ another component, find out whether another test uses the real one.
 
 **Independent acceptance** is not a seventh class. It says who examined the
 work: someone who built none of it, at the exact commit, using any of the
-classes above. A builder's own result of any class is not independent.
+classes above. A builder's own result of any class is not independent. An agent
+can be that someone, when it works from the pushed commit and not from the
+builder's conclusions. It does not replace the owner, who approves what reaches
+`dev` as [campaigns](campaigns.md) says. The inherited maintainer handbook asks
+for a qualified human reviewer instead. In Theseus this paragraph applies.
+
+## Tests that count as evidence
+
+[The testing standard](../../../tests/TESTING_STANDARD.md) says what a good test
+is, where it belongs and how it stays isolated. Read it before you write, move
+or judge a test. In addition:
+
+- **Show that the test can fail.** Reproduce the defect on the commit before
+  the fix, or with the fix taken out, when that is safe and practical. Then show
+  that the same test passes. Say so when you could not.
+- **Do not let the test change what it observes.** A timeout inside the event
+  loop, such as `asyncio.wait_for`, cancels the code a second time and can hide
+  a deadlock in its cancellation. Observe such a deadlock from outside, with a
+  separate process and a time limit on that process
+  ([finding](https://github.com/Lodactio/odysseus-theseus/issues/251#issuecomment-8109814243)).
+- **Give the result one possible cause.** After the action, do nothing else that
+  could have the same effect, such as a second way to stop, or a new request
+  that replaces the old one. Check the result first
+  ([finding](https://github.com/Lodactio/odysseus-theseus/issues/267#issuecomment-8111369366),
+  [a check that passed over a defect](https://github.com/Lodactio/odysseus-theseus/issues/274)).
+- **Wait for a state, not for a time.** Wait, with a limit, until what you test
+  has started or ended. After a fixed delay, or after another event that usually
+  comes later, the test passes or fails by luck
+  ([finding](https://github.com/Lodactio/odysseus-theseus/issues/267#issuecomment-8111639626)).
+- **Take shapes from the real producer.** A hand-written event or reply only
+  proves that the consumer accepts what the author imagined. Take it from the
+  code that emits it, or run both ends together, and follow security flags
+  through every resume and continuation
+  ([finding](https://github.com/Lodactio/odysseus-theseus/issues/251#issuecomment-8106866063)).
+- **Test the correction like new code.** A fix can bring its own defect. Look
+  for side effects of the fix itself, and add a test for the failure that it
+  could cause
+  ([finding](https://github.com/Lodactio/odysseus-theseus/issues/251#issuecomment-8108295841)).
+
+Some work needs more, as the
+[testing handbook](../../maintainers/testing-and-releases.md#change-validation)
+and the [review playbook](../../maintainers/review-playbook.md) describe:
+
+- **[High-risk changes](../../maintainers/changes-and-review.md#high-risk-changes)**
+  need adversarial tests and a rollback test, including that the previous version
+  works with data that the new one wrote. A rollback that fails is a finding, and needs a recovery plan too.
+- **CodeQL** passes when the analysis ran, not when it found nothing. Read the
+  alerts for the change apart from the job's result. If you may not read them,
+  that check is not verified.
+- **An outside contributor's code** runs only where there are no credentials,
+  private data or container sockets. An agent's usual session holds the owner's
+  access, so it is not such a place. Without one, record the check as not run.
 
 ## Judge each criterion
 

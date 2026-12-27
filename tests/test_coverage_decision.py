@@ -119,11 +119,11 @@ def test_control_05_test_additions_and_deletions(tmp_path):
 
 def test_control_06_test_manifest_changes():
     """6. Changes to test manifest must trigger execution."""
-    paths = ["tests/native-ci-manifest.json"]
-    run_node, run_browser, reason = classify_paths(paths)
-    assert run_node is True
-    assert run_browser is True
-    assert "Test runner, workflow, or manifest" in reason
+    for path in ("tests/native-ci-manifest.json", "tests/native-ci-inventory.json"):
+        run_node, run_browser, reason = classify_paths([path])
+        assert run_node is True
+        assert run_browser is True
+        assert "Test runner, workflow, or manifest" in reason
 
 
 def test_control_07_test_runner_and_workflow_changes():

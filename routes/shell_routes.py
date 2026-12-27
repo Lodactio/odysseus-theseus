@@ -53,6 +53,7 @@ from core.platform_compat import (
     detached_popen_kwargs,
     find_bash,
     git_bash_path,
+    kill_process_tree,
     pid_alive,
 )
 
@@ -657,6 +658,11 @@ async def _create_shell(command: str, **kwargs):
     the same as on Linux; fall back to cmd.exe when no bash is installed.
     Powershell commands are executed directly via cmd.exe /c to avoid quoting
     and env variable expansion errors under Git Bash.
+
+    On POSIX the command leads its own session, so that
+    :func:`_terminate_command` can end everything it started. Once started it
+    no longer receives the server's Ctrl+C, so a caller that is cancelled has
+    to end it.
     """
     if IS_WINDOWS:
         # PowerShell commands (used by the frontend for Windows log-file polling
@@ -668,12 +674,60 @@ async def _create_shell(command: str, **kwargs):
         bash = find_bash()
         if bash:
             return await asyncio.create_subprocess_exec(bash, "-c", command, **kwargs)
-    return await asyncio.create_subprocess_shell(command, **kwargs)
+        return await asyncio.create_subprocess_shell(command, **kwargs)
+    proc = await asyncio.create_subprocess_shell(command, start_new_session=True, **kwargs)
+    _bind_pty_spawn_identity(proc, session_leader=True)
+    return proc
+
+
+async def _terminate_command(proc) -> bool:
+    """End a command from :func:`_create_shell` and everything it started.
+
+    Returns whether all of it is gone. Killing the shell alone leaves its
+    children running, and waiting for it can then last as long as they do,
+    because they hold its output pipes.
+    """
+    if IS_WINDOWS:
+        outcome = await asyncio.to_thread(kill_process_tree, proc.pid)
+        return outcome.dead
+    return await _terminate_pty_session(proc)
+
+
+async def _timeout_message(proc, timeout: int) -> str:
+    """End a command that ran into its time limit and say what happened."""
+    contained = await _terminate_command(proc) if proc else True
+    return f"Command timed out after {timeout}s" + ("" if contained else PTY_KILL_FAILED_HINT)
+
+
+# asyncio keeps only weak references to tasks.
+_abandoned_commands: set[asyncio.Task] = set()
+
+
+def _abandon_command(proc) -> None:
+    """End a command whose request was cancelled or failed.
+
+    A task of its own: when the client goes away, every further ``await`` in
+    the request's task is cancelled as well.
+    """
+
+    async def _end() -> None:
+        try:
+            contained = await _terminate_command(proc)
+        except Exception:
+            logger.exception("Ending abandoned command %s failed", proc.pid)
+            return
+        if not contained:
+            logger.warning("Abandoned command %s may still be running", proc.pid)
+
+    task = asyncio.get_running_loop().create_task(_end())
+    _abandoned_commands.add(task)
+    task.add_done_callback(_abandoned_commands.discard)
 
 
 async def _exec_shell(command: str, timeout: int = EXEC_TIMEOUT) -> Dict[str, Any]:
     """Run a shell command and return stdout/stderr/exit_code."""
     proc = None
+    ended = False
     try:
         proc = await _create_shell(
             command,
@@ -682,23 +736,19 @@ async def _exec_shell(command: str, timeout: int = EXEC_TIMEOUT) -> Dict[str, An
             cwd=str(Path.home()),
         )
         stdout_b, stderr_b = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+        ended = True
         stdout = stdout_b.decode(errors="replace")[:MAX_OUTPUT]
         stderr = stderr_b.decode(errors="replace")[:MAX_OUTPUT]
         return {"stdout": stdout, "stderr": stderr, "exit_code": proc.returncode}
     except asyncio.TimeoutError:
-        if proc:
-            try:
-                proc.kill()
-                await proc.wait()
-            except ProcessLookupError:
-                pass
-        return {
-            "stdout": "",
-            "stderr": f"Command timed out after {timeout}s",
-            "exit_code": -1,
-        }
+        message = await _timeout_message(proc, timeout)
+        ended = True
+        return {"stdout": "", "stderr": message, "exit_code": -1}
     except Exception as e:
         return {"stdout": "", "stderr": str(e), "exit_code": -1}
+    finally:
+        if proc and not ended:
+            _abandon_command(proc)
 
 
 def _session_pgid(pid: int) -> int | None:
@@ -742,7 +792,13 @@ def _session_alive(pgid: int | None, pid: int) -> bool:
     return pid_alive(pid)
 
 
-def _bind_pty_spawn_identity(proc) -> None:
+#: Stands in for the start token of a leader that was already collected when its
+#: identity was read. It matches no process: a vacant pid verifies as GONE and
+#: a reissued one as FOREIGN.
+_LEADER_ALREADY_GONE = "exited before its identity was read"
+
+
+def _bind_pty_spawn_identity(proc, *, session_leader: bool = False) -> None:
     """Freeze the PTY leader's identity and its session group at spawn.
 
     Called immediately after the spawn, while the pid is known to be the child
@@ -751,11 +807,19 @@ def _bind_pty_spawn_identity(proc) -> None:
     applied: pgid == pid) and the identity still verifies after reading it.
     Teardown works from this record alone and never re-derives ownership
     from ``proc.pid``, which outlives the process it named.
+
+    ``session_leader`` says that the spawn itself guarantees ``pgid == pid``.
+    A shell that only starts something in the background can be gone before
+    this runs, and its group still has to be reachable.
     """
     pid = getattr(proc, "pid", None)
     if not pid:
         return
     identity = process_lifecycle.ProcessIdentity.capture(pid)
+    if session_leader and process_lifecycle.pgid_of(pid) is None:
+        proc._ody_pty_identity = process_lifecycle.ProcessIdentity(
+            pid=pid, start_token=identity.start_token or _LEADER_ALREADY_GONE, pgid=pid)
+        return
     pgid = _session_pgid(pid)
     if pgid != pid or identity.verdict() != process_lifecycle.OWNED:
         pgid = None  # No safe session group: teardown reaches the child alone.
@@ -887,6 +951,7 @@ async def _generate_pty(cmd: str, timeout: int, request: Request):
     deadline = (loop.time() + timeout) if timeout else None
     buf = b""
     process_done = asyncio.Event()
+    ended = False
 
     async def _wait_proc():
         await proc.wait()
@@ -898,6 +963,7 @@ async def _generate_pty(cmd: str, timeout: int, request: Request):
         while not process_done.is_set():
             if deadline and loop.time() > deadline:
                 contained = await _terminate_pty_session(proc)
+                ended = True
                 msg = f"Command timed out after {timeout}s"
                 if not contained:
                     msg += PTY_KILL_FAILED_HINT
@@ -908,6 +974,7 @@ async def _generate_pty(cmd: str, timeout: int, request: Request):
             # Check client disconnect
             if await request.is_disconnected():
                 await _terminate_pty_session_quietly(proc)
+                ended = True
                 return
 
             # Read available data from PTY
@@ -966,14 +1033,20 @@ async def _generate_pty(cmd: str, timeout: int, request: Request):
                     yield f"data: {json.dumps({'stream': 'stdout', 'data': text})}\n\n"
 
         await wait_task
+        ended = True
         yield f"data: {json.dumps({'exit_code': proc.returncode})}\n\n"
 
     except Exception as e:
         logger.error("PTY stream error: %s", e)
         await _terminate_pty_session_quietly(proc)
+        ended = True
         yield f"data: {json.dumps({'stream': 'stderr', 'data': f'PTY stream error ({type(e).__name__})'})}\n\n"
         yield f"data: {json.dumps({'exit_code': -1})}\n\n"
     finally:
+        # The server cancels this stream when the client goes away, usually
+        # before the check above sees it.
+        if not ended:
+            _abandon_command(proc)
         wait_task.cancel()
         try:
             os.close(master_fd)
@@ -1274,6 +1347,7 @@ def setup_shell_routes() -> APIRouter:
 
         async def generate():
             proc = None
+            ended = False
             reader_tasks = []
             try:
                 proc = await _create_shell(
@@ -1333,8 +1407,6 @@ def setup_shell_routes() -> APIRouter:
                         name, text = await asyncio.wait_for(q.get(), timeout=wait)
                     except asyncio.TimeoutError:
                         if await request.is_disconnected():
-                            if proc:
-                                proc.kill()
                             return
                         continue
 
@@ -1344,16 +1416,13 @@ def setup_shell_routes() -> APIRouter:
                     yield f"data: {json.dumps({'stream': name, 'data': text})}\n\n"
 
                 await proc.wait()
+                ended = True
                 yield f"data: {json.dumps({'exit_code': proc.returncode})}\n\n"
 
             except asyncio.TimeoutError:
-                if proc:
-                    try:
-                        proc.kill()
-                        await proc.wait()
-                    except ProcessLookupError:
-                        pass
-                yield f"data: {json.dumps({'stream': 'stderr', 'data': f'Command timed out after {timeout}s'})}\n\n"
+                message = await _timeout_message(proc, timeout)
+                ended = True
+                yield f"data: {json.dumps({'stream': 'stderr', 'data': message})}\n\n"
                 yield f"data: {json.dumps({'exit_code': -1})}\n\n"
             except Exception as e:
                 logger.error("Shell stream error: %s", e)
@@ -1362,6 +1431,8 @@ def setup_shell_routes() -> APIRouter:
             finally:
                 for t in reader_tasks:
                     t.cancel()
+                if proc and not ended:
+                    _abandon_command(proc)
 
         return StreamingResponse(generate(), media_type="text/event-stream")
 

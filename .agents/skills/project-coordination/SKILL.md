@@ -22,6 +22,12 @@ The commands use the GitHub REST API through `gh api`, because some agent enviro
 8. **Link the implementation.** Put `Part of #N` in the pull request, or `Fixes #N` when it completes the issue and goes to `dev`. In a campaign, always use `Part of #N`, also in commit messages, which would close the issue when they reach `dev`. Publish the independent validation on the pull request or the issue, with commands, results and what was not run.
 9. **Hand over or close.** Before you stop, write the handoff that the policy describes, push the branch, and set `artifact: ready` only if it is true. After the merge, move accepted content into the repository documentation, open issues for what remains without asking first (`docs/theseus/rules/acceptance.md` says what may remain), and close the issue. When you close a slice of a campaign, name the campaign's branch and the merge commit in the closing comment, and leave the parent open.
 
+## Coordinating workers
+
+When delegation is available and useful, form a temporary team around independent tasks. Size it to available environments, inference allowances and shared resources. Serialize conflicting edits. Give each worker the objective, scope, dependencies, governing references, applicable skills, acceptance criteria and deliverable. Link durable evidence instead of passing full conversations. Delegation cannot expand authority.
+
+Workers return findings and open decisions to the coordinator, who routes cross-team conflicts to the supervising coordinator or decision owner. Publish the handoff and release workers and resources when done or blocked. Resume from the issue when dependencies clear.
+
 ## See what is in progress
 Open issues by stage, without opening the board:
 

@@ -1,6 +1,6 @@
 ---
 title: Engineering guards (strict and ratchet rules)
-when: Before adding or changing a test, a route handler, or the rule checker itself.
+when: Before adding or changing a test, a route handler, async code that starts tasks, or the rule checker itself.
 paths:
   - tests/**/*.py
   - routes/**/*.py
@@ -13,6 +13,12 @@ paths:
 ---
 
 # Engineering guards
+
+What a good test looks like is in
+[the testing standard](../../../tests/TESTING_STANDARD.md), and what a test
+proves is in [evidence and acceptance](acceptance.md#tests-that-count-as-evidence).
+This page describes the parts that a script checks, and one rule for
+[async code](#async-code) that no script checks.
 
 `scripts/check_rules.py` runs two kinds of rule (standard library only):
 
@@ -175,3 +181,14 @@ and three places that are listed with their reasons in `_MAIL_EXEMPT` in
 `scripts/check_rules.py`: the database schema, the script that assigns old
 mailboxes, and the demo mail server's scripts. SQL with a table name put
 together from pieces is missed.
+
+## Async code
+
+No script checks this. Code that starts a task owns it on every way out: a
+normal end, an error, and a cancellation from outside. Cancel the task and wait
+for it in a `finally` block. A cancellation from outside can arrive during that
+wait, and `except asyncio.CancelledError: pass` would swallow it. Note
+`asyncio.current_task().cancelling()` before the `try`. After the wait, raise
+`CancelledError` when the number has gone up. Check this also when the wait
+raised nothing, because the child can absorb the cancellation
+([finding](https://github.com/Lodactio/odysseus-theseus/issues/267#issuecomment-8111639626)).

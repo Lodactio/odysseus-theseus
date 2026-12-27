@@ -116,3 +116,22 @@ def test_job_cancel_is_idempotent_and_owner_scoped():
     r2 = alice.post("/api/jobs/j3/cancel")
     assert r1.status_code == 200 and r1.json()["cancelled"] is True
     assert r2.status_code == 200 and r2.json()["cancelled"] is False and r2.json()["already_finished"] is True
+
+
+def test_job_resume_works_with_auth_disabled_and_rejects_when_enabled(monkeypatch):
+    job = _FakeJob(
+        id="j-local", task_id="t-local", owner="", kind="research", subject="s-local",
+        phase=RunPhase.RUNNING, event_number=1,
+    )
+    store = _FakeStore({"j-local": job}, {"j-local": [(1, {"ok": True})]})
+
+    monkeypatch.setenv("AUTH_ENABLED", "false")
+    r_off = TestClient(_make_app(None, store)).get("/api/jobs/j-local/resume?last_event_id=0")
+    assert r_off.status_code == 200
+    assert r_off.json()["job_id"] == "j-local"
+    assert [e["id"] for e in r_off.json()["events"]] == [1]
+
+    monkeypatch.setenv("AUTH_ENABLED", "true")
+    r_on = TestClient(_make_app(None, store)).get("/api/jobs/j-local/resume?last_event_id=0")
+    assert r_on.status_code == 401
+

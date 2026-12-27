@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+# Run a command with a disposable PostgreSQL server that only it can reach.
+# The server listens on a Unix socket in a private directory, not on a port, so
+# it also works inside scripts/test-isolated. Its address is in
+# ODYSSEUS_TEST_PG_URL. Fails when PostgreSQL is missing: nothing may skip quietly.
+set -euo pipefail
+
+if (($# == 0)); then
+    echo "Usage: scripts/with-test-postgres COMMAND [ARGS...]" >&2
+    exit 2
+fi
+if ((UID == 0)); then
+    echo "PostgreSQL refuses to run as root. Use scripts/test-isolated scripts/with-test-postgres ..." >&2
+    exit 1
+fi
+
+bin=""
+if command -v initdb >/dev/null && command -v pg_ctl >/dev/null; then
+    bin=$(dirname -- "$(command -v initdb)")
+else
+    # Debian and Ubuntu keep the server programs off PATH.
+    for candidate in $(printf '%s\n' /usr/lib/postgresql/*/bin | sort -V); do
+        if [[ -x $candidate/initdb && -x $candidate/pg_ctl ]]; then bin=$candidate; fi
+    done
+fi
+if [[ -z $bin ]]; then
+    echo "No PostgreSQL server programs (initdb, pg_ctl) found." >&2
+    exit 1
+fi
+
+# A socket path may not exceed 107 bytes, so stay directly under /tmp.
+dir=$(mktemp -d /tmp/ody-pg.XXXXXX)
+# shellcheck disable=SC2317  # called by the trap
+cleanup() {
+    "$bin/pg_ctl" -D "$dir/data" -m immediate -w stop >/dev/null 2>&1 || true
+    rm -rf -- "$dir"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+if ! "$bin/initdb" -D "$dir/data" -U odysseus_test --auth=trust --no-sync >"$dir/log" 2>&1 ||
+    ! "$bin/pg_ctl" -D "$dir/data" -l "$dir/log" -w \
+        -o "-c listen_addresses='' -c unix_socket_directories='$dir' -c fsync=off" start >/dev/null; then
+    echo "The disposable PostgreSQL server did not start:" >&2
+    cat "$dir/log" >&2
+    exit 1
+fi
+
+export ODYSSEUS_TEST_PG_URL="postgresql+psycopg2://odysseus_test@/postgres?host=$dir"
+"$@"
