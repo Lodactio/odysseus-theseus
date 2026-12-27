@@ -309,6 +309,8 @@ def setup_group_routes(
             raise
 
         async def _stream():
+            stream_closed = False
+
             async def _produce():
                 try:
                     async for event in run_group_round(
@@ -323,7 +325,11 @@ def setup_group_routes(
                     ):
                         await event_queue.put(event)
                 finally:
-                    await event_queue.put(None)
+                    if not stream_closed:
+                        try:
+                            event_queue.put_nowait(None)
+                        except asyncio.QueueFull:
+                            await event_queue.put(None)
 
             producer = asyncio.create_task(_produce())
             try:
@@ -334,6 +340,7 @@ def setup_group_routes(
                     yield f"data: {json.dumps(item)}\n\n"
                 await producer
             finally:
+                stream_closed = True
                 try:
                     if not producer.done():
                         producer.cancel()
