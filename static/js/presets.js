@@ -706,7 +706,10 @@ export function openCustomPresetModal(openTab = '') {
     _cancelBtn.addEventListener('click', () => {
       const t = document.querySelector('.preset-tab.active')?.dataset.chartab || 'inject';
       if (t === 'group') {
-        try { if (window.groupModule && window.groupModule.stopGroup) window.groupModule.stopGroup(); } catch {}
+        try {
+          if (window.groupModule && window.groupModule.detachGroup) window.groupModule.detachGroup();
+          else if (window.groupModule && window.groupModule.stopGroup) window.groupModule.stopGroup();
+        } catch {}
         if (window._syncGroupIndicator) window._syncGroupIndicator(false);
       } else {
         deactivateCharacter();
@@ -803,7 +806,11 @@ export async function saveCustomPreset(showToast, showError) {
   // messages through group fan-out and a character chat "becomes a group".
   try {
     if (window.groupModule && window.groupModule.isActive()) {
-      window.groupModule.stopGroup();
+      if (window.groupModule.detachGroup) {
+        window.groupModule.detachGroup();
+      } else {
+        window.groupModule.stopGroup();
+      }
       if (window._syncGroupIndicator) window._syncGroupIndicator(false);
     }
   } catch (_) {}

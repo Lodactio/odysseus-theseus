@@ -157,6 +157,16 @@ async def run_group_round(
                 }
                 continue
 
+            if cancel_event is not None and cancel_event.is_set():
+                yield {
+                    "event": "round_cancelled",
+                    "turn_id": tid,
+                    "completed_count": completed,
+                    "failed_count": failed,
+                    "peer_sync_calls": total_peer_syncs,
+                }
+                return
+
             synced, sync_errors = 0, []
             if content:
                 synced, sync_errors = await _sync_to_peers(
@@ -221,6 +231,24 @@ async def run_group_round(
         return
 
     for idx, (participant, result) in enumerate(zip(ordered, results)):
+        if cancel_event is not None and cancel_event.is_set():
+            yield {
+                "event": "round_cancelled",
+                "turn_id": tid,
+                "completed_count": completed,
+                "failed_count": failed,
+                "peer_sync_calls": total_peer_syncs,
+            }
+            return
+        if isinstance(result, asyncio.CancelledError):
+            yield {
+                "event": "round_cancelled",
+                "turn_id": tid,
+                "completed_count": completed,
+                "failed_count": failed,
+                "peer_sync_calls": total_peer_syncs,
+            }
+            return
         if isinstance(result, Exception):
             failed += 1
             yield {
