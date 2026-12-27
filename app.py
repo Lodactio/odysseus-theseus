@@ -1432,6 +1432,14 @@ async def _startup_event():
         recover_interrupted_turns(session_manager, goes_on=research_handler.is_running)
     except Exception as e:
         logger.warning("Interrupted-turn recovery skipped (%s)", type(e).__name__)
+    # Group turns left open by a previous process are marked interrupted with
+    # unknown outcome so they are reported honestly and never auto-retried.
+    try:
+        from src.group_jobs import recover_interrupted_group_turns
+        from src.job_store import JobStore
+        recover_interrupted_group_turns(JobStore(), include_active_claims=True)
+    except Exception as e:
+        logger.warning("Interrupted group-turn recovery skipped (%s)", type(e).__name__)
     # Strong refs to fire-and-forget startup tasks. Without this, Python may
     # GC tasks created with `asyncio.create_task(...)` before they finish.
     _startup_tasks: list[asyncio.Task] = getattr(app.state, "_startup_tasks", [])

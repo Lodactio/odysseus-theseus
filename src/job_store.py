@@ -282,7 +282,7 @@ class JobStore:
             ).order_by(ExecutionEvent.number).all()
             return [(row.number, dict(row.data)) for row in rows]
 
-    def cancel(self, job_id: str, caller: Caller) -> bool:
+    def cancel(self, job_id: str, caller: Caller, *, reason: str = "Research cancelled.") -> bool:
         """Stop a queued, running or recovering job. False if it had ended.
 
         It takes effect at once: raising the number makes the runner's next
@@ -296,11 +296,59 @@ class JobStore:
             ).values(
                 phase=RunPhase.CANCELLED.value, claim_number=ExecutionJob.claim_number + 1,
                 claim_owner=None, claim_expires_at=None, checkpoint=None, finished_at=now,
-                error=ExecutionError(ErrorCode.CANCELLED, "Research cancelled.").to_dict(),
+                error=ExecutionError(ErrorCode.CANCELLED, reason).to_dict(),
                 delivery_status=DELIVERY_READY,
             ).execution_options(synchronize_session=False)).rowcount
             if changed:
                 self._end_attempts(db, job_id, RunPhase.CANCELLED)
+            return bool(changed)
+
+    def mark_interrupted(
+        self,
+        job_id: str,
+        *,
+        reason: str,
+        event: Optional[Mapping[str, Any]] = None,
+        require_expired_claim: bool = False,
+    ) -> bool:
+        """Atomically record an open job as interrupted with unknown outcome.
+
+        Bumps ``claim_number`` so any stale runner fails with :class:`ClaimLost`.
+        Optionally appends one terminal ``ExecutionEvent`` and updates
+        ``progress`` inside the same transaction.
+        """
+        now = utcnow_naive()
+        conditions = [ExecutionJob.id == job_id, ExecutionJob.phase.in_(_OPEN)]
+        if require_expired_claim:
+            conditions.append(
+                or_(ExecutionJob.claim_expires_at.is_(None), ExecutionJob.claim_expires_at <= now)
+            )
+        values: dict[str, Any] = {
+            "phase": RunPhase.INTERRUPTED.value,
+            "claim_number": ExecutionJob.claim_number + 1,
+            "claim_owner": None,
+            "claim_expires_at": None,
+            "checkpoint": None,
+            "finished_at": now,
+            "error": ExecutionError(ErrorCode.OUTCOME_UNKNOWN, reason).to_dict(),
+            "delivery_status": DELIVERY_READY,
+        }
+        event_data = dict(event) if event is not None else None
+        if event_data is not None:
+            values["event_number"] = ExecutionJob.event_number + 1
+            values["progress"] = event_data
+        with self._transaction() as db:
+            changed = db.execute(
+                update(ExecutionJob).where(*conditions).values(**values)
+                .execution_options(synchronize_session=False)
+            ).rowcount
+            if changed:
+                if event_data is not None:
+                    last = db.scalar(
+                        select(ExecutionJob.event_number).where(ExecutionJob.id == job_id)
+                    )
+                    db.add(ExecutionEvent(job_id=job_id, number=int(last), data=event_data))
+                self._end_attempts(db, job_id, RunPhase.INTERRUPTED)
             return bool(changed)
 
     def forget(self, kind: str, subject: str, caller: Caller) -> int:
@@ -371,8 +419,12 @@ class JobStore:
         return Grant(claim, job.caller, frozenset(
             ref["id"] for ref in job.input.inputs if ref["kind"] == ARTIFACT))
 
-    def renew(self, claim: Claim, *, events: Iterable[Mapping[str, Any]] = ()) -> None:
-        """Extend the claim and save progress events, the last being the current one."""
+    def renew(self, claim: Claim, *, events: Iterable[Mapping[str, Any]] = ()) -> int:
+        """Extend the claim and save progress events, the last being the current one.
+
+        Returns the highest persisted event number when ``events`` is non-empty,
+        otherwise ``0``.
+        """
         events = [dict(event) for event in events]
         values: dict[str, Any] = {
             "claim_expires_at": utcnow_naive() + timedelta(seconds=claim_seconds()),
@@ -388,6 +440,8 @@ class JobStore:
                     ExecutionEvent(job_id=claim.job_id, number=last - len(events) + 1 + i, data=event)
                     for i, event in enumerate(events)
                 )
+                return int(last or 0)
+            return 0
 
     def save_checkpoint(self, claim: Claim, checkpoint: Mapping[str, Any], *, task_progress: Mapping[str, Any]) -> None:
         with self._transaction() as db:

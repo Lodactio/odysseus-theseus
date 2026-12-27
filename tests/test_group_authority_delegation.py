@@ -1300,13 +1300,13 @@ async def test_group_turn_stops_detached_run_only_on_explicit_cancel():
         # Only explicit authorized cancel stops the detached run.
         await cancel_ep(request=req_obj, turn_id="grp-disc-test")
         assert ("s-disc", "run-cancel-1") in stopped
-        # Yield loop ticks so cancel_task -> line_task.cancel() -> finally finishes.
-        snap_cancelled = None
-        for _ in range(20):
-            await asyncio.sleep(0)
-            snap_cancelled = await resume_ep(request=req_obj, turn_id="grp-disc-test", last_event_id=0)
-            if snap_cancelled["finished"]:
-                break
+        # Wait deterministically for _run_execution (including threadpool DB finalize) to finish.
+        bg = [
+            t for t in asyncio.all_tasks() if t is not asyncio.current_task() and not t.done()
+        ]
+        if bg:
+            await asyncio.wait_for(asyncio.gather(*bg, return_exceptions=True), timeout=5.0)
+        snap_cancelled = await resume_ep(request=req_obj, turn_id="grp-disc-test", last_event_id=0)
         assert snap_cancelled is not None
         assert snap_cancelled["status"] == "cancelled"
         assert snap_cancelled["finished"] is True
@@ -1347,10 +1347,25 @@ def test_full_event_queue_early_disconnect_does_not_block_execution():
 import asyncio
 from types import SimpleNamespace
 from unittest.mock import patch
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+from core.database import Base
 import routes.group_routes as gr
 from src.agent_runtime.authority import count_delegated_authority_tickets
+from src.job_store import JobStore
 
 async def main():
+    engine = create_engine(
+        "sqlite:///:memory:",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+        future=True,
+    )
+    Base.metadata.create_all(engine)
+    factory = sessionmaker(bind=engine, autoflush=False, autocommit=False, future=True)
+    job_store = JobStore(session_factory=factory)
+
     q_filled = asyncio.Event()
     round_done = asyncio.Event()
     total_events = gr._EVENT_QUEUE_MAXSIZE + 64
@@ -1363,7 +1378,7 @@ async def main():
         yield {"event": "round_completed", "turn_id": "grp-fullq", "completed_count": 1, "failed_count": 0}
         round_done.set()
 
-    router = gr.setup_group_routes()
+    router = gr.setup_group_routes(job_store=job_store)
     endpoint = next(
         r.endpoint for r in router.routes if getattr(r, "path", None) == "/api/group/turns"
     )
@@ -1392,9 +1407,11 @@ async def main():
         # No asyncio.wait_for(): external process watchdog detects any stall.
         await it.aclose()
         await round_done.wait()
-        # Yield to let _run_execution finally revoke tickets and mark completed.
-        await asyncio.sleep(0)
-        await asyncio.sleep(0)
+        bg = [
+            t for t in asyncio.all_tasks() if t is not asyncio.current_task() and not t.done()
+        ]
+        if bg:
+            await asyncio.wait_for(asyncio.gather(*bg, return_exceptions=True), timeout=20.0)
 
     snap = await resume_ep(request=req_obj, turn_id="grp-fullq", last_event_id=0)
     assert snap["status"] == "completed"
@@ -1410,7 +1427,7 @@ asyncio.run(main())
         [sys.executable, "-c", sub_script],
         capture_output=True,
         text=True,
-        timeout=5.0,
+        timeout=30.0,
         check=False,
     )
     assert res.returncode == 0, f"stdout={res.stdout!r} stderr={res.stderr!r}"
@@ -1528,13 +1545,11 @@ async def main():
 
         # Explicit authorized cancel terminates execution and cleans up all tasks & tickets.
         await cancel_ep(request=req_obj, turn_id="grp-explicit-cancel")
-        for _ in range(20):
-            leftover = [
-                t for t in asyncio.all_tasks() if t is not asyncio.current_task() and not t.done()
-            ]
-            if not leftover:
-                break
-            await asyncio.sleep(0)
+        bg = [
+            t for t in asyncio.all_tasks() if t is not asyncio.current_task() and not t.done()
+        ]
+        if bg:
+            await asyncio.wait_for(asyncio.gather(*bg, return_exceptions=True), timeout=4.0)
 
     assert reader_cancelled is True
     assert stream_closed is True
@@ -1658,9 +1673,12 @@ async def test_group_turn_resume_stream_and_pending_approval_recovery():
             first_frame = await it.__anext__()
             assert "id: 1\n" in first_frame
             await it.aclose()
-            # Let background execution finish.
-            await asyncio.sleep(0)
-            await asyncio.sleep(0)
+            # Let background execution (including threadpool DB finalize) finish.
+            bg = [
+                t for t in asyncio.all_tasks() if t is not asyncio.current_task() and not t.done()
+            ]
+            if bg:
+                await asyncio.wait_for(asyncio.gather(*bg, return_exceptions=True), timeout=5.0)
 
             # Bob cannot inspect or stream Alice's turn.
             with pytest.raises(HTTPException) as exc_r:
