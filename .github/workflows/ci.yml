@@ -429,9 +429,14 @@ jobs:
           PYTEST_COLLECTION_EXPORT: ${{ runner.temp }}/pytest-collection.json
           TEST_WHEELHOUSE: ${{ runner.temp }}/test-wheelhouse
         run: |
-          scripts/test-isolated python -m pytest -q -rs --durations=25 --shard "$PYTEST_SHARD" \
+          scripts/test-isolated scripts/with-test-postgres \
+            python -m pytest -q -rs --durations=25 --shard "$PYTEST_SHARD" \
             --junitxml="$RUNNER_TEMP/pytest-report.xml" \
             -o junit_duration_report=total
+
+      - name: Compare skipped tests with the committed list
+        if: steps.docs-check.outputs.docs_only != 'true'
+        run: python .github/scripts/check_test_skips.py "$RUNNER_TEMP/pytest-report.xml"
 
       - name: Record shard metadata sidecar
         if: always() && steps.docs-check.outputs.docs_only != 'true'
@@ -556,7 +561,9 @@ jobs:
       - name: pytest (fake IMAP server and TLS tests)
         run: |
           mapfile -t mail_tests < <(grep -lE 'fake_imap_server|helpers\.fake_imap\b' tests/test_*.py)
-          scripts/test-isolated python -m pytest -q -rs -n 2 "${mail_tests[@]}" tests/test_email_tls_verification.py tests/test_tls_policy.py
+          scripts/test-isolated python -m pytest -q -rs -n 2 "${mail_tests[@]}" tests/test_email_tls_verification.py tests/test_tls_policy.py \
+            --junitxml="$RUNNER_TEMP/pytest-report.xml"
+          python .github/scripts/check_test_skips.py "$RUNNER_TEMP/pytest-report.xml"
 
   benchmark-gfm-security:
     name: Benchmark GFM rendering security

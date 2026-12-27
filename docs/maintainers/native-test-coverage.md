@@ -10,7 +10,7 @@ It establishes authoritative JavaScript and browser validation without imposing 
 The workflow implements a three-level execution architecture:
 
 1. **Level A: Coverage Verification and Selection**
-   Runs on every pull request in approximately 10 to 15 seconds without launching Chromium or heavy application dependencies. It validates the complete 106-file test inventory against `tests/native-ci-manifest.json`, checks that declared pytest wrappers exist and invoke their assigned tests, and computes required test execution from the PR diff against merge base (`git merge-base`).
+   Runs on every pull request in approximately 10 to 15 seconds without launching Chromium or heavy application dependencies. It validates the complete test file inventory against `tests/native-ci-manifest.json`, checks that declared pytest wrappers exist and invoke their assigned tests, and computes required test execution from the PR diff against merge base (`git merge-base`).
 
 2. **Level B: Selective PR Validation**
    Runs only the suites required by the PR diff:
@@ -23,7 +23,7 @@ The workflow implements a three-level execution architecture:
    - Unknown or unclassified paths fall back conservatively to full execution fail-closed.
 
 3. **Level C: Full Integration Validation**
-   Runs all 26 native Node suites (157 test cases) and all 36 Chromium suites (137 test cases) on:
+   Runs every native Node suite and every Chromium suite on:
    - Every push to `dev`.
    - Every push to `main`.
    - Explicit manual workflow dispatches (`workflow_dispatch`).
@@ -43,15 +43,27 @@ Repository administrators must configure branch protection or rulesets to requir
 
 ## Test Inventory and Execution Ownership
 
-All 106 discovered test files importing `node:test` are partitioned into explicit, disjoint categories in `tests/native-ci-manifest.json`:
-- **39 files in `native-ci`:** Directly executed by `node .github/scripts/run_native_tests.mjs` (including `notesColors.test.mjs`, `notesReminderText.test.mjs`, `notesBrowserRunner.test.mjs`, `notesDraftRecovery.test.mjs`, `notesExports.test.mjs`, `notesMarkdownSanitize.test.mjs`, `notesMarkdownSerializer.test.mjs`, `notesQueries.test.mjs`, `notesWindowSync.test.mjs`, and `markdownPreviewParity.test.mjs`).
-- **1 file in `browser-ci`:** `tests/emailReplyBrowser.test.mjs`, executed against the disposable authenticated application via `tests/e2e/photo-editor/email-reply-native.spec.js`.
-- **1 file in `architecture-ci`:** `tests/frontendArchitecture.test.mjs`, executed during frontend architecture gates.
-- **17 files in `ci-syntax`:** Document behavior and reference suites executed in `ci.yml` `node-syntax`.
-- **11 files in `behavior-delegates`:** Behavioral modules invoked via `runBehaviorSuite` by their corresponding runner tests.
-- **37 files in `python-ci`:** Validated via established pytest wrappers in `python-tests` shards.
+All discovered test files importing `node:test` are partitioned into explicit, disjoint categories in `tests/native-ci-manifest.json`:
+- **`native-ci`:** Directly executed by `node .github/scripts/run_native_tests.mjs` (including `notesColors.test.mjs`, `notesReminderText.test.mjs`, `notesBrowserRunner.test.mjs`, `notesDraftRecovery.test.mjs`, `notesExports.test.mjs`, `notesMarkdownSanitize.test.mjs`, `notesMarkdownSerializer.test.mjs`, `notesQueries.test.mjs`, `notesWindowSync.test.mjs`, and `markdownPreviewParity.test.mjs`).
+- **`browser-ci`:** `tests/emailReplyBrowser.test.mjs`, executed against the disposable authenticated application via `tests/e2e/photo-editor/email-reply-native.spec.js`.
+- **`architecture-ci`:** `tests/frontendArchitecture.test.mjs`, executed during frontend architecture gates.
+- **`ci-syntax`:** Document behavior and reference suites executed in `ci.yml` `node-syntax`.
+- **`behavior-delegates`:** Behavioral modules invoked via `runBehaviorSuite` by their corresponding runner tests.
+- **`python-ci`:** Validated via established pytest wrappers in `python-tests` shards.
 
 The manifest validator (`.github/scripts/coverage_decision.py --validate-manifest`) verifies that every assigned file exists, that wrappers execute their declared tests, and that no unassigned or duplicated tests exist.
+
+### Every Node test by name
+
+`tests/native-ci-inventory.json` names every test that the `native-ci` files run. The job compares it with what ran: a missing test fails, and so does a test that is not on the list. There is no minimum count. After you add, rename or remove a test, run:
+
+```bash
+node .github/scripts/run_native_tests.mjs
+python .github/scripts/check_test_execution.py test-results/native-node/junit.xml \
+  --inventory tests/native-ci-inventory.json --update
+```
+
+For a name that goes away, also add it to `removed` in that file, with the reason. A pull request that drops a name without one fails in `coverage-decision`, which compares the list with the base commit. Entries in `removed` can go once the change is merged.
 
 ## Browser Testing and Performance Safeguards
 

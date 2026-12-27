@@ -150,6 +150,25 @@ generation expects a report and sidecar from each CI shard. To use reports
 from a different matrix size, pass `--expected-shards` to
 `scripts/generate_shard_durations.py`.
 
+## Skipped tests in CI
+
+`tests/ci-skips.json` lists every test that CI may skip, by platform and reason.
+`.github/scripts/check_test_skips.py` compares it with the report of each run. A
+skip that is not listed fails the job, and so does a listed test that ran. When
+your new test skips in CI, install what it needs if you can. Otherwise list it
+with the reason. The list does not describe other machines.
+
+## Tests that need PostgreSQL
+
+`scripts/with-test-postgres` starts a disposable server for one command, on a
+Unix socket in a private directory, and sets `ODYSSEUS_TEST_PG_URL`. It needs
+the PostgreSQL server programs and an ordinary user. CI runs every shard with it:
+
+```bash
+scripts/test-isolated scripts/with-test-postgres ./venv/bin/python -m pytest \
+  tests/test_notes_lifecycle_lock_order.py tests/test_finding_a_revocation_race.py
+```
+
 ## Local pytest workers
 
 Install the application environment and parallel test tooling with
@@ -191,9 +210,10 @@ remain immediately visible. No test retries or default worker count are added.
 
 `tests/run_order_report.py` runs pytest with the collected test items shuffled
 by a seeded RNG, to surface order-sensitive tests (hidden coupling through
-shared import state, module caches, databases, etc.). It is report-only: it is
-not wired into CI, adds no gate, and changes no normal pytest collection or
-ordering - the shuffle exists only inside this runner. The seed is always
+shared import state, module caches, databases, etc.). It is report-only: it
+adds no gate, and changes no normal pytest collection or ordering - the shuffle
+exists only inside this runner. `.github/workflows/test-order.yml` runs it on the
+whole suite every week, with a new seed, and puts failures in the job's summary. The seed is always
 printed, and pytest targets/options go after a literal `--`:
 
 ```bash
