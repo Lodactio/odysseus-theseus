@@ -526,6 +526,30 @@ jobs:
             --config tests/e2e/ios-layout.config.cjs \
             --reporter=line
 
+  test-isolation:
+    name: Isolated test runner
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install bubblewrap and allow it to use namespaces
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends bubblewrap
+          printf '%s\n' 'abi <abi/4.0>,' 'include <tunables/global>' \
+            'profile odysseus-ci-bwrap /usr/bin/bwrap flags=(unconfined) {' '  userns,' '}' |
+            sudo tee /etc/apparmor.d/odysseus-ci-bwrap > /dev/null
+          sudo apparmor_parser -r /etc/apparmor.d/odysseus-ci-bwrap
+      - name: As the ordinary user that runs the suites
+        run: tests/check_test_isolation.sh
+      # Cloud agents are root and own the checkout.
+      - name: As root, with a checkout that belongs to root
+        run: |
+          sudo cp -r --no-preserve=ownership . /srv/checkout
+          sudo env ODYSSEUS_TEST_USER="$USER" /srv/checkout/tests/check_test_isolation.sh
+
   mail-tests-image-python:
     name: Mail tests on the Docker image's Python
     # python-tests runs 3.11, but the image ships a newer Python whose imaplib

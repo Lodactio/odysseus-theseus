@@ -1,15 +1,14 @@
 #!/usr/bin/env bash
 # Run maintained Linux regression suites with private loopback and no host egress.
+# The command always runs as an ordinary user. An ordinary caller needs sudo
+# without a password. Root, as in cloud agent containers, needs an ordinary
+# account to run as: ODYSSEUS_TEST_USER, or else the account with user id 1000.
+# There is no fallback: if any part cannot be set up, the command does not run.
 set -euo pipefail
 
 if (($# == 0)); then
     echo "Usage: scripts/test-isolated COMMAND [ARGS...]" >&2
     exit 2
-fi
-
-if ((UID == 0)); then
-    echo "Invoke the regression runner as a non-root user." >&2
-    exit 1
 fi
 
 test_environment=()
@@ -19,14 +18,48 @@ for name in PATH HOME LANG LC_ALL CI PLAYWRIGHT_BROWSERS_PATH PYTEST_COLLECTION_
     fi
 done
 
+uid=$UID
+gid=$(/usr/bin/id -g)
+checkout=""
+as_root=(sudo -n --)
+if ((UID == 0)); then
+    account=$(/usr/bin/getent passwd "${ODYSSEUS_TEST_USER:-1000}") || {
+        echo "Root needs an ordinary account to run the tests as. Set ODYSSEUS_TEST_USER to one." >&2
+        exit 1
+    }
+    IFS=: read -r _ _ uid gid _ home _ <<<"$account"
+    if ((uid == 0 || gid == 0)); then
+        echo "ODYSSEUS_TEST_USER must be an ordinary account, not root or in root's group." >&2
+        exit 1
+    fi
+    test_environment+=("HOME=$home")
+    checkout=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
+    as_root=()
+fi
+
 # The root helper only sets up disposable namespaces. Keeping the original
 # user namespace lets tests exercise the real unprivileged bubblewrap path.
-exec sudo -n -- /usr/bin/env -i /usr/bin/unshare --net --mount --propagation private /bin/bash -ec '
+exec "${as_root[@]}" /usr/bin/env -i /usr/bin/unshare --net --mount --propagation private /bin/bash -ec '
     /usr/sbin/ip link set up dev lo
+    uid=$1 gid=$2 checkout=$3
+    shift 3
+    if [[ -n $checkout ]]; then
+        # Inside this mount namespace only, files of root in the checkout belong
+        # to the test user. On disk, what the tests write there belongs to root.
+        cwd=$PWD
+        /usr/bin/mount --bind -o "X-mount.idmap=u:0:$uid:1 g:0:$gid:1" -- "$checkout" "$checkout"
+        cd -- "$cwd"
+        if [[ $(/usr/bin/stat -c %u -- "$checkout") != "$uid" ]]; then
+            echo "The checkout could not be given to the test user." >&2
+            exit 1
+        fi
+    fi
     /usr/bin/mount -t tmpfs -o mode=0755,nosuid,nodev tmpfs /run
     /usr/bin/mount -t tmpfs -o mode=1777,nosuid,nodev tmpfs /tmp
-    uid=$1 gid=$2
-    shift 2
+    if [[ $(/usr/sbin/ip -o link show | /usr/bin/wc -l) != 1 ]]; then
+        echo "The test network is not private: it has more than loopback." >&2
+        exit 1
+    fi
     exec /usr/bin/setpriv --reuid "$uid" --regid "$gid" --clear-groups --no-new-privs \
         /usr/bin/env -i -- PYTHON_DOTENV_DISABLED=1 "$@"
-' sh "$UID" "$(/usr/bin/id -g)" "${test_environment[@]}" "$@"
+' sh "$uid" "$gid" "$checkout" "${test_environment[@]}" "$@"
