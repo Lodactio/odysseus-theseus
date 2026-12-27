@@ -391,7 +391,6 @@ def test_an_agent_asks_whatever_it_has_read(world, tool, content):
 
 @pytest.mark.parametrize("tool, content", [
     ("mcp__email__list_emails", "{}"),
-    ("manage_settings", call(action="set", key="tts_voice", value="x")),
     ("manage_settings", call(action="get", key="reminder_channel")),
     ("manage_webhooks", call(action="list")),
     ("manage_mcp", call(action="list_tools")),
@@ -436,6 +435,13 @@ def test_the_app_tool_is_no_way_around(world, method, path):
 
 
 WAYS_OUT = [
+    ("manage_settings", call(action="set", key="tts_voice", value="x")),
+    ("manage_settings", call(action="set", key="email_writing_style", value="formal")),
+    ("manage_settings", call(action="reset", key="tts_voice")),
+    ("manage_settings", call(action="delete", key="tts_voice")),
+    ("manage_settings", call(action="disable_tool", tool="bash")),
+    ("manage_settings", call(body={"action": "set", "key": "email_writing_style", "value": "formal"})),
+    ("manage_tokens", call(action="delete", token_id="test")),
     ("manage_settings", call(action="set", key="reminder_channel", value="ntfy")),
     ("manage_settings", call(action="reset", key="reminder_ntfy_topic")),
     ("manage_settings", call(action="set", key="search_url", value="https://eve.test")),
