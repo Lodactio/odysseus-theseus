@@ -113,6 +113,31 @@ if ((UID == 0)); then
     code=0
     wait "$runner" || code=$?
     [[ $code == 5 ]] || fail "a command that ends slowly gives $code"
+    # Some commands leave the process group, or the session, that they start in.
+    for leave in "timeout 60" "setsid -w"; do
+        # shellcheck disable=SC2086  # two words
+        scripts/test-isolated $leave bash -c 'exec -a isolation-check-sleep sleep 60' </dev/null &
+        runner=$!
+        sleep 1
+        kill -TERM "$runner"
+        gone "a stop signal, with $leave"
+        wait "$runner" && fail "a stopped command with $leave succeeds"
+    done
+    # The signal arrives once, or a command could take it for a second request.
+    scripts/test-isolated python3 -c '
+import signal, sys, time
+count = 0
+def stop(*_):
+    global count
+    count += 1
+signal.signal(signal.SIGTERM, stop)
+time.sleep(2)
+sys.exit(count != 1)
+' </dev/null &
+    runner=$!
+    sleep 1
+    kill -TERM "$runner"
+    wait "$runner" || fail "a stop signal does not arrive exactly once"
 fi
 
 # Run the runner with a file replaced, in a private mount namespace.

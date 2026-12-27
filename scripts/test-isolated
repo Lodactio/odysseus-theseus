@@ -54,6 +54,8 @@ isolated=(/usr/bin/env -i /usr/bin/unshare --net --mount --propagation private "
     done
     uid=$1 gid=$2 checkout=$3 cwd=$PWD
     shift 3
+    stopped=""
+    if [[ -n $checkout ]]; then trap "stopped=1; kill -TERM -1 2>/dev/null || true" TERM; fi
     /usr/sbin/ip link set up dev lo
     if [[ -n $checkout ]]; then
         # The test user gets the checkout as its own. What it writes there stays
@@ -82,9 +84,19 @@ isolated=(/usr/bin/env -i /usr/bin/unshare --net --mount --propagation private "
         /usr/bin/env -i --default-signal=INT,QUIT -- PYTHON_DOTENV_DISABLED=1 "$@")
     if [[ -z $checkout ]]; then exec "${command[@]}"; fi
     # This is the first process of its namespace. It stays, to collect the
-    # processes that lose their parent. The command would not do that.
-    code=0
-    "${command[@]}" || code=$?
+    # processes that lose their parent, and to pass a stop signal to every process:
+    # some leave the group of the command. The command gets a group of its own,
+    # so that the signal reaches it once.
+    if [[ -n $stopped ]]; then exit 143; fi
+    set -m
+    "${command[@]}" <&0 &
+    set +m
+    if [[ -n $stopped ]]; then kill -TERM -1 2>/dev/null || true; fi
+    while :; do
+        code=0 stopped=""
+        wait "$!" || code=$?
+        [[ -n $stopped ]] || break
+    done
     exit "$code"
 ' sh "$uid" "$gid" "$checkout" "${test_environment[@]}" "$@")
 
@@ -96,13 +108,21 @@ fi
 # the command could otherwise type into the shell of root: it gets a session of
 # its own. Signals are passed on, and the process namespace ends every process of
 # the run with its first one, also when this script is killed outright.
+stopped=""
+session=""
+stop() {
+    stopped=1
+    # The group does not exist until setsid has run.
+    if [[ -n $session ]]; then kill -TERM -- "-$session" 2>/dev/null || kill -TERM "$session" 2>/dev/null || true; fi
+}
+trap stop TERM INT HUP
 /usr/bin/setpriv --pdeathsig KILL /usr/bin/setsid -- "${isolated[@]}" <&0 &
 session=$!
-trap 'kill -TERM -- "-$session" 2>/dev/null || true' TERM INT HUP
-# A signal ends a wait early, so wait until the session is really over.
+if [[ -n $stopped ]]; then stop; fi
+# A signal ends a wait early. Another wait still gets the exit status.
 while :; do
-    code=0
+    code=0 stopped=""
     wait "$session" || code=$?
-    kill -0 "$session" 2>/dev/null || break
+    [[ -n $stopped ]] || break
 done
 exit "$code"
