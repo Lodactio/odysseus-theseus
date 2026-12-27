@@ -36,10 +36,12 @@ function startMockLLM() {
   const telemetry = {
     slowStreamStarted: false,
     slowStreamClosed: false,
+    slowStreamFinished: false,
     slowTicksEmitted: 0,
     resetSlow() {
       this.slowStreamStarted = false;
       this.slowStreamClosed = false;
+      this.slowStreamFinished = false;
       this.slowTicksEmitted = 0;
     },
   };
@@ -76,7 +78,12 @@ function startMockLLM() {
               'Cache-Control': 'no-cache',
             });
             let ticks = 0;
+            let ended = false;
             const timer = setInterval(() => {
+              if (ended || res.writableEnded || res.destroyed) {
+                clearInterval(timer);
+                return;
+              }
               ticks += 1;
               telemetry.slowTicksEmitted = ticks;
               res.write(
@@ -88,14 +95,23 @@ function startMockLLM() {
                 })}\n\n`,
               );
               if (ticks >= SLOW_MAX_TICKS) {
+                ended = true;
                 clearInterval(timer);
                 res.write('data: [DONE]\n\n');
                 res.end();
               }
             }, 200);
-            req.on('close', () => {
+            res.on('finish', () => {
+              ended = true;
               clearInterval(timer);
-              telemetry.slowStreamClosed = true;
+              telemetry.slowStreamFinished = true;
+            });
+            res.on('close', () => {
+              ended = true;
+              clearInterval(timer);
+              if (!res.writableEnded) {
+                telemetry.slowStreamClosed = true;
+              }
             });
             return;
           }
@@ -187,6 +203,32 @@ function parseSSE(text) {
   return events;
 }
 
+async function stopApp(proc, termTimeoutMs = 5000, killTimeoutMs = 2000) {
+  if (!proc || proc.exitCode !== null || proc.signalCode !== null) return;
+  const waitExit = (ms) =>
+    new Promise((resolve) => {
+      if (proc.exitCode !== null || proc.signalCode !== null) {
+        resolve(true);
+        return;
+      }
+      const timer = setTimeout(() => {
+        proc.removeListener('exit', onExit);
+        resolve(false);
+      }, ms);
+      const onExit = () => {
+        clearTimeout(timer);
+        resolve(true);
+      };
+      proc.once('exit', onExit);
+    });
+  proc.kill('SIGTERM');
+  const exited = await waitExit(termTimeoutMs);
+  if (!exited) {
+    proc.kill('SIGKILL');
+    await waitExit(killTimeoutMs);
+  }
+}
+
 async function spawnApp({ authEnabled, port, dataDir, dbPath }) {
   const logs = [];
   const proc = spawn(
@@ -210,7 +252,12 @@ async function spawnApp({ authEnabled, port, dataDir, dbPath }) {
   );
   proc.stdout.on('data', (d) => logs.push(d.toString()));
   proc.stderr.on('data', (d) => logs.push(d.toString()));
-  await waitForServer(`http://127.0.0.1:${port}`);
+  try {
+    await waitForServer(`http://127.0.0.1:${port}`);
+  } catch (err) {
+    await stopApp(proc);
+    throw err;
+  }
   return { proc, logs };
 }
 
@@ -262,12 +309,15 @@ async function runPass({ authEnabled, llmUrl, telemetry, browser }) {
   console.log(`\n=== Running ${label} ===`);
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'odysseus-group-rt-'));
   const dbPath = path.join(tmpDir, 'app.db');
-  const port = await getFreePort();
-  const baseUrl = `http://127.0.0.1:${port}`;
-  const { proc, logs } = await spawnApp({ authEnabled, port, dataDir: tmpDir, dbPath });
+  let proc = null;
+  let logs = [];
 
   const results = {};
   try {
+    const port = await getFreePort();
+    const baseUrl = `http://127.0.0.1:${port}`;
+    ({ proc, logs } = await spawnApp({ authEnabled, port, dataDir: tmpDir, dbPath }));
+
     const unauthGroup = await fetch(`${baseUrl}/api/group/turns`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -345,7 +395,7 @@ async function runPass({ authEnabled, llmUrl, telemetry, browser }) {
     assert.ok(p1Reply.includes('[mock-b]'), `${label}: p1 reply missing [mock-b]`);
     results.group_turn_two_participants = 'PASS';
 
-    // Active cancellation check: verify the mock LLM stream itself terminates early.
+    // Active cancellation check: verify the mock LLM response socket closed before finishing.
     telemetry.resetSlow();
     const cancelRes = await page.evaluate(
       async ({ baseUrl, sA }) => {
@@ -403,12 +453,13 @@ async function runPass({ authEnabled, llmUrl, telemetry, browser }) {
     assert.equal(cancelRes.cancelStatus, 200);
     assert.equal(cancelRes.reuseStatus, 200);
     assert.equal(telemetry.slowStreamStarted, true, `${label}: slow inference stream never started`);
-    assert.equal(telemetry.slowStreamClosed, true, `${label}: slow inference stream was not closed on cancel`);
+    assert.equal(telemetry.slowStreamClosed, true, `${label}: slow inference response socket was not closed on cancel`);
+    assert.equal(telemetry.slowStreamFinished, false, `${label}: slow inference response finished normally instead of cancelling`);
     assert.ok(
       telemetry.slowTicksEmitted < SLOW_MAX_TICKS,
       `${label}: slow inference stream ran to completion (${telemetry.slowTicksEmitted} ticks) instead of cancelling`,
     );
-    results.active_cancel = `PASS (closed=${telemetry.slowStreamClosed}, ticks=${telemetry.slowTicksEmitted}/${SLOW_MAX_TICKS})`;
+    results.active_cancel = `PASS (closed=${telemetry.slowStreamClosed}, finished=${telemetry.slowStreamFinished}, ticks=${telemetry.slowTicksEmitted}/${SLOW_MAX_TICKS})`;
 
     if (authEnabled) {
       const crossCancel = await page.request.post(`${baseUrl}/api/group/turns/does-not-exist/cancel`);
@@ -424,8 +475,7 @@ async function runPass({ authEnabled, llmUrl, telemetry, browser }) {
     console.error('--- App logs (tail) ---\n' + logs.join('').slice(-2000));
     throw err;
   } finally {
-    proc.kill('SIGTERM');
-    await new Promise((r) => proc.once('exit', r));
+    await stopApp(proc);
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 }
