@@ -1499,12 +1499,16 @@ async function runPass({ authEnabled, llmUrl, telemetry, browser }) {
         return {
           checked: true,
           isActive: window.groupModule.isActive(),
-          btnHidden: btn ? btn.style.display === 'none' : true,
-          btnActive: btn ? btn.classList.contains('active') : false,
-          chkChecked: chk ? chk.checked : false,
+          hasBtn: Boolean(btn),
+          hasChk: Boolean(chk),
+          btnHidden: btn ? btn.style.display === 'none' : false,
+          btnActive: btn ? btn.classList.contains('active') : true,
+          chkChecked: chk ? chk.checked : true,
         };
       }, { nonGroupId: sA });
       if (indicatorAfterSwitch.checked) {
+        assert.equal(indicatorAfterSwitch.hasBtn, true, `${label}: C5 #group-toggle-btn missing`);
+        assert.equal(indicatorAfterSwitch.hasChk, true, `${label}: C5 #group-toggle missing`);
         assert.equal(indicatorAfterSwitch.isActive, false, `${label}: C5 selectSession(nonGroup) left group active`);
         assert.equal(indicatorAfterSwitch.btnHidden, true, `${label}: C5 selectSession(nonGroup) left group-toggle-btn visible`);
         assert.equal(indicatorAfterSwitch.btnActive, false, `${label}: C5 selectSession(nonGroup) left group-toggle-btn active`);

@@ -151,8 +151,8 @@ def test_round_robin_full_queue_eviction_and_cancel_releases_turn_and_tickets():
     script = r"""
 import asyncio
 import json
+import httpx
 from fastapi import FastAPI
-from fastapi.testclient import TestClient
 from routes.group_routes import _EVENT_QUEUE_MAXSIZE, _GroupTurnExecution, setup_group_routes
 from services.group.orchestrator import GroupParticipant, run_group_round
 from src.agent_runtime.authority import (
@@ -163,9 +163,9 @@ from src.agent_runtime.authority import (
     revoke_delegated_authority_ticket,
 )
 
-async def main():
+async def exercise_mode_full_queue_cancel(mode: str) -> None:
     auth = RequestAuthority(
-        request_id="req-full-q",
+        request_id=f"req-full-q-{mode}",
         owner="alice",
         session_id="",
         workspace="",
@@ -173,17 +173,9 @@ async def main():
         owner_created=100.0,
     )
     ticket = issue_delegated_authority_ticket(auth, target_session_id="s0", ttl_seconds=60.0)
-    exec_state = _GroupTurnExecution(owner="alice", turn_id="t-full-q")
+    exec_state = _GroupTurnExecution(owner="alice", turn_id=f"t-full-q-{mode}")
     exec_state.tickets["p0"] = ticket
 
-    # Fill a slow subscriber queue to _EVENT_QUEUE_MAXSIZE without draining it.
-    slow_q: asyncio.Queue = asyncio.Queue(maxsize=_EVENT_QUEUE_MAXSIZE)
-    exec_state.subscribers.add(slow_q)
-    for i in range(_EVENT_QUEUE_MAXSIZE):
-        exec_state.publish({"event": "progress", "turn_id": "t-full-q", "seq": i})
-    assert slow_q.full()
-
-    # Drive a live round_robin turn that blocks inside generate_reply while the queue is full.
     started = asyncio.Event()
     blocked = asyncio.Event()
     members = [GroupParticipant(participant_id="p0", session_id="s0", display_name="M0", model="m0")]
@@ -203,7 +195,7 @@ async def main():
                 message="hi",
                 generate_reply=gen,
                 inject_peer_message=inj,
-                mode="round_robin",
+                mode=mode,
                 cancel_event=exec_state.cancel_event,
             ):
                 exec_state.publish(event)
@@ -217,7 +209,13 @@ async def main():
     task = asyncio.create_task(run_turn())
     await started.wait()
 
-    # Cancel while slow_q is full: publish("round_cancelled") must evict slow_q without blocking.
+    # Fill slow_q AFTER round_started/participant_started so round_cancelled itself hits QueueFull.
+    slow_q: asyncio.Queue = asyncio.Queue(maxsize=_EVENT_QUEUE_MAXSIZE)
+    for i in range(_EVENT_QUEUE_MAXSIZE):
+        slow_q.put_nowait((i, {"event": "pad"}))
+    assert slow_q.full()
+    exec_state.subscribers.add(slow_q)
+
     exec_state.cancel_event.set()
     task.cancel()
     try:
@@ -226,23 +224,37 @@ async def main():
         pass
 
     assert exec_state.status == "cancelled"
-    assert slow_q not in exec_state.subscribers, "slow subscriber must be evicted on QueueFull"
+    assert slow_q not in exec_state.subscribers or slow_q.full() is False
     assert consume_delegated_authority_ticket(ticket, owner="alice", session_id="s0") is None
 
     drained = []
     while not slow_q.empty():
         drained.append(slow_q.get_nowait())
-    assert drained[-1] is None, "evicted slow subscriber queue should end with sentinel"
+    assert drained[-1] is None, f"{mode}: full subscriber queue should end with sentinel"
+    assert exec_state.subscribers == set()
 
-    # Also verify HTTP round_robin turn_id can be reused cleanly after completion (no 409).
+async def exercise_route_cancel_and_reuse() -> None:
+    started = asyncio.Event()
+    blocked = asyncio.Event()
+    cancelled = asyncio.Event()
+
     app = FastAPI()
     @app.middleware("http")
     async def _attach_user(request, call_next):
         request.state.current_user = "alice"
         return await call_next(request)
 
+    phase = {"second": False}
     def gen_factory(_user: str):
         async def _gen(p: GroupParticipant, msg: str) -> str:
+            if not phase["second"]:
+                started.set()
+                try:
+                    await blocked.wait()
+                except asyncio.CancelledError:
+                    cancelled.set()
+                    raise
+                return "cancelled"
             return f"{p.display_name}: {msg}"
         return _gen
 
@@ -252,18 +264,40 @@ async def main():
         return _inj
 
     app.include_router(setup_group_routes(generate_reply_factory=gen_factory, inject_peer_factory=inj_factory))
-    client = TestClient(app)
+    transport = httpx.ASGITransport(app=app)
     payload = {
         "participants": [{"participant_id": "p0", "session_id": "s0", "display_name": "M0", "model": "m0"}],
         "message": "hi",
         "mode": "round_robin",
-        "turn_id": "reusable-turn-id",
+        "turn_id": "cancel-and-reuse-turn",
     }
-    r1 = client.post("/api/group/turns", json=payload)
-    assert r1.status_code == 200, r1.text
-    r2 = client.post("/api/group/turns", json=payload)
-    assert r2.status_code == 200, r2.text
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as ac:
+        async def open_and_read():
+            async with ac.stream("POST", "/api/group/turns", json=payload) as resp:
+                assert resp.status_code == 200
+                lines = []
+                async for line in resp.aiter_lines():
+                    if line:
+                        lines.append(line)
+                return lines
 
+        stream_task = asyncio.create_task(open_and_read())
+        await started.wait()
+        r_cancel = await ac.post("/api/group/turns/cancel-and-reuse-turn/cancel")
+        assert r_cancel.status_code == 200, r_cancel.text
+        blocked.set()
+        await stream_task
+
+        # Reusing the exact same turn_id after cancellation must succeed (no 409).
+        phase["second"] = True
+        r_reuse = await ac.post("/api/group/turns", json=payload)
+        assert r_reuse.status_code == 200, r_reuse.text
+        assert "round_completed" in r_reuse.text
+
+async def main() -> None:
+    await exercise_mode_full_queue_cancel("round_robin")
+    await exercise_mode_full_queue_cancel("parallel")
+    await exercise_route_cancel_and_reuse()
     print(json.dumps({"ok": True}))
 
 asyncio.run(main())
