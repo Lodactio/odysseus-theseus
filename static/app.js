@@ -50,6 +50,7 @@ import themeModule from './js/theme.js?v=20260911organsrain1';
 // Cookbook is loaded lazily through panels.js (keeping plain unversioned
 // specifiers there so every Cookbook importer shares one _envState object).
 import { loadPanel } from './js/panels.js?v=20260909movepicklayer1';
+import { watchJobStatus } from './js/jobStatus.js';
 import groupModule from './js/group.js';
 import * as researchPanelModule from './js/research/panel.js?v=20260913researchrailerrors1';
 import ttsModule from './js/tts-ai.js';
@@ -1071,7 +1072,7 @@ function initializeEventListeners() {
     });
   }
 
-  // ── Cookbook modal toggle (lazy-loaded on first open or live task) ──
+  // ── Cookbook modal toggle (lazy-loaded on first open) ──
   const toolCookbookBtn = el('tool-cookbook-btn');
   if (toolCookbookBtn) {
     toolCookbookBtn.addEventListener('click', async () => {
@@ -1092,18 +1093,7 @@ function initializeEventListeners() {
       }
     });
   }
-  try {
-    const _rawCbTasks = localStorage.getItem('cookbook-tasks');
-    const _cbTasks = _rawCbTasks ? JSON.parse(_rawCbTasks) : [];
-    const _hasLiveCbTask = Array.isArray(_cbTasks) && _cbTasks.some(
-      (t) => t && (t.status === 'running' || t.status === 'queued' || t.status === 'ready')
-    );
-    if (_hasLiveCbTask) {
-      const _bootCb = () => { loadPanel('cookbook').catch(() => {}); };
-      if (typeof window.requestIdleCallback === 'function') window.requestIdleCallback(_bootCb, { timeout: 2000 });
-      else setTimeout(_bootCb, 500);
-    }
-  } catch {}
+  watchJobStatus();
 
   // Document library tool button
   const toolDoclibBtn = el('tool-doclib-btn');

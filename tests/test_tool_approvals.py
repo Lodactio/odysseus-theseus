@@ -561,3 +561,17 @@ def test_tool_approval_gate_respects_setting(monkeypatch):
         ),
     )
     assert agent_loop._tool_approval_gate_bypassed() is True
+
+
+def test_status_counts_only_current_unexpired_owner_cards_without_claiming(monkeypatch):
+    store = ToolApprovalStore()
+    card = _pending(store)
+    assert store.pending_count_for("alice") == 1
+    assert store.pending_count_for("alice", owner_created=card.created_at + 1) == 0
+    assert store.pending_count_for("bob") == 0
+    assert store.peek(card.approval_id) == card
+    store.consume(card.approval_id, owner="alice", session_id="session-1", decision="deny")
+    assert store.pending_count_for("alice") == 0
+    replacement = _pending(store)
+    monkeypatch.setattr(time, "time", lambda: replacement.expires_at)
+    assert store.pending_count_for("alice") == 0

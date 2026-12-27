@@ -17,6 +17,7 @@ from src.auth_helpers import require_user
 from src.execution.caller import Caller
 from src.execution.resume import (
     DEFAULT_FALLBACK_POLL_MS,
+    build_status_summary,
     build_resume_snapshot,
     cancel_job_idempotent,
 )
@@ -33,6 +34,16 @@ def _require_caller(request: Request) -> Caller:
 def setup_job_routes(job_store: Optional[JobStore] = None) -> APIRouter:
     router = APIRouter(prefix="/api/jobs", tags=["jobs"])
     store = job_store or JobStore()
+
+    @router.get("/status")
+    async def job_status(request: Request):
+        """Reauthenticate each refresh, including after browser suspension."""
+        from fastapi.responses import JSONResponse
+
+        caller = _require_caller(request)
+        generation = getattr(request.state, "owner_created", None)
+        summary = await asyncio.to_thread(build_status_summary, store, caller, generation)
+        return JSONResponse(summary, headers={"Cache-Control": "private, no-store"})
 
     @router.get("/{job_id}/resume")
     async def resume_job(

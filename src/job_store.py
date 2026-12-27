@@ -270,6 +270,26 @@ class JobStore:
             ).order_by(ExecutionJob.created_at.desc()).first()
             return _job(row) if row else None
 
+    def active_count(self, caller: Caller, owner_created: Optional[float]) -> int:
+        """Count only current work. Expired claims await server recovery."""
+        from sqlalchemy import func
+        from src.run_status import WAITING_PHASES
+
+        generation = ExecutionJob.input["options"]["owner_created"].as_float()
+        query = select(func.count()).select_from(ExecutionJob).where(
+            ExecutionJob.owner == caller.user,
+            or_(ExecutionJob.phase == RunPhase.QUEUED.value,
+                ExecutionJob.phase.in_([p.value for p in WAITING_PHASES]),
+                and_(ExecutionJob.phase == RunPhase.RUNNING.value,
+                     ExecutionJob.claim_expires_at > utcnow_naive())),
+            or_(generation.is_(None), generation == owner_created),
+        )
+        if owner_created is not None:
+            query = query.where(ExecutionJob.created_at >= datetime.fromtimestamp(
+                owner_created, timezone.utc).replace(tzinfo=None))
+        with self._transaction() as db:
+            return db.scalar(query)
+
     def for_chat(self, chat_id: str, caller: Caller, delivery: str) -> list[Job]:
         with self._transaction() as db:
             chat = db.get(database.Session, chat_id)

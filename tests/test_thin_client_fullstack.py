@@ -142,3 +142,97 @@ def test_fullstack_ten_participant_group_round_with_controlled_provider(tmp_path
     sample = injected[0][2]
     assert set(sample["metadata"].keys()) == {"group_peer", "group_model", "model"}
     assert sample["metadata"]["group_peer"] is True
+
+
+def test_status_is_an_owner_scoped_snapshot_without_action_data(tmp_path, monkeypatch):
+    from src.execution.job import Placement
+    from src import tool_approvals
+
+    monkeypatch.setenv("AUTH_ENABLED", "true")
+    monkeypatch.setattr(tool_approvals, "tool_approval_store", tool_approvals.ToolApprovalStore())
+    store = _sqlite_store(tmp_path)
+    caller = Caller(user="alice", kind="app")
+    kind = JobKind(name="research_test", version=1, placements=(Placement.THREAD,))
+    alice = TestClient(_app_with_user("alice", job_store=store))
+    bob = TestClient(_app_with_user("bob", job_store=store))
+    anonymous = TestClient(_app_with_user(None, job_store=store))
+    url = "/api/jobs/status"
+    assert anonymous.get(url).status_code == 401
+    job, _ = store.start(kind, caller, JobInput(objective="private"), subject="subject")
+    assert alice.get(url).json()["active_jobs"] == 1
+    claim = store.claim(job, "test")
+    assert claim is not None
+    store.save_checkpoint(claim, {"step": 1}, task_progress={"pending_approvals": [
+        {"id": "approval", "tool": "private"}, {"id": "approval"},
+        {"id": "old", "expires_at": 1}, {"approval_id": "stale-tool-card"},
+    ]})
+    response = alice.get(url)
+    assert response.headers["cache-control"] == "private, no-store"
+    from src.execution.resume import DEFAULT_FALLBACK_POLL_MS
+    assert response.json() == {
+        "active_jobs": 1, "pending_approvals": 0, "poll_after_ms": DEFAULT_FALLBACK_POLL_MS,
+    }
+    other = bob.get(url + "?owner=alice").json()
+    assert other["active_jobs"] == other["pending_approvals"] == 0
+    assert store.cancel(job.id, caller)
+    cleared = alice.get(url).json()
+    assert cleared["active_jobs"] == cleared["pending_approvals"] == 0
+    # A follow-up job reuses ExecutionTask but not its old approval.
+    store.start(kind, caller, JobInput(objective="next"), subject="subject")
+    assert alice.get(url).json()["pending_approvals"] == 0
+
+
+def test_status_from_another_process_does_not_resurrect_native_cards(tmp_path):
+    import subprocess
+    import sys
+    from pathlib import Path
+    from src.execution.job import Placement
+
+    store = _sqlite_store(tmp_path)
+    caller = Caller(user="alice", kind="app")
+    kind = JobKind(name="status_test", version=1, placements=(Placement.THREAD,))
+    job, _ = store.start(kind, caller, JobInput(objective="private"))
+    claim = store.claim(job, "worker")
+    assert claim is not None
+    store.save_checkpoint(claim, {"step": 1}, task_progress={"pending_approvals": [
+        {"id": "durable"}, {"approval_id": "not-live-in-reader"},
+    ]})
+    reader = """
+import json, sys
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from src.job_store import JobStore
+from src.execution.caller import Caller
+from src.execution.resume import build_status_summary
+store = JobStore(sessionmaker(bind=create_engine('sqlite:///' + sys.argv[1])))
+print(json.dumps(build_status_summary(store, Caller('alice', 'app'), None)))
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", reader, str(tmp_path / "campaign_jobs.db")],
+        cwd=Path(__file__).resolve().parents[1], check=True, capture_output=True, text=True, timeout=60,
+    )
+    summary = json.loads(result.stdout.splitlines()[-1])
+    assert summary["active_jobs"] == 1
+    assert summary["pending_approvals"] == 0
+
+
+def test_status_excludes_replaced_accounts_and_expired_claims(tmp_path, monkeypatch):
+    from datetime import timedelta
+    from src.execution.job import Placement
+    from src import job_store
+
+    store = _sqlite_store(tmp_path)
+    caller = Caller(user="alice", kind="app")
+    kind = JobKind(name="status_test", version=1, placements=(Placement.THREAD,))
+    job, _ = store.start(kind, caller, JobInput(objective="private", options={"owner_created": 1.0}))
+    assert store.active_count(caller, 2.0) == 0
+    assert store.active_count(caller, 1.0) == 1
+    # Use an unstamped job to exercise the physical claim independently.
+    other = Caller(user="bob", kind="app")
+    active, _ = store.start(kind, other, JobInput(objective="private"))
+    claim = store.claim(active, "worker")
+    assert claim is not None
+    assert store.active_count(other, None) == 1
+    future = job_store.utcnow_naive() + timedelta(seconds=job_store.claim_seconds() + 1)
+    monkeypatch.setattr(job_store, "utcnow_naive", lambda: future)
+    assert store.active_count(other, None) == 0

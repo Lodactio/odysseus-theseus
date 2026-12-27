@@ -157,6 +157,11 @@ Theseus-specific engineering notes, including the source-verified architecture a
 
 Everything below is merged on `dev`. Upstream features are unchanged unless listed here. Settings are documented in the [Theseus settings reference](docs/theseus/CONFIGURATION.md).
 
+**Background activity** ([#256](https://github.com/Lodactio/odysseus-theseus/issues/256))
+
+- The Cookbook icon shows your active server jobs across devices. An exclamation mark shows how many approvals need attention. Hover for both counts. The app checks for changes while visible, without opening Cookbook or loading its task history.
+- The count covers JobStore jobs and live approvals on the single app server. A restart discards pending approval requests. Historical approval cards and admin-only tmux sessions are excluded.
+
 **Pasted text** (#210)
 
 - What you paste into the message box is recorded as pasted. Theseus reads your request from the words you typed, so code or a log you paste no longer asks for anything by itself, and a message that is only a paste is answered without permission to change anything. The model still receives all of it. A short one-line paste inside a sentence you typed, such as an address, still counts. Group chat and Compare do not record pastes yet.
