@@ -38,6 +38,15 @@ of the revised commit is still required.
 
 The implementation under review uses typed source messages and an explicit auxiliary task input, renders tagged context on disposable messages, and rejects unsupported tool or image shapes. The provider, authority and context regression run passed 939 tests; a separate group, continuation and live-context run passed 154 tests. The broader changed-file run had 859 passes and two fallback-routing test failures caused by an internal route marker; both cases passed after the test checked the sanitized provider input. Targeted security, search and verifier tests passed 160 cases. These results use a temporary Python 3.14 environment and do not substitute for independent validation on the final commit or a live Gemma/KoboldCpp comparison. Browser tests requiring Playwright were not run successfully.
 
+Current-turn contexts placed immediately before a user turn now carry an
+explicit following-user association in the agent, volatile chat and preview
+paths; a missing or intervening anchor is rejected. Tool visual evidence is
+attached to its specific native call result, including multi-call batches, and
+an editor refresh is recorded after its modifying tool result rather than
+rewriting the earlier editor snapshot. These fixes address reproduced cases,
+not a complete audit of associations from every producer. Other legacy context
+still uses positional association and requires further review.
+
 Configuration authority and removal of the blanket preamble remain Slice 3; execution receipt and continuation diagnosis remain Slice 4. Relevance and discovery, the owner-scoped inspector, cross-model evaluation, and combined independent validation remain later campaign work. The source audit's native tool-only failure characterization remains a characterization until Slice 4 changes it. No promotion to `dev` is implied.
 
 ## Slice 3 working scope

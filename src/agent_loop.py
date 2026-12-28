@@ -8742,10 +8742,12 @@ def _user_turn_count(messages: List[Dict]) -> int:
 
 def _insert_before_latest_user(messages: List[Dict], context_msg: Dict) -> List[Dict]:
     """Insert a context message immediately before the latest user turn."""
+    from src.prompt_security import context_for_following_user
+
     out = list(messages or [])
     for idx in range(len(out) - 1, -1, -1):
         if out[idx].get("role") == "user":
-            out.insert(idx, context_msg)
+            out.insert(idx, context_for_following_user(context_msg))
             return out
     out.append(context_msg)
     return out
@@ -14991,9 +14993,11 @@ def _build_system_prompt(
     # Same treatment for the matched-skills block — user-editable skill
     # content must never be in the system role (see _skills_message above).
     last_user_idx = len(merged) - 1
+    has_user_anchor = False
     for i in range(len(merged) - 1, -1, -1):
         if merged[i].get("role") == "user":
             last_user_idx = i
+            has_user_anchor = True
             break
     for injected in (
         _doc_message,
@@ -15008,6 +15012,8 @@ def _build_system_prompt(
     ):
         if injected:
             injected["_agent_injected"] = "context"
+            if has_user_anchor:
+                injected["metadata"] = {**(injected.get("metadata") or {}), "association": "following_user"}
     if _doc_message:
         merged.insert(last_user_idx, _doc_message)
         last_user_idx += 1  # the document message is now at last_user_idx
@@ -15776,7 +15782,7 @@ def _append_tool_results(
             prior["content"] = (
                 text + "\n[Prior tool images retired after inspection; timestamps remain in tool results.]"
             ).strip()
-    image_blocks = []
+    indexed_images = []
     # A contact sheet is already a bounded visual observation. Replaying all
     # eight recent sheets on every round made multimodal histories balloon far
     # beyond the configured model context (the r5 benchmark reached ~122k
@@ -15793,7 +15799,7 @@ def _append_tool_results(
     except (TypeError, ValueError):
         max_visual_images = 1
     visual_records = 0
-    for record in tool_result_records if allow_visual_evidence else ():
+    for record_index, record in enumerate(tool_result_records if allow_visual_evidence else ()):
         result = record.get("result") if isinstance(record, dict) else None
         images = result.get("images") if isinstance(result, dict) else None
         if not isinstance(images, list):
@@ -15804,10 +15810,10 @@ def _append_tool_results(
             mime_type = str(image.get("mimeType") or image.get("mime_type") or "").strip()
             data = image.get("data")
             if mime_type.startswith("image/") and isinstance(data, str) and data:
-                image_blocks.append({
+                indexed_images.append((record_index, {
                     "type": "image_url",
                     "image_url": {"url": f"data:{mime_type};base64,{data}"},
-                })
+                }))
         visual_records += 1
         if visual_records >= max_visual_images:
             break
@@ -15824,16 +15830,17 @@ def _append_tool_results(
         )
     except (TypeError, ValueError):
         max_visual_frames = 3
-    if len(image_blocks) > max_visual_frames:
-        last = len(image_blocks) - 1
+    if len(indexed_images) > max_visual_frames:
+        last = len(indexed_images) - 1
         selected = {
             round(index * last / (max_visual_frames - 1))
             for index in range(max_visual_frames)
         } if max_visual_frames > 1 else {last}
-        image_blocks = [
-            block for index, block in enumerate(image_blocks)
+        indexed_images = [
+            block for index, block in enumerate(indexed_images)
             if index in selected
         ]
+    image_blocks = [block for _, block in indexed_images]
     # Most models need only the newest reasoning turn and can otherwise grow
     # context without bound. DeepSeek is stricter: every historical assistant
     # tool-call message must retain the reasoning_content returned with it.
@@ -15842,6 +15849,8 @@ def _append_tool_results(
             if _m.get("role") == "assistant":
                 _m.pop("reasoning_content", None)
     if used_native and native_tool_calls:
+        if any(index >= len(native_tool_calls) for index, _ in indexed_images):
+            raise ValueError("visual evidence has no matching native tool call")
         assistant_msg = {"role": "assistant"}
         # When the model emitted ONLY tool calls (no prose), content must be
         # null, NOT an empty string. Google Gemini's OpenAI-compatible endpoint
@@ -15912,16 +15921,18 @@ def _append_tool_results(
                 if own_note:
                     result_message["metadata"][NOTE_SCOPE_OWN_RESULT_KEY] = own_note
             messages.append(result_message)
-        if image_blocks:
-            visual_evidence = untrusted_context_message(
-                "tool visual evidence",
-                "Visual evidence returned by tool execution.",
-            )
-            visual_evidence["content"] = [
-                {"type": "text", "text": visual_evidence["content"]},
-                *image_blocks,
-            ]
-            messages.append(visual_evidence)
+            call_images = [block for record_index, block in indexed_images if record_index == j]
+            if call_images:
+                visual_evidence = untrusted_context_message(
+                    "tool visual evidence", "Visual evidence returned by tool execution.",
+                )
+                visual_evidence["metadata"].update({
+                    "association": "previous_tool_result", "tool_call_id": result_message["tool_call_id"],
+                })
+                visual_evidence["content"] = [
+                    {"type": "text", "text": visual_evidence["content"]}, *call_images,
+                ]
+                messages.append(visual_evidence)
     else:
         tool_output_text = "\n\n".join(tool_results)
         # An approved-action replay injects the sealed tool result with no

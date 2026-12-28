@@ -1256,10 +1256,12 @@ def split_volatile_context(preface: list) -> tuple[list, list]:
 
 def _insert_before_latest_user(messages: list, blocks: list) -> list:
     """Insert ``blocks`` right before a trailing user turn, else append."""
+    from src.prompt_security import context_for_following_user
+
     if not blocks:
         return messages
     if messages and messages[-1].get("role") == "user":
-        return messages[:-1] + list(blocks) + messages[-1:]
+        return messages[:-1] + [context_for_following_user(block) for block in blocks] + messages[-1:]
     return messages + list(blocks)
 
 
@@ -1576,7 +1578,8 @@ async def build_chat_context(
             from src.user_time import current_datetime_context_message
             _dt_msg = current_datetime_context_message()
             if messages and messages[-1].get("role") == "user":
-                messages.insert(len(messages) - 1, _dt_msg)
+                from src.prompt_security import context_for_following_user
+                messages.insert(len(messages) - 1, context_for_following_user(_dt_msg))
             else:
                 messages.append(_dt_msg)
         except Exception:

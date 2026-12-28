@@ -655,7 +655,7 @@ class TestAppendToolResultsNativeContent:
         assert messages[0]["content"] == "Let me check that page."
 
     def test_non_native_path_unaffected(self):
-        # The text-block fallback path still wraps results in a user message.
+        # The text-block fallback retains results as untrusted server context.
         messages = []
         _append_tool_results(
             messages, "thinking...", [], ["tool output"], [],
@@ -663,7 +663,8 @@ class TestAppendToolResultsNativeContent:
         )
         assert messages[0]["role"] == "assistant"
         assert messages[0]["content"] == "thinking..."
-        assert messages[1]["role"] == "user"
+        assert messages[1]["role"] == "server_context"
+        assert messages[1]["metadata"]["trusted"] is False
         assert "tool output" in messages[1]["content"]
 
 

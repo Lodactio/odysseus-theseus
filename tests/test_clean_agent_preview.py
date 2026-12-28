@@ -4868,6 +4868,12 @@ async def test_whole_email_draft_is_protocol_bound_to_update_document(monkeypatc
     }
     assert 'tools' not in requests[1]
     assert 'tool_choice' not in requests[1]
+    second_messages = requests[1]['messages']
+    user_message = next(m for m in second_messages if m['role'] == 'user')
+    tool_message = next(m for m in second_messages if m['role'] == 'tool')
+    assert 'Can we meet tomorrow?' in str(user_message['content'])
+    assert 'Tomorrow works.' not in str(user_message['content'])
+    assert 'Tomorrow works.' in str(tool_message['content'])
     events = [json.loads(s[6:]) for s in raw if '[DONE]' not in s]
     event_types = [event.get('type') for event in events]
     assert event_types.index('doc_update') < event_types.index('tool_output')
@@ -7234,7 +7240,7 @@ async def test_native_stream_marks_masked_shell_pipeline_failure_as_error(monkey
 
 
 @pytest.mark.asyncio
-async def test_parallel_tool_results_precede_visual_evidence(monkeypatch):
+async def test_parallel_tool_results_keep_visual_evidence_on_its_call(monkeypatch):
     import src.clean_agent_preview as module
 
     responses = iter([
@@ -7296,10 +7302,11 @@ async def test_parallel_tool_results_precede_visual_evidence(monkeypatch):
     assert [message["role"] for message in results] == ["tool", "tool"]
     assert [message["tool_call_id"] for message in results] == ["inspect", "list"]
     assert [call["id"] for call in messages[assistant_index]["tool_calls"]] == ["inspect", "list"]
-    blocks = results[-1]["content"]
+    blocks = results[0]["content"]
     assert any(block.get("type") == "image_url" and block["image_url"]["url"].endswith("aQ==")
                for block in blocks)
-    assert any("Final completion round" in block.get("text", "") for block in blocks)
+    assert "image_url" not in str(results[1]["content"])
+    assert "Final completion round" in str(results[1]["content"])
     assert any("Server Injected" in block.get("text", "") for block in blocks)
 @pytest.mark.asyncio
 async def test_tool_round_leadin_is_replaced_by_terminal_synthesis(monkeypatch):

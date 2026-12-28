@@ -6105,6 +6105,13 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
             'retrieval alternatives. Do not claim success without relevant page evidence.'
         )
     email_context = active_email_context_message(active_email)
+    from src.prompt_security import context_for_following_user
+
+    def current_turn_context(context):
+        if history and history[-1].get('role') == 'user':
+            return context_for_following_user(context)
+        return context
+
     email_drafting = (
         any(canonical(s['function']['name']) in {'draft_email', 'draft_email_reply'} for s in offered)
         or (active_document is not None and getattr(active_document, 'language', '') == 'email')
@@ -6118,13 +6125,14 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                       (active_email or {}).get('account_id') or (active_email or {}).get('account') or '')
         style_context = None if delegated_credential else email_style_context(load_settings(), account=account, owner=owner)
         if style_context:
-            history.insert(max(1, len(history) - 1), style_context)
+            history.insert(max(1, len(history) - 1), current_turn_context(style_context))
     if email_context:
-        history.insert(max(1, len(history) - 1), email_context)
+        history.insert(max(1, len(history) - 1), current_turn_context(email_context))
     editor_context = active_document_context_message(active_document)
     if editor_context:
         # Keep the direct request last so source data cannot masquerade as the
         # instruction that owns this turn.
+        editor_context = current_turn_context(editor_context)
         history.insert(max(1, len(history) - 1), editor_context)
     image_context_count = multimodal_image_count(history)
     attachment_refs = attachment_reference_count(history_session)
@@ -7833,13 +7841,12 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                 terminal_budget_violation = False
                 structured_terminal_response = ''
                 round_recovery_messages = []
-                # Keep an OpenAI-compatible tool-call batch contiguous.  A
-                # multimodal user message inserted between sibling tool
-                # results makes providers such as DeepSeek reject the next
-                # request with HTTP 400.  Collect visual evidence while the
-                # batch executes and append it only after every tool result.
-                round_visual_blocks = []
+                # Keep the total image limit across the batch; typed evidence
+                # stays beside its own result and is folded into that result
+                # before native tool messages are sent to the provider.
+                round_visual_count = 0
                 for call in proposed:
+                    refreshed_editor_context = None
                     name = offered_tool_alias(call['function']['name'], round_offered)
                     arguments = call['function']['arguments']
                     schema = next((s for s in round_offered if s['function']['name'] == name), None)
@@ -8323,10 +8330,10 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                                         editor_partial_remaining = max(
                                             0, editor_partial_remaining - newly_applied)
                                     editor_partial_pending = editor_partial_remaining > 0
-                                if editor_context in history:
-                                    refreshed = active_document_context_message(
-                                        active_document, content_override=result.get('content'))
-                                    editor_context['content'] = refreshed['content']
+                            if (canonical(block.tool_type) in {'edit_document', 'update_document'}
+                                    and editor_context in history and isinstance(result.get('content'), str)):
+                                refreshed_editor_context = active_document_context_message(
+                                    active_document, content_override=result['content'])
                             # An identical execution command is not a duplicate
                             # after the workspace has changed. A repair loop may
                             # write corrected source and rerun the same command.
@@ -8864,10 +8871,24 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                     visual_blocks = bounded_visual_result_blocks(result, max_images=_MODEL_IMAGE_LIMIT)
                     if visual_blocks:
                         tool_event['screenshot'] = visual_blocks[0]['image_url']['url']
-                        round_visual_blocks.extend(visual_blocks)
                     record_tool_execution(executions, tool_event)
                     yield event(tool_event)
                     history.append({'role': 'tool', 'tool_call_id': call['id'], 'content': output})
+                    selected_visual = visual_blocks[:max(0, 3 - round_visual_count)]
+                    if selected_visual:
+                        visual_message = untrusted_context_message(
+                            'tool visual evidence', 'Visual evidence returned by tool execution.',
+                        )
+                        visual_message['metadata'].update({
+                            'association': 'previous_tool_result', 'tool_call_id': call['id'],
+                        })
+                        visual_message['content'] = [
+                            {'type': 'text', 'text': visual_message['content']}, *selected_visual,
+                        ]
+                        history.append(visual_message)
+                        round_visual_count += len(selected_visual)
+                    if refreshed_editor_context:
+                        history.append(refreshed_editor_context)
                     if (not failed and block is not None and block.tool_type == 'web_fetch'
                             and len(proposed) == 1 and result.get('page_entries')
                             and set(turn_contract.required) <= {'web_fetch', 'web_search', 'extract_text'}):
@@ -9103,16 +9124,6 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                         )
                     if policy_denied:
                         terminal_denial = True
-                if round_visual_blocks:
-                    visual_message = untrusted_context_message(
-                        'tool visual evidence',
-                        'Visual evidence returned by tool execution.',
-                    )
-                    visual_message['content'] = [
-                        {'type': 'text', 'text': visual_message['content']},
-                        *round_visual_blocks[:3],
-                    ]
-                    history.append(visual_message)
                 if artifact_body_handoff_target:
                     if artifact_body_handoff_active_at_round_start:
                         artifact_body_handoff_tool_violations += 1

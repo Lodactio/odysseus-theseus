@@ -5,7 +5,7 @@ from copy import deepcopy
 import pytest
 
 from src.llm_core import _sanitize_llm_messages
-from src.prompt_security import untrusted_context_message
+from src.prompt_security import context_for_following_user, untrusted_context_message
 
 
 def test_context_follows_the_authored_message_without_mutating_history():
@@ -39,6 +39,42 @@ def test_context_after_tool_result_preserves_native_pair_and_order():
     assert result[0]["content"] == "Read it"
     assert result[2]["content"].startswith("result\n")
     assert "after result" in result[2]["content"]
+
+
+def test_tool_evidence_and_following_user_context_keep_distinct_anchors():
+    evidence = untrusted_context_message("tool evidence", "PRIOR-EVIDENCE")
+    current = context_for_following_user(untrusted_context_message("editor", "CURRENT-CONTEXT"))
+    messages = [
+        {"role": "user", "content": "Earlier"},
+        {"role": "assistant", "content": None, "tool_calls": [
+            {"id": "call_1", "type": "function", "function": {"name": "read", "arguments": "{}"}}
+        ]},
+        {"role": "tool", "tool_call_id": "call_1", "content": "Result"},
+        evidence, current, {"role": "user", "content": "Now"},
+    ]
+    original = deepcopy(messages)
+    result = _sanitize_llm_messages(messages)
+    assert messages == original
+    assert "PRIOR-EVIDENCE" in result[2]["content"] and "CURRENT-CONTEXT" not in result[2]["content"]
+    assert result[3]["content"].startswith("Now\n") and "CURRENT-CONTEXT" in result[3]["content"]
+
+
+def test_explicit_following_user_association_must_have_the_right_anchor():
+    context = context_for_following_user(untrusted_context_message("editor", "data"))
+    with pytest.raises(ValueError, match="following-user association"):
+        _sanitize_llm_messages([{"role": "user", "content": "Earlier"}, context,
+                                {"role": "assistant", "content": "Answer"}])
+
+
+def test_explicit_tool_evidence_must_match_its_call_id():
+    evidence = untrusted_context_message("tool visual evidence", "image")
+    evidence["metadata"].update({"association": "previous_tool_result", "tool_call_id": "other"})
+    messages = [{"role": "user", "content": "Read"},
+                {"role": "assistant", "content": None, "tool_calls": [
+                    {"id": "call_1", "type": "function", "function": {"name": "read", "arguments": "{}"}}
+                ]}, {"role": "tool", "tool_call_id": "call_1", "content": "result"}, evidence]
+    with pytest.raises(ValueError, match="tool-result association"):
+        _sanitize_llm_messages(messages)
 
 
 def test_context_without_conversation_anchor_reports_incompatibility():

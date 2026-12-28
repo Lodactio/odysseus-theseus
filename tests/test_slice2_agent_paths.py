@@ -2,6 +2,7 @@
 
 from copy import deepcopy
 from datetime import datetime, timezone
+from types import SimpleNamespace
 
 import pytest
 
@@ -74,6 +75,36 @@ def test_qwen_router_retains_user_history_and_native_tool_pair():
     assert agent_loop._direct_user_turn(messages) == original[-1]
 
 
+def test_current_editor_context_follows_current_user_after_prior_tool_result(monkeypatch):
+    from src.llm_core import _sanitize_llm_messages
+
+    monkeypatch.setattr(agent_loop, '_build_base_prompt', lambda *args, **kwargs: ('Agent', ''))
+    monkeypatch.setattr(agent_loop, 'set_active_document', lambda value: None)
+    monkeypatch.setattr(agent_loop, 'get_builtin_overrides', lambda: {})
+    monkeypatch.setattr(agent_loop, '_cached_base_prompt', None)
+    monkeypatch.setattr(agent_loop, '_cached_base_prompt_key', None)
+    document = SimpleNamespace(id='doc-1', title='Current file', language='python',
+                               current_content='current document content')
+    messages = [
+        {'role': 'user', 'content': 'Previous request'},
+        {'role': 'assistant', 'content': None, 'tool_calls': [
+            {'id': 'call_1', 'type': 'function', 'function': {'name': 'read', 'arguments': '{}'}}
+        ]},
+        {'role': 'tool', 'tool_call_id': 'call_1', 'content': 'Previous result'},
+        {'role': 'user', 'content': 'Current request'},
+    ]
+    original = deepcopy(messages)
+    built, _ = agent_loop._build_system_prompt(messages, 'test', document, None,
+                                                suppress_skills=True)
+    wire = _sanitize_llm_messages(built)
+    assert messages == original
+    tool = next(m for m in wire if m.get('role') == 'tool')
+    current = [m for m in wire if m.get('role') == 'user'][-1]
+    assert tool['content'] == 'Previous result'
+    assert current['content'].startswith('Current request\n')
+    assert 'current document content' in current['content']
+
+
 def test_lossy_deepseek_visual_fallback_reports_incompatibility():
     visual = untrusted_context_message("tool visual evidence", "Visual evidence")
     visual["content"] = [
@@ -134,6 +165,24 @@ def test_native_tool_visual_producer_preserves_call_id_and_evidence_order():
     assert wire[0]["content"] == "Inspect this"
     assert wire[2]["content"][0]["text"] == "preview follows"
     assert any(block.get("type") == "image_url" for block in wire[2]["content"])
+
+
+def test_native_batch_visual_evidence_belongs_to_its_own_call():
+    from src.llm_core import _sanitize_llm_messages
+
+    messages = [{"role": "user", "content": "Inspect this"}]
+    calls = [{"id": "first", "name": "inspect_media", "arguments": "{}"},
+             {"id": "second", "name": "read_file", "arguments": "{}"}]
+    records = [{"tool_name": "inspect_media", "content": "{}", "result": {
+        "images": [{"mimeType": "image/png", "data": "AA=="}],
+    }}, {"tool_name": "read_file", "content": "{}", "result": {}}]
+    agent_loop._append_tool_results(messages, "", calls, [r["result"] for r in records],
+                                    ["first result", "second result"], used_native=True,
+                                    round_num=1, tool_result_records=records)
+    wire = _sanitize_llm_messages(messages)
+    first, second = [message for message in wire if message.get("role") == "tool"]
+    assert first["tool_call_id"] == "first" and "image_url" in str(first["content"])
+    assert second["tool_call_id"] == "second" and second["content"] == "second result"
 
 
 def test_after_tool_trimming_keeps_request_identity_and_evidence_order():

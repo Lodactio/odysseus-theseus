@@ -31,6 +31,16 @@ GUARD_OPEN = "<<<UNTRUSTED_SOURCE_DATA>>>"
 GUARD_CLOSE = "<<<END_UNTRUSTED_SOURCE_DATA>>>"
 
 
+def context_for_following_user(message: Dict[str, Any]) -> Dict[str, Any]:
+    """Copy context with an explicit association to the immediately following user."""
+    if message.get("role") != "server_context":
+        return message
+    return {
+        **message,
+        "metadata": {**(message.get("metadata") or {}), "association": "following_user"},
+    }
+
+
 def _escape_guard_markers(text: str) -> str:
     """Neutralise delimiter literals inside untrusted text.
 

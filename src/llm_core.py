@@ -2413,11 +2413,28 @@ def _attach_server_context(messages: List[Dict]) -> List[Dict]:
         raise ValueError("server context has no conversational anchor")
     additions = {}
     for index in contexts:
+        context = result[index]
+        metadata = context.get("metadata")
+        if not isinstance(metadata, dict) or not isinstance(metadata.get("source"), str) or not metadata["source"].strip():
+            raise ValueError("server context requires source provenance")
         previous = next((i for i in reversed(anchors) if i < index), None)
         users = [i for i in anchors if i > index and result[i].get("role") == "user"]
         following_user = (users[-1] if previous is None else users[0]) if users else None
         following = next((i for i in anchors if i > index), None)
-        if previous is not None and result[previous].get("role") == "tool":
+        association = metadata.get("association")
+        if association not in (None, "following_user", "previous_tool_result", "auxiliary_task_input"):
+            raise ValueError("unsupported server context association")
+        if association == "following_user":
+            if following is None or result[following].get("role") != "user":
+                raise ValueError("server context following-user association cannot be preserved")
+            anchor = following
+        elif association == "previous_tool_result":
+            if (previous is None or result[previous].get("role") != "tool"
+                    or not metadata.get("tool_call_id")
+                    or result[previous].get("tool_call_id") != metadata["tool_call_id"]):
+                raise ValueError("server context tool-result association cannot be preserved")
+            anchor = previous
+        elif previous is not None and result[previous].get("role") == "tool":
             anchor = previous
         elif (previous is not None and result[previous].get("tool_calls")
               and following is not None and result[following].get("role") == "tool"):
@@ -2432,10 +2449,6 @@ def _attach_server_context(messages: List[Dict]) -> List[Dict]:
             anchor = previous
         else:
             raise ValueError("server context has no conversational anchor")
-        context = result[index]
-        metadata = context.get("metadata")
-        if not isinstance(metadata, dict) or not isinstance(metadata.get("source"), str) or not metadata["source"].strip():
-            raise ValueError("server context requires source provenance")
         source = escape(metadata["source"], quote=True)
         content = context.get("content")
         opening = f'<Server Injected source="{source}">\n'
