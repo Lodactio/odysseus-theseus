@@ -113,3 +113,20 @@ At `7fac5582` against `dev` `391f9af9`, an independent scorer evaluated the skil
 ## Controlled exercise, 2026-12-28
 
 At candidate `3dedee07`, a separate Codex/GPT-6 agent read the campaign skill and policies and handled one fictional coordinator case: a fake GitHub backend failed the first issue read. The checker exited 2, and the agent stopped the simulated merge. The [exercise report](https://github.com/Lodactio/odysseus-theseus/issues/255#issuecomment-8143701576) records the invocation, observations and limitations. This non-blind instructed case does not establish automatic selection, the rest of the acceptance cases, no-skills portability, or actual integration. Those remain not assessed; no runtime score is inferred from this exercise.
+
+## Independent static scoring, 2026-12-28
+
+A separate scorer inspected eight skill files at `3dedee07`, matching their Git blob IDs to the published tree. The [scoring report](https://github.com/Lodactio/odysseus-theseus/issues/255#issuecomment-8143758735) gives the evidence and limitations. Nine of ten dimensions were scored for each skill; discoverability is **Not assessed** because explicit, implicit and adjacent selection tests were not run. No total is claimed. These are qualitative static judgments, not runtime results.
+
+| Criterion | Campaign | Architecture | Docs | Research | Planning | Validation | Implementation | Coordination |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Metadata and packaging | 9 | 9 | 9 | 9 | 9 | 9 | 9 | 9 |
+| Discoverability | Not assessed | Not assessed | Not assessed | Not assessed | Not assessed | Not assessed | Not assessed | Not assessed |
+| Scope | 8 | 9 | 9 | 9 | 9 | 9 | 8 | 8 |
+| Domain value | 9 | 8 | 8 | 9 | 8 | 9 | 9 | 9 |
+| Operational clarity | 8 | 8 | 8 | 8 | 8 | 8 | 8 | 8 |
+| Context economy | 7 | 9 | 9 | 8 | 9 | 8 | 8 | 7 |
+| Calibrated freedom | 8 | 9 | 9 | 9 | 9 | 9 | 9 | 8 |
+| Output contract | 9 | 8 | 8 | 9 | 8 | 9 | 9 | 9 |
+| Robustness and portability | 8 | 9 | 9 | 9 | 8 | 9 | 8 | 8 |
+| Validation and testability | 8 | 7 | 7 | 7 | 7 | 8 | 8 | 7 |
