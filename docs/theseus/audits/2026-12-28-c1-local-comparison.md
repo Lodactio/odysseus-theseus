@@ -48,3 +48,48 @@ tool execution, or all provider paths. Reproduce with
 `PYTHONPATH=/tmp/pydeps:$PWD /tmp/theseus-slice2-venv/bin/python scripts/evaluate_c1_chat_app.py`
 or use the project's configured Python environment; no production user data was
 used. The script prints the checked-out revision and whether the tree is dirty.
+
+## C8 native schema surface probe
+
+On 2026-12-28, with source at `65f6c40d271386e2f68ecbe1472a940adfa8b21b`
+and an untracked copy of `scripts/evaluate_c8_tool_schema.py`, a local
+KoboldCpp `koboldcpp/gemma-4-26B-A4B-APEX-I-Compact` endpoint was sent
+synthetic document creation, skill viewing, and web search requests. The probe
+compared the existing full and compact schema projections with temperature 0,
+seed 42, and a 512-token output limit. It checks native tool-call selection,
+selected argument values, and JSON Schema validity against the full schema;
+it does not execute the tools. Each command exited 0 (successful HTTP and
+parsing; exit status does not assert behavioral success).
+
+With only the three relevant tools offered, all six calls selected the expected
+tool and supplied matching, schema-valid arguments. Prompt token counts for
+full were 1185, 1180 and 1182; compact counts were 556, 551 and 553. Elapsed
+seconds were 1.73, 0.86 and 1.33 for full, versus 2.99, 1.89 and 1.82 for
+compact. Command:
+
+```sh
+set -o pipefail; PYTHONPATH=/tmp/pydeps:$PWD /tmp/theseus-slice2-venv/bin/python scripts/evaluate_c8_tool_schema.py
+```
+
+With all 93 built-in tools offered, each of six requests selected the expected
+tool. Full produced matching, schema-valid arguments in all three cases;
+compact did so for skill and search, but document creation produced arguments
+that both failed schema validation and did not match the expected fields.
+Prompt token counts for full were 23746, 23741 and 23743; compact counts were
+8481, 8476 and 8478. Elapsed seconds were 58.98, 1.95 and 1.59 for full,
+versus 10.81, 2.42 and 1.43 for compact. Command:
+
+```sh
+set -o pipefail; PYTHONPATH=/tmp/pydeps:$PWD /tmp/theseus-slice2-venv/bin/python scripts/evaluate_c8_tool_schema.py --all-tools
+```
+
+The full and compact 93-tool schemas occupied 99017 and 32534 JSON bytes;
+the repository estimator reported 29226 and 9611 schema tokens, respectively.
+Removing descriptions and titles recursively from the full structures yielded
+the compact structures in a separate structural comparison; this does not
+establish model-facing semantic equivalence. The full inventory is not a
+policy-filtered production toolbox. This is one run of each synthetic case,
+not a controlled latency benchmark, execution-success test, answer-quality
+evaluation, permission test, or evidence of general capability. In particular,
+the compact document-creation result is a concrete negative observation and
+precludes treating these surfaces as equivalent on this evidence.
