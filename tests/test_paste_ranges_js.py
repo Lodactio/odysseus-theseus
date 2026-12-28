@@ -17,6 +17,8 @@ function box() {
   return {
     value: '', selectionStart: 0, selectionEnd: 0,
     addEventListener: (name, fn) => { listeners[name] = fn; },
+    noOpBeforeInput() { listeners.beforeinput({ inputType: 'deleteContentBackward' }); },
+    scripted(text) { this.value = text; listeners.input({ isTrusted: false }); },
     edit(inputType, text, start = this.value.length, end = start, before = true) {
       this.selectionStart = start; this.selectionEnd = end;
       if (before) listeners.beforeinput({ inputType });
@@ -80,6 +82,12 @@ const stored = 'see:\\nlog  \\n\\n\\n\\nend';
 const shown = 'see:\\nlog\\n\\nend';
 out.shown = segmentsOf(shown, rangesWithin([[5, stored.length]], stored, shown));
 out.unlike = rangesWithin([[0, 1]], 'abc', 'xyz');
+const empty = box();
+const emptyRecorder = pasteRecorder(empty);
+rememberPasted('queued paste', [[0, 12]]);
+empty.noOpBeforeInput(); // Chromium need not follow this with an input event.
+empty.scripted('queued paste');
+out.afterNoOp = emptyRecorder.rangesFor(empty.value);
 console.log(JSON.stringify(out));
 """
 
@@ -104,3 +112,4 @@ def test_pastes_are_tracked_through_edits():
     assert out["repeated"] == ["stop", "go"]
     assert out["shown"] == ["log\n\nend"]
     assert out["unlike"] == [[0, 3]]
+    assert out["afterNoOp"] == [[0, 12]]

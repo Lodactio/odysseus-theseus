@@ -159,7 +159,10 @@ export function pasteRecorder(textarea) {
   });
   textarea.addEventListener('input', (event) => {
     const before = value;
-    if (announced || PASTE_INPUTS.has(event.inputType)) sync();
+    // A cancelled/no-op beforeinput may not produce an input. A later
+    // scripted replacement must still recover the remembered paste ranges.
+    if (event.isTrusted === false && !event.inputType) takeScripted();
+    else if (announced || PASTE_INPUTS.has(event.inputType)) sync();
     else takeScripted();
     announced = false;
     if (event.inputType === 'historyUndo' || event.inputType === 'historyRedo') {
