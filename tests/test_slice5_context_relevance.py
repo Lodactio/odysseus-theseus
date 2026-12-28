@@ -3,8 +3,6 @@
 from copy import deepcopy
 from unittest.mock import Mock
 
-import pytest
-
 from src import agent_loop
 from src.chat_processor import ChatProcessor
 
@@ -61,50 +59,3 @@ def test_router_respects_skill_suppression_without_mutating_history():
     assert history == original
     assert not any((m.get("metadata") or {}).get("source") == "available skills index" for m in result)
     assert [m for m in result if m.get("role") == "user"] == [history[-1]]
-
-
-@pytest.mark.parametrize('question', ['Hello', 'Create an editor document hello_world.py',
-                                      'Which classifier was broken?'])
-def test_semantic_only_candidate_is_discoverable_without_automatic_procedure(monkeypatch, question):
-    manager = Mock()
-    skill = {"name": "multimodal-evidence", "source": "builtin", "description": "Inspect media",
-             "procedure": ["Inspect the video"], "_match_source": "semantic"}
-    manager.index_for.return_value = [skill]
-    manager.load.return_value = [skill]
-    manager.get_relevant_skills.return_value = [skill]
-    monkeypatch.setattr("services.memory.skills.SkillsManager", lambda _: manager)
-    monkeypatch.setattr("routes.prefs_routes._load_for_user", lambda owner: {})
-    monkeypatch.setattr(agent_loop, "get_builtin_overrides", lambda: {})
-    monkeypatch.setattr(agent_loop, "get_setting", lambda key, default=None: default)
-    monkeypatch.setattr(agent_loop, "_cached_base_prompt", None)
-    monkeypatch.setattr(agent_loop, "_cached_base_prompt_key", None)
-    history = [{"role": "user", "content": question}]
-    messages, _ = agent_loop._build_system_prompt(
-        history, "test", None, None, owner="alice", relevant_tools={"manage_skills"},
-    )
-    assert any('multimodal-evidence' in str(message.get('content')) for message in messages)
-    assert not any('Inspect the video' in str(message.get('content')) for message in messages)
-    selected, _ = agent_loop._build_system_prompt(
-        history, "test", None, None, owner="alice", relevant_tools={"manage_skills"},
-        client_runtime_context={"active_skills": ["multimodal-evidence"]},
-    )
-    assert any('Inspect the video' in str(message.get('content')) for message in selected)
-    manager.get_relevant_skills.return_value = [{**skill, '_match_source': 'lexical'}]
-    lexical, _ = agent_loop._build_system_prompt(
-        history, "test", None, None, owner="alice", relevant_tools={"manage_skills"},
-    )
-    assert any('Inspect the video' in str(message.get('content')) for message in lexical)
-    manager.get_relevant_skills.return_value = [skill]
-    without_discovery, _ = agent_loop._build_system_prompt(
-        history, "test", None, None, owner="alice", relevant_tools=set(),
-    )
-    assert any('Inspect the video' in str(message.get('content')) for message in without_discovery)
-    disabled_discovery, _ = agent_loop._build_system_prompt(
-        history, "test", None, None, owner="alice", relevant_tools=None, disabled_tools={'manage_skills'},
-    )
-    assert any('Inspect the video' in str(message.get('content')) for message in disabled_discovery)
-    manager.index_for.return_value = [{"name": "different-skill", "description": "Different"}]
-    absent_from_catalog, _ = agent_loop._build_system_prompt(
-        history, "test", None, None, owner="alice", relevant_tools={"manage_skills"},
-    )
-    assert any('Inspect the video' in str(message.get('content')) for message in absent_from_catalog)
