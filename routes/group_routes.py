@@ -321,8 +321,9 @@ def setup_group_routes(
                 raise HTTPException(404, "Group turn not found")
         return job
 
-    async def _snapshot(owner, turn_id, generation, cursor, expected_id=None):
-        job = await asyncio.to_thread(_lookup, owner, turn_id, generation)
+    def _snapshot_sync(owner, turn_id, generation, cursor, expected_id=None):
+        """Construct the immutable replay view on one worker thread."""
+        job = _lookup(owner, turn_id, generation)
         if expected_id and job.id != expected_id:
             raise HTTPException(404, "Group turn not found")
         local = turns.get((owner, turn_id))
@@ -334,9 +335,8 @@ def setup_group_routes(
             status = "recovering"
         view = _GroupTurnExecution(owner, turn_id)
         start = max(0, job.event_number - _MAX_TURN_EVENTS)
-        view.events = await asyncio.to_thread(
-            store.events_after, job.id, start, Caller(owner, CallerKind.APP),
-            through=job.event_number,
+        view.events = store.events_after(
+            job.id, start, Caller(owner, CallerKind.APP), through=job.event_number,
         )
         view.next_seq = job.event_number
         view.dropped_before_seq = start
@@ -354,6 +354,9 @@ def setup_group_routes(
         snap.update(status=status, finished=job.finished, job_id=job.id,
                     error=job.error.to_dict() if job.error else None)
         return snap
+
+    async def _snapshot(owner, turn_id, generation, cursor, expected_id=None):
+        return await asyncio.to_thread(_snapshot_sync, owner, turn_id, generation, cursor, expected_id)
 
     def _default_generate_reply(
         owner: str,
