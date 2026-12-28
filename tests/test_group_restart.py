@@ -169,17 +169,54 @@ def test_deleted_and_recreated_account_cannot_read_old_group_events(job_database
                 assert "private" not in response.text
 
 
-@pytest.mark.xfail(strict=True, reason="account deletion is not yet serialized with snapshot construction")
-def test_snapshot_admitted_before_delete_finishes_acquisition_before_delete(job_database, tmp_path, monkeypatch):
-    """A snapshot that wins admission must finish acquiring data before deletion."""
+def test_http_account_deletion_purges_group_jobs(job_database, tmp_path, monkeypatch):
+    """The actual account route removes group jobs and their events from SQL."""
     from core import auth
+    import routes.auth_routes as auth_routes
 
     monkeypatch.setenv("AUTH_ENABLED", "true")
     manager = auth.AuthManager(str(tmp_path / "auth.json"))
     assert manager.setup("admin", "AdminPass12345!")
     assert manager.create_user("alice", "AlicePass12345!")
+    admin_token = manager.create_session_trusted("admin")
     generation = manager.get_user_created_stamp("alice")
     monkeypatch.setattr(auth, "get_auth_manager", lambda: manager)
+    # Avoid touching non-SQL stores outside this isolated fixture.
+    monkeypatch.setattr(auth_routes, "_purge_owned_user_data_non_sql", lambda *args, **kwargs: [])
+    monkeypatch.setattr("core.notes_sharing.purge_notes_owned_by", lambda *args, **kwargs: {})
+    store = JobStore()
+    claim = start_turn(store, "alice", generation, "http-delete", "once")
+    store.renew(claim, events=[{"event": "participant_completed", "message": "private"}])
+
+    app = FastAPI()
+    app.state.auth_manager = manager
+    app.include_router(auth_routes.setup_auth_routes(manager))
+    with TestClient(app) as client:
+        client.cookies.set(auth_routes.SESSION_COOKIE, admin_token)
+        response = client.request("DELETE", "/api/auth/users", json={"username": "alice"})
+        assert response.status_code == 200, response.text
+    with job_database() as db:
+        assert db.get(ExecutionJob, claim.job_id) is None
+    assert manager.create_user("alice", "NewAlicePass12345!")
+    assert manager.get_user_created_stamp("alice") != generation
+    assert store.events_after(claim.job_id, 0, ALICE) == []
+
+
+@pytest.mark.xfail(strict=True, reason="account deletion is not yet serialized with snapshot construction")
+def test_snapshot_admitted_before_delete_finishes_acquisition_before_delete(job_database, tmp_path, monkeypatch):
+    """A snapshot that wins admission must finish acquiring data before deletion."""
+    from core import auth
+    import routes.auth_routes as auth_routes
+
+    monkeypatch.setenv("AUTH_ENABLED", "true")
+    manager = auth.AuthManager(str(tmp_path / "auth.json"))
+    assert manager.setup("admin", "AdminPass12345!")
+    assert manager.create_user("alice", "AlicePass12345!")
+    admin_token = manager.create_session_trusted("admin")
+    generation = manager.get_user_created_stamp("alice")
+    monkeypatch.setattr(auth, "get_auth_manager", lambda: manager)
+    monkeypatch.setattr(auth_routes, "_purge_owned_user_data_non_sql", lambda *args, **kwargs: [])
+    monkeypatch.setattr("core.notes_sharing.purge_notes_owned_by", lambda *args, **kwargs: {})
     store = JobStore()
     claim = start_turn(store, "alice", generation, "delete-race", "once")
     store.renew(claim, events=[{"event": "participant_completed", "message": "private"}])
@@ -197,6 +234,7 @@ def test_snapshot_admitted_before_delete_finishes_acquisition_before_delete(job_
 
     monkeypatch.setattr(JobStore, "events_after", paused_read)
     app = FastAPI()
+    app.state.auth_manager = manager
 
     @app.middleware("http")
     async def attach(request, call_next):
@@ -205,14 +243,16 @@ def test_snapshot_admitted_before_delete_finishes_acquisition_before_delete(job_
         return await call_next(request)
 
     app.include_router(setup_group_routes())
+    app.include_router(auth_routes.setup_auth_routes(manager))
     results = {}
     with TestClient(app) as client:
+        client.cookies.set(auth_routes.SESSION_COOKIE, admin_token)
         request_thread = threading.Thread(
             target=lambda: results.setdefault("snapshot", client.get(f"{BASE}/delete-race/resume")))
 
         def delete():
             delete_started.set()
-            results["deleted"] = manager.delete_user("alice", "admin")
+            results["deleted"] = client.request("DELETE", "/api/auth/users", json={"username": "alice"})
             delete_done.set()
 
         delete_thread = threading.Thread(target=delete)
@@ -228,8 +268,8 @@ def test_snapshot_admitted_before_delete_finishes_acquisition_before_delete(job_
             if delete_thread.ident:
                 delete_thread.join(10)
         assert not request_thread.is_alive() and not delete_thread.is_alive()
+        assert results["deleted"].status_code == 200
         assert not deleted_while_acquiring
-        assert results["deleted"] is True
         assert results["snapshot"].status_code == 200
         assert "private" in results["snapshot"].text
         assert client.get(f"{BASE}/delete-race/resume").status_code == 404
