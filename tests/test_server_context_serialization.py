@@ -160,6 +160,22 @@ def test_context_association_cannot_cross_system_control(association):
     assert messages == original
 
 
+def test_crossing_context_associations_preserve_native_tool_causal_order():
+    follow = context_for_following_user(untrusted_context_message("next user", "first"))
+    tool_context = untrusted_context_message("tool evidence", "second")
+    tool_context["metadata"].update(association="previous_tool_result", tool_call_id="call_1")
+    messages = [
+        {"role": "assistant", "content": None, "tool_calls": [
+            {"id": "call_1", "type": "function", "function": {"name": "read", "arguments": "{}"}}]},
+        {"role": "tool", "tool_call_id": "call_1", "content": "result"},
+        follow, tool_context, {"role": "user", "content": "question"},
+    ]
+    original = deepcopy(messages)
+    with pytest.raises(ValueError, match="context.*order"):
+        _sanitize_llm_messages(messages)
+    assert messages == original
+
+
 def test_responses_reports_unsupported_native_history():
     from src.chatgpt_subscription import build_responses_input
 

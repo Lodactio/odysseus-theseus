@@ -2430,6 +2430,7 @@ def _attach_server_context(messages: List[Dict]) -> List[Dict]:
     if not anchors:
         raise ProviderSerializationError("server context has no conversational anchor")
     additions = {}
+    last_anchor = None
     for index in contexts:
         context = result[index]
         metadata = context.get("metadata")
@@ -2474,6 +2475,9 @@ def _attach_server_context(messages: List[Dict]) -> List[Dict]:
         start, end = sorted((index, anchor))
         if any(result[i].get("role") in ("system", "developer") for i in range(start + 1, end)):
             raise ProviderSerializationError("server context crosses control message order")
+        if last_anchor is not None and anchor < last_anchor:
+            raise ProviderSerializationError("server context associations cannot preserve order")
+        last_anchor = anchor
         source = escape(metadata["source"], quote=True)
         content = context.get("content")
         opening = f'<Server Injected source="{source}">\n'
