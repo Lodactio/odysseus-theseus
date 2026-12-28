@@ -188,7 +188,7 @@ def test_none_content_produces_empty_body():
 
 def test_metadata_unchanged():
     msg = untrusted_context_message("test_label", "safe")
-    assert msg["role"] == "user"
+    assert msg["role"] == "server_context"
     assert msg["metadata"]["trusted"] is False
     assert msg["metadata"]["source"] == "test_label"
 

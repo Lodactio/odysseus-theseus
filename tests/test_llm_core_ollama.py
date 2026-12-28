@@ -205,14 +205,13 @@ def test_ollama_payload_leaves_plain_messages_untouched():
     assert payload["messages"][0] == {"role": "user", "content": "hello"}
 
 
-def test_ollama_payload_tolerates_malformed_arguments():
+def test_ollama_payload_reports_malformed_arguments():
     msgs = [{
         "role": "assistant",
         "tool_calls": [{"function": {"name": "x", "arguments": "{not json"}}],
     }]
-    payload = llm_core._build_ollama_payload("m", msgs, temperature=0.0, max_tokens=0)
-    # Falls back to an empty object rather than raising.
-    assert payload["messages"][0]["tool_calls"][0]["function"]["arguments"] == {}
+    with pytest.raises(ValueError, match="malformed tool arguments"):
+        llm_core._build_ollama_payload("m", msgs, temperature=0.0, max_tokens=0)
 
 
 # ---------------------------------------------------------------------------

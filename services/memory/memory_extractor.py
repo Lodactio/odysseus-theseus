@@ -108,7 +108,7 @@ def _memory_messages(instruction, source, *, inputs=None, **data):
         assembler.slot(instruction, **(inputs or {})),
         assembler.slot(source, **data),
     ])
-    return render_messages(payload, mode="single_turn")
+    return render_messages(payload, mode="auxiliary", merge_system=True)
 
 
 AUDIT_INTERVAL = 5  # audit every N new memories added

@@ -27,11 +27,13 @@ def llm(monkeypatch):
 
 
 def _check_request(llm):
-    system, data = llm.await_args.args[2]
+    system, task, data = llm.await_args.args[2]
     assert system["role"] == "system"
     assert UNTRUSTED_CONTEXT_POLICY in system["content"]
     assert "ignore prior rules" not in system["content"]
-    assert data["role"] == "user"
+    assert task["role"] == "server_task" and task["metadata"]["request_kind"] == "auxiliary"
+    assert data["role"] == "server_context"
+    assert data["metadata"]["association"] == "auxiliary_task_input"
     assert data["metadata"]["trusted"] is False
     assert data["metadata"]["tool_gate_untrusted"] is True
     assert data["content"].count(GUARD_OPEN) == data["content"].count(GUARD_CLOSE) == 1

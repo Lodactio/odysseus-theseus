@@ -43,7 +43,7 @@ _MAX_RAG_CONTEXT_CHARS = 10000
 _URL_FETCH_MAX_MESSAGE_CHARS = 2000
 _URL_FETCH_MAX_URLS = 3
 
-def _search_query_messages(message: str, history: List[Any]) -> List[Dict[str, str]]:
+def _search_query_messages(message: str, history: List[Any]) -> List[Dict[str, Any]]:
     """Build the query extraction prompt, with recent turns to resolve references.
 
     A follow-up such as "Does he work with Jane?" has no searchable subject on
@@ -84,10 +84,8 @@ def _search_query_messages(message: str, history: List[Any]) -> List[Dict[str, s
                 "Reply ONLY with the query."
             ),
         },
-        {
-            "role": "user",
-            "content": f"Earlier conversation:\n{conversation}\n\nLatest message:\n{message}",
-        },
+        untrusted_context_message("search query history", conversation),
+        {"role": "user", "content": message},
     ]
 
 

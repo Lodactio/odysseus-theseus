@@ -937,10 +937,12 @@ def build_responses_input(messages: list[dict]) -> list[dict]:
     input_items: list[dict] = []
     for msg in messages or []:
         role = msg.get("role") or "user"
-        if role == "tool":
-            role = "user"
+        if role in {"tool", "server_context"} or msg.get("tool_calls"):
+            raise ValueError("Responses transport cannot faithfully serialize native tool history or unattached server context")
         content = msg.get("content")
         if isinstance(content, list):
+            if any(isinstance(part, dict) and part.get("type") != "text" for part in content):
+                raise ValueError("Responses transport cannot faithfully serialize multimodal content")
             text = "\n".join(str(part.get("text") or part.get("content") or "") for part in content if isinstance(part, dict))
         else:
             text = "" if content is None else str(content)

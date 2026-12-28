@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 from contextvars import ContextVar
 from datetime import datetime, timedelta, timezone, tzinfo
-from typing import Dict, Optional
+from typing import Any, Dict, Optional
 
 
 _USER_TZ_OFFSET_MIN: ContextVar[Optional[int]] = ContextVar("user_tz_offset_min", default=None)
@@ -158,8 +158,8 @@ def current_datetime_prompt(now_utc: Optional[datetime] = None) -> str:
 def current_datetime_context_message_for_tz(
     iana_tz_name: Optional[str],
     now_utc: Optional[datetime] = None,
-) -> Dict[str, str]:
-    """Build the current-date/time context as a user-role message, resolved
+) -> Dict[str, Any]:
+    """Build typed current-date/time context, resolved
     against an explicit IANA timezone name rather than browser ContextVars.
 
     Unlike ``current_datetime_context_message()``, this function does not read
@@ -210,7 +210,8 @@ def current_datetime_context_message_for_tz(
         "user used a relative date.\n\n"
     )
     return {
-        "role": "user",
+        "role": "server_context",
+        "metadata": {"source": "current date and time"},
         "content": (
             CURRENT_DATETIME_HEADER + "\n" + prompt
         ),
@@ -222,22 +223,23 @@ CURRENT_DATETIME_HEADER = (
 )
 
 
-def current_datetime_context_message(now_utc: Optional[datetime] = None) -> Dict[str, str]:
+def current_datetime_context_message(now_utc: Optional[datetime] = None) -> Dict[str, Any]:
     """Build the current-date/time context as a standalone chat message.
 
-    This intentionally returns a ``user``-role message rather than a
-    ``system``-role one. The text changes every turn (it embeds the current
+    This returns typed server context rather than a conversational turn.
+    The text changes every turn (it embeds the current
     clock time down to the minute), and local OpenAI-compatible backends
     (llama.cpp / LM Studio) key their KV-cache prefix off the system message
     byte-for-byte — folding ever-changing timestamp text into the system
     message would invalidate the cached prefix on every single request (see
-    issue #2927). Keeping it as a separate message placed near the end of the
+    issue #2927). Keeping it as context placed near the end of the
     array (right before the latest user turn) lets the static system prompt
     stay byte-identical across turns while the model still gets fresh
     date/time grounding for relative-date reasoning.
     """
     return {
-        "role": "user",
+        "role": "server_context",
+        "metadata": {"source": "current date and time"},
         "content": (
             CURRENT_DATETIME_HEADER + "\n" + current_datetime_prompt(now_utc)
         ),

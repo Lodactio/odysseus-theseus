@@ -1,0 +1,28 @@
+# Context serialization: Slice 2 working design
+
+Status: **proposed and in progress**, issue [#291](https://github.com/Lodactio/odysseus-theseus/issues/291). This is not an accepted contract or evidence of completion. The Slice 1 source audit is `2026-12-28-c1-chat-context-assembly.md`.
+
+## Boundaries
+
+Authoritative artifacts retain their actual author, kind, content, provenance, instructional authority and association to a turn or execution. Context selection chooses artifacts for one objective without changing those artifacts. Rendering marks server-origin material explicitly, beneath its associated input or execution result. Provider-specific conversion operates on disposable rendered copies, then transport sends them. A provider role is a wire representation, not the full semantic identity of an artifact. Auxiliary inference is a server task and need not be a conversation.
+
+For ordinary chat, selected context must not become a separate purported user or assistant turn. Tool results and image evidence must remain causally after their corresponding native call, with IDs and image content preserved. Formatting that cannot preserve the request must produce an explicit incompatibility. A provider's required post-processing may consolidate compatible consecutive messages or represent system instructions differently only in a disposable request; it must not alter stored artifacts or change their authority.
+
+## Necessary work and dependencies
+
+- Identify server context at production, retain source and trust metadata through compaction and rendering, and test real normal, compact, group, regeneration and continuation paths. Review verification, execution authority and memory consumers before changing shared roles or evidence.
+- Treat tool output and visual evidence as execution-associated material rather than moving them before the call. Preserve multi-call batches and test provider-specific image and tool support.
+- Distinguish server-authored auxiliary task objectives, genuinely authored inputs and source evidence. Existing `PromptSlot.role` values do not make this distinction. An explicit auxiliary request mode can describe task input without inventing a conversational user; callers must opt in and retain provenance. A provider user field used as an input channel must not become an authoritative conversation record. Validate system-only and source-only requests on each supported adapter.
+- Record the emitted provider payload and do not let test providers filter out malformed trailing injections. The existing context recorder must match escaped injected material against actual wire content.
+
+Scope is limited to the approved campaign: no storage migration, authorization expansion, user-interface redesign or automatic `dev` promotion. Configuration authority belongs to Slice 3; receipt and continuation diagnosis belongs to Slice 4. The inspector and model comparisons belong to later slices, but should eventually show artifacts, selection, rendered prompt and final payload separately.
+
+## Future provider profile extension
+
+Provider post-processing needs an explicit, versionable capability profile selected by model, endpoint and harness, with overrides and unknown capability handling owned in one place. It may describe required role alternation, system representation, native tool and multimodal input support, and formatting rules. It must operate after rendering and before transport, preserve semantic associations and security boundaries, and reject unsupported shapes rather than fabricate dialogue or silently discard content. A profile UI or inferred hardware/model limits are not part of this slice. Until this extension is implemented and validated, no provider capability should be inferred merely from this document.
+
+## Current evidence and remaining work
+
+The implementation under review uses typed source messages and an explicit auxiliary task input, renders tagged context on disposable messages, and rejects unsupported tool or image shapes. The provider, authority and context regression run passed 939 tests; a separate group, continuation and live-context run passed 154 tests. The broader changed-file run had 859 passes and two fallback-routing test failures caused by an internal route marker; both cases passed after the test checked the sanitized provider input. Targeted security, search and verifier tests passed 160 cases. These results use a temporary Python 3.14 environment and do not substitute for independent validation on the final commit or a live Gemma/KoboldCpp comparison. Browser tests requiring Playwright were not run successfully.
+
+Configuration authority and removal of the blanket preamble remain Slice 3; execution receipt and continuation diagnosis remain Slice 4. Relevance and discovery, the owner-scoped inspector, cross-model evaluation, and combined independent validation remain later campaign work. The source audit's native tool-only failure characterization remains a characterization until Slice 4 changes it. No promotion to `dev` is implied.

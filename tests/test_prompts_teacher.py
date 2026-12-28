@@ -44,11 +44,12 @@ def test_conflicting_outputs_never_reach_approval():
 
 
 def _assert_guarded(messages):
-    system, context = messages
+    system, task, context = messages
     assert system["role"] == "system"
     assert UNTRUSTED_CONTEXT_POLICY in system["content"]
     assert "hostile" not in system["content"]
-    assert context["role"] == "user"
+    assert task["role"] == "server_task" and task["metadata"]["request_kind"] == "auxiliary"
+    assert context["role"] == "server_context"
     assert context["metadata"]["trusted"] is False
     assert context["metadata"]["tool_gate_untrusted"] is True
     text = context["content"]
@@ -60,7 +61,7 @@ def _assert_guarded(messages):
 async def test_evaluator_guards_each_field_and_keeps_full_reply_once(monkeypatch):
     async def evaluate(url, model, messages, **kwargs):
         _assert_guarded(messages)
-        assert messages[1]["content"].count("reply-end") == 1
+        assert messages[-1]["content"].count("reply-end") == 1
         return "failure"
 
     monkeypatch.setattr("src.endpoint_resolver.resolve_endpoint", lambda *a, **kw: ("local", "utility", {}))
@@ -100,6 +101,6 @@ async def test_untrusted_followup_and_invalid_distillation_never_issue_approval(
     )]
     messages, = observed
     _assert_guarded(messages)
-    assert "hostile failure" in messages[1]["content"]
+    assert "hostile failure" in messages[-1]["content"]
     assert any("skill_save_failed" in event for event in events)
     assert all("ask_user" not in event for event in events)

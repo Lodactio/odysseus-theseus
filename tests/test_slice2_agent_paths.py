@@ -1,0 +1,210 @@
+"""Agent paths retain authored history and identify generated context."""
+
+from copy import deepcopy
+from datetime import datetime, timezone
+
+import pytest
+
+from src import agent_loop
+from src.prompt_security import untrusted_context_message
+from src.user_time import current_datetime_context_message
+
+
+@pytest.mark.asyncio
+async def test_verifier_keeps_task_request_and_actions_distinct(monkeypatch):
+    from src import llm_core
+
+    seen = {}
+
+    async def fake_call(**kwargs):
+        seen.update(kwargs)
+        return "VERIFICATION: SUCCESS"
+
+    monkeypatch.setattr(llm_core, "llm_call_async", fake_call)
+    assert await agent_loop._run_verifier_subagent(
+        "create a note", "created note", endpoint_url="http://test", model="test", headers={},
+    ) == []
+    messages = seen["messages"]
+    assert [message["role"] for message in messages] == ["server_task", "server_context", "server_context"]
+    assert messages[1]["metadata"]["source"] == "verification request"
+    assert messages[2]["metadata"]["source"] == "verification actions"
+    wire = llm_core._sanitize_llm_messages(messages)
+    assert len(wire) == 1 and wire[0]["role"] == "user"
+    assert "create a note" in wire[0]["content"] and "created note" in wire[0]["content"]
+
+
+def test_minimal_prompt_keeps_original_authored_turns_and_multimodal_request():
+    request = {"role": "user", "content": [
+        {"type": "text", "text": "Describe this"},
+        {"type": "image_url", "image_url": {"url": "data:image/png;base64,AA=="}},
+    ]}
+    messages = [
+        {"role": "user", "content": "Earlier question"},
+        {"role": "assistant", "content": "Earlier answer"},
+        request,
+    ]
+    original = deepcopy(messages)
+    output = agent_loop._minimal_odysseus_general_messages(messages)
+    assert messages == original
+    assert [item for item in output if item.get("role") in {"user", "assistant"}] == messages
+
+
+def test_minimal_prompt_keeps_typed_clock_context():
+    clock = current_datetime_context_message(datetime(2026, 6, 7, 9, 16, tzinfo=timezone.utc))
+    output = agent_loop._minimal_odysseus_notes_messages([clock, {"role": "user", "content": "Tomorrow?"}])
+    dates = [message for message in output if "## Current date and time" in str(message.get("content"))]
+    assert len(dates) == 1
+    assert dates[0]["role"] == "server_context"
+    assert dates[0]["metadata"]["source"] == "current date and time"
+
+
+def test_qwen_router_retains_user_history_and_native_tool_pair():
+    messages = [
+        {"role": "user", "content": "Inspect"},
+        {"role": "assistant", "content": None, "tool_calls": [
+            {"id": "call_1", "type": "function", "function": {"name": "read", "arguments": "{}"}}
+        ]},
+        {"role": "tool", "tool_call_id": "call_1", "content": "result"},
+        {"role": "user", "content": [{"type": "text", "text": "Explain"}]},
+    ]
+    original = deepcopy(messages)
+    result, _ = agent_loop._build_system_prompt(messages, "odysseus-qwen3.5-tools-pre-heretic", None, None)
+    assert messages == original
+    assert result[1:] == original
+    assert agent_loop._direct_user_turn(messages) == original[-1]
+
+
+def test_lossy_deepseek_visual_fallback_reports_incompatibility():
+    visual = untrusted_context_message("tool visual evidence", "Visual evidence")
+    visual["content"] = [
+        {"type": "text", "text": visual["content"]},
+        {"type": "image_url", "image_url": {"url": "data:image/png;base64,AA=="}},
+    ]
+    messages = [{"role": "user", "content": "Inspect"}, visual]
+    original = deepcopy(messages)
+    with pytest.raises(ValueError, match="DeepSeek.*visual"):
+        agent_loop._deepseek_flash_visual_continuation(messages, "Inspect")
+    assert messages == original
+    assert agent_loop._deepseek_flash_visual_continuation(messages[:1], "Inspect") is None
+
+
+def test_tool_result_housekeeping_does_not_mutate_source_objects():
+    prior = {"role": "assistant", "content": "Earlier", "reasoning_content": "private reasoning"}
+    messages = [prior]
+    original = deepcopy(prior)
+    agent_loop._append_tool_results(messages, "", [], [], [], used_native=False, round_num=1)
+    assert prior == original
+    assert "reasoning_content" not in messages[0]
+
+
+def test_artifact_synthesis_keeps_authored_history_and_marks_server_request():
+    messages = [
+        {"role": "user", "content": "Write a file"},
+        {"role": "assistant", "content": None, "tool_calls": [
+            {"id": "call_1", "type": "function", "function": {"name": "read", "arguments": "{}"}}
+        ]},
+        {"role": "tool", "tool_call_id": "call_1", "content": "evidence"},
+    ]
+    original = deepcopy(messages)
+    output = agent_loop._artifact_synthesis_messages(messages, "file.txt")
+    assert messages == original
+    assert output[1:-1] == original
+    assert output[-1]["role"] == "server_context"
+    assert output[-1]["metadata"]["source"] == "artifact synthesis instruction"
+
+
+def test_native_tool_visual_producer_preserves_call_id_and_evidence_order():
+    from src.llm_core import _sanitize_llm_messages
+
+    messages = [{"role": "user", "content": "Inspect this"}]
+    calls = [{"id": "call_42", "name": "inspect_media", "arguments": "{}"}]
+    records = [{"tool_name": "inspect_media", "content": "{}", "result": {
+        "images": [{"mimeType": "image/png", "data": "AA=="}],
+    }}]
+    agent_loop._append_tool_results(
+        messages, "", calls, [records[0]["result"]], ["preview follows"],
+        used_native=True, round_num=1, tool_result_records=records,
+    )
+    assert [item["role"] for item in messages] == ["user", "assistant", "tool", "server_context"]
+    assert messages[-1]["metadata"]["source"] == "tool visual evidence"
+
+    wire = _sanitize_llm_messages(messages)
+    assert [item["role"] for item in wire] == ["user", "assistant", "tool"]
+    assert wire[1]["tool_calls"][0]["id"] == wire[2]["tool_call_id"] == "call_42"
+    assert wire[0]["content"] == "Inspect this"
+    assert wire[2]["content"][0]["text"] == "preview follows"
+    assert any(block.get("type") == "image_url" for block in wire[2]["content"])
+
+
+def test_after_tool_trimming_keeps_request_identity_and_evidence_order():
+    original = [
+        {"role": "user", "content": "Same question"},
+        {"role": "assistant", "content": "Earlier answer"},
+        {"role": "user", "content": "Same question"},
+        {"role": "assistant", "content": None, "tool_calls": [
+            {"id": "call_1", "type": "function", "function": {"name": "read", "arguments": "{}"}}
+        ]},
+        {"role": "tool", "tool_call_id": "call_1", "content": "result"},
+        untrusted_context_message("tool visual evidence", "image evidence"),
+    ]
+    marked, request = agent_loop._mark_current_authored_request(original)
+    assert original[0] == original[2]
+    agent_loop._require_current_authored_request(marked, request, baseline=marked)
+    with pytest.raises(agent_loop.AuthoredRequestUnavailable, match="request"):
+        agent_loop._require_current_authored_request(marked[:2] + marked[3:], request, baseline=marked)
+    with pytest.raises(agent_loop.AuthoredRequestUnavailable, match="tool"):
+        agent_loop._require_current_authored_request(marked[:-2] + marked[-1:], request, baseline=marked)
+    with pytest.raises(agent_loop.AuthoredRequestUnavailable, match="visual"):
+        agent_loop._require_current_authored_request(marked[:-1], request, baseline=marked)
+    assert all("_current_authored_request" not in message for message in original)
+
+
+def test_real_compactor_keeps_current_request_and_tool_evidence_in_order():
+    from src.context_compactor import trim_for_context
+
+    messages = [
+        {"role": "user", "content": "old " * 300},
+        {"role": "assistant", "content": "old answer " * 100},
+        {"role": "user", "content": "Now read"},
+        {"role": "assistant", "content": None, "tool_calls": [
+            {"id": "call_1", "type": "function", "function": {"name": "read", "arguments": "{}"}}
+        ]},
+        {"role": "tool", "tool_call_id": "call_1", "content": "result"},
+        untrusted_context_message("tool visual evidence", "visual"),
+    ]
+    marked, request = agent_loop._mark_current_authored_request(messages)
+    trimmed = trim_for_context(marked, 500, reserve_tokens=0, hard_limit=500)
+    agent_loop._require_current_authored_request(trimmed, request, baseline=marked)
+    assert [message["role"] for message in trimmed] == ["user", "assistant", "tool", "server_context"]
+    assert trimmed[0]["content"] == "Now read"
+    assert trimmed[1]["tool_calls"][0]["id"] == trimmed[2]["tool_call_id"] == "call_1"
+
+
+def test_agent_route_rejects_trim_that_drops_current_native_result(monkeypatch):
+    import asyncio
+    import src.context_compactor as compactor
+    import src.model_context as model_context
+
+    monkeypatch.setattr(agent_loop, "get_setting", lambda key, default=None: default)
+    monkeypatch.setattr(agent_loop, "get_mcp_manager", lambda: None)
+    monkeypatch.setattr(agent_loop, "blocked_tools_for_owner", lambda owner: set())
+    monkeypatch.setattr(model_context, "budget_context_for_model", lambda *args, **kwargs: 4096)
+    monkeypatch.setattr(compactor, "trim_for_context", lambda messages, *args, **kwargs: [
+        item for item in messages if item.get("role") != "tool"
+    ])
+    messages = [
+        {"role": "user", "content": "Read it"},
+        {"role": "assistant", "content": None, "tool_calls": [
+            {"id": "call_1", "type": "function", "function": {"name": "read", "arguments": "{}"}}
+        ]},
+        {"role": "tool", "tool_call_id": "call_1", "content": "result"},
+    ]
+
+    async def consume():
+        return [chunk async for chunk in agent_loop.stream_agent_loop(
+            "https://example.invalid/v1", "test-model", messages,
+            max_rounds=1, relevant_tools={"read"}, _is_teacher_run=True,
+        )]
+
+    with pytest.raises(agent_loop.AuthoredRequestUnavailable, match="tool history"):
+        asyncio.run(consume())

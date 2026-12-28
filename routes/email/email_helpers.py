@@ -193,7 +193,8 @@ def _build_email_summary_messages(
         assembler.slot("email.source", email_message=email_block),
         assembler.slot("email.summary_request"),
     ])
-    return render_messages(payload, merge_system=True)
+    return render_messages(payload, mode="auxiliary", merge_system=True,
+                           auxiliary_task_slots=["email.summary_request"])
 
 
 def _build_email_reply_messages(
@@ -260,7 +261,7 @@ def _build_email_reply_messages(
     )
     slots.append(assembler.slot("email.source", email_message=incoming_block))
 
-    guidance = user_hint[:2000] if user_hint else "(none)"
+    guidance = "(see the user's message)" if user_hint else "(none)"
     if has_attachments:
         guidance += "\n* Use relevant facts from the marked attachment excerpts."
     if retry:
@@ -269,7 +270,12 @@ def _build_email_reply_messages(
             " is just a greeting or the user requested a shorter response."
         )
     slots.append(assembler.slot("email.reply_request", guidance=guidance))
-    return render_messages(assembler.assemble(slots), merge_system=True)
+    mode = "conversation" if user_hint else "auxiliary"
+    messages = render_messages(assembler.assemble(slots), mode=mode, merge_system=True,
+                               auxiliary_task_slots=["email.reply_request"])
+    if user_hint:
+        messages.append({"role": "user", "content": user_hint})
+    return messages
 
 
 async def _generate_email_summary(

@@ -358,13 +358,17 @@ def _normalize_tool_messages_once(msgs: List[Dict]) -> List[Dict]:
     in_batch = False  # are we right after an assistant tool_calls (or mid-batch)?
     for m in merged:
         role = m.get("role")
+        if role == "server_context":
+            cleaned.append(m)
+            continue
         if role == "tool":
             if in_batch:
                 cleaned.append(m)
             # else: orphan — drop
             continue
         if role == "assistant" and m.get("tool_calls"):
-            prev_role = cleaned[-1].get("role") if cleaned else None
+            prev_role = next((item.get("role") for item in reversed(cleaned)
+                              if item.get("role") != "server_context"), None)
             if prev_role not in ("user", "tool"):
                 # Invalid predecessor — strip tool_calls to avoid provider
                 # errors; keep the message only if it still carries content.
@@ -382,7 +386,8 @@ def _normalize_tool_messages_once(msgs: List[Dict]) -> List[Dict]:
     out: List[Dict] = []
     for i, m in enumerate(cleaned):
         if m.get("role") == "assistant" and m.get("tool_calls"):
-            nxt = cleaned[i + 1] if i + 1 < len(cleaned) else None
+            nxt = next((item for item in cleaned[i + 1:]
+                        if item.get("role") != "server_context"), None)
             if not (nxt and nxt.get("role") == "tool"):
                 # Dangling tool_calls — keep the message but strip the
                 # tool_calls so it's a plain assistant turn (preserves any
@@ -510,9 +515,11 @@ def _truncate_message_to_token_budget(msg: Dict[str, Any], token_budget: int) ->
 def _is_context_block(message: Dict) -> bool:
     """Reference data gathered for a turn: memory, documents, web results.
 
-    These are user-role messages, so role alone would file them as chat
-    history. Tool results carry the same provenance and are history.
+    Tool-result context is part of the execution history, not turn preface.
+    Older requests may still contain legacy user-role reference blocks.
     """
+    if message.get("role") == "server_context":
+        return not str((message.get("metadata") or {}).get("source") or "").startswith("tool ")
     if message.get("role") != "user":
         return False
     content = message.get("content")
@@ -762,7 +769,16 @@ def trim_for_context(
                 (m for m in convo_msgs[latest_user_idx:] if _is_direct_user_message(m)),
                 next((m for m in current_tail if m.get("role") == "user"), current_tail[0]),
             )
-            current_tail = [_truncate_message_to_token_budget(latest_user, max(64, tail_budget))]
+            trailing_clocks = [m for m in convo_msgs[latest_user_idx:]
+                               if m is not latest_user and m.get("role") == "server_context" and _is_clock(m)]
+            trailing_clock_tokens = estimate_tokens(trailing_clocks)
+            minimum = mandatory_tokens + protected_tokens + clock_tokens + trailing_clock_tokens + smallest_turn
+            if hard_limit and minimum > hard_limit:
+                raise InstructionsDoNotFit(minimum, hard_limit)
+            current_tail = [
+                _truncate_message_to_token_budget(latest_user, max(64, tail_budget - trailing_clock_tokens)),
+                *trailing_clocks,
+            ]
         tail_tokens = estimate_tokens(current_tail)
 
     # The date and time is a few tokens and nothing else tells the model, so it
@@ -821,16 +837,17 @@ def trim_for_context(
 
 # How much of one message, or of one tool call's arguments, the summarizer reads.
 _SUMMARY_INPUT_CHARS = 2000
-# Sources the agent loop puts on the user-role messages that carry tool output.
+# Sources the agent loop puts on messages that carry tool output.
 _TOOL_OUTPUT_SOURCES = ("tool execution results", "tool visual evidence")
 
 
 def _is_tool_output(message: Dict) -> bool:
-    """A native tool result, or a textual-tool result sent as a user message."""
+    """A native tool result or a provenance-bearing textual tool result."""
     if message.get("role") == "tool":
         return True
     metadata = message.get("metadata") or {}
-    return message.get("role") == "user" and metadata.get("source") in _TOOL_OUTPUT_SOURCES
+    return (message.get("role") in ("user", "server_context")
+            and metadata.get("source") in _TOOL_OUTPUT_SOURCES)
 
 
 def _is_direct_request(message: Dict) -> bool:
@@ -850,6 +867,18 @@ def _compaction_split(convo_msgs: List[Dict]) -> int:
     first message to summarize, it moves past the results instead.
     """
     middle = len(convo_msgs) // 2
+    # Server context can sit inside a native batch without being a tool
+    # response itself. Do not split that batch at such a context block.
+    for index, message in enumerate(convo_msgs[:middle]):
+        if message.get("role") != "assistant" or not message.get("tool_calls"):
+            continue
+        end = index + 1
+        has_result = False
+        while end < len(convo_msgs) and convo_msgs[end].get("role") in ("tool", "server_context"):
+            has_result |= convo_msgs[end].get("role") == "tool"
+            end += 1
+        if has_result and index < middle < end:
+            return index if index > 1 else end
     split = middle
     while split > 0 and _is_tool_output(convo_msgs[split]):
         split -= 1

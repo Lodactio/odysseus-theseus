@@ -87,7 +87,7 @@ def untrusted_context_message(
     if provenance_origin:
         metadata["provenance_origin"] = provenance_origin
     return {
-        "role": "user",
+        "role": "server_context",
         "content": (
             f"{UNTRUSTED_CONTEXT_HEADER}\n"
             f"{GUARD_OPEN}\n"

@@ -4038,7 +4038,7 @@ def test_open_empty_email_draft_is_still_visible_context():
     message = active_document_context_message(SimpleNamespace(
         id='draft-1', title='Reply to Jordan', language='email', current_content='',
     ))
-    assert message['role'] == 'user'
+    assert message['role'] == 'server_context'
     assert message['metadata']['trusted'] is False
     assert 'Open editor kind: email draft' in message['content']
     assert 'Title: Reply to Jordan' in message['content']
@@ -4076,7 +4076,7 @@ def test_open_email_reader_is_visible_as_typed_untrusted_context():
         'uid': 'fixture-uid', 'folder': 'INBOX', 'account': 'fixture-account',
         'subject': 'Status', 'from': 'Jordan', 'body_preview': 'Can we meet tomorrow?',
     })
-    assert message['role'] == 'user'
+    assert message['role'] == 'server_context'
     assert message['metadata']['trusted'] is False
     assert 'Open email reader' in message['content']
     assert 'Subject: Status' in message['content']
@@ -6427,8 +6427,12 @@ async def test_native_stream_does_not_reexecute_an_identical_successful_call(mon
     assert len(duplicate) == 1
     assert "already returned evidence" in duplicate[0]["output"]
     assert 'tools' not in requests[2]
-    assert requests[2]['messages'][-1]['role'] == 'user'
-    assert 'finish from the evidence' in requests[2]['messages'][-1]['content'].lower()
+    tool_result = requests[2]['messages'][-1]
+    assistant_call = requests[2]['messages'][-2]
+    assert tool_result['role'] == 'tool'
+    assert tool_result['tool_call_id'] in {call['id'] for call in assistant_call['tool_calls']}
+    assert 'Server Injected' in tool_result['content']
+    assert 'finish from the evidence' in tool_result['content'].lower()
 
 
 @pytest.mark.asyncio
@@ -6826,7 +6830,12 @@ async def test_native_stream_recovers_when_declared_workspace_artifact_is_missin
         message['role'] != 'system'
         for message in requests[1]['messages'][1:]
     )
-    assert requests[1]['messages'][-1]['role'] == 'user'
+    recovery = requests[1]['messages'][-1]
+    assert recovery['role'] == 'assistant'
+    assert recovery['content'].startswith('The collision occurs at 00:00:15.')
+    assert 'Server Injected' in recovery['content']
+    assert '/workspace/clip.mp4' in recovery['content']
+    assert 'do not exist yet' in recovery['content']
     assert any(
         event.get("type") == "completion_recovery"
         for event in (json.loads(chunk[6:]) for chunk in raw if "[DONE]" not in chunk)
@@ -7282,11 +7291,15 @@ async def test_parallel_tool_results_precede_visual_evidence(monkeypatch):
 
     messages = requests[1]["messages"]
     assistant_index = max(i for i, message in enumerate(messages) if message["role"] == "assistant")
-    assert [message["role"] for message in messages[assistant_index + 1:]] == [
-        "tool", "tool", "user", "user",
-    ]
-    assert "Final completion round" in messages[-1]["content"]
-    assert messages[-2]["content"][1]["type"] == "image_url"
+    results = messages[assistant_index + 1:]
+    assert [message["role"] for message in results] == ["tool", "tool"]
+    assert [message["tool_call_id"] for message in results] == ["inspect", "list"]
+    assert [call["id"] for call in messages[assistant_index]["tool_calls"]] == ["inspect", "list"]
+    blocks = results[-1]["content"]
+    assert any(block.get("type") == "image_url" and block["image_url"]["url"].endswith("aQ==")
+               for block in blocks)
+    assert any("Final completion round" in block.get("text", "") for block in blocks)
+    assert any("Server Injected" in block.get("text", "") for block in blocks)
 @pytest.mark.asyncio
 async def test_tool_round_leadin_is_replaced_by_terminal_synthesis(monkeypatch):
     from dataclasses import replace

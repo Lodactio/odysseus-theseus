@@ -8618,12 +8618,73 @@ def _joined_content(message: Dict):
 
 
 def _direct_user_turn(messages: List[Dict]) -> Dict:
-    """The latest user turn as text, with the record of what in it was pasted."""
-    turn = _latest_user_message(messages) or {}
-    direct = {"role": "user", "content": _joined_content(turn)}
-    if message_metadata(turn).get(PASTED_KEY):
-        direct["metadata"] = dict(message_metadata(turn))
-    return direct
+    """Copy the latest genuine turn without flattening authored content."""
+    turn = _latest_user_message(messages)
+    if turn is None:
+        raise ValueError("agent request has no genuine user message")
+    return dict(turn)
+
+
+_CURRENT_AUTHORED_REQUEST = "_current_authored_request"
+
+
+class AuthoredRequestUnavailable(ValueError):
+    """A route cannot preserve the current request or its tool evidence."""
+
+
+def _mark_current_authored_request(messages: List[Dict]) -> tuple[List[Dict], Dict]:
+    """Mark the actual current turn in a copy, including duplicate text turns."""
+    turn = _latest_user_message(messages)
+    if turn is None:
+        raise AuthoredRequestUnavailable("agent request has no genuine user message")
+    index = next(i for i in range(len(messages) - 1, -1, -1) if messages[i] is turn)
+    copied = []
+    for message in messages:
+        item = dict(message)
+        item.pop(_CURRENT_AUTHORED_REQUEST, None)
+        copied.append(item)
+    copied[index][_CURRENT_AUTHORED_REQUEST] = True
+    return copied, dict(copied[index])
+
+
+def _require_current_authored_request(
+    messages: List[Dict], expected: Dict, *, baseline: Optional[List[Dict]] = None,
+) -> None:
+    """Fail if selection lost the genuine turn or its following tool evidence."""
+    def _current(items):
+        matches = [(index, message) for index, message in enumerate(items)
+                   if message.get(_CURRENT_AUTHORED_REQUEST) is True]
+        if len(matches) != 1:
+            raise AuthoredRequestUnavailable("current authored request is unavailable after context shaping")
+        index, message = matches[0]
+        for key, value in expected.items():
+            if key != "_protected" and message.get(key) != value:
+                raise AuthoredRequestUnavailable("current authored request changed during context shaping")
+        return index
+
+    index = _current(messages)
+    if baseline is None:
+        return
+    source_index = _current(baseline)
+
+    def _evidence(items):
+        evidence = []
+        for message in items:
+            role = message.get("role")
+            if role == "assistant" and message.get("tool_calls"):
+                evidence.append(("call", message.get("content"), message["tool_calls"]))
+            elif role == "tool":
+                evidence.append(("tool", message.get("tool_call_id"), message.get("content")))
+            elif (message.get("metadata") or {}).get("source") == "tool visual evidence":
+                evidence.append(("visual", message.get("content")))
+        return evidence
+
+    original = _evidence(baseline[source_index + 1:])
+    retained = _evidence(messages[index + 1:])
+    if original != retained:
+        if [item for item in original if item[0] != "visual"] != [item for item in retained if item[0] != "visual"]:
+            raise AuthoredRequestUnavailable("native tool history changed during context shaping")
+        raise AuthoredRequestUnavailable("tool visual evidence changed during context shaping")
 
 
 def _user_words(message: Dict) -> str:
@@ -13193,13 +13254,24 @@ def _compact_email_draft_context(raw: str, *, max_own_chars: int = _EMAIL_DRAFT_
     return header.rstrip() + "\n---\n" + body_out.strip()
 
 
+def _minimal_authored_history(messages: List[Dict]) -> List[Dict]:
+    """Keep the original conversational turns in minimal prompt paths."""
+    out = []
+    for message in messages or []:
+        if not isinstance(message, dict) or message.get("role") not in {"user", "assistant", "tool"}:
+            continue
+        if message.get("role") == "user" and message.get("_agent_injected"):
+            continue
+        out.append(dict(message))
+    return out
+
+
 def _minimal_odysseus_doc_messages(messages: List[Dict], active_document, stream_create: bool = False) -> List[Dict]:
     """Tiny prompt path for the Odysseus document LoRA.
 
     This model is trained on document tool behavior, so avoid the normal agent
     rule stack and send only the task plus the active document when editing.
     """
-    latest = _extract_last_user_message(messages)
     if stream_create:
         system = render_prompt("documents.stream")
     else:
@@ -13237,7 +13309,7 @@ def _minimal_odysseus_doc_messages(messages: List[Dict], active_document, stream
         )
         active_document_message["_agent_injected"] = "context"
         out.append(active_document_message)
-    out.append({"role": "user", "content": latest})
+    out.extend(_minimal_authored_history(messages))
     return out
 
 
@@ -13311,7 +13383,6 @@ def _minimal_odysseus_notes_messages(messages: List[Dict]) -> List[Dict]:
     The finetune is trained to emit Odysseus notes/calendar/task tool calls
     without receiving the full tool schema or saved-context wrapper stack.
     """
-    latest = _extract_last_user_message(messages)
     system = render_prompt("organizer.minimal")
     out = [{"role": "system", "content": system, "_agent_injected": "prompt"}]
     memory_message = _minimal_saved_memory_message(messages)
@@ -13324,7 +13395,7 @@ def _minimal_odysseus_notes_messages(messages: List[Dict]) -> List[Dict]:
     datetime_message = _minimal_datetime_context_message(messages)
     if datetime_message:
         out.append(datetime_message)
-    out.append({"role": "user", "content": latest})
+    out.extend(_minimal_authored_history(messages))
     return out
 
 
@@ -13332,15 +13403,15 @@ def _minimal_datetime_context_message(messages: List[Dict]) -> Optional[Dict]:
     for msg in messages:
         content = msg.get("content")
         if (
-            msg.get("role") == "user"
+            msg.get("role") == "server_context"
             and isinstance(content, str)
             and content.startswith("[Context — current date/time")
         ):
-            return {
-                "role": "user",
-                "content": content,
-                "_agent_injected": "context",
-            }
+            copied = dict(msg)
+            copied["role"] = "server_context"
+            copied["metadata"] = {**(msg.get("metadata") or {}), "source": "current date and time"}
+            copied["_agent_injected"] = "context"
+            return copied
     return None
 
 
@@ -13360,7 +13431,6 @@ def _looks_like_memory_identity_turn(text: str) -> bool:
 
 def _minimal_odysseus_general_messages(messages: List[Dict], include_memory: bool = False) -> List[Dict]:
     """Minimal fallback for Odysseus finetunes outside domain-specific paths."""
-    latest = _extract_last_user_message(messages)
     system = (
         "You are Odysseus. Answer directly and briefly.\n"
         "Use Odysseus tool-call format only when the user explicitly asks you to take an action.\n"
@@ -13382,7 +13452,7 @@ def _minimal_odysseus_general_messages(messages: List[Dict], include_memory: boo
     datetime_message = _minimal_datetime_context_message(messages)
     if datetime_message:
         out.append(datetime_message)
-    out.append({"role": "user", "content": latest})
+    out.extend(_minimal_authored_history(messages))
     return out
 
 
@@ -14301,64 +14371,25 @@ def _deepseek_flash_visual_continuation(
     request_messages: Sequence[Mapping[str, Any]],
     direct_user_text: str,
 ) -> Optional[list[dict]]:
-    """Flatten one post-tool visual turn for DeepSeek Flash.
+    """Reject a known lossy visual fallback instead of inventing dialogue.
 
-    The hosted Flash vision path can reason over pixels and emit native tool
-    calls from a fresh multimodal request.  It currently returns an empty,
-    length-terminated response when the image follows assistant/tool-call
-    history.  Collapse only requests carrying explicit tool visual evidence;
-    ordinary text and later tool rounds retain their full history.
+    The former compatibility path discarded native call/result history and
+    forged a new user turn. No equivalent faithful representation is known
+    for that DeepSeek Flash continuation, so surface the incompatibility.
     """
-    newest_visual: Optional[Mapping[str, Any]] = None
+    del direct_user_text
     for message in request_messages or ():
         metadata = message.get("metadata") or {}
         content = message.get("content")
         if (
-            message.get("role") == "user"
+            message.get("role") in {"user", "server_context"}
             and isinstance(metadata, Mapping)
             and metadata.get("source") == "tool visual evidence"
             and isinstance(content, list)
-            and any(
-                isinstance(block, Mapping) and block.get("type") == "image_url"
-                for block in content
-            )
+            and any(isinstance(block, Mapping) and block.get("type") == "image_url" for block in content)
         ):
-            newest_visual = message
-    if newest_visual is None:
-        return None
-
-    systems = [
-        dict(message)
-        for message in request_messages or ()
-        if message.get("role") == "system"
-    ]
-    visual_content = newest_visual.get("content") or []
-    images = [
-        dict(block)
-        for block in visual_content
-        if isinstance(block, Mapping) and block.get("type") == "image_url"
-    ]
-    if not images:
-        return None
-    task = str(direct_user_text or "").strip()
-    evidence_text = "\n".join(
-        str(block.get("text") or "").strip()
-        for block in visual_content
-        if isinstance(block, Mapping)
-        and block.get("type") == "text"
-        and str(block.get("text") or "").strip()
-    )
-    instruction = (
-        (f"{task}\n\n" if task else "")
-        + (f"{evidence_text}\n\n" if evidence_text else "")
-        + "The requested visual evidence is attached below. Analyze these pixels "
-        "directly and continue the task using downstream tools. Do not request "
-        "another inspection of this same view."
-    )
-    return systems + [{
-        "role": "user",
-        "content": [{"type": "text", "text": instruction}, *images],
-    }]
+            raise ValueError("DeepSeek Flash visual continuation cannot preserve native tool history")
+    return None
 
 
 def _ody_qwen_temperature_cap(temperature):
@@ -14405,19 +14436,16 @@ def _build_system_prompt(
                 client_runtime_context=client_runtime_context,
             )
         )
-        conversation = [{"role": "user", "content": latest}]
-        if preserve_conversation:
-            # The caller already compacted this transcript for the candidate.
-            # Keep antecedents and native call/result pairs verbatim. Replace
-            # only generated system prompts; never promote a summary to fact.
-            conversation = []
-            for message in messages:
-                if message.get("role") == "system" and message.get("_agent_injected"):
-                    original = message.get("_agent_base_message")
-                    if message.get("_agent_injected") == "merged_prompt" and isinstance(original, dict):
-                        conversation.append(dict(original))
-                    continue
-                conversation.append(dict(message))
+        # The router can use a shorter system prompt without changing who
+        # authored the conversation or discarding native call/result pairs.
+        conversation = []
+        for message in messages or []:
+            if message.get("role") == "system" and message.get("_agent_injected"):
+                original = message.get("_agent_base_message")
+                if message.get("_agent_injected") == "merged_prompt" and isinstance(original, dict):
+                    conversation.append(dict(original))
+                continue
+            conversation.append(dict(message))
         return [
             {
                 "role": "system",
@@ -15680,6 +15708,10 @@ def _append_tool_results(
     on the MOST RECENT assistant turn only: enough for DeepSeek continuity,
     without the per-round accumulation.
     """
+    # This is a disposable working transcript. Never mutate message objects
+    # shared with the caller's stored conversation while retiring evidence or
+    # preparing provider-specific reasoning fields.
+    messages[:] = [dict(message) if isinstance(message, dict) else message for message in messages]
     tool_result_records = tool_result_records or []
     # A browser snapshot is a point-in-time DOM state. Once a newer snapshot
     # exists, retaining older full trees only confuses element refs and grows
@@ -16704,8 +16736,6 @@ async def _run_verifier_subagent(
         "following task is complete. Using ONLY the request and the record of "
         "what it actually did, decide whether that claim is correct. Be strict: "
         "only say SUCCESS if the work genuinely satisfies the request.\n\n"
-        f"<user_request>\n{(instruction or '')[:4000]}\n</user_request>\n\n"
-        f"<actions_taken>\n{actions_snapshot[:8000]}\n</actions_taken>\n\n"
         "<checklist>\n"
         "1. Every concrete deliverable the request asked for was actually produced\n"
         "2. Outputs/edits match what was asked — nothing missing, no extra or unrequested changes\n"
@@ -16720,7 +16750,13 @@ async def _run_verifier_subagent(
     try:
         raw = await llm_call_async(
             url=endpoint_url, model=model,
-            messages=[{"role": "user", "content": prompt}],
+            messages=[
+                {"role": "server_task", "content": prompt, "metadata": {
+                    "source": "verification task", "request_kind": "auxiliary",
+                }},
+                untrusted_context_message("verification request", (instruction or "")[:4000]),
+                untrusted_context_message("verification actions", actions_snapshot[:8000]),
+            ],
             headers=headers, temperature=_VERIFIER_TEMPERATURE, max_tokens=_VERIFIER_MAX_TOKENS, timeout=background_llm_timeout(_VERIFIER_TIMEOUT_SECONDS, endpoint_url),
         )
     except Exception as e:
@@ -20751,7 +20787,7 @@ def _artifact_synthesis_messages(
     retained = [
         dict(message)
         for message in recovery_messages
-        if message.get("role") == "user"
+        if message.get("role") in {"user", "assistant", "tool", "server_context"}
     ]
     return [
         {
@@ -20765,8 +20801,9 @@ def _artifact_synthesis_messages(
         },
         *retained,
         {
-            "role": "user",
+            "role": "server_context",
             "content": f"Return only the complete contents for `{target}` now.",
+            "metadata": {"source": "artifact synthesis instruction"},
         },
     ]
 
@@ -21497,10 +21534,10 @@ async def stream_agent_loop(
     _t0 = time.time()
     _needs_admin = _detect_admin_intent(messages)
     _last_user = _extract_last_user_message(messages)
-    # The whole turn, for putting it back in front of the model. Taken on entry:
-    # later steps add user-role context to ``messages``.
-    _direct_turn = _direct_user_turn(messages)
-    _direct_text = str(_direct_turn["content"] or "").strip()
+    # Give this exact authored turn a route-local identity so duplicate text
+    # and subsequent tool history cannot be mistaken for a new request.
+    messages, _direct_turn = _mark_current_authored_request(messages)
+    _direct_text = str(_joined_content(_direct_turn) or "").strip()
     _uploaded_read_only_turn = _uploaded_file_read_only_turn(
         uploaded_files,
         _last_user,
@@ -22210,7 +22247,7 @@ async def stream_agent_loop(
             "odysseus-qwen3.5-tools-"
         )
         direct_messages = (
-            [{"role": "user", "content": _last_user}]
+            _minimal_authored_history(messages)
             if _qwen38_tool_router and not _merged_tools_model
             else
             _minimal_odysseus_general_messages(
@@ -22218,7 +22255,7 @@ async def stream_agent_loop(
                 include_memory=_looks_like_memory_identity_turn(_last_user),
             )
             if _ody_qwen_finetune_model
-            else [{"role": "user", "content": _last_user}]
+            else _minimal_authored_history(messages)
         )
         direct_response = ""
         direct_start = time.time()
@@ -22247,7 +22284,7 @@ async def stream_agent_loop(
             candidate_is_router = _is_qwen38_tool_router(candidate_model)
             candidate_is_merged_tools = is_odysseus_merged_tools_model(candidate_model)
             candidate_messages = (
-                [{"role": "user", "content": _last_user}]
+                _minimal_authored_history(messages)
                 if candidate_is_router and not candidate_is_merged_tools
                 else
                 _minimal_odysseus_general_messages(
@@ -22255,7 +22292,7 @@ async def stream_agent_loop(
                     include_memory=_looks_like_memory_identity_turn(_last_user),
                 )
                 if candidate_is_qwen
-                else [{"role": "user", "content": _last_user}]
+                else _minimal_authored_history(messages)
             )
             direct_candidate_messages[_index] = candidate_messages
             return {
@@ -24082,9 +24119,8 @@ async def stream_agent_loop(
         """Apply the candidate route's own context budget to its request."""
 
         def _without_protection(items):
-            # Route markers remain internal for later prompt rebuilding;
-            # protection metadata is only needed during trimming.
-            return [{k: v for k, v in message.items() if k != "_protected"} for message in items]
+            return [{k: v for k, v in message.items()
+                     if k not in {"_protected", _CURRENT_AUTHORED_REQUEST}} for message in items]
 
         from src.context_compactor import InstructionsDoNotFit
 
@@ -24124,6 +24160,7 @@ async def stream_agent_loop(
             _route_context_lengths[(candidate_url, candidate_model)] = candidate_context
             soft_budget = int(get_setting("agent_input_token_budget", DEFAULT_BUDGET) or 0)
             if soft_budget <= 0:
+                _require_current_authored_request(route_messages, _direct_turn)
                 return _without_protection(route_messages)
             before_trim_tokens = estimate_tokens(route_messages)
             from src.reasoning_reserve import output_reserve_for_trim
@@ -24171,52 +24208,9 @@ async def stream_agent_loop(
                 # far as the model's window.
                 hard_limit=max(0, candidate_context),
             )
-            # Final provider-boundary invariant: context trimming is allowed
-            # to discard optional history and injected evidence, never the
-            # direct request that defines the turn.  Keep this check after
-            # trim_for_context because the latter may classify a role=user
-            # runtime envelope as the newest turn in a malformed/legacy route.
-            _trimmed_direct_user_texts = {
-                _message_content_text(message).strip()
-                for message in trimmed_messages
-                if (
-                    isinstance(message, dict)
-                    and message.get("role") == "user"
-                    and not (
-                        (message.get("metadata") or {}).get("trusted") is False
-                        and (message.get("metadata") or {}).get("source")
-                    )
-                    and not message.get("_agent_injected")
-                )
-            }
-            if _direct_text and _direct_text not in _trimmed_direct_user_texts:
-                logger.warning("[agent-context] restoring missing direct user turn before provider call")
-                _trimmed_visual_evidence = [
-                    message
-                    for message in trimmed_messages
-                    if (
-                        isinstance(message, dict)
-                        and message.get("role") == "user"
-                        and (message.get("metadata") or {}).get("source")
-                        == "tool visual evidence"
-                    )
-                ]
-                trimmed_messages = [
-                    message for message in trimmed_messages
-                    if not (
-                        isinstance(message, dict)
-                        and message.get("role") == "user"
-                        and (message.get("metadata") or {}).get("trusted") is False
-                        and (message.get("metadata") or {}).get("source")
-                    )
-                ] + [
-                    dict(_direct_turn),
-                    # Keep the newest tool pixels after the restored task
-                    # text. Provider sanitization merges these consecutive
-                    # user turns into one final multimodal turn; hosted
-                    # vision APIs may ignore images stranded in an older turn.
-                    *_trimmed_visual_evidence,
-                ]
+            # Trimming may select less context, but cannot silently replace the
+            # current authored turn or reorder its native/visual tool evidence.
+            _require_current_authored_request(trimmed_messages, _direct_turn, baseline=route_messages)
             after_trim_tokens = estimate_tokens(trimmed_messages)
             if context_run is not None:
                 context_run.stage("trim", route_messages, trimmed_messages, why=LeftOutWhy.SPACE)
@@ -24231,7 +24225,7 @@ async def stream_agent_loop(
                     reserve_tokens,
                 )
             return _without_protection(trimmed_messages)
-        except InstructionsDoNotFit:
+        except (InstructionsDoNotFit, AuthoredRequestUnavailable):
             raise
         except Exception as e:
             logger.warning(
@@ -24251,37 +24245,16 @@ async def stream_agent_loop(
     ):
         compaction_state: Dict = {}
         compacted_source = list(source_messages)
-        # Preserve the authoritative current request before any compaction.
-        # The route may contain injected user-role context (date/runtime/tool
-        # data) and a stale session-history view; treating that context as the
-        # newest user turn can otherwise make the small route budget discard
-        # the actual task.  Mark only this reconstructed turn protected for
-        # trimming; the marker is removed before the provider request.
-        _source_direct_user_texts = {
-            _message_content_text(message).strip()
-            for message in compacted_source
-            if (
-                isinstance(message, dict)
-                and message.get("role") == "user"
-                and not (
-                    (message.get("metadata") or {}).get("trusted") is False
-                    and (message.get("metadata") or {}).get("source")
-                )
-                and not message.get("_agent_injected")
-            )
-        }
-        if _direct_text and _direct_text not in _source_direct_user_texts:
-            logger.warning("[agent-context] reattaching missing direct user turn before compaction")
-            compacted_source.append({
-                **_direct_turn,
-                "_protected": True,
-            })
+        # Never reconstruct a missing turn from text after tool execution.
+        _require_current_authored_request(compacted_source, _direct_turn)
+        from copy import deepcopy
+        _uncompacted_source = deepcopy(compacted_source)
         was_compacted = False
         if defer_context_shaping or fallbacks:
             _compaction_options = (
                 {"deterministic": True} if _deterministic_compaction else {}
             )
-            _uncompacted_source, _compaction_started = compacted_source, time.time()
+            _compaction_started = time.time()
             compacted_source, _candidate_context, was_compacted = await maybe_compact(
                 None,
                 candidate_url,
@@ -24293,6 +24266,7 @@ async def stream_agent_loop(
                 compaction_state=compaction_state,
                 **_compaction_options,
             )
+            _require_current_authored_request(compacted_source, _direct_turn, baseline=_uncompacted_source)
             if context_run is not None and was_compacted:
                 context_run.stage(
                     "trim" if _deterministic_compaction else "summarize",
@@ -24569,33 +24543,7 @@ async def stream_agent_loop(
                 client_runtime_context=client_runtime_context,
                 endpoint_url=candidate_url,
             )
-        # The request user turn is authoritative and must never disappear
-        # while rebuilding the route prompt.  Some native terminal requests
-        # arrive with client/runtime context messages marked as injected; if
-        # the session-history view is stale or a context shaper drops the
-        # direct turn, the router can still classify the request from
-        # ``_last_user`` and select tools, but the provider receives only the
-        # runtime metadata.  That makes the model guess from input files and
-        # commonly produces a generic greeting on the next round.  Reattach
-        # the direct request at the end of the source before any route-local
-        # shaping.  This is deliberately a preservation guard, not a task
-        # or benchmark-specific prompt injection.
-        _direct_user_texts = {
-            _message_content_text(message).strip()
-            for message in route_messages
-            if (
-                isinstance(message, dict)
-                and message.get("role") == "user"
-                and not (
-                    (message.get("metadata") or {}).get("trusted") is False
-                    and (message.get("metadata") or {}).get("source")
-                )
-                and not message.get("_agent_injected")
-            )
-        }
-        if _direct_text and _direct_text not in _direct_user_texts:
-            logger.warning("[agent-context] reattaching missing direct user turn before provider request")
-            route_messages.append(dict(_direct_turn))
+        _require_current_authored_request(route_messages, _direct_turn, baseline=compacted_source)
         if textual_tools and normalized_external_tool_schemas:
             contract_lines = [
                 "Environment tools declared for this turn follow. A tool-call response MUST contain exactly",
@@ -26476,18 +26424,11 @@ async def stream_agent_loop(
                     candidate_model,
                     state["messages"],
                 )
-            deepseek_visual_messages = None
             if _is_deepseek_flash_vision_model(candidate_model):
-                deepseek_visual_messages = _deepseek_flash_visual_continuation(
+                _deepseek_flash_visual_continuation(
                     request_messages,
                     _last_user,
                 )
-                if deepseek_visual_messages is not None:
-                    request_messages = deepseek_visual_messages
-                    logger.info(
-                        "[agent] flattened DeepSeek Flash post-tool visual "
-                        "continuation and suppressed redundant inspect_media"
-                    )
             state["request_messages"] = request_messages
             _last_route_request_messages = request_messages
             state["context_length"] = _route_context_lengths.get(
@@ -26497,12 +26438,6 @@ async def stream_agent_loop(
             _last_route_context_length = state["context_length"]
             run_security.observe_messages(request_messages)
             candidate_tools = _tool_schemas_for_route(state)
-            if deepseek_visual_messages is not None:
-                candidate_tools = [
-                    schema
-                    for schema in candidate_tools or ()
-                    if schema.get("function", {}).get("name") != "inspect_media"
-                ]
             state["tools"] = candidate_tools
             from src.generation_budget import fit_output_token_budget
 
@@ -30170,7 +30105,8 @@ async def stream_agent_loop(
                         from src.generation_budget import fit_output_token_budget
                         from src.llm_core import llm_call_async
                         _synth_messages = list(messages) + [{
-                            "role": "user",
+                            "role": "server_context",
+                            "metadata": {"source": "final synthesis instruction"},
                             "content": (
                                 "Using ONLY the information already gathered above, write "
                                 "the final answer for the user now. Do NOT call any tools, "
@@ -37617,7 +37553,8 @@ async def stream_agent_loop(
                     },
                 ]
             _exhaustion_synthesis_messages = list(messages) + [{
-                "role": "user",
+                "role": "server_context",
+                "metadata": {"source": "exhaustion synthesis instruction"},
                 "content": _exhaustion_content,
             }]
             _exhaustion_raw = await llm_call_async(
@@ -37896,7 +37833,8 @@ async def stream_agent_loop(
             from src.llm_core import llm_call_async
 
             _synth_messages = list(messages) + [{
-                "role": "user",
+                "role": "server_context",
+                "metadata": {"source": "web synthesis instruction"},
                 "content": (
                     "Using ONLY the web search results already returned above, write "
                     "the final answer to the user's latest question now. Do not list "
@@ -37977,6 +37915,9 @@ async def stream_agent_loop(
             try:
                 from src.llm_core import llm_call_async
 
+                _email_synth_user = _latest_user_message(messages)
+                if _email_synth_user is None:
+                    raise ValueError("email synthesis has no genuine user message anchor")
                 _email_synth_raw = await llm_call_async(
                     url=endpoint_url,
                     model=model,
@@ -37991,14 +37932,13 @@ async def stream_agent_loop(
                                 "best next email or attachment to inspect. Do not call tools."
                             ),
                         },
-                        {
-                            "role": "user",
-                            "content": (
-                                f"Request: {_email_lookup_request}\n\n"
-                                "EMAIL EVIDENCE:\n\n"
-                                + "\n\n---\n\n".join(_email_evidence_parts)
-                            ),
-                        },
+                        dict(_email_synth_user),
+                        untrusted_context_message(
+                            "email lookup evidence",
+                            f"Contextual request: {_email_lookup_request}\n\n"
+                            "EMAIL EVIDENCE:\n\n"
+                            + "\n\n---\n\n".join(_email_evidence_parts),
+                        ),
                     ],
                     headers=headers,
                     temperature=_EMAIL_SYNTHESIS_TEMPERATURE,

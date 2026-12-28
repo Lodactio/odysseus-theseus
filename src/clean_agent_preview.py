@@ -4325,7 +4325,7 @@ def _turn_context(messages):
     memory, attached = [], []
     for message in messages:
         metadata = message.get('metadata') or {}
-        if message.get('role') != 'user' or metadata.get('trusted') is not False:
+        if message.get('role') not in {'user', 'server_context'} or metadata.get('trusted') is not False:
             continue
         source = str(metadata.get('source') or '')
         if source in _MEMORY_SOURCES:
@@ -5742,33 +5742,40 @@ def bounded_visual_result_blocks(result, *, max_images=_MODEL_IMAGE_LIMIT):
 
 
 def provider_request_messages(messages):
-    """Remove Odysseus-only message fields before calling OpenAI-compatible APIs."""
+    """Keep provenance until the final provider serialization boundary."""
     cleaned = []
     for message in messages:
         item = dict(message)
-        item.pop('metadata', None)
-        if carried := carried_metadata(message):
-            item['metadata'] = carried
+        if item.get('_harness_control') and item.get('role') in {'user', 'server_context'}:
+            item['role'] = 'server_context'
+            item['metadata'] = {
+                **(item.get('metadata') or {}),
+                'source': 'harness recovery',
+                'provenance_origin': 'clean_agent_preview',
+            }
+        elif item.get('role') != 'server_context':
+            item.pop('metadata', None)
+            if carried := carried_metadata(message):
+                item['metadata'] = carried
         cleaned.append(item)
     return cleaned
 
 
 def provider_wire_messages(messages):
     """Drop invalid placeholders only at the provider serialization boundary."""
+    from src.llm_core import _attach_server_context
+
+    # Drop placeholders before choosing an anchor: a contentless assistant
+    # cannot carry a recovery instruction and is not sent on the wire.
+    prepared = [item for item in provider_request_messages(messages) if not (
+        item.get('role') == 'assistant'
+        and not item.get('content')
+        and not item.get('tool_calls')
+    )]
     cleaned = []
-    for item in provider_request_messages(messages):
+    for item in _attach_server_context(prepared):
         item.pop('_harness_control', None)
         item.pop('metadata', None)
-        # A reasoning-only/contentless model turn may be followed by a
-        # harness-owned completion recovery.  Persisting that empty assistant
-        # placeholder makes strict OpenAI-compatible providers reject the next
-        # request because neither content nor tool_calls is present.
-        if (
-            item.get('role') == 'assistant'
-            and not item.get('content')
-            and not item.get('tool_calls')
-        ):
-            continue
         cleaned.append(item)
     return cleaned
 
@@ -6541,7 +6548,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                         )
                     else:
                         history.append({
-                            'role': 'user',
+                            'role': 'server_context',
                             '_harness_control': True,
                             'content': final_instruction,
                         })
@@ -6562,7 +6569,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                 ):
                     breadth_recovery_attempted = True
                     force_web_search_next_round = True
-                    history.append({'role': 'user', '_harness_control': True, 'content': (
+                    history.append({'role': 'server_context', '_harness_control': True, 'content': (
                         'Continue research before drafting the answer. Use the findings from the '
                         'first search to choose one materially different follow-up query that '
                         'fills a gap or corroborates the strongest findings. Then assess the '
@@ -6596,7 +6603,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                             'as a file path.'
                         )
                     history.append({
-                        'role': 'user',
+                        'role': 'server_context',
                         '_harness_control': True,
                         'content': (
                             'Artifact completion phase: the requested artifact path(s) are still '
@@ -6673,7 +6680,9 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                 if editor_write_complete:
                     request['max_tokens'] = min(round_max_tokens, 256)
                     request['messages'] = [*request['messages'], {
-                        'role': 'user', 'content':
+                        'role': 'server_context',
+                        'metadata': {'source': 'editor completion', 'provenance_origin': 'clean_agent_preview'},
+                        'content':
                         'The editor operation has returned its result. Briefly confirm only '
                         'what succeeded. Suggestions are pending review, not applied edits. '
                         'Do not repeat the document or a list of corrections, issue more calls, '
@@ -7229,7 +7238,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                 if source_lookup_pending and not proposed:
                     if source_answer_retries < 1 and round_number < round_limit:
                         source_answer_retries += 1
-                        history.append({'role': 'user', '_harness_control': True, 'content':
+                        history.append({'role': 'server_context', '_harness_control': True, 'content':
                                         'Retrieve the requested source using the available tools before answering. '
                                         'General advice does not answer this question.'})
                         continue
@@ -7315,7 +7324,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                         force_no_tools_next_round = True
                         replace_streamed_draft_on_finish = True
                         history.append({
-                            'role': 'user',
+                            'role': 'server_context',
                             '_harness_control': True,
                             'content': (
                                 'The writer-only artifact turn returned no usable content. '
@@ -7343,7 +7352,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                             emergency_completion_round = True
                         history.pop()
                         history.append({
-                            'role': 'user',
+                            'role': 'server_context',
                             '_harness_control': True,
                             'content': (
                                 'Your draft emitted tool-call markup during the no-tools completion '
@@ -7386,7 +7395,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                         replace_streamed_draft_on_finish = True
                         history.pop()
                         history.append({
-                            'role': 'user', '_harness_control': True,
+                            'role': 'server_context', '_harness_control': True,
                             'content': (
                                 'The user explicitly requested a source or document link, but the '
                                 'draft omitted it. Complete the answer using exact URLs already '
@@ -7410,7 +7419,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                         replace_streamed_draft_on_finish = True
                         history.pop()
                         history.append({
-                            'role': 'user', '_harness_control': True,
+                            'role': 'server_context', '_harness_control': True,
                             'content': (
                                 'Your draft announced an answer but contained no factual answer. '
                                 'Using only the existing conversation and tool evidence, provide the '
@@ -7439,7 +7448,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                             'directly now, state uncertainty plainly, and do not call another tool.'
                         )
                         history.append({
-                            'role': 'user', '_harness_control': True, 'content': instruction,
+                            'role': 'server_context', '_harness_control': True, 'content': instruction,
                         })
                         yield event({
                             'type': 'completion_recovery',
@@ -7453,7 +7462,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                         replace_streamed_draft_on_finish = True
                         history.pop()
                         history.append({
-                            'role': 'user', '_harness_control': True,
+                            'role': 'server_context', '_harness_control': True,
                             'content': (
                                 'Research breadth check: one search is insufficient for this broad '
                                 'current-information request. Run one materially different follow-up '
@@ -7478,7 +7487,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                         replace_streamed_draft_on_finish = True
                         history.pop()
                         history.append({
-                            'role': 'user', '_harness_control': True,
+                            'role': 'server_context', '_harness_control': True,
                             'content': (
                                 'Completion check: the draft is still too shallow and does not '
                                 'answer the broad current-information request. Using the Web '
@@ -7570,7 +7579,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                             force_no_tools_next_round = True
                             replace_streamed_draft_on_finish = True
                             history.append({
-                                'role': 'user',
+                                'role': 'server_context',
                                 '_harness_control': True,
                                 'content': (
                                     'The prior body-only artifact response was empty or did not '
@@ -7615,11 +7624,9 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                             'and only then give the final response.'
                         )
                         # Qwen3.5's native chat template permits a system
-                        # message only at index zero.  A mid-turn system role
-                        # makes vLLM reject the entire recovery request with
-                        # HTTP 400, so continue the agent dialogue as a user
-                        # protocol correction instead.
-                        history.append({'role': 'user', '_harness_control': True, 'content': recovery})
+                        # message only at index zero. Keep the recovery as
+                        # typed server context for provider serialization.
+                        history.append({'role': 'server_context', '_harness_control': True, 'content': recovery})
                         yield event({
                             'type': 'completion_recovery',
                             'missing_artifacts': list(missing_artifacts),
@@ -7644,7 +7651,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                         replace_streamed_draft_on_finish = True
                         history.pop()
                         history.append({
-                            'role': 'user',
+                            'role': 'server_context',
                             '_harness_control': True,
                             'content': (
                                 'Completion check: this answer depends on detailed temporal '
@@ -9116,7 +9123,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                         artifact_body_handoff_target = ''
                         force_no_tools_next_round = False
                         history.append({
-                            'role': 'user',
+                            'role': 'server_context',
                             '_harness_control': True,
                             'content': (
                                 'The bounded body-only recovery is exhausted because tool calls '
@@ -9135,7 +9142,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                     force_no_tools_next_round = True
                     replace_streamed_draft_on_finish = True
                     history.append({
-                        'role': 'user',
+                        'role': 'server_context',
                         '_harness_control': True,
                         'content': (
                             'The prior write_file arguments were malformed or truncated. '
@@ -9153,7 +9160,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                     continue
                 if round_recovery_messages:
                     history.append({
-                        'role': 'user',
+                        'role': 'server_context',
                         '_harness_control': True,
                         'content': 'Completion recovery: ' + ' '.join(round_recovery_messages),
                     })
@@ -9189,7 +9196,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                             )
                         else:
                             history.append({
-                                'role': 'user', '_harness_control': True, 'content': recovery,
+                                'role': 'server_context', '_harness_control': True, 'content': recovery,
                             })
                         yield event({
                             'type': 'completion_recovery',
@@ -9240,7 +9247,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                             )
                         else:
                             history.append({
-                                'role': 'user', '_harness_control': True, 'content': recovery,
+                                'role': 'server_context', '_harness_control': True, 'content': recovery,
                             })
                         yield event({
                             'type': 'completion_recovery',
@@ -9265,7 +9272,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                                 str(history[-1].get('content') or '') + ' ' + recovery
                             )
                         else:
-                            history.append({'role': 'user', '_harness_control': True, 'content': recovery})
+                            history.append({'role': 'server_context', '_harness_control': True, 'content': recovery})
                         yield event({
                             'type': 'completion_recovery',
                             'reason': 'suppressed_tool_final_synthesis',
@@ -9285,7 +9292,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                     ):
                         budget_completion_attempted = True
                         force_no_tools_next_round = True
-                        history.append({'role': 'user', '_harness_control': True, 'content': (
+                        history.append({'role': 'server_context', '_harness_control': True, 'content': (
                             'The tool-call budget is exhausted. Do not call any more tools. '
                             'Give the best final answer using only the evidence already returned. '
                             'State what you actually found or completed and what remains unverified; '

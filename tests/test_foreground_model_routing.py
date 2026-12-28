@@ -2910,7 +2910,8 @@ def test_direct_low_signal_fallback_estimates_winning_route_prompt(
     )
 
     async def fake_stream(candidates, messages, **kwargs):
-        assert messages == [{"role": "user", "content": "hello"}]
+        from src.llm_core import _sanitize_llm_messages
+        assert _sanitize_llm_messages(messages) == [{"role": "user", "content": "hello"}]
         request = kwargs["candidate_request_factory"](1, *backup)
         candidate_requests.append(request["messages"])
         fallback_event = {
@@ -3623,7 +3624,8 @@ def test_agent_fallback_request_uses_candidate_context_budget(
             message for message in reversed(messages)
             if message.get("role") == "user"
         )
-        return [route_prompt, current_user]
+        current_index = next(i for i, message in enumerate(messages) if message is current_user)
+        return [route_prompt, *messages[current_index:]]
 
     monkeypatch.setattr(model_context, "budget_context_for_model", fake_context)
     monkeypatch.setattr(context_budget, "compute_input_token_budget", fake_compute)

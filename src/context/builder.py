@@ -234,7 +234,7 @@ class RunState:
         self.sequence += 1
         payload = json.loads(body)
         parts = wire.read_parts(payload)
-        finder = _Finder(parts)
+        finder = _Finder(parts, self.prepared)
         included: list[IncludedItem] = []
         carriers: list[tuple[int, View]] = []
         left_out: list[LeftOutItem] = []
@@ -405,8 +405,9 @@ def _longest_start(text: str, within: str) -> str:
 class _Finder:
     """Finds a message's text in the sent parts, starting near the last hit."""
 
-    def __init__(self, parts: Sequence[wire.ReadPart]) -> None:
+    def __init__(self, parts: Sequence[wire.ReadPart], prepared: Sequence[View] | None = None) -> None:
         self.parts = parts
+        self.prepared = prepared
         self.last = 0
 
     def _order(self):
@@ -420,9 +421,38 @@ class _Finder:
         return None
 
     def find(self, view: View) -> Optional[int]:
+        from html import escape, unescape
+        import re
+
         texts = [text.strip() for text in view.texts if text.strip()]
         for index in self._order():
             part = self.parts[index]
+            if view.role == "server_context":
+                rendered = "\n".join(part.texts)
+                if self.prepared is not None:
+                    authored = [item.text for item in self.prepared
+                                if item.role in {"user", "assistant", "tool"} and item.text
+                                and rendered.startswith(item.text)]
+                    if authored:
+                        rendered = rendered[len(max(authored, key=len)):]
+                    elif rendered.startswith("<Server Task Input>"):
+                        end = rendered.find("</Server Task Input>")
+                        if end < 0:
+                            continue
+                        rendered = rendered[end + len("</Server Task Input>"):]
+                    else:
+                        continue
+                blocks = re.finditer(r'<Server Injected source="([^\"]*)">(.*?)</Server Injected>', rendered, re.DOTALL)
+                expected = [escape(text, quote=False) for text in texts]
+                hit = any(
+                    unescape(block.group(1)).strip().lower() == view.label
+                    and all(text in block.group(2) for text in expected)
+                    for block in blocks
+                )
+                if hit:
+                    self.last = index
+                    return index
+                continue
             if view.call_ids:
                 # Some providers get tool arguments in another form, so the
                 # call's ID decides.

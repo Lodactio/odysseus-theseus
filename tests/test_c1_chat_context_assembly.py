@@ -71,26 +71,16 @@ def test_native_document_only_turn_reproduces_unsupported_execution_claim():
     assert inferred_answer == expected_inferred["answer"]
 
 
-def test_follow_up_context_reproduces_synthetic_separators_and_trailing_injection():
+def test_follow_up_context_serializes_beneath_the_genuine_request():
     fixture = _load("follow_up_context_provider_payload.json")
     assert UNTRUSTED_CONTEXT_POLICY in fixture["assembled_messages"][1]["content"]
 
     provider = _provider_messages(fixture["assembled_messages"])
     assert provider == fixture["provider_messages"]
 
-    expected = fixture["expected_observed"]
-    synthetic = [
-        message for message in provider
-        if message["role"] == "assistant"
-    ]
-    assert len(synthetic) == expected["synthetic_assistant_count"]
-    assert all(message["content"] == expected["synthetic_assistant_content"] for message in synthetic)
-
-    assert provider[-1]["role"] == expected["trailing_role"]
-    assert f"Source: {expected['trailing_source']}" in provider[-1]["content"]
-
+    assert [message["role"] for message in provider] == ["system", "user"]
+    assert "\u2063" not in str(provider)
     first_user = provider[1]
-    assert first_user["role"] == "user"
-    assert first_user["content"].startswith("Which classifier was broken?\n\nUNTRUSTED SOURCE DATA\n")
-    assert first_user["content"].count("Available skills:") == 1
-    assert sum(message["content"].count("Available skills:") for message in provider if isinstance(message.get("content"), str)) == expected["duplicate_skill_inventory_messages"]
+    assert first_user["content"].startswith("Which classifier was broken?\n\n<Server Injected")
+    assert first_user["content"].count("<Server Injected") == 5
+    assert "Source: current date and time" in first_user["content"]

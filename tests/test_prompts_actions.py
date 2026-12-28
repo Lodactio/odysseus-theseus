@@ -18,7 +18,8 @@ def _assert_guarded(messages, needle, origin="email_message"):
     matches = [m for m in messages if needle in m["content"]]
     assert len(matches) == 1
     message = matches[0]
-    assert message["role"] == "user"
+    expected_role = "server_context" if any(m["role"] == "server_task" for m in messages) else "user"
+    assert message["role"] == expected_role
     assert message["metadata"]["trusted"] is False
     assert message["metadata"]["tool_gate_untrusted"] is True
     assert message["metadata"]["provenance_origin"] == origin
