@@ -24,3 +24,18 @@ def test_only_a_proven_request_acts_as_the_person(env):
                 assert stranger.post("/api/shell/exec", json={"command": "true"}, headers=headers).status_code == 401
         with app.client() as person:
             assert person.get("/api/prefs").status_code == 200
+
+
+def test_local_person_can_change_assistant_settings_but_agent_cannot():
+    env = {"ODYSSEUS_INTERNAL_TOKEN": "isolated-test-token"}
+    with closing(HeldProvider()) as provider, closing(LiveApp(provider, env=env)) as app:
+        with httpx.Client(base_url=app.url, timeout=30, trust_env=False) as stranger:
+            assert stranger.patch("/api/assistant/settings", json={"enabled_tools": []}).status_code == 401
+            agent = {"X-Odysseus-Internal-Token": "isolated-test-token"}
+            assert stranger.patch("/api/assistant/settings", json={"enabled_tools": []}, headers=agent).status_code == 403
+        with app.client() as person:
+            response = person.patch("/api/assistant/settings", json={"enabled_tools": ["list_files"]})
+            assert response.status_code == 200
+            saved = person.get("/api/assistant/settings")
+            assert saved.status_code == 200
+            assert saved.json()["crew"]["enabled_tools"] == ["list_files"]
