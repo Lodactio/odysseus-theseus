@@ -2,6 +2,7 @@
 import asyncio
 from datetime import timedelta
 import os
+import queue
 import subprocess
 import sys
 import threading
@@ -168,6 +169,67 @@ def test_deleted_and_recreated_account_cannot_read_old_group_events(job_database
                 response = client.get(f"{BASE}/old-account/{suffix}", headers=headers)
                 assert response.status_code == 404
                 assert "private" not in response.text
+
+
+def test_multiprocess_delete_recreate_waits_for_admitted_snapshot(job_database, tmp_path, monkeypatch):
+    """A real second-process account mutation shares the snapshot's lock."""
+    from core import auth
+    from core.account_lifecycle import owner_lifecycle
+
+    monkeypatch.setenv("AUTH_ENABLED", "true")
+    path = str(tmp_path / "auth.json")
+    manager = auth.AuthManager(path)
+    assert manager.setup("admin", "AdminPass12345!")
+    assert manager.create_user("alice", "AlicePass12345!")
+    generation = manager.get_user_created_stamp("alice")
+    monkeypatch.setattr(auth, "get_auth_manager", lambda: manager)
+    store = JobStore()
+    claim = start_turn(store, "alice", generation, "process-delete", "once")
+    store.renew(claim, events=[{"event": "participant_completed", "message": "private"}])
+    code = """
+import sys
+from core.auth import AuthManager
+manager = AuthManager(sys.argv[1])
+print('ready', flush=True)
+sys.stdin.readline()
+print('deleting', flush=True)
+assert manager.delete_user('alice', 'admin')
+assert manager.finish_delete_user('alice')
+assert manager.create_user('alice', 'NewAlicePass12345!')
+print('done', flush=True)
+"""
+    proc = subprocess.Popen(
+        [sys.executable, "-u", "-c", code, path], stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        env={**os.environ, "DATABASE_URL": f"sqlite:///{tmp_path / 'jobs.db'}"},
+    )
+    lines = queue.Queue()
+    reader = threading.Thread(target=lambda: [lines.put(line.strip()) for line in proc.stdout], daemon=True)
+    reader.start()
+    try:
+        assert lines.get(timeout=15) == "ready"
+        with owner_lifecycle(path, "alice"):
+            proc.stdin.write("go\n")
+            proc.stdin.flush()
+            assert lines.get(timeout=5) == "deleting"
+            with pytest.raises(queue.Empty):
+                lines.get(timeout=0.3)
+            assert store.events_after(claim.job_id, 0, ALICE)[0][1]["message"] == "private"
+        assert lines.get(timeout=15) == "done"
+        assert proc.wait(timeout=10) == 0
+        assert manager.get_user_created_stamp("alice") != generation
+        from core.account_operations import AccountBusy, account_lifecycle
+        with pytest.raises(AccountBusy):
+            with account_lifecycle("alice", generation):
+                pytest.fail("the old generation must not acquire protected data")
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=5)
+        for stream in (proc.stdin, proc.stdout, proc.stderr):
+            if stream:
+                stream.close()
+        reader.join(timeout=5)
 
 
 def test_http_account_deletion_purges_group_jobs(job_database, tmp_path, monkeypatch):
