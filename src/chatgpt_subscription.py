@@ -23,6 +23,7 @@ from typing import Any, Dict, Iterator, List, Optional
 
 import httpx
 from fastapi import HTTPException
+from src.context.errors import ProviderSerializationError
 
 DEFAULT_CHATGPT_SUBSCRIPTION_BASE_URL = (
     os.getenv("CHATGPT_SUBSCRIPTION_BASE_URL", "").strip().rstrip("/")
@@ -938,22 +939,22 @@ def build_responses_input(messages: list[dict]) -> list[dict]:
     for msg in messages or []:
         role = msg.get("role")
         if role in {"tool", "server_context"} or msg.get("tool_calls"):
-            raise ValueError("Responses transport cannot faithfully serialize native tool history or unattached server context")
+            raise ProviderSerializationError("Responses transport cannot faithfully serialize native tool history or unattached server context")
         if role not in {"system", "developer", "user", "assistant"}:
-            raise ValueError("Responses transport requires a supported explicit role")
+            raise ProviderSerializationError("Responses transport requires a supported explicit role")
         content = msg.get("content")
         input_type = "output_text" if role == "assistant" else "input_text"
         if isinstance(content, list):
             if any(not isinstance(part, dict) for part in content):
-                raise ValueError("Responses transport cannot faithfully serialize this content block")
+                raise ProviderSerializationError("Responses transport cannot faithfully serialize this content block")
             if any(part.get("type") != "text" for part in content):
-                raise ValueError("Responses transport cannot faithfully serialize multimodal content")
+                raise ProviderSerializationError("Responses transport cannot faithfully serialize multimodal content")
             if any(not isinstance(part.get("text"), str) for part in content):
-                raise ValueError("Responses transport requires text content blocks")
+                raise ProviderSerializationError("Responses transport requires text content blocks")
             blocks = [{"type": input_type, "text": part["text"]} for part in content]
         elif isinstance(content, str):
             blocks = [{"type": input_type, "text": content}]
         else:
-            raise ValueError("Responses transport requires textual content")
+            raise ProviderSerializationError("Responses transport requires textual content")
         input_items.append({"role": role, "content": blocks})
     return input_items

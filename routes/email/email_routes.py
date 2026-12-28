@@ -3299,8 +3299,11 @@ def setup_email_routes():
                     )
             except Exception as e:
                 from core.log_safety import sanitize_log_text
+                from src.context.errors import ProviderSerializationError
                 _attempted = ", ".join(f"{m}@{u.split('/')[2] if '/' in u else u}" for u, m, _ in _candidates) or "no candidates"
                 logger.error("AI reply call failed (%s) (%s): %s", sanitize_log_text(_attempted), type(e).__name__, sanitize_log_text(e))
+                if isinstance(e, ProviderSerializationError):
+                    return {"success": False, "error": f"Provider request incompatible: {e}"}
                 return {"success": False, "error": f"AI reply failed ({_attempted}): {type(e).__name__}"}
 
             from src.email_reply_stream import reply_body

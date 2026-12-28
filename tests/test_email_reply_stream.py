@@ -39,3 +39,19 @@ async def test_incomplete_stream_clears_partial_draft(monkeypatch):
     with pytest.raises(ValueError, match='incomplete'):
         await stream_reply([('http://local', 'Ajax', {})], [], emit)
     assert events[-1]['text'] == ''
+
+
+@pytest.mark.asyncio
+async def test_provider_incompatibility_is_reported_without_exposing_provider_text(monkeypatch):
+    from src import llm_core
+    from src.context.errors import ProviderSerializationError
+    events = []
+    async def model(*args, **kwargs):
+        yield 'event: error\ndata: ' + json.dumps({
+            'code': 'provider_incompatible', 'error': 'untrusted provider details'}) + '\n\n'
+    async def emit(event): events.append(event)
+    monkeypatch.setattr(llm_core, 'stream_llm', model)
+    with pytest.raises(ProviderSerializationError, match='cannot represent this request faithfully') as error:
+        await stream_reply([('http://local', 'model', {})], [], emit)
+    assert 'untrusted provider details' not in str(error.value)
+    assert events[-1]['text'] == ''

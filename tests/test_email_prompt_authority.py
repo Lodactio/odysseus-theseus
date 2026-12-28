@@ -204,6 +204,22 @@ def imap_server():
 
 
 @pytest.mark.asyncio
+async def test_manual_reply_reports_serialization_incompatibility(tmp_path, monkeypatch):
+    import src.llm_core as llm_core
+    from src.context.errors import ProviderSerializationError
+
+    endpoint, _, _ = _setup_ai_reply_env(tmp_path, monkeypatch)
+    async def fail(*args, **kwargs):
+        raise ProviderSerializationError('system message order cannot be preserved by this transport')
+    monkeypatch.setattr(llm_core, 'llm_call_async_with_fallback', fail)
+    result = await endpoint({'to': 'dana@example.test', 'subject': 'Hello',
+                             'original_body': 'Please reply.', 'fast': True}, owner='alice')
+    assert result['success'] is False
+    assert 'Provider request incompatible' in result['error']
+    assert 'system message order' in result['error']
+
+
+@pytest.mark.asyncio
 async def test_manual_ai_reply_isolates_context_references_email_and_user_guidance(tmp_path, monkeypatch):
     import src.llm_core as llm_core
 
