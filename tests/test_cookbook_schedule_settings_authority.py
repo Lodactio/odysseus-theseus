@@ -6,6 +6,7 @@ unless a human operator created it or explicitly approved that exact action.
 """
 from __future__ import annotations
 
+import importlib
 import json
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -18,7 +19,6 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import NullPool
 
-import core.auth as core_auth
 import core.database as cdb
 from core.database import ModelEndpoint, ScheduledTask
 from core.middleware import INTERNAL_TOOL_HEADER, INTERNAL_TOOL_TOKEN
@@ -40,6 +40,7 @@ from src.tool_types import ToolBlock
 from src.tools.system import do_manage_tasks
 
 ADMIN_USER = "admin"
+ADMIN_USER_CREATED = 1000.0
 INTERNAL_HEADERS = {
     INTERNAL_TOOL_HEADER: INTERNAL_TOOL_TOKEN,
     "X-Odysseus-Owner": ADMIN_USER,
@@ -78,11 +79,19 @@ def env(monkeypatch, tmp_path):
             return user == ADMIN_USER
 
         def get_user_created_stamp(self, user):
-            return 1000.0 if user == ADMIN_USER else None
+            return ADMIN_USER_CREATED if user == ADMIN_USER else None
 
     fake_auth = FakeAuthManager()
+    # Other auth suites may replace core.auth after pytest collection. Patch
+    # the canonical module at fixture time, matching the runtime generation check.
+    core_auth = importlib.import_module("core.auth")
     monkeypatch.setattr(core_auth, "AuthManager", FakeAuthManager)
     monkeypatch.setattr(core_auth, "_DEFAULT_AUTH_MANAGER", fake_auth)
+    from core.account_operations import account_generation_is_current
+
+    assert account_generation_is_current(ADMIN_USER, ADMIN_USER_CREATED), (
+        "Fixture must bind the active auth manager to the authority generation"
+    )
 
     db_path = tmp_path / "tasks.db"
     engine = create_engine(
@@ -165,7 +174,7 @@ def env(monkeypatch, tmp_path):
             request.state.current_user = request.headers.get("X-Odysseus-Owner", "internal-tool")
         else:
             request.state.current_user = ADMIN_USER
-            request.state.owner_created = 1000.0
+            request.state.owner_created = ADMIN_USER_CREATED
         return await call_next(request)
 
     app.include_router(task_routes.setup_task_routes(MagicMock()))
@@ -299,7 +308,7 @@ async def test_agent_set_default_false_schedule_is_allowed_without_changing_defa
         "thread-no-default",
         str(env.workspace),
         (OperationGrant("manage_tasks"), OperationGrant("serve_model")),
-        owner_created=1000.0,
+        owner_created=ADMIN_USER_CREATED,
     )
     with bind_request_authority(parent):
         created = await do_manage_tasks(call_json, owner=ADMIN_USER)
@@ -457,7 +466,7 @@ async def test_inherited_agent_authority_cannot_update_defaults_at_execution(env
         "thread-1",
         str(env.workspace),
         (OperationGrant("serve_model"), OperationGrant("manage_tasks")),
-        owner_created=1000.0,
+        owner_created=ADMIN_USER_CREATED,
     )
     with bind_request_authority(parent):
         snapshot = seal_task_authority(prompt, "action", "cookbook_serve", owner=ADMIN_USER)
@@ -507,7 +516,7 @@ async def test_exact_approval_allows_agent_created_default_change_schedule(env):
         "thread-approved",
         str(env.workspace),
         (OperationGrant("manage_tasks"), OperationGrant("serve_model")),
-        owner_created=1000.0,
+        owner_created=ADMIN_USER_CREATED,
     )
     store = ToolApprovalStore()
     pending = store.create(
