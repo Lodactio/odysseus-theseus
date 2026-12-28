@@ -1,6 +1,7 @@
 """Editor receipts must reflect the committed document, not a guessed path."""
 
 import json
+import asyncio
 
 import pytest
 
@@ -111,3 +112,95 @@ def test_document_receipt_does_not_support_a_different_or_filesystem_claim():
     next_turn = EvidenceLedger.from_tool_events([])
     answer, _ = completion_answer("I created hello_world.py.", next_turn, next_turn.evaluate())
     assert "Unsupported execution claims" in answer
+
+
+@pytest.mark.parametrize('followup_text', [
+    'The document is named hello_world.py.',
+    pytest.param('I created the editor document hello_world.py.', marks=pytest.mark.xfail(
+        reason='The current-turn execution ledger does not yet recognize historical receipts.', strict=True)),
+])
+def test_native_document_call_through_agent_uses_the_matching_receipt(job_database, monkeypatch, followup_text):
+    from core.database import Document, Session
+    from src import agent_loop, database, llm_core
+    from src.agent_runtime.authority import OperationGrant, RequestAuthority
+    from tests.helpers.model_server import ModelServer, openai_answer
+
+    monkeypatch.setattr(database, "SessionLocal", job_database)
+    monkeypatch.setattr(llm_core, "_http_client", None)
+    monkeypatch.setattr(llm_core, "_dead_hosts", {})
+    db = job_database()
+    db.add(Session(id="chat", name="Chat", endpoint_url="http://example", model="test", owner="alice"))
+    db.commit()
+    db.close()
+    server = ModelServer()
+    server.answers = [openai_answer(tool=("create_document", {
+        "title": "hello_world.py", "language": "python", "content": "print('hello')",
+    })), openai_answer("Created the editor document hello_world.py.")]
+    authority = RequestAuthority("test", "alice", "chat", "", (OperationGrant("create_document"),))
+
+    async def run():
+        return [chunk async for chunk in agent_loop.stream_agent_loop(
+            f"{server.url}/v1/chat/completions", "fake",
+            [{"role": "user", "content": "Create an editor document named hello_world.py with print('hello')."}],
+            max_rounds=2, relevant_tools={"create_document"}, owner="alice", session_id="chat",
+            context_length=32000, request_authority=authority,
+            client_runtime_context={"completion_requirements": {}},
+        )]
+
+    try:
+        chunks = asyncio.run(run())
+        bodies = [json.loads(body) for body in server.bodies]
+    finally:
+        server.close()
+    db = job_database()
+    documents = db.query(Document).filter(Document.title == "hello_world.py").all()
+    db.close()
+    assert len(documents) == 1
+    events = [json.loads(line[6:]) for chunk in chunks for line in chunk.splitlines()
+              if line.startswith('data: {')]
+    output = next(event for event in events if event.get('type') == 'tool_output'
+                  and event.get('tool') == 'create_document')
+    assert output['tool_call_id'] == 'call_create_document' and output['execution_attempted']
+    assert output['action_receipt']['call_id'] == 'call_create_document'
+    answer = ''.join(str(event.get('content') or event.get('delta') or '') for event in events
+                     if event.get('type') == 'final_response' or event.get('delta'))
+    assert 'hello_world.py' in answer and 'Unsupported execution claims' not in answer
+    if len(bodies) > 1:
+        messages = bodies[1]["messages"]
+        assistant = next(message for message in messages if message.get("tool_calls"))
+        result = next(message for message in messages if message.get("role") == "tool")
+        assert assistant["tool_calls"][0]["id"] == result["tool_call_id"] == "call_create_document"
+
+    # Replay the actual native call and receipt as history for a new user turn.
+    # The stand-in model lets us verify exactly what the provider receives.
+    history = [
+        {"role": "user", "content": "Create an editor document named hello_world.py with print('hello')."},
+        {"role": "assistant", "content": None, "tool_calls": [{
+            "id": "call_create_document", "type": "function", "function": {
+                "name": "create_document", "arguments": json.dumps({
+                    "title": "hello_world.py", "language": "python", "content": "print('hello')"})}}]},
+        {"role": "tool", "tool_call_id": "call_create_document", "content": output['output']},
+        {"role": "user", "content": "Which document did you create?"},
+    ]
+    followup = ModelServer()
+    followup.answers = [openai_answer(followup_text)]
+    monkeypatch.setattr(llm_core, "_http_client", None)
+
+    async def run_followup():
+        return [chunk async for chunk in agent_loop.stream_agent_loop(
+            f"{followup.url}/v1/chat/completions", "fake", history,
+            max_rounds=1, relevant_tools=set(), owner="alice", session_id="chat",
+            context_length=32000, request_authority=authority,
+        )]
+
+    try:
+        followup_chunks = asyncio.run(run_followup())
+        followup_body = json.loads(followup.bodies[0])
+    finally:
+        followup.close()
+    wire = followup_body['messages']
+    assistant = next(message for message in wire if message.get('tool_calls'))
+    result = next(message for message in wire if message.get('role') == 'tool')
+    assert assistant['tool_calls'][0]['id'] == result['tool_call_id'] == 'call_create_document'
+    assert [m for m in wire if m.get('role') == 'user'][-1]['content'].startswith('Which document did you create?')
+    assert any('hello_world.py' in chunk for chunk in followup_chunks)

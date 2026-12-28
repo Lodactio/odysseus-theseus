@@ -6634,6 +6634,8 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                         'elapsed_seconds': round(artifact_research_elapsed, 3),
                         'completion_reserve_seconds': artifact_completion_reserve_seconds,
                     })
+                if context_run is not None and round_number > 1:
+                    context_run.offer(history)
                 request_messages = provider_request_messages(
                     prune_multimodal_images(
                         keep_recent_image_turns(history, keep=_KEEP_RECENT_IMAGE_TURNS), max_images=_MODEL_IMAGE_LIMIT
