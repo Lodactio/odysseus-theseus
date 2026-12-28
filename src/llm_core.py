@@ -1879,6 +1879,19 @@ def _require_prefix_system_messages(messages):
             seen_conversation = True
 
 
+def _consolidate_prefix_system_messages(messages):
+    """Combine only the initial system prefix, preserving later controls in place."""
+    count = 0
+    for message in messages:
+        if message.get("role") != "system":
+            break
+        count += 1
+    if count == 0:
+        return list(messages)
+    prefix = {"role": "system", "content": "\n\n".join(m.get("content") or "" for m in messages[:count])}
+    return [prefix, *messages[count:]]
+
+
 def _build_chatgpt_responses_payload(
     model: str,
     messages: List[Dict],
@@ -2496,7 +2509,6 @@ def _sanitize_llm_messages(messages: List[Dict]) -> List[Dict]:
     allowed = {"role", "content", "name", "tool_call_id", "tool_calls", "function_call", "reasoning_content"}
     cleaned = []
     serialized = _attach_server_context(messages or [])
-    _require_prefix_system_messages(serialized)
     for msg in serialized:
         if not isinstance(msg, dict):
             continue
@@ -2795,18 +2807,7 @@ def llm_call(url: str, model: str, messages: List[Dict], temperature: Optional[f
 
     messages_copy = _sanitize_llm_messages(messages)
 
-    # Consolidate multiple system messages into one at the start.
-    sys_parts = []
-    non_sys = []
-    for m in messages_copy:
-        if m.get("role") == "system":
-            sys_parts.append(m.get('content') or '')
-        else:
-            non_sys.append(m)
-    if sys_parts:
-        messages_copy = [{"role": "system", "content": "\n\n".join(sys_parts)}] + non_sys
-    else:
-        messages_copy = non_sys
+    messages_copy = _consolidate_prefix_system_messages(messages_copy)
 
     provider = _detect_provider(url)
     max_tokens = _output_budget_with_reserve(provider, url, model, max_tokens, messages_copy, thinking_mode)
@@ -3188,18 +3189,7 @@ async def llm_call_async(
     provider = _detect_provider(url)
     messages_copy = _sanitize_llm_messages(messages)
 
-    # Consolidate multiple system messages into one at the start.
-    sys_parts = []
-    non_sys = []
-    for m in messages_copy:
-        if m.get("role") == "system":
-            sys_parts.append(m.get('content') or '')
-        else:
-            non_sys.append(m)
-    if sys_parts:
-        messages_copy = [{"role": "system", "content": "\n\n".join(sys_parts)}] + non_sys
-    else:
-        messages_copy = non_sys
+    messages_copy = _consolidate_prefix_system_messages(messages_copy)
 
     max_tokens = await provider_wait(
         _output_budget_with_reserve,
@@ -3603,19 +3593,7 @@ async def _stream_llm_inner(url: str, model: str, messages: List[Dict], temperat
     provider = _detect_provider(url)
     messages_copy = _sanitize_llm_messages(messages)
 
-    # Consolidate multiple system messages into one at the start.
-    # Some models (e.g. Qwen3.5) reject system messages that aren't first.
-    sys_parts = []
-    non_sys = []
-    for m in messages_copy:
-        if m.get("role") == "system":
-            sys_parts.append(m.get('content') or '')
-        else:
-            non_sys.append(m)
-    if sys_parts:
-        messages_copy = [{"role": "system", "content": "\n\n".join(sys_parts)}] + non_sys
-    else:
-        messages_copy = non_sys
+    messages_copy = _consolidate_prefix_system_messages(messages_copy)
 
     # Room to think, then never more than the model reports it can write.
     if max_tokens and max_tokens > 0:

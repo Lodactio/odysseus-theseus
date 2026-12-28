@@ -742,6 +742,37 @@ def test_web_disabled_mixed_file_intent_still_calls_model(monkeypatch):
     assert not any("Web access is disabled" in chunk for chunk in chunks)
 
 
+def test_agent_recovery_keeps_late_system_control_in_order(monkeypatch):
+    from src.llm_core import _consolidate_prefix_system_messages, _sanitize_llm_messages
+    _patch_loop_basics(monkeypatch)
+    seen = []
+    decisions = iter([True, False])
+    monkeypatch.setattr(al, '_classify_agent_request', lambda *args, **kwargs: {
+        'low_signal': False, 'continuation': False, 'domains': {'web'},
+        'retrieval_query': 'current release',
+    })
+    monkeypatch.setattr(al, '_unoffered_web_search_should_synthesize',
+                        lambda *args, **kwargs: next(decisions, False))
+
+    async def fake_stream(_candidates, messages, **kwargs):
+        seen.append(_consolidate_prefix_system_messages(_sanitize_llm_messages(messages)))
+        if len(seen) == 1:
+            call = {'id': 'search-1', 'name': 'web_search', 'arguments': '{}'}
+            yield f'data: {json.dumps({"type": "tool_calls", "calls": [call]})}\n\n'
+        else:
+            yield _delta_chunk('Evidence-based answer')
+        yield 'data: [DONE]\n\n'
+
+    monkeypatch.setattr(al, 'stream_llm_with_fallback', fake_stream)
+    _collect(al.stream_agent_loop('http://local.test/v1', 'local-model',
+             [{'role': 'user', 'content': 'Find the current release'}], max_rounds=2,
+             relevant_tools={'web_search'}))
+    assert len(seen) == 2
+    user_index = next(i for i, message in enumerate(seen[1]) if message['role'] == 'user')
+    assert any(message['role'] == 'system' and message['content'] == al.render_prompt('web.recovery')
+               for message in seen[1][user_index + 1:])
+
+
 def test_weather_status_followup_routes_to_web_not_cookbook(monkeypatch):
     _patch_loop_basics(monkeypatch)
     sent_tools = []

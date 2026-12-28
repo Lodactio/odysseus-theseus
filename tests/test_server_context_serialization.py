@@ -164,13 +164,14 @@ def test_responses_preserves_text_block_order_without_inserting_separators():
 
 
 def test_mid_conversation_system_message_is_not_moved_to_the_front():
-    from src.llm_core import _build_anthropic_payload, _build_chatgpt_responses_payload
+    from src.llm_core import (_build_anthropic_payload, _build_chatgpt_responses_payload,
+                              _consolidate_prefix_system_messages)
 
     messages = [{"role": "user", "content": "Before"},
                 {"role": "system", "content": "New configuration"},
                 {"role": "user", "content": "After"}]
+    assert _consolidate_prefix_system_messages(_sanitize_llm_messages(messages)) == messages
     for serialize in (
-        lambda: _sanitize_llm_messages(messages),
         lambda: _build_anthropic_payload("model", messages, 0.0, 128),
         lambda: _build_chatgpt_responses_payload("model", messages, 0.0, 128),
     ):

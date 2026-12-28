@@ -28,7 +28,7 @@ could imitate the exact server-injection delimiter; context between a native
 call and its result was moved after the result; an empty assistant message
 and some Responses content blocks could be silently dropped; and system
 consolidation could move an in-conversation system message to the front.
-The candidate now reports these shapes as incompatible rather than changing
+The candidate reports unsupported shapes as incompatible rather than changing
 their order or content. This includes legitimate quotations of the reserved
 delimiter, which are currently rejected: a future provider profile must
 support an unambiguous representation before those requests can be accepted.
@@ -46,6 +46,14 @@ an editor refresh is recorded after its modifying tool result rather than
 rewriting the earlier editor snapshot. These fixes address reproduced cases,
 not a complete audit of associations from every producer. Other legacy context
 still uses positional association and requires further review.
+
+Agent recovery can add a later system control during a turn. OpenAI-compatible
+and native Ollama request shaping retains that message in place and consolidates
+only the initial system prefix. Anthropic and Responses adapters currently
+reject late system controls explicitly because their existing representation
+cannot preserve that ordering. A synthetic local KoboldCpp probe accepted the
+shape with HTTP 200; it did not establish final-answer instruction adherence.
+Actual model/endpoint support and failover behavior still require validation.
 
 Configuration authority and removal of the blanket preamble remain Slice 3; execution receipt and continuation diagnosis remain Slice 4. Relevance and discovery, the owner-scoped inspector, cross-model evaluation, and combined independent validation remain later campaign work. The source audit's native tool-only failure characterization remains a characterization until Slice 4 changes it. No promotion to `dev` is implied.
 
